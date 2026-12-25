@@ -45,6 +45,7 @@ pub(super) struct AdmittedInvitee {
     secret: Zeroizing<[u8; 32]>,
     key: PublicKey,
     signature: Signature,
+    channel_binding: Option<[u8; 32]>,
 }
 
 impl fmt::Debug for AdmittedInvitee {
@@ -76,6 +77,7 @@ pub(super) fn bind_invitee_connection(
     host: &mut Host,
     call: CallId,
     proof: InviteeProof,
+    channel_binding: Option<[u8; 32]>,
 ) -> Result<AdmittedInvitee, Refusal> {
     let Some(asked) = host.asked.remove(&call) else {
         return Err(Refusal::new(
@@ -91,6 +93,7 @@ pub(super) fn bind_invitee_connection(
         secret: Zeroizing::new(proof.secret),
         key: proof.key,
         signature: proof.signature.clone(),
+        channel_binding,
     };
     verify_or_prepare_invitee(host, &snap, &admitted)?;
     Ok(admitted)
@@ -120,7 +123,15 @@ fn verify_or_prepare_invitee(
                 key: admitted.key,
                 signature: admitted.signature.clone(),
             };
-            core_people::invitee::prove_invitee(snap, &presented, &challenge).map(|_| None)
+            match admitted.channel_binding.as_ref() {
+                Some(binding) => core_people::invitee::prove_invitee_sealed(
+                    snap, &presented, &challenge, binding,
+                )
+                .map(|_| None),
+                None => {
+                    core_people::invitee::prove_invitee(snap, &presented, &challenge).map(|_| None)
+                }
+            }
         })
     };
     result.map_err(|refusal| map_invitee_refusal(host, snap, admitted, &challenge, refusal))
@@ -198,13 +209,17 @@ fn closed_for_already_bound_key(
     if core_people::invitee::secret_commitment(&inv.id, &admitted.secret) != inv_proof.secret {
         return None;
     }
-    let message = core_people::invitee::invitee_message(challenge, &inv.id);
-    if !core_secret::verify(
-        &admitted.key,
-        core_people::invitee::PURPOSE_INVITEE_PROOF,
-        &message,
-        &admitted.signature,
-    ) {
+    let (purpose, message) = match admitted.channel_binding.as_ref() {
+        Some(binding) => (
+            core_people::invitee::PURPOSE_SEALED_INVITEE_PROOF,
+            core_people::invitee::sealed_invitee_message(challenge, &inv.id, binding),
+        ),
+        None => (
+            core_people::invitee::PURPOSE_INVITEE_PROOF,
+            core_people::invitee::invitee_message(challenge, &inv.id),
+        ),
+    };
+    if !core_secret::verify(&admitted.key, purpose, &message, &admitted.signature) {
         return None;
     }
     Some(Refusal::new(
@@ -228,14 +243,22 @@ fn invitee_accept_req(
         secret: *admitted.secret,
     };
     let raw_args = Zeroizing::new(postcard::to_allocvec(&args).expect("accept args encode"));
+    let presented = match admitted.channel_binding {
+        Some(channel_binding) => Presented::SealedKey {
+            key: admitted.key,
+            signature: admitted.signature.clone(),
+            channel_binding,
+        },
+        None => Presented::Key {
+            key: admitted.key,
+            signature: admitted.signature.clone(),
+        },
+    };
     CallReq {
         call: admitted.call,
         verb: people::ACCEPT_INVITE,
         input: host.framed(&people::ACCEPT_INVITE, raw_args.to_vec(), place),
-        presented: Presented::Key {
-            key: admitted.key,
-            signature: admitted.signature.clone(),
-        },
+        presented,
         for_whom: None,
         place,
     }

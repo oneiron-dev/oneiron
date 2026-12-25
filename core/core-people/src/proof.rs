@@ -19,8 +19,10 @@ use core_secret::{PublicKey, Signature};
 use core_vault::VaultId;
 use serde::{Deserialize, Serialize};
 
-/// The purpose under which a caller's key signs a challenge.
+/// The purpose under which a caller's key signs a challenge on a plain channel.
 pub const PURPOSE_CALLER_PROOF: Purpose = Purpose::new("people.caller_proof");
+/// The purpose under which a caller's key signs a challenge bound to a sealed TLS 1.3 channel.
+pub const PURPOSE_SEALED_CALLER_PROOF: Purpose = Purpose::new("people.sealed_caller_proof");
 /// The purpose under which our host signs that a person signed in, for one challenge.
 pub const PURPOSE_SIGN_IN_VOUCH: Purpose = Purpose::new("people.sign_in_vouch");
 /// The purpose under which the kit's second key signs a challenge beside the authority key.
@@ -71,9 +73,16 @@ pub struct Challenge {
 }
 
 impl Challenge {
-    /// The bytes a caller's key signs.
+    /// The bytes a caller's key signs on a plain channel under [`PURPOSE_CALLER_PROOF`].
     pub fn message(&self) -> Vec<u8> {
         postcard::to_allocvec(self).expect("a challenge encodes")
+    }
+    /// The bytes a caller's key signs on a sealed TLS 1.3 channel under
+    /// [`PURPOSE_SEALED_CALLER_PROOF`]: the Gate's challenge paired with that channel's RFC 9266
+    /// `tls-exporter` channel binding, so a plain proof or a proof from another sealed channel
+    /// never verifies here, and a sealed proof never verifies on a plain channel.
+    pub fn sealed_message(&self, channel_binding: &[u8; 32]) -> Vec<u8> {
+        postcard::to_allocvec(&(self, channel_binding)).expect("a sealed challenge encodes")
     }
     /// The bytes our host signs to vouch that `person` signed in, for this challenge, naming no
     /// account: read only for a person whose record binds none ([`Presented::SignIn`]).
@@ -92,8 +101,13 @@ impl Challenge {
 /// What a caller presents.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Presented {
-    /// A signature over the challenge by a key.
+    /// A signature over the challenge by a key on a plain channel.
     Key { key: PublicKey, signature: Signature },
+    /// A signature over the challenge and a TLS 1.3 RFC 9266 channel binding by a key, signed
+    /// under [`PURPOSE_SEALED_CALLER_PROOF`] (standing caller) or
+    /// [`crate::invitee::PURPOSE_SEALED_INVITEE_PROOF`] (invitee). Only a sealed TLS 1.3 channel
+    /// supplies `channel_binding` from its own completed handshake.
+    SealedKey { key: PublicKey, signature: Signature, channel_binding: [u8; 32] },
     /// The printed kit (card T24): the recovery root's authority key signs the challenge, and
     /// the kit's second key signs it too, under [`PURPOSE_KIT_CALLER`]. Only the kit's seed makes
     /// the second signature; the recovery box cannot.
@@ -207,6 +221,16 @@ pub fn prove(part: &PeoplePart, rooting: &Rooting, challenge: &Challenge, presen
         Presented::Key { key, signature } => {
             if !core_secret::verify(key, PURPOSE_CALLER_PROOF, &challenge.message(), signature) {
                 return Err(Refusal::new(words::BAD_PROOF, "the signature over the challenge does not verify"));
+            }
+            resolve_key(part, key)
+        }
+        Presented::SealedKey { key, signature, channel_binding } => {
+            let msg = challenge.sealed_message(channel_binding);
+            if !core_secret::verify(key, PURPOSE_SEALED_CALLER_PROOF, &msg, signature) {
+                return Err(Refusal::new(
+                    words::BAD_PROOF,
+                    "the sealed signature over the challenge does not verify",
+                ));
             }
             resolve_key(part, key)
         }

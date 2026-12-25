@@ -433,7 +433,7 @@ pub fn prove_actor(
 /// person who is not in (an invitee by account, card T23).
 fn speaks_for_nobody(read: &ReadState, presented: &Presented) -> bool {
     match presented {
-        Presented::Key { key, .. } => {
+        Presented::Key { key, .. } | Presented::SealedKey { key, .. } => {
             read.folded.people.person_of_key(key).is_none()
                 && read.folded.machine.machine_of_key(key).is_none()
         }
@@ -447,16 +447,30 @@ fn prove_presented(
     presented: &Presented,
     challenge: &Challenge,
 ) -> Result<ProvedActor, Refusal> {
-    if let Presented::Key { key, signature } = presented
-        && let Some(machine) = read.folded.machine.machine_of_key(key)
-    {
-        // TRIAL[gate-g3-6]: Machine has no proof of a caller; a machine's key signs the Gate's challenge under People's caller-proof purpose, and the Gate checks it.
-        if !core_secret::verify(
+    let machine_key_sig = match presented {
+        Presented::Key { key, signature } => Some((
             key,
             core_people::proof::PURPOSE_CALLER_PROOF,
-            &challenge.message(),
+            challenge.message(),
             signature,
-        ) {
+        )),
+        Presented::SealedKey {
+            key,
+            signature,
+            channel_binding,
+        } => Some((
+            key,
+            core_people::proof::PURPOSE_SEALED_CALLER_PROOF,
+            challenge.sealed_message(channel_binding),
+            signature,
+        )),
+        _ => None,
+    };
+    if let Some((key, purpose, message, signature)) = machine_key_sig
+        && let Some(machine) = read.folded.machine.machine_of_key(key)
+    {
+        // TRIAL[gate-g3-6]: Machine has no proof of a caller; a machine's key signs the Gate's challenge under People's caller-proof purpose (plain or sealed), and the Gate checks it.
+        if !core_secret::verify(key, purpose, &message, signature) {
             return refuse(
                 core_people::words::BAD_PROOF,
                 "the machine's signature over the challenge does not verify",
@@ -510,14 +524,27 @@ fn prove_invitee(
     use core_people::invitee::{AcceptArgs, AcceptWith, PresentedAccount};
     let a: AcceptArgs = args(&req.verb, &req.input)?;
     let (proved, invitation, kind) = match (a.with, &req.presented) {
-        (AcceptWith::Key { class, .. }, Presented::Key { key, signature }) => {
+        (
+            AcceptWith::Key { class, .. },
+            Presented::Key { key, signature } | Presented::SealedKey { key, signature, .. },
+        ) => {
             let presented = core_people::PresentedInvitee {
                 invitation: a.invitation,
                 secret: a.secret,
                 key: *key,
                 signature: signature.clone(),
             };
-            let proved = core_people::prove_invitee(&read.snapshot, &presented, challenge)?;
+            let proved = match &req.presented {
+                Presented::SealedKey {
+                    channel_binding, ..
+                } => core_people::prove_invitee_sealed(
+                    &read.snapshot,
+                    &presented,
+                    challenge,
+                    channel_binding,
+                )?,
+                _ => core_people::prove_invitee(&read.snapshot, &presented, challenge)?,
+            };
             // TRIAL[gate-a2-1]: `ProvedActor::Invitee` (frozen in `gate.held`) keeps People's first-pass `Proved`; built: People's `ProvedInvitee` carried in it as the proof of its key (strength Key, never owner grade), and read back by `invitee_of`.
             let as_proved = Proved {
                 person: proved.person,

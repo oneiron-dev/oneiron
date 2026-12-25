@@ -554,6 +554,16 @@ impl Keystore {
         self.keys.get(handle).map(|(_, public)| *public)
     }
 
+    /// Finds a kept signing key (excluding ephemeral recovery-kit keys) whose public half
+    /// satisfies `matches`. Exposes only public keys and returns an opaque handle.
+    pub fn find_key(&self, mut matches: impl FnMut(&PublicKey) -> bool) -> Option<KeyHandle> {
+        self.keys
+            .iter()
+            .filter(|(handle, _)| !self.held_only.contains(handle))
+            .find(|(_, (_, public))| matches(public))
+            .map(|(handle, _)| *handle)
+    }
+
     /// Signs `message` for `purpose` with a kept key. `None` when the key is not kept here.
     pub fn sign(&self, handle: &KeyHandle, purpose: Purpose, message: &[u8]) -> Option<Signature> {
         let (seed, public) = self.keys.get(handle)?;

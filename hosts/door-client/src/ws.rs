@@ -112,14 +112,10 @@ fn finish_standing_upgrade<S: Read + Write>(
     stream: S,
     uri: &str,
     origin: Option<&str>,
-    key: &OwnKey,
-    challenge: &core_people::Challenge,
+    proof_json: &[u8],
     limit: Option<usize>,
 ) -> io::Result<WebSocket<S>> {
-    let caller = key
-        .prove(&serde_json::to_value(challenge)?)
-        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-    let proof = core_base::hex::encode(&serde_json::to_vec(&caller)?);
+    let proof = core_base::hex::encode(proof_json);
     let mut request = uri.into_client_request().map_err(wire_error)?;
     request
         .headers_mut()
@@ -164,7 +160,11 @@ fn upgrade<S: Read + Write>(
     // Decode into the struct first so duplicate challenge fields cannot be hidden by a Value.
     let challenge: core_people::Challenge =
         serde_json::from_slice(&line).map_err(|_| invalid("invalid challenge"))?;
-    finish_standing_upgrade(stream, uri, origin, key, &challenge, limit)
+    let caller = key
+        .prove(&serde_json::to_value(&challenge)?)
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let proof_json = serde_json::to_vec(&caller)?;
+    finish_standing_upgrade(stream, uri, origin, &proof_json, limit)
 }
 
 fn upgrade_sealed_stream<S: Read + Write>(
@@ -196,7 +196,11 @@ fn upgrade_sealed_stream<S: Read + Write>(
     let proved = greeting
         .verify(expected_machine, &binding)
         .map_err(WsRefusal::into_io_error)?;
-    finish_standing_upgrade(tls, uri, origin, key, proved.challenge(), limit)
+    let caller = key
+        .prove_sealed(proved.challenge(), proved.binding())
+        .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+    let proof_json = serde_json::to_vec(&caller)?;
+    finish_standing_upgrade(tls, uri, origin, &proof_json, limit)
 }
 
 fn finish_invitee_upgrade<S: Read + Write>(
@@ -204,12 +208,9 @@ fn finish_invitee_upgrade<S: Read + Write>(
     uri: &str,
     key: &OwnKey,
     line: &InviteLine,
-    challenge: &core_people::Challenge,
+    signature: core_secret::Signature,
     limit: Option<usize>,
 ) -> Result<WebSocket<S>, InviteError> {
-    let signature = key
-        .prove_invitee(challenge, &line.invitation())
-        .map_err(InviteError::key)?;
     let proof = InviteeProof {
         invitation: line.invitation(),
         secret: *line.secret(),
@@ -293,7 +294,10 @@ fn upgrade_invitee<S: Read + Write>(
             "the outside door answered for another vault or machine",
         ));
     }
-    finish_invitee_upgrade(stream, uri, key, line, &challenge, limit)
+    let signature = key
+        .prove_invitee(&challenge, &line.invitation())
+        .map_err(InviteError::key)?;
+    finish_invitee_upgrade(stream, uri, key, line, signature, limit)
 }
 
 fn upgrade_invitee_sealed_stream<S: Read + Write>(
@@ -330,7 +334,10 @@ fn upgrade_invitee_sealed_stream<S: Read + Write>(
             "the outside door answered for another vault",
         ));
     }
-    finish_invitee_upgrade(tls, uri, key, line, proved.challenge(), limit)
+    let signature = key
+        .prove_invitee_sealed(proved.challenge(), &line.invitation(), proved.binding())
+        .map_err(InviteError::key)?;
+    finish_invitee_upgrade(tls, uri, key, line, signature, limit)
 }
 
 struct BeatState {

@@ -453,11 +453,11 @@ impl Host {
         self.lend_peer_proof();
     }
 
-    /// The door proves this machine with the key its id is made from (`Gate::peer_signer`), lent again whenever the
-    /// machine it proves is no longer this machine's (a copy named by its pairing).
-    fn lend_peer_proof(&mut self) {
+    /// The door proves this machine with the key its id is made from (`Gate::peer_signer`), lent
+    /// again whenever the machine or signer key it proves differs from the Gate's own.
+    pub(crate) fn lend_peer_proof(&mut self) {
         if let Some(given) = &self.given
-            && given.proves() != Some(core_machine::MachineId(self.gate.machine()))
+            && given.proves_key() != self.gate.machine_signer_key()
         {
             given.lend(self.gate.peer_signer());
         }
@@ -658,13 +658,13 @@ impl Host {
         // `<keys>/ws-door` and `status["ws_door"]` ready (order owned by construction).
         let mut ws_manager =
             ws_listener::Manager::new(owner_door, route.clone(), send.clone(), waiting.clone())?;
-        let mut ws_seq = self.gate.seq();
-        self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
+        let mut ws_sync: Option<WsListenerSync> = None;
+        self.sync_ws_listener(&mut ws_manager, &mut ws_sync);
         let listeners = listening(route)?;
         let mut mcp_http =
             mcp_http_factory().map(|f| f(owner_door, seats_door, self.forms.clone()));
-        let mut mcp_http_seq = self.gate.seq();
-        self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_seq);
+        let mut mcp_http_sync: Option<McpHttpSync> = None;
+        self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_sync);
         let supplied = listeners.iter().all(|(at, _, _)| at.is_none());
         let talks = Arc::new(Talks::default());
         let mut accepting = Vec::new();
@@ -694,8 +694,8 @@ impl Host {
         }
         // The door serves and its start is said: the program's warm-up begins beside it, in no step of the start.
         start_warm_up();
-        let mut profile_seq = None;
-        self.sync_step_profile(&mut profile_seq);
+        let mut profile_sync: Option<(u64, Id)> = None;
+        self.sync_step_profile(&mut profile_sync);
         let mut last_mldsa87_status = self.gate.mldsa87_provider_status().clone();
         let budget = TickBudget::default();
         let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
@@ -734,10 +734,10 @@ impl Host {
             let kept = Instant::now();
             self.state_keys_once();
             self.lend_peer_proof();
-            self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
-            self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_seq);
+            self.sync_ws_listener(&mut ws_manager, &mut ws_sync);
+            self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_sync);
             self.notify_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
-            self.sync_step_profile(&mut profile_seq);
+            self.sync_step_profile(&mut profile_sync);
             let current_mldsa87 = self.gate.mldsa87_provider_status();
             if current_mldsa87 != &last_mldsa87_status {
                 last_mldsa87_status = current_mldsa87.clone();
@@ -795,8 +795,8 @@ impl Host {
                     one,
                     trace,
                     &pending,
-                    Some((&mut ws_manager, &mut ws_seq)),
-                    mcp_http.as_mut().map(|m| (m, &mut mcp_http_seq)),
+                    Some((&mut ws_manager, &mut ws_sync)),
+                    mcp_http.as_mut().map(|m| (m, &mut mcp_http_sync)),
                     Some((&mut subs, &mut subs_seq, &commit_seq)),
                 ) {
                     if stop.if_idle {
@@ -819,9 +819,9 @@ impl Host {
                     .then(|| asked.try_recv().ok())
                     .flatten();
             }
-            self.sync_ws_listener(&mut ws_manager, &mut ws_seq);
-            self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_seq);
-            self.sync_step_profile(&mut profile_seq);
+            self.sync_ws_listener(&mut ws_manager, &mut ws_sync);
+            self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_sync);
+            self.sync_step_profile(&mut profile_sync);
         }
         self.start_phase("stop_door");
         ws_manager.stop_accepting();
@@ -868,14 +868,15 @@ impl Host {
         }
     }
 
-    /// The step profile as the Setting `machine.step_profile` asks for it, read again once the store's commit moved. A
-    /// host started with [`STEP_PROFILE_VAR`] records every verb until the Setting names some.
-    fn sync_step_profile(&mut self, seen: &mut Option<u64>) {
-        let seq = self.gate.seq();
-        let Some(steps) = self.steps.as_ref().filter(|_| *seen != Some(seq)) else {
+    /// The step profile as the Setting `machine.step_profile` asks for it, read again whenever the
+    /// store's commit or this machine's identity changes. A host started with [`STEP_PROFILE_VAR`]
+    /// records every verb until the Setting names some.
+    fn sync_step_profile(&mut self, seen: &mut Option<(u64, Id)>) {
+        let key = (self.gate.seq(), self.gate.machine());
+        let Some(steps) = self.steps.as_ref().filter(|_| *seen != Some(key)) else {
             return;
         };
-        *seen = Some(seq);
+        *seen = Some(key);
         let value = self
             .gate
             .machine_setting_in_force(&core_machine::KEY_STEP_PROFILE);
@@ -925,17 +926,40 @@ impl Host {
             .unwrap_or(false)
     }
 
-    fn sync_ws_listener(&mut self, ws: &mut ws_listener::Manager, ws_seq: &mut u64) {
-        let seq = self.gate.seq();
-        if seq == *ws_seq && ws.initialized() {
+    fn sync_ws_listener(
+        &mut self,
+        ws: &mut ws_listener::Manager,
+        seen: &mut Option<WsListenerSync>,
+    ) {
+        let key = WsListenerSync {
+            seq: self.gate.seq(),
+            machine: self.gate.machine(),
+            signer: self.gate.machine_signer_key(),
+        };
+        if *seen == Some(key) && ws.initialized() {
             return;
         }
-        *ws_seq = seq;
+        *seen = Some(key);
         let configured = self.ws_listen_setting();
         let allow_plain = self.ws_plain_beyond_loopback_setting();
         let door_signer = self.gate.ws_door_signer();
         ws.reconcile(&configured, allow_plain, door_signer);
         self.ws_bound = ws.bound().map(str::to_owned);
+    }
+
+    /// Renews the outside door listener before replying whenever the Gate's machine id or door
+    /// signing key changed, with zero Store reads on the unchanged fast path.
+    fn sync_ws_door_identity(
+        &mut self,
+        ws: &mut ws_listener::Manager,
+        seen: &mut Option<WsListenerSync>,
+    ) {
+        let machine = self.gate.machine();
+        let signer = self.gate.machine_signer_key();
+        if seen.is_some_and(|s| s.machine == machine && s.signer == signer) && ws.initialized() {
+            return;
+        }
+        self.sync_ws_listener(ws, seen);
     }
 
     fn mcp_http_listen_setting(&self) -> String {
@@ -948,16 +972,19 @@ impl Host {
     fn sync_mcp_http_listener(
         &mut self,
         controller: Option<&mut Box<dyn McpHttpController>>,
-        mcp_seq: &mut u64,
+        seen: &mut Option<McpHttpSync>,
     ) {
         let Some(controller) = controller else {
             return;
         };
-        let seq = self.gate.seq();
-        if seq == *mcp_seq && controller.initialized() {
+        let key = McpHttpSync {
+            seq: self.gate.seq(),
+            machine: self.gate.machine(),
+        };
+        if *seen == Some(key) && controller.initialized() {
             return;
         }
-        *mcp_seq = seq;
+        *seen = Some(key);
         let configured = self.mcp_http_listen_setting();
         controller.reconcile(&configured);
         self.mcp_http_bound = controller.bound().map(str::to_owned);
@@ -975,8 +1002,18 @@ impl Host {
             } => {
                 let _ = reply.send(ws::upgrade::bind_connection_key(self, call, &presented));
             }
-            ws_listener::WsAuth::BindInvitee { call, proof, reply } => {
-                let _ = reply.send(ws_invitee::bind_invitee_connection(self, call, proof));
+            ws_listener::WsAuth::BindInvitee {
+                call,
+                proof,
+                channel_binding,
+                reply,
+            } => {
+                let _ = reply.send(ws_invitee::bind_invitee_connection(
+                    self,
+                    call,
+                    proof,
+                    channel_binding,
+                ));
             }
             ws_listener::WsAuth::DropChallenge { call } => {
                 self.asked.remove(&call);
@@ -991,8 +1028,8 @@ impl Host {
         mut one: Asked,
         trace: bool,
         pending: &mpsc::Sender<()>,
-        ws: Option<(&mut ws_listener::Manager, &mut u64)>,
-        mcp_http: Option<(&mut Box<dyn McpHttpController>, &mut u64)>,
+        ws: Option<(&mut ws_listener::Manager, &mut Option<WsListenerSync>)>,
+        mcp_http: Option<(&mut Box<dyn McpHttpController>, &mut Option<McpHttpSync>)>,
         subs: Option<(&mut ws_sub::SubBook, &mut u64, &AtomicU64)>,
     ) -> Option<(Asked, Stop)> {
         match one.what {
@@ -1084,13 +1121,16 @@ impl Host {
         if let Some(stop) = stop {
             return Some((one, stop));
         }
+        self.lend_peer_proof();
         if may_change_ws_setting(&one.what) {
-            if let Some((ws_manager, ws_seq)) = ws {
-                self.sync_ws_listener(ws_manager, ws_seq);
+            if let Some((ws_manager, ws_sync)) = ws {
+                self.sync_ws_listener(ws_manager, ws_sync);
             }
-            if let Some((controller, mcp_seq)) = mcp_http {
-                self.sync_mcp_http_listener(Some(controller), mcp_seq);
+            if let Some((controller, mcp_sync)) = mcp_http {
+                self.sync_mcp_http_listener(Some(controller), mcp_sync);
             }
+        } else if let Some((ws_manager, ws_sync)) = ws {
+            self.sync_ws_door_identity(ws_manager, ws_sync);
         }
         // Push affected subscription updates BEFORE replying to the committing call so causal
         // ordering (`sub.data` before `rpc.response`) holds on the committing connection.
@@ -2883,8 +2923,23 @@ fn unix_ms() -> u128 {
         .map_or(0, |since| since.as_millis())
 }
 
-/// Fast check for requests that may update `machine.ws_listen`, so the live listener rebinds
-/// before the reply goes out without touching read/write paths for unrelated verbs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct WsListenerSync {
+    seq: u64,
+    machine: Id,
+    signer: Option<core_secret::PublicKey>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct McpHttpSync {
+    seq: u64,
+    machine: Id,
+}
+
+/// Fast check for requests that may update outside-door settings (`machine.ws_listen`,
+/// `machine.ws_plain_beyond_loopback`, `machine.mcp_http_listen`) or this machine's identity and
+/// door signer (`answer_pairing`), so the live listener renews before the reply goes out without
+/// reading Settings on unrelated verbs.
 fn may_change_ws_setting(what: &What) -> bool {
     match what {
         What::Rpc(call) => matches!(
@@ -2895,6 +2950,7 @@ fn may_change_ws_setting(what: &What) -> bool {
             line.contains("setting.set")
                 || line.contains("setting.clear")
                 || line.contains("checkin.answer")
+                || line.contains("answer_pairing")
         }
         What::WsAuth(_)
         | What::InviteePrepare(_)

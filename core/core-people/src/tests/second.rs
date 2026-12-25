@@ -532,3 +532,69 @@ fn the_draft_says_its_signer_where_the_kind_alone_does_not() {
 // ---------------------------------------------------------------------------------------------
 // 6. Card T23: an accept is the invitee's own, by a key, once, on the machine the invitation names
 // ---------------------------------------------------------------------------------------------
+
+#[test]
+fn plain_and_sealed_proofs_never_cross_channels_or_bindings() {
+    let (mut v, oh, _) = start_a();
+    let inv_id = v.invite_by_link(&oh, v.first, PersonKind::Human, None);
+    let (ih, ik) = v.w.key();
+    let ch = ch_at(v.w.vault, 20, "here");
+    let b1 = [0x11u8; 32];
+    let b2 = [0x22u8; 32];
+
+    // Standing caller: plain vs sealed and binding b1 vs b2.
+    let ok = v.w.ks.public(&oh).unwrap();
+    let plain_sig = v
+        .w
+        .ks
+        .sign(&oh, proof::PURPOSE_CALLER_PROOF, &ch.message())
+        .unwrap();
+    let sealed_sig = v
+        .w
+        .ks
+        .sign(&oh, proof::PURPOSE_SEALED_CALLER_PROOF, &ch.sealed_message(&b1))
+        .unwrap();
+    let plain_p = Presented::Key { key: ok, signature: plain_sig.clone() };
+    let sealed_b1 = Presented::SealedKey {
+        key: ok,
+        signature: sealed_sig.clone(),
+        channel_binding: b1,
+    };
+    let plain_as_sealed = Presented::SealedKey {
+        key: ok,
+        signature: plain_sig,
+        channel_binding: b1,
+    };
+    let sealed_as_plain = Presented::Key { key: ok, signature: sealed_sig.clone() };
+    let sealed_b2 = Presented::SealedKey {
+        key: ok,
+        signature: sealed_sig,
+        channel_binding: b2,
+    };
+    assert!(prove(&v.part, &v.rooting, &ch, &plain_p).is_ok());
+    assert!(prove(&v.part, &v.rooting, &ch, &sealed_b1).is_ok());
+    assert_eq!(word(prove(&v.part, &v.rooting, &ch, &plain_as_sealed)), words::BAD_PROOF);
+    assert_eq!(word(prove(&v.part, &v.rooting, &ch, &sealed_as_plain)), words::BAD_PROOF);
+    assert_eq!(word(prove(&v.part, &v.rooting, &ch, &sealed_b2)), words::BAD_PROOF);
+
+    // Invitee: plain vs sealed and binding b1 vs b2.
+    let snap = v.store.snapshot();
+    let plain_inv = v.present(&ih, inv_id, SECRET, &ch);
+    let sealed_inv_msg = sealed_invitee_message(&ch, &inv_id, &b1);
+    let sealed_inv_sig = v
+        .w
+        .ks
+        .sign(&ih, PURPOSE_SEALED_INVITEE_PROOF, &sealed_inv_msg)
+        .unwrap();
+    let sealed_inv = PresentedInvitee {
+        invitation: inv_id,
+        secret: SECRET,
+        key: ik,
+        signature: sealed_inv_sig,
+    };
+    assert!(prove_invitee(&snap, &plain_inv, &ch).is_ok());
+    assert!(prove_invitee_sealed(&snap, &sealed_inv, &ch, &b1).is_ok());
+    assert_eq!(word(prove_invitee_sealed(&snap, &plain_inv, &ch, &b1)), words::BAD_PROOF);
+    assert_eq!(word(prove_invitee(&snap, &sealed_inv, &ch)), words::BAD_PROOF);
+    assert_eq!(word(prove_invitee_sealed(&snap, &sealed_inv, &ch, &b2)), words::BAD_PROOF);
+}

@@ -60,20 +60,7 @@ impl Gate {
     /// it is this machine, beside the Gate's loop. The key is the one this machine's id is made from: the one its
     /// profile names, or, on a copy that answered a pairing and holds no log yet, the key that answer made. `None`
     /// when the keystore here keeps no such key.
-    pub fn peer_signer(&self) -> Option<core_secret::PurposeSigner> {
-        let me = MachineId(self.machine);
-        let named = self.folded.machine.record(&me).map(|r| KeyHandle(r.key.id()));
-        named
-            .into_iter()
-            .chain(self.signing_key)
-            .find(|k| self.keystore.public(k).is_some_and(|public| MachineId::of_key(&public) == me))
-            .and_then(|k| self.keystore.signer_for(&k, core_replica::path::PURPOSE_PEER_PROOF))
-    }
-
-    /// This machine's own key, lent to the host to prove its outside WebSocket door over a
-    /// sealed TLS 1.3 channel binding under [`core_machine::PURPOSE_WS_DOOR_PROOF`] alone.
-    /// `None` when the keystore here keeps no key whose [`MachineId::of_key`] is this machine.
-    pub fn ws_door_signer(&self) -> Option<core_secret::PurposeSigner> {
+    fn machine_signer_handle(&self) -> Option<KeyHandle> {
         let me = MachineId(self.machine);
         let named = self
             .folded
@@ -93,10 +80,32 @@ impl Gate {
                     .public(k)
                     .is_some_and(|public| MachineId::of_key(&public) == me)
             })
-            .and_then(|k| {
+            .or_else(|| {
                 self.keystore
-                    .signer_for(&k, core_machine::PURPOSE_WS_DOOR_PROOF)
+                    .find_key(|public| MachineId::of_key(public) == me)
             })
+    }
+
+    /// The public half of this machine's own door and peer signing key, if held in this keystore
+    /// and matching `self.machine`. Used to key host signer caches without copying seed material.
+    pub fn machine_signer_key(&self) -> Option<core_secret::PublicKey> {
+        self.machine_signer_handle()
+            .and_then(|k| self.keystore.public(&k))
+    }
+
+    pub fn peer_signer(&self) -> Option<core_secret::PurposeSigner> {
+        self.machine_signer_handle()
+            .and_then(|k| self.keystore.signer_for(&k, core_replica::path::PURPOSE_PEER_PROOF))
+    }
+
+    /// This machine's own key, lent to the host to prove its outside WebSocket door over a
+    /// sealed TLS 1.3 channel binding under [`core_machine::PURPOSE_WS_DOOR_PROOF`] alone.
+    /// `None` when the keystore here keeps no key whose [`MachineId::of_key`] is this machine.
+    pub fn ws_door_signer(&self) -> Option<core_secret::PurposeSigner> {
+        self.machine_signer_handle().and_then(|k| {
+            self.keystore
+                .signer_for(&k, core_machine::PURPOSE_WS_DOOR_PROOF)
+        })
     }
 
     /// This machine's signed mark of what its copy holds (Replica's `mark_full_copy`, signed with

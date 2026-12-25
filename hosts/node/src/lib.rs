@@ -481,7 +481,7 @@ pub struct Host {
     /// Whether to try stating the machine's keys, and the commit it last tried at.
     /// An open-only unit must not generate a receiving key on first use.
     keys_pending: bool,
-    keys_tried_at: Option<u64>,
+    keys_tried_at: Option<(u64, core_base::fingerprint::Id)>,
     /// The text of the recovery kit of the vault this open made, until the opener takes it.
     kit: Option<Zeroizing<String>>,
     /// Only while serving: slice hand-overs and send awaited effects beside the loop.
@@ -1020,6 +1020,7 @@ impl Host {
         let times = self.asked.remove(&call).unwrap_or_else(|| self.clock.now());
         let report = self.gate.bring_in_archive(files, call, presented, times);
         self.vault_ids.refresh(&self.gate);
+        self.lend_peer_proof();
         report
     }
 
@@ -1029,6 +1030,7 @@ impl Host {
     pub fn answer_pairing(&mut self, offer: &ChallengeBoundPin) -> Result<PairingAnswer, Refusal> {
         let answer = self.gate.answer_pairing(offer, self.clock.now())?;
         self.vault_ids.refresh(&self.gate);
+        self.lend_peer_proof();
         self.met.insert(offer.shown_on);
         Ok(answer)
     }
@@ -1080,10 +1082,11 @@ impl Host {
     /// sends in this tick or call reads the vault as it stands.
     fn speakers_now(&self) {
         let seq = self.gate.seq();
-        if self.speakers.stale_at(seq) {
+        let machine = self.gate.machine();
+        if self.speakers.stale_for(seq, machine) {
             let disclaim = self.unproven_fence_disclaim_responsibility();
             self.speakers
-                .set_with_disclaim(seq, self.gate.speaking_keys(), disclaim);
+                .set_for_machine(seq, machine, self.gate.speaking_keys(), disclaim);
         }
     }
 
@@ -1102,6 +1105,7 @@ impl Host {
             })
             .collect();
         self.keep_came_in();
+        self.lend_peer_proof();
         received
     }
 
@@ -1127,6 +1131,7 @@ impl Host {
             })
             .collect();
         self.keep_came_in();
+        self.lend_peer_proof();
         received
     }
 
@@ -1593,10 +1598,11 @@ impl Host {
     /// vault from before the pin) is (`Gate::states_its_keys`). Until a machine has stated its receiving key nothing can be
     /// sealed for it. The door calls it before it opens and after each turn of its loop.
     pub fn state_keys_once(&mut self) {
-        if !self.keys_pending || self.keys_tried_at == Some(self.gate.seq()) {
+        let key = (self.gate.seq(), self.gate.machine());
+        if !self.keys_pending || self.keys_tried_at == Some(key) {
             return;
         }
-        self.keys_tried_at = Some(self.gate.seq());
+        self.keys_tried_at = Some(key);
         self.keys_pending = !self.gate.states_its_keys()
             && self
                 .gate

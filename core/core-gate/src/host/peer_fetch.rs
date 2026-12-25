@@ -42,6 +42,11 @@ pub enum PresentedWire {
         vouch: Signature,
     },
     OneMachine,
+    SealedKey {
+        key: PublicKey,
+        signature: Signature,
+        channel_binding: [u8; 32],
+    },
 }
 
 impl From<&Presented> for PresentedWire {
@@ -50,6 +55,15 @@ impl From<&Presented> for PresentedWire {
             Presented::Key { key, signature } => Self::Key {
                 key: *key,
                 signature: signature.clone(),
+            },
+            Presented::SealedKey {
+                key,
+                signature,
+                channel_binding,
+            } => Self::SealedKey {
+                key: *key,
+                signature: signature.clone(),
+                channel_binding: *channel_binding,
             },
             Presented::Kit {
                 key,
@@ -82,6 +96,15 @@ impl From<PresentedWire> for Presented {
     fn from(w: PresentedWire) -> Self {
         match w {
             PresentedWire::Key { key, signature } => Self::Key { key, signature },
+            PresentedWire::SealedKey {
+                key,
+                signature,
+                channel_binding,
+            } => Self::SealedKey {
+                key,
+                signature,
+                channel_binding,
+            },
             PresentedWire::Kit {
                 key,
                 signature,

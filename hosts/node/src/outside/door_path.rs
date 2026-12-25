@@ -50,6 +50,10 @@ impl Given {
     pub fn proves(&self) -> Option<MachineId> {
         self.signer().as_ref().map(|signer| MachineId::of_key(&signer.public()))
     }
+    /// The public key of the signer this door proves with, when it is lent one.
+    pub fn proves_key(&self) -> Option<PublicKey> {
+        self.signer().as_ref().map(PurposeSigner::public)
+    }
     /// The answer of the door to one `prove`: its params are `from` (a machine as JSON) and `nonce` (in hex, drawn by
     /// `from` for this hand-over). The machine this door proves signs them: `machine`, `key` and `signature`.
     pub fn prove(&self, params: Option<&Value>) -> Result<Value, String> {

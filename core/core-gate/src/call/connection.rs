@@ -238,19 +238,32 @@ impl Gate {
         asked: Times,
     ) -> Result<BoundKey, Refusal> {
         self.serves()?;
-        let Presented::Key { key, signature } = presented else {
-            return Err(Refusal::new(
-                core_people::words::BAD_PROOF,
-                "a connection binding requires a key proof",
-            ));
-        };
         let challenge = self.challenge_for(call, asked);
-        if !core_secret::verify(
-            key,
-            core_people::proof::PURPOSE_CALLER_PROOF,
-            &challenge.message(),
-            signature,
-        ) {
+        let (key, purpose, message, signature) = match presented {
+            Presented::Key { key, signature } => (
+                key,
+                core_people::proof::PURPOSE_CALLER_PROOF,
+                challenge.message(),
+                signature,
+            ),
+            Presented::SealedKey {
+                key,
+                signature,
+                channel_binding,
+            } => (
+                key,
+                core_people::proof::PURPOSE_SEALED_CALLER_PROOF,
+                challenge.sealed_message(channel_binding),
+                signature,
+            ),
+            _ => {
+                return Err(Refusal::new(
+                    core_people::words::BAD_PROOF,
+                    "a connection binding requires a key proof",
+                ));
+            }
+        };
+        if !core_secret::verify(key, purpose, &message, signature) {
             return Err(Refusal::new(
                 core_people::words::BAD_PROOF,
                 "the signature over the handshake challenge does not verify",
@@ -841,5 +854,91 @@ mod tests {
         );
         assert!(receipt.is_none());
         assert_eq!(gate.seq(), seq, "its refusal writes nothing");
+    }
+
+    #[test]
+    fn bind_key_enforces_plain_and_sealed_channel_separation() {
+        let gate = open_bench();
+        let owner = gate.signing_key.expect("owner signing key");
+        let key = gate.keystore.public(&owner).expect("owner public key");
+        let t = at(1_100);
+        let b1 = [0x31u8; 32];
+        let b2 = [0x42u8; 32];
+
+        let call = CallId::of(&[b"channel separation"]);
+        let challenge = gate.challenge_for(call, t);
+        let plain_sig = gate
+            .keystore
+            .sign(
+                &owner,
+                core_people::proof::PURPOSE_CALLER_PROOF,
+                &challenge.message(),
+            )
+            .expect("plain sig");
+        let sealed_sig = gate
+            .keystore
+            .sign(
+                &owner,
+                core_people::proof::PURPOSE_SEALED_CALLER_PROOF,
+                &challenge.sealed_message(&b1),
+            )
+            .expect("sealed sig");
+
+        // Plain signature cannot bind as SealedKey.
+        assert_eq!(
+            gate.bind_key(
+                call,
+                &Presented::SealedKey {
+                    key,
+                    signature: plain_sig.clone(),
+                    channel_binding: b1,
+                },
+                t,
+            )
+            .unwrap_err()
+            .word,
+            core_people::words::BAD_PROOF
+        );
+        // Sealed signature cannot bind as plain Key or under another channel binding.
+        assert_eq!(
+            gate.bind_key(
+                call,
+                &Presented::Key {
+                    key,
+                    signature: sealed_sig.clone(),
+                },
+                t,
+            )
+            .unwrap_err()
+            .word,
+            core_people::words::BAD_PROOF
+        );
+        assert_eq!(
+            gate.bind_key(
+                call,
+                &Presented::SealedKey {
+                    key,
+                    signature: sealed_sig.clone(),
+                    channel_binding: b2,
+                },
+                t,
+            )
+            .unwrap_err()
+            .word,
+            core_people::words::BAD_PROOF
+        );
+        // Matching SealedKey binds cleanly.
+        let bound = gate
+            .bind_key(
+                call,
+                &Presented::SealedKey {
+                    key,
+                    signature: sealed_sig,
+                    channel_binding: b1,
+                },
+                t,
+            )
+            .expect("matching sealed proof binds");
+        assert_eq!(bound.key(), key);
     }
 }

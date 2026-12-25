@@ -22,9 +22,7 @@ use host_door_client::ws::{
     ChannelBinding, SEALED_GREETING_VERSION, SealedGreeting, TLS_RECORD_HANDSHAKE,
     WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WireRefusalLine, door_proof_message, tls13_ring_provider,
 };
-use host_door_client::{
-    Caller, INVITE_PROOF_HEADER, InviteeProof, REFUSAL_HEADER, fresh_bytes, ws_door_in,
-};
+use host_door_client::{Caller, INVITE_PROOF_HEADER, InviteeProof, fresh_bytes, ws_door_in};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer};
 use rustls::server::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage};
 use rustls::sign::CertifiedKey;
@@ -40,6 +38,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
+use tungstenite::http::StatusCode;
 
 /// Header carrying the caller's hex-encoded JSON [`Caller`] proof over the upgrade challenge.
 const PROOF_HEADER: &str = "X-Oneiron-Proof";
@@ -76,6 +75,7 @@ pub(super) enum WsAuth {
     BindInvitee {
         call: CallId,
         proof: InviteeProof,
+        channel_binding: Option<[u8; 32]>,
         reply: mpsc::Sender<Result<AdmittedInvitee, Refusal>>,
     },
     DropChallenge {
@@ -132,10 +132,16 @@ impl WsAuthClient {
         &self,
         call: CallId,
         proof: InviteeProof,
+        channel_binding: Option<[u8; 32]>,
     ) -> Result<AdmittedInvitee, AuthDenied> {
         let (reply, rx) = mpsc::channel();
-        self.submit(WsAuth::BindInvitee { call, proof, reply })
-            .map_err(|_| AuthDenied::new("the door has stopped"))?;
+        self.submit(WsAuth::BindInvitee {
+            call,
+            proof,
+            channel_binding,
+            reply,
+        })
+        .map_err(|_| AuthDenied::new("the door has stopped"))?;
         match rx.recv() {
             Ok(Ok(admitted)) => Ok(admitted),
             Ok(Err(refusal)) => Err(AuthDenied::with_refusal_word(refusal)),
@@ -813,17 +819,30 @@ fn write_line_plain_refused(stream: &mut TcpStream) {
     let _ = stream.shutdown(Shutdown::Write);
 }
 
+fn drain_nonblocking(stream: &mut TcpStream) {
+    let _ = stream.set_nonblocking(true);
+    let mut buf = [0u8; 4096];
+    let mut drained = 0usize;
+    while drained < 64 * 1024 {
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => drained += n,
+            Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    let _ = stream.set_nonblocking(false);
+}
+
 fn write_http_plain_refused(stream: &mut TcpStream) {
-    let body = format!(
-        "{WS_PLAIN_BEYOND_LOOPBACK_REFUSED}: {PLAIN_BEYOND_LOOPBACK_WHY}
-"
+    drain_nonblocking(stream);
+    let body = format!("{WS_PLAIN_BEYOND_LOOPBACK_REFUSED}: {PLAIN_BEYOND_LOOPBACK_WHY}\n");
+    let _ = ws::upgrade::write_http_refusal(
+        &mut *stream,
+        StatusCode::FORBIDDEN,
+        Some(WS_PLAIN_BEYOND_LOOPBACK_REFUSED),
+        Some(&body),
     );
-    let response = format!(
-        "HTTP/1.1 403 Forbidden\r\n         Connection: close\r\n         Cache-Control: no-store\r\n         Content-Type: text/plain; charset=utf-8\r\n         {REFUSAL_HEADER}: {WS_PLAIN_BEYOND_LOOPBACK_REFUSED}\r\n         Content-Length: {}\r\n         \r\n         {body}",
-        body.len()
-    );
-    let _ = stream.write_all(response.as_bytes());
-    let _ = stream.flush();
     let _ = stream.shutdown(Shutdown::Write);
 }
 
@@ -892,7 +911,15 @@ fn handle_sealed_connection(
         return;
     }
 
-    finish_upgrade_and_serve(tls, peer, call, &mut challenge_guard, &auth, &route);
+    finish_upgrade_and_serve(
+        tls,
+        peer,
+        call,
+        ChannelProofKind::Sealed(&binding),
+        &mut challenge_guard,
+        &auth,
+        &route,
+    );
 }
 
 fn serve_plain_challenge_and_upgrade<S: WsStream>(
@@ -913,19 +940,34 @@ fn serve_plain_challenge_and_upgrade<S: WsStream>(
         return;
     }
 
-    finish_upgrade_and_serve(stream, peer, call, &mut challenge_guard, &auth, &route);
+    finish_upgrade_and_serve(
+        stream,
+        peer,
+        call,
+        ChannelProofKind::Plain,
+        &mut challenge_guard,
+        &auth,
+        &route,
+    );
+}
+
+#[derive(Clone, Copy)]
+enum ChannelProofKind<'a> {
+    Plain,
+    Sealed(&'a ChannelBinding),
 }
 
 fn finish_upgrade_and_serve<S: WsStream>(
     stream: S,
     peer: SocketAddr,
     call: CallId,
+    channel: ChannelProofKind<'_>,
     challenge_guard: &mut ChallengeGuard<'_>,
     auth: &WsAuthClient,
     route: &ws_rpc::Route,
 ) {
     let admitted = ws::upgrade::accept(stream, peer, Limits::default(), |req| {
-        verify_upgrade_request(req, call, challenge_guard, auth)
+        verify_upgrade_request(req, call, channel, challenge_guard, auth)
     });
     let Ok(admitted) = admitted else {
         return;
@@ -955,6 +997,7 @@ enum DoorActor {
 fn verify_upgrade_request(
     req: UpgradeRequest<'_>,
     call: CallId,
+    channel: ChannelProofKind<'_>,
     challenge_guard: &mut ChallengeGuard<'_>,
     auth: &WsAuthClient,
 ) -> Result<DoorActor, AuthDenied> {
@@ -965,10 +1008,15 @@ fn verify_upgrade_request(
     }
     if has_invitee {
         let proof = decode_invite_proof_header(req)?;
+        let channel_binding = match channel {
+            ChannelProofKind::Plain => None,
+            ChannelProofKind::Sealed(binding) => Some(*binding.as_bytes()),
+        };
         challenge_guard.disarm();
-        auth.bind_invitee(call, proof).map(DoorActor::Invitee)
+        auth.bind_invitee(call, proof, channel_binding)
+            .map(DoorActor::Invitee)
     } else {
-        let presented = decode_proof_header(req)?;
+        let presented = decode_proof_header(req, channel)?;
         challenge_guard.disarm();
         auth.bind(call, presented).map(DoorActor::Bound)
     }
@@ -993,7 +1041,10 @@ fn decode_invite_proof_header(req: UpgradeRequest<'_>) -> Result<InviteeProof, A
         .map_err(|_| AuthDenied::new("malformed invitee proof"))
 }
 
-fn decode_proof_header(req: UpgradeRequest<'_>) -> Result<Presented, AuthDenied> {
+fn decode_proof_header(
+    req: UpgradeRequest<'_>,
+    channel: ChannelProofKind<'_>,
+) -> Result<Presented, AuthDenied> {
     let mut headers = req.request().headers().get_all(PROOF_HEADER).iter();
     let Some(first) = headers.next() else {
         return Err(AuthDenied::new("missing X-Oneiron-Proof header"));
@@ -1013,9 +1064,16 @@ fn decode_proof_header(req: UpgradeRequest<'_>) -> Result<Presented, AuthDenied>
             "kit proof is not accepted for WebSocket key binding",
         ));
     }
-    Ok(Presented::Key {
-        key: caller.key,
-        signature: caller.signature,
+    Ok(match channel {
+        ChannelProofKind::Plain => Presented::Key {
+            key: caller.key,
+            signature: caller.signature,
+        },
+        ChannelProofKind::Sealed(binding) => Presented::SealedKey {
+            key: caller.key,
+            signature: caller.signature,
+            channel_binding: *binding.as_bytes(),
+        },
     })
 }
 

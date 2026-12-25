@@ -62,7 +62,7 @@ pub use acts::{
     Rooting, WAY_BACK_LIFE, WayBackState, ends, fold_act, fold_act_at, person_about, power_judged_for, standing_taken,
 };
 pub use invitation::{Invitation, InvitationId, InvitationState};
-pub use invitee::{PresentedInvitee, ProvedInvitee, prove_invitee};
+pub use invitee::{PresentedInvitee, ProvedInvitee, prove_invitee, prove_invitee_sealed};
 pub use person::{PERSON_LIFE, PersonMove, PersonState};
 pub use proof::{Challenge, Presented, ProofKind, Proved, Strength, prove};
 pub use signer::before_split::{Signer, signer_for};
@@ -714,12 +714,14 @@ pub fn purposes() -> Vec<(&'static str, core_base::fingerprint::Purpose)> {
         ("people", acts::PURPOSE_KEY_POSSESSION),
         ("people", acts::PURPOSE_KIT_SECOND),
         ("people", proof::PURPOSE_CALLER_PROOF),
+        ("people", proof::PURPOSE_SEALED_CALLER_PROOF),
         ("people", proof::PURPOSE_SIGN_IN_VOUCH),
         ("people", proof::PURPOSE_KIT_CALLER),
         ("people", invitee::PURPOSE_INVITATION_SECRET),
         ("people", invitee::PURPOSE_INVITER_ADMISSION),
         ("people", invitee::PURPOSE_INVITER_ADMISSION_BY_ACCOUNT),
         ("people", invitee::PURPOSE_INVITEE_PROOF),
+        ("people", invitee::PURPOSE_SEALED_INVITEE_PROOF),
         ("people", invitee::PURPOSE_INVITEE_SIGN_IN_VOUCH),
     ]
 }

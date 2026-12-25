@@ -234,12 +234,17 @@ pub struct SealedGreeting {
 /// without passing [`SealedGreeting::verify`].
 pub struct ProvedDoor {
     challenge: Challenge,
+    binding: ChannelBinding,
     door_key: PublicKey,
 }
 
 impl ProvedDoor {
     pub fn challenge(&self) -> &Challenge {
         &self.challenge
+    }
+
+    pub fn binding(&self) -> &ChannelBinding {
+        &self.binding
     }
 
     pub fn door_key(&self) -> PublicKey {
@@ -301,6 +306,7 @@ impl SealedGreeting {
         };
         Ok(ProvedDoor {
             challenge,
+            binding: binding.clone(),
             door_key: self.door_key,
         })
     }
@@ -551,6 +557,7 @@ mod tests {
             // Good greeting verifies for expected machine and channel binding 1.
             let proved = good.verify(m_expected, &binding1).expect("good greeting verifies");
             prop_assert_eq!(proved.challenge().nonce, binding1.challenge_nonce(&salt));
+            prop_assert_eq!(proved.binding(), &binding1);
             prop_assert_eq!(proved.door_key(), k_expected);
 
             // Replayed onto channel binding 2: refused by closed word.

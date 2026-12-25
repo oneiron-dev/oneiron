@@ -583,6 +583,19 @@ impl Home {
         (home.serve(), said)
     }
 
+    /// A joining copy made with `make --joining` and served, holding no vault log yet.
+    pub fn joining() -> Home {
+        let home = Home::unmade(&[]);
+        said(output_of(
+            home.program()
+                .arg("make")
+                .arg(home.machine.data())
+                .arg(home.machine.keys())
+                .arg("--joining"),
+        ));
+        home.serve()
+    }
+
     /// A vault of its own with no pack installed, served at both doors on listeners the program is handed, as the
     /// trusted host that swaps a serving program starts each one (`host update --now`). No copy of them is kept
     /// here: a connection the program leaves in their queue ends when the program does.

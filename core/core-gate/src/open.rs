@@ -974,7 +974,8 @@ fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
             },
         )
     })?;
-    gate.signing_key = signing_key_here(&gate.keystore, &folded, machine);
+    let local = read_local(&view);
+    gate.signing_key = signing_key_here(&gate.keystore, &folded, local.as_ref(), machine);
     gate.folded = folded;
     gate.copy = copy;
     gate.machine = machine;
@@ -985,8 +986,15 @@ fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
 }
 
 /// The key this machine signs with, if the keystore here holds one: the key that roots the vault
-/// (the owner's in start A, our host's in start B), else this machine's own key.
-fn signing_key_here(keystore: &Keystore, folded: &Folded, machine: Id) -> Option<KeyHandle> {
+/// (the owner's in start A, our host's in start B), else this machine's own key (from its
+/// folded profile, or, for a joining copy that answered a pairing before its log arrives, the
+/// kept key whose [`MachineId::of_key`] is `machine`).
+fn signing_key_here(
+    keystore: &Keystore,
+    folded: &Folded,
+    local: Option<&LocalRow>,
+    machine: Id,
+) -> Option<KeyHandle> {
     let held = |key: core_secret::PublicKey| {
         let handle = KeyHandle(key.id());
         keystore.holds(&handle).then_some(handle)
@@ -997,6 +1005,13 @@ fn signing_key_here(keystore: &Keystore, folded: &Folded, machine: Id) -> Option
             .machine
             .record(&core_machine::MachineId(machine))
             .and_then(|r| held(r.key))
+    })
+    .or_else(|| {
+        local
+            .is_some_and(|l| l.made_with == MadeWith::Joining)
+            .then(|| {
+                keystore.find_key(|public| core_machine::MachineId::of_key(public).0 == machine)
+            })?
     })
 }
 

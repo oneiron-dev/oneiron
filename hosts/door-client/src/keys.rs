@@ -211,8 +211,35 @@ impl OwnKey {
         .map_err(|e| e.to_string())
     }
 
-    /// This key's invitee proof over `challenge` and `invitation` under People's invitee-proof
-    /// purpose (`core_people::invitee::PURPOSE_INVITEE_PROOF`).
+    /// This key's standing proof on a sealed TLS 1.3 outside-door channel: signs `challenge`
+    /// paired with this channel's RFC 9266 `binding` under
+    /// [`core_people::proof::PURPOSE_SEALED_CALLER_PROOF`]. Only a sealed channel may call this.
+    pub fn prove_sealed(
+        &self,
+        challenge: &core_people::Challenge,
+        binding: &crate::ws::ChannelBinding,
+    ) -> Result<Caller, String> {
+        if self.second.is_some() {
+            return Err("host.no_key: a recovery kit cannot bind a sealed WebSocket door".into());
+        }
+        let message = challenge.sealed_message(binding.as_bytes());
+        let signature = self
+            .keystore
+            .sign(
+                &self.handle,
+                core_people::proof::PURPOSE_SEALED_CALLER_PROOF,
+                &message,
+            )
+            .ok_or("host.no_key: the keystore does not sign with the key")?;
+        Ok(Caller {
+            key: self.public,
+            signature,
+            second: None,
+        })
+    }
+
+    /// This key's invitee proof over `challenge` and `invitation` on a plain channel under
+    /// People's invitee-proof purpose (`core_people::invitee::PURPOSE_INVITEE_PROOF`).
     pub fn prove_invitee(
         &self,
         challenge: &core_people::Challenge,
@@ -226,6 +253,29 @@ impl OwnKey {
             .sign(
                 &self.handle,
                 core_people::invitee::PURPOSE_INVITEE_PROOF,
+                &message,
+            )
+            .ok_or_else(|| "host.no_key: the keystore does not sign with the key".into())
+    }
+
+    /// This key's invitee proof on a sealed TLS 1.3 outside-door channel: signs `challenge`,
+    /// `invitation`, and this channel's RFC 9266 `binding` under
+    /// [`core_people::invitee::PURPOSE_SEALED_INVITEE_PROOF`]. Only a sealed channel may call this.
+    pub fn prove_invitee_sealed(
+        &self,
+        challenge: &core_people::Challenge,
+        invitation: &core_people::InvitationId,
+        binding: &crate::ws::ChannelBinding,
+    ) -> Result<Signature, String> {
+        if self.second.is_some() {
+            return Err("host.no_key: a recovery kit cannot accept an invitation".into());
+        }
+        let message =
+            core_people::invitee::sealed_invitee_message(challenge, invitation, binding.as_bytes());
+        self.keystore
+            .sign(
+                &self.handle,
+                core_people::invitee::PURPOSE_SEALED_INVITEE_PROOF,
                 &message,
             )
             .ok_or_else(|| "host.no_key: the keystore does not sign with the key".into())

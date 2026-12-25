@@ -21,7 +21,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::net::SocketAddr;
 use tungstenite::handshake::machine::{HandshakeMachine, RoundResult, StageResult};
-use tungstenite::handshake::server::{ErrorResponse, Request, create_response, write_response};
+use tungstenite::handshake::server::{Request, create_response, write_response};
 use tungstenite::http::{Response as HttpResponse, StatusCode};
 use tungstenite::protocol::WebSocketConfig;
 
@@ -235,10 +235,12 @@ where
     let actor = match verifier(context) {
         Ok(actor) => actor,
         Err(denied) => {
-            let mut output = Vec::new();
-            if write_response(&mut output, &unauthorized_response(&denied)).is_ok() {
-                let _ = write_handshake_response(stream, &output);
-            }
+            let _ = write_http_refusal(
+                stream,
+                StatusCode::UNAUTHORIZED,
+                denied.refusal_word().map(Name::as_str),
+                None,
+            );
             return Err(UpgradeError::Unauthorized(denied));
         }
     };
@@ -305,18 +307,53 @@ pub fn bind_connection_key(
     host.gate.bind_key(call, presented, asked)
 }
 
-fn unauthorized_response(denied: &AuthDenied) -> ErrorResponse {
-    let mut builder = HttpResponse::builder()
-        .status(StatusCode::UNAUTHORIZED)
-        .header("Connection", "close")
-        .header("Content-Length", "0")
-        .header("Cache-Control", "no-store");
-    if let Some(word) = denied.refusal_word() {
-        builder = builder.header(host_door_client::REFUSAL_HEADER, word.as_str());
+/// Encodes one complete HTTP/1.1 pre-upgrade refusal response (4xx or 5xx): validated status line,
+/// headers with no leading space, `\r\n\r\n` terminator, and `Content-Length` computed strictly
+/// from the body's byte length.
+pub(crate) fn encode_http_refusal(
+    status: StatusCode,
+    refusal_word: Option<&str>,
+    body: Option<&str>,
+) -> io::Result<Vec<u8>> {
+    if !status.is_client_error() && !status.is_server_error() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("pre-upgrade refusal status must be 4xx or 5xx, got {status}"),
+        ));
     }
-    builder
-        .body(None)
-        .expect("static HTTP rejection response is valid")
+    let body_bytes = body.map(str::as_bytes).unwrap_or(&[]);
+    let mut builder = HttpResponse::builder()
+        .status(status)
+        .header("Connection", "close")
+        .header("Cache-Control", "no-store")
+        .header("Content-Length", body_bytes.len().to_string());
+    if !body_bytes.is_empty() {
+        builder = builder.header("Content-Type", "text/plain; charset=utf-8");
+    }
+    if let Some(word) = refusal_word {
+        builder = builder.header(host_door_client::REFUSAL_HEADER, word);
+    }
+    let response = builder
+        .body(())
+        .map_err(|err| io::Error::new(io::ErrorKind::InvalidInput, err))?;
+    let mut output = Vec::with_capacity(256 + body_bytes.len());
+    write_response(&mut output, &response).map_err(socket_error)?;
+    output.extend_from_slice(body_bytes);
+    Ok(output)
+}
+
+/// The single writer for every pre-upgrade HTTP/1.1 refusal answer (4xx/5xx) emitted by the
+/// outside door before switching protocols.
+pub fn write_http_refusal<S: Write>(
+    mut stream: S,
+    status: StatusCode,
+    refusal_word: Option<&str>,
+    body: Option<&str>,
+) -> io::Result<S> {
+    let bytes = encode_http_refusal(status, refusal_word, body)?;
+    stream.write_all(&bytes)?;
+    stream.flush()?;
+    Ok(stream)
 }
 
 #[cfg(test)]
@@ -1484,6 +1521,60 @@ mod tests {
             }
             assert_eq!(called.load(Ordering::SeqCst), 0);
             assert!(outgoing.lock().unwrap().is_empty());
+        }
+    }
+
+    proptest! {
+        #[test]
+        fn every_encoded_http_refusal_parses_as_a_whole_http_answer(
+            code in prop_oneof![400u16..=418, 421u16..=426, 428u16..=429, 431u16..=431, 451u16..=451, 500u16..=505],
+            word in prop::option::of(r"[a-z][a-z0-9_]{0,15}\.[a-z][a-z0-9_]{0,24}"),
+            body in prop::option::of(".*"),
+        ) {
+            use tungstenite::handshake::client::Response as ClientResponse;
+            use tungstenite::handshake::machine::TryParse;
+
+            let status = StatusCode::from_u16(code).unwrap();
+            let raw = encode_http_refusal(status, word.as_deref(), body.as_deref())
+                .expect("4xx/5xx refusal encodes");
+            let parsed = ClientResponse::try_parse(&raw)
+                .expect("encoded refusal must parse as valid HTTP/1.1")
+                .expect("encoded refusal must hold a complete HTTP head");
+            let (head_len, resp) = parsed;
+            prop_assert!(raw[..head_len].ends_with(b"\r\n\r\n"));
+            let head_text = std::str::from_utf8(&raw[..head_len]).unwrap();
+            for line in head_text.split("\r\n").skip(1).filter(|l| !l.is_empty()) {
+                prop_assert!(
+                    !line.starts_with(char::is_whitespace),
+                    "header line must not start with whitespace: {line:?}"
+                );
+            }
+            prop_assert_eq!(resp.status(), status);
+            prop_assert_eq!(
+                resp.headers().get("Connection").and_then(|v| v.to_str().ok()),
+                Some("close")
+            );
+            prop_assert_eq!(
+                resp.headers().get("Cache-Control").and_then(|v| v.to_str().ok()),
+                Some("no-store")
+            );
+            prop_assert!(!resp.headers().contains_key("Upgrade"));
+            prop_assert!(!resp.headers().contains_key("Sec-WebSocket-Accept"));
+            prop_assert_eq!(
+                resp.headers()
+                    .get(host_door_client::REFUSAL_HEADER)
+                    .and_then(|v| v.to_str().ok()),
+                word.as_deref()
+            );
+            let expected_body = body.as_deref().unwrap_or("");
+            let content_length: usize = resp
+                .headers()
+                .get("Content-Length")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse().ok())
+                .expect("numeric Content-Length header");
+            prop_assert_eq!(content_length, expected_body.len());
+            prop_assert_eq!(&raw[head_len..], expected_body.as_bytes());
         }
     }
 }

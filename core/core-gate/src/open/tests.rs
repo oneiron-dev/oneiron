@@ -857,3 +857,108 @@ fn a_vault_that_holds_the_receiving_key_without_the_pin_is_given_the_pin() {
     gate.state_this_machines_keys(at(1_200)).unwrap_or_else(|r| panic!("the keys stated again: {r}"));
     assert!(gate.states_its_keys() && gate.folded.machine.signing_keys_of(&me).is_some(), "the missing pin is published and trusted");
 }
+
+#[test]
+fn joining_copy_recovers_door_and_peer_signer_after_restart_before_log() {
+    use crate::types::CallAnswer;
+    let mut home = open(Start::OwnersKey);
+    let place = core_vault::log::log_place();
+    let link_call = CallId::of(&[b"show link for joining restart"]);
+    let show_args = crate::core_body::part_b::machine::ShowLinkArgs {
+        reach: core_grant::Reach::Vault,
+        answer: Some(core_machine::pairing::LinkAnswer {
+            owner: first_person(&home),
+            class: MachineClass::Yours,
+        }),
+        temporary: None,
+    };
+    let input = core_pack_api::ActInput {
+        args: postcard::to_allocvec(&show_args).expect("encodes"),
+        ..core_pack_api::ActInput::default()
+    }
+    .encode();
+    let presented = home
+        .present_signing_key(link_call, at(1_100))
+        .expect("owner key");
+    let CallAnswer::Done { output, .. } = home.call(
+        crate::types::CallReq {
+            call: link_call,
+            verb: crate::core_body::part_b::machine::SHOW_LINK,
+            input,
+            presented,
+            for_whom: None,
+            place,
+        },
+        at(1_100),
+    ) else {
+        panic!("machine.show_link must succeed");
+    };
+    let offer: core_machine::pairing::ChallengeBoundPin =
+        postcard::from_bytes(&output).expect("offer decodes");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data = dir.path().join("data");
+    let keys = dir.path().join("keys");
+    let ks = Keystore::open(&keys).expect("open keystore");
+    let mut joining = opened(Gate::open(args(StoreAt::Folder(data.clone()), ks, Start::Joining)));
+    assert!(joining.ws_door_signer().is_none());
+    assert!(joining.peer_signer().is_none());
+
+    let answer = joining
+        .answer_pairing(&offer, at(1_200))
+        .expect("joining answers pairing");
+    let answered_machine = joining.machine();
+    let signer_before = joining.ws_door_signer().expect("door signer after answer_pairing");
+    assert_eq!(MachineId::of_key(&signer_before.public()).0, answered_machine);
+    assert_eq!(joining.machine_signer_key(), Some(signer_before.public()));
+    assert_eq!(
+        joining.peer_signer().expect("peer signer after answer_pairing").public(),
+        signer_before.public()
+    );
+    assert_eq!(MachineId::of_key(&answer.key).0, answered_machine);
+    drop(joining);
+
+    // Reopen before any vault log arrives: door signer and peer signer recover from the saved key,
+    // while admission rules stay unchanged (no caller is bound yet).
+    let ks2 = Keystore::open(&keys).expect("reopen keystore");
+    let reopened = opened(Gate::open(args(StoreAt::Folder(data), ks2, Start::Joining)));
+    assert_eq!(reopened.machine(), answered_machine);
+    assert!(!reopened.folded.rooted);
+    let signer_after = reopened
+        .ws_door_signer()
+        .expect("door signer recovered after restart before log");
+    assert_eq!(signer_after.public(), signer_before.public());
+    assert_eq!(reopened.machine_signer_key(), Some(signer_before.public()));
+    assert_eq!(
+        reopened
+            .peer_signer()
+            .expect("peer signer recovered after restart before log")
+            .public(),
+        signer_before.public()
+    );
+    let mut caller_ks = Keystore::in_memory();
+    let caller_h = caller_ks.generate();
+    let caller_pub = caller_ks.public(&caller_h).unwrap();
+    let probe_call = CallId::of(&[b"probe bind before log"]);
+    let ch = reopened.challenge_for(probe_call, at(1_300));
+    let binding = [0x55u8; 32];
+    let sig = caller_ks
+        .sign(
+            &caller_h,
+            core_people::proof::PURPOSE_SEALED_CALLER_PROOF,
+            &ch.sealed_message(&binding),
+        )
+        .unwrap();
+    let refusal = reopened
+        .bind_key(
+            probe_call,
+            &core_people::Presented::SealedKey {
+                key: caller_pub,
+                signature: sig,
+                channel_binding: binding,
+            },
+            at(1_300),
+        )
+        .unwrap_err();
+    assert_eq!(refusal.word, core_people::words::KEY_NOT_BOUND);
+}

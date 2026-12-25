@@ -53,8 +53,11 @@ pub const PURPOSE_INVITER_ADMISSION: Purpose = Purpose::new("people.inviter_admi
 /// The purpose under which the inviter's key signs the terms of an invitation that asks for the
 /// invitee's account, not a key.
 pub const PURPOSE_INVITER_ADMISSION_BY_ACCOUNT: Purpose = Purpose::new("people.inviter_admission_by_account");
-/// The purpose under which the invitee's new key signs the Gate's challenge.
+/// The purpose under which the invitee's new key signs the Gate's challenge on a plain channel.
 pub const PURPOSE_INVITEE_PROOF: Purpose = Purpose::new("people.invitee_proof");
+/// The purpose under which the invitee's new key signs the Gate's challenge on a sealed
+/// TLS 1.3 channel.
+pub const PURPOSE_SEALED_INVITEE_PROOF: Purpose = Purpose::new("people.sealed_invitee_proof");
 
 /// The purpose under which our host signs that an invitee signed in, for one challenge.
 pub const PURPOSE_INVITEE_SIGN_IN_VOUCH: Purpose = Purpose::new("people.invitee_sign_in_vouch");
@@ -360,10 +363,23 @@ pub enum AcceptWith {
     Account { subject: Id },
 }
 
-/// The bytes the invitee's key signs: the Gate's challenge and the invitation, so a caller's proof
-/// is never taken for an invitee's, nor one invitation's for another's.
+/// The bytes the invitee's key signs on a plain channel under [`PURPOSE_INVITEE_PROOF`]: the
+/// Gate's challenge and the invitation, so a caller's proof is never taken for an invitee's, nor
+/// one invitation's for another's.
 pub fn invitee_message(challenge: &Challenge, invitation: &InvitationId) -> Vec<u8> {
     postcard::to_allocvec(&(challenge, invitation)).expect("an invitee's proof encodes")
+}
+
+/// The bytes the invitee's key signs on a sealed TLS 1.3 channel under
+/// [`PURPOSE_SEALED_INVITEE_PROOF`]: the Gate's challenge, the invitation, and this channel's
+/// RFC 9266 `tls-exporter` channel binding.
+pub fn sealed_invitee_message(
+    challenge: &Challenge,
+    invitation: &InvitationId,
+    channel_binding: &[u8; 32],
+) -> Vec<u8> {
+    postcard::to_allocvec(&(challenge, invitation, channel_binding))
+        .expect("a sealed invitee's proof encodes")
 }
 
 /// A proved invitee. Not a person who is in: no Grant holds for them; it proves only the right to
@@ -376,16 +392,42 @@ pub struct ProvedInvitee {
     pub key: PublicKey,
 }
 
-/// Proves an invitee against the invitation's row on this machine (`challenge.machine`, at
-/// `challenge.at`): the invitation waits, was made by a link, names this machine (PE-5), has not
-/// run out (PE-4), the secret opens its commitment, the key is the one it names if it names one,
-/// and the key signs the challenge.
+/// Proves an invitee on a plain channel against the invitation's row on this machine
+/// (`challenge.machine`, at `challenge.at`): the invitation waits, was made by a link, names this
+/// machine (PE-5), has not run out (PE-4), the secret opens its commitment, the key is the one it
+/// names if it names one, and the key signs the challenge under [`PURPOSE_INVITEE_PROOF`].
 pub fn prove_invitee(view: &dyn View, presented: &PresentedInvitee, challenge: &Challenge) -> Result<ProvedInvitee, Refusal> {
+    prove_invitee_with(view, presented, challenge, PURPOSE_INVITEE_PROOF, |inv_id| {
+        invitee_message(challenge, inv_id)
+    })
+}
+
+/// Proves an invitee on a sealed TLS 1.3 channel: the same checks as [`prove_invitee`], verifying
+/// the invitee's key under [`PURPOSE_SEALED_INVITEE_PROOF`] over [`sealed_invitee_message`]
+/// carrying `channel_binding`.
+pub fn prove_invitee_sealed(
+    view: &dyn View,
+    presented: &PresentedInvitee,
+    challenge: &Challenge,
+    channel_binding: &[u8; 32],
+) -> Result<ProvedInvitee, Refusal> {
+    prove_invitee_with(view, presented, challenge, PURPOSE_SEALED_INVITEE_PROOF, |inv_id| {
+        sealed_invitee_message(challenge, inv_id, channel_binding)
+    })
+}
+
+fn prove_invitee_with(
+    view: &dyn View,
+    presented: &PresentedInvitee,
+    challenge: &Challenge,
+    purpose: Purpose,
+    message: impl FnOnce(&InvitationId) -> Vec<u8>,
+) -> Result<ProvedInvitee, Refusal> {
     let (inv, proof) = invitation_opened(view, &presented.invitation, &presented.secret, ProofAsked::Key, challenge)?;
     if proof.invitee_key.is_some_and(|k| k != presented.key) {
         return Err(Refusal::new(words::NOT_THE_INVITEE, "the invitation names another key for its invitee"));
     }
-    if !core_secret::verify(&presented.key, PURPOSE_INVITEE_PROOF, &invitee_message(challenge, &inv.id), &presented.signature) {
+    if !core_secret::verify(&presented.key, purpose, &message(&inv.id), &presented.signature) {
         return Err(Refusal::new(words::BAD_PROOF, "the invitee's signature over the challenge does not verify"));
     }
     Ok(ProvedInvitee { invitation: inv.id, person: inv.person, kind: inv.kind, key: presented.key })

@@ -52,6 +52,7 @@ use std::time::Instant;
 #[derive(Clone, Debug, Default)]
 struct SpeakersState {
     seq: Option<u64>,
+    machine: Option<Id>,
     keys: BTreeMap<PublicKey, Id>,
     disclaim_responsibility: bool,
 }
@@ -63,6 +64,11 @@ impl Speakers {
     /// True when what is kept was not read at the commit `seq`.
     pub fn stale_at(&self, seq: u64) -> bool {
         self.0.read().unwrap_or_else(PoisonError::into_inner).seq != Some(seq)
+    }
+    /// True when what is kept was not read at `(seq, machine)`.
+    pub fn stale_for(&self, seq: u64, machine: Id) -> bool {
+        let guard = self.0.read().unwrap_or_else(PoisonError::into_inner);
+        guard.seq != Some(seq) || guard.machine != Some(machine)
     }
     /// Keeps `keys` as read at the commit `seq`, in place of what was kept.
     pub fn set(&self, seq: u64, keys: impl IntoIterator<Item = (PublicKey, core_people::PersonId)>) {
@@ -82,6 +88,21 @@ impl Speakers {
         let keys = keys.into_iter().map(|(key, person)| (key, person.0)).collect();
         let mut guard = self.0.write().unwrap_or_else(PoisonError::into_inner);
         guard.seq = Some(seq);
+        guard.keys = keys;
+        guard.disclaim_responsibility = disclaim_responsibility;
+    }
+    /// Keeps `keys` and `disclaim_responsibility` as read at `(seq, machine)`.
+    pub fn set_for_machine(
+        &self,
+        seq: u64,
+        machine: Id,
+        keys: impl IntoIterator<Item = (PublicKey, core_people::PersonId)>,
+        disclaim_responsibility: bool,
+    ) {
+        let keys = keys.into_iter().map(|(key, person)| (key, person.0)).collect();
+        let mut guard = self.0.write().unwrap_or_else(PoisonError::into_inner);
+        guard.seq = Some(seq);
+        guard.machine = Some(machine);
         guard.keys = keys;
         guard.disclaim_responsibility = disclaim_responsibility;
     }
