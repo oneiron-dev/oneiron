@@ -55,8 +55,6 @@ const EACH_LINES_UNIT: &str = "each in the unit of its line: for `usd`, `100` is
 const A_QUANTUM_IN_LINES_UNIT: &str = "for one quantum, in the unit of the line that pays";
 const A_QUANTUM_IN_ITS_UNIT: &str = "for one quantum, in the unit that `unit` names";
 const A_SECOND_IN_LINES_UNIT: &str = "for one second, in the unit of the line that pays";
-const A_CALL_IN_LINES_MILLIONTHS: &str =
-    "for one call, in millionths of the unit of the line that pays";
 
 // A machine's own.
 const MILLIWATTS: &str = "in milliwatts";
@@ -476,13 +474,6 @@ pub static UNITS: &[FormUnits] = &[
         "fold.form.window_args",
         &[("used_tokens", TOKENS), ("window_tokens", TOKENS)],
     ),
-    ("git.verb_form.lfs_bytes", &[("size", BYTES)]),
-    (
-        "git.verb_form.lfs_get_args",
-        &[("from", BYTES), ("len", BYTES)],
-    ),
-    ("git.verb_form.lfs_put_args", &[("size", BYTES)]),
-    ("git.verb_form.lfs_verify_args", &[("size", BYTES)]),
     (
         "gpu.form.approved_order",
         &[
@@ -1456,36 +1447,6 @@ pub static UNITS: &[FormUnits] = &[
     ("import.form.uploaded", &[("len", BYTES)]),
     ("judge.form.fits_shown", &[("fits.made_at", UNIX_MS)]),
     (
-        "keepsake.form.copy",
-        &[
-            ("record.copies.at", UNIX_MS),
-            ("record.decisions.at", UNIX_MS),
-            ("record.file.size", BYTES),
-            ("record.kept_at", UNIX_MS),
-            ("record.proposed_at", UNIX_MS),
-            ("record.summary.date", UNIX_MS),
-            ("record.summary.size", BYTES),
-        ],
-    ),
-    (
-        "keepsake.form.list",
-        &[("items.date", UNIX_MS), ("items.size", BYTES)],
-    ),
-    (
-        "keepsake.form.one",
-        &[
-            ("copies.at", UNIX_MS),
-            ("decisions.at", UNIX_MS),
-            ("file.size", BYTES),
-            ("kept_at", UNIX_MS),
-            ("proposed_at", UNIX_MS),
-            ("summary.date", UNIX_MS),
-            ("summary.size", BYTES),
-        ],
-    ),
-    ("keepsake.form.proposal", &[("file.size", BYTES)]),
-    ("keepsake.form.talk", &[("max_output_tokens", TOKENS)]),
-    (
         "lens.form.ref",
         &[
             ("locator.TextSpan.from", BYTES),
@@ -1818,51 +1779,6 @@ pub static UNITS: &[FormUnits] = &[
         &[("invitations.ends_at", UNIX_MS)],
     ),
     ("people.way_back_started", &[("due", UNIX_MS)]),
-    ("plan.form.cut_args", &[("budget_ask", IN_LINES_UNIT)]),
-    (
-        "plan.form.forecast_args",
-        &[("cap", IN_ITS_UNIT), ("left", IN_ITS_UNIT)],
-    ),
-    (
-        "plan.form.forecast_seen",
-        &[
-            ("cap", IN_LINES_UNIT),
-            ("expected_units", IN_LINES_UNIT),
-            ("left", IN_LINES_UNIT),
-        ],
-    ),
-    (
-        "plan.form.plan_seen",
-        &[
-            ("at", UNIX_MS),
-            ("budget_ask", IN_LINES_UNIT),
-            ("launches.at", UNIX_MS),
-            ("launches.expected_units", IN_LINES_UNIT),
-        ],
-    ),
-    (
-        "plan.form.record_args",
-        &[("charged", IN_LINES_UNIT), ("score", THOUSANDTHS)],
-    ),
-    ("plan.form.shapes", &[("shapes.score", THOUSANDTHS)]),
-    ("plan.form.submit_args", &[("bid", IN_LINES_UNIT)]),
-    (
-        "plan.form.team_seen",
-        &[
-            ("ballots.at", UNIX_MS),
-            ("ballots.bid", IN_LINES_UNIT),
-            ("ballots.charged", IN_LINES_UNIT),
-            ("ballots.score", THOUSANDTHS),
-            ("bounty", IN_LINES_UNIT),
-            ("referee.pool", IN_LINES_UNIT),
-            ("share", IN_LINES_UNIT),
-            ("started_at", UNIX_MS),
-        ],
-    ),
-    (
-        "plan.form.team_start_args",
-        &[("referee.pool", IN_LINES_UNIT)],
-    ),
     ("program.form.file_result", &[("bytes", BYTES)]),
     (
         "program.form.run_seen",
@@ -2061,7 +1977,6 @@ pub static UNITS: &[FormUnits] = &[
             ("step.Search.window.until_ms", UNIX_MS),
         ],
     ),
-    ("release.form.inspection", &[("filed_at", UNIX_MS)]),
     (
         "rented.nebius.form.statement",
         &[
@@ -2473,18 +2388,6 @@ pub static UNITS: &[FormUnits] = &[
         ],
     ),
     ("timers.form.timer_set", &[("next_due", UNIX_MS)]),
-    (
-        "tools.form.catalog",
-        &[("tools.price_micros", A_CALL_IN_LINES_MILLIONTHS)],
-    ),
-    (
-        "tools.form.mcp_status",
-        &[("drift.detected_at_ms", UNIX_MS)],
-    ),
-    (
-        "tools.form.module_described",
-        &[("tools.price_micros", A_CALL_IN_LINES_MILLIONTHS)],
-    ),
     ("train.form.base_file_in", &[("file.bytes", BYTES)]),
     ("train.form.base_manifest", &[("files.1.bytes", BYTES)]),
     ("train.form.checkpoint_pin", &[("files.bytes", BYTES)]),
@@ -2691,28 +2594,4 @@ pub static UNITS: &[FormUnits] = &[
         "vault.receipts_page",
         &[("next.at", UNIX_MS), ("receipts.at", UNIX_MS)],
     ),
-    ("views.form.activity", &[("groups.items.at", UNIX_MS)]),
-    ("views.form.agent_inbox", &[("groups.items.at", UNIX_MS)]),
-    ("views.form.mark_args", &[("until", UNIX_MS)]),
-    ("views.form.marked", &[("before_until", UNIX_MS)]),
-    ("views.form.needs_you", &[("groups.items.at", UNIX_MS)]),
-    ("web.form.hits", &[("cost_millionths", MICRO_USD)]),
-    ("web.form.page", &[("at", UNIX_MS)]),
-    ("web.form.render_request", &[("max_bytes", BYTES)]),
-    (
-        "web.form.source_described",
-        &[("price_millionths", MICRO_USD)],
-    ),
-    ("workspace.form.laid", &[("bytes", BYTES)]),
-    ("workspace.form.read_back_answer", &[("files.bytes", BYTES)]),
-    (
-        "workspace.verb_form.area_read",
-        &[("area.opened_at", UNIX_MS)],
-    ),
-    ("workspace.verb_form.areas", &[("opened_at", UNIX_MS)]),
-    (
-        "workspace.verb_form.folder_filled",
-        &[("laid.bytes", BYTES)],
-    ),
-    ("workspace.verb_form.laid", &[("bytes", BYTES)]),
 ];
