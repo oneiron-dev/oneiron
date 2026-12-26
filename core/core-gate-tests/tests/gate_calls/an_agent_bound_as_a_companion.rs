@@ -1,6 +1,7 @@
 //! An agent may be bound as the companion of one person: who binds, changes and unbinds it, what the history keeps of
 //! it, and the three places that read it: the ladder of a held act, `people.rename` and `people.read`.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::{Reply, RungKind, read_ask};

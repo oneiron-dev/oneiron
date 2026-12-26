@@ -2,6 +2,7 @@
 //! looked at again at the launch, it leaves once, and what was lost after its first byte is neither sent again nor
 //! given back.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};

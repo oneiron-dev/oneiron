@@ -5,6 +5,7 @@
 //! does not hold, and any act reaching a guarded effect, declared one-way, or outside reversible
 //! work.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::register::Name;

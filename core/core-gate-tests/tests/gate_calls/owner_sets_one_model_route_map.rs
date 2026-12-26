@@ -1,6 +1,7 @@
 //! `scope.model_routes`: the one map by which the Owner lets a model elsewhere read places of his. Empty until he sets
 //! it, his alone or his whom he opens it to, and read strictly: what is not well formed carries nothing.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::fingerprint::Id;
 use core_base::register::Name;

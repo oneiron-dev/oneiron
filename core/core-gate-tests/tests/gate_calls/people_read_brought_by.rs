@@ -1,5 +1,6 @@
 //! Who brought whom follows the signed acts of admission, not the present Grants or standing of the inviter.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::classes::MEMBER_ADD;

@@ -1,6 +1,7 @@
 //! A person's name may change, by the Owner or by themself: who they are stays, and their former names still lead to
 //! them. No name, former or present, is an authority.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_decls::grant::{GrantKind, Reach, powers, roles};
 use core_gate::CallAnswer;

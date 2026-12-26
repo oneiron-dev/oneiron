@@ -1,6 +1,7 @@
 //! The Setting `tasks.fork_template` as `dispatch.spawn` is handed it: the one name the Setting holds for the kind
 //! asked for, from the nearest of the task, the person, the project and the vault, and no other key of Tasks.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::classes::REVERSIBLE_WORK;

@@ -2,6 +2,7 @@
 //! never held, refused with `gate.port_fill_guarded` outside `standing_grant_covers`, and
 //! unreachable by persons, caller programs, or other packs).
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::register::Name;

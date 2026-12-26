@@ -1,5 +1,6 @@
 //! A face belongs to the proved person: they alone set it, without any Grant, and it goes where their row goes.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_decls::grant::{powers, roles};
 use core_gate::core_body::part_a::memory;
