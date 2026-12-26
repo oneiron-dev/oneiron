@@ -2,6 +2,7 @@
 //! with no Grant asked — directly at any place (also with no place named) and from their own
 //! program — while machines, packs, unbound keys, and every other read keep today's rules.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_decls::grant::{Holder, powers};
 use core_gate::core_body::part_b::people::{PUT_OUT, PutOutArgs, READ, READ_INVITATIONS, READ_OWN};

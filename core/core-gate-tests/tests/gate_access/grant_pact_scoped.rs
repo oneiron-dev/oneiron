@@ -1,6 +1,7 @@
 //! `grant.pact_scoped` shows the Owner one pact: the signed ceiling, the shares in force and the offers that wait,
 //! each apart. To anybody else the pact is unknown, whatever Grant they hold.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_decls::grant::GuestPower::{Propose, Read};
 use core_decls::grant::{PactEndKind, PactEnding, PactId, PactState, PactView, powers};

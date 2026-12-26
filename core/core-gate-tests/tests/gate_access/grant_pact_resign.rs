@@ -1,5 +1,6 @@
 //! `grant.pact_resign`: a standing pact is widened only by terms of a later epoch that both Owners signed as they are.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::GuestPower::{Propose, Read};

@@ -1,5 +1,6 @@
 //! A caller program acts as its caller, by the Gate's ordinary judgement: no Grant goes to the pack that runs it.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_gate::CallAnswer;

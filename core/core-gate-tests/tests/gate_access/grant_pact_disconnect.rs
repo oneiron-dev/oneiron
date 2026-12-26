@@ -1,5 +1,6 @@
 //! `grant.pact_disconnect`: the Owner signs one end alone, and both shares and every guest's authority stop with it.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_decls::grant::GuestPower::Read;
 use core_decls::grant::{PactId, PactState};

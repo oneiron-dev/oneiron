@@ -1,6 +1,7 @@
 //! `checkin.own_ask_state` tells the person who asked how their own ask stands: it waits, it went, or the word it ended
 //! in, and when. Of anybody else's ask it says what it says of none.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::words::*;

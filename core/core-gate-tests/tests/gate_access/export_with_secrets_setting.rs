@@ -1,5 +1,6 @@
 //! `replica.export_with_secrets` obeys the Setting `secret.archive_carries_values`; the plain export never carries them.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_decls::setting::Value;

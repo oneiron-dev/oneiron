@@ -1,6 +1,7 @@
 //! `pack.list_catalogue` carries each pack's Grant holder id, also after the pack is removed, so an app can join a
 //! receipt's `Pack` actor to the pack's name.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::{HolderKind, powers};

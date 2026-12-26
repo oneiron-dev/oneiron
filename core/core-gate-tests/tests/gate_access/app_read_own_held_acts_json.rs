@@ -1,5 +1,6 @@
 //! A person reads their own waiting acts, in order and nobody else's, as the JSON of the form the verb names.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::powers;

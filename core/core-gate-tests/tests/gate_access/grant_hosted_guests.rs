@@ -1,6 +1,7 @@
 //! `grant.hosted_guests` shows the Owner every guest Grant under every pact, ended ones too, with the pact's state
 //! beside the Grant's. To anybody else there are none, and a guest is no member of the vault.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_decls::grant::GuestPower::{Propose, Read};
 use core_decls::grant::PactState::{Disconnected, Live, Suspended};
