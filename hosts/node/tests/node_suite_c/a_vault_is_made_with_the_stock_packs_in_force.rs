@@ -11,14 +11,12 @@ use proofs_host::program::{Home, said, text, wait_for};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-/// The stock packs in install order (the packs linked before `rest_of_the_tree`, plus `lensadopt`
-/// and `savedquery`).
+/// The stock packs in install order, as linked before `rest_of_the_tree`.
 const STOCK_PACKS: &[&str] = &[
     "talk",
     "notes",
     "recall",
     "consolidate",
-    "dreamer",
     "model",
     "wire_chat",
     "extract",
@@ -26,15 +24,10 @@ const STOCK_PACKS: &[&str] = &[
     "loop",
     "tasks",
     "program",
-    "git",
     "codemode",
-    "code",
-    "workspace",
     "board",
     "lens",
-    "views",
     "artifacts",
-    "plan",
     "wire_responses",
     "wire_messages",
     "library",
@@ -43,17 +36,10 @@ const STOCK_PACKS: &[&str] = &[
     "linux-scope",
     "dispatch",
     "fold",
-    "lensadopt",
-    "savedquery",
 ];
 
 /// Verbs named explicitly by Design's proof list (a).
-const NAMED_VERBS: &[&str] = &[
-    "lens.render",
-    "lensadopt.live",
-    "views.needs_you",
-    "gpu.box.quote",
-];
+const NAMED_VERBS: &[&str] = &["lens.render", "gpu.box.quote"];
 
 /// Every periodic job (`When::Every` or `When::Setting`) declared by the stock packs.
 const PERIODIC_STOCK_JOBS: &[&str] = &[
@@ -61,7 +47,6 @@ const PERIODIC_STOCK_JOBS: &[&str] = &[
     "notes.tombstone.review",
     "consolidate.upkeep",
     "model.here.report",
-    "workspace.salvage",
     "gpu.loop.place",
     "gpu.loop.serve",
     "gpu.machine.observe",
@@ -171,13 +156,12 @@ fn a_vault_made_by_a_persons_word_lists_a_verb_of_every_stock_pack() {
     let linked = decoded_linked(&home);
     let before_rest = linked
         .iter()
-        .position(|d| d.name.as_str() == "ads")
-        .expect("rest_of_the_tree starts at ads");
-    let mut expected_stock: Vec<&str> = linked[..before_rest]
+        .position(|d| d.name.as_str() == "documents")
+        .expect("rest_of_the_tree starts at documents");
+    let expected_stock: Vec<&str> = linked[..before_rest]
         .iter()
         .map(|d| d.name.as_str())
         .collect();
-    expected_stock.extend(["lensadopt", "savedquery"]);
     assert_eq!(STOCK_PACKS, expected_stock.as_slice());
 
     assert_stock_verbs_present(&home);
@@ -197,7 +181,7 @@ fn a_vault_made_by_a_persons_word_lists_a_verb_of_every_stock_pack() {
 
     // Non-stock linked packs stay inert, and Settings (such as `lens.live.filler`) stay unchanged.
     let (_, owners) = listed_verbs(&home);
-    for non_stock in ["release", "timers", "web", "ads"] {
+    for non_stock in ["timers", "documents", "skills", "storage"] {
         assert!(
             !owners.contains(non_stock),
             "non-stock pack {non_stock} must stay inert"
@@ -277,7 +261,7 @@ fn the_one_word_brings_the_stock_packs_to_a_bare_vault_once_and_leaves_another_v
 
     // Part 2 (L3): bare vault with one stock pack in force in another version before `install --stock`.
     let other_home = Home::of_its_own(&[]);
-    let older = Declaration::new(Name::new("savedquery"), Version::new(0, 0, 1));
+    let older = Declaration::new(Name::new("fold"), Version::new(0, 0, 1));
     let older_pin = older.pin();
     let older_hex = hex::encode(&older.encode());
     let installed_older = said(other_home.run(["call", "pack.install", "--args-raw", &older_hex]));
@@ -294,25 +278,25 @@ fn the_one_word_brings_the_stock_packs_to_a_bare_vault_once_and_leaves_another_v
     let bring_lines: Vec<&str> = bring_out.lines().collect();
     assert_eq!(bring_lines.len(), STOCK_PACKS.len(), "{bring_out}");
     for (line, &pack) in bring_lines.iter().zip(STOCK_PACKS) {
-        if pack == "savedquery" {
+        if pack == "fold" {
             assert!(
-                line.contains("savedquery") && line.contains("accept-upgrade savedquery"),
-                "expected accept-upgrade line for savedquery, got: {line}"
+                line.contains("fold") && line.contains("accept-upgrade fold"),
+                "expected accept-upgrade line for fold, got: {line}"
             );
         } else {
             assert_eq!(*line, format!("{pack}: installed"));
         }
     }
 
-    // `savedquery` stayed at 0.0.1 (never replaced or upgraded), while every other stock pack is Active.
+    // `fold` stayed at 0.0.1 (never replaced or upgraded), while every other stock pack is Active.
     let catalogue = catalogue_pins(&other_home);
     assert_eq!(
-        catalogue.get("savedquery"),
+        catalogue.get("fold"),
         Some(&("Active".to_string(), Some(older_pin.clone()))),
-        "savedquery must remain at 0.0.1"
+        "fold must remain at 0.0.1"
     );
     for &pack in STOCK_PACKS {
-        if pack != "savedquery" {
+        if pack != "fold" {
             let (state, pin) = catalogue
                 .get(pack)
                 .unwrap_or_else(|| panic!("missing {pack} in catalogue"));
@@ -321,17 +305,17 @@ fn the_one_word_brings_the_stock_packs_to_a_bare_vault_once_and_leaves_another_v
         }
     }
 
-    // Running `install --stock` again installs nothing and still leaves `savedquery` named at 0.0.1.
+    // Running `install --stock` again installs nothing and still leaves `fold` named at 0.0.1.
     let installs_before_repeat = install_receipt_count(&other_home);
     let repeat = other_home.run(["install", "--stock"]);
     assert!(repeat.status.success());
     let repeat_out = String::from_utf8(repeat.stdout).expect("utf8");
     let repeat_lines: Vec<&str> = repeat_out.lines().collect();
     assert_eq!(repeat_lines.len(), 1, "{repeat_out}");
-    assert!(repeat_lines[0].contains("accept-upgrade savedquery"));
+    assert!(repeat_lines[0].contains("accept-upgrade fold"));
     assert_eq!(install_receipt_count(&other_home), installs_before_repeat);
     assert_eq!(
-        catalogue_pins(&other_home).get("savedquery"),
+        catalogue_pins(&other_home).get("fold"),
         Some(&("Active".to_string(), Some(older_pin)))
     );
 }
