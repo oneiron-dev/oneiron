@@ -14,7 +14,7 @@ use core_pack_api::{
     Words,
 };
 
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 /// Default role bound by `themes.paint` and `themes.can_paint`.
 pub const DEFAULT_PAINT_BIND: &str = "image";

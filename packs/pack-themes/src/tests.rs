@@ -410,7 +410,7 @@ fn bind_prompt_and_draft_request_helpers_hold_their_shapes() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.2.0 e17c4d1d3407536ab7d189117bd143afacd6a9e5df88dd9b399b047228bed16d",
+        "0.3.0 e4c9250c97c9d97567338c3bdc0f5f57d88ec86aad35fac5d817a1b18b8edb40",
     );
 }
 
