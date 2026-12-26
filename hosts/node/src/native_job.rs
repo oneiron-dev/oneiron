@@ -1014,6 +1014,19 @@ pub fn unit_runs(scope: &LocalScope, key: Id) -> Result<bool, Error> {
     Ok(kept.is_some_and(|record| matches!(record.state, State::Intent | State::Running)))
 }
 
+/// The word that the unit of `key` ended with, as the unit's own journal keeps it: `exited`, `cutoff`, `stopped`,
+/// `barred` or `failed`. `None`: it keeps no end of it, or none that reads.
+pub fn unit_end_word(scope: &LocalScope, key: Id) -> Option<&'static str> {
+    let units = scope.state.join("units");
+    // The serving host makes the journal; a reader makes nothing where there is none.
+    if !units.is_dir() {
+        return None;
+    }
+    let units = host_job_unit::JobControl::open(&units).ok()?;
+    let end = units.end(key).ok().flatten()?;
+    Some(end.cause.word())
+}
+
 /// Where the wake of the armed win of `key` was won, when that is not the order's own place.
 pub(crate) fn won_at(state_dir: &Path, key: Id) -> Option<Place> {
     let _guard = lock_state();

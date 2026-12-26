@@ -656,6 +656,23 @@ impl Store {
         elapsed_ms: Option<u64>,
         turn: Option<&str>,
     ) -> Result<()> {
+        self.finish_beside(session, outcome, code, signal, elapsed_ms, turn, None)
+    }
+
+    /// The same, with one member `beside` the outcome that says more of it, as `reset_ms` does beside "refused": the
+    /// time since the last word beside "silent", and the unit's word beside "unit_ended". A reader that knows nothing of
+    /// it reads the end as before.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn finish_beside(
+        &mut self,
+        session: &str,
+        outcome: &str,
+        code: Option<i32>,
+        signal: Option<i32>,
+        elapsed_ms: Option<u64>,
+        turn: Option<&str>,
+        beside: Option<(&str, Value)>,
+    ) -> Result<()> {
         self.check()?;
         require(self.last()["session"] == session && !outcome.is_empty())?;
         require(outcome != "complete" || turn.is_some())?;
@@ -672,8 +689,11 @@ impl Store {
             _ => self.phase == Phase::Started && !(code.is_some() && signal.is_some()),
         })?;
         self.check_native_end(session, outcome, turn)?;
-        let end = json!({"kind":"end", "session":session, "outcome":outcome,
+        let mut end = json!({"kind":"end", "session":session, "outcome":outcome,
             "code":code, "signal":signal, "elapsed_ms":elapsed_ms, "turn":turn});
+        if let Some((member, said)) = beside {
+            end[member] = said;
+        }
         self.append(end, Phase::Ready)
     }
 

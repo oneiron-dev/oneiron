@@ -26,7 +26,7 @@ use std::io::{self, Read};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -303,6 +303,24 @@ pub(super) struct PermissionState {
     lease: Mutex<Lease>,
     changed: Condvar,
     host_stop: Option<Arc<AtomicBool>>,
+    /// What ended the permission, as it was first seen to end.
+    ended: OnceLock<Ended>,
+}
+
+/// What ended a turn's permission, as it was first seen to end: one cause of a closed list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ended {
+    /// A stop was heard: the wake or its profile is not what was won.
+    Heard,
+    /// The host's or the process's own stop.
+    HostStopped,
+    /// Nothing was heard for a whole lease: the last word that the wake stood was read at the door at `last_word`. A
+    /// house turn ends so; a native one holds instead ([`Standing::Held`]), and its permission never ends so.
+    Silent { last_word: Instant },
+    /// The profile's deadline.
+    Deadline,
+    /// The clock took it back: it could not keep what it heard.
+    Failed,
 }
 
 impl PermissionState {
@@ -321,24 +339,46 @@ impl PermissionState {
             }),
             changed: Condvar::new(),
             host_stop,
+            ended: OnceLock::new(),
         })
     }
 
+    /// Its standing at `now`. An end is kept as it is first seen: the host's or the process's stop, or the deadline; a
+    /// cancel says its own cause before it is made ([`PermissionState::ends`]), and one that said none is the clock's.
     fn standing_in(&self, lease: &Lease, now: Instant) -> Standing {
-        let stopped = STOP.load(Ordering::Acquire)
+        let host = STOP.load(Ordering::Acquire)
             || self
                 .host_stop
                 .as_ref()
-                .is_some_and(|flag| flag.load(Ordering::Acquire))
-            || lease.cancelled;
+                .is_some_and(|flag| flag.load(Ordering::Acquire));
+        let stopped = host || lease.cancelled;
         if stopped {
+            self.ends(if host {
+                Ended::HostStopped
+            } else {
+                Ended::Failed
+            });
             Standing::Revoked
         } else if now >= self.deadline_at {
+            self.ends(Ended::Deadline);
             Standing::Deadline
         } else if now < lease.expires {
             Standing::Live
         } else {
             Standing::Held
+        }
+    }
+
+    /// `ended` ends the permission, unless it was seen to end before.
+    fn ends(&self, ended: Ended) {
+        let _ = self.ended.set(ended);
+    }
+
+    /// What ended the permission, as it was first seen to end; `None` while it is live or held.
+    pub(super) fn ended(&self) -> Option<Ended> {
+        match self.standing() {
+            Standing::Live | Standing::Held => None,
+            Standing::Revoked | Standing::Deadline => self.ended.get().copied(),
         }
     }
 
@@ -474,6 +514,11 @@ impl Permission {
     pub fn wait_live(&self) -> bool {
         self.state.wait_live()
     }
+
+    /// What ended the permission, as the clock first saw it end; `None` while it is live or held.
+    pub fn ended(&self) -> Option<Ended> {
+        self.state.ended()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -495,14 +540,27 @@ pub struct Delivery {
     pub steps: Steps,
 }
 
+/// How a turn ended. One that did not end whole names one cause of a closed list, and its record names it the same.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Complete {
         turn: String,
     },
     Success,
+    /// A stop that was heard, and nothing else: the Owner's pause, or the wake or the profile not what was won.
     Stopped,
+    /// The profile's deadline.
     Deadline,
+    /// The host's or the process's own stop.
+    HostStopped,
+    /// The lease lapsed with nothing heard: the time since the last word read at the door.
+    Silent {
+        since_last_word_ms: u64,
+    },
+    /// The order's unit ended, with the unit's own word where it has one.
+    UnitEnded {
+        word: Option<String>,
+    },
     Failed {
         code: Option<i32>,
     },
@@ -1307,6 +1365,7 @@ impl NativeWatch<'_> {
                 Heard::Stands(at, w) => (at, w),
                 Heard::Nothing => continue,
                 Heard::Ended => {
+                    self.state.ends(Ended::Heard);
                     self.state.cancel();
                     return Ok(());
                 }
@@ -1317,6 +1376,7 @@ impl NativeWatch<'_> {
             if let Some(req) = w.request(self.p, true) {
                 let result = time().and_then(|now| self.store.lock().unwrap().admit(&req, now));
                 if let Err(e) = result {
+                    self.state.ends(Ended::Failed);
                     self.state.cancel();
                     return Err(e);
                 }
@@ -1373,6 +1433,31 @@ fn finish_native(
         Outcome::Success => store.finish(session, "success", Some(0), None, elapsed_ms, None),
         Outcome::Stopped => store.finish(session, "stopped", None, None, elapsed_ms, None),
         Outcome::Deadline => store.finish(session, "deadline", None, None, elapsed_ms, None),
+        Outcome::HostStopped => store.finish(session, "host_stopped", None, None, elapsed_ms, None),
+        Outcome::Silent { since_last_word_ms } => {
+            let beside = ("since_last_word_ms", json!(since_last_word_ms));
+            store.finish_beside(
+                session,
+                "silent",
+                None,
+                None,
+                elapsed_ms,
+                None,
+                Some(beside),
+            )
+        }
+        Outcome::UnitEnded { word } => {
+            let beside = ("word", json!(word));
+            store.finish_beside(
+                session,
+                "unit_ended",
+                None,
+                None,
+                elapsed_ms,
+                None,
+                Some(beside),
+            )
+        }
         Outcome::Failed { code } => store.finish(session, "failed", code, None, elapsed_ms, None),
         Outcome::Unknown => store.finish(session, "unknown", None, None, elapsed_ms, None),
     }
@@ -1737,6 +1822,7 @@ mod tests {
                 lease: Mutex::new(Lease { expires, cancelled }),
                 changed: Condvar::new(),
                 host_stop: Some(Arc::new(AtomicBool::new(stopped))),
+                ended: OnceLock::new(),
             };
             let permission = Permission {
                 state: Arc::new(state),
@@ -1870,5 +1956,98 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Each end that is not whole is kept with its own word, and with a member beside it where it says more: the time
+    /// since the last word of a lease that lapsed, and the word of an order's unit that ended. The next wake is taken
+    /// after each of them.
+    #[test]
+    fn each_end_that_is_not_whole_is_kept_with_its_own_word() {
+        let root = tempfile::tempdir().unwrap();
+        create_dir(&root.path().join("vault")).unwrap();
+        let mut store = Store::open_clock(root.path(), "vault", "world", "room").unwrap();
+        let ends = [
+            (Outcome::Stopped, "stopped", None),
+            (Outcome::Deadline, "deadline", None),
+            (Outcome::HostStopped, "host_stopped", None),
+            (
+                Outcome::Silent {
+                    since_last_word_ms: 10_250,
+                },
+                "silent",
+                Some(("since_last_word_ms", json!(10_250))),
+            ),
+            (
+                Outcome::UnitEnded {
+                    word: Some("exited".into()),
+                },
+                "unit_ended",
+                Some(("word", json!("exited"))),
+            ),
+            (
+                Outcome::UnitEnded { word: None },
+                "unit_ended",
+                Some(("word", Value::Null)),
+            ),
+            (Outcome::Failed { code: None }, "failed", None),
+        ];
+        for (takes, (outcome, word, beside)) in ends.into_iter().enumerate() {
+            let session = format!("turn-{takes}");
+            started(&mut store, &session, takes as u64);
+            finish_native(&mut store, &session, outcome, SECOND).unwrap();
+            let end = store.events().last().unwrap().clone();
+            assert_eq!(
+                (&end["session"], &end["outcome"]),
+                (&json!(session), &json!(word))
+            );
+            // Each member stands beside the one word that has it, and beside no other.
+            for member in ["since_last_word_ms", "word"] {
+                let said = beside.as_ref().filter(|(beside, _)| *beside == member);
+                assert_eq!(end.get(member), said.map(|(_, said)| said), "{end}");
+            }
+        }
+        started(&mut store, "next", 7);
+    }
+
+    /// A permission keeps what ended it first, as it was first seen to end, and that alone: the host's stop, a stop that
+    /// was heard, the clock's own cancel, or the deadline. What comes after does not take its place, and a hold is no
+    /// end.
+    #[test]
+    fn a_permission_keeps_what_ended_it_first() {
+        let now = Instant::now();
+        let (later, past) = (now + 60 * SECOND, now.checked_sub(SECOND).unwrap());
+        // Its lease lapsed with nothing heard: it holds, and that ends nothing. Then the host stops it in its hold.
+        let stop = Arc::new(AtomicBool::new(false));
+        let held = PermissionState::new(later, past, Some(stop.clone()));
+        assert_eq!((held.standing(), held.ended()), (Standing::Held, None));
+        stop.store(true, Ordering::Release);
+        assert_eq!(held.standing(), Standing::Revoked);
+        held.ends(Ended::Heard);
+        held.cancel();
+        assert_eq!(held.ended(), Some(Ended::HostStopped));
+
+        // A stop that was heard is said before the cancel that makes it an end; the host's stop after it takes nothing.
+        let stop = Arc::new(AtomicBool::new(false));
+        let heard = PermissionState::new(later, later, Some(stop.clone()));
+        heard.ends(Ended::Heard);
+        assert_eq!((heard.standing(), heard.ended()), (Standing::Live, None));
+        heard.cancel();
+        stop.store(true, Ordering::Release);
+        let seen = (heard.standing(), heard.ended());
+        assert_eq!(seen, (Standing::Revoked, Some(Ended::Heard)));
+
+        // A cancel that said no cause is the clock's own.
+        let cancelled = PermissionState::new(later, later, None);
+        cancelled.cancel();
+        assert_eq!(cancelled.ended(), Some(Ended::Failed));
+
+        // The deadline passed in a hold: that ended it, and a stop heard after that takes nothing.
+        let due = PermissionState::new(past, past, None);
+        let seen = (due.standing(), due.ended());
+        assert_eq!(seen, (Standing::Deadline, Some(Ended::Deadline)));
+        due.ends(Ended::Heard);
+        due.cancel();
+        let seen = (due.standing(), due.ended());
+        assert_eq!(seen, (Standing::Revoked, Some(Ended::Deadline)));
     }
 }

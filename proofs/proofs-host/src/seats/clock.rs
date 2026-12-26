@@ -255,12 +255,17 @@ impl Clock {
     }
 
     /// Ends the clock as a service manager does; it must end well.
-    pub fn stop(mut self) {
+    pub fn stop(self) {
+        assert!(self.terminated().success());
+    }
+
+    /// Ends the clock as a service manager does, and waits until it has: how it ended.
+    pub fn terminated(mut self) -> std::process::ExitStatus {
         let mut child = self.0.take().expect("the clock runs");
         let mut kill = std::process::Command::new("kill");
         let told = kill.args(["-TERM", &child.id().to_string()]).status();
         assert!(told.expect("kill").success());
-        assert!(child.wait().expect("the clock ends").success());
+        child.wait().expect("the clock ends")
     }
 }
 

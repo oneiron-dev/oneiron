@@ -11,7 +11,7 @@ use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 
 /// The door the program is told; dropping it ends the stand-in.
@@ -32,6 +32,32 @@ impl Drop for Between {
             let _ = listens.join();
         }
         let _ = std::fs::remove_file(&self.door);
+    }
+}
+
+/// A silence that a test holds over the answers of a stand-in: while it holds, a call that waits on it
+/// ([`Silence::waits`]) is not answered, and once it is let go each of them is.
+#[derive(Clone, Default)]
+pub struct Silence(Arc<(Mutex<bool>, Condvar)>);
+
+impl Silence {
+    /// From now on each call that waits on it waits.
+    pub fn holds(&self) {
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = true;
+    }
+
+    /// Each call that waits goes on, and none waits any more.
+    pub fn lets_go(&self) {
+        *self.0.0.lock().unwrap_or_else(PoisonError::into_inner) = false;
+        self.0.1.notify_all();
+    }
+
+    /// Waits for as long as it holds.
+    pub fn waits(&self) {
+        let (held, let_go) = &*self.0;
+        let held = held.lock().unwrap_or_else(PoisonError::into_inner);
+        let held = let_go.wait_while(held, |held| *held);
+        drop(held.unwrap_or_else(PoisonError::into_inner));
     }
 }
 

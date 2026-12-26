@@ -30,10 +30,12 @@ use crate::output_of;
 use crate::program::{
     Home, Seat, now_ms, program, read, said, tagged, text, wait_for, with, word, world,
 };
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::decls::schedule::Trigger;
 use forms_model_call::Part;
 use forms_model_slot::SlotRequest;
+use host_job_unit::Cause;
 use host_node::door;
 use host_node::native_job;
 use host_node::outside::local_scope::LocalScope;
@@ -118,6 +120,8 @@ pub struct NativeSeat {
     model: Model,
     /// The check of the task: a script of the shell that ends on `pears ok`.
     pub check: String,
+    /// The stand-in for this machine's service manager, which shows the order's unit.
+    unit: Arc<Unit>,
     host: Option<JoinHandle<ExitCode>>,
 }
 
@@ -349,16 +353,15 @@ impl NativeSeat {
         for seat in [&resident, &carrier] {
             record("cedar", seat, &room, &home.place);
         }
-        let limits = json!({"gap_s": 1, "per_hour": 16, "deadline_s": LONGEST});
-        let clocks = json!({ (text(&home.place["world"])): limits });
-        home.set("talk.wake.clock", tagged(&clocks));
+        holds_turns_to(&home, LONGEST);
         let stops = [ordered, go_on(&home)];
 
         home.put(&unit_files());
         private(&home.file("home"));
         protected(&home.file("scope.json"), &json!(scope).to_string());
         home.stop();
-        let host = Some(served(&home, serves, making.reach));
+        let unit = Arc::new(Unit::default());
+        let host = Some(served(&home, serves, making.reach, unit.clone()));
         let mut seat = NativeSeat {
             home,
             resident,
@@ -370,6 +373,7 @@ impl NativeSeat {
             stops,
             model,
             check: CHECK.into(),
+            unit,
             host,
         };
         let asks = json!({ (text(&credit)): making.asks });
@@ -383,6 +387,12 @@ impl NativeSeat {
             seat.home.grant_of(&seat.resident, &making.ordered, asks)
         });
         seat
+    }
+
+    /// The Owner holds each turn of the resident's to `deadline_s` seconds from now on; its order and unit take as long as
+    /// before.
+    pub fn holds_turns_to(&self, deadline_s: u64) {
+        holds_turns_to(&self.home, deadline_s);
     }
 
     /// What `act` does in the world of the lead that orders.
@@ -434,6 +444,7 @@ impl NativeSeat {
         Turn {
             clock,
             folder: self.scope.scratch.join(key.to_hex()),
+            key,
             seat: self,
             work,
             asks: 0,
@@ -543,8 +554,9 @@ pub struct Turn {
     clock: Clock,
     pub seat: NativeSeat,
     work: Work,
-    /// The folder of the order's unit.
+    /// The folder of the order's unit, and the attempt it runs.
     folder: PathBuf,
+    key: Id,
     asks: usize,
 }
 
@@ -614,6 +626,39 @@ impl Turn {
             })
     }
 
+    /// The Owner stops the order: a word on the wakes of the world of its lead, after the one it was approved under.
+    pub fn is_stopped_by_the_owner(&mut self) {
+        self.seat.ordering(|seat| {
+            seat.home
+                .note("observation", "paused", "paused", &["wake-pause"])
+        });
+    }
+
+    /// The order's unit ends as one whose entry exited does: the word it keeps of its end is `exited`.
+    pub fn unit_exits(&self) {
+        self.seat.unit.end(self.key, Cause::Exited, Some(0), 1);
+    }
+
+    /// Waits until the clock's journal keeps the end of the turn: that end.
+    pub fn kept_end(&mut self) -> Value {
+        let home = &self.seat.home;
+        let what = "the turn's end in the clock's journal";
+        self.clock
+            .until_within(Duration::from_secs(LONGEST), what, || end_kept(home))
+    }
+
+    /// The host of the clock is stopped as a service manager stops it, and it ended: the line it said of the turn's end,
+    /// and the end its journal keeps.
+    pub fn host_stops(self) -> (String, Value) {
+        let Turn { clock, seat, .. } = self;
+        let _ = clock.terminated();
+        let said = fs::read_to_string(seat.home.file("clock.log")).expect("what the clock says");
+        let line = said.lines().find(|line| line.contains("did not end whole"));
+        let line = line.expect("the line of a turn that did not end whole");
+        let end = end_kept(&seat.home).expect("the turn's end in the clock's journal");
+        (line.to_owned(), end)
+    }
+
     /// Waits until the turn handed its product over, which it does once it ended whole.
     pub fn ends(mut self) -> Ended {
         let product = self.folder.join("handed");
@@ -636,6 +681,13 @@ impl Turn {
             product: serde_json::from_slice(&product).expect("a product is JSON"),
         }
     }
+}
+
+/// The end that the clock's journal keeps of the first turn it started, once it keeps one.
+fn end_kept(home: &Home) -> Option<Value> {
+    let start = home.clock_events("start").into_iter().next()?;
+    let mut ends = home.clock_events("end").into_iter();
+    ends.find(|end| end["session"] == start["session"])
 }
 
 fn said_last(turn: &Value) -> String {
@@ -714,6 +766,14 @@ fn this_machine(home: &Home) -> Value {
     })
 }
 
+/// The Owner holds each turn of a lead of the home's world to `deadline_s` seconds, and lets it be woken once a second
+/// and sixteen times an hour.
+fn holds_turns_to(home: &Home, deadline_s: u64) {
+    let limits = json!({"gap_s": 1, "per_hour": 16, "deadline_s": deadline_s});
+    let clocks = json!({ (text(&home.place["world"])): limits });
+    home.set("talk.wake.clock", tagged(&clocks));
+}
+
 /// The Owner lets the wakes of the home's world go on: the place, and the note that says so.
 fn go_on(home: &Home) -> Value {
     let word = home.note("observation", "resumed", "resumed", &["wake-pause"]);
@@ -753,8 +813,14 @@ fn says_into(file: &Path) {
     assert_eq!(unsafe { dup2(file.as_raw_fd(), 2) }, 2);
 }
 
-/// `serves` on the home's vault behind its two doors, with its local scope, led to each name of `reach`.
-fn served(home: &Home, serves: Serves, reach: &[(&str, &Service)]) -> JoinHandle<ExitCode> {
+/// `serves` on the home's vault behind its two doors, with its local scope, led to each name of `reach`, its units shown
+/// by `unit`.
+fn served(
+    home: &Home,
+    serves: Serves,
+    reach: &[(&str, &Service)],
+    unit: Arc<Unit>,
+) -> JoinHandle<ExitCode> {
     says_into(&home.file("host.log"));
     let plain = |path: PathBuf| path.to_str().expect("a plain path").to_owned();
     let vault = [home.machine.data(), home.machine.keys()].map(plain);
@@ -764,7 +830,7 @@ fn served(home: &Home, serves: Serves, reach: &[(&str, &Service)]) -> JoinHandle
         flags.extend(["--reach".into(), format!("{name}={}", stand_in.address())]);
     }
     let units = Units {
-        backend: Arc::new(Unit::default()),
+        backend: unit,
         sandbox: program(),
     };
     // The stack of a program's own first thread.

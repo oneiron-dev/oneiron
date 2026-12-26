@@ -70,7 +70,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
@@ -1175,6 +1175,8 @@ impl Profile {
             expires: Mutex::new(None),
             cancelled: AtomicBool::new(false),
         };
+        // What stopped the turn, as the guard first saw it.
+        let ended = OnceLock::new();
         let mut released: Option<(Instant, mpsc::Sender<()>)> = None;
         let mut failure = None;
         let outcome = thread::scope(|scope| {
@@ -1205,7 +1207,14 @@ impl Profile {
                 released = Some((start, sooner));
                 Some(start)
             };
-            let result = guard::supervise(spec, slot, &mut permit, &|| watch.stop());
+            let stop = || {
+                let ending = watch.ending();
+                if let Some(why) = ending {
+                    let _ = ended.set(why);
+                }
+                ending.is_some()
+            };
+            let result = guard::supervise(spec, slot, &mut permit, &stop);
             drop(send);
             worker.join().unwrap()?;
             result
@@ -1233,11 +1242,12 @@ impl Profile {
         // The guard and its watcher have joined. Validate the journal before
         // sending, then publish the session end only after the exit sweep.
         store.check()?;
+        let ended = ended.get().copied();
         if boxed {
-            return boxed_turn::finish(self, store, c, &req.session, outcome);
+            return boxed_turn::finish(self, store, c, &req.session, outcome, ended);
         }
         let swept = handoff::after_turn(self, store, c);
-        finish(store, &req.session, outcome)?;
+        finish(store, &req.session, outcome, ended)?;
         swept
     }
 }
@@ -1350,13 +1360,22 @@ impl Watch<'_> {
     }
 
     fn stop(&self) -> bool {
-        stopping()
-            || self.cancelled.load(Ordering::Acquire)
-            || self
-                .expires
-                .lock()
-                .unwrap()
-                .is_some_and(|end| Instant::now() >= end)
+        self.ending().is_some()
+    }
+
+    /// What stops the turn now, where anything does: a stop that was heard first, then the host's or the process's own
+    /// stop, then a lease that lapsed with nothing heard. Only a stop that was heard is a cancel here.
+    fn ending(&self) -> Option<native::Ended> {
+        if self.cancelled.load(Ordering::Acquire) {
+            return Some(native::Ended::Heard);
+        }
+        if stopping() {
+            return Some(native::Ended::HostStopped);
+        }
+        let end = (*self.expires.lock().unwrap()).filter(|&end| Instant::now() >= end)?;
+        // A lease runs one lease from the word that the wake stood.
+        let last_word = end.checked_sub(LEASE).unwrap_or(end);
+        Some(native::Ended::Silent { last_word })
     }
 
     /// Whether the wake still stands now that the harness of the turn begun at `start` is ready: a pause that came
@@ -1385,7 +1404,12 @@ impl Watch<'_> {
             let (stood, w) = match asked.heard(self.c) {
                 Heard::Stands(stood, w) => (stood, w),
                 Heard::Nothing => continue,
-                Heard::Ended => break,
+                // The one end that the watch says by itself: the host's stop and a lease that ran out stand by their
+                // own, and the turn's end is nobody's stop.
+                Heard::Ended => {
+                    self.cancelled.store(true, Ordering::Release);
+                    return Ok(());
+                }
             };
             if !self.renew(stood) {
                 break;
@@ -1398,24 +1422,29 @@ impl Watch<'_> {
                 }
             }
         }
-        self.cancelled.store(true, Ordering::Release);
         Ok(())
     }
 }
 
-fn finish(store: &mut Store, session: &str, o: guard::Outcome) -> io::Result<()> {
+/// The end of a turn of a house, which `ended` stopped where the watch saw it stop.
+fn finish(
+    store: &mut Store,
+    session: &str,
+    o: guard::Outcome,
+    ended: Option<native::Ended>,
+) -> io::Result<()> {
     if o.cause == Cause::Denied && o.status.is_none() {
         return store.close(session, "stopped-before-run", None, None, None);
     }
     let report = serde_json::from_slice::<turn::Outcome>(&o.report).ok();
     let clean = o.status.is_some_and(|s| s.success()) && !o.killed;
-    let outcome = match o.cause {
-        Cause::Stopped | Cause::Denied => "stopped",
-        Cause::Deadline => "deadline",
+    let (outcome, beside) = match o.cause {
+        Cause::Stopped | Cause::Denied => stopped_by(ended),
+        Cause::Deadline => ("deadline", None),
         Cause::Exited if clean && report.as_ref().is_some_and(turn::Outcome::succeeded) => {
-            "complete"
+            ("complete", None)
         }
-        Cause::Exited => "failed",
+        Cause::Exited => ("failed", None),
     };
     let (code, signal, turn) = match report {
         Some(t) => (t.code, t.signal, t.kept_turn),
@@ -1425,14 +1454,28 @@ fn finish(store: &mut Store, session: &str, o: guard::Outcome) -> io::Result<()>
             None,
         ),
     };
-    store.finish(
+    store.finish_beside(
         session,
         outcome,
         code,
         signal,
         Some(o.elapsed.as_millis() as u64),
         turn.as_deref(),
+        beside,
     )
+}
+
+/// The word of a house's turn that its watch stopped, and what is said beside it: a stop that was heard, or one the
+/// watch did not see, is "stopped"; the host's stop and a lease that lapsed with nothing heard say themselves.
+fn stopped_by(ended: Option<native::Ended>) -> (&'static str, Option<(&'static str, Value)>) {
+    match ended {
+        Some(native::Ended::HostStopped) => ("host_stopped", None),
+        Some(native::Ended::Silent { last_word }) => {
+            let since = u64::try_from(last_word.elapsed().as_millis()).unwrap_or(u64::MAX);
+            ("silent", Some(("since_last_word_ms", json!(since))))
+        }
+        _ => ("stopped", None),
+    }
 }
 
 const RUNNER: &str = "ONEIRON_CLOCK_GATE";
@@ -1901,6 +1944,42 @@ mod hold_defect_tests {
         assert_eq!(*watch.expires.lock().unwrap(), Some(expiry));
     }
 
+    /// A house's watch says what stops its turn: a stop that was heard before the host's own stop, and that before a
+    /// lease that lapsed with nothing heard, which counts from the word that the lease was given on. The turn's end says
+    /// the same, and "stopped" for a stop that was heard or that the watch did not see.
+    #[test]
+    fn a_house_turn_that_was_stopped_ends_with_what_stopped_it() {
+        let seat = Seat::new("nothing due");
+        let (mut store, clock) = (seat.store(), control(false));
+        let word = Instant::now().checked_sub(LEASE + SECOND).unwrap();
+        let watch = Watch {
+            p: &seat.profile,
+            c: &clock,
+            store: Mutex::new(&mut store),
+            expires: Mutex::new(Some(word + LEASE)),
+            cancelled: AtomicBool::new(false),
+        };
+        let silent = native::Ended::Silent { last_word: word };
+        assert_eq!(watch.ending(), Some(silent));
+        assert!(watch.stop());
+        watch.cancelled.store(true, Ordering::Release);
+        assert_eq!(watch.ending(), Some(native::Ended::Heard));
+        let (said, beside) = stopped_by(Some(silent));
+        let since = beside.as_ref().map(|(member, ms)| (*member, ms.as_u64()));
+        assert_eq!(said, "silent");
+        assert!(
+            since
+                .is_some_and(|(member, ms)| member == "since_last_word_ms"
+                    && ms.is_some_and(|ms| ms >= 11_000)),
+            "{since:?}"
+        );
+        let host = stopped_by(Some(native::Ended::HostStopped));
+        assert_eq!(host, ("host_stopped", None));
+        for heard in [Some(native::Ended::Heard), None] {
+            assert_eq!(stopped_by(heard), ("stopped", None));
+        }
+    }
+
     /// A house hears one of three things of the wake that it won. A refusal is an answer and ends it, but for the one
     /// of a host that does not know the challenge: that host came anew, and has said nothing of the wake.
     #[test]
@@ -2175,7 +2254,7 @@ mod hold_defect_tests {
             killed: false,
             report: Vec::new(),
         };
-        finish(&mut store, &ran.session, outcome).unwrap();
+        finish(&mut store, &ran.session, outcome, None).unwrap();
         let end = store.events().last().unwrap();
         assert_eq!(
             (&end["outcome"], &end["elapsed_ms"]),

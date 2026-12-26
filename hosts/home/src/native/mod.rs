@@ -38,8 +38,8 @@ use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::scope::{Moment, Place};
 use host_native_tools::{NativeToolRunner, ToolAction, ToolOutcome};
 use host_node::clock::native::{
-    Delivery, NativeBinding, NativeHost, NativeOrder, NativeStep, Outcome, Permission, Stage,
-    Standing,
+    Delivery, Ended, NativeBinding, NativeHost, NativeOrder, NativeStep, Outcome, Permission,
+    Stage, Standing,
 };
 use host_node::detached::{Completion, Selection};
 use host_node::door::OwnKey;
@@ -507,10 +507,14 @@ impl Drop for Win {
 
 /// Why a turn did not end whole.
 enum Stop {
-    /// The permission ended: a stop, a deadline, or the clock's own end.
+    /// The permission ended: the clock keeps what ended it ([`Permission::ended`]).
     Permission,
     /// The Owner's word that the lead's wakes went on by is not the last one any more.
     Word,
+    /// The order was stopped: the last word on the wakes of one of its places is not the one it was approved under.
+    Ordered,
+    /// The order's unit ended, with its own word where it has one.
+    Unit(Option<String>),
     Failed(String),
 }
 
@@ -528,7 +532,6 @@ impl From<&str> for Stop {
 
 /// The clock's delivery of one won wake.
 fn deliver(delivery: Delivery) -> Outcome {
-    let permission = delivery.permission.clone();
     let turned = match &delivery.binding.lead {
         Some(leave) => lead::turn(&delivery, leave),
         None => turn(&delivery),
@@ -536,28 +539,75 @@ fn deliver(delivery: Delivery) -> Outcome {
     match turned {
         Ok(turn) => Outcome::Complete { turn },
         Err(stop) => {
-            let worded = matches!(stop, Stop::Word);
-            let why = match stop {
-                Stop::Permission => "the permission ended".to_string(),
-                Stop::Word => "the lead's wakes were stopped".to_string(),
-                Stop::Failed(why) => why,
-            };
+            let (outcome, why) = ended_by(stop, &delivery);
             eprintln!("native: the turn did not end whole: {why}");
             // Whatever ended the turn, nobody can say what its open step came to: no other end would be true of it.
             if delivery.steps.unsettled() {
                 return Outcome::Unknown;
             }
-            let builder = Builder::of(&delivery.binding);
-            let stopped =
-                || worded || builder.is_ok_and(|builder| builder.unstopped() == Some(false));
-            if permission.revoked() || stopped() {
-                Outcome::Stopped
-            } else if permission.standing() == Standing::Deadline {
-                Outcome::Deadline
-            } else {
-                Outcome::Failed { code: None }
-            }
+            outcome
         }
+    }
+}
+
+/// What the order heard when it was stopped.
+const ORDER_STOPPED: &str = "the order was stopped";
+
+/// What ended a turn that did not end whole, by `stop`: its end, and the words that the line of it says. A stop that the
+/// turn heard while its permission lived or held and the end of its unit come first. Else what ended the permission, as
+/// the clock first saw it end: a stop that was heard, the host's stop or the clock's own; then a stop of the order heard
+/// now, then the deadline, then the failure. A hold ends nothing, so a permission that only holds names no end. A failure
+/// that one of those explains is said beside it.
+fn ended_by(stop: Stop, delivery: &Delivery) -> (Outcome, String) {
+    let heard = |what: &str| (Outcome::Stopped, format!("a stop was heard: {what}"));
+    let failed = match stop {
+        Stop::Word => return heard("the lead's wakes were stopped"),
+        Stop::Ordered => return heard(ORDER_STOPPED),
+        Stop::Unit(word) => {
+            let said = match &word {
+                Some(word) => format!("the order's unit ended: {word}"),
+                None => "the order's unit ended".to_string(),
+            };
+            return (Outcome::UnitEnded { word }, said);
+        }
+        Stop::Permission => None,
+        Stop::Failed(why) => Some(why),
+    };
+    let stopped_now = || {
+        let builder = Builder::of(&delivery.binding);
+        builder.is_ok_and(|builder| builder.unstopped() == Some(false))
+    };
+    let ended = match delivery.permission.ended() {
+        Some(Ended::Heard) => Some(heard("the wake or its profile is not what was won")),
+        Some(Ended::HostStopped) => Some((Outcome::HostStopped, "the host stopped".to_string())),
+        Some(Ended::Silent { last_word }) => {
+            let since_last_word_ms =
+                u64::try_from(last_word.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let said = format!("the door was silent for {since_last_word_ms} ms");
+            Some((Outcome::Silent { since_last_word_ms }, said))
+        }
+        Some(Ended::Failed) => Some((
+            Outcome::Failed { code: None },
+            "the clock could not keep what it heard".to_string(),
+        )),
+        // A stop of the order that is heard now is said before the deadline, as a stop always was.
+        _ if stopped_now() => Some(heard(ORDER_STOPPED)),
+        Some(Ended::Deadline) => Some((Outcome::Deadline, "the deadline passed".to_string())),
+        None => None,
+    };
+    match (ended, failed) {
+        (Some(ended), failed) => {
+            if let Some(why) = failed {
+                eprintln!("native: {why}");
+            }
+            ended
+        }
+        (None, Some(why)) => (Outcome::Failed { code: None }, why),
+        // A turn says that its permission ended only once it saw it end, and what it saw is kept above.
+        (None, None) => (
+            Outcome::Failed { code: None },
+            "the permission ended, and no cause of it was kept".to_string(),
+        ),
     }
 }
 
@@ -832,6 +882,21 @@ impl Open<'_> {
         native_job::unit_runs(self.scope, self.bound.key)
     }
 
+    /// Why the order runs no more, while the permission lives or holds: a stop of the order that is heard comes first,
+    /// then the end of its unit, with the unit's own word.
+    fn halted(&self) -> Stop {
+        if self.builder.unstopped() == Some(false) {
+            return Stop::Ordered;
+        }
+        match self.unit_runs() {
+            Ok(false) => {
+                let word = native_job::unit_end_word(self.scope, self.bound.key);
+                Stop::Unit(word.map(str::to_owned))
+            }
+            _ => "the order runs no more".into(),
+        }
+    }
+
     /// The order, both its stops, person, definition, task, try, brief, route and both principals' leave, read again
     /// before an effect. Holds while the lease lapsed and proves afresh once live again.
     fn proved(&self) -> Result<(), Stop> {
@@ -839,7 +904,7 @@ impl Open<'_> {
             self.wait_live()?;
             if !matches!(self.unit_runs(), Ok(true)) {
                 self.not_ended()?;
-                return Err("the order runs no more".into());
+                return Err(self.halted());
             }
             let (resident, _) = match self.builder.prove(self.claimed) {
                 Ok(proved) => proved,
@@ -966,7 +1031,8 @@ impl Open<'_> {
             Asked::Answered(delivered) => delivered,
             Asked::Stopped(hold) => {
                 self.journal.held(&kept, &hold);
-                return Err(Stop::Permission);
+                self.not_ended()?;
+                return Err(self.halted());
             }
             Asked::Failed(why) => {
                 self.journal.held(&kept, "no answer");

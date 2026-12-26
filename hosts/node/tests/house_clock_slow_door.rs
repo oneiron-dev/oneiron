@@ -136,8 +136,10 @@ fn a_silent_door_stops_the_turn_at_the_end_of_its_lease() {
     let end = h.taken_end(1);
     assert_eq!(
         (&end["outcome"], &end["turn"]),
-        (&json!("stopped"), &Value::Null)
+        (&json!("silent"), &Value::Null)
     );
+    let since = end["since_last_word_ms"].as_u64();
+    assert!(since.is_some_and(|since| since >= LEASE), "{end}");
     clock.stop("-TERM");
     assert_eq!((h.events("start").len(), h.trace("start").len()), (1, 1));
 }

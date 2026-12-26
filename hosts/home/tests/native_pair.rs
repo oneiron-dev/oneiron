@@ -1682,10 +1682,11 @@ impl Lab {
             .collect()
     }
 
-    /// Whether the clock of `place` stopped a turn by itself, by its own journal.
+    /// Whether the clock of `place` stopped a turn by itself, by its own journal: before it ran, or once it heard nothing
+    /// for a lease.
     fn stopped(&self, place: Place) -> bool {
         self.journal(place).iter().any(|event| {
-            let stopped = |outcome: &str| outcome.starts_with("stopped");
+            let stopped = |outcome: &str| outcome.starts_with("stopped") || outcome == "silent";
             event["kind"] == "end" && event["outcome"].as_str().is_some_and(stopped)
         })
     }

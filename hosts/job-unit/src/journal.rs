@@ -222,22 +222,12 @@ fn end_text(end: &End) -> String {
     put(&mut text, "unit", &hex::encode(end.unit.as_bytes()));
     put(&mut text, "start", &end.start.0.to_string());
     put(&mut text, "empty", &end.empty.0.to_string());
-    put(&mut text, "cause", cause_word(end.cause));
+    put(&mut text, "cause", end.cause.word());
     if let Some(exit) = end.exit {
         put(&mut text, "exit", &exit.to_string());
     }
     put(&mut text, "release", &end.release.to_hex());
     text
-}
-
-fn cause_word(cause: Cause) -> &'static str {
-    match cause {
-        Cause::Exited => "exited",
-        Cause::Cutoff => "cutoff",
-        Cause::Stopped => "stopped",
-        Cause::Barred => "barred",
-        Cause::Failed => "failed",
-    }
 }
 
 fn cause_of(word: &str) -> Result<Cause, Error> {

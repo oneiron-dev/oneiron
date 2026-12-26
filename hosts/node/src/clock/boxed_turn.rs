@@ -190,6 +190,7 @@ pub(super) fn finish(
     c: &Control,
     session: &str,
     o: guard::Outcome,
+    ended: Option<super::native::Ended>,
 ) -> ClockResult<()> {
     if o.cause == Cause::Denied && o.status.is_none() {
         store.close(session, "stopped-before-run", None, None, None)?;
@@ -202,16 +203,16 @@ pub(super) fn finish(
         Some(r) => (r.code, r.signal, r.end),
         None => (None, None, End::Unknown),
     };
-    let word = match (o.cause, &end) {
-        (Cause::Stopped | Cause::Denied, _) => "stopped",
-        (Cause::Deadline, _) => "deadline",
+    let (word, beside) = match (o.cause, &end) {
+        (Cause::Stopped | Cause::Denied, _) => super::stopped_by(ended),
+        (Cause::Deadline, _) => ("deadline", None),
         (Cause::Exited, End::Refused { reset_ms }) => {
             store.refuse(session, code, elapsed_ms, *reset_ms)?;
             return Ok(());
         }
-        (Cause::Exited, End::Complete { .. }) => "complete",
-        (Cause::Exited, End::Unavailable) => "unavailable",
-        (Cause::Exited, End::Unknown) => "unknown",
+        (Cause::Exited, End::Complete { .. }) => ("complete", None),
+        (Cause::Exited, End::Unavailable) => ("unavailable", None),
+        (Cause::Exited, End::Unknown) => ("unknown", None),
     };
     let answered = word == "complete";
     let swept = if answered {
@@ -223,7 +224,7 @@ pub(super) fn finish(
         End::Complete { turn } => Some(turn.as_str()),
         _ => None,
     };
-    store.finish(session, word, code, signal, Some(elapsed_ms), turn)?;
+    store.finish_beside(session, word, code, signal, Some(elapsed_ms), turn, beside)?;
     swept
 }
 

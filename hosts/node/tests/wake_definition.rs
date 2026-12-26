@@ -363,7 +363,7 @@ impl Wakes {
         while attempt.last().unwrap()["outcome"] != "complete" {
             let took = now_ms() - attempt[0]["wall_ms"].as_u64().unwrap();
             let outcome = text(&attempt.last().unwrap()["outcome"]);
-            let let_go = matches!(outcome, "stopped-before-run" | "stopped") && took >= LEASE;
+            let let_go = matches!(outcome, "stopped-before-run" | "silent") && took >= LEASE;
             assert!(let_go && self.let_go.len() < 20, "{took} ms: {attempt:?}");
             self.let_go.push(attempt[0]["session"].clone());
             again(&self.h);

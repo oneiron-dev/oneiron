@@ -104,6 +104,19 @@ pub enum Cause {
     Failed,
 }
 
+impl Cause {
+    /// The word the journal keeps this cause by, which is the unit's own word for its end.
+    pub fn word(self) -> &'static str {
+        match self {
+            Cause::Exited => "exited",
+            Cause::Cutoff => "cutoff",
+            Cause::Stopped => "stopped",
+            Cause::Barred => "barred",
+            Cause::Failed => "failed",
+        }
+    }
+}
+
 /// The one end of a job: its unit empty, since when and why, and the host's release evidence id.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct End {
