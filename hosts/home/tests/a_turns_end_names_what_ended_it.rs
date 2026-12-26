@@ -3,8 +3,9 @@
 //! beside it where it says more. A house's turn has no such line, and its end alone says it. Each test owns what ends
 //! its turn, and nothing else can end it first: the door kept silent past the lease, which ends a house's turn (a
 //! native one holds in that silence, and ends by a word, a stop or its deadline), a stop of the order that the turn
-//! hears, the deadline, the end of the order's unit, and the host's own stop. The model is asked once and never
-//! answers, and no test waits for anything but the end it caused.
+//! hears, the deadline, the end of the order's unit (while the model is asked, and while a tool step is at work), and
+//! the host's own stop. The model answers only where a step has to come of it, and no test waits for anything but the
+//! end it caused.
 #![cfg(target_os = "linux")]
 
 #[path = "../src/inference.rs"]
@@ -25,6 +26,9 @@ use std::process::ExitCode;
 
 /// The verb of the clock's question whether the wake it won stands.
 const WAKE: &str = "talk.wake.read";
+
+/// The verb of every call that a tool step makes.
+const STEP: &str = "codemode.execute";
 
 /// How long the clock's permission outlives the last word that the wake stands, in milliseconds.
 const LEASE_MS: u64 = 10_000;
@@ -122,6 +126,45 @@ fn the_units_end_ends_with_its_own_word() {
     let mut turn = seat.begins();
     turn.asked();
     turn.unit_exits();
+    let said = turn.did_not_end_whole();
+    assert_eq!(said, format!("{LINE}the order's unit ended: exited"));
+    let end = turn.kept_end();
+    let kept = (&end["outcome"], &end["word"]);
+    assert_eq!(kept, (&json!("unit_ended"), &json!("exited")), "{end}");
+}
+
+/// The order's unit ends while a tool step is at work: what the step reads first is held at the door until the unit is
+/// over, so that the change it makes next is refused. The line and the end are those of a unit that ends while the
+/// model is asked. Before, the line said that the permission ended, and the end was "failed".
+#[test]
+fn the_units_end_during_a_tool_step_ends_with_unit_ended() {
+    let seat = NativeSeat::open(serves, "", "", &[]);
+    let silence = Silence::default();
+    let between = Between::new(&seat.home.seats, {
+        let silence = silence.clone();
+        move |call| {
+            if call["verb"] == STEP {
+                silence.waits();
+            }
+            None
+        }
+    });
+    let calls = || {
+        let asked = between.asked();
+        let steps = asked.iter().filter(|call| call["params"]["verb"] == STEP);
+        steps.count()
+    };
+    let mut turn = seat.begins_at(&between.door);
+    turn.asked();
+    turn.says(&json!({"op": "claim"}).to_string());
+    turn.asked();
+    let before = calls();
+    silence.holds();
+    turn.says(&json!({"op": "plan", "text": "Change the one word."}).to_string());
+    wait_for("the step's read", || (calls() > before).then_some(()));
+    turn.unit_exits();
+    turn.unit_is_over();
+    silence.lets_go();
     let said = turn.did_not_end_whole();
     assert_eq!(said, format!("{LINE}the order's unit ended: exited"));
     let end = turn.kept_end();

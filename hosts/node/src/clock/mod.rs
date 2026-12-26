@@ -1175,7 +1175,7 @@ impl Profile {
             expires: Mutex::new(None),
             cancelled: AtomicBool::new(false),
         };
-        // What stopped the turn, as the guard first saw it.
+        // What stopped the turn, as it was first seen: by the guard, or by the wait before its harness may run.
         let ended = OnceLock::new();
         let mut released: Option<(Instant, mpsc::Sender<()>)> = None;
         let mut failure = None;
@@ -1185,7 +1185,13 @@ impl Profile {
             let mut permit = |stage| {
                 if stage == Stage::Exec {
                     let (start, sooner) = released.as_ref()?;
-                    return watch.stands_now(sooner, *start).then_some(*start);
+                    if watch.stands_now(sooner, *start) {
+                        return Some(*start);
+                    }
+                    // The wait ends with the permission or at the turn's deadline, and by nothing else: the refusal
+                    // keeps which it was, so that only a stop that was heard reads as one.
+                    let _ = ended.set(watch.ending().unwrap_or(native::Ended::Deadline));
+                    return None;
                 }
                 let asked = Asked::of(self).ok()?;
                 let mut stood = asked.stands(c, RELEASE_WAIT)?;
@@ -1226,6 +1232,8 @@ impl Profile {
         if let Some(err) = failure {
             return Err(err.into());
         }
+        // Where nobody kept what stopped the turn, it is what the watch says now.
+        let ended = ended.get().copied().or_else(|| watch.ending());
         let store = watch.store.into_inner().unwrap();
         if released.is_none() {
             store.close(&req.session, "stopped-before-run", None, None, None)?;
@@ -1242,7 +1250,6 @@ impl Profile {
         // The guard and its watcher have joined. Validate the journal before
         // sending, then publish the session end only after the exit sweep.
         store.check()?;
-        let ended = ended.get().copied();
         if boxed {
             return boxed_turn::finish(self, store, c, &req.session, outcome, ended);
         }
@@ -1466,7 +1473,8 @@ fn finish(
 }
 
 /// The word of a house's turn that its watch stopped, and what is said beside it: a stop that was heard, or one the
-/// watch did not see, is "stopped"; the host's stop and a lease that lapsed with nothing heard say themselves.
+/// watch did not see, is "stopped"; the host's stop, a lease that lapsed with nothing heard and the turn's deadline say
+/// themselves.
 fn stopped_by(ended: Option<native::Ended>) -> (&'static str, Option<(&'static str, Value)>) {
     match ended {
         Some(native::Ended::HostStopped) => ("host_stopped", None),
@@ -1474,6 +1482,7 @@ fn stopped_by(ended: Option<native::Ended>) -> (&'static str, Option<(&'static s
             let since = u64::try_from(last_word.elapsed().as_millis()).unwrap_or(u64::MAX);
             ("silent", Some(("since_last_word_ms", json!(since))))
         }
+        Some(native::Ended::Deadline) => ("deadline", None),
         _ => ("stopped", None),
     }
 }
@@ -1736,6 +1745,7 @@ mod hold_defect_tests {
     use super::entry_tests::write_private;
     use super::*;
     use crate::test_door::TestDoor;
+    use proofs_host::program::wait_for;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
     use std::sync::Arc;
@@ -1748,6 +1758,7 @@ mod hold_defect_tests {
 
     /// A seat as the installer leaves it: the lead's and the carrier's keys with their records, the lead's folder, a
     /// program that leaves a file when it runs, and a door whose wake says `line`, or that refuses by the word in it.
+    /// Once its folder holds a file `silent`, the door says nothing more of the wake.
     pub(super) struct Seat {
         dir: tempfile::TempDir,
         pub(super) profile_path: PathBuf,
@@ -1815,8 +1826,11 @@ mod hold_defect_tests {
             let profile_path = at("profile.json");
             write_private(&profile_path, &profile.to_string(), 0o600);
             let line = Arc::new(Mutex::new(line.to_owned()));
-            let says = line.clone();
+            let (says, silent) = (line.clone(), at("silent"));
             let door = TestDoor::open(&at("door"), move |verb, call| {
+                if verb == READ && silent.exists() {
+                    return None;
+                }
                 let name = call["call"].as_str().unwrap_or_default();
                 let receipt = json!({"id": test_id(7), "actor": {"kind": "Person", "id": carrier}, "verb": verb, "place": place, "call": CallId::of(&[name.as_bytes()]).id()});
                 let line = says.lock().unwrap().clone();
@@ -1867,6 +1881,55 @@ mod hold_defect_tests {
     }
 
     const DUE: &str = "due now: check the ledger";
+
+    /// A runner that stands in the lead's folder of a [`Seat`]: it silences the door, asks the gate once whether its
+    /// harness may run, and runs it where the gate lets it.
+    const ASKS_TO_RUN: &str = r#"#!/bin/sh
+: > ../silent
+printf 1 >&3 && : > ../asked
+read -r may <&3
+[ -z "$may" ] || : > ../ran
+"#;
+
+    /// The end of a turn of `deadline_s` that ended in the wait before its harness may run: the door says nothing of
+    /// the wake from the release on, and `meanwhile` is done once the harness asked. The harness never runs.
+    fn ended_before_its_harness(deadline_s: u64, meanwhile: impl FnOnce() + Send) -> Value {
+        let seat = Seat::new("on a turn in the room: holding");
+        let [program, asked, ran] =
+            ["program", "asked", "ran"].map(|name| seat.dir.path().join(name));
+        write_private(&program, ASKS_TO_RUN, 0o700);
+        let mut store = seat.store();
+        let request = wake(DUE).request(&seat.profile, false).unwrap();
+        assert_eq!(
+            store.admit(&request, time().unwrap()).unwrap(),
+            Decision::Admit
+        );
+        store
+            .won(&request.session, 1, &test_id(9).to_hex(), "check")
+            .unwrap();
+        let clock = Control {
+            deadline_s,
+            ..control(true)
+        };
+        thread::scope(|scope| {
+            scope.spawn(|| {
+                wait_for("the harness to ask", || asked.exists().then_some(()));
+                meanwhile();
+            });
+            seat.profile
+                .run(
+                    &seat.profile_path,
+                    &mut store,
+                    &request,
+                    &clock,
+                    "check",
+                    &resolve_entry(None, None),
+                )
+                .unwrap();
+        });
+        assert!(!ran.exists());
+        store.events().last().unwrap().clone()
+    }
 
     /// Where a record of the installer is gone, nothing is read, admitted or taken.
     #[test]
@@ -2259,6 +2322,37 @@ mod hold_defect_tests {
         assert_eq!(
             (&end["outcome"], &end["elapsed_ms"]),
             (&json!("stopped"), &json!(15))
+        );
+    }
+
+    /// The door falls silent once the turn is released, and its harness, which is ready, waits for a word that the wake
+    /// still stands. None comes in a whole lease: the end is "silent", with the time since the last word, and never
+    /// "stopped".
+    #[test]
+    fn a_door_silent_before_exec_release_records_silent_not_stopped() {
+        let end = ended_before_its_harness(30, || {});
+        assert_eq!(end["outcome"], "silent", "{end}");
+        let since = end["since_last_word_ms"]
+            .as_u64()
+            .map(Duration::from_millis);
+        assert!(since.is_some_and(|since| since >= LEASE), "{end}");
+    }
+
+    /// The host's own stop and the turn's deadline end that same wait too, each by its own word: neither is a stop that
+    /// was heard.
+    #[test]
+    fn a_host_stop_and_a_deadline_before_exec_release_end_with_their_own_words() {
+        let stop = Arc::new(AtomicBool::new(false));
+        let stops = native::HostStopGuard::push(Some(stop.clone()));
+        let end = ended_before_its_harness(30, || stop.store(true, Ordering::Release));
+        assert_eq!(end["outcome"], "host_stopped", "{end}");
+        drop(stops);
+        // Shorter than the lease, which lapses with the same silence.
+        let end = ended_before_its_harness(6, || {});
+        assert_eq!(end["outcome"], "deadline", "{end}");
+        assert_eq!(
+            stopped_by(Some(native::Ended::Deadline)),
+            ("deadline", None)
         );
     }
 

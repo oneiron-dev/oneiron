@@ -639,6 +639,14 @@ impl Turn {
         self.seat.unit.end(self.key, Cause::Exited, Some(0), 1);
     }
 
+    /// Waits until the serving host keeps that the order's unit runs no more, as the turn reads it.
+    pub fn unit_is_over(&mut self) {
+        let (scope, key) = (&self.seat.scope, self.key);
+        self.clock.until("the end of the order's unit", || {
+            matches!(native_job::unit_runs(scope, key), Ok(false)).then_some(())
+        });
+    }
+
     /// Waits until the clock's journal keeps the end of the turn: that end.
     pub fn kept_end(&mut self) -> Value {
         let home = &self.seat.home;

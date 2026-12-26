@@ -1060,6 +1060,8 @@ impl Open<'_> {
     }
 
     /// Lets `act` call the vault through code mode, as the builder. `None`: it was refused, and the next ask is told why.
+    /// A step that was stopped ends the turn: with the stop of the order or the end of its unit where one of them
+    /// explains it, and else with what the step says.
     fn through<T>(
         &mut self,
         act: impl FnOnce(&mut Hands<'_>) -> Result<T, Refusal>,
@@ -1082,9 +1084,10 @@ impl Open<'_> {
         self.not_ended()?;
         match outcome {
             Ok(outcome) => Ok(Some(outcome)),
-            Err(refusal) if refusal.word.as_str() == "native.stopped" => {
-                Err(Stop::Failed(refusal.why.to_string()))
-            }
+            Err(refusal) if refusal.word.as_str() == "native.stopped" => Err(match self.halted() {
+                Stop::Failed(_) => Stop::Failed(refusal.why.to_string()),
+                halted => halted,
+            }),
             Err(refusal) => {
                 self.observed.push(format!(
                     "refused: {}: {}",
