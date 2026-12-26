@@ -405,14 +405,15 @@ impl Act<'_> {
     }
 }
 
-/// The words the act that wrote `fact` left with it: the report with no try that the same act wrote (one stamp, one
-/// writer), a steering reopen's what is left or a redo's reason; empty when it wrote none.
+/// A steering reopen's remaining work or a redo's reason; empty when the act wrote none.
+/// One writer can act twice in the same millisecond, so join on the act's basis too.
 fn words_of_act(task: &Loaded, fact: &FactSeen) -> String {
     let words = task.reports.iter().find(|(report, _)| {
         report.by == fact.written_by
             && report.at == fact.at
             && report.attempt.is_none()
             && report.kind == ReportKind::Progress
+            && task.report_bases.get(&report.id) == task.fact_bases.get(&fact.id)
     });
     words.map(|(_, row)| row.text.clone()).unwrap_or_default()
 }

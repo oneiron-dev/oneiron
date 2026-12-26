@@ -275,6 +275,8 @@ pub struct Loaded {
     pub line: String,
     pub meta: Meta,
     pub facts: Vec<FactSeen>,
+    pub(super) fact_bases: BTreeMap<Id, Id>,
+    pub(super) report_bases: BTreeMap<Id, Id>,
     pub(super) pauses: Pauses,
     /// What the tries left: the rows of `tasks.result`, and each result its reviewer sent back.
     pub results: Vec<(state::ResultSeen, ResultRow)>,
@@ -422,6 +424,23 @@ pub(super) fn set_aside(facts: &[FactSeen]) -> BTreeSet<Id> {
             _ => None,
         })
         .collect()
+}
+
+/// A take writes the self-assignment and the acceptance in one act. The gate can
+/// subsequently close, but that pair still proves it was open for the take.
+fn recorded_take(facts: &[FactSeen], bases: &BTreeMap<Id, Id>) -> bool {
+    facts.iter().any(|assigned| {
+        let Fact::Assigned { to, by, .. } = assigned.fact else {
+            return false;
+        };
+        to == by
+            && by == assigned.written_by
+            && facts.iter().any(|accepted| {
+                matches!(accepted.fact, Fact::Accepted { by: who, .. } if who == by)
+                    && accepted.written_by == by
+                    && bases[&accepted.id] == bases[&assigned.id]
+            })
+    })
 }
 
 /// A task read needs the writer and moment, not a manufactured store stamp.
@@ -686,12 +705,13 @@ impl Act<'_> {
         );
         let closed = state::closed_tries(&results_seen, &reports_seen);
         // NEED[roster]: the project's lead is no value a body can read, so nobody assigns beside the owner.
-        // A pause closes admission, not the historical right to have taken the task.
-        // Only the fold sees that earlier eligibility; every move reads the actual gate.
+        // Only the fold sees earlier eligibility. Admission always uses the current gate.
         let pauses = Pauses::read(task, &facts, &fact_bases, &reports, &report_bases)?;
         let rules = FoldRules {
             lead: None,
-            open_to_take: meta.open_to_take || !pauses.history.is_empty(),
+            open_to_take: meta.open_to_take
+                || !pauses.history.is_empty()
+                || recorded_take(&facts, &fact_bases),
             is_ask: meta.role == Role::Ask,
         };
         let standing = facts::fold(
@@ -726,6 +746,8 @@ impl Act<'_> {
             line: body.label,
             meta,
             facts,
+            fact_bases,
+            report_bases,
             pauses,
             results,
             accepted,

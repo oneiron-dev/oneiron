@@ -651,6 +651,14 @@ impl Act<'_> {
         rows.insert(at, target);
         let mut ordered = Vec::new();
         let batch = self.renumber(&mut rows, 1, Batch::new(), &mut ordered)?;
+        // Unnumbered rows sort by id. Even a numbered move can push its anchor into that tail.
+        if rows.len() > usize::from(u8::MAX) {
+            let keys = rows
+                .iter()
+                .map(|row| Self::order_key(row.meta.priority, row.id))
+                .collect();
+            Self::verify_placement(keys, task, to)?;
+        }
         done(&Steered { task, state: rows[at].state, ordered }, batch)
     }
 
@@ -881,8 +889,7 @@ impl Act<'_> {
             .map(|task| Self::order_key(task.meta.priority, task.id))
             .collect();
         ready.push(Self::order_key(priority, created.task));
-        ready.sort_unstable();
-        Self::verify_placement(&ready, created.task, to)?;
+        Self::verify_placement(ready, created.task, to)?;
         done(
             &Steered {
                 task: created.task,
@@ -908,11 +915,12 @@ impl Act<'_> {
         (priority.filter(|p| *p != 0).map_or(u16::MAX, u16::from), task)
     }
 
-    fn verify_placement(ready: &[(u16, Id)], task: Id, to: Placing) -> Result<(), Refusal> {
-        let adjacent = |a, b| ready.windows(2).any(|pair| (pair[0].1, pair[1].1) == (a, b));
+    fn verify_placement(mut keys: Vec<(u16, Id)>, task: Id, to: Placing) -> Result<(), Refusal> {
+        keys.sort_unstable();
+        let adjacent = |a, b| keys.windows(2).any(|pair| (pair[0].1, pair[1].1) == (a, b));
         let placed = match to {
-            Placing::First => ready.first().is_some_and(|key| key.1 == task),
-            Placing::Last => ready.last().is_some_and(|key| key.1 == task),
+            Placing::First => keys.first().is_some_and(|key| key.1 == task),
+            Placing::Last => keys.last().is_some_and(|key| key.1 == task),
             Placing::Before(anchor) => adjacent(task, anchor),
             Placing::After(anchor) => adjacent(anchor, task),
         };

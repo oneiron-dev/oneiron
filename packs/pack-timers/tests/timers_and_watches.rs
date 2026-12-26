@@ -1276,6 +1276,72 @@ fn a_watch_that_says_nothing_three_times_then_wake_wakes_once_and_hands_its_valu
 }
 
 #[test]
+fn a_missing_watch_row_refuses_the_firing_before_the_program_runs() {
+    refused_watch_firing(None);
+}
+
+#[test]
+fn a_corrupt_watch_row_refuses_the_firing_before_the_program_runs() {
+    refused_watch_firing(Some(vec![0xff]));
+}
+
+fn refused_watch_firing(state: Option<Vec<u8>>) {
+    use core_pack_api::rows::store::{Change, Op, View};
+    use pack_timers::forms::WatchProgram;
+    use pack_timers::kinds;
+    use std::sync::atomic::Ordering;
+    use watch_support::WatchHome;
+
+    let mut home = WatchHome::new(true);
+    home.vault.never_ask_for_reversible_work();
+    let key = home.resident.key;
+    let record = home.put_program(key, "# count_then_wake 4\n", "watch-state");
+    home.arm_watch(
+        key,
+        "count to four",
+        every(HOUR, home.vault.now() + HOUR),
+        WatchProgram::Record { record },
+        Vec::new(),
+        Some("2"),
+    );
+
+    // Lose only the watch state, leaving the plan and its pending occurrence intact.
+    home.vault.close();
+    let pending = {
+        let (store, mut writer) = home.vault.machine.closed_store_with_writer();
+        let view = store.snapshot();
+        let (part, mut row) = view.scan(&kinds::WATCH, b"").pop().unwrap();
+        let key = RowKey::new(kinds::WATCH, part);
+        let op = match &state {
+            Some(bytes) => {
+                row.body = bytes.clone();
+                Op::Put { key, row }
+            }
+            None => Op::Delete { key },
+        };
+        writer
+            .apply(Change {
+                expects: Vec::new(),
+                ops: vec![op],
+            })
+            .unwrap();
+        view.scan(&kinds::OCCURRENCE, b"")
+    };
+    home.vault.reopen();
+    home.vault.machine.later(HOUR);
+    let (_, refused) = home.vault.ticks_and_refusals(1);
+    assert_eq!(refused.len(), 1, "{refused:?}");
+    assert_eq!(refused[0].word, words::INPUT_UNREADABLE);
+    assert_eq!(home.fence.runs.load(Ordering::SeqCst), 0);
+
+    home.vault.close();
+    let view = home.vault.machine.closed_store().snapshot();
+    let stored = view.scan(&kinds::WATCH, b"").pop().map(|(_, row)| row.body);
+    assert_eq!(stored, state);
+    assert_eq!(view.scan(&kinds::OCCURRENCE, b""), pending);
+}
+
+#[test]
 fn a_failing_watch_wakes_once_with_the_error_and_the_next_firing_runs() {
     use core_pack_api::decls::grant::{Holder, Reach};
     use pack_timers::forms::{WatchAnswer, WatchProgram};

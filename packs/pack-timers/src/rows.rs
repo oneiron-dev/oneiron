@@ -44,7 +44,7 @@ pub(crate) struct WatchSpec {
 
 /// The watch's own row (`timers.watch`): the one value carried from firing to firing, its last
 /// answer, and the length of the current failure streak (woken once at the first failure).
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct WatchRow {
     pub value: Option<String>,
     pub last_answer: Option<WatchAnswer>,

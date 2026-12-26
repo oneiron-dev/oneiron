@@ -70,13 +70,18 @@ pub fn given_back_tries(reports: &[ReportSeen]) -> BTreeSet<Id> {
 /// Of the results of one task, the one that closes it: "done" from a try whose Accepted counts, written by that
 /// try's holder; or a result the owner wrote with no try (a close as failed, a watcher's result); never one a later
 /// Assigned set aside (`set_aside`). A try that FAILED leaves the promise standing, so its result closes nothing.
-/// Of several the newest stands, by an order over the rows themselves; another result is kept and changes nothing.
+/// Of those no later than the first cancellation, the newest stands; the others are kept.
 pub fn closing_result<'a>(standing: &Standing, results: &'a [ResultSeen], set_aside: &BTreeSet<Id>) -> Option<&'a ResultSeen> {
     let closes = |result: &&ResultSeen| match result.attempt {
         Some(attempt) => result.outcome == Outcome::Done && standing.tries.iter().any(|holder| holder.attempt == attempt && holder.by == result.by),
         None => Some(result.by) == standing.owner || standing.closed_by_steering.contains(&(result.id, result.by)),
     };
-    results.iter().filter(|result| !set_aside.contains(&result.id)).filter(closes).max_by_key(|result| (result.at, result.id))
+    results
+        .iter()
+        .filter(|result| standing.cancelled_at.is_none_or(|at| result.at <= at))
+        .filter(|result| !set_aside.contains(&result.id))
+        .filter(closes)
+        .max_by_key(|result| (result.at, result.id))
 }
 
 /// The state of one task. `settled`: an ask's settlement exists. A cancel wins over an assign or an accept that
@@ -91,7 +96,7 @@ pub fn state_of(role: Role, standing: &Standing, results: &[ResultSeen], reports
     // The cancel is tested BEFORE the fork: a fork its owner cancelled reads as cancelled (or as the result that
     // landed before the cancel), so that no read offers an assign on it and the cancel is not made again.
     if standing.cancelled {
-        return result.filter(|result| standing.cancelled_at.is_none_or(|cancelled| result.at <= cancelled)).map_or(TaskState::Cancelled, ended);
+        return result.map_or(TaskState::Cancelled, ended);
     }
     if standing.fork.is_some() {
         return TaskState::Forked;

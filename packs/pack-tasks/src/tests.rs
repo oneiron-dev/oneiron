@@ -189,6 +189,24 @@ fn a_cancel_wins_over_what_did_not_see_it_and_does_not_undo_a_result_that_landed
 }
 
 #[test]
+fn a_result_after_cancellation_cannot_hide_the_earlier_closing_result() {
+    let cancel = seen(20, OWNER, 9, Fact::Cancelled { by: id(OWNER) });
+    let none = BTreeSet::new();
+    let standing = fold(&[owner_fact(), cancel], &none, &none, &FoldRules::default());
+    let result = |at, outcome| ResultSeen {
+        id: id(at),
+        attempt: None,
+        outcome,
+        by: id(OWNER),
+        at: Moment(u64::from(at)),
+    };
+    let results = [result(7, Outcome::Done), result(11, Outcome::Failed)];
+    let state = state_of(Role::Task, &standing, &results, &[], &none, false);
+    assert_eq!(state, TaskState::Done);
+    assert_eq!(closing_result(&standing, &results, &none), Some(&results[0]));
+}
+
+#[test]
 fn a_try_that_failed_or_was_given_back_leaves_the_promise_standing_and_a_result_set_aside_closes_nothing() {
     let facts = [owner_fact(), assigned(10, OWNER, BEA, None), accepted(12, BEA, 50, 1, None)];
     let result = |n: u8, attempt: Option<u8>, by: u8, outcome: Outcome| ResultSeen { id: id(n), attempt: attempt.map(id), outcome, by: id(by), at: Moment(8) };

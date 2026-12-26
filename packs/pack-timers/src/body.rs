@@ -100,7 +100,7 @@ impl CompiledBody for TimersBody {
             n if *n == verbs::READ => act.read(self.args(n, cx, input)?),
             n if *n == verbs::LIST => {
                 self.args::<()>(n, cx, input)?;
-                Ok(act.list())
+                act.list()
             }
             n if *n == verbs::FIRE => act.fire(input),
             n if *n == verbs::FIRE_WATCH => act.fire_watch(input),
@@ -258,7 +258,7 @@ impl Act<'_> {
                 state,
                 next_due,
                 ..
-            } = self.seen(timer);
+            } = self.seen(timer)?;
             let set = TimerSet {
                 timer,
                 state,
@@ -300,15 +300,17 @@ impl Act<'_> {
 
     fn read(&self, args: TimerRef) -> Result<Answer, Refusal> {
         let timer = self.own(args.timer)?;
-        Ok(answer(&self.seen(timer), Batch::new()))
+        Ok(answer(&self.seen(timer)?, Batch::new()))
     }
 
-    fn list(&self) -> Answer {
+    fn list(&self) -> Result<Answer, Refusal> {
         let here = self.standing(|place| place.is_inside(&self.cx.place));
         let shown = here.into_iter().filter_map(|timer| self.timer(timer));
-        let mut timers: Vec<TimerSeen> = shown.map(|timer| self.seen(timer)).collect();
+        let mut timers = shown
+            .map(|timer| self.seen(timer))
+            .collect::<Result<Vec<_>, _>>()?;
         timers.sort_by_key(|timer| (timer.next_due.is_none(), timer.next_due, timer.timer));
-        answer(&TimerList { timers }, Batch::new())
+        Ok(answer(&TimerList { timers }, Batch::new()))
     }
 
     /// The job: the occurrence at the key the core hands in is due.
@@ -406,7 +408,7 @@ impl Act<'_> {
                 ..Answer::default()
             });
         };
-        let watch_row = self.watch_row(timer.id);
+        let watch_row = self.watch_row(timer.id)?;
         let fired_at = self.core.firing_started_at().unwrap_or(self.cx.at);
         let prog_input = serde_json::to_vec(&serde_json::json!({
             "value": watch_row.value,
@@ -549,11 +551,13 @@ impl Act<'_> {
         }
     }
 
-    fn watch_row(&self, timer: Id) -> WatchRow {
-        self.view
+    fn watch_row(&self, timer: Id) -> Result<WatchRow, Refusal> {
+        let row = self
+            .view
             .get(&watch_key(timer))
-            .and_then(|row| row.read_in_form().ok())
-            .unwrap_or_default()
+            .ok_or_else(|| Refusal::new(words::INPUT_UNREADABLE, "the watch state is missing"))?;
+        row.read_in_form()
+            .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the watch state is unreadable"))
     }
 
     /// The timer's own row, with its words: put, or written again in place.
@@ -620,7 +624,7 @@ impl Act<'_> {
             .collect()
     }
 
-    fn seen(&self, timer: Timer) -> TimerSeen {
+    fn seen(&self, timer: Timer) -> Result<TimerSeen, Refusal> {
         let occurrences = self.occurrences(timer.id);
         let to_come = |o: &&Occurrence| o.fired.is_none() && o.plan == timer.plan.act;
         let last = |o: &Occurrence| {
@@ -630,17 +634,19 @@ impl Act<'_> {
                 woken: fired.woken,
             })
         };
-        let watch = timer.plan.watch.map(|spec| {
-            let row = self.watch_row(timer.id);
-            WatchSeen {
+        let watch = if let Some(spec) = timer.plan.watch {
+            let row = self.watch_row(timer.id)?;
+            Some(WatchSeen {
                 program: spec.program,
                 language: spec.language,
                 imports: spec.imports,
                 value: row.value,
                 last_answer: row.last_answer,
-            }
-        });
-        TimerSeen {
+            })
+        } else {
+            None
+        };
+        Ok(TimerSeen {
             timer: timer.id,
             armer: timer.plan.armer,
             place: timer.place,
@@ -651,7 +657,7 @@ impl Act<'_> {
             state: timer.plan.state,
             watch,
             since: timer.plan.since,
-        }
+        })
     }
 
     /// Every timer that is not disarmed and stands where `here` says.

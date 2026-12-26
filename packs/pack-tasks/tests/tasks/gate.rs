@@ -262,6 +262,80 @@ fn a_steering_act_adds_orders_changes_closes_and_reopens_rows_and_a_member_witho
     );
 }
 
+#[test]
+fn ordering_in_the_unnumbered_tail_refuses_a_placement_that_id_order_would_undo() {
+    let mut t = Tasks::open();
+    let mut ids: Vec<_> = (0..257)
+        .map(|i| t.create(None, &open(&format!("row {i}"))))
+        .collect();
+    ids.sort_unstable();
+    let ready = ListArgs {
+        ready_only: true,
+        count: 257,
+        ..ListArgs::default()
+    };
+    let (a, b) = (ids[255], ids[256]);
+    let place = |to| SteerArgs::Order { task: b, to };
+    let word = t.no(None, verbs::STEER, &place(Placing::Before(a)));
+    assert_eq!(word, words::INPUT_UNREADABLE);
+    assert_eq!(&t.list(None, &ready)[255..], &[a, b]);
+
+    t.steer(&place(Placing::Before(ids[254])));
+    assert_eq!(&t.list(None, &ready)[254..], &[b, ids[254], a]);
+    t.steer(&place(Placing::First));
+    assert_eq!(t.list(None, &ready)[0], b);
+}
+
+#[test]
+fn a_reopen_and_a_redo_by_one_writer_at_one_moment_keep_their_own_reasons() {
+    let mut t = Tasks::open();
+    let task = t.create(None, &open("mend the gate"));
+    let close = |reason: &str| SteerArgs::Close {
+        task,
+        reason: reason.into(),
+    };
+    t.steer(&close("hinge fitted"));
+    let before = t.v.now();
+    t.steer(&SteerArgs::Reopen {
+        task,
+        left: "paint it".into(),
+    });
+    t.v.machine.at(before);
+    t.steer(&close("painted"));
+    t.v.machine.at(before);
+    t.moved(None, verbs::REDO, &note(task, "another coat"));
+
+    let results = t.tries(None, task).results;
+    let reopened = results[0].set_aside.as_ref().unwrap();
+    let redone = results[1].set_aside.as_ref().unwrap();
+    assert_eq!((reopened.by, reopened.at), (redone.by, redone.at));
+    assert_eq!(reopened.why, "paint it");
+    assert_eq!(redone.why, "another coat");
+}
+
+#[test]
+fn closing_admission_keeps_the_existing_taker_but_refuses_the_next_take() {
+    let mut t = Tasks::open();
+    let (bea, cal) = (t.member("Bea"), t.member("Cal"));
+    let task = t.create(None, &open("dig the bed"));
+    let taken = t.moved(Some(&bea), verbs::TAKE, &of(task));
+    let revise = ReviseArgs {
+        open_to_take: Some(false),
+        ..ReviseArgs::of(task)
+    };
+    let _: Revised = t.call(None, verbs::REVISE, &revise);
+    let seen = t.get(task);
+    assert!(!seen.open_to_take);
+    assert_eq!(seen.state, TaskState::Taken);
+    assert_eq!(seen.holder, Some(who(&bea)));
+    assert_eq!(seen.attempt, taken.attempt);
+
+    t.moved(Some(&bea), verbs::GIVE_BACK, &note(task, "frost"));
+    assert_eq!(t.state(task), TaskState::Open);
+    let word = t.no(Some(&cal), verbs::TAKE, &of(task));
+    assert_eq!(word, words::NOT_ASSIGNEE);
+}
+
 /// A whole archive brings a settled ask back: its asker, its form, how it settled, and both words by their writers.
 #[test]
 fn a_whole_vault_archive_and_restore_brings_back_a_settled_ask_with_its_answers_and_its_settlement()
