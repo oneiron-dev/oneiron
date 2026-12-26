@@ -313,20 +313,74 @@ impl CatalogueRow {
     pub fn name(&self) -> &Name {
         &self.choice.pin.name
     }
-    fn choices(&self) -> impl Iterator<Item = &PinChoice> {
+    fn is_split(&self) -> bool {
+        self.apart.is_some() || !self.extra_apart.is_empty()
+    }
+    fn choices(&self) -> impl Iterator<Item = &PinChoice> + Clone {
         std::iter::once(&self.choice)
             .chain(&self.apart)
             .chain(&self.extra_apart)
     }
-    /// While split, only the latest pin seen by every branch stays in force (C76).
+    /// Drops any branch in `apart` / `extra_apart` dominated by `self.choice` (same pin or
+    /// already seen), absorbing its `saw` history into `self.choice`, and keeps any remaining
+    /// undominated branches in canonical descending `(version, hash)` order.
+    fn prune_dominated_apart(&mut self) {
+        if !self.is_split() {
+            return;
+        }
+        let mut remaining: Vec<PinChoice> = self
+            .apart
+            .take()
+            .into_iter()
+            .chain(std::mem::take(&mut self.extra_apart))
+            .collect();
+        loop {
+            let (dominated, kept): (Vec<_>, Vec<_>) = remaining
+                .into_iter()
+                .partition(|other| dominates(&self.choice, other));
+            remaining = kept;
+            if dominated.is_empty() {
+                break;
+            }
+            for other in dominated {
+                self.choice.saw.extend(other.saw);
+            }
+            self.choice.saw.remove(&self.choice.pin);
+        }
+        remaining.sort_by(|a, b| (b.pin.version, b.pin.hash).cmp(&(a.pin.version, a.pin.hash)));
+        let mut iter = remaining.into_iter();
+        self.apart = iter.next();
+        self.extra_apart = iter.collect();
+    }
+    /// While split, a choice that dominates every other choice stands in force; otherwise only
+    /// the latest pin seen by every maximal branch stays in force (C76).
     pub fn pin_in_force(&self) -> Option<Pin> {
-        match &self.apart {
-            None => Some(self.choice.pin.clone()),
-            Some(other) if self.extra_apart.is_empty() => match meet(&self.choice, other) {
-                PinsMeet::Same(c) | PinsMeet::Ours(c) | PinsMeet::Theirs(c) => Some(c.pin),
-                PinsMeet::Apart { in_force } => in_force,
-            },
-            Some(other) => common_pin(&self.choice, other, &self.extra_apart),
+        if !self.is_split() {
+            return Some(self.choice.pin.clone());
+        }
+        if let Some(winner) = self
+            .choices()
+            .find(|candidate| self.choices().all(|other| dominates(candidate, other)))
+        {
+            return Some(winner.pin.clone());
+        }
+        let maximal = self.choices().filter(|candidate| {
+            !self.choices().any(|other| {
+                other.pin != candidate.pin
+                    && other.saw.contains(&candidate.pin)
+                    && !candidate.saw.contains(&other.pin)
+            })
+        });
+        let mut iter = maximal.clone();
+        match (iter.next(), iter.next()) {
+            (None, _) => common_pin_of(self.choices()),
+            (Some(sole), None) => Some(sole.pin.clone()),
+            (Some(first), Some(second))
+                if second.pin == first.pin && iter.all(|other| other.pin == first.pin) =>
+            {
+                Some(first.pin.clone())
+            }
+            (Some(_), Some(_)) => common_pin_of(maximal),
         }
     }
     /// The hashes that were in force on this row, the last first ([`CatalogueRow::in_force`]); while the row is active
@@ -385,14 +439,22 @@ pub fn meet(ours: &PinChoice, theirs: &PinChoice) -> PinsMeet {
     if theirs.saw.contains(&ours.pin) {
         return PinsMeet::Theirs(theirs.clone());
     }
-    PinsMeet::Apart { in_force: common_pin(ours, theirs, &[]) }
+    PinsMeet::Apart {
+        in_force: common_pin_of([ours, theirs].into_iter()),
+    }
+}
+
+fn dominates(a: &PinChoice, b: &PinChoice) -> bool {
+    a.pin == b.pin || a.saw.contains(&b.pin)
 }
 
 /// Of the pins every branch saw, the latest by version, then by hash, on every machine.
-fn common_pin(a: &PinChoice, b: &PinChoice, others: &[PinChoice]) -> Option<Pin> {
-    a.saw
-        .intersection(&b.saw)
-        .filter(|pin| others.iter().all(|c| c.saw.contains(*pin)))
+fn common_pin_of<'a>(mut choices: impl Iterator<Item = &'a PinChoice> + Clone) -> Option<Pin> {
+    let first = choices.next()?;
+    first
+        .saw
+        .iter()
+        .filter(|pin| choices.clone().all(|c| c.saw.contains(*pin)))
         .max_by_key(|pin| (pin.version, pin.hash))
         .cloned()
 }
@@ -1083,6 +1145,8 @@ pub fn install_given(view: &dyn View, decl: &Declaration, hold_code: bool, place
             let passed = old.verdict.filter(|v| v.passed && v.hash == decl.content_hash());
             let to = PACK_LIFE.go(S::Removed, M::Install, if passed.is_some() { S::Active } else { to })?;
             let mut row = new_row(decl, old.choice.then(decl.pin()), old.held.clone(), to);
+            (row.apart, row.extra_apart) = (old.apart, old.extra_apart);
+            row.prune_dominated_apart();
             (row.verdict, row.came_with, row.in_force) = (passed, old.came_with.clone(), old.in_force.clone());
             let written = write(Some(&found), &mut row, place, true);
             let batch = if passed.is_some() { written } else { owing_test_run(written, decl) };
@@ -1112,7 +1176,12 @@ fn one_hash_per_version(view: &dyn View, row: Option<&CatalogueRow>, decl: &Decl
     };
     let in_row = row.is_some_and(|row| {
         let counts = |p: &&Pin| Some(*p) != replaced || row.choice.saw.contains(*p) || row.in_force.contains(&p.hash);
-        let pins = row.choice.saw.iter().chain([&row.choice.pin]).chain(row.upgrade.as_ref().map(|u| &u.pin)).filter(counts).map(|p| (p.version, p.hash));
+        let pins = row
+            .choices()
+            .flat_map(|c| c.saw.iter().chain([&c.pin]))
+            .chain(row.upgrade.as_ref().map(|u| &u.pin))
+            .filter(counts)
+            .map(|p| (p.version, p.hash));
         pins.chain(stood(row)).any(|(version, h)| version == decl.version && h != hash)
     });
     if in_row || remembered.is_some_and(|h| h != hash) {
@@ -1212,9 +1281,11 @@ pub fn replace_judged(view: &dyn View, decl: &Declaration, live: impl FnOnce(&Ca
     one_hash_per_version(view, Some(&old), decl, Some(&old.choice.pin))?;
     let live = live(&old)?;
     let mut row = new_row(decl, PinChoice { pin: decl.pin(), saw: old.choice.saw.clone() }, old.held.clone(), S::Candidate);
+    (row.apart, row.extra_apart) = (old.apart, old.extra_apart);
+    row.prune_dominated_apart();
     (row.came_with, row.in_force) = (old.came_with.clone(), old.in_force.clone());
     // PK1, PK12: the replaced declaration's bytes stay while rows of its kinds remain; they are how those rows are read.
-    if !live.contains(&old.choice.pin.hash) && old.choice.pin.hash != row.choice.pin.hash {
+    if !live.contains(&old.choice.pin.hash) && !row.choices().any(|c| c.pin.hash == old.choice.pin.hash) {
         row.drop_declaration(&old.choice.pin.hash);
     }
     let batch = owing_test_run(write(Some(&found), &mut row, place, false), decl);
@@ -1285,6 +1356,7 @@ pub fn accept_upgrade_given(view: &dyn View, pack: &Name, ask_settled: bool, hol
     let old = row.choice.pin.hash;
     row.came_with.values_mut().filter(|h| **h == old).for_each(|h| *h = up.pin.hash);
     row.choice = row.choice.then(up.pin.clone());
+    row.prune_dominated_apart();
     row.verdict = up.verdict;
     row.upgrade = None;
     Ok(write(Some(&found), &mut row, place, true))
@@ -1330,6 +1402,7 @@ pub fn accept_declared_judged(
     row.gives.remove(&was);
     row.came_with.values_mut().filter(|h| **h == was).for_each(|h| *h = new.content_hash());
     row.choice = row.choice.then(new.pin());
+    row.prune_dominated_apart();
     row.verdict = None;
     Ok((wider, owing_test_run(write(Some(&found), &mut row, place, true), new)))
 }
@@ -1397,7 +1470,7 @@ fn land_non_widening(
             ),
         ));
     }
-    if row.apart.is_some() {
+    if row.is_split() {
         return Err(Refusal::new(
             words::UPGRADE_WAITS,
             format!(
@@ -1668,7 +1741,7 @@ pub fn is_non_widening_over_proved(
     let Some(curr_body) = read_body(&current.body).filter(|c| c.name() == saved_body.name()) else {
         return false;
     };
-    if curr_body.apart.is_some() || !curr_body.choice.saw.contains(&saved_body.choice.pin) {
+    if curr_body.is_split() || !curr_body.choice.saw.contains(&saved_body.choice.pin) {
         return false;
     }
     let Ok(base_decl) = saved_body.declaration(&saved_body.choice.pin.hash) else {
@@ -1853,8 +1926,8 @@ pub fn apply_proved_to_auto_landed(
 ) -> Option<CatalogueRow> {
     if local.name() != arriving.name()
         || local.name() != previous_proved.name()
-        || local.apart.is_some()
-        || arriving.apart.is_some()
+        || local.is_split()
+        || arriving.is_split()
         || arriving.choice.pin != previous_proved.choice.pin
     {
         return None;
@@ -2153,12 +2226,12 @@ pub fn merge_catalogue_rows(local_row: &Row, arriving_row: &Row) -> Option<Catal
     let mut primary = (later_row, later_body);
     let mut other = (earlier_row, earlier_body);
     if let [sole] = survivors.as_slice() {
-        let local_dominates = local.apart.is_none()
+        let local_dominates = !local.is_split()
             && local.choice.pin == sole.pin
-            && (arriving.apart.is_some() || arriving.choice.pin != sole.pin);
-        let arriving_dominates = arriving.apart.is_none()
+            && (arriving.is_split() || arriving.choice.pin != sole.pin);
+        let arriving_dominates = !arriving.is_split()
             && arriving.choice.pin == sole.pin
-            && (local.apart.is_some() || local.choice.pin != sole.pin);
+            && (local.is_split() || local.choice.pin != sole.pin);
         if local_dominates {
             if local.choice.saw == sole.saw {
                 return Some(CatalogueMerge::KeepLocal);
@@ -2171,7 +2244,7 @@ pub fn merge_catalogue_rows(local_row: &Row, arriving_row: &Row) -> Option<Catal
             }
             primary = (arriving_row, &arriving);
             other = (local_row, &local);
-        } else if later_body.apart.is_none() && later_body.choice == *sole {
+        } else if !later_body.is_split() && later_body.choice == *sole {
             return Some(if arriving_later {
                 CatalogueMerge::TakeArriving
             } else {

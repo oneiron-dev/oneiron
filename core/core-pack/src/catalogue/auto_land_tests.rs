@@ -2,12 +2,13 @@
 //! invariants of `auto_land_upgrade`.
 
 use super::{
-    AutoLanded, CatalogueMerge, CatalogueRow, PackState, PinChoice, Verdict, WORK_TEST_RUN,
-    accept_non_widening, apply_proved_to_auto_landed, auto_land_upgrade, can_auto_land, carry_give,
-    drop_upgrade, grant_came_with, grant_counts, install_given, is_non_widening_over_proved,
+    AutoLanded, BodyHere, CatalogueMerge, CatalogueRow, Here, PackState, PinChoice, Verdict,
+    WORK_TEST_RUN, accept_declared, accept_non_widening, accept_upgrade_given,
+    apply_proved_to_auto_landed, auto_land_upgrade, can_auto_land, carry_give, drop_upgrade,
+    grant_came_with, grant_counts, here, install_given, is_non_widening_over_proved,
     merge_catalogue_rows, pick, project_auto_landed_commit, project_auto_landed_to_proved,
     proved_by_installs, read_auto_landed, read_body, read_row, record_verdict, remove, row_key,
-    switch_off, switch_on, upgrade, upgrade_asks,
+    row_written, switch_off, switch_on, upgrade, upgrade_asks, write,
 };
 use crate::declaration::{BodyForm, Declaration, FileDecl, Version};
 use crate::tests::{apply, installer, mail, place, refused_with, store_with_core};
@@ -1231,5 +1232,428 @@ proptest! {
             prop_assert_eq!(read_auto_landed(&store_auto.snapshot()).len(), 1);
             prop_assert!(read_auto_landed(&store_batch.snapshot()).is_empty());
         }
+    }
+}
+
+fn body_of(d: &Declaration) -> BodyHere {
+    BodyHere {
+        name: d.name.clone(),
+        version: d.version,
+        hash: d.content_hash(),
+    }
+}
+
+#[test]
+fn three_way_split_with_common_ancestor_resolves_locally_in_place() {
+    let [v1, a, b, c] = [1, 2, 3, 4].map(|v| mail(Version::new(v, 0, 0)));
+    let root = PinChoice::first(v1.pin());
+    let ca = root.then(a.pin());
+    let cb = root.then(b.pin());
+    let cc = root.then(c.pin());
+    let ra = synth_catalogue_row(ca.clone(), None, &[&v1, &a], PackState::Active, 10, 1);
+    let rb = synth_catalogue_row(cb.clone(), None, &[&v1, &b], PackState::Active, 11, 2);
+    let rc = synth_catalogue_row(cc.clone(), None, &[&v1, &c], PackState::Active, 12, 3);
+    let merged = apply_merge_result(&apply_merge_result(&ra, &rb), &rc);
+    let split = read_body(&merged.body).unwrap();
+    assert_eq!(split.choice, cc);
+    assert_eq!(split.apart, Some(cb));
+    assert_eq!(split.extra_apart, vec![ca.clone()]);
+    assert_eq!(split.pin_in_force(), Some(v1.pin()));
+    assert_eq!(here(&split, &[body_of(&v1)]), Here::Active);
+    assert_eq!(here(&split, &[body_of(&c)]), Here::PassedOn);
+
+    let (store, mut w) = store_with_core();
+    let key = row_key(&v1.name);
+    apply(
+        &mut w,
+        Batch::new()
+            .expect(key.clone(), Expected::Absent)
+            .put(Draft::of(key, super::KIND_CATALOGUE, place(), &split)),
+    );
+
+    // First local acceptance sees C and v1, but has still not seen A: v1 stays in force.
+    let (_, batch_b) = accept_declared(&store.snapshot(), &b, place()).unwrap();
+    apply(&mut w, batch_b);
+    let (_, after_b) = read_row(&store.snapshot(), &v1.name).unwrap().unwrap();
+    assert_eq!(after_b.choice.pin, b.pin());
+    assert_eq!(after_b.choice.saw, BTreeSet::from([v1.pin(), c.pin()]));
+    assert_eq!(after_b.apart, Some(ca));
+    assert!(after_b.extra_apart.is_empty());
+    assert_eq!(after_b.pin_in_force(), Some(v1.pin()));
+    assert_eq!(after_b.in_force.last(), Some(&v1.content_hash()));
+    assert_eq!(here(&after_b, &[body_of(&b)]), Here::PassedOn);
+
+    // Second local acceptance sees v1, B and C: A enters force and dominated branches clear.
+    let (_, batch_a) = accept_declared(&store.snapshot(), &a, place()).unwrap();
+    apply(&mut w, batch_a);
+    let (resolved_row, after_a) = read_row(&store.snapshot(), &v1.name).unwrap().unwrap();
+    assert_eq!(after_a.choice.pin, a.pin());
+    assert_eq!(
+        after_a.choice.saw,
+        BTreeSet::from([v1.pin(), b.pin(), c.pin()])
+    );
+    assert!(after_a.apart.is_none());
+    assert!(after_a.extra_apart.is_empty());
+    assert_eq!(after_a.pin_in_force(), Some(a.pin()));
+    assert_eq!(after_a.in_force.last(), Some(&a.content_hash()));
+    assert_eq!(here(&after_a, &[body_of(&a)]), Here::Active);
+    assert_eq!(
+        merge_catalogue_rows(&resolved_row, &merged),
+        Some(CatalogueMerge::KeepLocal)
+    );
+    assert_eq!(
+        merge_catalogue_rows(&merged, &resolved_row),
+        Some(CatalogueMerge::TakeArriving)
+    );
+}
+
+#[test]
+fn three_way_split_without_common_ancestor_resolves_locally_and_restores_grants() {
+    let [a, b, c, d] = [1, 2, 3, 4].map(|v| mail(Version::new(v, 0, 0)));
+    let ga = Id::of(Purpose::new("test.pack.split_grant"), &[b"a"]);
+    let gb = Id::of(Purpose::new("test.pack.split_grant"), &[b"b"]);
+    let gc = Id::of(Purpose::new("test.pack.split_grant"), &[b"c"]);
+    let with_grant = |row: Row, grant: Id, decl: &Declaration| {
+        let mut body = read_body(&row.body).unwrap();
+        body.came_with.insert(grant, decl.content_hash());
+        Row::new(
+            row.kind,
+            row.place,
+            row.stamp,
+            postcard::to_allocvec(&body).unwrap(),
+        )
+    };
+    let ra = with_grant(
+        synth_catalogue_row(
+            PinChoice::first(a.pin()),
+            None,
+            &[&a],
+            PackState::Active,
+            10,
+            1,
+        ),
+        ga,
+        &a,
+    );
+    let rb = with_grant(
+        synth_catalogue_row(
+            PinChoice::first(b.pin()),
+            None,
+            &[&b],
+            PackState::Active,
+            11,
+            2,
+        ),
+        gb,
+        &b,
+    );
+    let rc = with_grant(
+        synth_catalogue_row(
+            PinChoice::first(c.pin()),
+            None,
+            &[&c],
+            PackState::Active,
+            12,
+            3,
+        ),
+        gc,
+        &c,
+    );
+    let merged = apply_merge_result(&apply_merge_result(&ra, &rb), &rc);
+    let split = read_body(&merged.body).unwrap();
+    assert_eq!(split.pin_in_force(), None);
+    assert_eq!(
+        here(&split, &[body_of(&a), body_of(&b), body_of(&c)]),
+        Here::NoPinInForce
+    );
+    for grant in [ga, gb, gc] {
+        assert!(!grant_counts(&split, grant));
+    }
+
+    // Path 1: resolve in place via `accept_declared`.
+    let (store, mut w) = store_with_core();
+    let key = row_key(&a.name);
+    apply(
+        &mut w,
+        Batch::new()
+            .expect(key.clone(), Expected::Absent)
+            .put(Draft::of(
+                key.clone(),
+                super::KIND_CATALOGUE,
+                place(),
+                &split,
+            )),
+    );
+    let (_, batch_b) = accept_declared(&store.snapshot(), &b, place()).unwrap();
+    apply(&mut w, batch_b);
+    let (_, mid) = read_row(&store.snapshot(), &a.name).unwrap().unwrap();
+    assert_eq!(mid.pin_in_force(), None);
+    assert_eq!(here(&mid, &[body_of(&b)]), Here::NoPinInForce);
+    assert_eq!(mid.apart, Some(PinChoice::first(a.pin())));
+    assert!(mid.extra_apart.is_empty());
+
+    let (_, batch_a) = accept_declared(&store.snapshot(), &a, place()).unwrap();
+    apply(&mut w, batch_a);
+    let (_, resolved) = read_row(&store.snapshot(), &a.name).unwrap().unwrap();
+    assert!(resolved.apart.is_none());
+    assert!(resolved.extra_apart.is_empty());
+    assert_eq!(resolved.pin_in_force(), Some(a.pin()));
+    assert_eq!(here(&resolved, &[body_of(&a)]), Here::Active);
+    assert_eq!(resolved.in_force.last(), Some(&a.content_hash()));
+    for grant in [ga, gb, gc] {
+        assert!(grant_counts(&resolved, grant));
+    }
+
+    // Path 2: resolve via `accept_upgrade_given` (including pruning from `extra_apart`).
+    let rd = synth_catalogue_row(
+        PinChoice::first(d.pin()),
+        None,
+        &[&d],
+        PackState::Active,
+        13,
+        4,
+    );
+    let split4 = read_body(&apply_merge_result(&merged, &rd).body).unwrap();
+    assert_eq!(split4.pin_in_force(), None);
+    let (store2, mut w2) = store_with_core();
+    apply(
+        &mut w2,
+        Batch::new()
+            .expect(key.clone(), Expected::Absent)
+            .put(Draft::of(key, super::KIND_CATALOGUE, place(), &split4)),
+    );
+    apply(
+        &mut w2,
+        accept_declared(&store2.snapshot(), &a, place()).unwrap().1,
+    );
+    let (_, step1) = read_row(&store2.snapshot(), &a.name).unwrap().unwrap();
+    assert_eq!(step1.apart, Some(PinChoice::first(c.pin())));
+    assert_eq!(step1.extra_apart, vec![PinChoice::first(b.pin())]);
+    assert_eq!(step1.pin_in_force(), None);
+
+    apply(&mut w2, upgrade(&store2.snapshot(), &b, place()).unwrap().1);
+    apply(
+        &mut w2,
+        accept_upgrade_given(&store2.snapshot(), &a.name, true, false, place()).unwrap(),
+    );
+    let (_, step2) = read_row(&store2.snapshot(), &a.name).unwrap().unwrap();
+    assert_eq!(step2.apart, Some(PinChoice::first(c.pin())));
+    assert!(step2.extra_apart.is_empty());
+    assert_eq!(step2.pin_in_force(), None);
+
+    apply(&mut w2, upgrade(&store2.snapshot(), &c, place()).unwrap().1);
+    apply(
+        &mut w2,
+        accept_upgrade_given(&store2.snapshot(), &a.name, true, false, place()).unwrap(),
+    );
+    let (_, step3) = read_row(&store2.snapshot(), &a.name).unwrap().unwrap();
+    assert!(step3.apart.is_none());
+    assert!(step3.extra_apart.is_empty());
+    assert_eq!(step3.pin_in_force(), Some(c.pin()));
+    assert_eq!(here(&step3, &[body_of(&c)]), Here::Active);
+    assert_eq!(step3.in_force.last(), Some(&c.content_hash()));
+    for grant in [ga, gb, gc] {
+        assert!(grant_counts(&step3, grant));
+    }
+}
+
+#[test]
+fn pin_in_force_and_write_honor_dominance_on_unpruned_row_with_extra_apart() {
+    let [v1, a, b, c, d] = [1, 2, 3, 4, 5].map(|v| mail(Version::new(v, 0, 0)));
+    let held: std::collections::BTreeMap<_, _> = [&v1, &a, &b, &c, &d]
+        .into_iter()
+        .map(|decl| (decl.content_hash(), decl.encode()))
+        .collect();
+
+    // Stored unpruned row with common ancestor v1: choice A saw {v1, B, C}.
+    let raw_common = CatalogueRow {
+        choice: PinChoice {
+            pin: a.pin(),
+            saw: BTreeSet::from([v1.pin(), b.pin(), c.pin()]),
+        },
+        apart: Some(PinChoice {
+            pin: b.pin(),
+            saw: BTreeSet::from([v1.pin()]),
+        }),
+        held: held.clone(),
+        state: PackState::Active,
+        verdict: None,
+        upgrade: None,
+        gives: Default::default(),
+        came_with: Default::default(),
+        in_force: vec![v1.content_hash()],
+        fills_since: Default::default(),
+        extra_apart: vec![PinChoice {
+            pin: a.pin(),
+            saw: BTreeSet::from([v1.pin()]),
+        }],
+    };
+    let encoded = postcard::to_allocvec(&raw_common).unwrap();
+    let mut stored = read_body(&encoded).unwrap();
+    assert!(!stored.extra_apart.is_empty());
+    assert_eq!(stored.pin_in_force(), Some(a.pin()));
+    assert_eq!(here(&stored, &[body_of(&a)]), Here::Active);
+    let batch = write(None, &mut stored, place(), false);
+    assert_eq!(stored.in_force.last(), Some(&a.content_hash()));
+    assert_eq!(
+        row_written(&batch, &a.name).unwrap().in_force.last(),
+        Some(&a.content_hash())
+    );
+
+    // Stored unpruned row with NO common ancestor: choice D saw {A, B, C}.
+    let raw_disjoint = CatalogueRow {
+        choice: PinChoice {
+            pin: d.pin(),
+            saw: BTreeSet::from([a.pin(), b.pin(), c.pin()]),
+        },
+        apart: Some(PinChoice::first(c.pin())),
+        held: held.clone(),
+        state: PackState::Active,
+        verdict: None,
+        upgrade: None,
+        gives: Default::default(),
+        came_with: Default::default(),
+        in_force: Vec::new(),
+        fills_since: Default::default(),
+        extra_apart: vec![PinChoice::first(b.pin()), PinChoice::first(a.pin())],
+    };
+    let stored_disjoint = read_body(&postcard::to_allocvec(&raw_disjoint).unwrap()).unwrap();
+    assert_eq!(stored_disjoint.pin_in_force(), Some(d.pin()));
+    assert_eq!(here(&stored_disjoint, &[body_of(&d)]), Here::Active);
+
+    // Dominating branch inside `extra_apart` also wins regardless of slot order.
+    let raw_in_extra = CatalogueRow {
+        choice: PinChoice::first(a.pin()),
+        apart: Some(PinChoice::first(b.pin())),
+        held,
+        state: PackState::Active,
+        verdict: None,
+        upgrade: None,
+        gives: Default::default(),
+        came_with: Default::default(),
+        in_force: Vec::new(),
+        fills_since: Default::default(),
+        extra_apart: vec![PinChoice {
+            pin: c.pin(),
+            saw: BTreeSet::from([a.pin(), b.pin()]),
+        }],
+    };
+    assert_eq!(raw_in_extra.pin_in_force(), Some(c.pin()));
+}
+
+proptest! {
+    /// Law of C76 dominance on multi-branch catalogue rows:
+    /// `pin_in_force` is permutation-invariant on any acyclic causal DAG and matches the C76 join
+    /// of maximal branches; `prune_dominated_apart` preserves `pin_in_force` and the `CatalogueTail`
+    /// invariant while dropping branches dominated by `choice` and keeping the rest in canonical order.
+    #[test]
+    fn pin_in_force_dominance_and_pruning_preserve_c76_law(
+        has_base in any::<bool>(),
+        edges in prop::array::uniform6(any::<bool>()),
+        perm_idx in 0usize..24,
+        count in 2usize..=4,
+    ) {
+        let base = mail(Version::new(1, 0, 0));
+        let decls = [
+            mail(Version::new(2, 0, 0)),
+            mail(Version::new(3, 0, 0)),
+            mail(Version::new(4, 0, 0)),
+            mail(Version::new(5, 0, 0)),
+        ];
+        let mut saw_sets: Vec<BTreeSet<_>> = (0..count)
+            .map(|_| {
+                let mut set = BTreeSet::new();
+                if has_base {
+                    set.insert(base.pin());
+                }
+                set
+            })
+            .collect();
+        let pairs = [(1, 0), (2, 0), (2, 1), (3, 0), (3, 1), (3, 2)];
+        for ((hi, lo), &edge) in pairs.iter().zip(edges.iter()) {
+            if edge && *hi < count {
+                saw_sets[*hi].insert(decls[*lo].pin());
+                let inherited = saw_sets[*lo].clone();
+                saw_sets[*hi].extend(inherited);
+            }
+        }
+        let branches: Vec<PinChoice> = (0..count)
+            .map(|i| PinChoice {
+                pin: decls[i].pin(),
+                saw: saw_sets[i].clone(),
+            })
+            .collect();
+
+        let maximal: Vec<&PinChoice> = branches
+            .iter()
+            .filter(|cand| {
+                !branches
+                    .iter()
+                    .any(|other| other.pin != cand.pin && other.saw.contains(&cand.pin))
+            })
+            .collect();
+        let expected = if maximal.len() == 1 {
+            Some(maximal[0].pin.clone())
+        } else {
+            maximal[0]
+                .saw
+                .iter()
+                .filter(|pin| maximal[1..].iter().all(|c| c.saw.contains(*pin)))
+                .max_by_key(|pin| (pin.version, pin.hash))
+                .cloned()
+        };
+
+        let mut order: Vec<usize> = (0..count).collect();
+        let mut k = perm_idx;
+        for i in (1..count).rev() {
+            let j = k % (i + 1);
+            k /= i + 1;
+            order.swap(i, j);
+        }
+        let mut permuted: Vec<PinChoice> = order.into_iter().map(|i| branches[i].clone()).collect();
+        let choice = permuted.remove(0);
+        let apart = permuted.first().cloned();
+        let extra_apart = if permuted.len() > 1 {
+            permuted[1..].to_vec()
+        } else {
+            Vec::new()
+        };
+        let mut held = std::collections::BTreeMap::new();
+        held.insert(base.content_hash(), base.encode());
+        for d in &decls[..count] {
+            held.insert(d.content_hash(), d.encode());
+        }
+        let mut row = CatalogueRow {
+            choice,
+            apart,
+            held,
+            state: PackState::Active,
+            verdict: None,
+            upgrade: None,
+            gives: Default::default(),
+            came_with: Default::default(),
+            in_force: Vec::new(),
+            fills_since: Default::default(),
+            extra_apart,
+        };
+
+        prop_assert_eq!(row.pin_in_force(), expected.clone());
+        let decoded = read_body(&postcard::to_allocvec(&row).unwrap()).unwrap();
+        prop_assert_eq!(decoded.pin_in_force(), expected.clone());
+
+        row.prune_dominated_apart();
+        prop_assert!(row.apart.is_some() || row.extra_apart.is_empty());
+        let tail: Vec<&PinChoice> = row.apart.iter().chain(&row.extra_apart).collect();
+        for other in &tail {
+            prop_assert!(other.pin != row.choice.pin && !row.choice.saw.contains(&other.pin));
+        }
+        for pair in tail.windows(2) {
+            prop_assert!(
+                (pair[0].pin.version, pair[0].pin.hash) >= (pair[1].pin.version, pair[1].pin.hash)
+            );
+        }
+        prop_assert_eq!(row.pin_in_force(), expected);
+        let pruned_bytes = postcard::to_allocvec(&row).unwrap();
+        prop_assert_eq!(read_body(&pruned_bytes), Some(row));
     }
 }
