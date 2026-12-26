@@ -127,8 +127,7 @@ oneiron --as /path/to/agent-keys mcp \
 ```
 
 **Keep the owner’s keys and socket private.**
-To list only the notes tools the agent may use, append `--tools notes`.
-The current MCP host rejects the older `--full` flag in the guide.
+To list only the notes tools the agent may use, append `--tools notes` (at most 64 granted verbs; `--full` is rejected).
 
 For an agent defined inside the vault, see [resident definitions](docs/ops/definition-resident.md)
 and [fork templates](docs/ops/fork-templates.md).

@@ -67,10 +67,12 @@ and `full` adds the walked input schema. The preset shows recall reads (includin
 `talk.read` and document reads) in full. Other branches, including any omitted from a replacement map, show only
 names. This changes instructions, never schemas or grants.
 
-Before Code Mode is installed, or with `oneiron --as <key folder> mcp --full` (add `"--full"` after `"mcp"` in the
-block below), the server lists all granted verbs plus the same transport tools. Each verb tool has `.` written `_`
-(`notes_create`). These calls still work directly by either name (`codemode.execute` or `codemode_execute`) even
-when not listed. Use `{"args": <the verb's input form as JSON>, "place": <a place>}`. The schema of `args` gives
+Before Code Mode is installed, the server stays compact: it exposes `help` (to list or search granted verbs), `call`
+(taking a dotted verb name and its `args`), and the transport tools (`reply_more`). To list individual granted verbs
+directly as tools (at most 64 verbs, named explicitly or by pack), pass `--tools <verbs/packs>` after `mcp` (for
+example `oneiron --as <key folder> mcp --tools notes,tasks`; the older `--full` flag is rejected). Each listed verb
+tool has `.` written `_` (`notes_create`). Direct calls by either name (`codemode.execute` or `codemode_execute`)
+still work even when not listed. Use `{"args": <the verb's input form as JSON>, "place": <a place>}`. The schema of `args` gives
 the fields of that form with their types and which are required; a refusal is the tool's error in the Gate's words.
 A tool's arguments may also carry `"call": "<your own name for the call>"`: a write sent again under the same name with the same
 args (after a lost reply, from a new session) makes no second write and answers with the first answer; the same name with
