@@ -234,16 +234,16 @@ fn clusters(rows: &[&Case], sessions: bool) -> Vec<usize> {
     let mut parents: Vec<_> = (0..rows.len()).collect();
     let mut first = BTreeMap::new();
     for (i, c) in rows.iter().enumerate() {
-        for key in [
+        for (kind, key) in [
             (0, &c.fact),
             (0, &c.answer_id),
             (1, &c.session),
             (2, &c.turn),
         ] {
-            if key.0 > 0 && !sessions {
+            if key.is_empty() || (kind > 0 && !sessions) {
                 continue;
             }
-            let j = *first.entry(key).or_insert(i);
+            let j = *first.entry((kind, key)).or_insert(i);
             let a = root(&mut parents, i);
             let b = root(&mut parents, j);
             parents[a.max(b)] = a.min(b);

@@ -105,6 +105,37 @@ fn history() -> Vec<Case> {
         })
         .collect()
 }
+
+#[test]
+fn empty_ids_on_incomplete_rows_do_not_join_train_and_blind_cases() {
+    let mut rows = history();
+    rows[1].fact = rows[0].answer_id.clone();
+    rows[1].answer_id.clear();
+    rows[8].answer_id = rows[9].fact.clone();
+    rows[8].fact.clear();
+    for i in [1, 8] {
+        rows[i].session.clear();
+        rows[i].turn.clear();
+    }
+    let groups = split(&rows, WINDOWS);
+    let cases = &groups[&rows[0].group];
+    assert!(cases.train.iter().any(|c| c.at == rows[0].at));
+    assert!(cases.blind.iter().any(|c| c.at == rows[9].at));
+}
+
+#[test]
+fn real_ids_link_cases_across_windows_even_through_a_dropped_row() {
+    let mut rows = history();
+    rows[1].fact = rows[0].answer_id.clone();
+    rows[1].session.clear();
+    rows[8].fact = rows[1].answer_id.clone();
+    let groups = split(&rows, WINDOWS);
+    let cases = &groups[&rows[0].group];
+    assert!(cases.train.iter().any(|c| c.at == rows[0].at));
+    assert!(!cases.blind.iter().any(|c| c.at == rows[8].at));
+    assert!(cases.blind.iter().any(|c| c.at == rows[9].at));
+}
+
 #[test]
 fn blind_labels_cannot_train_the_cuts() {
     let mut rows = history();

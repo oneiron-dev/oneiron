@@ -6,7 +6,7 @@
 //! read; each group split into a fit half and a check half by source case (pairs that share an answer or a fact are
 //! one case; the side is a hash of the question and the case's least row); a weighted pool-adjacent-violators map on
 //! the fit half; the raw and fitted calibration and the acceptance at each cut on the check half; a chance outside
-//! 0..=1 or a weight that is not positive weighs nothing; a fit half under two pairs, or one that weighs nothing, is
+//! 0..=1 or a weight that is not positive weighs nothing; a fit half with fewer than two contributing pairs is
 //! refused. Changed: the row keeps the count of fit pairs, not their ids (rule 1: no key of a labelled row stays).
 
 use crate::forms::{AcceptanceAtCut, FitKey, FitRow, Knot, LabelledAnswer, Measures};
@@ -36,17 +36,24 @@ pub fn point(pair: &LabelledAnswer) -> Point {
     (p, pair.label, if measured { w } else { 0.0 })
 }
 
+fn contributing(points: impl Iterator<Item = Point>) -> Vec<Point> {
+    points.filter(|&(_, _, w)| w > 0.0).collect()
+}
+
 /// The isotonic map of `points` as its knots: every point of one raw chance pools first, whatever the order; then
 /// pool-adjacent-violators across the distinct chances. A point that weighs nothing is left out. Empty when nothing
 /// weighs anything.
 pub fn isotonic(points: &[Point]) -> Vec<Knot> {
+    pool(contributing(points.iter().copied()))
+}
+
+fn pool(mut sorted: Vec<Point>) -> Vec<Knot> {
     struct Block {
         low: f64,
         high: f64,
         weight: f64,
         yes: f64,
     }
-    let mut sorted: Vec<Point> = points.iter().copied().filter(|&(_, _, w)| w > 0.0).collect();
     // The whole point orders the sum, not only its chance: the same rows give the same knots, bit for bit, whatever
     // the order they were read in (rule 3 of the core page; the old code sorted by the chance alone).
     sorted.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)));
@@ -239,17 +246,18 @@ pub fn key_of(pair: &LabelledAnswer) -> FitKey {
     FitKey { question: pair.question.clone(), version: pair.version, route: pair.route, model: pair.model, policy: pair.policy }
 }
 
-/// One group's row, or none when its fit half is refused (too few pairs, or weightless).
+/// One group's row, or none when too few pairs contribute to its fit half.
 pub fn fit_group(key: FitKey, members: &[(&LabelledAnswer, bool)], made_at: Moment) -> Option<FitRow> {
-    let fit: Vec<&LabelledAnswer> = members.iter().filter(|(_, f)| *f).map(|(p, _)| *p).collect();
-    let check: Vec<&LabelledAnswer> = members.iter().filter(|(_, f)| !*f).map(|(p, _)| *p).collect();
-    if fit.len() < MIN_FIT_PAIRS {
+    let fit = contributing(members.iter().filter(|(_, f)| *f).map(|(p, _)| point(p)));
+    let fit_pairs = fit.len();
+    if fit_pairs < MIN_FIT_PAIRS {
         return None;
     }
-    let knots = isotonic(&fit.iter().map(|p| point(p)).collect::<Vec<_>>());
+    let knots = pool(fit);
     if knots.is_empty() {
         return None;
     }
+    let check: Vec<_> = members.iter().filter(|(_, f)| !*f).map(|(p, _)| *p).collect();
     let raw = calibration(check.iter().map(|p| point(p)));
     let fitted = calibration(check.iter().map(|p| {
         let (chance, label, w) = point(p);
@@ -260,7 +268,7 @@ pub fn fit_group(key: FitKey, members: &[(&LabelledAnswer, bool)], made_at: Mome
     Some(FitRow {
         key,
         knots,
-        fit_pairs: u32::try_from(fit.len()).unwrap_or(u32::MAX),
+        fit_pairs: u32::try_from(fit_pairs).unwrap_or(u32::MAX),
         check_pairs: u32::try_from(check.len()).unwrap_or(u32::MAX),
         raw,
         fitted,

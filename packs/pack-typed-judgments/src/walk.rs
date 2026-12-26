@@ -239,7 +239,7 @@ pub fn walk(list: &[Rung], question: &DecisionQuestion, policy: &Policy, reader:
                 break;
             }
         };
-        if (!passes && cause.is_none()) || at + 1 >= list.len() {
+        if !passes && cause.is_none() {
             break;
         }
         match next_taking(list, at, question, reader) {

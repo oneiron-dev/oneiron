@@ -190,6 +190,9 @@ impl JudgeBody {
         let mut batch = Batch::new();
         let mut kept = BTreeSet::new();
         for (place, labelled) in &by_place {
+            if unread_at.contains(place) {
+                continue;
+            }
             // No bar above the structural floor: a thin fit says how thin it is (`fit_pairs`, `check_pairs`).
             for row in fit::fit_all(labelled, fit::MIN_FIT_PAIRS, cx.at) {
                 let key = fit_row_key(place, &row.key);

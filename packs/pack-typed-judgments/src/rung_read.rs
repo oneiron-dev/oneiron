@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 
 /// The candidate a yes/no question is scored against: P(yes).
 pub const YES: &str = "yes";
-/// The second candidate the head scores.
+/// The second candidate for the head and the label read.
 pub const NO: &str = "no";
 
 /// The candidates a contract is scored over: P(yes) for yes/no, the options of a choice, the caller's levels of a
@@ -23,7 +23,9 @@ pub const NO: &str = "no";
 /// an exact rule (old `R/local.rs` `labels`).
 pub fn candidates(rung: Rung, contract: &AnswerContract, levels: &[String], level_max_bytes: usize) -> Option<Vec<String>> {
     match contract {
-        AnswerContract::Noul if rung == Rung::Head => Some(vec![YES.to_string(), NO.to_string()]),
+        AnswerContract::Noul if matches!(rung, Rung::Head | Rung::LabelRead) => {
+            Some(vec![YES.to_string(), NO.to_string()])
+        }
         AnswerContract::Score { .. } if rung == Rung::Head => None,
         AnswerContract::Noul => Some(vec![YES.to_string()]),
         AnswerContract::Choice { options } => Some(options.clone()),
@@ -99,8 +101,24 @@ pub fn score_request(rung: Rung, question: &DecisionQuestion, levels: &[String],
     })
 }
 
-fn permille(score: f32) -> u16 {
-    (f64::from(score).clamp(0.0, 1.0) * 1000.0).round() as u16
+/// A missing slot stays NaN: `read_distribution` fails and `read_head` abstains.
+/// Only a label read requires each index exactly once, with a finite score.
+fn score_readout(rung: Rung, parts: &[Part], width: usize) -> Option<Vec<f64>> {
+    let mut scores = vec![f64::NAN; width];
+    for part in parts {
+        let Part::Score { index, score } = *part else {
+            continue;
+        };
+        let slot = match (rung, scores.get_mut(index as usize)) {
+            (Rung::Head, Some(slot)) => slot,
+            (Rung::LabelRead, Some(slot)) if slot.is_nan() && score.is_finite() => slot,
+            (Rung::LabelRead, _) => return None,
+            (_, Some(slot)) if score.is_finite() => slot,
+            _ => continue,
+        };
+        *slot = f64::from(score);
+    }
+    Some(scores)
 }
 
 fn answer_of(read: Read) -> RungAnswer {
@@ -145,30 +163,16 @@ pub fn read_scores(question: &DecisionQuestion, levels: &[String], level_max_byt
     let Some(candidates) = candidates(rung, &question.contract, levels, level_max_bytes) else {
         return abstained(pin);
     };
+    let Some(readout) = score_readout(rung, &answered.parts, candidates.len()) else {
+        return Read::Errored { pin: Some(pin) };
+    };
     if rung == Rung::Head {
-        // A score that is missing reads as none, and a reading of another width is no reading.
-        let mut readout = vec![f64::NAN; candidates.len()];
-        for part in &answered.parts {
-            if let Part::Score { index, score } = part
-                && let Some(slot) = readout.get_mut(*index as usize)
-            {
-                *slot = f64::from(*score);
-            }
-        }
         return match read_head(question, &readout, band) {
             (DecisionAnswer::Abstain, chance) => Read::Answer(RungAnswer { chance_permille: chance, ..answer_of(abstained(pin)) }),
             (answer, chance) => Read::Answer(RungAnswer { answer, chance_permille: chance, pin, think_more_permille: None, ask_up_permille: None }),
         };
     }
     if rung == Rung::LabelRead {
-        let mut readout = vec![f64::NAN; candidates.len()];
-        for part in &answered.parts {
-            if let Part::Score { index, score } = part
-                && let Some(slot) = readout.get_mut(*index as usize)
-            {
-                *slot = f64::from(*score);
-            }
-        }
         // The old bound stands on the wire's f32 scores too: nothing is divided back to one. One f32 score is within
         // 6e-8 of its value, so a true distribution of up to 16 labels always sums inside `DISTRIBUTION_TOLERANCE`.
         // A readout that is not a distribution of its width is a failed read, not an abstention: the old label read
@@ -180,38 +184,33 @@ pub fn read_scores(question: &DecisionQuestion, levels: &[String], level_max_byt
             _ => Read::Errored { pin: Some(pin) },
         };
     }
-    let mut scores: Vec<Option<f32>> = vec![None; candidates.len()];
-    for part in &answered.parts {
-        if let Part::Score { index, score } = part
-            && let Some(slot) = scores.get_mut(*index as usize)
-            && score.is_finite()
-        {
-            *slot = Some(*score);
-        }
-    }
-    let answer = match &question.contract {
-        AnswerContract::Noul => scores[0].map(|p| (DecisionAnswer::Noul(permille(p) >= 500), permille(p))),
-        AnswerContract::Score { min, max } => {
-            let top = scores.iter().enumerate().filter_map(|(i, s)| s.map(|s| (i, s))).fold(None, |best: Option<(usize, f32)>, (i, s)| if best.is_none_or(|(_, b)| s > b) { Some((i, s)) } else { best });
-            top.map(|(i, s)| (DecisionAnswer::Score(level_score(*min, *max, i, candidates.len())), permille(s)))
-        }
-        _ => scores
-            .iter()
-            .enumerate()
-            .filter_map(|(i, s)| s.map(|s| (i, s)))
-            // The highest score wins; of equal scores the first.
-            .fold(None, |best: Option<(usize, f32)>, (i, s)| if best.is_none_or(|(_, b)| s > b) { Some((i, s)) } else { best })
-            .map(|(i, s)| (DecisionAnswer::Choice(candidates[i].clone()), permille(s))),
+    // The highest finite score wins; of equal scores the first.
+    let best = readout
+        .into_iter()
+        .enumerate()
+        .filter(|(_, score)| score.is_finite())
+        .reduce(|a, b| if b.1 > a.1 { b } else { a });
+    let Some((index, score)) = best else {
+        return abstained(pin);
     };
-    match answer {
-        Some((answer, chance)) if question.contract.accepts(&answer) => Read::Answer(RungAnswer {
+    let chance = (score.clamp(0.0, 1.0) * 1000.0).round() as u16;
+    let answer = match &question.contract {
+        AnswerContract::Noul => DecisionAnswer::Noul(chance >= 500),
+        AnswerContract::Score { min, max } => {
+            DecisionAnswer::Score(level_score(*min, *max, index, candidates.len()))
+        }
+        _ => DecisionAnswer::Choice(candidates[index].clone()),
+    };
+    if question.contract.accepts(&answer) {
+        Read::Answer(RungAnswer {
             answer,
             chance_permille: Some(chance),
             pin,
             think_more_permille: None,
             ask_up_permille: None,
-        }),
-        _ => abstained(pin),
+        })
+    } else {
+        abstained(pin)
     }
 }
 

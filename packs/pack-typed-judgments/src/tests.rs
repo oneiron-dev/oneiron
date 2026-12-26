@@ -274,6 +274,65 @@ fn noul_q() -> DecisionQuestion {
     question(AnswerContract::Noul)
 }
 
+fn label_read(q: &DecisionQuestion, scores: &[(u32, f32)]) -> Read {
+    let reply = CallAnswered {
+        parts: scores
+            .iter()
+            .map(|&(index, score)| Part::Score { index, score })
+            .collect(),
+        finish: Finish::Stop,
+        usage: None,
+        served: served(),
+        partial: None,
+    };
+    read_scores(q, &[], 256, DecisionBand::default(), Rung::LabelRead, &reply)
+}
+
+#[test]
+fn a_label_read_requires_each_candidate_index_exactly_once() {
+    let q = question(AnswerContract::Choice { options: options(2) });
+    let provider = served();
+    let pin = ProviderPin {
+        rung: Rung::LabelRead,
+        model: provider.model,
+        version: provider.offer,
+    };
+    let failed = Read::Errored { pin: Some(pin) };
+    let extra = [(0, 0.25), (1, 0.75), (2, 0.0)];
+    let repeated = [(0, 0.25), (1, 0.75), (0, 0.25)];
+    assert_eq!(label_read(&q, &extra), failed, "out of range");
+    assert_eq!(label_read(&q, &repeated), failed, "duplicate");
+    assert_eq!(label_read(&q, &[(0, 1.0)]), failed, "missing");
+}
+
+#[test]
+fn a_yes_no_label_read_requests_both_labels_in_order() {
+    let rung = Rung::LabelRead;
+    let asked = crate::rung_read::score_request(rung, &noul_q(), &[], 256, "{}", rung.name(), None)
+        .unwrap();
+    let labels: Vec<_> = asked.messages[1..]
+        .iter()
+        .map(|message| match message.parts.as_slice() {
+            [Part::Text { text, .. }] => text.as_str(),
+            _ => panic!("one text part per label"),
+        })
+        .collect();
+    assert_eq!(labels, ["yes", "no"]);
+}
+
+#[test]
+fn a_yes_no_label_read_reports_the_chance_of_yes_and_breaks_ties_in_its_favour() {
+    let read = |yes, no| label_read(&noul_q(), &[(1, no), (0, yes)]);
+    for (yes, no, answer, chance) in [(0.25, 0.75, false, 250), (0.5, 0.5, true, 500)] {
+        let Read::Answer(r) = read(yes, no) else {
+            panic!("a complete yes/no distribution");
+        };
+        assert_eq!(r.answer, DecisionAnswer::Noul(answer));
+        assert_eq!(r.chance_permille, Some(chance));
+    }
+    assert!(matches!(read(0.25, 0.25), Read::Errored { pin: Some(_) }));
+}
+
 #[test]
 fn a_head_answers_only_a_unique_best_label_outside_the_band() {
     let band = DecisionBand::default();
@@ -523,6 +582,24 @@ fn a_group_of_a_dozen_labelled_answers_is_fitted_by_the_structural_floor() {
 }
 
 #[test]
+fn only_contributing_pairs_count_towards_the_fit_floor_and_the_reported_count() {
+    let low = labelled(0, false, 100);
+    let high = labelled(1, true, 900);
+    let weightless = LabelledAnswer {
+        weight_permille: 0,
+        ..labelled(2, false, 500)
+    };
+    let fit = |members: &[(&LabelledAnswer, bool)]| {
+        fit::fit_group(fit::key_of(&low), members, Moment(5))
+    };
+    assert!(fit(&[(&low, true), (&weightless, true)]).is_none());
+    let both = fit(&[(&low, true), (&high, true)]).unwrap();
+    let mixed = fit(&[(&low, true), (&weightless, true), (&high, true)]).unwrap();
+    assert_eq!(mixed.fit_pairs, 2);
+    assert_eq!(mixed.knots, both.knots);
+}
+
+#[test]
 fn a_fit_needs_enough_labelled_answers_and_keeps_no_id_of_them() {
     let few: Vec<_> = (0..FIT_PAIRS_ENOUGH as u32 - 1).map(|i| labelled(i, i % 2 == 0, (i * 20) as u16)).collect();
     assert!(fit::fit_all(&few, FIT_PAIRS_ENOUGH, Moment(5)).is_empty());
@@ -581,6 +658,37 @@ fn a_read() -> impl Strategy<Value = Read> {
 }
 
 proptest! {
+    #[test]
+    fn unseated_rungs_after_the_last_taking_rung_cannot_change_the_walk(
+        p in 0u16..=1000,
+        suffix in prop::sample::subsequence(LIST[2..].to_vec(), 1..=3),
+    ) {
+        let policy = policy();
+        let mut list = vec![Rung::Head];
+        list.extend(suffix);
+        for think_more_permille in [None, Some(policy.more_thought_permille)] {
+            let read = Read::Answer(RungAnswer {
+                answer: DecisionAnswer::Noul(p >= 500),
+                chance_permille: Some(p),
+                pin: pin(Rung::Head),
+                think_more_permille,
+                ask_up_permille: None,
+            });
+            let run = |rungs: &[Rung]| {
+                let mut reader = script(&[Rung::Head], vec![read.clone()]);
+                walk(rungs, &noul_q(), &policy, &mut reader)
+            };
+            let last = run(&[Rung::Head]);
+            if think_more_permille.is_some() {
+                prop_assert_eq!(last.abstained, Some(AbstainWhy::NoRungFits));
+                prop_assert_eq!(last.reasoning, Reasoning::Skipped(ReasoningCause::PairedHigh));
+            } else {
+                prop_assert_eq!(last.answered, Some(Rung::Head));
+            }
+            prop_assert_eq!(run(&list), last);
+        }
+    }
+
     /// The walk, against the old route's rules: each rung read at most once and in the list's order; at most two real
     /// answers (the first, and its one step up); a cut one-way act never answers; an answer that stands is one the
     /// contract accepts and the last real answer read; an ask-up reading at its threshold always abstains.
@@ -861,6 +969,26 @@ mod on_rows {
         assert_eq!(rows.run(&body, person(), "home", 10), FitsRun { written: 0, removed: 1, unreadable: 0 }, "home's labels are gone: a run at home takes home's fit");
         assert_eq!(rows.run(&body, pack_holder(&PACK), "the vault", 11), FitsRun { written: 2, removed: 0, unreadable: 0 }, "and the job takes no other");
         assert_eq!(rows.fits(), sorted(vec![(place("elsewhere"), 80), (place("home/desk"), 70)]));
+    }
+
+    #[test]
+    fn an_unreadable_label_preserves_its_places_fit_while_other_places_update() {
+        let body = JudgeBody::new();
+        let mut rows = Rows::default();
+        rows.seed("home", 0, 60);
+        rows.seed("elsewhere", 1_000, 60);
+        let job = pack_holder(&PACK);
+        assert_eq!(rows.run(&body, job, "the vault", 5).written, 2);
+
+        rows.seed("home", 60, 2);
+        rows.seed("elsewhere", 1_060, 20);
+        let broken = label_key(&labelled(0, false, 0));
+        rows.0.get_mut(&broken).unwrap().body.clear();
+        let run = rows.run(&body, job, "the vault", 6);
+        assert_eq!(run.unreadable, 1);
+        assert_eq!((run.written, run.removed), (1, 0));
+        assert_eq!(rows.read(&body, "home"), [60], "not refitted on the 61 readable labels");
+        assert_eq!(rows.read(&body, "elsewhere"), [80]);
     }
 
     /// Mend run 4 (the reading's first MED): only a read that was SERVED deletes fits. A read refused, held, done with
