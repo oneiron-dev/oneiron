@@ -25,8 +25,7 @@ serde_json = { workspace = true }
 # The real pack `tasks` (landed), for the tests alone: a vault of theirs holds it, and a hand-in and a landing read a
 # claim through its `tasks.get`.
 pack-tasks = { path = "../pack-tasks" }
-# The real packs that a kept job's end writes to, for the tests of that end alone.
-pack-build-cache = { path = "../pack-build-cache" }
+# The room a kept job wakes its starter in.
 pack-talk = { path = "../pack-talk" }
 core-gate = { workspace = true }
 core-grant = { workspace = true }

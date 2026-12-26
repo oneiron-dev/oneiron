@@ -16,11 +16,9 @@ forms-model-call = { path = "../forms-model-call" }
 serde = { workspace = true }
 postcard = { workspace = true }
 
-# The pack in a real vault beside the landed packs it calls (`model-routing`, `persona` for the kit that fills a
-# definition's persona hole) and a row it must leave standing (`tasks`).
+# The seat beside model-routing and a row it must leave standing (tasks).
 [dev-dependencies]
 proofs-host = { workspace = true }
 pack-model-routing = { path = "../pack-model-routing" }
-pack-persona = { path = "../pack-persona" }
 pack-tasks = { path = "../pack-tasks" }
 core-gate = { workspace = true }

@@ -29,7 +29,6 @@ core-pack = { workspace = true }
 core-vault = { workspace = true }
 pack-agent-definitions = { path = "../pack-agent-definitions" }
 pack-agent-loop = { path = "../pack-agent-loop" }
-pack-critic-review = { path = "../pack-critic-review" }
 pack-experiment-loop = { path = "../pack-experiment-loop" }
 pack-notes = { path = "../pack-notes" }
 pack-tasks = { path = "../pack-tasks" }

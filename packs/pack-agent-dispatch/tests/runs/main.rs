@@ -2,7 +2,6 @@
 //! drives real bound child runs through the base host, real `agentdef`, real `dispatch`,
 //! and real `pack-agent-loop` with a host-installed pure local step source.
 
-mod critic;
 mod definition;
 mod hold_defects;
 mod seat;
@@ -19,6 +18,18 @@ use pack_agent_loop::body::carry::{CarriedCall, LocalStepPlan};
 use pack_agent_loop::forms::SeatEnd;
 use pack_notes::verbs as note_verbs;
 use seat::*;
+
+#[test]
+fn the_child_id_is_derived_from_the_asker_and_repeat_key() {
+    let purpose = Purpose::new("dispatch.runs.test");
+    let asker = Id::of(purpose, &[b"asker"]);
+    let key = Id::of(purpose, &[b"repeat"]);
+    let expected = Id::of(
+        Purpose::new("dispatch.run.id"),
+        &[&asker.to_stored(), &key.to_stored()],
+    );
+    assert_eq!(child_id(&asker, &key), expected);
+}
 
 /// Core end-to-end test required by `done.sh`:
 /// - installs `agentdef`, `dispatch`, `loop` (real seat + local step source), and `notes`;

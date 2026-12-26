@@ -18,8 +18,7 @@ core-pack-api = { workspace = true }
 forms-model-slot = { path = "../forms-model-slot" }
 serde = { workspace = true }
 
-# The kept bytes are read as this crate's form and as the publisher's own.
+# Round-trip this crate's forms against the kept Postcard bytes and JSON.
 [dev-dependencies]
 postcard = { workspace = true }
 serde_json = { workspace = true }
-pack-agent-voices = { path = "../pack-agent-voices" }

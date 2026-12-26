@@ -1,8 +1,9 @@
-//! Three packs of the tests, not packs of the engine, and the vault they make with the real `model-routing`:
+//! Four packs of the tests, not packs of the engine, and the vault they make with the real `model-routing`:
 //! - `dispatch`: offers the port `dispatch.seat` with agent-dispatch's published forms, and one verb that hands a
 //!   try to the filler `seatendpoint` the way a try of agent-dispatch's work does (NAMES[agent-dispatch]; it is
 //!   replaced by the real pack as a dev-dependency once that pack lands);
 //! - `agentdef`: answers `agentdef.get` with agent-definitions' published `DefinitionSeen` (NAMES[agentdef]);
+//! - `persona`: checks the seat's request and answers with a fixed kit;
 //! - `wire`: fills `model.slot` as an endpoint would (a copy of model-routing's test filler, the smallest that
 //!   works), keeping the host and the message texts of each request it was handed in a row of its own: "no request
 //!   left" and "the request went to that address" are read there.
@@ -18,6 +19,7 @@ use pack_model_routing::forms::names as model_form;
 use pack_model_routing::forms::{CacheWindows, CallKind, FailureClass, Locality, Model, ModelHere, OfferRow, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest};
 use pack_seat_endpoint::forms::names as form;
 use pack_seat_endpoint::forms::{Bound, Definition, DefinitionSeen, GetArgs, SeatEnd, SeatEnded, VersionRef};
+use pack_seat_endpoint::forms::{Kit, KitCompileArgs, KitPart, KitSection, LeavesTo};
 use pack_seat_endpoint::{ROLE, outside};
 use proofs_host::{Build, Vault};
 use serde::{Deserialize, Serialize};
@@ -159,6 +161,84 @@ impl CompiledBody for Agentdef {
     }
 }
 
+// ---- the one read of persona a seat makes ----
+
+pub const KIT_TEXT: &str = "PERSONA\nThis agent keeps the build machines.";
+
+fn persona() -> Declaration {
+    let mut d = Declaration::new(Name::new("persona"), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    let mut compile = VerbDecl::read(
+        outside::PERSONA_KIT_COMPILE,
+        Name::new("persona.form.kit_compile_args"),
+        Name::new("persona.form.kit"),
+    );
+    compile.place = core_pack_api::PlaceFrom::Input;
+    d.verbs.push(compile);
+    d.act_powers.push(core_pack_api::ActPowerDecl::open(outside::PERSONA_KIT_COMPILE));
+    d
+}
+
+struct Persona(Locality);
+
+impl CompiledBody for Persona {
+    fn pin(&self) -> Pin {
+        persona().pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        input: &[u8],
+        _: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        assert_eq!(name, &outside::PERSONA_KIT_COMPILE);
+        let frame: ActInput = proofs_host::decode(input);
+        let asked: KitCompileArgs = proofs_host::decode(&frame.args);
+        let leaves_to = match self.0 {
+            Locality::OnDevice => LeavesTo::Home,
+            Locality::OwnServer => LeavesTo::OwnMachines,
+            Locality::ThirdParty => LeavesTo::Hosted,
+        };
+        assert_eq!(
+            asked,
+            KitCompileArgs {
+                person: agent(),
+                situation: String::new(),
+                room_tokens: u32::MAX,
+                reader: SLUG.to_string(),
+                leaves_to,
+            }
+        );
+        let kit = Kit {
+            text: KIT_TEXT.to_string(),
+            kit: agent(),
+            parts: vec![KitPart {
+                section: KitSection::Persona,
+                row: RowKey::by_id(Name::new("memory.claim"), agent()),
+                version: agent(),
+            }],
+            cut: Vec::new(),
+        };
+        Ok(Answer {
+            output: postcard::to_allocvec(&kit).expect("plain data"),
+            ..Answer::default()
+        })
+    }
+
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
 // ---- the endpoint: a filler of model.slot ----
 
 pub const WIRE: &str = "wire";
@@ -234,8 +314,6 @@ pub struct Setup {
     pub keeps_its_answer: bool,
     /// The Owner marks the endpoint's offer as an outside agent (`OfferRow.outside_agent`): no walk hands a call to it.
     pub marked: bool,
-    /// The real `persona` is installed beside the seat: it compiles the kit that fills a definition's persona hole.
-    pub persona: bool,
     /// Where the endpoint's provider runs: at a provider with a host unless a test says `OnDevice` (no host).
     pub locality: Locality,
     /// The definition as `agentdef.get` shows it is switched off.
@@ -245,13 +323,24 @@ pub struct Setup {
 }
 
 pub fn setup(script: Script) -> Setup {
-    Setup { definition: definition(Some("seatendpoint"), &[SLUG]), script, paid: PaidBy::Free, asks_first: false, keeps_its_answer: false, marked: false, persona: false, locality: Locality::ThirdParty, off: false, retired: false }
+    Setup {
+        definition: definition(Some("seatendpoint"), &[SLUG]),
+        script,
+        paid: PaidBy::Free,
+        asks_first: false,
+        keeps_its_answer: false,
+        marked: false,
+        locality: Locality::ThirdParty,
+        off: false,
+        retired: false,
+    }
 }
 
-/// A rooted vault with model-routing, the endpoint's filler, the two stand-ins, tasks and this pack, each installed
+/// A rooted vault with model-routing, the endpoint's filler, the stand-ins, tasks and this pack, each installed
 /// with the core's verb and a tick; the endpoint put by the Owner through model-routing's verbs and bound to the
 /// role of outside agents.
 pub fn vault(setup: Setup) -> Vault {
+    let with_kit = setup.definition.persona_hole.is_some();
     let wire_d = wire(setup.asks_first, setup.keeps_its_answer);
     let build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
@@ -260,13 +349,17 @@ pub fn vault(setup: Setup) -> Vault {
         .with_pack(dispatch(), Dispatch(dispatch()))
         .with_pack(pack_tasks::declaration(), pack_tasks::body())
         .with_pack(pack_seat_endpoint::declaration(), pack_seat_endpoint::body());
-    let build = if setup.persona { build.with_pack(pack_persona::declaration(), pack_persona::body()) } else { build };
+    let build = if with_kit {
+        build.with_pack(persona(), Persona(setup.locality))
+    } else {
+        build
+    };
     let mut vault = Vault::open(build);
     for declaration in [pack_model_routing::declaration(), wire_d, agentdef(), dispatch(), pack_tasks::declaration(), pack_seat_endpoint::declaration()] {
         vault.install(&declaration);
     }
-    if setup.persona {
-        vault.install(&pack_persona::declaration());
+    if with_kit {
+        vault.install(&persona());
     }
     // An endpoint on this machine is a provider with no host: model-routing derives that locality from the host alone.
     let provider = match setup.locality {

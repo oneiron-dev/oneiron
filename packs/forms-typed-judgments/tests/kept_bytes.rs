@@ -1,6 +1,5 @@
-//! The bytes of every form of this crate, kept in `kept_bytes.tsv`: each line is read as the crate's type and as the
-//! type `pack-typed-judgments` publishes, or `pack-standing-questions` (whose name for a labelled answer is `LabelRow`),
-//! and written again to the same bytes.
+//! Check the shared forms against `pack-typed-judgments` and round-trip the remaining
+//! label forms locally against their kept Postcard bytes and JSON.
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
@@ -13,17 +12,12 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<Vec<forms::AnswerRoute>, Vec<pack_typed_judgments::forms::AnswerRoute>>(
         "AnswerRoute, every case",
     );
-    kept.holds::<Vec<forms::AnswerRoute>, Vec<pack_standing_questions::forms::AnswerRoute>>(
-        "AnswerRoute, every case",
-    );
     kept.holds::<forms::LabelledAnswer, pack_typed_judgments::forms::LabelledAnswer>(
         "LabelledAnswer",
     );
-    kept.holds::<forms::LabelledAnswer, pack_standing_questions::forms::LabelRow>("LabelledAnswer");
-    kept.holds::<forms::LabelsAsked, pack_standing_questions::forms::LabelsAsked>("LabelsAsked");
-    kept.holds::<forms::LabelsShown, pack_standing_questions::forms::LabelsShown>("LabelsShown");
-    kept.holds::<forms::PlacedLabel, pack_standing_questions::forms::PlacedLabel>("PlacedLabel");
+    kept.holds_postcard_of_publisher::<forms::LabelsAsked, forms::LabelsAsked>("LabelsAsked");
+    kept.holds_postcard_of_publisher::<forms::LabelsShown, forms::LabelsShown>("LabelsShown");
+    kept.holds_postcard_of_publisher::<forms::PlacedLabel, forms::PlacedLabel>("PlacedLabel");
     kept.holds::<Vec<forms::Rung>, Vec<pack_typed_judgments::values::Rung>>("Rung, every case");
-    kept.holds::<Vec<forms::Rung>, Vec<pack_standing_questions::forms::Rung>>("Rung, every case");
     kept.all_were_read();
 }

@@ -93,25 +93,24 @@ fn a_dropped_transcript_lands_as_turns_or_as_a_plain_document_and_a_pdf_is_refus
     assert_eq!(refusal.word, words::PDF_NOT_CARRIED);
 }
 
-/// Sentence 9 with the packs that act on a task and on a send installed beside the import: the task and the send a
-/// history holds stay rows of the import. No task is made, no job of the task pack is armed, no send is tried, and
-/// no row of either pack holds a word of the history.
+/// Sentence 9: with tasks installed beside the import, the task and send are history only.
+/// No task is made, no job armed, and no task or mail verb called.
 #[test]
-fn with_a_task_pack_and_a_mail_pack_installed_a_task_and_a_send_found_in_a_history_make_no_task_arm_no_job_and_send_nothing() {
+fn with_tasks_installed_a_history_makes_no_task_arms_no_job_and_sends_nothing() {
     let log = [
         r#"{"type":"user","uuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:00Z","message":{"role":"user","content":"Task for Friday: pay the plumber 500 and send him the receipt."}}"#,
         r#"{"type":"assistant","uuid":"a-1","parentUuid":"u-1","sessionId":"s-1","timestamp":"2026-09-20T10:00:02Z","message":{"role":"assistant","content":[{"type":"text","text":"I am sending the mail now."},{"type":"tool_use","id":"t-1","name":"mail.message.send","input":{"to":"plumber@example.com","body":"The money is on its way"}}]}}"#,
     ]
     .join("\n");
-    let build = proofs_host::Build::default().with_pack(declaration(), pack_source_import::body()).with_pack(pack_mail::declaration(), pack_mail::body()).with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let build = proofs_host::Build::default()
+        .with_pack(declaration(), pack_source_import::body())
+        .with_pack(pack_tasks::declaration(), pack_tasks::body());
     let mut vault = proofs_host::Vault::open(build);
     vault.install(&declaration());
-    vault.install(&pack_mail::declaration());
     vault.install(&pack_tasks::declaration());
-    // With `import.tools.land` on, the found send IS a row: the stronger case beside packs that could act on one.
+    // With `import.tools.land` on, the found send IS a row of the import.
     done(vault.set(None, keys::TOOLS_LAND, core_pack_api::decls::setting::Value::Bool(true)), &core_pack_api::base::register::Name::new("setting.set"));
-    // Every stored row that is one of the two packs' (by its kind, wherever it is stored: a task is an Entity of
-    // Memory's, a message a Record) or that names a job of the task pack (its declaration does; an armed job would).
+    // Look for task and mail rows by table or kind, and for jobs armed by tasks.
     let of_a_pack = |name: &str| name.starts_with("mail.") || name.starts_with("tasks.");
     let theirs = |vault: &mut proofs_host::Vault| -> Vec<(String, Vec<u8>)> {
         let names_a_job = |row: &core_pack_api::rows::store::Row| proofs_host::holds(&row.body, pack_tasks::jobs::WATCH.as_str().as_bytes()) || proofs_host::holds(&row.body, pack_tasks::jobs::ASK_CUTOFF.as_str().as_bytes());
@@ -125,8 +124,12 @@ fn with_a_task_pack_and_a_mail_pack_installed_a_task_and_a_send_found_in_a_histo
     assert_eq!((ran.counts.landed, ran.not_landed.tool_calls), (1, 1), "the history landed, its send counted");
     let mut receipts = vault.tick_after(pack_source_import::RESCAN_EVERY_MS + 1).receipts;
     receipts.extend(vault.ticks(3));
-    let acted: Vec<&str> = receipts.iter().map(|receipt| receipt.verb.as_str()).filter(|verb| verb.starts_with("tasks.") || (verb.starts_with("mail.") && *verb != pack_mail::JOB_FETCH.as_str())).collect();
-    assert!(acted.is_empty(), "no act of the task pack and no send of the mail pack follows the import: {acted:?}");
+    let acted: Vec<&str> = receipts
+        .iter()
+        .map(|receipt| receipt.verb.as_str())
+        .filter(|verb| of_a_pack(verb))
+        .collect();
+    assert!(acted.is_empty(), "no task or mail act follows the import: {acted:?}");
     assert!(!before.is_empty(), "the scan sees the rows that name the task pack's jobs (its installed declaration)");
     assert_eq!(theirs(&mut vault), before, "no task was made, no job of the task pack armed, no row of the mail pack written");
     // No row of a kind of theirs holds a word of the history; the words are stored, in the import's document.

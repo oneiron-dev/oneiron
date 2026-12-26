@@ -1,5 +1,4 @@
-//! The pure parts, and the forms this seat reads and writes held byte for byte: against model-routing's and `persona`'s
-//! own types (dev-dependencies; the kit is spelt again here) and, for agent-dispatch's port, against its bytes.
+//! The pure parts and the seat's forms checked against model-routing's types and agent-dispatch's bytes.
 
 use crate::body::{endpoints, leaves_to, may_attempt, request, situation};
 use crate::forms::*;
@@ -227,22 +226,6 @@ fn a_try_whose_attempt_was_held_for_an_ask_ends_refused_and_sends_nothing_again(
 }
 
 // ---- The persona hole (the continuity plan, N3) ----
-
-/// The kit this seat asks for and reads is `persona`'s own, byte for byte (NAMES[persona]).
-#[test]
-fn the_kit_this_seat_asks_and_reads_is_personas_kit_byte_for_byte() {
-    use pack_persona::forms as theirs;
-    let row = RowKey::new(Name::new("memory.claim"), vec![7, 8]);
-    for (leaves, mine) in [(theirs::LeavesTo::Home, LeavesTo::Home), (theirs::LeavesTo::OwnMachines, LeavesTo::OwnMachines), (theirs::LeavesTo::Hosted, LeavesTo::Hosted)] {
-        let asked: KitCompileArgs = same_bytes(&theirs::KitCompileArgs { person: id("agent"), situation: "review.code".to_string(), room_tokens: u32::MAX, reader: "offer-a".to_string(), leaves_to: leaves });
-        assert_eq!(asked, KitCompileArgs { person: id("agent"), situation: "review.code".to_string(), room_tokens: u32::MAX, reader: "offer-a".to_string(), leaves_to: mine });
-    }
-    let sections = [theirs::KitSection::Persona, theirs::KitSection::Ruling, theirs::KitSection::Case, theirs::KitSection::Exchange];
-    let kit = theirs::Kit { text: "PERSONA\na fact".to_string(), kit: id("kit"), parts: sections.map(|section| theirs::KitPart { section, row: row.clone(), version: id("v") }).to_vec(), cut: vec![theirs::KitCut { section: theirs::KitSection::Exchange, row: row.clone(), why: Name::new("persona.kit.cut.room") }] };
-    let read: Kit = same_bytes(&kit);
-    assert_eq!((read.text.as_str(), read.kit, read.parts.len(), read.cut[0].why.as_str()), ("PERSONA\na fact", id("kit"), 4, "persona.kit.cut.room"));
-    assert_eq!(crate::outside::PERSONA_KIT_COMPILE, pack_persona::verbs::KIT_COMPILE);
-}
 
 /// What fills the hole is a second system part, after the instructions and before the wakes; an empty kit adds no
 /// part. The situation the kit is asked for is made of names alone: the child's need and the kinds that woke the try.

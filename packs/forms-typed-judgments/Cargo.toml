@@ -21,5 +21,4 @@ serde = { workspace = true }
 [dev-dependencies]
 postcard = { workspace = true }
 serde_json = { workspace = true }
-pack-standing-questions = { path = "../pack-standing-questions" }
 pack-typed-judgments = { path = "../pack-typed-judgments" }

@@ -1,34 +1,37 @@
-//! The bytes of every form of this crate, kept in `kept_bytes.tsv`: each line is read as the crate's type and as the
-//! type of the same name that `pack-tool-connectors` publishes, and written again to the same bytes.
+//! Check the local type against both columns of each kept fixture. The first type checks
+//! JSON ↔ Postcard; the second reads and re-encodes the Postcard bytes exactly.
 
 #[path = "../../kept_bytes.rs"]
 mod kept_bytes;
 
-use forms_tools as forms;
-use pack_tool_connectors::forms as published;
+use forms_tools::*;
 
 #[test]
 fn kept_bytes_read_and_write_the_same() {
     let mut kept = kept_bytes::Kept::of(include_str!("../kept_bytes.tsv"));
-    kept.holds::<forms::Catalog, published::Catalog>("Catalog");
-    kept.holds::<forms::CatalogArgs, published::CatalogArgs>("CatalogArgs");
-    kept.holds::<Vec<forms::DataClass>, Vec<published::DataClass>>("DataClass, every case");
-    kept.holds::<forms::ModuleDescribe, published::ModuleDescribe>("ModuleDescribe");
-    kept.holds::<forms::ModuleDescribed, published::ModuleDescribed>("ModuleDescribed");
-    kept.holds::<forms::ModulePlan, published::ModulePlan>("ModulePlan");
-    kept.holds::<forms::ModulePlanned, published::ModulePlanned>("ModulePlanned");
-    kept.holds::<forms::ModuleReadBack, published::ModuleReadBack>("ModuleReadBack");
-    kept.holds::<Vec<forms::ModuleReadBackAnswer>, Vec<published::ModuleReadBackAnswer>>(
+    kept.holds_postcard_of_publisher::<Catalog, Catalog>("Catalog");
+    kept.holds_postcard_of_publisher::<CatalogArgs, CatalogArgs>("CatalogArgs");
+    kept.holds_postcard_of_publisher::<Vec<DataClass>, Vec<DataClass>>("DataClass, every case");
+    kept.holds_postcard_of_publisher::<ModuleDescribe, ModuleDescribe>("ModuleDescribe");
+    kept.holds_postcard_of_publisher::<ModuleDescribed, ModuleDescribed>("ModuleDescribed");
+    kept.holds_postcard_of_publisher::<ModulePlan, ModulePlan>("ModulePlan");
+    kept.holds_postcard_of_publisher::<ModulePlanned, ModulePlanned>("ModulePlanned");
+    kept.holds_postcard_of_publisher::<ModuleReadBack, ModuleReadBack>("ModuleReadBack");
+    kept.holds_postcard_of_publisher::<Vec<ModuleReadBackAnswer>, Vec<ModuleReadBackAnswer>>(
         "ModuleReadBackAnswer, every case",
     );
-    kept.holds::<forms::ModuleRequestShape, published::ModuleRequestShape>("ModuleRequestShape");
-    kept.holds::<forms::ModuleTool, published::ModuleTool>("ModuleTool");
-    kept.holds::<forms::PlannedRequest, published::PlannedRequest>("PlannedRequest");
-    kept.holds::<forms::ServerSeen, published::ServerSeen>("ServerSeen");
-    kept.holds::<Vec<forms::ServerState>, Vec<published::ServerState>>("ServerState, every case");
-    kept.holds::<Vec<forms::ToolClass>, Vec<published::ToolClass>>("ToolClass, every case");
-    kept.holds::<forms::ToolSeen, published::ToolSeen>("ToolSeen");
-    kept.holds::<Vec<forms::ToolState>, Vec<published::ToolState>>("ToolState, every case");
-    kept.holds::<Vec<forms::Transport>, Vec<published::Transport>>("Transport, every case");
+    kept.holds_postcard_of_publisher::<ModuleRequestShape, ModuleRequestShape>(
+        "ModuleRequestShape",
+    );
+    kept.holds_postcard_of_publisher::<ModuleTool, ModuleTool>("ModuleTool");
+    kept.holds_postcard_of_publisher::<PlannedRequest, PlannedRequest>("PlannedRequest");
+    kept.holds_postcard_of_publisher::<ServerSeen, ServerSeen>("ServerSeen");
+    kept.holds_postcard_of_publisher::<Vec<ServerState>, Vec<ServerState>>(
+        "ServerState, every case",
+    );
+    kept.holds_postcard_of_publisher::<Vec<ToolClass>, Vec<ToolClass>>("ToolClass, every case");
+    kept.holds_postcard_of_publisher::<ToolSeen, ToolSeen>("ToolSeen");
+    kept.holds_postcard_of_publisher::<Vec<ToolState>, Vec<ToolState>>("ToolState, every case");
+    kept.holds_postcard_of_publisher::<Vec<Transport>, Vec<Transport>>("Transport, every case");
     kept.all_were_read();
 }

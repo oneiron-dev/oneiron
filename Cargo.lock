@@ -1992,7 +1992,6 @@ version = "0.0.1"
 dependencies = [
  "core-pack-api",
  "forms-model-slot",
- "pack-agent-voices",
  "postcard",
  "serde",
  "serde_json",
@@ -2103,7 +2102,6 @@ name = "forms-code-verification"
 version = "0.0.1"
 dependencies = [
  "core-pack-api",
- "pack-code-verification",
  "postcard",
  "serde",
  "serde_json",
@@ -2327,7 +2325,6 @@ name = "forms-task-types"
 version = "0.0.1"
 dependencies = [
  "core-pack-api",
- "pack-task-types",
  "postcard",
  "serde",
  "serde_json",
@@ -2349,7 +2346,6 @@ name = "forms-tools"
 version = "0.0.1"
 dependencies = [
  "core-pack-api",
- "pack-tool-connectors",
  "postcard",
  "serde",
  "serde_json",
@@ -2360,7 +2356,6 @@ name = "forms-typed-judgments"
 version = "0.0.1"
 dependencies = [
  "core-pack-api",
- "pack-standing-questions",
  "pack-typed-judgments",
  "postcard",
  "serde",
@@ -4597,7 +4592,6 @@ dependencies = [
  "host-node",
  "pack-agent-definitions",
  "pack-agent-loop",
- "pack-critic-review",
  "pack-experiment-loop",
  "pack-notes",
  "pack-tasks",
@@ -4974,8 +4968,6 @@ dependencies = [
  "oxc_semantic",
  "oxc_span",
  "oxc_transformer",
- "pack-code-history",
- "pack-git-bridge",
  "pack-notes",
  "pack-talk",
  "postcard",
@@ -5829,7 +5821,6 @@ dependencies = [
  "forms-agent-voices",
  "forms-model-call",
  "forms-model-slot",
- "pack-agent-voices",
  "postcard",
  "proofs-host",
  "proptest",
@@ -6010,7 +6001,6 @@ dependencies = [
  "forms-model-call",
  "forms-talk",
  "forms-tasks",
- "pack-build-cache",
  "pack-talk",
  "pack-tasks",
  "postcard",
@@ -6169,7 +6159,6 @@ dependencies = [
  "forms-dispatch",
  "forms-model-call",
  "pack-model-routing",
- "pack-persona",
  "pack-tasks",
  "postcard",
  "proofs-host",
@@ -6232,7 +6221,6 @@ dependencies = [
  "core-pack-api",
  "core-vault",
  "forms-task-types",
- "pack-mail",
  "pack-tasks",
  "postcard",
  "proofs-host",
@@ -6500,7 +6488,6 @@ dependencies = [
  "forms-model-call",
  "forms-typed-judgments",
  "pack-model-routing",
- "pack-standing-questions",
  "postcard",
  "proofs-host",
  "proptest",
