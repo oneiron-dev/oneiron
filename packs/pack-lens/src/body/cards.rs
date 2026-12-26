@@ -8,7 +8,11 @@ use super::render::{lower, tree_refused};
 use super::{LensBody, done, no_such, writer};
 use crate::forms::{CardArgs, CardEmitArgs, CardPatchArgs, CardPhase, CardRead, CardReadArgs, CardRespondArgs, CardState};
 use crate::wire::bounds::check_wire_bounds;
-use crate::wire::generated_ui::{GeneratedUiRender, GeneratedUiSegment, GeneratedUiStatePatch, GeneratedUiStream, GeneratedUiStreamOutcome, apply_generated_ui_state_patch};
+use crate::wire::generated_ui::{
+    GeneratedUiRender, GeneratedUiSegment, GeneratedUiStatePatch, GeneratedUiStateSnapshot,
+    GeneratedUiStream, GeneratedUiStreamOutcome, LensElementRef, apply_generated_ui_state_patch,
+    validate_generated_ui_state_bindings,
+};
 use crate::wire::validate::validate_lens_token;
 use crate::{kinds, words};
 use core_pack_api::base::fingerprint::Id;
@@ -197,7 +201,7 @@ impl LensBody {
             crate::file::address_in_leaf(&json)?;
         }
         // A long literal is kept whole, framed at the bound in force; the row keeps the segment as it was framed.
-        crate::file::reframe_literals(&mut json, self.bounds(cx).text_max);
+        crate::file::reframe_literals(&mut json, self.bounds(cx).text_max)?;
         let framed = json.to_string();
         let segment: GeneratedUiSegment = serde_json::from_value(json).map_err(tree_refused)?;
         self.within_bounds(cx, &segment)?;
@@ -234,12 +238,27 @@ impl LensBody {
         }
         let patch: Vec<GeneratedUiStatePatch> = serde_json::from_value(json).map_err(tree_refused)?;
         self.within_bounds(cx, &patch)?;
-        // A patch is typed against the card's own `$state` as it reads now: a card that is not whole has none yet.
+        // A patch is typed against the card's own `$state` schema and bound controls.
         validate_lens_token("the id of a card", &args.card).map_err(tree_refused)?;
         let changes = self.card_changes(cx, view, &args.turn, &args.card);
-        let Drawn::Whole(render) = drawn(&changes)? else { return Err(no_such("whole card")) };
-        apply_generated_ui_state_patch(&render.state, &render.state, &patch).map_err(tree_refused)?;
-        self.card_change(cx, view, core, &args.turn, &args.card, changes, true, CardChange::Patch { patch: args.patch })
+        let (Drawn::Whole(render), initial_state) = draw(&changes)? else {
+            return Err(no_such("whole card"));
+        };
+        let initial_state = initial_state.as_ref().unwrap_or(&render.state);
+        let candidate = apply_generated_ui_state_patch(initial_state, &render.state, &patch)
+            .map_err(tree_refused)?;
+        let elements = LensElementRef::collect_flat(&render.nodes);
+        validate_generated_ui_state_bindings(&elements, &candidate).map_err(tree_refused)?;
+        self.card_change(
+            cx,
+            view,
+            core,
+            &args.turn,
+            &args.card,
+            changes,
+            true,
+            CardChange::Patch { patch: args.patch },
+        )
     }
 
     pub(super) fn card_respond(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardRespondArgs) -> Result<Answer, Refusal> {
@@ -313,24 +332,51 @@ enum Drawn {
 }
 
 /// Puts a card together from its changes: the parts through the wire's stream reader, then the patches.
-fn drawn(changes: &[Stored]) -> Result<Drawn, Refusal> {
+/// Returns the drawn card alongside its initial `$state` schema when any patch row was seen.
+fn draw(changes: &[Stored]) -> Result<(Drawn, Option<GeneratedUiStateSnapshot>), Refusal> {
     Ok(match stream_of(changes).outcome() {
         GeneratedUiStreamOutcome::Render(mut render) => {
-            for stored in changes {
-                if let CardChange::Patch { patch } = &stored.change {
-                    let patch: Vec<GeneratedUiStatePatch> = serde_json::from_str(patch).map_err(tree_refused)?;
-                    // A patch that no longer fits the state (two machines patched apart) is left out.
-                    if let Ok(state) = apply_generated_ui_state_patch(&render.state, &render.state, &patch) {
-                        render.state = state;
+            let mut initial_state: Option<GeneratedUiStateSnapshot> = None;
+            {
+                let mut elements = None;
+                for stored in changes {
+                    if let CardChange::Patch { patch } = &stored.change {
+                        let patch: Vec<GeneratedUiStatePatch> =
+                            serde_json::from_str(patch).map_err(tree_refused)?;
+                        let schema = initial_state.get_or_insert_with(|| render.state.clone());
+                        // A patch that no longer fits the state or its bound controls is left out.
+                        if let Ok(state) =
+                            apply_generated_ui_state_patch(schema, &render.state, &patch)
+                        {
+                            let elements = elements
+                                .get_or_insert_with(|| LensElementRef::collect_flat(&render.nodes));
+                            if validate_generated_ui_state_bindings(elements, &state).is_ok() {
+                                render.state = state;
+                            }
+                        }
                     }
                 }
             }
-            Drawn::Whole(render)
+            (Drawn::Whole(render), initial_state)
         }
-        GeneratedUiStreamOutcome::Partial(tree) => Drawn::Partial(serde_json::to_string(&tree).map_err(tree_refused)?),
-        GeneratedUiStreamOutcome::Fallback(fallback) => Drawn::Partial(serde_json::to_string(fallback.fallback_text.as_str()).map_err(tree_refused)?),
-        GeneratedUiStreamOutcome::Text(text) => Drawn::Partial(serde_json::to_string(&text).map_err(tree_refused)?),
+        GeneratedUiStreamOutcome::Partial(tree) => {
+            (Drawn::Partial(serde_json::to_string(&tree).map_err(tree_refused)?), None)
+        }
+        GeneratedUiStreamOutcome::Fallback(fallback) => (
+            Drawn::Partial(
+                serde_json::to_string(fallback.fallback_text.as_str()).map_err(tree_refused)?,
+            ),
+            None,
+        ),
+        GeneratedUiStreamOutcome::Text(text) => {
+            (Drawn::Partial(serde_json::to_string(&text).map_err(tree_refused)?), None)
+        }
     })
+}
+
+/// Puts a card together from its changes: the parts through the wire's stream reader, then the patches.
+fn drawn(changes: &[Stored]) -> Result<Drawn, Refusal> {
+    draw(changes).map(|(card, _)| card)
 }
 
 #[cfg(test)]
@@ -419,5 +465,90 @@ mod tests {
         assert!(under_the_card_ceiling(&heavy, &CardChange::Patch { patch: String::new() }).is_ok());
         let refusal = under_the_card_ceiling(&heavy, &part(1)).expect_err("a card at its ceiling of bytes");
         assert!(refusal.why.contains("CARD_CEILING_BYTES"), "{}", refusal.why);
+    }
+
+    #[test]
+    fn drawn_skips_stored_patch_outside_bound_control_domain() {
+        use crate::wire::atom::{LensAtom, LensNode, LensText, SectionAtom};
+        use crate::wire::generated_ui::{
+            GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionTier, GeneratedUiCard,
+            SelfUiBindableProperty, SelfUiBinding,
+        };
+        use crate::wire::self_ui::{SegmentedControl, SelfUiAction, SelfUiControl, SelfUiOption};
+        use crate::wire::wire_ids::{
+            LensAtomId, LensRenderId, SelfUiActionId, SelfUiControlId, SelfUiOptionValue,
+            SelfUiStateKey,
+        };
+        let text = |s: &str| LensText::new(s).expect("a text");
+        let action = || SelfUiAction {
+            command: SelfUiActionId::new("pace.set").expect("an action"),
+            args: Vec::new(),
+        };
+        let option = |v: &str| SelfUiOption {
+            value: SelfUiOptionValue::new(v).expect("a value"),
+            label: text(v),
+        };
+        let control = SegmentedControl {
+            id: SelfUiControlId::new("pace").expect("an id"),
+            label: text("Pace"),
+            options: vec![option("easy"), option("brisk")],
+            selected: None,
+            action: action(),
+        };
+        let mut pace = LensNode::with_fallback_text(
+            LensAtomId::new("pace").expect("an id"),
+            LensAtom::SelfUi(SelfUiControl::Segmented(control)),
+            text("Pace"),
+        );
+        pace.state_bindings = vec![SelfUiBinding {
+            state_key: SelfUiStateKey::new("pace").expect("a key"),
+            property: SelfUiBindableProperty::Selected,
+        }];
+        let mut root = LensNode::with_fallback_text(
+            LensAtomId::new("root").expect("an id"),
+            LensAtom::DossierSection(SectionAtom { title: text("Walk"), lines: Vec::new() }),
+            text("Walk"),
+        );
+        root.children.push(pace);
+        let declared = GeneratedUiActionDeclaration {
+            element_id: LensAtomId::new("pace").expect("an id"),
+            action_id: SelfUiActionId::new("pace.set").expect("an action"),
+            tier: GeneratedUiActionTier::Local,
+            action: action(),
+        };
+        let state = serde_json::from_value(serde_json::json!({
+            "pace": { "type": "token", "value": "easy" }
+        }))
+        .expect("a state");
+        let lens = GeneratedLens::new(root).expect("a tree");
+        let lines = GeneratedUiCard::interactive(
+            LensRenderId::new("card-1").expect("an id"),
+            lens,
+            vec![declared],
+            state,
+        )
+        .expect("a card")
+        .json_lines()
+        .expect("segments");
+        let mut changes: Vec<CardChange> = lines
+            .into_iter()
+            .map(|segment| CardChange::Part { segment, last: false })
+            .collect();
+        changes.push(CardChange::Patch {
+            patch: serde_json::json!([{
+                "op": "replace",
+                "path": "/$state/pace",
+                "value": { "type": "token", "value": "sprint" }
+            }])
+            .to_string(),
+        });
+        let Ok(Drawn::Whole(render)) = drawn(&stored(changes)) else {
+            panic!("the card is whole");
+        };
+        let key = SelfUiStateKey::new("pace").expect("a key");
+        assert_eq!(
+            serde_json::to_value(render.state.get(&key)).expect("state value"),
+            serde_json::json!({ "type": "token", "value": "easy" })
+        );
     }
 }

@@ -338,6 +338,9 @@ impl GeneratedUiStream {
     /// turns the stream into its fallback text, and every later line is
     /// left unread; a line that is no segment is kept as free text.
     pub fn push_json(&mut self, line: &str) -> Result<()> {
+        if matches!(self.phase, Phase::Fallback(_)) {
+            return Ok(());
+        }
         // The first pass reads the segment name and the payload's version
         // and fallback text only; the rest of the line is skipped unread.
         let head = match serde_json::from_str::<GeneratedUiSegmentHead>(line) {
@@ -356,9 +359,6 @@ impl GeneratedUiStream {
                 return Ok(());
             }
         };
-        if matches!(self.phase, Phase::Fallback(_)) {
-            return Ok(());
-        }
         if let Some(version) = head.payload.protocol_version()
             && version != u64::from(GENERATED_UI_WIRE_VERSION)
         {
@@ -639,5 +639,32 @@ mod tests {
         assert!(stream.push(foreign).is_err(), "a patch never crosses cards");
         stream.push(GeneratedUiSegment::CardStatePatch(patch("card-1"))).unwrap();
         assert_eq!(stream.into_render().unwrap(), after);
+    }
+
+    #[test]
+    fn fallback_ignores_later_non_segment_lines_without_spending_text_budget() {
+        let mut stream = GeneratedUiStream::new();
+        stream
+            .push_json(
+                r#"{"segment": "card_start", "payload": {"protocolVersion": 999, "fallbackText": "old card"}}"#,
+            )
+            .unwrap();
+        let huge = "x".repeat(STREAM_TEXT_CEILING_BYTES);
+        for _ in 0..2 {
+            stream
+                .push_json(&huge)
+                .expect("fallback leaves later non-segment lines unread");
+        }
+        stream
+            .push_json("{not valid json")
+            .expect("fallback ignores later non-JSON lines");
+        assert!(
+            stream.text.is_empty(),
+            "fallback must not spend free-text budget"
+        );
+        let GeneratedUiStreamOutcome::Fallback(fallback) = stream.outcome() else {
+            panic!("stream stays in fallback");
+        };
+        assert_eq!(fallback.fallback_text.as_str(), "old card");
     }
 }

@@ -136,3 +136,158 @@ fn a_patch_is_typed_against_the_cards_own_state_and_a_patch_that_does_not_fit_is
     assert_eq!((patched.phase, patched.rows as usize), (CardPhase::Active, lines.len() + 1), "the two refused patches wrote no row");
     assert_eq!(state_of(&mut vault)["pace"]["value"], "brisk");
 }
+
+#[test]
+fn card_patch_refuses_value_outside_bound_control_domain() {
+    let mut vault = vault();
+    let turn = note(&mut vault, None, home(), "how fast shall we walk?");
+    let lines = planner_lines();
+    emit(&mut vault, &turn, &lines);
+    let patch_args = |ops: serde_json::Value| CardPatchArgs {
+        turn: turn.clone(),
+        card: CARD.into(),
+        patch: ops.to_string(),
+    };
+    let state_of = |vault: &mut Vault| {
+        serde_json::from_str::<serde_json::Value>(&read(vault, &turn, String::new()).render)
+            .expect("a render")["$state"]
+            .clone()
+    };
+    // Same-type token value outside the segmented control's declared options is refused.
+    let out_of_domain = patch_args(serde_json::json!([{
+        "op": "replace",
+        "path": "/$state/pace",
+        "value": { "type": "token", "value": "sprint" }
+    }]));
+    assert_eq!(
+        refused(card_write(&mut vault, verbs::CARD_PATCH, &out_of_domain)).word,
+        pack_lens::words::TREE_REFUSED
+    );
+    // Removing a bound key is also refused.
+    let remove_bound = patch_args(serde_json::json!([{
+        "op": "remove",
+        "path": "/$state/pace"
+    }]));
+    assert_eq!(
+        refused(card_write(&mut vault, verbs::CARD_PATCH, &remove_bound)).word,
+        pack_lens::words::TREE_REFUSED
+    );
+    assert_eq!(state_of(&mut vault)["pace"]["value"], "easy");
+    // Neither refused patch wrote a row: a valid patch lands as the single added row.
+    let valid = patch_args(serde_json::json!([{
+        "op": "replace",
+        "path": "/$state/pace",
+        "value": { "type": "token", "value": "brisk" }
+    }]));
+    let patched: CardState = decode(
+        &done(card_write(&mut vault, verbs::CARD_PATCH, &valid), &verbs::CARD_PATCH).0,
+    );
+    assert_eq!((patched.phase, patched.rows as usize), (CardPhase::Active, lines.len() + 1));
+    assert_eq!(state_of(&mut vault)["pace"]["value"], "brisk");
+}
+
+#[test]
+fn card_patch_allows_readding_removed_declared_key() {
+    use pack_lens::wire::generated_ui::{
+        GeneratedLens, GeneratedUiActionDeclaration, GeneratedUiActionTier,
+        SelfUiBindableProperty, SelfUiBinding,
+    };
+    use pack_lens::wire::self_ui::{SegmentedControl, SelfUiAction, SelfUiControl, SelfUiOption};
+    use pack_lens::wire::wire_ids::{
+        SelfUiActionId, SelfUiControlId, SelfUiOptionValue, SelfUiStateKey,
+    };
+    let action = || SelfUiAction {
+        command: SelfUiActionId::new("pace.set").expect("an action"),
+        args: Vec::new(),
+    };
+    let option = |v: &str| SelfUiOption {
+        value: SelfUiOptionValue::new(v).expect("a value"),
+        label: text(v),
+    };
+    let control = SegmentedControl {
+        id: SelfUiControlId::new("pace").expect("an id"),
+        label: text("Pace"),
+        options: vec![option("easy"), option("brisk")],
+        selected: None,
+        action: action(),
+    };
+    let mut pace = LensNode::with_fallback_text(
+        LensAtomId::new("pace").expect("an id"),
+        LensAtom::SelfUi(SelfUiControl::Segmented(control)),
+        text("Pace"),
+    );
+    pace.state_bindings = vec![SelfUiBinding {
+        state_key: SelfUiStateKey::new("pace").expect("a key"),
+        property: SelfUiBindableProperty::Selected,
+    }];
+    let declared = GeneratedUiActionDeclaration {
+        element_id: LensAtomId::new("pace").expect("an id"),
+        action_id: SelfUiActionId::new("pace.set").expect("an action"),
+        tier: GeneratedUiActionTier::Local,
+        action: action(),
+    };
+    let state = serde_json::from_value(serde_json::json!({
+        "pace": { "type": "token", "value": "easy" },
+        "note": { "type": "text", "value": "draft" }
+    }))
+    .expect("a state");
+    let lens = GeneratedLens::new(section("root", "Walk", vec![pace])).expect("a tree");
+    let lines = GeneratedUiCard::interactive(
+        LensRenderId::new(CARD).expect("an id"),
+        lens,
+        vec![declared],
+        state,
+    )
+    .expect("a card with state")
+    .json_lines()
+    .expect("segments");
+
+    let mut vault = vault();
+    let turn = note(&mut vault, None, home(), "walk notes");
+    emit(&mut vault, &turn, &lines);
+    let patch_args = |ops: serde_json::Value| CardPatchArgs {
+        turn: turn.clone(),
+        card: CARD.into(),
+        patch: ops.to_string(),
+    };
+    let state_of = |vault: &mut Vault| {
+        serde_json::from_str::<serde_json::Value>(&read(vault, &turn, String::new()).render)
+            .expect("a render")["$state"]
+            .clone()
+    };
+
+    let remove = patch_args(serde_json::json!([{
+        "op": "remove",
+        "path": "/$state/note"
+    }]));
+    let removed: CardState = decode(
+        &done(card_write(&mut vault, verbs::CARD_PATCH, &remove), &verbs::CARD_PATCH).0,
+    );
+    assert_eq!((removed.phase, removed.rows as usize), (CardPhase::Active, lines.len() + 1));
+    assert!(state_of(&mut vault).get("note").is_none());
+
+    // Declared type schema still holds after removal: re-adding with another type is refused.
+    let wrong_type = patch_args(serde_json::json!([{
+        "op": "add",
+        "path": "/$state/note",
+        "value": { "type": "bool", "value": true }
+    }]));
+    assert_eq!(
+        refused(card_write(&mut vault, verbs::CARD_PATCH, &wrong_type)).word,
+        pack_lens::words::TREE_REFUSED
+    );
+
+    // Re-adding the removed declared key with its declared type succeeds on admission and replay.
+    let readd = patch_args(serde_json::json!([{
+        "op": "add",
+        "path": "/$state/note",
+        "value": { "type": "text", "value": "restored" }
+    }]));
+    let readded: CardState = decode(
+        &done(card_write(&mut vault, verbs::CARD_PATCH, &readd), &verbs::CARD_PATCH).0,
+    );
+    assert_eq!((readded.phase, readded.rows as usize), (CardPhase::Active, lines.len() + 2));
+    let after = state_of(&mut vault);
+    assert_eq!(after["note"]["value"], "restored");
+    assert_eq!(after["pace"]["value"], "easy");
+}

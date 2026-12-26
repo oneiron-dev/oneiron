@@ -62,7 +62,10 @@ impl Serialize for GeneratedUiCatalog {
     where
         S: Serializer,
     {
-        serializer.serialize_str(self.as_str())
+        match self {
+            Self::LensAtomKit => serializer.serialize_str(LENS_ATOM_KIT_CATALOG),
+            Self::App(name) => name.serialize(serializer),
+        }
     }
 }
 
@@ -342,5 +345,48 @@ mod tests {
             serde_json::to_value(GeneratedUiCatalogDescriptor::lens_atom_kit()).unwrap(),
             json!({"catalog": "lens_atom_kit", "catalogVersion": "3.0.0", "components": []})
         );
+    }
+
+    #[test]
+    fn surface_app_catalog_name_checked_against_token_max() {
+        use crate::wire::bounds::check_wire_bounds;
+        use crate::wire::generated_ui::GeneratedUiSurfaceCapabilities;
+
+        let catalog_name = "app_catalog_over_limit";
+        let surface: GeneratedUiSurfaceCapabilities = serde_json::from_value(json!({
+            "catalog": catalog_name,
+            "catalogVersion": "1.0.0",
+        }))
+        .expect("app surface capabilities");
+
+        assert_eq!(
+            serde_json::to_value(&surface.catalog).unwrap(),
+            json!(catalog_name)
+        );
+        assert_eq!(
+            serde_json::to_value(GeneratedUiCatalog::LensAtomKit).unwrap(),
+            json!("lens_atom_kit")
+        );
+
+        let too_tight = WireBounds {
+            token_max: catalog_name.len() - 1,
+            ..WireBounds::TODAY
+        };
+        let err = check_wire_bounds(&surface, &too_tight)
+            .expect_err("app catalog name past token_max must be refused");
+        assert!(err.to_string().contains("lens.token_max"), "{err}");
+
+        let exact = WireBounds {
+            token_max: catalog_name.len(),
+            ..WireBounds::TODAY
+        };
+        check_wire_bounds(&surface, &exact).expect("app catalog name at token_max passes");
+
+        let built_in_bounds = WireBounds {
+            token_max: LENS_ATOM_KIT_CATALOG_VERSION.len(),
+            ..WireBounds::TODAY
+        };
+        check_wire_bounds(&GeneratedUiSurfaceCapabilities::text_only(), &built_in_bounds)
+            .expect("built-in kit catalog passes");
     }
 }
