@@ -8,7 +8,7 @@ use crate::forms::{Failure, FailureClass, ModelLimits, Part, ResponseFormat, Slo
 use serde_json::Value;
 
 /// The request's parts, in every message.
-fn parts(request: &SlotRequest) -> impl Iterator<Item = &Part> {
+pub(crate) fn parts(request: &SlotRequest) -> impl Iterator<Item = &Part> {
     request.messages.iter().flat_map(|message| &message.parts)
 }
 

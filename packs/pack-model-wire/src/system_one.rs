@@ -157,7 +157,7 @@ impl Criteria {
     /// Old `rubric_for`: the triple worded for a contract's own form (FIX 2181).
     fn rubric_for(&self, contract: &Contract) -> String {
         let [needs, vetoes, never] = match contract {
-            Contract::Noul => ["Yes only if all of these hold:", "No if any of these holds:", "Not a reason to say no:"],
+            Contract::Noul => unreachable!("yes/no criteria use describe"),
             Contract::Choice(_) => [
                 "Choose an option only if all of these hold for it:",
                 "Never choose an option for which any of these holds:",

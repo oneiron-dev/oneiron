@@ -343,8 +343,7 @@ impl WireBody {
             }
         }
         let combined = combined?;
-        (has_nonempty_messages(&combined.messages) && tool_pairs_closed(&combined.messages))
-            .then_some(combined)
+        tool_pairs_closed(&combined.messages).then_some(combined)
     }
 
     fn host_admitted(&self, cx: &ActContext, host: &str) -> bool {

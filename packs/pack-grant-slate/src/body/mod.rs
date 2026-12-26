@@ -124,7 +124,11 @@ impl SlateBody {
         view.scan(&kinds::TABLE_SLATE, b"")
             .into_iter()
             .filter(|(_, row)| row.kind == kinds::SLATE && row.place.is_inside(&cx.place))
-            .filter_map(|(key, row)| Some((Id::from_stored(key.strip_suffix(SLATE_PART)?)?, row.clone(), row.read_in_form::<StoredSlate>().ok()?)))
+            .filter_map(|(key, row)| {
+                let id = Id::from_stored(key.strip_suffix(SLATE_PART)?)?;
+                let stored = row.read_in_form::<StoredSlate>().ok()?;
+                Some((id, row, stored))
+            })
             .collect()
     }
 
@@ -191,7 +195,11 @@ impl SlateBody {
             .into_values()
             // A slate whose words are broken gives nothing, and the traits of one whose words are not at hand are
             // in those words: neither is counted.
-            .filter_map(|(id, _, s)| slate_words(view, id, &s).needed().ok().map(|w| (w.description.clone(), rows_now(&s, &w))))
+            .filter_map(|(id, _, s)| {
+                let w = slate_words(view, id, &s).needed().ok()?;
+                let rows = rows_now(&s, &w);
+                Some((w.description, rows))
+            })
             .collect();
         Rulings::count(held.iter().map(|(d, rows)| (d, rows.as_slice())))
     }
@@ -395,7 +403,10 @@ impl SlateBody {
         };
         let answer = match args {
             ReadArgs::Slate { slate } => {
-                let one = self.slate(cx, view, slate).ok().and_then(|(_, s)| seen((slate, s.clone()), &self.rulings_beside(cx, view, s.actor)));
+                let one = self.slate(cx, view, slate).ok().and_then(|(_, s)| {
+                    let rulings = self.rulings_beside(cx, view, s.actor);
+                    seen((slate, s), &rulings)
+                });
                 ReadAnswer::Slates(one.into_iter().collect())
             }
             ReadArgs::SlatesOf { actor } => {
@@ -500,7 +511,8 @@ fn charter_block(cx: &ActContext, view: &dyn View, key: &RowKey) -> Option<(Row,
 fn discarded(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, id: Id, row: &Row, mut s: StoredSlate) -> Result<(StoredSlate, Batch), Refusal> {
     s.state = SlateState::Discarded;
     let archived = core.memory().archive(view, &proved_writer(cx, core), &record_key(RecordId(id)))?;
-    Ok((s.clone(), put_slate(archived, id, row.place, Expected::Version(row.version()), &s)?))
+    let batch = put_slate(archived, id, row.place, Expected::Version(row.version()), &s)?;
+    Ok((s, batch))
 }
 
 /// The proved caller writes as an agent: a pack, a machine, or anyone acting for another person.

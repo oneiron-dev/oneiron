@@ -504,7 +504,9 @@ pub fn classify_status(reply: WireReply<'_>) -> Failure {
     }
     match error_type {
         Some("rate_limit_error") => return limit_failure(status, reply.headers, &body),
-        Some("overloaded_error" | "api_error") => return fail(FailureClass::ServerError, error_type.unwrap_or_default()),
+        Some(kind @ ("overloaded_error" | "api_error")) => {
+            return fail(FailureClass::ServerError, kind);
+        }
         Some("authentication_error" | "permission_error") => return Failure::of(FailureClass::Auth),
         Some("invalid_request_error" | "not_found_error") => return Failure::of(FailureClass::InvalidRequest),
         _ => {}

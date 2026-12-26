@@ -382,12 +382,7 @@ fn reference(s: &str, reject_globs: bool) -> Result<(), Refusal> {
         && s.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
         && matches!(s.as_bytes().get(2), Some(b'/' | b'\\'));
     let parent_dir = s == ".." || s.starts_with("../") || s.contains("/../") || s.ends_with("/..");
-    if drive
-        || s.starts_with(['/', '~', '\\'])
-        || s.starts_with("./")
-        || parent_dir
-        || s.contains('\\')
-    {
+    if drive || s.starts_with(['/', '~']) || s.starts_with("./") || parent_dir || s.contains('\\') {
         return Err(invalid("reference cannot be a local file path"));
     }
     if reject_globs && !s.contains("://") && s.contains(['?', '[', ']', '{', '}']) {

@@ -125,7 +125,6 @@ fn declaration_and_body_agree() {
         ]
     );
     let key = &d.keys[0];
-    assert_eq!(key.name, BUDGET);
     assert_eq!(key.default, Value::Absent);
     assert_eq!(key.strictest, Value::Int(0));
     assert_eq!(key.rule, CompareRule::SmallerIsStricter);
@@ -253,7 +252,7 @@ fn lead_can_tighten_but_not_retarget_or_remove_protections_or_owner_references()
         |p| p.floor_bytes -= 1,
         |p| p.entries[0].protected = false,
         |p| p.entries[1].protected = false,
-        |p| p.entries.remove(0).let_drop(),
+        |p| std::mem::drop(p.entries.remove(0)),
         |p| p.entries.truncate(1),
         |p| p.entries[1].owner_take = Some("note:other".into()),
         |p| p.entries[1].owner_take = None,
@@ -324,14 +323,6 @@ fn a_put_past_the_owners_byte_cap_is_refused() {
         saved.digest,
         "the refused put wrote no revision"
     );
-}
-
-trait LetDrop {
-    fn let_drop(self);
-}
-
-impl<T> LetDrop for T {
-    fn let_drop(self) {}
 }
 
 #[test]

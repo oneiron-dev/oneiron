@@ -14,9 +14,8 @@ use pack_model_wire::{Wire, keys};
 use proofs_host::{Answer, Route as ServiceRoute, Service, Vault};
 use std::collections::BTreeMap;
 
-/// The Owner's own model server, and a host he did not name; both lead to the loopback service.
+/// The Owner's model server leads to the loopback service.
 const OWN: &str = "own-model-server.example.com";
-const OTHER: &str = "another-model-server.example.com";
 
 fn a_model_server() -> Service {
     let body = r#"{"id":"chatcmpl-1","object":"chat.completion","model":"own-model","choices":[{"index":0,"message":{"role":"assistant","content":"own answer"},"finish_reason":"stop"}]}"#;

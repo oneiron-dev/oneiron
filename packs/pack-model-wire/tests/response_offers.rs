@@ -3,15 +3,13 @@
 use core_gate::core_body::part_a::setting::{Change, MOVE_MARK, MarkMove, READ, SET, ValueInForce};
 use core_gate::types::ReceiptEnd;
 use core_grant::Reach;
-use core_pack_api::RequestFrame;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, roles};
 use core_pack_api::decls::setting::{SetBy, SlotStanding, Source, Value};
-use core_pack_api::outside::named::{Endpoint, Frame, Quote};
 use core_pack_api::outside::socket::SocketTerms;
 use core_secret::KeyHandle;
 use core_vault::log::log_place;
-use pack_model_wire::{Wire, body, declaration, responses, socket_offers::load};
+use pack_model_wire::{Wire, body, declaration, socket_offers::load};
 use proofs_host::{Build, Service, SettingPlace, Vault, decode, done, refused, setting_key_power};
 use std::collections::BTreeMap;
 
@@ -117,10 +115,6 @@ fn write(vault: &mut Vault, who: Option<KeyHandle>, key: Name, value: Value) -> 
     admitted
 }
 
-fn resolve(revision: &ValueInForce, name: &str) -> Endpoint {
-    Endpoint::parse(&revision.value.as_map().unwrap()[name]).unwrap()
-}
-
 #[test]
 fn risky_writes_need_the_owner_or_a_grant_naming_this_map() {
     let service = Service::start(Vec::new());
@@ -164,28 +158,4 @@ fn risky_writes_need_the_owner_or_a_grant_naming_this_map() {
     assert!(vault.open_asks().is_empty());
     vault.ticks(3);
     assert!(service.seen().is_empty());
-}
-
-/// Even a request that asks for sockets identifies the admitted entry by name and digest.
-fn request(revision: &ValueInForce, name: &str) -> Frame {
-    let endpoint = resolve(revision, name);
-    let frame = Frame {
-        key: revision.key.clone(),
-        name: name.into(),
-        digest: endpoint.digest,
-        transport: endpoint.transport,
-        request: RequestFrame {
-            method: "POST".into(),
-            path: endpoint.path(responses::PATH).unwrap(),
-            host: endpoint.host,
-            headers: vec![("Upgrade".into(), "websocket".into())],
-            body: br#"{"socket":true}"#.to_vec(),
-            ..RequestFrame::default()
-        },
-        quote: Quote {
-            model: "socket-model".into(),
-            ..Quote::default()
-        },
-    };
-    Frame::read(&frame.encode()).unwrap()
 }

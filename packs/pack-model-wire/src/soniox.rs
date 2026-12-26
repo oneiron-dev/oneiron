@@ -66,7 +66,7 @@ fn optional_number(token: &Value, key: &str, most: f64, detail: &str) -> WireRes
     match token.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(value) => match value.as_f64() {
-            Some(number) if number.is_finite() && (0.0..=most).contains(&number) => Ok(Some(number)),
+            Some(number) if (0.0..=most).contains(&number) => Ok(Some(number)),
             _ => Err(invalid(detail)),
         },
     }

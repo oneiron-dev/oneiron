@@ -173,7 +173,13 @@ fn wire_message(message: &Message, reasoning_history: bool) -> WireResult<Value>
                 };
                 content.push(json!({ "type": "image_url", "image_url": { "url": url } }));
             }
-            Part::Audio { media_type, data } => content.push(json!({ "type": "input_audio", "input_audio": { "data": data, "format": audio_format(media_type).unwrap_or_default() } })),
+            Part::Audio { media_type, data } => {
+                let format = audio_format(media_type).expect("admitted audio format");
+                content.push(json!({
+                    "type": "input_audio",
+                    "input_audio": { "data": data, "format": format }
+                }));
+            }
             Part::ToolCall { call_id, name, input, .. } => tool_calls.push(json!({ "id": call_id, "type": "function", "function": { "name": name, "arguments": input } })),
             Part::ToolResult { output, .. } => content.push(json!({ "type": "text", "text": output })),
             Part::Vector { .. } | Part::Score { .. } | Part::ImageMask { .. } => return Err(fail(FailureClass::InvalidRequest, "part")),

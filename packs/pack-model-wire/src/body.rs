@@ -11,6 +11,7 @@ mod named;
 mod window_codec;
 
 use crate::Wire;
+use crate::capabilities::parts;
 use crate::declaration::{declaration, operation};
 use crate::forms::{
     CallKind, CloneDelete, CloneDeleted, CloneLook, CloneMade, CloneMake, CloneSeen, CloneSent,
@@ -510,7 +511,10 @@ impl WireBody {
     /// One outside port call for `op`, carrying `until` when a call deadline is stated (need MW-16).
     fn port_call(&self, op: &str, until: Option<core_pack_api::rows::scope::Moment>) -> PortCall {
         let call = PortCall::new(self.wire.provider_port(), operation(self.wire, op));
-        until.map_or(call.clone(), |deadline| call.until(deadline))
+        match until {
+            Some(deadline) => call.until(deadline),
+            None => call,
+        }
     }
 
     /// The port's answer to one request, as `request_out` hands it on.
@@ -655,20 +659,12 @@ impl WireBody {
         };
         let size =
             usize::try_from(self.number(cx, &keys::RERANK_BATCH_DOCUMENTS)).unwrap_or(usize::MAX);
-        let base = request.route.base_path.trim_end_matches('/');
         let (mut scores, mut tokens, mut stopped) =
             (vec![None; documents.len()], None::<u64>, None::<Failure>);
         for batch in rerank::batches(&documents, size) {
             let built = rerank::batch_request(&request.model, query, &batch);
-            let far = match self.send(
-                request,
-                host,
-                WireRequest {
-                    path: format!("{base}{}", built.path),
-                    ..built
-                },
-                core,
-            ) {
+            let built = Self::under_base(&request.route, built);
+            let far = match self.send(request, host, built, core) {
                 Ok(far) => far,
                 // Old FIX 11228: a later batch that does not leave ends the call with what the batches before it
                 // scored; with none scored, the call's own answer (a refusal, a hold) stands. A held batch is
@@ -944,7 +940,7 @@ impl WireBody {
 fn delete_end(status: u16) -> Option<bool> {
     match status {
         200..=299 => Some(true),
-        404 | 410 => None,
+        404 | 410 | 500.. => None,
         400..=499 => Some(false),
         _ => None,
     }
@@ -1090,11 +1086,6 @@ impl WireBody {
             )),
         }
     }
-}
-
-/// Every part of a request, in order.
-fn parts(request: &SlotRequest) -> impl Iterator<Item = &Part> {
-    request.messages.iter().flat_map(|message| &message.parts)
 }
 
 /// The hosted speech provider a codec name stands for.

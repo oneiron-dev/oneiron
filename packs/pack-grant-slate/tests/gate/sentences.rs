@@ -40,7 +40,7 @@ fn an_agent_proposes_a_wider_row_for_itself_and_its_own_accept_is_refused() {
     let mut vault = with_slate();
     let agent = vault.let_in("agent", Some(home()));
     // The agent holds the accept, so its refusal is for its own reach and not for a missing power.
-    vault.give(Holder::person(agent.person), None, &[verbs::ACCEPT], proofs_reach(home()));
+    vault.give(Holder::person(agent.person), None, &[verbs::ACCEPT], core_grant::Reach::At(home()));
     let mine = Description { actor: Holder::person(agent.person).id, kind: ActorKind::OwnAgent, things: vec![thing("send_message", false, true)], elicitation: false, powers: Vec::new() };
     let proposed: SlateAnswer = decode(&done(vault.call_as(&agent.key, verbs::DRAFT, &DraftArgs { description: mine }, home()), &verbs::DRAFT).0);
     assert_eq!(proposed.rows, 1);
@@ -106,7 +106,12 @@ fn a_holder_of_memorys_read_with_no_slate_read_reads_none_of_the_owners_earlier_
     assert_eq!(seen.rows[0].mode, Some(Mode::AlwaysAsk), "his earlier answers shaped the draft");
     assert!(seen.rows[0].reason.starts_with("you chose always ask") && seen.rows[0].reason.ends_with("on 2 of 2 actors"), "slate.read says why: {}", seen.rows[0].reason);
     let reader = vault.let_in("reader", None);
-    vault.give(Holder::person(reader.person), None, &[Name::new("memory.read")], proofs_reach(home()));
+    vault.give(
+        Holder::person(reader.person),
+        None,
+        &[Name::new("memory.read")],
+        core_grant::Reach::At(home()),
+    );
     let kind = KindSelection { kind: pack_grant_slate::kinds::DESCRIPTION, limit: 0 };
     let by_reader: Vec<SeenRow> = decode(&done(vault.call_as(&reader.key, READ_BY_KIND, &kind, home()), &READ_BY_KIND).0);
     let texts: Vec<String> = by_reader.iter().map(|s| s.row.read::<RecordBody>().expect("a record").text).collect();
@@ -134,10 +139,6 @@ fn a_slate_accepted_reads_the_same_once_after_a_close_a_reopen_and_a_tick() {
     let after = slates(&mut vault, ReadArgs::SlatesOf { actor: read_send_delete().actor });
     assert_eq!(after, before);
     assert_eq!(after.iter().filter(|s| s.state == SlateState::Accepted).count(), 1);
-}
-
-fn proofs_reach(place: Place) -> core_grant::Reach {
-    core_grant::Reach::At(place)
 }
 
 // Loss guarded: rows edited after review go live under the acceptor's old yes.

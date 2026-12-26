@@ -178,7 +178,8 @@ pub fn speech_request(wire: HostedWire, request: &SlotRequest) -> WireResult<Wir
         _ => return Err(invalid("voice id")),
     };
     let built = build_speech(wire, &request.model, &texts.join("\n\n"), voice.as_str().unwrap_or("raw"))?;
-    let mut body: serde_json::Map<String, Value> = serde_json::from_slice(&built.body).map_err(|_| invalid("body"))?;
+    let mut body: serde_json::Map<String, Value> =
+        serde_json::from_slice(&built.body).expect("build_speech encodes a JSON object");
     if wire == HostedWire::OpenAi {
         body.insert("voice".into(), voice);
     }

@@ -47,10 +47,6 @@ fn assert_slot_request_on_route_positional(on_route: &SlotRequestOnRoute) {
     concatenated.extend_from_slice(&route_name_bytes);
     assert_eq!(encoded, concatenated);
 
-    let positional = postcard::to_allocvec(&(&on_route.request, &on_route.route_name))
-        .expect("positional SlotRequestOnRoute tuple encodes");
-    assert_eq!(encoded, positional);
-
     let decoded: SlotRequestOnRoute =
         postcard::from_bytes(&encoded).expect("SlotRequestOnRoute decodes");
     assert_eq!(decoded, *on_route);

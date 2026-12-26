@@ -1,7 +1,6 @@
 //! What every wire of this crate shares: a failure with a detail, the request's wire-neutral parameters as JSON, the
 //! form a reply must have, the reading of a limit refusal (PORT of the old `crates/oneiron-model/src/llm/limit.rs`,
 //! 316 lines) and the one assembly of a streamed answer (PORT of `crates/oneiron-model/src/llm/assembly.rs`, 366).
-//! Moved here from the foot of the chat codec's module: one place, named for what it holds.
 
 use crate::forms::{Failure, FailureClass, Finish, Message, ModelLimits, Part, ReasoningKind, ResponseFormat, Role, SlotRequest, SpentKind, StreamEvent, Terminal, Usage, WireResult};
 use serde_json::Value;
@@ -29,11 +28,6 @@ pub fn stream_error_status(body: &Value) -> u16 {
     });
     numeric.or(named).unwrap_or_else(|| if reads_as(body, &CREDIT_WORDS) { 402 } else { 500 })
 }
-
-// ---------------------------------------------------------------------------------------------------------------
-// What every wire of this crate shares: a failure with a detail, the request's wire-neutral parameters as JSON, the
-// form a reply must have, and the reading of a limit refusal (PORT of `crates/oneiron-model/src/llm/limit.rs`, 316).
-// ---------------------------------------------------------------------------------------------------------------
 
 /// A failure of `class` whose detail is `detail`.
 pub fn fail(class: FailureClass, detail: &str) -> Failure {
@@ -509,10 +503,11 @@ impl Assembly {
         }
         let mut events = Vec::new();
         for id in self.order.clone() {
-            if matches!(self.pending.get(&id), Some(Pending::Text { .. } | Pending::Reasoning { .. }))
-                && let Ok(event) = self.end(&id)
-            {
-                events.push(event);
+            if matches!(
+                self.pending.get(&id),
+                Some(Pending::Text { .. } | Pending::Reasoning { .. })
+            ) {
+                events.push(self.end(&id).expect("pending text or reasoning closes"));
             }
         }
         self.pending.clear();

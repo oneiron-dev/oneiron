@@ -5,6 +5,7 @@
 //! its own chat-form document), `Infinity` names each part's `modality`, `Jina` takes every part in one list of
 //! objects. A call's documents are all built, and so checked whole, before the first is sent.
 
+use crate::capabilities::parts;
 use crate::wire_common::fail;
 use crate::forms::{FailureClass, ImageContent, Part, SlotRequest, WireRequest, WireResult};
 use serde_json::{Value, json};
@@ -94,11 +95,6 @@ fn behind<'a>(prefix: &str, part: &'a Part) -> Cow<'a, Part> {
     }
 }
 
-/// The request's parts, in every message, in order.
-fn parts(request: &SlotRequest) -> impl Iterator<Item = &Part> {
-    request.messages.iter().flat_map(|message| &message.parts)
-}
-
 /// Old `embeddable` and `part_input`: text as itself, an image or audio clip with bytes as a data URL; nothing else.
 fn part_input(part: &Part) -> WireResult<Value> {
     match part {
@@ -110,7 +106,6 @@ fn part_input(part: &Part) -> WireResult<Value> {
 
 /// Old `embed_content`: one chat-form document's part.
 fn embed_content(part: &Part) -> WireResult<Value> {
-    part_input(part)?;
     Ok(match part {
         Part::Image { .. } => json!({ "type": "image_url", "image_url": { "url": part_input(part)? } }),
         Part::Audio { media_type, data } => json!({ "type": "input_audio", "input_audio": { "data": data, "format": audio_extension(media_type) } }),

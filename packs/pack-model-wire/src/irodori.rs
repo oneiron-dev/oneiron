@@ -44,7 +44,7 @@ pub fn speakable_first_piece(text: &str, max_bytes: usize) -> usize {
         limit -= 1;
     }
     if limit == 0 {
-        return text.chars().next().map_or(text.len(), char::len_utf8);
+        return text.chars().next().expect("text exceeds the byte limit").len_utf8();
     }
     let (mut sentence, mut space, mut previous) = (None, None, None);
     for (at, ch) in text[..limit].char_indices() {

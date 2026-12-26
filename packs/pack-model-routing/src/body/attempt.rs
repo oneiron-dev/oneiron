@@ -240,8 +240,7 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let lacks = |ability| !catalogue.models.get(&offer.model).is_some_and(|model| model.abilities.contains(&ability));
     // (A fill that stands was started when the model's row admitted the call's parameters.)
     if let Some((name, _)) = params.iter().find(|(name, value)| !ran_before && raw_control_needs(name, value).is_some_and(lacks)) {
-        let shown: String = name.chars().take(bounds::NAME_BYTES / 4).collect();
-        return answered(failed(FailureClass::Unsupported, &shown), Batch::new());
+        return answered(failed(FailureClass::Unsupported, name), Batch::new());
     }
     let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice.as_deref().map(|voice| voice.split_once('/').filter(|(named, _)| *named == offer.provider).map_or(voice, |(_, own)| own).to_string()), raw_controls: raw_controls_admitted(&limits) };
     // The request names its route, the catalogue's name for it (`model.route.<offer>`), after the request's bytes.

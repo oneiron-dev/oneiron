@@ -158,7 +158,10 @@ fn gemini_image_config(request: &SlotRequest) -> WireResult<Value> {
 fn nearest_ratio(width: u32, height: u32) -> String {
     let wanted = f64::from(width) / f64::from(height);
     let off = |(w, h): (u32, u32)| (f64::from(w) / f64::from(h) / wanted).ln().abs();
-    let (w, h) = IMAGE_RATIOS.into_iter().min_by(|a, b| off(*a).total_cmp(&off(*b))).unwrap_or((1, 1));
+    let (w, h) = IMAGE_RATIOS
+        .into_iter()
+        .min_by(|a, b| off(*a).total_cmp(&off(*b)))
+        .expect("IMAGE_RATIOS is nonempty");
     format!("{w}:{h}")
 }
 
@@ -193,7 +196,12 @@ pub fn openai_prepare_image(request: &SlotRequest, wire_model: &str) -> WireResu
         return Err(invalid("prompt"));
     }
     inline_answer_only(&rest)?;
-    let mut fields = BTreeMap::from([("model".to_owned(), json!(request.model)), ("prompt".to_owned(), json!(prompt)), ("size".to_owned(), json!(format!("{width}x{height}"))), ("n".to_owned(), json!(1))]);
+    let mut fields = BTreeMap::from([
+        ("model".to_owned(), json!(wire_model)),
+        ("prompt".to_owned(), json!(prompt)),
+        ("size".to_owned(), json!(format!("{width}x{height}"))),
+        ("n".to_owned(), json!(1)),
+    ]);
     for (key, value) in rest {
         if fields.contains_key(&key) || key.is_empty() || !key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || !(value.is_string() || value.is_number() || value.is_boolean()) {
             return Err(invalid("param"));
@@ -203,7 +211,6 @@ pub fn openai_prepare_image(request: &SlotRequest, wire_model: &str) -> WireResu
         }
         fields.insert(key, value);
     }
-    fields.insert("model".into(), json!(wire_model));
     Ok(OpenAiPreparedImage { model: request.model.clone(), fields })
 }
 
@@ -239,8 +246,6 @@ fn openrouter_media_type(value: &str) -> bool {
 /// Old `openrouter/wire.rs` `build_image_request`: the whole reference set goes, in order (FIX 9322). Not carried
 /// (the port's request holds no model row, MW-3): the row's `max_pixels`, `max_references`, `allowed_params`, its
 /// prompt templates and its `wire_model`; the instruction is the prompt and the request's model the wire's.
-// NAMES[model-routing]: the port's request carries no row of the model (MW-3): the old row's `max_pixels`,
-// `max_references`, `allowed_params` and prompt templates are not checked here yet.
 pub fn openrouter_build_image_request(request: &SlotRequest) -> WireResult<WireRequest> {
     let prompt = instruction(request);
     let (width, height, rest) = image_intent(params(request)?)?;
@@ -293,9 +298,6 @@ pub fn openrouter_parse_image_response(body: &Value, wire_model: &str) -> WireRe
     let detected = sniff_media_type(&bytes).ok_or_else(|| invalid("image type"))?;
     if image.get("media_type").is_some_and(|declared| declared.as_str() != Some(detected)) {
         return Err(invalid("image type"));
-    }
-    if !body.is_object() {
-        return Err(invalid("answer"));
     }
     Ok(vec![Part::Image { media_type: detected.into(), image: ImageContent::Base64 { data: encoded.to_owned() } }])
 }

@@ -31,7 +31,7 @@ pub fn gemini_image_request(request: &SlotRequest) -> WireResult<WireRequest> {
         Part::Image { media_type, image } => Some((media_type, image)),
         _ => None,
     }) {
-        parts.push(gemini_inline_image(media_type, image).ok_or_else(|| Failure { detail: "reference".into(), ..Failure::of(FailureClass::InvalidRequest) })?);
+        parts.push(gemini_inline_image(media_type, image).expect("prepared inline image"));
     }
     let body = json!({ "contents": [{ "role": "user", "parts": parts }], "generationConfig": config });
     Ok(WireRequest {
@@ -133,7 +133,11 @@ pub fn openai_image_request(request: &SlotRequest) -> WireResult<WireRequest> {
     for part in request.messages.iter().flat_map(|message| &message.parts) {
         match part {
             Part::Image { media_type, image } => {
-                let (Some(extension), ImageContent::Base64 { data }) = (reference_extension(media_type), image) else { return Err(ends(FailureClass::InvalidRequest, "reference")) };
+                let (Some(extension), ImageContent::Base64 { data }) =
+                    (reference_extension(media_type), image)
+                else {
+                    unreachable!("prepared image references have bytes and a known extension");
+                };
                 references.push((format!("reference-{}.{extension}", references.len()), media_type.as_str(), decoded(data, "reference")?));
             }
             Part::ImageMask { media_type, image } => {

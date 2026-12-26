@@ -251,7 +251,9 @@ fn is_day(text: &str) -> bool {
     if bytes.len() != 10 || !bytes.iter().enumerate().all(|(at, byte)| if at == 4 || at == 7 { *byte == b'-' } else { byte.is_ascii_digit() }) {
         return false;
     }
-    let number = |from: usize, to: usize| text[from..to].parse::<u32>().unwrap_or(0);
+    let number = |from: usize, to: usize| {
+        text[from..to].parse::<u32>().expect("two or four ASCII digits")
+    };
     let (year, month, day) = (number(0, 4), number(5, 7), number(8, 10));
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days = match month {

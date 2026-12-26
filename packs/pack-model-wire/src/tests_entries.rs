@@ -11,7 +11,6 @@ use crate::{Wire, body, keys, requests};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Holder, HolderKind};
-use core_pack_api::decls::secret::{Destination, RequestClass, RequestShape};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{BlobHash, ByteRange, Row, RowKey, View};
@@ -278,10 +277,6 @@ fn served_frames(wire: Wire, requests: &[SlotRequest]) -> Vec<RequestFrame> {
     core.sent.take()
 }
 
-fn under_base(base_path: &str, built: crate::forms::WireRequest) -> RequestFrame {
-    RequestFrame { method: built.method, path: format!("{}{}", base_path.trim_end_matches('/'), built.path), ..RequestFrame::default() }
-}
-
 /// Every frame fits a row of the wire's own table by host, method and path; returns the paths seen.
 fn every_frame_fits_a_row(wire: Wire, frames: &[RequestFrame]) -> Vec<String> {
     let table = requests(wire);
@@ -504,43 +499,4 @@ fn every_openrouter_image_frame_fits_a_row_of_its_table() {
     let seen = every_frame_fits_a_row(wire, &served_frames(wire, std::slice::from_ref(&request)));
     assert_eq!(seen, ["POST openrouter.ai/api/v1/images"]);
     a_host_off_the_table_is_refused(wire, request);
-}
-
-/// A wire whose call is a session (need G25) declares no row; a wire whose host is the route's (System One,
-/// ComfyUI) declares its rows at the bound login's destination only, and its serve through the body is a later run's
-/// (MW-1): every call of each of its codecs is refused before a frame is built.
-fn a_wire_with_no_row_sends_no_frame(wire: Wire, kind: CallKind) {
-    assert!(requests(wire).shapes.iter().all(|row| row.host == RequestShape::BOUND_LOGIN_DESTINATION), "{wire:?} has no row at a fixed host");
-    for codec in crate::body::codecs(wire) {
-        let mut request = slot(kind, codec, "models.example.com", "", vec![words()]);
-        request.voice = Some("stand-in-voice".into());
-        a_host_off_the_table_is_refused(wire, request);
-    }
-}
-
-// ---- The wires whose host is the route's, given at run time: rows at the bound login's destination ----
-//
-// Every frame such a wire's codec builds, at the owner's host, is covered by a row of its table at the marker when
-// the request carries a kept login bound to that host, with its fixed-host twins' class; by the core's own matcher,
-// no row covers it without a login, under a login bound to another host, or at a path no row names.
-
-/// Each frame's class under the route's login, and no class without it; returns the shapes seen.
-fn every_frame_fits_a_marker_row_only_under_its_login(wire: Wire, frames: Vec<(crate::forms::WireRequest, RequestClass)>) -> Vec<String> {
-    use core_secret::broker::{Classified, OutsideRequest, classify_for};
-    let table = requests(wire);
-    assert!(!table.shapes.is_empty() && table.shapes.iter().all(|row| row.host == RequestShape::BOUND_LOGIN_DESTINATION), "{wire:?}: rows at the marker only");
-    let owners = Destination { host: "models.example.com".into(), subdomains: false };
-    let elsewhere = Destination { host: "elsewhere.example.com".into(), subdomains: false };
-    let mut seen = Vec::new();
-    for (built, class) in frames {
-        let asked = OutsideRequest { host: owners.host.clone(), method: built.method.clone(), path: built.path.clone() };
-        let shape = format!("{} {}", asked.method, asked.path);
-        assert!(matches!(classify_for(&table, &asked, Some(&owners)), Classified::Listed(got) if got == class), "{wire:?}: {shape} under the login is {class:?}");
-        assert!(matches!(classify_for(&table, &asked, None), Classified::Unlisted), "{wire:?}: {shape} without a login fits no row");
-        assert!(matches!(classify_for(&table, &asked, Some(&elsewhere)), Classified::Unlisted), "{wire:?}: {shape} under a login bound elsewhere fits no row");
-        seen.push(shape);
-    }
-    let stray = OutsideRequest { host: owners.host.clone(), method: "POST".into(), path: "/elsewhere".into() };
-    assert!(matches!(classify_for(&table, &stray, Some(&owners)), Classified::Unlisted), "{wire:?}: a path no row names fits no row");
-    seen
 }

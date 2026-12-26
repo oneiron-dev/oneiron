@@ -22,23 +22,6 @@ fn passed(pack: &str, why: Unable) -> PassedOver {
     PassedOver { offer: offer_of(pack), why }
 }
 
-fn invalid_request(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
-    fails_with(FailureClass::InvalidRequest)
-}
-fn auth(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
-    fails_with(FailureClass::Auth)
-}
-fn empty(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
-    fails_with(FailureClass::Empty)
-}
-fn cut_after_send(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
-    fails_with(FailureClass::CutAfterSend)
-}
-
-fn route_refused(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
-    fails_with(FailureClass::RouteRefused)
-}
-
 // Sentence 4: a person's own list of models narrows that person's binding, and nobody else's. The person with the
 // list is a MEMBER: the Owner gives her the two setting powers (the real give), and her own device signs her set of
 // her own list at her own place. Another member, and the Owner, are bound to both offers and shown nothing of it.
@@ -88,18 +71,6 @@ fn window_spent(_: u64, at: core_pack_api::rows::scope::Moment) -> SlotAnswer {
 
 fn credit_spent(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
     SlotAnswer::Failed(pack_model_routing::forms::Failure { spent: Some(pack_model_routing::forms::SpentKind::Credit), ..pack_model_routing::forms::Failure::of(FailureClass::QuotaSpent) })
-}
-
-/// A facet of the world `home()`: a place inside it.
-fn a_facet_of_home() -> core_pack_api::rows::scope::Place {
-    use core_pack_api::base::fingerprint::{Id, Purpose};
-    core_pack_api::rows::scope::Place { facet: core_pack_api::rows::scope::Axis::One(Id::of(Purpose::new("model-routing.tests"), &[b"a-facet"])), ..home() }
-}
-
-fn incomplete(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {
-    let SlotAnswer::Served { parts, mut terminal } = served_text(ANSWER_WORDS) else { unreachable!() };
-    terminal.finish = pack_model_routing::forms::Finish::Incomplete;
-    SlotAnswer::Served { parts, terminal }
 }
 
 fn a_part_failed_and_the_provider_names_another_model(_: u64, _: core_pack_api::rows::scope::Moment) -> SlotAnswer {

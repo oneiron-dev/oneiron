@@ -76,7 +76,7 @@ fn directive(line: &str) -> Result<CharterRow, &'static str> {
             2 => Ok(CharterRow::Never { channel: "*".into(), verb: verb(t[1])? }),
             3 if is(1, "key") => Err("never key names one thing of one actor: a mode row, not a charter line"),
             // The channel keeps its bytes whole: a never line is matched by the whole string.
-            4 if is(2, "on") => Ok(CharterRow::Never { channel: never_channel(t[3])?, verb: verb(t[1])? }),
+            4 if is(2, "on") => Ok(CharterRow::Never { channel: t[3].to_owned(), verb: verb(t[1])? }),
             _ => Err(UNRECOGNIZED),
         },
         "cap" if t.len() == 8 && is(1, "spend") => {
@@ -115,16 +115,9 @@ fn verb(token: &str) -> Result<String, &'static str> {
     if ok { Ok(v) } else { Err("invalid verb") }
 }
 
-fn never_channel(token: &str) -> Result<String, &'static str> {
-    if token.trim().is_empty() { Err("invalid channel") } else { Ok(token.to_owned()) }
-}
-
 /// A cap's channel is matched by equality, so `*` would match no channel and cap nothing: refused.
 fn cap_channel(token: &str) -> Result<String, &'static str> {
-    let channel = token.trim().to_ascii_lowercase();
-    if channel.is_empty() {
-        return Err("invalid channel");
-    }
+    let channel = token.to_ascii_lowercase();
     if channel == "*" {
         return Err("cap channel must not be the wildcard '*'");
     }

@@ -35,10 +35,6 @@ const REASONING_BUDGET_PARAM: &str = "reasoning_budget_tokens";
 /// Old `LLAMA_ALIAS_PREFIX` of `oneiron-model/src/llm/backend_identity.rs`.
 const LLAMA_ALIAS_PREFIX: &str = "oneiron-llama/";
 
-fn failure(class: FailureClass) -> Failure {
-    Failure::of(class)
-}
-
 /// One turn: the request and the input items it carries (old `OpenAiResponsesTurn`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct ResponsesTurn {
@@ -59,7 +55,7 @@ impl ResponsesTurn {
 
         // build_turn already fixed store, previous_response_id and input. Borrow the checked
         // fields verbatim so a continuation need not rebuild any items.
-        let invalid = |_| failure(FailureClass::InvalidRequest);
+        let invalid = |_| Failure::of(FailureClass::InvalidRequest);
         let mut event: BTreeMap<String, &RawValue> =
             serde_json::from_slice(&self.request.body).map_err(invalid)?;
         for key in [
@@ -149,7 +145,7 @@ pub fn can_carry(request: &SlotRequest) -> bool {
 }
 
 fn json_text(text: &str) -> WireResult<Value> {
-    serde_json::from_str(text).map_err(|_| failure(FailureClass::InvalidRequest))
+    serde_json::from_str(text).map_err(|_| Failure::of(FailureClass::InvalidRequest))
 }
 
 fn tool(tool: &ToolSpec) -> WireResult<Value> {
@@ -162,7 +158,7 @@ fn tool(tool: &ToolSpec) -> WireResult<Value> {
 // summarises. The encrypted reasoning is asked only of a model whose limits say it reasons, as the old code did.
 pub fn build_turn(request: &SlotRequest, limits: &ModelLimits, chain: &ResponsesChain, store: bool, stream: bool) -> WireResult<ResponsesTurn> {
     if !can_carry(request) {
-        return Err(failure(FailureClass::InvalidRequest));
+        return Err(Failure::of(FailureClass::InvalidRequest));
     }
     let options = ChatOptions::from_request(request)?;
     let format = match &request.schema {
@@ -185,7 +181,7 @@ pub fn build_turn(request: &SlotRequest, limits: &ModelLimits, chain: &Responses
     );
     let mut reasoning = match head.remove("reasoning") {
         Some(Value::Object(options)) => options,
-        Some(_) => return Err(failure(FailureClass::InvalidRequest)),
+        Some(_) => return Err(Failure::of(FailureClass::InvalidRequest)),
         None => Map::new(),
     };
     // Chat's flat effort is `reasoning.effort` here.
@@ -231,7 +227,8 @@ pub fn build_turn(request: &SlotRequest, limits: &ModelLimits, chain: &Responses
     }
     head.insert("input".into(), Value::Array(input.to_vec()));
     let chained = previous.is_some();
-    let body = serde_json::to_vec(&Value::Object(head)).map_err(|_| failure(FailureClass::InvalidRequest))?;
+    let body = serde_json::to_vec(&Value::Object(head))
+        .map_err(|_| Failure::of(FailureClass::InvalidRequest))?;
     let request = WireRequest {
         method: "POST".into(),
         path: PATH.into(),
@@ -414,7 +411,10 @@ fn parse_usage(usage: &Value) -> Usage {
 
 /// Old `parse_openai_responses_output`: a finished response object as one reply, its output items in order.
 pub fn parse_output(response: &Value) -> WireResult<Served> {
-    let output = response.get("output").and_then(Value::as_array).ok_or(failure(FailureClass::Empty))?;
+    let output = response
+        .get("output")
+        .and_then(Value::as_array)
+        .ok_or(Failure::of(FailureClass::Empty))?;
     let model = echoed_model(response);
     let mut parts = Vec::new();
     for item in output {
@@ -446,17 +446,25 @@ pub fn parse_output(response: &Value) -> WireResult<Served> {
                     parts.push(Part::Reasoning { text: String::new(), signature, kind: ReasoningKind::Full, data: None });
                 }
             }
-            Some("function_call") => parts.push(parse_function_call(item).ok_or(failure(FailureClass::InvalidRequest))?),
+            Some("function_call") => parts.push(
+                parse_function_call(item).ok_or(Failure::of(FailureClass::InvalidRequest))?,
+            ),
             // A built-in tool this codec never offers could stand behind the text: the read fails rather than read
             // tool-free.
-            Some(other) if other.ends_with("_call") => return Err(failure(FailureClass::InvalidRequest)),
+            Some(other) if other.ends_with("_call") => {
+                return Err(Failure::of(FailureClass::InvalidRequest));
+            }
             _ => {}
         }
     }
     let tool_called = parts.iter().any(|part| matches!(part, Part::ToolCall { .. }));
     let finish = finish_of(response, tool_called);
     if parts.is_empty() {
-        return Err(failure(if finish == Finish::ContentFiltered { FailureClass::ContentFiltered } else { FailureClass::Empty }));
+        return Err(Failure::of(if finish == Finish::ContentFiltered {
+            FailureClass::ContentFiltered
+        } else {
+            FailureClass::Empty
+        }));
     }
     let usage = usage_of(response);
     let model_answered = model.map(str::to_owned);
@@ -545,7 +553,7 @@ impl ResponsesStream {
         let kind = event_type(event);
         match kind {
             "response.output_item.added" | "response.output_item.done" => {
-                let item = event.get("item").ok_or(failure(FailureClass::InvalidRequest))?;
+                let item = event.get("item").ok_or(Failure::of(FailureClass::InvalidRequest))?;
                 match item.get("type").and_then(Value::as_str) {
                     Some("function_call") => {
                         let named = |key: &str| item.get(key).and_then(Value::as_str).unwrap_or_default();
@@ -556,7 +564,7 @@ impl ResponsesStream {
                         } else if [(named("call_id"), &header.call_id), (named("name"), &header.name)].iter().any(|(said, opened)| !said.is_empty() && said != opened) {
                             // A later item that names another call or tool is not the call that opened: it is
                             // refused, never read under the opened header.
-                            return Err(failure(FailureClass::InvalidRequest));
+                            return Err(Failure::of(FailureClass::InvalidRequest));
                         }
                         let header = header.clone();
                         self.tool_called = true;
@@ -586,7 +594,9 @@ impl ResponsesStream {
                         }
                     }
                     // A built-in tool this codec never offers: the read fails rather than read tool-free.
-                    Some(other) if other.ends_with("_call") => Err(failure(FailureClass::InvalidRequest)),
+                    Some(other) if other.ends_with("_call") => {
+                        Err(Failure::of(FailureClass::InvalidRequest))
+                    }
                     _ => Ok(Vec::new()),
                 }
             }
@@ -600,9 +610,11 @@ impl ResponsesStream {
             "response.reasoning_summary_text.delta" => self.assembly.reasoning(&format!("reasoning-summary-{index}-{}", at("summary_index")), delta, None, ReasoningKind::Summary, None),
             "response.reasoning_text.delta" => self.assembly.reasoning(&format!("reasoning-{index}-{}", at("content_index")), delta, None, ReasoningKind::Full, None),
             "response.function_call_arguments.delta" => {
-                let header = self.tools.get_mut(&index).ok_or(failure(FailureClass::InvalidRequest))?;
+                let header = self
+                    .tools
+                    .get_mut(&index)
+                    .ok_or(Failure::of(FailureClass::InvalidRequest))?;
                 header.streamed = true;
-                let header = header.clone();
                 self.assembly.tool(&format!("tool-{index}"), &header.call_id, &header.name, delta, None)
             }
             "response.completed" | "response.incomplete" => {

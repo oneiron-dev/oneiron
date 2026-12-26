@@ -59,10 +59,7 @@ pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
     forms::walk(w)
 }
 
-/// Every form one wire's declaration names, once each: [`forms::walk_wire`].
-pub fn wire_forms<W: core_pack_api::FormWalker>(wire: Wire, w: &mut W) {
-    forms::walk_wire(wire, w)
-}
+pub use forms::walk_wire as wire_forms;
 
 use core_pack_api::base::register::Name;
 
