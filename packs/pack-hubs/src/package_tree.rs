@@ -1,7 +1,7 @@
 // PORTED FROM crates/oneiron-store/src/write_envelope/skill_record/identity.rs @ fc850abbb26
 //! The path rules of a package's file tree (the checks `canonical_skill_tree_hash` made before it hashed): every
-//! hub index entry, archive and fetched tree passes them before a byte is kept. The hash itself is the core's
-//! fingerprint and is not here.
+//! hub index entry, archive and fetched tree passes them before a byte is kept. This module's
+//! [`tree_hash`] computes the legacy SHA-256 package hash locally.
 
 use std::collections::HashSet;
 

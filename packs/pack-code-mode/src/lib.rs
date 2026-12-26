@@ -71,7 +71,8 @@ pub mod keys {
     pub const TYPECHECK: Name = Name::new("codemode.typecheck");
     /// Detail in MCP setup by verb branch: names, lines or full input forms.
     pub const SETUP_DETAIL: Name = Name::new("codemode.setup_detail");
-    /// The bytes of a call's answer kept inline in its journal row.
+    /// Maximum bytes of finished run output kept inline. Larger output goes into a blob.
+    /// `journal_marker` always withholds the call answer from the journal, regardless of size.
     pub const RESULT_INLINE_BYTES: Name = Name::new("codemode.result.inline_bytes");
     /// Bytes of text around a hit when a kept result is searched.
     pub const RESULT_SEARCH_CONTEXT_BYTES: Name = Name::new("codemode.result.search_context_bytes");
@@ -102,8 +103,9 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("codemode.input_unreadable");
     /// The body was called with a name that is none of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("codemode.no_such_entry");
-    /// A program not of the Owner's own hand does not clear the screen of a Python script (eval, exec, a dynamic
-    /// flow, a call the profile does not resolve): refused before it starts, whatever the review key.
+    /// The program failed preparation. Before deciding whether to wait for review, the body screens
+    /// every Python program, including the Owner's own, for `eval`, `exec`, dynamic flow and calls
+    /// the profile cannot resolve.
     pub const SCRIPT_REFUSED: Name = Name::new("codemode.script_refused");
     pub const ERROR_ALL: &[Name] = &[DIVERGED, UNKNOWN_RUN, NOT_YOUR_RUN, RUN_ENDED, NO_RESULT, PROGRAM_FAILED, REVIEW_NEEDED, INPUT_UNREADABLE, NO_SUCH_ENTRY, SCRIPT_REFUSED];
 }

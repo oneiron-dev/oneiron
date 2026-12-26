@@ -166,8 +166,8 @@ pub fn review_on(vault: &mut Vault) {
     review(vault, true);
 }
 
-/// The Owner gives this pack's holder a Grant of `powers` at `home()` with the core's own `grant.give` (the pack
-/// asks for none: CHOICE[CMODE-2]); a nested call is then judged under it, as the Gate grants it today.
+/// The Owner grants `powers` to the pack holder at `home()` with `grant.give` (CHOICE[CMODE-2]).
+/// The Gate still judges nested calls under the caller's authority, not the pack's Grant.
 pub fn give_the_pack(vault: &mut Vault, powers: &[Name]) {
     use core_pack_api::decls::grant::{Reach, pack_holder};
     vault.give(pack_holder(&pack_code_mode::PACK), None, powers, Reach::At(home()));

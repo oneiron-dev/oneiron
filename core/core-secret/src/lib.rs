@@ -396,6 +396,8 @@ pub fn purposes() -> Vec<Purpose> {
         session_evidence::PURPOSE_SESSION_SPAN_ID,
         session_evidence::PURPOSE_SESSION_SPAN_SEAL,
         session_evidence::PURPOSE_SESSION_UPLOAD_SEAL,
+        session_evidence::PURPOSE_SESSION_UPLOAD_PREFIX,
+        session_evidence::PURPOSE_SESSION_KEPT_SNAPSHOT,
     ]
 }
 
@@ -640,6 +642,7 @@ pub fn words() -> Vec<Name> {
         POLICY_SIGNATURE_FORMAT_NOT_MADE,
         POLICY_LINE_ABOVE_ITS_OWN,
         POLICY_LINE_OWNER_KEY_NOT_PINNED,
+        POLICY_LINE_RAISE_NOT_BUILT,
         POLICY_CLOSE_DROPS_UNNAMED,
         POLICY_LIST_FAILS,
         POLICY_WRITTEN_NOT_READ,
@@ -742,6 +745,22 @@ pub fn kinds() -> Vec<KindOfRow> {
             stays_on_one_machine: "a lend is of bytes handed over on this machine; its clean-up runs here (SE-2)",
         },
     ]
+}
+
+#[test]
+fn secret_purposes_and_words_include_session_evidence_and_policy_raise() {
+    use std::collections::BTreeSet;
+
+    let purposes = purposes();
+    let distinct: BTreeSet<_> = purposes.iter().collect();
+    assert_eq!(distinct.len(), purposes.len());
+    assert!(distinct.contains(&session_evidence::PURPOSE_SESSION_UPLOAD_PREFIX));
+    assert!(distinct.contains(&session_evidence::PURPOSE_SESSION_KEPT_SNAPSHOT));
+
+    let words = words();
+    let distinct: BTreeSet<_> = words.iter().collect();
+    assert_eq!(distinct.len(), words.len());
+    assert!(distinct.contains(&words::POLICY_LINE_RAISE_NOT_BUILT));
 }
 
 #[cfg(test)]

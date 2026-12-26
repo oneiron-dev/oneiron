@@ -2,7 +2,8 @@
 //! The lane a program takes before it runs: only the vault's own, trusted code takes the lane with no ask; every
 //! other takes the review lane. The walk of what the code can reach, the ask's text and the admission (the old
 //! file's evidence for the ask) left the crate until the ask exists (G171; the lead's ruling 5 of the third mend):
-//! `PORTED.md` keeps their place. The free lane itself is closed in the body until CMODE-BODY-WROTE.
+//! `PORTED.md` keeps their place. The body skips review for [`Lane::Free`]. For [`Lane::Review`],
+//! the outside code review setting decides whether the run waits.
 
 /// Who wrote the code and where it runs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

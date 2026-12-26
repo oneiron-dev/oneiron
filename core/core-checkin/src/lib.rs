@@ -4,9 +4,9 @@
 //! The one decision it hides: who is asked, in what order, for how long, and what counts as an
 //! answer: the three modes ([`Mode`]), the rows that say which holds and how they compose
 //! ([`mode_in_force`]), the nine guarded acts bound to the effect ([`GuardedEffect`]), the ladder
-//! ([`ladder()`]), the five proofs ([`ProofKind`]), the decision "does this act wait"
-//! ([`decide`]), the life of one ask ([`ASK_LIFE`] and its moves), and what ends an ask when
-//! nobody answers ([`end_of_silence`]).
+//! ([`ladder()`]), the six variants of [`ProofKind`] (H, K, Q, D, M from the act table plus
+//! `FreshLogin` for sudo mode), the decision "does this act wait" ([`decide`]), the life of one ask
+//! ([`ASK_LIFE`] and its moves), and what ends an ask when nobody answers ([`end_of_silence`]).
 //!
 //! What it does not do:
 //! - It never supplies a missing power: Grant judges the power first and hands its verdict in as a

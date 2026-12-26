@@ -164,7 +164,9 @@ pub struct Fetched {
     /// Where the bytes came from, `<the hub's name>:<the ref>`.
     pub hub_ref: String,
     pub trust: HubTrust,
-    /// The static pass's word that stands for this hash; none when no scan ran (`hubs.scan.on_take` off).
+    /// With `SCAN_ON_TAKE` (`hubs.scan.on_take`) off, a take skips a new scan but still supplies
+    /// the standing static scan result for this hash. `None` means the selected provider has no
+    /// standing result for this hash.
     pub scan: Option<StaticScan>,
     /// The ids of the advisories that stand for this hash.
     pub advisory_ids: Vec<String>,

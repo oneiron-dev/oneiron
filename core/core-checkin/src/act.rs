@@ -155,7 +155,8 @@ impl Undo {
     }
 }
 
-/// The five proofs (DESIGN.md 3.7; ARCH-0082 `#act-table`: H, K, Q, D, M).
+/// Six proof kinds: the five act-table proofs H, K, Q, D, M (DESIGN.md 3.7; ARCH-0082 `#act-table`)
+/// plus [`ProofKind::FreshLogin`], which opens sudo mode but does not answer an ask.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub enum ProofKind {
     /// H: a person's authenticated confirm.

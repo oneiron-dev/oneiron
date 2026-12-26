@@ -120,18 +120,18 @@ pub fn receipt_for_keeping(mut receipt: SignalReceipt, kept_at: u64, future_skew
     receipt
 }
 
-/// Which record of one scanner stands for one hash after a new one is kept.
+/// Which record of one scanner stands for one hash when a scan arrives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignalStanding {
     /// The new record stands; every earlier record (by index into the input) is closed under it.
     NewStands { closed: Vec<usize> },
-    /// An earlier record, scanned later, stands: the new record is kept and closed under it at once.
+    /// The record at this index has a later scan time. The arriving scan is not stored.
     EarlierStands { standing: usize },
 }
 
 /// Newest-wins by SCAN time, not by the order of keeping (F5, ONE-1892): `earlier_scanned_at` are the scan
-/// times of the standing records of the same scanner for the same hash. A late older scan is kept and closed
-/// under the newer one; a tie goes to the later call.
+/// times of the standing records of the same scanner for the same hash. An older scan arriving
+/// late leaves the standing row unchanged and writes no receipt. A tie goes to the later call.
 #[must_use]
 pub fn standing_after(earlier_scanned_at: &[u64], new_scanned_at: u64) -> SignalStanding {
     let newest = earlier_scanned_at
@@ -159,8 +159,9 @@ pub fn static_scan_is_current<'a>(
     })
 }
 
-/// The static pass's whole input as one lower-hex SHA-256: each part (the tree hash's hex, the encoded record,
-/// the encoded capability surface) length-prefixed, so two splits of the same bytes never collide (FIX 5995).
+/// The static pass's input digest in lowercase hex (FIX 5995). Scan and take supply alternating
+/// `(path, file_content)` parts in file order. SHA-256 covers each part prefixed by its own
+/// eight-byte big-endian length.
 #[must_use]
 pub fn static_input_digest(parts: &[&[u8]]) -> String {
     let mut hasher = Sha256::new();

@@ -43,7 +43,8 @@ pub struct PackageFile {
     pub content: Vec<u8>,
 }
 
-/// The bytes a file takes in an encoded package: its path, its content and two four-byte lengths.
+/// Legacy accounting estimate for the expanded package limit: path and content bytes plus a
+/// fixed 8 bytes per file. `PackageRow::bytes_len` instead measures the actual Postcard encoding.
 #[must_use]
 pub const fn encoded_file_bytes(path: usize, content: usize) -> usize {
     path.saturating_add(content).saturating_add(8)
