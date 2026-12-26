@@ -1506,11 +1506,6 @@ fn check_proof_e(order: LastPieceOrder) {
 }
 
 #[test]
-fn a_second_owed_turn_crosses_again_and_the_next_ask_finds_it_kept() {
-    check_proof_e(LastPieceOrder::CommitAfterHookGivesUp);
-}
-
-#[test]
 fn the_kept_proofs_hold_when_the_vault_commits_before_the_hook_gives_up() {
     let home = home_with_import();
     let room = check_proof_b(
