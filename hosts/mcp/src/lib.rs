@@ -57,8 +57,9 @@
 //! (row code-mode-guide-fix-hold). It gives them in `initialize`'s instructions and
 //! once more in the first tool reply of the session, as a second text after the reply's own (whose first text is as
 //! before; the budget counts both), and in that reply's structured copy under [`START_FIELD`] beside the answer's own
-//! fields (row m3-sol-door-start-keeps-its-turn: prime-agent's REPL hands its agent the structured copy alone); no
-//! later reply carries it. A first reply that is over the budget with it comes in parts, and its first part is still
+//! fields (row m3-sol-door-start-keeps-its-turn: prime-agent's REPL hands its agent the structured copy alone). If
+//! even the first part cannot carry the start, the reply goes without it and the next tool reply owes it instead.
+//! No later reply repeats a delivered start. A first reply over the budget with it comes in parts, the first still
 //! ONE text alone within the budget (row hole-reply-budget-with-the-door-start: a seat that reads its replies inline
 //! reads that one text): the start stands inside it on its first line, after the part's words, as one JSON string
 //! ([`start_on_one_line`]), counted in the budget; the parts joined, each without its first line, are the reply. That
@@ -417,7 +418,7 @@ struct RepliesState {
     /// each handle names the reader it was cut for ([`current`]).
     pages: Mutex<(u64, VecDeque<Held>)>,
     board: Mutex<board::Stream>,
-    start: Mutex<DoorStart>,
+    start: Mutex<StartState>,
     /// Monotonic usage counter for LRU eviction of idle HTTP reply buffers.
     last_used: AtomicU64,
 }
@@ -484,14 +485,41 @@ pub(crate) struct CallMeta {
 }
 
 /// The start at the door in a session: not given by this server (`Off`, as a server made in code is), not yet asked,
-/// given in the instructions and owed to the first tool reply (its text, as shown), or done with (given twice, a hook
-/// gave it, or the session told goes on). `session` is the one its `hook start` named.
+/// owed to a tool reply (its text, as shown), or done with (delivered, a hook gave it, or the session told goes on).
 #[derive(Clone, Debug, PartialEq)]
 pub enum DoorStart {
     Off,
     Unasked,
     Owed(String),
     Done,
+}
+
+struct StartState {
+    door: DoorStart,
+    /// Only a start already shown in the instructions rides beside a paged reply.
+    beside: bool,
+}
+
+/// A tool error can carry a start, and a successful bare reply can still owe one.
+struct Budgeted {
+    reply: Value,
+    start_delivered: bool,
+}
+
+impl Budgeted {
+    fn new(reply: Value, extra: Option<&str>) -> Self {
+        Self {
+            reply,
+            start_delivered: extra.is_some(),
+        }
+    }
+
+    fn deliver(self, replies: &Replies) -> Value {
+        if self.start_delivered {
+            replies.lock_start().door = DoorStart::Done;
+        }
+        self.reply
+    }
 }
 
 /// Default inline preview length for the start the door gives (`machine.start_shown_chars`): every harness
@@ -523,7 +551,10 @@ impl Replies {
                 held: Mutex::new((0, VecDeque::new())),
                 pages: Mutex::new((0, VecDeque::new())),
                 board: Mutex::new(board::Stream::new()),
-                start: Mutex::new(DoorStart::Off),
+                start: Mutex::new(StartState {
+                    door: DoorStart::Off,
+                    beside: true,
+                }),
                 last_used: AtomicU64::new(REPLIES_TOUCH_SEQ.fetch_add(1, Ordering::Relaxed)),
             }),
             at_initialize: false,
@@ -583,7 +614,7 @@ impl Replies {
         Arc::strong_count(&self.state) == 1
     }
 
-    fn lock_start(&self) -> MutexGuard<'_, DoorStart> {
+    fn lock_start(&self) -> MutexGuard<'_, StartState> {
         self.state
             .start
             .lock()
@@ -594,7 +625,7 @@ impl Replies {
     /// when no hook gave it, and in `initialize`'s instructions too when `at_initialize` (the kit's entry says
     /// [`START_WORD`]).
     pub fn giving_start(mut self, at_initialize: bool) -> Replies {
-        *self.lock_start() = DoorStart::Unasked;
+        self.lock_start().door = DoorStart::Unasked;
         self.at_initialize = at_initialize;
         self
     }
@@ -636,7 +667,7 @@ impl Replies {
 
     /// Where the start at the door stands in this session.
     pub fn door_start(&self) -> DoorStart {
-        self.lock_start().clone()
+        self.lock_start().door.clone()
     }
 
     /// A tool's result as the harness gets it in the answer to the request `asked`: unchanged when its whole line is
@@ -675,6 +706,7 @@ impl Replies {
         origin: current::PageOrigin,
     ) -> Result<Value, Failed> {
         self.budgeted_shaped_for_within(Some(server), asked, result, None, false, origin)
+            .map(|sent| sent.reply)
     }
 
     fn budgeted_shaped(
@@ -692,7 +724,7 @@ impl Replies {
             beside,
             current::PageOrigin::None,
         ) {
-            Ok(value) => value,
+            Ok(sent) => sent.reply,
             Err((_, message)) => {
                 json!({"content": [{"type": "text", "text": message}], "isError": true})
             }
@@ -707,7 +739,7 @@ impl Replies {
         extra: Option<&str>,
         beside: bool,
         origin: current::PageOrigin,
-    ) -> Result<Value, Failed> {
+    ) -> Result<Budgeted, Failed> {
         let with_extra = |mut result: Value| {
             if let (Some(extra), Some(content)) = (
                 extra,
@@ -741,7 +773,7 @@ impl Replies {
             _ => None,
         };
         let Some(text) = long else {
-            return Ok(with_extra(result));
+            return Ok(Budgeted::new(with_extra(result), extra));
         };
         // THE TEXT WHOLE WITHOUT ITS COPY (row hole-room-newest-door-red-on-head): a reply whose line is over the budget
         // only by its structured copy comes whole as its text (with the door's start when it carries one), the copy left
@@ -751,7 +783,7 @@ impl Replies {
             fields.remove("structuredContent");
         }
         if line_of(asked, &alone).len() <= self.budget {
-            return Ok(alone);
+            return Ok(Budgeted::new(alone, extra));
         }
         self.touch();
         let http_scope = if in_http_dispatch() {
@@ -805,11 +837,24 @@ impl Replies {
             held.0 = saved_seq;
             held.1.truncate(saved_len);
             drop(held);
-            return self.refused_within(
-                asked,
-                "reply_budget.refused",
-                &page_budget_refusal(self.budget),
-            );
+            if extra.is_some() {
+                // Starts are stdio-only. Retry the same result, including its structured copy.
+                return self.budgeted_shaped_for_within(
+                    server,
+                    asked,
+                    result,
+                    None,
+                    false,
+                    current::PageOrigin::None,
+                );
+            }
+            return self
+                .refused_within(
+                    asked,
+                    "reply_budget.refused",
+                    &page_budget_refusal(self.budget),
+                )
+                .map(|reply| Budgeted::new(reply, None));
         };
         let board = board::in_text(&result);
         held.1.push_back(Held {
@@ -821,7 +866,10 @@ impl Replies {
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
-        Ok(json!({"content": content, "isError": failed}))
+        Ok(Budgeted::new(
+            json!({"content": content, "isError": failed}),
+            extra,
+        ))
     }
 
     /// A refusal shaped to the reply budget, counting the final legacy JSON-RPC line as sent:
@@ -1375,14 +1423,16 @@ impl Server {
                     let cursor = cursor_of(call.arguments.as_deref());
                     self.more(replies, &id, &cursor)
                 }
-                Ok(call) if call.name == MAP_TOOL => replies.budgeted_shaped_for_within(
-                    None,
-                    &id,
-                    self.start_map(),
-                    None,
-                    false,
-                    current::PageOrigin::None,
-                ),
+                Ok(call) if call.name == MAP_TOOL => replies
+                    .budgeted_shaped_for_within(
+                        None,
+                        &id,
+                        self.start_map(),
+                        None,
+                        false,
+                        current::PageOrigin::None,
+                    )
+                    .map(|sent| sent.reply),
                 Ok(call) if call.name == projection::HELP_TOOL => {
                     let origin = current::PageOrigin::Help {
                         call_name: call.name.clone(),
@@ -1507,33 +1557,17 @@ impl Server {
         if let Some(update) = &mut update {
             update.attach(&mut result);
         }
-        // The start given in instructions rides beside the first reply, otherwise inside it.
-        let reply = match self.start_for_reply(replies) {
-            Some((start, true)) => replies.budgeted_shaped_for_within(
+        let start = self.start_for_reply(replies);
+        let reply = replies
+            .budgeted_shaped_for_within(
                 None,
                 id,
                 result,
-                Some(&start),
-                true,
+                start.as_ref().map(|(shown, _)| shown.as_str()),
+                matches!(start, Some((_, true))),
                 current::PageOrigin::None,
-            )?,
-            Some((start, false)) => replies.budgeted_shaped_for_within(
-                None,
-                id,
-                result,
-                Some(&start),
-                false,
-                current::PageOrigin::None,
-            )?,
-            None => replies.budgeted_shaped_for_within(
-                None,
-                id,
-                result,
-                None,
-                false,
-                current::PageOrigin::None,
-            )?,
-        };
+            )?
+            .deliver(replies);
         if let Some(update) = update {
             board.sent(update, &reply);
         }
@@ -1555,11 +1589,14 @@ impl Server {
             return None;
         }
         if self.hook_gave_start(replies) {
-            *replies.lock_start() = DoorStart::Done;
+            replies.lock_start().door = DoorStart::Done;
             return None;
         }
         let shown = self.start_shown(replies, true)?;
-        *replies.lock_start() = DoorStart::Owed(shown.clone());
+        *replies.lock_start() = StartState {
+            door: DoorStart::Owed(shown.clone()),
+            beside: true,
+        };
         Some(shown)
     }
 
@@ -1574,7 +1611,7 @@ impl Server {
         let room = std::env::var(host_node::hook::ROOM_VAR).ok();
         let ask = |request: &str| self.ask(request);
         host_node::hook::go_on_at_door(self.local_folder(), session, room.as_deref(), ask)?;
-        *replies.lock_start() = DoorStart::Done;
+        replies.lock_start().door = DoorStart::Done;
         Ok(true)
     }
 
@@ -1595,22 +1632,29 @@ impl Server {
         if effective_door_start(replies) == DoorStart::Unasked
             && self.hook_gave_start_by(replies, false)
         {
-            *replies.lock_start() = DoorStart::Done;
+            replies.lock_start().door = DoorStart::Done;
         }
     }
 
-    /// THE START AT THE DOOR for a tool reply: the same once, in the session's first, unless a hook gave the start
-    /// since (or before: a session with no `initialize` asks here first); never again. With it, whether the
-    /// instructions gave it too.
+    /// Keep the prepared start and its placement until a budgeted reply actually carries it.
+    /// In particular, retrying a reply-only start must not run `hook start` again.
     fn start_for_reply(&self, replies: &Replies) -> Option<(String, bool)> {
-        let owed = match effective_door_start(replies) {
-            DoorStart::Off | DoorStart::Done => return None,
-            DoorStart::Unasked if self.hook_gave_start(replies) => None,
-            DoorStart::Unasked => self.start_shown(replies, false).map(|shown| (shown, false)),
-            DoorStart::Owed(shown) => (!self.hook_gave_start(replies)).then_some((shown, true)),
-        };
-        *replies.lock_start() = DoorStart::Done;
-        owed
+        match effective_door_start(replies) {
+            DoorStart::Off | DoorStart::Done => None,
+            _ if self.hook_gave_start(replies) => {
+                replies.lock_start().door = DoorStart::Done;
+                None
+            }
+            DoorStart::Unasked => {
+                let shown = self.start_shown(replies, false)?;
+                *replies.lock_start() = StartState {
+                    door: DoorStart::Owed(shown.clone()),
+                    beside: false,
+                };
+                Some((shown, false))
+            }
+            DoorStart::Owed(shown) => Some((shown, replies.lock_start().beside)),
+        }
     }
 
     /// Whether a hook start gave this harness session its start (the key folder's marks; none without a folder).

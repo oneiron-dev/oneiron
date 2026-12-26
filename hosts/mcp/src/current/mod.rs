@@ -1312,4 +1312,108 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn reply_budget_with_pending_start_delivers_bare_reply_at_600_and_keeps_start_owed() {
+        use crate::{DoorStart, START_FIELD, door_start_text};
+        use proofs_host::{Machine, seats::at_a_door};
+
+        let answer = |request: &Value| {
+            if request["method"] == crate::door::BEAT {
+                return Some(json!({"jsonrpc": "2.0", "id": request["id"], "result": {}}));
+            }
+            let params = &request["params"];
+            let output = match params["verb"].as_str()? {
+                "notes.find" => json!({"text": params["args"]["q"]}),
+                "board.frame.build" => json!({
+                    "frame": "f1", "none": false, "state_text": "one task",
+                    "sections": [], "cut": {"sections_left_out": []}
+                }),
+                "board.frame.read" => json!({"frame": params["args"]["frame"]}),
+                _ => return None,
+            };
+            Some(json!({"jsonrpc": "2.0", "id": request["id"],
+                "result": {"answer": "done", "output": output}}))
+        };
+        at_a_door(Machine::new().folder(), answer, |door| {
+            let reader = Server {
+                door: door.to_owned(),
+                place: Some(r#"{"world":"w"}"#.into()),
+                ..server()
+            };
+            let start = door_start_text(&map_text(), true);
+            let owed = DoorStart::Owed(start.clone());
+            for (revision, meta) in [("current", META), ("legacy", "")] {
+                let call = |replies: &Replies, name: &str, args: Value| {
+                    let comma = if meta.is_empty() { "" } else { "," };
+                    let line = format!(
+                        r#"{{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{{"name":"{name}","arguments":{args}{comma}{meta}}}}}"#
+                    );
+                    let sent = reader.answer_within(replies, &line).unwrap();
+                    assert!(
+                        replies.budget == 0 || sent.len() <= replies.budget,
+                        "{revision}: {sent}"
+                    );
+                    serde_json::from_str::<Value>(&sent).unwrap()["result"].take()
+                };
+                // Whole with and without the structured copy, paged, and no room for a page.
+                for (budget, size) in [(600, 5), (600, 100), (600, 700), (180, 700)] {
+                    let mut replies = Replies::new(budget);
+                    replies.lock_start().door = owed.clone();
+                    let payload = "x".repeat(size);
+                    let mut result = call(&replies, "notes.find", json!({"args": {"q": payload}}));
+                    assert_eq!(replies.door_start(), owed, "{revision}");
+                    let paged = budget == 600 && size == 700;
+                    for (kind, held) in [
+                        ("current", replies.lock_pages()),
+                        ("legacy", replies.lock_held()),
+                    ] {
+                        // No cursor or sequence number left over from the discarded start.
+                        let count = usize::from(paged && kind == revision);
+                        assert_eq!(held.0, count as u64);
+                        assert_eq!(held.1.len(), count);
+                    }
+                    let first = result["content"][0]["text"].as_str().unwrap();
+                    if budget == 180 {
+                        assert_eq!(result["isError"], true, "{revision}: {result}");
+                        assert!(first.starts_with("reply_budget.refused:"), "{first}");
+                        assert_eq!(replies.lock_board().pending_cursor(), None);
+                        assert_eq!(replies.lock_board().delivered_frame(), None);
+                        continue;
+                    }
+
+                    assert_eq!(result["isError"], false, "{revision}: {result}");
+                    assert_eq!(result["content"].as_array().unwrap().len(), 1);
+                    assert!(result["structuredContent"].get(START_FIELD).is_none());
+                    assert_eq!(cursor(first).is_some(), paged, "{revision}: {first}");
+                    assert_eq!(result.get("structuredContent").is_some(), size == 5);
+                    let mut joined = String::new();
+                    if paged {
+                        loop {
+                            let text = result["content"][0]["text"].as_str().unwrap();
+                            joined.push_str(text.split_once('\n').unwrap().1);
+                            let Some(next) = cursor(text) else { break };
+                            assert_eq!(replies.lock_board().pending_cursor(), Some(next.as_str()));
+                            result = call(&replies, MORE_TOOL, json!({"cursor": next}));
+                            assert_eq!(result["isError"], false, "{revision}: {result}");
+                        }
+                    } else {
+                        joined.push_str(first);
+                    }
+                    let whole: Value = serde_json::from_str(&joined).unwrap();
+                    assert_eq!(whole["output"]["text"], payload, "{revision}");
+                    assert_eq!(whole["board"]["frame"], "f1");
+                    assert_eq!(replies.lock_board().delivered_frame(), Some("f1"));
+                    assert_eq!(replies.door_start(), owed);
+
+                    replies.budget = 0;
+                    let follow = call(&replies, "notes.find", json!({"args": {"q": "next"}}));
+                    assert_eq!(follow["isError"], false);
+                    assert_eq!(follow["content"][1]["text"], start);
+                    assert_eq!(follow["structuredContent"][START_FIELD], start);
+                    assert_eq!(replies.door_start(), DoorStart::Done);
+                }
+            }
+        });
+    }
 }

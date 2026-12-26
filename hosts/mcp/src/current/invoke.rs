@@ -13,8 +13,8 @@ use super::{
 };
 use crate::projection::HELP_TOOL;
 use crate::{
-    CallMeta, CallParams, HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, PageRelease, RowProbe,
-    START_FIELD, board, budget_refusal, cursor_of, fit_text, page_budget_refusal, part,
+    Budgeted, CallMeta, CallParams, HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, PageRelease,
+    RowProbe, START_FIELD, board, budget_refusal, cursor_of, fit_text, page_budget_refusal, part,
     part_line_width, part_within, refused_result, sent_width, start_carried,
 };
 use host_node::hook::MAP_TOOL;
@@ -47,14 +47,16 @@ fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value
             )))
         }
         MORE_TOOL => more(server, &pages, asked, &cursor_of(call.arguments.as_deref())),
-        MAP_TOOL => pages.budgeted(
-            server,
-            asked,
-            server.start_map(),
-            None,
-            false,
-            PageOrigin::None,
-        ),
+        MAP_TOOL => pages
+            .budgeted(
+                server,
+                asked,
+                server.start_map(),
+                None,
+                false,
+                PageOrigin::None,
+            )
+            .map(|sent| sent.reply),
         HELP_TOOL => server
             .help(replies, &call)
             .map_err(Refusal::of)
@@ -63,7 +65,9 @@ fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value
                     call_name: call.name.clone(),
                     call_arguments: call.arguments.as_deref().map(|r| r.get().to_string()),
                 };
-                pages.budgeted(server, asked, said, None, false, origin)
+                pages
+                    .budgeted(server, asked, said, None, false, origin)
+                    .map(|sent| sent.reply)
             }),
         _ => invoke_tool(server, &pages, request, &call),
     }
@@ -165,7 +169,9 @@ fn delivered(
         if let Some(update) = &mut update {
             update.attach(&mut result);
         }
-        return pages.budgeted(server, asked, result, None, false, origin);
+        return pages
+            .budgeted(server, asked, result, None, false, origin)
+            .map(|sent| sent.reply);
     }
     let mut board = pages.replies.lock_board();
     let mut update = match result["isError"] {
@@ -175,12 +181,17 @@ fn delivered(
     if let Some(update) = &mut update {
         update.attach(&mut result);
     }
-    let reply = match server.start_for_reply(pages.replies) {
-        Some((start, beside)) => {
-            pages.budgeted(server, asked, result, Some(&start), beside, origin)?
-        }
-        None => pages.budgeted(server, asked, result, None, false, origin)?,
-    };
+    let start = server.start_for_reply(pages.replies);
+    let reply = pages
+        .budgeted(
+            server,
+            asked,
+            result,
+            start.as_ref().map(|(shown, _)| shown.as_str()),
+            matches!(start, Some((_, true))),
+            origin,
+        )?
+        .deliver(pages.replies);
     if let Some(update) = update {
         board.sent(update, &reply);
     }
@@ -304,7 +315,7 @@ impl Pages<'_> {
         extra: Option<&str>,
         beside: bool,
         origin: PageOrigin,
-    ) -> Result<Value, Refusal> {
+    ) -> Result<Budgeted, Refusal> {
         let budget = self.replies.budget;
         let carried = with_start(result.clone(), extra);
         let long = match result
@@ -318,16 +329,16 @@ impl Pages<'_> {
             _ => None,
         };
         let Some(text) = long.map(str::to_string) else {
-            return Ok(carried);
+            return Ok(Budgeted::new(carried, extra));
         };
         let mut alone = carried;
         if let Some(fields) = alone.as_object_mut() {
             fields.remove("structuredContent");
         }
         if sent(asked, &alone) <= budget {
-            return Ok(alone);
+            return Ok(Budgeted::new(alone, extra));
         }
-        self.paged(server, asked, &result, text, extra, beside, origin)
+        self.paged(server, asked, result, text, extra, beside, origin)
     }
 
     /// The first page of `text`, the one text of `result`, the whole of it held for `reply_more` under a handle of
@@ -336,12 +347,12 @@ impl Pages<'_> {
         &self,
         server: &Server,
         asked: &Value,
-        result: &Value,
+        result: Value,
         text: String,
         extra: Option<&str>,
         beside: bool,
         origin: PageOrigin,
-    ) -> Result<Value, Refusal> {
+    ) -> Result<Budgeted, Refusal> {
         self.replies.touch();
         let release = crate::in_http_dispatch().then(|| build_page_release(server, origin, &text));
         let failed = result.get("isError").cloned().unwrap_or(json!(false));
@@ -374,13 +385,18 @@ impl Pages<'_> {
             held.0 = saved_seq;
             held.1.truncate(saved_len);
             drop(held);
-            return self.refused_word(
-                asked,
-                "reply_budget.refused",
-                &page_budget_refusal(self.replies.budget),
-            );
+            if extra.is_some() {
+                return self.budgeted(server, asked, result, None, false, PageOrigin::None);
+            }
+            return self
+                .refused_word(
+                    asked,
+                    "reply_budget.refused",
+                    &page_budget_refusal(self.replies.budget),
+                )
+                .map(|reply| Budgeted::new(reply, None));
         };
-        let board = board::in_text(result);
+        let board = board::in_text(&result);
         held.1.push_back(Held {
             id,
             text,
@@ -390,7 +406,10 @@ impl Pages<'_> {
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
-        Ok(json!({"content": content, "isError": failed}))
+        Ok(Budgeted::new(
+            json!({"content": content, "isError": failed}),
+            extra,
+        ))
     }
 
     /// A `reply_more` refusal shaped to the reply budget, counting the final line as sent: whole with its structured
