@@ -313,10 +313,6 @@ fn peek() -> Act {
 
 impl World {
     fn open() -> World {
-        World::with_the_board(true)
-    }
-
-    fn with_the_board(installed: bool) -> World {
         let (script, log) = (Script::default(), Log::default());
         let (shelf, shelf_body) = shelf(SHELF, Fills::Notes);
         let build = Build::default()
@@ -346,10 +342,8 @@ impl World {
         ] {
             vault.install(&pack);
         }
-        if installed {
-            vault.install(&pack_context_board::declaration());
-            vault.install(&shelf);
-        }
+        vault.install(&pack_context_board::declaration());
+        vault.install(&shelf);
         vault.install(&desk());
         vault.never_ask_for_reversible_work();
         let prompt = note(&mut vault, "the child's brief", home());

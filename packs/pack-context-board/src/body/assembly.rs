@@ -259,11 +259,6 @@ fn worlds_section(call: &Call<'_>, shown: usize) -> Option<Drafted> {
     (total > 0).then(|| Drafted { key: "worlds".into(), heading: "WORLDS".into(), part: Part::State, total: total as u64, policy: SectionPolicy { pinned: false, rank: Some(CollapseRank::Worlds) }, lines, undrawn: Vec::new(), count_rows: vec![format!("count: {total}")], summary: Some(FoldSummary::total(total)), of: OfBlock::default() })
 }
 
-/// A cell's label, and a count's: a section key token.
-fn is_token(label: &str) -> bool {
-    layout::is_section_key(label)
-}
-
 /// A text cell as a quoted leaf of at most [`TEXT_CELL_MAX_BYTES`]: a longer text is cut to a preview at a
 /// character boundary and ended with an ellipsis, so one long cell of outside text never takes its row, and with
 /// it its section, out of the frame.
@@ -285,7 +280,7 @@ fn drawn(call: &Call<'_>, filler: &Name, row: &TypedRow) -> Option<String> {
     }
     let mut text = handle(&row.key);
     for cell in &row.cells {
-        if !is_token(&cell.label) {
+        if !layout::is_section_key(&cell.label) {
             return None;
         }
         let value = match &cell.value {
@@ -318,7 +313,9 @@ fn filled_section(call: &Call<'_>, filler: &Name, request: &SectionRequest) -> R
         return Err(());
     }
     let answer: SectionAnswer = postcard::from_bytes(&bytes).map_err(|_| ())?;
-    if answer.counts.len() > COUNTS_MAX || answer.counts.iter().any(|count| !is_token(&count.label)) {
+    if answer.counts.len() > COUNTS_MAX
+        || answer.counts.iter().any(|count| !layout::is_section_key(&count.label))
+    {
         return Err(());
     }
     let mut lines = Vec::new();
@@ -737,8 +734,11 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
     let now = layout_rows::in_force(layout_row.as_ref(), keeps, &args.turn, asked.opened);
     let mut view = view::of(call, &kinds::TURN_VIEW, &now.views, &asked)?;
     let settings = Settings::read(call, &view);
-    let count = |text: &str| count_tokens(text);
-    let rules = RenderRules { order: &settings.order, fenced_as_data: settings.fenced, count_tokens: &count };
+    let rules = RenderRules {
+        order: &settings.order,
+        fenced_as_data: settings.fenced,
+        count_tokens: &count_tokens,
+    };
     let own_layout = now
         .layout
         .clone()

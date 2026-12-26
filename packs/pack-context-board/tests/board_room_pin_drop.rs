@@ -1,15 +1,11 @@
 //! Dropping a shared pin through the Gate changes only that room's entry.
 
-use core_gate::call::HandedValue;
 use core_gate::core_body::part_a::scope::{self, History, Nothing, RoomAdd, RoomMember};
-use core_gate::core_body::part_b::{machine, people};
 use core_gate::types::CallAnswer;
-use core_grant::Reach;
 use core_pack_api::ActInput;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Holder, roles};
-use core_pack_api::decls::people::{InviteArgs, Invited, PersonId, PersonKind};
+use core_pack_api::decls::people::PersonId;
 use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::{Axis, Place};
 use core_pack_api::rows::store::RowKey;
@@ -18,7 +14,7 @@ use pack_context_board::forms::{
 };
 use pack_context_board::verbs::{ROOM_PIN_DROP, ROOM_PIN_PUT, ROOM_PIN_READ};
 use pack_context_board::{body, declaration, words};
-use proofs_host::{Build, Vault, decode, done, host_account, refused};
+use proofs_host::{Build, Vault, decode, done, refused};
 use proofs_test_client::forms::{PutArgs, PutOutput};
 use proofs_test_client::verbs::PUT;
 use serde::Serialize;
@@ -99,39 +95,6 @@ fn pin(vault: &mut Vault, who: PersonId, at: Place, target: &RoomPinDropArgs) ->
 fn read(vault: &mut Vault, who: PersonId, at: Place, room: Id) -> Vec<RoomPin> {
     let answer = vault.signed_in(who, ROOM_PIN_READ, &RoomPinReadArgs { room }, at);
     decode::<RoomPins>(&done(answer, &ROOM_PIN_READ).0).pins
-}
-
-/// Invite an actual agent with its own hosted sign-in, just as for a human account.
-fn agent(vault: &mut Vault) -> PersonId {
-    let invite = InviteArgs {
-        kind: PersonKind::Agent,
-        label: "Scout".into(),
-        lasts: 86_400_000,
-        by_link: true,
-        asks_account: true,
-    };
-    let link: HandedValue = vault.owner(people::INVITE, &invite, core_vault::log::log_place());
-    let invited: Invited = decode(&link.answer);
-    let account = host_account(&invite.label);
-    let accepted = vault.accept_signed_in(
-        invited.invitation,
-        link.value.as_slice().try_into().unwrap(),
-        invited.person,
-        account,
-        account,
-    );
-    done(accepted, &people::ACCEPT_INVITE);
-    // The Owner names this machine for the agent (AgentNamed: agent, machine, moved_from).
-    let named = (invited.person, vault.this_machine().id, None::<Id>);
-    let answer = vault.owner_answer(machine::NAME_AGENT, &named, core_vault::log::log_place());
-    vault.done_or_confirmed(answer, &machine::NAME_AGENT);
-    vault.give(
-        Holder::person(invited.person),
-        Some(roles::MEMBER),
-        &[],
-        Reach::At(home()),
-    );
-    invited.person
 }
 
 #[test]

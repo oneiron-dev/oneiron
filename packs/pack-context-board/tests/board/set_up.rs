@@ -12,11 +12,15 @@ use core_pack_api::rows::memory::{
     TABLE_RECORD, record_key,
 };
 use core_pack_api::rows::scope::{Place, Window, level};
-use core_pack_api::decls::checkin::classes;
-use core_pack_api::decls::schedule::{JobDecl, When};
-use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, RowKey, Shape, View};
-use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, Undo, VerbDecl, Version};
-use pack_context_board::forms::{BuildArgs, Cell, CellValue, Count, FoldArgs, Folded, Frame, Part, SectionAnswer, SectionRequest, TypedRow, names as form};
+use core_pack_api::rows::store::{DocumentForm, KindDecl, RowKey, Shape, View};
+use core_pack_api::{
+    ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, HookOutcome,
+    HookPoint, Pin, VerbDecl, Version,
+};
+use pack_context_board::forms::{
+    BuildArgs, Cell, CellValue, Count, Frame, Part, SectionAnswer, SectionRequest, TypedRow,
+    names as form,
+};
 use pack_context_board::forms::{PinArgs, Pinned};
 use pack_context_board::port;
 use proofs_test_client::forms::{PutArgs, PutOutput};
@@ -132,80 +136,13 @@ impl CompiledBody for Shelf {
     }
 }
 
-/// The stand-in pack that folds: its name, its one verb (also its job), and the table of what each firing was
-/// answered.
-pub const FOLDER: Name = Name::new("folder");
-pub const FOLDER_FOLD: Name = Name::new("folder.fold_turns");
-pub const FOLDER_ANSWERS: Name = Name::new("folder.answer");
-
-/// What `board.frame.fold` answered one firing of the stand-in's job.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
-pub enum FoldAnswer {
-    Done(Folded),
-    Refused(String),
-}
-
-pub struct Folder(Declaration);
-
-/// A stand-in for the pack that folds the log, as `board.frame.fold` meets it in a vault: a pack whose OWN job,
-/// fired at a tick under the pack's own Grant, calls the fold for every note its view gives as a turn. It asks at
-/// install for its job's power, the fold's power and the core's read power.
-pub fn folder() -> (Declaration, Folder) {
-    let mut d = Declaration::new(FOLDER, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.kinds = vec![KindDecl::new(FOLDER_ANSWERS, FOLDER_ANSWERS, Shape::Table)];
-    d.effects = vec![EffectDecl { name: under(&FOLDER, "answer_rows"), guarded: false }];
-    d.verbs = vec![VerbDecl::write(FOLDER_FOLD, under(&FOLDER, "form.none"), under(&FOLDER, "form.answer"), classes::REVERSIBLE_WORK, Undo::Unstated, &[under(&FOLDER, "answer_rows")])];
-    d.jobs = vec![JobDecl::new(FOLDER_FOLD, When::Every { period_ms: 60_000 }).on_the_home_machine().may_be_taken_again()];
-    d.grant_asked.powers = [FOLDER_FOLD, pack_context_board::verbs::FRAME_FOLD, powers::READ].into_iter().collect();
-    (d.clone(), Folder(d))
-}
-
-impl CompiledBody for Folder {
-    fn pin(&self) -> Pin {
-        self.0.pin()
-    }
-
-    fn call(&self, _name: &Name, cx: &ActContext, view: &dyn View, _input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let filter = Filter { kinds: vec![proofs_test_client::kinds::NOTE], inside: None, written: Window::ALWAYS };
-        let turns: Vec<RowKey> = core.memory().read_rows(view, &TABLE_RECORD, &filter, 0).into_iter().map(|seen| seen.key).collect();
-        let args = postcard::to_allocvec(&FoldArgs { reader: None, run: run(), turns }).expect("plain data");
-        let answer = match core.call_verb(&pack_context_board::verbs::FRAME_FOLD, &ActInput { args, ..ActInput::default() }.encode()) {
-            InnerCall::Done(output) => FoldAnswer::Done(postcard::from_bytes(&output).expect("the fold's output")),
-            InnerCall::Refused(refusal) => FoldAnswer::Refused(refusal.word.as_str().to_string()),
-            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
-            InnerCall::DoneNotAtHand(_) => FoldAnswer::Refused("done, and its answer is not at hand".into()),
-        };
-        let batch = Batch::new().put(Draft::of(RowKey::new(FOLDER_ANSWERS, cx.at.0.to_be_bytes().to_vec()), FOLDER_ANSWERS, cx.place, &answer));
-        Ok(Answer { output: postcard::to_allocvec(&answer).expect("plain data"), batch, ..Answer::default() })
-    }
-
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
-    }
-}
-
 /// A rooted vault with the board, the notes pack and these stand-in fillers: each installed with the core's verb
 /// and one tick, nothing by hand.
 pub fn vault(fillers: &[(Name, Fills)]) -> Vault {
-    vault_of(fillers, false)
-}
-
-/// The same vault with the stand-in pack that folds, installed last in the same way.
-pub fn vault_with_a_folding_pack(fillers: &[(Name, Fills)]) -> Vault {
-    vault_of(fillers, true)
-}
-
-fn vault_of(fillers: &[(Name, Fills)], folds: bool) -> Vault {
     let mut build = Build::default().with_pack(pack_context_board::declaration(), pack_context_board::body()).with_pack(proofs_test_client::declaration(), proofs_test_client::body());
     let mut declarations = vec![pack_context_board::declaration(), proofs_test_client::declaration()];
     for (pack, fills) in fillers {
         let (declaration, body) = shelf(pack.clone(), *fills);
-        build = build.with_pack(declaration.clone(), body);
-        declarations.push(declaration);
-    }
-    if folds {
-        let (declaration, body) = folder();
         build = build.with_pack(declaration.clone(), body);
         declarations.push(declaration);
     }
@@ -299,12 +236,6 @@ pub fn owner_sets(vault: &mut Vault, key: Name, value: core_pack_api::decls::set
         CallAnswer::Held { .. } => drop(vault.confirm_the_one_open_ask()),
         other => panic!("the Owner sets {key}: {other:?}"),
     }
-}
-
-/// The Owner switches the board off with the core's own verb: its body runs no more, its rows stay.
-pub fn switch_the_board_off(vault: &mut Vault) {
-    let off = vault.owner_answer(core_pack::verbs::SWITCH_OFF, &pack_context_board::PACK, core_vault::log::log_place());
-    proofs_host::done(off, &core_pack::verbs::SWITCH_OFF);
 }
 
 /// The Owner writes a note at `place`; the key of its record.
