@@ -49,6 +49,109 @@ fn candidate(v: &mut Vault, who: EntityId, value: &str, source: &RowKey) -> Cand
 }
 
 #[test]
+fn pinned_quotes_from_a_live_turn_and_its_later_message_both_settle() {
+    use core_pack_api::Answer;
+    use core_pack_api::rows::conversation::*;
+    use core_pack_api::rows::store::{Batch, Draft, Expected};
+    use proofs_host::{Steered, Steps, calling_pack};
+
+    // Let the laboratory pack keep one conversation through the core's keeper port.
+    let (mut keeper, caller) = calling_pack::calling_any([]);
+    keeper.ports_filled.push(PORT_CONVERSATION_KEEPER);
+    let steps = Steps::default();
+    let body_of_keeper = Steered::pinned(keeper.pin(), caller, steps.clone());
+    let build = Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(keeper.clone(), body_of_keeper);
+    let mut v = Vault::open(build);
+    v.install(&keeper);
+    v.install(&declaration());
+    let conversation = ConversationId::of(&[b"drinks"]);
+    let session = SessionId::of(&[b"today"]);
+    let turn = TurnId::of(&[b"order"]);
+    let message = MessageId::of(&[b"extra"]);
+    steps.next(calling_pack::CALL, move |call| {
+        let at = call.cx.at;
+        let level = level::PRIVATE;
+        let person = call.cx.actor.id;
+        let thread = ConversationBody {
+            person,
+            at,
+            level,
+            within: None,
+            kept: vec![],
+        };
+        let opened = SessionBody {
+            conversation,
+            at,
+            anchor: None,
+            seated: None,
+            level,
+            kept: vec![],
+        };
+        let first = TurnBody {
+            conversation,
+            session,
+            author: person,
+            at,
+            follows: None,
+            thread: None,
+            text: "tea".into(),
+            level,
+            kept: vec![],
+        };
+        let later = MessageBody {
+            conversation,
+            turn,
+            order: 0,
+            text: "and ice".into(),
+            level,
+            kept: vec![],
+        };
+        let root = conversation_key(conversation);
+        let start = session_key(conversation, session);
+        let extra = message_key(conversation, turn, message);
+        let rows = [
+            Draft::in_form(root, TABLE_CONVERSATION, home(), &thread),
+            Draft::in_form(start, TABLE_SESSION, home(), &opened),
+            Draft::in_form(turn_key(conversation, turn), TABLE_TURN, home(), &first),
+            Draft::in_form(extra, TABLE_MESSAGE, home(), &later),
+        ];
+        let mut batch = Batch::new();
+        for draft in rows {
+            let draft = draft.unwrap();
+            batch = batch.expect(draft.key.clone(), Expected::Absent).put(draft);
+        }
+        Ok(Answer {
+            batch,
+            ..Answer::default()
+        })
+    });
+    let _: () = v.owner(calling_pack::CALL, &(), home());
+
+    let ana = entity(&mut v, "ana", home());
+    let own = candidate(&mut v, ana, "tea", &turn_key(conversation, turn));
+    let key = message_key(conversation, turn, message);
+    let mut later = candidate(&mut v, ana, "ice", &key);
+    later.source = own.source.clone();
+    later.predicate = "fact.adds".into();
+    later.passage = ByteSpan { start: 0, end: 7 };
+    later.quote = ByteSpan { start: 4, end: 7 };
+    later.evidence[0].quote = later.quote;
+    let ask = SettleAsked {
+        candidates: vec![own, later],
+    };
+    let settled: Settled = v.owner(verbs::SETTLE, &ask, home());
+    assert_eq!(settled.items.len(), 2);
+    for item in settled.items {
+        assert!(
+            matches!(item.outcome, ItemOutcome::NewClaim { .. }),
+            "{item:?}"
+        );
+    }
+}
+
+#[test]
 fn a_bad_marker_member_refuses_its_dependent_but_an_independent_claim_and_its_evidence_land() {
     let mut v = vault();
     let ana = entity(&mut v, "ana", home());

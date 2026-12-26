@@ -12,7 +12,7 @@ use crate::forms::{
 };
 use crate::pins::{self, PlacedPin};
 use crate::policy::{self, Failed, Knobs, PolicyProgram};
-use crate::tiers::Tiers;
+use crate::tiers::{Tiers, spot_word};
 use crate::{SHIPPED_POLICY, keys, kinds, naming, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
@@ -253,7 +253,12 @@ impl TiersBody {
         }) {
             Ok(named) => {
                 let moves = naming::moves(&page, &tiers, &standing, &named, smallest_of(cx));
-                let frees = naming::frees(&page, &moves);
+                let frees = naming::frees(&page, &moves).map_err(|spot| {
+                    unreadable(&format!(
+                        "departing bytes at {} exceed the preview's u64 limit",
+                        spot_word(spot)
+                    ))
+                })?;
                 Preview {
                     moves,
                     frees,

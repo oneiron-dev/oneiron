@@ -18,6 +18,11 @@ pub const COLD: &str = "cold";
 const KIB: u64 = 1024;
 const MIB: u64 = 1024 * KIB;
 
+const SHIPPED_WARM: Pair = Pair {
+    packing: zstd(3, 64 * KIB, false),
+    spot: Spot::Folder,
+};
+
 /// Not packed.
 pub const PLAIN: Packing = Packing {
     codec: Codec::Plain,
@@ -73,7 +78,7 @@ impl Tiers {
                         spot: Spot::Memory,
                     }],
                 ),
-                tier(WARM, folder(zstd(3, 64 * KIB, false))),
+                tier(WARM, vec![SHIPPED_WARM]),
                 tier(COOL, folder(zstd(9, MIB, false))),
                 tier(COLD, folder(zstd(19, MIB, true))),
             ],
@@ -160,24 +165,20 @@ impl Tiers {
     }
 
     /// Warm's pairs: the Setting's, or the shipped ones when warm itself was taken out of it.
-    fn warm(&self) -> Vec<Pair> {
+    fn warm(&self) -> &[Pair] {
         match self.get(WARM) {
-            Some(tier) => tier.pairs.clone(),
-            None => Tiers::shipped()
-                .get(WARM)
-                .map(|tier| tier.pairs.clone())
-                .unwrap_or_default(),
+            Some(tier) => &tier.pairs,
+            None => &[SHIPPED_WARM],
         }
     }
 
     /// The pairs a thing at the tier `name` is kept at, one a copy. A name the Setting does not hold: warm's. A tier
-    /// with no copy in the folder is kept over warm's copy there: nothing is kept in memory alone. A thing whose
-    /// header says it is MADE FROM ROWS is made again from them: it is kept at the tier's first pair alone, and no
-    /// second copy of it is asked.
+    /// with no folder copy uses warm's first folder copy, or the shipped one if warm is memory-only. A thing made
+    /// from rows can be made again: it is kept at the tier's first pair alone.
     pub fn pairs(&self, name: &str, made_from_rows: bool) -> Vec<Pair> {
         let mut pairs = self
             .get(name)
-            .map_or_else(|| self.warm(), |tier| tier.pairs.clone());
+            .map_or_else(|| self.warm().to_vec(), |tier| tier.pairs.clone());
         if made_from_rows {
             pairs.truncate(1);
             return pairs;
@@ -185,9 +186,11 @@ impl Tiers {
         if !pairs.iter().any(|pair| pair.spot == Spot::Folder) {
             let folder = self
                 .warm()
-                .into_iter()
-                .filter(|pair| pair.spot == Spot::Folder);
-            pairs.extend(folder.take(1));
+                .iter()
+                .find(|pair| pair.spot == Spot::Folder)
+                .copied()
+                .unwrap_or(SHIPPED_WARM);
+            pairs.push(folder);
         }
         pairs
     }
@@ -261,4 +264,31 @@ fn value_of(pair: &Pair) -> Value {
             Value::Text(spot_word(pair.spot).to_owned()),
         ),
     ]))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn memory_only_warm_still_backs_irreplaceable_things_with_a_folder_copy() {
+        let memory = Pair {
+            packing: PLAIN,
+            spot: Spot::Memory,
+        };
+        let setting = Tiers {
+            list: vec![Tier {
+                name: WARM.into(),
+                pairs: vec![memory],
+            }],
+        }
+        .to_value();
+        let tiers = Tiers::in_force(Some(&setting));
+        for name in [WARM, HOT] {
+            let pairs = tiers.pairs(name, false);
+            assert!(pairs.contains(&memory));
+            assert!(pairs.iter().any(|pair| pair.spot == Spot::Folder));
+            assert_eq!(tiers.pairs(name, true), [memory]);
+        }
+    }
 }

@@ -55,7 +55,8 @@ pub fn told(moves: &[Move]) -> Told {
 }
 
 /// The bytes `moves` would free at each place: those of each thing whose copy would leave it.
-pub fn frees(page: &Asked, moves: &[Move]) -> Vec<Freed> {
+/// Returns the first place whose departing bytes do not fit in the preview.
+pub fn frees(page: &Asked, moves: &[Move]) -> Result<Vec<Freed>, Spot> {
     let things: BTreeMap<&RowKey, &Thing> = page
         .things
         .iter()
@@ -70,12 +71,69 @@ pub fn frees(page: &Asked, moves: &[Move]) -> Vec<Freed> {
             let was = thing.kept.iter().any(|pair| pair.spot == spot);
             let stays = m.pairs.iter().any(|pair| pair.spot == spot);
             if was && !stays {
-                *freed.entry(spot).or_default() += thing.bytes;
+                let bytes = freed.entry(spot).or_default();
+                *bytes = bytes.checked_add(thing.bytes).ok_or(spot)?;
             }
         }
     }
-    freed
+    Ok(freed
         .into_iter()
         .map(|(spot, bytes)| Freed { spot, bytes })
-        .collect()
+        .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tiers::{HOT, WARM};
+    use proofs_host::log_place;
+    use proofs_host::tier_of::stand_in;
+
+    #[test]
+    fn departing_copies_that_overflow_one_spot_refuse_the_sum() {
+        let tiers = Tiers::shipped();
+        let place = log_place();
+        let hot = tiers.pairs(HOT, false);
+        let page = Asked {
+            things: vec![
+                stand_in("notes.record", "a", u64::MAX, 0, hot.clone(), place),
+                stand_in("notes.record", "b", 1, 0, hot, place),
+            ],
+            ..Asked::default()
+        };
+        let named = BTreeMap::from([(0, WARM.into()), (1, WARM.into())]);
+        let leaving = moves(&page, &tiers, &[], &named, 0);
+        assert_eq!(frees(&page, &leaving), Err(Spot::Memory));
+    }
+
+    #[test]
+    fn departing_bytes_fit_up_to_the_limit_at_each_spot_independently() {
+        let tiers = Tiers::shipped();
+        let place = log_place();
+        let hot = tiers.pairs(HOT, false);
+        let warm = tiers.pairs(WARM, true);
+        let page = Asked {
+            things: vec![
+                stand_in("notes.record", "a", u64::MAX - 1, 0, hot.clone(), place),
+                stand_in("notes.record", "b", 1, 0, hot, place),
+                Thing {
+                    made_from_rows: true,
+                    ..stand_in("notes.record", "c", 5, 0, warm, place)
+                },
+            ],
+            ..Asked::default()
+        };
+        let named = BTreeMap::from([(0, WARM.into()), (1, WARM.into()), (2, HOT.into())]);
+        let leaving = moves(&page, &tiers, &[], &named, 0);
+        let freed = frees(&page, &leaving).unwrap();
+        assert_eq!(freed.len(), 2);
+        assert!(freed.contains(&Freed {
+            spot: Spot::Memory,
+            bytes: u64::MAX,
+        }));
+        assert!(freed.contains(&Freed {
+            spot: Spot::Folder,
+            bytes: 5,
+        }));
+    }
 }

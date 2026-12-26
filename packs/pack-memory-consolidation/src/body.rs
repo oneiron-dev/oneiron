@@ -11,6 +11,7 @@ use crate::{PACK, cohort, evidence, keys, kinds, lanes, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::rows::conversation::{MessageBody, TABLE_MESSAGE, TABLE_TURN, TurnBody};
 use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, EntityId, Filter, NewClaim, RecordBody, Source, Stake, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriteContext, Writer, WriterClass, claim_of_key};
 use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, Row, RowKey, View};
@@ -335,6 +336,12 @@ impl ConsolidateBody {
         }
         let text_of = |key: &RowKey| match shown(key) {
             Some(row) if key.table == TABLE_RECORD => row.read::<RecordBody>().map(|body| body.text),
+            Some(row) if key.table == TABLE_TURN => {
+                row.read_in_form::<TurnBody>().ok().map(|body| body.text)
+            }
+            Some(row) if key.table == TABLE_MESSAGE => {
+                row.read_in_form::<MessageBody>().ok().map(|body| body.text)
+            }
             Some(_) if key.table == TABLE_ENTITY => Id::from_stored(&key.key).and_then(|id| core.memory().read_document(view, EntityId(id))),
             _ => None,
         };

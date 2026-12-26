@@ -216,21 +216,21 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
     let contested: BTreeMap<ConflictIdentity, crate::lanes::ConflictSet> = detect_conflicts(&live, &priors)?.into_iter().map(|set| (set.identity.clone(), set)).collect();
 
     // Identity by identity, in identity order; inside one, the groups in value order.
-    let mut by_identity: BTreeMap<&ConflictIdentity, Vec<(&Vec<u8>, &Vec<usize>)>> = BTreeMap::new();
-    for ((identity, value), group) in &groups {
+    let mut by_identity: BTreeMap<ConflictIdentity, Vec<(Vec<u8>, Vec<usize>)>> = BTreeMap::new();
+    for ((identity, value), group) in groups {
         by_identity.entry(identity).or_default().push((value, group));
     }
     for (identity, value_groups) in by_identity {
-        let stored = heads_by_identity.get(identity).cloned().unwrap_or_default();
-        let mut contesting: Vec<(&Vec<u8>, &Vec<usize>)> = Vec::new();
+        let stored = heads_by_identity.get(&identity).cloned().unwrap_or_default();
+        let mut contesting = Vec::new();
         for (value, group) in value_groups {
             // An exact restatement only beside ONE head of its identity (old `prior.rs` lines 178 to 201): beside a
             // competing head the candidate is a member of the conflict and supports neither.
             match stored.as_slice() {
                 // Equal to the one head: support, each distinct source once; the head keeps its author and value.
-                [head] if value_key(&head.predicate, &head.value) == *value => {
+                [head] if value_key(&head.predicate, &head.value) == value => {
                     let mut counted = head.counted.clone();
-                    for i in group {
+                    for i in &group {
                         outcomes[*i] = Some(if evidence_taint_blocks_consolidation(candidates[*i].evidence) {
                             Planned::Held(HeldWhy::TaintedEvidence)
                         } else if counted.insert(candidates[*i].source.clone()) {
@@ -244,30 +244,15 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
                 _ => contesting.push((value, group)),
             }
         }
-        let Some(set) = contested.get(identity) else {
-            // No value differs: what met no head is one new claim, unless it restates an unvetted head (already said,
-            // old FIX 12043; an import keeps its review) or its evidence is a tool's or an import (held for a person,
-            // old `admission.rs` lines 27 to 53).
-            for (value, group) in contesting {
-                let (sources, source) = sources_and_meet(candidates, group);
-                let said = unvetted.get(&(identity.clone(), value.clone())).filter(|_| source != Source::Imported);
-                let outcome = match said {
-                    Some(head) => Planned::AlreadySaid { head: *head },
-                    None if evidence_taint_blocks_consolidation(source) => Planned::Held(HeldWhy::TaintedEvidence),
-                    None => {
-                        items.push(DerivedItem::Claim { candidates: group.clone(), sources, source });
-                        Planned::NewClaim { item: items.len() - 1 }
-                    }
-                };
-                group.iter().for_each(|i| outcomes[*i] = Some(outcome.clone()));
-            }
-            continue;
-        };
         if contesting.is_empty() {
             continue;
         }
-        let lone = match (contesting.as_slice(), set.prior_head.and_then(|claim| head_of.get(&claim))) {
-            ([(_, group)], Some(head)) if rules.single_valued.contains(&identity.predicate) => Some((*group, *head)),
+        let set = contested.get(&identity);
+        let prior = set.and_then(|s| s.prior_head).and_then(|id| head_of.get(&id));
+        let lone = match (contesting.as_slice(), prior) {
+            ([(_, group)], Some(head)) if rules.single_valued.contains(&identity.predicate) => {
+                Some((group, *head))
+            }
             _ => None,
         };
         let decided = lone.and_then(|(group, head)| {
@@ -289,22 +274,72 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
             }
             Some((DerivedItem::Replace { head: head.claim, candidates: group.clone(), sources, source }, false))
         });
-        match (decided, lone) {
-            (Some((item, proposed)), Some((group, head))) => {
-                items.push(item);
-                let item = items.len() - 1;
-                group.iter().for_each(|i| outcomes[*i] = Some(if proposed { Planned::Proposed { head: head.claim, item } } else { Planned::Replaced { head: head.claim, item } }));
+        if let (Some((item, proposed)), Some((group, head))) = (decided, lone) {
+            let index = items.len();
+            items.push(item);
+            for &i in group {
+                outcomes[i] = Some(if proposed {
+                    Planned::Proposed { head: head.claim, item: index }
+                } else {
+                    Planned::Replaced { head: head.claim, item: index }
+                });
             }
-            _ => {
-                // No rule decides: an open marker over every clean member; nothing is closed. A tainted candidate is
-                // held for a person here too (old `admission.rs` lines 27 to 53), and none opens a marker alone.
-                let (tainted, members): (Vec<usize>, Vec<usize>) = contesting.iter().flat_map(|(_, g)| g.iter().copied()).partition(|i| evidence_taint_blocks_consolidation(candidates[*i].evidence));
-                tainted.iter().for_each(|i| outcomes[*i] = Some(Planned::Held(HeldWhy::TaintedEvidence)));
-                if !members.is_empty() {
-                    items.push(DerivedItem::Marker { heads: set.prior_heads.clone(), candidates: members.clone() });
-                    members.iter().for_each(|i| outcomes[*i] = Some(Planned::ConflictOpen { item: items.len() - 1 }));
+            continue;
+        }
+        if let Some(set) = set {
+            // Count contesting values *after* holding tainted evidence. Several clean
+            // restatements of one value cannot open a marker without a prior head.
+            contesting.retain_mut(|(_, group)| {
+                group.retain(|&i| {
+                    let tainted = evidence_taint_blocks_consolidation(candidates[i].evidence);
+                    if tainted {
+                        outcomes[i] = Some(Planned::Held(HeldWhy::TaintedEvidence));
+                    }
+                    !tainted
+                });
+                !group.is_empty()
+            });
+            if contesting.is_empty() {
+                continue;
+            }
+            if !set.prior_heads.is_empty() || contesting.len() > 1 {
+                let members: Vec<_> = contesting
+                    .into_iter()
+                    .flat_map(|(_, group)| group)
+                    .collect();
+                for &i in &members {
+                    outcomes[i] = Some(Planned::ConflictOpen { item: items.len() });
                 }
+                items.push(DerivedItem::Marker {
+                    heads: set.prior_heads.clone(),
+                    candidates: members,
+                });
+                continue;
             }
+        }
+        // One uncontested value, including the survivor of a sibling conflict. Only
+        // sources still in the group count towards the floor and the evidence meet.
+        // A restatement of an unvetted head is already said (old FIX 12043), but
+        // an import keeps its review (old `admission.rs` lines 27 to 53).
+        for (value, group) in contesting {
+            let (sources, source) = sources_and_meet(candidates, &group);
+            let said = unvetted
+                .get(&(identity.clone(), value))
+                .filter(|_| source != Source::Imported);
+            let outcome = match said {
+                _ if set.is_some() && (sources.len() as u64) < u64::from(rules.min_sources) => {
+                    Planned::Held(HeldWhy::BelowMinSources)
+                }
+                Some(head) => Planned::AlreadySaid { head: *head },
+                None if evidence_taint_blocks_consolidation(source) => {
+                    Planned::Held(HeldWhy::TaintedEvidence)
+                }
+                None => {
+                    items.push(DerivedItem::Claim { candidates: group.clone(), sources, source });
+                    Planned::NewClaim { item: items.len() - 1 }
+                }
+            };
+            group.iter().for_each(|i| outcomes[*i] = Some(outcome.clone()));
         }
     }
     // One tainted candidate makes the whole round's work serial (the Setting's width for tainted content).
@@ -341,6 +376,49 @@ mod tests {
     }
     fn closes(plan: &RoundPlan, claim: ClaimId) -> bool {
         plan.items.iter().any(|item| matches!(item, DerivedItem::Replace { head, .. } if *head == claim))
+    }
+
+    #[test]
+    fn a_tainted_sibling_leaves_one_clean_value_to_plan_as_a_claim() {
+        let siblings = [
+            candidate("Porto", 7, Source::UserStated),
+            candidate("Lisbon", 8, Source::Imported),
+            candidate(" PORTO ", 9, Source::Observed),
+        ];
+        // One clean member, or two restatements of the same value.
+        for candidates in [&siblings[..2], &siblings[..]] {
+            let plan = plan_round(candidates, &[], &rules()).unwrap();
+            assert_eq!(plan.outcomes[1], Planned::Held(HeldWhy::TaintedEvidence));
+            let [DerivedItem::Claim { candidates: members, sources, .. }] = plan.items.as_slice()
+            else {
+                panic!("expected one claim, not a marker: {plan:?}");
+            };
+            assert_eq!(members.len(), candidates.len() - 1);
+            assert!(!sources.contains(&row(8)));
+            for &i in members {
+                assert_eq!(plan.outcomes[i], Planned::NewClaim { item: 0 });
+            }
+        }
+    }
+
+    #[test]
+    fn holding_a_tainted_sibling_keeps_disagreements_with_a_clean_value_or_head_open() {
+        let siblings = [
+            candidate("Lisbon", 7, Source::UserStated),
+            candidate("Faro", 8, Source::ToolOutput),
+            candidate("Porto", 9, Source::Observed),
+        ];
+        let h = head(1, "Porto", Source::Generated);
+        let clean = plan_round(&siblings, &[], &rules()).unwrap();
+        let prior = plan_round(&siblings[..2], &[h.clone()], &rules()).unwrap();
+        let cases = [(clean, vec![], vec![0, 2]), (prior, vec![h.claim], vec![0])];
+        for (plan, heads, members) in cases {
+            assert_eq!(plan.outcomes[1], Planned::Held(HeldWhy::TaintedEvidence));
+            for &i in &members {
+                assert_eq!(plan.outcomes[i], Planned::ConflictOpen { item: 0 });
+            }
+            assert_eq!(plan.items, [DerivedItem::Marker { heads, candidates: members }]);
+        }
     }
 
     /// A tool's output or an import never replaces: it waits as proposed, and makes the round's work serial.
