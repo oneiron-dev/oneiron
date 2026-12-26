@@ -5,7 +5,7 @@
 //! never fold. Pure: no row, no view, no clock; no rendered text is parsed, and kept rows are matched by the keys
 //! their producer set.
 
-use crate::forms::{LayoutEdit, WhoFilter};
+use crate::forms::{LayoutCall, LayoutEdit, LayoutEdits, WhoFilter};
 use crate::frame::{RenderRules, Section};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Serialize};
@@ -238,7 +238,10 @@ impl FoldSummary {
 
 /// The open command a fold line names for `key`.
 pub fn unfold_command(key: &str) -> String {
-    format!("open: board.layout.set({{unfold: {key:?}}})")
+    let edit = LayoutEdit::Unfold { section: key.to_owned() };
+    let call = LayoutCall::from(LayoutEdits { edits: vec![edit] });
+    let args = serde_json::to_string(&call).expect("a layout call with one section name");
+    format!("open: board.layout.set({args})")
 }
 
 /// One fold line: the total with its change since the baseline, each count that is not zero with its change and at

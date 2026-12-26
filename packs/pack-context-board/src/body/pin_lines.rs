@@ -72,24 +72,47 @@ impl PinLine {
 
     /// The line with no more of the words than one row of a frame may hold ([`frame::MAX_ROW_BYTES`]).
     pub(super) fn within_the_row_ceiling(mut self) -> PinLine {
-        let fits = |most: usize| self.with(most).len() <= frame::MAX_ROW_BYTES;
+        let fits = |most| self.bytes(most, false) <= frame::MAX_ROW_BYTES;
         if !fits(self.most) {
             self.most = largest(frame::MAX_ROW_BYTES, fits);
         }
         self
     }
 
-    /// The words in at most `most` bytes: whole, or a passage from their start that ends in an ellipsis. `None`: there
-    /// are none, or not one character of them fits.
-    fn words_in(&self, most: usize) -> Option<Cow<'_, str>> {
+    /// The passage before quoting, with its suffix. A truncated passage must hold at least
+    /// one character besides the ellipsis.
+    fn passage(&self, most: usize) -> Option<(&str, &str)> {
         if self.words.is_empty() {
             return None;
         }
         if self.words.len() <= most {
-            return Some(Cow::Borrowed(&self.words));
+            return Some((&self.words, ""));
         }
-        let passage = frame::one_line_prefix(&self.words, most);
-        (passage != "…" && passage.len() <= most).then_some(Cow::Owned(passage))
+        let end = self
+            .words
+            .floor_char_boundary(most.saturating_sub('…'.len_utf8()));
+        (end > 0).then_some((&self.words[..end], "…"))
+    }
+
+    fn words_in(&self, most: usize) -> Option<Cow<'_, str>> {
+        let (words, suffix) = self.passage(most)?;
+        Some(if suffix.is_empty() {
+            Cow::Borrowed(words)
+        } else {
+            Cow::Owned(format!("{words}{suffix}"))
+        })
+    }
+
+    /// `words` is already one line. Each quote and backslash in a quoted leaf adds one
+    /// backslash, unaffected by the outer fence.
+    fn bytes(&self, most: usize, fenced: bool) -> usize {
+        let len = |s: &str| frame::drawn_row_len(s, fenced);
+        let base = len(&self.handle) + " reason=".len() + len(&self.reason);
+        let Some((words, suffix)) = self.passage(most) else {
+            return base;
+        };
+        let slashes = words.matches(['"', '\\']).count();
+        base + " text=\"\"".len() + len(words) + slashes + suffix.len()
     }
 
     /// The line with at most `most` bytes of the words.
@@ -145,9 +168,11 @@ pub(super) fn tokens<'a>(
     most: usize,
     rules: &RenderRules<'_>,
 ) -> usize {
-    let line = |pin: &PinLine| frame::drawn_row(&pin.with(most.min(pin.most)), rules);
-    let lines: Vec<String> = pins.into_iter().map(line).collect();
-    (rules.count_tokens)(&lines.join("\n"))
+    let bytes = pins
+        .into_iter()
+        .map(|pin| 1 + pin.bytes(most.min(pin.most), rules.fenced_as_data))
+        .sum::<usize>();
+    frame::tokens_for_bytes(bytes.saturating_sub(1))
 }
 
 /// Cuts the longest words of `pins` to one length: the greatest at which their lines count more than `less` tokens

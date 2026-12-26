@@ -123,13 +123,33 @@ fn a_layout_past_one_of_its_bounds_is_refused_with_the_bound_it_broke() {
     assert_eq!(layout_of(&[("tasks", filtered(vec!["Not A Token".into()]))]).validate(), Err(LayoutError::InvalidStatus { key: "tasks".into(), status: "Not A Token".into() }));
 }
 
+const OPEN_TASKS: &str = r#"open: board.layout.set({"edits":[{"Unfold":{"section":"tasks"}}]})"#;
+
+#[test]
+fn rendered_fold_unfold_instruction_parses_as_valid_layout_call() {
+    let fold = SectionFold::default();
+    let line = layout::fold_line("notes.shared", &FoldSummary::total(3), &fold, None, 0);
+    let (_, call) = line.split_once("open: board.layout.set(").unwrap();
+    let args = call.strip_suffix(')').unwrap();
+    let call: LayoutCall = serde_json::from_str(args).unwrap();
+    let edit = LayoutEdit::Unfold { section: "notes.shared".into() };
+    assert_eq!(call, LayoutCall::from(LayoutEdits { edits: vec![edit] }));
+}
+
 #[test]
 fn a_fold_line_shows_the_total_its_change_since_the_fold_each_count_that_is_not_zero_the_open_command_and_the_note() {
     let summary = FoldSummary::total(7).count_rows("running", 4, vec!["a1".into(), "b2".into(), "c3".into(), "d4".into()]).count("failed", 0).count("done", 3);
     let fold = SectionFold { note: Some("back on friday".into()), ..SectionFold::default() };
     let baseline = FoldBaseline { total: 5, counts: [("running".to_owned(), 4), ("done".to_owned(), 1)].into_iter().collect() };
-    assert_eq!(layout::fold_line("tasks", &summary, &fold, Some(&baseline), 3), "7 (+2 since fold) · 4 running: a1, b2, c3 +1 · 3 done (+2) · open: board.layout.set({unfold: \"tasks\"}) · note: back on friday");
-    assert_eq!(layout::fold_line("tasks", &summary, &SectionFold::default(), None, 0), "7 · 4 running · 3 done · open: board.layout.set({unfold: \"tasks\"})", "with no attention rows a count stands alone, and an empty note is not shown");
+    assert_eq!(
+        layout::fold_line("tasks", &summary, &fold, Some(&baseline), 3),
+        format!("7 (+2 since fold) · 4 running: a1, b2, c3 +1 · 3 done (+2) · {OPEN_TASKS} · note: back on friday")
+    );
+    assert_eq!(
+        layout::fold_line("tasks", &summary, &SectionFold::default(), None, 0),
+        format!("7 · 4 running · 3 done · {OPEN_TASKS}"),
+        "with no attention rows a count stands alone, and an empty note is not shown"
+    );
     assert_eq!(summary.baseline(), FoldBaseline { total: 7, counts: [("running".to_owned(), 4), ("failed".to_owned(), 0), ("done".to_owned(), 3)].into_iter().collect() });
 }
 
@@ -177,7 +197,10 @@ fn a_fold_renders_one_line_beside_the_rows_it_keeps_and_a_pinned_section_and_an_
         let folded = &laid.sections[index];
         assert!(folded.is_folded() && folded.detail_rows().is_empty(), "a folded section shows no detail row");
         assert_eq!(folded.pinned_rows(), [sections[index].detail_rows()[1].clone()].as_slice(), "the row the fold keeps stays open in the floor");
-        assert_eq!(folded.header_line(), format!("{} {total} · {total} open · open: board.layout.set({{unfold: \"tasks\"}})", sections[index].name()));
+        assert_eq!(
+            folded.header_line(),
+            format!("{} {total} · {total} open · {OPEN_TASKS}", sections[index].name())
+        );
     }
     // The counts the build saw, for the baseline the fold keeps: the key's sum and each section's own.
     let seen = &laid.fold_counts["tasks"];

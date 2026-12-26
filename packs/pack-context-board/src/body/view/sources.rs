@@ -256,17 +256,137 @@ enum RunState {
     Expired,
 }
 
-/// The verbs a program awaits: each name of two parts or more that is called just after `await`. They are all it may
-/// call.
-fn awaited(code: &str) -> Vec<Name> {
-    let called = |after: &str| {
-        let ends = |c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
-        let name = after.trim_start().split(ends).next()?;
-        let name = Name::parse(name).ok()?;
-        name.as_str().contains('.').then_some(name)
-    };
-    let names: BTreeSet<Name> = code.split("await").skip(1).filter_map(called).collect();
+/// A comment is whitespace even when it contains `await` or another comment opener.
+fn after_trivia(mut code: &str) -> &str {
+    loop {
+        code = code.trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}');
+        if let Some(line) = code.strip_prefix("//") {
+            let end = line
+                .find(['\n', '\r', '\u{2028}', '\u{2029}'])
+                .unwrap_or(line.len());
+            code = &line[end..];
+        } else if let Some(block) = code.strip_prefix("/*") {
+            code = block.split_once("*/").map_or("", |(_, rest)| rest);
+        } else {
+            return code;
+        }
+    }
+}
+
+fn identifier(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '_' | '$')
+}
+
+fn awaited_call(after: &str) -> Option<Name> {
+    let mut code = after_trivia(after);
+    let mut name = String::new();
+    loop {
+        let rest = code.trim_start_matches(|c| identifier(c) || c == '-');
+        if rest.len() == code.len() {
+            return None;
+        }
+        name.push_str(&code[..code.len() - rest.len()]);
+        let next = after_trivia(rest);
+        if let Some(rest) = next.strip_prefix('.') {
+            name.push('.');
+            code = after_trivia(rest);
+        } else {
+            if next.starts_with('(') && name.contains('.') {
+                return Name::parse(&name).ok();
+            }
+            return None;
+        }
+    }
+}
+
+/// Skip literal text, resuming at the code inside a template substitution, if any.
+fn after_literal<'a>(code: &'a str, quote: char, templates: &mut Vec<usize>) -> &'a str {
+    let mut chars = code.chars();
+    let mut class = false;
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => {
+                chars.next();
+            }
+            '[' if quote == '/' => class = true,
+            ']' if quote == '/' => class = false,
+            '$' if quote == '`' && chars.as_str().starts_with('{') => {
+                templates.push(0);
+                chars.next();
+                break;
+            }
+            _ if c == quote && !class => break,
+            _ => {}
+        }
+    }
+    chars.as_str()
+}
+
+/// Collect dotted verb calls following the `await` token, not its spelling inside another
+/// identifier, a comment or literal. The same scan serves inline code and stored programs.
+fn awaited(mut code: &str) -> Vec<Name> {
+    let mut names = BTreeSet::new();
+    let mut templates = Vec::new();
+    let mut expression_start = true;
+    loop {
+        code = after_trivia(code);
+        let Some(c) = code.chars().next() else {
+            break;
+        };
+        if identifier(c) {
+            let rest = code.trim_start_matches(identifier);
+            let word = &code[..code.len() - rest.len()];
+            if word == "await"
+                && let Some(name) = awaited_call(rest)
+            {
+                names.insert(name);
+            }
+            expression_start = matches!(word, "await" | "return" | "throw" | "case" | "yield");
+            code = rest;
+            continue;
+        }
+        code = &code[c.len_utf8()..];
+        match c {
+            '\'' | '"' | '`' | '/' if c != '/' || expression_start => {
+                code = after_literal(code, c, &mut templates);
+                expression_start = false;
+            }
+            '{' => {
+                if let Some(depth) = templates.last_mut() {
+                    *depth += 1;
+                }
+                expression_start = true;
+            }
+            '}' if templates.last() == Some(&0) => {
+                templates.pop();
+                code = after_literal(code, '`', &mut templates);
+                expression_start = false;
+            }
+            '}' => {
+                if let Some(depth) = templates.last_mut() {
+                    *depth -= 1;
+                }
+                expression_start = false;
+            }
+            _ => expression_start = !matches!(c, ')' | ']' | '.'),
+        }
+    }
     names.into_iter().collect()
+}
+
+#[test]
+fn view_sources_skips_comments_after_await_when_collecting_imports() {
+    let code = r#"
+        await/* await wrong.block() */ tasks.list();
+        await // await wrong.line()
+            /* more */ notes.read();
+        await /**/ tasks.list();
+        const words = "await /* only text */ wrong.string()";
+        const summary = `await wrong.text() ${await /* rows */ board.frame.peek()}`;
+        await local();
+    "#;
+    let expected = ["board.frame.peek", "notes.read", "tasks.list"].map(Name::new);
+    assert_eq!(awaited(code), expected);
 }
 
 /// What a program said, by lines, and the rows it read. It is JavaScript of Code Mode, and ends by `finish(text)`.

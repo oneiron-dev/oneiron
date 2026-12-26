@@ -218,8 +218,8 @@ impl Section {
     /// The section fitted to a share: whole rows from the top, a `+N more` row, or its count rows.
     ///
     /// Unchanged when its full view fits; else its hints go first, then trailing detail rows, which the `+N more`
-    /// row counts. The floor (and every row a pin holds) stays. With no detail row beside the `+N more` row, or
-    /// when the count rows are the smaller, the section shows its count rows.
+    /// row counts. The floor (and every row a pin holds) stays. Only when no whole detail row fits beside
+    /// `+N more` does the section fall back to counts.
     pub fn fitted(&self, share_tokens: usize, rules: &RenderRules<'_>) -> Section {
         if self.full_view_tokens(rules) <= share_tokens {
             return self.clone();
@@ -271,11 +271,6 @@ impl Section {
         } else {
             fitted.row_keys = Vec::new();
             fitted.shown = base.shown.clone();
-        }
-        if rows_tokens(&fitted.count_rows, rules) > rows_tokens(&fitted.detail_rows, rules) {
-            fitted.detail_rows = fitted.count_rows.clone();
-            fitted.row_keys = Vec::new();
-            fitted.shown = held_only();
         }
         fitted
     }
@@ -414,229 +409,409 @@ pub struct SplitRender {
     pub query: Option<String>,
 }
 
-/// Resolves the cap, collapses in `rules.order` until the text fits, then cuts rows below each section's pinned
-/// floor, across all sections, last rendered first, never a pinned or held row, and reports the cut. One envelope.
+/// Resolves the cap, collapses in `rules.order` until the text fits, then cuts rows below each
+/// section's pinned floor, last rendered first. One envelope.
 pub fn render(frame: &FrameInput<'_>, request: BudgetRequest, rules: &RenderRules<'_>) -> Render {
-    let budget = resolve_budget(request);
-    let everyone = |_: usize| true;
-    let order = render_order(frame.sections, &[&everyone]);
-    let draw = |views: &[View]| {
-        let mut lines = vec![format!("<memory surface=\"board\" epoch=\"{}\" scope=\"{}\" budget_tok=\"{}\">", frame.header.epoch, escape_attribute(&frame.header.scope), budget.cap_tokens)];
-        head_lines(&mut lines, frame);
-        body_lines(&mut lines, frame.sections, views, rules, &everyone);
-        (lines.join("\n"), None)
-    };
-    settle(frame.sections, budget, rules, &order, &draw).0
+    FramePlan::new(frame, None, request, rules)
+        .render(frame, rules)
+        .0
 }
 
-/// [`render`] for a frame in two parts: the section at each index rides `parts[index]` (past the end: the state
-/// part). One cap and one collapse over the tokens of both parts together.
-pub fn render_split(frame: &FrameInput<'_>, parts: &[Part], request: BudgetRequest, rules: &RenderRules<'_>) -> SplitRender {
-    let budget = resolve_budget(request);
-    let rides = |part: Part| move |index: usize| parts.get(index).copied().unwrap_or(Part::State) == part;
-    let (state_rides, query_rides) = (rides(Part::State), rides(Part::Query));
-    let order = render_order(frame.sections, &[&state_rides, &query_rides]);
-    let has_query = (0..frame.sections.len()).any(query_rides);
-    let draw = |views: &[View]| {
-        let mut state = vec![format!("<memory surface=\"board\" part=\"state\" scope=\"{}\" budget_tok=\"{}\">", escape_attribute(&frame.header.scope), budget.cap_tokens)];
-        head_lines(&mut state, frame);
-        body_lines(&mut state, frame.sections, views, rules, &state_rides);
-        let query = has_query.then(|| {
-            // The epoch rides the query part, so the state part reads nothing the new message changes.
-            let mut query = vec![format!("<memory surface=\"board\" part=\"query\" epoch=\"{}\">", frame.header.epoch)];
-            body_lines(&mut query, frame.sections, views, rules, &query_rides);
-            query.join("\n")
-        });
-        (state.join("\n"), query)
-    };
-    let (render, state, query) = settle(frame.sections, budget, rules, &order, &draw);
-    SplitRender { render, state, query }
+/// [`render`] for a frame in two parts: the section at each index rides `parts[index]` (past
+/// the end: the state part). One cap and one collapse over both parts together.
+pub fn render_split(
+    frame: &FrameInput<'_>,
+    parts: &[Part],
+    request: BudgetRequest,
+    rules: &RenderRules<'_>,
+) -> SplitRender {
+    let plan = FramePlan::new(frame, Some(parts), request, rules);
+    SplitRender::split(plan.render(frame, rules))
 }
 
-/// One section's settling view: the settled rows, the length of the floor, and per row below the floor its key
-/// and whether a pin holds it.
-#[derive(Clone)]
-struct View {
-    settled: SettledSection,
-    floor: usize,
-    below: Vec<(Option<RowKey>, bool)>,
-    /// The section names the keys behind its detail rows.
-    keyed: bool,
-    kept: Vec<RowKey>,
-}
-
-impl View {
-    fn of(section: &Section, view: SettledView) -> View {
-        let held: BTreeSet<&RowKey> = section.held.iter().collect();
-        let mut rows = section.pinned_rows.clone();
-        let mut below = Vec::new();
-        match view {
-            SettledView::Full => {
-                for (index, row) in section.detail_rows.iter().enumerate() {
-                    let key = section.row_keys.get(index).cloned().flatten();
-                    let is_held = key.as_ref().is_some_and(|key| held.contains(key));
-                    rows.push(row.clone());
-                    below.push((key, is_held));
-                }
-                rows.extend(section.hint_rows.iter().cloned());
-                below.extend(section.hint_rows.iter().map(|_| (None, false)));
-            }
-            SettledView::Counts => {
-                rows.extend(section.count_rows.iter().cloned());
-                below.extend(section.count_rows.iter().map(|_| (None, false)));
-            }
+impl SplitRender {
+    /// The one-envelope renderer needs only `Render`; copy the parts only for a split.
+    pub(crate) fn split((render, state_end): (Render, usize)) -> Self {
+        let state = render.text[..state_end].to_owned();
+        let query = render.text.get(state_end + 1..).map(str::to_owned);
+        Self {
+            render,
+            state,
+            query,
         }
-        let shown = match view {
-            SettledView::Full => section.shown.clone(),
-            SettledView::Counts => (!section.kept.is_empty()).then(|| section.kept.clone()),
-        };
-        let floor = section.pinned_rows.len();
-        View { settled: SettledSection { name: section.name.clone(), rows, view, shown, rows_cut: 0 }, floor, below, keyed: !section.row_keys.is_empty(), kept: section.kept.clone() }
-    }
-    /// The full view without its last `hints` rows.
-    fn without_hints(mut self, hints: usize) -> View {
-        let keep = self.settled.rows.len() - hints;
-        self.settled.rows.truncate(keep);
-        self.below.truncate(keep - self.floor);
-        self
-    }
-    /// The positions below the floor the cut may take, last first.
-    fn cuttable(&self) -> impl Iterator<Item = usize> + '_ {
-        self.below.iter().enumerate().rev().filter(|(_, (_, held))| !held).map(|(position, _)| position)
-    }
-    /// The view without the rows below the floor at `cut` (a flag per position).
-    fn without(&self, cut: &[bool]) -> View {
-        let mut view = self.clone();
-        view.settled.rows.truncate(self.floor);
-        view.below.clear();
-        for ((row, below), cut) in self.settled.rows[self.floor..].iter().zip(&self.below).zip(cut) {
-            if !cut {
-                view.settled.rows.push(row.clone());
-                view.below.push(below.clone());
-            }
-        }
-        let rows_cut = cut.iter().filter(|cut| **cut).count();
-        view.settled.rows_cut = rows_cut;
-        if rows_cut > 0 && self.keyed && self.settled.view == SettledView::Full {
-            view.settled.shown = Some(with_new_keys(&self.kept, view.below.iter().filter_map(|(key, _)| key.as_ref())));
-        }
-        view
     }
 }
 
-/// The sections' indices in the order the text draws them: for each part in turn, its own sections, then its
-/// guest sections.
-fn render_order(sections: &[Section], parts: &[&dyn Fn(usize) -> bool]) -> Vec<usize> {
-    let mut order = Vec::with_capacity(sections.len());
-    for rides in parts {
-        for guest in [false, true] {
-            order.extend((0..sections.len()).filter(|index| rides(*index) && sections[*index].guest_host.is_some() == guest));
-        }
-    }
-    order
+/// The board rounds once, on the length of the entire text, not per row or per part.
+pub(crate) fn tokens_for_bytes(bytes: usize) -> usize {
+    bytes.div_ceil(4)
 }
 
-/// The ladder, then the cut. `draw` gives the state part and the query part of a candidate; the budget counts
-/// both together. Each candidate is drawn once; the cut is found in a logarithmic number of draws.
-fn settle(sections: &[Section], budget: Budget, rules: &RenderRules<'_>, order: &[usize], draw: &dyn Fn(&[View]) -> (String, Option<String>)) -> (Render, String, Option<String>) {
-    let measure = |views: &[View]| {
-        let (state, query) = draw(views);
-        let text = match &query {
-            Some(query) => format!("{state}\n{query}"),
-            None => state.clone(),
-        };
-        let tokens = (rules.count_tokens)(&text);
-        (state, query, text, tokens)
-    };
-    let mut views: Vec<View> = sections.iter().map(|section| View::of(section, SettledView::Full)).collect();
-    let mut drawn = measure(&views);
-    let mut applied: Vec<CollapseRank> = Vec::new();
-    for &rank in rules.order {
-        if drawn.3 <= budget.cap_tokens {
-            break;
-        }
-        // A rank named twice is applied once: the ladder is at most five steps, whatever the Setting lists.
-        if applied.contains(&rank) {
+/// The fixed lines are also the template for the final draw. A row or change brings its own
+/// leading newline. Section headings, guest wrappers and the two envelopes never take a cut.
+enum Line {
+    Fixed(String),
+    Changes,
+    Rows(usize),
+}
+
+fn body_lines(lines: &mut Vec<Line>, sections: &[Section], rides: impl Fn(usize) -> bool) {
+    let riding = || sections.iter().enumerate().filter(|(i, _)| rides(*i));
+    let heading = |section: &Section| Line::Fixed(escape_text(&section.header_line()));
+    for (i, section) in riding().filter(|(_, s)| s.guest_host.is_none()) {
+        lines.extend([heading(section), Line::Rows(i)]);
+    }
+    lines.push(Line::Fixed("</memory>".into()));
+    for (i, section) in riding() {
+        let Some(host) = section.guest_host.as_deref() else {
             continue;
-        }
-        collapse(sections, &mut views, rank);
-        applied.push(rank);
-        drawn = measure(&views);
-    }
-    if drawn.3 > budget.cap_tokens {
-        // THE CUT BELOW THE PINNED FLOORS: rows go last rendered first, across all sections, never a floor row or a
-        // row a pin holds. The fewest rows that make the frame fit; every cuttable row when even that is over.
-        let cuttable: Vec<(usize, usize)> = order.iter().rev().flat_map(|&index| views[index].cuttable().map(move |position| (index, position))).collect();
-        let cut_first = |count: usize| -> Vec<View> {
-            let mut flags: Vec<Vec<bool>> = views.iter().map(|view| vec![false; view.below.len()]).collect();
-            for &(index, position) in &cuttable[..count] {
-                flags[index][position] = true;
-            }
-            views.iter().zip(&flags).map(|(view, flags)| view.without(flags)).collect()
         };
-        let all = cut_first(cuttable.len());
-        let all_drawn = measure(&all);
-        let (mut views_cut, mut views_drawn) = (all, all_drawn);
-        if views_drawn.3 <= budget.cap_tokens {
-            let (mut over, mut fits) = (0, cuttable.len());
-            while fits - over > 1 {
-                let mid = over + (fits - over) / 2;
-                let candidate = cut_first(mid);
-                let candidate_drawn = measure(&candidate);
-                if candidate_drawn.3 <= budget.cap_tokens {
-                    (fits, views_cut, views_drawn) = (mid, candidate, candidate_drawn);
+        let host = escape_attribute(host);
+        lines.push(Line::Fixed(format!(
+            "<evidence role=\"guest\" host=\"{host}\" consolidatable=\"false\">"
+        )));
+        lines.extend([
+            heading(section),
+            Line::Rows(i),
+            Line::Fixed("</evidence>".into()),
+        ]);
+    }
+}
+
+struct RowSize {
+    bytes: usize,
+    held: bool,
+}
+
+/// The alternatives below one pinned floor. Hints are a suffix of the full view.
+struct Sizes {
+    rank: Option<CollapseRank>,
+    full: Vec<RowSize>,
+    details: usize,
+    counts: Vec<RowSize>,
+}
+
+impl Sizes {
+    fn new(section: &Section, rules: &RenderRules<'_>) -> Self {
+        let held: BTreeSet<_> = section.held.iter().collect();
+        let size = |row: &String| RowSize {
+            bytes: 1 + drawn_row_len(row, rules.fenced_as_data),
+            held: false,
+        };
+        let details = section.detail_rows.iter().enumerate().map(|(i, row)| {
+            let key = section.row_keys.get(i).and_then(Option::as_ref);
+            RowSize {
+                held: key.is_some_and(|k| held.contains(k)),
+                ..size(row)
+            }
+        });
+        Self {
+            rank: section.policy.rank,
+            full: details.chain(section.hint_rows.iter().map(size)).collect(),
+            details: section.detail_rows.len(),
+            counts: section.count_rows.iter().map(size).collect(),
+        }
+    }
+
+    fn view(&self, applied: &[CollapseRank]) -> (SettledView, &[RowSize]) {
+        if self.rank.is_some_and(|rank| applied.contains(&rank)) {
+            (SettledView::Counts, &self.counts)
+        } else if applied.contains(&CollapseRank::Hints) {
+            (SettledView::Full, &self.full[..self.details])
+        } else {
+            (SettledView::Full, &self.full)
+        }
+    }
+
+    fn settled(&self, section: &Section, applied: &[CollapseRank], cut: usize) -> SettledSection {
+        let (view, sizes) = self.view(applied);
+        let mut rows = section.pinned_rows.clone();
+        let shown = match view {
+            SettledView::Counts => {
+                rows.extend_from_slice(&section.count_rows[..sizes.len() - cut]);
+                (!section.kept.is_empty()).then(|| section.kept.clone())
+            }
+            SettledView::Full => {
+                // Only a held row can survive past the first cut.
+                let mut removable = sizes.iter().filter(|r| !r.held).count() - cut;
+                let mut keys = Vec::new();
+                let below = section.detail_rows.iter().chain(&section.hint_rows);
+                for (i, (row, size)) in below.zip(sizes).enumerate() {
+                    if !size.held {
+                        if removable == 0 {
+                            continue;
+                        }
+                        removable -= 1;
+                    }
+                    rows.push(row.clone());
+                    if cut > 0
+                        && let Some(Some(key)) = section.row_keys.get(i)
+                    {
+                        keys.push(key);
+                    }
+                }
+                if cut > 0 && !section.row_keys.is_empty() {
+                    Some(with_new_keys(&section.kept, keys.into_iter()))
                 } else {
-                    over = mid;
+                    section.shown.clone()
                 }
             }
-        }
-        views = views_cut;
-        drawn = views_drawn;
-    }
-    let (state, query, text, rendered_tokens) = drawn;
-    let settled = Settled { sections: views.into_iter().map(|view| view.settled).collect(), applied, rendered_tokens, floor_exceeds_cap: rendered_tokens > budget.cap_tokens };
-    (Render { text, budget, settled }, state, query)
-}
-
-/// Collapses every section of one rank at once, keeping each name and floor. A pinned section has no rank
-/// ([`Section::new`] refuses one). The `Hints` step takes the hints of a section still in its full view; a
-/// section already at its counts is not grown back.
-fn collapse(sections: &[Section], views: &mut [View], rank: CollapseRank) {
-    for (section, view) in sections.iter().zip(views.iter_mut()) {
-        if rank == CollapseRank::Hints && !section.hint_rows.is_empty() && view.settled.view == SettledView::Full {
-            *view = View::of(section, SettledView::Full).without_hints(section.hint_rows.len());
-        }
-        if section.policy.rank == Some(rank) {
-            *view = View::of(section, SettledView::Counts);
+        };
+        SettledSection {
+            name: section.name.clone(),
+            rows,
+            view,
+            shown,
+            rows_cut: cut,
         }
     }
 }
 
-/// The legend, `you:` and what changed: the envelope's own lines, escaped always and never cut.
-fn head_lines(lines: &mut Vec<String>, frame: &FrameInput<'_>) {
-    lines.push(format!("legend: {}", escape_text(LEGEND)));
-    lines.extend(frame.you.map(escape_text));
-    lines.extend(frame.changes.iter().map(|line| escape_text(line)));
+/// Prepared once, including the row lengths, even when the assembly revises its cut line.
+pub(crate) struct FramePlan {
+    state: Vec<Line>,
+    query: Vec<Line>,
+    order: Vec<usize>,
+    sizes: Vec<Sizes>,
+    fixed_bytes: usize,
+    budget: Budget,
 }
 
-/// The sections `rides` keeps: the frame's own, the envelope's close, then each guest section as evidence.
-fn body_lines(lines: &mut Vec<String>, sections: &[Section], views: &[View], rules: &RenderRules<'_>, rides: &dyn Fn(usize) -> bool) {
-    let riding = || sections.iter().zip(views).enumerate().filter(|(index, _)| rides(*index)).map(|(_, pair)| pair);
-    for (section, view) in riding().filter(|(section, _)| section.guest_host.is_none()) {
-        section_lines(lines, section, view, rules);
-    }
-    lines.push("</memory>".to_owned());
-    for (section, view) in riding() {
-        let Some(host) = section.guest_host.as_deref() else { continue };
-        lines.push(format!("<evidence role=\"guest\" host=\"{}\" consolidatable=\"false\">", escape_attribute(host)));
-        section_lines(lines, section, view, rules);
-        lines.push("</evidence>".to_owned());
+/// A choice of rows, without copies of the rows or a rendered candidate.
+#[derive(Clone)]
+pub(crate) struct Decision {
+    pub applied: Vec<CollapseRank>,
+    pub rows_cut: Vec<usize>,
+    pub rendered_tokens: usize,
+    pub floor_exceeds_cap: bool,
+    bytes: usize,
+}
+
+impl Decision {
+    /// An opaque counter needs actual text. Bound those draws by bisecting the removable
+    /// suffix; the board's byte counter instead takes one pass with no candidate draws.
+    fn cut_with_counter(
+        &self,
+        rows: &[(usize, usize)],
+        cap: usize,
+        count: &dyn Fn(&Decision) -> usize,
+    ) -> Self {
+        let cut = |n: usize| {
+            let mut result = self.clone();
+            for &(i, bytes) in &rows[..n] {
+                result.rows_cut[i] += 1;
+                result.bytes -= bytes;
+            }
+            result.rendered_tokens = count(&result);
+            result.floor_exceeds_cap = result.rendered_tokens > cap;
+            result
+        };
+        let (mut over, mut fits) = (0, rows.len());
+        let mut result = cut(fits);
+        if result.floor_exceeds_cap {
+            return result;
+        }
+        while fits - over > 1 {
+            let mid = over + (fits - over) / 2;
+            let candidate = cut(mid);
+            if candidate.floor_exceeds_cap {
+                over = mid;
+            } else {
+                fits = mid;
+                result = candidate;
+            }
+        }
+        result
     }
 }
 
-fn section_lines(lines: &mut Vec<String>, section: &Section, view: &View, rules: &RenderRules<'_>) {
-    lines.push(escape_text(&section.header_line()));
-    lines.extend(view.settled.rows.iter().map(|row| drawn_row(row, rules)));
+impl FramePlan {
+    pub(crate) fn new(
+        frame: &FrameInput<'_>,
+        parts: Option<&[Part]>,
+        request: BudgetRequest,
+        rules: &RenderRules<'_>,
+    ) -> Self {
+        let budget = resolve_budget(request);
+        let cap = budget.cap_tokens;
+        let epoch = frame.header.epoch;
+        let scope = escape_attribute(&frame.header.scope);
+        let attr = match parts {
+            None => format!("epoch=\"{epoch}\""),
+            Some(_) => "part=\"state\"".to_owned(),
+        };
+        let mut state = vec![Line::Fixed(format!(
+            "<memory surface=\"board\" {attr} scope=\"{scope}\" budget_tok=\"{cap}\">"
+        ))];
+        state.push(Line::Fixed(format!("legend: {}", escape_text(LEGEND))));
+        state.extend(frame.you.map(|you| Line::Fixed(escape_text(you))));
+        state.push(Line::Changes);
+        let sections = frame.sections;
+        let on_query = |i| parts.and_then(|parts| parts.get(i)) == Some(&Part::Query);
+        body_lines(&mut state, sections, |i| !on_query(i));
+        let mut query = Vec::new();
+        if (0..sections.len()).any(on_query) {
+            query.push(Line::Fixed(format!(
+                "<memory surface=\"board\" part=\"query\" epoch=\"{epoch}\">"
+            )));
+            body_lines(&mut query, sections, on_query);
+        }
+        let mut fixed_bytes = 0;
+        let mut order = Vec::with_capacity(sections.len());
+        for line in state.iter().chain(&query) {
+            match line {
+                Line::Fixed(text) => fixed_bytes += text.len() + 1,
+                Line::Rows(i) => order.push(*i),
+                Line::Changes => {}
+            }
+        }
+        fixed_bytes -= 1; // No newline before the first opening tag.
+        for row in sections.iter().flat_map(Section::pinned_rows) {
+            fixed_bytes += 1 + drawn_row_len(row, rules.fenced_as_data);
+        }
+        let sizes = sections.iter().map(|s| Sizes::new(s, rules)).collect();
+        Self {
+            state,
+            query,
+            order,
+            sizes,
+            fixed_bytes,
+            budget,
+        }
+    }
+
+    pub(crate) fn settle(&self, changes: &[String], rules: &RenderRules<'_>) -> Decision {
+        self.choose(changes, rules.order, None)
+    }
+
+    /// The ladder tries each rank once. After that take the shortest suffix of cuttable rows
+    /// that fits, in render order over both parts. Pinned and held rows cost bytes but never go.
+    fn choose(
+        &self,
+        changes: &[String],
+        order: &[CollapseRank],
+        by_text: Option<&dyn Fn(&Decision) -> usize>,
+    ) -> Decision {
+        let cap = self.budget.cap_tokens;
+        let fixed = self.fixed_bytes + changes.iter().map(|s| 1 + escaped_len(s)).sum::<usize>();
+        let mut d = Decision {
+            applied: Vec::new(),
+            rows_cut: vec![0; self.sizes.len()],
+            rendered_tokens: 0,
+            floor_exceeds_cap: false,
+            bytes: fixed,
+        };
+        let mut ranks = order.iter();
+        loop {
+            let rows = self.sizes.iter().flat_map(|s| s.view(&d.applied).1);
+            d.bytes = fixed + rows.map(|r| r.bytes).sum::<usize>();
+            d.rendered_tokens = by_text.map_or_else(|| tokens_for_bytes(d.bytes), |f| f(&d));
+            if d.rendered_tokens <= cap {
+                return d;
+            }
+            let Some(&rank) = ranks.find(|rank| !d.applied.contains(rank)) else {
+                break;
+            };
+            d.applied.push(rank);
+        }
+        let cuttable = self.order.iter().rev().flat_map(|&i| {
+            let (_, rows) = self.sizes[i].view(&d.applied);
+            rows.iter()
+                .rev()
+                .filter(|row| !row.held)
+                .map(move |row| (i, row.bytes))
+        });
+        if let Some(count) = by_text {
+            return d.cut_with_counter(&cuttable.collect::<Vec<_>>(), cap, count);
+        }
+        for (i, bytes) in cuttable {
+            d.rows_cut[i] += 1;
+            d.bytes -= bytes;
+            d.rendered_tokens = tokens_for_bytes(d.bytes);
+            if d.rendered_tokens <= cap {
+                return d;
+            }
+        }
+        d.floor_exceeds_cap = true;
+        d
+    }
+
+    fn render(&self, frame: &FrameInput<'_>, rules: &RenderRules<'_>) -> (Render, usize) {
+        let draw = |d: &Decision| self.draw(frame.sections, frame.changes, rules, d);
+        let decision = self.settle(frame.changes, rules);
+        let drawn = draw(&decision);
+        // The public renderer also accepts a caller's own tokenizer. If its count differs,
+        // the length rule cannot price the candidates; use the supplied counter instead.
+        if (rules.count_tokens)(&drawn.0.text) == decision.rendered_tokens {
+            return drawn;
+        }
+        let price = |d: &Decision| (rules.count_tokens)(&draw(d).0.text);
+        let custom = self.choose(frame.changes, rules.order, Some(&price));
+        draw(&custom)
+    }
+
+    pub(crate) fn draw(
+        &self,
+        sections: &[Section],
+        changes: &[String],
+        rules: &RenderRules<'_>,
+        decision: &Decision,
+    ) -> (Render, usize) {
+        let sections: Vec<_> = self
+            .sizes
+            .iter()
+            .zip(sections)
+            .zip(&decision.rows_cut)
+            .map(|((size, section), &cut)| size.settled(section, &decision.applied, cut))
+            .collect();
+        let mut text = String::with_capacity(decision.bytes);
+        write_lines(&mut text, &self.state, changes, &sections, rules);
+        let state_end = text.len();
+        write_lines(&mut text, &self.query, changes, &sections, rules);
+        debug_assert_eq!(text.len(), decision.bytes);
+        let settled = Settled {
+            sections,
+            applied: decision.applied.clone(),
+            rendered_tokens: decision.rendered_tokens,
+            floor_exceeds_cap: decision.floor_exceeds_cap,
+        };
+        let render = Render {
+            text,
+            budget: self.budget,
+            settled,
+        };
+        (render, state_end)
+    }
+}
+
+fn write_lines(
+    text: &mut String,
+    lines: &[Line],
+    changes: &[String],
+    sections: &[SettledSection],
+    rules: &RenderRules<'_>,
+) {
+    for line in lines {
+        let (rows, escape) = match line {
+            Line::Fixed(line) => {
+                if !text.is_empty() {
+                    text.push('\n');
+                }
+                text.push_str(line);
+                continue;
+            }
+            Line::Changes => (changes, true),
+            Line::Rows(i) => (sections[*i].rows.as_slice(), rules.fenced_as_data),
+        };
+        for row in rows {
+            text.push('\n');
+            if escape {
+                push_escaped(text, row, false);
+            } else {
+                text.push_str(row);
+            }
+        }
+    }
 }
 
 /// A row's text as the frame draws it: escaped as one leaf, or as it is when the Owner switched the fence off.
@@ -664,9 +839,16 @@ pub(crate) fn one_line_prefix(line: &str, max_bytes: usize) -> String {
     format!("{}…", &line[..end])
 }
 
+fn space(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}' | '\u{2029}')
+}
+
 /// Control characters and the two Unicode line separators become spaces: a value is always one physical line.
 pub fn one_line(value: &str) -> String {
-    value.chars().map(|character| if character.is_control() || matches!(character, '\u{2028}' | '\u{2029}') { ' ' } else { character }).collect()
+    value
+        .chars()
+        .map(|c| if space(c) { ' ' } else { c })
+        .collect()
 }
 
 /// A value as element text of the envelope: one line, with `&`, `<` and `>` escaped in one pass.
@@ -679,21 +861,43 @@ pub fn escape_attribute(value: &str) -> String {
     escape_leaf(value, true)
 }
 
-/// One line first, then one pass: an entity this pass writes is never read again, which is what "escape `&`
-/// first" buys.
-fn escape_leaf(value: &str, attribute: bool) -> String {
-    let collapsed = one_line(value);
-    let mut escaped = String::with_capacity(collapsed.len());
-    for character in collapsed.chars() {
-        match character {
-            '&' => escaped.push_str("&amp;"),
-            '<' => escaped.push_str("&lt;"),
-            '>' => escaped.push_str("&gt;"),
-            '"' if attribute => escaped.push_str("&quot;"),
-            '\'' if attribute => escaped.push_str("&apos;"),
-            _ => escaped.push(character),
+/// Sizing and drawing use the same replacements, including multibyte line separators.
+fn replacement(c: char, attribute: bool) -> Option<&'static str> {
+    match c {
+        '&' => Some("&amp;"),
+        '<' => Some("&lt;"),
+        '>' => Some("&gt;"),
+        '"' if attribute => Some("&quot;"),
+        '\'' if attribute => Some("&apos;"),
+        _ if space(c) => Some(" "),
+        _ => None,
+    }
+}
+
+fn escaped_len(value: &str) -> usize {
+    value
+        .chars()
+        .map(|c| replacement(c, false).map_or(c.len_utf8(), str::len))
+        .sum()
+}
+
+pub(crate) fn drawn_row_len(row: &str, fenced: bool) -> usize {
+    if fenced { escaped_len(row) } else { row.len() }
+}
+
+fn push_escaped(out: &mut String, value: &str, attribute: bool) {
+    for c in value.chars() {
+        if let Some(entity) = replacement(c, attribute) {
+            out.push_str(entity);
+        } else {
+            out.push(c);
         }
     }
+}
+
+fn escape_leaf(value: &str, attribute: bool) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    push_escaped(&mut escaped, value, attribute);
     escaped
 }
 

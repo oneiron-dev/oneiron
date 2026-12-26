@@ -115,6 +115,26 @@ fn a_fitted_section_keeps_whole_rows_from_the_top_and_never_splits_a_typed_row()
 }
 
 #[test]
+fn frame_keeps_detail_when_counts_would_cost_more_tokens() {
+    let rules = rules(&COLLAPSE_ORDER, true);
+    let tasks = Section::new(
+        "TASKS",
+        Vec::new(),
+        vec!["one".into(), "a long second task that does not fit".into()],
+        vec!["2 tasks, both still running".into()],
+        at(CollapseRank::Tasks),
+        &rules,
+    )
+    .unwrap()
+    .with_row_keys(vec![Some(key(1)), Some(key(2))]);
+    let share = quarter_bytes("TASKS\none\n+1 more");
+    let fitted = tasks.fitted(share, &rules);
+    assert_eq!(fitted.detail_rows(), ["one", "+1 more"]);
+    assert_eq!(fitted.shown, Some(vec![key(1)]));
+    assert_eq!(fitted.full_view_tokens(&rules), share);
+}
+
+#[test]
 fn a_folded_section_keeps_its_floor_and_kept_rows_and_its_line_stays_under_the_row_ceiling() {
     let notes = section("NOTES", 1, 4, PLAIN).with_held_rows(vec![key(3)]);
     let folded = notes.folded("é".repeat(MAX_ROW_BYTES), &[key(1)]);
@@ -173,6 +193,47 @@ fn hostile() -> impl Strategy<Value = String> {
 }
 
 proptest! {
+    /// Compare the arithmetic path to pricing the actual text of each candidate. A final
+    /// check of the chosen text is the only full-string count the board needs.
+    #[test]
+    fn over_cap_frame_budgeting_uses_arithmetic_counting_with_identical_output(
+        text in hostile(),
+        budget in 0usize..260,
+        fenced in any::<bool>(),
+        split in any::<bool>(),
+    ) {
+        let tasks = section("TASKS", 1, 40, at(CollapseRank::Tasks))
+            .with_hint_rows(vec![text.clone()]).unwrap();
+        let guest = section("É<&>\u{2028}", 1, 14, PLAIN)
+            .with_held_rows(vec![key(9)]).from_guest("'\"<&>");
+        let sections = [tasks, guest, section("NOTES", 0, 12, PLAIN)];
+        let frame = FrameInput {
+            header: &Header { epoch: 101, scope: text.clone() },
+            sections: &sections,
+            you: Some(&text),
+            changes: std::slice::from_ref(&text),
+        };
+        let parts = [Part::State, Part::Query];
+        let request = cap(budget);
+        let calls = std::cell::Cell::new(0);
+        let counter = |s: &str| {
+            calls.set(calls.get() + 1);
+            quarter_bytes(s)
+        };
+        let rules = RenderRules { count_tokens: &counter, ..rules(&COLLAPSE_ORDER, fenced) };
+        let plan = FramePlan::new(&frame, split.then_some(&parts), request, &rules);
+        let draw = |d: &Decision| plan.draw(&sections, frame.changes, &rules, d);
+        let price = |d: &Decision| quarter_bytes(&draw(d).0.text);
+        let slow = plan.choose(frame.changes, rules.order, Some(&price));
+        let expected = SplitRender::split(draw(&slow));
+        if split {
+            prop_assert_eq!(render_split(&frame, &parts, request, &rules), expected);
+        } else {
+            prop_assert_eq!(render(&frame, request, &rules), expected.render);
+        }
+        prop_assert!(calls.get() <= 1);
+    }
+
     /// The gate's sentence 3: a row's text is data in a fence. Whatever it holds, the frame has the same lines and
     /// the same tags: a fake heading or a closing tag inside a row changes no structure.
     #[test]
