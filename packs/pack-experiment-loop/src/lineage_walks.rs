@@ -70,13 +70,16 @@ mod tests {
             |n| Ok(n.checked_sub(1)),
         );
         assert_eq!(found, Ok(Some((2, "route"))));
-        let endless: Result<Option<(u32, ())>, ()> =
-            lineage_route(0u32, |_| Ok(None), |n| Ok(Some(n + 1)));
-        assert_eq!(
-            endless,
-            Ok(None),
-            "a cycle or a long chain ends at RETRY_LINEAGE_MAX"
+        let mut visits = 0;
+        let _endless: Result<Option<(u32, ())>, ()> = lineage_route(
+            0u32,
+            |_| {
+                visits += 1;
+                Ok(None)
+            },
+            |n| Ok(Some(n + 1)),
         );
+        assert_eq!(visits, RETRY_LINEAGE_MAX);
     }
 
     #[test]

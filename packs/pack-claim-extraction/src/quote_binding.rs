@@ -91,7 +91,7 @@ fn exact(text: &str, quote: &str) -> Found {
             return Found::Many;
         }
         found = Found::One(start, start + quote.len());
-        from = start + text[start..].chars().next().map_or(1, char::len_utf8);
+        from = start + text[start..].chars().next().expect("nonempty match").len_utf8();
     }
     found
 }
@@ -124,9 +124,7 @@ fn fold(text: &str) -> (String, Vec<(usize, usize, usize)>) {
         let end = at + c.len_utf8();
         if c.is_whitespace() {
             if in_space {
-                if let Some(last) = spans.last_mut() {
-                    last.2 = end;
-                }
+                spans.last_mut().expect("open whitespace run").2 = end;
                 continue;
             }
             in_space = true;

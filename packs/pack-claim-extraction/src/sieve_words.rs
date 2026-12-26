@@ -148,7 +148,7 @@ pub(crate) fn code_ranges(
                         _ => open = Some(here),
                     }
                 }
-                if carried && open == Some(0) {
+                if carried {
                     ranges.push(CodeRange {
                         start: 0,
                         end: line.len(),

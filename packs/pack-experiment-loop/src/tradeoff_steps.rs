@@ -224,7 +224,7 @@ pub fn plan_tradeoff(
     }
     if let (Some(band), Some((answer, pin))) = (inputs.band, inputs.judgment) {
         if let Some(probability) = answer.probability
-            && (!probability.is_finite() || !(0.0..=1.0).contains(&probability))
+            && !(0.0..=1.0).contains(&probability)
         {
             return Err(TradeoffRefusal::ProbabilityInvalid);
         }

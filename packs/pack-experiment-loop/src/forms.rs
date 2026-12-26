@@ -74,10 +74,6 @@ pub fn output_digest(text: &str) -> VersionHash {
 pub const MILLION: PartsPerMillion = 1_000_000;
 
 // ---------------------------------------------------------------------------------------------
-// The port `experiment.target`: three operations, each filled by the ONE pack the campaign's row names
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
 // The port `experiment.axis`: one operation, filled by the ONE pack the campaign's row names
 // ---------------------------------------------------------------------------------------------
 

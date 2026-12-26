@@ -114,7 +114,7 @@ impl WerAlignment {
                 self.current[j + 1] = [diagonal, deletion, insertion]
                     .into_iter()
                     .min_by_key(WerCounts::errors)
-                    .unwrap_or(empty);
+                    .expect("three edit candidates");
             }
             std::mem::swap(&mut self.previous, &mut self.current);
             self.row += 1;
@@ -130,7 +130,7 @@ pub fn wer_counts(reference: &[&str], hypothesis: &[&str]) -> Result<WerCounts, 
     let mut alignment = WerAlignment::new(reference.len(), hypothesis.len())?;
     Ok(alignment
         .advance(reference, hypothesis, None)
-        .unwrap_or(alignment.empty))
+        .expect("unbudgeted alignment completes"))
 }
 
 /// Per-arm counts summed into one cohort total, so a short arm cannot dilute a long one.
@@ -217,12 +217,8 @@ impl E3Assignment {
         let mut matched = 0u64;
         for (id, label) in words {
             if let Some(truth) = reference.get(id) {
-                let i = actual
-                    .binary_search(&label)
-                    .map_err(|_| ScorerRefusal::CohortManifestInvalid)?;
-                let j = expected
-                    .binary_search(&truth)
-                    .map_err(|_| ScorerRefusal::CohortManifestInvalid)?;
+                let i = actual.binary_search(&label).expect("word label");
+                let j = expected.binary_search(&truth).expect("reference label");
                 weights[i * n + j] += 1;
                 matched += 1;
             }
@@ -320,11 +316,9 @@ pub fn e3_score(
     reference: &BTreeMap<String, String>,
 ) -> Result<E3Score, ScorerRefusal> {
     let mut assignment = E3Assignment::new(words, reference)?;
-    loop {
-        if let Some(score) = assignment.advance(None) {
-            return Ok(score);
-        }
-    }
+    Ok(assignment
+        .advance(None)
+        .expect("unbudgeted assignment completes"))
 }
 
 #[cfg(test)]

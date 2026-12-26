@@ -13,7 +13,7 @@ pub fn validate_taste(
     score: f64,
     external_anchor_digest: &str,
 ) -> Result<(), CampaignVerdictRefusal> {
-    if !(score.is_finite() && (0.0..=1.0).contains(&score)) {
+    if !(0.0..=1.0).contains(&score) {
         return Err(CampaignVerdictRefusal::TasteScoreOutsideUnit);
     }
     if external_anchor_digest.is_empty() {

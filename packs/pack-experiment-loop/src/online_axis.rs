@@ -72,7 +72,7 @@ pub struct Interval {
 impl Interval {
     /// Both ends in 0..=1 and ordered.
     pub fn checked(self) -> Result<Self, OnlineAxisRefusal> {
-        let in_range = |value: f64| value.is_finite() && (0.0..=1.0).contains(&value);
+        let in_range = |value: f64| (0.0..=1.0).contains(&value);
         if !in_range(self.lower) || !in_range(self.upper) || self.lower > self.upper {
             return Err(OnlineAxisRefusal::BoundsInvalid);
         }
@@ -182,7 +182,7 @@ impl OnlineAxisState {
         let at = arm.index();
         if let Some(spent) = human_minutes {
             let total = self.human_minutes[at] + spent;
-            if !spent.is_finite() || spent < 0.0 || !total.is_finite() {
+            if spent < 0.0 || !total.is_finite() {
                 return Err(OnlineAxisRefusal::MinutesInvalid);
             }
             self.human_minutes[at] = total;

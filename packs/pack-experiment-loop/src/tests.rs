@@ -1,5 +1,6 @@
 //! The declaration, and the pack's own pure parts.
 
+use crate::body::encode as encoded;
 use crate::body::scoring::{Scored, word_of};
 use crate::forms::*;
 use crate::{axis, body, declaration, target, words};
@@ -66,10 +67,6 @@ fn the_key_of_a_verdicts_ask_is_made_from_the_campaign_and_the_verdict_and_nothi
     assert_eq!(key, tradeoff_ask_key(id(1), id(2)));
     assert!(key != tradeoff_ask_key(id(1), id(3)) && key != tradeoff_ask_key(id(3), id(2)) && key != tradeoff_ask_key(id(2), id(1)));
     assert!(key.len() <= 256, "{}", key.len());
-}
-
-fn encoded<T: serde::Serialize>(value: &T) -> Vec<u8> {
-    postcard::to_allocvec(value).expect("plain data")
 }
 
 /// The published bytes: whoever speaks the forms meets these.

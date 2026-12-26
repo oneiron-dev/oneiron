@@ -87,8 +87,6 @@ pub fn validate_ladder(ladder: &[PriorSeed]) -> Result<(), SelectionRefusal> {
     let mut rungs = BTreeSet::new();
     for seed in ladder {
         if seed.source_ref.trim().is_empty()
-            || !seed.alpha.is_finite()
-            || !seed.beta.is_finite()
             || seed.alpha <= 0.0
             || seed.beta <= 0.0
             || !(seed.alpha + seed.beta).is_finite()
@@ -181,9 +179,7 @@ pub fn branch_beliefs(
     let mut ready = vec![root];
     while let Some(parent) = ready.pop() {
         for child in children.get(&parent).into_iter().flatten() {
-            let Some(left) = waiting.get_mut(child) else {
-                continue;
-            };
+            let left = waiting.get_mut(child).expect("registered child");
             *left = left.saturating_sub(1);
             if *left > 0 {
                 continue;
@@ -200,9 +196,6 @@ pub fn branch_beliefs(
                     alpha / (alpha + beta)
                 })
                 .collect();
-            if means.len() != node.parents.len() {
-                continue;
-            }
             let mut mean = means.iter().sum::<f64>() / means.len() as f64;
             if let Some(reliability) = node.knob_reliability {
                 mean = f64::midpoint(mean, reliability);
@@ -445,7 +438,7 @@ pub fn decide_experiment(
         .filter(|branch| branch.quality == best_quality)
         .map(|branch| branch.attempt_id.as_str())
         .min()
-        .ok_or(SelectionRefusal::Invalid("no top branch"))?;
+        .expect("a branch attains the maximum");
     let alternate_exists = round
         .branches
         .iter()
@@ -484,7 +477,7 @@ pub fn decide_experiment(
                 })
                 .then_with(|| b.attempt_id.cmp(&a.attempt_id))
         })
-        .ok_or(SelectionRefusal::Invalid("no selectable branch"))?;
+        .expect("at least one eligible branch");
     Ok(SelectionDecision::Fork {
         parent_id: parent.attempt_id.clone(),
         stagnation: stagnant,

@@ -4,9 +4,7 @@
 //! span owed again at once, and a raised one skips it while it stays listed.
 
 use super::reads::ScreenReading;
-use super::{
-    ExtractBody, done, encode, imported, owed_kind, recheck_at_kind, turn_of_kind, write_context,
-};
+use super::{ExtractBody, done, encode, imported, write_context};
 use crate::forms::{OwedPage, OwedPageAsked, OwedRow, OwedSeen, OwedState, RecheckAt, SourceAt, SpansChanged, SpansNamed, Swept, TextRead, TurnOf};
 use crate::talk::{said_now, said_of, texts_of, turn_of_message};
 use crate::sieve_rules::{Carry, Rules, SieveBounds};
@@ -47,8 +45,10 @@ fn owed_of(view: &dyn View, source: &RowKey) -> Vec<(RowKey, Row, OwedRow)> {
     let mut rows: Vec<(RowKey, Row, OwedRow)> = view
         .scan(&kinds::OWED, &owed_prefix(source))
         .into_iter()
-        .filter_map(|(key, row)| Some((RowKey::new(kinds::OWED, key), owed_row(&row).filter(|o| &o.source.key == source)?, row)))
-        .map(|(key, owed, row)| (key, row, owed))
+        .filter_map(|(key, row)| {
+            let owed = owed_row(&row).filter(|o| &o.source.key == source)?;
+            Some((RowKey::new(kinds::OWED, key), row, owed))
+        })
         .collect();
     rows.sort_by(|a, b| b.2.scored_at.cmp(&a.2.scored_at));
     rows
@@ -76,9 +76,12 @@ fn recheck_at_key(owed: &[u8]) -> RowKey {
 }
 
 /// The owed row's source still stands at the version scored, and every text row scored still SAYS what was read.
-fn says_as_read(view: &dyn View, memory: &dyn MemoryCalls, owed: &OwedRow) -> bool {
+fn says_as_read(view: &dyn View, owed: &OwedRow) -> bool {
     view.get(&owed.source.key).is_some_and(|r| r.version() == owed.source.version)
-        && owed.scored_from.iter().all(|at| at.said.is_some_and(|said| said_now(view, memory, &at.key) == Some((at.version, said))))
+        && owed.scored_from.iter().all(|at| {
+            at.said
+                .is_some_and(|said| said_now(view, &at.key) == Some((at.version, said)))
+        })
 }
 
 /// The key of the row that ties a message to its turn: a fingerprint of the message's key, so that the row holds no
@@ -165,7 +168,6 @@ impl ExtractBody {
         let heard = HeardChanges::read(input)?;
         let memory = core.memory();
         let wcx = write_context(cx, core);
-        // The sieve's rules are built once for the stretch, not once a row.
         let rules = self.sieve(cx);
         let (mut scored, mut unchanged) = (0u32, 0u32);
         let mut batch = core_pack_api::rows::store::Batch::new();
@@ -230,7 +232,7 @@ impl ExtractBody {
         for (_, row) in &looked {
             let Some(owed) = owed_row(row).filter(|owed| !scored_now.contains(&owed.source.key)) else { continue };
             // No longer says what was scored: scored again (the new row carries no read mark).
-            if says_as_read(view, memory, &owed) {
+            if says_as_read(view, &owed) {
                 continue;
             }
             let source = &owed.source.key;
@@ -253,7 +255,13 @@ impl ExtractBody {
             let Some(owed) = owed_row(row) else { continue };
             let at = recheck_at_key(key);
             let draft = Draft::in_form(at.clone(), kinds::RECHECK_AT, row.place, &RecheckAt { after: key.clone() }).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the cursor row encodes"))?;
-            match memory.put_table_row(view, recheck_at_kind(self), wcx, draft, std::slice::from_ref(&owed.source.key)) {
+            match memory.put_table_row(
+                view,
+                self.kind(&kinds::RECHECK_AT),
+                wcx,
+                draft,
+                std::slice::from_ref(&owed.source.key),
+            ) {
                 Ok(put) => {
                     let standing = cursors.iter().map(|(key, _)| RowKey::new(kinds::RECHECK_AT, key.clone())).filter(|key| key != &at);
                     return Ok(standing.fold(batch.and(put), |batch, key| batch.delete(key)));
@@ -322,7 +330,13 @@ impl ExtractBody {
         let put = self.put_owed(view, memory, wcx, key.clone(), row.place, &new).map(|put| others.fold(put, |put, other| put.delete(other))).and_then(|mut put| {
             for (key, place) in ties.into_iter().filter(|(key, _)| view.get(key).and_then(|r| r.read_in_form::<TurnOf>().ok()).as_ref() != Some(&tied)) {
                 let draft = Draft::in_form(key, kinds::TURN_OF, place, &tied).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the tie row encodes"))?;
-                put = put.and(memory.put_table_row(view, turn_of_kind(self), wcx, draft, std::slice::from_ref(source))?);
+                put = put.and(memory.put_table_row(
+                    view,
+                    self.kind(&kinds::TURN_OF),
+                    wcx,
+                    draft,
+                    std::slice::from_ref(source),
+                )?);
             }
             Ok(put)
         });
@@ -339,7 +353,7 @@ impl ExtractBody {
         let source = &owed.source.key;
         let sources: Vec<RowKey> = std::iter::once(source.clone()).chain(owed.scored_from.iter().map(|s| s.key.clone()).filter(|k| k != source)).collect();
         let draft = Draft::in_form(key, kinds::OWED, place, owed).map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the owed row encodes"))?;
-        memory.put_table_row(view, owed_kind(self), wcx, draft, &sources)
+        memory.put_table_row(view, self.kind(&kinds::OWED), wcx, draft, &sources)
     }
 
     /// The work list, best first (score high to low, then key), as the caller's view gives it: a row is read by the
@@ -400,7 +414,7 @@ impl ExtractBody {
             // A read mark is set only against what was read as it STILL SAYS it: the source at the version named, and
             // every text row scored at the version scored and with the same text (an edit by `memory.edit_document`
             // moves no version). A change since makes the span owed again at the sweep's next stretch.
-            if owed.source.version != span.version || (read && !says_as_read(view, memory, &owed)) {
+            if owed.source.version != span.version || (read && !says_as_read(view, &owed)) {
                 moved += 1;
                 unchanged += 1;
                 continue;
@@ -414,7 +428,7 @@ impl ExtractBody {
             batch = batch.and(self.put_owed(view, memory, &wcx, key, row.place, &owed)?);
             changed += 1;
         }
-        if changed == 0 && moved > 0 && moved as usize == asked.spans.len() {
+        if moved > 0 && moved as usize == asked.spans.len() {
             return Err(Refusal::new(words::SOURCE_MOVED, "every span named moved since the version named"));
         }
         Ok(Answer { output: encode(&SpansChanged { changed, unchanged }), batch, ..Answer::default() })

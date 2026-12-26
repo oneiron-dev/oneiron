@@ -460,9 +460,6 @@ impl Rules {
         for (index, (pattern, class)) in self.dates.iter().enumerate() {
             let mut at = (from + usize::from(carry.dates[index])).min(to);
             while let Some(found) = pattern.find_at(hay, at) {
-                if found.end() == found.start() {
-                    break;
-                }
                 matches.push((
                     index,
                     RuleSpan {
@@ -565,7 +562,6 @@ fn ends_sentence(text: &str, index: usize, ch: char) -> bool {
 
 /// Keeps, of overlapping spans, the one that starts first and then the longest, none starting before `held`.
 fn longest_first(spans: &mut [RuleSpan], held: usize) -> Vec<RuleSpan> {
-    spans.sort_by_key(|span| (span.start, std::cmp::Reverse(span.end)));
     let mut end = held;
     let mut kept: Vec<RuleSpan> = Vec::with_capacity(spans.len());
     for span in &*spans {

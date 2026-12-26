@@ -210,7 +210,7 @@ fn bootstrap(deltas: &[f64], seed: u64) -> Option<(f64, f64)> {
     for _ in 0..BOOTSTRAP_RESAMPLES {
         let mut total = 0.0;
         for _ in 0..n {
-            total += *deltas.get(usize::try_from(draws.below(n)).ok()?)?;
+            total += deltas[draws.below(n) as usize];
         }
         means.push(total / n as f64);
     }
@@ -261,7 +261,7 @@ pub fn estimate(
     let mean_delta = mean(&deltas);
     let floor = MIN_INTERVAL_FAMILIES.max(policy_min_families) as usize;
     let (mut gap, mut interval, mut effect) = (None, None, None);
-    if deltas.len() < floor.max(2) {
+    if deltas.len() < floor {
         gap = Some(EstimateGap::TooFewFamilies);
     } else if let Some(center) = mean_delta {
         if deltas

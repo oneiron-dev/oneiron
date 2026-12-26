@@ -84,7 +84,7 @@ pub fn validate_goal_axes(axes: &[AxisSpec]) -> Result<(), GoalVectorRefusal> {
 /// One score: finite and in 0..=1. NaN is the case that matters: `NaN > x` is false, so an unchecked NaN would read
 /// as a quiet rejection rather than the broken scorer it is.
 pub fn validate_score(score: f32) -> Result<f32, GoalVectorRefusal> {
-    if !score.is_finite() || !(0.0..=1.0).contains(&score) {
+    if !(0.0..=1.0).contains(&score) {
         return Err(GoalVectorRefusal::ScoreOutOfRange);
     }
     Ok(score)

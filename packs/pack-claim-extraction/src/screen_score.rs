@@ -414,7 +414,7 @@ pub fn prefilter_turn(
     let token_count = raw.len();
     let lowered: Vec<String> = raw.iter().copied().map(str::to_lowercase).collect();
 
-    let len = if token_count == 0 { 0.0 } else { (token_count as f32 / LEN_SATURATION_TOKENS).min(1.0) };
+    let len = (token_count as f32 / LEN_SATURATION_TOKENS).min(1.0);
     // `len` doubles as the LENGTH CONFIDENCE of the two rate axes that are
     // degenerate at the short end (see the axis notes above).
     let ttr = if token_count == 0 {

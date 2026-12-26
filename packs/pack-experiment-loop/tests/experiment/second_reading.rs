@@ -5,22 +5,6 @@ use crate::set_up::*;
 use pack_experiment_loop::forms::*;
 use pack_experiment_loop::{verbs};
 
-// ---------------------------------------------------------------------------------------------
-// A. The wall
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// B. The seal of the held-out cases
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// C. The score is bound to what ran
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// D. A trade-off is settled by its real settlement
-// ---------------------------------------------------------------------------------------------
-
 /// A campaign with one verdict "trade-off" (slower and better), a later cohort for a second one, and no pick.
 pub(crate) fn a_tradeoff(bed: &mut Bed) -> (pack_experiment_loop::forms::VerdictRef, CandidateRef) {
     few_families_suffice(bed, 2);
@@ -39,14 +23,6 @@ pub(crate) fn a_tradeoff(bed: &mut Bed) -> (pack_experiment_loop::forms::Verdict
     assert_eq!(confirmed.word, VerdictWord::Tradeoff);
     (VerdictRef { campaign: opened.campaign, verdict: confirmed.verdict }, candidate)
 }
-
-// ---------------------------------------------------------------------------------------------
-// E. The goal's pin is the goal's
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// F. The job's walk
-// ---------------------------------------------------------------------------------------------
 
 /// Sentence 4, its middle part as worded: a candidate whose verdict was "unknown" is exposed on a NEWER cohort. An
 /// older cohort that never served it is not a retry; a cohort cut after the unknown verdict's is.
@@ -81,11 +57,3 @@ fn a_candidate_whose_verdict_was_unknown_is_not_served_on_an_older_cohort_and_is
     let verdicts: Vec<_> = bed.verdicts(candidate).iter().map(|verdict| (verdict.cohort, verdict.word)).collect();
     assert_eq!((verdicts, bed.cohort_shown(older).state.servings), (vec![(middle, VerdictWord::Unknown), (newer, VerdictWord::Better)], 0));
 }
-
-// ---------------------------------------------------------------------------------------------
-// G. A call that may be held names the rows its request is made from
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// H. Lines below the heavy ones
-// ---------------------------------------------------------------------------------------------

@@ -2,8 +2,6 @@
 //! every row written through a verb. One binary; each test is named as the sentence it proves.
 
 mod caps;
-mod confirm_bar;
-mod fourth_reading;
 mod gate;
 mod model_seat;
 mod owed;

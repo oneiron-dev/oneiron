@@ -282,10 +282,7 @@ impl OutputArchive {
             if blank(&score.output.revision) {
                 return Err(ArchiveRefusal::OutputRevisionBlank);
             }
-            if score.pin_version != pin_version
-                || !score.quality.is_finite()
-                || !(0.0..=1.0).contains(&score.quality)
-            {
+            if score.pin_version != pin_version || !(0.0..=1.0).contains(&score.quality) {
                 return Err(ArchiveRefusal::ReceiptNotOfPin);
             }
             let placement = placed

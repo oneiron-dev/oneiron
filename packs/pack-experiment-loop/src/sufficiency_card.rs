@@ -190,7 +190,8 @@ pub fn label_ask_wanted(
     if reasons.is_empty() || !reasons.iter().all(UnknownReason::labels_help) {
         return Ok(false);
     }
-    let bounded = |text: &str| !text.trim().is_empty() && text.len() <= LABEL_ASK_TEXT_MAX_BYTES;
+    let bounded =
+        |text: &str| crate::judge_statistics::label_text_valid(text, LABEL_ASK_TEXT_MAX_BYTES);
     if !bounded(decision_reference)
         || !bounded(option_a)
         || !bounded(option_b)

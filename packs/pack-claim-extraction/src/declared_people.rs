@@ -84,7 +84,7 @@ fn bind_one<Id: Ord + Clone>(
 ) -> Option<BoundPerson<Id>> {
     let name = person.name.trim();
     let normalized = normalize_name_span(name);
-    if name.is_empty() || !normalized.chars().any(char::is_alphabetic) {
+    if !normalized.chars().any(char::is_alphabetic) {
         return None;
     }
     if person.evidence_labels.len() > DECLARED_PEOPLE_MAX {

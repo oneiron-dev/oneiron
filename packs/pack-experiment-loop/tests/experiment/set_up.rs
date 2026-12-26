@@ -12,6 +12,7 @@ use core_pack_api::rows::memory::{RecordId, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version};
+pub(crate) use pack_experiment_loop::forms::output_digest as digest_of;
 use pack_experiment_loop::forms::{names as form, *};
 use pack_experiment_loop::{axis, keys, target, verbs};
 use proofs_test_client::forms::{PutArgs, PutOutput};
@@ -79,10 +80,6 @@ pub fn passing_output(case: &RowKey) -> String {
 
 pub fn wrong_output() -> String {
     "a wrong answer".to_string()
-}
-
-pub fn digest_of(output: &str) -> VersionHash {
-    output_digest(output)
 }
 
 /// The input of `bench.teach_axis`.

@@ -277,8 +277,7 @@ pub(crate) fn open(call: &Call, args: OpenArgs) -> Result<Answer, Refusal> {
         .map(|axis| axis.name.as_str())
         .collect::<Vec<_>>()
         .join("\n");
-    let confirm_min_families =
-        i64::try_from(call.int(&keys::CONFIRM_MIN_FAMILIES)).unwrap_or(i64::MAX);
+    let confirm_min_families = call.int(&keys::CONFIRM_MIN_FAMILIES) as i64;
     let row = CampaignRow {
         target: args.target,
         goal: args.goal,

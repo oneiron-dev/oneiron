@@ -409,8 +409,8 @@ pub(crate) fn word_of(scored: &Scored, min_families: u64) -> VerdictWord {
         ..VectorContext::default()
     };
     match rule_on_vector(&vector, context) {
-        Disposition::Accepted | Disposition::AcceptedTradeoff => VerdictWord::Better,
-        Disposition::Rejected | Disposition::RejectedTradeoff => VerdictWord::NotBetter,
+        Disposition::Accepted => VerdictWord::Better,
+        Disposition::Rejected => VerdictWord::NotBetter,
         Disposition::NeedsTradeoffDecision => VerdictWord::Tradeoff,
         _ => VerdictWord::Unknown,
     }
@@ -669,10 +669,7 @@ pub(crate) fn confirm(call: &Call, args: ScoreArgs) -> Result<Answer, Refusal> {
     let mut batch = Batch::new().put(draft(key, kinds::VERDICT, row.place, &stored_verdict)?);
     // This verdict settles one outstanding scoring. A held-out cohort that had its servings and has no other one
     // outstanding retires to development now: from here on its cases are shown.
-    if cases::served_out(call, &cohort)
-        && !cohort.retired
-        && cases::outstanding(call, args.cohort)? <= 1
-    {
+    if cases::served_out(call, &cohort) && cases::outstanding(call, args.cohort)? <= 1 {
         cases::retire_now(call, &mut cohort);
         batch = batch.and(cases::put_cohort(
             call,

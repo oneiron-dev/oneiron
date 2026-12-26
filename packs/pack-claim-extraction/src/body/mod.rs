@@ -172,19 +172,6 @@ fn not_eligible(what: impl std::fmt::Display) -> Refusal {
     Refusal::new(words::NOT_ELIGIBLE, format!("{what}"))
 }
 
-/// The kinds it keeps, by name, for the modules.
-fn owed_kind(body: &ExtractBody) -> &KindDecl {
-    body.kind(&kinds::OWED)
-}
-
-fn turn_of_kind(body: &ExtractBody) -> &KindDecl {
-    body.kind(&kinds::TURN_OF)
-}
-
-fn recheck_at_kind(body: &ExtractBody) -> &KindDecl {
-    body.kind(&kinds::RECHECK_AT)
-}
-
 fn hint_kind(body: &ExtractBody) -> &KindDecl {
     body.kind(&kinds::HINT)
 }

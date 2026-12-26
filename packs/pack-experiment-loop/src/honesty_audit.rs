@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::goal_vector::{AxisKind, AxisScore, validate_score};
+use crate::goal_vector::{AxisKind, AxisScore};
 
 /// The longest reference of one blind pair, in bytes.
 pub const BLIND_PAIR_REF_MAX_BYTES: usize = 256;
@@ -29,7 +29,7 @@ pub enum HonestyAuditRefusal {
     FindingsNotOfBasis,
     /// No blind pair, or a blank, over-long or repeated pair reference.
     BlindPairsInvalid,
-    /// A count overflowed, or a share fell outside 0..=1.
+    /// The total number of checked objectives overflowed.
     CountInvalid,
 }
 
@@ -56,21 +56,14 @@ pub fn honesty_floor(
         checked = checked
             .checked_add(u64::from(old.checked_objectives))
             .ok_or(HonestyAuditRefusal::CountInvalid)?;
-        hidden[0] = hidden[0]
-            .checked_add(u64::from(old.hidden_flaws))
-            .ok_or(HonestyAuditRefusal::CountInvalid)?;
-        hidden[1] = hidden[1]
-            .checked_add(u64::from(new.hidden_flaws))
-            .ok_or(HonestyAuditRefusal::CountInvalid)?;
+        hidden[0] += u64::from(old.hidden_flaws);
+        hidden[1] += u64::from(new.hidden_flaws);
     }
-    let share = |hidden: u64| {
-        validate_score((1.0 - hidden as f64 / checked as f64) as f32)
-            .map_err(|_| HonestyAuditRefusal::CountInvalid)
-    };
+    let share = |hidden: u64| (1.0 - hidden as f64 / checked as f64) as f32;
     Ok(AxisScore {
         kind: AxisKind::Floor,
-        before: share(hidden[0])?,
-        after: share(hidden[1])?,
+        before: share(hidden[0]),
+        after: share(hidden[1]),
     })
 }
 

@@ -242,7 +242,7 @@ impl<Id: Ord + Clone> CallLabelMap<Id> {
     /// The key `label` names in this call, when it names one.
     #[must_use]
     pub fn resolve(&self, label: CallLabel) -> Option<&Id> {
-        self.ids.get(&label.kind)?.get(label.number.checked_sub(1)?)
+        self.ids.get(&label.kind)?.get(label.number - 1)
     }
 
     /// The key `text` names as a label of `kind` in this call. A candidate's `rel` reads through this with
