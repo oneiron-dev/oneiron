@@ -151,7 +151,7 @@ fn cases() -> Vec<Case> {
         case("a shell that waits for a program", "trap 'sleep 0.12; touch cleaned; exit 0' TERM\ntouch ready child_ready\nsleep 60\n".into(), false, false, &["cleaned"]),
         case("the Owner's own, both leave", tree(ROOT, "", "exit 0", true), true, false, &["parent_term", "child_term"]),
         case("the Owner's own, one stays", tree(ROOT, "", "", true), true, true, &["parent_term", "child_term"]),
-        case("the Owner's own, started by the trap", "touch ready child_ready\ntrap 'trap \"\" TERM; sleep 60 >/dev/null 2>&1 & : > parent_term; exit 0' TERM\nwhile :\ndo sleep 0.05\ndone\n".into(), true, true, &["parent_term"]),
+        case("the Owner's own, started by the trap", "trap 'trap \"\" TERM; sleep 60 >/dev/null 2>&1 & : > parent_term; exit 0' TERM\ntouch ready child_ready\nwhile :\ndo sleep 0.05\ndone\n".into(), true, true, &["parent_term"]),
     ]
 }
 
@@ -247,6 +247,18 @@ fn cut_off(which: &str) {
     assert_eq!(living(dir), 0, "{which}");
 }
 
+/// Whether every thread of the process `pid` stands still. The signal that stops a process is taken by one of its threads,
+/// and the others run on until that one has told them.
+fn stands_still(pid: u32) -> bool {
+    let mut threads = fs::read_dir(format!("/proc/{pid}/task")).unwrap().flatten();
+    threads.all(|thread| {
+        fs::read_to_string(thread.path().join("stat")).is_ok_and(|stat| {
+            stat.rsplit_once(") ")
+                .is_some_and(|(_, rest)| rest.starts_with('T'))
+        })
+    })
+}
+
 /// The controller itself is killed: the tree is told, gets the same grace, and is gone. With `orphaned` the tree's root
 /// left before, while the controller could not see it.
 fn controller_lost(index: usize, orphaned: bool) {
@@ -271,6 +283,9 @@ fn controller_lost(index: usize, orphaned: bool) {
             )
         };
         signal("-STOP", &controller.id().to_string());
+        wait_for("the controller to stand still", || {
+            stands_still(controller.id()).then_some(())
+        });
         let before = living(dir);
         fs::write(dir.join("leave"), "").unwrap();
         wait_for("the root to leave", || (living(dir) < before).then_some(()));
@@ -558,6 +573,30 @@ fn short_programs_leave_no_file_open() {
     });
 }
 
+/// Runs `stops` beside another run, which none of them may reach. The trees of `stops` come one after another, so that the
+/// time a bound allows one tree is not spent on the starts and the stops of the others. The other run ends by itself after
+/// half a minute: each group of stops has one of its own.
+fn beside_a_neighbour(stops: impl FnOnce()) {
+    let home = tempfile::tempdir().unwrap();
+    let dir = home.path();
+    let neighbour = encode(&request(
+        dir,
+        "touch ready\ni=0\nwhile [ ! -f finish ] && [ $i -lt 600 ]\ndo sleep 0.05; i=$((i + 1))\ndone\necho finished\n",
+        true,
+    ));
+    thread::scope(|scope| {
+        let neighbour = scope.spawn(|| body(ProcessPort::default().send(act(), &neighbour)));
+        wait_for("the neighbour", || dir.join("ready").exists().then_some(()));
+        stops();
+        fs::write(dir.join("finish"), "").unwrap();
+        assert_eq!(
+            neighbour.join().unwrap()["out"],
+            json!(["finished"]),
+            "no stop reaches another run"
+        );
+    });
+}
+
 #[test]
 fn native_stop() {
     if let (Ok(name), Some(dir)) = (std::env::var("STOP_ROLE"), std::env::var_os("STOP_DIR")) {
@@ -568,42 +607,22 @@ fn native_stop() {
     the_fence_stands();
     the_sandbox_command();
     short_programs_leave_no_file_open();
-    let home = tempfile::tempdir().unwrap();
-    let dir = home.path();
-    let neighbour = encode(&request(
-        dir,
-        "touch ready\ni=0\nwhile [ ! -f finish ] && [ $i -lt 600 ]\ndo sleep 0.05; i=$((i + 1))\ndone\necho finished\n",
-        true,
-    ));
-    let cases = cases();
-    thread::scope(|scope| {
-        let neighbour = scope.spawn(|| body(ProcessPort::default().send(act(), &neighbour)));
-        wait_for("the neighbour", || dir.join("ready").exists().then_some(()));
-        thread::scope(|scope| {
-            for case in &cases {
-                scope.spawn(|| revoked(case));
-            }
-        });
-        thread::scope(|scope| {
-            for which in ["shortened", "past", "silent", "within", "deadline"] {
-                scope.spawn(move || cut_off(which));
-            }
-            for (index, orphaned) in [
-                (0, false),
-                (3, false),
-                (4, false),
-                (6, false),
-                (7, false),
-                (7, true),
-            ] {
-                scope.spawn(move || controller_lost(index, orphaned));
-            }
-        });
-        fs::write(dir.join("finish"), "").unwrap();
-        assert_eq!(
-            neighbour.join().unwrap()["out"],
-            json!(["finished"]),
-            "no stop reaches another run"
-        );
+    beside_a_neighbour(|| cases().iter().for_each(revoked));
+    beside_a_neighbour(|| {
+        for which in ["shortened", "past", "silent", "within", "deadline"] {
+            cut_off(which);
+        }
+    });
+    beside_a_neighbour(|| {
+        for (index, orphaned) in [
+            (0, false),
+            (3, false),
+            (4, false),
+            (6, false),
+            (7, false),
+            (7, true),
+        ] {
+            controller_lost(index, orphaned);
+        }
     });
 }
