@@ -33,10 +33,11 @@ pub(super) const FEED_PAGE: usize = 4096;
 /// receipt, which the next tick would read, and the tick would feed itself.
 // CHOICE[C60]: the Gate's reader takes each change at least once, or is told of a gap and resyncs.
 pub(super) fn wake_waits(gate: &mut Gate, pass: &mut Pass<'_>) {
+    let eligible = gate.may_act_now(pass.times, None).is_ok();
     crate::effect::duplex::sweep_sockets(gate, Some(pass.times.authority.0));
-    if !gate.sessions.recovered
+    if eligible && (!gate.sessions.recovered
         || !gate.sessions.named.is_empty()
-        || !gate.sessions.duplex.is_empty()
+        || !gate.sessions.duplex.is_empty())
     {
         if pass.take() {
             for result in gate.pump_named(pass.times) {
@@ -66,10 +67,10 @@ pub(super) fn wake_waits(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
         Err(r) => return pass.refuse(r),
     };
-    wake_from(gate, pass, page);
+    wake_from(gate, pass, page, eligible);
 }
 
-fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
+fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage, eligible: bool) {
     let view = gate.store.snapshot();
     // Row m3-notes-reads-flat-in-old-vault: the entries an earlier tick looked through whole are not looked at again
     // (a wait wakes only on a change after the commit that wrote its own row, so none of them wakes one now that it
@@ -93,7 +94,9 @@ fn wake_from(gate: &mut Gate, pass: &mut Pass<'_>, page: FeedPage) {
     // before the try parked on it (a job's held act: the hold's commit, then the park) is not its
     // release, also when the park lies beyond a capped page of the feed.
     for (try_id, signal) in core_run::waking_by_commit(&view, &entries, pass.now()) {
-        if !pass.take() {
+        // Unrelated local feed pages can drain, but a signal cannot be
+        // acknowledged until the holder is allowed to wake.
+        if !eligible || !pass.take() {
             whole = false;
             break;
         }
@@ -177,6 +180,9 @@ pub(super) fn lapsed_claims(gate: &mut Gate, pass: &mut Pass<'_>) {
     // Stand down tries whose fence already lost to a higher fence (RN-12) before `earlier_boots`
     // and `lease_over` so a returning peer closes obsolete tries cleanly as `ClosedAs::StoodDown`.
     stand_down(gate, pass, now);
+    if gate.may_act_now(pass.times, None).is_err() {
+        return;
+    }
     earlier_boots(gate, pass);
     // A send its port runs beside the loop is live while the far side has not answered: its try is the effect step's.
     let beside = crate::effect::beside_now(gate);
@@ -343,13 +349,13 @@ fn grant_stands(part: &core_grant::GrantPart, grant: &GrantId) -> bool {
 /// taken again, so the Schedule fires the occurrence again after its back-off; unconfirmed when
 /// it may not), without waiting for its lease. The tries of the Run kind `gate.send` are
 /// G7-effect's, which settles them itself.
-// `open` runs the same recovery at every later open (after its own recheck of the Grants); this
-// call takes the tries that one left (a commit it could not land), one commit per try.
+// A sole Home may have no exchange. On a reconnected copy this also retries any
+// earlier-boot commits left over from recovery under the barrier.
 fn earlier_boots(gate: &mut Gate, pass: &mut Pass<'_>) {
     let here = run_here(gate, pass.now());
     let view = gate.store.snapshot();
     let send_kind = crate::effect::rows::KIND_SEND_WORK;
-    let ended: Vec<(TryId, Batch)> = core_run::after_restart(&view, &here, gate.boot)
+    let ended: Vec<(TryId, Batch)> = core_run::recover_after_restart(&view, &here, gate.boot)
         .into_iter()
         .filter(|(t, _)| {
             core_run::read_try(&view, *t)

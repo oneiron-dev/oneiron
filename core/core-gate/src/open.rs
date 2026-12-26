@@ -37,7 +37,7 @@
 //! brought into an empty copy; and for `receive` (`pub(crate)`): [`arm_jobs_here`].
 //! [`Gate::open_existing`] (`pub`): the same open for a vault made and rooted before; it makes
 //! nothing (no file key on a miss, no first commit, no rooting) and refuses under the writer lock.
-//! At every later open Run's `after_restart` runs (RN-9), each try in a commit of its own.
+//! A restarted copy loads its reconnect fence before Run may reclaim any earlier worker.
 
 mod bring_in;
 mod first_commit;
@@ -726,8 +726,8 @@ impl Gate {
         opening.refuse_unrooted(&gate.folded)?;
 
         gate.ports.phase("gate_upkeep");
-        // 7. What Setting and Schedule ask of every later open, then Run's: a try an earlier boot
-        // of this machine held and did not end is not started again (RN-9).
+        // 7. A saved cut is progress, never permission to act on this link.
+        let saved_reconnect = gate.open_reconnect(times, empty)?;
         if !empty {
             // Card T27: a deposit whose put never committed (the process ended between the two) is dropped here.
             crate::tick::deposits::sweep(&mut gate)?;
@@ -735,7 +735,10 @@ impl Gate {
             upkeep(&mut gate, times)?;
             // A Grant taken back ends the open tries under it BEFORE the recovery marks them.
             let _ = crate::tick::recheck_grants(&mut gate, times);
-            after_restart(&mut gate, times)?;
+            if !saved_reconnect && sole_local_copy(&gate) {
+                after_restart(&mut gate, times)?;
+                gate.finish_local_restart();
+            }
         }
 
         // 8. The rooting commit of start A or B, in the same open. A store whose first commit was made for start A
@@ -1393,21 +1396,45 @@ pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Rece
     Ok(Some(commit::commit_at(gate, plan, times)?.receipt))
 }
 
-/// Run's ask of every later open (RN-9): each try of this machine that a worker of an earlier boot
-/// held and that has no end is handled as a lease that is over, in a commit of its own, made again
-/// on the store as the commit before left it. A try Run refuses to lapse is left as it is (the next
-/// tick finds it again); the refusal does not stop the open.
-fn after_restart(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
-    let first = core_run::after_restart(&gate.store.snapshot(), &run_here(gate, times), gate.boot);
-    for _ in 0..first.len() {
-        let view = gate.store.snapshot();
-        let found = core_run::after_restart(&view, &run_here(gate, times), gate.boot);
-        let Some((try_id, batch)) = found
-            .into_iter()
-            .find_map(|(t, r)| r.ok().map(|(_, b)| (t, b)))
-        else {
-            return Ok(());
+/// Rooting alone adds no peer. Use the Home in force and every machine in the
+/// fold (even a removed one), not the start requested on this open.
+fn sole_local_copy(gate: &Gate) -> bool {
+    let view = gate.store.snapshot();
+    let machines = &gate.folded.machine;
+    gate.copy.joined
+        && machines.all_machines().iter().all(|m| m.0 == gate.machine)
+        && crate::tick::due::home_in_force(gate, &view)
+        && read_local(&view)
+            .is_some_and(|row| row.made_with != MadeWith::Joining && row.pairing.is_none())
+        && view.scan(&core_replica::TABLE_PEER, &[]).is_empty()
+}
+
+/// Only a sole local restart or an eligible, reconciled lane may enter. Each
+/// commit closes or marks one old try, so a crash cannot reclaim it twice.
+pub(crate) fn after_restart(gate: &mut Gate, times: Times) -> Result<usize, Refusal> {
+    let here = run_here(gate, times);
+    let mut reclaimed = 0;
+    let recovery = core_run::recover_after_restart(&gate.store.snapshot(), &here, gate.boot);
+    for (try_id, answer) in recovery {
+        // A superseded fence is for stand_down, not a fresh claim here.
+        let (next, mut batch) = match answer {
+            Ok(change) => change,
+            Err(r) if r.word == core_run::words::FENCE_STOOD_DOWN => continue,
+            Err(r) => return Err(r),
         };
+        // A replacement under an expired root executor would be Ready but
+        // impossible to claim. Use the same close-and-replace transition with
+        // the next fence, only where recovery proved a next try is safe.
+        let view = gate.store.snapshot();
+        if next.is_some()
+            && let Some(tr) = core_run::read_try(&view, try_id)
+            && let Some(work) = core_run::read_work(&view, tr.work())
+            && work.executor().is_some_and(|e| !e.lease_live(here.now))
+        {
+            let home = crate::tick::due::run_home(gate, &view);
+            let lease = crate::tick::lease_ms(gate)?;
+            (_, batch) = core_run::take_again_as(&view, &here, home, tr.work(), lease)?;
+        }
         let call = CallId::of(&[
             b"after restart",
             &try_id.0.to_stored(),
@@ -1422,8 +1449,9 @@ fn after_restart(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
             batch,
         );
         commit::commit_at(gate, plan, times)?;
+        reclaimed += 1;
     }
-    Ok(())
+    Ok(reclaimed)
 }
 
 /// Where and when a move of Run's is made at `open`.

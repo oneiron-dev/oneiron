@@ -293,6 +293,10 @@ pub(super) fn step(
     let mut sent_now = false;
     for _ in 0..MOVES_PER_INTENT {
         let t = now(gate, times);
+        if gate.may_act_now(t, None).is_err() {
+            report.fenced.push(key);
+            return Ok(());
+        }
         let view = gate.store.snapshot();
         let row = read_intent(&view, &key)?
             .ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "an open marker names no intent"))?;
@@ -422,6 +426,11 @@ fn written(
         if let Some(refusal) = muted {
             return Ok(kept_back(&row, refusal, report));
         }
+        if row.tries > 0 {
+            // A travelling intent can arrive ahead of its work. No local
+            // try is not proof that the remote send never started.
+            return wait_for_proof(gate, row, times, report);
+        }
         // The first move: the checks that need no try, then the work and its first try.
         if let Err(refusal) = broker::preflight(gate, &view, &broker::Leaving::of(&row)) {
             let extra = egress_decision_batch(
@@ -500,6 +509,14 @@ fn written(
         if let Some(refusal) = muted {
             return Ok(kept_back(&row, refusal, report));
         }
+        if gate.reconnected() && row.tries > 0 && row.again_by.is_none() {
+            let missed = core_run::ClosedAs::Ended(EndHow::Failed {
+                cause: words::SEND_NOT_THERE,
+            });
+            if work.latest().and_then(|t| t.closed_as.as_ref()) != Some(&missed) {
+                return wait_for_proof(gate, row, times, report);
+            }
+        }
         // The last try is closed and the intent is "intent written": a look-up said it is not
         // there, or the verb is idempotent, or the owner said "send again". A send may go again.
         if *sent_now {
@@ -534,7 +551,7 @@ fn written(
                 report,
             );
         }
-        if core_run::executor_state(&work, here.now) == ExecutorState::Free {
+        if row.ask.is_none() && core_run::executor_state(&work, here.now) == ExecutorState::Free {
             // The executor's own lease ran out while the intent waited (an ask): take it again
             // under the next fence number first.
             let (_, batch) =
@@ -552,9 +569,38 @@ fn written(
             return Ok(Next::Again);
         }
         // TRIAL[gate-g7-1]: Run makes a next try of a kind that may not be taken again only for a person (RN-5); the Gate's own "may be sent" (not there; idempotent) names the act's starter.
-        let asker = row.again_by.unwrap_or(row.actor.id);
-        let (_, batch) = core_run::next_try(&view, &here, row.work, TryAsker::Person(asker))?;
+        let (_, batch) = if let (Some(owner), Some(asked)) = (row.again_by, row.ask) {
+            let (ask, _) = core_checkin::read_ask(&view, asked.ask)?;
+            if ask.state != core_checkin::AskState::Spent
+                || ask.act.held_act != row.key.id()
+                || ask.act.effect != asked_effect(&row)
+                || !ask
+                    .settlement
+                    .as_ref()
+                    .is_some_and(|s| s.by.contains(&PersonId(owner)))
+            {
+                return Err(Refusal::new(
+                    words::ASK_SETTLED_OTHERWISE,
+                    "no matching spent go",
+                ));
+            }
+            let basis = core_run::AfterUnknown::PersonAnswered {
+                ask: asked.ask.0,
+                owner,
+            };
+            core_run::next_try_after_unknown(
+                &view,
+                &here,
+                row.work,
+                basis,
+                crate::tick::lease_ms(gate)?,
+            )?
+        } else {
+            let asker = row.again_by.unwrap_or(row.actor.id);
+            core_run::next_try(&view, &here, row.work, TryAsker::Person(asker))?
+        };
         row.again_by = None;
+        row.ask = None;
         let batch = batch.and(put_intent(gate, &row)?);
         report.receipts.push(land(
             gate,
@@ -625,8 +671,8 @@ fn written(
         },
         TryState::Claimed | TryState::Running if !ours => {
             // An earlier process held it (RN-9): Run's lapse; a try that started with no end is
-            // unconfirmed (the kind may not be taken again), one that never started is closed.
-            let (_, batch) = core_run::after_restart(&view, &here, gate.boot)
+            // unconfirmed; one that never started has an unstarted replacement.
+            let (_, batch) = core_run::recover_after_restart(&view, &here, gate.boot)
                 .into_iter()
                 .find(|(id, _)| *id == open)
                 .map(|(_, r)| r)
@@ -811,9 +857,7 @@ fn send_on_started(
         )
     })?;
     let mut row = row;
-    if !left
-        && let Err(refusal) = core_run::fence_check(&view, &run_here(gate, times), tr.reference())
-    {
+    if !left && let Err(refusal) = gate.may_act_now(times, Some(tr.reference())) {
         report.fenced.push(row.key);
         report.refused.push(refusal);
         return Ok(Next::Stop);
@@ -1170,7 +1214,10 @@ fn look_up(
                 return Ok(Next::Stop);
             }
             // CHOICE[C75]: the pack declares which of its acts may be sent again without repeating their effect.
-            if idempotent(gate, &row) {
+            // The previous link may have delivered it. A declaration is not
+            // evidence of non-delivery on reconnect. Ask instead of redriving.
+            let unresolved = gate.reconnected() && matches!(at, TryAt::Unconfirmed(_));
+            if idempotent(gate, &row) && !unresolved {
                 // "A verb declared idempotent is sent again", under the same id.
                 GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
                 // TRIAL[gate-g7-2]: RN-4 blocks a next try after an unconfirmed one until a receipt or an Owner's write-off; GA-5 sends an idempotent verb again, so the look-up's "cannot tell" closes the try as Run's "check".
@@ -1257,6 +1304,13 @@ fn read_by_the_sender(gate: &Gate, row: &IntentRow, answer: &[u8]) -> LookUp {
     }
 }
 
+fn asked_effect(row: &IntentRow) -> Id {
+    Id::of(
+        PURPOSE_ASKED_EFFECT,
+        &[&row.request_digest.to_stored(), &row.tries.to_be_bytes()],
+    )
+}
+
 /// The ask about one unknown send: to the Owners, by hand, no wait that runs out, held on silence.
 fn open_ask(
     gate: &Gate,
@@ -1264,10 +1318,7 @@ fn open_ask(
     row: &IntentRow,
     times: Times,
 ) -> Result<(AskRef, Batch), Refusal> {
-    let effect = Id::of(
-        PURPOSE_ASKED_EFFECT,
-        &[&row.request_digest.to_stored(), &row.tries.to_be_bytes()],
-    );
+    let effect = asked_effect(row);
     let act = Act {
         held_act: row.key.id(),
         effect,
@@ -1714,8 +1765,9 @@ pub(super) fn settle_unknown(
         if let TryAt::Unconfirmed(id) = at {
             batch = batch.and(core_run::write_off(&view, &here, id, owner)?);
         }
+        // Keep the spent ask as evidence until an eligible tick makes the next
+        // try. Settling the ask itself must not release or renew any work.
         row.state = IntentState::IntentWritten;
-        row.ask = None;
         row.again_by = Some(owner);
         let batch = batch.and(put_intent(gate, &row)?);
         return land(
@@ -1754,7 +1806,7 @@ pub(super) fn intent_of_ask(view: &dyn View, ask: &core_checkin::AskId) -> Optio
     view.scan(&crate::kinds::TABLE_INTENT, &[])
         .into_iter()
         .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
-        .find(|row| row.ask.is_some_and(|a| a.ask == *ask))
+        .find(|row| row.state == IntentState::Unknown && row.ask.is_some_and(|a| a.ask == *ask))
         .map(|row| row.key)
 }
 

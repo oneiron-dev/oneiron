@@ -86,6 +86,25 @@ pub(crate) fn executor_for_next(
     }
 }
 
+/// A travelling work row can have advanced past this machine's private try
+/// even when its executor is unchanged. Only the current act and try can
+/// supply evidence for recovery or a retry.
+pub(crate) fn matching_try(work: &WorkRow, tr: &crate::TryRow) -> Result<(), Refusal> {
+    if tr.work != work.work || tr.record.act != work.started_under.act {
+        return Err(Refusal::new(
+            words::NOT_THE_SAME_ACT,
+            "the try belongs to another act",
+        ));
+    }
+    if work.open_try != Some(tr.id) || work.latest.as_ref() != Some(&tr.status()) {
+        return Err(Refusal::new(
+            words::FENCE_STOOD_DOWN,
+            "the work moved past this try",
+        ));
+    }
+    Ok(())
+}
+
 /// The next try of `work` after an unknown outcome, on `basis`, in ONE batch: the try n that is
 /// unconfirmed is closed as its basis says, then try n+1 is ready, naming the try it goes on from
 /// and the basis. A try n that is already closed (or written off) is left as it is.
@@ -151,6 +170,8 @@ pub fn next_try_after_unknown(
         if tr.machine != here.machine {
             return Err(Refusal::new(words::NOT_THE_EXECUTOR, "the unconfirmed try is another machine's"));
         }
+        matching_try(&row, &tr)?;
+        crate::executor::fence_stands(&row, root.as_ref().map(|r| &r.value), &tr, here.machine)?;
         batch = found.expect_unchanged(batch);
         batch = match basis {
             AfterUnknown::MayBeTakenAgain => {

@@ -98,6 +98,9 @@ pub mod tier_of; // objective 52: the core asks which copies a thing is kept as
 
 use core_rows::scope::Moment;
 pub use life::{ActMove, ActState, GATE_LIFE, INVARIANTS};
+pub use receive::{
+    ReconnectBlockReason, ReconnectExchange, ReconnectPhase, ReconnectState, ReplayStepReport,
+};
 pub use switch::{
     AuthorityInvalidation, AuthorityRecheck, AuthoritySnapshot, HomeLinkState,
     ManualTakeoverConfirmation, TakeoverMode, VaultAuthority, VaultFence,
@@ -158,6 +161,7 @@ pub struct Gate {
     /// The books of lines under a switch that were compared and opened since this open
     /// ([`switch`]). Memory of this open Gate only: a reopen and a restore begin with none.
     pub(crate) cleared: switch::Cleared,
+    reconnect: receive::ReconnectBarrier,
     home_authority: switch::HomeAuthority,
     /// "Sign this first": the bytes asked of a caller's own device and what it signed, for one call: memory of this
     /// open Gate only.
@@ -455,6 +459,7 @@ impl Gate {
             ports,
             renewed: Default::default(),
             live: Default::default(),
+            reconnect: receive::ReconnectBarrier::new(),
             home_authority: switch::HomeAuthority::open(),
             cleared: Default::default(),
             own_key: Default::default(),

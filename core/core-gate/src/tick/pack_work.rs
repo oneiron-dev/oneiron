@@ -25,6 +25,9 @@ const PACK_WORK: Name = Name::new("gate.pack_work");
 pub(crate) const CALL_PREFIX: &[u8] = b"pack work";
 
 pub(super) fn run_queued(gate: &mut Gate, pass: &mut Pass<'_>) {
+    if gate.may_act_now(pass.times, None).is_err() {
+        return;
+    }
     for (work, place, row) in core_run::pack_work_queued(&gate.store.snapshot()) {
         match one(gate, pass, work, place, &row) {
             Ok(true) if !pass.stopped => {}
@@ -258,6 +261,7 @@ fn one(
     if by != holder {
         return Ok(true);
     }
+    gate.may_act_now(pass.times, Some(at))?;
     let reads_place = gate
         .verbs
         .get(&row.kind)

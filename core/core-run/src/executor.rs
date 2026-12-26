@@ -104,6 +104,55 @@ pub enum Home {
     ThisMachine,
 }
 
+/// Authority for a new claim or renewal is separate from the two leases checked
+/// by `may_act`. In particular, expiring a lease never creates authority. The
+/// delegation deadline is on the authority clock, not the executor's clock.
+pub fn may_act_here(
+    view: &dyn View,
+    here: &Here,
+    home: Home,
+    delegated_until: Option<Moment>,
+    authority_now: Moment,
+    running: Option<crate::TryRef>,
+) -> Result<(), Refusal> {
+    if home != Home::ThisMachine && delegated_until.is_none_or(|end| end <= authority_now) {
+        return Err(Refusal::new(
+            words::HOME_MACHINE_ONLY,
+            "neither Home in force nor a current delegation",
+        ));
+    }
+    if let Some(at) = running {
+        fence_check(view, here, at)?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn elapsed_recording_time_cannot_create_or_extend_a_delegation() {
+        let (store, _) = core_store::Store::open_in_memory();
+        let machine = MachineId::of(&[b"leaf"]);
+        let here = Here {
+            machine,
+            copy: core_rows::replica::CopyState {
+                storage: machine.0,
+                joined: true,
+            },
+            now: Moment(u64::MAX),
+        };
+        let eligible = |home, end, at| {
+            may_act_here(&store.snapshot(), &here, home, end, Moment(at), None).is_ok()
+        };
+        assert!(eligible(Home::ThisMachine, None, 10));
+        assert!(!eligible(Home::NotThisMachine, None, 10));
+        assert!(eligible(Home::NotThisMachine, Some(Moment(11)), 10));
+        assert!(!eligible(Home::NotThisMachine, Some(Moment(11)), 11));
+    }
+}
+
 /// Card T13: work wanted once (the outcome owed to a pack, card T12) is taken by the home machine
 /// and by no other, whatever this machine's copy of the lease says. The home moves only by the
 /// hand-over, so two machines never both name themselves under the next fence number.

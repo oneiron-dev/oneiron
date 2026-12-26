@@ -80,8 +80,9 @@ pub use due::{
     work_of_due,
 };
 pub use executor::{
-    Home, executor_state, fence_check, give_up, latest_try_stands, may_act, renew_executor, settle,
-    stand_down, stood_down, take_again, take_again_as, take_over, take_over_as,
+    Home, executor_state, fence_check, give_up, latest_try_stands, may_act, may_act_here,
+    renew_executor, settle, stand_down, stood_down, take_again, take_again_as, take_over,
+    take_over_as,
 };
 pub use occurrence::{
     StartedOccurrence, answer_for_started, close_and_answer, started_occurrence, started_work,

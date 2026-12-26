@@ -110,6 +110,1207 @@ pub struct ReceiveReport {
 /// whose Gate answers through [`Gate::piece_for`]. It carries bytes only: every piece is checked here.
 pub type AskSender<'a> = &'a mut dyn FnMut(&[u8]) -> Result<Vec<u8>, Refusal>;
 
+use crate::switch::{AuthorityInvalidation, AuthoritySnapshot, HomeLinkState};
+use core_rows::scope::Moment;
+use core_rows::store::RowKey;
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReconnectPhase {
+    Fenced,
+    Sync,
+    Reconcile,
+    Fence,
+    Lookup,
+    Ready,
+}
+
+/// The host attests the peer and compare cut on this authenticated link.
+/// Neither a copy row nor a transport connection to some other peer is contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconnectExchange {
+    pub peer: MachineId,
+    pub home_term: u64,
+    pub cut: Id,
+    pub exchange_id: Id,
+    pub authenticated_at: Moment,
+    pub expires_at: Option<Moment>,
+}
+
+// P01's in-memory invalidation has no wire representation. Keep its encoding
+// private to this copy rather than changing the public authority types.
+#[derive(Serialize, Deserialize)]
+#[serde(remote = "AuthorityInvalidation")]
+enum StoredInvalidation {
+    Open,
+    Gap,
+    Wake,
+    Handover,
+    ConflictingProof,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReconnectBlockReason {
+    RestartFenced,
+    StaleExchange,
+    NotCaughtUp {
+        detail: String,
+    },
+    UnreconciledDebt {
+        detail: String,
+    },
+    GenerationRotated {
+        expected: u64,
+        current: u64,
+    },
+    AuthorityInvalidated(
+        #[serde(with = "StoredInvalidation")] crate::switch::AuthorityInvalidation,
+    ),
+    OfflineExternalHold,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconnectState {
+    pub generation: u64,
+    pub phase: ReconnectPhase,
+    pub peer: Option<MachineId>,
+    pub home_term: Option<u64>,
+    pub cut: Option<Id>,
+    pub last_exchange_id: Option<Id>,
+    pub reason: Option<ReconnectBlockReason>,
+    pub reclaimed_after_restart: bool,
+}
+
+#[derive(Clone, Debug)]
+pub struct ReplayStepReport {
+    pub generation: u64,
+    pub phase: ReconnectPhase,
+    pub receive: ReceiveReport,
+    pub replayed_cut: Id,
+    pub already_applied: bool,
+    pub reclaimed_tries: usize,
+    pub external_release_held: bool,
+    pub reason: Option<ReconnectBlockReason>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+struct Progress {
+    state: ReconnectState,
+    authenticated_at: Option<Moment>,
+    offline: bool,
+    expires_at: Option<Moment>,
+}
+
+/// An exchange receipt is local and immutable once applied. Keeping it by id
+/// also rejects reuse after intervening exchanges, without rescanning history.
+#[derive(Serialize, Deserialize)]
+struct ExchangeReceipt {
+    exchange: ReconnectExchange,
+    applied: bool,
+}
+
+fn progress_key() -> RowKey {
+    RowKey::new(crate::kinds::TABLE_LOCAL, b"reconnect")
+}
+
+const EXCHANGE_PREFIX: &[u8] = b"reconnect/";
+
+fn exchange_key(id: Id) -> RowKey {
+    RowKey::new(
+        crate::kinds::TABLE_LOCAL,
+        [EXCHANGE_PREFIX, &id.to_stored()].concat(),
+    )
+}
+
+pub(crate) struct ReconnectBarrier {
+    progress: Progress,
+    opened_at: Moment,
+    observed: Times,
+    native_home: bool,
+    // Permission is never serialized. A replacement snapshot cannot inherit it.
+    binding: Option<AuthoritySnapshot>,
+}
+
+impl ReconnectBarrier {
+    pub(crate) fn new() -> Self {
+        Self {
+            progress: Progress {
+                state: ReconnectState {
+                    generation: 1,
+                    phase: ReconnectPhase::Fenced,
+                    peer: None,
+                    home_term: None,
+                    cut: None,
+                    last_exchange_id: None,
+                    reason: Some(ReconnectBlockReason::RestartFenced),
+                    reclaimed_after_restart: false,
+                },
+                authenticated_at: None,
+                offline: false,
+                expires_at: None,
+            },
+            opened_at: Moment(0),
+            observed: Times {
+                recording: Moment(0),
+                authority: Moment(0),
+            },
+            binding: None,
+            native_home: true,
+        }
+    }
+}
+
+fn debt(why: impl Into<String>) -> ReconnectBlockReason {
+    ReconnectBlockReason::UnreconciledDebt { detail: why.into() }
+}
+
+fn unreadable_progress() -> Refusal {
+    Refusal::new(
+        crate::switch::words::UNPROVED,
+        "unreadable reconnect record",
+    )
+}
+
+fn put_local(view: &dyn View, batch: Batch, key: RowKey, value: &impl Serialize) -> Batch {
+    let expected = view
+        .get(&key)
+        .map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    batch.expect(key.clone(), expected).put(Draft::of(
+        key,
+        crate::kinds::KIND_LOCAL,
+        crate::open::vault_place(),
+        value,
+    ))
+}
+
+impl Gate {
+    pub fn reconnect_state(&self) -> ReconnectState {
+        self.reconnect.progress.state.clone()
+    }
+
+    /// Load the fence and report whether this copy has any saved reconnect history.
+    pub(crate) fn open_reconnect(&mut self, times: Times, empty: bool) -> Result<bool, Refusal> {
+        self.reconnect.opened_at = times.authority;
+        self.reconnect.observed = times;
+        // Even Home in force must not reclaim through the first tick on restart.
+        self.reconnect.native_home = empty;
+        if empty {
+            return Ok(false);
+        }
+        let view = self.store.snapshot();
+        let Some(row) = view.get(&progress_key()) else {
+            let receipts = view.scan(&crate::kinds::TABLE_LOCAL, EXCHANGE_PREFIX);
+            return Ok(!receipts.is_empty());
+        };
+        let mut progress: Progress = row.read().ok_or_else(unreadable_progress)?;
+        progress.state.reclaimed_after_restart = false;
+        self.reconnect.progress = progress;
+        let why = self
+            .reconnect_state()
+            .reason
+            .unwrap_or(ReconnectBlockReason::RestartFenced);
+        self.rewind(why)?;
+        Ok(true)
+    }
+
+    /// Local readiness is for this boot only. It is not evidence of peer contact.
+    pub(crate) fn finish_local_restart(&mut self) {
+        self.reconnect.native_home = true;
+        let state = &mut self.reconnect.progress.state;
+        state.phase = ReconnectPhase::Ready;
+        state.reason = None;
+        state.reclaimed_after_restart = true;
+    }
+
+    fn persist_reconnect(&mut self, receipt: Option<ExchangeReceipt>) -> Result<(), Refusal> {
+        let view = self.store.snapshot();
+        let mut batch = put_local(
+            &view,
+            Batch::new(),
+            progress_key(),
+            &self.reconnect.progress,
+        );
+        if let Some(receipt) = receipt {
+            batch = put_local(
+                &view,
+                batch,
+                exchange_key(receipt.exchange.exchange_id),
+                &receipt,
+            );
+        }
+        let call = CallId::of(&[
+            b"reconnect",
+            &self.boot.to_stored(),
+            &view.seq().to_le_bytes(),
+        ]);
+        let plan = crate::open::plan_of(
+            call,
+            VERB_RECEIVE,
+            Holder::machine(self.machine),
+            Origin::Host,
+            ReceiptEnd::Applied,
+            batch,
+        );
+        let times = self.reconnect.observed;
+        if let Err(r) = crate::commit::commit_at(self, plan, times) {
+            self.reconnect.binding = None;
+            self.reconnect.progress.state.phase = ReconnectPhase::Fenced;
+            self.reconnect.progress.state.reason = Some(debt(r.why.clone()));
+            self.invalidate_authority_snapshot(AuthorityInvalidation::Gap);
+            return Err(r);
+        }
+        Ok(())
+    }
+
+    fn rewind(&mut self, reason: ReconnectBlockReason) -> Result<(), Refusal> {
+        use ReconnectBlockReason::*;
+        let invalidation = match reason {
+            RestartFenced => AuthorityInvalidation::Open,
+            AuthorityInvalidated(why) => why,
+            StaleExchange | UnreconciledDebt { .. } => AuthorityInvalidation::ConflictingProof,
+            _ => AuthorityInvalidation::Gap,
+        };
+        self.invalidate_authority_snapshot(invalidation);
+        self.reconnect.native_home = false;
+        self.reconnect.binding = None;
+        let state = &mut self.reconnect.progress.state;
+        state.phase = ReconnectPhase::Fenced;
+        state.reason = Some(reason);
+        state.generation = state
+            .generation
+            .checked_add(1)
+            .ok_or_else(unreadable_progress)?;
+        self.persist_reconnect(None)
+    }
+
+    pub fn rotate_reconnect_fence(&mut self, reason: ReconnectBlockReason) -> u64 {
+        if let Some(clock) = &self.ports.clock {
+            self.reconnect.observed = clock.now();
+        }
+        if let Err(r) = self.rewind(reason) {
+            // Even a failed write cannot leave the old in-memory grant usable.
+            self.reconnect.progress.state.reason = Some(debt(r.why));
+        }
+        self.reconnect.progress.state.generation
+    }
+
+    fn check_generation(&self, expected: u64) -> Result<(), ReconnectBlockReason> {
+        let current = self.reconnect.progress.state.generation;
+        if expected != current {
+            return Err(ReconnectBlockReason::GenerationRotated { expected, current });
+        }
+        Ok(())
+    }
+}
+
+impl Gate {
+    pub(crate) fn reconnected(&self) -> bool {
+        self.reconnect.progress.state.phase == ReconnectPhase::Ready
+    }
+
+    /// Shared by all four claim paths and checked again at the wire. Local
+    /// calls (including pure model candidates under Grant) need no Run claim.
+    pub(crate) fn may_act_now(
+        &mut self,
+        times: Times,
+        running: Option<core_run::TryRef>,
+    ) -> Result<(), Refusal> {
+        use core_run::Home;
+        let blocked = || Refusal::new(core_run::words::HOME_MACHINE_ONLY, "reconnect fence held");
+        let view = self.store.snapshot();
+        let home = crate::tick::due::run_home(self, &view);
+        let mut delegated_until = None;
+        if self.reconnect.native_home {
+            if self.authority_snapshot().is_some() {
+                self.recheck_authority(times.authority);
+            }
+            if self
+                .home_authority
+                .invalidated
+                .is_some_and(|why| why != AuthorityInvalidation::Open)
+                || self
+                    .authority_snapshot()
+                    .is_some_and(|s| s.state == HomeLinkState::Away)
+            {
+                return Err(blocked());
+            }
+        } else {
+            if self.reconnect.progress.state.phase != ReconnectPhase::Ready
+                || self.reconnect.progress.offline
+            {
+                return Err(blocked());
+            }
+            self.reconnect.observed = times;
+            let status = self.recheck_authority(times.authority);
+            let invalid = status.snapshot != self.reconnect.binding
+                || status.snapshot.is_none()
+                || self
+                    .reconnect
+                    .progress
+                    .expires_at
+                    .is_some_and(|at| at <= times.authority);
+            if invalid {
+                let reason = status
+                    .invalidated_reason
+                    .unwrap_or(AuthorityInvalidation::Gap);
+                self.rewind(ReconnectBlockReason::AuthorityInvalidated(reason))?;
+                return Err(blocked());
+            }
+            if let Some(why) = status.lease_conflict {
+                self.rewind(debt(why))?;
+                return Err(blocked());
+            }
+            if home == Home::NotThisMachine
+                && let Some(s) = status.snapshot
+                && s.state == HomeLinkState::Handed
+                && s.executor_epoch != 0
+                && s.account_epoch != 0
+            {
+                delegated_until = s.expires_at;
+            }
+        }
+        core_run::may_act_here(
+            &view,
+            &crate::open::run_here(self, times),
+            home,
+            delegated_until,
+            times.authority,
+            running,
+        )
+    }
+}
+
+impl Gate {
+    fn exchange_stands(
+        &self,
+        e: ReconnectExchange,
+        now: Moment,
+    ) -> Result<(), ReconnectBlockReason> {
+        use ReconnectBlockReason::StaleExchange;
+        let me = MachineId(self.machine);
+        let machines = &self.folded.machine;
+        let home = machines.effective_home().ok_or(StaleExchange)?;
+        let view = self.store.snapshot();
+        if !self.copy.joined
+            || e.peer == me
+            || !machines.is_in(&me)
+            || !machines.is_in(&e.peer)
+            || (home != e.peer && !crate::tick::due::home_in_force(self, &view))
+            || e.authenticated_at < self.reconnect.opened_at
+            || e.authenticated_at > now
+            || e.expires_at.is_some_and(|end| end <= now)
+            || self
+                .reconnect
+                .progress
+                .state
+                .home_term
+                .is_some_and(|term| term > e.home_term)
+            || self
+                .authority_snapshot()
+                .is_some_and(|s| s.home_term > e.home_term)
+        {
+            return Err(StaleExchange);
+        }
+        if let Some(head) = core_replica::copies::rows::HandOverTermEvidence::current(&view)
+            .map_err(|_| StaleExchange)?
+            && (head.term != e.home_term || head.successor != home || head.cut != e.cut)
+        {
+            return Err(StaleExchange);
+        }
+        Ok(())
+    }
+
+    fn compared(&self, e: ReconnectExchange, now: Moment) -> Result<(), ReconnectBlockReason> {
+        use ReconnectBlockReason::NotCaughtUp;
+        let view = self.store.snapshot();
+        core_replica::behind::caught_up(&view, e.peer)
+            .map_err(|r| NotCaughtUp { detail: r.why })?;
+        let copy = core_replica::behind::peer_copy(&view, e.peer);
+        if copy.peer != e.peer
+            || copy
+                .compared_at
+                .is_none_or(|at| at < e.authenticated_at || at > now)
+        {
+            return Err(NotCaughtUp {
+                detail: "no compare on this authenticated link".into(),
+            });
+        }
+        Ok(())
+    }
+
+    fn reconcile_cut(&mut self, times: Times) -> Result<(), ReconnectBlockReason> {
+        if let Some(r) = crate::tick::recheck_grants(self, times).into_iter().next() {
+            return Err(debt(r.why));
+        }
+        let view = self.store.snapshot();
+        if !log::held_all(&view).is_empty() {
+            return Err(debt("authority acts still held aside"));
+        }
+        for work in [
+            core_memory::words::WORK_ERASE_CARRY,
+            core_memory::words::WORK_ERASE_SWEEP,
+            crate::kinds::WORK_REDACTION_SWEEP,
+        ] {
+            if !view.markers(&work).is_empty() {
+                return Err(debt(format!("outstanding {work}")));
+            }
+        }
+        use core_setting::{SlotRead, SlotStanding};
+        let settings = &self.folded.setting;
+        for slot in settings.slots() {
+            if let Some((_, standing)) = settings.read(slot, &self.tables.keys, &SlotRead::NoRow)
+                && !matches!(standing, SlotStanding::Settled | SlotStanding::Empty)
+            {
+                return Err(debt(format!("{} is {standing:?}", slot.key)));
+            }
+        }
+        crate::tick::lease_ms(self).map_err(|r| debt(r.why))?;
+        Ok(())
+    }
+
+    fn bind_contact(
+        &mut self,
+        e: ReconnectExchange,
+        now: Moment,
+    ) -> Result<(), ReconnectBlockReason> {
+        use ReconnectBlockReason::StaleExchange;
+        // An authenticated exchange is contact, not a grant of an executor or
+        // account epoch. Only the host's unexpired Handed proof delegates work.
+        let status = self.recheck_authority(now);
+        if now.0.saturating_sub(e.authenticated_at.0) >= status.away_gap_ms {
+            return Err(StaleExchange);
+        }
+        let handed = status
+            .snapshot
+            .filter(|s| s.home_term == e.home_term && s.state == HomeLinkState::Handed);
+        if handed.is_none() {
+            let contact_generation = self
+                .home_authority
+                .generation
+                .unwrap_or(0)
+                .checked_add(1)
+                .ok_or(StaleExchange)?;
+            self.set_authority_snapshot(AuthoritySnapshot {
+                home_term: e.home_term,
+                contact_generation,
+                state: HomeLinkState::Linked,
+                executor_epoch: 0,
+                account_epoch: 0,
+                expires_at: e.expires_at,
+            });
+            self.home_authority.contact_at = Some(e.authenticated_at);
+        }
+        let checked = self.recheck_authority(now);
+        self.reconnect.binding = checked.snapshot;
+        if let Some(reason) = checked.invalidated_reason {
+            return Err(ReconnectBlockReason::AuthorityInvalidated(reason));
+        }
+        Ok(())
+    }
+
+    fn lookup_exposure(&self) -> Result<bool, ReconnectBlockReason> {
+        use crate::effect::{IntentKey, IntentState, rows::read_intent};
+        let view = self.store.snapshot();
+        let mut held = core_run::open_tries(&view).iter().any(|tr| {
+            tr.state() == core_run::TryState::Unconfirmed
+                || (tr.started()
+                    && core_run::read_work(&view, tr.work())
+                        .is_some_and(|w| w.kind().name == crate::effect::rows::KIND_SEND_WORK))
+        });
+        for marker in view.markers(&crate::kinds::WORK_INTENT_OPEN) {
+            let key =
+                IntentKey::from_bytes(&marker.key).ok_or_else(|| debt("invalid open intent"))?;
+            let row = read_intent(&view, &key)
+                .map_err(|r| debt(r.why))?
+                .ok_or_else(|| debt("missing open intent"))?;
+            if row.under.iter().any(|id| {
+                self.folded
+                    .grant
+                    .end_of(&core_grant::GrantId(*id))
+                    .is_some()
+            }) {
+                return Err(debt("an open intent's grant ended"));
+            }
+            if row.tries == 0 {
+                crate::switch::dispatches(self, &view, row.hold, self.reconnect.observed.authority)
+                    .map_err(|r| debt(r.why))?;
+                match crate::meter::release(&view, &row).map_err(|r| debt(r.why))? {
+                    crate::meter::Release::Go => {}
+                    crate::meter::Release::Wait => return Err(debt("unsettled paying act")),
+                    crate::meter::Release::Refuse(r) => return Err(debt(r.why)),
+                }
+            }
+            if let Some(bound) = row.bound {
+                bound
+                    .still_holds(&view, &row.request, &key.call)
+                    .map_err(|r| debt(r.why))?;
+            }
+            if row
+                .read
+                .iter()
+                .any(|(key, version)| !crate::call::read_stands(&view, key, version))
+            {
+                return Err(debt("an intent read a removed or changed row"));
+            }
+            // A prior send is for GA-5 lookup, not a new claim. Its hold stays
+            // on its own lane and need not prevent recovery of unrelated work.
+            held |= row.state == IntentState::Unknown || row.tries > 0;
+        }
+        Ok(held)
+    }
+}
+
+impl Gate {
+    fn begin_reconnect(&mut self, e: ReconnectExchange, offline: bool) -> Result<(), Refusal> {
+        self.reconnect.native_home = false;
+        self.reconnect.binding = None;
+        let progress = &mut self.reconnect.progress;
+        progress.offline |= offline;
+        progress.authenticated_at = Some(e.authenticated_at);
+        progress.expires_at = e.expires_at;
+        let state = &mut progress.state;
+        state.phase = ReconnectPhase::Sync;
+        state.peer = Some(e.peer);
+        state.home_term = Some(e.home_term);
+        state.cut = Some(e.cut);
+        state.last_exchange_id = Some(e.exchange_id);
+        state.reason = None;
+        self.persist_reconnect(Some(ExchangeReceipt {
+            exchange: e,
+            applied: false,
+        }))
+    }
+
+    // The caller holds the Gate writer through every phase. Store each boundary
+    // before doing the next phase's work; a reboot keeps evidence, not Ready.
+    fn advance_reconnect(&mut self, expected: u64, e: ReconnectExchange) -> Result<(), Refusal> {
+        use ReconnectPhase::*;
+        let times = self.reconnect.observed;
+        let phase = self.reconnect.progress.state.phase;
+        let step = self.check_generation(expected).and_then(|()| {
+            self.exchange_stands(e, times.authority)?;
+            match phase {
+                Sync => self.compared(e, times.authority).map(|_| Reconcile),
+                Reconcile => self.reconcile_cut(times).map(|_| Fence),
+                Fence => self.bind_contact(e, times.authority).map(|_| Lookup),
+                Lookup => {
+                    let held = self.lookup_exposure()?;
+                    self.compared(e, times.authority)?;
+                    self.check_generation(expected)?;
+                    if held {
+                        self.reconnect.progress.state.reason =
+                            Some(debt("unresolved wire exposure"));
+                    }
+                    if self.reconnect.progress.offline {
+                        self.reconnect.progress.state.reason =
+                            Some(ReconnectBlockReason::OfflineExternalHold);
+                    }
+                    Ok(Ready)
+                }
+                Fenced | Ready => Err(ReconnectBlockReason::StaleExchange),
+            }
+        });
+        let next = match step {
+            Ok(next) => next,
+            Err(reason @ ReconnectBlockReason::GenerationRotated { .. }) => {
+                self.reconnect.progress.state.reason = Some(reason);
+                return self.persist_reconnect(None);
+            }
+            Err(reason) => return self.rewind(reason),
+        };
+        self.reconnect.progress.state.phase = next;
+        let receipt = (phase == Sync).then_some(ExchangeReceipt {
+            exchange: e,
+            applied: true,
+        });
+        self.persist_reconnect(receipt)
+    }
+
+    pub fn reconnect_and_replay(
+        &mut self,
+        exchange: ReconnectExchange,
+        units: Vec<Vec<u8>>,
+        times: Times,
+        mut ask: Option<AskSender<'_>>,
+        at_home_phone_journal: bool,
+    ) -> Result<ReplayStepReport, Refusal> {
+        use ReconnectBlockReason::StaleExchange;
+        use ReconnectPhase::{Fenced, Ready};
+        self.serves()?;
+        self.reconnect.observed = times;
+        let generation = self.reconnect.progress.state.generation;
+        let view = self.store.snapshot();
+        let e = exchange;
+        let mut receive = ReceiveReport::default();
+        let mut already_applied = false;
+        let mut reclaimed_tries = 0;
+        if let Some(row) = view.get(&exchange_key(e.exchange_id)) {
+            let receipt: ExchangeReceipt = row.read().ok_or_else(unreadable_progress)?;
+            if receipt.applied && receipt.exchange == e {
+                already_applied = true;
+            } else {
+                self.rewind(StaleExchange)?;
+            }
+        } else if self.exchange_stands(e, times.authority).is_err()
+            || self
+                .reconnect
+                .progress
+                .authenticated_at
+                .is_some_and(|at| e.authenticated_at <= at)
+            || (at_home_phone_journal && !crate::tick::due::home_in_force(self, &view))
+        {
+            self.rewind(StaleExchange)?;
+        } else {
+            self.begin_reconnect(e, at_home_phone_journal)?;
+            let before = self.seq();
+            let count = units.len();
+            receive = self.receive_through(e.peer, units, times, &mut ask);
+            self.note_came_in(before);
+            if before != self.seq() {
+                self.notify_observing_ports(times);
+            }
+            already_applied = count > 0 && receive.known == count;
+            if let Some(r) = receive.refused.first() {
+                self.rewind(debt(r.why.clone()))?;
+            } else if receive.waiting != 0 {
+                self.rewind(debt("missing replay bytes"))?;
+            } else {
+                while !matches!(self.reconnect.progress.state.phase, Fenced | Ready) {
+                    self.advance_reconnect(generation, e)?;
+                }
+            }
+        }
+        let eligible =
+            self.reconnect.progress.state.phase == Ready && self.may_act_now(times, None).is_ok();
+        if eligible && !self.reconnect.progress.state.reclaimed_after_restart {
+            reclaimed_tries = match crate::open::after_restart(self, times) {
+                Ok(count) => count,
+                Err(r) => {
+                    self.rewind(debt(r.why.clone()))?;
+                    return Err(r);
+                }
+            };
+            self.reconnect.progress.state.reclaimed_after_restart = true;
+            self.persist_reconnect(None)?;
+        }
+        let state = self.reconnect_state();
+        Ok(ReplayStepReport {
+            generation: state.generation,
+            phase: state.phase,
+            receive,
+            replayed_cut: e.cut,
+            already_applied,
+            reclaimed_tries,
+            external_release_held: !eligible || state.reason.is_some(),
+            reason: state.reason,
+        })
+    }
+}
+
+#[cfg(test)]
+mod reconnect_tests {
+    use super::tests::{fixture, id, me, t};
+    use super::*;
+    use crate::core_body::part_b::machine;
+    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::{CallAnswer, CallReq, tick};
+    use core_grant::Reach;
+    use core_run::{TryState, WorkId};
+    use core_secret::Keystore;
+    use tempfile::TempDir;
+
+    fn on_disk(dir: &TempDir, start: Start, ms: u64) -> Gate {
+        OpenArgs::new(
+            StoreAt::Folder(dir.path().join("data")),
+            Keystore::open(&dir.path().join("keys")).unwrap(),
+            t(ms),
+        )
+        .start(start)
+        .first_person("Owner")
+        .open()
+        .unwrap()
+    }
+
+    fn leaf(dir: &TempDir, ms: u64) -> Gate {
+        on_disk(dir, Start::Joining, ms)
+    }
+
+    fn call(
+        g: &mut Gate,
+        signer: Option<&Gate>,
+        verb: Name,
+        input: &impl Serialize,
+        ms: u64,
+    ) -> CallAnswer {
+        let args = postcard::to_allocvec(input).unwrap();
+        let call = CallId::of(&[&args, &ms.to_le_bytes()]);
+        let presented = signer
+            .unwrap_or(g)
+            .present_signing_key(call, t(ms))
+            .unwrap();
+        g.call(
+            CallReq {
+                call,
+                verb,
+                presented,
+                input: core_pack_api::ActInput {
+                    args,
+                    ..Default::default()
+                }
+                .encode(),
+                for_whom: None,
+                place: log::log_place(),
+            },
+            t(ms),
+        )
+    }
+
+    fn paired(dir: &TempDir) -> (Gate, Gate) {
+        let home = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t(1))
+            .start(Start::OwnersKey)
+            .first_person("Owner")
+            .open()
+            .unwrap();
+        pair_leaf(home, dir)
+    }
+
+    fn pair_leaf(mut home: Gate, dir: &TempDir) -> (Gate, Gate) {
+        let mut b = leaf(dir, 2);
+        let args = machine::ShowLinkArgs {
+            reach: Reach::Vault,
+            answer: None,
+            temporary: None,
+        };
+        let CallAnswer::Done { output, .. } = call(&mut home, None, machine::SHOW_LINK, &args, 3)
+        else {
+            panic!("pairing offer");
+        };
+        let answer = b
+            .answer_pairing(&postcard::from_bytes(&output).unwrap(), t(4))
+            .unwrap();
+        assert!(matches!(
+            call(&mut home, None, machine::REDEEM, &answer, 5),
+            CallAnswer::Done { .. }
+        ));
+        exchange(&mut home, &mut b, t(6));
+        assert_eq!(b.folded.machine.effective_home(), Some(me(&home)));
+        (home, b)
+    }
+
+    fn land(g: &mut Gate, batch: Batch, ms: u64) {
+        let commit = tick::CoreCommit::new(g, tick::VERB_TICK, &ms.to_le_bytes()).batch(batch);
+        tick::land(g, commit, t(ms)).unwrap();
+    }
+
+    fn proof(peer: MachineId, ms: u64) -> ReconnectExchange {
+        ReconnectExchange {
+            peer,
+            home_term: 1,
+            cut: id("compare"),
+            exchange_id: id(&format!("contact {ms}")),
+            authenticated_at: Moment(ms),
+            expires_at: Some(Moment(ms + 100)),
+        }
+    }
+
+    fn compare(g: &mut Gate, e: ReconnectExchange) {
+        use core_replica::behind::{StoredBehind, move_copy, peer_copy};
+        use core_replica::{BehindMove, BehindState};
+        let view = g.store.snapshot();
+        let by = match peer_copy(&view, e.peer).state {
+            StoredBehind::NotFilled => BehindMove::Fill,
+            StoredBehind::CaughtUp => BehindMove::Change,
+            other => panic!("{other:?}"),
+        };
+        let batch = move_copy(&view, e.peer, by, BehindState::Behind, None).unwrap();
+        land(g, batch, e.authenticated_at.0);
+        let batch = core_replica::exchanged(
+            &g.store.snapshot(),
+            e.peer,
+            e.cut,
+            e.cut,
+            e.authenticated_at,
+        )
+        .unwrap();
+        land(g, batch, e.authenticated_at.0);
+    }
+
+    fn hand_lane(g: &mut Gate, e: ReconnectExchange) {
+        g.set_authority_snapshot(AuthoritySnapshot {
+            home_term: e.home_term,
+            contact_generation: e.authenticated_at.0,
+            state: HomeLinkState::Handed,
+            executor_epoch: 2,
+            account_epoch: 3,
+            expires_at: e.expires_at,
+        });
+    }
+
+    fn abandoned(g: &mut Gate, started: bool) -> core_run::TryId {
+        let act = if started { id("wire") } else { id("unstarted") };
+        let here = crate::open::run_here(g, t(10));
+        let new = core_run::NewWork {
+            work: WorkId(act),
+            kind: core_run::WorkKind::new(crate::effect::rows::KIND_SEND_WORK),
+            place: log::log_place(),
+            paid: false,
+            named: [me(g)].into_iter().collect(),
+            root: None,
+            started_under: core_run::StartedUnder { act, grant: None },
+            parent: None,
+        };
+        let holder = tick::due::worker(g);
+        let (tr, batch) = core_run::enqueue(&g.store.snapshot(), &here, new, 60).unwrap();
+        land(g, batch, 10);
+        let batch = if started {
+            core_run::claim_and_start(&g.store.snapshot(), &here, tr, holder, 60, true, None)
+        } else {
+            core_run::claim(&g.store.snapshot(), &here, tr, holder, 60, None)
+        };
+        land(g, batch.unwrap(), 10);
+        tr
+    }
+
+    fn interrupted_pack_work(g: &mut Gate) -> core_run::TryId {
+        let here = crate::open::run_here(g, t(12));
+        let new = core_run::NewPackWork {
+            pack: &Name::new("notes"),
+            kind: &Name::new("notes.index"),
+            may_be_taken_again: true,
+            tried_again_on: &[],
+            key: b"index",
+            bytes: &[],
+            place: log::log_place(),
+            started_under: core_run::StartedUnder {
+                act: id("index"),
+                grant: None,
+            },
+            asker: None,
+            started_by: None,
+        };
+        let work = core_run::pack_work_id(new.pack, new.kind, new.key);
+        let batch = core_run::enqueue_pack_work(&g.store.snapshot(), &here, new, 60).unwrap();
+        land(g, batch, 12);
+        let view = g.store.snapshot();
+        let tr = core_run::open_try_of(&view, work).unwrap().id();
+        let holder = tick::due::worker(g);
+        let batch = core_run::claim_and_start(&view, &here, tr, holder, 60, true, None).unwrap();
+        land(g, batch, 12);
+        tr
+    }
+
+    #[test]
+    fn sole_home_restart_reclaims_pack_work_but_not_a_started_send() {
+        for start in [Start::NoRootYet, Start::OwnersKey] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut g = on_disk(&dir, start, 1);
+            let wire = abandoned(&mut g, true);
+            let pack = interrupted_pack_work(&mut g);
+            drop(g);
+            let mut g = on_disk(&dir, Start::NoRootYet, 20);
+            let state = g.reconnect_state();
+            assert_eq!(state.phase, ReconnectPhase::Ready);
+            assert!(state.reclaimed_after_restart);
+            assert!(state.peer.is_none() && state.reason.is_none());
+            assert!(state.last_exchange_id.is_none() && g.authority_snapshot().is_none());
+            assert!(g.may_act_now(t(20), None).is_ok());
+            let view = g.store.snapshot();
+            let ready = core_run::ready(&view);
+            assert_eq!(ready.len(), 1);
+            let next = core_run::read_try(&view, ready[0]).unwrap();
+            assert_eq!(next.goes_on_from(), Some(pack));
+            assert_eq!(
+                core_run::read_try(&view, wire).unwrap().state(),
+                TryState::Unconfirmed
+            );
+        }
+    }
+
+    #[test]
+    fn a_paired_home_cannot_reclaim_on_open_or_first_tick() {
+        let dir = tempfile::tempdir().unwrap();
+        let peer_dir = tempfile::tempdir().unwrap();
+        let home = on_disk(&dir, Start::OwnersKey, 1);
+        let (mut g, b) = pair_leaf(home, &peer_dir);
+        let pack = interrupted_pack_work(&mut g);
+        let running = core_run::read_try(&g.store.snapshot(), pack).unwrap();
+        drop(g);
+        let mut g = on_disk(&dir, Start::NoRootYet, 100);
+        let state = g.reconnect_state();
+        assert_eq!(state.phase, ReconnectPhase::Fenced);
+        assert!(!state.reclaimed_after_restart);
+        g.tick(t(101), tick::TickBudget::default());
+        let view = g.store.snapshot();
+        assert_eq!(core_run::read_try(&view, pack).unwrap(), running);
+        assert!(core_run::ready(&view).is_empty());
+
+        let e = proof(me(&b), 102);
+        compare(&mut g, e);
+        let result = g
+            .reconnect_and_replay(e, vec![], t(102), None, false)
+            .unwrap();
+        assert_eq!(result.phase, ReconnectPhase::Ready, "{result:?}");
+        assert_eq!(result.reclaimed_tries, 1);
+        let view = g.store.snapshot();
+        let ready = core_run::ready(&view);
+        assert_eq!(ready.len(), 1);
+        let next = core_run::read_try(&view, ready[0]).unwrap();
+        assert_eq!(next.goes_on_from(), Some(pack));
+    }
+
+    #[test]
+    fn a_saved_fence_or_peer_prevents_local_recovery_even_without_a_root() {
+        for (start, saved_fence) in [
+            (Start::NoRootYet, true),
+            (Start::NoRootYet, false),
+            (Start::OwnersKey, true),
+            (Start::OwnersKey, false),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let mut g = on_disk(&dir, start, 1);
+            let pack = interrupted_pack_work(&mut g);
+            if saved_fence {
+                g.rotate_reconnect_fence(ReconnectBlockReason::RestartFenced);
+            } else {
+                compare(&mut g, proof(MachineId(id("peer")), 15));
+            }
+            drop(g);
+            let g = on_disk(&dir, Start::NoRootYet, 20);
+            assert_eq!(g.reconnect_state().phase, ReconnectPhase::Fenced);
+            let tr = core_run::read_try(&g.store.snapshot(), pack).unwrap();
+            assert_eq!(tr.state(), TryState::Running);
+        }
+    }
+
+    #[test]
+    fn partition_and_two_reopens_need_a_new_compare_and_an_explicit_lane() {
+        let dir = tempfile::tempdir().unwrap();
+        let (home, mut b) = paired(&dir);
+        let tr = abandoned(&mut b, false);
+        let original = core_run::read_try(&b.store.snapshot(), tr).unwrap();
+        let old = proof(me(&home), 20);
+        compare(&mut b, old);
+        for ms in [100_000, 200_000] {
+            drop(b);
+            b = leaf(&dir, ms);
+            assert_eq!(b.reconnect_state().phase, ReconnectPhase::Fenced);
+            b.tick(t(ms), tick::TickBudget::default());
+            let view = b.store.snapshot();
+            assert_eq!(core_run::read_try(&view, tr).unwrap(), original);
+            assert!(core_run::renewals(&view, tr).is_empty());
+            assert!(core_run::ready(&view).is_empty());
+            assert!(b.may_act_now(t(ms), None).is_err());
+        }
+        let attempt = proof(me(&home), 200_001);
+        let blocked = b
+            .reconnect_and_replay(attempt, vec![], t(200_001), None, false)
+            .unwrap();
+        assert!(matches!(
+            blocked.reason,
+            Some(ReconnectBlockReason::NotCaughtUp { .. })
+        ));
+        let e = proof(me(&home), 200_002);
+        compare(&mut b, e);
+        hand_lane(&mut b, e);
+        let ready = b
+            .reconnect_and_replay(e, vec![], t(200_002), None, false)
+            .unwrap();
+        assert_eq!(
+            (ready.phase, ready.reclaimed_tries),
+            (ReconnectPhase::Ready, 1)
+        );
+        let seq = b.seq();
+        let again = b
+            .reconnect_and_replay(e, vec![], t(200_003), None, false)
+            .unwrap();
+        assert!(again.already_applied);
+        assert_eq!((again.reclaimed_tries, b.seq()), (0, seq));
+        assert!(b.may_act_now(t(200_102), None).is_err());
+        assert_eq!(b.reconnect_state().phase, ReconnectPhase::Fenced);
+        drop(b);
+        let mut b = leaf(&dir, 200_103);
+        let replay = b
+            .reconnect_and_replay(e, vec![], t(200_103), None, false)
+            .unwrap();
+        assert!(replay.already_applied && replay.external_release_held);
+        assert_eq!(b.reconnect_state().cut, Some(e.cut));
+        assert!(!b.reconnect_state().reclaimed_after_restart);
+    }
+
+    #[test]
+    fn each_crash_boundary_and_rotation_at_lookup_preserve_the_same_ready_and_held_work() {
+        use ReconnectPhase::*;
+        for stop in [
+            None,
+            Some(Sync),
+            Some(Reconcile),
+            Some(Fence),
+            Some(Lookup),
+            Some(Ready),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (home, mut b) = paired(&dir);
+            let abandoned = [abandoned(&mut b, false), abandoned(&mut b, true)];
+            drop(b);
+            let mut b = leaf(&dir, 100);
+            if let Some(stop) = stop {
+                let e = proof(me(&home), 110);
+                compare(&mut b, e);
+                hand_lane(&mut b, e);
+                let generation = b.reconnect_state().generation;
+                b.reconnect.observed = t(110);
+                b.begin_reconnect(e, false).unwrap();
+                while b.reconnect_state().phase != stop {
+                    b.advance_reconnect(generation, e).unwrap();
+                    assert_ne!(b.reconnect_state().phase, Fenced);
+                }
+                if stop == Lookup {
+                    let current = b.rotate_reconnect_fence(ReconnectBlockReason::RestartFenced);
+                    b.advance_reconnect(generation, e).unwrap();
+                    assert_eq!(
+                        b.reconnect_state().reason,
+                        Some(ReconnectBlockReason::GenerationRotated {
+                            expected: generation,
+                            current,
+                        })
+                    );
+                    assert!(b.authority_snapshot().is_none());
+                }
+                drop(b);
+                b = leaf(&dir, 120);
+                assert_eq!(b.reconnect_state().phase, Fenced);
+                assert_eq!(b.reconnect_state().last_exchange_id, Some(e.exchange_id));
+                assert!(b.reconnect_state().generation > generation);
+                assert!(core_run::ready(&b.store.snapshot()).is_empty());
+            }
+            let e = proof(me(&home), 130);
+            compare(&mut b, e);
+            hand_lane(&mut b, e);
+            let result = b
+                .reconnect_and_replay(e, vec![], t(130), None, false)
+                .unwrap();
+            assert_eq!(result.phase, Ready, "{result:?}");
+            assert!(result.external_release_held);
+            let view = b.store.snapshot();
+            let ready = core_run::ready(&view);
+            assert_eq!(ready.len(), 1);
+            assert_eq!(
+                core_run::read_try(&view, ready[0]).unwrap().goes_on_from(),
+                Some(abandoned[0])
+            );
+            let here = crate::open::run_here(&b, t(131));
+            let worker = tick::due::worker(&b);
+            let batch = core_run::claim(&view, &here, ready[0], worker, 10, None).unwrap();
+            land(&mut b, batch, 131);
+            assert!(core_run::ready(&b.store.snapshot()).is_empty());
+            assert_eq!(
+                core_run::read_try(&view, abandoned[1]).unwrap().state(),
+                TryState::Unconfirmed
+            );
+        }
+    }
+
+    #[test]
+    fn phone_replay_at_home_applies_units_once_but_never_releases_the_wire() {
+        let mut f = fixture(true, Reach::Vault);
+        exchange(&mut f.a, &mut f.b, t(50));
+        let note = super::tests::put_note(&mut f.b, &f.o, "draft", "me", "offline", 60);
+        let units = f.b.units_for(me(&f.a), t(61));
+        let e = proof(me(&f.b), 62);
+        compare(&mut f.a, e);
+        let phone =
+            f.a.reconnect_and_replay(e, units.clone(), t(62), None, true)
+                .unwrap();
+        assert_eq!(
+            phone.reason,
+            Some(ReconnectBlockReason::OfflineExternalHold),
+            "{phone:?}"
+        );
+        assert!(phone.external_release_held && f.a.store.snapshot().get(&note).is_some());
+        let seq = f.a.seq();
+        let again =
+            f.a.reconnect_and_replay(e, units, t(63), None, true)
+                .unwrap();
+        assert!(again.already_applied && again.external_release_held);
+        assert_eq!(f.a.seq(), seq);
+        assert!(f.a.may_act_now(t(63), None).is_err());
+        let lower = ReconnectExchange {
+            home_term: 0,
+            ..proof(me(&f.b), 64)
+        };
+        let stale =
+            f.a.reconnect_and_replay(lower, vec![], t(64), None, false)
+                .unwrap();
+        assert_eq!(stale.reason, Some(ReconnectBlockReason::StaleExchange));
+        let reused = ReconnectExchange {
+            cut: id("other cut"),
+            ..e
+        };
+        let stale =
+            f.a.reconnect_and_replay(reused, vec![], t(65), None, false)
+                .unwrap();
+        assert_eq!(stale.reason, Some(ReconnectBlockReason::StaleExchange));
+    }
+
+    #[test]
+    fn only_an_authorized_gap_change_can_shorten_contact_and_conflicting_leases_hold_the_cut() {
+        use core_decls::setting::{SettingPlace, SlotValue, Value};
+        let mut f = fixture(true, Reach::Vault);
+        let place = SettingPlace::Machine(f.a.machine);
+        let slot = SlotValue {
+            key: keys::AWAY_GAP_MS,
+            place,
+            value: Value::Int(17),
+        };
+        let set = crate::core_body::part_a::setting::SET;
+        assert_eq!(f.a.recheck_authority(Moment(50)).away_gap_ms, 300_000);
+        let other = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), t(51))
+            .start(Start::OwnersKey)
+            .first_person("Other")
+            .open()
+            .unwrap();
+        assert!(matches!(
+            call(&mut f.a, Some(&other), set.clone(), &slot, 52),
+            CallAnswer::Refused { .. }
+        ));
+        assert_eq!(f.a.recheck_authority(Moment(53)).away_gap_ms, 300_000);
+        assert!(matches!(
+            call(&mut f.a, None, set.clone(), &slot, 54),
+            CallAnswer::Done { .. }
+        ));
+        assert_eq!(f.a.recheck_authority(Moment(55)).away_gap_ms, 17);
+        let e = proof(me(&f.b), 60);
+        compare(&mut f.a, e);
+        let stale =
+            f.a.reconnect_and_replay(e, vec![], t(77), None, false)
+                .unwrap();
+        assert_eq!(stale.reason, Some(ReconnectBlockReason::StaleExchange));
+        for (at, key) in [(80, keys::TRY_LEASE_MS), (81, core_run::KEY_LEASE_MS)] {
+            let slot = SlotValue {
+                key,
+                place,
+                value: Value::Int(60_000 + at as i64),
+            };
+            assert!(matches!(
+                call(&mut f.a, None, set.clone(), &slot, at),
+                CallAnswer::Done { .. }
+            ));
+        }
+        let e = proof(me(&f.b), 90);
+        compare(&mut f.a, e);
+        let held =
+            f.a.reconnect_and_replay(e, vec![], t(90), None, false)
+                .unwrap();
+        assert!(matches!(
+            held.reason,
+            Some(ReconnectBlockReason::UnreconciledDebt { .. })
+        ));
+        assert_eq!(held.phase, ReconnectPhase::Fenced);
+        let draft = super::tests::put_note(&mut f.a, &f.o, "local", "me", "draft", 91);
+        assert!(f.a.store.snapshot().get(&draft).is_some());
+    }
+}
+
 impl Gate {
     /// Takes in encoded units that arrived from another machine of the vault. A row that names large bytes this
     /// machine lacks waits ([`ReceiveReport::waiting`]): this entry has no way to ask for them.

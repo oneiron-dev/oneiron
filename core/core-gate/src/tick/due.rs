@@ -270,6 +270,9 @@ pub(super) fn run_due(gate: &mut Gate, pass: &mut Pass<'_>) {
     follow_switches(gate, pass, &jobs);
     let items = core_schedule::due(&gate.store.snapshot(), pass.now(), &this_copy(gate));
     say_no_home_in_force(gate, pass, &jobs);
+    if gate.may_act_now(pass.times, None).is_err() {
+        return;
+    }
     for item in &items {
         let Some(job) = jobs.get(&item.key.job).cloned() else { continue };
         // A firing before this one may have disarmed this row (a settled ask disarms its other waits).
@@ -475,6 +478,9 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     };
     drop(view);
     let at = TryRef { try_id: claim.try_id, fence };
+    if let Err(r) = gate.may_act_now(pass.times, Some(at)) {
+        return pass.refuse(r);
+    }
     // The firing, then commit D.
     // TRIAL[gate-g7-tick-18]: RN-6 wants the receipt of a try's end signed by the machine that ran it; the commit door's `Receipt` has no signature, so it is written unsigned.
     let (fired, asked) = fire(gate, pass, item, job, act, work);

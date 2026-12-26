@@ -116,11 +116,14 @@ pub fn take_again_unconfirmed(
 pub fn recover_after_restart(view: &dyn View, here: &Here, boot: Id) -> Vec<(TryId, Result<(Option<TryId>, Batch), Refusal>)> {
     of_an_earlier_boot(view, here, boot)
         .map(|tr| {
-            let answer = if tr.state == TryState::Claimed && !tr.started && !journal_says_started(view, tr.id) {
-                reclaim_unstarted(view, here, tr.id, boot)
-            } else {
-                Loaded::read(view, tr.id).and_then(|loaded| lapse(view, &loaded, here))
-            };
+            let answer = Loaded::read(view, tr.id).and_then(|loaded| {
+                crate::unknown::matching_try(&loaded.work.value, &tr)?;
+                if tr.state == TryState::Claimed && !tr.started && !journal_says_started(view, tr.id) {
+                    reclaim_unstarted(view, here, tr.id, boot)
+                } else {
+                    lapse(view, &loaded, here)
+                }
+            });
             (tr.id, answer)
         })
         .collect()
