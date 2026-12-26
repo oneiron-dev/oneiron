@@ -4,17 +4,24 @@
 //! ever taken, the record held never goes back, and never two machines that do home work.
 
 use super::home::{PURPOSE_ADOPTED, PURPOSE_CANCEL_TAKEN, PURPOSE_HANDOVER, PURPOSE_HANDOVER_SEALED, PURPOSE_OFFER_LEFT};
-use super::rows::{HandOverRecord, handover_draft, handovers};
-use super::{HomeState, home_work_allowed};
+use super::rows::{
+    HandOverRecord, HandOverTermEvidence, TABLE_BROUGHT_BACK, handover_draft, handover_key, handovers,
+};
+use super::tests::{OpenHere, SealFor};
+use super::{
+    CompareRecord, HandOverOnCompare, HomeState, KeyCustody, RestoreFacts, adopt, compare_with_home,
+    countersign_compare, hand_over_on_compare, home_work_allowed, keep_compare, offer_leaves,
+    pick_another, point_at_home,
+};
 use crate::MergeRule;
 use crate::tests::{Copy, Vault, mid, row_by};
 use crate::unit::{CarriedRow, Unit};
 use core_base::fingerprint::{Id, Purpose};
 use core_machine::{MachineClass, MachineId, MachinePart, MachineRecord, MachineStanding, Residence};
 use core_rows::scope::Moment;
-use core_rows::store::Row;
-use core_secret::{KeyHandle, Keystore};
-use std::collections::BTreeSet;
+use core_rows::store::{KindDecl, Row, RowKey, View};
+use core_secret::{FileKey, KeyHandle, Keystore};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// One hand-over from a to b, as each machine signs it on its way: the vault knows both keys and
 /// names a as the home.
@@ -157,4 +164,241 @@ fn in_every_order_of_arrival_a_hand_over_row_is_taken_only_as_its_next_proved_st
         }
         assert!(serving.len() <= 1, "never two homes that serve: {serving:?} after {:?}", decided.state);
     }
+}
+
+struct Homes {
+    vault: Vault,
+    keys: BTreeMap<MachineId, KeyHandle>,
+    ks: Keystore,
+    kinds: Vec<KindDecl>,
+}
+
+impl Homes {
+    fn new() -> (Self, [Copy; 4]) {
+        let names = ["a", "b", "c", "late"];
+        let mut vault = Vault::of(&names);
+        let mut ks = Keystore::in_memory();
+        let mut keys = BTreeMap::new();
+        let id = core_vault::VaultId::of(&[b"home"]);
+        let copies = names.map(|name| {
+            let mut copy = Copy::new(name, true, false);
+            let key = ks.generate();
+            let mut machine = vault.machines.record(&copy.me).unwrap().clone();
+            machine.key = ks.public(&key).unwrap();
+            vault.machines.admit(machine);
+            keys.insert(copy.me, key);
+            copy.write(1, core_vault::log::pin(&copy.view(), id).unwrap());
+            copy
+        });
+        vault.machines.set_home(copies[0].me);
+        let kinds = copies[0].kinds.iter().map(|d| d.what.clone()).collect();
+        (
+            Self {
+                vault,
+                keys,
+                ks,
+                kinds,
+            },
+            copies,
+        )
+    }
+
+    fn compare(&self, home: &Copy, copy: &mut Copy, at: u64) -> CompareRecord {
+        // The previous adoption's restore receipt travels and is part of the next compare.
+        for (key, row) in home.view().scan(&TABLE_BROUGHT_BACK, b"") {
+            let key = RowKey::new(TABLE_BROUGHT_BACK, key);
+            let unit = Unit::Row(CarriedRow::new(key, row, MergeRule::LaterStamp, Vec::new()));
+            copy.take(&self.vault, home.me, &unit).unwrap();
+        }
+        let point = point_at_home(&home.view(), &self.kinds, home.me, Moment(at));
+        let signed = compare_with_home(
+            &copy.view(),
+            &self.kinds,
+            &point,
+            copy.me,
+            &self.ks,
+            &self.keys[&copy.me],
+        )
+        .unwrap();
+        countersign_compare(
+            &point,
+            &signed,
+            &self.vault.machines,
+            &self.ks,
+            &self.keys[&home.me],
+        )
+        .unwrap()
+    }
+
+    fn hand_over(&mut self, from: &mut Copy, to: &mut Copy, at: u64) -> HandOverRecord {
+        let compare = self.compare(from, to, at);
+        let facts = HandOverOnCompare {
+            kinds: &self.kinds,
+            local: &[],
+            machines: &self.vault.machines,
+            me: from.me,
+            to: to.me,
+            compare: &compare,
+        };
+        let key = FileKey::generate();
+        let seal = SealFor(vec![(to.me, &key)]);
+        let old = &self.keys[&from.me];
+        let handed =
+            hand_over_on_compare(&from.view(), &facts, &seal, &self.ks, old, Moment(at)).unwrap();
+        from.write(at, handed.batch);
+        let (offer, left) = offer_leaves(&from.view(), &handed.record, &self.ks, old).unwrap();
+        from.write(at + 1, left);
+        let restore = RestoreFacts {
+            kinds: &self.kinds,
+            custody: &KeyCustody::default(),
+            now: Moment(at + 2),
+            by: crate::tests::id("owner"),
+            zones: &core_schedule::NO_ZONE,
+        };
+        let (adopted, restored) = adopt(
+            &to.view(),
+            &offer,
+            &handed.image,
+            &OpenHere(&key),
+            &restore,
+            &self.vault.machines,
+            to.me,
+            &self.ks,
+            &self.keys[&to.me],
+        )
+        .unwrap();
+        to.handle
+            .apply(restored.into_change(&to.stamp(at + 2)))
+            .unwrap();
+        self.vault.machines.set_home(to.me);
+        adopted
+    }
+
+    fn pick(&self, home: &Copy, to: &mut Copy, at: u64) -> HandOverRecord {
+        let compare = self.compare(home, to, at);
+        to.write(at, keep_compare(&compare));
+        let facts = HandOverOnCompare {
+            kinds: &self.kinds,
+            local: &[],
+            machines: &self.vault.machines,
+            me: to.me,
+            to: to.me,
+            compare: &compare,
+        };
+        let (picked, batch) = pick_another(
+            &to.view(),
+            &facts,
+            home.me,
+            Moment(at + 1),
+            &self.ks,
+            &self.keys[&to.me],
+        )
+        .unwrap();
+        to.write(at + 1, batch);
+        picked
+    }
+
+    fn deliver(&self, sender: &Copy, receiver: &mut Copy, record: &HandOverRecord) {
+        let key = handover_key(record.id);
+        let row = sender.view().get(&key).unwrap();
+        let unit = Unit::Row(CarriedRow::new(key, row, MergeRule::LaterStamp, Vec::new()));
+        receiver.take(&self.vault, sender.me, &unit).unwrap();
+        assert!(handovers(&receiver.view()).contains(record));
+    }
+}
+
+fn head(copy: &Copy) -> HandOverTermEvidence {
+    HandOverTermEvidence::current(&copy.view())
+        .unwrap()
+        .unwrap()
+}
+
+#[test]
+fn handover_a_to_b_then_back_to_a_and_to_c_via_production_arrival() {
+    let (mut h, [mut a, mut b, mut c, mut late]) = Homes::new();
+    let first = h.hand_over(&mut a, &mut b, 10);
+    h.deliver(&b, &mut a, &first);
+    h.deliver(&b, &mut c, &first);
+    for copy in [&a, &b, &c] {
+        assert_eq!((head(copy).term, head(copy).successor), (1, b.me));
+    }
+    let second = h.hand_over(&mut b, &mut a, 20);
+    h.deliver(&a, &mut b, &second);
+    h.deliver(&a, &mut c, &second);
+    for copy in [&a, &b, &c] {
+        assert_eq!((head(copy).term, head(copy).successor), (2, a.me));
+    }
+    let third = h.hand_over(&mut a, &mut c, 30);
+    h.deliver(&c, &mut a, &third);
+    h.deliver(&c, &mut b, &third);
+    h.deliver(&c, &mut late, &third);
+    h.deliver(&b, &mut late, &first);
+    for copy in [&a, &b, &c, &late] {
+        assert_eq!((head(copy).term, head(copy).successor), (3, c.me));
+        assert_eq!(
+            home_work_allowed(&copy.view(), &h.vault.machines, copy.me),
+            copy.me == c.me
+        );
+    }
+}
+
+#[test]
+fn pick_after_handover_advances_term_and_stops_returning_old_home_via_production_arrival() {
+    let (mut h, [mut a, mut b, mut c, _]) = Homes::new();
+    let first = h.hand_over(&mut a, &mut b, 10);
+    h.deliver(&b, &mut a, &first);
+    let picked = h.pick(&b, &mut a, 20);
+    let proof = picked.term_evidence.as_ref().unwrap();
+    assert_eq!((proof.previous_term, proof.term), (1, 2));
+
+    // C knows B by Machine's fold, but missed B's decision before the partition.
+    let rival = h.pick(&b, &mut c, 20);
+    assert_eq!(head(&c).term, 1);
+    h.vault.machines.set_home(c.me);
+    assert!(home_work_allowed(&c.view(), &h.vault.machines, c.me));
+    h.deliver(&b, &mut c, &first);
+    assert_eq!(Some(head(&c)), rival.term_evidence);
+    assert!(!home_work_allowed(&c.view(), &h.vault.machines, c.me));
+
+    h.vault.machines.set_home(a.me);
+    h.deliver(&a, &mut b, &picked);
+    assert_eq!(head(&b), *proof);
+    assert!(!home_work_allowed(&b.view(), &h.vault.machines, b.me));
+    assert!(home_work_allowed(&a.view(), &h.vault.machines, a.me));
+}
+
+#[test]
+fn a_copy_with_only_the_signed_history_uses_it_for_adoption_and_for_picking() {
+    let (mut h, [mut a, mut b, mut c, _]) = Homes::new();
+    // Model the on-disk state before arrival wrote a local term. Keep every signed row.
+    let old = |copy: &mut Copy| {
+        let drop_term = core_rows::store::Batch::new().delete(super::home::term_key());
+        copy.write(15, drop_term);
+    };
+    let first = h.hand_over(&mut a, &mut b, 10);
+    h.deliver(&b, &mut a, &first);
+    h.deliver(&b, &mut c, &first);
+    old(&mut a);
+    let second = h.hand_over(&mut b, &mut a, 20);
+    assert_eq!(head(&a).term, 2);
+    h.deliver(&a, &mut c, &second);
+    old(&mut c);
+    let picked = h.pick(&a, &mut c, 30);
+    assert_eq!(picked.term_evidence.unwrap().term, 3);
+}
+
+#[test]
+fn relink_cannot_install_a_hand_over_without_its_arrival_proof() {
+    let s = signed();
+    let mut a = Copy::new("a", true, false);
+    let Unit::Row(mut bad) = arrives("b", 10, &s.adopted) else {
+        unreachable!()
+    };
+    bad.digest = s.adopted.id;
+    a.take(&s.v, mid("b"), &Unit::Row(bad)).unwrap();
+    let (key, _) = crate::tests::set_aside_rows(&a.view()).remove(0);
+    assert_eq!(
+        crate::relink(&a.view(), &key).unwrap_err().word,
+        crate::words::LOCAL_AUTHORITY
+    );
 }

@@ -316,6 +316,9 @@ impl Gate {
                 }
             }
         }
+        if head.is_some_and(|h| Some(h.successor) != self.home_authority.home) {
+            return Some(Handover);
+        }
         None
     }
 
@@ -2570,6 +2573,114 @@ mod tests {
             set(&mut g, &bad, true, 1_300),
             CallAnswer::Refused { .. }
         ));
+    }
+
+    #[test]
+    fn gate_home_change_accepts_arrived_term_after_production_receive() {
+        use core_gate_read::overlay::Overlay;
+        use core_grant::rows::{part_from_rows, rewrite_rows};
+        use core_replica::copies::rows::{HandOverTermEvidence, TABLE_HOME_HANDOVER};
+        use core_replica::copies::{
+            HandOverOnCompare, compare_with_home, keep_compare, pick_another,
+        };
+        use core_replica::{CarriedRow, MergeRule};
+        use core_rows::store::RowKey;
+
+        let mut g = open();
+        let peer = open();
+        let (a, b) = (MachineId(g.machine), MachineId(peer.machine));
+        let mut machine = peer.folded.machine.record(&b).unwrap().clone();
+        machine.residence = core_machine::Residence(core_machine::ResidenceLevel::FullCopy as u8);
+        g.folded.machine.admit(machine);
+        g.folded.machine.set_home(a);
+        let view = g.store.snapshot();
+        // Both machines keep the same signed compare. Use that snapshot as B's last
+        // full copy, before either decision was made.
+        let kinds: Vec<_> = g.tables.kinds.iter().map(|d| d.what.clone()).collect();
+        let key = peer.own_machine_key().unwrap();
+        let point = g.home_point(times(1_010));
+        let signed = compare_with_home(&view, &kinds, &point, b, &peer.keystore, &key).unwrap();
+        let compare = g.countersign_compare(&point, &signed).unwrap();
+        let plan = crate::open::plan_of(
+            CallId(compare.id()),
+            Name::new("test.keep_compare"),
+            Holder::machine(a.0),
+            Origin::Host,
+            ReceiptEnd::Applied,
+            keep_compare(&compare),
+        );
+        commit::commit_at(&mut g, plan, times(1_015)).unwrap();
+        let copy = g.store.snapshot();
+        let mut grants = Overlay::new(&copy);
+        grants.take_in(rewrite_rows(
+            &copy,
+            &peer.folded.grant,
+            &core_vault::log::log_place(),
+        ));
+        g.folded.grant = part_from_rows(&grants).0.into();
+        let machines = g.folded.machine.clone();
+        let facts = HandOverOnCompare {
+            kinds: &kinds,
+            local: &[],
+            machines: &machines,
+            me: b,
+            to: b,
+            compare: &compare,
+        };
+        let decision = |at| {
+            let (record, batch) =
+                pick_another(&copy, &facts, a, Moment(at), &peer.keystore, &key).unwrap();
+            // Only the signed record travels, never B's local term row.
+            let mut picked = Overlay::new(&copy);
+            picked.take_in(batch);
+            let key = RowKey::by_id(TABLE_HOME_HANDOVER, record.id);
+            let row = picked.get(&key).unwrap();
+            core_replica::encode(&core_replica::Unit::Row(CarriedRow::new(
+                key,
+                row,
+                MergeRule::LaterStamp,
+                Vec::new(),
+            )))
+        };
+        g.folded.machine.set_home(b);
+        let report = g.receive(b, vec![decision(1_020)], times(1_030));
+        assert_eq!(report.taken, 1, "{:?}", report.refused);
+        let head = HandOverTermEvidence::current(&g.store.snapshot()).unwrap();
+        assert_eq!(head.map(|p| (p.term, p.successor)), Some((1, b)));
+        let snapshot = AuthoritySnapshot {
+            home_term: 1,
+            contact_generation: 1,
+            state: HomeLinkState::Linked,
+            executor_epoch: 2,
+            account_epoch: 3,
+            expires_at: None,
+        };
+        g.folded.machine.set_home(a);
+        g.set_authority_snapshot(snapshot);
+        assert_eq!(
+            g.home_change(snapshot),
+            Some(AuthorityInvalidation::Handover)
+        );
+        g.folded.machine.set_home(b);
+        let snapshot = AuthoritySnapshot {
+            contact_generation: 2,
+            ..snapshot
+        };
+        assert!(g.authenticated_home_contact(b, snapshot, Moment(1_040)));
+        assert_eq!(g.home_change(snapshot), None);
+        assert_eq!(
+            g.home_change(AuthoritySnapshot {
+                home_term: 0,
+                ..snapshot
+            }),
+            Some(AuthorityInvalidation::Handover)
+        );
+        let report = g.receive(b, vec![decision(1_025)], times(1_050));
+        assert_eq!(report.taken, 1, "{:?}", report.refused);
+        assert_eq!(
+            g.home_change(snapshot),
+            Some(AuthorityInvalidation::ConflictingProof)
+        );
     }
 
     #[test]

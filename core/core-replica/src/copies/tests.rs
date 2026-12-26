@@ -570,7 +570,7 @@ fn two_machines() -> Two {
 
 /// A stand-in of Secret's seal for a machine's key and of its open with that machine's keystore.
 // TRIAL[join-secret-seal]: Secret's key-agreement suite replaces this stand-in.
-struct SealFor<'a>(Vec<(MachineId, &'a FileKey)>);
+pub(super) struct SealFor<'a>(pub(super) Vec<(MachineId, &'a FileKey)>);
 impl SealForMachine for SealFor<'_> {
     fn seal_for(&self, to: MachineId, binding: &[u8], plain: &[u8]) -> Result<Vec<u8>, core_base::register::Refusal> {
         let key = self.0.iter().find(|(m, _)| *m == to).map(|(_, k)| *k);
@@ -586,7 +586,7 @@ impl SealForOwner for SealForTheOwner<'_> {
         Ok(self.0.seal_for(core_secret::SealPurpose::Image, binding, plain))
     }
 }
-struct OpenHere<'a>(&'a FileKey);
+pub(super) struct OpenHere<'a>(pub(super) &'a FileKey);
 impl OpenSealedHere for OpenHere<'_> {
     fn open_sealed(&self, binding: &[u8], sealed: &[u8]) -> Option<Vec<u8>> {
         self.0.open_for(core_secret::SealPurpose::Image, binding, sealed)

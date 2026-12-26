@@ -472,9 +472,10 @@ fn take_row(
             "versions_seen and version_beside arrive beside their row (or delete mark), never as a unit's own row",
         );
     }
-    if let Err(r) = may_land(view, &c.key, Some(&c.row), h) {
-        return refuse(r.word, r.why);
-    }
+    let local = match may_land(view, &c.key, Some(&c.row), h) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(r.word, r.why),
+    };
     let kind = h.kinds.get(&c.row.kind);
     if let Some(k) = kind
         && k.table != c.key.table
@@ -498,7 +499,13 @@ fn take_row(
     if let Err((word, why)) = crate::holding::follows_written_by_its_machine(&c.key, &c.row) {
         return refuse(word, why);
     }
-    let rule = rule_for(kind, &c.key.table, c.merge);
+    // A peer cannot choose a different merge path for a hand-over, even before the
+    // kind table arrives. Its signed steps decide progress, never a beside version.
+    let rule = if c.key.table == crate::copies::rows::TABLE_HOME_HANDOVER {
+        MergeRule::LaterStamp
+    } else {
+        rule_for(kind, &c.key.table, c.merge)
+    };
     if rule == MergeRule::BothStand {
         // Erase still outranks forever; a delete mark enters the observed-remove BothStand join
         // so an unseen edit stands beside the delete and a settle can bring the row back.
@@ -549,7 +556,7 @@ fn take_row(
             return Err(r);
         }
     }
-    let mut taken = Taken::unchanged();
+    let mut taken = Taken { batch: local, ..Taken::unchanged() };
     let mut landed = false;
     let mut standing = Stands::Arriving;
     let held = view.get(&c.key);
@@ -655,17 +662,29 @@ fn with_vector_node(mut taken: Taken, key: &RowKey, held: Option<&Row>, landed: 
 /// that arrives is neither installed nor merged, and no peer's mark removes one; a record of a
 /// hand-over lands only as a later state of the one held, each step proved by its signed word
 /// ([`crate::copies::arriving_handover_holds`]), and no peer's mark removes one either.
-fn may_land(view: &dyn View, key: &RowKey, row: Option<&Row>, h: &Handed<'_>) -> Result<(), Refusal> {
+/// Returns the local writes that must commit alongside the carried row.
+fn may_land(
+    view: &dyn View,
+    key: &RowKey,
+    row: Option<&Row>,
+    h: &Handed<'_>,
+) -> Result<Batch, Refusal> {
     if roster_made_here(&key.table) {
         return Err(Refusal::new(words::LOCAL_AUTHORITY, "a roster is made here from counted acts, never taken from a row that arrives"));
     }
     if key.table == crate::copies::rows::TABLE_HOME_HANDOVER {
-        return match row {
-            Some(r) => crate::copies::arriving_handover_holds(key, r, view.get(key).as_ref(), h.machines),
-            None => Err(Refusal::new(words::LOCAL_AUTHORITY, "a record of a hand-over is never removed by a peer's mark")),
-        };
+        let row = row.ok_or_else(|| {
+            Refusal::new(words::LOCAL_AUTHORITY, "a hand-over is never removed by a peer's mark")
+        })?;
+        if row.kind != crate::copies::rows::KIND_HOME_HANDOVER {
+            return Err(Refusal::new(words::WRONG_TABLE, "not a hand-over record"));
+        }
+        let record = crate::copies::arriving_handover_holds(
+            key, row, view.get(key).as_ref(), h.machines,
+        )?;
+        return record.arrival_term(view, h.machines, h.at);
     }
-    Ok(())
+    Ok(Batch::new())
 }
 
 /// A table of rosters (a room's, a private thread's): each machine makes its rows from counted acts,
@@ -1403,9 +1422,10 @@ fn take_catalogue(view: &dyn View, c: &CatalogueUnit, h: &Handed<'_>) -> Result<
             "the sending machine holds no standing Grant to carry rows",
         );
     }
-    if let Err(r) = may_land(view, &c.key, Some(&c.row), h) {
-        return refuse(r.word, r.why);
-    }
+    let local = match may_land(view, &c.key, Some(&c.row), h) {
+        Ok(batch) => batch,
+        Err(r) => return refuse(r.word, r.why),
+    };
     // A catalogue unit is asked no Grant, no cut and no rule of a row: it lands only in the
     // catalogue's own table. At any other key it would land a row of that table by the later stamp
     // (a lineage over the one sealed here, a Grant, a Setting, a secret's custody).
@@ -1416,7 +1436,7 @@ fn take_catalogue(view: &dyn View, c: &CatalogueUnit, h: &Handed<'_>) -> Result<
         ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, AS::Refused)?;
         return Err(r);
     }
-    let mut taken = Taken::unchanged();
+    let mut taken = Taken { batch: local, ..Taken::unchanged() };
     match view.get(&c.key) {
         None => {
             taken.batch = taken.batch.expect(c.key.clone(), Expected::Absent);
@@ -1455,6 +1475,13 @@ fn read_set_aside(view: &dyn View, key: &RowKey) -> Result<(Row, SetAsideBody), 
 /// brought back by a re-link either (RP-3 by every way in): the set-aside row stays for a drop.
 pub fn relink(view: &dyn View, set_aside_key: &RowKey) -> Result<Taken, Refusal> {
     let (row, body) = read_set_aside(view, set_aside_key)?;
+    // A relink has no Machine proof. A set-aside offer or decision must come back
+    // through receive; it cannot replace a signed step or a local term directly.
+    if body.key.table == crate::copies::rows::TABLE_HOME_HANDOVER
+        || body.key.table == crate::copies::rows::TABLE_COMPARE_WITH_HOME
+    {
+        return Err(Refusal::new(words::LOCAL_AUTHORITY, "a Home proof cannot be relinked"));
+    }
     keeps_out(view, &body.key, &body.row.stamp)?;
     ARRIVAL_LIFE.go(AS::SetAside, AM::Relink, AS::Applied)?;
     let mut batch = Batch::new().expect(set_aside_key.clone(), Expected::Version(row.version())).delete(set_aside_key.clone());

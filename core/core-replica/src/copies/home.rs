@@ -427,7 +427,7 @@ fn handover_id(from: MachineId, to: MachineId, now: Moment) -> Id {
 
 // Like the last compare, the decision is local. A peer can send a signed record, never
 // install our decision by copying a row. This short key is disjoint from pairs of ids.
-fn term_key() -> RowKey {
+pub(super) fn term_key() -> RowKey {
     RowKey::new(TABLE_COMPARE_WITH_HOME, b"home-term")
 }
 
@@ -448,6 +448,35 @@ impl HandOverTermEvidence {
             return Err(term_error());
         }
         Ok(Some(head))
+    }
+
+    // Older copies could keep a decision without writing the local term. Recover only a
+    // unique, proved successor, never a sealed offer, a cancel or a quarantined fork.
+    fn predecessor(
+        view: &dyn View,
+        machines: &MachinePart,
+        at: Moment,
+    ) -> Result<Option<Self>, Refusal> {
+        let head = Self::current(view)?;
+        let records = handovers(view);
+        let Some((record, proof)) = records
+            .iter()
+            .filter_map(|r| r.decided_term().map(|p| (r, p)))
+            .filter(|(_, p)| head.as_ref().is_none_or(|h| p.term > h.term))
+            .max_by_key(|(_, p)| p.term)
+        else {
+            return Ok(head);
+        };
+        if records.iter().any(|r| {
+            r.decided_term().is_some_and(|p| p.term == proof.term && p != proof)
+        }) {
+            return Err(term_error());
+        }
+        proved_steps(machines, record)?;
+        match record.advance_decision(view, machines, at)? {
+            (HandOverAdoption::Adopted { .. }, _) => Ok(Some(proof.clone())),
+            _ => Err(term_error()),
+        }
     }
 
     fn statement(&self, from: MachineId) -> Vec<u8> {
@@ -527,6 +556,7 @@ fn record_id(
 #[allow(clippy::too_many_arguments)]
 fn sign_term(
     view: &dyn View,
+    machines: &MachinePart,
     from: MachineId,
     to: MachineId,
     writer: MachineId,
@@ -536,7 +566,7 @@ fn sign_term(
     keystore: &Keystore,
     key: &KeyHandle,
 ) -> Result<Option<HandOverTermEvidence>, Refusal> {
-    let head = HandOverTermEvidence::current(view)?;
+    let head = HandOverTermEvidence::predecessor(view, machines, now)?;
     // No vault identity before rooting or pairing: there is no vault to sign for.
     let Some(identity) = core_vault::log::identity(view) else {
         return Ok(None);
@@ -584,24 +614,9 @@ impl HandOverRecord {
         at: Moment,
     ) -> Result<(HandOverAdoption, Batch), Refusal> {
         proved_steps(machines, self)?;
-        if !matches!(
-            self.state,
-            HomeState::HomeIsB | HomeState::HomeIsBAndAByItsOwnCopy
-        ) {
-            return Err(term_error());
-        }
-        let (decision, mut batch) = self.advance(view, at)?;
+        let (decision, mut batch) = self.advance_decision(view, machines, at)?;
         if decision == HandOverAdoption::ReplayRejected {
             return Ok((decision, batch));
-        }
-        if matches!(decision, HandOverAdoption::Adopted { .. }) {
-            let pick = self.state == HomeState::HomeIsBAndAByItsOwnCopy;
-            if !machines.is_in(&self.to)
-                || (pick && machines.home() != Some(self.to))
-                || (!pick && ![Some(self.from), Some(self.to)].contains(&machines.home()))
-            {
-                return Err(term_error());
-            }
         }
         match held(view, self.id).transpose()? {
             Some(here) if here == *self => {}
@@ -613,7 +628,54 @@ impl HandOverRecord {
         Ok((decision, batch))
     }
 
-    fn advance(&self, view: &dyn View, at: Moment) -> Result<(HandOverAdoption, Batch), Refusal> {
+    fn decided_term(&self) -> Option<&HandOverTermEvidence> {
+        match self.state {
+            HomeState::HomeIsB | HomeState::HomeIsBAndAByItsOwnCopy => self.term_evidence.as_ref(),
+            _ => None,
+        }
+    }
+
+    // The receive carries the signed record under its original stamp, even on conflict.
+    // Only the local term goes in its batch, never a second put of that record.
+    pub(crate) fn arrival_term(
+        &self,
+        view: &dyn View,
+        machines: &MachinePart,
+        at: Moment,
+    ) -> Result<Batch, Refusal> {
+        if self.decided_term().is_none() {
+            return Ok(Batch::new());
+        }
+        self.advance_decision(view, machines, at).map(|(_, batch)| batch)
+    }
+
+    fn advance_decision(
+        &self,
+        view: &dyn View,
+        machines: &MachinePart,
+        at: Moment,
+    ) -> Result<(HandOverAdoption, Batch), Refusal> {
+        self.decided_term().ok_or_else(term_error)?;
+        let head = HandOverTermEvidence::current(view)?;
+        let result = self.advance(view, at, head.as_ref())?;
+        if matches!(result.0, HandOverAdoption::Adopted { .. }) {
+            let pick = self.state == HomeState::HomeIsBAndAByItsOwnCopy;
+            if !machines.is_in(&self.to)
+                || (pick && machines.home() != Some(self.to))
+                || (!pick && ![Some(self.from), Some(self.to)].contains(&machines.effective_home()))
+            {
+                return Err(term_error());
+            }
+        }
+        Ok(result)
+    }
+
+    fn advance(
+        &self,
+        view: &dyn View,
+        at: Moment,
+        head: Option<&HandOverTermEvidence>,
+    ) -> Result<(HandOverAdoption, Batch), Refusal> {
         let proof = self.term_evidence.as_ref().ok_or_else(term_error)?;
         if core_vault::log::identity(view).map(|i| i.vault) != Some(proof.vault)
             || self.from == self.to
@@ -623,12 +685,16 @@ impl HandOverRecord {
         {
             return Err(term_error());
         }
-        let head = HandOverTermEvidence::current(view)?;
-        if head.as_ref() == Some(proof) {
+        if head == Some(proof) {
             return Ok((HandOverAdoption::ReplayRejected, Batch::new()));
         }
-        let current_term = head.as_ref().map_or(0, |h| h.term);
-        if proof.previous_term != current_term || head.is_some_and(|h| h.successor != self.from) {
+        // A proved decision can catch up across missed terms. An offer still needs the
+        // exact predecessor, and a known predecessor must name the outgoing Home.
+        let current_term = head.map_or(0, |h| h.term);
+        if proof.previous_term < current_term
+            || (proof.previous_term > current_term && self.decided_term().is_none())
+            || (proof.previous_term == current_term && head.is_some_and(|h| h.successor != self.from))
+        {
             let conflict = HandOverAdoption::QuarantinedConflict {
                 competing: proof.successor,
                 term: proof.term,
@@ -645,11 +711,17 @@ impl HandOverRecord {
         Ok((HandOverAdoption::Adopted { term: proof.term }, batch))
     }
 
-    fn require_advance(&self, view: &dyn View, at: Moment) -> Result<Batch, Refusal> {
-        if self.term_evidence.is_none() && HandOverTermEvidence::current(view)?.is_none() {
+    fn require_advance(
+        &self,
+        view: &dyn View,
+        machines: &MachinePart,
+        at: Moment,
+    ) -> Result<Batch, Refusal> {
+        let head = HandOverTermEvidence::predecessor(view, machines, at)?;
+        if self.term_evidence.is_none() && head.is_none() {
             return Ok(Batch::new());
         }
-        match self.advance(view, at)? {
+        match self.advance(view, at, head.as_ref())? {
             (HandOverAdoption::Adopted { .. }, batch) => Ok(batch),
             _ => Err(term_error()),
         }
@@ -686,6 +758,7 @@ pub fn hand_over_on_compare(
     let cut = facts.compare.id();
     let proof = sign_term(
         view,
+        facts.machines,
         facts.me,
         facts.to,
         facts.me,
@@ -786,6 +859,7 @@ pub fn hand_over(
     let cut = facts.mark.id();
     let proof = sign_term(
         view,
+        facts.machines,
         facts.me,
         facts.to,
         facts.me,
@@ -881,7 +955,7 @@ pub fn adopt(
         return Err(refuse(words::HANDOVER_STATE, "the image is not the one the old home sealed for this hand-over"));
     }
     check_term(record, machines)?;
-    let advance = record.require_advance(view, facts.now)?;
+    let advance = record.require_advance(view, machines, facts.now)?;
     let opened = open_image_here(image, opener, &image_binding(record.id))?;
     let mut restored = restore_opened(view, image, opened, facts, crate::reach::DELETED_SINCE_THE_COPY)?;
     let adopted = keystore
@@ -1025,7 +1099,12 @@ fn same_hand_over(a: &HandOverRecord, b: &HandOverRecord) -> bool {
 /// Several steps at once are taken (a peer sends the row as it stands, not each version it had),
 /// but only when each of them is proved.
 /// `held` is the row this store holds under `key`, read by the receive: the judgement takes values.
-pub(crate) fn arriving_handover_holds(key: &RowKey, row: &Row, held: Option<&Row>, machines: &MachinePart) -> Result<(), Refusal> {
+pub(crate) fn arriving_handover_holds(
+    key: &RowKey,
+    row: &Row,
+    held: Option<&Row>,
+    machines: &MachinePart,
+) -> Result<HandOverRecord, Refusal> {
     let unread = || refuse(words::HANDOVER_STATE, "a record of a hand-over that arrives does not read");
     let arriving = row.read_in_form::<HandOverRecord>().map_err(|_| unread())?;
     if arriving.state == HomeState::HomeIsBAndAByItsOwnCopy && machines.home() != Some(arriving.to)
@@ -1041,22 +1120,24 @@ pub(crate) fn arriving_handover_holds(key: &RowKey, row: &Row, held: Option<&Row
     let here = held
         .map(|r| r.read_in_form::<HandOverRecord>().map_err(|_| refuse(words::HANDOVER_STATE, "this copy's record of the hand-over does not read")))
         .transpose()?;
-    let Some(here) = here else {
-        return proved_steps(machines, &arriving).map(|_| ());
-    };
-    if here == arriving {
-        return Ok(());
+    if let Some(here) = here {
+        if !same_hand_over(&here, &arriving) {
+            return Err(refuse(
+                words::HANDOVER_STATE,
+                "a record of a hand-over arrives that names another offer than the one held",
+            ));
+        }
+        // The life table never changes a decision into another or drops a word at the same step.
+        if here != arriving && progress(&arriving) == progress(&here) {
+            return Err(refuse(
+                words::HANDOVER_STATE,
+                "a record of a hand-over arrives at the step held here but differs from it",
+            ));
+        }
     }
-    if !same_hand_over(&here, &arriving) {
-        return Err(refuse(words::HANDOVER_STATE, "a record of a hand-over arrives that names another offer than the one held"));
-    }
-    // Two records of the same step that differ (a decision turned into the other, a word dropped):
-    // no step of the life table makes one from the other. A record that has gone less far is kept
-    // out by [`handover_that_stands`]; it too must prove its steps.
-    if progress(&arriving) == progress(&here) {
-        return Err(refuse(words::HANDOVER_STATE, "a record of a hand-over arrives at the step held here but differs from it"));
-    }
-    proved_steps(machines, &arriving).map(|_| ())
+    // Even an exact repeat can repair a missing local term, so verify its words too.
+    proved_steps(machines, &arriving)?;
+    Ok(arriving)
 }
 
 /// Which of two rows of one hand-over stands when they meet in the receive: the record that has
@@ -1125,8 +1206,18 @@ fn pick_until(
     }
     judge_compare(view, facts.machines, facts.compare)?;
     HOME_LIFE.go(HomeState::HomeIsAAndACannotBeReached, HomeMove::PickAnother, HomeState::HomeIsBAndAByItsOwnCopy)?;
-    let term_evidence = sign_term(view, unreachable, facts.to, facts.to, facts.compare.id(),
-        now, until, keystore, key)?;
+    let term_evidence = sign_term(
+        view,
+        facts.machines,
+        unreachable,
+        facts.to,
+        facts.to,
+        facts.compare.id(),
+        now,
+        until,
+        keystore,
+        key,
+    )?;
     let record = HandOverRecord {
         id: record_id(unreachable, facts.to, now, term_evidence.as_ref()),
         from: unreachable,
@@ -1148,15 +1239,15 @@ fn pick_until(
         .ok_or_else(|| refuse(words::SIGNER_KEY_NOT_HERE, "the picked machine's key is not here"))?;
     let record = HandOverRecord { picked_by_to: Some(picked), ..record };
     let draft = handover_draft(&record);
-    let batch = record.require_advance(view, now)?;
+    let batch = record.require_advance(view, facts.machines, now)?;
     Ok((
         record,
         batch.expect(draft.key.clone(), Expected::Absent).put(draft),
     ))
 }
 
-/// RP-9: a versioned Home serves only on its locally adopted term. A newer arrival is
-/// evidence to recheck, not a grant. Lower and competing cuts never move the head.
+/// RP-9: a versioned Home serves only on its locally adopted term. A competing proof
+/// or a newer offer or decision stops work even when it cannot move the local head.
 /// Only a history with no terms uses the legacy hand-over rule.
 pub fn home_work_allowed(view: &dyn View, machines: &MachinePart, me: MachineId) -> bool {
     let is_home = machines.home() == Some(me);
@@ -1172,7 +1263,7 @@ pub fn home_work_allowed(view: &dyn View, machines: &MachinePart, me: MachineId)
             r.state != HomeState::HomeIsA
                 && r.term_evidence
                     .as_ref()
-                    .is_some_and(|p| p.vault == head.vault && p.term > head.term)
+                    .is_some_and(|p| p.term >= head.term && p != &head)
         });
     }
     if records
