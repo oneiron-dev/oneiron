@@ -41,6 +41,8 @@ const LINKS: &str = "links";
 /// Of a vector read: width of the prefix and the number to rescore in full.
 const FAST_DIMS: &str = "fast_dims";
 const SHORTLIST_K: &str = "shortlist_k";
+/// The active ProbeBindingKey's fingerprint, if the caller knows it.
+const BINDING: &str = "binding";
 /// Of the read by time: `first`, the earliest rows of its window in place of the nearest.
 const TAKE: &str = "take";
 const FIRST: &str = "first";
@@ -95,6 +97,17 @@ impl Own {
     }
 }
 
+fn binding_id(value: &str) -> Option<Id> {
+    Id::from_stored(&core_pack_api::base::hex::decode_vec(value)?)
+}
+
+pub(super) fn active_binding(leg: &Leg) -> Option<Id> {
+    if leg.read != arms::VECTOR {
+        return None;
+    }
+    binding_id(leg.with.get(BINDING)?)
+}
+
 /// Whether what a leg says in words only its read understands is understood, where the read is this body's own. What it
 /// says to another pack's is that pack's to judge.
 pub(super) fn own_words_hold(leg: &Leg) -> Result<(), String> {
@@ -103,6 +116,7 @@ pub(super) fn own_words_hold(leg: &Leg) -> Result<(), String> {
     };
     for (word, value) in &leg.with {
         let (holds, what) = match (own, word.as_str()) {
+            (Own::Vector, BINDING) => (binding_id(value).is_some(), "a binding fingerprint in hex"),
             (Own::Vector, FAST_DIMS | SHORTLIST_K) => {
                 (value.parse::<usize>().is_ok(), "a whole number")
             }

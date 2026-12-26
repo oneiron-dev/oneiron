@@ -4,7 +4,7 @@
 //! Whether a reply abstains before hydration (old RET-01): the question is malformed text, or every vector
 //! score lies under its own space's and kind's floor with no word hit, or a space's list is uniformly
 //! mediocre. The check reads each index read's raw score, never the blend: a cosine means something in its
-//! own space only, so floors are kept for each space and kind. A space nobody set a pair for has no floors:
+//! own space only. A space with neither a calibration nor an applicable Setting has no floors:
 //! no score there withholds anything.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -15,7 +15,7 @@ const SCORE_GAP_EPSILON: f32 = f32::EPSILON;
 
 /// The two floors of one space and kind: under `floor`, with no word hit, a score is no evidence; at or
 /// above `strong` a score passes its space whatever the gap.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct EvidenceFloors {
     pub floor: f32,
     pub strong: f32,
@@ -64,6 +64,25 @@ pub struct NoMatchFloors {
 }
 
 impl NoMatchFloors {
+    /// Fill only a missing space entry for this search. Both the gap test and the
+    /// per-row cut then see kind > space > calibration > default > no floor.
+    pub(crate) fn with_probe(
+        &self,
+        space: &str,
+        probe: impl FnOnce() -> Option<EvidenceFloors>,
+    ) -> std::borrow::Cow<'_, Self> {
+        use std::borrow::Cow;
+        if space.is_empty() || self.by_space.contains_key(space) {
+            return Cow::Borrowed(self);
+        }
+        let Some(pair) = probe() else {
+            return Cow::Borrowed(self);
+        };
+        let mut floors = self.clone();
+        floors.by_space.insert(space.to_owned(), pair);
+        Cow::Owned(floors)
+    }
+
     /// The floors a score in `space` for a row of `kind` is judged by. `None`: nobody measured what a score is
     /// worth there, and it is judged by none.
     pub fn resolve(&self, space: &str, kind: Option<&str>) -> Option<EvidenceFloors> {

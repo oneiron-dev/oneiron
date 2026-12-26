@@ -5,6 +5,7 @@
 //! one that was cut; `writers` an ask for the rows of one class of writers; `vectors` the vectors the vault keeps, beside
 //! the rows served; `set_up` the calls every door makes.
 
+mod calibration;
 mod gate;
 mod inside;
 mod owed;

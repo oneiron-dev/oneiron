@@ -5,8 +5,8 @@ use crate::effort_plan::{DEFAULT_HALF_LIFE_DAYS, Effort, HALF_LIFE_DAYS_BY_KIND}
 use crate::forms::names as form;
 use crate::reply_presentation::READER_TOKEN_BUDGET;
 use crate::{
-    EFFECT_PLAN_ROWS, EFFECT_QUESTION_ROWS, EFFECT_RUN_ROWS, HOOK_KEEP_RUN, PACK, arms, experiment,
-    keys, kinds, verbs, words,
+    EFFECT_FLOOR_PROBE_ROWS, EFFECT_PLAN_ROWS, EFFECT_QUESTION_ROWS, EFFECT_RUN_ROWS, HOOK_KEEP_RUN,
+    PACK, arms, experiment, keys, kinds, verbs, words,
 };
 use core_pack_api::decls::checkin::classes::{REVERSIBLE_WORK, STANDING_GRANT_WORK};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
@@ -76,8 +76,9 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::PLAN_INDEX, kinds::TABLE_PLAN_INDEX, Shape::Table),
         question_kind(kinds::QUESTION),
         question_kind(kinds::QUESTION_ANSWER),
+        KindDecl::new(kinds::FLOOR_PROBE, kinds::TABLE_FLOOR_PROBE, Shape::Table),
     ];
-    d.effects = [EFFECT_RUN_ROWS, EFFECT_PLAN_ROWS, EFFECT_QUESTION_ROWS]
+    d.effects = [EFFECT_RUN_ROWS, EFFECT_PLAN_ROWS, EFFECT_QUESTION_ROWS, EFFECT_FLOOR_PROBE_ROWS]
         .map(|name| EffectDecl { name, guarded: false })
         .to_vec();
     d.work = vec![WorkDecl { may_be_taken_again: true, ..WorkDecl::new(verbs::RUN_RECORD) }];
@@ -110,11 +111,15 @@ pub fn declaration() -> Declaration {
             .to_vec(),
         receipt_words: words::RECEIPT.to_vec(),
         error_words: words::ERRORS.to_vec(),
-        // Whoever may ask may keep a plan to ask by, and a question to judge plans by.
+        // Whoever may ask may keep a plan, a question and the calibration of a vector space.
         role_presets: [MEMBER, STEWARD]
             .map(|role| RolePreset {
                 role,
-                powers: [reads(), vec![verbs::PLAN_SAVE, verbs::QUESTION_PUT]].concat(),
+                powers: [
+                    reads(),
+                    vec![verbs::PLAN_SAVE, verbs::QUESTION_PUT, verbs::FLOOR_CALIBRATE],
+                ]
+                .concat(),
             })
             .to_vec(),
     };
@@ -185,6 +190,18 @@ fn declared_verbs() -> Vec<VerbDecl> {
         place: PlaceFrom::Input,
         ..question
     };
+    let calibrate = VerbDecl::write(
+        verbs::FLOOR_CALIBRATE,
+        form::FLOOR_CALIBRATE_ARGS,
+        form::FLOOR_PROBE_ROW,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[EFFECT_FLOOR_PROBE_ROWS],
+    );
+    let calibrate = VerbDecl {
+        place: PlaceFrom::Input,
+        ..calibrate
+    };
     let target = |verb: VerbDecl, operation| verb.filling(experiment::TARGET, operation);
     let make = VerbDecl::read(verbs::PLAN_MAKE, experiment::MAKE_REQUEST, experiment::MADE);
     let run = of_questions(verbs::PLAN_RUN, experiment::RUN_REQUEST, experiment::RAN);
@@ -201,7 +218,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
     searches
         .into_iter()
         .chain(arms)
-        .chain([record, save, plans, question])
+        .chain([record, save, plans, question, calibrate])
         .chain(entries)
         .collect()
 }

@@ -68,6 +68,8 @@ pub(super) struct List {
     pub(super) name: String,
     /// `None`: a whole ranked search, or another pack's read.
     pub(super) read: Option<Read>,
+    /// The active binding fingerprint supplied by a vector leg, if any.
+    pub(super) binding: Option<Id>,
     /// What its scores count for in the blend: 1, but where the leg says otherwise.
     pub(super) weight: f64,
     /// Its leg names turns and not messages: a message counts for it as its turn or not at all.
@@ -84,6 +86,21 @@ impl List {
 
 /// The place, among the lists of a run, of the rows nearest now: no leg found them, so it is no list of the blend.
 pub(super) const NOW: usize = usize::MAX;
+
+impl Ask<'_> {
+    /// An embedder may name the space only when the vector leg runs. Look up that
+    /// space, not just the one (if any) the caller handed in with the question.
+    pub(super) fn calibrated_floors(
+        &self,
+        space: &str,
+        lists: &[List],
+    ) -> Option<crate::evidence_floors::EvidenceFloors> {
+        let probe = super::calibrate::stored(self.view, space)?;
+        let mut active = lists.iter().filter_map(|list| list.binding);
+        let measured = LazyCell::new(|| probe.binding.fingerprint());
+        active.all(|id| id == *measured).then_some(probe.floors)
+    }
+}
 
 /// One row of the set, with what each leg that found it gave it.
 pub(super) struct Candidate {

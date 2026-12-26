@@ -493,6 +493,7 @@ fn keeps_no_plan(d: &mut Declaration) {
         verbs::PLAN_SAVE,
         verbs::PLAN_GET,
         verbs::QUESTION_PUT,
+        verbs::FLOOR_CALIBRATE,
         verbs::PLAN_MAKE,
         verbs::PLAN_RUN,
         verbs::PLAN_COMPARE,

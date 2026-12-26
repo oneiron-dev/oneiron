@@ -7,7 +7,9 @@
 //! (`read_tail`). The step, the run's two forms and those of the saved plans and the kept questions are this pack's
 //! own; those of the port `experiment.target` are published in the crate `forms-experiment-loop`.
 
+use crate::evidence_floors::EvidenceFloors;
 use crate::experiment;
+use crate::floor_probe::{FloorSource, ProbeBindingKey, ProbeStats};
 use crate::plan::{Plan, Price};
 use core_pack_api::base::Id;
 use core_pack_api::rows::scope::Moment;
@@ -38,6 +40,8 @@ pub mod names {
     pub const PLANS: Name = Name::new("recall.form.plans");
     pub const QUESTION_PUT_ARGS: Name = Name::new("recall.form.question_put_args");
     pub const QUESTION_KEPT: Name = Name::new("recall.form.question_kept");
+    pub const FLOOR_CALIBRATE_ARGS: Name = Name::new("recall.form.floor_calibrate_args");
+    pub const FLOOR_PROBE_ROW: Name = Name::new("recall.form.floor_probe_row");
 }
 
 /// What a run of a plan on a kept question measures, by the names a goal's axes have, each in parts of a million.
@@ -171,6 +175,36 @@ pub struct QuestionKept {
     pub question: RowKey,
 }
 
+/// `recall.floor.calibrate`: either both embedding lists in admission order, or
+/// the model's fallback alone. The MRL width is part of the binding in either mode.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FloorCalibrateArgs {
+    pub space: String,
+    pub binding: ProbeBindingKey,
+    pub query_vectors: Option<Vec<Vec<f32>>>,
+    pub doc_vectors: Option<Vec<Vec<f32>>>,
+    pub model_default: Option<ModelDefault>,
+}
+
+/// Cosine hundredths, as for `recall.floor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelDefault {
+    pub weak: i64,
+    pub strong: i64,
+}
+
+/// Both the answer and the stored row. Only a measured pair has statistics.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FloorProbeRow {
+    pub space: String,
+    pub binding: ProbeBindingKey,
+    pub floors: EvidenceFloors,
+    pub source: FloorSource,
+    pub stats: Option<ProbeStats>,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type its bytes are (the FormWalker seam,
 /// `core_pack_api::forms`): the ask's and the step's arguments inside the core's frame and their reply; what an arm is
 /// asked and answers, as the longer form, of which the answer of an arm that says no span is a whole one; the run
@@ -190,6 +224,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Plans>(names::PLANS);
     w.form::<QuestionPutArgs>(names::QUESTION_PUT_ARGS);
     w.form::<QuestionKept>(names::QUESTION_KEPT);
+    w.form::<FloorCalibrateArgs>(names::FLOOR_CALIBRATE_ARGS);
+    w.form::<FloorProbeRow>(names::FLOOR_PROBE_ROW);
     w.form::<MakeRequest>(experiment::MAKE_REQUEST);
     w.form::<Made>(experiment::MADE);
     w.form::<RunRequest>(experiment::RUN_REQUEST);

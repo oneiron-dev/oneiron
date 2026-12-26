@@ -20,6 +20,7 @@ pub mod document_ladder;
 pub mod effort_plan;
 pub mod empty_reply;
 pub mod evidence_floors;
+pub mod floor_probe;
 pub mod linear_blend;
 pub mod match_rank;
 pub mod next_read_policy;
@@ -71,6 +72,8 @@ pub mod verbs {
     pub const PLAN_GET: Name = Name::new("recall.plan.get");
     /// A question kept with the rows that bear on it: `forms::QuestionPutArgs` in, `forms::QuestionKept` out.
     pub const QUESTION_PUT: Name = Name::new("recall.question.put");
+    /// Measure the evidence floors of one embedding space, or keep its model's explicit fallback.
+    pub const FLOOR_CALIBRATE: Name = Name::new("recall.floor.calibrate");
     /// The three entries that fill the port `experiment.target` for a saved plan: only the experiment loop calls them.
     pub const PLAN_MAKE: Name = Name::new("recall.plan.make");
     pub const PLAN_RUN: Name = Name::new("recall.plan.run");
@@ -113,8 +116,13 @@ pub mod experiment {
     pub const COMPARE_BYTES: Name = Name::new("experiment.form.compare_bytes");
 }
 
-/// The kinds of rows the pack keeps, published with its forms.
-pub use forms_recall_ranking::kinds;
+/// The published kinds and the pack's private calibration table.
+pub mod kinds {
+    use core_pack_api::base::register::Name;
+    pub use forms_recall_ranking::kinds::*;
+    pub const FLOOR_PROBE: Name = Name::new("recall.floor_probe");
+    pub const TABLE_FLOOR_PROBE: Name = FLOOR_PROBE;
+}
 
 /// The hook after `recall.ask` that enqueues one piece of the work `recall.run.record`: the ask's act id only.
 pub const HOOK_KEEP_RUN: Name = Name::new("recall.keep_run");
@@ -126,6 +134,8 @@ pub const EFFECT_PLAN_ROWS: Name = Name::new("recall.plan_rows");
 /// The effect of `recall.question.put` and of a run of a plan: one record, of the kind `recall.question` or
 /// `recall.question.answer`.
 pub const EFFECT_QUESTION_ROWS: Name = Name::new("recall.question_rows");
+/// The effect of `recall.floor.calibrate`: one row per embedding space.
+pub const EFFECT_FLOOR_PROBE_ROWS: Name = Name::new("recall.floor_probe_rows");
 /// The purpose of a saved plan's id, made from the act that saved its first version.
 pub const PLAN_PURPOSE: core_pack_api::base::fingerprint::Purpose =
     core_pack_api::base::fingerprint::Purpose::new("recall.plan");
@@ -166,8 +176,8 @@ pub mod keys {
     /// The floors a vector score is judged by, in hundredths (30 is a cosine of 0.30). Each entry holds one pair,
     /// `{"weak": <0..=100>, "strong": <0..=100>}` with `weak <= strong`, under a key of one of three shapes, and the
     /// first of these that is there is taken: `<space_hex>/<kind>`, for one kind of row in one embedding space;
-    /// `<space_hex>`, for every kind in that space; `default`, for every space with no entry of its own. A space that
-    /// none of them is for has no floor and withholds nothing, and by default there is no entry. An entry of any other
+    /// `<space_hex>`, for every kind in that space; `default`, for spaces with no entry or calibration of their own.
+    /// A space with none of these has no floor, and by default there is no entry. An entry of any other
     /// shape is never passed over: `recall.ask` is refused ([`crate::words::INPUT_REFUSED`]) and names it.
     pub const FLOOR: Name = Name::new("recall.floor");
     /// The half-life of recency in days by kind (`default` for a kind not listed).
@@ -218,7 +228,9 @@ pub mod words {
     /// reversed, passes the end or cuts a character. The row falls back to the passage rule, and the reply names who said
     /// it under `plan::NotRun`. It refuses nothing, and the rest of that step stands.
     pub const SPAN_UNFIT: Name = Name::new("recall.span_unfit");
-    pub const ERRORS: [Name; 7] = [
+    pub const PROBE_COLLAPSED: Name = Name::new("recall.probe_collapsed");
+    pub const PROBE_INVERTED: Name = Name::new("recall.probe_inverted");
+    pub const ERRORS: [Name; 9] = [
         UNKNOWN_EFFORT,
         UNKNOWN_FORM,
         NO_SUCH_HANDLE,
@@ -226,5 +238,7 @@ pub mod words {
         PLAN_UNFIT,
         STEP_NOT_RUN,
         NO_SUCH_PLAN,
+        PROBE_COLLAPSED,
+        PROBE_INVERTED,
     ];
 }

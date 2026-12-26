@@ -1,9 +1,10 @@
 //! The body of the ranked search. It runs only after the Gate judged the call; it reads through the act's view
 //! and `core.memory()`, ranks what it is handed and never widens. A search, a step and each arm are reads and write
-//! nothing; what a caller writes is a saved plan (`plan_versions`) and a question to judge plans by (`two_plans`).
+//! nothing; a caller can save plans, keep questions to judge them by and calibrate vector floors.
 
 mod arms;
 mod ask;
+mod calibrate;
 mod plan_of;
 mod plan_versions;
 mod program_step;
@@ -54,6 +55,9 @@ impl CompiledBody for RecallBody {
         let d = declaration();
         let verb = d.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refused(words::INPUT_REFUSED, format!("{PACK} has no verb {name}")))?;
         let frame = read_input(verb, &cx.place, input)?;
+        if *name == verbs::FLOOR_CALIBRATE {
+            return calibrate::calibrate(cx, view, decode(&frame.args)?);
+        }
         if *name == verbs::PLAN_SAVE {
             return plan_versions::save(cx, view, core, decode(&frame.args)?);
         }

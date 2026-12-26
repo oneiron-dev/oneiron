@@ -623,6 +623,7 @@ impl<'a> Run<'a> {
         let list = List {
             name: leg.name().into(),
             read: Own::of(&leg.read).and_then(Own::read),
+            binding: super::arms::active_binding(leg),
             weight: f64::from(leg.weight.unwrap_or(1000)) / 1000.0,
             turns_only,
         };

@@ -191,12 +191,20 @@ const spanOf = (text, part) => {
   not served either, and is named nowhere.
 - A message found by its words comes back as its turn.
 - `recall.floor` holds the floors a vector score is judged by, in hundredths: 30 is a cosine of 0.30. What a score is
-  worth differs from one embedder to the next, so each embedding space has floors of its own, and a space nobody set any
-  for has none: nothing is withheld there for its score. So it ships, with no entry.
+  worth differs from one embedder to the next. With no applicable Setting or calibration nothing is withheld for its
+  score. The Setting ships empty.
   - An entry holds one pair and nothing else, `{"weak": <0..=100>, "strong": <0..=100>}` with `weak <= strong`. Its key
-    is `<space_hex>/<kind>` (one kind of row in that space), `<space_hex>` (every kind in it) or `default` (every space
-    with no entry of its own); the first of these that is there counts. `memory.vector_status` names the space of the
-    vault's own embedder.
+    is `<space_hex>/<kind>` (one kind of row), `<space_hex>` (every kind in it) or `default`. Searches take the kind
+    entry first, then the space entry, then the space's calibration, then `default`. `memory.vector_status` names the
+    space of the vault's own embedder.
+  - `recall.floor.calibrate` keeps one pair per `space`. Send the same space in `binding`, with `model_id`,
+    `question_prefix`, `document_prefix` and optional `fast_dims`. Send `query_vectors` and `doc_vectors` in
+    `ADMISSION_PROBE_PAIRS` order. Inverted or collapsed scores leave the old pair untouched. If probing is skipped,
+    send only `model_default` (weak and strong in hundredths) beside the space and binding. This fallback never
+    replaces an actual measurement of the same binding. The reply gives the source, floors and any probe statistics.
+  - When the binding changes, calibrate again. On `recall.arm.vector` a plan can supply the active binding fingerprint
+    (`ProbeBindingKey::fingerprint()` in hex) in `with.binding`. `recall.ask` and `recall.step` ignore a calibration
+    that does not match it.
   - Where a pair is set, a row that only the vector found is withheld under `weak` and counted in `withheld_by_floor`.
     The reply abstains where no word hits and every score lies under `weak`, and where the scores are all alike and none
     reaches `strong`.

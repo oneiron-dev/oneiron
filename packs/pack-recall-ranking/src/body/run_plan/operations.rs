@@ -82,12 +82,13 @@ impl Run<'_> {
     /// abstain every row of the set is, and where the question is malformed none.
     /// Old `reply_abstains`, whole: each candidate's raw scores by the read that gave them, the text of the question and
     /// of the legs' own checked first, the floors of the vectors' space keyed by kind where the key names that space.
-    /// Where nobody set a pair for that space a score there withholds nothing, and only a malformed question abstains.
+    /// With no setting or matching calibration a score withholds nothing.
     fn floors_abstain(&mut self) -> Result<bool, Refusal> {
         self.settle();
-        let floors = self.asked.keys.floors()?;
         let (set, lists) = (&mut self.set, &self.lists);
         let space = self.space.map(|id| id.to_hex()).unwrap_or_default();
+        let settings = self.asked.keys.floors()?;
+        let floors = settings.with_probe(&space, || self.asked.calibrated_floors(&space, lists));
         let words = self.words.join(" ");
         let text = words.trim();
         let question = AbstainQuestion {
@@ -114,7 +115,7 @@ impl Run<'_> {
             set.iter().map(|(key, c)| (key, raw_scores(c))).collect();
         let kind_of = |key: &&RowKey| set.get(*key).map(|c| c.row.kind.as_str());
         let evidence = SpaceEvidence::default();
-        if reply_abstains(&candidates, &raw, &evidence, question, floors, kind_of) {
+        if reply_abstains(&candidates, &raw, &evidence, question, &floors, kind_of) {
             // A malformed question abstains by its text, whatever the reads found: no floor held a row back.
             let malformed = question
                 .text
