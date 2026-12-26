@@ -187,7 +187,7 @@ fn a_job_whose_recipe_waits_for_another_packs_names_ships_switched_off() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.7.0 beee033b97d18d11b4100896c5fa6453a6bad5df523cceae15e24bef7a08d0f0");
+    declaration_pin::holds(&[crate::declaration()], "0.8.0 907c554105228b0160fb9f74c07dcae0e458151eac08dc1b399b58bb89e3278e");
 }
 
 #[path = "../../declaration_pin.rs"]
