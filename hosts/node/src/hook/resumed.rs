@@ -12,8 +12,8 @@ use super::{
     kept_by_live, lineage, mark_closed, mark_line, mark_open, mark_opened, newest_room_args,
     one_line, open_file, open_in_room, opened_of, over_ssh, own_turn, owner_words, pause_before,
     refusal_code, result_of, same_harness, same_machine, server_gone, session_file, session_named,
-    session_of, sessionless_mark, standing, text_of, this_machine, turn_args, utc_text, view,
-    whole_text, words_of,
+    session_of, sessionless_mark, sessionless_marks, standing, text_of, this_machine, turn_args,
+    utc_text, view, whole_text, words_of,
 };
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -66,7 +66,7 @@ pub(super) fn mark_thread(text: &str) -> Option<&str> {
         .filter(|t| !t.is_empty())
 }
 
-fn thread_matches(mark_thread: Option<&str>, end_thread: Option<&str>) -> bool {
+pub(super) fn thread_matches(mark_thread: Option<&str>, end_thread: Option<&str>) -> bool {
     match end_thread {
         Some(want) => mark_thread == Some(want),
         None => true,
@@ -459,6 +459,10 @@ pub(super) struct EndMatcher<'a> {
     bound_turn: Option<String>,
     bound_thread: Option<String>,
     target_thread: Option<String>,
+    /// Whether the end knows where its turn stands: by the thread it was told, or by its start's own
+    /// mark (in a thread, or on the trunk). An open turn anywhere else is then not its own. An end
+    /// that knows of neither has its open turn wherever that stands.
+    placed: bool,
     bound_asks: Option<AskDigest>,
     booked: BTreeSet<String>,
     may_book_without_turn: bool,
@@ -477,9 +481,22 @@ impl<'a> EndMatcher<'a> {
     ) -> Self {
         let MatchScope { room, thread } = scope.into();
         let killed_closing = is_killed_closing(handed);
-        let mark_entry = folder
-            .zip(session)
-            .and_then(|(f, s)| read_mark_text_for_end(f, s, killed_closing))
+        let mark_text = match session {
+            Some(session) => {
+                folder.and_then(|f| read_mark_text_for_end(f, session, killed_closing))
+            }
+            // A start that named no session is known by its ask: the newest mark of it that holds a
+            // turn open here.
+            None => folder
+                .zip(sessionless_asked(handed))
+                .and_then(|(f, asked)| {
+                    sessionless_marks(f, Some(&asks_digest(asked)), Some(room), thread)
+                        .iter()
+                        .filter_map(|mark| read_mark_text_for_end(f, mark, false))
+                        .find(|text| open_in_room(text, room))
+                }),
+        };
+        let mark_entry = mark_text
             .and_then(|text| {
                 let mt = mark_thread(&text).map(str::to_owned);
                 OpenMark::parse(&text).map(|m| (m, mt))
@@ -495,8 +512,13 @@ impl<'a> EndMatcher<'a> {
             Some(BoundAsk::Named(digest)) => Some(digest.clone()),
             _ => None,
         });
-        let tie = mark.as_ref().map(|m| m.tie(handed, Some(room)));
+        // The mark of a start that named no session was found by the end's own ask.
+        let tie = mark.as_ref().map(|m| match session {
+            Some(_) => m.tie(handed, Some(room)),
+            None => EndTie::CompletesOpen,
+        });
         let own = mark.as_ref().filter(|_| tie == Some(EndTie::CompletesOpen));
+        let placed = thread.is_some() || own.is_some();
         let bound_turn = own.and_then(|m| m.turn.clone());
         let bound_thread = own.and(mark_thread);
         let target_thread = thread.map(str::to_owned).or_else(|| bound_thread.clone());
@@ -532,6 +554,7 @@ impl<'a> EndMatcher<'a> {
             bound_turn,
             bound_thread,
             target_thread,
+            placed,
             bound_asks,
             booked,
             may_book_without_turn,
@@ -599,7 +622,7 @@ impl<'a> EndMatcher<'a> {
         if self.mark_rejects
             || turn["end"] != "Incomplete"
             || turn["row"]["author"] != *person
-            || turn["row"]["thread"].as_str() != self.target_thread.as_deref()
+            || (self.placed && turn["row"]["thread"].as_str() != self.target_thread.as_deref())
             || closing::closed(turn)
         {
             return false;
@@ -921,12 +944,18 @@ fn open_turn(
     hook.start(words, count, session, mark, epoch, reconciled)
 }
 
+/// What an end was asked, by which one that names no session finds its start's mark: no words for an
+/// image alone.
+fn sessionless_asked(handed: &Handed) -> Option<&str> {
+    handed.asked.as_deref().or(handed.asked_image.then_some(""))
+}
+
 /// Orchestrates `hook end`: gates door-taken turns and mark removal on matching the active mark.
 /// When an end of another ask of the same session finds that session's open mark standing, records
 /// the cut on the mark (by digest alone, at where that ask began, together with notes booked by
 /// this end) so the open turn holds nothing of the later ask when closed.
 pub(super) fn run_end(hook: &Hook, handed: &Handed, session: Option<&str>) -> ExitCode {
-    let sessionless_asked = handed.asked.as_deref().or(handed.asked_image.then_some(""));
+    let asked = sessionless_asked(handed);
     let thread = hook.placing.thread();
     let took = hook
         .folder
@@ -934,7 +963,7 @@ pub(super) fn run_end(hook: &Hook, handed: &Handed, session: Option<&str>) -> Ex
         .filter(|folder| {
             took_allowed_for_end_in(folder, session, handed, hook.room.as_deref(), thread)
         })
-        .map(|folder| doors_taken(folder, session, sessionless_asked))
+        .map(|folder| doors_taken(folder, session, asked))
         .unwrap_or_default();
     // Record a Rule-A cut on the open mark before `end_recording` posts this dropped-start end so
     // `wrote_without_turn` (via `interrupted_until`) leaves notes written before this ask began to
@@ -960,7 +989,7 @@ pub(super) fn run_end(hook: &Hook, handed: &Handed, session: Option<&str>) -> Ex
             }
         }
         (Some(folder), None) if kept => {
-            close_sessionless_in(folder, sessionless_asked, hook.room.as_deref());
+            close_sessionless_in(folder, asked, hook.room.as_deref(), thread);
         }
         _ => {}
     }
@@ -2437,6 +2466,39 @@ mod tests {
         let kept = std::fs::read_to_string(interrupted_file(folder, "r1", "first")).unwrap();
         let read = InterruptedRecord::from_json(&serde_json::from_str(&kept).unwrap());
         assert!(read == Some(record) && !kept.contains("ask Y"));
+    }
+
+    /// Of the starts that named no session and asked the same in two threads, an end told a thread has that thread's
+    /// mark, for its turn and to take away, and no other; one told none has the newest, with the thread it names.
+    #[test]
+    fn an_end_of_no_session_has_the_mark_of_its_own_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path();
+        let ask = "oil the hinge";
+        let marks = ["p1", "p2"].map(|thread| {
+            let mark = sessionless_mark(ask);
+            let turn = format!("in {thread}");
+            bind_open_mark_in(folder, &mark, None, "r1", Some(thread), &turn, ask);
+            mark
+        });
+        let end = end_of(Some(ask), "oiled");
+        let has = |room, thread| {
+            let scope = (room, thread);
+            let matcher = EndMatcher::new(Some(folder), None, &end, Some(ask), &[], scope);
+            (matcher.bound_thread, matcher.bound_turn)
+        };
+        let of = |thread: &str| (Some(thread.to_owned()), Some(format!("in {thread}")));
+        assert_eq!(has("r1", Some("p1")), of("p1"));
+        assert_eq!(has("r1", None), of("p2"));
+        assert_eq!(has("r1", Some("p3")), (None, None));
+        assert_eq!(has("r2", None), (None, None));
+        for (thread, left) in [("p3", [true, true]), ("p1", [false, true])] {
+            close_sessionless_in(folder, Some(ask), Some("r1"), Some(thread));
+            let open = marks
+                .each_ref()
+                .map(|mark| open_file(folder, mark).exists());
+            assert_eq!(open, left, "{thread}");
+        }
     }
 
     // Guards against an end in another room closing an adopted mark and losing its opening.

@@ -5,6 +5,7 @@ use host_node::hook::{ADDRESSED_VAR, ANSWERS_VAR, NOT_KEPT_WHOLE, REPLY_VIEW_VAR
 use proofs_host::program::{Home, Seat, fed, now_ms, text, wait_for, world};
 use proofs_host::threads::passed;
 use serde_json::{Value, json};
+use std::process::Command;
 
 fn run_hook(
     home: &Home,
@@ -718,4 +719,153 @@ fn a_thread_of_another_room_an_unreadable_thread_or_a_stranger_writes_nothing() 
     );
     assert_eq!(read_thread_turns(&home, &room1, &p1).len(), 2);
     assert_eq!(trunk_turns_in(&home, &home.place, &room1).0, p2);
+}
+
+/// One hook run with this event: what it printed, and what it said on its standard error.
+fn ran(mut hook: Command, event: &str) -> (String, String) {
+    let out = fed(&mut hook, event.as_bytes());
+    assert!(out.status.success(), "{out:?}");
+    (
+        String::from_utf8(out.stdout).unwrap(),
+        String::from_utf8(out.stderr).unwrap(),
+    )
+}
+
+/// An exchange that names no session is ONE turn of the thread its start was told, though its end is told none: with a
+/// key folder, whose mark holds the thread, and at the Owner's door, where the open turn alone does.
+#[test]
+fn sessionless_and_folderless_thread_end_without_flag_closes_thread_turn() {
+    let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
+    home.never_ask();
+    let (alice, bob) = (home.seat("alice"), home.seat("bob"));
+    home.member(&alice);
+    home.member(&bob);
+    let room = home.room(&[&alice, &bob]);
+    let posted = |words| post_trunk(&home, &alice, &home.place, &room, words, json!([]));
+    let (_, elsewhere) = posted("Who has the ladder?");
+    let (p, _) = posted("Is the shed dry?");
+
+    for (keyed, ask) in [(true, "sweep the shed"), (false, "air the shed")] {
+        let hook = |args: &[&str], event: &str| {
+            if keyed {
+                return ran(home.hook(&bob, &room, args), event);
+            }
+            let mut hook = home.program();
+            hook.arg("hook").args(args);
+            hook.args(["--place", &home.place.to_string(), "--room", text(&room)]);
+            ran(hook, event)
+        };
+        let before = read_thread_turns(&home, &room, &p).len();
+        let (_, err) = hook(&["start", "--query", ask, "--thread", text(&p)], "");
+        assert_eq!(err, "");
+        let opened = read_thread_turns(&home, &room, &p);
+        assert_eq!(opened.len(), before + 1, "{opened:?}");
+        assert_eq!(opened[before]["end"], "Incomplete");
+
+        let said = format!("Done: {ask}.");
+        let event = json!({"hook_event_name": "Stop", "asked": ask, "said": said}).to_string();
+        // Found in the thread, it answers no message of another one either.
+        let (out, err) = hook(&["end", "--answers", text(&elsewhere)], &event);
+        assert_eq!(out, format!("{NOT_KEPT_WHOLE}\n"));
+        assert!(err.contains("talk.link_refused"), "{err}");
+        assert_eq!(read_thread_turns(&home, &room, &p), opened);
+
+        let (out, err) = hook(&["end"], &event);
+        assert_eq!(err, "");
+        let turn = &opened[before]["turn"];
+        assert!(out.contains(&format!("kept turn {}", text(turn))), "{out}");
+        let ended = read_thread_turns(&home, &room, &p);
+        assert_eq!(ended.len(), opened.len(), "{ended:?}");
+        assert_eq!(ended[before]["turn"], *turn);
+        assert_eq!(ended[before]["end"], "Complete");
+        assert!(joined_messages(&ended[before]).contains(&said));
+        let (head, trunk) = trunk_turns_in(&home, &home.place, &room);
+        assert_eq!((head, trunk.len()), (p.clone(), 2));
+    }
+}
+
+/// A start with no session and no words, which no end could tell for its own, opens no turn in the thread it is told, and
+/// refuses each name that a post there would be refused for.
+#[test]
+fn sessionless_promptless_start_with_thread_opens_no_orphan_turn() {
+    let home = Home::with_env(&["notes", "talk"], &[(REPLY_VIEW_VAR, "whole")]);
+    home.never_ask();
+    let [alice, bob, stranger] = ["alice", "bob", "stranger"].map(|label| home.seat(label));
+    for seat in [&alice, &bob, &stranger] {
+        home.member(seat);
+    }
+    let room = home.room(&[&alice, &bob]);
+    let posted = |words| post_trunk(&home, &alice, &home.place, &room, words, json!([]));
+    let (_, elsewhere) = posted("Who has the ladder?");
+    let (p, asked) = posted("Is the well covered?");
+    let (reply, _) = post_reply(&home, &alice, &room, &p, &p, "Not yet.", json!([]));
+    let stands = || {
+        let trunk = trunk_turns_in(&home, &home.place, &room);
+        (trunk, read_thread_turns(&home, &room, &p))
+    };
+    let before = stands();
+    let start = |query: &str, told: &[&str]| {
+        let args = [&["start", "--query", query][..], told].concat();
+        let said = ran(home.hook(&bob, &room, &args), "");
+        assert_eq!(stands(), before, "{args:?}");
+        said
+    };
+    let (thread, answers) = (["--thread", text(&p)], ["--answers", text(&elsewhere)]);
+
+    let names = [
+        "--answers",
+        text(&asked),
+        "--addressed",
+        text(&alice.id),
+        "--addressed",
+        "@alice",
+    ];
+    for (query, told) in [
+        ("", &thread[..]),
+        (" \n", &thread),
+        ("", &[&thread[..], &names].concat()),
+    ] {
+        let (out, err) = start(query, told);
+        assert_eq!(err, "");
+        assert!(out.contains("Not yet."), "{told:?}: {out}");
+    }
+    assert_eq!(start("", &answers).1, "");
+
+    for (told, word) in [
+        (&["--thread", text(&room)][..], "talk.link_refused"),
+        (&["--thread", text(&reply)], "talk.shape_refused"),
+        (&[thread, answers].concat(), "talk.link_refused"),
+        (&["--answers", text(&room)], "talk.link_refused"),
+        (
+            &[thread, ["--addressed", text(&stranger.id)]].concat(),
+            "talk.not_in_room",
+        ),
+        (&["--addressed", "@nobody"], "talk.not_in_room"),
+    ] {
+        let (out, err) = start("", told);
+        assert_eq!(out, "", "{told:?}");
+        assert!(err.contains(word), "{told:?}: {err}");
+    }
+    let place = home.place.to_string();
+    for (given, missing) in [
+        (["--place", &place], "no room"),
+        (["--room", text(&room)], "no place"),
+    ] {
+        let mut hook = home.program();
+        hook.args(["hook", "start", "--query", ""]);
+        hook.args(thread).args(given);
+        let (out, err) = ran(hook, "");
+        assert_eq!(out, "");
+        assert!(err.contains(missing), "{err}");
+    }
+
+    let event = json!({"hook_event_name": "Stop", "asked": "cover it", "said": "Covered."});
+    let end = home.hook(&bob, &room, &["end", "--thread", text(&p)]);
+    assert_eq!(ran(end, &event.to_string()).1, "");
+    let (trunk, replies) = stands();
+    assert_eq!((trunk, replies.len()), (before.0, before.1.len() + 1));
+    assert!(
+        replies.iter().all(|turn| turn["end"] == "Complete"),
+        "{replies:?}"
+    );
 }

@@ -249,7 +249,7 @@ impl Hook {
         let mut limit = late_end::EndLimit::enter(self, handed, session);
         // The whole log first: the turn names what the vault keeps it as, whatever becomes of the turn.
         handed.log.deliver(self);
-        let mut partial = None;
+        let mut not_read = None;
         let mut read = RoomRead::Done;
         let read_res = match target_thread {
             Some(thread) => self.thread_turns(room, thread),
@@ -267,10 +267,7 @@ impl Hook {
                     _ if limit.passed() => RoomRead::Late,
                     _ => return (limit.unkept(&e, false), false, Vec::new()),
                 };
-                partial = Some(partial_line(&[Unread::of(
-                    "the room's turns, so no open turn of this session is gone on with",
-                    &e,
-                )]));
+                not_read = Some(e);
                 (Vec::new(), fallback_head, Value::Null)
             }
         };
@@ -278,6 +275,18 @@ impl Hook {
         if let Some(open) = open {
             handed.log.turn(room, &text_of(&open["turn"]));
         }
+        // An end that knows no thread goes on in the one its open turn was found in. A turn told
+        // beside that one follows the thread's newest, which the pages read down to it hold, and
+        // never the room's head.
+        let effective_thread =
+            target_thread.or_else(|| open.and_then(|t| t["row"]["thread"].as_str()));
+        let head = match (target_thread, effective_thread) {
+            (None, Some(thread)) => turns
+                .iter()
+                .find(|t| t["row"]["thread"] == thread)
+                .map_or(head, |t| t["turn"].clone()),
+            _ => head,
+        };
         if restricted {
             let (code, kept) = self.refused_end(
                 room,
@@ -285,16 +294,27 @@ impl Hook {
                 open,
                 end_notice::PRIVATE,
                 &limit,
-                target_thread,
+                effective_thread,
             );
             return (code, kept, Vec::new());
         }
-        if let (Some(thread), Some(answers)) = (target_thread, self.placing.answers())
-            && read == RoomRead::Done
-            && let Err(word) = self.check_answers_in_thread(room, thread, answers, &turns)
-        {
-            let (code, kept) = self.refused_end(room, &head, None, word, &limit, target_thread);
-            return (code, kept, Vec::new());
+        // NO MESSAGE IS ANSWERED IN A THREAD UNSEEN: the end keeps nothing unless the thread was read
+        // and holds the one `--answers` names. A thread that was refused or came too late shows
+        // none. The open turn and its mark wait for an end that can tell.
+        if let (Some(thread), Some(answers)) = (effective_thread, self.placing.answers()) {
+            let seen = match (&not_read, target_thread) {
+                (Some(e), _) => Err(e.clone()),
+                (None, Some(_)) => self.check_answers_in_thread(room, thread, answers, &turns),
+                // The room's pages hold the thread down to the open turn alone.
+                (None, None) => self.thread_turns(room, thread).and_then(|(replies, ..)| {
+                    self.check_answers_in_thread(room, thread, answers, &replies)
+                }),
+            };
+            if let Err(why) = seen {
+                println!("{NOT_KEPT_WHOLE}");
+                let line = format!("{NOT_KEPT_WHOLE}: {why}");
+                return (limit.unkept(&line, false), false, Vec::new());
+            }
         }
         // The writes since the open turn go on with it. With no open turn of its own, the end names
         // the writes its session noted that no turn of the room names (row
@@ -310,9 +330,13 @@ impl Hook {
             None => String::new(),
         };
         let posted =
-            limit.keep(|| self.post_end(room, &head, open, handed, &wrote, read, target_thread));
+            limit.keep(|| self.post_end(room, &head, open, handed, &wrote, read, effective_thread));
         // Keep the partial-read report, but never prefix a refusal receipt with it.
-        if let Some(line) = partial {
+        if let Some(e) = not_read {
+            let line = partial_line(&[Unread::of(
+                "the room's turns, so no open turn of this session is gone on with",
+                &e,
+            )]);
             match posted {
                 EndPost::Kept(_) => println!("{line}"),
                 _ => eprintln!("oneiron hook: {line}"),
@@ -328,7 +352,7 @@ impl Hook {
                     !(self.placing.is_explicit() && end_notice::is_placing_refusal(why))
                 });
                 let (code, kept) =
-                    self.refused_end(room, &head, mark_open, why, &limit, target_thread);
+                    self.refused_end(room, &head, mark_open, why, &limit, effective_thread);
                 return (code, kept, Vec::new());
             }
             // The post may stand: it is told no second time, and no turn is named kept.

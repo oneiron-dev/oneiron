@@ -217,6 +217,15 @@
 //! session) and gives no second start at the door, and notes the seat's writes under that session, which no end takes
 //! for another's: the session-less end books them, and takes away the marks of the session-less starts of its asks
 //! (of its own harness first).
+//! A TURN PLACED IN A THREAD (row the-hook-places-its-turn-in-a-thread): `--thread <id>` (else `ONEIRON_THREAD`) puts
+//! the turn of a start or an end in that thread, after its last turn and never on the trunk; `--answers <message>` and
+//! `--addressed <person>` (else `ONEIRON_ANSWERS`, `ONEIRON_ADDRESSED`) name the message it answers and whom it
+//! addresses. An end that names no thread goes on with its start's open turn where that stands: as the start's mark in
+//! the key folder says, and with no mark, as the turn itself does. A start with no session and no words opens no turn
+//! in a thread either; it looks up the names it was told, and a wrong one is refused as a post of it would be. WHAT WAS
+//! NOT READ IS NOT GUESSED: a start that could not read its thread opens nothing, and a turn in a thread says what it
+//! answers only once that message was seen there. An end that could not see it, its read refused, failed or too late,
+//! keeps nothing and says so.
 //!
 //! The place and the room may also come from `ONEIRON_PLACE` and `ONEIRON_ROOM`, the key folder from `ONEIRON_AS`, and
 //! what a start looks up from `ONEIRON_FOCUS`: a loop whose prompt is the same every turn hands the turn's subject so,
@@ -1254,6 +1263,26 @@ impl AddressedRef {
             Self::Handle(handle) => json!({ "Handle": handle }),
         }
     }
+
+    /// Whether this names ONE person who is in the room now, by the room's `roster`
+    /// (`scope.read_roster`) and the rule a post is judged by: an id, or a handle, less its `@`,
+    /// that one of them is shown by, or that none is shown by and one has as an alias.
+    fn names_one_of(&self, roster: &Value) -> bool {
+        let listed = |field: &str| roster[field].as_array().into_iter().flatten();
+        let in_now: Vec<&Value> = listed("members").filter(|m| m["in_now"] == true).collect();
+        match self {
+            Self::Person(id) => in_now.iter().any(|m| m["who"] == *id),
+            Self::Handle(typed) => {
+                let handle = typed.strip_prefix('@').unwrap_or(typed);
+                let shown = in_now.iter().filter(|m| m["label"] == handle).count();
+                let known = listed("aliases")
+                    .filter(|alias| alias[1] == handle)
+                    .filter(|alias| in_now.iter().any(|m| m["who"] == alias[0]))
+                    .count();
+                shown == 1 || (shown == 0 && known == 1)
+            }
+        }
+    }
 }
 
 /// The explicit turn placing told to a hook start or end: thread anchor, answered message, and
@@ -1796,29 +1825,50 @@ fn sessionless_mark(asked: &str) -> String {
     )
 }
 
-/// An end that names no session takes away the marks of the session-less starts it ends (row
-/// m3-hook-start-no-session-is-one-start): of the marks of its asks, those whose start shares its harness (a parent or
-/// a grandparent of each), else the newest of them; with no mark of its asks (or no asks handed), those whose start
-/// shares its harness by a parent ([`same_harness`] either way round). Nothing is said when none is found.
+/// An end that names no session takes away the marks of the session-less starts it ends ([`sessionless_marks`]).
+/// Nothing is said when none is found.
 #[cfg(test)]
 fn close_sessionless(folder: &std::path::Path, asked: Option<&str>) {
-    close_sessionless_in(folder, asked, None);
+    close_sessionless_in(folder, asked, None, None);
 }
 
-fn close_sessionless_in(folder: &std::path::Path, asked: Option<&str>, room: Option<&str>) {
+fn close_sessionless_in(
+    folder: &std::path::Path,
+    asked: Option<&str>,
+    room: Option<&str>,
+    thread: Option<&str>,
+) {
+    let digest = asked.map(asks_digest);
+    for session in sessionless_marks(folder, digest.as_deref(), room, thread) {
+        mark_closed(folder, &session);
+    }
+}
+
+/// The marks of the session-less starts that an end of no session ends, the newest first (row
+/// m3-hook-start-no-session-is-one-start): of the marks of its asks (`digest`, their [`asks_digest`]), those whose
+/// start shares its harness (a parent or a grandparent of each), else the newest of them; with no asks handed, those
+/// whose start shares its harness by a parent ([`same_harness`] either way round). A mark whose turn stands in another
+/// room than `room`, or in another thread than `thread`, is another exchange's; one that opened no turn stands in none.
+fn sessionless_marks(
+    folder: &std::path::Path,
+    digest: Option<&str>,
+    room: Option<&str>,
+    thread: Option<&str>,
+) -> Vec<String> {
     let Ok(files) = std::fs::read_dir(folder.join(OPEN_TURNS)) else {
-        return;
+        return Vec::new();
     };
     let mine = lineage();
     let ours: Vec<&str> = mine.iter().skip(1).take(2).map(String::as_str).collect();
-    let digest = asked.map(|a| format!("{HOOK_SESSION}{}-", asks_digest(a)));
+    let digest = digest.map(|digest| format!("{HOOK_SESSION}{digest}-"));
     let mut marks: Vec<(String, u128, Vec<String>)> = Vec::new();
     for file in files.flatten().filter(|f| f.path().extension().is_none()) {
         let Ok(text) = std::fs::read_to_string(file.path()) else {
             continue;
         };
-        if let (Some(end_room), Some(mark)) = (room, resumed::OpenMark::parse(&text))
-            && mark.room.as_deref().is_some_and(|r| r != end_room)
+        if let Some(stands_in) = mark_room(&text)
+            && (room.is_some_and(|room| room != stands_in)
+                || !resumed::thread_matches(resumed::mark_thread(&text), thread))
         {
             continue;
         }
@@ -1841,10 +1891,9 @@ fn close_sessionless_in(folder: &std::path::Path, asked: Option<&str>, room: Opt
             .collect();
         marks.push((theirs.to_string(), at, processes));
     }
-    let closing = resumed::closing_sessionless_marks(&marks, digest.as_deref(), &mine, &ours);
-    for session in closing {
-        mark_closed(folder, session);
-    }
+    marks.sort_by_key(|(_, at, _)| std::cmp::Reverse(*at));
+    let ends = resumed::closing_sessionless_marks(&marks, digest.as_deref(), &mine, &ours);
+    ends.into_iter().cloned().collect()
 }
 
 /// The first words of what a hook start prints in place of the start when the door gave it first in the session (row
@@ -3873,25 +3922,27 @@ fn turn_has_message(turn: &Value, message: &str) -> bool {
         .any(|m| m["message"].as_str() == Some(message))
 }
 
-/// Verifies that an answered message belongs to the named thread (its trunk anchor or one of its
-/// replies) whenever the anchor itself is a readable trunk turn. When the anchor is missing,
-/// unreadable, or itself a reply turn, lets `talk.turn.post` give the room's own word.
+/// Verifies that an answered message belongs to the named thread: to one of its `replies`, or else
+/// to its trunk anchor, as `anchor` reads it. A read of the anchor that failed shows no message, so
+/// its error is the outcome. When the vault says that the anchor is missing, or is itself a reply
+/// turn, lets `talk.turn.post` give the room's own word.
 fn verify_answers_in_thread(
-    anchor: Option<&Value>,
     replies: &[Value],
     answers: &str,
+    anchor: impl FnOnce() -> Result<Value, String>,
 ) -> Result<(), String> {
-    let Some(anchor) = anchor.filter(|t| t["row"]["thread"].is_null()) else {
-        return Ok(());
-    };
-    if turn_has_message(anchor, answers)
-        || replies.iter().any(|turn| turn_has_message(turn, answers))
-    {
+    if replies.iter().any(|turn| turn_has_message(turn, answers)) {
         return Ok(());
     }
-    Err(format!(
-        "{POST}: refused (talk.link_refused): answers names no message in this thread"
-    ))
+    let read = anchor()?;
+    let anchor = &read["output"]["turn"];
+    let on_trunk = !anchor.is_null() && anchor["row"]["thread"].is_null();
+    if on_trunk && !turn_has_message(anchor, answers) {
+        return Err(format!(
+            "{POST}: refused (talk.link_refused): answers names no message in this thread"
+        ));
+    }
+    Ok(())
 }
 
 /// Context lines a start in `thread` shows so the post it answers and recent replies stay visible.
@@ -4761,11 +4812,21 @@ impl Hook {
             READ_THREAD,
             &thread_args(room, thread, &Value::Null, Some(READ_ROOM_ROWS)),
         )?;
+        self.read_thread_from(room, thread, &page)
+    }
+
+    /// [`Self::read_thread_all`] from its first page, already read.
+    fn read_thread_from(
+        &self,
+        room: &str,
+        thread: &str,
+        page: &Value,
+    ) -> Result<(Vec<Value>, Value), String> {
         let person = page
             .pointer("/receipt/actor/id")
             .cloned()
             .unwrap_or(Value::Null);
-        let out = page.get("output").cloned().unwrap_or(Value::Null);
+        let out = &page["output"];
         let turns = out["turns"].as_array().cloned().unwrap_or_default();
         self.read_thread_rest(room, thread, turns, out["next_after"].clone(), person)
     }
@@ -4789,24 +4850,62 @@ impl Hook {
         Ok((replies, tip, person))
     }
 
-    /// Verifies that `answers` belongs to `thread` (a reply or its trunk anchor) when the anchor
-    /// is a readable trunk turn.
+    /// Verifies that `answers` belongs to `thread`, whose `replies` were read, reading its trunk
+    /// anchor when none of them holds it ([`verify_answers_in_thread`]).
     pub(super) fn check_answers_in_thread(
         &self,
         room: &str,
         thread: &str,
         answers: &str,
         replies: &[Value],
-    ) -> Result<(), &'static str> {
-        if replies.iter().any(|turn| turn_has_message(turn, answers)) {
+    ) -> Result<(), String> {
+        verify_answers_in_thread(replies, answers, || {
+            self.call(READ_TURN, &turn_args(room, &json!(thread)))
+        })
+    }
+
+    /// A START THAT OPENS NO TURN GIVES THE ROOM NO POST TO JUDGE: each name it was told is looked
+    /// up, and one that a post would be refused for is refused here in the same word. `anchor` is
+    /// the read of the turn its thread hangs off.
+    fn look_up_placing(&self, room: &str, anchor: &Result<Value, String>) -> Result<(), String> {
+        let refused = |flag: &str, word: &str, names: &str| {
+            Err(format!("{flag}: refused ({word}): it names {names}"))
+        };
+        if self.placing.thread().is_some() {
+            let anchor = match anchor {
+                Ok(read) => &read["output"]["turn"],
+                // The thread's page was read, so the seat is in the room: in this word its read of a
+                // turn says that it is not shown that turn there.
+                Err(e) if refusal_code(e) == Some("talk.not_in_room") => &Value::Null,
+                Err(e) => return Err(e.clone()),
+            };
+            if anchor.is_null() {
+                let none = "no turn shown in this room";
+                return refused("--thread", "talk.link_refused", none);
+            }
+            if !anchor["row"]["thread"].is_null() {
+                let reply = "a reply, and a thread hangs off a turn of the trunk";
+                return refused("--thread", "talk.shape_refused", reply);
+            }
+        } else if let Some(answers) = self.placing.answers() {
+            let holds = |turn: &Value| turn_has_message(turn, answers);
+            let (turns, ..) = self.room_turns(room, |turn, _| holds(turn))?;
+            if !turns.iter().any(holds) {
+                let none = "no message shown in this room";
+                return refused("--answers", "talk.link_refused", none);
+            }
+        }
+        if self.placing.addressed().is_empty() {
             return Ok(());
         }
-        let anchor = self
-            .call(READ_TURN, &turn_args(room, &json!(thread)))
-            .ok()
-            .and_then(|mut ans| ans.pointer_mut("/output/turn").map(Value::take))
-            .filter(|t| !t.is_null());
-        verify_answers_in_thread(anchor.as_ref(), replies, answers).map_err(|_| "talk.link_refused")
+        let of = json!({"of": room, "within": {"from": null, "until": null}, "labels": true});
+        let roster = self.call("scope.read_roster", &of.to_string())?;
+        let mut addressed = self.placing.addressed().iter();
+        if !addressed.all(|who| who.names_one_of(&roster["output"])) {
+            let whom = "somebody who is no one person in this room now";
+            return refused("--addressed", "talk.not_in_room", whom);
+        }
+        Ok(())
     }
 
     /// A new turn's post in the room or thread, retrying only along `line`.
@@ -5757,11 +5856,10 @@ impl Hook {
         let slots = count.saturating_mul(2);
         // The room is read and the turn opened in it whenever the start has words OR names its session: a harness's
         // `SessionStart` gives a session and no prompt, and its turn is opened all the same (an end of that session
-        // finds it). A start with neither opens no turn, for no end could tell that turn as its own.
+        // finds it). A start with neither opens no turn, for no end could tell that turn as its own: none in a thread
+        // it is told either.
         let read_room = self.room.as_deref();
-        let room = read_room.filter(|_| {
-            !words_of(asked).is_empty() || session.is_some() || self.placing.is_explicit()
-        });
+        let room = read_room.filter(|_| !words_of(asked).is_empty() || session.is_some());
         // Each call under a label of its own (the newest of two kinds are two lists), its verb and its arguments.
         let list_of = |kind: &str| {
             format!(
@@ -5993,39 +6091,42 @@ impl Hook {
             page.map(|mut p| headed(p.get_mut("output").map(Value::take).unwrap_or_default()))
         });
         let room_err = room_page.as_ref().and_then(|r| r.as_ref().err().cloned());
-        let anchor_turn: Option<Value> = answered
-            .remove("thread.anchor")
-            .and_then(Result::ok)
-            .and_then(|mut ans| ans.pointer_mut("/output/turn").map(Value::take))
-            .filter(|t| !t.is_null());
-        let thread_replies: Vec<Value> = match (
-            read_room,
-            self.placing.thread(),
-            answered.remove("thread.replies"),
-        ) {
-            (Some(read_room), Some(thread), Some(Ok(page))) => {
-                let actor = page
-                    .pointer("/receipt/actor/id")
-                    .cloned()
-                    .unwrap_or(Value::Null);
-                let out = page.get("output").cloned().unwrap_or(Value::Null);
-                let first_turns = out["turns"].as_array().cloned().unwrap_or_default();
-                let next_after = out["next_after"].clone();
-                if next_after.is_null() {
-                    first_turns
-                } else {
-                    self.read_thread_rest(read_room, thread, first_turns, next_after, actor)
-                        .map(|(turns, _)| turns)
-                        .unwrap_or_default()
-                }
+        // A TURN IS PLACED IN A THREAD BY WHAT WAS READ OF IT: replies that were not read are no empty thread, whose
+        // next turn would follow the anchor, and they show nothing of the message `--answers` names.
+        let mut anchor: Result<Value, String> = Ok(Value::Null);
+        let mut thread_replies: Vec<Value> = Vec::new();
+        if let Some((read_room, thread)) = read_room.zip(self.placing.thread()) {
+            let mut read_of = |label: &str, verb: &str| {
+                let none = || Err(format!("{verb}: the door gave no answer"));
+                answered.remove(label).unwrap_or_else(none)
+            };
+            anchor = read_of("thread.anchor", READ_TURN);
+            let replies = read_of("thread.replies", READ_THREAD)
+                .and_then(|page| self.read_thread_from(read_room, thread, &page));
+            thread_replies = match replies {
+                Ok((replies, _)) => replies,
+                Err(e) => return self.start_failed(&e),
+            };
+            if let Some(answers) = self.placing.answers()
+                && let Err(e) =
+                    verify_answers_in_thread(&thread_replies, answers, || anchor.clone())
+            {
+                return self.start_failed(&e);
             }
-            _ => Vec::new(),
-        };
-        if let (Some(_), Some(answers)) = (self.placing.thread(), self.placing.answers())
-            && let Err(e) = verify_answers_in_thread(anchor_turn.as_ref(), &thread_replies, answers)
+            if let Err(e) = &anchor {
+                unread.push(Unread::of("the turn that the thread hangs off", e));
+            }
+        }
+        if let Some(read_room) = read_room.filter(|_| room.is_none() && self.placing.is_explicit())
+            && let Err(e) = self.look_up_placing(read_room, &anchor)
         {
             return self.start_failed(&e);
         }
+        let anchor_turn = anchor
+            .as_ref()
+            .ok()
+            .map(|read| &read["output"]["turn"])
+            .filter(|turn| !turn.is_null());
         if let Some(b) = &mut board {
             if let Some(line) = notice {
                 b.add(Unit::new("notice", "ended", &[line], String::new()));
@@ -6362,7 +6463,7 @@ impl Hook {
         }
         let mut thread_lines_shown = Vec::new();
         if let (Some(thread), Some(r), Some(anchor)) =
-            (self.placing.thread(), read_room, anchor_turn.as_ref())
+            (self.placing.thread(), read_room, anchor_turn)
             && let Some((block, refs, call)) =
                 thread_context_block(r, thread, anchor, &thread_replies, self.placing.answers())
         {

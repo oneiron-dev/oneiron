@@ -450,3 +450,123 @@ fn one_start_takes_the_mark_and_never_that_of_an_end_since() {
     assert_eq!(took.iter().filter(|took| **took).count(), 1);
     assert!(marked(&folder).is_none() && !keep(&folder.join("no such folder"), "one"));
 }
+
+/// The room, its trunk's head past the open turn of the session s2, which stands in the thread of `0b`.
+fn room_of_a_thread() -> Value {
+    let mut page = room(Some("s2"));
+    let output = &mut page["result"]["output"];
+    output["head"] = json!("0e");
+    output["turns"][0]["row"]["thread"] = json!("0b");
+    page
+}
+
+/// What was not read of a thread is not guessed: a start opens no turn whose place in it is not known, and neither a
+/// start nor an end, told the thread or found in it, answers a message that it did not see there.
+#[test]
+fn thread_read_failure_and_unreadable_anchor_fail_closed() {
+    let no = "refused (gate.not_available_here): no";
+    let no_replies = format!("talk.read.thread: {no}");
+    let no_anchor = format!("talk.read.turn: {no}");
+    let outside =
+        "talk.turn.post: refused (talk.link_refused): answers names no message in this thread";
+    for (fails, answers, why) in [
+        ("talk.read.thread", "m1", no_replies.as_str()),
+        ("its second page", "m1", &no_replies),
+        ("talk.read.turn", "m9", &no_anchor),
+        ("talk.read.turn", "m1", ""),
+        ("", "m9", outside),
+    ] {
+        let thread = &["--thread", "0b"][..];
+        for (hook, told) in [(START, thread), (END, thread), (END, &[])] {
+            let seat = Seat::new();
+            let found = told.is_empty();
+            let door = seat.at_a_door(stream::DEFAULT_MS, move |verb, args| {
+                let later = !args["after"].is_null();
+                match verb {
+                    "talk.read.thread" if later && fails == "its second page" => {
+                        This(refused("gate.not_available_here"))
+                    }
+                    _ if verb == fails => This(refused("gate.not_available_here")),
+                    "talk.read.thread" if later => This(done(json!({"turns": []}))),
+                    "talk.read.thread" => This(done(json!({
+                        "turns": [{"turn": "0c", "row": {"thread": "0b"}, "messages": [{"message": "m1"}]}],
+                        "next_after": "0c",
+                    }))),
+                    "talk.read.turn" => This(done(json!({"turn": {"turn": "0b", "messages": []}}))),
+                    "talk.read.room" if found => This(room_of_a_thread()),
+                    _ => Well,
+                }
+            });
+            let words = [hook, told, &["--answers", answers]].concat();
+            let (out, err, _) = seat.hook(&words, if hook == END { TURN } else { "" });
+            let posts = door.told("talk.turn.post");
+            let case = format!("{words:?}, {fails:?} refused: {out}{err}");
+            if why.is_empty() {
+                let last = if found { "0a" } else { "0c" };
+                let placing = &posts[0]["args"]["placing"];
+                let place = json!([placing["thread"], placing["head"], placing["answers"]]);
+                assert_eq!(
+                    (posts.len(), place),
+                    (1, json!(["0b", last, "m1"])),
+                    "{case}"
+                );
+                continue;
+            }
+            let says = match hook == END {
+                true => (
+                    format!("{NOT_KEPT_WHOLE}\n"),
+                    format!("{NOT_KEPT_WHOLE}: {why}"),
+                ),
+                false => (String::new(), why.to_owned()),
+            };
+            assert_eq!(
+                (out, err),
+                (says.0, format!("oneiron hook: {}\n", says.1)),
+                "{case}"
+            );
+            assert!(posts.is_empty(), "{case}");
+        }
+    }
+    let seat = Seat::new();
+    let door = seat.at_a_door(MS, |verb, _| match verb {
+        "talk.read.thread" => Nothing,
+        _ => Well,
+    });
+    let (out, err, _) = seat.hook(
+        &[END, &["--thread", "0b", "--answers", "m1"]].concat(),
+        TURN,
+    );
+    assert_eq!(out, format!("{NOT_KEPT_WHOLE}\n"));
+    let late = format!("oneiron hook: {NOT_KEPT_IN_TIME}: the turn was not kept: timeout: ");
+    assert!(
+        err.starts_with(&late) && err.contains(&format!("{NOT_KEPT_WHOLE}: talk.read.thread: ")),
+        "{err}"
+    );
+    assert!(door.told("talk.turn.post").is_empty());
+}
+
+/// An end that is told no thread, and has no mark of one, stays in the thread of its open turn whatever the door says to
+/// its reply: with the turn told beside one that was lost, and with the line that marks one as not kept.
+#[test]
+fn an_end_stays_in_the_thread_of_its_open_turn() {
+    for (word, out) in [
+        ("talk.link_refused", "kept turn ab12 in room r1"),
+        ("talk.too_long", NOT_KEPT_WHOLE),
+    ] {
+        let seat = Seat::new();
+        let replied = AtomicBool::new(false);
+        let door = seat.at_a_door(stream::DEFAULT_MS, move |verb, _| match verb {
+            "talk.read.room" => This(room_of_a_thread()),
+            "talk.turn.post" if !replied.swap(true, Ordering::SeqCst) => This(refused(word)),
+            _ => Well,
+        });
+        assert_eq!(seat.hook(END, TURN).0, format!("{out}\n"));
+        let posts = door.told("talk.turn.post");
+        let place = |post: &Value| {
+            let placing = &post["args"]["placing"];
+            json!([placing["thread"], placing["head"]])
+        };
+        let places: Vec<Value> = posts.iter().map(place).collect();
+        assert_eq!(places, vec![json!(["0b", "0a"]); 2], "{word}");
+    }
+}
