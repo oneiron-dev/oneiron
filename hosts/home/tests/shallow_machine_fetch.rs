@@ -306,15 +306,19 @@ impl Link {
     }
 
     fn up(&self) {
-        let _ = std::fs::remove_file(&self.h_to_s);
-        let _ = std::fs::remove_file(&self.s_to_h);
+        self.cut();
         symlink(&self.s_door, &self.h_to_s).expect("symlink h->s");
         symlink(&self.h_door, &self.s_to_h).expect("symlink s->h");
     }
 
     fn cut(&self) {
-        let _ = std::fs::remove_file(&self.h_to_s);
-        let _ = std::fs::remove_file(&self.s_to_h);
+        for path in [&self.h_to_s, &self.s_to_h] {
+            match std::fs::remove_file(path) {
+                Ok(()) => (),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
+                Err(e) => panic!("cannot cut {}: {e}", path.display()),
+            }
+        }
     }
 }
 

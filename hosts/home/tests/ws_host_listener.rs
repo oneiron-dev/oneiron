@@ -80,8 +80,9 @@ fn assert_http_401(raw: &str, context: &str) {
         raw.starts_with("HTTP/1.1 401 "),
         "{context}: expected HTTP 401 before protocol switch, got: {raw:?}"
     );
+    let status_line = raw.lines().next().unwrap_or("");
     assert!(
-        !raw.contains("101"),
+        !status_line.contains("101"),
         "{context}: switched protocols: {raw:?}"
     );
     assert!(
@@ -92,6 +93,17 @@ fn assert_http_401(raw: &str, context: &str) {
         !lower.contains("\r\nupgrade:"),
         "{context}: emitted Upgrade header on 401: {raw:?}"
     );
+}
+
+#[test]
+fn a_content_length_of_101_is_not_a_protocol_switch() {
+    let response = format!(
+        "HTTP/1.1 401 Unauthorized\r\nContent-Length: 101\r\n\r\n{}",
+        "x".repeat(101)
+    );
+    assert_http_401(&response, "unauthorized");
+    let switch = "HTTP/1.1 101 Switching Protocols\r\n\r\n";
+    assert!(std::panic::catch_unwind(|| assert_http_401(switch, "switch")).is_err());
 }
 
 #[test]

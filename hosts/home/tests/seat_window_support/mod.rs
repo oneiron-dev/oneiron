@@ -417,7 +417,11 @@ impl CliReply {
     }
 
     pub fn is_refused(&self) -> bool {
-        self.status_code.is_some_and(|code| code != 0)
+        self.status_code == Some(1)
+            && self
+                .json
+                .as_ref()
+                .is_some_and(|error| error["data"]["word"].is_string())
     }
 
     pub fn output_raw_bytes(&self) -> Vec<u8> {
@@ -434,6 +438,17 @@ impl CliReply {
         let bytes = self.output_raw_bytes();
         postcard::from_bytes(&bytes).expect("postcard output decodes")
     }
+}
+
+#[test]
+fn a_panic_is_not_a_cli_refusal() {
+    let reply = CliReply {
+        status_code: Some(101),
+        stdout: String::new(),
+        stderr: String::new(),
+        json: Some(json!({"data": {"word": "checkin.opening_asked_too_soon"}})),
+    };
+    assert!(!reply.is_refused());
 }
 
 /// Fresh rooted scratch vault configured with real `host-home` linked packs and a scripted

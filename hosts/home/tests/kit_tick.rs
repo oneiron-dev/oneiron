@@ -6,6 +6,7 @@ use proofs_host::program::{Seat, note, program, wait_for, with};
 use serde_json::{Value, json};
 use std::fs;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// Both workers: each proves its launch, asks for its release, reads its source as its own seat and writes
 /// one line into the sink. The job's input says where it then waits or dies.
@@ -115,14 +116,17 @@ impl Desk {
 
     /// One step at a phase over these jobs.
     fn start(&self, change: Value, work: &[&Value]) -> Child {
+        static NEXT_PROFILE: AtomicUsize = AtomicUsize::new(0);
+        let id = NEXT_PROFILE.fetch_add(1, Ordering::Relaxed);
+        let path = self.kit.file(&format!("profile-{id}"));
         let profile = with(&with(&self.profile, json!({"work":work})), change);
-        fs::write(self.kit.file("profile"), profile.to_string()).unwrap();
+        fs::write(&path, profile.to_string()).unwrap();
         let mut command = Command::new("python3");
         command
             .env_clear()
             .arg("-I")
             .arg(self.kit.file("tick.py"))
-            .arg(self.kit.file("profile"));
+            .arg(path);
         command.stdout(Stdio::piped()).spawn().unwrap()
     }
 

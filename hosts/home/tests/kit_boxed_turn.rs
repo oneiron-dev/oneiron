@@ -209,11 +209,26 @@ impl Clock {
         });
         self.ended += 1;
         assert_eq!(end["outcome"], outcome, "{end}");
-        let left = fs::read_dir("/proc").unwrap().flatten().filter(|process| {
-            let line = fs::read(process.path().join("cmdline")).unwrap_or_default();
-            String::from_utf8_lossy(&line).contains(&self.conversation)
-        });
-        assert_eq!(left.count(), 0, "a child outlived its turn");
+        let left = if let Ok(processes) = fs::read_dir("/proc") {
+            processes
+                .flatten()
+                .filter(|process| {
+                    let line = fs::read(process.path().join("cmdline")).unwrap_or_default();
+                    String::from_utf8_lossy(&line).contains(&self.conversation)
+                })
+                .count()
+        } else {
+            let ps = Command::new("ps")
+                .args(["-ww", "-eo", "command="])
+                .output()
+                .expect("list processes");
+            assert!(ps.status.success(), "ps failed: {}", ps.status);
+            String::from_utf8_lossy(&ps.stdout)
+                .lines()
+                .filter(|line| line.contains(&self.conversation))
+                .count()
+        };
+        assert_eq!(left, 0, "a child outlived its turn");
         let mut events = self.events();
         events.retain(|event| event["session"] == end["session"]);
         let mut turns = self.company.session(text(&end["session"]));

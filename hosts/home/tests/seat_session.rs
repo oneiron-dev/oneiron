@@ -574,10 +574,14 @@ impl Seat<'_> {
     /// The marks of the sessions whose logs the seat still has to do with.
     fn marks(&self) -> Vec<(PathBuf, Value)> {
         let folder = self.folder.as_ref().unwrap().join(SESSION_LOGS);
-        let files = fs::read_dir(folder).into_iter().flatten().flatten();
-        let read = files.map(|file| {
-            let mark = fs::read_to_string(file.path()).unwrap();
-            (file.path(), serde_json::from_str(&mark).unwrap())
+        let files = match fs::read_dir(folder) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Vec::new(),
+            result => result.expect("read session marks directory"),
+        };
+        let read = files.map(|entry| {
+            let path = entry.expect("read session mark entry").path();
+            let mark = fs::read_to_string(&path).unwrap();
+            (path, serde_json::from_str(&mark).unwrap())
         });
         read.collect()
     }
@@ -1704,11 +1708,8 @@ sys.exit(subprocess.run(cmd, input=event, env=far, text=True).returncode)
             fs::read_dir(&marks_dir)
                 .unwrap()
                 .map(|e| e.unwrap().path())
-                .filter_map(|p| {
-                    let v: Value = serde_json::from_slice(&fs::read(&p).ok()?).ok()?;
-                    (v["session"] == session).then_some(v)
-                })
-                .next()
+                .map(|p| serde_json::from_slice::<Value>(&fs::read(&p).unwrap()).unwrap())
+                .find(|mark| mark["session"] == session)
         };
 
         // End A: budget 2 allows (1) deferred turn-first Stop and (2) Piece 0; Piece 1 is cut!

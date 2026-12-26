@@ -7,15 +7,14 @@
 use core_pack_api::base::fingerprint::file_hash;
 use pack_gpu_jobs::forms::{AttemptRow, JobTicket, ReportItem, ResultRecord};
 use proofs_host::kit::{Kit, Reply, artifact, cases, hex, line_service, list};
-use proofs_host::program::{Home, Seat, program, read, said, script, text, with, world};
+use proofs_host::program::{Home, Seat, program, read, script, text, with, world};
 use proofs_host::stage::Stage;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::PathBuf;
-use std::process::Command;
+use std::path::Path;
 
 /// The program, but for the verbs of the GPU pack: those answer from the records, one report a page.
 const DOOR: &str = r#"#!/usr/bin/python3 -I
@@ -253,6 +252,18 @@ impl Desk {
     }
 }
 
+fn bundle_modes(root: &Path, path: &Path, modes: &mut Vec<String>) {
+    let meta = fs::symlink_metadata(path).unwrap();
+    let mode = meta.permissions().mode() & 0o7777;
+    let relative = path.strip_prefix(root).unwrap();
+    modes.push(format!("{mode:o} {}", relative.display()));
+    if meta.is_dir() {
+        for entry in fs::read_dir(path).unwrap() {
+            bundle_modes(root, &entry.unwrap().path(), modes);
+        }
+    }
+}
+
 #[test]
 fn kit_piece() {
     let desk = Desk::new();
@@ -265,7 +276,7 @@ fn kit_piece() {
             ("data/table.bin", "table"),
         ],
     );
-    let bundle: PathBuf = desk.kit.file("mirror/job-0");
+    let bundle = desk.kit.file("mirror/job-0");
     let swapped = with(
         &build.asked["files"],
         json!({"job-0/brief.md":build.asked["files"]["job-0/cases.bin"]}),
@@ -290,10 +301,8 @@ fn kit_piece() {
     );
     // The home runs its worker under another account and gives it neither owner nor group, so the last
     // digit of a mode is all it has: it reads the whole bundle, and writes two folders of it.
-    let mut find = Command::new("find");
-    find.arg(&bundle).args(["-printf", "%m %P\n"]);
-    let modes = said(find.output().unwrap());
-    let mut modes: Vec<_> = modes.lines().collect();
+    let mut modes = Vec::new();
+    bundle_modes(&bundle, &bundle, &mut modes);
     modes.sort();
     assert_eq!(
         modes,
