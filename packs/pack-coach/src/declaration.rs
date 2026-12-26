@@ -18,7 +18,7 @@ use core_pack_api::{AgentBrought, BodyForm, Declaration, FileDecl, GrantAsked, V
 /// The version of this pack's declaration.
 /// 0.1.1 over the landed 0.1.0: the PATCH number, because only the text of a pinned file changed (the definition
 /// drops `schedule.arm`); no verb, kind, key or job is added or changes its meaning (NOTES.md, "Rows of 0.1.0").
-pub const VERSION: Version = Version::new(0, 8, 0);
+pub const VERSION: Version = Version::new(0, 9, 0);
 
 /// Today's values, the defaults of the keys (the brief's section 2).
 pub mod defaults {
