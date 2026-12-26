@@ -835,7 +835,11 @@ impl BoxTurn {
             }
         };
         drop(listener);
-        let mut server = Reap(self.command().arg("mcp").spawn()?);
+        let mut server = Reap(
+            self.command()
+                .args(["mcp", "--tools", COMPANY_TOOLS])
+                .spawn()?,
+        );
         let input = server.0.stdin.take().unwrap();
         let output = server.0.stdout.take().unwrap();
         thread::scope(|scope| {
@@ -867,6 +871,9 @@ impl Drop for Reap {
 // The MCP server normally accepts an optional place override and even dotted
 // verb names. Keep the printed turn on the lead's place and room, and reserve
 // posting/completing turns and launching programs to the supervisor.
+const COMPANY_TOOLS: &str =
+    "notes,memory.read_document_at,memory.edit_document,talk.read.room,people.read";
+
 fn tool(name: &str) -> bool {
     let name = name.replace('.', "_");
     name.starts_with("notes_")
@@ -983,6 +990,45 @@ mod tests {
             assert!(
                 err.to_string().contains("private path overlaps mount"),
                 "{err}"
+            );
+        }
+    }
+
+    #[test]
+    fn company_tools_selector_matches_allowlist() {
+        let selectors: Vec<&str> = COMPANY_TOOLS.split(',').collect();
+        assert!(!selectors.is_empty());
+        for selector in &selectors {
+            assert!(!selector.is_empty() && *selector == selector.trim());
+            if selector.contains('.') {
+                assert!(tool(selector), "selector {selector} not allowed by tool()");
+                assert!(
+                    tool(&selector.replace('.', "_")),
+                    "underscore form of {selector} not allowed by tool()"
+                );
+            } else {
+                assert!(
+                    tool(&format!("{selector}.create")) && tool(&format!("{selector}_list")),
+                    "pack selector {selector} not allowed by tool()"
+                );
+            }
+        }
+        assert!(selectors.contains(&"notes"));
+        assert!(tool("notes.create") && tool("notes_list"));
+        assert!(tool("reply_more") && tool("start_map"));
+        for forbidden in ["talk.turn.post", "program.run"] {
+            assert!(
+                !selectors.contains(&forbidden),
+                "{forbidden} in COMPANY_TOOLS"
+            );
+            assert!(
+                !COMPANY_TOOLS.contains(forbidden),
+                "{forbidden} in COMPANY_TOOLS"
+            );
+            assert!(!tool(forbidden), "{forbidden} allowed by tool()");
+            assert!(
+                !tool(&forbidden.replace('.', "_")),
+                "underscore form of {forbidden} allowed by tool()"
             );
         }
     }

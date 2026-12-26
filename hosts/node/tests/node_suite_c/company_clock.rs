@@ -584,7 +584,11 @@ impl Lab {
 }
 
 const START: &[&str] = &["hook", "start"];
-const MCP: &[&str] = &["mcp"];
+const MCP: &[&str] = &[
+    "mcp",
+    "--tools",
+    "notes,memory.read_document_at,memory.edit_document,talk.read.room,people.read",
+];
 const END: &[&str] = &["hook", "end"];
 
 /// The opening shows these words of the Owner whole, once each and in the order he spoke, and no others of his: first of
