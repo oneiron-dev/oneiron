@@ -2,6 +2,7 @@
 //! they are and how they are linked, in vaults the program serves with an embedder of their own. Only an order reaches a
 //! reply, so a program here says what it was shown in the scores it gives its rows ([`said`]).
 
+use core_memory::index::{StoredVector as EncodedVector, VectorEncoding};
 use core_pack_api::base::fingerprint::{Id, file_hash};
 use core_pack_api::base::hex;
 use pack_recall_ranking::forms::StoredVector;
@@ -249,8 +250,8 @@ fn similarities_equal_the_cosines_of_the_stored_vectors() {
 }
 
 /// The vector a program is shown of a row is the one the reply gives, in its space, and none where the vault keeps none.
-/// The question's, where the ask hands none in, is what the vault's own embedder makes of its words: the vector it made of
-/// the row with the same words.
+/// The question's, where the ask hands none in, is what the vault's own embedder makes of its words: in the same space, and
+/// matching the stored vector of the row with the same words under Memory's `f16` storage encoding.
 #[test]
 fn the_vector_shown_is_the_one_the_reply_gives() {
     #[derive(Deserialize)]
@@ -288,7 +289,12 @@ fn the_vector_shown_is_the_one_the_reply_gives() {
     let rows = reply["rows"].as_array().expect("rows");
     let of_the_same = rows.iter().zip(&kept).find(|(row, _)| row["key"] == same);
     let (_, of_the_same) = of_the_same.expect("the row with the question's words");
-    assert_eq!(Some(&told.question), of_the_same.as_ref());
+    let stored = of_the_same.as_ref().expect("the row's stored vector");
+    assert_eq!(told.question.space, stored.space);
+    assert_eq!(
+        EncodedVector::encode(&told.question.vector, VectorEncoding::F16).decode(),
+        stored.vector,
+    );
 }
 
 /// An entry that says a number of rows is of the first so many of those the program is shown.
