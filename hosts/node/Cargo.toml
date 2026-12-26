@@ -39,6 +39,12 @@ getrandom = { workspace = true }
 host-door-client = { workspace = true }
 host-job-unit = { path = "../job-unit" }
 libc = "0.2"
+oxc_allocator = "=0.152.0"
+oxc_codegen = { version = "=0.152.0", default-features = false }
+oxc_parser = "=0.152.0"
+oxc_semantic = "=0.152.0"
+oxc_span = "=0.152.0"
+oxc_transformer = "=0.152.0"
 pack-budget-presets = { path = "../../packs/pack-budget-presets" }
 pack-context-board = { path = "../../packs/pack-context-board" }
 pack-gpu-jobs = { path = "../../packs/pack-gpu-jobs" }

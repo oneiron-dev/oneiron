@@ -54,6 +54,7 @@ pub mod runner;
 pub mod sandbox_run;
 pub mod session_redaction;
 pub mod shape;
+pub mod ts_compile;
 pub mod typecheck;
 pub mod update;
 mod vault_ids;

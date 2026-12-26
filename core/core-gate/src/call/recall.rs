@@ -25,7 +25,7 @@ impl Gate {
                 row.entry.marks.contains(&VerbMark::ReadBeside) || first_on_the_gates_thread(row)
             }
             VerbBody::Core(_) => name.as_str() == "memory.read_document_at",
-            VerbBody::NotHere => false,
+            VerbBody::Sandboxed { .. } | VerbBody::NotHere => false,
         };
         known
             && !row.entry.decl.is_write()
@@ -213,7 +213,7 @@ fn lookup(
             }
             (output, None)
         }
-        VerbBody::NotHere => return Err(no_effect()),
+        VerbBody::Sandboxed { .. } | VerbBody::NotHere => return Err(no_effect()),
     };
     let out = BodyOut {
         output,

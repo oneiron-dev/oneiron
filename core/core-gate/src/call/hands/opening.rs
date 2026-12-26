@@ -285,7 +285,7 @@ pub(crate) fn core_write_once_countable(
 ) -> bool {
     match body {
         crate::verbs::VerbBody::NotHere => return false,
-        crate::verbs::VerbBody::Pack(_) => return true,
+        crate::verbs::VerbBody::Pack(_) | crate::verbs::VerbBody::Sandboxed { .. } => return true,
         crate::verbs::VerbBody::Core(_) => {}
     }
     if matches!(

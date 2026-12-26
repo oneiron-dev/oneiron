@@ -643,7 +643,7 @@ impl Gate {
             }
         };
         let request = crate::commit::request_digest(&call_req, &actor.holder());
-        let is_pack_body = matches!(row.body, VerbBody::Pack(_));
+        let is_pack_body = matches!(row.body, VerbBody::Pack(_) | VerbBody::Sandboxed { .. });
         let owner = row.owner.clone();
         let flight = Flight {
             call,

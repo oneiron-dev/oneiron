@@ -9,12 +9,12 @@
 //! [`VerbTable::iter`], [`VerbTable::of_pack`], [`VerbTable::here_of`], [`VerbTable::runs_here`]; and `tables::jobs_for_schedule`, which reads `runs_here`.
 
 use crate::types::{CoreVerb, CoreVerbFn};
-use core_pack_api::CompiledBody;
-use core_pack::{BodyHere, CORE, Here, Tables};
 use core_base::register::{Name, Refusal};
+use core_pack::{BodyHere, CORE, Here, Tables};
+use core_pack_api::{BodyForm, CompiledBody, ContentHash};
 use core_rows::store::View;
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 /// The body of a verb on this machine.
 #[derive(Clone)]
@@ -23,9 +23,52 @@ pub enum VerbBody {
     Core(CoreVerbFn),
     /// A compiled pack's body (DESIGN.md 4.6, the fourth form; OPEN[S1-Q3]).
     Pack(Arc<dyn core_pack_api::CompiledBody + Send + Sync>),
+    /// The in-force declaration pins the source. Only the Gate can start it.
+    Sandboxed { code: ContentHash },
     /// Declared, installed and on, but the body is not on this machine or does not match the pin:
     /// the verb is passed on to a machine that has it, or reported as not available here.
     NotHere,
+}
+
+/// The only source a sandboxed start can stage: the bytes returned for this
+/// pin, checked independently of their storage key.
+pub struct PinnedSource {
+    code: ContentHash,
+    bytes: Vec<u8>,
+}
+
+impl PinnedSource {
+    pub fn load(
+        code: ContentHash,
+        fetch: impl FnOnce(&core_rows::store::BlobHash) -> Result<Option<Vec<u8>>, Refusal>,
+    ) -> Result<Self, Refusal> {
+        let bytes = fetch(&core_rows::store::BlobHash(code.0))?.ok_or_else(|| {
+            Refusal::new(
+                core_pack::words::FILE_BYTES_MISSING,
+                format!("sandboxed source {} is missing", code.short()),
+            )
+        })?;
+        if ContentHash::of(&bytes) != code {
+            return Err(Refusal::new(
+                core_pack::words::FILE_BYTES_NOT_PINNED,
+                format!("sandboxed source does not match pin {}", code.short()),
+            ));
+        }
+        Ok(Self { code, bytes })
+    }
+
+    pub fn stage(&self, calls: &dyn core_pack_api::CoreCalls) -> Result<ContentHash, Refusal> {
+        calls.stage_blob(&self.bytes)?;
+        Ok(self.code)
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn substituted_bytes_are_refused_before_a_guest_can_be_staged() {
+    let code = ContentHash::of(b"finish(1)");
+    let fetched = PinnedSource::load(code, |_| Ok(Some(b"finish(2)".to_vec())));
+    assert!(matches!(fetched, Err(r) if r.word == core_pack::words::FILE_BYTES_NOT_PINNED));
 }
 
 /// One verb as the Gate runs it.
@@ -43,6 +86,10 @@ struct VerbTableInner {
     /// What each installed pack is on this machine (`core_pack::here`), the core included (always
     /// active). A pack with no catalogue row is not here: a body with no install is inert.
     packs: BTreeMap<Name, Here>,
+    /// The catalogue can pin a sandbox even on a machine without a runner.
+    sandboxes: BTreeMap<Name, (ContentHash, BTreeSet<Name>)>,
+    /// Only the rows which change when the Gate supplies its local runner.
+    running: OnceLock<BTreeMap<Name, VerbRow>>,
     /// The role presets in force, by role (`core_pack_api::RolePreset`): of the presets the tables carry, the powers
     /// whose verb is in this table.
     role_presets: BTreeMap<Name, BTreeSet<Name>>,
@@ -65,8 +112,69 @@ impl VerbTable {
             }),
         }
     }
+    /// Bind this Gate's runner before sharing a read of a new or rebuilt table.
+    /// Without it sandboxed packs stay PassedOn, including in listings.
+    pub fn attach_runner(&self) {
+        if !self.inner.sandboxes.is_empty() {
+            self.inner.running.get_or_init(|| {
+                self.inner
+                    .rows
+                    .iter()
+                    .filter_map(|(name, row)| {
+                        let &(code, _) = self.inner.sandboxes.get(&row.owner)?;
+                        let row = VerbRow {
+                            body: VerbBody::Sandboxed { code },
+                            ..row.clone()
+                        };
+                        Some((name.clone(), row))
+                    })
+                    .collect()
+            });
+        }
+    }
+    fn resolve<'a>(&'a self, row: &'a VerbRow) -> &'a VerbRow {
+        if matches!(row.body, VerbBody::NotHere)
+            && let Some(running) = self.inner.running.get()
+            && let Some(here) = running.get(&row.entry.decl.name)
+        {
+            return here;
+        }
+        row
+    }
+    /// The in-force pack's requested powers limit what its guest may import.
+    /// This does not authorize a call: the Gate judges every holder again.
+    pub fn sandbox_imports(
+        &self,
+        pack: &Name,
+        code: ContentHash,
+        verb: &core_pack_api::VerbDecl,
+    ) -> Result<Vec<Name>, Refusal> {
+        let (_, powers) = self
+            .inner
+            .sandboxes
+            .get(pack)
+            .filter(|(pin, _)| *pin == code)
+            .ok_or_else(|| {
+                Refusal::new(crate::words::STALE, "the sandbox's declaration changed")
+            })?;
+        Ok(self
+            .iter()
+            .filter(|row| {
+                let target = &row.entry.decl;
+                !row.entry.direct_only_in_program
+                    && powers.contains(&target.power)
+                    && (!target.is_write() || verb.is_write())
+                    && target
+                        .effects
+                        .iter()
+                        .all(|effect| verb.effects.contains(effect))
+                    && target.losses.iter().all(|loss| verb.losses.contains(loss))
+            })
+            .map(|row| row.entry.decl.name.clone())
+            .collect())
+    }
     pub fn get(&self, verb: &Name) -> Option<&VerbRow> {
-        self.inner.rows.get(verb)
+        self.inner.rows.get(verb).map(|row| self.resolve(row))
     }
     pub fn len(&self) -> usize {
         self.inner.rows.len()
@@ -76,23 +184,27 @@ impl VerbTable {
     }
     /// Every verb in the table, by name.
     pub fn iter(&self) -> impl Iterator<Item = &VerbRow> {
-        self.inner.rows.values()
+        self.inner.rows.values().map(|row| self.resolve(row))
     }
     /// The verbs one pack (or `core`) declared, by name.
     pub fn of_pack<'a>(&'a self, pack: &'a Name) -> impl Iterator<Item = &'a VerbRow> + 'a {
-        self.inner.rows.values().filter(move |r| &r.owner == pack)
+        self.iter().filter(move |r| &r.owner == pack)
     }
     /// What the pack is on this machine; `None` when the vault has not installed it.
     pub fn here_of(&self, pack: &Name) -> Option<Here> {
+        if self.inner.running.get().is_some() && self.inner.sandboxes.contains_key(pack) {
+            return Some(Here::Active);
+        }
         self.inner.packs.get(pack).copied()
     }
     /// The installed non-core pack owning `name` and its state on this machine, if any.
     pub fn owner_here(&self, name: &Name) -> Option<(&Name, Here)> {
-        self.inner.packs
+        self.inner
+            .packs
             .iter()
             .filter(|(pack, _)| **pack != CORE && name.is_under(pack))
             .max_by_key(|(pack, _)| pack.as_str().len())
-            .map(|(pack, here)| (pack, *here))
+            .and_then(|(pack, _)| self.here_of(pack).map(|here| (pack, here)))
     }
     /// The role presets of the packs in force: these powers join the role's row of the role table where a call's
     /// power is judged. A pack that is a candidate, switched off, removed or not installed has no verb in this
@@ -174,14 +286,25 @@ pub fn build_verb_table(
         if pack == CORE {
             continue;
         }
-        let here = core_pack::here(&row, &here_list);
+        let mut here = core_pack::here(&row, &here_list);
+        if matches!(here, Here::Active | Here::PassedOn)
+            && let Some(pin) = row.pin_in_force()
+            && tables.pins.contains(&pin)
+            && let Ok(decl) = row.declaration(&pin.hash)
+            && let BodyForm::Sandboxed { code } = decl.body
+        {
+            // Even a linked body claiming this pin cannot stand in for the sandbox.
+            table
+                .sandboxes
+                .insert(pack.clone(), (code, decl.grant_asked.powers));
+            here = Here::PassedOn;
+        }
         table.packs.insert(pack.clone(), here);
         let body = match here {
             Here::Active => row.pin_in_force().and_then(|pin| bodies.iter().find(|b| b.pin() == pin).cloned()),
             Here::PassedOn => None,
             Here::NoPinInForce | Here::Candidate | Here::Off | Here::Removed => continue,
         };
-        // TRIAL[gate-g2-9]: the bodies handed in are compiled ones only; a sandboxed or organ pack's verbs are `NotHere` until the host lists its runner's bodies.
         for entry in tables.verbs_of(&pack) {
             let body = match &body {
                 Some(b) => VerbBody::Pack(b.clone()),

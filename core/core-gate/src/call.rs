@@ -145,6 +145,7 @@ pub(crate) use held::owed_by_a_redaction;
 pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
 pub(crate) use measurement::drop_kept_of_rows_read;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
+pub use nested::sandboxed::sandboxed_input;
 pub use session::RunScope;
 pub use sign::signature_use_of; // the use a caller's own device signs a frame for ("sign this first")
 pub use subscription::{ReadDeps, SubscriptionEval, is_structural_table};
@@ -4281,11 +4282,11 @@ fn run_body_with_input(
                 partial: view.reads_were_cut(),
             }))
         }
-        VerbBody::Pack(body) => {
-            let body = body.clone();
+        VerbBody::Pack(_) | VerbBody::Sandboxed { .. } => {
             // Only the declared program path uses the judgement without adding this pack.
             let holders = judged.power.holders.as_slice();
-            let runs_caller_program = f.row.entry.runs_caller_program;
+            let runs_caller_program =
+                matches!(f.row.body, VerbBody::Pack(_)) && f.row.entry.runs_caller_program;
             // An inner act this act waited on and that was dropped is refused to the body with its word; one that
             // was applied is found done by the key of its call (GA-3). Neither starts a second act.
             let dropped = f.waited.as_ref().and_then(|w| {
@@ -4330,7 +4331,17 @@ fn run_body_with_input(
             let ports = Box::new(nested::PortFacts {
                 act: f.header(judged.input.place, judged.under()),
                 clock_enrolled: wake_clock_enrolled(cx.place, &cx.settings),
-                declared: judged.verb.ports.clone(),
+                declared: if matches!(f.row.body, VerbBody::Sandboxed { .. }) {
+                    // The Gate, not the guest, drives these two operations. A sandbox has
+                    // no port API, even if its declaration lists other operations.
+                    use core_pack_api::{PortCall, runner};
+                    vec![
+                        PortCall::new(runner::PORT, runner::START),
+                        PortCall::new(runner::PORT, runner::RESUME),
+                    ]
+                } else {
+                    judged.verb.ports.clone()
+                },
                 route: judged.audience.route.clone(),
                 shown: Box::new(|| view.shown()),
                 read: Box::new(|| {
@@ -4482,7 +4493,13 @@ fn run_body_with_input(
                 )
                 .with_deadline(deadline_ms);
             let owner = || judge::proved_owner(&read, &f.actor);
-            let called = || body.call(verb, &cx, &view, input, calls.as_ref());
+            let called = || match &f.row.body {
+                VerbBody::Pack(body) => body.call(verb, &cx, &view, input, calls.as_ref()),
+                VerbBody::Sandboxed { code } => {
+                    calls.run_sandboxed(&read, &judged.verb, *code, input)
+                }
+                _ => unreachable!("only pack bodies receive GateCalls"),
+            };
             let answer = body_span(steps.as_ref(), owner, called);
             f.from_outer
                 .drawn

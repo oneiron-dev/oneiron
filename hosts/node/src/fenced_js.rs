@@ -12,6 +12,7 @@ use crate::code_mode_help;
 use crate::fenced_code::GUEST_TRAPPED;
 use crate::forms::{DOOR_FRAME, Forms};
 use crate::runner::{GuestStep, InProgramFence, InProgramGuest};
+use crate::ts_compile::compile_ts_to_js;
 use core_base::register::Name;
 use core_pack_api::ImportAnswer;
 use core_pack_api::runner::{HELP, IMPORT_HELD, RunValues, TrapText, run_expired, run_values};
@@ -224,15 +225,37 @@ const RUN: &str = include_str!("../../../components/code-run-quickjs/loader.js")
 /// The host verbs of the loader, one a line: the component is built with these names bound.
 const LOADER_VERBS: &str = include_str!("../../../components/code-run-quickjs/loader-verbs.txt");
 
+// The component freezes oneiron before installing __callVerb. Add the bridge in
+// the guest's lexical scope; do not modify the component or its frozen globals.
+const SDK: &str = concat!(
+    "const oneiron = Object.freeze({clock: globalThis.oneiron.clock, ",
+    "random: globalThis.oneiron.random, call: globalThis.__callVerb});\n",
+);
+
 fn request(code: &[u8], input: &[u8]) -> anyhow::Result<String> {
+    anyhow::ensure!(code.len() <= MESSAGE, "oversize guest source");
+    let source = std::str::from_utf8(code)?;
+    let (code, args) = match core_gate::call::sandboxed_input(input) {
+        Some((verb, args)) => {
+            let js = compile_ts_to_js(source, "verb.ts")?;
+            let name = serde_json::to_string(verb.as_str())?;
+            (format!("{SDK}const verb = {name};\n{js}"), args)
+        }
+        None => {
+            // Leave invalid JS to QuickJS too: Code Mode reports the guest's
+            // own syntax error and stack, rather than a loader failure.
+            let mut js = compile_ts_to_js(source, "guest.js").unwrap_or_else(|_| source.to_owned());
+            if js.contains("oneiron") && js.contains("call") {
+                js = format!("{SDK}{{\n{js}\n}}");
+            }
+            (js, input)
+        }
+    };
     anyhow::ensure!(
-        code.len() <= MESSAGE && input.len() <= MESSAGE,
+        code.len() <= MESSAGE && args.len() <= MESSAGE,
         "oversize JS step"
     );
-    Ok(serde_json::to_string(&(
-        std::str::from_utf8(code)?,
-        std::str::from_utf8(input)?,
-    ))?)
+    Ok(serde_json::to_string(&(code, std::str::from_utf8(args)?))?)
 }
 
 impl InProgramFence for Projecting {
@@ -621,6 +644,9 @@ impl GuestImports for Step {
         denied()
     }
 }
+
+#[cfg(test)]
+mod sandboxed_tests;
 
 #[cfg(test)]
 mod tests {

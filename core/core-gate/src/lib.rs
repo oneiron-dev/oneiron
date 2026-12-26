@@ -370,6 +370,9 @@ impl Gate {
         handle.keep_index(kinds::RECEIPT_BY_TIME);
         // Half a pair whose other row is gone is found by what it names (row vault-ids-bind-a-number-once).
         handle.keep_index(kinds::model_numbers::LONG_BY_NAMED);
+        if ports.runner.is_some() {
+            verbs.attach_runner();
+        }
         let came_in_from = core_rows::store::View::seq(&store.snapshot());
         Gate {
             store,
@@ -459,6 +462,10 @@ impl Gate {
     /// One read state at this moment: the newest snapshot with the folded state that belongs to
     /// it. Every judgement of one step reads this one value.
     pub fn read_state(&self, times: Times) -> ReadState {
+        // A catalogue rebuild replaces the whole table, not the Gate's ports.
+        if self.ports.runner.is_some() {
+            self.verbs.attach_runner();
+        }
         let mut snapshot = self.store.snapshot();
         if let Some(trace) = &self.sub_trace {
             snapshot.attach_trace(Arc::clone(trace));
