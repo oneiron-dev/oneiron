@@ -150,6 +150,14 @@ pub fn kinds(wire: Wire) -> &'static [CallKind] {
     }
 }
 
+fn speech_hosted_kind_matches(codec: &str, kind: CallKind) -> bool {
+    match codec {
+        "openai.transcribe" => kind == CallKind::Transcribe,
+        "openai.speech" | "cartesia.speech" | "elevenlabs.speech" => kind == CallKind::Speak,
+        _ => false,
+    }
+}
+
 /// Whether the body builds the requests of a wire: System One's and ComfyUI's rows stand at the bound login's
 /// destination while their serve through the body is a later run's (MW-1); the sessions wait for need G25. The same
 /// wires end `build` with `not served yet`.
@@ -259,7 +267,10 @@ impl WireBody {
         if !kinds(self.wire).contains(&request.kind) {
             return Err(failed(FailureClass::Unsupported, "kind"));
         }
-        if !codecs(self.wire).contains(&request.route.codec.as_str()) {
+        if !codecs(self.wire).contains(&request.route.codec.as_str())
+            || (self.wire == Wire::SpeechHosted
+                && !speech_hosted_kind_matches(&request.route.codec, request.kind))
+        {
             return Err(failed(FailureClass::Unsupported, "codec"));
         }
         let host = request
@@ -933,8 +944,22 @@ impl WireBody {
 fn delete_end(status: u16) -> Option<bool> {
     match status {
         200..=299 => Some(true),
-        404 | 410 | 500.. => None,
-        _ => Some(false),
+        404 | 410 => None,
+        400..=499 => Some(false),
+        _ => None,
+    }
+}
+
+#[test]
+fn delete_end_confirms_only_success_or_a_definite_client_error() {
+    for status in [200, 204] {
+        assert_eq!(delete_end(status), Some(true), "{status}");
+    }
+    for status in [400, 403] {
+        assert_eq!(delete_end(status), Some(false), "{status}");
+    }
+    for status in [100, 301, 302, 404, 410, 500] {
+        assert_eq!(delete_end(status), None, "{status}");
     }
 }
 

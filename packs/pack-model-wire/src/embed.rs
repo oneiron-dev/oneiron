@@ -552,6 +552,12 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_finite_embedding_value_that_overflows_f32_invalidates_the_vector() {
+        let reply = json!({ "data": [{ "index": 0, "embedding": [1e50] }] });
+        assert_eq!(EmbedShape::OpenAi.vectors(&reply, 1), None);
+    }
+
     /// The vectors come in request order by index; a count apart, an index twice or an empty vector is no answer.
     #[test]
     fn the_vectors_are_whole_and_in_order_or_none() {

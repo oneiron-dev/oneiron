@@ -106,6 +106,9 @@ impl SonioxFrames {
     /// Old `receive`: final tokens gather until `<fin>` or `finished`; other tokens are replaceable. An error frame
     /// is the stream's failure (a limit by [`limit_error`]; a code of [`RETRIABLE_ERROR_CODES`] hands on).
     pub fn receive(&mut self, frame: &Value) -> WireResult<Vec<SonioxUpdate>> {
+        if self.ended {
+            return Ok(Vec::new());
+        }
         if frame.get("error_code").is_some() || frame.get("error_message").is_some() {
             return Err(limit_error(frame).or_else(|| retriable_error(frame)).unwrap_or_else(|| match frame.get("error_code").and_then(Value::as_u64) {
                 Some(code) => invalid(&format!("soniox: provider error: {code}")),
@@ -284,6 +287,22 @@ mod tests {
         let updates = frames.receive(&json!({ "finished": true })).unwrap();
         assert!(matches!(&updates[..], [SonioxUpdate::Final(_), SonioxUpdate::Finished]));
         assert_eq!(frames.finalize(), None);
+    }
+
+    #[test]
+    fn a_finished_or_dropped_stream_ignores_late_frames() {
+        let end = json!({ "finished": true });
+        let late = json!({ "tokens": [word("late", true)] });
+        let mut finished = SonioxFrames::new();
+        assert_eq!(finished.receive(&end).unwrap(), [SonioxUpdate::Finished]);
+        let mut dropped = SonioxFrames::new();
+        dropped.dropped();
+
+        for mut frames in [finished, dropped] {
+            assert!(frames.receive(&end).unwrap().is_empty());
+            assert!(frames.receive(&late).unwrap().is_empty());
+            assert!(frames.dropped().0.is_empty());
+        }
     }
 
     #[test]

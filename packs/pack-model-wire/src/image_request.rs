@@ -1,10 +1,11 @@
 // PORTED FROM crates/oneiron-gen/src/gemini/prepare.rs @ fc850abbb26
 //! The image and video request builders. PORT of `crates/oneiron-gen/src/gemini/prepare.rs` (210),
-//! `openai_compat/prepare.rs` (88) with the parts of `openai_compat/image.rs` it leans on (`fields`,
-//! `reference_extension`; `check_edit_mask` has nothing to check: the port's request carries no mask),
-//! and `openrouter/wire.rs` (151). The old `MediaRequest`'s references are the request's image parts, in order; its
-//! instruction is its text parts joined by a blank line (old `MediaRequest::text`); its params are the request's,
-//! read as JSON. The old FIX 8612 and FIX 8614: every reference goes, however many, none cut.
+//! `openai_compat/prepare.rs` (88) with `fields` and `reference_extension` from
+//! `openai_compat/image.rs`, and `openrouter/wire.rs` (151). Only `ImageOpenai` carries
+//! `Part::ImageMask`; [`crate::media::openai_image_request`] checks it for an edit.
+//! The old `MediaRequest`'s references are the request's image parts, in order; its instruction
+//! is its text parts joined by a blank line (old `MediaRequest::text`); its params are read as JSON.
+//! The old FIX 8612 and FIX 8614: every reference goes, however many, none cut.
 
 use crate::wire_common::{fail, is_limit_status, limit_failure};
 use crate::forms::{CallKind, Failure, FailureClass, ImageContent, Part, SlotRequest, WireReply, WireRequest, WireResult};

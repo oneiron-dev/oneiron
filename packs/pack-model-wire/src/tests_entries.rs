@@ -397,6 +397,42 @@ fn every_embed_frame_of_each_codec_at_both_paths_of_a_pair_fits_a_row_of_the_emb
     a_host_off_the_table_is_refused(wire, jina);
 }
 
+#[test]
+fn hosted_speech_requires_the_codec_to_match_the_call_before_sending() {
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode};
+    use requests::hosts::OPENAI;
+
+    let wire = Wire::SpeechHosted;
+    let filler = body(wire);
+    let cx = call_of_a_person(Place::whole_world(id("home")), 1, Default::default());
+    let audio = Part::Audio {
+        media_type: "audio/wav".into(),
+        data: "UklGRg==".into(),
+    };
+    let heard = slot(CallKind::Transcribe, "openai.transcribe", OPENAI, "/v1", vec![audio]);
+    let spoken = slot(CallKind::Speak, "openai.speech", OPENAI, "/v1", vec![words()]);
+    let sound = FarAnswer {
+        status: 200,
+        body: vec![0xff, 0xfb],
+        ..FarAnswer::default()
+    };
+    let answers = [far(200, json!({"text": "hi"})), PortAnswer::Answered(sound.encode())];
+    let core = BodyAlone::new(&filler, cx, Rows::default(), answers);
+    let serve = |request: &SlotRequest| -> SlotAnswer {
+        proofs_host::decode(&core.call(&wire.serve(), encode(request)).unwrap().output)
+    };
+    for (mut request, wrong_kind) in [(heard, CallKind::Speak), (spoken, CallKind::Transcribe)] {
+        assert!(matches!(serve(&request), SlotAnswer::Served { .. }));
+        assert_eq!(core.ports.take().len(), 1);
+        request.kind = wrong_kind;
+        let SlotAnswer::Failed(failure) = serve(&request) else {
+            panic!("{wrong_kind:?} accepted {}", request.route.codec);
+        };
+        assert_eq!(failure.class, FailureClass::Unsupported);
+        assert!(core.ports.borrow().is_empty());
+    }
+}
+
 /// Hosted speech: the transcription, the speech of each of the three protocols, and the clone's make, look and
 /// delete at each vendor that clones.
 #[test]

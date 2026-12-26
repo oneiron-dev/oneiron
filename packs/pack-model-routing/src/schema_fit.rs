@@ -64,7 +64,11 @@ fn of_type(named: Option<&Value>, value: &Value) -> bool {
         Some("array") => value.is_array(),
         Some("string") => value.is_string(),
         Some("number") => value.is_number(),
-        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("integer") => {
+            value.is_i64()
+                || value.is_u64()
+                || value.as_f64().is_some_and(|n| n.is_finite() && n.fract() == 0.0)
+        }
         Some("boolean") => value.is_boolean(),
         Some("null") => value.is_null(),
         _ => true,

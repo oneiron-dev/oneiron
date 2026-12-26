@@ -16,8 +16,8 @@ fn a_plans_spent_window_is_a_rest_of_that_offer_until_its_reset_and_leads_to_no_
     let rests: Vec<Cooldown> = rows_in_form(&mut vault, &kinds::COOLDOWN);
     assert_eq!(rests.len(), 1);
     assert_eq!((rests[0].offer.clone(), rests[0].why), (offer_of("filler-a"), CooldownWhy::SpentWindow));
-    // Five hours is past the longest rest of a rate limit's default, and inside the window's own reset: it still rests
-    // one hour before its reset, and is tried again after it.
+    // The five-hour reset is within the default cap of eight days (691_200 seconds).
+    // Four hours later the offer still rests, one hour short of its reset.
     assert!(vault.tick_after(4 * HOUR_MS).refused.is_empty());
     let mut again = chat();
     again.params.insert("temperature".to_string(), "0".to_string());

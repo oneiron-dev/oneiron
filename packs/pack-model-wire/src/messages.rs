@@ -3,7 +3,7 @@
 //! (170), `anthropic/stream.rs` (275, the accumulator; its `Stream` over the transport is not carried) and
 //! `anthropic/options.rs` (149), with the cases of `anthropic/tests.rs` (203). Values in, values out: the engine's
 //! types become this crate's [`crate::forms`]. The limit reading and the stream assembly every wire shares are in
-//! [`crate::chat`].
+//! [`crate::wire_common`].
 
 use crate::capabilities::admit;
 use crate::wire_common::{
@@ -47,7 +47,9 @@ pub enum CacheTier {
 impl MessagesOptions {
     /// The namespace of the options in `SlotRequest::provider_options` (old `NAMESPACE`).
     pub const NAMESPACE: &'static str = "anthropic";
-    /// Old `from_request` and `from_namespaced_value`: unknown or ill-typed fields are refused.
+    /// Old `from_request` and `from_namespaced_value`: when present, `anthropic` must be an
+    /// object. We check `thinking.type` and its optional `budget_tokens`. Other top-level fields
+    /// pass through in `fields`; [`build_request`] handles reserved `model` and `max_tokens`.
     ///
     /// The old `thinking` kept any `type`; the signature's [`ThinkingOptions`] holds only the budget, so a thinking
     /// of `type` `enabled` reads into it and any other stays in `fields` as its type and budget (and still requires

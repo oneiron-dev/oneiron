@@ -287,6 +287,16 @@ fn reset_times(body: &Value) -> Vec<u64> {
     times
 }
 
+fn days_in_month(year: u32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
 /// Old `iso_time_at`: `YYYY-MM-DD(T| )HH:MM[:SS[.frac]](Z|±HH[:]MM)`: its Unix seconds and its length; a time
 /// before 1970 is not a reset.
 fn iso_time_at(bytes: &[u8]) -> Option<(u64, usize)> {
@@ -332,7 +342,7 @@ fn iso_time_at(bytes: &[u8]) -> Option<(u64, usize)> {
         }
         _ => return None,
     };
-    if !(1..=12).contains(&month) || !(1..=31).contains(&day) || hour > 23 || minute > 59 || second > 60 {
+    if !(1..=days_in_month(year, month)).contains(&day) || hour > 23 || minute > 59 || second > 60 {
         return None;
     }
     let local = days_from_civil(i64::from(year), month, day) * 86_400 + i64::from(hour * 3600 + minute * 60 + second);
@@ -529,6 +539,24 @@ mod limit_tests {
         assert!(!is_limit_status(400, &json!({ "error": { "message": "rate limit" } })));
         assert!(is_limit_status(503, &json!({ "error": { "message": "quota" } })));
         assert!(!is_limit_status(503, &json!({ "error": { "message": "resource exhausted: out of memory" } })));
+    }
+
+    #[test]
+    fn reset_dates_must_exist_in_the_gregorian_calendar() {
+        for (date, valid) in [
+            ("2027-02-30T00:00Z", false),
+            ("2027-02-29T00:00Z", false),
+            ("2027-04-31T00:00Z", false),
+            ("2100-02-29T00:00Z", false),
+            ("2000-02-29T00:00Z", true),
+            ("2028-02-29T00:00Z", true),
+            ("2027-02-28T00:00Z", true),
+            ("2027-04-30T00:00Z", true),
+            ("2027-05-31T00:00Z", true),
+        ] {
+            let failure = limit_failure(429, &[], &json!({ "error": { "message": date } }));
+            assert_eq!(!failure.resets_at.is_empty(), valid, "{date}");
+        }
     }
 
     /// Gate sentence 4, "a 429 with a reset": the reset a provider names in its HEADERS is read, a wait apart from a

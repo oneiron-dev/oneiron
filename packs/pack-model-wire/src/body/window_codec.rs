@@ -5,8 +5,8 @@
 
 use super::{WireBody, builds_requests, kinds};
 use crate::forms::{
-    CallKind, CloneDelete, CloneLook, CloneMake, Message, Part, Role, Route, SlotRequest,
-    WireReply, WireRequest, names as form_names,
+    CloneDelete, CloneLook, CloneMake, Message, Part, Role, Route, SlotRequest, WireReply,
+    WireRequest, names as form_names,
 };
 use crate::requests::hosts;
 use crate::{Wire, embed, keys, ports, rerank, speech_hosted};
@@ -179,14 +179,6 @@ fn codec_matches_host(wire: Wire, codec: &str, host: &str) -> bool {
             _ => false,
         },
         _ => true,
-    }
-}
-
-fn speech_hosted_kind_matches(codec: &str, kind: CallKind) -> bool {
-    match codec {
-        "openai.transcribe" => kind == CallKind::Transcribe,
-        "openai.speech" | "cartesia.speech" | "elevenlabs.speech" => kind == CallKind::Speak,
-        _ => false,
     }
 }
 
@@ -374,11 +366,6 @@ impl WireBody {
         let host = self.admit(cx, request).ok()?;
         if !self.host_admitted(cx, &host)
             || !codec_matches_host(self.wire, &request.route.codec, &host)
-        {
-            return None;
-        }
-        if self.wire == Wire::SpeechHosted
-            && !speech_hosted_kind_matches(&request.route.codec, request.kind)
         {
             return None;
         }

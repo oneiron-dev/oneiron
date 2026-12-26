@@ -185,6 +185,18 @@ fn the_put_and_remove_verbs_state_no_undo_and_no_verb_reserves_a_probe_and_the_p
     assert!(declared.words.error_words.contains(&crate::words::PAID_NOT_CARRIED));
 }
 
+#[test]
+fn an_integer_schema_accepts_integral_numbers_but_not_fractions_or_strings() {
+    let schema = r#"{"type":"integer"}"#;
+    for (text, expected) in [("1.0", true), ("1.5", false), (r#""1""#, false)] {
+        let reply = [Part::Text {
+            text: text.into(),
+            signature: None,
+        }];
+        assert_eq!(schema_fit::fits(schema, &reply), expected, "{text}");
+    }
+}
+
 // A schema is held in full or not at all: nested types, enums, required keys, the entries of an array and the keys
 // a schema does not admit are checked at every depth, and a schema with a keyword that is not checked has a fault.
 #[test]

@@ -88,7 +88,7 @@ fn pcm16_clip(bytes: &[u8]) -> Option<(u32, u16, &[u8])> {
         let end = body.checked_add(size)?;
         match bytes.get(at..at + 4)? {
             b"fmt " if size >= 16 => format = Some((u16_at(body)?, u16_at(body + 2)?, u32_at(body + 4)?, u16_at(body + 14)?)),
-            b"data" => data = Some(bytes.get(body..end.min(bytes.len()))?),
+            b"data" => data = Some(bytes.get(body..end)?),
             _ => {}
         }
         at = end.checked_add(size % 2)?;
@@ -372,6 +372,17 @@ mod tests {
         let wav = base64::engine::general_purpose::STANDARD.decode(data).unwrap();
         assert_eq!((wav.len(), &wav[24..28]), (46, &24_000u32.to_le_bytes()[..]));
         assert_eq!(parse_speech(HostedWire::Cartesia, reply(&[1])).unwrap_err().class, FailureClass::Empty);
+    }
+
+    #[test]
+    fn a_truncated_data_chunk_cannot_join_even_when_it_ends_on_a_whole_frame() {
+        let mut clips = [wav(PCM_RATE, &[1, 2]), wav(PCM_RATE, &[3, 4, 5, 6])];
+        assert!(joined_wav(&clips).is_some());
+
+        let audio = &mut clips[1].audio;
+        audio.truncate(audio.len() - 2);
+        assert!(pcm16_clip(audio).is_none());
+        assert!(joined_wav(&clips).is_none());
     }
 
     #[test]
