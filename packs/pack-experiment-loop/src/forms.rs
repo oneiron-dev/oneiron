@@ -149,7 +149,8 @@ pub struct OpenArgs {
     /// The hash of the version in use when the campaign opens.
     pub incumbent: VersionHash,
     pub scorer: Scorer,
-    /// The pack that fills `experiment.axis` for this campaign; `None`: an axis from `Filler` has no value.
+    /// The pack that fills `experiment.axis`. If any axis uses `AxisFrom::Filler`, `None` causes
+    /// `experiment.open` to refuse the whole campaign.
     pub axis_filler: Option<Name>,
     /// The campaign this one replaces (a reopen after a close names the closed one).
     pub replaces: Option<Id>,
@@ -361,10 +362,11 @@ pub struct CohortShown {
     pub thing: RowKey,
     pub cut_at: Moment,
     pub cases: Vec<CaseShown>,
-    /// The near-copy audit the cut committed with.
+    /// `experiment.cases.get` keeps the audit method, sets `comparisons` and `gaps` to zero and sets `flagged`
+    /// to `flags.len()`. Only `experiment.cases.audit` returns the committed cross-cohort totals.
     pub audit: CutAudit,
-    /// The flagged pairs this reader is shown: a reader of both sources, and only while the cases of both cohorts
-    /// are shown. A pair with a sealed case is listed to nobody; `audit.flagged` says how many wait for a review.
+    /// The pairs this reader can see: both sources must be readable and both cohorts' cases shown.
+    /// A pair with a sealed case is never listed here.
     pub flags: Vec<NearCopy>,
 }
 
@@ -440,8 +442,9 @@ pub struct Picked {
 pub enum TradeoffSettled {
     /// A pick stands on this verdict: the one a preference of the goal just made, or an earlier one.
     Picked { pick: Id, choice: VersionHash, by: PickedBy },
-    /// No preference of the goal answers this question and there is nobody to ask (the candidate's writer is the
-    /// only Owner): a pick is recorded with `experiment.pick.record`.
+    /// No choice is available. If the candidate's writer is the sole Owner, no ask is created. An ask can also
+    /// end without a choice. `experiment.pick.record` alone cannot settle either case: it requires an existing
+    /// ask (`verdict.asked`) settled with a choice.
     NeedsAPick,
     /// No preference of the goal answers this question: the Owners, less the candidate's writer, are asked through
     /// `tasks.ask` (the ask's id). The one who answers records the pick with `experiment.pick.record`.

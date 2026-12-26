@@ -225,7 +225,8 @@ pub struct Swept {
     pub unchanged: u32,
 }
 
-/// The stored row of `extract.owed`, keyed by the source's key bytes then `/owed`; ids and numbers only. Its state
+/// An `extract.owed` key consists of the encoded source `RowKey`, the stored fingerprint of the scored text row
+/// keys, then `/owed`. The row holds no source text. Its state
 /// is not stored: it is `Read` when `read` is the source's version, else `Owed` or `Skipped` against the floor in
 /// force at the read (a lower floor makes a skipped span owed again at once; CHOICE[EXTR-3]).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

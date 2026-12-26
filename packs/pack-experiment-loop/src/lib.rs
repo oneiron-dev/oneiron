@@ -146,7 +146,8 @@ pub mod keys {
     pub const CONFIRM_MIN_FAMILIES: Name = Name::new("experiment.confirm.min_families");
     /// The most candidates one firing of the job exposes and confirms; the rest stays owed. Not set: every one.
     pub const PASS_MAX_STEPS: Name = Name::new("experiment.pass.max_steps");
-    /// The most running campaigns one firing of the job walks. Not set: every one.
+    /// The most distinct campaigns for which the job tries a step per pass. Not set: no limit. The job first
+    /// scans all eligible running campaigns and counts them in `Advanced.campaigns`.
     pub const PASS_MAX_ROOTS: Name = Name::new("experiment.pass.max_roots");
     /// The most cases one call of `experiment.cases.author` takes. Not set: any number.
     pub const CASES_AUTHORING_MAX_CANDIDATES: Name = Name::new("experiment.cases.authoring_max_candidates");

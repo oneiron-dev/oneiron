@@ -220,8 +220,9 @@ pub enum WaitingStep {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingRow {
     pub step: WaitingStep,
-    /// The fingerprint of the versions of all the rows the step named in `ActInput::binds` (the campaign, the
-    /// candidate and the cohort; the campaign and the verdict for a trade-off) when it was tried.
+    /// Fingerprint of the row versions in `ActInput::binds` when the step was tried. Exposure binds the campaign
+    /// and candidate; confirmation also binds the visible case rows. The cohort locates the serving mark but its
+    /// row is not bound. A trade-off binds the campaign and verdict.
     pub about: Id,
     pub at: Moment,
     /// The held act, when the step was held: the hold this mark stands for. `None`: the step was refused.

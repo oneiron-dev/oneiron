@@ -1,6 +1,8 @@
-//! Sentence 8, the pack's half: the pack does not wait on a reading. Three rows with no saved tags, the second
-//! reading held: the first row's candidates are answered, one ask stands, no third reading starts. A stand-in core
-//! (the base host cannot hold the second of three readings alone); each call names the rows of its request.
+//! Sentence 8, the pack's half: the pack does not wait on a reading. Of three untagged notes, the second
+//! reading is held: the first note's candidate is returned, one ask stands and no third reading starts.
+//! A stand-in core can hold just the second call and records the rows each call names. The single-note tests
+//! check that an empty predicate is left out with a reason and that passing over an outside agent does not
+//! invalidate the answer.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -9,7 +11,9 @@ use core_pack_api::rows::memory::{Filter, Found, MemoryCalls, NewRecord, Query, 
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, ActInput, BoundEnvelope, CompiledBody, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
-use pack_claim_extraction::forms::{CandidatesAsked, CandidatesFound, LeftOutWhy, SourceAt};
+use pack_claim_extraction::forms::{
+    CandidatesAsked, CandidatesFound, LeftOutWhy, SourceAt, Unread, UnreadWhy,
+};
 use pack_claim_extraction::verbs;
 use pack_model_routing::forms::{CallAnswered, Finish, Locality, Part, PassedOver, ServedBy, Unable};
 use std::cell::RefCell;
@@ -136,6 +140,39 @@ fn read(notes: &Notes, sources: &[SourceAt], core: &ModelStandIn) -> (core_pack_
     let answer = pack_claim_extraction::body().call(&verbs::CANDIDATES, &cx, notes, &input, core).expect("answered");
     let found = postcard::from_bytes(&answer.output).expect("the answer's form");
     (answer, found)
+}
+
+#[test]
+fn three_sources_second_held_answers_first_and_stops_third() {
+    let (notes, sources) = notes(&["n1", "n2", "n3"]);
+    let core = ModelStandIn {
+        reply: REPLY,
+        held_at: 2,
+        readings: RefCell::default(),
+        passed_over: Vec::new(),
+    };
+    let (answer, found) = read(&notes, &sources, &core);
+
+    assert!(answer.waits_on.is_none(), "the pack must not wait on the held reading");
+    assert_eq!(found.candidates.len(), 1, "{found:?}");
+    assert_eq!(found.candidates[0].source, sources[0]);
+    assert_eq!(found.candidates[0].predicate, "moved");
+    assert_eq!(
+        found.unread,
+        [
+            Unread {
+                source: sources[1].clone(),
+                why: UnreadWhy::NotRead,
+            },
+            Unread {
+                source: sources[2].clone(),
+                why: UnreadWhy::NotRead,
+            },
+        ]
+    );
+    assert_eq!(core.readings.borrow().len(), 2);
+    assert!(core.readings.borrow()[0].contains(&sources[0].key));
+    assert!(core.readings.borrow()[1].contains(&sources[1].key));
 }
 
 /// A model's candidate with an empty predicate is left out with its reason, never dropped unsaid; the reply's other
