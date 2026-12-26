@@ -1134,3 +1134,237 @@ fn joining_copy_recovers_door_and_peer_signer_after_restart_before_log() {
         .unwrap_err();
     assert_eq!(refusal.word, core_people::words::KEY_NOT_BOUND);
 }
+
+#[test]
+fn p02_fix_after_restart_skips_refused_try_and_commits_from_fresh_snapshots() {
+    use core_base::fingerprint::Purpose;
+    use core_grant::Reach;
+    use core_replica::behind::{StoredBehind, move_copy, peer_copy};
+    use core_replica::{BehindMove, BehindState};
+    use core_run::{ClosedAs, NewWork, StartedUnder, TryId, TryState, WorkId, WorkKind};
+    use std::collections::BTreeSet;
+
+    fn land_batch(g: &mut Gate, tag: &[u8], batch: Batch, ms: u64) {
+        let commit = crate::tick::CoreCommit::new(g, crate::tick::VERB_TICK, tag).batch(batch);
+        crate::tick::land(g, commit, at(ms)).expect("setup commit lands");
+    }
+
+    fn inject_tries(g: &mut Gate, purpose: Purpose, ms: u64) -> (TryId, TryId, TryId) {
+        let mut cands: Vec<WorkId> = (0u32..32)
+            .map(|i| WorkId(Id::of(purpose, &[&i.to_be_bytes()])))
+            .collect();
+        cands.sort_by_key(|w| core_run::try_id_of(*w, 1, MachineId(g.machine), 1).0.to_stored());
+        let (bad_work, root_work, child_work) = (cands[0], cands[1], cands[2]);
+        let here = run_here(g, at(ms));
+        let holder = crate::tick::due::worker(g);
+        let named: BTreeSet<MachineId> = [MachineId(g.machine)].into_iter().collect();
+
+        let claim_one = |g: &mut Gate, work: WorkId, root: Option<WorkId>, tag: &[u8], ts: u64| {
+            let new = NewWork {
+                work,
+                kind: WorkKind::new(crate::effect::rows::KIND_SEND_WORK),
+                place: vault_place(),
+                paid: false,
+                named: named.clone(),
+                root,
+                started_under: StartedUnder {
+                    act: work.0,
+                    grant: None,
+                },
+                parent: None,
+            };
+            let (tr, batch) =
+                core_run::enqueue(&g.store.snapshot(), &here, new, 60_000).expect("enqueue");
+            land_batch(g, &[tag, b"_enq"].concat(), batch, ts);
+            let batch = core_run::claim(&g.store.snapshot(), &here, tr, holder, 60_000, None)
+                .expect("claim");
+            land_batch(g, &[tag, b"_clm"].concat(), batch, ts + 1);
+            tr
+        };
+
+        let t_bad = claim_one(g, bad_work, None, b"bad", ms);
+        let t_root = claim_one(g, root_work, None, b"root", ms + 2);
+        let t_child = claim_one(g, child_work, Some(root_work), b"child", ms + 4);
+        assert!(t_bad.0.to_stored() < t_root.0.to_stored());
+        assert!(t_root.0.to_stored() < t_child.0.to_stored());
+
+        // Delete bad_work's work row while leaving t_bad open so recover_after_restart
+        // refuses t_bad with NO_SUCH_WORK (not FENCE_STOOD_DOWN).
+        let bad_key = core_run::work_key(bad_work);
+        let ver = g
+            .store
+            .snapshot()
+            .get(&bad_key)
+            .expect("bad work stored")
+            .version();
+        let drop_bad = Batch::new()
+            .expect(bad_key.clone(), Expected::Version(ver))
+            .delete(bad_key);
+        land_batch(g, b"drop_bad_work", drop_bad, ms + 6);
+        (t_bad, t_root, t_child)
+    }
+
+    // 1. Sole-machine Home reopen: skips refused t_bad and commits both t_root and t_child
+    //    (which share root_work's row version) from fresh snapshots.
+    let home_dir = tempfile::tempdir().expect("home tempdir");
+    let open_home = |ms: u64, start: Start| {
+        OpenArgs::new(
+            StoreAt::Folder(home_dir.path().join("data")),
+            Keystore::open(&home_dir.path().join("keys")).expect("keystore"),
+            at(ms),
+        )
+        .start(start)
+        .first_person("Owner")
+        .open()
+    };
+    let mut g = opened(open_home(1, Start::OwnersKey));
+    let (t_bad, t_root, t_child) = inject_tries(&mut g, Purpose::new("test.p02_sole"), 10);
+    drop(g);
+
+    let g = open_home(50, Start::NoRootYet).expect("sole home opens despite refused try");
+    assert_eq!(g.reconnect_state().phase, crate::ReconnectPhase::Ready);
+    assert!(g.reconnect_state().reclaimed_after_restart);
+    let view = g.store.snapshot();
+    assert_eq!(
+        core_run::read_try(&view, t_bad).expect("t_bad").state(),
+        TryState::Claimed
+    );
+    for tr in [t_root, t_child] {
+        let row = core_run::read_try(&view, tr).expect("recovered try");
+        assert_eq!(row.state(), TryState::Closed);
+        assert_eq!(row.closed_as(), Some(&ClosedAs::Lapsed));
+    }
+    let ready: BTreeSet<TryId> = core_run::ready(&view)
+        .into_iter()
+        .filter_map(|id| core_run::read_try(&view, id).and_then(|t| t.goes_on_from()))
+        .collect();
+    assert_eq!(ready, [t_root, t_child].into_iter().collect());
+
+    // 2. Multi-machine copy: reaches and stays Ready through reconnect_and_replay despite
+    //    a refused try and two shared-root recoverable tries.
+    let leaf_dir = tempfile::tempdir().expect("leaf tempdir");
+    let open_leaf = |ms: u64| {
+        OpenArgs::new(
+            StoreAt::Folder(leaf_dir.path().join("data")),
+            Keystore::open(&leaf_dir.path().join("keys")).expect("leaf keystore"),
+            at(ms),
+        )
+        .start(Start::Joining)
+        .first_person("Owner")
+        .open()
+        .expect("leaf opens")
+    };
+    let mut home = opened(
+        OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(1))
+            .start(Start::OwnersKey)
+            .first_person("Owner")
+            .open(),
+    );
+    let mut leaf = open_leaf(2);
+    let link_args = crate::core_body::part_b::machine::ShowLinkArgs {
+        reach: Reach::Vault,
+        answer: None,
+        temporary: None,
+    };
+    let link_call = CallId::of(&[b"p02_pair_link"]);
+    let link_presented = home.present_signing_key(link_call, at(3)).expect("sign");
+    let crate::CallAnswer::Done { output, .. } = home.call(
+        crate::CallReq {
+            call: link_call,
+            verb: crate::core_body::part_b::machine::SHOW_LINK,
+            presented: link_presented,
+            input: core_pack_api::ActInput {
+                args: postcard::to_allocvec(&link_args).expect("encode"),
+                ..Default::default()
+            }
+            .encode(),
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        },
+        at(3),
+    ) else {
+        panic!("show_link must succeed");
+    };
+    let answer = leaf
+        .answer_pairing(&postcard::from_bytes(&output).expect("offer"), at(4))
+        .expect("answer pairing");
+    let redeem_call = CallId::of(&[b"p02_pair_redeem"]);
+    let redeem_presented = home.present_signing_key(redeem_call, at(5)).expect("sign");
+    assert!(matches!(
+        home.call(
+            crate::CallReq {
+                call: redeem_call,
+                verb: crate::core_body::part_b::machine::REDEEM,
+                presented: redeem_presented,
+                input: core_pack_api::ActInput {
+                    args: postcard::to_allocvec(&answer).expect("encode"),
+                    ..Default::default()
+                }
+                .encode(),
+                for_whom: None,
+                place: core_vault::log::log_place(),
+            },
+            at(5),
+        ),
+        crate::CallAnswer::Done { .. }
+    ));
+    crate::receive::exchange(&mut home, &mut leaf, at(6));
+
+    let (lt_bad, lt_root, lt_child) = inject_tries(&mut leaf, Purpose::new("test.p02_leaf"), 10);
+    drop(leaf);
+
+    let mut leaf = open_leaf(50);
+    assert_eq!(leaf.reconnect_state().phase, crate::ReconnectPhase::Fenced);
+    let peer = MachineId(home.machine);
+    let exchange = crate::ReconnectExchange {
+        peer,
+        home_term: 1,
+        cut: Id::of(Purpose::new("test.p02_leaf"), &[b"cut"]),
+        exchange_id: Id::of(Purpose::new("test.p02_leaf"), &[b"exchange"]),
+        authenticated_at: Moment(60),
+        expires_at: Some(Moment(160)),
+    };
+    let by = match peer_copy(&leaf.store.snapshot(), peer).state {
+        StoredBehind::NotFilled => BehindMove::Fill,
+        StoredBehind::CaughtUp => BehindMove::Change,
+        other => panic!("unexpected peer copy state: {other:?}"),
+    };
+    let behind = move_copy(&leaf.store.snapshot(), peer, by, BehindState::Behind, None)
+        .expect("mark behind");
+    land_batch(&mut leaf, b"cmp_behind", behind, 60);
+    let cmp = core_replica::exchanged(
+        &leaf.store.snapshot(),
+        peer,
+        exchange.cut,
+        exchange.cut,
+        exchange.authenticated_at,
+    )
+    .expect("exchanged");
+    land_batch(&mut leaf, b"cmp_done", cmp, 60);
+    leaf.set_authority_snapshot(crate::AuthoritySnapshot {
+        home_term: exchange.home_term,
+        contact_generation: 60,
+        state: crate::HomeLinkState::Handed,
+        executor_epoch: 2,
+        account_epoch: 3,
+        expires_at: exchange.expires_at,
+    });
+
+    let report = leaf
+        .reconnect_and_replay(exchange, vec![], at(60), None, false)
+        .expect("multi-machine reconnect stays Ready despite refused try");
+    assert_eq!(report.phase, crate::ReconnectPhase::Ready, "{report:?}");
+    assert_eq!(report.reclaimed_tries, 2);
+    assert_eq!(leaf.reconnect_state().phase, crate::ReconnectPhase::Ready);
+    assert!(leaf.reconnect_state().reclaimed_after_restart);
+    let view = leaf.store.snapshot();
+    assert_eq!(
+        core_run::read_try(&view, lt_bad).expect("lt_bad").state(),
+        TryState::Claimed
+    );
+    let leaf_ready: BTreeSet<TryId> = core_run::ready(&view)
+        .into_iter()
+        .filter_map(|id| core_run::read_try(&view, id).and_then(|t| t.goes_on_from()))
+        .collect();
+    assert_eq!(leaf_ready, [lt_root, lt_child].into_iter().collect());
+}

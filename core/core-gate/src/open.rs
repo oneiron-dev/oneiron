@@ -1410,48 +1410,66 @@ fn sole_local_copy(gate: &Gate) -> bool {
 }
 
 /// Only a sole local restart or an eligible, reconciled lane may enter. Each
-/// commit closes or marks one old try, so a crash cannot reclaim it twice.
+/// commit closes or marks one old try from a fresh snapshot, so sequential
+/// commits never clash on a stale row version and one refused try never stops
+/// the open or rewinds Ready.
 pub(crate) fn after_restart(gate: &mut Gate, times: Times) -> Result<usize, Refusal> {
     let here = run_here(gate, times);
     let mut reclaimed = 0;
-    let recovery = core_run::recover_after_restart(&gate.store.snapshot(), &here, gate.boot);
-    for (try_id, answer) in recovery {
-        // A superseded fence is for stand_down, not a fresh claim here.
-        let (next, mut batch) = match answer {
-            Ok(change) => change,
-            Err(r) if r.word == core_run::words::FENCE_STOOD_DOWN => continue,
-            Err(r) => return Err(r),
-        };
-        // A replacement under an expired root executor would be Ready but
-        // impossible to claim. Use the same close-and-replace transition with
-        // the next fence, only where recovery proved a next try is safe.
+    let mut attempted = std::collections::BTreeSet::new();
+    loop {
         let view = gate.store.snapshot();
-        if next.is_some()
-            && let Some(tr) = core_run::read_try(&view, try_id)
-            && let Some(work) = core_run::read_work(&view, tr.work())
-            && work.executor().is_some_and(|e| !e.lease_live(here.now))
-        {
-            let home = crate::tick::due::run_home(gate, &view);
-            let lease = crate::tick::lease_ms(gate)?;
-            (_, batch) = core_run::take_again_as(&view, &here, home, tr.work(), lease)?;
+        let recovery = core_run::recover_after_restart(&view, &here, gate.boot);
+        let mut committed = false;
+        for (try_id, answer) in recovery {
+            if !attempted.insert(try_id) {
+                continue;
+            }
+            // Leave any try Run refuses as it is and continue to the next try.
+            let (next, mut batch) = match answer {
+                Ok(change) => change,
+                Err(_) => continue,
+            };
+            // A replacement under an expired root executor would be Ready but
+            // impossible to claim. Use the same close-and-replace transition with
+            // the next fence, only where recovery proved a next try is safe.
+            if next.is_some()
+                && let Some(tr) = core_run::read_try(&view, try_id)
+                && let Some(work) = core_run::read_work(&view, tr.work())
+                && work.executor().is_some_and(|e| !e.lease_live(here.now))
+            {
+                let home = crate::tick::due::run_home(gate, &view);
+                let Ok(lease) = crate::tick::lease_ms(gate) else {
+                    continue;
+                };
+                match core_run::take_again_as(&view, &here, home, tr.work(), lease) {
+                    Ok((_, taken)) => batch = taken,
+                    Err(_) => continue,
+                }
+            }
+            let call = CallId::of(&[
+                b"after restart",
+                &try_id.0.to_stored(),
+                &gate.boot.to_stored(),
+            ]);
+            let plan = plan_of(
+                call,
+                VERB_AFTER_RESTART,
+                Holder::machine(gate.machine),
+                Origin::Host,
+                ReceiptEnd::Applied,
+                batch,
+            );
+            if commit::commit_at(gate, plan, times).is_ok() {
+                reclaimed += 1;
+                committed = true;
+                break;
+            }
         }
-        let call = CallId::of(&[
-            b"after restart",
-            &try_id.0.to_stored(),
-            &gate.boot.to_stored(),
-        ]);
-        let plan = plan_of(
-            call,
-            VERB_AFTER_RESTART,
-            Holder::machine(gate.machine),
-            Origin::Host,
-            ReceiptEnd::Applied,
-            batch,
-        );
-        commit::commit_at(gate, plan, times)?;
-        reclaimed += 1;
+        if !committed {
+            return Ok(reclaimed);
+        }
     }
-    Ok(reclaimed)
 }
 
 /// Where and when a move of Run's is made at `open`.

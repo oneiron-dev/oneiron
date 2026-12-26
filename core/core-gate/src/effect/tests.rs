@@ -128,21 +128,29 @@ fn tables() -> Tables {
     tables_declaring(true)
 }
 
-/// The bench's tables; `send`: the pack `mail` declares the request of its send.
-fn tables_declaring(send: bool) -> Tables {
-    let mut core = Declaration::new(core_pack::CORE, Version::new(0, 0, 1));
-    core.body = BodyForm::Compiled;
-    core.kinds = crate::kinds::kinds();
-    core.keys = vec![crate::tables::keep_what_was_sent_key()];
+fn mail_decl(send: bool) -> Declaration {
     let mut mail = Declaration::new(MAIL, Version::new(1, 0, 0));
     mail.body = BodyForm::Compiled;
     let effect = Name::new("mail.message_sent");
-    mail.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
+    mail.effects = vec![EffectDecl {
+        name: effect.clone(),
+        guarded: false,
+    }];
     let verb = |name: Name| {
-        VerbDecl::write(name, Name::new("mail.message"), Name::new("mail.sent"), classes::OUTBOUND_SEND, core_pack_api::Undo::OneWay, &[effect.clone()])
+        VerbDecl::write(
+            name,
+            Name::new("mail.message"),
+            Name::new("mail.sent"),
+            classes::OUTBOUND_SEND,
+            core_pack_api::Undo::OneWay,
+            &[effect.clone()],
+        )
     };
     let mut idempotent = verb(MAIL_SEND_IDEMPOTENT);
-    idempotent.ports = vec![core_pack_api::PortCall::new(SMTP, Name::new("mail.smtp.send_once"))];
+    idempotent.ports = vec![core_pack_api::PortCall::new(
+        SMTP,
+        Name::new("mail.smtp.send_once"),
+    )];
     let mut unkept = verb(MAIL_SEND_UNKEPT);
     unkept.answer_not_kept = true;
     mail.verbs = vec![verb(MAIL_SEND), idempotent, unkept];
@@ -159,12 +167,34 @@ fn tables_declaring(send: bool) -> Tables {
     }];
     mail.ports_offered = vec![smtp];
     // The pack's table of request classes (D10): its send, and the one request it reads outside with.
-    let shape = |method: &str, path: &str, class| core_decls::secret::RequestShape { host: "smtp.example".into(), method: method.into(), path: path.into(), class };
-    mail.requests.shapes = vec![shape("GET", "/status", core_decls::secret::RequestClass::Read)];
+    let shape = |method: &str, path: &str, class| core_decls::secret::RequestShape {
+        host: "smtp.example".into(),
+        method: method.into(),
+        path: path.into(),
+        class,
+    };
+    mail.requests.shapes = vec![shape(
+        "GET",
+        "/status",
+        core_decls::secret::RequestClass::Read,
+    )];
     if send {
-        mail.requests.shapes.push(shape("POST", "/send", core_decls::secret::RequestClass::Send));
+        mail.requests.shapes.push(shape(
+            "POST",
+            "/send",
+            core_decls::secret::RequestClass::Send,
+        ));
     }
-    core_pack::put_together(&core, &[mail]).expect("the trial tables put together")
+    mail
+}
+
+/// The bench's tables; `send`: the pack `mail` declares the request of its send.
+fn tables_declaring(send: bool) -> Tables {
+    let mut core = Declaration::new(core_pack::CORE, Version::new(0, 0, 1));
+    core.body = BodyForm::Compiled;
+    core.kinds = crate::kinds::kinds();
+    core.keys = vec![crate::tables::keep_what_was_sent_key()];
+    core_pack::put_together(&core, &[mail_decl(send)]).expect("the trial tables put together")
 }
 
 fn gate_with(script: Option<&Arc<Script>>, joined: bool) -> Gate {
@@ -926,6 +956,223 @@ fn a_started_try_past_its_lease_is_not_sent() {
     assert_eq!(script.sends(), 0, "nothing is sent under a fence that no longer stands");
     assert_eq!(report.fenced, vec![key("act", 0)]);
     assert!(report.refused.iter().any(|r| r.word == core_run::words::LEASE_OVER), "{:?}", report.refused);
+}
+
+fn open_disk_home(dir: &tempfile::TempDir, script: Option<&Arc<Script>>, at: u64) -> Gate {
+    let mut ports = Ports::default();
+    if let Some(s) = script {
+        ports.outside.insert(SMTP, Arc::new(ScriptedPort(s.clone())));
+    }
+    crate::open::OpenArgs::new(
+        crate::open::StoreAt::Folder(dir.path().join("data")),
+        Keystore::open(&dir.path().join("keys")).expect("keystore opens"),
+        times(at),
+    )
+    .compiled(vec![mail_decl(true)])
+    .ports(ports)
+    .start(crate::open::Start::OwnersKey)
+    .first_person("Owner")
+    .open()
+    .expect("sole home opens")
+}
+
+#[test]
+fn p02_fix_reopened_sole_home_idempotent_unknown_retries_without_loop() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let g = open_disk_home(&dir, None, 1);
+    drop(g);
+
+    let script = Script::new()
+        .on_send(vec![
+            SendOutcome::Unknown,
+            SendOutcome::Sent {
+                answer: framed(b"queued"),
+            },
+        ])
+        .on_look_up(vec![LookUp::CannotTell]);
+    let mut g = open_disk_home(&dir, Some(&script), 100);
+    assert!(g.reconnected(), "reopened sole home is Ready");
+    assert_eq!(g.reconnect_state().phase, crate::ReconnectPhase::Ready);
+
+    let act = "p02_reopened_idem";
+    journal_act(
+        &mut g,
+        &header(act, MAIL_SEND_IDEMPOTENT, Origin::Host),
+        &[request(b"hello")],
+        None,
+        &JournalFacts::default(),
+        150,
+    );
+    let first = tick(&mut g, 1_000);
+    assert_eq!((script.sends(), script.look_ups()), (1, 1));
+    assert_eq!(
+        intent(&g, key(act, 0)).state,
+        IntentState::IntentWritten,
+        "current-boot idempotent send is not held back by wait_for_proof"
+    );
+    assert_eq!(asks(&g), 0);
+    assert!(first.waiting.is_empty());
+
+    let second = tick(&mut g, 2_000);
+    assert_eq!(script.sends_under(id(act)), 2);
+    let done = intent(&g, key(act, 0));
+    assert_eq!(done.state, IntentState::Closed);
+    assert_eq!(done.tries, 2);
+    assert!(matches!(done.outcome, Some(IntentOutcome::Sent { .. })));
+    assert_eq!(asks(&g), 0);
+    assert!(second.waiting.is_empty());
+
+    // Pre-restart started idempotent send still waits for proof / Owner ask (P02 invariant),
+    // and never oscillates IntentWritten <-> Unknown across ticks.
+    let old_act = "p02_pre_restart_idem";
+    journal_act(
+        &mut g,
+        &header(old_act, MAIL_SEND_IDEMPOTENT, Origin::Host),
+        &[request(b"before crash")],
+        None,
+        &JournalFacts::default(),
+        2_100,
+    );
+    let old_here = core_run::Here {
+        machine: MachineId(g.machine),
+        copy: g.copy,
+        now: Moment(2_200),
+    };
+    let old_holder = core_run::Holder::worker(MachineId(g.machine), id("sender"), g.boot);
+    let new_work = core_run::NewWork {
+        work: key(old_act, 0).work(),
+        kind: WorkKind::new(KIND_SEND_WORK),
+        place: place(),
+        paid: false,
+        named: [MachineId(g.machine)].into_iter().collect(),
+        root: None,
+        started_under: StartedUnder {
+            act: id(old_act),
+            grant: None,
+        },
+        parent: None,
+    };
+    let (_, batch) = core_run::enqueue_and_start(
+        &g.store.snapshot(),
+        &old_here,
+        new_work,
+        old_holder,
+        SEND_LEASE_MS,
+        true,
+        None,
+    )
+    .expect("old boot started try");
+    let mut old_row = intent(&g, key(old_act, 0));
+    old_row.tries = 1;
+    let put = super::step::put_intent(&g, &old_row).expect("put old intent");
+    commit_rows(&mut g, batch.and(put), 2_200);
+
+    // Also stage an idempotent act whose try closed as SEND_OUTCOME_UNKNOWN before restart.
+    let closed_act = "p02_closed_before_restart";
+    let pre_script = Script::new()
+        .on_send(vec![SendOutcome::Unknown])
+        .on_look_up(vec![LookUp::CannotTell]);
+    g.ports
+        .outside
+        .insert(SMTP, Arc::new(ScriptedPort(pre_script.clone())));
+    journal_act(
+        &mut g,
+        &header(closed_act, MAIL_SEND_IDEMPOTENT, Origin::Host),
+        &[request(b"closed before restart")],
+        None,
+        &JournalFacts::default(),
+        2_300,
+    );
+    tick(&mut g, 2_400);
+    assert_eq!(intent(&g, key(closed_act, 0)).state, IntentState::IntentWritten);
+    drop(g);
+
+    let after_script = Script::new().on_look_up(vec![LookUp::CannotTell, LookUp::CannotTell]);
+    let mut g = open_disk_home(&dir, Some(&after_script), 3_000);
+    assert!(g.reconnected());
+    let seq_before_ticks = g.seq();
+    let r1 = tick(&mut g, 3_100);
+    assert!(g.seq() > seq_before_ticks);
+    assert_eq!(after_script.sends(), 0, "neither pre-restart act may auto-retry");
+    assert_eq!(after_script.look_ups(), 2);
+    assert_eq!(asks(&g), 2, "each unresolved pre-restart act opens one ask");
+    for k in [key(old_act, 0), key(closed_act, 0)] {
+        let row = intent(&g, k);
+        assert_eq!(row.state, IntentState::Unknown);
+        assert!(row.ask.is_some());
+    }
+    assert!(r1.receipts.iter().all(|r| r.end == ReceiptEnd::Held));
+
+    let seq_stable = g.seq();
+    for at in [3_200, 3_300, 3_400] {
+        let later = tick(&mut g, at);
+        assert!(later.receipts.is_empty(), "no oscillation commits across ticks");
+        assert_eq!(g.seq(), seq_stable);
+    }
+    assert_eq!((after_script.sends(), after_script.look_ups(), asks(&g)), (0, 2, 2));
+}
+
+#[test]
+fn p02_fix_lookup_not_there_after_unknown_without_open_try_sends_again() {
+    for (label, reopen_at) in [
+        ("live_lease", 1_000u64),
+        ("expired_lease", 1_000 + SEND_LEASE_MS + 10_000),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let first_script = Script::new()
+            .on_send(vec![SendOutcome::Unknown])
+            .on_look_up(vec![LookUp::CannotTell]);
+        let mut g = open_disk_home(&dir, Some(&first_script), 1);
+        journal_act(
+            &mut g,
+            &header(label, MAIL_SEND, Origin::Host),
+            &[request(b"not there body")],
+            None,
+            &JournalFacts::default(),
+            100,
+        );
+        tick(&mut g, 500);
+        // Simulate an intent waiting in Unknown with no open try (TryAt::None) and no ask.
+        let mut row = intent(&g, key(label, 0));
+        row.state = IntentState::Unknown;
+        row.ask = None;
+        row.again_by = None;
+        let put = super::step::put_intent(&g, &row).expect("put unknown intent");
+        commit_rows(&mut g, put, 600);
+        drop(g);
+
+        let second_script = Script::new()
+            .on_look_up(vec![LookUp::NotThere])
+            .on_send(vec![SendOutcome::Sent {
+                answer: framed(b"sent after not there"),
+            }]);
+        let mut g = open_disk_home(&dir, Some(&second_script), reopen_at);
+        assert!(g.reconnected(), "{label}: reopened sole home is Ready");
+        let work = core_run::read_work(&g.store.snapshot(), key(label, 0).work())
+            .expect("work exists");
+        assert!(work.open_try().is_none(), "{label}: no open try (TryAt::None)");
+        assert_eq!(
+            work.latest().and_then(|t| t.closed_as.as_ref()),
+            Some(&core_run::ClosedAs::Ended(core_run::EndHow::Failed {
+                cause: words::SEND_OUTCOME_UNKNOWN,
+            }))
+        );
+        let before = intent(&g, key(label, 0));
+        assert_eq!(before.state, IntentState::Unknown);
+        assert!(before.ask.is_none() && before.again_by.is_none());
+
+        let report = tick(&mut g, reopen_at + 100);
+        assert_eq!(second_script.look_ups(), 1, "{label}: one lookup");
+        assert_eq!(second_script.sends(), 1, "{label}: next send leaves");
+        assert!(
+            report.waiting.is_empty(),
+            "{label}: must not bounce back to wait_for_proof"
+        );
+        let done = intent(&g, key(label, 0));
+        assert_eq!(done.state, IntentState::Closed);
+        assert_eq!(done.tries, 2);
+        assert!(matches!(done.outcome, Some(IntentOutcome::Sent { .. })));
+    }
 }
 
 // Card T12 and the pack contract's answer form: what the far side's status says of an effect.

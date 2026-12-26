@@ -38,7 +38,7 @@ use core_grant::Reach;
 use core_line::{HoldId, NotHappened, ThisMachine};
 use core_machine::MachineId;
 use core_people::{PersonId, PersonKind};
-use core_rows::store::{Batch, Expected, Marker, View};
+use core_rows::store::{Batch, Draft, Expected, Marker, RowKey, View};
 use core_run::{
     Asker as TryAsker, EndHow, ExecutorState, Here as RunHere, Holder as RunHolder, Started, TryId,
     TryRef, TryState, WorkOutcome,
@@ -51,6 +51,22 @@ use std::sync::Arc;
 pub(super) const SEND_LEASE_MS: u64 = crate::tables::TRY_LEASE_DEFAULT_MS as u64;
 /// A bound on the moves of one intent in one tick (each move is a commit).
 const MOVES_PER_INTENT: usize = 12;
+const RETRY_PROOF_PREFIX: &[u8] = b"effect/retry_proof/";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+enum RetryBasis {
+    NotThere,
+    IdempotentInBoot,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct RetryProof {
+    basis: RetryBasis,
+    tries: u32,
+    latest_try: Option<TryId>,
+    boot: Id,
+    generation: u64,
+}
 
 type Port = Arc<dyn OutsidePort + Send + Sync>;
 
@@ -160,6 +176,76 @@ fn header_of(row: &IntentRow) -> ActHeader {
         },
         proved: None,
     }
+}
+
+fn retry_proof_key(key: &IntentKey) -> RowKey {
+    let mut bytes = Vec::with_capacity(RETRY_PROOF_PREFIX.len() + 35);
+    bytes.extend_from_slice(RETRY_PROOF_PREFIX);
+    bytes.extend_from_slice(&key.bytes());
+    RowKey::new(crate::kinds::TABLE_LOCAL, bytes)
+}
+
+fn read_retry_proof(
+    gate: &Gate,
+    view: &dyn View,
+    row: &IntentRow,
+    work: &core_run::WorkRow,
+) -> Option<RetryBasis> {
+    let proof: RetryProof = view.get(&retry_proof_key(&row.key))?.read()?;
+    (proof.tries == row.tries
+        && proof.latest_try == work.latest().map(|t| t.id)
+        && proof.boot == gate.boot
+        && proof.generation == gate.reconnect_state().generation)
+        .then_some(proof.basis)
+}
+
+fn put_retry_proof(gate: &Gate, view: &dyn View, row: &IntentRow, basis: RetryBasis) -> Batch {
+    let latest_try = core_run::read_work(view, row.work).and_then(|w| w.latest().map(|t| t.id));
+    let key = retry_proof_key(&row.key);
+    let expected = view
+        .get(&key)
+        .map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    let proof = RetryProof {
+        basis,
+        tries: row.tries,
+        latest_try,
+        boot: gate.boot,
+        generation: gate.reconnect_state().generation,
+    };
+    Batch::new().expect(key.clone(), expected).put(Draft::of(
+        key,
+        crate::kinds::KIND_LOCAL,
+        crate::open::vault_place(),
+        &proof,
+    ))
+}
+
+fn clear_retry_proof(view: &dyn View, key: &IntentKey) -> Batch {
+    let proof_key = retry_proof_key(key);
+    match view.get(&proof_key) {
+        Some(existing) => Batch::new()
+            .expect(proof_key.clone(), Expected::Version(existing.version()))
+            .delete(proof_key),
+        None => Batch::new(),
+    }
+}
+
+fn current_boot_idempotent_retry(
+    gate: &Gate,
+    view: &dyn View,
+    row: &IntentRow,
+    work: &core_run::WorkRow,
+    retry_proof: Option<RetryBasis>,
+) -> bool {
+    retry_proof == Some(RetryBasis::IdempotentInBoot)
+        && idempotent(gate, row)
+        && work
+            .latest()
+            .and_then(|t| core_run::read_try(view, t.id))
+            .is_some_and(|t| {
+                t.holder()
+                    .is_some_and(|h| h.boot == gate.boot && h.machine == MachineId(gate.machine))
+            })
 }
 
 /// The intent written again, expecting the row exactly as the newest moment holds it.
@@ -509,19 +595,6 @@ fn written(
         if let Some(refusal) = muted {
             return Ok(kept_back(&row, refusal, report));
         }
-        if gate.reconnected() && row.tries > 0 && row.again_by.is_none() {
-            let missed = core_run::ClosedAs::Ended(EndHow::Failed {
-                cause: words::SEND_NOT_THERE,
-            });
-            if work.latest().and_then(|t| t.closed_as.as_ref()) != Some(&missed) {
-                return wait_for_proof(gate, row, times, report);
-            }
-        }
-        // The last try is closed and the intent is "intent written": a look-up said it is not
-        // there, or the verb is idempotent, or the owner said "send again". A send may go again.
-        if *sent_now {
-            return Ok(Next::Stop);
-        }
         if let Some(outcome @ (WorkOutcome::Cancelled | WorkOutcome::Done)) = work.outcome() {
             report.refused.push(Refusal::new(
                 words::WORK_OVER,
@@ -529,16 +602,30 @@ fn written(
             ));
             return Ok(Next::Stop);
         }
+        let missed = core_run::ClosedAs::Ended(EndHow::Failed {
+            cause: words::SEND_NOT_THERE,
+        });
+        let retry_proof = read_retry_proof(gate, &view, &row, &work);
+        let latest_not_there = work.latest().and_then(|t| t.closed_as.as_ref()) == Some(&missed)
+            || retry_proof == Some(RetryBasis::NotThere);
+        if gate.reconnected()
+            && row.tries > 0
+            && row.again_by.is_none()
+            && !latest_not_there
+            && !current_boot_idempotent_retry(gate, &view, &row, &work, retry_proof)
+        {
+            GATE_LIFE.go(S::IntentWritten, M::CrashAfterIntent, S::Unknown)?;
+            row.state = IntentState::Unknown;
+            return look_up(gate, row, TryAt::None, port, times, report);
+        }
+        // The last try is closed and the intent is "intent written": a look-up said it is not
+        // there, or the verb is idempotent, or the owner said "send again". A send may go again.
+        if *sent_now {
+            return Ok(Next::Stop);
+        }
         if let Err(refusal) = broker::preflight(gate, &view, &broker::Leaving::of(&row)) {
             // A try before this one was sent, and only a look-up's "not there" says that nothing arrived.
-            let not_there = core_run::ClosedAs::Ended(EndHow::Failed {
-                cause: words::SEND_NOT_THERE,
-            });
-            let surely_not_sent = work
-                .latest()
-                .and_then(|t| core_run::read_try(&view, t.id))
-                .is_some_and(|t| t.closed_as() == Some(&not_there));
-            if row.tries > 0 && !surely_not_sent {
+            if row.tries > 0 && !latest_not_there {
                 return refused_after_a_send(gate, row, refusal, times, report);
             }
             return refused_before_send(
@@ -601,7 +688,9 @@ fn written(
         };
         row.again_by = None;
         row.ask = None;
-        let batch = batch.and(put_intent(gate, &row)?);
+        let batch = batch
+            .and(clear_retry_proof(&view, &row.key))
+            .and(put_intent(gate, &row)?);
         report.receipts.push(land(
             gate,
             &row,
@@ -1165,8 +1254,13 @@ fn look_up(
                     cause: words::SEND_NOT_THERE,
                 },
             )?;
+            let proof = if matches!(at, TryAt::None) {
+                put_retry_proof(gate, &view, &row, RetryBasis::NotThere)
+            } else {
+                clear_retry_proof(&view, &row.key)
+            };
             row.state = IntentState::IntentWritten;
-            let batch = batch.and(put_intent(gate, &row)?);
+            let batch = batch.and(proof).and(put_intent(gate, &row)?);
             report.receipts.push(land(
                 gate,
                 &row,
@@ -1216,7 +1310,9 @@ fn look_up(
             // CHOICE[C75]: the pack declares which of its acts may be sent again without repeating their effect.
             // The previous link may have delivered it. A declaration is not
             // evidence of non-delivery on reconnect. Ask instead of redriving.
-            let unresolved = gate.reconnected() && matches!(at, TryAt::Unconfirmed(_));
+            let missing_work = row.tries > 0 && core_run::read_work(&view, row.work).is_none();
+            let unresolved =
+                missing_work || (gate.reconnected() && !matches!(at, TryAt::Running { .. }));
             if idempotent(gate, &row) && !unresolved {
                 // "A verb declared idempotent is sent again", under the same id.
                 GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
@@ -1229,8 +1325,13 @@ fn look_up(
                         cause: words::SEND_OUTCOME_UNKNOWN,
                     },
                 )?;
+                let proof = if matches!(at, TryAt::Running { .. }) {
+                    put_retry_proof(gate, &view, &row, RetryBasis::IdempotentInBoot)
+                } else {
+                    clear_retry_proof(&view, &row.key)
+                };
                 row.state = IntentState::IntentWritten;
-                let batch = batch.and(put_intent(gate, &row)?);
+                let batch = batch.and(proof).and(put_intent(gate, &row)?);
                 report.receipts.push(land(
                     gate,
                     &row,
@@ -1261,7 +1362,10 @@ fn look_up(
             };
             row.state = IntentState::Unknown;
             row.ask = Some(ask);
-            let batch = batch.and(close).and(put_intent(gate, &row)?);
+            let batch = batch
+                .and(close)
+                .and(clear_retry_proof(&view, &row.key))
+                .and(put_intent(gate, &row)?);
             report.receipts.push(land(
                 gate,
                 &row,
@@ -1554,7 +1658,9 @@ pub(super) fn record(
     {
         row = row.without_content();
     }
-    batch = batch.and(put_intent(gate, &row)?);
+    batch = batch
+        .and(clear_retry_proof(&view, &row.key))
+        .and(put_intent(gate, &row)?);
     let mut clear = extra_clear;
     clear.extend(marker_of(&view, &row.key));
 
@@ -1769,7 +1875,9 @@ pub(super) fn settle_unknown(
         // try. Settling the ask itself must not release or renew any work.
         row.state = IntentState::IntentWritten;
         row.again_by = Some(owner);
-        let batch = batch.and(put_intent(gate, &row)?);
+        let batch = batch
+            .and(clear_retry_proof(&view, &row.key))
+            .and(put_intent(gate, &row)?);
         return land(
             gate,
             &row,
