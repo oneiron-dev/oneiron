@@ -240,23 +240,23 @@ pub fn slot_request_to_text_generate(request: &SlotRequest) -> Result<TextGenera
         },
         None => None,
     };
+    let provider_ceiling = std::num::NonZeroU64::new(request.limits.provider_max_output_tokens);
     let explicit_max = request
         .params
         .get("max_tokens")
         .or_else(|| request.params.get("max_output_tokens"));
     let max_tokens = match explicit_max {
         Some(raw) => match raw.parse::<u64>() {
-            Ok(v) if v >= 1 => v,
+            Ok(v) if v >= 1 => provider_ceiling.map_or(v, |cap| v.min(cap.get())),
             _ => return Err(invalid_param("local.invalid_max_tokens")),
         },
         None => {
-            let lim = request.limits.max_output_tokens;
-            let prov = request.limits.provider_max_output_tokens;
-            match (lim > 0, prov > 0) {
-                (true, true) => lim.min(prov),
-                (true, false) => lim,
-                (false, true) => prov,
-                (false, false) => DEFAULT_TEXT_MAX_TOKENS,
+            let model_limit = std::num::NonZeroU64::new(request.limits.max_output_tokens);
+            match (model_limit, provider_ceiling) {
+                (Some(lim), Some(prov)) => lim.get().min(prov.get()),
+                (Some(lim), None) => lim.get(),
+                (None, Some(prov)) => prov.get(),
+                (None, None) => DEFAULT_TEXT_MAX_TOKENS,
             }
         }
     };
@@ -552,6 +552,59 @@ mod tests {
                 ..
             }) if detail == "local.not_ready"
         ));
+    }
+
+    #[test]
+    fn explicit_max_tokens_is_capped_by_nonzero_provider_ceiling() {
+        use crate::forms::slot::{Message, Role};
+        let mut req = request(CallKind::Generate, "local-a", None);
+        req.messages = vec![Message {
+            role: Role::User,
+            parts: vec![Part::Text {
+                text: "moon".into(),
+                signature: None,
+            }],
+        }];
+        req.limits.provider_max_output_tokens = 256;
+
+        req.params.insert("max_tokens".into(), "1000".into());
+        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 256);
+        req.params.insert("max_tokens".into(), "256".into());
+        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 256);
+        req.params.insert("max_tokens".into(), "100".into());
+        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 100);
+
+        req.params.remove("max_tokens");
+        req.params.insert("max_output_tokens".into(), "512".into());
+        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 256);
+        req.params.insert("max_output_tokens".into(), "64".into());
+        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 64);
+
+        req.limits.provider_max_output_tokens = 0;
+        req.params.insert("max_output_tokens".into(), "512".into());
+        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 512);
+        req.params.remove("max_output_tokens");
+        req.params.insert("max_tokens".into(), "1000".into());
+        assert_eq!(
+            slot_request_to_text_generate(&req).unwrap().max_tokens,
+            1000
+        );
+
+        req.params.clear();
+        req.limits.max_output_tokens = 0;
+        req.limits.provider_max_output_tokens = 0;
+        assert_eq!(
+            slot_request_to_text_generate(&req).unwrap().max_tokens,
+            DEFAULT_TEXT_MAX_TOKENS
+        );
+        req.limits.provider_max_output_tokens = 256;
+        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 256);
+        req.limits.max_output_tokens = 512;
+        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 256);
+        req.limits.max_output_tokens = 128;
+        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 128);
+        req.limits.provider_max_output_tokens = 0;
+        assert_eq!(slot_request_to_text_generate(&req).unwrap().max_tokens, 128);
     }
 
     proptest! {

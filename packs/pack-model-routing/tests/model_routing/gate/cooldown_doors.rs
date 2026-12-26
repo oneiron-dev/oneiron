@@ -97,3 +97,98 @@ fn a_prepaid_providers_spent_credit_parks_every_offer_of_it_and_one_clear_puts_t
     assert_eq!(again_cleared.word, words::NO_SUCH_ROW, "nothing rests here any more: {again_cleared}");
     assert_eq!(requests_at(&mut vault, "filler-a"), 1, "the parked offer was not asked while it rested");
 }
+
+// Clearing a spent-credit rest for a removed offer clears only that named offer, never other
+// removed offers whose provider also resolves to None.
+#[test]
+fn clearing_rest_of_removed_offer_does_not_clear_other_removed_offers() {
+    use pack_model_routing::forms::{Named, Offer, RowsChanged};
+    let mut vault = vault_with(&[
+        Offered {
+            prepaid: true,
+            ..offered("filler-a", credit_spent)
+        },
+        Offered {
+            prepaid: true,
+            ..offered("filler-b", credit_spent)
+        },
+        offered("filler-c", serves),
+    ]);
+    let kept = Offer {
+        name: "offer-filler-a-kept".to_string(),
+        model: "family/filler-a".to_string(),
+        provider: "filler-a".to_string(),
+        wire_model: model_of("filler-a"),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+    };
+    let put: RowsChanged = vault.owner(verbs::OFFER_PUT, &kept, home());
+    assert_eq!(put.put, 1);
+    let answered: CallAnswered = vault.owner(verbs::GENERATE, &chat(), home());
+    assert_eq!(
+        answered.served.passed_over,
+        vec![
+            passed("filler-a", Unable::Failed(FailureClass::QuotaSpent)),
+            passed("filler-b", Unable::Failed(FailureClass::QuotaSpent)),
+        ]
+    );
+    let removed_a: RowsChanged = vault.owner(
+        verbs::OFFER_REMOVE,
+        &Named {
+            name: offer_of("filler-a"),
+        },
+        home(),
+    );
+    let removed_b: RowsChanged = vault.owner(
+        verbs::OFFER_REMOVE,
+        &Named {
+            name: offer_of("filler-b"),
+        },
+        home(),
+    );
+    assert_eq!((removed_a.removed, removed_b.removed), (1, 1));
+    let cleared_a: RowsChanged = vault.owner(
+        verbs::COOLDOWN_CLEAR,
+        &Named {
+            name: offer_of("filler-a"),
+        },
+        home(),
+    );
+    assert_eq!(
+        (cleared_a.put, cleared_a.removed),
+        (1, 0),
+        "clearing a removed offer's credit rest must not clear unrelated removed offers"
+    );
+    let again_a = refused(vault.owner_answer(
+        verbs::COOLDOWN_CLEAR,
+        &Named {
+            name: offer_of("filler-a"),
+        },
+        home(),
+    ));
+    assert_eq!(
+        again_a.word,
+        words::NO_SUCH_ROW,
+        "the named removed offer was cleared: {again_a}"
+    );
+    let cleared_kept: RowsChanged = vault.owner(
+        verbs::COOLDOWN_CLEAR,
+        &Named {
+            name: "offer-filler-a-kept".to_string(),
+        },
+        home(),
+    );
+    assert_eq!((cleared_kept.put, cleared_kept.removed), (1, 0));
+    let cleared_b: RowsChanged = vault.owner(
+        verbs::COOLDOWN_CLEAR,
+        &Named {
+            name: offer_of("filler-b"),
+        },
+        home(),
+    );
+    assert_eq!(
+        (cleared_b.put, cleared_b.removed),
+        (1, 0),
+        "the other removed offer's credit rest must remain until cleared directly"
+    );
+}

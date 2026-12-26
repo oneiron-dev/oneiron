@@ -400,9 +400,18 @@ pub(super) fn cooldown_clear(act: &Act<'_>) -> Result<Answer, Refusal> {
     let catalogue = act.catalogue();
     let here: Vec<Cooldown> = act.rests().into_iter().filter(|(place, _)| place.is_inside(&act.cx.place)).map(|(_, rest)| rest).collect();
     let Some(rest) = here.iter().find(|rest| rest.offer == name) else { return Err(Refusal::new(words::NO_SUCH_ROW, "this offer does not rest at this place")) };
-    let provider = catalogue.offers.get(&name).map(|offer| offer.provider.clone());
+    let provider = catalogue.offers.get(&name).map(|offer| offer.provider.as_str());
     let account = rest.why == CooldownWhy::SpentCredit && cooldown::parks_account(rest);
-    let same_account = |other: &Cooldown| account && other.why == CooldownWhy::SpentCredit && catalogue.offers.get(&other.offer).map(|offer| &offer.provider) == provider.as_ref();
+    let same_account = |other: &Cooldown| {
+        account
+            && other.why == CooldownWhy::SpentCredit
+            && provider.is_some_and(|known| {
+                catalogue
+                    .offers
+                    .get(&other.offer)
+                    .is_some_and(|offer| offer.provider == known)
+            })
+    };
     let cleared: BTreeSet<&str> = here.iter().filter(|other| other.offer == name || same_account(other)).map(|other| other.offer.as_str()).collect();
     let mut batch = Batch::new();
     for offer in &cleared {
