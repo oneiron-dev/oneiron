@@ -89,6 +89,8 @@ struct Manager {
     state: ListenState,
     conn_stop: Arc<AtomicBool>,
     workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    #[cfg(test)]
+    binder: Box<dyn FnMut(SocketAddr) -> io::Result<TcpListener> + Send>,
 }
 
 /// Factory registered via `host_node::door::install_mcp_http`.
@@ -115,10 +117,23 @@ pub fn start(
         state: ListenState::Unsettled,
         conn_stop: Arc::new(AtomicBool::new(false)),
         workers: Arc::new(Mutex::new(Vec::new())),
+        #[cfg(test)]
+        binder: Box::new(|addr| TcpListener::bind(addr)),
     })
 }
 
 impl Manager {
+    fn bind_listener(&mut self, addr: SocketAddr) -> io::Result<TcpListener> {
+        #[cfg(test)]
+        {
+            (self.binder)(addr)
+        }
+        #[cfg(not(test))]
+        {
+            TcpListener::bind(addr)
+        }
+    }
+
     fn reset_state(&mut self) {
         if let ListenState::Bound { acceptor, .. } =
             std::mem::replace(&mut self.state, ListenState::Unsettled)
@@ -227,7 +242,7 @@ impl McpHttpController for Manager {
                 return;
             }
         };
-        let listener = match TcpListener::bind(parsed) {
+        let listener = match self.bind_listener(parsed) {
             Ok(listener) => listener,
             Err(err) => {
                 eprintln!("host.mcp_http: failed to bind MCP HTTP door at {parsed}: {err}");
@@ -408,70 +423,135 @@ fn now_unix_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    fn start_with_binder(
+        owner_door: &Path,
+        binder: impl FnMut(SocketAddr) -> io::Result<TcpListener> + Send + 'static,
+    ) -> Box<dyn McpHttpController> {
+        let keys_dir = owner_door
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let books_path = mcp_books_in(&keys_dir);
+        let addr_file = mcp_http_door_in(&keys_dir);
+        let seat_door = owner_door.to_path_buf();
+        Box::new(Manager {
+            owner_door: owner_door.to_path_buf(),
+            seat_door,
+            keys_dir,
+            books_path,
+            addr_file,
+            forms: Arc::new(Forms::default()),
+            replies_pool: Arc::new(Mutex::new(BTreeMap::new())),
+            state: ListenState::Unsettled,
+            conn_stop: Arc::new(AtomicBool::new(false)),
+            workers: Arc::new(Mutex::new(Vec::new())),
+            binder: Box::new(binder),
+        })
+    }
 
     #[test]
     fn reconcile_retries_same_address_after_transient_bind_failure() {
         let dir = tempfile::tempdir().expect("tempdir");
         let owner_door = dir.path().join("owner.door");
-        let mut manager = start(&owner_door, None, Arc::new(Forms::default()));
+        let fail_next = Arc::new(AtomicBool::new(true));
+        let bind_calls = Arc::new(AtomicUsize::new(0));
+        let fail_flag = Arc::clone(&fail_next);
+        let call_count = Arc::clone(&bind_calls);
+
+        // Inject deterministic transient AddrInUse failures without dropping and re-binding an OS
+        // ephemeral port (which races against other concurrent processes on shared machines).
+        // Successful attempts bind a real loopback socket via TcpListener::bind.
+        let mut manager = start_with_binder(&owner_door, move |addr| {
+            call_count.fetch_add(1, Ordering::SeqCst);
+            if fail_flag.load(Ordering::SeqCst) {
+                return Err(io::Error::new(
+                    ErrorKind::AddrInUse,
+                    "injected transient bind failure",
+                ));
+            }
+            TcpListener::bind(addr)
+        });
 
         // Fresh manager is unset and not yet initialized.
         assert!(!manager.initialized());
         assert!(manager.bound().is_none());
 
-        // Hold an ephemeral loopback port to cause a transient bind failure on startup.
-        let blocker = TcpListener::bind("127.0.0.1:0").expect("bind blocker");
-        let addr = blocker.local_addr().expect("blocker addr").to_string();
-
-        manager.reconcile(&addr);
+        // Transient bind failure on startup leaves manager unsettled and writes no addr file.
+        let configured = "127.0.0.1:0";
+        manager.reconcile(configured);
         assert!(manager.bound().is_none());
         assert!(!manager.initialized());
         assert!(!mcp_http_door_in(dir.path()).exists());
+        assert_eq!(bind_calls.load(Ordering::SeqCst), 1);
 
-        // Once the port frees, reconciling the same address retries and binds cleanly.
-        drop(blocker);
-        manager.reconcile(&addr);
-        assert_eq!(manager.bound(), Some(addr.as_str()));
+        // Once the transient failure clears, reconciling the same address retries and binds cleanly.
+        fail_next.store(false, Ordering::SeqCst);
+        manager.reconcile(configured);
+        let first_bound = manager
+            .bound()
+            .expect("bound after transient failure clears")
+            .to_owned();
+        assert!(first_bound.starts_with("127.0.0.1:"), "{first_bound}");
         assert!(manager.initialized());
+        assert_eq!(bind_calls.load(Ordering::SeqCst), 2);
         assert_eq!(
             fs::read_to_string(mcp_http_door_in(dir.path()))
                 .expect("addr file")
                 .trim(),
-            addr
+            first_bound
         );
 
-        // Reconciling the unchanged bound address keeps it bound.
-        manager.reconcile(&addr);
-        assert_eq!(manager.bound(), Some(addr.as_str()));
+        // Reconciling the unchanged bound address keeps the same listener without rebinding.
+        manager.reconcile(configured);
+        assert_eq!(manager.bound(), Some(first_bound.as_str()));
         assert!(manager.initialized());
+        assert_eq!(bind_calls.load(Ordering::SeqCst), 2);
 
         // Explicitly disabled and invalid syntax settings settle without binding.
         manager.reconcile("");
         assert!(manager.initialized());
         assert!(manager.bound().is_none());
         assert!(!mcp_http_door_in(dir.path()).exists());
+        assert_eq!(bind_calls.load(Ordering::SeqCst), 2);
 
         manager.reconcile("0.0.0.0:1");
         assert!(manager.initialized());
         assert!(manager.bound().is_none());
+        assert_eq!(bind_calls.load(Ordering::SeqCst), 2);
 
         // Switching from a settled setting to a transiently busy valid address leaves the manager
-        // unsettled so a retry binds once the port frees.
-        let blocker2 = TcpListener::bind("127.0.0.1:0").expect("bind second blocker");
-        let addr2 = blocker2
-            .local_addr()
-            .expect("second blocker addr")
-            .to_string();
-
-        manager.reconcile(&addr2);
+        // unsettled so a retry of the same address binds once the failure clears.
+        fail_next.store(true, Ordering::SeqCst);
+        manager.reconcile(configured);
         assert!(manager.bound().is_none());
         assert!(!manager.initialized());
+        assert_eq!(bind_calls.load(Ordering::SeqCst), 3);
 
-        drop(blocker2);
-        manager.reconcile(&addr2);
-        assert_eq!(manager.bound(), Some(addr2.as_str()));
+        fail_next.store(false, Ordering::SeqCst);
+        manager.reconcile(configured);
+        let second_bound = manager
+            .bound()
+            .expect("bound on second retry")
+            .to_owned();
+        assert!(second_bound.starts_with("127.0.0.1:"), "{second_bound}");
         assert!(manager.initialized());
+        assert_eq!(bind_calls.load(Ordering::SeqCst), 4);
+        assert_eq!(
+            fs::read_to_string(mcp_http_door_in(dir.path()))
+                .expect("second addr file")
+                .trim(),
+            second_bound
+        );
 
         manager.shutdown();
+
+        // Also exercise the default production start() factory on an ephemeral loopback port.
+        let mut default_manager = start(&owner_door, None, Arc::new(Forms::default()));
+        default_manager.reconcile("127.0.0.1:0");
+        assert!(default_manager.bound().is_some());
+        assert!(default_manager.initialized());
+        default_manager.shutdown();
     }
 }
