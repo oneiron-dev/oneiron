@@ -22,7 +22,8 @@
 //! (ME-10: no index row is left when every row is removed). The Gate's drain fills a space's
 //! markers one commit at a time (the notes, cw4-4).
 
-use super::vector::{VectorEntry, vector_key};
+use super::vector::vector_key;
+use super::vector_codec::VectorRow;
 use super::vector_graph::{self as kernel, GraphRead, Node, Sizes};
 use super::TABLE_VECTOR_NODE;
 use crate::stored::Body;
@@ -84,7 +85,11 @@ impl GraphRead for SpaceGraph<'_> {
     fn vector(&self, node: &[u8]) -> Option<Vec<f32>> {
         match self.vectors.get(node) {
             Some(changed) => changed.clone(),
-            None => self.view.get(&vector_key(node)).and_then(|row| row.body::<VectorEntry>()).filter(|e| e.space == self.space).map(|e| e.vector),
+            None => self.view.get(&vector_key(node))
+                .as_ref()
+                .and_then(VectorRow::read)
+                .filter(|e| e.space == self.space)
+                .map(|e| e.vector.decode()),
         }
     }
     fn entry(&self) -> Option<Node> {

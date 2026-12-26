@@ -22,7 +22,8 @@ use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
-use super::Embedder;
+use super::vector_codec::VectorRow;
+use super::{Embedder, GraphVectorIndex, MrlFunnel, VectorEncoding, VectorIndex, read_vector_entry};
 
 /// The purpose of a text's fingerprint: which text a vector was made from.
 pub const PURPOSE_TEXT: Purpose = Purpose::new("memory.index.text");
@@ -48,8 +49,8 @@ impl TextEntry {
     }
 }
 
-/// The vector of one row.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+/// A decoded vector. Serializing this type still writes the untagged v1 layout.
+#[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct VectorEntry {
     pub of: IndexedRow,
     pub vector: Vec<f32>,
@@ -89,7 +90,7 @@ pub fn vectors_owed_in(view: &dyn View, space: Id) -> usize {
 /// nothing to embed and is none of them.
 pub fn rows_without_vector(view: &dyn View, space: Id) -> Vec<Vec<u8>> {
     let stands = |key: &[u8]| {
-        let have = view.get(&vector_key(key)).and_then(|row| row.body::<VectorEntry>());
+        let have = view.get(&vector_key(key)).as_ref().and_then(VectorRow::read);
         have.is_some_and(|have| have.space == space)
     };
     let blank = |row: &Row| row.body::<TextEntry>().is_some_and(|entry| entry.is_blank());
@@ -99,7 +100,9 @@ pub fn rows_without_vector(view: &dyn View, space: Id) -> Vec<Vec<u8>> {
 
 /// How many vectors of `space` stand: what a question of that space is compared with.
 pub fn vectors_standing_in(view: &dyn View, space: Id) -> usize {
-    view.scan(&TABLE_VECTOR, b"").into_iter().filter(|(_, row)| row.body::<VectorEntry>().is_some_and(|have| have.space == space)).count()
+    view.scan(&TABLE_VECTOR, b"").into_iter()
+        .filter(|(_, row)| VectorRow::read(row).is_some_and(|have| have.space == space))
+        .count()
 }
 
 /// The vector that stands of `row`, and the space it was made in, by the rule an entry of a search is admitted by. That
@@ -109,9 +112,9 @@ pub(crate) fn vector_held(
     narrowing: Narrowing<'_>,
     row: &RowKey,
 ) -> Option<(Vec<f32>, Id)> {
-    let entry = view.get(&vector_key(&encode_row_key(row)))?.body::<VectorEntry>()?;
+    let entry = VectorRow::read(&view.get(&vector_key(&encode_row_key(row)))?)?;
     let of_the_row = entry.of.row == *row && super::admitted_now(view, narrowing, &entry.of);
-    of_the_row.then_some((entry.vector, entry.space))
+    of_the_row.then(|| (entry.vector.decode(), entry.space))
 }
 
 /// What the landing of a vector row that arrived from another machine owes, to be joined onto the
@@ -121,7 +124,7 @@ pub(crate) fn vector_held(
 /// vector that arrived ([`vector_fill`]). Reads the held vector through `view` (the moment before
 /// the landing) and gives [`vector_arrived_over`].
 pub fn vector_arrived(view: &dyn View, row: &[u8]) -> Batch {
-    let held = view.get(&vector_key(row)).and_then(|r| r.body::<VectorEntry>());
+    let held = view.get(&vector_key(row)).as_ref().and_then(VectorRow::read);
     vector_arrived_over(row, held.map(|held| held.space))
 }
 
@@ -165,13 +168,26 @@ pub enum VectorFill {
 /// embedder, and gives the batch that writes the vector entry with the text entry's place,
 /// written moment and level.
 pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) -> VectorFill {
+    vector_fill_with_encoding(view, marker_key, embedder, VectorEncoding::default())
+}
+
+/// Choose the encoding of a new vector. An existing current vector keeps its encoding.
+pub fn vector_fill_with_encoding(
+    view: &dyn View,
+    marker_key: &[u8],
+    embedder: &dyn Embedder,
+    encoding: VectorEncoding,
+) -> VectorFill {
     let Some(row) = decode_row_key(marker_key) else { return VectorFill::NothingOwed };
     let encoded = encode_row_key(&row);
     let key = text_key(&encoded);
     let Some(text_row) = view.get(&key) else { return VectorFill::NothingOwed };
     let Some(text) = text_row.body::<TextEntry>() else { return VectorFill::NothingOwed };
     let space = embedder.space();
-    if let Some(have) = view.get(&vector_key(&encoded)).and_then(|r| r.body::<VectorEntry>())
+    if text.of.row != row {
+        return VectorFill::NothingOwed;
+    }
+    if let Some(have) = view.get(&vector_key(&encoded)).as_ref().and_then(VectorRow::read)
         && have.text == text.fingerprint
         && have.of == text.of
         && have.space == space
@@ -185,29 +201,20 @@ pub fn vector_fill(view: &dyn View, marker_key: &[u8], embedder: &dyn Embedder) 
     if vector.is_empty() || !vector.iter().all(|x| x.is_finite()) {
         return VectorFill::NoAnswer;
     }
-    let entry = VectorEntry { of: text.of.clone(), vector, text: text.fingerprint, space };
-    let mut batch = Batch::new()
-        .expect(key, Expected::Version(text_row.version()))
-        .put(crate::stored::draft(vector_key(&encoded), TABLE_VECTOR, text.of.place, &entry));
-    // The node of the vector is linked by the commit that writes the vector; a vector this fill
-    // replaces in another space leaves that space's graph in the same commit.
-    if let Some(old) = view.get(&vector_key(&encoded)).and_then(|r| r.body::<VectorEntry>()).filter(|old| old.space != space) {
-        batch.wants.push(node_gone(&old.space, &encoded));
-    }
-    let mut graph = SpaceGraph::new(view, space);
-    graph.link(&encoded, entry.vector.clone(), text.of.place);
-    VectorFill::Filled(graph.onto(batch))
+    let entry = VectorEntry { of: text.of, vector, text: text.fingerprint, space };
+    let batch = GraphVectorIndex::new(view).upsert(entry, encoding);
+    VectorFill::Filled(batch.expect(key, Expected::Version(text_row.version())))
 }
 
 /// The vector of the row's text is there. Its node may not be: a vector that arrived from another
 /// machine has none here, and neither has one whose graph is being made again. Then the node is
 /// linked in the vector's own space, and no embedder is asked.
-fn link_held(view: &dyn View, encoded: &[u8], text_key: RowKey, text_row: &Row, have: VectorEntry) -> VectorFill {
+fn link_held(view: &dyn View, encoded: &[u8], text_key: RowKey, text_row: &Row, have: VectorRow) -> VectorFill {
     if view.get(&node_key(&have.space, encoded)).is_some() {
         return VectorFill::NothingOwed;
     }
     let mut graph = SpaceGraph::new(view, have.space);
-    graph.link(encoded, have.vector, have.of.place);
+    graph.link(encoded, have.vector.decode(), have.of.place);
     VectorFill::Filled(graph.onto(Batch::new().expect(text_key, Expected::Version(text_row.version()))))
 }
 
@@ -221,7 +228,7 @@ pub fn vector_relink(view: &dyn View, marker_key: &[u8]) -> VectorFill {
     let key = text_key(&encoded);
     let Some(text_row) = view.get(&key) else { return VectorFill::NothingOwed };
     let Some(text) = text_row.body::<TextEntry>() else { return VectorFill::NothingOwed };
-    match view.get(&vector_key(&encoded)).and_then(|r| r.body::<VectorEntry>()) {
+    match view.get(&vector_key(&encoded)).as_ref().and_then(VectorRow::read) {
         Some(have) if have.text == text.fingerprint && have.of == text.of => link_held(view, &encoded, key, &text_row, have),
         _ => VectorFill::NoAnswer,
     }
@@ -256,7 +263,20 @@ pub const GRAPH_FROM: usize = 8_192;
 /// paths has the same score in both. What the graph may lose against the scan is a row found by
 /// its vector alone that the beam did not reach (its stated recall; `NOTES.md`, cw3-1).
 // CHOICE[T31]: under a beam a hidden row moves no score and no count, but the walk passes over it, so it can move which rows are reached.
-pub(super) fn score(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, limit: usize, scores: &mut BTreeMap<RowKey, f64>) {
+pub(super) fn score(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    tables: &BTreeSet<Name>,
+    wanted: &[f32],
+    space: Id,
+    limit: usize,
+    funnel: Option<MrlFunnel>,
+    scores: &mut BTreeMap<RowKey, f64>,
+) {
+    if let Some(funnel) = funnel.filter(|f| f.active(wanted.len())) {
+        score_by_funnel(view, narrowing, tables, wanted, space, funnel, scores);
+        return;
+    }
     let graph = SpaceGraph::new(view, space);
     let has_graph =
         || graph.nodes_up_to(GRAPH_FROM) >= GRAPH_FROM && graph.usable_entry().is_some();
@@ -287,27 +307,134 @@ fn cosine(wanted: &[f32], entry: &VectorEntry) -> Option<f64> {
     Some(f64::from(leaf_analyzer::distance::cosine_similarity(wanted, &entry.vector))).filter(|s| *s > 0.0)
 }
 
-impl super::JudgedEntry for VectorEntry {
+impl super::JudgedEntry for VectorRow {
     fn of(&self) -> &IndexedRow {
         &self.of
     }
 }
 
-/// The exact path: every vector of the queried tables. Each of `space` is judged as it is read, the rows they are of
-/// asked for ahead turn by turn where the judgement reads them (`super::judge_entries`).
-pub(super) fn score_by_scan(view: &dyn View, narrowing: Narrowing<'_>, tables: &BTreeSet<Name>, wanted: &[f32], space: Id, scores: &mut BTreeMap<RowKey, f64>) {
-    let entries = |take: &mut dyn FnMut(VectorEntry) -> bool| {
+/// A projection has its own embedding space, named by its parent and both
+/// widths. This lets a pack ask for a prefix shortlist over the ordinary Query
+/// port without ever treating an accidental width mismatch as a prefix request.
+pub fn mrl_prefix_space(space: Id, dimensions: usize, fast_dims: usize) -> Id {
+    let dimensions = (dimensions as u64).to_le_bytes();
+    let fast_dims = (fast_dims as u64).to_le_bytes();
+    Id::of(PURPOSE_SPACE, &[b"mrl", &space.to_stored(), &dimensions, &fast_dims])
+}
+
+/// Narrow before scoring or shortlisting. Keep the scan's usual batched reads
+/// of the indexed rows and its deadline, but do not expand any components yet.
+fn scan_vectors(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    tables: &BTreeSet<Name>,
+    matches: impl Fn(&VectorRow) -> bool,
+    mut visit: impl FnMut(VectorRow),
+) {
+    let entries = |take: &mut dyn FnMut(VectorRow) -> bool| {
         scan_by_table(view, &TABLE_VECTOR, &[], tables, &mut |row| {
-            if let Some(entry) = row.body::<VectorEntry>().filter(|entry| asked_of(tables, space, entry)) {
+            if let Some(entry) = VectorRow::read(&row)
+                && (tables.is_empty() || tables.contains(&entry.of.row.table))
+                && matches(&entry)
+            {
                 take(entry);
             }
         });
     };
-    super::judge_entries(view, narrowing, entries, |entry: VectorEntry, admitted| {
-        if let Some(similarity) = cosine(wanted, &entry).filter(|_| admitted) {
-            *scores.entry(entry.of.row).or_default() += similarity;
+    super::judge_entries(view, narrowing, entries, |entry, admitted| {
+        if admitted {
+            visit(entry);
         }
     });
+}
+
+fn add_similarity(wanted: &[f32], entry: VectorRow, scores: &mut BTreeMap<RowKey, f64>) {
+    let entry = entry.decoded();
+    if let Some(similarity) = cosine(wanted, &entry) {
+        *scores.entry(entry.of.row).or_default() += similarity;
+    }
+}
+
+/// The exact scan. A query in an explicitly projected space compares only
+/// prefixes. Its rank is shifted above zero: even an opposite or empty prefix
+/// can be a positive hit after the caller rescores the full vector.
+pub(super) fn score_by_scan(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    tables: &BTreeSet<Name>,
+    wanted: &[f32],
+    space: Id,
+    scores: &mut BTreeMap<RowKey, f64>,
+) {
+    let matches = |entry: &VectorRow| {
+        let dims = entry.vector.dimensions();
+        entry.space == space || (!wanted.is_empty() && dims > wanted.len()
+            && mrl_prefix_space(entry.space, dims, wanted.len()) == space)
+    };
+    scan_vectors(view, narrowing, tables, matches, |entry| {
+        if entry.space == space {
+            add_similarity(wanted, entry, scores);
+        } else {
+            let similarity = prefix_score(wanted, &entry);
+            *scores.entry(entry.of.row).or_default() += 2.0 + f64::from(similarity);
+        }
+    });
+}
+
+fn prefix_score(prefix: &[f32], entry: &VectorRow) -> f32 {
+    leaf_analyzer::distance::cosine_similarity(prefix, &entry.vector.prefix(prefix.len()))
+}
+
+/// Worst prefix first in the bounded heap; on equal scores keep the smaller row key.
+struct Candidate(f32, VectorRow);
+
+impl Ord for Candidate {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.0.total_cmp(&self.0).then_with(|| self.1.of.row.cmp(&other.1.of.row))
+    }
+}
+
+impl PartialOrd for Candidate {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Candidate {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Candidate {}
+
+fn score_by_funnel(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    tables: &BTreeSet<Name>,
+    wanted: &[f32],
+    space: Id,
+    funnel: MrlFunnel,
+    scores: &mut BTreeMap<RowKey, f64>,
+) {
+    let prefix = &wanted[..funnel.fast_dims];
+    let mut shortlist = std::collections::BinaryHeap::new();
+    let matches = |entry: &VectorRow| {
+        entry.space == space && entry.vector.dimensions() == wanted.len()
+    };
+    scan_vectors(view, narrowing, tables, matches, |entry| {
+        let candidate = Candidate(prefix_score(prefix, &entry), entry);
+        if shortlist.len() < funnel.shortlist_k {
+            shortlist.push(candidate);
+        } else if let Some(mut worst) = shortlist.peek_mut()
+            && candidate < *worst
+        {
+            *worst = candidate;
+        }
+    });
+    for Candidate(_, entry) in shortlist {
+        add_similarity(wanted, entry, scores);
+    }
 }
 
 /// The graph of a space as one search reads it: each vector entry the walk reaches is decoded once,
@@ -326,7 +453,11 @@ impl SearchedGraph<'_> {
         if let Some(entry) = self.entries.borrow().get(node) {
             return entry.clone();
         }
-        let entry = self.view.get(&vector_key(node)).and_then(|row| row.body::<VectorEntry>()).filter(|e| e.space == self.space).map(Rc::new);
+        let entry = self.view.get(&vector_key(node))
+            .as_ref()
+            .and_then(read_vector_entry)
+            .filter(|e| e.space == self.space)
+            .map(Rc::new);
         self.entries.borrow_mut().insert(node.to_vec(), entry.clone());
         entry
     }

@@ -85,7 +85,7 @@ fn own_memory_tables(owner: &Name, power: &Name, tables: &Tables) -> BTreeSet<Na
 
 /// The row an index entry's body says it indexes (every index table but the shared counts).
 fn indexed_row_of(table: &Name, body: &[u8]) -> Option<RowKey> {
-    use core_memory::index::{self as ix, EdgeEntry, Posting, RowEntries, TextEntry, VectorEntry, WordDocument};
+    use core_memory::index::{self as ix, EdgeEntry, Posting, RowEntries, TextEntry, WordDocument};
     let of = if table == &ix::TABLE_ROW {
         postcard::from_bytes::<RowEntries>(body).ok().map(|e| e.of)
     } else if table == &ix::TABLE_POSTING {
@@ -97,7 +97,7 @@ fn indexed_row_of(table: &Name, body: &[u8]) -> Option<RowKey> {
     } else if table == &ix::TABLE_TEXT {
         postcard::from_bytes::<TextEntry>(body).ok().map(|e| e.of)
     } else if table == &ix::TABLE_VECTOR {
-        postcard::from_bytes::<VectorEntry>(body).ok().map(|e| e.of)
+        ix::vector_entry_owner(body)
     } else if table == &ix::TABLE_ORDER {
         postcard::from_bytes::<ix::IndexedRow>(body).ok()
     } else if table == &ix::TABLE_ORDER_ROW {
@@ -1142,6 +1142,41 @@ mod tests {
         assert!(core_memory::is_archived(&store.snapshot(), &note));
         let of_note = |table: &Name| store.snapshot().scan(table, b"").into_iter().filter(|(k, _)| k.ends_with(&encode_row_key(&note))).count();
         assert_eq!((of_note(&ix::TABLE_ROW), of_note(&ix::TABLE_POSTING), of_note(&ix::TABLE_DOCUMENT)), (0, 0, 0), "none of its words stays");
+    }
+
+    #[test]
+    fn a_vector_draft_must_name_the_packs_row_in_either_format() {
+        use ix::{GraphVectorIndex, VectorEncoding, VectorIndex};
+
+        let tables = tables();
+        let (store, _w, note, letter) = store(&tables);
+        let view = store.snapshot();
+        let place = view.get(&note).unwrap().place;
+        let entry = ix::VectorEntry {
+            of: ix::IndexedRow::of(&ix::IndexDoc::new(note.clone(), place, cx().at, 0)),
+            vector: vec![0.25, -0.5],
+            text: ix::text_fingerprint("the harbour note"),
+            space: ix::unnamed_space(),
+        };
+        let key = ix::vector_key(&encode_row_key(&note));
+        let legacy = core_memory::stored::draft(key.clone(), ix::TABLE_VECTOR, place, &entry);
+        let tagged = |encoding| {
+            let batch = GraphVectorIndex::new(&view).upsert(entry.clone(), encoding);
+            batch.wants.into_iter().find_map(|want| match want {
+                Want::Put(d) if d.key == key => Some(d),
+                _ => None,
+            }).unwrap()
+        };
+        for draft in [legacy, tagged(VectorEncoding::F16), tagged(VectorEncoding::F32)] {
+            let check = |owner: &Name, row: &RowKey| {
+                let held = view.get(row).unwrap();
+                let own = Draft::new(row.clone(), held.kind, held.place, held.body);
+                let batch = Batch::new().put(own).put(draft.clone());
+                check_batch(owner, &write_verb(), &batch, &tables)
+            };
+            check(&NOTES, &note).expect("a vector of the named row");
+            assert_eq!(check(&MAIL, &letter).unwrap_err().word, NOT_YOUR_TABLE);
+        }
     }
 
     #[test]

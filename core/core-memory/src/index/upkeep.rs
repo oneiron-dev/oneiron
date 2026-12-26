@@ -13,7 +13,8 @@
 
 use crate::stored::Body;
 use super::graph::{EdgeEntry, edge_key, edges_of};
-use super::vector::{TextEntry, VectorEntry, text_fingerprint, text_key, vector_key};
+use super::vector::{TextEntry, text_fingerprint, text_key, vector_key};
+use super::vector_codec::VectorRow;
 use super::vector_rows::node_gone;
 use super::words::{channel_terms, document_key, posting_key, term_id};
 use core_rows::words::Counted;
@@ -58,7 +59,7 @@ pub struct Upkeep<'v> {
     expected: BTreeSet<RowKey>,
     /// Per encoded row key: whether the view has a list, and the list as it stands now.
     lists: BTreeMap<Vec<u8>, (bool, Option<RowEntries>)>,
-    vectors: BTreeMap<Vec<u8>, Option<VectorEntry>>,
+    vectors: BTreeMap<Vec<u8>, Option<VectorRow>>,
     /// The nodes of the vector graph this batch takes out: per encoded row key, the space of the
     /// vector it takes out. Read from nothing of the graph (the notes of `vector_rows`).
     gone_nodes: BTreeMap<Vec<u8>, Id>,
@@ -80,7 +81,7 @@ impl<'v> Upkeep<'v> {
     }
 
     /// Reads an index row through the view, and expects it unchanged at the apply.
-    fn read<T: Serialize + DeserializeOwned>(&mut self, key: &RowKey) -> Option<T> {
+    fn read_row(&mut self, key: &RowKey) -> Option<core_rows::store::Row> {
         let row = self.view.get(key);
         if self.expected.insert(key.clone()) {
             let is = match &row {
@@ -89,7 +90,11 @@ impl<'v> Upkeep<'v> {
             };
             self.batch.expects.push(Expectation { key: key.clone(), is });
         }
-        row.and_then(|r| r.body::<T>())
+        row
+    }
+
+    fn read<T: Serialize + DeserializeOwned>(&mut self, key: &RowKey) -> Option<T> {
+        self.read_row(key)?.body()
     }
 
     fn list_now(&mut self, row: &[u8]) -> Option<RowEntries> {
@@ -144,11 +149,11 @@ impl<'v> Upkeep<'v> {
         self.orders.insert(encoded.to_vec(), (present, Some(OrderEntries { of, keys })));
     }
 
-    fn vector_now(&mut self, row: &[u8]) -> Option<VectorEntry> {
+    fn vector_now(&mut self, row: &[u8]) -> Option<VectorRow> {
         if let Some(now) = self.vectors.get(row) {
             return now.clone();
         }
-        let found: Option<VectorEntry> = self.read(&vector_key(row));
+        let found = self.read_row(&vector_key(row)).as_ref().and_then(VectorRow::read);
         self.vectors.insert(row.to_vec(), found.clone());
         found
     }
@@ -238,10 +243,10 @@ impl<'v> Upkeep<'v> {
             self.put(text_key(&encoded), &TABLE_TEXT, &of, &entry);
             list.text = true;
             match kept {
-                Some(old) => {
-                    // The vector stays, and so does its node: the graph is not touched.
-                    let entry = VectorEntry { of: of.clone(), vector: old.vector, text: fingerprint, space: old.space };
-                    self.put(vector_key(&encoded), &super::TABLE_VECTOR, &of, &entry);
+                Some(mut entry) => {
+                    // Keep the encoding and every component bit, even on a legacy row.
+                    entry.of = of.clone();
+                    self.batch.wants.push(Want::Put(entry.draft()));
                     self.gone_nodes.remove(&encoded);
                     self.vectors.insert(encoded.clone(), Some(entry));
                 }

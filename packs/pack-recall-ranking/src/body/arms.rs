@@ -6,6 +6,8 @@
 //! What an arm hands in is keys and scores, and no key opens a row: each is read again through the act's own view, and
 //! one the view does not give is dropped with no word and no count (`Run::read_again`).
 
+mod mrl;
+
 use super::ask::{
     Gated, Hits, PER_SCAN_CAP_FACTOR, PLACES_AT_MOST, check_ceilings, check_places,
     first_of_window, holds_enough, holds_fields, is_late, is_own, kinds_asked, kinds_read,
@@ -36,6 +38,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 // The words only one of this body's own arms understands (`Leg::with`).
 /// Of the walk: how many links it goes.
 const LINKS: &str = "links";
+/// Of a vector read: width of the prefix and the number to rescore in full.
+const FAST_DIMS: &str = "fast_dims";
+const SHORTLIST_K: &str = "shortlist_k";
 /// Of the read by time: `first`, the earliest rows of its window in place of the nearest.
 const TAKE: &str = "take";
 const FIRST: &str = "first";
@@ -98,6 +103,9 @@ pub(super) fn own_words_hold(leg: &Leg) -> Result<(), String> {
     };
     for (word, value) in &leg.with {
         let (holds, what) = match (own, word.as_str()) {
+            (Own::Vector, FAST_DIMS | SHORTLIST_K) => {
+                (value.parse::<usize>().is_ok(), "a whole number")
+            }
             (Own::Walk, LINKS) => (value.parse::<u32>().is_ok(), "a whole number"),
             (Own::Ranked, TOKENS) => (value.parse::<u64>().is_ok(), "a whole number"),
             (Own::Ranked, EFFORT) => (
@@ -491,6 +499,14 @@ impl Run<'_> {
 
     fn by_vector(&mut self, reading: &Reading) -> Option<Listed> {
         let vector = self.vector_of(reading.leg)?;
+        let size = |word: &str| reading.leg.with.get(word)?.parse::<usize>().ok();
+        let fast_dims = size(FAST_DIMS).unwrap_or_default();
+        if fast_dims > 0 && fast_dims < vector.len() {
+            let shortlist_k = size(SHORTLIST_K).unwrap_or(reading.limit);
+            if shortlist_k > 0 {
+                return Some(self.by_mrl(reading, vector, fast_dims, shortlist_k));
+            }
+        }
         let query = Query {
             vector: Some(vector),
             vector_space: self.space,

@@ -39,6 +39,8 @@ pub use impact::{sights_reach, walk_words, whole_sight};
 mod order;
 mod upkeep;
 mod vector;
+mod vector_codec;
+mod vector_index;
 pub mod vector_graph;
 mod vector_rows;
 mod words;
@@ -51,7 +53,13 @@ pub use order::{ORDER_BUILT, ORDER_FACET_FIELD, ORDER_TAGS_FIELD, OrderEntries, 
 pub use upkeep::{RowEntries, Upkeep};
 pub use vector_rows::{NodeEntry, node_key};
 pub use vector::{GRAPH_FROM, PURPOSE_SPACE, PURPOSE_TEXT, TextEntry, VectorEntry, VectorFill, owe_vectors_again, text_fingerprint, text_key, unnamed_space, vector_arrived, vector_arrived_over, vector_fill, vector_key, vector_relink, vectors_owed_in};
-pub use vector::{rows_without_vector, vectors_standing_in};
+pub use vector::{
+    mrl_prefix_space, rows_without_vector, vector_fill_with_encoding, vectors_standing_in,
+};
+pub use vector_codec::{
+    StoredVector, VectorEncoding, decode_vector_entry_bytes, read_vector_entry, vector_entry_owner,
+};
+pub use vector_index::{GraphVectorIndex, MrlFunnel, VectorIndex};
 pub(crate) use vector::vector_held;
 pub use words::{
     BM25_B, BM25_K1, ByChannel, CHANNELS, ChannelRule, PURPOSE_SOURCES, PURPOSE_TERM, Posting, WordCount, WordDocument, channel_terms,
@@ -261,7 +269,7 @@ pub fn search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<Hit> {
             return hits;
         }
     }
-    search_by(view, Narrowing::Scope(scope), query)
+    search_by(view, Narrowing::Scope(scope), query, None)
 }
 
 /// The plain search for a body behind a view the Gate narrowed: it takes no scope value and trusts
@@ -270,10 +278,28 @@ pub fn search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<Hit> {
 /// for every reader. A view that gives no index row finds nothing; a view that is not narrowed
 /// counts and finds every row the store holds.
 pub fn search_narrowed(view: &dyn View, query: &Query) -> Vec<Hit> {
-    search_by(view, Narrowing::View, query)
+    search_by(view, Narrowing::View, query, None)
 }
 
-fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hit> {
+/// As [`search`], with an optional prefix shortlist for the vector leg alone.
+pub fn search_with_funnel(
+    view: &dyn View,
+    scope: &ScopeValue,
+    query: &Query,
+    funnel: MrlFunnel,
+) -> Vec<Hit> {
+    if !query.vector.as_ref().is_some_and(|v| funnel.active(v.len())) {
+        return search(view, scope, query);
+    }
+    search_by(view, Narrowing::Scope(scope), query, Some(funnel))
+}
+
+fn search_by(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    query: &Query,
+    funnel: Option<MrlFunnel>,
+) -> Vec<Hit> {
     if query.limit == 0 {
         return Vec::new();
     }
@@ -285,7 +311,8 @@ fn search_by(view: &dyn View, narrowing: Narrowing<'_>, query: &Query) -> Vec<Hi
         words::score(view, narrowing, &tables, text, &mut scores, &mut written);
     }
     if let Some(wanted) = &query.vector {
-        vector::score(view, narrowing, &tables, wanted, query.vector_space.unwrap_or_else(unnamed_space), query.limit, &mut scores);
+        let space = query.vector_space.unwrap_or_else(unnamed_space);
+        vector::score(view, narrowing, &tables, wanted, space, query.limit, funnel, &mut scores);
     }
     finish_hits(scores, written, query.limit)
 }
@@ -451,7 +478,7 @@ pub fn entry_of(key: &RowKey, row: &core_rows::store::Row) -> Option<IndexedRow>
     } else if *t == TABLE_TEXT {
         row.body::<TextEntry>().map(|e| e.of)
     } else if *t == TABLE_VECTOR {
-        row.body::<VectorEntry>().map(|e| e.of)
+        vector_entry_owner(&row.body)
     } else if *t == TABLE_ORDER {
         row.body::<IndexedRow>()
     } else if *t == TABLE_ORDER_ROW {

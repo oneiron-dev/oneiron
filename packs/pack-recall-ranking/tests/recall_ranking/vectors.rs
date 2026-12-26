@@ -99,3 +99,75 @@ fn a_row_the_readers_view_cuts_never_shows_its_vector_or_its_writer() {
         }
     }
 }
+
+#[test]
+fn a_vector_leg_shortlists_by_prefix_and_returns_only_full_scores() {
+    use pack_recall_ranking::arms;
+    use pack_recall_ranking::forms::{ArmAsked, ArmRows};
+    use serde_json::json;
+
+    let steps = Steps::default();
+    let mut vault = opened_with_links_behind(&steps);
+    let space = embedded([1.0, 0.0]).space;
+    let [first, best, other] = [
+        (("n1", "first"), vec![1.0, 0.0, 0.0]),
+        (("n2", "best"), vec![1.0, 0.25, 1.0]),
+        (("n3", "other"), vec![1.0, 1.0, 0.0]),
+    ]
+    .map(|(named, vector)| {
+        let at = (home(), level::PRIVATE);
+        let kept = StoredVector { vector, space };
+        node_with_vector(&mut vault, &steps, None, named, at, &kept)
+    });
+    let vector = Some(vec![1.0, 0.0, 1.0]);
+    let mut read = |dims: &str, size: &str| -> ArmRows {
+        let asked = ArmAsked {
+            vector: vector.clone(),
+            vector_space: Some(space),
+            with: [
+                ("fast_dims".into(), dims.into()),
+                ("shortlist_k".into(), size.into()),
+            ]
+            .into(),
+            ..ArmAsked::default()
+        };
+        let frame = proofs_host::openings::at(home(), &asked);
+        let answer = vault.owner_frame(arms::VECTOR, frame, home());
+        decode(&done(answer, &arms::VECTOR).0)
+    };
+    let exact = read("0", "1").rows;
+    let keys: Vec<_> = exact.iter().map(|row| row.key.clone()).collect();
+    assert_eq!(keys, [best, first.clone(), other]);
+    assert_eq!(read("2", "1").rows, exact[1..2]);
+    assert_eq!(read("2", "2").rows, exact[..2]);
+    assert_eq!(read("2", "0").rows, exact);
+    assert_eq!(read("3", "1").rows, exact);
+
+    let leg = json!({"read": "recall.arm.vector", "with": {"fast_dims":"2", "shortlist_k":"1"}});
+    let asked = AskArgs {
+        vector,
+        vector_space: Some(space),
+        ..by_leg("", leg)
+    };
+    let reply = ask(&mut vault, &asked);
+    assert_eq!(reply.rows.len(), 1);
+    assert_eq!(reply.rows[0].key, first);
+}
+
+#[test]
+fn only_vector_legs_accept_whole_prefix_and_shortlist_sizes() {
+    use pack_recall_ranking::words;
+    use proofs_host::refused;
+    use serde_json::json;
+
+    let mut vault = opened();
+    for (arm, with) in [
+        ("recall.arm.vector", json!({"fast_dims": "-1"})),
+        ("recall.arm.vector", json!({"shortlist_k": "1.5"})),
+        ("recall.arm.words", json!({"fast_dims": "1"})),
+    ] {
+        let args = by_leg("heron", json!({"read": arm, "with": with}));
+        let refusal = refused(ask_answer(&mut vault, None, &args, home()));
+        assert_eq!(refusal.word, words::PLAN_UNFIT);
+    }
+}

@@ -25,6 +25,7 @@ mod vector_relink;
 mod inside;
 mod todays_limit_held_entries;
 mod stored_vector;
+mod tagged_vectors;
 
 const P: Purpose = Purpose::new("test.memory.index");
 const NOTE: Name = Name::new("test.note");
@@ -141,7 +142,7 @@ fn names(table: &Name, row: &Row) -> Option<RowKey> {
     } else if table == &TABLE_TEXT {
         row.body::<TextEntry>().map(|e| e.of.row)
     } else if table == &TABLE_VECTOR {
-        row.body::<VectorEntry>().map(|e| e.of.row)
+        read_vector_entry(row).map(|e| e.of.row)
     } else if table == &TABLE_VECTOR_NODE {
         // A node of the vector graph names its row by its key and other rows in its list: the
         // tests that ask "what names this row" look at both themselves.
@@ -264,7 +265,8 @@ fn a_rewrite_with_the_same_text_keeps_the_vector_and_owes_no_fill() {
     drain_vectors(&store, &mut w, &Letters);
     index(&store, &mut w, &doc(&r, room("b"), 130, 2, "same words", &[]));
     assert!(store.markers(&WORK_VECTOR).is_empty());
-    let vector: VectorEntry = store.snapshot().get(&vector_key(&encode_row_key(&r))).unwrap().read().unwrap();
+    let row = store.snapshot().get(&vector_key(&encode_row_key(&r))).unwrap();
+    let vector = read_vector_entry(&row).unwrap();
     assert_eq!((vector.of.place, vector.of.written, vector.of.level), (room("b"), Moment(130), 2), "it carries the new version's place");
 }
 
@@ -286,7 +288,10 @@ fn me_29_a_vector_is_kept_only_in_the_embedding_space_it_was_made_in() {
     let r = key(&NOTE, "r");
     index(&store, &mut w, &doc(&r, room("a"), 100, 0, "abc", &[]));
     drain_vectors(&store, &mut w, &Letters);
-    let entry = |store: &Store| -> VectorEntry { store.snapshot().get(&vector_key(&encode_row_key(&r))).unwrap().read().unwrap() };
+    let entry = |store: &Store| {
+        let row = store.snapshot().get(&vector_key(&encode_row_key(&r))).unwrap();
+        read_vector_entry(&row).unwrap()
+    };
     let first = entry(&store);
     assert_eq!(first.space, unnamed_space());
     let marker_key = encode_row_key(&r);
@@ -393,7 +398,8 @@ fn st_3_a_vector_made_for_an_older_version_is_not_written() {
     assert_eq!(apply(&mut w, second_fill).unwrap_err().word, store_words::STALE);
 
     drain_vectors(&store, &mut w, &Letters);
-    let vector: VectorEntry = store.snapshot().get(&vector_key(&encoded)).unwrap().read().unwrap();
+    let row = store.snapshot().get(&vector_key(&encoded)).unwrap();
+    let vector = read_vector_entry(&row).unwrap();
     assert_eq!((vector.of.place, vector.text), (room("b"), text_fingerprint("ddd")));
     assert!(store.markers(&WORK_VECTOR).is_empty());
 }
