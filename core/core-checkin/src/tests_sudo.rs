@@ -10,13 +10,6 @@ fn owner_place() -> Place {
     project_place("vault")
 }
 
-/// The default length of the mode, as its declaration gives it to every vault.
-fn default_idle() -> u64 {
-    let decl = setting_keys().into_iter().find(|k| k.name == keys::SUDO_IDLE_MS).expect("Check-in declares the sudo length");
-    assert!(decl.set_by == core_decls::setting::SetBy::Risky, "its length is a risky Setting");
-    u64::try_from(decl.default.as_int().expect("a length")).expect("not below 0")
-}
-
 /// A key of the person's own (a passkey is one) opens the same mode; a plain confirm, a quorum, a delay window or a
 /// model's judgement opens none: they prove no login.
 #[test]

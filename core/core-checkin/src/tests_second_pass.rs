@@ -21,21 +21,8 @@ fn owners_values<'a>(owners: &[&str], candidates: &'a BTreeMap<PersonId, Candida
     }
 }
 
-fn ladder_for(plan: &AskPlan, a: &Act, by: &Asker, owners: &[&str]) -> Ladder {
-    let none = BTreeMap::new();
-    ladder(plan.to, &owners_values(owners, &none), a, &by.never_answers(), &ModeRows::default(), &shipped_role_defaults(), &chain_of("p1", None), 1_000)
-}
-
 fn erase() -> Act {
     act(classes::ERASE, &[effects::ERASE], Undo::OneWay)
-}
-
-fn as_human(name: &str) -> Asker {
-    Asker { kind: PersonKind::Human, ..asker(name) }
-}
-
-fn keyed(ask: AskId, by: &str) -> AnswerGiven {
-    AnswerGiven { proof: ProofKind::HolderKey, strength: Strength::Key, ..given(ask, by, Reply::ApproveOnce) }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -49,10 +36,6 @@ fn keyed(ask: AskId, by: &str) -> AnswerGiven {
 // ---------------------------------------------------------------------------------------------
 // 3. The end of silence, for every kind of ask
 // ---------------------------------------------------------------------------------------------
-
-fn silence_of(v: &Vault, ask: AskId) -> SilenceEnd {
-    end_of_silence(&v.ask(ask))
-}
 
 // ---------------------------------------------------------------------------------------------
 // 4. The Gate's small asks

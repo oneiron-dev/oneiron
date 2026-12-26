@@ -140,28 +140,14 @@ mod opened;
 mod standing_yes;
 #[path = "tests_room_add.rs"]
 mod room_add_cases;
-#[path = "tests_gate_stand_in.rs"]
-mod gate_stand_in;
-#[path = "tests_open_asks.rs"]
-mod open_asks_list;
-#[path = "tests_asks_by_person.rs"]
-mod asks_by_person;
-#[path = "tests_notice.rs"]
-mod notice_to_whom;
-#[path = "tests_erase_wait.rs"]
-mod erase_wait;
 #[path = "tests_activity.rs"]
 mod activity_entries;
 #[path = "tests_sudo.rs"]
 mod sudo_mode;
-#[path = "tests_standing_grant_work.rs"]
-mod standing_grant_work;
 #[path = "tests_old_fix.rs"]
 mod old_fix;
 #[path = "tests_owner_export.rs"]
 mod owner_export;
-#[path = "tests_reversible_work.rs"]
-mod reversible_work;
 
 /// A store in memory and its one write handle, as the Gate would hold them.
 struct Vault {

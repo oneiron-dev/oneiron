@@ -1,4 +1,3 @@
-// PORTED FROM crates/oneiron/src/check_in/room_add.rs @ fc850abbb26
 //! An add of someone else to a room or to one of its threads (ARCH-0082 `#agent-room-add`,
 //! `#closed-room`): what Check-in must know of it beyond its class, `member_add`. The room, its
 //! roster and its owners are a pack's rows; the Gate hands the facts in as values. Two rules are

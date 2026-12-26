@@ -14,23 +14,6 @@ fn export(secrets: bool, marked: bool) -> Act {
     a
 }
 
-/// Every mode a row of his may put in force (the role's default, or narrowed by a row of his), the
-/// model unsure or silent, one Owner or two.
-fn every_mode_that_asks() -> Vec<(ModeInForce, Option<port::Sureness>, usize)> {
-    let mut all = Vec::new();
-    for mode in [Mode::AlwaysAsk, Mode::AskWhenUnsure] {
-        let by_his_row = ModeInForce { start: Start::VaultRow(vec![ModeRowId(id("his-start"))]), narrowed_by: vec![ModeRowId(id("his-row"))], ..mode_in(mode) };
-        for in_force in [mode_in(mode), by_his_row] {
-            for model in [None, Some(port::Sureness::Unsure)] {
-                for owners in [1, 2] {
-                    all.push((in_force.clone(), model, owners));
-                }
-            }
-        }
-    }
-    all
-}
-
 // Guards against another person's data leaving past that person's own answer.
 #[test]
 fn the_owners_export_of_another_persons_data_is_not_his_own_export() {
