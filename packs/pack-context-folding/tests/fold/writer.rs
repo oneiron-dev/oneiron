@@ -23,7 +23,13 @@ pub(crate) const NOTE: &str = "keep the variety list";
 /// The stand-in writer: `describe` says its one model is ready; `serve` reads the span asked in the request (the
 /// user message, JSON) and answers one JSON object for it, as the writer's instructions ask. It keeps the note of
 /// every request it served, in order.
-struct Writer(Declaration, Replies, Heard);
+/// Wire models requested from the stand-in writer, one per call.
+type Models = Arc<Mutex<Vec<String>>>;
+
+/// Optional override for the summary string returned by the stand-in writer.
+type Scripted = Option<Arc<Mutex<String>>>;
+
+struct Writer(Declaration, Replies, Heard, Models, Scripted);
 
 /// The order of its own choosing the stand-in writer sends `fold.land` in [`Replies::CallsFoldLand`].
 static FORGED: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -51,7 +57,12 @@ pub(crate) enum Replies {
     DropsPins,
 }
 
-fn writer(replies: Replies, heard: Heard) -> (Declaration, Writer) {
+fn writer(
+    replies: Replies,
+    heard: Heard,
+    models: Models,
+    scripted: Scripted,
+) -> (Declaration, Writer) {
     let (describe, serve) = (Name::new("writer.describe"), Name::new("writer.serve"));
     let mut d = Declaration::new(Name::new(WRITER), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
@@ -62,7 +73,7 @@ fn writer(replies: Replies, heard: Heard) -> (Declaration, Writer) {
     d.ports_filled = vec![pack_model_routing::port::SLOT];
     d.grant_asked.powers = [describe, serve].into_iter().chain((replies == Replies::CallsFoldLand).then_some(verbs::LAND)).collect();
     d.words.error_words = vec![Name::new("writer.unreadable")];
-    (d.clone(), Writer(d, replies, heard))
+    (d.clone(), Writer(d, replies, heard, models, scripted))
 }
 
 impl CompiledBody for Writer {
@@ -74,10 +85,25 @@ impl CompiledBody for Writer {
         let unreadable = || Refusal::new(Name::new("writer.unreadable"), "the request does not read");
         let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
         if name.as_str() == "writer.describe" {
-            let here = SlotDescribed { models: vec![ModelHere { model: "writer-model".into(), ready: true, kinds: vec![CallKind::Generate] }], serve_keeps_no_answer: true };
+            let here = SlotDescribed {
+                models: vec![
+                    ModelHere {
+                        model: "writer-model".into(),
+                        ready: true,
+                        kinds: vec![CallKind::Generate],
+                    },
+                    ModelHere {
+                        model: "custom-writer-model".into(),
+                        ready: true,
+                        kinds: vec![CallKind::Generate],
+                    },
+                ],
+                serve_keeps_no_answer: true,
+            };
             return Ok(Answer { output: postcard::to_allocvec(&here).unwrap(), ..Answer::default() });
         }
         let request: SlotRequest = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+        self.3.lock().unwrap().push(request.model.clone());
         let asked = request.messages.last().and_then(|message| message.parts.iter().find_map(|part| if let Part::Text { text, .. } = part { Some(text.clone()) } else { None })).ok_or_else(unreadable)?;
         let asked: serde_json::Value = serde_json::from_str(&asked).map_err(|_| unreadable())?;
         // The writer hears the request's whole text: a test scans it for a marker of any row's words.
@@ -96,12 +122,20 @@ impl CompiledBody for Writer {
         };
         // A writer keeps the request's pins word for word, as its instructions ask.
         let pins: Vec<&str> = asked["pins"].as_array().map(|pins| pins.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default();
-        let summary = match self.1 {
-            Replies::Summary | Replies::CallsFoldLand => [SUMMARY].into_iter().chain(pins).collect::<Vec<_>>().join("\n"),
-            Replies::TooShortThenSummary if calls > 3 => SUMMARY.to_string(),
-            Replies::TooShortOnce if calls > 1 => SUMMARY.to_string(),
-            Replies::DropsPins => SUMMARY.to_string(),
-            _ => "beds".to_string(),
+        let summary = if let Some(scripted) = &self.4 {
+            scripted.lock().unwrap().clone()
+        } else {
+            match self.1 {
+                Replies::Summary | Replies::CallsFoldLand => [SUMMARY]
+                    .into_iter()
+                    .chain(pins)
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                Replies::TooShortThenSummary if calls > 3 => SUMMARY.to_string(),
+                Replies::TooShortOnce if calls > 1 => SUMMARY.to_string(),
+                Replies::DropsPins => SUMMARY.to_string(),
+                _ => "beds".to_string(),
+            }
         };
         let reply = serde_json::json!({ "from": asked["from"], "through": asked["through"], "summary": summary }).to_string();
         let usage = Usage { input: InputUsage { total: 12, cache_read: 0, cache_write: 0 }, output: OutputUsage { total: 5, text: 5, reasoning: 0 } };
@@ -130,7 +164,7 @@ fn vault_with_a_writer_heard(replies: Replies) -> (Vault, Heard) {
 /// The same vault under the default policy: the writer's call is held for the Owner's word.
 pub(crate) fn vault_with_a_writer_that_asks(replies: Replies) -> (Vault, Heard) {
     let heard = Heard::default();
-    let (declaration, body) = writer(replies, heard.clone());
+    let (declaration, body) = writer(replies, heard.clone(), Models::default(), None);
     let first = [pack_model_routing::declaration(), declaration.clone()];
     let mut vault = vault_with(|build| build.with_pack(pack_model_routing::declaration(), pack_model_routing::body()).with_pack(declaration, body), &first);
     let place = home();
@@ -241,4 +275,237 @@ fn a_board_step_that_finds_no_epoch_ends_the_work_and_folds_no_frame_past_the_cu
     assert!(epoch_spans(&mut vault).iter().all(|(_, from, _)| *from != 0), "the erase took the epoch of t0-t4: {:?}", epoch_spans(&mut vault));
     let read: board::Frame = vault.owner(pack_context_board::verbs::FRAME_READ, &frame, home());
     assert_eq!(read, kept, "the frame of t6, past the cut, is not folded on the uncut order's word");
+}
+
+/// BUG-033 & BUG-034: `fold.land` honors `fold.writer` (`"auto"` or empty -> `compaction`,
+/// otherwise the configured role name) and parses all `fold.check` map keys into `CheckPolicy`
+/// while preserving `CheckPolicy::default()` for any omitted keys.
+#[test]
+fn owed_fold_honors_fold_writer_and_fold_check_settings() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::decls::setting::Value;
+    use pack_context_folding::forms::{FoldList, ListArgs};
+    use pack_context_folding::keys;
+
+    let heard = Heard::default();
+    let models = Models::default();
+    let scripted = Arc::new(Mutex::new(SUMMARY.to_string()));
+    let (declaration, body) = writer(
+        Replies::Summary,
+        heard,
+        models.clone(),
+        Some(scripted.clone()),
+    );
+    let first = [pack_model_routing::declaration(), declaration.clone()];
+    let mut vault = vault_with(
+        |build| {
+            build
+                .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
+                .with_pack(declaration, body)
+        },
+        &first,
+    );
+    let place = home();
+    let provider = Provider {
+        name: WRITER.into(),
+        filler: Name::new(WRITER),
+        locality: Locality::ThirdParty,
+        host: Some("writer.example.com".into()),
+        base_path: "/v1".into(),
+        login: None,
+        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
+        requests_a_minute: 0,
+        cache: CacheWindows::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    };
+    let model = Model {
+        id: "family/writer".into(),
+        kinds: vec![CallKind::Generate],
+        takes_images: false,
+        takes_audio: false,
+        context_tokens: 100_000,
+        max_output_tokens: 1_000,
+        prices: Prices::default(),
+        descriptions: ["a model".into(), String::new(), String::new(), String::new()],
+        scores: Vec::new(),
+        retires_at: None,
+        abilities: Vec::new(),
+    };
+    let offer_default = Offer {
+        name: "offer-writer".into(),
+        model: model.id.clone(),
+        provider: WRITER.into(),
+        wire_model: "writer-model".into(),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+    };
+    let offer_custom = Offer {
+        name: "offer-custom".into(),
+        model: model.id.clone(),
+        provider: WRITER.into(),
+        wire_model: "custom-writer-model".into(),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+    };
+    let season = Season {
+        name: "latest".into(),
+        roles: BTreeMap::from([
+            ("compaction".to_string(), vec!["offer-writer".to_string()]),
+            ("summary-custom".to_string(), vec!["offer-custom".to_string()]),
+        ]),
+        replaced: None,
+    };
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::PROVIDER_PUT, &provider, place);
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::MODEL_PUT, &model, place);
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::OFFER_PUT, &offer_default, place);
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::OFFER_PUT, &offer_custom, place);
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::SEASON_PUT, &season, place);
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), place);
+    vault.never_ask_for_reversible_work();
+    vault.put_setting(keys::TRIES, Value::Int(1));
+
+    let purpose = Purpose::new("fold.settings_test");
+    let run_id = |label: &[u8]| Id::of(purpose, &[label]);
+    let run_epochs = |vault: &mut Vault, id: Id| -> usize {
+        let listed: FoldList = vault.owner(verbs::LIST, &ListArgs { run: id }, place);
+        listed.folds.iter().filter(|line| line.epoch.is_some()).count()
+    };
+    let compact_and_tick =
+        |vault: &mut Vault, id: Id, turns: &[core_pack_api::rows::store::RowKey]| {
+        let _: CompactAsked = vault.owner(
+            verbs::COMPACT,
+            &CompactArgs {
+                run: id,
+                turns: turns.to_vec(),
+                note: None,
+            },
+            place,
+        );
+        vault.ticks(6);
+    };
+    let check_map = |pairs: &[(&str, i64)]| -> Value {
+        Value::Map(
+            pairs
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), Value::Int(*v)))
+                .collect(),
+        )
+    };
+
+    // --- BUG-033: `fold.writer` custom role, empty fallback, and `"auto"` fallback ---
+    let writer_run = run_id(b"writer-role");
+    let mut turns = log(&mut vault, &TEXTS, place);
+
+    vault.put_setting(keys::WRITER, Value::Text("summary-custom".into()));
+    compact_and_tick(&mut vault, writer_run, &turns);
+    assert_eq!(run_epochs(&mut vault, writer_run), 1);
+    assert_eq!(
+        models.lock().unwrap().as_slice(),
+        ["custom-writer-model"],
+        "fold.writer='summary-custom' must bind the configured role"
+    );
+
+    turns.extend(log(&mut vault, &MORE, place));
+    vault.put_setting(keys::WRITER, Value::Text(String::new()));
+    compact_and_tick(&mut vault, writer_run, &turns);
+    assert_eq!(run_epochs(&mut vault, writer_run), 2);
+    assert_eq!(
+        models.lock().unwrap().as_slice(),
+        ["custom-writer-model", "writer-model"],
+        "empty fold.writer must fall back to compaction"
+    );
+
+    turns.extend(log(&mut vault, &MORE, place));
+    vault.put_setting(keys::WRITER, Value::Text("auto".into()));
+    compact_and_tick(&mut vault, writer_run, &turns);
+    assert_eq!(run_epochs(&mut vault, writer_run), 3);
+    assert_eq!(
+        models.lock().unwrap().as_slice(),
+        ["custom-writer-model", "writer-model", "writer-model"],
+        "fold.writer='auto' must bind compaction"
+    );
+
+    // --- BUG-034: `fold.check` floor and repeat thresholds (omitted keys keep Default) ---
+    let turns = log(&mut vault, &TEXTS, place);
+
+    // 1. `min_tokens`: 8-byte summary fails default floor (16), succeeds when lowered to 4.
+    let floor_run = run_id(b"check-floor");
+    *scripted.lock().unwrap() = "short ok".to_string();
+    compact_and_tick(&mut vault, floor_run, &turns);
+    assert_eq!(
+        run_epochs(&mut vault, floor_run),
+        0,
+        "default min_tokens (16) rejects 8-byte summary"
+    );
+    vault.put_setting(keys::CHECK, check_map(&[("min_tokens", 4)]));
+    compact_and_tick(&mut vault, floor_run, &turns);
+    assert_eq!(
+        run_epochs(&mut vault, floor_run),
+        1,
+        "fold.check.min_tokens=4 accepts 8-byte summary while omitted keys keep defaults"
+    );
+
+    // 2. `max_repeated_line_percent`: 50% repeated lines rejected at 25%, accepted at default 50%.
+    let lines_run = run_id(b"check-repeated-lines");
+    *scripted.lock().unwrap() = "line alpha\nline alpha\nline beta\nline gamma".to_string();
+    vault.put_setting(keys::CHECK, check_map(&[("max_repeated_line_percent", 25)]));
+    compact_and_tick(&mut vault, lines_run, &turns);
+    assert_eq!(
+        run_epochs(&mut vault, lines_run),
+        0,
+        "fold.check.max_repeated_line_percent=25 rejects 50% repeated lines"
+    );
+    vault.clear_setting(keys::CHECK);
+    compact_and_tick(&mut vault, lines_run, &turns);
+    assert_eq!(
+        run_epochs(&mut vault, lines_run),
+        1,
+        "default max_repeated_line_percent (50) accepts 50% repeated lines"
+    );
+
+    // 3. `max_consecutive_repeats`: 3 consecutive repeats rejected at 3, accepted at 4.
+    let loop_run = run_id(b"check-consecutive-loop");
+    *scripted.lock().unwrap() = "echo echo echo foxtrot golf hotel india".to_string();
+    vault.put_setting(keys::CHECK, check_map(&[("max_consecutive_repeats", 3)]));
+    compact_and_tick(&mut vault, loop_run, &turns);
+    assert_eq!(
+        run_epochs(&mut vault, loop_run),
+        0,
+        "fold.check.max_consecutive_repeats=3 rejects 3 consecutive repeats"
+    );
+    vault.put_setting(keys::CHECK, check_map(&[("max_consecutive_repeats", 4)]));
+    compact_and_tick(&mut vault, loop_run, &turns);
+    assert_eq!(
+        run_epochs(&mut vault, loop_run),
+        1,
+        "fold.check.max_consecutive_repeats=4 accepts 3 consecutive repeats"
+    );
+
+    // 4. `distinct_min_words` + `min_distinct_word_percent`: 10 words with 5 distinct (50%)
+    // rejected at (distinct_min_words=8, min_distinct_word_percent=60),
+    // accepted when distinct_min_words=12.
+    let distinct_run = run_id(b"check-distinct-words");
+    *scripted.lock().unwrap() = "one two three one two three one four five one".to_string();
+    vault.put_setting(
+        keys::CHECK,
+        check_map(&[("distinct_min_words", 8), ("min_distinct_word_percent", 60)]),
+    );
+    compact_and_tick(&mut vault, distinct_run, &turns);
+    assert_eq!(
+        run_epochs(&mut vault, distinct_run),
+        0,
+        "fold.check distinct word screen rejects 5/10 distinct words at min 60% over >=8 words"
+    );
+    vault.put_setting(
+        keys::CHECK,
+        check_map(&[("distinct_min_words", 12), ("min_distinct_word_percent", 60)]),
+    );
+    compact_and_tick(&mut vault, distinct_run, &turns);
+    assert_eq!(
+        run_epochs(&mut vault, distinct_run),
+        1,
+        "fold.check.distinct_min_words=12 skips distinct screen on 10-word summary"
+    );
 }

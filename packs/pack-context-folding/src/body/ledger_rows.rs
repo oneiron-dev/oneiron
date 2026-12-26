@@ -16,7 +16,7 @@ use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
 use serde::{Deserialize, Serialize};
 
 /// A pending mark of one run, with the turns it names.
@@ -52,10 +52,72 @@ pub(crate) struct StubEpoch {
     pub through: u64,
 }
 
+/// A run's durable monotonic fold handle high-water mark: ids and a counter, no word of content;
+/// a row of `fold.run_state` outside the run's prefix, written from nothing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct HandleHighWater {
+    pub run: Id,
+    pub last: u64,
+}
+
+/// The key of a run's monotonic fold handle high-water mark.
+pub(crate) fn handle_key(run: Id) -> RowKey {
+    RowKey::new(
+        kinds::RUN_STATE,
+        [b"handles/".as_slice(), &run.to_stored()].concat(),
+    )
+}
+
+/// Reads the stored high-water mark for `run`, if any.
+fn read_handle_high_water(call: &Call<'_>, run: Id) -> (Option<Row>, u64) {
+    let row = call.view.get(&handle_key(run));
+    let last = row
+        .as_ref()
+        .filter(|row| row.kind == kinds::RUN_STATE)
+        .and_then(|row| row.read_in_form::<HandleHighWater>().ok())
+        .filter(|hw| hw.run == run)
+        .map_or(0, |hw| hw.last);
+    (row, last)
+}
+
+/// Advances the run's durable high-water handle counter to at least `last`.
+pub(crate) fn advance_handle_high_water(
+    call: &Call<'_>,
+    run: Id,
+    last: u64,
+) -> Result<Batch, Refusal> {
+    let (existing, stored) = read_handle_high_water(call, run);
+    let next = stored.max(last);
+    if existing.is_some() && next == stored {
+        return Ok(Batch::new());
+    }
+    let place = existing.as_ref().map_or(call.cx.place, |row| row.place);
+    let key = handle_key(run);
+    let draft = Draft::in_form(
+        key.clone(),
+        kinds::RUN_STATE,
+        place,
+        &HandleHighWater { run, last: next },
+    )
+    .map_err(|_| unreadable("the run's handle high-water mark"))?;
+    let batch = call.core.memory().put_table_row(
+        call.view,
+        call.kind(&kinds::RUN_STATE),
+        &call.writer(),
+        draft,
+        &[],
+    )?;
+    Ok(batch.expect(
+        key,
+        existing.map_or(Expected::Absent, |row| Expected::Version(row.version())),
+    ))
+}
+
 /// A run's rows as the call's view gives them at the call's place.
 pub(crate) struct RunRows {
     pub marks: Vec<(RowKey, PendingRow)>,
     pub stubs: Vec<(RowKey, StubRow)>,
+    pub last_handle: u64,
 }
 
 impl RunRows {
@@ -66,6 +128,7 @@ impl RunRows {
             .iter()
             .map(|(_, row)| row.mark.fold)
             .chain(self.stubs.iter().map(|(_, row)| row.record.fold))
+            .chain([self.last_handle])
             .max()
             .unwrap_or(0);
         FoldLedger {
@@ -178,7 +241,12 @@ pub(crate) fn run_rows(call: &Call<'_>, run: Id) -> RunRows {
     stubs.retain(|(_, row)| row.run == run);
     marks.sort_by_key(|(_, row)| row.mark.fold);
     stubs.sort_by_key(|(_, row)| row.record.fold);
-    RunRows { marks, stubs }
+    let (_, last_handle) = read_handle_high_water(call, run);
+    RunRows {
+        marks,
+        stubs,
+        last_handle,
+    }
 }
 
 fn refused(refusal: FoldRefusal) -> Refusal {
@@ -289,7 +357,8 @@ pub(crate) fn mark(call: &Call<'_>, args: MarkArgs) -> Result<Answer, Refusal> {
             sources: sources.clone(),
         },
         &sources,
-    )?;
+    )?
+    .and(advance_handle_high_water(call, args.run, marked.fold)?);
     answer(
         &Marked {
             fold: marked.fold,
@@ -305,10 +374,12 @@ pub(crate) fn mark(call: &Call<'_>, args: MarkArgs) -> Result<Answer, Refusal> {
 pub(crate) fn unmark(call: &Call<'_>, args: FoldRef) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
     if let Some((key, row)) = rows.mark(args.fold) {
+        let high_water = rows.ledger().last.max(args.fold);
         let batch = call
             .core
             .memory()
-            .delete_own_kind(call.view, &call.writer(), key)?;
+            .delete_own_kind(call.view, &call.writer(), key)?
+            .and(advance_handle_high_water(call, args.run, high_water)?);
         return answer(
             &Unmarked {
                 fold: args.fold,
@@ -406,6 +477,11 @@ pub(crate) fn stub_put(call: &Call<'_>, args: StubArgs) -> Result<Answer, Refusa
             &kinds::STUB,
             &stub,
             &pending.sources,
+        )?)
+        .and(advance_handle_high_water(
+            call,
+            args.run,
+            rows.ledger().last.max(args.fold),
         )?);
     answer(
         &StubPut {

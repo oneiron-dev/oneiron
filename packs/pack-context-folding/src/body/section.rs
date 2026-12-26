@@ -19,6 +19,13 @@ fn line(key: RowKey, fold: u64, from: u64, through: u64, state: &str) -> TypedRo
 }
 
 pub(crate) fn fill(call: &Call<'_>, request: SectionRequest) -> Result<Answer, Refusal> {
+    // The section rides the state part only; query frames omit FOLD and spend no budget.
+    if request.part != Part::State {
+        return Ok(Answer {
+            output: output(&SectionAnswer::default()),
+            ..Answer::default()
+        });
+    }
     // The reader's own rows: those its own act wrote, at the call's place.
     let reader = call.cx.for_whom.id;
     let own = |row: &Row| row.place.is_inside(&call.cx.place) && row.stamp.who == reader;
@@ -45,10 +52,8 @@ pub(crate) fn fill(call: &Call<'_>, request: SectionRequest) -> Result<Answer, R
     if let Some(after) = &request.after {
         rows.retain(|row| &row.key > after);
     }
-    // The section rides the state part; folded, it shows its counts and the rows it keeps open.
-    if request.part != Part::State {
-        rows.clear();
-    } else if request.layout.folded {
+    // Folded on the state part, it shows its counts and the rows it keeps open.
+    if request.layout.folded {
         rows.retain(|row| request.layout.keep.contains(&row.key));
     }
     rows.truncate(request.rows_max as usize);

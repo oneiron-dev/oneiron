@@ -6,7 +6,7 @@
 //! or changed before the landing ends the work and nothing lands (the epoch's batch expects every source at the
 //! version read).
 
-use super::ledger_rows::{StubEpoch, StubRow, new_key, run_rows};
+use super::ledger_rows::{StubEpoch, StubRow, advance_handle_high_water, new_key, run_rows};
 use super::seat_sources::{
     SlotKind, inspect_vector, memory_sources_for_lineage, validate_turns_keys,
 };
@@ -512,8 +512,52 @@ fn answered_and_next(
     Ok(owing(answer, &next))
 }
 
-/// The role the writer's call is bound by (`fold.writer` `auto`: the role `compaction` of `model.roles`).
+/// The default role the writer's call is bound by when `fold.writer` is `"auto"`, empty, or unset.
 const WRITER_ROLE: &str = "compaction";
+
+/// Resolves the writer role from `fold.writer` (`keys::WRITER`).
+fn writer_role(call: &Call<'_>) -> String {
+    match call.cx.settings.get(&keys::WRITER) {
+        Some(Value::Text(role)) => {
+            let trimmed = role.trim();
+            if trimmed.is_empty() || trimmed == "auto" {
+                WRITER_ROLE.to_owned()
+            } else {
+                trimmed.to_owned()
+            }
+        }
+        _ => WRITER_ROLE.to_owned(),
+    }
+}
+
+/// Builds [`CheckPolicy`] from `fold.tries` and `fold.check` (`keys::CHECK`), keeping
+/// [`CheckPolicy::default()`] for any key that is omitted or not a valid integer.
+fn check_policy(call: &Call<'_>, tries: u32) -> CheckPolicy {
+    let mut policy = CheckPolicy {
+        tries,
+        ..CheckPolicy::default()
+    };
+    let Some(Value::Map(map)) = call.cx.settings.get(&keys::CHECK) else {
+        return policy;
+    };
+    let int = |key: &str| map.get(key).and_then(Value::as_int);
+    if let Some(tokens) = int("min_tokens").and_then(|v| u64::try_from(v).ok()) {
+        policy.floor_tokens = tokens;
+    }
+    if let Some(percent) = int("max_repeated_line_percent") {
+        policy.max_repeated_line_share = percent.clamp(0, 100) as f64 / 100.0;
+    }
+    if let Some(repeats) = int("max_consecutive_repeats").and_then(|v| usize::try_from(v).ok()) {
+        policy.max_consecutive_repeats = repeats;
+    }
+    if let Some(percent) = int("min_distinct_word_percent") {
+        policy.min_distinct_token_share = percent.clamp(0, 100) as f64 / 100.0;
+    }
+    if let Some(words) = int("distinct_min_words").and_then(|v| usize::try_from(v).ok()) {
+        policy.distinct_min_tokens = words;
+    }
+    policy
+}
 
 /// A token, counted from above (one byte a token: the chief's ruling (e), until the core counts).
 fn tokens(text: &str) -> u64 {
@@ -874,7 +918,7 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         signature: None,
     };
     let asked = CallAsked {
-        bind: Bind::Role(WRITER_ROLE.to_owned()),
+        bind: Bind::Role(writer_role(call)),
         messages: vec![
             Message {
                 role: Role::System,
@@ -947,10 +991,7 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         summary_token_budget: budget,
         window_tokens: span_tokens,
     };
-    let policy = CheckPolicy {
-        tries,
-        ..CheckPolicy::default()
-    };
+    let policy = check_policy(call, tries);
     let summary = match summary_checks::check_summary(
         &sealed,
         &reply,
@@ -1117,6 +1158,7 @@ fn land(
         count_key(order.run),
         counted.map_or(Expected::Absent, |row| Expected::Version(row.version())),
     );
+    batch = batch.and(advance_handle_high_water(call, order.run, ledger.last)?);
     let written = Written {
         word: words::LANDED,
         epoch: Some(key),
