@@ -11,7 +11,7 @@ use proofs_host::{Build, Vault, done, large_files::filing, refused};
 
 const READ: Name = Name::new("example.inspect");
 
-fn invoke(build: Build, pinned: &str, stored: &str) -> CallAnswer {
+fn install_sandboxed(build: Build, pinned: &str, stored: &str) -> Vault {
     let (files, body) = filing();
     let mut vault = Vault::open(build.with_pack(files.clone(), body));
     vault.install(&files);
@@ -27,6 +27,11 @@ fn invoke(build: Build, pinned: &str, stored: &str) -> CallAnswer {
     ));
     pack.grant_asked.powers.insert(powers::READ);
     vault.install(&pack);
+    vault
+}
+
+fn invoke(build: Build, pinned: &str, stored: &str) -> CallAnswer {
+    let mut vault = install_sandboxed(build, pinned, stored);
     let frame = ActInput {
         args: br#"{"n":21}"#.to_vec(),
         ..ActInput::default()
@@ -91,4 +96,42 @@ fn the_js_fence_also_accepts_a_typed_snippet() {
     let source = b"const length: number = input.length; finish(length);";
     let mut guest = fence.load(source, b"hello", &mut fuel).unwrap();
     assert!(matches!(guest.step(None, &mut fuel), GuestStep::Done { output } if output == b"5"));
+}
+
+#[test]
+fn sandboxed_ts_pack_verb_with_top_level_return_runs() {
+    let source = r#"
+        interface Args { n?: number }
+        interface Listed { name: string; owner: string }
+        const parsed: Args = JSON.parse(input);
+        if (parsed.n === undefined) {
+            finish({ early: true });
+            return;
+        }
+        const rows = await oneiron.call<Listed[]>("pack.list_verbs", null);
+        const own = rows.find(row => row.name === verb);
+        finish({ early: false, owner: own?.owner, answer: parsed.n * 2 });
+    "#;
+    let mut vault = install_sandboxed(javascript(), source, source);
+
+    let early_frame = ActInput {
+        args: br#"{}"#.to_vec(),
+        ..ActInput::default()
+    };
+    let (early_out, _) = done(vault.owner_frame(READ, early_frame, log_place()), &READ);
+    let early_answer: serde_json::Value = serde_json::from_slice(&early_out).unwrap();
+    assert_eq!(early_answer["early"], true);
+
+    let fallthrough_frame = ActInput {
+        args: br#"{"n":21}"#.to_vec(),
+        ..ActInput::default()
+    };
+    let (fallthrough_out, _) = done(
+        vault.owner_frame(READ, fallthrough_frame, log_place()),
+        &READ,
+    );
+    let fallthrough_answer: serde_json::Value = serde_json::from_slice(&fallthrough_out).unwrap();
+    assert_eq!(fallthrough_answer["early"], false);
+    assert_eq!(fallthrough_answer["owner"], "example");
+    assert_eq!(fallthrough_answer["answer"], 42);
 }

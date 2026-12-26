@@ -2,7 +2,7 @@
 
 use oxc_allocator::Allocator;
 use oxc_codegen::Codegen;
-use oxc_parser::Parser;
+use oxc_parser::{ParseOptions, Parser};
 use oxc_semantic::SemanticBuilder;
 use oxc_span::{GetSpan, LabeledSpan, SourceType};
 use oxc_transformer::{TransformOptions, Transformer, TypeScriptOptions};
@@ -34,8 +34,14 @@ impl std::error::Error for TsCompileError {}
 pub fn compile_ts_to_js(source: &str, filename: &str) -> Result<String, TsCompileError> {
     let allocator = Allocator::default();
     let path = Path::new(filename);
+    let parse_options = ParseOptions {
+        allow_return_outside_function: true,
+        ..ParseOptions::default()
+    };
     if filename.ends_with(".js") && !source.contains("oneiron.call<") {
-        let js = Parser::new(&allocator, source, SourceType::mjs()).parse();
+        let js = Parser::new(&allocator, source, SourceType::mjs())
+            .with_options(parse_options)
+            .parse();
         if !js.fatal_error && js.diagnostics.errors().next().is_none() {
             return Ok(source.to_owned());
         }
@@ -59,7 +65,9 @@ pub fn compile_ts_to_js(source: &str, filename: &str) -> Result<String, TsCompil
             message,
         }
     };
-    let parsed = Parser::new(&allocator, source, SourceType::ts()).parse();
+    let parsed = Parser::new(&allocator, source, SourceType::ts())
+        .with_options(parse_options)
+        .parse();
     if let Some(error) = parsed.diagnostics.errors().next() {
         return Err(diagnostic(error.to_string(), &error.labels));
     }
@@ -124,5 +132,57 @@ mod tests {
         assert_eq!(first.filename, "broken.ts");
         assert_eq!(first.line, 2);
         assert!(!first.message.is_empty());
+    }
+
+    #[test]
+    fn compiles_ts_handler_with_top_level_return() {
+        let early = compile_ts_to_js(
+            r#"
+            interface Args { n?: number }
+            const args: Args = JSON.parse(input);
+            if (args.n === undefined) {
+                finish(null);
+                return;
+            }
+            const doubled: number = await Promise.resolve<number>(args.n * 2);
+            finish(doubled);
+        "#,
+            "handler.ts",
+        )
+        .unwrap();
+        assert!(!early.contains("interface Args"));
+        assert!(!early.contains(": Args"));
+        assert!(!early.contains(": number"));
+        assert!(early.contains("return;"));
+        assert!(early.contains("await"));
+
+        let with_value = compile_ts_to_js(
+            r#"
+            const answer: number = await Promise.resolve<number>(42);
+            return answer as number;
+        "#,
+            "handler.ts",
+        )
+        .unwrap();
+        assert!(!with_value.contains(": number"));
+        assert!(!with_value.contains("as number"));
+        assert!(with_value.contains("return answer;"));
+
+        let snippet = compile_ts_to_js(
+            "const n: number = input.length; if (!n) { finish(0); return; } finish(n);",
+            "guest.js",
+        )
+        .unwrap();
+        assert!(!snippet.contains(": number"));
+        assert!(snippet.contains("return;"));
+
+        assert!(compile_ts_to_js("const bad: number = ; return;", "broken.ts").is_err());
+        assert!(
+            compile_ts_to_js(
+                "const x: number = 1; const x: number = 2; return;",
+                "redeclared.ts"
+            )
+            .is_err()
+        );
     }
 }
