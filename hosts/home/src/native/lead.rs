@@ -9,6 +9,7 @@
 
 mod program;
 
+use super::lead_start::InputError;
 use super::ports::{self, Asked, Begun, Journal, Probe, ReadOutcome, Seats, Speaker, Told};
 use super::speech::{self, Talk};
 use super::{
@@ -599,7 +600,16 @@ impl LeadProof<'_> {
     /// powers and its route still stand in one continuous live lease. Returns the [`LeaseMark`]
     /// under which the proof succeeded so a subsequent journal `begin_in` proves no hold intervened.
     fn proved(&self) -> Result<LeaseMark, Stop> {
-        let ((), mark) = ports::prove_while_live(
+        self.while_proved(|| Probe::Done(())).map(|((), mark)| mark)
+    }
+
+    /// The opening read and proof belong to one lease. Retry both if either loses
+    /// the door or if a hold intervenes before the read completes.
+    fn while_proved<T>(
+        &self,
+        mut read: impl FnMut() -> Probe<T, Stop>,
+    ) -> Result<(T, LeaseMark), Stop> {
+        ports::prove_while_live(
             &self.delivery.permission,
             || {
                 match self.lead.seats.try_is_last_word(self.lead.place, self.word) {
@@ -623,11 +633,10 @@ impl LeadProof<'_> {
                 if route.rests_on != self.route.rests_on {
                     return Probe::Refused("the route changed under the turn".into());
                 }
-                Probe::Done(())
+                read()
             },
             || Stop::Permission,
-        )?;
-        Ok(mark)
+        )
     }
 }
 
@@ -669,7 +678,7 @@ impl Turn<'_> {
 
     /// The whole request of one ask: the opening as the vault gives it now, and what was observed since; the oldest goes
     /// first where they do not all fit the window.
-    fn request(&self) -> Result<Vec<Message>, String> {
+    fn request(&self) -> Probe<Vec<Message>, Stop> {
         let room = self.route.window - self.route.pin.cap as usize;
         let form = match self.line.act {
             resident::Act::Program => "program",
@@ -697,10 +706,14 @@ impl Turn<'_> {
                 steps: &steps,
                 ..self.input
             };
+            #[cfg(test)]
+            ports::observe(ports::Point::Opening);
             match self.opening.input(&input) {
-                Err(why) if more && why == lead_start::EXCEEDS => from += 1,
-                Err(why) => return Err(why),
-                Ok((system, data)) => return Ok(messages(system, data)),
+                Ok((system, data)) => return Probe::Done(messages(system, data)),
+                Err(InputError::Lost(..)) => return Probe::Lost,
+                Err(InputError::Refused(why)) => return Probe::Refused(why.into()),
+                Err(InputError::Exceeds) if more => from += 1,
+                Err(InputError::Exceeds) => return Probe::Refused(lead_start::EXCEEDS.into()),
             }
         }
     }
@@ -712,17 +725,7 @@ impl Turn<'_> {
         }
         self.asks += 1;
         let (step, begun, mark) = loop {
-            let mark = self.proved()?;
-            // Rebuilding the request rereads the opening at the door. A lost
-            // read that crossed a hold invalidates the proof as well.
-            let asked = match self.request() {
-                Ok(asked) => asked,
-                Err(why) => match self.delivery.permission.since(mark) {
-                    Since::Held => continue,
-                    Since::Ended => return Err(Stop::Permission),
-                    Since::Live => return Err(why.into()),
-                },
-            };
+            let (asked, mark) = self.proof().while_proved(|| self.request())?;
             let step = step_of(self.delivery, self.turn, self.asks, "lead", asked);
             let name = ports::name_of(&step);
             match self

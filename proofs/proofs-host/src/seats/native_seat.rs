@@ -621,8 +621,9 @@ impl Turn {
         self.clock
             .until_within(Duration::from_secs(LONGEST), what, || {
                 let said = fs::read_to_string(&log).expect("what the clock says");
-                let line = said.lines().find(|line| line.contains("did not end whole"));
-                line.map(str::to_owned)
+                said.split_inclusive('\n')
+                    .find(|line| line.ends_with('\n') && line.contains("did not end whole"))
+                    .map(|line| line.trim_end_matches(['\r', '\n']).to_owned())
             })
     }
 

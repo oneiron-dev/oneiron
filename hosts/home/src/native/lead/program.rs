@@ -292,33 +292,30 @@ impl Turn<'_> {
             powers: &self.powers,
             route: &self.route,
         };
-        let mut proof_stop = None;
-        let mut proved = || {
-            proof_stop = proof.proved().err();
-            proof_stop.is_none()
-        };
-        let mut hands = Hands {
-            seats: &lead.seats,
-            journal: &mut self.journal,
-            permission: &delivery.permission,
-            proved: &mut proved,
-        };
         let language = written_in(self.line.language);
         let input = json!({"room": lead.room, "turn": self.turn, "ask": self.asks});
-        let ran = run(
-            &mut hands,
-            &binding,
-            language,
-            imports(&self.named),
-            &input,
-            script,
-            &functions,
-        );
+        let ran = Hands::with(
+            &lead.seats,
+            &mut self.journal,
+            &delivery.permission,
+            || proof.proved(),
+            |hands| {
+                run(
+                    hands,
+                    &binding,
+                    language,
+                    imports(&self.named),
+                    &input,
+                    script,
+                    &functions,
+                )
+            },
+        )?;
         let (ran, waits) = match ran {
             Ok(ran) => ran,
             Err(stop) => {
                 self.not_ended()?;
-                return Err(proof_stop.unwrap_or_else(|| stop.why.into()));
+                return Err(stop.why.into());
             }
         };
         if !ran.open {

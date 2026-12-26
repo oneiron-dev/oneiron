@@ -11,7 +11,7 @@
 #[path = "../src/native/mod.rs"]
 mod native;
 
-use host_node::clock::native::{Begin, Permission};
+use host_node::clock::native::{Begin, Permission, Since};
 use native::ports::{OBSERVER, Point};
 use proofs_host::between::Between;
 use proofs_host::native::delivered;
@@ -66,6 +66,7 @@ struct GateState {
     release_late: bool,
     late_delivered: usize,
     lose_turn_read: Option<Permission>,
+    drop_opening_read: bool,
 }
 
 /// A deterministic gate over the door's wake polls: the test owns every silence and every next word.
@@ -86,6 +87,7 @@ impl Gate {
             release_late: false,
             late_delivered: 0,
             lose_turn_read: None,
+            drop_opening_read: false,
         }));
         let cv = Arc::new(Condvar::new());
         let (st_before, cv_before) = (state.clone(), cv.clone());
@@ -96,7 +98,12 @@ impl Gate {
                 if !is_wake_poll(request) {
                     if request["method"] == "call" && request["params"]["verb"] == "talk.read.turn"
                     {
-                        let lose = st_before.lock().unwrap().lose_turn_read.take();
+                        let mut st = st_before.lock().unwrap();
+                        if std::mem::take(&mut st.drop_opening_read) {
+                            return false;
+                        }
+                        let lose = st.lose_turn_read.take();
+                        drop(st);
                         if let Some(permission) = lose {
                             // The call is in flight. Only drop it once the clock actually holds.
                             wait_for("the read to cross the lapse", || {
@@ -368,7 +375,7 @@ fn silent_then_ended_stops_at_that_word() {
 /// deadline outcome.
 #[test]
 fn silent_for_good_begins_nothing_and_ends_at_its_deadline() {
-    let deadline_s = 18u64;
+    let deadline_s = 35u64;
     let mut lead = NativeLead::open(&[LEAD_READS]);
     lead.home.wake_limits_with_deadline(1, 60, deadline_s);
     lead.is_asked("Are the moorings fast?");
@@ -379,7 +386,7 @@ fn silent_for_good_begins_nothing_and_ends_at_its_deadline() {
     let last_stands = gate.silence_and_wait_blocked();
     wait_past_lease(last_stands);
 
-    // Past the 10 s lease, still well before the 18 s deadline: holding, not ended.
+    // Past the 10 s lease, still well before the 35 s deadline: holding, not ended.
     assert!(
         lead.home.clock_events("end").is_empty(),
         "ended before deadline: {:?}",
@@ -753,6 +760,46 @@ fn a_prompt_door_proves_again_after_a_hold() {
             assert!(lead.turns().is_empty(), "turn opened on a stale proof");
             assert!(lead.steps_in(home).is_empty());
             shows!(end, {"outcome": "failed", "turn": null});
+        },
+    );
+}
+
+#[test]
+fn ask_holds_when_door_drops_during_opening_read_before_lease_lapses() {
+    in_a_home_of_its_own(
+        module_path!(),
+        "ask_holds_when_door_drops_during_opening_read_before_lease_lapses",
+        |home| {
+            let lead = Rc::new(NativeLead::open(&[LEAD_READS]));
+            lead.is_asked("When is high water?");
+            lead.says(reply("At nine."));
+            let retried = Rc::new(Cell::new(false));
+            let seen = retried.clone();
+            let mut first = None;
+            let folder = home.to_owned();
+            let end = drive(
+                &lead,
+                home,
+                json!({}),
+                move |point, permission, gate, lead| {
+                    if let Point::Opening = point {
+                        if let Some(mark) = first {
+                            assert!(!gate.state.lock().unwrap().drop_opening_read);
+                            assert_eq!(permission.since(mark), Since::Live);
+                            assert!(lead.steps_in(&folder).is_empty());
+                            seen.set(true);
+                        } else {
+                            first = permission.wait_live_mark();
+                            gate.state.lock().unwrap().drop_opening_read = true;
+                        }
+                    }
+                },
+            );
+            assert!(retried.get(), "the lost opening read was not retried");
+            shows!(end, {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
+            lead.has_said(&["At nine."], "Complete");
+            let ops: Vec<_> = lead.steps_in(home).into_iter().map(|(op, _)| op).collect();
+            assert_eq!(ops, ["model", "close"]);
         },
     );
 }

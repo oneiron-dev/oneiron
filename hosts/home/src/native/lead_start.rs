@@ -18,6 +18,47 @@ use std::process::Command;
 /// Why an input is not made when everything stands and only its bytes are too many.
 pub const EXCEEDS: &str = "lead input exceeds live window";
 
+/// Only a lost door read may be retried. A smaller request can remedy a window
+/// overflow, but never a refusal or a change to the opening.
+#[derive(Debug)]
+pub enum InputError {
+    Lost(&'static str, std::io::Error),
+    Refused(String),
+    Exceeds,
+}
+
+type Read<T> = Result<T, InputError>;
+
+impl From<String> for InputError {
+    fn from(why: String) -> Self {
+        Self::Refused(why)
+    }
+}
+
+impl From<&str> for InputError {
+    fn from(why: &str) -> Self {
+        Self::Refused(why.into())
+    }
+}
+
+impl InputError {
+    // Unlike a read of an existing opening, the hook start itself is not repeatable.
+    fn at_start(self) -> String {
+        match self {
+            Self::Lost(verb, error) => format!("{verb}: {error}"),
+            Self::Refused(why) => why,
+            Self::Exceeds => EXCEEDS.into(),
+        }
+    }
+}
+
+#[cfg(test)]
+impl PartialEq<&str> for InputError {
+    fn eq(&self, other: &&str) -> bool {
+        matches!(self, Self::Refused(why) if why == *other)
+    }
+}
+
 pub struct Input<'a> {
     pub program: &'a Path,
     pub door: &'a Path,
@@ -132,12 +173,14 @@ impl Input<'_> {
 
 pub fn open(i: &Input<'_>) -> Result<Opening, String> {
     let reader = Reader::new(i)?;
-    let board = reader.board_active()?;
+    let board = reader.board_active().map_err(InputError::at_start)?;
     // Refuse to start in somebody else's room, even if some Notes reads work.
-    reader.read(
-        "talk.read.room",
-        json!({"room":i.room,"after":null,"rows":1,"limit":0}),
-    )?;
+    reader
+        .read(
+            "talk.read.room",
+            json!({"room":i.room,"after":null,"rows":1,"limit":0}),
+        )
+        .map_err(InputError::at_start)?;
     let context = i.context();
     let prior = i.prior.filter(|p| !i.compact && p.context == context);
     let base = prior.and_then(|p| {
@@ -165,7 +208,9 @@ pub fn open(i: &Input<'_>) -> Result<Opening, String> {
         }
         None
     };
-    let (proof, _) = reader.compose(&turn, &fitted, frame.as_ref())?;
+    let (proof, _) = reader
+        .compose(&turn, &fitted, frame.as_ref())
+        .map_err(InputError::at_start)?;
     Ok(Opening {
         turn,
         fitted,
@@ -176,7 +221,7 @@ pub fn open(i: &Input<'_>) -> Result<Opening, String> {
 }
 
 impl Opening {
-    pub fn input(&self, i: &Input<'_>) -> Result<(String, String), String> {
+    pub fn input(&self, i: &Input<'_>) -> Read<(String, String)> {
         let reader = Reader::new(i)?;
         if i.context() != self.context
             || reader.marked_turn()? != self.turn
@@ -359,18 +404,18 @@ impl<'a> Reader<'a> {
         })
     }
 
-    fn read(&self, verb: &str, args: Value) -> Result<Value, String> {
+    fn read(&self, verb: &'static str, args: Value) -> Read<Value> {
         let params = json!({"verb":verb,"args":args,"place":self.place});
         let (mut reply, _) = door::call_as(self.i.door, &self.key, &params.to_string())
-            .map_err(|e| format!("{verb}: {e}"))?;
+            .map_err(|error| InputError::Lost(verb, error))?;
         let r = &mut reply["result"];
         if r["answer"] != "done" || r["receipt"]["actor"]["id"] != self.i.person {
-            return Err(format!("{verb} not answered for lead"));
+            return Err(format!("{verb} not answered for lead").into());
         }
         Ok(r["output"].take())
     }
 
-    fn board_active(&self) -> Result<bool, String> {
+    fn board_active(&self) -> Read<bool> {
         let catalogue = self.read("pack.list_catalogue", Value::Null)?;
         Ok(catalogue["packs"]
             .as_array()
@@ -400,7 +445,7 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| "no bound turn".into())
     }
 
-    fn turn(&self, id: &str) -> Result<TurnSeen, String> {
+    fn turn(&self, id: &str) -> Read<TurnSeen> {
         let read = self.read("talk.read.turn", json!({"room":self.i.room,"turn":id}))?;
         let seen: TurnRead = serde_json::from_value(read).map_err(|e| e.to_string())?;
         seen.turn
@@ -434,7 +479,7 @@ impl<'a> Reader<'a> {
         Ok(header.to_owned())
     }
 
-    fn board(&self, turn: &TurnSeen) -> Result<String, String> {
+    fn board(&self, turn: &TurnSeen) -> Read<String> {
         let step = Id::of(
             Purpose::new("lead.step"),
             &[&turn.turn.to_stored(), self.i.steps.as_bytes()],
@@ -452,7 +497,7 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| "missing Board state".into())
     }
 
-    fn work(&self, fitted: &str, frame: Option<&Frame>, data: &mut String) -> Result<(), String> {
+    fn work(&self, fitted: &str, frame: Option<&Frame>, data: &mut String) -> Read<()> {
         let open: OpenAsks = serde_json::from_value(self.read("talk.read.asks", Value::Null)?)
             .map_err(|e| e.to_string())?;
         for ask in open.asks.iter().filter(|a| a.room.to_hex() == self.i.room) {
@@ -476,7 +521,7 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
-    fn note(&self, id: &str) -> Result<Value, String> {
+    fn note(&self, id: &str) -> Read<Value> {
         let n = self.read("notes.brief.view", json!({"note":id}))?;
         if n["note"]["note"] != id || !n["text"].is_string() {
             return Err("note no longer visible".into());
@@ -486,7 +531,7 @@ impl<'a> Reader<'a> {
 
     // Only issue document reads bound by the vault's current note metadata.
     // A warm charter stays a reference, even when rechecking its pin.
-    fn pinned(&self, note: &Value) -> Result<String, String> {
+    fn pinned(&self, note: &Value) -> Read<String> {
         let at = &note["note"]["version"];
         if at.is_null() {
             return Err("unpinned document".into());
@@ -499,7 +544,7 @@ impl<'a> Reader<'a> {
         Ok(format!("memory.read_document_at {args}"))
     }
 
-    fn report(&self, id: &str) -> Result<Value, String> {
+    fn report(&self, id: &str) -> Read<Value> {
         let mut after = Value::Null;
         loop {
             let page = self.read("gpu.report.page", json!({"after":after,"limit":64}))?;
@@ -516,7 +561,7 @@ impl<'a> Reader<'a> {
 
     // A read for an omitted unit is a pointer, not another opportunity to
     // deliver its body. Construct it from authorized rows, never from prose.
-    fn recovery(&self, r: &StartReceipt, fitted: &str, data: &mut String) -> Result<(), String> {
+    fn recovery(&self, r: &StartReceipt, fitted: &str, data: &mut String) -> Read<()> {
         for key in &r.recovery {
             let (kind, id) = key.split_once(':').ok_or("bad recovery key")?;
             let call = match kind {
@@ -539,12 +584,7 @@ impl<'a> Reader<'a> {
 
     // Re-read precisely the named sources. Keep fingerprints between steps,
     // not copies of their bodies or earlier turns' histories. No search here.
-    fn compose(
-        &self,
-        id: &str,
-        fitted: &str,
-        frame: Option<&Frame>,
-    ) -> Result<(String, String), String> {
+    fn compose(&self, id: &str, fitted: &str, frame: Option<&Frame>) -> Read<(String, String)> {
         let i = self.i;
         let turn = self.turn(id)?;
         let header = self.header(&turn)?;
@@ -633,7 +673,7 @@ impl<'a> Reader<'a> {
             .checked_add(i.reserve)
             .is_none_or(|n| n > i.window)
         {
-            return Err(EXCEEDS.into());
+            return Err(InputError::Exceeds);
         }
         Ok((proof.concat(), data))
     }

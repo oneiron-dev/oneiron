@@ -38,8 +38,8 @@ use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::scope::{Moment, Place};
 use host_native_tools::{NativeToolRunner, ToolAction, ToolOutcome};
 use host_node::clock::native::{
-    Delivery, Ended, LeaseMark, NativeBinding, NativeHost, NativeOrder, NativeStep, Outcome,
-    Permission, Since, Stage,
+    Delivery, Ended, LeaseMark, NativeBinding, NativeHost, NativeOrder, Outcome, Permission, Since,
+    Stage,
 };
 use host_node::detached::{Completion, Selection};
 use host_node::door::OwnKey;
@@ -50,7 +50,9 @@ use pack_agent_definitions::forms::{DefinitionSeen, DefinitionWithEntries, GetAr
 use pack_model_routing::forms::{Locality, Message, Part, Role};
 use pack_model_routing::job_offer::{Care, Difficulty};
 use pack_talk::forms::{End, ReadTurnArgs};
-use ports::{Asked, Begun, Hands, HoldGate, Journal, Probe, ReadOutcome, Seats, Speaker};
+use ports::{
+    Asked, Begun, Hands, HoldGate, Journal, Probe, ReadOutcome, Seats, Speaker, Stop, about,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 use speech::Talk;
@@ -337,15 +339,15 @@ impl Builder {
     /// Whether neither stop of the order fell, distinguishing a silent door (`Lost`) from a vault
     /// answer (`Done`) or refusal (`Refused`).
     fn try_unstopped(&self) -> ReadOutcome<bool> {
-        let mut stands = true;
         for (place, word) in &self.stops {
             match self.seats.try_is_last_word(*place, *word) {
-                ReadOutcome::Done(same) => stands = same && stands,
+                ReadOutcome::Done(false) => return ReadOutcome::Done(false),
+                ReadOutcome::Done(true) => {}
                 ReadOutcome::Lost => return ReadOutcome::Lost,
                 ReadOutcome::Refused => return ReadOutcome::Refused,
             }
         }
-        ReadOutcome::Done(stands)
+        ReadOutcome::Done(true)
     }
 
     /// Whether neither stop of the order fell: the last word on the wakes of each of its places is the one it was
@@ -363,7 +365,7 @@ impl Builder {
     fn prove_probe(&self, claimed: Option<Id>) -> Probe<(resident::Proved, Verified), Stop> {
         match self.try_unstopped() {
             ReadOutcome::Done(true) => {}
-            ReadOutcome::Done(false) => return Probe::Refused("the order is stopped".into()),
+            ReadOutcome::Done(false) => return Probe::Refused(Stop::Ordered),
             ReadOutcome::Lost => return Probe::Lost,
             ReadOutcome::Refused => {
                 return Probe::Refused("nobody says whether the order is stopped".into());
@@ -549,31 +551,6 @@ impl Drop for Win {
             let _ = keeper.join();
         }
         let _ = native_job::disarm(&self.scope, self.key);
-    }
-}
-
-/// Why a turn did not end whole.
-enum Stop {
-    /// The permission ended: the clock keeps what ended it ([`Permission::ended`]).
-    Permission,
-    /// The Owner's word that the lead's wakes went on by is not the last one any more.
-    Word,
-    /// The order was stopped: the last word on the wakes of one of its places is not the one it was approved under.
-    Ordered,
-    /// The order's unit ended, with its own word where it has one.
-    Unit(Option<String>),
-    Failed(String),
-}
-
-impl From<String> for Stop {
-    fn from(why: String) -> Self {
-        Stop::Failed(why)
-    }
-}
-
-impl From<&str> for Stop {
-    fn from(why: &str) -> Self {
-        Stop::Failed(why.into())
     }
 }
 
@@ -789,25 +766,6 @@ fn step_of(
     };
     step.digest = step.digest_of();
     step
-}
-
-/// What every step of `turn` says alike in the clock's journal, under the leave `policy` it is made by.
-fn about(delivery: &Delivery, turn: &str, policy: &Value) -> NativeStep {
-    NativeStep {
-        vault: delivery.binding.vault.clone(),
-        resident: delivery.binding.builder.clone(),
-        session: delivery.session.clone(),
-        turn: Some(turn.into()),
-        order: None,
-        attempt: None,
-        ordinal: 0,
-        operation: String::new(),
-        tool: None,
-        input: [0; 32],
-        policy: file_hash(policy.to_string().as_bytes()),
-        call: String::new(),
-        after: None,
-    }
 }
 
 /// The models on offer now that the resident's definition says it may be: by their names, or by their family's.
@@ -1172,30 +1130,21 @@ impl Open<'_> {
             window: self.window,
             claimed: self.claimed,
         };
-        let mut proof_stop = None;
-        let mut proved = || {
-            proof_stop = proof.proved().err();
-            proof_stop.is_none()
-        };
-        let mut hands = Hands {
-            seats: &self.builder.seats,
-            journal: &mut self.journal,
-            permission: &self.delivery.permission,
-            proved: &mut proved,
-        };
-        let outcome = act(&mut hands);
+        let outcome = Hands::with(
+            &self.builder.seats,
+            &mut self.journal,
+            &self.delivery.permission,
+            || proof.proved(),
+            act,
+        )?;
         self.not_ended()?;
         match outcome {
             Ok(outcome) => Ok(Some(outcome)),
             Err(refusal) if refusal.word.as_str() == "native.stopped" => {
-                // Keep a stop already heard in the proof. Otherwise the unit may
-                // have ended in the step itself, after the proof succeeded.
-                Err(match proof_stop {
-                    Some(stop @ (Stop::Ordered | Stop::Unit(_))) => stop,
-                    _ => match proof.halted() {
-                        Stop::Failed(_) => Stop::Failed(refusal.why.to_string()),
-                        halted => halted,
-                    },
+                // The unit may have ended in the step itself, after the proof succeeded.
+                Err(match proof.halted() {
+                    Stop::Failed(_) => Stop::Failed(refusal.why),
+                    halted => halted,
                 })
             }
             Err(refusal) => {
@@ -1786,6 +1735,51 @@ mod tests {
             address: "https://a.co".into(),
         };
         assert_eq!(postcard::to_allocvec(&fetch).unwrap(), *b"\x0chttps://a.co");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn try_unstopped_short_circuits_on_first_fallen_stop() {
+        use host_node::clock::native::AssignmentReference;
+        use proofs_host::between::Between;
+        use proofs_host::native::delivered;
+        use proofs_host::program::{in_a_home_of_its_own, read, text, world};
+        use proofs_host::seats::native_lead::{LEAD_READS, NativeLead};
+
+        in_a_home_of_its_own(
+            module_path!(),
+            "try_unstopped_short_circuits_on_first_fallen_stop",
+            |_| {
+                let lead = NativeLead::open(&[LEAD_READS]);
+                let work = lead.is_asked_of_the_tide();
+                let profile = lead.profile_at(&lead.home.seats, json!({}));
+                delivered(&profile, |wake| {
+                    let mut binding = (*wake.binding).clone();
+                    binding.assignment = Some(AssignmentReference {
+                        table: binding.place,
+                        task: text(&work["task"]).into(),
+                        builder: binding.builder.clone(),
+                        revision: 1,
+                        digest: hex::encode(&[0; 32]),
+                    });
+                    let mut builder = Builder::of(&binding).unwrap();
+                    let ReadOutcome::Done(Some(word)) = builder.seats.try_last_word(builder.place)
+                    else {
+                        panic!("the wakes stand on a word");
+                    };
+                    lead.home.wakes("paused");
+                    let other = world();
+                    builder.stops = vec![(builder.place, word), (read(&other), word)];
+                    let gate =
+                        Between::stopping(&lead.home.seats, move |call| call["place"] == other);
+                    builder.seats.at = gate.door.clone();
+                    assert!(matches!(builder.try_unstopped(), ReadOutcome::Done(false)));
+                    let calls = gate.asked();
+                    assert_eq!(calls.iter().filter(|r| r["method"] == "call").count(), 1);
+                    (Outcome::Stopped, ())
+                });
+            },
+        );
     }
 
     /// A turn is not opened on an answer that came late: it is asked for again until one comes promptly. A refusal and

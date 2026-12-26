@@ -132,6 +132,32 @@ pub fn configure_ports(ports: &mut core_gate::Ports) {
     lead_files::install(ports, bindings);
 }
 
+/// Why a turn did not end whole.
+#[derive(Clone, Debug)]
+pub(crate) enum Stop {
+    /// The permission ended: the clock keeps what ended it ([`Permission::ended`]).
+    Permission,
+    /// The Owner's word that the lead's wakes went on by is not the last one any more.
+    Word,
+    /// The last word on the wakes of one of the order's places changed since approval.
+    Ordered,
+    /// The order's unit ended, with its own word where it has one.
+    Unit(Option<String>),
+    Failed(String),
+}
+
+impl From<String> for Stop {
+    fn from(why: String) -> Self {
+        Stop::Failed(why)
+    }
+}
+
+impl From<&str> for Stop {
+    fn from(why: &str) -> Self {
+        Stop::Failed(why.into())
+    }
+}
+
 /// What one door read or proof saw before checking whether the permission crossed a hold.
 pub(crate) enum Probe<T, E> {
     /// The door answered and the check stood.
@@ -203,6 +229,7 @@ pub(crate) fn prove_while_live<T, E, G: HoldGate>(
 #[cfg(test)]
 pub(crate) enum Point<'a> {
     Prompt,
+    Opening,
     Program,
     Before(&'a str),
     After(&'a str, Begin),
@@ -648,6 +675,25 @@ pub(crate) enum Begun {
     Refused,
 }
 
+/// What every step of `turn` says alike in the clock's journal under `policy`.
+pub(crate) fn about(delivery: &Delivery, turn: &str, policy: &Value) -> NativeStep {
+    NativeStep {
+        vault: delivery.binding.vault.clone(),
+        resident: delivery.binding.builder.clone(),
+        session: delivery.session.clone(),
+        turn: Some(turn.into()),
+        order: None,
+        attempt: None,
+        ordinal: 0,
+        operation: String::new(),
+        tool: None,
+        input: [0; 32],
+        policy: file_hash(policy.to_string().as_bytes()),
+        call: String::new(),
+        after: None,
+    }
+}
+
 /// The turn's steps in the clock's own journal: each intent before its effect, each observation after it.
 pub(crate) struct Journal {
     steps: Steps,
@@ -763,6 +809,36 @@ impl Journal {
     }
 }
 
+/// A proof may outwait the lease in which it was requested. Only the returned mark admits the step.
+pub(crate) trait StepProof {
+    fn prove(&mut self, mark: LeaseMark) -> Result<LeaseMark, Stop>;
+}
+
+/// CallerPort and program::run can carry only a Refusal. A failed proof retires the
+/// callback itself, so even a caller that handles a refusal cannot prove again.
+enum Authority<F> {
+    Ready(F),
+    Stopped(Stop),
+}
+
+impl<F: FnMut() -> Result<LeaseMark, Stop>> StepProof for Authority<F> {
+    fn prove(&mut self, _: LeaseMark) -> Result<LeaseMark, Stop> {
+        match self {
+            Self::Ready(prove) => prove().inspect_err(|stop| *self = Self::Stopped(stop.clone())),
+            Self::Stopped(stop) => Err(stop.clone()),
+        }
+    }
+}
+
+// The standalone program laboratories supply a one-shot resident check. It cannot
+// renew a lease: the journal must still accept the mark from before the check.
+#[cfg(test)]
+impl<F: FnMut() -> bool> StepProof for F {
+    fn prove(&mut self, mark: LeaseMark) -> Result<LeaseMark, Stop> {
+        self().then_some(mark).ok_or(Stop::Permission)
+    }
+}
+
 /// The seat's code mode: each program is one step of the journal. One of a harness act makes the one import it names; a
 /// resident's own ([`Hands::run`]) calls whatever it was handed.
 pub(crate) struct Hands<'a> {
@@ -770,7 +846,7 @@ pub(crate) struct Hands<'a> {
     pub journal: &'a mut Journal,
     pub permission: &'a Permission,
     /// Actor, version, try, route and brief, proved again before an effect.
-    pub proved: &'a mut dyn FnMut() -> bool,
+    pub proved: &'a mut dyn StepProof,
 }
 
 impl CallerPort for Hands<'_> {
@@ -803,6 +879,28 @@ impl CallerPort for Hands<'_> {
 }
 
 impl Hands<'_> {
+    /// Run one act through the refusal-only port. Return a proof's exact stop before
+    /// interpreting the act's answer or checking the permission again.
+    pub(crate) fn with<T>(
+        seats: &Seats,
+        journal: &mut Journal,
+        permission: &Permission,
+        proved: impl FnMut() -> Result<LeaseMark, Stop>,
+        act: impl FnOnce(&mut Hands<'_>) -> T,
+    ) -> Result<T, Stop> {
+        let mut authority = Authority::Ready(proved);
+        let answer = act(&mut Hands {
+            seats,
+            journal,
+            permission,
+            proved: &mut authority,
+        });
+        match authority {
+            Authority::Ready(_) => Ok(answer),
+            Authority::Stopped(stop) => Err(stop),
+        }
+    }
+
     /// Runs a resident's own program: one effect under the word `program`, be it handed many verbs, one or none.
     pub(crate) fn run(&mut self, place: Place, program: &Execute) -> Result<Vec<u8>, Refusal> {
         let args = pack_code_mode::forms::encode(program);
@@ -824,20 +922,11 @@ impl Hands<'_> {
         operation: &str,
         tool: &Name,
         args: &[u8],
-        why_ended: &str,
-    ) -> Result<(NativeStep, String), Refusal> {
+    ) -> Result<(NativeStep, String), Stop> {
         loop {
-            let mark = self
-                .permission
-                .wait_live_mark()
-                .ok_or_else(|| refused(why_ended))?;
+            let mut mark = self.permission.wait_live_mark().ok_or(Stop::Permission)?;
             if prove || self.journal.last_mark != Some(mark) {
-                let proved = (self.proved)();
-                match self.permission.since(mark) {
-                    Since::Held => continue,
-                    Since::Live if proved => {}
-                    Since::Live | Since::Ended => return Err(refused(why_ended)),
-                }
+                mark = self.proved.prove(mark)?;
             }
             let call = format!(
                 "native/{}/{}",
@@ -850,8 +939,8 @@ impl Hands<'_> {
             {
                 Begun::Step(step) => return Ok((step, call)),
                 Begun::Held => continue,
-                Begun::Ended => return Err(refused(why_ended)),
-                Begun::Refused => return Err(refused("the step is not this turn's to make")),
+                Begun::Ended => return Err(Stop::Permission),
+                Begun::Refused => return Err("the step is not this turn's to make".into()),
             }
         }
     }
@@ -866,7 +955,12 @@ impl Hands<'_> {
         args: &[u8],
         why_ended: &str,
     ) -> Result<Vec<u8>, Refusal> {
-        let (step, call) = self.begin_step(prove, operation, tool, args, why_ended)?;
+        let (step, call) =
+            self.begin_step(prove, operation, tool, args)
+                .map_err(|stop| match stop {
+                    Stop::Failed(why) => refused(&why),
+                    _ => refused(why_ended),
+                })?;
         let Told::Answered(answer, _) = self.seats.call(place, &EXECUTE, args, &call) else {
             // Its step stays open: whoever comes next finds an effect nobody can tell of, and repeats nothing.
             return Err(refused("no answer came for the step"));
@@ -1132,4 +1226,86 @@ pub fn quote(
         units: 1,
         restrictions: vec![],
     })
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use host_node::clock::native::Outcome;
+    use proofs_host::between::{Between, Silence};
+    use proofs_host::native::delivered;
+    use proofs_host::program::{in_a_home_of_its_own, read, text, wait_for};
+    use proofs_host::seats::native_lead::{LEAD_READS, NativeLead};
+
+    #[test]
+    fn begin_step_returns_stop_immediately_when_proof_fails_after_hold() {
+        in_a_home_of_its_own(
+            module_path!(),
+            "begin_step_returns_stop_immediately_when_proof_fails_after_hold",
+            |_| {
+                let lead = NativeLead::open(&[LEAD_READS]);
+                let turn = lead.is_asked("When is high water?");
+                let silence = Silence::default();
+                let door = silence.clone();
+                let gate = Between::gating(
+                    &lead.home.seats,
+                    move |_| {
+                        door.waits();
+                        true
+                    },
+                    |_, answer| Some(answer),
+                );
+                let profile = lead.profile_at(&gate.door, json!({}));
+                delivered(&profile, |wake| {
+                    let seats = Seats {
+                        at: gate.door.clone(),
+                        key: lead.team.lead.key(),
+                        builder: read(&lead.team.lead.id),
+                    };
+                    let step = about(&wake, text(&turn), &Value::Null);
+                    let mut journal = Journal::new(wake.steps.clone(), step);
+                    let permission = &wake.permission;
+                    for fails in [true, false] {
+                        let before = permission.wait_live_mark().unwrap();
+                        let mut returned = None;
+                        let mut proved = Authority::Ready(|| {
+                            assert!(returned.is_none(), "repeated a successful proof");
+                            silence.holds();
+                            wait_for("a held lease", || permission.is_held().then_some(()));
+                            assert_eq!(permission.since(before), Since::Held);
+                            if fails {
+                                return Err(Stop::Unit(Some("cancelled".into())));
+                            }
+                            silence.lets_go();
+                            let after = permission.wait_live_mark().unwrap();
+                            assert_ne!(before, after);
+                            returned = Some(after);
+                            Ok(after)
+                        });
+                        let mut hands = Hands {
+                            seats: &seats,
+                            journal: &mut journal,
+                            permission,
+                            proved: &mut proved,
+                        };
+                        let begun = hands.begin_step(true, "program", &EXECUTE, b"");
+                        if fails {
+                            assert!(
+                                matches!(begun, Err(Stop::Unit(Some(word))) if word == "cancelled")
+                            );
+                            assert!(permission.is_held());
+                            assert!(wake.steps.fold().unwrap().is_empty());
+                            silence.lets_go();
+                        } else {
+                            let (step, _) = begun.unwrap();
+                            assert_eq!(step.ordinal, 1);
+                            assert_eq!(journal.last_mark, returned);
+                        }
+                    }
+                    // Only the intent was written; no effect was attempted.
+                    (Outcome::Unknown, ())
+                });
+            },
+        );
+    }
 }
