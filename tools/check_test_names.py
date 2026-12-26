@@ -52,7 +52,7 @@ MOVED = {
 def rows_of_log(lines):
     target, rows = "?", []
     for line in lines:
-        m = re.match(r"\s+Running (\S+(?: \S+)?) \(target/\S+/deps/([A-Za-z0-9_]+)-[0-9a-f]+\)", line)
+        m = re.match(r"\s+Running (\S+(?: \S+)?) \(.+/deps/([A-Za-z0-9_-]+)-[0-9a-f]+(?:\.exe)?\)", line)
         if m:
             kind, binary = m.group(1), m.group(2)
             target = binary if kind.startswith("unittests") else f"{binary}[{kind}]"; continue
@@ -141,6 +141,17 @@ def self_test():
         ("some members: none of the three crates ran: not looked at, the sources are not asked", some(a) + alpha, 0, 0, 3, gone),
         ("some members: the same test, all the Gate's crates ran and none holds it: MISSING", some(a, *all_gate) + alpha, 1, 1, 2),
         ("some members: the same test, found in the crate the cut sent it to", some(*all_gate) + gate, 0, 0, 4),
+        ("non-literal CARGO_TARGET_DIR and .exe suffix still match baseline", [
+            "     Running unittests src/lib.rs (../target-row-after-landing/debug/deps/alpha-0123456789abcdef)",
+            "test tests::holds ... ok",
+            "test tests::waits ... ignored, slow",
+            "     Running unittests src/lib.rs (/var/tmp/cargo-out/debug/deps/beta-0123456789abcdef.exe)",
+            "test tests::holds ... ok",
+            "     Running tests/walk.rs (../target-row-after-landing/debug/deps/walk-0123456789abcdef)",
+            "test walks ... ok",
+            "     Running unittests src/lib.rs (../target-row-after-landing/debug/deps/core_gate_read-0123456789abcdef)",
+            "test tests::judges ... ok",
+        ], 0, 0, None),
     ]
     held = []
     for what, lines, code, missing, not_run, *holds in cases:
