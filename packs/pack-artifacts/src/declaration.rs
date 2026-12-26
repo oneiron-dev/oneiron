@@ -24,6 +24,7 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
+    d.file_kinds = vec![declared_file_kind()];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }, EffectDecl { name: EFFECT_PUBLISHED, guarded: false }];
     d.ports_offered = vec![declared_port()];
     d.ports_filled = vec![port::KIND];
@@ -61,6 +62,19 @@ fn declared_kinds() -> Vec<KindDecl> {
         // A pointer's tree: read only through its pointer, after the tier let the reader through.
         derived(kinds::POINTER_TREE, tables::POINTER).both_stand(),
     ]
+}
+
+/// What the core reads a person's picture face and pack file checks by: a file of this pack and
+/// one version of it. The fields are those of [`crate::forms::VersionRow`].
+fn declared_file_kind() -> core_pack_api::FileKindDecl {
+    core_pack_api::FileKindDecl {
+        kind: kinds::FILE,
+        version_kind: kinds::VERSION,
+        number_field: "number".into(),
+        bytes_field: "hash".into(),
+        archived_field: "archived".into(),
+        read_verb: verbs::READ,
+    }
 }
 
 /// The port and its five operations, with this pack's own entry for each (for plain files).

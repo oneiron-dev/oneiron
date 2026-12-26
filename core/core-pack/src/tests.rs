@@ -290,6 +290,62 @@ fn armers_program_marks_require_own_declarations_and_a_single_runner_verb() {
     refused_with(put_together(&core(), &[a, b]), words::DECLARED_TWICE);
 }
 
+/// The core reads a person's face and pack file probes by what a pack says of the files it keeps,
+/// so all of it is the pack's own and of the sort the core reads it as.
+#[test]
+fn a_kind_of_file_is_made_of_kinds_and_a_read_its_pack_declares_and_is_said_once() {
+    use core_pack_api::FileKindDecl;
+    use core_rows::memory::TABLE_ENTITY;
+
+    let paper = FileKindDecl {
+        kind: n("notes.paper"),
+        version_kind: n("notes.note"),
+        number_field: "nth".into(),
+        bytes_field: "ink".into(),
+        archived_field: "put_away".into(),
+        read_verb: n("notes.look"),
+    };
+    let keeping = |file_kinds: &[FileKindDecl]| {
+        let mut d = notes();
+        d.body = BodyForm::Compiled;
+        let entity = Shape::Entity { document: None };
+        d.kinds.push(KindDecl::new(n("notes.paper"), TABLE_ENTITY, entity));
+        d.effects = vec![EffectDecl {
+            name: n("notes.rows"),
+            guarded: false,
+        }];
+        let keep = VerbDecl::write(
+            n("notes.keep"),
+            n("f.in"),
+            n("f.out"),
+            n("checkin.class.reversible_work"),
+            Undo::Unstated,
+            &[n("notes.rows")],
+        );
+        d.verbs = vec![VerbDecl::read(n("notes.look"), n("f.in"), n("f.out")), keep];
+        d.file_kinds = file_kinds.to_vec();
+        d
+    };
+    let own = keeping(std::slice::from_ref(&paper));
+    let tables = put_together(&core(), &[own]).expect("a kind of file of the pack's own");
+    assert_eq!(tables.file_kinds.get(&paper.kind), Some(&(n("notes"), paper.clone())));
+
+    let changed = |change: fn(&mut FileKindDecl)| {
+        let mut file = paper.clone();
+        change(&mut file);
+        validate(&keeping(&[file]))
+    };
+    // A table is no file, an entity is no table of versions, a write is no read, foreign names are refused,
+    // empty or duplicated version fields are refused, and a file kind is declared once.
+    refused_with(changed(|file| file.kind = n("notes.note")), words::UNKNOWN_REFERENCE);
+    refused_with(changed(|file| file.version_kind = n("notes.paper")), words::UNKNOWN_REFERENCE);
+    refused_with(changed(|file| file.read_verb = n("notes.keep")), words::UNKNOWN_REFERENCE);
+    refused_with(changed(|file| file.read_verb = n("mail.message.list")), words::UNKNOWN_REFERENCE);
+    refused_with(changed(|file| file.number_field.clear()), words::UNKNOWN_REFERENCE);
+    refused_with(changed(|file| file.bytes_field = "nth".into()), words::DECLARED_TWICE);
+    refused_with(validate(&keeping(&[paper.clone(), paper])), words::DECLARED_TWICE);
+}
+
 // ---------------------------------------------------------------------------------------------
 // Putting a build together
 // ---------------------------------------------------------------------------------------------

@@ -2461,16 +2461,15 @@ fn body_would_answer(
         return act_admission(&judged.context(), &view, &f.input, &core).map(|_| ());
     }
     if judged.verb.name == crate::core_body::part_b::people::SET_OWN_FACE {
-        let artifacts_view = run_cut::apply_sight(
-            judged.pack_view(read, Name::new("artifacts")),
-            active_cut.as_ref(),
-        );
-        let may_read = |place| may_read_artifact_for(read, judged, f, active_cut.as_ref(), place);
-        return crate::core_body::part_b::people::set_own_face_with_artifacts(
+        let file_packs = file_packs_shown(read, judged, active_cut.as_ref());
+        let may_read = |verb: &Name, place| {
+            may_read_file_for(read, judged, f, active_cut.as_ref(), verb, place)
+        };
+        return crate::core_body::part_b::people::set_own_face_with_files(
             &judged.context(),
             &view,
             &read.snapshot,
-            Some(&artifacts_view),
+            Some(&file_packs),
             &may_read,
             &f.input,
             &core,
@@ -4162,33 +4161,29 @@ fn run_body_with_input(
                     |over| pack_batch_once::rebuild_tables_for_batch(gate, &read, over),
                 )?
             } else if *verb == crate::core_body::part_b::people::READ {
-                let artifacts_view = run_cut::apply_sight(
-                    judged.pack_view(&read, Name::new("artifacts")),
-                    active_cut.as_ref(),
-                );
-                let may_read =
-                    |place| may_read_artifact_for(&read, judged, f, active_cut.as_ref(), place);
-                crate::core_body::part_b::people::read_who_is_in_with_artifacts(
+                let file_packs = file_packs_shown(&read, judged, active_cut.as_ref());
+                let may_read = |verb: &Name, place| {
+                    may_read_file_for(&read, judged, f, active_cut.as_ref(), verb, place)
+                };
+                crate::core_body::part_b::people::read_who_is_in_with_files(
                     &cx,
                     &view,
                     &read.snapshot,
-                    Some(&artifacts_view),
+                    Some(&file_packs),
                     &may_read,
                     &f.input,
                     &facts,
                 )?
             } else if *verb == crate::core_body::part_b::people::SET_OWN_FACE {
-                let artifacts_view = run_cut::apply_sight(
-                    judged.pack_view(&read, Name::new("artifacts")),
-                    active_cut.as_ref(),
-                );
-                let may_read =
-                    |place| may_read_artifact_for(&read, judged, f, active_cut.as_ref(), place);
-                crate::core_body::part_b::people::set_own_face_with_artifacts(
+                let file_packs = file_packs_shown(&read, judged, active_cut.as_ref());
+                let may_read = |verb: &Name, place| {
+                    may_read_file_for(&read, judged, f, active_cut.as_ref(), verb, place)
+                };
+                crate::core_body::part_b::people::set_own_face_with_files(
                     &cx,
                     &view,
                     &read.snapshot,
-                    Some(&artifacts_view),
+                    Some(&file_packs),
                     &may_read,
                     &f.input,
                     &facts,
@@ -4730,10 +4725,11 @@ fn join_artifact_sources(
         })
 }
 
-/// Checks whether `(file, version)` is a standing, non-archived `artifacts.file` version with bound
-/// large bytes shown to every reader of this act through `artifacts`'s narrowed view AND admitted
-/// by the Gate's own judge (`judge::judge_power_under`, including `packs_grants_count` and pause
-/// checks) for `artifacts.read` at the file's place.
+/// Checks whether `(file, version)` is a standing, non-archived file version with bound large bytes
+/// of any pack declaring `Declaration::file_kinds`, shown to every reader of this act through that
+/// pack's narrowed view AND admitted by the Gate's own judge (`judge::judge_power`, including
+/// `packs_grants_count`, pause checks, and active run cuts) for that pack's declared read verb at
+/// the file's place.
 fn readable_artifact_file_for_pack(
     read: &ReadState,
     judged: &Judged,
@@ -4745,78 +4741,75 @@ fn readable_artifact_file_for_pack(
     if version == 0 {
         return None;
     }
-    let artifacts_view =
-        run_cut::apply_sight(judged.pack_view(read, Name::new("artifacts")), active_cut);
     let file_key = RowKey::by_id(core_rows::memory::TABLE_ENTITY, file);
-    let version_key = RowKey::new(
-        Name::new("artifacts.version"),
-        [file.to_stored().as_slice(), b"/v/", &version.to_be_bytes()].concat(),
-    );
-    let file_row = artifacts_view
-        .get(&file_key)
-        .filter(|row| row.kind == Name::new("artifacts.file"))?;
-    let version_row = artifacts_view
-        .get(&version_key)
-        .filter(|row| row.kind == Name::new("artifacts.version"))?;
-    #[derive(serde::Serialize, serde::Deserialize)]
-    struct ArtifactVersionAsked {
-        #[allow(dead_code)]
-        artifact: RowKey,
-        #[allow(dead_code)]
-        version: u64,
-    }
-    #[derive(serde::Serialize, serde::Deserialize)]
-    struct ArtifactVersionRow {
-        number: u64,
-        hash: core_rows::store::BlobHash,
-        #[allow(dead_code)]
-        bytes: u64,
-        #[allow(dead_code)]
-        before: Option<u64>,
-        #[allow(dead_code)]
-        made_from: Option<ArtifactVersionAsked>,
-        #[allow(dead_code)]
-        name: String,
-        #[allow(dead_code)]
-        media_type: String,
-        archived: bool,
-    }
-    let parsed: ArtifactVersionRow = version_row.read_in_form().ok()?;
-    if parsed.number != version
-        || parsed.archived
-        || !read
-            .snapshot
-            .blobs_of_row(&version_key)
-            .contains(&parsed.hash)
-    {
-        return None;
-    }
-    if !may_read_artifact_for(read, judged, f, active_cut, file_row.place) {
-        return None;
-    }
-    Some(CheckedArtifactFile {
-        place: file_row.place,
-        served: artifacts_view.served(),
-        shown: artifacts_view.shown(),
-        sources: artifacts_view.sources(),
-        floor: artifacts_view.served_floor(),
+    read.tables.file_kinds.values().find_map(|(pack, kept)| {
+        if read.verbs.get(&kept.read_verb).is_none() {
+            return None;
+        }
+        let version_kind = read.tables.kinds.get(&kept.version_kind)?;
+        let version_key =
+            core_pack_api::file_version_key(version_kind.table.clone(), file, version);
+        let pack_view = run_cut::apply_sight(judged.pack_view(read, pack.clone()), active_cut);
+        let file_row = pack_view
+            .get(&file_key)
+            .filter(|row| row.kind == kept.kind)?;
+        let version_row = pack_view
+            .get(&version_key)
+            .filter(|row| row.kind == kept.version_kind)?;
+        if !crate::core_body::part_b::people::file_version_stands(
+            kept,
+            &version_key,
+            &version_row,
+            version,
+            &|k| read.snapshot.blobs_of_row(k),
+        ) {
+            return None;
+        }
+        if !may_read_file_for(read, judged, f, active_cut, &kept.read_verb, file_row.place) {
+            return None;
+        }
+        Some(CheckedArtifactFile {
+            place: file_row.place,
+            served: pack_view.served(),
+            shown: pack_view.shown(),
+            sources: pack_view.sources(),
+            floor: pack_view.served_floor(),
+        })
     })
 }
 
-/// One rule for `artifacts.read` on every picture-face read and write: the judge's own
-/// `judge::judge_power` at the file's place (enforcing verb in force, standing machines, role
-/// table, Card T13 `packs_grants_count`, and S19 pause), plus any active run cut.
-fn may_read_artifact_for(
+/// The rows of each active pack that declares `Declaration::file_kinds`, as that pack's own body
+/// would be shown them for this act's exact readers, plus any active run cut: what a picture face
+/// is read through.
+fn file_packs_shown(
+    read: &ReadState,
+    judged: &Judged,
+    active_cut: Option<&run_cut::ActiveCut>,
+) -> crate::core_body::part_b::people::FilePacks {
+    let mut out = crate::core_body::part_b::people::FilePacks::new();
+    for (pack, kept) in read.tables.file_kinds.values() {
+        if read.verbs.get(&kept.read_verb).is_none() || out.contains_key(pack) {
+            continue;
+        }
+        let rows = judged.pack_view(read, pack.clone());
+        out.insert(pack.clone(), run_cut::apply_sight(rows, active_cut));
+    }
+    out
+}
+
+/// One rule for the read of a pack that keeps files (`FileKindDecl::read_verb`) on every
+/// picture-face read/write and pack file check: the judge's own `judge::judge_power` at the file's
+/// place (enforcing verb in force, standing machines, role table, Card T13 `packs_grants_count`,
+/// and S19 pause), plus any active run cut.
+fn may_read_file_for(
     read: &ReadState,
     judged: &Judged,
     f: &Flight,
     active_cut: Option<&run_cut::ActiveCut>,
+    read_verb: &Name,
     place: core_rows::scope::Place,
 ) -> bool {
-    let Some(row) = read
-        .verbs
-        .get(&crate::core_body::part_b::people::ARTIFACTS_READ)
-    else {
+    let Some(row) = read.verbs.get(read_verb) else {
         return false;
     };
     let Ok(power) = judge::judge_power(

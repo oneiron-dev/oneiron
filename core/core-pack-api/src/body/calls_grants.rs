@@ -65,11 +65,12 @@ macro_rules! methods {
         let _ = agent;
         None
     }
-    /// The place where a standing, non-archived `artifacts.file` version with bound bytes stands,
-    /// ONLY when every reader of this act is shown that file and version through `artifacts`'s
-    /// narrowed view AND the Gate's own judge admits `artifacts.read` at that place for this act's
-    /// holders (including `packs_grants_count` and pause checks). `None` for absent, erased,
-    /// archived, withheld, or unreadable files, or when `artifacts` is not active. On a write verb,
+    /// The place where a standing, non-archived file version with bound bytes stands (for any
+    /// active pack declaring `Declaration::file_kinds`), ONLY when every reader of this act is
+    /// shown that file and version through that pack's narrowed view AND the Gate's own judge
+    /// admits that pack's declared read verb at that place for this act's holders (including
+    /// `packs_grants_count`, pause checks, and active run cuts). `None` for absent, erased,
+    /// archived, withheld, or unreadable files, or when no file pack is active. On a write verb,
     /// does not taint the act's served floor with a held file's readers.
     fn artifact_file_place(&self, file: Id, version: u64) -> Option<Place> {
         let _ = (file, version);

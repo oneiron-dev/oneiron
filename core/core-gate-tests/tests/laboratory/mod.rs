@@ -16,6 +16,7 @@
 #![allow(dead_code)]
 
 mod calls;
+mod files;
 mod law;
 mod model_channels;
 mod openings;
@@ -27,8 +28,8 @@ mod phone;
 mod projects;
 #[allow(unused_imports)]
 pub use {
-    calls::*, law::*, model_channels::*, openings::*, owner_keys::*, packs::*, pacts::*, pages::*,
-    phone::*, projects::*,
+    calls::*, files::*, law::*, model_channels::*, openings::*, owner_keys::*, packs::*, pacts::*,
+    pages::*, phone::*, projects::*,
 };
 
 use core_base::fingerprint::{Id, Purpose};

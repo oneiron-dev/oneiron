@@ -17,7 +17,8 @@ use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::{Holder, powers};
 use core_decls::setting::Loss;
-use core_pack_api::{ActContext, Undo};
+use core_gate_read::view::NarrowedView;
+use core_pack_api::{ActContext, FileKindDecl, Undo, file_version_key};
 use core_people::acts::{KeyClass, PutOutHow};
 use core_people::invitation::{InvitationId, InviteDraft};
 use core_people::{PersonId, PersonKind};
@@ -27,6 +28,7 @@ use core_rows::store::{Batch, BlobHash, Expected, Row, RowKey, View};
 use core_secret::{PublicKey, Signature};
 use core_vault::ActId;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const INVITE: Name = Name::new("people.invite");
 pub const ACCEPT: Name = Name::new("people.accept");
@@ -883,81 +885,58 @@ fn cancel_way_back(_cx: &ActContext, _view: &dyn View, input: &[u8], facts: &Cor
     Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![act(d)] })
 }
 
-const ARTIFACTS_FILE: Name = Name::new("artifacts.file");
-const ARTIFACTS_VERSION: Name = Name::new("artifacts.version");
-/// The artifacts pack's read verb power, checked before `people.read` hands out a picture face.
-pub const ARTIFACTS_READ: Name = Name::new("artifacts.read");
+/// Each pack that keeps files (`Declaration::file_kinds`), with its rows as the Gate shows them to
+/// that pack's own body for this act's exact readers.
+pub type FilePacks = BTreeMap<Name, NarrowedView>;
 
-fn artifact_file_key(file: Id) -> RowKey {
-    RowKey::by_id(TABLE_ENTITY, file)
-}
-
-fn artifact_version_key(file: Id, version: u64) -> RowKey {
-    RowKey::new(
-        ARTIFACTS_VERSION,
-        [file.to_stored().as_slice(), b"/v/", &version.to_be_bytes()].concat(),
-    )
-}
-
-#[derive(Serialize, Deserialize)]
-struct ArtifactVersionAsked {
-    artifact: RowKey,
+/// True when `row` says that it is `version`, that it is not archived, and which bytes are its own,
+/// each in the field `kept` declares for it, and the row holds those bytes.
+pub fn file_version_stands(
+    kept: &FileKindDecl,
+    key: &RowKey,
+    row: &Row,
     version: u64,
+    large_bytes_of: &dyn Fn(&RowKey) -> Vec<BlobHash>,
+) -> bool {
+    row.field_in_form(&kept.number_field) == Ok(version)
+        && row.field_in_form(&kept.archived_field) == Ok(false)
+        && row
+            .field_in_form::<BlobHash>(&kept.bytes_field)
+            .is_ok_and(|hash| large_bytes_of(key).contains(&hash))
 }
 
-#[derive(Serialize, Deserialize)]
-struct ArtifactVersionRow {
-    number: u64,
-    hash: BlobHash,
-    bytes: u64,
-    before: Option<u64>,
-    made_from: Option<ArtifactVersionAsked>,
-    name: String,
-    media_type: String,
-    archived: bool,
-}
-
-fn version_stands(facts: &CoreFacts<'_>, version_key: &RowKey, row: &Row, version: u64) -> bool {
-    let Ok(parsed) = row.read_in_form::<ArtifactVersionRow>() else {
-        return false;
-    };
-    parsed.number == version
-        && !parsed.archived
-        && (facts.large_bytes_of)(version_key).contains(&parsed.hash)
-}
-
+/// The rows of a file of the kind `kept` and of one version of it, each with its key, as this
+/// caller is shown them.
 fn face_file_rows(
-    artifacts_view: Option<&dyn View>,
+    rows: Option<&NarrowedView>,
     probe_view: &dyn View,
     cx: &ActContext,
     facts: &CoreFacts<'_>,
+    kept: &FileKindDecl,
     file: Id,
     version: u64,
-) -> Option<(Row, Row)> {
-    if version == 0 {
-        return None;
-    }
-    let file_key = artifact_file_key(file);
-    let version_key = artifact_version_key(file, version);
-    let (file_row, version_row) = match artifacts_view {
-        Some(av) => (
-            av.get(&file_key).filter(|row| row.kind == ARTIFACTS_FILE)?,
-            av.get(&version_key)
-                .filter(|row| row.kind == ARTIFACTS_VERSION)?,
+) -> Option<[(RowKey, Row); 2]> {
+    let version_kind = facts.tables.kinds.get(&kept.version_kind)?;
+    let file_key = RowKey::by_id(TABLE_ENTITY, file);
+    let version_key = file_version_key(version_kind.table.clone(), file, version);
+    let (file_row, version_row) = match rows {
+        Some(rows) => (
+            rows.get(&file_key).filter(|row| row.kind == kept.kind)?,
+            rows.get(&version_key)
+                .filter(|row| row.kind == kept.version_kind)?,
         ),
         None => {
             let scope = probe_view
                 .callers_value(&file_key)
                 .unwrap_or_else(|| cx.scope.clone());
             let file_row = core_memory::read_row_by_one_reader(probe_view, &scope, &file_key)
-                .filter(|row| row.kind == ARTIFACTS_FILE)?;
-            let kind_decl = facts.tables.kinds.get(&ARTIFACTS_VERSION)?;
+                .filter(|row| row.kind == kept.kind)?;
             let version_row = probe_view
                 .get(&version_key)
-                .filter(|row| row.kind == ARTIFACTS_VERSION)?;
+                .filter(|row| row.kind == kept.version_kind)?;
             if !core_memory::plain_row_shown_to(
                 probe_view,
-                kind_decl,
+                version_kind,
                 &version_key,
                 &version_row,
                 [&scope],
@@ -967,23 +946,25 @@ fn face_file_rows(
             (file_row, version_row)
         }
     };
-    version_stands(facts, &version_key, &version_row, version).then_some((file_row, version_row))
+    file_version_stands(kept, &version_key, &version_row, version, facts.large_bytes_of)
+        .then_some([(file_key, file_row), (version_key, version_row)])
 }
 
-fn may_read_artifact_at(
+fn may_read_file_at(
     probe_view: &dyn View,
     facts: &CoreFacts<'_>,
     holders: &[Holder],
+    read_verb: &Name,
     place: Place,
 ) -> bool {
-    if !facts.tables.verbs.contains(&ARTIFACTS_READ) {
+    let Some(read) = facts.tables.verbs.get(read_verb) else {
         return false;
-    }
+    };
     let chain = super::super::chain_at(probe_view, &place)
         .unwrap_or_else(|_| core_scope::ParentChain::alone(place));
     core_grant::judge_all_with(
         holders,
-        &ARTIFACTS_READ,
+        &read.decl.power,
         &core_grant::Reach::At(place),
         &facts.folded.grant,
         facts.folded.role_table(),
@@ -1002,32 +983,45 @@ fn default_holders(cx: &ActContext) -> Vec<Holder> {
     }
 }
 
+/// The file a picture face names and that version of it, each with its key, by what the pack that
+/// keeps it declares: both rows are shown to this caller, the version stands, and the caller holds
+/// the power of the pack's read at the file's place. `None` for every other case, and where no
+/// pack keeps files: nobody is told which one it was.
 fn readable_face_file(
-    artifacts_view: Option<&dyn View>,
+    file_packs: Option<&FilePacks>,
     probe_view: &dyn View,
-    may_read_artifact: &dyn Fn(Place) -> bool,
+    may_read_file: &dyn Fn(&Name, Place) -> bool,
     cx: &ActContext,
     facts: &CoreFacts<'_>,
     file: Id,
     version: u64,
-) -> Option<(Row, Row)> {
-    let (file_row, version_row) =
-        face_file_rows(artifacts_view, probe_view, cx, facts, file, version)?;
-    may_read_artifact(file_row.place).then_some((file_row, version_row))
+) -> Option<[(RowKey, Row); 2]> {
+    if version == 0 {
+        return None;
+    }
+    facts.tables.file_kinds.values().find_map(|(pack, kept)| {
+        let rows = match file_packs {
+            Some(packs) => Some(packs.get(pack)?),
+            None => None,
+        };
+        let found = face_file_rows(rows, probe_view, cx, facts, kept, file, version)?;
+        may_read_file(&kept.read_verb, found[0].1.place).then_some(found)
+    })
 }
 
-/// `people.set_own_face` run with the Gate's narrowed `artifacts` view (`artifacts_view`) and the
-/// Gate's `artifacts.read` power predicate (`may_read_artifact`), so a picture face is accepted
-/// only when its `artifacts.file` and standing non-archived version row with bound bytes are shown
-/// to the caller AND the caller holds live `artifacts.read` at the file's place. The version pins
-/// come from `artifacts_view`/`probe_view` without serving the artifact rows into the act's core
-/// `view`, so a held file never taints the `people.person` row's served floor.
-pub fn set_own_face_with_artifacts(
+/// `people.set_own_face` run with the Gate's narrowed rows of the packs that keep files
+/// (`file_packs`) and the Gate's judgement of a pack's read at a place (`may_read_file`), so a
+/// picture face is accepted only when its file and a standing non-archived version row with bound
+/// bytes are shown to the caller AND the caller holds the live power of that pack's read at the
+/// file's place. The version pins come from `file_packs`/`probe_view` without serving the pack's
+/// rows into the act's core `view`, so a held file never taints the `people.person` row's served
+/// floor.
+pub fn set_own_face_with_files(
     cx: &ActContext,
     view: &dyn View,
     probe_view: &dyn View,
-    artifacts_view: Option<&dyn View>,
-    may_read_artifact: &dyn Fn(Place) -> bool,
+    file_packs: Option<&FilePacks>,
+    may_read_file: &dyn Fn(&Name, Place) -> bool,
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
@@ -1037,10 +1031,10 @@ pub fn set_own_face_with_artifacts(
     check_rename_caller(cx, facts, target, &SET_OWN_FACE)?;
     let mut pins = Batch::new();
     if let Some(Face::File { file, version }) = a.face {
-        let Some((file_row, version_row)) = readable_face_file(
-            artifacts_view,
+        let Some(found) = readable_face_file(
+            file_packs,
             probe_view,
-            may_read_artifact,
+            may_read_file,
             cx,
             facts,
             file,
@@ -1051,11 +1045,9 @@ pub fn set_own_face_with_artifacts(
                 "no such readable file version is shown to this caller",
             ));
         };
-        let file_key = artifact_file_key(file);
-        let version_key = artifact_version_key(file, version);
-        pins = pins
-            .expect(file_key, Expected::Version(file_row.version()))
-            .expect(version_key, Expected::Version(version_row.version()));
+        for (key, row) in found {
+            pins = pins.expect(key, Expected::Version(row.version()));
+        }
     }
     let batch =
         core_people::person::set_person_face(view, &facts.folded.people, target, a.face, cx.place)?
@@ -1074,8 +1066,8 @@ fn set_own_face(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let holders = default_holders(cx);
-    let may_read = |place| may_read_artifact_at(view, facts, &holders, place);
-    set_own_face_with_artifacts(cx, view, view, None, &may_read, input, facts)
+    let may_read = |verb: &Name, place| may_read_file_at(view, facts, &holders, verb, place);
+    set_own_face_with_files(cx, view, view, None, &may_read, input, facts)
 }
 
 fn check_rename_caller(
@@ -1206,44 +1198,45 @@ fn face_seen(
     cx: &ActContext,
     view: &dyn View,
     probe_view: &dyn View,
-    artifacts_view: Option<&dyn View>,
-    may_read_artifact: &dyn Fn(Place) -> bool,
+    file_packs: Option<&FilePacks>,
+    may_read_file: &dyn Fn(&Name, Place) -> bool,
     facts: &CoreFacts<'_>,
     face: Face,
 ) -> Option<FaceSeen> {
     match face {
         Face::Number(n) => Some(FaceSeen::Number(n)),
         Face::File { file, version } => {
-            let (file_row, _) = readable_face_file(
-                artifacts_view,
+            let found = readable_face_file(
+                file_packs,
                 probe_view,
-                may_read_artifact,
+                may_read_file,
                 cx,
                 facts,
                 file,
                 version,
             )?;
-            let _ = view.get(&artifact_file_key(file));
-            let _ = view.get(&artifact_version_key(file, version));
+            for (key, _) in &found {
+                let _ = view.get(key);
+            }
             Some(FaceSeen::File {
                 file,
                 version,
-                place: file_row.place,
+                place: found[0].1.place,
             })
         }
     }
 }
 
-/// `people.read` run with the Gate's narrowed `artifacts` view (`artifacts_view`) and the Gate's
-/// `artifacts.read` power predicate (`may_read_artifact`): a picture face is handed only when this
-/// caller can read that file version and holds `artifacts.read` at its place; an erased, archived,
-/// withheld or missing file hands no face and never fails the read.
-pub fn read_who_is_in_with_artifacts(
+/// `people.read` run with the Gate's narrowed rows of the packs that keep files (`file_packs`) and
+/// the Gate's judgement of a pack's read at a place (`may_read_file`): a picture face is handed
+/// only when this caller can read that file version and holds the power of that pack's read at its
+/// place; an erased, archived, withheld or missing file hands no face and never fails the read.
+pub fn read_who_is_in_with_files(
     cx: &ActContext,
     view: &dyn View,
     probe_view: &dyn View,
-    artifacts_view: Option<&dyn View>,
-    may_read_artifact: &dyn Fn(Place) -> bool,
+    file_packs: Option<&FilePacks>,
+    may_read_file: &dyn Fn(&Name, Place) -> bool,
     _input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
@@ -1262,8 +1255,8 @@ pub fn read_who_is_in_with_artifacts(
                     cx,
                     view,
                     probe_view,
-                    artifacts_view,
-                    may_read_artifact,
+                    file_packs,
+                    may_read_file,
                     facts,
                     face,
                 )
@@ -1309,8 +1302,8 @@ fn read_who_is_in(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let holders = default_holders(cx);
-    let may_read = |place| may_read_artifact_at(view, facts, &holders, place);
-    read_who_is_in_with_artifacts(cx, view, view, None, &may_read, input, facts)
+    let may_read = |verb: &Name, place| may_read_file_at(view, facts, &holders, verb, place);
+    read_who_is_in_with_files(cx, view, view, None, &may_read, input, facts)
 }
 
 /// `people.read_own`: the `PersonId` the Gate proved for this call, the person the key that
@@ -1363,6 +1356,38 @@ mod tests {
 
     fn decode<T: for<'a> Deserialize<'a>>(bytes: &[u8]) -> T {
         postcard::from_bytes(bytes).expect("the output decodes")
+    }
+
+    // The names, the keys and the row's form of the stand-in pack of the picture face's test below.
+    // The core holds none of them: it goes by what a pack declares (`Declaration::file_kinds`).
+    const ARTIFACTS_FILE: Name = Name::new("artifacts.file");
+    const ARTIFACTS_VERSION: Name = Name::new("artifacts.version");
+    const ARTIFACTS_READ: Name = Name::new("artifacts.read");
+
+    fn artifact_file_key(file: Id) -> RowKey {
+        RowKey::by_id(TABLE_ENTITY, file)
+    }
+
+    fn artifact_version_key(file: Id, version: u64) -> RowKey {
+        file_version_key(ARTIFACTS_VERSION, file, version)
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct ArtifactVersionAsked {
+        artifact: RowKey,
+        version: u64,
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct ArtifactVersionRow {
+        number: u64,
+        hash: BlobHash,
+        bytes: u64,
+        before: Option<u64>,
+        made_from: Option<ArtifactVersionAsked>,
+        name: String,
+        media_type: String,
+        archived: bool,
     }
 
     #[test]
@@ -1559,6 +1584,14 @@ mod tests {
             Name::new("artifacts.in"),
             Name::new("artifacts.out"),
         )];
+        artifacts_decl.file_kinds = vec![FileKindDecl {
+            kind: ARTIFACTS_FILE,
+            version_kind: ARTIFACTS_VERSION,
+            number_field: "number".into(),
+            bytes_field: "hash".into(),
+            archived_field: "archived".into(),
+            read_verb: ARTIFACTS_READ,
+        }];
         let mut core_decl = declaration();
         core_decl.keys = core_machine::settings::setting_keys();
         bed.tables = core_pack::put_together(&core_decl, &[artifacts_decl])

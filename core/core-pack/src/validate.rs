@@ -60,6 +60,7 @@ pub fn check_format(format: u8) -> Result<(), Refusal> {
 /// - a definition is kept as a text entity of the pack's own laid out as a tree, and names declared files alone.
 /// - a form it declares is under the pack's own name, and is declared once.
 /// - it marks verbs and cites kinds under its own name alone, says a mark once, and cites a kind one way.
+/// - a kind of file it keeps is made of kinds and a read it declares itself, names three distinct non-empty version fields, and is said once.
 ///
 /// A verb that names no way to be undone is not refused: it holds on silence, and the table of
 /// verbs carries that as data (`VerbEntry::holds_on_silence`).
@@ -256,6 +257,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         }
         seen.once("citation of the kind", kind)?;
     }
+    check_file_kinds(decl, &mut seen)?;
     check_hearing(decl)?;
     // The encryption switch, join line C8: a sealed format's purpose is the pack's own, one the pack declares among
     // its purposes, and is named once (two formats of one purpose would state two classes for the same capsules).
@@ -470,6 +472,55 @@ fn check_job_call(decl: &Declaration, job: &core_decls::schedule::JobDecl) -> Re
             },
             ArgSource::Agent(name) if !decl.agents.iter().any(|a| &a.name == name) => return bad(format!("its call names the agent {name}, which the pack does not bring")),
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// A kind of file the pack keeps (`Declaration::file_kinds`) is made of what this declaration declares: an entity kind,
+/// a plain table kind for its versions, three distinct non-empty version fields, and a read that whoever holds its power
+/// calls. One kind of file is said once.
+fn check_file_kinds(decl: &Declaration, seen: &mut Seen<'_>) -> Result<(), Refusal> {
+    let kind = |name: &Name| decl.kinds.iter().find(|kind| kind.name == *name);
+    let pack = &decl.name;
+    for file in &decl.file_kinds {
+        seen.once("kind of file", &file.kind)?;
+        let is_entity =
+            kind(&file.kind).is_some_and(|kind| kind.table == core_rows::memory::TABLE_ENTITY);
+        let is_table = kind(&file.version_kind)
+            .is_some_and(|kind| kind.shape == core_rows::store::Shape::Table);
+        let is_read = decl.verbs.iter().any(|verb| {
+            verb.name == file.read_verb
+                && !verb.is_write()
+                && verb.callers.is_holders_of_power()
+                && verb.fills.is_none()
+        });
+        let parts = [
+            (is_entity, &file.kind, "an entity kind"),
+            (is_table, &file.version_kind, "a plain table kind"),
+            (is_read, &file.read_verb, "a read for holders of its power"),
+        ];
+        if let Some((_, name, what)) = parts.into_iter().find(|(is, ..)| !is) {
+            return Err(Refusal::new(
+                words::UNKNOWN_REFERENCE,
+                format!("the pack {pack} says {name} of the files it keeps, which is not {what} it declares"),
+            ));
+        }
+        let fields = [&file.number_field, &file.bytes_field, &file.archived_field];
+        if fields.iter().any(|field| field.is_empty()) {
+            return Err(Refusal::new(
+                words::UNKNOWN_REFERENCE,
+                format!("the pack {pack} names an empty version field on file kind {}", file.kind),
+            ));
+        }
+        if file.number_field == file.bytes_field
+            || file.number_field == file.archived_field
+            || file.bytes_field == file.archived_field
+        {
+            return Err(Refusal::new(
+                words::DECLARED_TWICE,
+                format!("the pack {pack} reuses a version field name on file kind {}", file.kind),
+            ));
         }
     }
     Ok(())

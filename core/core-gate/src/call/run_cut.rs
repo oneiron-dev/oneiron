@@ -1015,9 +1015,9 @@ pub(crate) fn admit_cut_after_power(
     Ok(())
 }
 
-/// Checks whether an active run cut also admits an auxiliary verb power check (such as
-/// `artifacts.read` for picture faces) at `place`: explicit verb/power/place cut and every frozen
-/// launch ceiling layer.
+/// Checks whether an active run cut also admits an auxiliary verb power check (such as the read of
+/// a pack that keeps files, for picture faces) at `place`: explicit verb/power/place cut and every
+/// frozen launch ceiling layer.
 pub(crate) fn allows_power_at(
     read: &ReadState,
     active: &ActiveCut,

@@ -4,6 +4,7 @@
 //!   asks) and its pin.
 //! - [`facts`]: plain facts a pack says of its own verbs and kinds, read by the core where it would otherwise have to
 //!   know the pack by its name (what a verb's call may do beside the ordinary, how a kind is cited to a model).
+//! - [`file_kind`]: what a pack that keeps files says of them, so the core reads a file by its declaration.
 //! - [`definition`]: what a pack says of the definitions it understands (a board, a start), and the shared operations
 //!   on one: read at an exact cut, edited by block id, forked, compared, and resolved over others into one plan.
 //! - [`body`]: the one context a body is called with (with the reader's scope), the frame around a verb's input
@@ -34,6 +35,7 @@ pub mod carry;
 pub mod declaration;
 pub mod definition;
 pub mod facts;
+pub mod file_kind;
 pub mod forms;
 pub mod gate_facts;
 pub mod leave;
@@ -88,6 +90,7 @@ pub use declaration::{
 };
 pub use definition::{BlockKind, DefinitionDecl, PolicyDecl, shipped_texts};
 pub use facts::{Citation, KindMark, VerbMark};
+pub use file_kind::{FileKindDecl, file_version_key};
 pub use forms::{FormNames, FormWalker, named_by};
 pub use outside::{
     FarAnswer, LoginUse, LookUpFrame, LookUpVerdict, PortAnswer, RequestFrame, RequestKey,

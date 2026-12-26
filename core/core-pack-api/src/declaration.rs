@@ -1084,6 +1084,15 @@ pub struct Declaration {
     /// has, or change a number that was given.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cited: Vec<(Name, crate::Citation)>,
+    /// The kinds of file this pack keeps ([`crate::FileKindDecl`]): for each, the kind of a file and of its versions,
+    /// the fields by which a version's row says its number, its bytes and that it is archived, and the read whose power
+    /// opens a file at its place. The core reads a person's picture face and a pack's file check by this alone: where
+    /// no pack names a kind of file, no picture face is set or shown. A declaration that names none keeps the bytes
+    /// and the pin it had before this item existed.
+    /// It can NOT: name a kind or a verb of the core's or of another pack, or show anybody a row: the core reads the
+    /// rows as this pack's own body would be shown them in that act, and judges the read's power as for a call of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub file_kinds: Vec<crate::FileKindDecl>,
     /// The carries this pack declares as a BRIDGE (need G34, [`crate::CarryDecl`]): the entry whose run forwards
     /// calls of the person who started it, and the verbs it may forward. The install shows the Owner one line per
     /// carry and refuses a target that is direct-only, missing, another bridge's entry, or a write under
@@ -1223,6 +1232,7 @@ impl Declaration {
             verb_marks: Vec::new(),
             kind_marks: Vec::new(),
             cited: Vec::new(),
+            file_kinds: Vec::new(),
             carries: Vec::new(),
             room_bindings: Vec::new(),
             bound_verbs: Vec::new(),
@@ -1334,6 +1344,7 @@ impl Declaration {
         d.verb_marks.sort();
         d.kind_marks.sort();
         d.cited.sort();
+        d.file_kinds.sort();
         d.forms.sort();
         d.definitions.sort_by(|a, b| a.kind.cmp(&b.kind));
         for definition in &mut d.definitions {

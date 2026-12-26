@@ -124,6 +124,9 @@ pub struct Tables {
     pub cited: BTreeMap<Name, core_pack_api::Citation>,
     /// The plain facts each pack says of its own kinds (`Declaration::kind_marks`); most kinds have none.
     pub kind_marks: BTreeMap<Name, BTreeSet<core_pack_api::KindMark>>,
+    /// The kinds of file the packs keep (`Declaration::file_kinds`), by the file's kind, each with its pack. A pack of
+    /// the build is here whatever its state in a vault: its read verb is in force only where the pack is.
+    pub file_kinds: BTreeMap<Name, (Name, core_pack_api::FileKindDecl)>,
 }
 
 /// The tables of names, read off the lists of a build (card T15): a class resolves in Check-in's one list
@@ -490,6 +493,8 @@ struct TablesBuilder {
     keepers: BTreeMap<Name, Pin>,
     /// Plain facts each pack says of its own kinds (`Declaration::kind_marks`).
     kind_marks: BTreeMap<Name, (Name, BTreeSet<core_pack_api::KindMark>)>,
+    /// The kinds of file the packs keep (`Declaration::file_kinds`).
+    file_kinds: BTreeMap<Name, (Name, core_pack_api::FileKindDecl)>,
 }
 
 impl NameTables for TablesBuilder {
@@ -562,6 +567,7 @@ impl TablesBuilder {
             presets_kept: BTreeMap::new(),
             keepers: BTreeMap::new(),
             kind_marks: BTreeMap::new(),
+            file_kinds: BTreeMap::new(),
         };
         b.add(core)?;
         Ok(b)
@@ -599,6 +605,7 @@ impl TablesBuilder {
             presets_kept: t.role_presets.iter().map(|(role, powers)| (role.clone(), powers.iter().filter(|p| !t.verbs.iter().any(|d| &d.owner == without && &d.what.decl.power == *p) && t.act_powers.owner_of(p) != Some(without)).cloned().collect())).collect(),
             keepers: t.keepers.iter().filter(|(_, pin)| &pin.name != without).map(|(port, pin)| (port.clone(), pin.clone())).collect(),
             kind_marks: t.kind_marks.iter().filter_map(|(k, m)| t.kinds.owner_of(k).filter(|o| *o != without).map(|o| (k.clone(), (o.clone(), m.clone())))).collect(),
+            file_kinds: t.file_kinds.iter().filter(|(_, (owner, _))| owner != without).map(|(k, f)| (k.clone(), f.clone())).collect(),
         }
     }
 
@@ -842,6 +849,9 @@ impl TablesBuilder {
         for carry in &decl.carries {
             self.carries.insert(carry.entry.clone(), (owner.clone(), carry.clone()));
         }
+        for file in &decl.file_kinds {
+            self.file_kinds.insert(file.kind.clone(), (owner.clone(), file.clone()));
+        }
         for (kind, entry) in room_bindings {
             self.room_bindings.insert(kind, entry);
         }
@@ -1066,6 +1076,7 @@ impl TablesBuilder {
             texts: crate::files::text::Texts::default(),
             cited: BTreeMap::new(),
             kind_marks: self.kind_marks.into_iter().map(|(k, (_, m))| (k, m)).collect(),
+            file_kinds: self.file_kinds,
         })
     }
 

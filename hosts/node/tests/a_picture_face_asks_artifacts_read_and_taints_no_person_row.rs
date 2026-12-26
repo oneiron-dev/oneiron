@@ -19,7 +19,7 @@ use core_pack_api::rows::store::{
 };
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
-    HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
+    FileKindDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version,
 };
 use core_people::person::{Face, SET_OWN_FACE, SetFaceArgs};
 use proofs_host::calling_pack::{self, Called};
@@ -445,6 +445,14 @@ impl TestArtifactsPack {
         let mut d = Declaration::new(ARTIFACTS_PACK, Version::new(0, 1, 0));
         d.body = BodyForm::Compiled;
         d.kinds = vec![file_kind.clone(), version_kind.clone()];
+        d.file_kinds = vec![FileKindDecl {
+            kind: ARTIFACTS_FILE,
+            version_kind: ARTIFACTS_VERSION,
+            number_field: "number".into(),
+            bytes_field: "hash".into(),
+            archived_field: "archived".into(),
+            read_verb: ARTIFACTS_READ,
+        }];
         d.effects = vec![EffectDecl {
             name: ARTIFACTS_ROWS,
             guarded: false,

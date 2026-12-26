@@ -212,6 +212,13 @@ impl Row {
     pub fn read_in_form<T: Serialize + serde::de::DeserializeOwned>(&self) -> Result<T, crate::form::FormError> {
         crate::form::decode(&self.body)
     }
+    /// Reads one field of a body written with [`Draft::in_form`], by the name its writer declared for it.
+    pub fn field_in_form<T: serde::de::DeserializeOwned>(
+        &self,
+        name: &str,
+    ) -> Result<T, crate::form::FormError> {
+        crate::form::field(&self.body, name)
+    }
 }
 
 /// A row in a POSITIONAL encoding (postcard): its four parts, then its readers ALWAYS (absent as one byte). `Row`'s own

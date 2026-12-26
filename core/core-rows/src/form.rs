@@ -9,9 +9,10 @@
 //! and a run of bytes as one binary each; a derive alone writes them as a list of numbers.
 
 use core_base::fingerprint::{CanonicalReadError, Id, Purpose, canonical_bytes, read_canonical};
-use serde::de::{DeserializeOwned, SeqAccess, Visitor};
+use serde::de::{DeserializeOwned, Error, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserializer, Serialize, Serializer};
 use std::fmt;
+use std::marker::PhantomData;
 
 // CHOICE[T16]: a stored declaration and a stored row are one version byte and core-base's canonical record bytes; fields are named, so a defaulted new field keeps old bytes and old pins.
 /// The version of the stored form written by [`encode`]. A later form gets the next number and is read beside this one.
@@ -58,14 +59,59 @@ pub fn encode<T: Serialize + ?Sized>(value: &T) -> Result<Vec<u8>, FormError> {
 /// Reads stored bytes back, through the strict reader of `core-base`. Only bytes that are exactly what [`encode`]
 /// writes for the value they hold are taken: one value, one run of bytes, one pin.
 pub fn decode<T: Serialize + DeserializeOwned>(stored: &[u8]) -> Result<T, FormError> {
+    read_canonical(record_of(stored)?).map_err(|refused| match refused {
+        CanonicalReadError::Unreadable(why) => FormError::Unreadable(why),
+        CanonicalReadError::NotCanonical => FormError::NotCanonical,
+    })
+}
+
+/// The record's bytes behind the version byte, when this build reads that version.
+fn record_of(stored: &[u8]) -> Result<&[u8], FormError> {
     let (version, record) = stored.split_first().ok_or(FormError::Empty)?;
     if *version != FORM_V1 {
         return Err(FormError::OtherVersion(*version));
     }
-    read_canonical(record).map_err(|refused| match refused {
-        CanonicalReadError::Unreadable(why) => FormError::Unreadable(why),
-        CanonicalReadError::NotCanonical => FormError::NotCanonical,
-    })
+    Ok(record)
+}
+
+/// The value one field of a stored record holds, by the field's name: for a reader who is told
+/// the name and holds no type of the whole record. The other fields are passed over, so nothing
+/// says here that the whole record is canonical, though trailing bytes and a repeated field are
+/// refused.
+pub fn field<T: DeserializeOwned>(stored: &[u8], name: &str) -> Result<T, FormError> {
+    struct Named<'a, T>(&'a str, PhantomData<T>);
+    impl<'de, T: DeserializeOwned> Visitor<'de> for Named<'_, T> {
+        type Value = T;
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            write!(f, "a record with a field {}", self.0)
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut fields: A) -> Result<T, A::Error> {
+            let mut found = None;
+            while let Some(key) = fields.next_key::<String>()? {
+                if key == self.0 {
+                    if found.is_some() {
+                        return Err(A::Error::custom(format_args!(
+                            "duplicate field {}",
+                            self.0
+                        )));
+                    }
+                    found = Some(fields.next_value()?);
+                } else {
+                    fields.next_value::<IgnoredAny>()?;
+                }
+            }
+            found.ok_or_else(|| A::Error::custom(format_args!("no field {}", self.0)))
+        }
+    }
+    let bytes = record_of(stored)?;
+    let mut record = rmp_serde::Deserializer::new(std::io::Cursor::new(bytes));
+    let value = record
+        .deserialize_map(Named(name, PhantomData))
+        .map_err(|why: rmp_serde::decode::Error| FormError::Unreadable(why.to_string()))?;
+    if record.position() as usize != bytes.len() {
+        return Err(FormError::NotCanonical);
+    }
+    Ok(value)
 }
 
 /// The pin of stored bytes: their id under the purpose of what they are. Made from the bytes as stored.
@@ -185,5 +231,25 @@ mod tests {
         let held = Held { id: Id::of(PIN, &[b"a"]), hash: [0xfe; 32], body: vec![0xff; 40] };
         let positional = postcard::to_allocvec(&held).unwrap();
         assert_eq!(postcard::from_bytes::<Held>(&positional), Ok(held));
+    }
+
+    #[test]
+    fn field_reads_named_member_and_refuses_missing_wrong_type_duplicate_or_trailing() {
+        let stored = encode(&NoteV1 {
+            title: "tea".into(),
+            words: 3,
+        })
+        .unwrap();
+        assert_eq!(field::<String>(&stored, "title"), Ok("tea".to_string()));
+        assert_eq!(field::<u32>(&stored, "words"), Ok(3));
+        assert!(matches!(field::<u32>(&stored, "absent"), Err(FormError::Unreadable(_))));
+        assert!(matches!(field::<u32>(&stored, "title"), Err(FormError::Unreadable(_))));
+        assert_eq!(field::<u32>(&[], "words"), Err(FormError::Empty));
+        assert_eq!(field::<u32>(&[2, 0x80], "words"), Err(FormError::OtherVersion(2)));
+        let mut trailing = stored.clone();
+        trailing.push(0xc0);
+        assert_eq!(field::<u32>(&trailing, "words"), Err(FormError::NotCanonical));
+        let dup = [&[FORM_V1, 0x82, 0xa5][..], b"words", &[0x01, 0xa5], b"words", &[0x02]].concat();
+        assert!(matches!(field::<u32>(&dup, "words"), Err(FormError::Unreadable(_))));
     }
 }

@@ -91,12 +91,10 @@ pub struct VersionRow {
     pub archived: bool,
 }
 
-/// The key of one version of a file: the file's stored id, then `/v/` and the number as 8 bytes, big-endian.
+/// The key of one version of a file: the file's stored id, then `/v/` and the number as 8 bytes, big-endian. The rule
+/// is the contract's, for every pack that keeps files: the core finds the version a person's face shows by it.
 pub fn version_key(file: Id, number: u64) -> RowKey {
-    RowKey::new(
-        kinds::VERSION,
-        [file.to_stored().as_slice(), b"/v/", &number.to_be_bytes()].concat(),
-    )
+    core_pack_api::file_version_key(kinds::VERSION, file, number)
 }
 
 /// One unit of a version, as `artifacts.kind.units` answers it (the answer is a `Vec` of these, in the order of the
