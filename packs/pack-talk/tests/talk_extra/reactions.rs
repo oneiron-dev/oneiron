@@ -1,6 +1,7 @@
 //! A mark on a message of a room: whoever may post there puts it and takes it back, every read of the room gives it
 //! with who put it, and it is claims of Memory's about that message, judged by the one rule of the chain.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::core_body::part_a::scope::History;

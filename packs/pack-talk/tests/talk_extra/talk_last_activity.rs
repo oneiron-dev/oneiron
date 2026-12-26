@@ -1,5 +1,6 @@
 //! `talk.read.last_activity`: for each room asked, in that order, the moment of the newest turn the caller is shown.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use laboratory::*;

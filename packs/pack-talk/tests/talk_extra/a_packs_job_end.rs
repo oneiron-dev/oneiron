@@ -1,6 +1,7 @@
 //! A pack tells a room that a job of its own is over (`talk.turn.job_end`). It is in no room and is shown no roster: the
 //! core says of the one person the end is for whether it is in the room, and an end for another, or for two, is refused.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_pack_api::ActInput;

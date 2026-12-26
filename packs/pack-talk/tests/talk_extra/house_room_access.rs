@@ -1,6 +1,7 @@
 //! Who reads a room at the root of the house: a Grant that reaches the whole world opens no room its holder is not in,
 //! and a room shows itself only at a place its turns are seen from.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::core_body::part_a::project::READ_SEATS;

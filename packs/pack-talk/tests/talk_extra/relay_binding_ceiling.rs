@@ -1,6 +1,7 @@
 //! The Owner sets on a binding the highest stored band his phone may show: none named, or a binding of before there was
 //! one, is Sensitive.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_pack_api::rows::readers::Readers;

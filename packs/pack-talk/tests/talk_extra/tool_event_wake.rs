@@ -1,6 +1,7 @@
 //! A signal the pack `tools` writes by its own job for one lead of one room (`tools.event_wake`) makes that lead's wake
 //! due on an enrolled place, after everything else that is due, and is spent by one take.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_pack_api::rows::memory::entity_id;

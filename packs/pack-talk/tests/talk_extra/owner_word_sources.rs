@@ -1,6 +1,7 @@
 //! A page of a room says beside its turns which of them are the Owner's own words to the reader (`word_sources`): those
 //! he wrote himself, neither carried in from elsewhere nor told by a job. Callers of before it read the same page.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::core_body::part_a::scope::History;

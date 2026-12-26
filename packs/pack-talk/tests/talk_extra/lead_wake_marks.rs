@@ -1,6 +1,7 @@
 //! Each lead of a room has a wake mark of its own: what one lead takes or reads past is still due for the other, and a
 //! room-wide mark of an earlier build is where every lead starts.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use laboratory::*;

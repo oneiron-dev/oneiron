@@ -1,6 +1,7 @@
 //! A world whose wakes the Owner has placed (`talk.wake.placement`) is woken by one carrier through the guarded read and
 //! take: one claim wins and holds the place's slot until it is finished, within the Owner's gap and starts an hour.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::types::CallAnswer;

@@ -10,6 +10,7 @@
 //!   more refused, removing Notes does not end the seat) and the guard holds on an older vault
 //!   before the Owner accepts the upgraded declaration.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::types::CallAnswer;

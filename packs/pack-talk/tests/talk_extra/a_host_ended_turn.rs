@@ -1,6 +1,7 @@
 //! A post may say that the words it ends its turn with are the host's own. Every read that gives a turn's mark then gives
 //! `HostEnded` on its row; the words stand as they came, and the mark gives nobody anything and takes nothing from them.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use laboratory::*;

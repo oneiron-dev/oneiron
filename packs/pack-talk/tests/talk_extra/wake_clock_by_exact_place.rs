@@ -1,6 +1,7 @@
 //! Each entry of `talk.wake.clock` is the clock of ONE exact place. Three companies live in one world, one at the whole of
 //! it and two at projects of their own: each is woken, through the guarded read and take, by its own entry alone.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::core_body::part_a::memory::DELETE;

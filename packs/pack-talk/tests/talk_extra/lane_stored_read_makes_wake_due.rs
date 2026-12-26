@@ -1,6 +1,7 @@
 //! A watch rule of the Owner's Setting `talk.watch.rules` makes a lead's wake due by the samples its one reader makes of
 //! a note's count (`talk.watch.sample`): once for each episode or civil slot, and never by a bare call.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::types::CallAnswer;

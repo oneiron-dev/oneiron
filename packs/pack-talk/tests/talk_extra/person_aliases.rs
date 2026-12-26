@@ -2,6 +2,7 @@
 //! aliases follow rename and removal cleanly, and no post by id or read is shown any People row
 //! it was not shown before.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::call::Measurement;

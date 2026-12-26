@@ -1,6 +1,7 @@
 //! `talk.read.turn_models` names the model that made each turn: what the Gate recorded when the post was made in a try
 //! that asked a model, and none for a person's post.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::core_body::part_a::scope::History;
