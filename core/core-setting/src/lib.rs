@@ -62,10 +62,15 @@ pub use change::{
     Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, check_change, classify_change, classify_default,
     classify_default_change, classify_move, record_change, relation, value_change,
 };
-pub use compare::{Direction, direction, direction_under, meet, meet_of, no_wider, no_wider_of, value_fits};
+pub use compare::{
+    Direction, ValueBoundRules, direction, direction_under, meet, meet_of, no_wider, no_wider_of,
+    value_fits,
+};
+/// A supplied rule as used for comparison, from [`KeyTable::supplied`].
+pub use core_decls::setting::SuppliedRule as SuppliedOrder;
 pub use core_decls::setting::{
     AbsentEnd, AcrossKeys, Carrier, ChangeHook, ChangeSigner, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys,
-    SetBy, SuppliedRule, Sync, VALUE_DEPTH_LIMIT, Value, ValueType, WorkBound,
+    SetBy, SuppliedRule, Sync, VALUE_DEPTH_LIMIT, Value, ValueBound, ValueType, WorkBound,
 };
 pub use fit::{FitRow, fit_row_key, fitted_value, record_fit};
 pub use key::{KeyDeclRules, KeyTable};
@@ -77,7 +82,10 @@ pub use pack_default::{
     Acceptor, POWER_ACCEPT_DEFAULT_NORMAL, POWER_ACCEPT_DEFAULT_RISKY, ProposedDefault, accept_proposed, may_accept_default, power_to_accept_default,
     propose_default, proposed_row_key,
 };
-pub use read::{Crossing, InForce, ReadAt, Source, crossing, mark_in_force, relaxed_risky, value_in_force};
+pub use read::{
+    Crossing, InForce, ReadAt, Source, crossing, crossing_under, mark_in_force, relaxed_risky,
+    value_in_force,
+};
 pub use row::{
     AcceptedKeys, ActAt, DefaultRead, DefaultRow, RowLeaves, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
     accepted_key_row_key, accepted_row_key, check_pack_install, clear, clear_as, default_row_key, end_values_at_row, first_commit, keys_new_in_build, read_default,

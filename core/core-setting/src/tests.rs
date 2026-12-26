@@ -1004,6 +1004,119 @@ fn sg14_an_advisory_key_reports_a_crossing_and_refuses_nothing() {
     assert_eq!(crossing(cap, &Value::Int(10), &Value::Int(10)), None);
 }
 
+#[test]
+fn setting_place_circle_preserves_existing_bytes_and_meets_strictest() {
+    use SettingPlace::*;
+    let (a, b, general) = (id("a"), id("b"), id("general"));
+    // Postcard wrote a one-byte tag followed by each id as a length-prefixed binary.
+    let places: [(SettingPlace, &[Id]); 8] = [
+        (Vault, &[]),
+        (Project(a), &[a]),
+        (Person(a), &[a]),
+        (Machine(a), &[a]),
+        (Item(a), &[a]),
+        (Row(a), &[a]),
+        (PersonAtRow { row: a, person: b }, &[a, b]),
+        (Circle(a), &[a]),
+    ];
+    for (tag, (place, ids)) in places.into_iter().enumerate() {
+        let mut bytes = vec![tag as u8];
+        assert_eq!(postcard::to_allocvec(&place.kind()).unwrap(), bytes);
+        for id in ids {
+            bytes.push(33);
+            bytes.extend(id.to_stored());
+        }
+        assert_eq!(postcard::to_allocvec(&place).unwrap(), bytes);
+    }
+
+    let (store, mut w, original) = opened();
+    let act = ActAt {
+        place: &Place::whole_world(id("world")),
+        actor: id("owner"),
+        for_whom: id("owner"),
+        machine: id("m"),
+        row: None,
+    };
+    assert!(slot_fits(&act, &Circle(a)));
+    assert!(!slot_fits(&ActAt { place: &store_place(&Project(a)), ..act }, &Circle(a)));
+    let slot = slot_of_row_key(&value_row_key(&CAP, &Circle(a))).unwrap();
+    assert_eq!(slot, SlotId { key: CAP, place: Circle(a) });
+    let refused = set(&store.snapshot(), &original, &CAP, Circle(a), Value::Int(7));
+    assert_eq!(refused.unwrap_err().word, words::PLACE_NOT_ADMITTED);
+
+    let places = [PlaceKind::Vault, PlaceKind::Project, PlaceKind::Circle];
+    let with_circles = |key: &Name| original.require(key).unwrap().clone().at(&places);
+    let keys = KeyTable::build([
+        (CORE, with_circles(&CAP).risky()),
+        (CORE, with_circles(&WAIT)),
+        (CORE, with_circles(&MODEL)),
+    ])
+    .unwrap();
+    for (circle, cap, wait, mode) in [(a, 7, 50, "x"), (b, 4, 30, "y"), (general, 2, 90, "z")] {
+        set_now(&store, &mut w, &keys, &CAP, Circle(circle), Value::Int(cap));
+        set_now(&store, &mut w, &keys, &WAIT, Circle(circle), Value::Int(wait));
+        set_now(&store, &mut w, &keys, &MODEL, Circle(circle), text(mode));
+    }
+    let view = store.snapshot();
+    let at = ReadAt::vault();
+    let read = |key: &Name, area: &[Id]| {
+        at.value_in_force(&view, &keys, key, area, &[general]).unwrap()
+    };
+    let cap = read(&CAP, &[a, b]);
+    assert_eq!((cap.value, cap.source), (Value::Int(4), Source::Row(Circle(b))));
+    assert_eq!(read(&CAP, &[b, a]).value, Value::Int(4));
+    assert_eq!(read(&CAP, &[id("unset")]).value, Value::Int(2));
+    assert_eq!(read(&WAIT, &[a, b]).value, Value::Int(50));
+    let mode = read(&MODEL, &[a, b]);
+    assert_eq!((mode.source, mode.standing), (Source::Conflict, SlotStanding::Conflict));
+    assert_eq!(mode.value, text("none"));
+}
+
+#[test]
+fn value_bound_enforces_meet_one_of_no_wider_and_any() {
+    use ValueBound::*;
+    use supplied_rule::{POLICY, policy_table};
+    let keys = policy_table();
+    let policy = keys.require(&POLICY).unwrap();
+    let supplied = keys.supplied(&POLICY);
+    let mode = keys.require(&MODEL).unwrap();
+    let local = text("local");
+    let remote = text("remote");
+    let allowed = OneOf(vec![local.clone(), text("offline")]);
+    assert!(Meet.admits(mode, None, &local, &local));
+    assert!(!Meet.admits(mode, None, &local, &remote));
+    assert!(NoWiderThan(local.clone()).admits(mode, None, &remote, &local));
+    assert!(!NoWiderThan(local.clone()).admits(mode, None, &remote, &remote));
+    assert!(allowed.admits(mode, None, &local, &text("offline")));
+    assert!(!allowed.admits(mode, None, &local, &remote));
+    assert!(Any.admits(mode, None, &local, &remote));
+
+    let cap = keys.require(&CAP).unwrap();
+    proptest::proptest!(|(bound: i64, limit: i64, candidate: i64)| {
+        let current = Value::Int(bound);
+        let next = Value::Int(candidate);
+        assert_eq!(Meet.admits(cap, None, &current, &next), candidate <= bound);
+        let admits = |rule: ValueBound| rule.admits(policy, supplied, &current, &next);
+        assert_eq!(admits(Meet), candidate >= bound);
+        assert_eq!(admits(NoWiderThan(Value::Int(limit))), candidate >= limit);
+        assert!(admits(OneOf(vec![Value::Int(candidate)])));
+        assert_eq!(admits(OneOf(vec![Value::Int(limit)])), candidate == limit);
+        assert!(admits(Any));
+    });
+}
+
+#[test]
+fn crossing_respects_supplied_order_for_ordered_never_merged() {
+    use supplied_rule::{POLICY, policy_table};
+    let keys = policy_table();
+    let policy = keys.require(&POLICY).unwrap();
+    let check = |observed| {
+        crossing_under(policy, keys.supplied(&POLICY), &Value::Int(5), &Value::Int(observed))
+    };
+    assert_eq!(check(6), None);
+    assert!(check(4).is_some());
+}
+
 // --- the properties of the order (SG12, SG13, SG17) ------------------------------------------------
 
 mod order_properties {

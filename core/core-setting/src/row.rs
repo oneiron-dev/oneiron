@@ -38,12 +38,18 @@ impl InRowKey for SettingPlace {
             SettingPlace::Item(_) => 4,
             SettingPlace::Row(_) => 5,
             SettingPlace::PersonAtRow { .. } => 6,
+            SettingPlace::Circle(_) => 7,
         }
     }
     fn ids(&self) -> Vec<Id> {
         match self {
             SettingPlace::Vault => Vec::new(),
-            SettingPlace::Project(i) | SettingPlace::Person(i) | SettingPlace::Machine(i) | SettingPlace::Item(i) | SettingPlace::Row(i) => vec![*i],
+            SettingPlace::Project(i)
+            | SettingPlace::Person(i)
+            | SettingPlace::Machine(i)
+            | SettingPlace::Item(i)
+            | SettingPlace::Row(i)
+            | SettingPlace::Circle(i) => vec![*i],
             SettingPlace::PersonAtRow { row, person } => vec![*row, *person],
         }
     }
@@ -214,8 +220,8 @@ pub struct ActAt<'a> {
     pub row: Option<&'a RowPlace>,
 }
 
-/// Whether the slot a change writes is the act's own: the vault's slot (and an item's, which sits at the vault's
-/// level) at a whole world, a project's at that project, a person's for the actor or the one the act is for, a
+/// Whether the slot a change writes is the act's own: vault-level slots (vault, item and circle)
+/// at a whole world, a project's at that project, a person's for the actor or the one the act is for, a
 /// machine's on that machine; a row's slot when the act names that row and is made at the row's own place, and a
 /// person's slot at a row when that person is also the actor or the one the act is for. It does not ask who may
 /// change the key ([`crate::may_change`]) nor whether the caller reaches the row ([`slot_at_row`]).
@@ -225,7 +231,7 @@ pub fn slot_fits(act: &ActAt<'_>, slot: &SettingPlace) -> bool {
     let own = |person: &Id| *person == act.actor || *person == act.for_whom;
     let named = |row: &Id| act.row.is_some_and(|r| r.id == *row && r.place == *p);
     match slot {
-        SettingPlace::Vault | SettingPlace::Item(_) => whole,
+        SettingPlace::Vault | SettingPlace::Item(_) | SettingPlace::Circle(_) => whole,
         SettingPlace::Project(id) => p.project == Axis::One(*id),
         SettingPlace::Person(id) => own(id),
         SettingPlace::Machine(id) => *id == act.machine,
@@ -362,6 +368,7 @@ pub fn slot_of_row_key(row_key: &RowKey) -> Option<SlotId> {
             let (row, person) = id.split_at_checked(id.len() / 2)?;
             SettingPlace::PersonAtRow { row: Id::from_stored(row)?, person: Id::from_stored(person)? }
         }
+        (7, false) => SettingPlace::Circle(Id::from_stored(id)?),
         _ => return None,
     };
     Some(SlotId { key, place })

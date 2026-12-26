@@ -1083,6 +1083,10 @@ fn encode_setting_place(fp: &mut Fingerprinter, place: core_setting::SettingPlac
             fp.part(&row.to_stored());
             fp.part(&person.to_stored());
         }
+        core_setting::SettingPlace::Circle(id) => {
+            fp.part(&[7]);
+            fp.part(&id.to_stored());
+        }
     }
 }
 

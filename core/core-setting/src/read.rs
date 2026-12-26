@@ -14,14 +14,14 @@ use crate::key::KeyTable;
 use crate::mark::{MarkRow, RelaxedRisky, mark_row_key, relaxation};
 use crate::row::{DefaultRead, RowPlace, SettingPlace, SlotRead, read_default, read_slot};
 use crate::slot::SlotStanding;
-use crate::Value;
+use crate::{SuppliedOrder, Value};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Axis;
 use core_scope::ParentChain;
 use core_rows::store::View;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a value is read: the chain of the project's parents (handed in by the Gate, made from
 /// Project's links), the person and the machine the act is for, and the item of a family of keys (a line) it is about.
@@ -60,8 +60,8 @@ pub struct InForce {
     pub standing: SlotStanding,
 }
 
-/// One rank on the walk, narrowest first. Several places share a rank only for projects at the
-/// same distance (a project with two parents).
+/// One rank on the walk, narrowest first. Projects at one distance share a rank, as do
+/// circles of the same scope.
 type Rank = u32;
 
 // TRIAL[setting-3]: the design gives no order between an item, a machine, a person and a project; built narrowest first: item, machine, person, projects by distance, vault.
@@ -110,26 +110,66 @@ fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
 ///   default; a lost or unreadable default reads as the strictest; a row that cannot be read
 ///   counts as the strictest value (SG-2), never as "no limit".
 pub fn value_in_force(view: &dyn View, keys: &KeyTable, key: &Name, at: &ReadAt) -> Result<InForce, Refusal> {
-    let decl = keys.require(key)?;
-    let mark = read_mark(view, decl);
-    let slot = |place: &SettingPlace| read_slot(view, decl, place);
-    Ok(walk(decl, mark, at, slot, read_default(view, decl)))
+    at.value_in_force(view, keys, key, &[], &[])
+}
+
+impl ReadAt {
+    /// The same walk with the reader's applicable circles. The caller supplies memberships
+    /// for this area and general memberships separately. Only the first scope with a row
+    /// participates, after project slots and before the vault. Within it bounds meet and
+    /// disagreeing unordered preferences stay a conflict.
+    pub fn value_in_force(
+        &self,
+        view: &dyn View,
+        keys: &KeyTable,
+        key: &Name,
+        area_circles: &[Id],
+        general_circles: &[Id],
+    ) -> Result<InForce, Refusal> {
+        let decl = keys.require(key)?;
+        let mark = read_mark(view, decl);
+        let slot = |place: &SettingPlace| read_slot(view, decl, place);
+        let scopes = [area_circles, general_circles];
+        Ok(walk(decl, mark, self, &scopes, slot, read_default(view, decl)))
+    }
 }
 
 fn walk(
     decl: &KeyDecl,
     mark: SetBy,
     at: &ReadAt,
+    circle_scopes: &[&[Id]],
     slot: impl Fn(&SettingPlace) -> (SlotRead, SlotStanding),
     default: DefaultRead,
 ) -> InForce {
-    let below: Vec<(Rank, SettingPlace, SlotRead, SlotStanding)> = places_along(decl, at)
+    let mut below: Vec<(Rank, SettingPlace, SlotRead, SlotStanding)> = places_along(decl, at)
         .into_iter()
         .map(|(rank, place)| {
             let (read, standing) = slot(&place);
             (rank, place, read, standing)
         })
         .collect();
+    // A nearer preference already decides. Risky bounds still meet along the entire walk.
+    if circle_scopes.iter().any(|ids| !ids.is_empty())
+        && decl.admits(PlaceKind::Circle)
+        && ((mark == SetBy::Risky && decl.values_meet())
+            || below.iter().all(|r| r.2 == SlotRead::NoRow))
+    {
+        let before = below.len();
+        for scope in circle_scopes {
+            // Stable evidence even when memberships arrive in another order or overlap.
+            for id in scope.iter().copied().collect::<BTreeSet<_>>() {
+                let place = SettingPlace::Circle(id);
+                let (read, standing) = slot(&place);
+                if read != SlotRead::NoRow {
+                    below.push((Rank::MAX, place, read, standing));
+                }
+            }
+            if below.len() != before {
+                break;
+            }
+        }
+    }
     let vault = if decl.admits(PlaceKind::Vault) {
         slot(&SettingPlace::Vault)
     } else {
@@ -201,8 +241,19 @@ pub(crate) fn resolve(
     }
     // The rows of the deciding rank take part: the read's standing is the worst of them.
     let standing = rows.iter().fold(SlotStanding::Empty, |w, r| w.worse(r.2));
-    // Two parents at one distance that disagree are a conflict, read as a conflict in a slot
-    // with no common value is: the key's strictest is in force (`slot.rs`, `agreed`).
+    // Ordinary bounds meet only among the circles of the deciding scope, not with the
+    // vault or default. A composite meet names the first contributor if none gives it alone.
+    if matches!(place, SettingPlace::Circle(_)) && decl.values_meet() {
+        let values = rows.iter().filter_map(|(_, read, _)| as_value(read));
+        let value = meet_many(decl, values, &decl.strictest).unwrap_or_else(strictest);
+        let decider = rows.iter().find(|(_, read, _)| {
+            matches!(read, SlotRead::Value(v) if crate::direction_under(decl, None, v, &value)
+                == crate::Direction::Same)
+        });
+        let source = Source::Row(decider.map_or(place, |row| row.0));
+        return InForce { value, source, standing };
+    }
+    // Disagreeing parents, or circles with unordered preferences, stay a conflict.
     if rows.iter().any(|(_, other, _)| *other != read) {
         return InForce { value: strictest(), source: Source::Conflict, standing: SlotStanding::Conflict };
     }
@@ -285,13 +336,26 @@ pub struct Crossing {
     pub refuses: bool,
 }
 
-/// Whether `observed` crosses the value in force `bound` of a key, by the key's rule: `None` when it stays within it.
-/// Pure: the Gate reports an advisory crossing and goes on, and refuses only where `refuses` is true.
+/// A crossing for a key with a built-in order. For a key with a supplied order use
+/// [`crossing_under`] with [`KeyTable::supplied`].
 pub fn crossing(decl: &KeyDecl, bound: &Value, observed: &Value) -> Option<Crossing> {
-    crate::compare::direction_under(decl, None, bound, observed).is_loose().then(|| Crossing {
-        key: decl.name.clone(),
-        bound: bound.clone(),
-        observed: observed.clone(),
-        refuses: decl.refuses_work.as_ref().is_some_and(|r| r.carrier.is_some()),
-    })
+    crossing_under(decl, None, bound, observed)
+}
+
+/// Whether `observed` crosses `bound` by the key's own order. The Gate reports an advisory
+/// crossing and goes on, and refuses only where `refuses` is true.
+pub fn crossing_under(
+    decl: &KeyDecl,
+    supplied: Option<&SuppliedOrder>,
+    bound: &Value,
+    observed: &Value,
+) -> Option<Crossing> {
+    crate::compare::direction_under(decl, supplied, bound, observed)
+        .is_loose()
+        .then(|| Crossing {
+            key: decl.name.clone(),
+            bound: bound.clone(),
+            observed: observed.clone(),
+            refuses: decl.refuses_work.as_ref().is_some_and(|r| r.carrier.is_some()),
+        })
 }

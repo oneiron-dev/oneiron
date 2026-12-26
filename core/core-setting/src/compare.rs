@@ -3,7 +3,7 @@
 //! change. Every meet here is lawful: the same in either order, `meet(a, a) = a`, and the same
 //! however three values are grouped, because the read and the fold combine rows in no fixed order.
 
-use crate::Value;
+use crate::{SuppliedOrder, Value, ValueBound};
 use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, SuppliedRule, ValueType};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -146,6 +146,35 @@ pub(crate) fn no_wider_under(decl: &KeyDecl, supplied: Option<&SuppliedRule>, a:
     match (decl.rule, supplied) {
         (CompareRule::OrderedNeverMerged, Some(s)) if *a != Value::Absent && *b != Value::Absent => (s.no_wider)(a, b),
         _ => no_wider_of(decl, a, b),
+    }
+}
+
+/// The value check on a scoped delegation. The key's type and place checks still apply.
+pub trait ValueBoundRules {
+    /// Judge a candidate with the same order as a change of this key ([`crate::KeyTable::supplied`]).
+    fn admits(
+        &self,
+        decl: &KeyDecl,
+        supplied: Option<&SuppliedOrder>,
+        bound_in_force: &Value,
+        candidate: &Value,
+    ) -> bool;
+}
+
+impl ValueBoundRules for ValueBound {
+    fn admits(
+        &self,
+        decl: &KeyDecl,
+        supplied: Option<&SuppliedOrder>,
+        bound_in_force: &Value,
+        candidate: &Value,
+    ) -> bool {
+        match self {
+            Self::Meet => no_wider_under(decl, supplied, candidate, bound_in_force),
+            Self::NoWiderThan(limit) => no_wider_under(decl, supplied, candidate, limit),
+            Self::OneOf(allowed) => allowed.contains(candidate),
+            Self::Any => true,
+        }
     }
 }
 

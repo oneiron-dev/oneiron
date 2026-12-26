@@ -89,6 +89,20 @@ impl Value {
     }
 }
 
+/// The values a scoped delegation of a risky setting permits. Setting judges the bound
+/// by the key's own order; an unordered choice can be delegated by listing its modes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ValueBound {
+    /// No wider than the value already in force.
+    Meet,
+    /// No wider than this fixed limit.
+    NoWiderThan(Value),
+    /// Exactly one of these values, regardless of order.
+    OneOf(Vec<Value>),
+    /// The project or circle chooses freely.
+    Any,
+}
+
 /// The type of a key's value: one variant of [`Value`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ValueType {
@@ -135,6 +149,8 @@ pub enum PlaceKind {
     /// One person at one such row: that person's own value there (an agent's posture in one room), narrower than the
     /// row's value. Added last.
     PersonAtRow,
+    /// One trust circle. Keep last to preserve the tags of all older places.
+    Circle,
 }
 
 /// The key's own rule for comparing two values: which of two is stricter. A closed list
@@ -555,6 +571,8 @@ pub enum SettingPlace {
     Row(Id),
     /// One person's own value at one such row. Added last.
     PersonAtRow { row: Id, person: Id },
+    /// One trust circle, stored at vault level. Added last, as in [`PlaceKind`].
+    Circle(Id),
 }
 
 impl SettingPlace {
@@ -567,6 +585,7 @@ impl SettingPlace {
             SettingPlace::Item(_) => PlaceKind::Item,
             SettingPlace::Row(_) => PlaceKind::Row,
             SettingPlace::PersonAtRow { .. } => PlaceKind::PersonAtRow,
+            SettingPlace::Circle(_) => PlaceKind::Circle,
         }
     }
     // CHOICE[T5]: the vault's row, a person's, a machine's, an item's and a value at a pack's row sit at `Location::Vault`, the one vault-level place; a project's inside a world.
