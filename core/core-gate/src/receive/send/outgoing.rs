@@ -1,7 +1,10 @@
 //! A hand-over can span many turns. Fix its keys and their order at one commit;
 //! judge and encode only the next slice. Never continue an obsolete admission.
 
-use super::{Pass, changes_after, filtered_counted, in_sending_order, mark_with_kinds, peer_wants};
+use super::{
+    Pass, changes_after, filtered_counted, in_sending_order, mark_with_kinds, peer_wants,
+    unit_is_owed,
+};
 use crate::Gate;
 use crate::kinds::model_numbers;
 use crate::types::Times;
@@ -10,8 +13,8 @@ use core_base::register::Refusal;
 use core_machine::MachineId;
 use core_pack::TABLE_CATALOGUE;
 use core_replica::Unit;
-use core_replica::behind::{self, PeerWants, StoredBehind};
-use core_rows::store::{RowKey, View};
+use core_replica::behind::{self, PeerWants, RowJudge, StoredBehind};
+use core_rows::store::{Row, RowKey, View};
 use core_store::Snapshot;
 use core_vault::log::TABLE_ACT;
 use std::vec::IntoIter;
@@ -42,30 +45,86 @@ fn admission(gate: &Gate, snapshot: &Snapshot, peer: &PeerWants) -> (Id, bool) {
     (mark, allowed)
 }
 
+enum KeyProbe {
+    Owed,
+    NotOwedKeep,
+    NotSent,
+}
+
 impl Gate {
     // Only the first admitted unit is needed as evidence. Use the ordinary
     // per-key judgement, including the Gate's final filters, without encoding.
-    fn owes_key(&self, snapshot: &Snapshot, peer: &PeerWants, key: &RowKey) -> bool {
-        let units = behind::units_at_keys(
-            snapshot,
-            &self.folded.machine,
-            peer,
-            Some(&TABLE_CATALOGUE),
-            std::slice::from_ref(key),
-        );
-        !filtered_counted(self, snapshot, units, None).0.is_empty()
+    fn owes_key(&self, snapshot: &Snapshot, judge: &RowJudge<'_>, key: &RowKey) -> KeyProbe {
+        match judge.unit_at_key(snapshot, key) {
+            None => KeyProbe::NotSent,
+            Some(unit) => {
+                if unit_is_owed(self, snapshot, unit) {
+                    KeyProbe::Owed
+                } else {
+                    KeyProbe::NotOwedKeep
+                }
+            }
+        }
     }
 
-    fn owes_full_pass(&self, snapshot: &Snapshot, peer: &PeerWants) -> bool {
+    fn owes_row(&self, snapshot: &Snapshot, judge: &RowJudge<'_>, key: &RowKey, row: &Row) -> bool {
+        judge
+            .unit_for_row(snapshot, key, row)
+            .is_some_and(|u| unit_is_owed(self, snapshot, u))
+    }
+
+    /// Probes `keys` for the first owed unit while dropping leading keys already proved to emit
+    /// no unit, so later slices do not re-fetch and re-judge them.
+    fn probe_keys(
+        &self,
+        snapshot: &Snapshot,
+        judge: &RowJudge<'_>,
+        keys: &mut Vec<RowKey>,
+    ) -> bool {
+        let mut write = 0;
+        for read in 0..keys.len() {
+            match self.owes_key(snapshot, judge, &keys[read]) {
+                KeyProbe::Owed => {
+                    if write != read {
+                        keys.swap(write, read);
+                    }
+                    write += 1;
+                    let tail_start = read + 1;
+                    if write < tail_start {
+                        keys.drain(write..tail_start);
+                    }
+                    return true;
+                }
+                KeyProbe::NotOwedKeep => {
+                    if write != read {
+                        keys.swap(write, read);
+                    }
+                    write += 1;
+                }
+                KeyProbe::NotSent => {}
+            }
+            if snapshot.fault().is_some() {
+                return false;
+            }
+        }
+        keys.truncate(write);
+        false
+    }
+
+    fn owes_full_pass(&self, snapshot: &Snapshot, judge: &RowJudge<'_>) -> bool {
         // A rooted vault has a travelling act. Seek just one even if most
         // rows before the log are local. Otherwise stop at the first unit.
         let first = snapshot.scan_range(&TABLE_ACT, &[], None, 1);
-        first
-            .into_iter()
-            .any(|(key, _)| self.owes_key(snapshot, peer, &RowKey::new(TABLE_ACT, key)))
-            || snapshot
-                .rows_kept()
-                .any(|(key, _)| self.owes_key(snapshot, peer, &key))
+        if first.iter().any(|(key, row)| {
+            self.owes_row(snapshot, judge, &RowKey::new(TABLE_ACT, key.clone()), row)
+        }) {
+            return true;
+        }
+        let checked_act = first.first().map(|(key, _)| key.as_slice());
+        snapshot.rows_kept().any(|(key, row)| {
+            (key.table != TABLE_ACT || Some(key.key.as_slice()) != checked_act)
+                && self.owes_row(snapshot, judge, &key, &row)
+        })
     }
 
     /// True when the next pass for `machine` is over the changes since `base` alone and the
@@ -122,6 +181,7 @@ impl Gate {
             return Err(refusal);
         }
         let start = start.filter(|_| admitted);
+        let mut judge: Option<RowJudge<'_>> = None;
         let (keys, pass) = match plan_after {
             Ok(after) => {
                 let unread = self.store.unread_so_far();
@@ -134,7 +194,7 @@ impl Gate {
                 if let Some(refusal) = self.store.unread_since(unread) {
                     return Err(refusal);
                 }
-                let (keys, looked) = behind::keys_for_rows(
+                let (mut keys, looked) = behind::keys_for_rows(
                     &snapshot,
                     &self.folded.machine,
                     &peer,
@@ -142,8 +202,19 @@ impl Gate {
                     &changed,
                 );
                 let unread_owes = self.store.unread_so_far();
-                let owes_any =
-                    start.is_some() && keys.iter().any(|k| self.owes_key(&snapshot, &peer, k));
+                let owes_any = if start.is_some() {
+                    let judge = judge.get_or_insert_with(|| {
+                        RowJudge::new(
+                            &snapshot,
+                            &self.folded.machine,
+                            &peer,
+                            Some(const { &TABLE_CATALOGUE }),
+                        )
+                    });
+                    self.probe_keys(&snapshot, judge, &mut keys)
+                } else {
+                    false
+                };
                 if let Some(refusal) = snapshot
                     .fault()
                     .or_else(|| self.store.unread_since(unread_owes))
@@ -157,7 +228,19 @@ impl Gate {
             }
             Err(why) => {
                 let unread_owes = self.store.unread_so_far();
-                let owes_any = start.is_some() && self.owes_full_pass(&snapshot, &peer);
+                let owes_any = if start.is_some() {
+                    let judge = judge.get_or_insert_with(|| {
+                        RowJudge::new(
+                            &snapshot,
+                            &self.folded.machine,
+                            &peer,
+                            Some(const { &TABLE_CATALOGUE }),
+                        )
+                    });
+                    self.owes_full_pass(&snapshot, judge)
+                } else {
+                    false
+                };
                 if let Some(refusal) = snapshot
                     .fault()
                     .or_else(|| self.store.unread_since(unread_owes))
@@ -199,13 +282,21 @@ impl Gate {
                 rest.push(key);
             }
         }
-        let acts = behind::units_at_keys(
-            &snapshot,
-            &self.folded.machine,
-            &peer,
-            Some(&TABLE_CATALOGUE),
-            &acts,
-        );
+        let acts = if acts.is_empty() {
+            Vec::new()
+        } else {
+            let judge = judge.get_or_insert_with(|| {
+                RowJudge::new(
+                    &snapshot,
+                    &self.folded.machine,
+                    &peer,
+                    Some(const { &TABLE_CATALOGUE }),
+                )
+            });
+            acts.iter()
+                .filter_map(|key| judge.unit_at_key(&snapshot, key))
+                .collect()
+        };
         if let Some(refusal) = snapshot.fault() {
             return Err(refusal);
         }
@@ -326,8 +417,13 @@ impl Outgoing {
 #[cfg(test)]
 mod tests {
     use crate::Gate;
-    use crate::receive::tests::{pair_on_disk, put_memo, put_note, t, write};
+    use crate::receive::tests::{
+        fixture, id, me, pair_on_disk, put_memo, put_note, t, world, write,
+    };
+    use core_base::register::Name;
+    use core_grant::Reach;
     use core_rows::scope::Moment;
+    use core_rows::store::{Batch, Change, Draft, RowKey, Stamp};
     use std::collections::BTreeSet;
     use std::path::Path;
 
@@ -553,5 +649,96 @@ mod tests {
             !a.owes_at_most(peer, t(70), base, 100),
             "owes_at_most must never answer true from a cut feed (limit 100)"
         );
+    }
+
+    #[test]
+    fn outgoing_with_start_probe_matches_full_output_and_skips_unadmitted_changes() {
+        let mut f = fixture(true, Reach::Vault);
+        let peer = me(&f.b);
+        let cut0 = f.a.outgoing(peer, t(40), None, None).unwrap();
+        let base = Some((cut0.commit(), cut0.wants()));
+
+        let local_table = crate::kinds::TABLE_RECEIPT_LINE_HERE;
+        let local_kind = crate::kinds::KIND_RECEIPT_LINE_HERE;
+        let note_table = Name::new("notes.note");
+        let who = f.o.first.0;
+        let apply_row =
+            |gate: &mut Gate, table: Name, kind: Name, key: &str, text: &str, at: u64| {
+                let k = RowKey::new(table, key.as_bytes().to_vec());
+                let batch = Batch::new().put(Draft::of(k, kind, world("w1"), &text.to_string()));
+                let stamp = Stamp {
+                    who,
+                    when: Moment(at),
+                    basis: id("probe"),
+                    machine: gate.machine,
+                };
+                gate.writer
+                    .handle
+                    .apply(Change::from_batch(batch, &stamp))
+                    .expect("apply row");
+            };
+
+        // Only local-only changes: start must not fire and probed keys are dropped.
+        for i in 0..4u64 {
+            apply_row(
+                &mut f.a,
+                local_table.clone(),
+                local_kind.clone(),
+                &format!("l{i}"),
+                "local",
+                50 + i,
+            );
+        }
+        let mut started = false;
+        let mut cut =
+            f.a.outgoing_with_start(peer, t(60), base, None, Some(|_| started = true))
+                .unwrap();
+        assert!(!started, "start must not fire when no changed key is owed");
+        assert!(
+            cut.finished(),
+            "leading non-travelling keys are pruned during probe"
+        );
+        assert_eq!(cut.next_part(&f.a, t(60), 16), Some(Vec::new()));
+
+        // Mixed leading local-only keys + travelling note: start fires and units match outgoing().
+        apply_row(
+            &mut f.a,
+            note_table.clone(),
+            note_table,
+            "m1",
+            "admitted",
+            65,
+        );
+        let mut started_mixed = false;
+        let mut with_start =
+            f.a.outgoing_with_start(peer, t(70), base, None, Some(|_| started_mixed = true))
+                .unwrap();
+        assert!(started_mixed, "start must fire when a changed key is owed");
+        let mut plain = f.a.outgoing(peer, t(70), base, None).unwrap();
+        assert_eq!(with_start.pass(), plain.pass());
+
+        let drain = |c: &mut super::Outgoing| {
+            let mut out = Vec::new();
+            while !c.finished() {
+                out.extend(c.next_part(&f.a, t(70), 2).unwrap());
+            }
+            out
+        };
+        let got_start = drain(&mut with_start);
+        let got_plain = drain(&mut plain);
+        assert!(!got_start.is_empty());
+        assert_eq!(
+            got_start, got_plain,
+            "probed cut emits the exact same units as plain outgoing"
+        );
+
+        // Full pass with start fires and matches plain outgoing.
+        let mut started_full = false;
+        let mut full_start =
+            f.a.outgoing_with_start(peer, t(70), None, None, Some(|_| started_full = true))
+                .unwrap();
+        assert!(started_full, "start must fire on non-empty full pass");
+        let mut full_plain = f.a.outgoing(peer, t(70), None, None).unwrap();
+        assert_eq!(drain(&mut full_start), drain(&mut full_plain));
     }
 }

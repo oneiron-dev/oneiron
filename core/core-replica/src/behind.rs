@@ -126,48 +126,65 @@ pub fn is_content(table: &Name) -> bool {
 
 /// What the sender knows of one peer's wishes: the Gate's [`PeerWants`] joined with the peer's own
 /// word ([`crate::Follows`], third pass). A value the Gate hands wins over the row; the sets join.
-struct Wants {
-    follows: BTreeSet<Id>,
+/// Borrows `PeerWants`'s sets and moves the single decoded `Follows` row so neither `opened` nor
+/// `predicted` is cloned per key.
+struct Wants<'a> {
+    peer_follows: &'a BTreeSet<Id>,
+    said_worlds: BTreeSet<Id>,
     since: Option<Moment>,
     /// What it opened, each entity with its parts.
     opened: BTreeSet<RowKey>,
-    predicted: BTreeSet<RowKey>,
+    predicted: &'a BTreeSet<RowKey>,
 }
 
-fn wants_of(snapshot: &dyn WholeView, peer: &PeerWants) -> Wants {
-    let said = follows_of(snapshot, peer.machine);
-    let opened = said.as_ref().map(|f| f.opened.clone()).unwrap_or_default();
-    wants_with(peer, said.as_ref(), opened)
+impl Wants<'_> {
+    fn follows_world(&self, world: &Id) -> bool {
+        self.peer_follows.contains(world) || self.said_worlds.contains(world)
+    }
+}
+
+fn wants_of<'a>(snapshot: &dyn WholeView, peer: &'a PeerWants) -> Wants<'a> {
+    let mut said = (peer.level != Level::FullCopy)
+        .then(|| follows_of(snapshot, peer.machine))
+        .flatten();
+    let opened = said
+        .as_mut()
+        .map(|f| std::mem::take(&mut f.opened))
+        .unwrap_or_default();
+    wants_with(peer, said, opened)
 }
 
 /// [`wants_of`] for the judgement of the ONE row at `key`: `opened` holds `key` when the peer opened
 /// that row or a parent entity/conversation it is a part of, and no other row. It reads the peer's own
 /// word and the key's bytes and scans no table, however many rows the peer opened. A full copy holds
 /// every row whatever it opened ([`level_holds`]): its word of what it opened is not looked at.
-fn wants_of_one_row(snapshot: &dyn WholeView, peer: &PeerWants, key: &RowKey) -> Wants {
-    let said = follows_of(snapshot, peer.machine);
-    let opened = |f: &crate::Follows| {
-        f.opened.contains(key) || parents_of_part(key).iter().any(|p| f.opened.contains(p))
-    };
-    let is_opened = peer.level != Level::FullCopy && said.as_ref().is_some_and(opened);
+fn wants_of_one_row<'a>(snapshot: &dyn WholeView, peer: &'a PeerWants, key: &RowKey) -> Wants<'a> {
+    let said = (peer.level != Level::FullCopy)
+        .then(|| follows_of(snapshot, peer.machine))
+        .flatten();
+    let is_opened = said.as_ref().is_some_and(|f| key_is_opened(&f.opened, key));
     wants_with(
         peer,
-        said.as_ref(),
+        said,
         is_opened.then(|| key.clone()).into_iter().collect(),
     )
 }
 
-fn wants_with(peer: &PeerWants, said: Option<&crate::Follows>, opened: BTreeSet<RowKey>) -> Wants {
+fn wants_with<'a>(
+    peer: &'a PeerWants,
+    said: Option<crate::Follows>,
+    opened: BTreeSet<RowKey>,
+) -> Wants<'a> {
+    let (said_worlds, said_since) = match said {
+        Some(f) => (f.worlds, f.since),
+        None => (BTreeSet::new(), None),
+    };
     Wants {
-        follows: peer
-            .follows
-            .iter()
-            .chain(said.iter().flat_map(|f| f.worlds.iter()))
-            .copied()
-            .collect(),
-        since: peer.since.or(said.and_then(|f| f.since)),
+        peer_follows: &peer.follows,
+        said_worlds,
+        since: peer.since.or(said_since),
         opened,
-        predicted: peer.predicted.clone(),
+        predicted: &peer.predicted,
     }
 }
 
@@ -219,34 +236,42 @@ fn parents_of_part(key: &RowKey) -> Vec<RowKey> {
     Vec::new()
 }
 
-fn is_opened(want: &Wants, key: &RowKey) -> bool {
-    !want.opened.is_empty()
-        && (want.opened.contains(key)
-            || parents_of_part(key).iter().any(|p| want.opened.contains(p)))
+fn key_is_opened(opened: &BTreeSet<RowKey>, key: &RowKey) -> bool {
+    !opened.is_empty()
+        && (opened.contains(key) || parents_of_part(key).iter().any(|p| opened.contains(p)))
+}
+
+fn is_opened(want: &Wants<'_>, key: &RowKey) -> bool {
+    key_is_opened(&want.opened, key)
 }
 
 /// What a level holds of one row the peer's Grant admits, by the table [`crate::RESIDENCE_LEVELS`].
 /// Every level above thin holds the base: the structure, a thin index of what exists (via
 /// `replica.thin_index`), and what it opened ("Every other machine holds the root document, a thin
 /// index and what it opened", CROSS-ARCH-0024 `#path-e-residence`); the other levels add to it.
-fn level_holds(level: Level, want: &Wants, key: &RowKey, row: &Row) -> bool {
+fn level_holds(level: Level, want: &Wants<'_>, key: &RowKey, row: &Row) -> bool {
     if level == Level::Thin {
         return false;
     }
-    if vault_wide(&row.place) {
+    if level == Level::FullCopy || vault_wide(&row.place) {
+        return true;
+    }
+    if !is_content(&key.table) {
         return true;
     }
     let in_window = want.since.is_some_and(|s| row.stamp.when >= s);
-    let base =
-        !is_content(&key.table) || is_opened(want, key) || (key.table == TABLE_ENTITY && in_window);
-    match level {
-        Level::Thin => false,
-        Level::Shallow => base,
-        Level::FollowWorlds => base || want.follows.contains(&row.place.world),
-        Level::RecentMonths => base || in_window,
-        Level::Predicted => base || want.predicted.contains(key),
-        Level::FullCopy => true,
-    }
+    let extra = match level {
+        Level::Thin | Level::FullCopy => unreachable!(),
+        Level::Shallow => key.table == TABLE_ENTITY && in_window,
+        Level::FollowWorlds => {
+            (key.table == TABLE_ENTITY && in_window) || want.follows_world(&row.place.world)
+        }
+        Level::RecentMonths => in_window,
+        Level::Predicted => {
+            (key.table == TABLE_ENTITY && in_window) || want.predicted.contains(key)
+        }
+    };
+    extra || is_opened(want, key)
 }
 
 /// True when a mark here keeps the row out: the row is in an erase, or deleted. A row written again
@@ -326,8 +351,16 @@ pub fn units_for_rows(
     catalogue_table: Option<&Name>,
     changed: &BTreeSet<RowKey>,
 ) -> (Vec<Unit>, usize) {
-    let (keys, looked) = keys_for_rows(snapshot, machines, peer, catalogue_table, changed);
-    let units = units_at_keys(snapshot, machines, peer, catalogue_table, &keys);
+    if !sends_to(snapshot, machines, peer) {
+        return (Vec::new(), 0);
+    }
+    let mut want = None;
+    let (keys, looked) = keys_for_rows_with(snapshot, peer, &mut want, catalogue_table, changed);
+    if keys.is_empty() {
+        return (Vec::new(), looked);
+    }
+    let want = want.unwrap_or_else(|| wants_of(snapshot, peer));
+    let units = units_at_keys_with(snapshot, peer, &want, catalogue_table, &keys);
     (units, looked)
 }
 
@@ -343,6 +376,17 @@ pub fn keys_for_rows(
     if !sends_to(snapshot, machines, peer) {
         return (Vec::new(), 0);
     }
+    let mut want = None;
+    keys_for_rows_with(snapshot, peer, &mut want, catalogue_table, changed)
+}
+
+fn keys_for_rows_with<'a>(
+    snapshot: &dyn WholeView,
+    peer: &'a PeerWants,
+    want: &mut Option<Wants<'a>>,
+    catalogue_table: Option<&Name>,
+    changed: &BTreeSet<RowKey>,
+) -> (Vec<RowKey>, usize) {
     let mut looked = 0;
     let mut keys: BTreeSet<RowKey> = BTreeSet::new();
     let mut lists_of_unsent: BTreeSet<RowKey> = BTreeSet::new();
@@ -379,17 +423,11 @@ pub fn keys_for_rows(
                 } else {
                     keys.extend(parts_of(snapshot, &about));
                     looked += 1;
-                    let row = units_at_keys(
-                        snapshot,
-                        machines,
-                        peer,
-                        catalogue_table,
-                        std::slice::from_ref(&about),
-                    );
-                    if !row
-                        .iter()
-                        .any(|u| matches!(u, Unit::Row(c) if c.key == about))
-                    {
+                    let w = want.get_or_insert_with(|| wants_of(snapshot, peer));
+                    let sent = snapshot.get(&about).and_then(|row| {
+                        unit_for_peer(snapshot, peer, w, catalogue_table, &about, &row)
+                    });
+                    if !matches!(sent, Some(Unit::Row(ref c)) if c.key == about) {
                         lists_of_unsent.insert(about.clone());
                     }
                     keys.insert(about);
@@ -429,6 +467,68 @@ pub fn keys_for_rows(
     (keys.into_iter().collect(), looked)
 }
 
+/// Precomputed per-peer judgement state for a snapshot: checks `sends_to` and decodes `Follows`
+/// at most once, then borrows `opened`/`predicted` across every row judged against it.
+pub struct RowJudge<'a> {
+    peer: &'a PeerWants,
+    want: Wants<'a>,
+    catalogue_table: Option<&'a Name>,
+    sends: bool,
+}
+
+impl<'a> RowJudge<'a> {
+    pub fn new(
+        snapshot: &dyn WholeView,
+        machines: &MachinePart,
+        peer: &'a PeerWants,
+        catalogue_table: Option<&'a Name>,
+    ) -> Self {
+        let sends = sends_to(snapshot, machines, peer);
+        let want = if sends {
+            wants_of(snapshot, peer)
+        } else {
+            wants_with(peer, None, BTreeSet::new())
+        };
+        Self {
+            peer,
+            want,
+            catalogue_table,
+            sends,
+        }
+    }
+
+    /// Judges one already-fetched `(key, row)` pair on `snapshot`.
+    pub fn unit_for_row(&self, snapshot: &dyn WholeView, key: &RowKey, row: &Row) -> Option<Unit> {
+        if !self.sends {
+            return None;
+        }
+        unit_for_peer(
+            snapshot,
+            self.peer,
+            &self.want,
+            self.catalogue_table,
+            key,
+            row,
+        )
+    }
+
+    /// Judges the row at `key` on `snapshot`.
+    pub fn unit_at_key(&self, snapshot: &dyn WholeView, key: &RowKey) -> Option<Unit> {
+        if !self.sends {
+            return None;
+        }
+        let row = snapshot.get(key)?;
+        unit_for_peer(
+            snapshot,
+            self.peer,
+            &self.want,
+            self.catalogue_table,
+            key,
+            &row,
+        )
+    }
+}
+
 /// One slice in the caller's order. The keys are candidates only: use the same
 /// admission and row judgement as the full pass, on its original snapshot.
 pub fn units_at_keys(
@@ -438,14 +538,24 @@ pub fn units_at_keys(
     catalogue_table: Option<&Name>,
     keys: &[RowKey],
 ) -> Vec<Unit> {
-    if !sends_to(snapshot, machines, peer) {
+    if !sends_to(snapshot, machines, peer) || keys.is_empty() {
         return Vec::new();
     }
+    let want = wants_of(snapshot, peer);
+    units_at_keys_with(snapshot, peer, &want, catalogue_table, keys)
+}
+
+fn units_at_keys_with(
+    snapshot: &dyn WholeView,
+    peer: &PeerWants,
+    want: &Wants<'_>,
+    catalogue_table: Option<&Name>,
+    keys: &[RowKey],
+) -> Vec<Unit> {
     keys.iter()
         .filter_map(|key| {
             let row = snapshot.get(key)?;
-            let want = wants_of_one_row(snapshot, peer, key);
-            unit_for_peer(snapshot, peer, &want, catalogue_table, key, &row)
+            unit_for_peer(snapshot, peer, want, catalogue_table, key, &row)
         })
         .collect()
 }
@@ -650,7 +760,7 @@ fn row_companions(
 fn unit_for_peer(
     snapshot: &dyn WholeView,
     peer: &PeerWants,
-    want: &Wants,
+    want: &Wants<'_>,
     catalogue_table: Option<&Name>,
     key: &RowKey,
     row: &Row,
@@ -1011,8 +1121,24 @@ pub fn fresh_state_for(
     peer: &PeerWants,
     catalogue_table: Option<&Name>,
 ) -> Result<Vec<Unit>, Refusal> {
+    fresh_state_for_counted(snapshot, this, machines, peer, catalogue_table).map(|(units, _)| units)
+}
+
+/// [`fresh_state_for`], with the number of rows it passed over.
+pub fn fresh_state_for_counted(
+    snapshot: &dyn WholeView,
+    this: MachineId,
+    machines: &MachinePart,
+    peer: &PeerWants,
+    catalogue_table: Option<&Name>,
+) -> Result<(Vec<Unit>, usize), Refusal> {
     may_send_fresh(snapshot, this, machines)?;
-    Ok(units_for_peer(snapshot, machines, peer, catalogue_table))
+    Ok(units_for_peer_counted(
+        snapshot,
+        machines,
+        peer,
+        catalogue_table,
+    ))
 }
 
 /// Admission for a fresh state, also checked between slices of a hand-over.
@@ -2950,4 +3076,255 @@ pub fn eviction(view: &dyn View, keys: &[RowKey]) -> Batch {
         removal.remove_including_versions(key);
     }
     removal.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::holding::{Carriage, Follows, say_follows};
+    use crate::tests::{Copy, NOTE, PAGE, TAG, Vault, id, mid, note_key, page_kind, world};
+    use crate::tests_third_pass::{entity_at, memory_kind, write_as};
+    use crate::unit::encode;
+    use core_memory::shapes::KIND_EDGE;
+    use core_memory::{DocumentChange, NewEdge, edit_document, entity_key, put_edge, put_entity};
+    use core_rows::memory::{EntityBody, EntityId, Source};
+    use std::cell::Cell;
+
+    struct CountingFollowsReads<'a, V: WholeView> {
+        inner: &'a V,
+        follows_reads: Cell<usize>,
+    }
+
+    impl<V: WholeView> View for CountingFollowsReads<'_, V> {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            if key.table == crate::TABLE_FOLLOWS {
+                self.follows_reads.set(self.follows_reads.get() + 1);
+            }
+            self.inner.get(key)
+        }
+
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.inner.scan(table, prefix)
+        }
+
+        fn seq(&self) -> u64 {
+            self.inner.seq()
+        }
+    }
+
+    impl<V: WholeView> WholeView for CountingFollowsReads<'_, V> {
+        fn raw_rows<'a>(&'a self) -> Box<dyn Iterator<Item = (RowKey, Row)> + 'a> {
+            self.inner.raw_rows()
+        }
+
+        fn rows_kept<'a>(&'a self) -> Box<dyn Iterator<Item = (RowKey, Row)> + 'a> {
+            self.inner.rows_kept()
+        }
+
+        fn kind(&self, kind: &Name) -> Option<&KindDecl> {
+            self.inner.kind(kind)
+        }
+
+        fn written_at(&self, key: &RowKey) -> Option<u64> {
+            self.inner.written_at(key)
+        }
+    }
+
+    #[test]
+    fn units_at_keys_decodes_follows_once_and_matches_per_key_wants_output() {
+        let mut v = Vault::of(&["a", "b"]);
+        v.machines.set_home(mid("a"));
+        let mut a = Copy::new("a", true, true);
+
+        let (ann, ann_key) = entity_at(&mut a, 10, "Ann", world("w1"));
+        let (fay, fay_key) = entity_at(&mut a, 11, "Fay", world("w1"));
+        let (cy, cy_key) = entity_at(&mut a, 12, "Cy", world("w1"));
+        let (_dan, dan_key) = entity_at(&mut a, 65, "Dan", world("w1"));
+
+        for (at, from, to) in [(13, ann, fay), (14, cy, ann), (15, fay, cy)] {
+            let new = NewEdge {
+                from,
+                to,
+                relation: Name::new("knows"),
+                weight: 1.0,
+                place: world("w1"),
+                level: 0,
+                written_from: Vec::new(),
+            };
+            let batch =
+                put_edge(&a.view(), &memory_kind(KIND_EDGE), &a.cx(at), new).expect("the edge");
+            a.write(at, batch);
+        }
+
+        let page = EntityId::of(&[b"page hoist"]);
+        let page_key = entity_key(page);
+        let batch = put_entity(
+            &a.view(),
+            &page_kind(),
+            &a.cx(16),
+            page,
+            world("w1"),
+            &EntityBody::new(PAGE, "hoist page"),
+            &[],
+        )
+        .expect("the page");
+        a.write(16, batch);
+        let change = DocumentChange {
+            offset: 0,
+            remove: 0,
+            insert: "page words".into(),
+            source: Source::UserStated,
+            written_from: vec![],
+        };
+        let batch = edit_document(&a.view(), &page_kind(), &a.cx(17), page, change).expect("edit");
+        a.write(17, batch);
+
+        let mut keys: Vec<RowKey> =
+            vec![ann_key.clone(), fay_key, cy_key, dan_key, page_key.clone()];
+        for (k, _) in a.view().rows_kept() {
+            if k.table == TABLE_EDGE || k.table == TABLE_DOCUMENT {
+                keys.push(k);
+            }
+        }
+
+        for i in 0..24u64 {
+            let k = note_key(&format!("n{i}"));
+            let place = if (12..18).contains(&i) {
+                world("w2")
+            } else {
+                world("w1")
+            };
+            let at = if i >= 18 { 60 + i } else { 20 + i };
+            a.write(
+                at,
+                Batch::new().put(Draft::of(k.clone(), NOTE, place, &format!("note {i}"))),
+            );
+            keys.push(k);
+        }
+        for i in 0..2u64 {
+            let k = RowKey::new(TAG, format!("t{i}").into_bytes());
+            a.write(
+                45 + i,
+                Batch::new().put(Draft::of(k.clone(), TAG, world("w1"), &format!("tag {i}"))),
+            );
+            keys.push(k);
+        }
+        keys.push(note_key("absent-1"));
+        keys.push(note_key("absent-2"));
+        assert!(keys.len() >= 20, "slice must have at least 20 keys");
+
+        let follows = Follows {
+            machine: mid("b"),
+            worlds: BTreeSet::from([id("w2")]),
+            since: Some(Moment(55)),
+            opened: BTreeSet::from([
+                ann_key.clone(),
+                page_key.clone(),
+                note_key("n0"),
+                note_key("n1"),
+                note_key("n2"),
+                note_key("n3"),
+            ]),
+            at: Moment(85),
+        };
+        let batch =
+            say_follows(&a.view(), mid("b"), &Carriage::whole_vault(), &follows).expect("follows");
+        write_as(&mut a, mid("b"), 85, batch);
+
+        let predicted: BTreeSet<RowKey> = (4..10).map(|i| note_key(&format!("n{i}"))).collect();
+        let snapshot = a.view();
+        let spy = CountingFollowsReads {
+            inner: &snapshot,
+            follows_reads: Cell::new(0),
+        };
+
+        for level in [
+            Level::Shallow,
+            Level::FollowWorlds,
+            Level::RecentMonths,
+            Level::Predicted,
+            Level::FullCopy,
+        ] {
+            let peer = PeerWants {
+                level,
+                predicted: predicted.clone(),
+                ..v.full(mid("b"))
+            };
+
+            spy.follows_reads.set(0);
+            let got = units_at_keys(&spy, &v.machines, &peer, None, &keys);
+            let reads = spy.follows_reads.get();
+            assert!(
+                reads <= 1,
+                "Follows must be read at most once across {} keys at {:?}, got {reads}",
+                keys.len(),
+                level
+            );
+
+            let expected: Vec<Unit> = keys
+                .iter()
+                .filter_map(|key| {
+                    let row = snapshot.get(key)?;
+                    let want = wants_of_one_row(&snapshot, &peer, key);
+                    unit_for_peer(&snapshot, &peer, &want, None, key, &row)
+                })
+                .collect();
+            let got_bytes: Vec<Vec<u8>> = got.iter().map(encode).collect();
+            let expected_bytes: Vec<Vec<u8>> = expected.iter().map(encode).collect();
+            assert_eq!(
+                got_bytes, expected_bytes,
+                "units_at_keys bytes must match per-key wants_of_one_row at {:?}",
+                level
+            );
+
+            if level == Level::Predicted {
+                let sent_keys: BTreeSet<RowKey> = got
+                    .iter()
+                    .filter_map(|u| match u {
+                        Unit::Row(c) => Some(c.key.clone()),
+                        _ => None,
+                    })
+                    .collect();
+                assert!(sent_keys.contains(&ann_key), "opened entity is sent");
+                assert!(sent_keys.contains(&note_key("n0")), "opened note is sent");
+                assert!(
+                    sent_keys.contains(&note_key("n5")),
+                    "predicted note is sent"
+                );
+                assert!(
+                    !sent_keys.contains(&note_key("n10")),
+                    "unopened unpredicted note is not sent"
+                );
+            }
+        }
+
+        // Empty slice performs zero Follows reads.
+        let shallow = PeerWants {
+            level: Level::Shallow,
+            predicted,
+            ..v.full(mid("b"))
+        };
+        spy.follows_reads.set(0);
+        assert!(units_at_keys(&spy, &v.machines, &shallow, None, &[]).is_empty());
+        assert_eq!(spy.follows_reads.get(), 0);
+
+        // fresh_state_for_counted matches fresh_state_for and counts rows_kept in one pass.
+        let full = v.full(mid("b"));
+        let (counted_units, looked) =
+            fresh_state_for_counted(&snapshot, mid("a"), &v.machines, &full, None)
+                .expect("home sends fresh state");
+        let plain_units =
+            fresh_state_for(&snapshot, mid("a"), &v.machines, &full, None).expect("fresh state");
+        assert_eq!(
+            counted_units.iter().map(encode).collect::<Vec<_>>(),
+            plain_units.iter().map(encode).collect::<Vec<_>>()
+        );
+        assert_eq!(looked, snapshot.rows_kept().count());
+        assert_eq!(
+            fresh_state_for_counted(&snapshot, mid("b"), &v.machines, &full, None)
+                .unwrap_err()
+                .word,
+            words::NOT_HOME
+        );
+    }
 }

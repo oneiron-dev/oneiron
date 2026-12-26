@@ -10,7 +10,7 @@ use crate::types::Times;
 use crate::Gate;
 use core_machine::MachineId;
 use core_pack::TABLE_CATALOGUE;
-use core_replica::behind::{StoredBehind, peer_copy};
+use core_replica::behind::{PeerWants, StoredBehind, fresh_state_for_counted, peer_copy};
 use crate::tables::keys;
 use core_base::register::{Name, Refusal};
 use core_replica::versions_beside::{VersionBeside, VersionId, version_beside_key};
@@ -137,7 +137,7 @@ pub(super) fn units_since(gate: &Gate, peer: MachineId, times: Times, base: Opti
     let mark = mark_with_kinds(&snapshot, core_replica::wants_mark(&snapshot, &gate.folded.machine, &wants));
     let full = |why: &'static str| {
         let unread = gate.store.unread_so_far();
-        let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, times, None);
+        let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, &wants, None);
         if snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
             return Handing::nothing("a page of the vault could not be read");
         }
@@ -156,7 +156,7 @@ pub(super) fn units_since(gate: &Gate, peer: MachineId, times: Times, base: Opti
         return Handing::nothing("a page of the feed could not be read");
     }
     let unread = gate.store.unread_so_far();
-    let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, times, Some(&changed));
+    let (units, looked, left_out) = sent_counted(gate, &snapshot, peer, &wants, Some(&changed));
     if snapshot.fault().is_some() || gate.store.unread_since(unread).is_some() {
         return Handing::nothing("a page of the vault could not be read");
     }
@@ -173,19 +173,39 @@ fn mark_with_kinds(snapshot: &Snapshot, wants: core_base::fingerprint::Id) -> co
 
 /// [`sent_to`] for the whole list (`changed`: none) or for the rows changed, with the rows passed over and the row
 /// units left out because the large bytes they use cannot be read here now.
-fn sent_counted(gate: &Gate, snapshot: &Snapshot, peer: MachineId, times: Times, changed: Option<&BTreeSet<RowKey>>) -> (Vec<Unit>, usize, usize) {
+fn sent_counted(
+    gate: &Gate,
+    snapshot: &Snapshot,
+    peer: MachineId,
+    wants: &PeerWants,
+    changed: Option<&BTreeSet<RowKey>>,
+) -> (Vec<Unit>, usize, usize) {
     if !gate.copy.joined {
         return (Vec::new(), 0, 0);
     }
-    let wants = peer_wants(gate, snapshot, peer, times);
     let this = MachineId(gate.machine);
     let (units, looked) = match (peer_copy(snapshot, peer).state, changed) {
-        (StoredBehind::BehindErase, _) => {
-            let units = core_replica::fresh_state_for(snapshot, this, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)).unwrap_or_default();
-            (units, core_rows::store::WholeView::raw_rows(snapshot).count())
-        }
-        (_, Some(changed)) => core_replica::units_for_rows(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE), changed),
-        (_, None) => core_replica::units_for_peer_counted(snapshot, &gate.folded.machine, &wants, Some(&TABLE_CATALOGUE)),
+        (StoredBehind::BehindErase, _) => fresh_state_for_counted(
+            snapshot,
+            this,
+            &gate.folded.machine,
+            wants,
+            Some(&TABLE_CATALOGUE),
+        )
+        .unwrap_or_default(),
+        (_, Some(changed)) => core_replica::units_for_rows(
+            snapshot,
+            &gate.folded.machine,
+            wants,
+            Some(&TABLE_CATALOGUE),
+            changed,
+        ),
+        (_, None) => core_replica::units_for_peer_counted(
+            snapshot,
+            &gate.folded.machine,
+            wants,
+            Some(&TABLE_CATALOGUE),
+        ),
     };
     let (units, left_out) = filtered_counted(gate, snapshot, units, None);
     (units, looked, left_out)
@@ -247,29 +267,66 @@ fn proved_catalogue_unit(gate: &Gate, snapshot: &Snapshot, unit: Unit) -> Option
         .then(|| Unit::Catalogue(core_replica::CatalogueUnit::new(c.key, kept)))
 }
 
-fn filtered_counted(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Option<&RowKey>) -> (Vec<Unit>, usize) {
-    let asked = |u: &Unit| {
-        only.is_none_or(|key| {
-            matches!(u, Unit::Row(c) if c.key == *key)
-                || matches!(u, Unit::DeleteMark(m) if m.key == *key && !m.with.is_empty())
-        })
-    };
-    let rooted = gate.folded.rooted;
+fn unit_passes_filters(
+    gate: &Gate,
+    snapshot: &Snapshot,
+    unit: Unit,
+    only: Option<&RowKey>,
+    uses: &mut BTreeMap<RowKey, Vec<CarriedUse>>,
+    beside_uses: &mut BTreeMap<RowKey, Vec<(RowKey, Vec<CarriedUse>)>>,
+    left_out: &mut usize,
+) -> Option<Unit> {
+    let unit = proved_catalogue_unit(gate, snapshot, unit)?;
+    let asked = only.is_none_or(|key| {
+        matches!(&unit, Unit::Row(c) if c.key == *key)
+            || matches!(&unit, Unit::DeleteMark(m) if m.key == *key && !m.with.is_empty())
+    });
+    let allowed = asked
+        && !(gate.folded.rooted && is_view_of_the_fold(&unit))
+        && !carries_a_roster_row(&unit);
+    if !allowed {
+        return None;
+    }
+    let read = uses_read(gate, snapshot, &unit, uses, beside_uses);
+    *left_out += usize::from(!read);
+    read.then_some(unit)
+}
+
+/// True when `unit` survives the Gate's own send filters (catalogue proof, fold view, roster,
+/// and readable large-bytes uses) without naming uses or encoding.
+fn unit_is_owed(gate: &Gate, snapshot: &Snapshot, unit: Unit) -> bool {
     let mut uses = BTreeMap::new();
     let mut beside_uses = BTreeMap::new();
     let mut left_out = 0;
-    let mut sent = |u: &Unit| {
-        if !(asked(u) && !(rooted && is_view_of_the_fold(u)) && !carries_a_roster_row(u)) {
-            return false;
-        }
-        let read = uses_read(gate, snapshot, u, &mut uses, &mut beside_uses);
-        left_out += usize::from(!read);
-        read
-    };
+    unit_passes_filters(
+        gate,
+        snapshot,
+        unit,
+        None,
+        &mut uses,
+        &mut beside_uses,
+        &mut left_out,
+    )
+    .is_some()
+}
+
+fn filtered_counted(gate: &Gate, snapshot: &Snapshot, units: Vec<Unit>, only: Option<&RowKey>) -> (Vec<Unit>, usize) {
+    let mut uses = BTreeMap::new();
+    let mut beside_uses = BTreeMap::new();
+    let mut left_out = 0;
     let units: Vec<Unit> = units
         .into_iter()
-        .filter_map(|u| proved_catalogue_unit(gate, snapshot, u))
-        .filter(|u| sent(u))
+        .filter_map(|u| {
+            unit_passes_filters(
+                gate,
+                snapshot,
+                u,
+                only,
+                &mut uses,
+                &mut beside_uses,
+                &mut left_out,
+            )
+        })
         .collect();
     (core_replica::name_all_uses(units, &uses, &beside_uses), left_out)
 }
@@ -410,4 +467,85 @@ pub(super) fn in_sending_order(units: Vec<Unit>) -> Vec<Unit> {
     out.extend(catalogue);
     out.extend(rest);
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{units_for, units_since};
+    use crate::receive::tests::{fixture, me, put_memo, sync, t, write};
+    use core_grant::Reach;
+    use core_replica::behind::{StoredBehind, move_copy, peer_copy};
+    use core_replica::{BehindMove, BehindState};
+    use core_rows::store::WholeView;
+
+    fn mark_behind_erase(
+        gate: &mut crate::Gate,
+        o: &crate::receive::tests::Owner,
+        peer: core_machine::MachineId,
+        at: u64,
+    ) {
+        if peer_copy(&gate.store.snapshot(), peer).state == StoredBehind::NotFilled {
+            let batch = move_copy(
+                &gate.store.snapshot(),
+                peer,
+                BehindMove::Fill,
+                BehindState::Behind,
+                None,
+            )
+            .expect("NotFilled -> Behind");
+            write(gate, o, "fill", batch, at);
+        }
+        let batch = move_copy(
+            &gate.store.snapshot(),
+            peer,
+            BehindMove::FallBehindErase,
+            BehindState::BehindErase,
+            None,
+        )
+        .expect("Behind -> BehindErase");
+        write(gate, o, "behind erase", batch, at + 1);
+    }
+
+    #[test]
+    fn behind_erase_pass_carries_kept_row_count_without_raw_rows_walk() {
+        let mut f = fixture(true, Reach::Vault);
+        put_memo(
+            &mut f.a,
+            &f.o,
+            "m1",
+            "alpha bravo charlie delta echo",
+            Vec::new(),
+            40,
+        );
+        sync(&mut f.a, &mut f.b, 50);
+
+        let peer_a = me(&f.a);
+        let peer_b = me(&f.b);
+        mark_behind_erase(&mut f.a, &f.o, peer_b, 60);
+        f.a.folded.machine.set_home(peer_a);
+
+        let snap_a = f.a.store.snapshot();
+        let kept_count = snap_a.rows_kept().count();
+        let raw_count = WholeView::raw_rows(&snap_a).count();
+        assert!(
+            raw_count > kept_count,
+            "indexed memo produces word rows in raw_rows outside rows_kept"
+        );
+
+        let handing = units_since(&f.a, peer_b, t(70), None, None);
+        assert!(!handing.units.is_empty(), "home sends fresh state");
+        assert_eq!(
+            handing.pass.looked(),
+            kept_count,
+            "BehindErase carries rows_kept count from the first pass"
+        );
+        assert_eq!(handing.units, units_for(&f.a, peer_b, t(70)));
+
+        // Non-home machine sends nothing and walks zero rows when peer is BehindErase.
+        mark_behind_erase(&mut f.b, &f.o, peer_a, 80);
+        f.b.folded.machine.set_home(peer_a);
+        let non_home = units_since(&f.b, peer_a, t(90), None, None);
+        assert!(non_home.units.is_empty());
+        assert_eq!(non_home.pass.looked(), 0);
+    }
 }
