@@ -544,7 +544,7 @@ pub fn plain_row_shown_to_with_packs(
         subject: subject_of_key(&key.key),
         sources,
     };
-    let mut on_the_way = crate::holders::on_the_way(view, key, &lineage);
+    let mut on_the_way = crate::holders::on_the_way(view, key, None, &lineage);
     on_the_way.extend(asked.subject.and_then(|subject| {
         crate::holders::holders_of(view, &crate::entity_key(crate::EntityId(subject)))
     }));

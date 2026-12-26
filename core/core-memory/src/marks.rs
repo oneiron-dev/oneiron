@@ -8,7 +8,7 @@
 
 use crate::stored::Body;
 use crate::life::PresenceState;
-use crate::lineage::lineage_of;
+use crate::lineage::{Held, lineage_held};
 use crate::shapes::{
     KIND_ARCHIVE_MARK, KIND_DELETE_MARK, KIND_ERASED_BY_KEY, KIND_ERASE_MARK, KIND_ERASE_SWEPT, KIND_REDACTION_MARK, TABLE_ARCHIVED,
     TABLE_ERASED_BY_KEY, TABLE_ERASE_SWEPT, TABLE_MARK, key_bytes, key_from_bytes,
@@ -286,12 +286,21 @@ pub fn erase_case(view: &dyn View, asked: &RowKey) -> Option<(PresenceState, Era
 /// Where a row stands in its life (table 1.5), worked out from the row, its marks and its lineage.
 /// `None` when this machine has never held the row and holds no mark of it.
 pub fn presence(view: &dyn View, row: &RowKey) -> Option<PresenceState> {
-    presence_where(view, row, || view.get(row).is_some())
+    presence_where(view, row, || view.get(row).is_some()).0
 }
 
 /// [`presence`] of a row that `view` has just given, which is not asked for it again: a view the Gate narrowed
 /// judges a row for every reader each time it is asked.
 pub(crate) fn presence_of_given(view: &dyn View, row: &RowKey) -> Option<PresenceState> {
+    presence_and_lineage_of_given(view, row).0
+}
+
+/// Keep the lineage used to decide presence for the reader's judgement. A delete or erase
+/// settles presence without it; an unreadable lineage must still reach the judge as unreadable.
+pub(crate) fn presence_and_lineage_of_given(
+    view: &dyn View,
+    row: &RowKey,
+) -> (Option<PresenceState>, Option<Held>) {
     presence_where(view, row, || true)
 }
 
@@ -299,28 +308,32 @@ fn presence_where(
     view: &dyn View,
     row: &RowKey,
     stands: impl FnOnce() -> bool,
-) -> Option<PresenceState> {
+) -> (Option<PresenceState>, Option<Held>) {
     match mark_of(view, row) {
         Some(Mark::Erased { case, stage, .. }) => {
-            if &case == row {
-                return Some(stage);
-            }
             // A row reached by another row's erase stands where that erase stands.
-            return Some(erase_case(view, &case).map(|(s, _)| s).unwrap_or(stage));
+            let stage = if &case == row {
+                stage
+            } else {
+                erase_case(view, &case).map(|(s, _)| s).unwrap_or(stage)
+            };
+            return (Some(stage), None);
         }
-        Some(Mark::Deleted { .. }) => return Some(PresenceState::Deleted),
+        Some(Mark::Deleted { .. }) => return (Some(PresenceState::Deleted), None),
         Some(Mark::Redacted { .. }) | None => {}
     }
     if !stands() {
-        return None;
+        return (None, None);
     }
-    if lineage_of(view, row).is_some_and(|l| l.sealed.is_some()) {
-        return Some(PresenceState::Sealed);
-    }
-    if is_archived(view, row) {
-        return Some(PresenceState::Archived);
-    }
-    Some(PresenceState::Shown)
+    let lineage = lineage_held(view, row);
+    let state = if matches!(&lineage, Held::Lineage(l) if l.sealed.is_some()) {
+        PresenceState::Sealed
+    } else if is_archived(view, row) {
+        PresenceState::Archived
+    } else {
+        PresenceState::Shown
+    };
+    (Some(state), Some(lineage))
 }
 
 /// The body of an archive mark. The kind stays on one machine (step 3, 1.5: "a local mark. It does

@@ -45,14 +45,26 @@ pub(crate) fn with_holders_at_birth(batch: Batch, kind: &KindDecl, writer: Id, k
 /// Every holders list on a row's way to a reader: the row's own, the subject entity's of a claim (a claim about a
 /// held entity says something of it), and each source's of its lineage (a row written from a held row carries its
 /// words). Empty for a row nothing held reaches; one more read per source only for a row with a lineage.
-pub(crate) fn on_the_way(view: &dyn View, key: &RowKey, lineage: &Held) -> Vec<Holders> {
+/// `known` is the row just read at `key` from this view, when the caller has it.
+pub(crate) fn on_the_way(
+    view: &dyn View,
+    key: &RowKey,
+    known: Option<&Row>,
+    lineage: &Held,
+) -> Vec<Holders> {
     let subject = core_rows::memory::claim_of_key(key).map(|(entity, _)| crate::entity_key(entity));
     let sources = match lineage {
         Held::Lineage(lineage) => lineage.sources.keys().cloned().collect(),
         Held::Ground | Held::Unreadable => Vec::new(),
     };
     // A row of a kind that declares `Holders` with no list stands held by no member (the Owner alone), never open.
-    let held_by_its_kind = |on: &RowKey| view.get(on).filter(|row| view.kind_of(&row.kind) == Some(ReaderRule::Holders)).map(|_| Holders { named: Vec::new() });
+    let held_by_its_kind = |on: &RowKey| {
+        let rule = match known {
+            Some(row) if on == key => view.kind_of(&row.kind),
+            _ => view.get(on).and_then(|row| view.kind_of(&row.kind)),
+        };
+        (rule == Some(ReaderRule::Holders)).then(|| Holders { named: Vec::new() })
+    };
     std::iter::once(key.clone()).chain(subject).chain(sources).filter_map(|on| holders_of(view, &on).or_else(|| held_by_its_kind(&on))).collect()
 }
 
@@ -172,7 +184,7 @@ pub fn may_open_held(view: &dyn View, own: &ScopeValue, key: &RowKey) -> bool {
     if !crate::read::readers_field_admits(view, own, &row) {
         return false;
     }
-    let way = on_the_way(view, key, &lineage);
+    let way = on_the_way(view, key, Some(&row), &lineage);
     if !held_admits(own, &row, own_band, &lineage, &way) {
         return false;
     }

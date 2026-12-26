@@ -9,7 +9,7 @@ use crate::life::PresenceState;
 use crate::holders::held_admits;
 use crate::kept_readers::{Rosters, roster_admits, sources_admit};
 use crate::lineage::{admits, lineage_held};
-use crate::marks::presence;
+use crate::marks::{presence, presence_and_lineage_of_given};
 use crate::moves::claim_row;
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
@@ -79,7 +79,10 @@ fn shows_by(view: &dyn View, key: &RowKey, row: &Row, ignoring_archive: bool, ad
     if !is_content_table(&key.table) || key.table == TABLE_DOCUMENT {
         return false;
     }
-    match presence(view, key) {
+    let (state, Some(lineage)) = presence_and_lineage_of_given(view, key) else {
+        return false;
+    };
+    match state {
         Some(PresenceState::Shown) => {}
         Some(PresenceState::Archived) if ignoring_archive => {}
         // A seal does not lift an archive mark: a sealed row that is archived stays out of every read.
@@ -87,15 +90,25 @@ fn shows_by(view: &dyn View, key: &RowKey, row: &Row, ignoring_archive: bool, ad
         _ => return false,
     }
     let Some(level) = level_of(view, key, row) else { return false };
-    let lineage = lineage_held(view, key);
-    admitted(level, &lineage, &crate::holders::on_the_way(view, key, &lineage))
+    let holders = crate::holders::on_the_way(view, key, Some(row), &lineage);
+    admitted(level, &lineage, &holders)
 }
 
 /// Reads one row by its key, through the reader's scope. `None` when it is not there and when the
 /// reader may not see it: the two are one answer.
 pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
+    row_with_rosters(view, &Rosters::of(view, scope.reader), scope, key, false)
+}
+
+fn row_with_rosters(
+    view: &dyn View,
+    rosters: &Rosters<'_>,
+    scope: &ScopeValue,
+    key: &RowKey,
+    ignoring_archive: bool,
+) -> Option<Row> {
     let row = view.get(key)?;
-    shows(view, &Rosters::of(view, scope.reader), scope, key, &row).then_some(row)
+    shows_at(view, rosters, scope, key, &row, ignoring_archive).then_some(row)
 }
 
 /// [`read_row`] for ONE reader's own value, with one thing more: a row that its WRITER stamped at the sealed band
@@ -107,7 +120,8 @@ pub fn read_row(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row
 /// sources does not admit the reader; a row written by a pack or a machine that acted for the person; an archived,
 /// deleted or erased row; an edit of a document; an index entry (a search does not find the row).
 pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
-    one_reader(view, own, key, HoldersOf::Itself)
+    let rosters = Rosters::of(view, own.reader);
+    one_reader(view, &rosters, own, key, HoldersOf::Itself)
 }
 
 /// [`read_row_by_one_reader`] for a reader on the way of an act its CALLER started (a pack's own Grant in a port
@@ -116,14 +130,16 @@ pub fn read_row_by_one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey) -
 /// term against `own`. So the writer of a held row is given it through any pack on her act's way and another member
 /// is not. The Gate asks it only so (`NarrowedView`); it skips no term.
 pub fn read_row_for_its_caller(view: &dyn View, own: &ScopeValue, caller: &ScopeValue, key: &RowKey) -> Option<Row> {
-    one_reader(view, own, key, HoldersOf::Caller(caller))
+    let rosters = Rosters::of(view, caller.reader);
+    one_reader(view, &rosters, own, key, HoldersOf::Caller(caller))
 }
 
 /// [`read_row_by_one_reader`] for a PACK's own Grant in its OWN act (a job under its own Grant, with nobody on its
 /// way) over a row of its own pack's kind: every term but the holders lists, which name people and never a pack.
 /// The Gate asks it only so (`NarrowedView`).
 pub fn read_row_acting_for_its_holder(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Option<Row> {
-    one_reader(view, own, key, HoldersOf::OwnJob)
+    let rosters = Rosters::of(view, own.reader);
+    one_reader(view, &rosters, own, key, HoldersOf::OwnJob)
 }
 
 /// Against whom one reader's holders term is judged.
@@ -137,7 +153,13 @@ enum HoldersOf<'a> {
     OwnJob,
 }
 
-fn one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey, of: HoldersOf<'_>) -> Option<Row> {
+fn one_reader(
+    view: &dyn View,
+    rosters: &Rosters<'_>,
+    own: &ScopeValue,
+    key: &RowKey,
+    of: HoldersOf<'_>,
+) -> Option<Row> {
     let row = view.get(key)?;
     let roster_who = match of {
         HoldersOf::Caller(caller) => caller,
@@ -145,13 +167,7 @@ fn one_reader(view: &dyn View, own: &ScopeValue, key: &RowKey, of: HoldersOf<'_>
     };
     shows_by(view, key, &row, false, &|level, lineage, holders| {
         crate::lineage::admits_one_reader(own, &row, level, lineage)
-            && roster_admits(
-                &Rosters::of(view, roster_who.reader),
-                roster_who,
-                key,
-                &row,
-                lineage,
-            )
+            && roster_admits(rosters, roster_who, key, &row, lineage)
             && match of {
                 HoldersOf::Itself => {
                     held_admits(own, &row, level, lineage, holders)
@@ -183,10 +199,18 @@ pub fn write_target(view: &dyn View, own: &ScopeValue, key: &RowKey, ignoring_ar
     if core_scope::reader::owner_access(own, &row.place, row.stamp.when) {
         return Ok(row);
     }
+    let rosters = Rosters::of(view, own.reader);
     let shown = match key.table {
         ref table if !is_content_table(table) => readers_field_admits(view, own, &row),
-        ref table if *table == TABLE_DOCUMENT => edit_shown(view, own, key) && readers_field_admits(view, own, &row),
-        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage, holders| crate::lineage::admits_one_reader(own, &row, level, lineage) && held_admits(own, &row, level, lineage, holders) && roster_admits(&Rosters::of(view, own.reader), own, key, &row, lineage) && readers_field_admits(view, own, &row)),
+        ref table if *table == TABLE_DOCUMENT => {
+            given_edit_shown(view, &rosters, own, key, &row) && readers_field_admits(view, own, &row)
+        }
+        _ => shows_by(view, key, &row, ignoring_archive, &|level, lineage, holders| {
+            crate::lineage::admits_one_reader(own, &row, level, lineage)
+                && held_admits(own, &row, level, lineage, holders)
+                && roster_admits(&rosters, own, key, &row, lineage)
+                && readers_field_admits(view, own, &row)
+        }),
     };
     shown.then_some(row).ok_or_else(absent)
 }
@@ -207,8 +231,7 @@ pub fn erase_target(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Result<(
 /// Gate's door), for every reader of the act. It can NOT reach: a row that is deleted or erased at any
 /// stage of its erase, an edit of a document, a side row, or a row the scope does not admit; it lifts no mark.
 pub fn read_row_ignoring_archive(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
-    let row = view.get(key)?;
-    shows_at(view, &Rosters::of(view, scope.reader), scope, key, &row, true).then_some(row)
+    row_with_rosters(view, &Rosters::of(view, scope.reader), scope, key, true)
 }
 
 /// The rows of a table the filter selects and the reader may see, in key order, cut at `limit`
@@ -414,20 +437,45 @@ pub fn succession(view: &dyn View, scope: &ScopeValue, subject: EntityId, from: 
 /// True when `scope` is shown one edit of a document: its entity is shown, and the edit's own sources admit
 /// the reader. The one rule of an edit, for [`read_document`] and for a body's write of the document.
 pub(crate) fn edit_shown(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> bool {
-    let Some((row, entity)) = view.get(key).and_then(|row| crate::keys::entity_of_document_row(key, &row).map(|entity| (row, entity))) else { return false };
-    read_entity_seen(view, scope, entity).is_some_and(|(_, body)| edit_admits(view, scope, key, &row, body.level))
+    let rosters = Rosters::of(view, scope.reader);
+    view.get(key).is_some_and(|row| given_edit_shown(view, &rosters, scope, key, &row))
+}
+
+fn given_edit_shown(
+    view: &dyn View,
+    rosters: &Rosters<'_>,
+    scope: &ScopeValue,
+    key: &RowKey,
+    row: &Row,
+) -> bool {
+    let Some(entity) = crate::keys::entity_of_document_row(key, row) else {
+        return false;
+    };
+    row_with_rosters(view, rosters, scope, &crate::entity_key(entity), false)
+        .and_then(|given| given.body::<EntityBody>())
+        .is_some_and(|body| edit_admits(rosters, scope, row, body.level, &lineage_held(view, key)))
 }
 
 /// The rule of one edit once its entity is shown: the edit is judged at the entity's level, with its own sources.
-fn edit_admits(view: &dyn View, scope: &ScopeValue, key: &RowKey, edit_row: &Row, entity_level: u8) -> bool {
-    let lineage = lineage_held(view, key);
-    admits(scope, edit_row, entity_level, &lineage) && sources_admit(&Rosters::of(view, scope.reader), scope, edit_row, &lineage)
+fn edit_admits(
+    rosters: &Rosters<'_>,
+    scope: &ScopeValue,
+    edit: &Row,
+    level: u8,
+    lineage: &crate::lineage::Held,
+) -> bool {
+    admits(scope, edit, level, lineage) && sources_admit(rosters, scope, edit, lineage)
 }
 
 /// The text document of an entity, through the reader's scope: shown only when the entity is,
 /// and when every edit's sources admit the reader (one hidden edit withholds the document).
 pub fn read_document(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> Option<String> {
-    document_where(view, entity, read_row(view, scope, &crate::entity_key(entity)), &|edit, level, lineage| admits(scope, edit, level, lineage) && sources_admit(&Rosters::of(view, scope.reader), scope, edit, lineage))
+    let rosters = Rosters::of(view, scope.reader);
+    let key = crate::entity_key(entity);
+    let given = row_with_rosters(view, &rosters, scope, &key, false);
+    document_where(view, entity, given, &|edit, level, lineage| {
+        edit_admits(&rosters, scope, edit, level, lineage)
+    })
 }
 
 /// THE fold of a document for a read: the entity as the reader was given it (`None`: not given), then every edit
@@ -451,7 +499,12 @@ fn document_admitted(view: &dyn View, entity: EntityId, given: Option<Row>, admi
 /// `None` where the version is missing (an operation of it erased, not of this entity, or not here).
 pub fn read_document_at(view: &dyn View, scope: &ScopeValue, document: core_rows::document::DocumentId, at: Option<&core_rows::document::Version>) -> Option<core_rows::document::DocumentRead> {
     // Judged without the head's fold: a version that does not hold an erased operation reads, as through every door.
-    document_admitted(view, document.entity, read_row(view, scope, &crate::entity_key(document.entity)), &|edit, level, lineage| admits(scope, edit, level, lineage) && sources_admit(&Rosters::of(view, scope.reader), scope, edit, lineage))?;
+    let rosters = Rosters::of(view, scope.reader);
+    let key = crate::entity_key(document.entity);
+    let given = row_with_rosters(view, &rosters, scope, &key, false);
+    document_admitted(view, document.entity, given, &|edit, level, lineage| {
+        edit_admits(&rosters, scope, edit, level, lineage)
+    })?;
     crate::text_ops::read_at(view, document, at)
 }
 
@@ -459,7 +512,12 @@ pub fn read_document_at(view: &dyn View, scope: &ScopeValue, document: core_rows
 /// document of an ARCHIVED entity the reader would be given but for its archive. It can NOT reach more than those
 /// two reads: one edit not shown withholds the document whole.
 pub fn read_document_ignoring_archive(view: &dyn View, scope: &ScopeValue, entity: EntityId) -> Option<String> {
-    document_where(view, entity, read_row_ignoring_archive(view, scope, &crate::entity_key(entity)), &|edit, level, lineage| admits(scope, edit, level, lineage) && sources_admit(&Rosters::of(view, scope.reader), scope, edit, lineage))
+    let rosters = Rosters::of(view, scope.reader);
+    let key = crate::entity_key(entity);
+    let given = row_with_rosters(view, &rosters, scope, &key, true);
+    document_where(view, entity, given, &|edit, level, lineage| {
+        edit_admits(&rosters, scope, edit, level, lineage)
+    })
 }
 
 /// [`read_document`] for ONE reader's own value, as [`read_row_by_one_reader`] is to [`read_row`]: the document of
@@ -505,16 +563,17 @@ pub fn read_named_text_by_each_reader(
 /// a document that has no head to read, since an operation of it was erased. What the Gate asks for one version of a row
 /// of a document, handed as if it stood at the row's key.
 pub fn document_given_to_one_reader(view: &dyn View, own: &ScopeValue, entity: EntityId) -> bool {
-    let given = one_reader(view, own, &crate::entity_key(entity), HoldersOf::Itself);
+    let rosters = Rosters::of(view, own.reader);
+    let given = one_reader(view, &rosters, own, &crate::entity_key(entity), HoldersOf::Itself);
     document_admitted(view, entity, given, &|edit, level, lineage| {
-        edit_admits_one_reader(view, own, own, edit, level, lineage)
+        edit_admits_one_reader(&rosters, own, own, edit, level, lineage)
     })
     .is_some()
 }
 
 /// The rule of one edit for ONE reader's own value, the edit's sources judged against `roster_who`.
 fn edit_admits_one_reader(
-    view: &dyn View,
+    rosters: &Rosters<'_>,
     own: &ScopeValue,
     roster_who: &ScopeValue,
     edit: &Row,
@@ -522,7 +581,7 @@ fn edit_admits_one_reader(
     lineage: &crate::lineage::Held,
 ) -> bool {
     crate::lineage::admits_one_reader(own, edit, level, lineage)
-        && sources_admit(&Rosters::of(view, roster_who.reader), roster_who, edit, lineage)
+        && sources_admit(rosters, roster_who, edit, lineage)
 }
 
 fn document_by_one_reader(
@@ -531,13 +590,14 @@ fn document_by_one_reader(
     entity: EntityId,
     of: HoldersOf<'_>,
 ) -> Option<String> {
-    let given = one_reader(view, own, &crate::entity_key(entity), of);
     let roster_who = match of {
         HoldersOf::Caller(caller) => caller,
         HoldersOf::Itself | HoldersOf::OwnJob => own,
     };
+    let rosters = Rosters::of(view, roster_who.reader);
+    let given = one_reader(view, &rosters, own, &crate::entity_key(entity), of);
     document_where(view, entity, given, &|edit, level, lineage| {
-        edit_admits_one_reader(view, own, roster_who, edit, level, lineage)
+        edit_admits_one_reader(&rosters, own, roster_who, edit, level, lineage)
     })
 }
 
@@ -722,3 +782,148 @@ pub fn narrow_hits(view: &dyn View, scope: &ScopeValue, hits: Vec<Hit>, limit: u
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod scoped_reads {
+    use super::*;
+    use crate::lineage::{Lineage, SealCause, SourceMark, lineage_draft, lineage_key};
+    use crate::marks::archive_draft;
+    use crate::shapes::{KIND_DOCUMENT_EDIT, KIND_LINEAGE};
+    use crate::{DocumentEdit, Source, Writer, WriterClass, document_key, entity_draft, entity_key};
+    use core_base::fingerprint::Purpose;
+    use core_rows::conversation::{ConversationId, TurnId, turn_key};
+    use core_rows::scope::level;
+    use core_rows::store::{Batch, Change, Draft, ReaderRule, Stamp};
+    use core_scope::reader::{Proved, reader_scope};
+    use core_scope::roles::RoomRoles;
+    use core_scope::room::RoomRoster;
+    use core_scope::{Actor, ActorKind, KIND_ROOM_ROSTER, TABLE_ROOM};
+    use core_store::Store;
+    use std::cell::{Cell, RefCell};
+    use std::collections::BTreeMap;
+
+    const HELD: Name = Name::new("test.held");
+
+    struct CountingView<'a> {
+        inner: &'a dyn View,
+        gets: RefCell<BTreeMap<RowKey, usize>>,
+        room_scans: Cell<usize>,
+    }
+
+    impl View for CountingView<'_> {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            *self.gets.borrow_mut().entry(key.clone()).or_default() += 1;
+            self.inner.get(key)
+        }
+
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            if *table == TABLE_ROOM {
+                self.room_scans.set(self.room_scans.get() + 1);
+            }
+            self.inner.scan(table, prefix)
+        }
+
+        fn seq(&self) -> u64 {
+            self.inner.seq()
+        }
+
+        fn kind_of(&self, kind: &Name) -> Option<ReaderRule> {
+            (*kind == HELD).then_some(ReaderRule::Holders).or_else(|| self.inner.kind_of(kind))
+        }
+    }
+
+    #[test]
+    fn shows_by_avoids_self_reget_and_duplicate_lineage_reads_and_hoists_document_rosters() {
+        let id = |s: &str| Id::of(Purpose::new("test.memory.judge"), &[s.as_bytes()]);
+        let place = Place::whole_world(id("world"));
+        let maker = Actor { who: id("member"), kind: ActorKind::Human };
+        let room = RoomRoster::make_at(place, RoomRoles::shipped(), &maker, Moment(1))
+            .unwrap()
+            .roster;
+        let sights = room.sights_of(&maker.who);
+        let member = reader_scope(maker.who, Moment(3), Proved::Sights(&sights));
+        let owner = reader_scope(id("owner"), Moment(3), Proved::Owner { worlds: &[place.world] });
+        let stamp = Stamp {
+            who: maker.who,
+            when: Moment(2),
+            basis: id("act"),
+            machine: id("machine"),
+        };
+        let note = EntityBody::new(Name::new("test.note"), "note");
+        let origins = ["normal", "archived", "sealed", "both", "bad"];
+        let [normal, archived, sealed, both, unreadable] =
+            origins.map(|origin| crate::entity_id(&note.kind, origin.as_bytes()));
+        let held = crate::entity_id(&HELD, b"held");
+        let mut batch = Batch::new().put(entity_draft(held, place, &EntityBody::new(HELD, "held")));
+        for entity in [normal, archived, sealed, both, unreadable] {
+            batch = batch.put(entity_draft(entity, place, &note));
+        }
+        let mut redacted = Lineage::default();
+        redacted.seal(SealCause::SourceRedacted);
+        let damaged = lineage_key(&entity_key(unreadable));
+        batch = batch
+            .put(archive_draft(&entity_key(archived), place, stamp.when))
+            .put(archive_draft(&entity_key(both), place, stamp.when))
+            .put(lineage_draft(&entity_key(sealed), place, &redacted))
+            .put(lineage_draft(&entity_key(both), place, &redacted))
+            .put(Draft::new(damaged, KIND_LINEAGE, place, Vec::new()));
+
+        // Both edits cite a turn no longer here. Its marked place makes each ask the room roster.
+        let room_key = RowKey::by_id(TABLE_ROOM, room.room());
+        batch = batch.put(Draft::new(room_key, KIND_ROOM_ROSTER, place, room.to_bytes()));
+        let turn = turn_key(ConversationId::of(&[b"chat"]), TurnId::of(&[b"turn"]));
+        let mark = SourceMark::Seen { place, written: stamp.when, level: level::PRIVATE };
+        let mut from_turn = Lineage::default();
+        from_turn.written_from.insert(turn.clone());
+        from_turn.sources.insert(turn, mark);
+        for (number, insert) in [(1, "a"), (2, "b")] {
+            let key = document_key(normal, number, maker.who);
+            let edit = DocumentEdit {
+                entity: normal,
+                offset: number as usize - 1,
+                remove: 0,
+                insert: insert.into(),
+                writer: Writer { id: maker.who, class: WriterClass::Human },
+                source: Source::UserStated,
+                follows: (number == 2).then_some(1),
+            };
+            batch = batch
+                .put(lineage_draft(&key, place, &from_turn))
+                .put(crate::stored::draft(key, KIND_DOCUMENT_EDIT, place, &edit));
+        }
+        let (store, mut handle) = Store::open_in_memory();
+        handle.apply(Change::from_batch(batch, &stamp)).unwrap();
+        let snapshot = store.snapshot();
+        let view = CountingView {
+            inner: &snapshot,
+            gets: RefCell::default(),
+            room_scans: Cell::new(0),
+        };
+        let key = entity_key(normal);
+        assert!(read_row(&view, &member, &key).is_some());
+        assert_eq!(view.gets.borrow()[&key], 1);
+        assert_eq!(view.gets.borrow()[&lineage_key(&key)], 1);
+
+        for entity in [held, sealed] {
+            assert!(read_row(&view, &member, &entity_key(entity)).is_none());
+            assert!(read_row(&view, &owner, &entity_key(entity)).is_some());
+        }
+        assert!(read_row(&view, &member, &entity_key(archived)).is_none());
+        assert!(read_row_ignoring_archive(&view, &member, &entity_key(archived)).is_some());
+        assert!(read_row(&view, &owner, &entity_key(both)).is_none());
+        assert!(read_row_ignoring_archive(&view, &owner, &entity_key(both)).is_some());
+        assert!(read_row_ignoring_archive(&view, &member, &entity_key(both)).is_none());
+        assert!(read_row(&view, &member, &entity_key(unreadable)).is_none());
+        assert!(read_row(&view, &owner, &entity_key(unreadable)).is_none());
+
+        view.room_scans.set(0);
+        assert_eq!(read_document(&view, &member, normal).as_deref(), Some("ab"));
+        for number in [1, 2] {
+            let edit = document_key(normal, number, maker.who);
+            assert_eq!(view.gets.borrow()[&lineage_key(&edit)], 1);
+        }
+        assert_eq!(view.room_scans.get(), 1);
+        let outsider = ScopeValue { reader: id("outsider"), ..member };
+        assert!(read_document(&view, &outsider, normal).is_none());
+    }
+}
