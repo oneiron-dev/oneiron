@@ -124,11 +124,12 @@ impl Tail {
 
 /// The journal's tally of a record's commits, each under its own kinds, when the record is appended.
 fn count_record(record: &Record) {
-    match record {
+    let counts = match record {
         Record::Commit { ops, .. } => count_journal(ops),
-        Record::Group { commits } => commits.iter().for_each(|commit| count_journal(&commit.ops)),
-        Record::Kinds { .. } | Record::Prune { .. } => {}
-    }
+        Record::Group { commits } => count_journal(commits.iter().flat_map(|commit| &commit.ops)),
+        Record::Kinds { .. } | Record::Prune { .. } => return,
+    };
+    hold(&super::JOURNAL_BYTES).merge(counts);
 }
 
 impl Inner {
@@ -372,9 +373,56 @@ impl WriteHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tests::{JOURNAL, commit, key, put, stamp};
-    use crate::{Batch, Change, View};
+    use crate::door::JournalBytes;
+    use crate::tests::{JOURNAL, K, T, WORK, commit, key, place, put, stamp};
+    use crate::{Batch, BlobHash, Change, Row, RowKey, View};
+    use core_rows::readers::Readers;
+    use core_rows::scope::{Axis, Moment};
     use core_secret::FileKey;
+    use proofs_harness::proptest::{self, prelude::*};
+
+    proptest! {
+        #[test]
+        fn count_journal_matches_canonical_op_encoded_len_for_every_op_variant(
+            bytes in prop::collection::vec(any::<u8>(), 0..300),
+            body_len in prop::sample::select(vec![0, 255, 256, 65535, 65536]),
+            through in any::<u64>(),
+            held in any::<bool>(),
+        ) {
+            let mut place = place();
+            let mut stamp = stamp();
+            stamp.when = Moment(through);
+            place.project = Axis::One(stamp.who);
+            let readers = held.then(|| {
+                Readers::named([stamp.who])
+                    .meet(&Readers::roster(place.world))
+                    .meet(&Readers::level(1))
+            });
+            let row = Row::new(K, place, stamp, vec![0xff; body_len]).with_readers(readers);
+            let key = RowKey::new(T, bytes.clone());
+            let hash = BlobHash::of(&bytes);
+            let at = Moment(body_len as u64);
+            let ops = [
+                ("test.kind", Op::Put { key: key.clone(), row }),
+                ("delete test.thing", Op::Delete { key: key.clone() }),
+                ("store.owe", Op::Owe { work: WORK, key: bytes.clone() }),
+                ("store.clear", Op::Clear { work: WORK, key: bytes.clone(), token: stamp.who }),
+                ("store.cursor", Op::Acknowledge { reader: bytes.clone(), through, at }),
+                ("store.cursor", Op::Resync { reader: bytes, through, at }),
+                ("store.blob_use", Op::UseBlob { hash }),
+                ("store.blob_use", Op::DropBlob { hash }),
+                ("store.blob_use", Op::UseBlobFor { key: key.clone(), hash }),
+                ("store.blob_use", Op::DropBlobFor { key, hash }),
+            ];
+            // Use private totals: other tests append the very same kinds concurrently.
+            for (kind, op) in &ops {
+                let expected = core_rows::form::encode(op).unwrap().len() as u64;
+                let mut totals = JournalBytes::new();
+                totals.merge(count_journal([op]));
+                prop_assert_eq!(totals.by_kind(), [((*kind).to_owned(), 1, expected)]);
+            }
+        }
+    }
 
     /// Applies one change whose record may wait: true when it does.
     fn waits(w: &mut WriteHandle, batch: Batch) -> bool {

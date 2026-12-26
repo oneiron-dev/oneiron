@@ -35,10 +35,16 @@ const BLOCK: usize = 128 * 1024;
 /// No header of a zstd frame is longer (`ZSTD_FRAMEHEADERSIZE_MAX`).
 const FRAME_HEADER_MOST: u64 = 18;
 
-/// What is sealed for the stored form `plain`: its compressed form when `compress` says so
-/// and that is the smaller of the two, else `plain` itself.
+/// Below this record size, skip the scratch buffer and zstd call even when compression is on.
+pub(super) const MIN_COMPRESS_BYTES: usize = 512;
+
+/// What is sealed for the stored form `plain`: try compression for records at or above the
+/// floor when requested, keeping the compressed form only if it is smaller.
 pub(super) fn to_seal(plain: &[u8], compress: bool) -> Cow<'_, [u8]> {
-    match compress.then(|| compressed(plain)).flatten() {
+    if !compress || plain.len() < MIN_COMPRESS_BYTES {
+        return Cow::Borrowed(plain);
+    }
+    match compressed(plain) {
         Some(smaller) => Cow::Owned(smaller),
         None => Cow::Borrowed(plain),
     }

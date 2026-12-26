@@ -1,10 +1,26 @@
 //! The two forms under a seal, apart from any file.
 
-use super::compression::{COMPRESSED, compress_into, stored_form, to_seal};
+use super::compression::{COMPRESSED, MIN_COMPRESS_BYTES, compress_into, stored_form, to_seal};
 use core_rows::form::FORM_V1;
 use proofs_harness::proptest::{self, prelude::*};
 use std::borrow::Cow;
 use std::io::{self, Write};
+
+#[test]
+fn to_seal_skips_zstd_below_min_compress_floor_and_compresses_above() {
+    let mut plain = [0; MIN_COMPRESS_BYTES];
+    plain[0] = FORM_V1;
+    let tiny = &plain[..MIN_COMPRESS_BYTES - 1];
+    let Cow::Borrowed(bytes) = to_seal(tiny, true) else {
+        panic!("a record below the floor must borrow its stored form");
+    };
+    assert!(std::ptr::eq(bytes, tiny));
+    assert_eq!(bytes[0], FORM_V1);
+
+    let sealed = to_seal(&plain, true);
+    assert_eq!(sealed[0], COMPRESSED);
+    assert_eq!(stored_form(sealed.into_owned()).unwrap(), plain);
+}
 
 /// A stored form: its version, then runs of repeated and of random bytes.
 fn stored() -> impl Strategy<Value = Vec<u8>> {

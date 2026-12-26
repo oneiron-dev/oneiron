@@ -636,32 +636,204 @@ fn timed_part<T>(part: usize, f: impl FnOnce() -> T) -> T {
     out
 }
 
+// Lengths only, for Ops in an already encoded record. Canonical map order cannot change
+// the length. Even a counting writer under serde would copy Names and build Readers' wire terms.
+mod journal_size {
+    use super::{Op, Row, RowKey};
+    use core_rows::readers::{Readers, TERM_LEVEL, TERM_NAMED, TERM_ROSTER, Term};
+    use core_rows::scope::Axis;
+
+    // MessagePack: all maps here have fewer than 16 fields, and all strings are field names,
+    // variant names or register Names (at most 96 bytes). An id is one binary of 33 bytes.
+    const ID: usize = 2 + 33;
+
+    fn text(s: &str) -> usize {
+        s.len() + 1 + usize::from(s.len() > 31)
+    }
+
+    fn map(fields: &[(&str, usize)]) -> usize {
+        1 + fields.iter().map(|&(name, len)| text(name) + len).sum::<usize>()
+    }
+
+    fn binary(len: usize) -> usize {
+        len + match len {
+            0..=255 => 2,
+            256..=65535 => 3,
+            _ => 5,
+        }
+    }
+
+    fn uint(n: u64) -> usize {
+        match n {
+            0..=127 => 1,
+            128..=255 => 2,
+            256..=65535 => 3,
+            65536..=0xffff_ffff => 5,
+            _ => 9,
+        }
+    }
+
+    fn array_header(len: usize) -> usize {
+        match len {
+            0..=15 => 1,
+            16..=65535 => 3,
+            _ => 5,
+        }
+    }
+
+    // Marker and cursor keys are arrays of unsigned integers, unlike row keys and bodies.
+    fn numbers(bytes: &[u8]) -> usize {
+        array_header(bytes.len()) + bytes.len() + bytes.iter().filter(|&&b| b >= 128).count()
+    }
+
+    fn row_key(key: &RowKey) -> usize {
+        map(&[("table", text(key.table.as_str())), ("key", binary(key.key.len()))])
+    }
+
+    fn axis(axis: Axis) -> usize {
+        match axis {
+            Axis::Whole => text("Whole"),
+            Axis::One(_) => map(&[("One", ID)]),
+        }
+    }
+
+    fn readers(readers: &Readers) -> usize {
+        let mut len = array_header(readers.terms().len());
+        for term in readers.terms() {
+            let (number, bytes) = match term {
+                Term::Named(ids) => (TERM_NAMED, ids.len() * 33),
+                Term::Roster(_) => (TERM_ROSTER, 33),
+                Term::Level(_) => (TERM_LEVEL, 1),
+                Term::Later { number, bytes } => (*number, bytes.len()),
+            };
+            len += array_header(2) + uint(number.into()) + binary(bytes);
+        }
+        len
+    }
+
+    fn row_len(row: &Row) -> usize {
+        let place = map(&[
+            ("world", ID),
+            ("facet", axis(row.place.facet)),
+            ("relationship", axis(row.place.relationship)),
+            ("project", axis(row.place.project)),
+        ]);
+        let stamp = map(&[
+            ("who", ID),
+            ("when", uint(row.stamp.when.0)),
+            ("basis", ID),
+            ("machine", ID),
+        ]);
+        let fields = map(&[
+            ("kind", text(row.kind.as_str())),
+            ("place", place),
+            ("stamp", stamp),
+            ("body", binary(row.body.len())),
+        ]);
+        fields + row.readers.as_ref().map_or(0, |r| text("readers") + readers(r))
+    }
+
+    fn cursor(reader: &[u8], through: u64, at: u64) -> usize {
+        map(&[("reader", numbers(reader)), ("through", uint(through)), ("at", uint(at))])
+    }
+
+    pub(super) fn encoded_len(op: &Op) -> u64 {
+        let (variant, fields) = match op {
+            Op::Put { key, row } => ("Put", map(&[("key", row_key(key)), ("row", row_len(row))])),
+            Op::Delete { key } => ("Delete", map(&[("key", row_key(key))])),
+            Op::Owe { work, key } => {
+                ("Owe", map(&[("work", text(work.as_str())), ("key", numbers(key))]))
+            }
+            Op::Clear { work, key, .. } => {
+                let fields = [("work", text(work.as_str())), ("key", numbers(key)), ("token", ID)];
+                ("Clear", map(&fields))
+            }
+            Op::Acknowledge { reader, through, at } => {
+                ("Acknowledge", cursor(reader, *through, at.0))
+            }
+            Op::Resync { reader, through, at } => ("Resync", cursor(reader, *through, at.0)),
+            Op::UseBlob { hash } => ("UseBlob", map(&[("hash", binary(hash.0.len()))])),
+            Op::DropBlob { hash } => ("DropBlob", map(&[("hash", binary(hash.0.len()))])),
+            Op::UseBlobFor { key, hash } => {
+                ("UseBlobFor", map(&[("key", row_key(key)), ("hash", binary(hash.0.len()))]))
+            }
+            Op::DropBlobFor { key, hash } => {
+                ("DropBlobFor", map(&[("key", row_key(key)), ("hash", binary(hash.0.len()))]))
+            }
+        };
+        // FORM_V1 followed by the single-entry variant map.
+        (1 + map(&[(variant, fields)])) as u64
+    }
+}
+
+// Borrow the names while counting a record. Only the process totals need to own them, and
+// only a reader needs the "delete " prefix on a table name.
+struct JournalBytes<K> {
+    kinds: BTreeMap<K, (u64, u64)>,
+    deletes: BTreeMap<K, (u64, u64)>,
+}
+
+impl<K> JournalBytes<K> {
+    const fn new() -> Self {
+        Self { kinds: BTreeMap::new(), deletes: BTreeMap::new() }
+    }
+}
+
+impl JournalBytes<String> {
+    fn merge(&mut self, record: JournalBytes<&str>) {
+        for (total, counts) in [
+            (&mut self.kinds, record.kinds),
+            (&mut self.deletes, record.deletes),
+        ] {
+            for (name, (steps, bytes)) in counts {
+                if let Some(entry) = total.get_mut(name) {
+                    entry.0 += steps;
+                    entry.1 += bytes;
+                } else {
+                    total.insert(name.to_owned(), (steps, bytes));
+                }
+            }
+        }
+    }
+
+    fn by_kind(&self) -> Vec<(String, u64, u64)> {
+        let kinds = self.kinds.iter().map(|(k, &(n, b))| (k.clone(), n, b));
+        let deletes = self.deletes.iter().map(|(t, &(n, b))| (format!("delete {t}"), n, b));
+        kinds.chain(deletes).collect()
+    }
+}
+
 /// The bytes of the records this process appended to its journal, by what each step of a commit holds (row
 /// m3-an-act-is-small-in-the-vault): a put by the kind of its row, a delete by its table, the Store's own steps by
 /// their name. Each step is counted at the length of its own stored form, the form the record holds it in.
-static JOURNAL_BYTES: std::sync::Mutex<BTreeMap<String, (u64, u64)>> = std::sync::Mutex::new(BTreeMap::new());
+static JOURNAL_BYTES: Mutex<JournalBytes<String>> = Mutex::new(JournalBytes::new());
 
 /// What [`JOURNAL_BYTES`] counted since this process started: each kind with its steps and their bytes.
 pub fn journal_bytes_by_kind() -> Vec<(String, u64, u64)> {
-    hold(&JOURNAL_BYTES).iter().map(|(k, (n, b))| (k.clone(), *n, *b)).collect()
+    let mut kinds = hold(&JOURNAL_BYTES).by_kind();
+    kinds.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    kinds
 }
 
-fn count_journal(ops: &[Op]) {
-    let mut tally = hold(&JOURNAL_BYTES);
+fn count_journal<'a>(ops: impl IntoIterator<Item = &'a Op>) -> JournalBytes<&'a str> {
+    let mut record = JournalBytes::new();
     for op in ops {
-        let kind = match op {
-            Op::Put { row, .. } => row.kind.as_str().to_string(),
-            Op::Delete { key } => format!("delete {}", key.table.as_str()),
-            Op::Owe { .. } => "store.owe".into(),
-            Op::Clear { .. } => "store.clear".into(),
-            Op::Acknowledge { .. } | Op::Resync { .. } => "store.cursor".into(),
-            Op::UseBlob { .. } | Op::DropBlob { .. } | Op::UseBlobFor { .. } | Op::DropBlobFor { .. } => "store.blob_use".into(),
+        let (counts, kind) = match op {
+            Op::Put { row, .. } => (&mut record.kinds, row.kind.as_str()),
+            Op::Delete { key } => (&mut record.deletes, key.table.as_str()),
+            Op::Owe { .. } => (&mut record.kinds, "store.owe"),
+            Op::Clear { .. } => (&mut record.kinds, "store.clear"),
+            Op::Acknowledge { .. } | Op::Resync { .. } => (&mut record.kinds, "store.cursor"),
+            Op::UseBlob { .. }
+            | Op::DropBlob { .. }
+            | Op::UseBlobFor { .. }
+            | Op::DropBlobFor { .. } => (&mut record.kinds, "store.blob_use"),
         };
-        let bytes = core_rows::form::encode(op).map(|b| b.len() as u64).unwrap_or(0);
-        let entry = tally.entry(kind).or_insert((0, 0));
+        let entry = counts.entry(kind).or_default();
         entry.0 += 1;
-        entry.1 += bytes;
+        entry.1 += journal_size::encoded_len(op);
     }
+    record
 }
 
 fn counted<T>(rows: Vec<T>) -> Vec<T> {
