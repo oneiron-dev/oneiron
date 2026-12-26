@@ -426,9 +426,7 @@ pub fn decode(export: &SlackExport, record_bytes: usize) -> IngestResult<SlackWo
     }
     let mut days_complete = true;
     for file in days {
-        let Some((folder, _)) = file.path.split_once('/') else {
-            continue;
-        };
+        let (folder, _) = file.path.split_once('/').expect("day path has a separator");
         let index = match folders.get(folder) {
             Some(index) => *index,
             None => {
@@ -566,7 +564,7 @@ fn ts_ms(ts: &str) -> Option<u64> {
         return None;
     }
     let seconds: u64 = seconds.parse().ok()?;
-    let micros: u64 = format!("{micros:0<6}").get(..6)?.parse().ok()?;
+    let micros: u64 = format!("{micros:0<6}").parse().ok()?;
     seconds.checked_mul(1000)?.checked_add(micros / 1000)
 }
 

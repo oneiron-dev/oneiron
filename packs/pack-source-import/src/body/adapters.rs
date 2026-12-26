@@ -804,10 +804,8 @@ fn docs_export(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
 
 /// An Antigravity CLI step log (`transcript_full.jsonl`), for isolated document-only fallback.
 fn antigravity(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gathered, Refusal> {
-    let file = match stem {
-        Some(stem) if !stem.is_empty() && stem.len() <= PATH_BYTES_CEILING => {
-            crate::session::history_file_of(stem, None)
-        }
+    let stem = match stem {
+        Some(stem) if !stem.is_empty() && stem.len() <= PATH_BYTES_CEILING => stem,
         _ => {
             return refuse(
                 words::EXPORT_UNREADABLE,
@@ -815,10 +813,6 @@ fn antigravity(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gath
             );
         }
     };
-    normalized(
-        &AntigravitySource(file),
-        bytes,
-        Some(stem.unwrap_or("antigravity")),
-        bounds,
-    )
+    let file = crate::session::history_file_of(stem, None);
+    normalized(&AntigravitySource(file), bytes, Some(stem), bounds)
 }

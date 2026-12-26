@@ -110,14 +110,6 @@ impl Thread {
         self.lines.push((self.line, self.line));
     }
 
-    /// Tool calls label the assistant message they follow, or else the next.
-    fn tools(&mut self, names: Vec<String>) {
-        match self.conversation.messages.last_mut() {
-            Some(last) if last.role == HistoryRole::Assistant => last.tools.extend(names),
-            _ => self.pending_tools.extend(names),
-        }
-    }
-
     fn title(&mut self, title: Option<&str>, rank: u8) {
         if let Some(title) = title
             && rank >= self.title_rank
@@ -591,7 +583,9 @@ fn assistant_line(thread: &mut Thread, value: &Value, fallback_id: &str) {
         if tools.is_empty() && value.pointer("/message/content").is_none() {
             thread.skipped().empty += 1;
         }
-        thread.tools(tools);
+        thread
+            .conversation
+            .attach_tools(&mut thread.pending_tools, tools);
         return;
     }
     let mut kept = message(value, fallback_id, HistoryRole::Assistant, text);

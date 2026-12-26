@@ -415,10 +415,9 @@ fn span_links(text: &str, links: &mut Vec<Link>, read_ahead: &mut usize) {
                 if stop.is_none() {
                     links.push(Link {
                         target: inner
-                            .split('|')
+                            .split(['|', '#', '^'])
                             .next()
-                            .and_then(|target| target.split(['#', '^']).next())
-                            .unwrap_or_default()
+                            .expect("split yields a segment")
                             .trim()
                             .to_owned(),
                         embed: at > 0 && bytes[at - 1] == b'!' && escaped != Some(at - 1),

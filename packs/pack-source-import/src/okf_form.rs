@@ -109,7 +109,7 @@ pub fn render_concept(concept: &Concept, row: &OkfRow, titles: &BTreeMap<&str, (
 /// OKF front matter: `type` is the one required key; `title`, `description` and `timestamp` are written too, as
 /// the format's reference tooling requires them. Strings are YAML double-quoted scalars.
 pub fn frontmatter(kind: &str, title: &str, description: &str, timestamp: &str, extra: &[(&str, &str)]) -> String {
-    let quote = |text: &str| serde_json::to_string(text).unwrap_or_else(|_| "\"\"".to_owned());
+    let quote = |text: &str| serde_json::to_string(text).expect("string encodes as JSON");
     let mut text = String::from("---\n");
     let _ = writeln!(text, "type: {}", quote(kind));
     let _ = writeln!(text, "title: {}", quote(title));

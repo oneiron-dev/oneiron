@@ -43,13 +43,7 @@ pub fn align_words_to_speakers(
             if track.start_ms >= word.end_ms {
                 break;
             }
-            let intersection = word
-                .end_ms
-                .min(track.end_ms)
-                .saturating_sub(word.start_ms.max(track.start_ms));
-            if intersection == 0 {
-                continue;
-            }
+            let intersection = word.end_ms.min(track.end_ms) - word.start_ms.max(track.start_ms);
             // For intersecting intervals, union equals the outer span.
             let union = word.end_ms.max(track.end_ms) - word.start_ms.min(track.start_ms);
             let replace = best.is_none_or(|(old, old_intersection, old_union)| {

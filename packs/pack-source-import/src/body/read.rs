@@ -214,7 +214,7 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
         }
         Read::Document { document: id } => {
             let (row, body) = document(act, id)?;
-            let Some(text) = act.memory().read_document(act.view, EntityId(id)) else {
+            let Some(text) = act.core.memory().read_document(act.view, EntityId(id)) else {
                 return refuse(words::NO_SUCH_DOCUMENT, "the document's text does not read");
             };
             // The stable part of a segment's id is the ITEM, not this version's document: an unchanged segment keeps
@@ -336,6 +336,7 @@ pub(crate) fn okf_write(act: &Act) -> Result<Answer, Refusal> {
     };
     let rows_of = |table: &Name| -> Result<Vec<Seen>, Refusal> {
         let rows = act
+            .core
             .memory()
             .read_rows(act.view, table, &filter, OKF_ROWS_CEILING + 1);
         if rows.len() > OKF_ROWS_CEILING {
@@ -373,7 +374,7 @@ pub(crate) fn okf_write(act: &Act) -> Result<Answer, Refusal> {
         let row = row_of(&seen, id);
         rows.push(OkfRow {
             title: Some(body.label),
-            text: act.memory().read_document(act.view, EntityId(id)),
+            text: act.core.memory().read_document(act.view, EntityId(id)),
             fields: body.fields.into_iter().collect(),
             links: links.remove(&row.id).unwrap_or_default(),
             ..row
@@ -400,6 +401,7 @@ pub(crate) fn okf_write(act: &Act) -> Result<Answer, Refusal> {
         };
         // What the claim was written from, as far as the view shows it: the form's citations.
         let cited = act
+            .core
             .memory()
             .sources_of(act.view, &seen.key)
             .map(|sources| sources.shown)

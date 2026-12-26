@@ -83,14 +83,6 @@ impl Thread {
         self.conversation.messages.push(message);
         self.lines.push((self.line, self.line));
     }
-
-    /// Tool calls label the assistant message they follow, or else the next.
-    fn tools(&mut self, names: Vec<String>) {
-        match self.conversation.messages.last_mut() {
-            Some(last) if last.role == HistoryRole::Assistant => last.tools.extend(names),
-            _ => self.pending_tools.extend(names),
-        }
-    }
 }
 
 pub(super) fn decode(text: &str, file: &HistoryFile, record_bytes: usize) -> Vec<HistoryConversation> {
@@ -279,7 +271,9 @@ fn assistant_event(thread: &mut Thread, event: &Value, data: &Value) {
         if requests.is_empty() && !reasoned {
             thread.skipped().empty += 1;
         }
-        thread.tools(tools);
+        thread
+            .conversation
+            .attach_tools(&mut thread.pending_tools, tools);
         return;
     }
     thread.push(HistoryMessage {

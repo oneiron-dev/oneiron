@@ -200,7 +200,6 @@ pub(super) fn time_ms(value: &Value) -> Option<u64> {
     (millis >= 0.0 && millis < u64::MAX as f64).then_some(millis as u64)
 }
 
-/// [`time_ms`] of a field.
 pub(super) fn time_field(value: &Value, key: &str) -> Option<u64> {
     value.get(key).and_then(time_ms)
 }

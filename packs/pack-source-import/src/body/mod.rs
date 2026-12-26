@@ -17,7 +17,7 @@ use crate::{keys, kinds, port, purposes, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{MemoryCalls, TABLE_ENTITY, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{TABLE_ENTITY, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, KindDecl, RowKey, View};
 use core_pack_api::{
@@ -251,10 +251,6 @@ pub(crate) struct Act<'a> {
 }
 
 impl Act<'_> {
-    pub fn memory(&self) -> &dyn MemoryCalls {
-        self.core.memory()
-    }
-
     pub fn kind(&self, name: &Name) -> &KindDecl {
         self.decl
             .kinds
@@ -272,7 +268,7 @@ impl Act<'_> {
     /// The proved writer of this act and its moment, for every row the act writes.
     pub fn writer(&self) -> WriteContext {
         WriteContext {
-            writer: self.memory().writer().unwrap_or(Writer {
+            writer: self.core.memory().writer().unwrap_or(Writer {
                 id: self.cx.actor.id,
                 class: WriterClass::Outside,
             }),
@@ -293,11 +289,7 @@ impl Act<'_> {
     /// A row of the pack's own by its key, as this act's view gives it and inside the act's place: a row out of
     /// reach is one that is not there.
     pub fn own<T: Serialize + DeserializeOwned>(&self, key: &RowKey) -> Option<T> {
-        let row = self.view.get(key)?;
-        if !row.place.is_inside(&self.place) {
-            return None;
-        }
-        row.read_in_form().ok()
+        self.placed(key).map(|(_, value)| value)
     }
 
     /// [`Act::own`] with the place the row stands at.

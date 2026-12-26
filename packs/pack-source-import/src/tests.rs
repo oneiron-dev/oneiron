@@ -41,8 +41,6 @@ fn the_declaration_has_one_pin_and_no_word_is_both_a_receipts_and_a_refusals() {
     assert_eq!(d.pin(), declaration().pin(), "the same declaration gives the same pin");
     let mut seen = std::collections::BTreeSet::new();
     assert!(words::ALL.iter().chain(receipts::ALL).all(|w| seen.insert(w.clone())), "no word twice, and none both a receipt's and a refusal's");
-    // Every verb's power is its own name; the presets are the brief's: a Member holds the run and the read, no more,
-    // and no other role holds a verb by a preset. The job's verb is in the Grant the pack asks for itself.
     assert!(d.verbs.iter().all(|verb| verb.power == verb.name));
     use core_pack_api::decls::grant::roles;
     assert_eq!(

@@ -52,25 +52,9 @@ fn a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_
     assert_eq!(refused(vault.call_as(&neighbour, verbs::READ, &Read::Document { document: diary }, mine)).word, core_grant::words::MISSING_POWER, "the reach of that member is not the importer's desk");
     assert_eq!(refused(vault.call_as(&neighbour, verbs::READ, &Read::Document { document: diary }, theirs)).word, words::NO_SUCH_DOCUMENT, "from the other desk the document is not there");
     assert_eq!(decode::<ReadAnswer>(&done(vault.call_as(&neighbour, verbs::READ, &Read::Batches { source: None }, theirs), &verbs::READ).0), ReadAnswer::Batches(Vec::new()), "nor is its batch");
-    // The run called from the whole study still lands at the desk: nothing of the diary stands wider than its source.
     let rows = vault.stored_rows();
     vault.reopen();
     assert!(rows.iter().filter(|(_, row)| proofs_host::holds(&row.body, b"bittern")).all(|(_, row)| row.place == mine), "every row that holds a word of the diary stands at the importer's desk");
-}
-
-fn chatgpt_export() -> String {
-    let node = |id: &str, parent: Option<&str>, child: Option<&str>, role: &str, time: f64, text: &str| {
-        let message = (!role.is_empty()).then(|| serde_json::json!({"id": id, "author": {"role": role}, "create_time": time, "content": {"content_type": "text", "parts": [text]}, "recipient": "all"}));
-        (id.to_owned(), serde_json::json!({"id": id, "parent": parent, "children": child.into_iter().collect::<Vec<_>>(), "message": message}))
-    };
-    let mapping: serde_json::Map<String, serde_json::Value> = [
-        node("root", None, Some("u1"), "", 0.0, ""),
-        node("u1", Some("root"), Some("a1"), "user", 1_757_840_010.0, "Is the coast a good day trip?"),
-        node("a1", Some("u1"), None, "assistant", 1_757_840_015.0, "Yes, fifteen minutes by train."),
-    ]
-    .into_iter()
-    .collect();
-    serde_json::json!([{"conversation_id": "c-1", "title": "A trip", "create_time": 1_757_840_000.0, "mapping": mapping}]).to_string()
 }
 
 /// A dropped transcript is turns, or a plain document when no line holds a turn; a PDF is refused by its own word.

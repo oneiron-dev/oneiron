@@ -159,7 +159,6 @@ fn a_text_file_and_its_title_land_whole_until_the_owner_sets_a_bound() {
     );
 }
 
-// Unlanded bytes whose file cannot be kept must not be taken without a declaration.
 #[test]
 fn a_run_with_unlanded_bytes_that_cannot_be_kept_is_refused_unless_the_caller_declares_the_loss() {
     let log = [

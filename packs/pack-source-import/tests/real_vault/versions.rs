@@ -2,10 +2,10 @@
 //! document, which gains a version at each import, so a reference to one of its turns reads the same words after
 //! the next import. A history rewritten inside (a turn changed or taken out) lands a new document, and says so.
 
-use crate::fixtures::{attach, documents_of, installed, read, run, turns};
+use crate::fixtures::{attach, documents_of, installed, run, turns};
 use crate::models::session_log;
 use core_pack_api::base::fingerprint::Id;
-use pack_source_import::forms::{Adapter, Format, Ran, Read, ReadAnswer, VersionSeen};
+use pack_source_import::forms::{Adapter, Format, Ran};
 use proofs_host::Vault;
 
 const LIVE: [(&str, &str, Option<&str>); 6] = [
@@ -20,12 +20,6 @@ const LIVE: [(&str, &str, Option<&str>); 6] = [
 /// One import of the first `turns` lines of the live session.
 fn import(vault: &mut Vault, source: Id, turns: usize) -> Ran {
     run(vault, source, session_log(&LIVE[..turns]).as_bytes(), Some("s-1"))
-}
-
-fn versions(vault: &mut Vault, document: Id) -> Vec<(u32, Option<Id>, u32)> {
-    let ReadAnswer::Versions(seen) = read(vault, Read::Versions { document }) else { panic!("versions") };
-    assert_eq!(seen.document, document);
-    seen.versions.into_iter().map(|VersionSeen { version, batch, turns }| (version, batch, turns)).collect()
 }
 
 /// A reference to a turn of version 1 (its segment id) reads the same turn, byte for byte, at version 3: the same

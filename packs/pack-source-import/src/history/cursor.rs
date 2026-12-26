@@ -109,12 +109,7 @@ fn read<V: Borrow<Value>>(rows: impl Iterator<Item = (usize, Option<V>)>, file: 
             if tools.is_empty() {
                 conversation.skipped.empty += 1;
             } else {
-                // Tool calls label the assistant message they follow, or else
-                // the next.
-                match conversation.messages.last_mut() {
-                    Some(last) if last.role == HistoryRole::Assistant => last.tools.extend(tools),
-                    _ => pending_tools.extend(tools),
-                }
+                conversation.attach_tools(&mut pending_tools, tools);
             }
             continue;
         }

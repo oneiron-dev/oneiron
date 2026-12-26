@@ -498,10 +498,7 @@ impl Walked {
     }
 
     fn label_of(&self, index: usize) -> String {
-        self.names
-            .get(index)
-            .map(String::as_str)
-            .map_or_else(String::new, label)
+        label(&self.names[index])
     }
 }
 

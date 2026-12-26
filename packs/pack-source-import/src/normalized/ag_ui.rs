@@ -117,7 +117,7 @@ impl AgUiDecodedEvent {
             return links;
         }
         let field = |name| self.raw.get(name).and_then(Value::as_str);
-        let kind = self.event_type().unwrap_or_default();
+        let kind = self.event_type().expect("non-opaque event has a type");
         if !matches!(
             kind,
             "RUN_STARTED" | "RUN_FINISHED" | "RUN_ERROR" | "MESSAGES_SNAPSHOT"

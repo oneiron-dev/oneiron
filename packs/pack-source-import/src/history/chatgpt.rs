@@ -123,12 +123,7 @@ fn decode_conversation(conversation: &Value) -> IngestResult<Vec<HistoryConversa
                 Node::Structural => {}
             }
         }
-        // A branch that kept nothing (a regenerated tool call, say) still
-        // counts what it held, on the main thread.
-        if number > 0 && thread.messages.is_empty() {
-            if let Some(main) = out.first_mut() {
-                main.skipped.add(&thread.skipped);
-            }
+        if super::roll_up_empty_branch(&mut out, number, &thread) {
             continue;
         }
         out.push(thread);

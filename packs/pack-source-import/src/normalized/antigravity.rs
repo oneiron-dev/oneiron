@@ -25,6 +25,7 @@ use super::parsed::{ParsedImport, ParsedMessage};
 use super::{
     IngestError, IngestResult, IngestSource, NormalizedIngestBatch, NormalizedIngestRecord,
 };
+use crate::history::beside;
 use crate::history::{DELEGATING_AGENT, HistoryFile};
 
 pub const ANTIGRAVITY_SOURCE_ID: &str = "antigravity";
@@ -334,17 +335,6 @@ impl Part {
             Self::Image(stated) => beside(json!({"kind": "image"}), stated),
         }
     }
-}
-
-/// `own` with what the log states beside it. A name `own` holds is never the log's to set: source
-/// data does not speak for the import.
-fn beside(mut own: Value, stated: Fields) -> Value {
-    if let Value::Object(own) = &mut own {
-        for (name, value) in stated {
-            own.entry(name).or_insert(value);
-        }
-    }
-    own
 }
 
 /// What was said in a step, exactly as stated.

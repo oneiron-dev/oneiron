@@ -125,12 +125,10 @@ impl ExportSource {
         recorded_at: u64,
         input: &str,
     ) -> IngestResult<()> {
-        if let Ok(card) = serde_json::from_str::<Value>(input) {
-            if card.get("spec").and_then(Value::as_str) == Some("chara_card_v2") {
-                self.card(&card, out, recorded_at)?;
-            } else {
-                self.log(input, out, recorded_at)?;
-            }
+        if let Ok(card) = serde_json::from_str::<Value>(input)
+            && card.get("spec").and_then(Value::as_str) == Some("chara_card_v2")
+        {
+            self.card(&card, out, recorded_at)?;
         } else {
             self.log(input, out, recorded_at)?;
         }
@@ -425,7 +423,7 @@ impl ExportSource {
                         let mut previous = revision.clone();
                         let fields = previous
                             .as_object_mut()
-                            .ok_or_else(|| self.bad("history"))?;
+                            .expect("old_memory was read from this object");
                         fields.insert("text".into(), Value::from(old));
                         let revision_id = self.id(revision, "id").map_or_else(
                             || {

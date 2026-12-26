@@ -339,7 +339,8 @@ fn put_document(
         written_from: vec![source_key(source)],
     };
     let (EntityId(id), put) =
-        act.memory()
+        act.core
+            .memory()
             .put_entity(act.view, act.kind(&kinds::DOCUMENT), &act.writer(), new)?;
     let landed = LandedRow {
         hash: ContentHash::of(given.text.as_bytes()),
@@ -440,6 +441,7 @@ fn grows(
 fn as_landed(act: &Act, document: Id, landed: &LandedRow) -> bool {
     act.stands(document)
         && act
+            .core
             .memory()
             .read_document(act.view, EntityId(document))
             .is_some_and(|text| ContentHash::of(text.as_bytes()) == landed.hash)
@@ -454,7 +456,7 @@ fn shrink(act: &Act, source: Id, item: Id, document: Id) -> Result<Option<Batch>
     else {
         return Ok(None);
     };
-    let mut versions = landed.versions.clone();
+    let mut versions = landed.versions;
     versions.pop();
     let (Some(&before), Some(origin)) =
         (versions.last(), versions.first().map(|first| first.batch))
@@ -747,6 +749,7 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
             Some((row, _)) if row.state == ItemState::Landed => counts.known += 1,
             // Archived by a retraction or an undo: it would come back.
             Some((row, _)) => match act
+                .core
                 .memory()
                 .read_archived_row(act.view, &document_key(row.document))
             {
@@ -918,6 +921,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                 }
                 // The same words, archived by a retraction or an undo: back from the archive, never a second row.
                 Some((row, Some(landed))) if same(&landed, hash, whole) => match act
+                    .core
                     .memory()
                     .restore(act.view, &writer, &document_key(row.document))
                 {
@@ -962,7 +966,8 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                     let back = again.and_then(|earlier| {
                         Some((
                             earlier.document,
-                            act.memory()
+                            act.core
+                                .memory()
                                 .restore(act.view, &writer, &document_key(earlier.document))
                                 .ok()?,
                         ))
@@ -1036,6 +1041,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                             // A version its owner archived himself is left as he left it.
                             if row.state == ItemState::Landed && act.stands(row.document) {
                                 let edited = act
+                                    .core
                                     .memory()
                                     .read_document(act.view, EntityId(row.document))
                                     .is_some_and(|text| {
@@ -1043,7 +1049,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                                             != landed.map(|landed| landed.hash)
                                     });
                                 if !edited
-                                    && let Ok(archived) = act.memory().archive(
+                                    && let Ok(archived) = act.core.memory().archive(
                                         act.view,
                                         &writer,
                                         &document_key(row.document),
@@ -1071,7 +1077,8 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     {
         for (item, row) in missing(act, &source, gathered.complete, &ledger, &seen) {
             if let Ok(archived) =
-                act.memory()
+                act.core
+                    .memory()
                     .archive(act.view, &writer, &document_key(row.document))
             {
                 batch = batch.and(archived);
@@ -1135,7 +1142,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
         // A put again keeps the large bytes the row used: the row is deleted first, which drops them, and put again
         // with the cut archive alone, at the same key, WRITTEN FROM the source: the source's erase takes it.
         batch = batch.delete(key.clone());
-        let put = act.memory().put_table_row_in_batch(
+        let put = act.core.memory().put_table_row_in_batch(
             act.view,
             act.kind(&kinds::UPLOAD),
             &writer,
@@ -1162,7 +1169,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                     .collect();
                 row.written_from = from;
                 // The row is put again with the same large bytes: they stay bound to it (the act stages none).
-                match act.memory().put_table_row_in_batch(
+                match act.core.memory().put_table_row_in_batch(
                     act.view,
                     act.kind(&kinds::UPLOAD),
                     &writer,
@@ -1242,13 +1249,7 @@ pub(crate) fn rescan(act: &Act) -> Result<Answer, Refusal> {
             continue;
         }
         out.sources += 1;
-        let at = Act {
-            decl: act.decl,
-            cx: act.cx,
-            view: act.view,
-            core: act.core,
-            place: row.place,
-        };
+        let at = act.at(row.place);
         match run_at(
             &at,
             Run {
@@ -1316,7 +1317,7 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
                 }
             }
             ItemState::Landed => {
-                if let Ok(moved) = act.memory().archive(act.view, &writer, &document) {
+                if let Ok(moved) = act.core.memory().archive(act.view, &writer, &document) {
                     batch = batch.and(moved);
                     archived += 1;
                 }
@@ -1334,8 +1335,11 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
                 match earlier.map(|before| {
                     (
                         before,
-                        act.memory()
-                            .restore(act.view, &writer, &document_key(before.document)),
+                        act.core.memory().restore(
+                            act.view,
+                            &writer,
+                            &document_key(before.document),
+                        ),
                     )
                 }) {
                     Some((before, Ok(restored))) => {
@@ -1359,7 +1363,7 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
             }
             // The batch retracted it: it comes back, as the row of the batch that had landed it, so that the undo
             // of that batch finds it.
-            ItemState::Retracted => match act.memory().restore(act.view, &writer, &document) {
+            ItemState::Retracted => match act.core.memory().restore(act.view, &writer, &document) {
                 Ok(restored) => {
                     batch = batch.and(restored);
                     let landed_by = row

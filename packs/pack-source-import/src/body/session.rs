@@ -648,9 +648,7 @@ pub(crate) fn ingest_from_run(
     let Some(harness) = detect_format_harness(format, text) else {
         return Ok(RunKeeperOutcome::KeeperAbsent);
     };
-    let Some(stem) = file_stem.filter(|s| !s.is_empty() && s.len() <= PATH_BYTES_CEILING) else {
-        return Ok(RunKeeperOutcome::KeeperAbsent);
-    };
+    let stem = file_stem.expect("stem validated by gather");
     let file = history_file_of(stem, None);
     let Ok(messages) = parse_session_messages(harness, &file, text, act.cx.at.0) else {
         return Ok(RunKeeperOutcome::KeeperAbsent);

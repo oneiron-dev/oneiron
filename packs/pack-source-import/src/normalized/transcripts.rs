@@ -298,7 +298,7 @@ fn document_array<'a>(object: &'a Map<String, Value>, path: &str) -> IngestResul
 /// only ever needs the last segment, because the caller already holds that
 /// object.
 fn leaf_key(path: &str) -> &str {
-    path.rsplit('.').next().unwrap_or(path)
+    path.rsplit('.').next().expect("rsplit yields a segment")
 }
 
 fn normalize_transcript_object(

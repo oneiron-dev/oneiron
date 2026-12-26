@@ -473,7 +473,7 @@ pub(super) fn taken(fields: &mut Fields, name: &str) -> Option<String> {
 
 /// `own` with what the log states beside it. A name `own` holds is never the log's to set: source
 /// data does not speak for the import.
-pub(super) fn beside(mut own: Value, stated: Fields) -> Value {
+pub(crate) fn beside(mut own: Value, stated: Fields) -> Value {
     if let Value::Object(own) = &mut own {
         for (name, value) in stated {
             own.entry(name).or_insert(value);

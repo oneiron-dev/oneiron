@@ -30,6 +30,7 @@ use serde::Serialize;
 use crate::ingest_error::{IngestError, IngestResult};
 
 pub use agent::AgentLogSource;
+pub(crate) use agent::beside;
 pub use text::MAX_RECORD_BYTES;
 
 /// [`HistoryMessage::said_by`] for the user side of a subagent's or a spawned
@@ -272,6 +273,28 @@ impl HistoryConversation {
             sharing: None,
         }
     }
+
+    /// Tool calls label the assistant message they follow, or else the next.
+    fn attach_tools(&mut self, pending_tools: &mut Vec<String>, names: Vec<String>) {
+        match self.messages.last_mut() {
+            Some(last) if last.role == HistoryRole::Assistant => last.tools.extend(names),
+            _ => pending_tools.extend(names),
+        }
+    }
+}
+
+/// A branch that kept nothing (a regenerated tool call, say) still
+/// counts what it held, on the main thread.
+fn roll_up_empty_branch(
+    out: &mut [HistoryConversation],
+    number: usize,
+    thread: &HistoryConversation,
+) -> bool {
+    if number > 0 && thread.messages.is_empty() {
+        out[0].skipped.add(&thread.skipped);
+        return true;
+    }
+    false
 }
 
 /// Earliest first, so a session's own lines land in it before a resumed or
