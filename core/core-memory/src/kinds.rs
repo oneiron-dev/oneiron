@@ -31,7 +31,7 @@ pub fn kinds() -> Vec<KindDecl> {
     let mut claim = KindDecl::new(KIND_CLAIM, TABLE_CLAIM, Shape::Claim).both_stand();
     claim.indexed = Indexed {
         words: true,
-        vector: false,
+        vector: true,
         graph: false,
     };
     claim.erased_with = with_any_row.clone();

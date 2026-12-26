@@ -34,13 +34,29 @@ pub fn enters_shared_index(kind: &KindDecl) -> bool {
 }
 
 /// Joins one row onto the batch's upkeep when it enters the shared index ([`enters_shared_index`]).
-pub(crate) fn index_into(ix: &mut Upkeep<'_>, kind: &KindDecl, doc: &IndexDoc) {
+pub(crate) fn index_into(
+    ix: &mut Upkeep<'_>,
+    kind: &KindDecl,
+    doc: &IndexDoc,
+    predicate: Option<&Name>,
+) {
     if enters_shared_index(kind) {
-        ix.index(doc, &kind.indexed);
+        index_doc(ix, doc, &kind.indexed, predicate);
     } else {
         // Row hole-list-index: every entity is filed in the order by time; no view gives a body an entry of a held
         // row, and Memory reads each row an entry names back through the reader's view.
         ix.order(doc);
+    }
+}
+
+/// The Gate verifies a claim's vector text against its live value. Its predicate and the
+/// words of that predicate belong to the word index, not to the text sent to the embedder.
+fn index_doc(ix: &mut Upkeep<'_>, doc: &IndexDoc, indexed: &Indexed, predicate: Option<&Name>) {
+    if let (Some(predicate), Some(value)) = (predicate, &doc.text) {
+        let words = claim_text(predicate.as_str(), value);
+        ix.index_with_words(doc, indexed, Some(&words));
+    } else {
+        ix.index(doc, indexed);
     }
 }
 
@@ -56,9 +72,14 @@ fn indexed_before(view: &dyn View, key: &RowKey) -> Option<Indexed> {
 /// the same parts of the index as before, under the new moment its stamp will carry. Without it
 /// the entries would keep the old moment, and a reader whose window ends between the two would be
 /// counted a row the read does not show.
-pub(crate) fn reindex_in_place(view: &dyn View, ix: &mut Upkeep<'_>, doc: &IndexDoc) {
+pub(crate) fn reindex_in_place(
+    view: &dyn View,
+    ix: &mut Upkeep<'_>,
+    doc: &IndexDoc,
+    predicate: &Name,
+) {
     if let Some(indexed) = indexed_before(view, &doc.row) {
-        ix.index(doc, &indexed);
+        index_doc(ix, doc, &indexed, Some(predicate));
     }
 }
 
@@ -128,7 +149,7 @@ pub(crate) fn reindex_entities_losing_edits(view: &dyn View, ix: &mut Upkeep<'_>
             continue;
         };
         match stored_doc(&left, &entity) {
-            Some((_, doc)) => ix.index(&doc, &indexed),
+            Some((_, doc, _)) => ix.index(&doc, &indexed),
             None => ix.remove(&entity),
         };
     }
@@ -220,10 +241,10 @@ pub(crate) fn entity_sources(view: &dyn View, entity: EntityId, level: u8, own: 
 }
 
 /// What the index is told of a row of Memory that is stored here and shown, with the name of its
-/// kind. `None` for a row that is not shown (archived, deleted, erasing, sealed), a claim that is
-/// not approved, and a row that is not of Memory's shapes (a pack's own table: Memory cannot read
-/// its body).
-pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDoc)> {
+/// kind and, for a claim, its predicate. `None` for a row that is not shown (archived, deleted,
+/// erasing, sealed), an unapproved claim, or a row of a pack's own table whose body Memory
+/// cannot read.
+pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDoc, Option<Name>)> {
     let row = view.get(key)?;
     if presence(view, key) != Some(PresenceState::Shown) {
         return None;
@@ -231,6 +252,7 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
     let lineage = lineage_carried(view, key);
     let mut doc = IndexDoc::new(key.clone(), row.place, row.stamp.when, 0);
     doc.sources = lineage_marks(&lineage);
+    let mut predicate = None;
     let t = &key.table;
     if *t == TABLE_RECORD {
         let b = row.body::<RecordBody>()?;
@@ -240,8 +262,8 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
         if b.approval != ApprovalState::Approved {
             return None;
         }
-        let text = claim_text(b.predicate.as_str(), &b.value);
-        (doc.level, doc.text) = (b.level, Some(text));
+        predicate = Some(b.predicate);
+        (doc.level, doc.text) = (b.level, Some(b.value));
     } else if *t == TABLE_ENTITY {
         let b = row.body::<EntityBody>()?;
         let id = EntityId(Id::from_stored(&key.key)?);
@@ -262,7 +284,7 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
     } else {
         return None;
     }
-    Some((row.kind, doc))
+    Some((row.kind, doc, predicate))
 }
 
 /// Makes the index entries of a row that is already stored, from its key alone: a row that
@@ -315,17 +337,19 @@ fn document_row_entity(view: &dyn View, key: &RowKey) -> Option<EntityId> {
 /// Indexes one stored row as its kind declares when it is shown here and enters the shared index
 /// ([`enters_shared_index`]: a held row never does), else takes its entries out.
 fn index_stored(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey, kinds: &Register<KindDecl>) {
-    let stored = stored_doc(view, key).filter(|(kind, _)| kinds.get(kind).is_some());
-    let declared = stored.clone().and_then(|(kind, doc)| kinds.get(&kind).filter(|k| enters_shared_index(k)).map(|k| (k.indexed.clone(), doc)));
-    match declared {
-        Some((indexed, doc)) => {
-            ix.index(&doc, &indexed);
+    let Some((kind, doc, predicate)) = stored_doc(view, key) else {
+        ix.remove(key);
+        return;
+    };
+    match kinds.get(&kind) {
+        Some(kind) if enters_shared_index(kind) => {
+            index_doc(ix, &doc, &kind.indexed, predicate.as_ref());
         }
-        _ => {
+        Some(_) => {
+            ix.remove(key).order(&doc);
+        }
+        None => {
             ix.remove(key);
-            if let Some((_, doc)) = stored {
-                ix.order(&doc);
-            }
         }
     }
 }

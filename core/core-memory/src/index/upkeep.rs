@@ -213,6 +213,16 @@ impl<'v> Upkeep<'v> {
 
     /// Indexes one written row as its kind declares, in place of the entries of its earlier version.
     pub fn index(&mut self, doc: &IndexDoc, indexed: &Indexed) -> &mut Self {
+        self.index_with_words(doc, indexed, doc.text.as_deref())
+    }
+
+    /// Use `words` for postings, keeping the document's own text for the vector.
+    pub(crate) fn index_with_words(
+        &mut self,
+        doc: &IndexDoc,
+        indexed: &Indexed,
+        words: Option<&str>,
+    ) -> &mut Self {
         if doc.row.table.is_under(&INDEX_PREFIX) {
             return self;
         }
@@ -230,7 +240,7 @@ impl<'v> Upkeep<'v> {
         let of = IndexedRow::of(doc);
         let mut list = RowEntries { of: of.clone(), terms: Vec::new(), length: None, edges: Vec::new(), text: false, counted: None };
         if indexed.words
-            && let Some(text) = text
+            && let Some(text) = words
         {
             let (terms, length) = channel_terms(text);
             // TRIAL[memory-25]: the list is the count of its one row; no shared count row is written or read (gate-j7c-1).

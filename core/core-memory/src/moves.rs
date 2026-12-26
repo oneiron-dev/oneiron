@@ -14,8 +14,8 @@ use crate::belief::{
 };
 use crate::index::{IndexDoc, Upkeep, WORK_INDEX_OWED, encode_row_key};
 use crate::indexing::{
-    PendingEdit, claim_text, entity_sources, entity_text, index_into,
-    reindex_entities_losing_edits, reindex_in_place,
+    PendingEdit, entity_sources, entity_text, index_into, reindex_entities_losing_edits,
+    reindex_in_place,
 };
 use crate::life::{
     APPROVAL_LIFE, ApprovalMove, ApprovalState, BELIEF_LIFE, BeliefMove, BeliefState,
@@ -318,6 +318,7 @@ pub(crate) fn put_record_read(
                 Some(body.text.clone()),
                 &lineage,
             ),
+            None,
         );
     }
     Ok((id, batch.and(ix.finish())))
@@ -458,7 +459,7 @@ pub(crate) fn put_entity_read(
         crate::index::file_held_by_writer(&mut doc, &kind.name, matches!(kind.readers, core_rows::store::ReaderRule::Holders), &cx.writer.id);
         doc.text = Some(entity_text(view, id, body, edit, kind.document_layout.is_some()));
         doc.sources = entity_sources(view, id, body.level, &lineage, edit.map(|_| PendingEdit { place, at: cx.at, lineage: &edit_lineage }));
-        index_into(ix, kind, &doc);
+        index_into(ix, kind, &doc, None);
     } else {
         // A rewrite that seals the entity takes out what an earlier version had in the index.
         ix.remove(&key);
@@ -829,7 +830,7 @@ pub(crate) fn entry_with_document_rows(
             lineage,
         }),
     );
-    index_into(&mut ix, kind, &doc);
+    index_into(&mut ix, kind, &doc, None);
     ix.finish()
 }
 
@@ -1015,9 +1016,10 @@ fn claim_batch(
                 new.place,
                 cx.at,
                 body.level,
-                Some(claim_text(body.predicate.as_str(), &body.value)),
+                Some(body.value.clone()),
                 &lineage,
             ),
+            Some(&body.predicate),
         );
     }
     Ok((id, body, batch))
@@ -1204,9 +1206,10 @@ fn close_claim(
             row.place,
             at,
             body.level,
-            Some(claim_text(body.predicate.as_str(), &body.value)),
+            Some(body.value.clone()),
             &lineage,
         ),
+        &body.predicate,
     );
     Batch::new()
         .expect(key.clone(), Expected::Version(row.version()))
@@ -1377,9 +1380,10 @@ pub fn support_claim(
             row.place,
             cx.at,
             head.level,
-            Some(claim_text(head.predicate.as_str(), &head.value)),
+            Some(head.value.clone()),
             &lineage,
         ),
+        &head.predicate,
     );
     let batch = Batch::new()
         .expect(key.clone(), Expected::Version(row.version()))
@@ -1561,9 +1565,10 @@ pub fn accept_claim(
             row.place,
             cx.at,
             body.level,
-            Some(claim_text(body.predicate.as_str(), &body.value)),
+            Some(body.value.clone()),
             &lineage,
         ),
+        Some(&body.predicate),
     );
     Ok(batch.and(ix.finish()))
 }
@@ -1639,7 +1644,7 @@ pub(crate) fn put_edge_read(
     if state == PS::Shown {
         let mut doc = written_doc(&key, new.place, cx.at, body.level, None, &lineage);
         doc.edges = vec![(body.from.0, body.to.0, body.weight)];
-        index_into(&mut ix, kind, &doc);
+        index_into(&mut ix, kind, &doc, None);
     }
     Ok(batch.and(ix.finish()))
 }
@@ -1686,7 +1691,7 @@ pub fn set_edge_weight(
         &lineage_carried(view, key),
     );
     doc.edges = vec![(body.from.0, body.to.0, weight)];
-    index_into(&mut ix, kind, &doc);
+    index_into(&mut ix, kind, &doc, None);
     Ok(batch.and(ix.finish()))
 }
 
@@ -1907,25 +1912,24 @@ pub fn redact(
             "only the words of a record or of a claim are redacted here",
         )
     };
-    let (draft, level, indexed, indexed_text) = if key.table == TABLE_RECORD {
+    let (draft, level, indexed, predicate) = if key.table == TABLE_RECORD {
         let mut b = row.body::<RecordBody>().ok_or_else(not_redactable)?;
         b.text = redacted.clone();
         (
             crate::stored::draft(key.clone(), row.kind.clone(), row.place, &b),
             b.level,
             true,
-            redacted,
+            None,
         )
     } else if key.table == TABLE_CLAIM {
         let mut b = row.body::<ClaimBody>().ok_or_else(not_redactable)?;
         b.value = redacted.clone();
         let approved = b.approval == ApprovalState::Approved;
-        let text = claim_text(b.predicate.as_str(), &b.value);
         (
             crate::stored::draft(key.clone(), row.kind.clone(), row.place, &b),
             b.level,
             approved,
-            text,
+            Some(b.predicate),
         )
     } else {
         return Err(not_redactable());
@@ -1942,7 +1946,8 @@ pub fn redact(
         index_into(
             &mut ix,
             kind,
-            &written_doc(key, row.place, cx.at, level, Some(indexed_text), &lineage),
+            &written_doc(key, row.place, cx.at, level, Some(redacted), &lineage),
+            predicate.as_ref(),
         );
     }
     batch = batch.and(seal_derived(

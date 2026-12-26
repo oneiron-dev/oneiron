@@ -91,12 +91,14 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// The kinds. A note is an Entity with a text document, found by its words (a note put for its writer alone is of
-/// the second kind, which only its holders read and no shared index holds); what hangs on a note is a row of the
-/// pack's own table keyed by the note's stored id, read by the readers of its note, and it goes with the note.
+/// A note is an Entity with a text document, found by words and by its text vector. A note for
+/// its writer alone is of the second kind, which only its holders read and no shared index holds.
+/// What hangs on a note is a row of the pack's own table keyed by the note's stored id, read by
+/// its readers, and goes with the note.
 fn declared_kinds() -> Vec<KindDecl> {
     let mut note = KindDecl::new(kinds::NOTE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     note.indexed.words = true;
+    note.indexed.vector = true;
     note.erased_with = vec![
         kinds::SEAL,
         kinds::CITATION,

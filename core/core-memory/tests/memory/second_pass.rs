@@ -197,6 +197,93 @@ fn search_vault(derived: bool) -> Vault {
 // Every index entry admits a reader only where the scoped read shows the row
 // ---------------------------------------------------------------------------------------------
 
+#[test]
+fn memory_claim_is_vector_indexed_stored_f16_and_purged_on_erase() {
+    use index::{IndexedRow, StoredVector, TextEntry, VectorEncoding, WORK_VECTOR};
+
+    let mut v = Vault::new();
+    let subject = entity(&mut v, &human(1), whole(), "Alder");
+    let kind = kind(KIND_CLAIM);
+    assert!(kind.indexed.words && kind.indexed.vector && !kind.indexed.graph);
+    let value = "cedar garden";
+    let mut proposal = new_claim(subject, "prefers.tree", value, "act-2/1");
+    proposal.source = Source::Generated;
+    proposal.stake = Stake::Critical;
+    let (id, row) = claim(&mut v, &agent(2), proposal);
+    let key = index::encode_row_key(&row);
+    let text = index::text_key(&key);
+    let vector = index::vector_key(&key);
+    let node = index::node_key(&Letters.space(), &key);
+    let absent = |v: &Vault| {
+        let view = v.view();
+        assert!(list_of(&view, &row).is_none());
+        assert!(view.get(&text).is_none());
+        assert!(view.get(&vector).is_none());
+        assert!(view.get(&node).is_none());
+        assert!(!view.owes_for(&WORK_VECTOR, &key));
+    };
+    absent(&v);
+    v.apply(&human(3), index_arrived(&v.view(), &row, &register()));
+    absent(&v);
+
+    let accepted = accept_claim(&v.view(), &kind, &human(4), subject, id).unwrap();
+    v.apply(&human(4), accepted);
+    let owed = |v: &Vault| {
+        let view = v.view();
+        let entry: TextEntry = view.get(&text).unwrap().read().unwrap();
+        assert_eq!(entry.of.row, row);
+        assert_eq!(entry.text, value, "the live value verified by the Gate");
+        assert_eq!(entry.fingerprint, index::text_fingerprint(value));
+        assert!(view.owes_for(&WORK_VECTOR, &key));
+        assert!(view.get(&vector).is_none());
+    };
+    owed(&v);
+    v.tick(5);
+    let raw = v.view().get(&vector).unwrap();
+    type Tagged = (u8, u8, IndexedRow, Id, Id, StoredVector);
+    let (tag, version, owner, fingerprint, space, stored): Tagged =
+        postcard::from_bytes(&raw.body).unwrap();
+    assert_eq!((tag, version, stored.encoding()), (0, 2, VectorEncoding::F16));
+    assert_eq!(owner.row, row);
+    assert_eq!(fingerprint, index::text_fingerprint(value));
+    assert_eq!(space, Letters.space());
+    let full = Letters.embed(value).unwrap();
+    assert_eq!(stored, StoredVector::encode(&full, VectorEncoding::F16));
+    let prefix = index::mrl_prefix_space(space, full.len(), 3);
+    for (vector, space) in [(full, space), (stored.prefix(3), prefix)] {
+        let query = Query {
+            vector: Some(vector),
+            vector_space: Some(space),
+            limit: 1,
+            ..Query::default()
+        };
+        let hits = index::search(&v.view(), &sees(&[whole()]), &query);
+        assert_eq!(hits[0].row, row);
+    }
+
+    v.apply(&human(6), archive(&v.view(), &human(6), &row).unwrap());
+    absent(&v);
+    v.apply(&human(7), restore(&v.view(), &row).unwrap());
+    v.tick(8); // Drain WORK_INDEX_OWED through index_arrived.
+    owed(&v);
+    v.tick(9);
+    assert!(v.view().get(&vector).is_some() && v.view().get(&node).is_some());
+    erase_fully(&mut v, &row, 10);
+    absent(&v);
+
+    let stated = new_claim(subject, "prefers.flower", "daisy", "act-12/1");
+    let (_, other) = claim(&mut v, &human(12), stated);
+    let encoded = index::encode_row_key(&other);
+    assert!(v.view().owes_for(&WORK_VECTOR, &encoded));
+    v.tick(13);
+    assert!(v.view().get(&index::vector_key(&encoded)).is_some());
+    let gone = delete(&v.view(), &human(14), &other, DeleteCause::Asked).unwrap();
+    v.apply(&human(14), gone);
+    for table in [index::TABLE_TEXT, index::TABLE_VECTOR, index::TABLE_VECTOR_NODE] {
+        assert!(v.view().scan(&table, b"").is_empty());
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Item 2: one upkeep for a whole batch (the tests that failed before)
 // ---------------------------------------------------------------------------------------------

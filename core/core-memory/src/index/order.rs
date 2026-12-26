@@ -233,7 +233,8 @@ pub fn order_owed(view: &dyn View, world: core_base::fingerprint::Id) -> core_ro
     }
     let mut ix = super::Upkeep::new(view);
     for (key, _) in view.scan(&TABLE_ENTITY, b"") {
-        if let Some((_, doc)) = crate::indexing::stored_doc(view, &RowKey::new(TABLE_ENTITY, key)) {
+        let entity = RowKey::new(TABLE_ENTITY, key);
+        if let Some((_, doc, _)) = crate::indexing::stored_doc(view, &entity) {
             ix.order(&doc);
         }
     }
