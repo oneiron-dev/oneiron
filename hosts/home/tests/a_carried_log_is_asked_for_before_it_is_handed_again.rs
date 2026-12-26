@@ -3388,6 +3388,8 @@ fn every_kind_of_mark_has_a_way_out() {
             .path()
             .join("logs/sweep-11-local-present.jsonl");
         fs::write(&log_path, claude_exchange(s, 0, "local q", "local a")).unwrap();
+        // Capture `tried` right before writing state 13 so earlier sweep states never eat the 60 s back-off window.
+        let tried = now_nanos();
         write_vault_mark(
             &far,
             s,
@@ -3400,7 +3402,7 @@ fn every_kind_of_mark_has_a_way_out() {
                 "runs": dead_runs,
                 "owed": true,
                 "misses": 3,
-                "tried": now,
+                "tried": tried,
                 "unsure_version": {
                     "harness": "claude-code",
                     "native": s,
@@ -3416,7 +3418,7 @@ fn every_kind_of_mark_has_a_way_out() {
             "state 13: backed-off local mark waits"
         );
         // Back-off elapses: hands over locally, clears stale unsure_version, removes mark.
-        let old_tried = now.saturating_sub(200 * 1_000_000_000);
+        let old_tried = now_nanos().saturating_sub(200 * 1_000_000_000);
         edit_vault_mark(&far, s, |m| m["tried"] = json!(old_tried));
         far.door.clear_records();
         let ran = far.start_without_kit("sweep-12-land", "local lands");

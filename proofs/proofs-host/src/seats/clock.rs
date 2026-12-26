@@ -120,8 +120,7 @@ impl Home {
         file
     }
 
-    /// The clock's own record of what it did, one kind of event.
-    pub fn clock_events(&self, kind: &str) -> Vec<Value> {
+    fn clock_journal(&self) -> Vec<Value> {
         self.clock_events_in(&self.file("home"), kind)
     }
 
@@ -130,12 +129,59 @@ impl Home {
         let (vault, world) = (text(&self.status["vault"]), text(&self.place["world"]));
         let record = home_dir.join(format!(".oneiron/clock/{vault}/{world}/events.jsonl"));
         let lines = std::fs::read_to_string(record).unwrap_or_default();
-        let events = lines
+        lines
             .lines()
-            .map(|line| serde_json::from_str::<Value>(line));
-        let events = events.map(|event| event.expect("an event"));
-        events.filter(|event| event["kind"] == kind).collect()
+            .map(|line| serde_json::from_str::<Value>(line).expect("an event"))
+            .collect()
     }
+
+    /// The clock's own record of what it did, one kind of event.
+    pub fn clock_events(&self, kind: &str) -> Vec<Value> {
+        self.clock_journal()
+            .into_iter()
+            .filter(|event| event["kind"] == kind)
+            .collect()
+    }
+
+    /// The ends of attempts that took a wake, in journal order. An attempt whose read outlived its
+    /// second before `talk.wake.take` closes as `no-take` (`hosts/node/src/clock/mod.rs`,
+    /// `take_with`) and the clock asks again on the next tick; every `no-take` session in the
+    /// journal is checked to have only `intent` and `end` (it took and ran nothing).
+    pub fn clock_taken_ends(&self) -> Vec<Value> {
+        taken_ends(&self.clock_journal())
+    }
+}
+
+fn taken_ends(events: &[Value]) -> Vec<Value> {
+    let mut ends = Vec::new();
+    for event in events {
+        if event["kind"] != "end" {
+            continue;
+        }
+        if event["outcome"] == "no-take" {
+            let session = &event["session"];
+            let kinds: Vec<&str> = events
+                .iter()
+                .filter(|row| &row["session"] == session)
+                .filter_map(|row| row["kind"].as_str())
+                .collect();
+            assert_eq!(
+                kinds,
+                ["intent", "end"],
+                "a no-take attempt took or ran something: {event}"
+            );
+            assert!(
+                event["code"].is_null()
+                    && event["signal"].is_null()
+                    && event["elapsed_ms"].is_null()
+                    && event["turn"].is_null(),
+                "a no-take end carries run fields: {event}"
+            );
+            continue;
+        }
+        ends.push(event.clone());
+    }
+    ends
 }
 
 /// A program's home where the clock carries for one team, and a receiver for each kind of request.
@@ -456,5 +502,30 @@ mod tests {
         let why = ended.expect_err("the receiver's end fails the test");
         let why = why.downcast_ref::<&str>();
         assert_eq!(why, Some(&"an item is handed over once"));
+    }
+
+    #[test]
+    fn taken_ends_skips_no_take_and_rejects_a_no_take_that_won() {
+        let events = vec![
+            json!({"kind": "intent", "session": "s0"}),
+            json!({"kind": "end", "session": "s0", "outcome": "no-take", "code": null, "signal": null, "elapsed_ms": null, "turn": null}),
+            json!({"kind": "intent", "session": "s1"}),
+            json!({"kind": "won", "session": "s1"}),
+            json!({"kind": "start", "session": "s1"}),
+            json!({"kind": "end", "session": "s1", "outcome": "stopped", "code": null, "signal": 15, "elapsed_ms": 50, "turn": null}),
+        ];
+        let taken = taken_ends(&events);
+        assert_eq!(taken.len(), 1);
+        assert_eq!(
+            (&taken[0]["session"], &taken[0]["outcome"]),
+            (&json!("s1"), &json!("stopped"))
+        );
+
+        let bad = vec![
+            json!({"kind": "intent", "session": "s0"}),
+            json!({"kind": "won", "session": "s0"}),
+            json!({"kind": "end", "session": "s0", "outcome": "no-take", "code": null, "signal": null, "elapsed_ms": null, "turn": null}),
+        ];
+        assert!(catch_unwind(AssertUnwindSafe(|| taken_ends(&bad))).is_err());
     }
 }

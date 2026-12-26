@@ -201,16 +201,12 @@ impl Clock {
         self.lines(self.company.file("runs"))
     }
 
-    /// The next attempt to end, once nothing it started is left on the host: the kinds of its events, and
-    /// the end and the words of its one opening.
+    /// The next attempt that took a wake to end, once nothing it started is left on the host: the kinds of its
+    /// events, and the end and the words of its one opening.
     fn ended(&mut self, outcome: &str) -> (Vec<Value>, String, String) {
-        let ends = || {
-            self.events()
-                .into_iter()
-                .filter(|event| event["kind"] == "end")
-                .nth(self.ended)
-        };
-        let end = wait_for(outcome, ends);
+        let end = wait_for(outcome, || {
+            self.company.clock_taken_ends().into_iter().nth(self.ended)
+        });
         self.ended += 1;
         assert_eq!(end["outcome"], outcome, "{end}");
         let left = fs::read_dir("/proc").unwrap().flatten().filter(|process| {
@@ -256,6 +252,7 @@ fn kit_piece() {
             .contains("Claude keeps the total.")
     );
     assert!(text(&clock.runs()[0]["brief"]).ends_with(ORDER));
+    clock.stop();
     // A clock whose kit is of another door, or whose protocol is no known one, never arms.
     let kit = clock.company.file("attach-P.antigravity.txt");
     let printed = fs::read_to_string(&kit).unwrap();
@@ -316,6 +313,7 @@ fn kit_piece() {
         (&*end, &refused[3]["reset_ms"]),
         ("Incomplete", &json!(reset * 1000))
     );
+    clock.stop();
     clock.answers("The quarter is planned.");
     clock.start("boxed");
     let again = clock.answered("model-one", ANSWER, "The quarter is planned.");

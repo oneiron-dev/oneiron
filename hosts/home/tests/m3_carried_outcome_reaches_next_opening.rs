@@ -42,7 +42,7 @@ fn accepted(l: &Carrying) -> (Clock, Vec<Value>) {
 /// The `n`th turn of the lead's, woken for this reason and ended so: what it was shown.
 fn opening(l: &Carrying, clock: &mut Clock, n: usize, reason: &str, complete: bool) -> String {
     let end = clock.until("a turn's end", || {
-        l.home.clock_events("end").into_iter().nth(n - 1)
+        l.home.clock_taken_ends().into_iter().nth(n - 1)
     });
     let won = &l.home.clock_events("won")[n - 1];
     shows!(won, {"reason": reason, "takes": n, "session": end["session"]});
@@ -96,7 +96,11 @@ fn job_outcome_returns_once_by_named_h7_call() {
     let (home, team) = (&l.home, &l.team);
     let machine = json!({"kind": "Machine", "id": home.status["machine"]});
     home.give(machine, &["gpu.result.finish"]);
-    let ticket = home.ticket(team, "a sum", 1_000, |_, order| order["wait"] = json!("No"));
+    // Keep `ticket`'s wait window and wish an absent warm input (as `Company::waiting_order`) so a
+    // placement pass neither places nor gives up the order before `called_off` cancels it.
+    let ticket = home.ticket(team, "a sum", 1_000, |_, order| {
+        order["wishes"]["warm"] = json!([{"name": "held by no machine", "is_cache": false}]);
+    });
     home.authorized(team, &ticket);
     let request = &ticket["target"]["request"];
     home.wakes("resumed");
@@ -232,18 +236,28 @@ fn outcomes_of_a_pause_come_once_after_the_resume() {
     assert!(turns_of_the_carrier(&l).is_empty());
     assert!(requests.iter().all(|item| l.is_open(item)));
     l.home.wakes("resumed");
-    clock.until("every outcome", || {
-        requests.iter().all(|item| !l.is_open(item)).then_some(())
+    // Own the order: wait until every outcome is carried, taken by the clock, and its lead turn has ended,
+    // before idling to confirm nothing wakes a second time.
+    clock.until("every outcome shown", || {
+        if !requests.iter().all(|item| !l.is_open(item)) {
+            return None;
+        }
+        let wake = l.home.wake(&l.team);
+        let takes = wake["takes"].as_u64()?;
+        (takes > 0
+            && wake["line"] == "nothing due"
+            && l.home.clock_taken_ends().len() as u64 == takes)
+            .then_some(())
     });
     clock.idles();
     clock.stop();
-    let ends = l.home.clock_events("end").len();
-    assert_eq!(l.home.wake(&l.team)["takes"], ends);
+    let ends = l.home.clock_taken_ends();
+    assert_eq!(l.home.wake(&l.team)["takes"], ends.len());
     let prompt = |end: &Value| {
         let name = format!("prompt-{}", text(&end["session"]));
         std::fs::read_to_string(l.home.file(&name)).unwrap()
     };
-    let shown: String = l.home.clock_events("end").iter().map(prompt).collect();
+    let shown: String = ends.iter().map(prompt).collect();
     outcomes
         .iter()
         .for_each(|outcome| carried(&l, &shown, outcome));
