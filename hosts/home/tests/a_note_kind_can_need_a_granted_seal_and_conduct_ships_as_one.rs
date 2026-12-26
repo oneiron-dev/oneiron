@@ -1015,3 +1015,216 @@ fn the_seal_key_on_another_kind_and_back() {
     ));
     assert_eq!(sealed_now["status"], json!("Sealed"));
 }
+
+fn observation_register_args() -> Value {
+    json!({
+        "kind": "observation",
+        "name": "observation",
+        "extraction": "allowed",
+        "level": "relationship",
+        "retention": "durable",
+        "archive_after_days": null,
+    })
+}
+
+fn conduct_register_args() -> Value {
+    json!({
+        "kind": "conduct",
+        "name": "conduct",
+        "extraction": "after_seal",
+        "level": "vault",
+        "retention": "durable",
+        "archive_after_days": null,
+    })
+}
+
+fn set_kind_row_setting(home: &Projects, place: &Value, row: &Value, key: &str, value: Value) {
+    home.owner_at(
+        place,
+        "setting.set_at_row",
+        json!({
+            "at": {
+                "key": key,
+                "kind": "notes.kind",
+                "row": row,
+                "person": null,
+            },
+            "value": value,
+        }),
+    );
+}
+
+/// Fix-hold L1: a Project admin (holding `roles::ADMIN`, without `setting.set_at_row` or
+/// `notes.approve`) cannot strip Owner `notes.kind.*` row Settings on shipped kinds (`observation`,
+/// `conduct`) by calling `notes.kind.archive` on their registration rows.
+#[test]
+fn admin_cannot_strip_shipped_kind_settings_by_archiving_its_row() {
+    let home = Projects::with(&[]);
+    let lead = home.person("lead");
+    let alice = home.person("alice");
+    let p = home.starts("foundry", "cast bronze", &lead, &[&home.root()]);
+    home.member_at(&alice, &p.place);
+    home.owner(
+        "grant.give_role",
+        json!({"holder": lead.holder(), "role": "admin", "reach": {"At": p.place}}),
+    );
+
+    // Owner configures `observation` (seal = granted, level = vault, archive_after = 30)
+    // and `conduct` (seal = writer) at P.
+    set_kind_seal(&home, &p.place, observation_register_args(), "granted");
+    let kinds_before = home.owner_at(&p.place, "notes.kind.list", json!({}));
+    let obs_key = find_kind(&kinds_before, "observation")["key"].clone();
+    assert!(!obs_key.is_null());
+    set_kind_row_setting(
+        &home,
+        &p.place,
+        &obs_key,
+        "notes.kind.level",
+        json!({"Text": "vault"}),
+    );
+    set_kind_row_setting(
+        &home,
+        &p.place,
+        &obs_key,
+        "notes.kind.archive_after",
+        json!({"Int": 30}),
+    );
+
+    set_kind_seal(&home, &p.place, conduct_register_args(), "writer");
+    let kinds_before = home.owner_at(&p.place, "notes.kind.list", json!({}));
+    let conduct_key = find_kind(&kinds_before, "conduct")["key"].clone();
+    assert!(!conduct_key.is_null());
+
+    // Project admin without `setting.set_at_row` or `notes.approve` cannot archive shipped kinds.
+    let archive_obs = home.call_as(
+        &lead,
+        &p.place,
+        "notes.kind.archive",
+        json!({"kind": "observation"}),
+    );
+    assert_eq!(word(&archive_obs), "notes.refused_by_rule");
+
+    let archive_conduct = home.call_as(
+        &lead,
+        &p.place,
+        "notes.kind.archive",
+        json!({"kind": "conduct"}),
+    );
+    assert_eq!(word(&archive_conduct), "notes.refused_by_rule");
+
+    // Row Settings and keys remain intact for both shipped kinds.
+    let kinds_after = home.owner_at(&p.place, "notes.kind.list", json!({}));
+    let obs = find_kind(&kinds_after, "observation");
+    assert_eq!(obs["seal"], json!("granted"));
+    assert_eq!(obs["level"], json!("vault"));
+    assert_eq!(obs["retention"], json!("archive_after_days"));
+    assert_eq!(obs["archive_after_days"], json!(30));
+    assert_eq!(obs["key"], obs_key);
+
+    let conduct = find_kind(&kinds_after, "conduct");
+    assert_eq!(conduct["seal"], json!("writer"));
+    assert_eq!(conduct["key"], conduct_key);
+
+    // A member calling `notes.seal` on an `observation` note is still refused
+    // `notes.approval_required`.
+    let obs_note = output(home.call_as(
+        &alice,
+        &p.place,
+        "notes.create",
+        note("observation", "Temp log", "Crucible at 1100C.", &[]),
+    ))["note"]
+        .take();
+    let sealed = home.call_as(&alice, &p.place, "notes.seal", json!({"note": obs_note}));
+    assert_eq!(word(&sealed), "notes.approval_required");
+}
+
+/// Fix-hold L3: a Project admin registering a shipped kind at project P (without
+/// `setting.set_at_row`) cannot shadow the Owner's world-level `notes.kind.*` row Settings; an
+/// explicit Owner override at P's own row still takes effect at P.
+#[test]
+fn admin_registering_shipped_kind_at_project_cannot_shadow_world_settings() {
+    let home = Projects::with(&[]);
+    let lead = home.person("lead");
+    let alice = home.person("alice");
+    let p = home.starts("foundry", "cast bronze", &lead, &[&home.root()]);
+    // World-wide member so alice's view includes the world-level kind registration row.
+    home.member(&alice);
+    home.owner(
+        "grant.give_role",
+        json!({"holder": lead.holder(), "role": "admin", "reach": {"At": p.place}}),
+    );
+
+    // Owner registers `observation` at the world (outside projects) and sets `seal = granted`
+    // (plus `archive_after = 30`) on that world row.
+    set_kind_seal(&home, &home.place, observation_register_args(), "granted");
+    let world_kinds = home.owner_at(&home.place, "notes.kind.list", json!({}));
+    let world_obs_key = find_kind(&world_kinds, "observation")["key"].clone();
+    assert!(!world_obs_key.is_null());
+    set_kind_row_setting(
+        &home,
+        &home.place,
+        &world_obs_key,
+        "notes.kind.archive_after",
+        json!({"Int": 30}),
+    );
+
+    // Project admin at P calls `notes.kind.register` for `observation` at P, creating a fresh
+    // project-local row with no row Settings.
+    output(home.call_as(
+        &lead,
+        &p.place,
+        "notes.kind.register",
+        observation_register_args(),
+    ));
+
+    // At P, `observation` still inherits `seal == "granted"` and `archive_after_days == 30`.
+    let owner_p_kinds = home.owner_at(&p.place, "notes.kind.list", json!({}));
+    let owner_obs = find_kind(&owner_p_kinds, "observation");
+    let p_obs_key = owner_obs["key"].clone();
+    assert!(!p_obs_key.is_null());
+    assert_ne!(p_obs_key, world_obs_key);
+    assert_eq!(owner_obs["seal"], json!("granted"));
+    assert_eq!(owner_obs["archive_after_days"], json!(30));
+
+    let alice_p_kinds = output(home.call_as(&alice, &p.place, "notes.kind.list", json!({})));
+    assert_eq!(
+        find_kind(&alice_p_kinds, "observation")["seal"],
+        json!("granted")
+    );
+
+    let obs_note = output(home.call_as(
+        &alice,
+        &p.place,
+        "notes.create",
+        note("observation", "Pour note", "Mould pre-heated.", &[]),
+    ))["note"]
+        .take();
+    let denied = home.call_as(&alice, &p.place, "notes.seal", json!({"note": obs_note}));
+    assert_eq!(word(&denied), "notes.approval_required");
+
+    // Owner explicitly sets `notes.kind.seal = writer` at P's `observation` row: P overrides the
+    // world row for `seal` while unset keys (`archive_after_days`) stay inherited from the world.
+    set_kind_row_setting(
+        &home,
+        &p.place,
+        &p_obs_key,
+        "notes.kind.seal",
+        json!({"Text": "writer"}),
+    );
+
+    let p_kinds_after = home.owner_at(&p.place, "notes.kind.list", json!({}));
+    let p_obs_after = find_kind(&p_kinds_after, "observation");
+    assert_eq!(p_obs_after["seal"], json!("writer"));
+    assert_eq!(p_obs_after["archive_after_days"], json!(30));
+
+    // The world itself still keeps `seal == "granted"`.
+    let world_kinds_after = home.owner_at(&home.place, "notes.kind.list", json!({}));
+    assert_eq!(
+        find_kind(&world_kinds_after, "observation")["seal"],
+        json!("granted")
+    );
+
+    // Member can now `notes.seal` the `observation` note at P.
+    let sealed = output(home.call_as(&alice, &p.place, "notes.seal", json!({"note": obs_note})));
+    assert_eq!(sealed["status"], json!("Sealed"));
+}

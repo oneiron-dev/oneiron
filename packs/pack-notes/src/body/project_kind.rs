@@ -72,6 +72,38 @@ pub fn registration_for(view: &dyn View, kind: &str, place: &Place) -> Option<(R
     })
 }
 
+/// Every registration of `kind` standing for `place`, nearest first: the place's own home, then
+/// its world outside every project, then older keys that stood for the whole vault. What another
+/// project registered under its own key is not looked at.
+pub fn registrations_for(view: &dyn View, kind: &str, place: &Place) -> Vec<(RowKey, Row)> {
+    let home = Home::of(place);
+    let outside = Home {
+        project: Axis::Whole,
+        ..home
+    };
+    let own = home.key(kind);
+    let [by_world, by_name] = home.older_keys(kind);
+    let keys = [
+        Some(own.clone()),
+        (home != outside).then(|| outside.key(kind)),
+        Some(by_world),
+        Some(by_name),
+    ];
+    let mut rows = Vec::new();
+    for key in keys.into_iter().flatten() {
+        if let Some(row) = view.get(&key).filter(|row| row.kind == kinds::KIND) {
+            rows.push((key, row));
+        }
+    }
+    if rows.len() > 1 {
+        rows.sort_by_key(|(key, row)| {
+            let made_at = Home::of(&row.place);
+            (*key != own, made_at != home, made_at != outside)
+        });
+    }
+    rows
+}
+
 /// The registration made at the place's own home: the one that registering there again finds.
 pub fn registration_here(view: &dyn View, kind: &str, place: &Place) -> Option<(RowKey, Row)> {
     registration_for(view, kind, place).filter(|(_, row)| Home::of(&row.place) == Home::of(place))
@@ -221,6 +253,54 @@ mod tests {
                     at == (0, None),
                     "the name alone is one key"
                 );
+            }
+        }
+    }
+
+    proptest! {
+        /// `registrations_for` starts with `registration_for`, returns distinct keys, never
+        /// includes another project's modern key, and orders a project's own row ahead of its
+        /// world's outside row when both exist.
+        #[test]
+        fn registrations_for_starts_with_registration_for_and_walks_home_before_world(
+            first in proptest::option::of((0..3u8, a_project())),
+            others in proptest::collection::btree_map(0..3u8, a_project(), 0..3),
+            since in proptest::collection::vec((0..3u8, a_project()), 0..16),
+        ) {
+            let (mut rows, mut made) = (Rows::default(), BTreeMap::<At, u8>::new());
+            if let Some(first) = first {
+                let [_, by_name] = Home::of(&place(first)).older_keys(KIND);
+                let elsewhere = others.into_iter().filter(|(world, _)| *world != first.0);
+                let by_world = |at| (Home::of(&place(at)).older_keys(KIND)[0].clone(), at);
+                for (key, at) in std::iter::once((by_name, first)).chain(elsewhere.map(by_world)) {
+                    made.insert(at, 100 + at.0);
+                    rows.put(key, at, 100 + at.0);
+                }
+            }
+            for (n, at) in (0..).zip(since) {
+                let here = registration_here(&rows, KIND, &place(at)).map(|(key, _)| key);
+                let key = here.unwrap_or_else(|| new_key(&rows, KIND, &place(at)));
+                rows.put(key, at, n);
+                made.insert(at, n);
+            }
+            for at in homes() {
+                let p = place(at);
+                let all = registrations_for(&rows, KIND, &p);
+                let head = registration_for(&rows, KIND, &p);
+                prop_assert_eq!(all.first(), head.as_ref());
+                let unique: BTreeSet<&RowKey> = all.iter().map(|(k, _)| k).collect();
+                prop_assert_eq!(unique.len(), all.len(), "no duplicate registration keys");
+                if at.1.is_some()
+                    && let (Some(&own_n), Some(&world_n)) = (made.get(&at), made.get(&(at.0, None)))
+                {
+                    let bodies: Vec<u8> = all.iter().map(|(_, r)| r.body[0]).collect();
+                    let own_pos = bodies.iter().position(|&b| b == own_n);
+                    let world_pos = bodies.iter().position(|&b| b == world_n);
+                    prop_assert!(
+                        own_pos == Some(0) && world_pos.is_some_and(|pos| pos > 0),
+                        "expected own ({own_n}) before world ({world_n}) in {bodies:?}"
+                    );
+                }
             }
         }
     }
