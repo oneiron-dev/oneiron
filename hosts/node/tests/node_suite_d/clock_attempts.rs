@@ -1,6 +1,6 @@
 //! The clock's journal of its attempts (`clock::record::Store`): one controller for a slot, the gap and the cap of the
 //! starts, a take whose reply was lost, and a journal that cannot be reset by losing it.
-#[path = "../src/clock/record.rs"]
+#[path = "../../src/clock/record.rs"]
 mod record;
 
 use record::{Decision, Request, Store, Time};

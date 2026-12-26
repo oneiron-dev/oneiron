@@ -1,6 +1,6 @@
 //! `<program> host update --mode/--pin/--unpin/--status`: when an engine home takes a release.
 
-#[path = "update/mod.rs"]
+#[path = "../update/mod.rs"]
 mod update;
 
 use serde_json::json;

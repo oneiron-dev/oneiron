@@ -1,7 +1,7 @@
 //! A turn opened in a fresh folder with the kit and no earlier conversation (`clock::turn::run_fresh`): it is shown the
 //! outcome of the one kept turn it is pinned to, whole or cut and said so, and runs only when that turn is the lead's
 //! own, kept, at this tree.
-#[path = "../src/clock/turn.rs"]
+#[path = "../../src/clock/turn.rs"]
 mod turn;
 
 use proofs_host::native::{House, in_a_house};

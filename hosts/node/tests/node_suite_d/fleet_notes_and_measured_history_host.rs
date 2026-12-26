@@ -1,7 +1,7 @@
 //! What a machine samples of its attempts, from the kernel's files and the cards' own table through the door's JSON,
 //! the machine's Gate and its serving pass, to the history another machine tells as JSON.
 
-#[path = "../../../packs/pack-gpu-jobs/tests/fleet_runs/mod.rs"]
+#[path = "../../../../packs/pack-gpu-jobs/tests/fleet_runs/mod.rs"]
 #[allow(dead_code)]
 mod fleet_runs;
 

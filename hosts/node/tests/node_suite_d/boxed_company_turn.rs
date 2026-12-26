@@ -1,7 +1,7 @@
 //! A company's turn by a print harness in its box: it sees its own folder, the views it was given and the
 //! vault's tools of its lead, and no key, door, network or file of the host. Its decision completes the turn;
 //! anything short of a clean, fresh one leaves the opening as it stood.
-#[path = "../src/clock/company.rs"]
+#[path = "../../src/clock/company.rs"]
 mod company;
 
 use company::{BoxTurn, run_boxed};

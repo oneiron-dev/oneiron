@@ -3,9 +3,9 @@
 //! stand-in that counts every call it gets, and the machine a box is, one that keeps its files in memory: no account, no
 //! cash, no card and no network. Who rents is a person each time: the ticket's carrier proves the rent with his key.
 
-#[path = "../../../packs/pack-gpu-jobs/tests/laboratory/mod.rs"]
+#[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/mod.rs"]
 mod laboratory;
-#[path = "../../../packs/pack-gpu-jobs/tests/laboratory/seats.rs"]
+#[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/seats.rs"]
 #[allow(dead_code)]
 mod seats;
 

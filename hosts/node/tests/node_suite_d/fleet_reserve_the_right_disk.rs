@@ -1,9 +1,9 @@
 //! Bytes are promised once, on the volume that takes them. The storage reads, the placing loop and the journal of the
 //! machine that starts the payload judge with one plan.
 
-#[path = "journal/mod.rs"]
+#[path = "../journal/mod.rs"]
 mod journal;
-#[path = "../../../packs/pack-gpu-jobs/tests/laboratory/mod.rs"]
+#[path = "../../../../packs/pack-gpu-jobs/tests/laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::Id;

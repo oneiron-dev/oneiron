@@ -2,7 +2,7 @@
 //! for row `broker-duplex-on-an-awaited-send` using a stand-in, non-Responses two-way codec.
 
 #[allow(dead_code)]
-#[path = "../../../packs/pack-budget-presets/src/policy.rs"]
+#[path = "../../../../packs/pack-budget-presets/src/policy.rs"]
 mod policy;
 
 use core_base::fingerprint::{Id, Purpose};

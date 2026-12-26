@@ -1,6 +1,6 @@
 //! The journal of a machine's jobs: one signed request has one unit and one lease, whatever is asked again.
 
-#[path = "journal/mod.rs"]
+#[path = "../journal/mod.rs"]
 mod journal;
 
 use core_machine::MachineId;

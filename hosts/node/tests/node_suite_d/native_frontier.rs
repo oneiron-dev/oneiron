@@ -1,6 +1,6 @@
 //! The steps of a native turn in the clock's journal: an intent is written before its effect, only the effect's own
 //! receipt finishes it, and the work goes on after a hold, a crash or a late receipt without being done twice.
-#[path = "../src/clock/record.rs"]
+#[path = "../../src/clock/record.rs"]
 mod record;
 
 use record::{Decision, NativeState, NativeStep, Request, Store, Time, create_dir, read_events};

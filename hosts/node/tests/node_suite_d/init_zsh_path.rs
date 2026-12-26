@@ -1,6 +1,6 @@
 //! `<program> host init zsh` puts the engine's folder first on the PATH of a person's zsh, in one line of his `.zshrc`.
 
-#[path = "shell/mod.rs"]
+#[path = "../shell/mod.rs"]
 mod shell;
 
 use shell::{SYSTEM, Shell, mode, text, write};

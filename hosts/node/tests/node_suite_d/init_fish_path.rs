@@ -1,6 +1,6 @@
 //! `<program> host init fish` puts the engine's folder first on the PATH of a person's fish, in one file of its own.
 
-#[path = "shell/mod.rs"]
+#[path = "../shell/mod.rs"]
 mod shell;
 
 use shell::{SYSTEM, Shell, mode, text, write};

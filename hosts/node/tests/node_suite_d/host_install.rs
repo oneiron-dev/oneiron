@@ -1,6 +1,6 @@
 //! `<program> host init --to <engine home> [--from <release>]` in a person's home.
 
-#[path = "update/mod.rs"]
+#[path = "../update/mod.rs"]
 mod update;
 
 use std::fs;
