@@ -53,19 +53,6 @@ impl OpeningProposalStanding {
     }
 }
 
-/// Returns the single direct person holder when this call qualifies for opening-proposal
-/// holder-itself admission.
-pub(super) fn standing_holder(
-    read: &ReadState,
-    verb: &VerbDecl,
-    actor: &ProvedActor,
-    for_whom: Option<Holder>,
-    args: &[u8],
-) -> Option<Holder> {
-    OpeningProposalStanding::check(read, verb, actor, for_whom, args)
-        .map(OpeningProposalStanding::holder)
-}
-
 /// Write-time GA-2 recheck for a [`Judged`] act whose power stands on `Basis::Itself` for core
 /// `checkin.request_opening`. Revalidates every standing fact against `read` and rejects any
 /// mismatched `Judged` or `Power` fields.

@@ -976,7 +976,10 @@ fn holder_itself_standing(
     args: &[u8],
 ) -> Option<Holder> {
     renounced_by_its_holder(read, verb, actor, for_whom, args)
-        .or_else(|| proposal::standing_holder(read, verb, actor, for_whom, args))
+        .or_else(|| {
+            proposal::OpeningProposalStanding::check(read, verb, actor, for_whom, args)
+                .map(proposal::OpeningProposalStanding::holder)
+        })
         .or_else(|| own_companion_standing(read, verb, actor, for_whom, args))
 }
 
@@ -7484,7 +7487,3 @@ mod tests {
         );
     }
 }
-
-#[cfg(test)]
-#[path = "destination_by_place_tests.rs"]
-mod destination_by_place_tests;

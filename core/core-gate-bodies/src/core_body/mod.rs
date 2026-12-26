@@ -138,7 +138,3 @@ impl core_rows::store::View for WithinReach<'_> {
         self.view.ahead(keys)
     }
 }
-
-#[cfg(test)]
-mod count {
-}

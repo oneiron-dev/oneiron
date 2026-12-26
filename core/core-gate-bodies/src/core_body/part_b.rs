@@ -296,11 +296,6 @@ fn pact_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<(), Refusal> {
     }
 }
 
-/// Direct-self authority check for pact write verbs (`grant.pact_disconnect`, `grant.pact_resign`).
-fn pact_owner_write(cx: &ActContext, facts: &CoreFacts<'_>) -> Result<(), Refusal> {
-    pact_owner(cx, facts)
-}
-
 /// Refuses an act that is only a signed act when the vault has no root (step 2, 4.5 start C: with
 /// no root nothing is signed and the parts are made from rows).
 pub(crate) fn needs_root(verb: &Name, facts: &CoreFacts<'_>) -> Result<(), Refusal> {
@@ -577,7 +572,7 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod pact_owner_tests {
     use super::testing::*;
-    use super::{pact_owner, pact_owner_write, words};
+    use super::{pact_owner, words};
     use core_base::register::{Name, Refusal};
     use core_decls::grant::{GrantBasis, GrantId, Holder, pack_holder, roles};
     use core_people::PersonKind;
@@ -653,14 +648,13 @@ mod pact_owner_tests {
                         let mut facts = bed.facts();
                         facts.called_by = nested.then_some(&pack);
                         facts.grant_basis = basis.clone();
-                        for res in [pact_owner(&cx, &facts), pact_owner_write(&cx, &facts)] {
-                            if !is_person {
-                                assert_eq!(word(res), words::ACTOR_NOT_A_PERSON);
-                            } else if same_for_whom && !nested && basis.is_granted() {
-                                res.expect("direct self granted");
-                            } else {
-                                assert_eq!(res.unwrap_err(), expected_owners_only);
-                            }
+                        let res = pact_owner(&cx, &facts);
+                        if !is_person {
+                            assert_eq!(word(res), words::ACTOR_NOT_A_PERSON);
+                        } else if same_for_whom && !nested && basis.is_granted() {
+                            res.expect("direct self granted");
+                        } else {
+                            assert_eq!(res.unwrap_err(), expected_owners_only);
                         }
                     }
                 }

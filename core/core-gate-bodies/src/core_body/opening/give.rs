@@ -61,7 +61,6 @@ pub(super) fn preflight(
     ask: &AskRow,
     giver: PersonId,
     power: Name,
-    _legacy_key: Option<Name>,
     target: GrantChangeTarget,
     requires_owner: bool,
     actor: &ProvedActor,

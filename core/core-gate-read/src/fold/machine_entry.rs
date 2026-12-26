@@ -1,6 +1,3 @@
-//! Mechanical extraction of `fold_machine` from `fold.rs`, preserving historical replay and
-//! verified signer / parent authority semantics.
-
 use super::{
     once_yes, owner_grade_at, signer_act_power_opened_at, signer_holds, signer_person,
     signer_proves,

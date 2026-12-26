@@ -1068,10 +1068,6 @@ fn new_claim(a: StateClaimInput, cx: &ActContext) -> NewClaim {
     }
 }
 
-fn limit(n: u32) -> usize {
-    n as usize
-}
-
 fn seen(rows: Vec<core_rows::memory::Seen>) -> Vec<SeenRow> {
     rows.into_iter()
         .map(|s| SeenRow {
@@ -1373,7 +1369,7 @@ fn read_by_kind(
         view,
         &cx.scope,
         kind,
-        limit(a.limit),
+        a.limit as usize,
     ))))
 }
 
@@ -1389,7 +1385,7 @@ fn read_by_place(
         &cx.scope,
         &a.table,
         cx.place,
-        limit(a.limit),
+        a.limit as usize,
     ))))
 }
 
@@ -1405,7 +1401,7 @@ fn read_by_time(
         &cx.scope,
         &a.table,
         a.written,
-        limit(a.limit),
+        a.limit as usize,
     ))))
 }
 
@@ -1518,7 +1514,7 @@ pub fn search_by_meaning(
         vector,
         vector_space,
         tables: a.tables,
-        limit: limit(a.limit),
+        limit: a.limit as usize,
         inside: a.inside,
     };
     let hits: Vec<SearchHit> = core_memory::plain_search(view, &cx.scope, &query)

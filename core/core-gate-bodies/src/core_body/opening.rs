@@ -82,12 +82,7 @@ pub struct AnswerMeta {
 
 /// Returns missing-power answer metadata when `args.ask` names a real missing-power ask, or `None`
 /// for ordinary, hand-over, or absent asks.
-pub fn answer_meta(view: &dyn View, args: &AnswerArgs) -> Result<Option<AnswerMeta>, Refusal> {
-    answer_meta_with_target(view, args, None)
-}
-
-/// [`answer_meta`] with an optional explicit durable Grant target (adding `grant.assign_role` when
-/// targeting a Role).
+/// An explicit durable Grant to a role also requires `grant.assign_role`.
 pub fn answer_meta_with_target(
     view: &dyn View,
     args: &AnswerArgs,
@@ -263,7 +258,6 @@ pub fn decide_power(
             &ask,
             verified.answerer,
             power_name,
-            power_direct.legacy_key.clone(),
             effective_target,
             power_direct.requires_owner,
             direct.actor,

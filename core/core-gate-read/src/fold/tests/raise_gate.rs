@@ -79,16 +79,6 @@ fn line_2() -> Policy {
     }
 }
 
-/// The acts `m` holds, in Vault's order.
-fn held_in_order(m: &TestMachine) -> Vec<SignedAct> {
-    let held = log::acts(&m.view());
-    core_vault::fold_order(held.iter(), &BTreeSet::new())
-        .acts
-        .iter()
-        .filter_map(|id| held.iter().find(|a| a.id() == *id).cloned())
-        .collect()
-}
-
 /// A Grant holder's act that asks line 2 (a Grant of the Owner's names the policy's key; the holder's key has no
 /// pins): the gate's word comes first, before the holder's own line or the Owners' pins are asked.
 #[test]

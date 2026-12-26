@@ -42,20 +42,10 @@ pub enum OpeningOutcome {
 
 /// Typed refusal words returned by `checkin.request_opening`, declared in `core_checkin::words`.
 pub mod words {
-    use core_base::register::Name;
     pub use core_checkin::words::{
         OPENING_ALREADY_OPEN, OPENING_ASKED_TOO_SOON, OPENING_CALLER_INELIGIBLE,
         OPENING_INVALID_TARGET, OPENING_KEY_INVALID, OPENING_REQUEST_WAITS,
     };
-
-    pub const ALL: &[Name] = &[
-        OPENING_REQUEST_WAITS,
-        OPENING_ASKED_TOO_SOON,
-        OPENING_ALREADY_OPEN,
-        OPENING_INVALID_TARGET,
-        OPENING_KEY_INVALID,
-        OPENING_CALLER_INELIGIBLE,
-    ];
 }
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {

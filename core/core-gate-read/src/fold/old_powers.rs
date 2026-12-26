@@ -19,7 +19,7 @@ use core_pack::{CORE, PackState, Tables};
 use core_pack_api::{Callers, Pin};
 use core_people::PersonId;
 use core_rows::store::View;
-use core_setting::{DefaultRow, SettingPlace, SlotId, SlotRead};
+use core_setting::{SettingPlace, SlotId, SlotRead};
 use core_vault::{ActId, log};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -184,7 +184,6 @@ pub fn descriptors_from_pins(
         let Some(key) = owner_open_key(verb.name.as_str()) else {
             continue;
         };
-        // Verify declaring namespace matches the verb's owner.
         if tables.keys.owner_of(&key) != Some(&declared.owner) {
             continue;
         }
@@ -333,20 +332,9 @@ pub fn sync_folded_grant_translations(
         if f.setting.mark(key).unwrap_or(key_decl.set_by) != SetBy::Risky {
             continue;
         }
-        // Replay accepted default under original rules (strictest = false if missing/unreadable/wider).
-        let empty = match view
-            .get(&core_setting::default_row_key(key))
-            .and_then(|r| r.read::<DefaultRow>())
-        {
-            Some(d)
-                if d.key == *key
-                    && core_setting::value_fits(key_decl, &d.value)
-                    && d.value == Value::Bool(false) =>
-            {
-                SlotRead::Value(d.value)
-            }
-            _ => SlotRead::Value(Value::Bool(false)),
-        };
+        // Snapshots trace this read even though both the accepted default and fallback are false.
+        let _ = view.get(&core_setting::default_row_key(key));
+        let empty = SlotRead::Value(Value::Bool(false));
         let settled_true = matches!(
             f.setting.read_decl(&slot, key_decl, &empty),
             (SlotRead::Value(Value::Bool(true)), SlotStanding::Settled)

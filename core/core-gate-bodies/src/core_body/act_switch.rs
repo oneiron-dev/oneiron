@@ -814,9 +814,8 @@ fn is_ordinary_eligible(
         }
     }
     let table_owned = effective_ordinary_table(folded, role_presets);
-    let table_res = match &table_owned {
-        Some(t) => Ok(t),
-        None => return false,
+    let Some(t) = table_owned.as_ref() else {
+        return false;
     };
     let ordinary = desc.ordinary_power();
     if let Verdict::Yes(allowed) = core_grant::judge_with(
@@ -824,7 +823,7 @@ fn is_ordinary_eligible(
         ordinary,
         reach,
         &folded.grant,
-        table_res,
+        Ok(t),
         &folded.people,
         chain,
         times.authority,
@@ -849,9 +848,6 @@ fn is_ordinary_eligible(
             return true;
         }
     }
-    let Some(t) = table_owned.as_ref() else {
-        return false;
-    };
     folded.grant.standing_of(holder).into_iter().any(|g| {
         if g.kind.is_proposal()
             || g.kind.ends().is_some_and(|e| times.authority >= e)
@@ -1146,6 +1142,23 @@ fn plan_set_power(
     }
 }
 
+fn observed_role(observed: &[SourceRef]) -> Result<(&Name, &Reach, &[ActId]), Refusal> {
+    let [
+        SourceRef::Role {
+            role,
+            reach,
+            observed_heads,
+        },
+    ] = observed
+    else {
+        return Err(Refusal::new(
+            core_grant::words::PAYLOAD_UNREADABLE,
+            "observed source for a role switch must be a single SourceRef::Role",
+        ));
+    };
+    Ok((role, reach, observed_heads))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plan_role_switch(
     cx: &ActContext,
@@ -1203,19 +1216,7 @@ fn plan_role_switch(
     match a.desired {
         DesiredPower::On => {
             if !a.observed.is_empty() {
-                let [
-                    SourceRef::Role {
-                        role: obs_role,
-                        reach: obs_reach,
-                        observed_heads,
-                    },
-                ] = a.observed.as_slice()
-                else {
-                    return Err(Refusal::new(
-                        core_grant::words::PAYLOAD_UNREADABLE,
-                        "observed source for a role switch must be a single SourceRef::Role",
-                    ));
-                };
+                let (obs_role, obs_reach, observed_heads) = observed_role(&a.observed)?;
                 if obs_role != role || *obs_reach != a.reach {
                     return Err(Refusal::new(
                         core_grant::words::PAYLOAD_UNREADABLE,
@@ -1255,19 +1256,7 @@ fn plan_role_switch(
                         "removing an active role power requires its observed source reference",
                     ));
                 }
-                let [
-                    SourceRef::Role {
-                        role: obs_role,
-                        reach: obs_reach,
-                        observed_heads,
-                    },
-                ] = a.observed.as_slice()
-                else {
-                    return Err(Refusal::new(
-                        core_grant::words::PAYLOAD_UNREADABLE,
-                        "observed source for a role switch must be a single SourceRef::Role",
-                    ));
-                };
+                let (obs_role, obs_reach, observed_heads) = observed_role(&a.observed)?;
                 if obs_role != role {
                     return Err(Refusal::new(
                         core_grant::words::PAYLOAD_UNREADABLE,
@@ -1303,19 +1292,7 @@ fn plan_role_switch(
             }
             Some(RoleCellEffective::ExplicitOff) | None => {
                 if !a.observed.is_empty() {
-                    let [
-                        SourceRef::Role {
-                            role: obs_role,
-                            reach: obs_reach,
-                            observed_heads,
-                        },
-                    ] = a.observed.as_slice()
-                    else {
-                        return Err(Refusal::new(
-                            core_grant::words::PAYLOAD_UNREADABLE,
-                            "observed source for a role switch must be a single SourceRef::Role",
-                        ));
-                    };
+                    let (obs_role, obs_reach, observed_heads) = observed_role(&a.observed)?;
                     if obs_role != role
                         || (*obs_reach != a.reach && !obs_reach.reaches(&a.reach, chain))
                     {

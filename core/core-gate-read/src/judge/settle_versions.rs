@@ -178,8 +178,6 @@ pub(super) fn judge_call(
             &row_place,
         ) {
             Ok(power) => {
-                // Verify every named version is readable by the caller (with `row_place` as the
-                // judged place for an undeclared plain table).
                 let all_shown = found.iter().all(|(storage_key, vrow)| {
                     let judged_place_admits = vrow.place.is_inside(&row_place)
                         || super::judge_power_under(
@@ -215,10 +213,5 @@ pub(super) fn judge_call(
             }
         }
     }
-    Err(last_err.unwrap_or_else(|| {
-        Refusal::new(
-            core_grant::words::MISSING_POWER,
-            "the caller does not hold the power to settle this row",
-        )
-    }))
+    Err(last_err.expect("nonempty candidates all refused"))
 }

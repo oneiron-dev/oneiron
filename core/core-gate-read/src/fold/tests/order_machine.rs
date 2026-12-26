@@ -343,8 +343,6 @@ impl World {
     }
 }
 
-impl World {}
-
 fn some(pins: &Option<PostQuantumPins>) -> &'static str {
     if pins.is_some() { "some" } else { "no" }
 }

@@ -14,7 +14,7 @@ use crate::opening::{OnceTarget, normalize_reach};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::{PactEndKind, act_power_name, owner_open_key};
-use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SetBy, Value, ValueType};
+use core_decls::setting::SetBy;
 use core_grant::fold::act_kinds as grant_kinds;
 use core_grant::{Reach, ReachRule};
 use core_people::PersonId;
@@ -696,15 +696,6 @@ pub(super) fn pact_once_target(act: &SignedAct) -> Option<OnceTarget> {
     None
 }
 
-fn is_valid_owner_open_decl(decl: &KeyDecl) -> bool {
-    decl.value_type == ValueType::Bool
-        && decl.default == Value::Bool(false)
-        && decl.strictest == Value::Bool(false)
-        && decl.rule == CompareRule::FalseIsStricter
-        && decl.set_by == SetBy::Risky
-        && decl.places == [PlaceKind::Vault]
-}
-
 fn valid_opening_key_strict(
     f: &Folded,
     keys: &core_setting::KeyTable,
@@ -718,7 +709,7 @@ fn valid_opening_key_strict(
     let Some(decl) = keys.get(key) else {
         return false;
     };
-    is_valid_owner_open_decl(decl)
+    super::old_powers::is_valid_legacy_owner_open_decl(decl)
         && f.setting.mark_among(key, ancestors).unwrap_or(decl.set_by) == SetBy::Risky
 }
 
@@ -740,7 +731,7 @@ fn valid_opening_key_for_once_yes(
     }
     match keys.get(key) {
         Some(decl) => {
-            is_valid_owner_open_decl(decl)
+            super::old_powers::is_valid_legacy_owner_open_decl(decl)
                 && f.setting.mark_among(key, ancestors).unwrap_or(decl.set_by) == SetBy::Risky
         }
         None => f.setting.mark_among(key, ancestors).unwrap_or(SetBy::Risky) == SetBy::Risky,
