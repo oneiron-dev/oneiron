@@ -1,0 +1,80 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 906" width="760" height="906" role="img" aria-labelledby="title desc">
+<title id="title">Inside Oneiron</title>
+<desc id="desc">People and agents reach the engine through hosts. Selected crates are grouped by responsibility, with supporting libraries and extension points below.</desc>
+<rect x="0" y="0" width="760" height="906" rx="18" fill="#1c1b1a"/>
+<g transform="translate(37 27) scale(1.05)">
+<path d="M3 16h24v5q0 10-12 10T3 21ZM27 17q10-3 8 3t-10 5M2 33q14 3 27 0M11 11C4 6 17 6 11 1M19 11q-3-2 0-5" stroke="#ffb392" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<path fill="#f8bf56" d="M83 18q1 8 7 9-6 1-7 9-1-8-7-9 6-1 7-9Z"/>
+<text x="102" y="43" font-family="Georgia, 'Times New Roman', serif" font-size="27" font-weight="700" text-anchor="start" fill="#fff0d9">People &amp; agents</text>
+<text x="103" y="70" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#e6dacc">MCP, HTTP and WebSocket</text>
+<text x="460" y="42" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="400" text-anchor="start" fill="#ffb392">kits/claude</text>
+<text x="460" y="69" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="400" text-anchor="start" fill="#ffb392">kits/resident</text>
+<rect x="20" y="94" width="720" height="167" rx="12" fill="#252320" stroke="#564a41"/>
+<path d="M380 111V244" stroke="#564a41" stroke-width="1" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="43" y="129" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19" font-weight="400" text-anchor="start" fill="#ffb392">hosts/home</text>
+<text x="43" y="155" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#e6dacc">Vault server · oneiron</text>
+<text x="402" y="129" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19" font-weight="400" text-anchor="start" fill="#ffb392">hosts/mcp</text>
+<text x="402" y="155" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#e6dacc">MCP gateway library</text>
+<text x="43" y="205" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19" font-weight="400" text-anchor="start" fill="#ffb392">hosts/node</text>
+<text x="43" y="231" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#e6dacc">Base host · compute &amp; sandbox</text>
+<text x="402" y="205" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19" font-weight="400" text-anchor="start" fill="#ffb392">hosts/door-client</text>
+<text x="402" y="231" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#e6dacc">Socket client library</text>
+<path d="M380 261v14m-5-5 5 5 5-5" stroke="#c09a76" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<rect x="20" y="281" width="720" height="307" rx="12" fill="#242f29" stroke="#4a6050"/>
+<text x="43" y="321" font-family="Georgia, 'Times New Roman', serif" font-size="29" font-weight="700" text-anchor="start" fill="#bddab2">Core engine</text>
+<text x="716" y="318" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" text-anchor="end" fill="#bddab2">25 crates · examples below</text>
+<path d="M43 339H717M380 358V566" stroke="#4a6050" stroke-width="1" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(43 357) scale(0.8)">
+<path d="M4 9Q4 3 10 3h18q6 0 6 6v20q0 4-4 4H8q-4 0-4-4ZM2 11h4M2 25h4M19 11a7 7 0 1 0 .01 0M19 8v6M19 22v6M9 18h6M23 18h6M11 33v2M27 33v2" stroke="#bddab2" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="83" y="381" font-family="Georgia, 'Times New Roman', serif" font-size="22" font-weight="700" text-anchor="start" fill="#bddab2">Vault &amp; storage</text>
+<text x="43" y="411" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">core-vault   core-store</text>
+<text x="43" y="435" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">core-replica</text>
+<g transform="translate(402 357) scale(0.8)">
+<path d="M19 11Q11 5 3 7v22q9-2 16 3 7-5 16-3V7q-9-2-16 4v21M7 14l7 1.5M7 20l6 1.5M24 15q5-2 7-2M24 21q5-2 7-2" stroke="#bddab2" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="442" y="381" font-family="Georgia, 'Times New Roman', serif" font-size="22" font-weight="700" text-anchor="start" fill="#bddab2">Memory &amp; recall</text>
+<text x="402" y="411" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">core-memory   core-project</text>
+<g transform="translate(43 459) scale(0.8)">
+<path d="M22 19a9 9 0 1 0-4-4L3 30v5h6l2-3v-3h4l1-4h3ZM26 9a2 2 0 1 0 .01 0" stroke="#bddab2" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="83" y="483" font-family="Georgia, 'Times New Roman', serif" font-size="22" font-weight="700" text-anchor="start" fill="#bddab2">Gate &amp; trust</text>
+<text x="43" y="513" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">core-gate   core-grant</text>
+<text x="43" y="537" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">core-scope  core-checkin</text>
+<text x="43" y="561" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">core-secret</text>
+<g transform="translate(402 459) scale(0.8)">
+<path d="M2 12 19 4l17 8-17 8ZM2 19l17 8 17-8M2 26l17 8 17-8" stroke="#bddab2" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="442" y="483" font-family="Georgia, 'Times New Roman', serif" font-size="22" font-weight="700" text-anchor="start" fill="#bddab2">Runtime &amp; packs</text>
+<text x="402" y="513" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">core-pack-api  core-schedule</text>
+<text x="402" y="537" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">core-run       core-setting</text>
+<text x="402" y="561" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">core-machine   core-pack</text>
+<g transform="translate(43 610) scale(0.8)">
+<path d="M5 34Q16 19 30 8M9 28C1 6 25 11 34 3c0 17-4 29-25 25M16 20l1-6M18 18l8 1" stroke="#bddab2" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="82" y="635" font-family="Georgia, 'Times New Roman', serif" font-size="24" font-weight="700" text-anchor="start" fill="#bddab2">Leaves</text>
+<text x="43" y="666" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">leaf-crypto    leaf-keystore</text>
+<text x="43" y="691" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">leaf-temporal  leaf-analyzer</text>
+<path d="M380 613V694" stroke="#564a41" stroke-width="1" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<g transform="translate(402 611) scale(0.8)">
+<path d="M2 12 19 4l17 8-17 8ZM2 19l17 8 17-8M2 26l17 8 17-8" stroke="#ffb392" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="444" y="635" font-family="Georgia, 'Times New Roman', serif" font-size="24" font-weight="700" text-anchor="start" fill="#ffb392">Components</text>
+<text x="402" y="666" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">code-run-quickjs</text>
+<text x="402" y="691" xml:space="preserve" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="17" font-weight="400" text-anchor="start" fill="#e6dacc">neon-decode</text>
+<rect x="20" y="715" width="720" height="171" rx="12" fill="#392e24" stroke="#564a41"/>
+<g transform="translate(42 733) scale(0.8)">
+<path d="M3 10 19 3l16 7v18l-16 7-16-7ZM3 10l16 7 16-7M19 17v18M11 7l16 7v7" stroke="#f4ca83" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+</g>
+<text x="85" y="756" font-family="Georgia, 'Times New Roman', serif" font-size="24" font-weight="700" text-anchor="start" fill="#f4ca83">Packs</text>
+<text x="43" y="792" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#e6dacc">42 packs · 23 forms crates</text>
+<path d="M380 734V803" stroke="#564a41" stroke-width="1" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="402" y="756" font-family="Georgia, 'Times New Roman', serif" font-size="24" font-weight="700" text-anchor="start" fill="#f4ca83">External hubs</text>
+<text x="402" y="792" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="18" font-weight="400" text-anchor="start" fill="#e6dacc">Bundles pinned by content hash</text>
+<path d="M43 813H717" stroke="#564a41" stroke-width="1" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+<text x="43" y="853" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" text-anchor="start" fill="#f4ca83">Code Mode: sandboxed JS / TS</text>
+<text x="402" y="853" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="400" text-anchor="start" fill="#f4ca83">Organ: separate process</text>
+<path fill="#f8bf56" d="M698 737q1 8 7 9-6 1-7 9-1-8-7-9 6-1 7-9Z"/>
+<path fill="#f8bf56" d="M678 752q1 8 7 9-6 1-7 9-1-8-7-9 6-1 7-9Z"/>
+</svg>
