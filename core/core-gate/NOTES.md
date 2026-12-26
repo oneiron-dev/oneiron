@@ -440,3 +440,15 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
 - **sole-copy data lost**: A custody row that cannot be read stops the deposit sweep and drops nothing. Guard: `tick::deposits::tests::an_unreadable_custody_row_stops_the_deposit_sweep_and_drops_nothing`. Break: in `src/tick/deposits.rs`, `sweep`, `None => core_secret::custody::read_custody_record(&row.body).map(Some),` becomes `None => Ok(None),`.
 - **sole-copy data lost**: An owed purge is landed at tick; clearing its marker alone never loses it. Guard: `tick::tests::an_owed_purge_lands_at_tick_and_is_not_only_cleared`. Break: in `src/tick/markers.rs`, `erase_purges`, `.batch(batch.and(marks))` becomes `.batch({ let _ = (batch, marks); Batch::new() })`.
 - **owner locked out**: A deleted vault admits the verb that returns it; every other verb is refused. Guard: `call::tests_round3::va13_a_deleted_vault_admits_the_verb_that_returns_it_and_no_other`. Break: in `src/call.rs`, `vault_serves_verb`, `if returns` becomes `if false && returns`.
+
+## Trial points audited for Wave 0 strict marks gate
+
+- **TRIAL[cw-c-jobs-1]** `core/core-gate/src/tick/due.rs:836`: admission of an agent a bodyless pack brings is Need G30 (next slice); until it lands no firing has an admitted agent to name.
+- **TRIAL[cw2-g2-removed-between-ticks]** `core/core-gate/src/tick/hear.rs:367`: place and told marks of a removed pack are dropped at a tick only while its catalogue row says removed or is gone.
+- **TRIAL[gate-1]** `core/core-gate/src/lib.rs:105`: design texts do not state the Gate's thread rule; built single-threaded per vault call lock.
+- **TRIAL[join-T12-let-go]** `core/core-gate/src/tick.rs:65`, `tick/markers.rs:1238`: no verb yet exposes letting an owed outcome go for a holder.
+- **TRIAL[join-T12-one-commit]** `core/core-gate/src/tick/markers.rs:1410`: card joins entry batch and end of owed try in one commit; currently `call::run_clearing` clears marks without joining the batch.
+- **TRIAL[join-T12-pack-grant]** `core/core-gate/src/effect/step.rs:1477`: Run's owed-work record names no Grant; entry runs as the pack's own act and `call` judges the pack's current Grant at execution.
+- **TRIAL[mw1-one-awaited]** `core/core-gate/src/call/nested.rs:2232`: one awaited send per run of a body; a second awaited call after the answer takes the same number and receives the same answer.
+- **TRIAL[mw1-resumed-bind]** `core/core-gate/src/call/waiting.rs:704`: an act resumed from its own ask spends its answer before the send leaves, where non-waiting acts bind it in the journal (C29).
+- **TRIAL[paged-erase-since]** `core/core-gate/src/commit.rs:1217`: Gate hands `compact_erasing` the first commit so rows redacted or deleted before an erase began still compact older versions.

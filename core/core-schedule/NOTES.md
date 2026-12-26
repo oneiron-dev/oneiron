@@ -245,3 +245,7 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
 - **read/write beyond grant**: A disarm that meets a run in flight forgets the arming made again during that run, so the run's end leaves nothing armed. Guard: `tests::about_row::a_disarm_in_flight_leaves_nothing_armed_when_the_run_ends`. Break: in `src/moves.rs`, `forget_arming_in_flight`, `row.armed_again_in_flight = false;` becomes `row.armed_again_in_flight = true;`.
 - **read/write beyond grant**: after an owner's restore, no missed repeat runs, not even once; a one-time deadline stands. Guard: `tests::t5_a_due_row_keeps_its_jobs_location_the_vault_or_its_subject_through_every_move`. Break: in `src/row.rs`, `rebased`, `return Ok(None);` becomes `let mut row = self.clone(); row.next_due = now; return Ok(Some(row));`.
 - **cash leaves**: after an owner's restore, no missed repeat runs, not even once; a one-time deadline stands. Guard: `tests::sc_4_after_an_owners_restore_no_missed_repeat_runs_and_a_deadline_stands`. Break: in `src/row.rs`, `rebased`, `row.next_due = next_due;` becomes `let _ = next_due;`.
+
+## Trial points audited for Wave 0 strict marks gate
+
+- **TRIAL[schedule-11]** `core/core-schedule/src/declaration.rs:43`: jobs without a subject/place are refused until `first_due_rows`/`arm_jobs_in_force` supply a real subject.

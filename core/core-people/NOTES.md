@@ -690,3 +690,9 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
 - **read/write beyond grant**: A person's own key proves nobody for an act naming another actor. Guard: `tests::sign_in::mend::t23_a_persons_key_proves_nobody_for_an_act_naming_another_actor`. Break: in `src/whom.rs`, `whom_signer_proves`, `if seen.actor.is_some_and(|actor| actor != person) {` becomes `if false && seen.actor.is_some_and(|actor| actor != person) {`.
 - **owner locked out**: A commit that leaves no Owner with a way to own the vault is refused. Guard: `tests::a_commit_that_leaves_no_owner_with_a_way_to_own_is_refused`. Break: in `src/start.rs`, `check_commit`, `if !owners_in.iter().any(|o| after.has_way_to_own(o, rooting)) {` becomes `if false && !owners_in.iter().any(|o| after.has_way_to_own(o, rooting)) {`.
 - **owner locked out**: once an owner key stands, a recovery root stands too, checked in the same commit (PE-8/VA-3). Guard: `fold::tests::va_3_the_commit_check_refuses_what_the_fold_counts` (in `core-gate-read`). Break: in `src/start.rs`, `check_commit`, `if after.owner_key_required() && !owners_in.iter().any(|o| after.recovery_root_of(o).is_some()) {` becomes `if false && after.owner_key_required() && !owners_in.iter().any(|o| after.recovery_root_of(o).is_some()) {`.
+
+## Trial points audited for Wave 0 strict marks gate
+
+- **TRIAL[join-T23-holder-accept]** `core/core-people/src/invitation.rs:219`: Gate verb `people.accept` still routes through the legacy holder-accept helper.
+- **TRIAL[join-T24-ancestry]** `core/core-people/src/acts.rs:650`: Gate fold calls the no-ancestry helper until switched to `fold_act_at`.
+- **TRIAL[join-T24-signer]** `core/core-people/src/signer.rs:137`: legacy pre-T24 signer list kept until `call/sign.rs` reads `signer` generically.

@@ -13,3 +13,7 @@ A guard marked ignored is out of the everyday run for its price alone and is sti
 - **sole-copy data lost**: When a WS reply is lost, the not-reached answer carries the call's own name for a same-name retry. Guard: `tests/ws_hold.rs::a_lost_ws_answer_keeps_its_call_name`. Break: in `src/ws.rs`, `raw_call`, `call: call_name.to_owned(),` becomes `call: String::new(),`.
 - **owner locked out**: Making a key in a folder that already names one is refused and the existing key stands. Guard: `keys::tests::making_a_key_where_one_is_named_keeps_the_existing_key`. Break: in `src/keys.rs`, `make`, `if folder.join(OWN_KEY_FILE).exists() {` becomes `if false && folder.join(OWN_KEY_FILE).exists() {`.
 - **sole-copy data lost**: When a request had left and its path then goes silent, the error says not confirmed, never not sent, so nobody sends the write twice. Guard: `connection::tests::a_write_whose_answer_goes_silent_is_told_not_confirmed`. Break: in `src/connection.rs`, `return Err(path_silent(door, !fresh));` becomes `return Err(path_silent(door, false));`.
+
+## Trial points audited for Wave 0 strict marks gate
+
+- **TRIAL[door-1]** `hosts/door-client/src/connection.rs:544`: verbs whose form this host has no line for fall back to raw form handling.

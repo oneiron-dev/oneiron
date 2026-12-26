@@ -96,3 +96,7 @@ ph-17 | CONTRACT-GAP | medium | The base host has no door for the bring-in (`Gat
 ph-18 | SILENT | light | A restored copy keeps no key of the Owner's (his key is made inside the first machine's keystore and no handle leaves it; the helper signs the bring-in with that keystore while the first vault is closed): a test reads the restored copy by the scan, not by his calls, and nothing here proves what it answers after a join.
 ph-19 | SILENT | light | A member who holds no role and holds a Grant that names a risky key has her own signed `setting.set` go with no ask, as her other reversible work does (until 22 Dec 2026 it was HELD until the Owner's row "reversible work never asks"). Where a row of his asks, `set_signed` hands the hold back as the Gate answers it.
 ph-20 | SILENT | light | `open_line_with_cap` names this machine as the line's issuer (no home is picked). Its test proves the line open and its cap standing as a row at the line's item; a paid act refused for want of room is a pack's sentence, as the core alone declares no paid verb.
+
+## Trial points audited for Wave 0 strict marks gate
+
+- **TRIAL[fo-c-gate-13c]** `proofs/proofs-host/tests/example_packs/import_admission.rs:36`: sync-install admission test ignored while pack-row values remain unsigned and do not travel.

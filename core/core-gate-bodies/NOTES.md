@@ -142,3 +142,8 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
 - **read/write beyond grant**: A room move must sit inside the place the act was judged at. Guard: `core_body::part_a::scope::tests::a_move_on_a_room_outside_the_acts_place_is_refused`. Break: in `src/core_body/scope.rs`, `read_room`, `inside_act_place(cx, roster.place())?;` becomes `let _ = inside_act_place(cx, roster.place());`.
 - **sole-copy data lost**: A generic setting set or clear cannot lower the picked home machine's residence level. Guard: `core_body::part_a::setting::tests::a_generic_set_of_the_level_of_the_picked_home_is_refused`. Break: in `src/core_body/setting.rs`, `change`, `core_machine::home_keeps_everything(&facts.folded.machine, &core_machine::MachineId(machine), level)?;` becomes `let _ = ();`.
 - **owner locked out**: The last Owner of a vault cannot be put out or leave. Guard: `core_body::part_b::people::tests::the_last_owner_cannot_be_put_out`. Break: in `src/core_body/people.rs`, `put_out`, `if core_grant::would_leave_no_owner(a.person, &f.grant, &f.people) {` becomes `if false && core_grant::would_leave_no_owner(a.person, &f.grant, &f.people) {`.
+
+## Trial points audited for Wave 0 strict marks gate
+
+- **TRIAL[join-b04-ids]** `core/core-gate-bodies/src/core_body/scope.rs:46`: legacy room/thread id purposes stay declared while `core-gate` tables still reference them.
+- **TRIAL[verbs-b-13]** `core/core-gate-bodies/src/core_body/machine.rs:214`: dependent machine pairing drafts must be signed and chained in order by the acting Owner's key.

@@ -918,3 +918,7 @@ One line per guarantee: the loss it stands against (strictly one of five: secret
 - **cash leaves**: A try that is still running is not closed as unknown to make the next try. Guard: `tests::second_pass::next_try_after_unknown_refuses_a_try_that_is_still_running`. Break: in `src/unknown.rs`, `next_try_after_unknown`, `if tr.state != TryState::Unconfirmed {` becomes `if false && tr.state != TryState::Unconfirmed {`.
 - **cash leaves**: An effect sent again after an unknown outcome goes only under the same act id the work started under. Guard: `tests::second_pass::an_idempotent_resend_under_another_act_is_refused`. Break: in `src/unknown.rs`, `next_try_after_unknown`, `if act != row.started_under.act {` becomes `if false && act != row.started_under.act {`.
 - **sole-copy data lost**: An unconfirmed try is answered Wait, never Finish, by the Schedule. Guard: `tests::an_unconfirmed_try_is_answered_wait_by_the_schedule`. Break: in `src/due.rs`, `answer_for_schedule`, `if row.open_try().is_some() {` becomes `if false && row.open_try().is_some() {`.
+
+## Trial points audited for Wave 0 strict marks gate
+
+- **TRIAL[run-23]** `core/core-run/src/read_coverage.rs:26`: key-ordered set positions are not recorded on served rows yet.

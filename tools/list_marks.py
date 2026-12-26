@@ -56,6 +56,8 @@ DEFAULT_CHOICES = Path("CHOICES.tsv")
 KNOWN_OPEN_IDS = {
     "S1-Q1", "S1-Q2", "S1-Q3", "S3-Q1", "S3-Q2",
     "C-01", "C-03", "C-06", "C-07", "B2-01", "B2-02", "A2-01", "A2-04", "D1-05", "D2-01", "D2-02", "A2-02",
+    # Later open points recorded in core/pack source marks (B18 core-run, scope-thread-of-a-row core-scope, G14 pack-task-types).
+    "B18", "G14", "scope-thread-of-a-row",
 }
 
 MARK = re.compile(r"\b(OPEN|CHOICE|TRIAL)\[([^\]\n]*)\]")
