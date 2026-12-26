@@ -2412,9 +2412,13 @@ fn accept_non_widening_upgrades_keeps_catalogue_shared_with_removed_pack_holding
     let mut b = Bench::open();
     let owner = b.owner;
 
-    // Write held rows owned by `vaultnotes`, then install a second pack and remove `vaultnotes`
-    // so `open_tables_from_judged` hits the `PackState::Removed` (`kinds_a_removed_pack_leaves`)
-    // branch while rebuilding tables for the peer pack's batch upgrade.
+    // Write held rows owned by `vaultnotes` under v1.0.0, then upgrade `vaultnotes` v1.0.0 ->
+    // v1.1.0 (declaring no kinds, so v1.0.0 remains an older held declaration in `row.held` while
+    // `choice.pin` drops `KIND_HELD` and `KIND_COMP`), install a peer pack, and remove
+    // `vaultnotes`. That way `open_tables_from_judged` hits `PackState::Removed`
+    // (`kinds_a_removed_pack_leaves`) with an older held declaration while rebuilding tables for
+    // the peer pack's batch upgrade, and PK-1 cannot pass from `row.pin_in_force()` alone.
+    let v1_0 = test_pack_decl();
     let (held_entity, _): (RowKey, _) = Bench::done_as(b.call(
         owner,
         VERB_WRITE,
@@ -2453,6 +2457,35 @@ fn accept_non_widening_upgrades_keeps_catalogue_shared_with_removed_pack_holding
             .is_some()
     );
 
+    let mut v1_1 = Declaration::new(PACK, Version::new(1, 1, 0));
+    v1_1.body = BodyForm::Compiled;
+    let (upgraded, _): (crate::core_body::part_a::pack::CatalogueAnswer, _) =
+        Bench::done_as(b.call_raw(
+            owner,
+            core_pack::verbs::ACCEPT_UPGRADE,
+            v1_1.encode(),
+            vault_place(),
+        ));
+    let upgraded_row = upgraded.row.expect("upgraded vaultnotes catalogue row");
+    assert_eq!(upgraded_row.state, core_pack::PackState::Active);
+    assert_eq!(upgraded_row.choice.pin, v1_1.pin());
+    assert!(
+        upgraded_row.held.contains_key(&v1_0.content_hash()),
+        "older v1.0.0 declaration stays held after accept_upgrade to v1.1.0"
+    );
+    assert!(
+        b.gate
+            .store
+            .snapshot()
+            .get(&core_pack::row_key(&PACK))
+            .expect("upgraded vaultnotes catalogue row stands")
+            .readers
+            .is_none(),
+        "upgraded vaultnotes pack.catalogue row stays shared"
+    );
+    let tick = b.next_ms();
+    let _ = b.gate.tick(at(tick), TickBudget::default());
+
     let peer = Name::new("peerpack");
     let peer_decl = |minor: u32| {
         let mut d = Declaration::new(peer.clone(), Version::new(1, minor, 0));
@@ -2481,6 +2514,11 @@ fn accept_non_widening_upgrades_keeps_catalogue_shared_with_removed_pack_holding
         Bench::done_as(b.call(owner, core_pack::verbs::REMOVE, &PACK, vault_place()));
     let removed_row = removed.row.expect("removed vaultnotes catalogue row");
     assert_eq!(removed_row.state, core_pack::PackState::Removed);
+    assert_eq!(removed_row.choice.pin, v1_1.pin());
+    assert!(
+        removed_row.held.contains_key(&v1_0.content_hash()),
+        "removed vaultnotes keeps older v1.0.0 declaration in row.held"
+    );
     let tick = b.next_ms();
     let _ = b.gate.tick(at(tick), TickBudget::default());
 
@@ -2550,6 +2588,11 @@ fn accept_non_widening_upgrades_keeps_catalogue_shared_with_removed_pack_holding
     let pack_parsed: core_pack::CatalogueRow =
         postcard::from_bytes(&pack_stored.body).expect("removed pack catalogue row decodes");
     assert_eq!(pack_parsed.state, core_pack::PackState::Removed);
+    assert_eq!(pack_parsed.choice.pin, v1_1.pin());
+    assert!(
+        pack_parsed.held.contains_key(&v1_0.content_hash()),
+        "removed vaultnotes keeps older v1.0.0 declaration after peer upgrade"
+    );
 
     let tick = b.next_ms();
     let _ = b.gate.tick(at(tick), TickBudget::default());
