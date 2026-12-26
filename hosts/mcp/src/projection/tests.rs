@@ -608,7 +608,16 @@ fn help_is_listed_beside_a_short_execute_alone() {
         let schema = &tools[0]["inputSchema"];
         assert_eq!(schema["required"], json!(["verb"]));
         assert_eq!(schema["properties"]["verb"]["type"], "string");
-        assert_eq!(schema["properties"]["args"]["type"], "object");
+        let args = &schema["properties"]["args"];
+        assert!(args.is_object(), "args schema is present: {schema}");
+        assert!(
+            args.get("type").is_none(),
+            "args schema must not restrict type to object: {args}"
+        );
+        assert!(
+            args["description"].as_str().is_some_and(|s| !s.is_empty()),
+            "args schema keeps a description: {args}"
+        );
         for key in ["place", "call", "view"] {
             assert!(schema["properties"][key].is_object());
         }
@@ -687,6 +696,101 @@ fn call_and_direct_tools_use_the_same_seat_at_the_gate() {
                 "grant.missing_power"
             );
         }
+    }
+}
+
+fn bare_reader() -> (proofs_host::seats::Served, Server) {
+    let home = proofs_host::seats::Served::opening_bare(|_| {});
+    home.never_ask();
+    let seat = home.seat("reader");
+    home.give(seat.holder(), &["memory.read"]);
+    let server = Server {
+        door: home.seats.clone(),
+        key: Some(seat.key()),
+        folder: None,
+        place: Some(home.place.to_string()),
+        forms: Forms::walked(&[]),
+    };
+    (home, server)
+}
+
+#[test]
+fn call_dispatches_non_object_string_args() {
+    let (_home, server) = bare_reader();
+    let key = "pack.hold_code_until_its_tests_pass";
+    for speak in BOTH {
+        let via_call = call(
+            &server,
+            speak,
+            "call",
+            json!({"verb": "setting.read", "args": key}),
+        );
+        let direct = call(&server, speak, "setting_read", json!({"args": key}));
+        for reply in [&via_call, &direct] {
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            assert_eq!(
+                reply["result"]["structuredContent"]["answer"], "done",
+                "{reply}"
+            );
+        }
+        let call_out = &via_call["result"]["structuredContent"]["output"];
+        let direct_out = &direct["result"]["structuredContent"]["output"];
+        assert_eq!(call_out["key"], key, "{via_call}");
+        assert_eq!(call_out, direct_out, "call matches direct setting_read");
+    }
+}
+
+#[test]
+fn call_dispatches_stringified_object_args() {
+    let (_home, server) = bare_reader();
+    let query = json!({"words": "quince", "tables": ["memory.record"], "limit": 1}).to_string();
+    for speak in BOTH {
+        let via_call = call(
+            &server,
+            speak,
+            "call",
+            json!({"verb": "memory.search", "args": query}),
+        );
+        let direct = call(&server, speak, "memory_search", json!({"args": query}));
+        for reply in [&via_call, &direct] {
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            let copy = &reply["result"]["structuredContent"];
+            assert_eq!(copy["answer"], "done", "{reply}");
+            assert!(copy["output"].is_array(), "{reply}");
+        }
+        assert_eq!(
+            via_call["result"]["structuredContent"]["output"],
+            direct["result"]["structuredContent"]["output"],
+            "call matches direct memory_search"
+        );
+    }
+}
+
+#[test]
+fn call_dispatches_null_args() {
+    let (_home, server) = bare_reader();
+    for speak in BOTH {
+        let via_call = call(
+            &server,
+            speak,
+            "call",
+            json!({"verb": "setting.list", "args": null}),
+        );
+        let direct = call(&server, speak, "setting_list", json!({"args": null}));
+        for reply in [&via_call, &direct] {
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            let copy = &reply["result"]["structuredContent"];
+            assert_eq!(copy["answer"], "done", "{reply}");
+            assert!(
+                copy["output"].as_array().is_some_and(|a| !a.is_empty()),
+                "{reply}"
+            );
+        }
+        assert_eq!(
+            via_call["result"]["structuredContent"]["output"],
+            direct["result"]["structuredContent"]["output"],
+            "call matches direct setting_list"
+        );
     }
 }
 

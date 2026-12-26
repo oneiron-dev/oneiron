@@ -126,7 +126,9 @@ fn call_tool() -> Value {
             "properties": {
                 "verb": {"type": "string", "description": "a dotted verb name, e.g. notes.find",
                          "pattern": r"^[a-z0-9_-]+(\.[a-z0-9_-]+)+$"},
-                "args": {"type": "object", "description": "the verb's input fields"},
+                "args": {
+                    "description": "the verb's input matching its help input schema (object, string, or null)"
+                },
                 "place": {"type": "object", "description": "the place (default: the server's)"},
                 "call": {"type": "string", "description": CALL_SAYS},
                 VIEW_FIELD: View::schema(),
@@ -161,9 +163,6 @@ pub(super) fn dispatch(
                 "call requires a dotted verb name in verb".to_owned(),
             )
         })?;
-    if fields.get("args").is_some_and(|args| !args.is_object()) {
-        return Err((-32602, "call expects args to be an object".into()));
-    }
     Ok((verb.to_owned(), serde_json::from_str(&text).map_err(bad)?))
 }
 
