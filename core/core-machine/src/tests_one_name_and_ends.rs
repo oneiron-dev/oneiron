@@ -4,17 +4,11 @@
 
 use crate::acts::*;
 use crate::pairing::*;
-use crate::rows::*;
-use crate::settings::*;
-use crate::tests::{PLAIN, World, place, word};
+use crate::tests::{PLAIN, World, word};
 use crate::*;
 use core_grant::Reach;
 use core_people::ActDraft;
-use core_rows::scope::Moment;
-use core_rows::store::{RowKey, View};
 use core_secret::ReceivingKey;
-use core_vault::{Ancestry, SignedAct};
-use std::collections::BTreeSet;
 
 /// A receiving key of a keystore of its own: each call gives another machine's.
 fn receiving_key() -> ReceivingKey {
@@ -23,21 +17,6 @@ fn receiving_key() -> ReceivingKey {
 
 fn removal(machine: MachineId, reason: RemovalReason) -> ActDraft {
     ActDraft::of(KIND_REMOVED, &Removal { machine, reason })
-}
-
-/// Folds Machine's acts of the world's log again from nothing, then `more`, with these ends held
-/// as proved from the start (the Gate's second pass of card T2). Gives the part and how many acts
-/// counted for nothing.
-fn fold_again(w: &World, held: &[(MachineId, &SignedAct)], more: &[&SignedAct]) -> (MachinePart, usize) {
-    let all = Ancestry::of(w.acts.iter().chain(more.iter().copied()));
-    let h = Handed::new(w.rooting, &w.people, &w.grants, &all);
-    let mut part = MachinePart::default();
-    for (machine, end) in held {
-        part.hold_end(*machine, end.id());
-    }
-    let machines = w.acts.iter().chain(more.iter().copied()).filter(|a| ACT_KINDS.contains(&a.body.kind));
-    let refused = machines.filter(|a| fold_act(&mut part, a, &h).is_err()).count();
-    (part, refused)
 }
 
 /// Old-fix property MA4 (brief 12): its half that still holds: a fresh proof over this redemption.

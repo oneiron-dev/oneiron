@@ -609,10 +609,6 @@ mod about_row;
 #[path = "tests_switch.rs"]
 mod switch;
 
-mod install {
-    //! Card T17: a pack's declared jobs and their first due rows, a part of the install's one batch.
-}
-
 mod wall_time {
     //! The civil-time vectors of `crates/oneiron-schedule-contract/src/trigger.rs`, in milliseconds, with the zone's
     //! rules handed in as values.

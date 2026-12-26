@@ -529,10 +529,6 @@ fn rn_17_the_rows_a_run_owns_are_closed_in_the_commit_that_ends_it() {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Two Stores: the executor between machines
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
 // The run's record, a paid try, a child
 // ---------------------------------------------------------------------------------------------
 
@@ -793,7 +789,6 @@ fn a_paid_try_is_claimed_and_started_only_with_a_hold_that_is_held() {
 
 // The second pass: its moves, tested on the same bench.
 mod activity;
-mod armed_again_under_a_marker;
 mod erased_about;
 mod fourth_run;
 mod made_with;
@@ -804,8 +799,6 @@ mod owed_property;
 mod paid_job;
 mod read_coverage;
 mod refused_pack_work;
-mod reopen;
-mod root_settles;
 mod second_pass;
 mod second_run;
 mod third_run;

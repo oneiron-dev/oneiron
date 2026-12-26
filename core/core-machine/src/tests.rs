@@ -10,7 +10,7 @@ use crate::*;
 use core_base::fingerprint::{Id, check_purposes_distinct};
 use core_grant::fold::{FirstGrants, Give, act_kinds as grant_kinds};
 use core_decls::grant::Holder;
-use core_grant::{GrantPart, Reach, Verdict, default_role_table, judge, lapse_due};
+use core_grant::{GrantPart, Reach, default_role_table, judge, lapse_due};
 use core_people::{ActDraft, PeoplePart, PersonId, PersonKind, Power, Rooting};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
@@ -868,7 +868,6 @@ fn a_machine_act_that_does_not_read_counts_for_nothing() {
     let other = w.sign_next(&w.owner_key.clone(), ActDraft { kind: Name::new("grant.act.give"), payload: vec![] });
     assert_eq!(word(w.fold(&other, PLAIN)), words::NOT_MACHINE_KIND);
     assert_eq!(w.part, before);
-    let _unused: Verdict = Verdict::No(Refusal::new(words::NO_ROOT, "type check"));
 }
 
 #[test]

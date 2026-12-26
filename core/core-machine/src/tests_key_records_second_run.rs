@@ -2,24 +2,14 @@
 //! sign an Owner-only act, a machine's removal beside an activation, a machine's own successor,
 //! a capsule sealed apart from a retirement, and the first generation.
 
-use crate::acts::*;
 use crate::tests::{PLAIN, World, word};
-use crate::tests_key_records::{THIRD_PART, escrow, fold_in_every_order, fold_with_live, kept, stated, state};
+use crate::tests_key_records::{
+    THIRD_PART, escrow, fold_in_every_order, fold_with_live, kept, stated,
+};
 use crate::*;
-use core_decls::grant::Holder;
-use core_grant::fold::{Give, act_kinds as grant_kinds};
-use core_grant::{GrantKind, Reach};
-use core_people::{ActDraft, PersonKind};
-use core_secret::{AlgorithmId, KeyRecordsToOpen, Keystore, NamedRecord};
-use core_vault::{Ancestry, SignedAct};
+use core_grant::Reach;
+use core_secret::{KeyRecordsToOpen, NamedRecord};
 use std::collections::BTreeSet;
-
-/// Folds one act with the Owner verdict the Gate judged at the act's parents handed in, beside the
-/// people and the Grants as they are NOW in the world.
-fn fold_with_verdict(w: &mut World, all: &Ancestry, act: &SignedAct, acts_as_owner: bool) -> Result<(), core_base::register::Refusal> {
-    let h = Handed { signer_acts_as_owner: acts_as_owner, ..Handed::new(w.rooting, &w.people, &w.grants, all) };
-    fold_act(&mut w.part, act, &h)
-}
 
 /// What an open resolves a capsule's 16 bytes to: the one record of that recipient whose statement
 /// has this digest. Two acts made apart that state the same record give one record and one

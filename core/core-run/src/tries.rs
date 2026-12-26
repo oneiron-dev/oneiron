@@ -161,11 +161,6 @@ pub(crate) fn from_image(tr: &TryRow, here: &Here) -> Result<(), Refusal> {
     Ok(())
 }
 
-/// The hold a claim or a start of paid work carries: the one rule, [`may_claim_paid`].
-fn check_hold(work: &WorkRow, tr: &TryRow, hold: Option<&HoldSummary>) -> Result<Option<HoldId>, Refusal> {
-    may_claim_paid(work, tr, hold)
-}
-
 // ---------------------------------------------------------------------------------------------
 // The moves
 // ---------------------------------------------------------------------------------------------
@@ -352,7 +347,7 @@ pub(crate) fn claim_in_memory(
         return Err(Refusal::new(words::GRANT_GONE, "the Grant the work started under does not stand at its claim (RN-10)"));
     }
     // The hold is checked last: a claim asked with no hold is refused for the hold only when nothing else refuses it.
-    let hold = check_hold(work, tr, hold)?;
+    let hold = may_claim_paid(work, tr, hold)?;
     tr.state = TryState::Claimed;
     tr.holder = Some(holder);
     // A try that a human does has a claim with no lease (step 3 1.14).
@@ -464,7 +459,7 @@ pub(crate) fn start_in_memory(
     if tr.lease_end.is_some_and(|end| end <= here.now) {
         return Err(Refusal::new(words::LEASE_OVER, "the claim's lease has run out"));
     }
-    tr.record.hold = check_hold(work, tr, hold)?;
+    tr.record.hold = may_claim_paid(work, tr, hold)?;
     TRY_LIFE.go(tr.state, TryMove::Start, TryState::Running)?;
     tr.state = TryState::Running;
     tr.started = true;

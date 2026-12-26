@@ -365,10 +365,7 @@ fn arm_about_as(
     let unread: InForce = job.switch.iter().map(|key| (key.clone(), Value::Bool(true))).collect();
     let (trigger, lapse) = armed_with(job, Some(Trigger::At(due_at)), &unread, &NO_ZONE)?;
     match find(view, &key)? {
-        // Armed again while its run is in flight (the firing arms its own job again, or another act arms it while
-        // the firing waits for a person): the run's end keeps the row, due then at the time of this arming (need CHID-N3):
-        // for the very moment in flight only the firing's own arming is a new occurrence; anyone else's is that occurrence.
-        Some(found) if found.due.started_at.is_some() => {
+        Some(found) => {
             if job.runs_armers_program
                 && (found.due.armed_by != arming.armed_by || found.due.program.as_ref() != program)
             {
@@ -377,6 +374,12 @@ fn arm_about_as(
                     format!("the job {} cannot change armer or pinned program on an existing due row", job.name),
                 ));
             }
+            if found.due.started_at.is_none() {
+                return arm_again(&found, &key, job, trigger, lapse, arming.now, &NO_ZONE);
+            }
+            // Armed again while its run is in flight (the firing arms its own job again, or another act arms it while
+            // the firing waits for a person): the run's end keeps the row, due then at the time of this arming (need CHID-N3):
+            // for the very moment in flight only the firing's own arming is a new occurrence; anyone else's is that occurrence.
             let in_flight = due_at == found.due.next_due;
             let unmoved = found.due.trigger == trigger;
             let (mut row, again) = match found.due.armed_again(job, trigger, lapse, arming.now, &NO_ZONE) {
@@ -392,17 +395,6 @@ fn arm_about_as(
             found.go(arming.now, Move::Arm, State::Started)?;
             row.armed_again_in_flight = again;
             Ok(write(Some(&found), &key, Some(&row), found.stored.place))
-        }
-        Some(found) => {
-            if job.runs_armers_program
-                && (found.due.armed_by != arming.armed_by || found.due.program.as_ref() != program)
-            {
-                return Err(Refusal::new(
-                    words::NOT_ARMABLE,
-                    format!("the job {} cannot change armer or pinned program on an existing due row", job.name),
-                ));
-            }
-            arm_again(&found, &key, job, trigger, lapse, arming.now, &NO_ZONE)
         }
         None => {
             crate::DUE_ROW_LIFE.go(State::Absent, Move::Arm, State::Armed)?;

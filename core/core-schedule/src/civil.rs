@@ -146,8 +146,3 @@ mod tests {
         assert_eq!(CivilDate { year: 2026, month: 11, day: 15 }.weekday(), Weekday::Sunday);
     }
 }
-
-#[cfg(test)]
-mod known_zones {
-
-}

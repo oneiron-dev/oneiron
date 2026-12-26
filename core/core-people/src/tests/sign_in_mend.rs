@@ -2,10 +2,6 @@
 
 use super::*;
 
-fn remove(person: PersonId) -> ActDraft {
-    ActDraft::of(KIND_PERSON_PUT_OUT, &PutOut { person, how: PutOutHow::Remove })
-}
-
 // Guards one person's key counting as another named actor's act.
 #[test]
 fn t23_a_persons_key_proves_nobody_for_an_act_naming_another_actor() {

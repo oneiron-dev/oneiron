@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::whom::{ProvedBy, SignerSeen, whom_signer_proves};
-use core_vault::{ActId};
 
 /// Start B with the owner's first key and kit. Returns the host's key, the owner's device key and
 /// the recovery root's authority key.
@@ -18,12 +17,6 @@ fn ask(v: &mut Vault, lost: Vec<PublicKey>) -> (WayBackAsk, PublicKey) {
     let (nh, nk) = v.w.key();
     let possession = v.w.possession(&nh, v.first, KeyClass::Device);
     (WayBackAsk { person: v.first, new_key: nk, class: KeyClass::Device, possession, remove: lost }, nk)
-}
-
-fn signed(w: &mut World, by: &KeyHandle, d: ActDraft, parents: Vec<ActId>, at: u64) -> SignedAct {
-    w.seq += 1;
-    let signer = w.ks.public(by).unwrap();
-    SignedAct::sign(d.body(Some(w.vault), signer, w.seq, parents, Moment(at)), &w.ks, by).unwrap()
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -1342,9 +1342,3 @@ pub fn read_input(verb: &VerbDecl, call_place: &Place, bytes: &[u8]) -> Result<I
         recipients: frame.recipients,
     })
 }
-
-#[cfg(test)]
-mod outcome_told {}
-
-#[cfg(test)]
-mod test_entry {}

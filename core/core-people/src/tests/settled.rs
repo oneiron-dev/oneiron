@@ -49,29 +49,6 @@ fn a_recovery_root_names_a_distinct_kit_anchor_from_its_authority_key() {
     assert_eq!((v.part.recovery_root_of(&v.first), v.part.kit_anchor_of(&v.first)), (Some(xk), Some(anchor)));
 }
 
-
-/// Every order of `acts` in which each act comes after the acts it must follow (`after`: pairs of
-/// indexes, the first before the second).
-fn orders(n: usize, after: &[(usize, usize)]) -> Vec<Vec<usize>> {
-    fn go(n: usize, after: &[(usize, usize)], so_far: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
-        if so_far.len() == n {
-            out.push(so_far.clone());
-            return;
-        }
-        for i in 0..n {
-            let ready = after.iter().all(|(first, then)| *then != i || so_far.contains(first));
-            if !so_far.contains(&i) && ready {
-                so_far.push(i);
-                go(n, after, so_far, out);
-                so_far.pop();
-            }
-        }
-    }
-    let mut out = Vec::new();
-    go(n, after, &mut Vec::new(), &mut out);
-    out
-}
-
 // Guards against the box's key alone, with no second signature, proving the Owner as the printed kit.
 #[test]
 fn the_kit_proves_its_owner_as_a_caller_only_with_both_signatures() {

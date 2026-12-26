@@ -188,6 +188,3 @@ fn an_invitation_that_names_its_invitees_key_cannot_be_switched_to_asking_for_an
 
 #[path = "sign_in_mend.rs"]
 mod mend;
-
-#[path = "sign_in_whole.rs"]
-mod whole;

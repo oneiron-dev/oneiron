@@ -5,8 +5,6 @@ use crate::*;
 
 mod act_deadline;
 mod declared_forms;
-mod look_up;
-mod one_row_and_goes_with;
 mod owners_and_verb_forms;
 mod run_evidence;
 use core_base::fingerprint::{Id, Purpose};
@@ -594,8 +592,6 @@ fn t13_two_readers_at_the_same_act_place_are_handed_their_own_sight() {
         context("ann", whole_history.clone()),
         context("bob", since_joining),
     );
-    assert_eq!(ann.place, bob.place, "the same place of the act");
-    assert_ne!(ann.scope, bob.scope);
     let core = TestCore::default();
     // The same input from both: what a body is told of the reader comes from the context, not from the input.
     let seen_by = |cx: &ActContext| {

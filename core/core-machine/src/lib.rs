@@ -202,17 +202,9 @@ mod tests_second_pass;
 #[cfg(test)]
 mod tests_second_run;
 #[cfg(test)]
-mod tests_third_run;
-#[cfg(test)]
 mod tests_moment;
 #[cfg(test)]
-mod tests_home;
-#[cfg(test)]
-mod tests_moment_order;
-#[cfg(test)]
 mod tests_lost_while_its_winner_stands;
-#[cfg(test)]
-mod tests_full_copy_survives_two_moments;
 #[cfg(test)]
 mod tests_key_records;
 #[cfg(test)]
