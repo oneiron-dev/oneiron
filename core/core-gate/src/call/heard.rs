@@ -119,7 +119,6 @@ pub(crate) fn marks_going_with(view: &dyn View, tables: &Tables, batch: &Batch) 
     marks
 }
 
-/// What a told mark says of its row.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Told {
     /// The act that wrote the version of the row the pack was last told of (the row's `Stamp::basis`).

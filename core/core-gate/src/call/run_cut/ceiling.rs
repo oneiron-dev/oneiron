@@ -198,7 +198,8 @@ impl LaunchCeiling {
             }
         }
         let agent_reach = freeze_agent_reach(read, &target_holders);
-        let owner_open_allowed = freeze_owner_open(read);
+        // Live `owner_open` Setting keys are retired; field kept empty for old LaunchCeiling row decoding.
+        let owner_open_allowed = BTreeSet::new();
         let modes = core_checkin::read_mode_rows(&read.snapshot);
         let (guards_off_vault, guard_overrides) = freeze_guard_switches(read);
         Ok(LaunchCeiling {
@@ -1174,11 +1175,6 @@ fn place_of_setting_place(read: &ReadState, sp: SettingPlace) -> Option<Place> {
         }
         _ => None,
     }
-}
-
-fn freeze_owner_open(_read: &ReadState) -> BTreeSet<Name> {
-    // Live `owner_open` Setting keys are retired; field kept empty for old LaunchCeiling row decoding.
-    BTreeSet::new()
 }
 
 fn freeze_guard_switches(

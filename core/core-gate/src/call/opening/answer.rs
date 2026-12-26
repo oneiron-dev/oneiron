@@ -28,7 +28,6 @@ use core_gate_read::opening::GrantChangeTarget;
 use core_grant::fold::act_kinds;
 use core_grant::rows::{GrantRow, TABLE_GRANT};
 use core_pack_api::ActContext;
-use core_people::PersonId;
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, Want};
 use std::collections::BTreeMap;
@@ -651,7 +650,3 @@ fn decode_grant_row(body: &[u8]) -> Result<GrantRow, Refusal> {
     }
     Ok(row)
 }
-
-/// Unused helper guard: kept private so `PersonId` stays imported only when needed.
-#[allow(dead_code)]
-fn _check_person_id(_: PersonId) {}

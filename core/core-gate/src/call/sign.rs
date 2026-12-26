@@ -218,14 +218,10 @@ fn key_for(
     }
 }
 
-/// The use a draft's signature is made for (the switch's design, part 12): an act that writes the crypto policy is a
-/// policy act, signed in format 2 under its rule; every other act is a frequent act, signed as before.
-fn signature_use(draft: &ActDraft) -> core_secret::SignatureUse {
-    signature_use_of(&draft.kind, &draft.payload)
-}
-
-/// [`signature_use`] of an act's kind and payload: also what a caller's own device is told to sign a frame for
-/// (`Gate::acts_to_sign`), so the device writes the record the use's rule asks.
+/// The use a draft's signature is made for (the switch's design, part 12): the root hands on
+/// under its own rule, an act that writes the crypto policy is a policy act signed in format 2
+/// under its rule, and every other act is a frequent act. This is also the use a caller's own
+/// device is told to sign a frame for (`Gate::acts_to_sign`).
 pub fn signature_use_of(kind: &Name, payload: &[u8]) -> core_secret::SignatureUse {
     if *kind == core_vault::part::KIND_ROOT_HANDED_ON {
         // The root hands the root on under the root's own rule (the switch's design, part 12).
@@ -324,33 +320,14 @@ fn sign_in_order(
     // a key's pins but the root's own (the pins of a second key are not built yet). An offer a body drafted from pins
     // the caller handed in is left out, not refused: the act it was offered for is signed at line 1 without it, so a
     // device that always hands its pins in is never stuck.
-    let left_out = |draft: &&ActDraft| {
-        !read.tables.line_raise_allowed
-            && draft.kind == core_vault::part::KIND_SIGNER_PINNED
-            && postcard::from_bytes::<core_vault::part::PinOffered>(&draft.payload).is_ok()
-    };
-    let kept: Vec<ActDraft> = drafts
-        .iter()
-        .filter(|draft| !left_out(draft))
-        .cloned()
-        .collect();
+    let kept = keep_exact_drafts(read, drafts);
     let drafts = kept.as_slice();
     if drafts.is_empty() {
         return Ok(Vec::new());
     }
     // The close names what it drops: a draft that closes the policy's window is signed only when its own value names
     // every live capsule it drops (grammar 2's `drops`), on every way of signing.
-    for draft in drafts.iter().filter(|draft| {
-        core_gate_read::crypto_policy::writes_the_policy(&draft.kind, &draft.payload)
-    }) {
-        let written = core_setting::SettingActPayload::values_written(
-            &draft.kind,
-            &draft.payload,
-            &core_secret::policy::KEY_CRYPTO_POLICY,
-        );
-        core_secret::policy::line_raise_built(&written, read.tables.line_raise_allowed)?;
-        core_gate_read::crypto_policy::close_names_its_drops(&read.snapshot, &written)?;
-    }
+    check_exact_policy_writes(read, drafts)?;
     let Some(vault) = read.folded.vault.vault() else {
         return Err(Refusal::new(
             crate::core_body::part_b::words::NEEDS_ROOT,
@@ -364,25 +341,7 @@ fn sign_in_order(
     // The keys whose pins THIS run offered: an offer already in the log was vouched by nobody here, so it never
     // spares the offer the act that binds the key must name as its parent.
     let mut offered: Vec<PublicKey> = Vec::new();
-    let mut to_sign_all: Vec<DraftToSign> = drafts
-        .iter()
-        .map(|d| DraftToSign::of(&read.folded.people, d))
-        .collect();
-    // A body's offer of a key's pins is signed by the key that signs the act it is offered for, the next draft, when
-    // that draft binds the offered key: that act builds on it and so vouches for it. An offer before any other draft
-    // keeps its own signer.
-    for i in (1..to_sign_all.len()).rev() {
-        let offered_key =
-            postcard::from_bytes::<core_vault::part::PinOffered>(&to_sign_all[i - 1].draft.payload)
-                .ok()
-                .map(|offer| offer.key);
-        let binds_it = offered_key.is_some_and(|key| {
-            key_the_draft_binds(&to_sign_all[i].draft).is_some_and(|(_, bound)| bound == key)
-        });
-        if to_sign_all[i - 1].draft.kind == core_vault::part::KIND_SIGNER_PINNED && binds_it {
-            to_sign_all[i - 1].signer = to_sign_all[i].signer;
-        }
-    }
+    let to_sign_all = prepare_exact_drafts(&read.folded.people, drafts);
     for to_sign in to_sign_all {
         // "Sign this first": the acting key is on the caller's own device. The act is the device's to sign, one
         // act a round: it is framed here, and taken only as the device signed exactly that frame for this call.
@@ -390,11 +349,7 @@ fn sign_in_order(
             .filter(|_| fixed.is_none() && to_sign.signer == MustSign::ActingKey)
         {
             // The device's key is not kept here: its pins come in with the verb's arguments, or the door says so.
-            if let Some((person, _)) = key_the_draft_binds(&to_sign.draft).filter(|(_, bound)| {
-                read.folded.vault.pins_of(bound).is_none() && !offered.contains(bound)
-            }) {
-                pins_or_refusal(read, drafts, &to_sign.draft, person)?;
-            }
+            check_exact_bound_pins(read, drafts, &to_sign.draft, &offered)?;
             let seq = next_seq
                 .entry(device)
                 .or_insert_with(|| read.folded.vault.seq_of(&device).map_or(0, |(n, _)| n));
@@ -403,7 +358,7 @@ fn sign_in_order(
             // pins are the FOLD's (`VaultPart::pins_of`), the ones the act is judged by: the log also holds a pin the
             // fold refused (a key's pin act after its first act), under which every dual act would count for nothing.
             let (use_of, pins) = (
-                signature_use(&to_sign.draft),
+                signature_use_of(&to_sign.draft.kind, &to_sign.draft.payload),
                 read.folded.vault.pins_of(&device),
             );
             let framed = ActBody {
@@ -596,6 +551,9 @@ fn check_exact_policy_writes(read: &ReadState, drafts: &[ActDraft]) -> Result<()
 
 fn prepare_exact_drafts(people: &core_people::PeoplePart, drafts: &[ActDraft]) -> Vec<DraftToSign> {
     let mut all: Vec<DraftToSign> = drafts.iter().map(|d| DraftToSign::of(people, d)).collect();
+    // A body's offer of a key's pins is signed by the key that signs the act it is offered for, the next draft, when
+    // that draft binds the offered key: that act builds on it and so vouches for it. An offer before any other draft
+    // keeps its own signer.
     for i in (1..all.len()).rev() {
         let offered_key =
             postcard::from_bytes::<core_vault::part::PinOffered>(&all[i - 1].draft.payload)

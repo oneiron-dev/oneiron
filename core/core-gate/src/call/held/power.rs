@@ -6,16 +6,14 @@
 //! [`PowerAsk`] and [`RiskCause`], never a held wrapper or private reach tag). Proposing requires
 //! **no** grant of the missing power and authorizes no read or effect.
 
-use super::{
-    CalleeSight, FrozenActor, FrozenOrigin, HeldAct, ProgramOpeningMeta, callee_of, held_key,
-};
+use super::{CalleeSight, FrozenActor, FrozenOrigin, HeldAct, callee_of, held_key};
 use crate::Gate;
 use crate::call::{Flight, Stage, hands, opening, refuse, session};
 use crate::core_body::part_b::opening_request::words as req_words;
 use crate::judge::{self, Judged, Power, ProvedActor, definition_proposal};
 use crate::kinds::KIND_HELD;
 use crate::life::{ActMove, ActState, GATE_LIFE};
-use crate::types::{CallAnswer, CommitPlan, HeldId, Origin, ReadState, ReceiptEnd, Times};
+use crate::types::{CallAnswer, CommitPlan, Origin, ReadState, ReceiptEnd, Times};
 use crate::verbs::VerbBody;
 use crate::view::NarrowedView;
 use core_base::fingerprint::Id;
@@ -161,7 +159,6 @@ pub(crate) struct ResolvedPowerHold {
     pub(crate) attached: bool,
     pub(crate) wrap_opening_outcome: bool,
     pub(crate) source: OpeningSource,
-    pub(crate) program_meta: Option<ProgramOpeningMeta>,
     pub(crate) reheld_ordinary: bool,
     pub(crate) bound_selection: Vec<(RowKey, Id)>,
 }
@@ -190,7 +187,6 @@ pub(crate) fn resolve_power_hold(held: &HeldAct, ask: &AskRow) -> Option<Resolve
             attached: meta.attached,
             wrap_opening_outcome: meta.wrap_opening_outcome,
             source: meta.source.clone(),
-            program_meta,
             reheld_ordinary: meta.reheld_ordinary,
             bound_selection: meta.bound_selection.clone(),
         });
@@ -221,7 +217,6 @@ pub(crate) fn resolve_power_hold(held: &HeldAct, ask: &AskRow) -> Option<Resolve
         attached,
         wrap_opening_outcome,
         source: held.origin.opening_source(),
-        program_meta,
         reheld_ordinary: old_meta.is_some_and(|m| m.reheld_ordinary),
         bound_selection: Vec::new(),
     })
@@ -1351,15 +1346,6 @@ pub(crate) fn verify_direct_always_grant(
     Ok(())
 }
 
-/// Helper for tests and direct-call integration: checks if `held` is currently held under a
-/// missing-power hold.
-#[allow(dead_code)]
-pub(crate) fn held_power_of(view: &dyn View, id: &HeldId) -> Option<Name> {
-    let (held, _) = super::read_held(view, id)?;
-    let (ask, _) = core_checkin::read_ask(view, held.ask).ok()?;
-    resolve_power_hold(&held, &ask).map(|m| m.power)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1377,7 +1363,7 @@ mod tests {
     use crate::core_body::part_b::secret::PUT as STORE_SECRET;
     use crate::open::{OpenArgs, Start, StoreAt, vault_place};
     use crate::tick::TickBudget;
-    use crate::types::{CallId, CallReq, Ports};
+    use crate::types::{CallId, CallReq, HeldId, Ports};
     use core_base::fingerprint::Purpose;
     use core_checkin::{Author, Mode, ModeRow, Subject, Whom, mode_row_id};
     use core_decls::grant::{GrantKind, roles};

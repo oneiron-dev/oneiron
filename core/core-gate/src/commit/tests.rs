@@ -365,11 +365,7 @@ fn a_constraint_of_the_store_switched_off_by_its_setting_lets_the_write_through_
 // ---------------------------------------------------------------------------------------------
 
 fn verb(name: &Name) -> VerbDecl {
-    g_tables().verbs.get(name).expect("declared").decl.clone()
-}
-
-fn g_tables() -> Tables {
-    tables()
+    tables().verbs.get(name).expect("declared").decl.clone()
 }
 
 #[test]

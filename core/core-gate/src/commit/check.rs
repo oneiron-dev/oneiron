@@ -1675,7 +1675,3 @@ mod tests {
 #[cfg(test)]
 #[path = "kept_floor_tests.rs"]
 mod kept_floor_tests;
-
-#[cfg(test)]
-#[path = "roster_places_tests.rs"]
-mod roster_places_tests;

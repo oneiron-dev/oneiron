@@ -214,9 +214,7 @@ impl<'g> GateCalls<'g> {
                     .as_ref()
                     .is_some_and(|(held, _)| *held == post.inner_held) =>
             {
-                let Some((_, handed)) = &self.handed else {
-                    return InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept);
-                };
+                let (_, handed) = self.handed.as_ref().expect("matched held id");
                 let read = handed.inner_read();
                 self.read_bytes
                     .set(self.read_bytes.get() || read.read_bytes);
@@ -230,9 +228,10 @@ impl<'g> GateCalls<'g> {
                         .as_ref()
                         .is_some_and(|(call, _)| *call == post.call) =>
             {
-                let Some((_, handed)) = &self.program_answer_handed else {
-                    return InnerCall::DoneNotAtHand(core_pack_api::AnswerNotAtHand::NotKept);
-                };
+                let (_, handed) = self
+                    .program_answer_handed
+                    .as_ref()
+                    .expect("matched program call");
                 let read = handed.inner_read();
                 self.read_bytes
                     .set(self.read_bytes.get() || read.read_bytes);

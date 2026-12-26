@@ -64,7 +64,15 @@ fn take_money(
     let caller = judge::payer_caller(*person, &permission, &judged.power);
     let header = f.header(judged.input.place, judged.under());
     match crate::budget::draw(gate, &header, &caller, &request, None, times)? {
-        Draw::Blocked(batch) => Ok(Funding::Stopped(over_cap(gate, f, judged, batch, times))),
+        Draw::Blocked(batch) => Ok(Funding::Stopped(refuse_with(
+            gate,
+            f,
+            Some(judged),
+            crate::budget::refused(),
+            Stage::Judging,
+            times,
+            batch,
+        ))),
         Draw::Exists(hold) => {
             f.hold = Some(hold);
             Ok(Funding::Ready(false))
@@ -116,22 +124,4 @@ pub(super) fn readable_draw(f: &Flight, judged: &Judged) -> Result<(), Refusal> 
 pub(super) enum Funding {
     Ready(bool),
     Stopped(CallAnswer),
-}
-
-fn over_cap(
-    gate: &mut Gate,
-    f: &Flight,
-    judged: &Judged,
-    batch: Batch,
-    times: Times,
-) -> CallAnswer {
-    refuse_with(
-        gate,
-        f,
-        Some(judged),
-        crate::budget::refused(),
-        Stage::Judging,
-        times,
-        batch,
-    )
 }

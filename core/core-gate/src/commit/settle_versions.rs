@@ -118,6 +118,39 @@ impl View for SettleOverlay<'_> {
     }
 }
 
+fn delete_beside(
+    before: &Snapshot,
+    mut bound: Batch,
+    beside_map: &BTreeMap<VersionId, (RowKey, Row)>,
+    removed_beside: &BTreeSet<VersionId>,
+) -> (Batch, usize) {
+    let mut remaining_beside = 0;
+    for (vid, (vb_key, _)) in beside_map {
+        if removed_beside.contains(vid) {
+            if let Some(outer) = before.get(vb_key) {
+                bound = bound
+                    .expect(vb_key.clone(), Expected::Version(outer.version()))
+                    .delete(vb_key.clone());
+            }
+            let lk = lineage_key(vb_key);
+            if let Some(lr) = before.get(&lk) {
+                bound = bound
+                    .expect(lk.clone(), Expected::Version(lr.version()))
+                    .delete(lk);
+            }
+            let hk = holders_key(vb_key);
+            if let Some(hr) = before.get(&hk) {
+                bound = bound
+                    .expect(hk.clone(), Expected::Version(hr.version()))
+                    .delete(hk);
+            }
+        } else {
+            remaining_beside += 1;
+        }
+    }
+    (bound, remaining_beside)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn plan_settle_versions(
     before: &Snapshot,
@@ -373,30 +406,8 @@ pub(crate) fn plan_settle_versions(
         // Delete every named version_beside (kept-from-beside and every let_go that was beside).
         let mut removed_beside: BTreeSet<VersionId> = let_go_set.clone();
         removed_beside.insert(keep_id);
-        let mut remaining_beside = usize::from(moved_old_live);
-        for (vid, (vb_key, _)) in &beside_map {
-            if removed_beside.contains(vid) {
-                if let Some(outer) = before.get(vb_key) {
-                    bound = bound
-                        .expect(vb_key.clone(), Expected::Version(outer.version()))
-                        .delete(vb_key.clone());
-                }
-                let lk = lineage_key(vb_key);
-                if let Some(lr) = before.get(&lk) {
-                    bound = bound
-                        .expect(lk.clone(), Expected::Version(lr.version()))
-                        .delete(lk);
-                }
-                let hk = holders_key(vb_key);
-                if let Some(hr) = before.get(&hk) {
-                    bound = bound
-                        .expect(hk.clone(), Expected::Version(hr.version()))
-                        .delete(hk);
-                }
-            } else {
-                remaining_beside += 1;
-            }
-        }
+        let (mut bound, untouched) = delete_beside(before, bound, &beside_map, &removed_beside);
+        let remaining_beside = untouched + usize::from(moved_old_live);
 
         // Write or omit `replica.versions_seen`.
         let sk = seen_key(&args.row);
@@ -475,30 +486,7 @@ pub(crate) fn plan_settle_versions(
             row: refreshed_mark,
         });
 
-        let mut remaining_beside = 0usize;
-        for (vid, (vb_key, _)) in &beside_map {
-            if let_go_set.contains(vid) {
-                if let Some(outer) = before.get(vb_key) {
-                    bound = bound
-                        .expect(vb_key.clone(), Expected::Version(outer.version()))
-                        .delete(vb_key.clone());
-                }
-                let lk = lineage_key(vb_key);
-                if let Some(lr) = before.get(&lk) {
-                    bound = bound
-                        .expect(lk.clone(), Expected::Version(lr.version()))
-                        .delete(lk);
-                }
-                let hk = holders_key(vb_key);
-                if let Some(hr) = before.get(&hk) {
-                    bound = bound
-                        .expect(hk.clone(), Expected::Version(hr.version()))
-                        .delete(hk);
-                }
-            } else {
-                remaining_beside += 1;
-            }
-        }
+        let (mut bound, remaining_beside) = delete_beside(before, bound, &beside_map, &let_go_set);
 
         new_seen.deletes.clear();
         new_seen.deletes.insert(VersionId {

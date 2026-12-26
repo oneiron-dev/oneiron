@@ -148,17 +148,3 @@ fn t12_a_telling_the_entry_refuses_ends_its_try_failed_and_the_gate_tries_it_no_
     assert_eq!(work.latest().map(|t| t.id), Some(first_try), "no further try was made");
     assert_eq!(core_run::outcomes_owed(&g.store.snapshot()).len(), 1);
 }
-
-const WANTED_ONCE: Name = Name::new("trial.wanted_once");
-
-fn wanted_once_decl() -> core_decls::schedule::JobDecl {
-    use core_decls::schedule::{JobDecl, RunsOn, When};
-    JobDecl { runs_on: RunsOn::HomeMachine, ..JobDecl::new(WANTED_ONCE, When::Deadline).may_be_taken_again() }
-}
-
-fn wanted_once_move(_: &mut Gate, _: &core_schedule::DueItem, _: Times) -> Result<due::CoreMove, Refusal> {
-    Ok(due::CoreMove::default())
-}
-
-const WANTED_ONCE_JOBS: &[CoreJob] =
-    &[CoreJob { job: WANTED_ONCE, what: "the test's job wanted once in the vault", declare: Some(wanted_once_decl), taken_again: true, run: wanted_once_move }];

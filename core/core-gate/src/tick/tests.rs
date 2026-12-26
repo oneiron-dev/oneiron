@@ -255,6 +255,35 @@ fn arm_job(g: &mut Gate, job: Name, at: u64, subject: Option<Id>, armed_on: Id) 
     write(g, batch, at);
 }
 
+fn arm_under_missing_grant(g: &mut Gate, copy: Id) {
+    let job = g
+        .tables
+        .jobs
+        .get(&TRIAL_JOB)
+        .expect("the test's job is declared")
+        .clone();
+    let arming = Arming {
+        now: Moment(0),
+        place: place(),
+        this_copy: copy,
+        armed_by: Some(ArmedBy {
+            who: ada().id,
+            grant: Some(id("a grant that does not stand")),
+            by_arming_power: false,
+        }),
+    };
+    let batch = core_schedule::arm(
+        &g.store.snapshot(),
+        &job,
+        None,
+        None,
+        &InForce::new(),
+        &arming,
+    )
+    .expect("armed");
+    write(g, batch, 0);
+}
+
 fn due_row(g: &Gate, subject: Option<Id>) -> DueRow {
     g.store
         .snapshot()
@@ -729,32 +758,7 @@ fn sc_6_a_due_core_job_runs_once_as_a_run_and_has_a_next_due_time() {
 fn sc_7_a_core_armed_firing_whose_armer_grant_no_longer_stands_runs_nothing() {
     let mut g = gate();
     let copy = own(&g);
-    let job = g
-        .tables
-        .jobs
-        .get(&TRIAL_JOB)
-        .expect("the test's job is declared")
-        .clone();
-    let arming = Arming {
-        now: Moment(0),
-        place: place(),
-        this_copy: copy,
-        armed_by: Some(ArmedBy {
-            who: ada().id,
-            grant: Some(id("a grant that does not stand")),
-            by_arming_power: false,
-        }),
-    };
-    let batch = core_schedule::arm(
-        &g.store.snapshot(),
-        &job,
-        None,
-        None,
-        &InForce::new(),
-        &arming,
-    )
-    .expect("armed");
-    write(&mut g, batch, 0);
+    arm_under_missing_grant(&mut g, copy);
     tick(&mut g, 10);
     assert!(
         firings(&g).is_empty(),
@@ -810,32 +814,7 @@ fn a_hold_whose_paid_read_may_have_been_paid_is_not_given_back_on_grant_loss() {
     };
     let mut g = gate();
     let copy = own(&g);
-    let job = g
-        .tables
-        .jobs
-        .get(&TRIAL_JOB)
-        .expect("the test's job is declared")
-        .clone();
-    let arming = Arming {
-        now: Moment(0),
-        place: place(),
-        this_copy: copy,
-        armed_by: Some(ArmedBy {
-            who: ada().id,
-            grant: Some(id("a grant that does not stand")),
-            by_arming_power: false,
-        }),
-    };
-    let batch = core_schedule::arm(
-        &g.store.snapshot(),
-        &job,
-        None,
-        None,
-        &InForce::new(),
-        &arming,
-    )
-    .expect("armed");
-    write(&mut g, batch, 0);
+    arm_under_missing_grant(&mut g, copy);
     let items = core_schedule::due(&g.store.snapshot(), Moment(10), &super::due::this_copy(&g));
     let item = items
         .into_iter()

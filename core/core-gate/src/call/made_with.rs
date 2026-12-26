@@ -118,10 +118,10 @@ pub(super) fn checked(
             "a kit it compiled, and its declaration does not list the effect {EFFECT_COMPILES_A_KIT}"
         ));
     }
-    let model = named
-        .model
-        .map(|(model, answered)| (answered.filter(|other| *other != model), model))
-        .map(|(answered, model)| (model, answered));
+    let model = named.model.map(|(model, answered)| {
+        let other = answered.filter(|s| *s != model);
+        (model, other)
+    });
     let names = || {
         model
             .iter()

@@ -13,8 +13,8 @@
 //! Any corrupt, stale, or source-lost index entry is ignored and swept before reuse.
 
 use super::sources::{
-    CommitView, DepRole, OpsMask, SourceWitness, all_witnesses_stand, dep_key_for_index,
-    index_dep_ops, normalize_witnesses, witness_stands,
+    CommitView, DepRole, DepTarget, OpsMask, SourceWitness, all_witnesses_stand, dep_key_for_index,
+    measure_dep_ops, normalize_witnesses, witness_stands,
 };
 use super::{
     ActivitySpan, CallContext, CheckOutcome, ExpectedSpend, OpeningDenialMeasure, ProducerMeasure,
@@ -393,7 +393,12 @@ impl<'a> IndexBook<'a> {
             match state {
                 Some((row, deps)) => {
                     ops.push(Op::Put { key, row });
-                    for op in index_dep_ops(&key_bytes, &deps, self.place, &self.stamp) {
+                    for op in measure_dep_ops(
+                        DepTarget::Index(key_bytes),
+                        &deps,
+                        self.place,
+                        &self.stamp,
+                    ) {
                         if let Op::Put { key: dk, row: dr } = op {
                             added_deps.insert(dk, dr);
                         }
@@ -1932,6 +1937,23 @@ fn consume_task_fact(
     });
 }
 
+fn producer_sources(
+    owning_puts: &[(RowKey, Row)],
+    owning_served: &[SourceWitness],
+) -> Vec<SourceWitness> {
+    owning_puts
+        .iter()
+        .map(|(k, r)| SourceWitness {
+            key: k.clone(),
+            version: r.version(),
+            place: r.place,
+            role: DepRole::ProducerSource,
+            required_live: true,
+        })
+        .chain(owning_served.iter().cloned())
+        .collect()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn consume_start_group(
     receipt: &Receipt,
@@ -1984,17 +2006,7 @@ fn consume_start_group(
         request_digest = first.plan;
     }
 
-    let mut sources: Vec<SourceWitness> = owning_puts
-        .iter()
-        .map(|(k, r)| SourceWitness {
-            key: k.clone(),
-            version: r.version(),
-            place: r.place,
-            role: DepRole::ProducerSource,
-            required_live: true,
-        })
-        .chain(owning_served.iter().cloned())
-        .collect();
+    let mut sources = producer_sources(owning_puts, owning_served);
 
     // As-of standing Done check at `(exact place, task)` via O(1) point lookup.
     let mut standing_done: Option<(Id, Id)> = None;
@@ -2117,17 +2129,7 @@ fn consume_finish_group(
         };
     }
 
-    let mut sources: Vec<SourceWitness> = owning_puts
-        .iter()
-        .map(|(k, r)| SourceWitness {
-            key: k.clone(),
-            version: r.version(),
-            place: r.place,
-            role: DepRole::ProducerSource,
-            required_live: true,
-        })
-        .chain(owning_served.iter().cloned())
-        .collect();
+    let mut sources = producer_sources(owning_puts, owning_served);
 
     let (start_receipt, request_digest, task) = if let Some(start) = start_entry {
         out.supporting_receipts.insert(start.start_receipt);
@@ -2231,17 +2233,7 @@ fn consume_plan_fact(
         }
     });
 
-    let mut sources: Vec<SourceWitness> = owning_puts
-        .iter()
-        .map(|(k, r)| SourceWitness {
-            key: k.clone(),
-            version: r.version(),
-            place: r.place,
-            role: DepRole::ProducerSource,
-            required_live: true,
-        })
-        .chain(owning_served.iter().cloned())
-        .collect();
+    let mut sources = producer_sources(owning_puts, owning_served);
     // Also depend on the plan record in `memory.record` if present at this place.
     let plan_record_key = RowKey::by_id(core_rows::memory::TABLE_RECORD, pf.plan);
     if let Some(prow) = after.get(&plan_record_key)

@@ -1,6 +1,7 @@
 //! A plain read leaves nothing in the vault (row plain-reads-leave-no-signed-receipt). The vault of these tests is one
 //! of start A on the journal in a folder: every receipt it stores carries the machine's dual signature.
 
+use super::line_of_calls::vault;
 use super::*;
 use crate::commit::{
     ReceiptJudged, Said, TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, commit_at,
@@ -9,10 +10,10 @@ use crate::commit::{
 use crate::core_body::part_a::memory::{PUT_RECORD, READ_ROW, SeenRow};
 use crate::effect::{IntentKey, ReadLeft};
 use crate::kinds::{TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE, TABLE_RUN_MEASURE};
-use crate::open::{OpenArgs, Start, StoreAt, plan_of};
+use crate::open::plan_of;
 use core_memory::stored::Body as _;
 use core_rows::memory::RecordBody;
-use core_secret::{DualSuite, Keystore, SignatureVerdict};
+use core_secret::{DualSuite, SignatureVerdict};
 use std::path::{Path, PathBuf};
 
 /// Every table a receipt may have a row in, and the one of its measurement.
@@ -27,25 +28,6 @@ const OF_A_RECEIPT: [Name; 6] = [
 
 fn home() -> Place {
     Place::whole_world(id("home"))
-}
-
-/// A vault of start A in `dir`: its store on the journal, its keys in files, and the key this machine signs its
-/// receipts with stated to it, as a host states it when it opens one: its receipts are judged by that pin.
-fn vault(dir: &Path) -> Gate {
-    let mut gate = Gate::open(OpenArgs {
-        store: StoreAt::Folder(dir.join("vault")),
-        keystore: Keystore::open(&dir.join("keys")).expect("a keystore"),
-        compiled: Vec::new(),
-        bodies: Vec::new(),
-        ports: Ports::default(),
-        start: Start::OwnersKey,
-        first_person: "Ann".to_string(),
-        times: at(1_000),
-    })
-    .expect("a vault of start A");
-    gate.state_this_machines_keys(at(1_100))
-        .expect("the machine states its keys");
-    gate
 }
 
 /// One call of the Owner's, proved by the key this machine signs with.

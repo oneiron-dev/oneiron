@@ -90,9 +90,6 @@ pub(crate) fn read_verified_for_held(
         return None;
     }
     let rec = read_record(view, &held.id)?;
-    if rec.ask != ask.id || rec.effect != ask.act.effect {
-        return None;
-    }
     validate_record_against_held(rec, held)
 }
 

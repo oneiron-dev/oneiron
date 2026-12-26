@@ -4,9 +4,9 @@ use super::joins::{
     classify_wait_event, decode_form_top_map, hold_take_key, start_binding_key, task_standing_key,
 };
 use super::sources::{
-    CommitView, DepRole, LostSources, SourceWitness, dep_key_for_index, dep_key_for_measure,
-    has_dependent_measures, invalidation_ops, measure_dep_ops, normalize_witnesses,
-    sweep_erased_or_redacted, witness_stands,
+    CommitView, DepRole, DepTarget, LostSources, SourceWitness, dep_key_for_index,
+    dep_key_for_measure, has_dependent_measures, invalidation_ops, measure_dep_ops,
+    normalize_witnesses, sweep_erased_or_redacted, witness_stands,
 };
 use super::*;
 use crate::kinds::{KIND_RUN_MEASURE, KIND_RUN_MEASURE_INDEX, TABLE_RECEIPT};
@@ -388,7 +388,7 @@ fn required_live_loss_and_sweep_invalidate_measure_and_reverse_deps() {
             .unwrap(),
         )
         .put(Draft::of(measure_key(&rec_id), KIND_RUN_MEASURE, pl, &m));
-    for op in measure_dep_ops(m.receipt, &m.dependencies, pl, &stamp) {
+    for op in measure_dep_ops(DepTarget::Measure(m.receipt), &m.dependencies, pl, &stamp) {
         if let Op::Put { key, row } = op {
             batch = batch.put(Draft {
                 key,

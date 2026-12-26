@@ -546,12 +546,12 @@ pub(super) fn normalize_witnesses(raw: Vec<SourceWitness>) -> Vec<SourceWitness>
     by_key.into_values().map(|(w, _)| w).collect()
 }
 
-/// Emits `Op::Put` reverse dependency entries for a `RunMeasure`'s `required_live` sources only.
+/// Emits reverse dependencies for a measure or pending index entry's `required_live` sources.
 /// Non-`required_live` dependencies (`Served`, `InnerRead`, `OuterRead`, ordinary `Changed`) are
 /// stored directly in `RunMeasure.dependencies` and swept on rare erase/redaction commits without
 /// per-row index amplification on ordinary reads and writes.
 pub(super) fn measure_dep_ops(
-    receipt: ReceiptId,
+    target: DepTarget,
     deps: &[SourceWitness],
     place: Place,
     stamp: &Stamp,
@@ -565,49 +565,16 @@ pub(super) fn measure_dep_ops(
         if !dep.required_live {
             continue;
         }
-        let key = dep_key_for_measure(&dep.key, receipt);
-        if !seen_keys.insert(key.clone()) {
-            continue;
-        }
-        let entry = SourceDepEntry {
-            source: dep.key.clone(),
-            target: DepTarget::Measure(receipt),
-            version: dep.version,
-            required_live: true,
+        let key = match &target {
+            DepTarget::Measure(receipt) => dep_key_for_measure(&dep.key, *receipt),
+            DepTarget::Index(index_key) => dep_key_for_index(&dep.key, index_key),
         };
-        if let Ok(body) = postcard::to_allocvec(&entry) {
-            out.push(Op::Put {
-                key,
-                row: Row::new(KIND_RUN_MEASURE_INDEX, place, *stamp, body),
-            });
-        }
-    }
-    out
-}
-
-/// Emits `Op::Put` reverse dependency entries for a pending index entry's `required_live` sources.
-pub(super) fn index_dep_ops(
-    index_key: &[u8],
-    deps: &[SourceWitness],
-    place: Place,
-    stamp: &Stamp,
-) -> Vec<Op> {
-    if !deps.iter().any(|d| d.required_live) {
-        return Vec::new();
-    }
-    let mut out = Vec::new();
-    let mut seen_keys: BTreeSet<RowKey> = BTreeSet::new();
-    for dep in deps {
-        if !dep.required_live {
-            continue;
-        }
-        let key = dep_key_for_index(&dep.key, index_key);
         if !seen_keys.insert(key.clone()) {
             continue;
         }
         let entry = SourceDepEntry {
             source: dep.key.clone(),
-            target: DepTarget::Index(index_key.to_vec()),
+            target: target.clone(),
             version: dep.version,
             required_live: true,
         };

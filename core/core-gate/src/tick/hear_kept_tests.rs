@@ -37,7 +37,7 @@ use core_rows::conversation::{
     TABLE_TURN, TurnBody, TurnId, Within, conversation_key, session_key, turn_key,
 };
 use core_rows::memory::{WriteContext, Writer, WriterClass};
-use core_rows::scope::{Axis, Moment, Place, Window, level};
+use core_rows::scope::{Axis, Moment, Place, ScopeValue, Window, level};
 use core_rows::store::{Batch, Draft, Expected, KindDecl, ReaderRule, RowKey, Shape, View};
 use core_secret::Keystore;
 use serde::{Deserialize, Serialize};
@@ -884,6 +884,28 @@ fn room_n3_missing_read_roster_declaration_refuses_entry_with_missing_power() {
     );
 }
 
+fn scope_for(who: Id, is_owner: bool, at: Moment) -> ScopeValue {
+    if is_owner {
+        core_scope::reader::reader_scope(
+            who,
+            at,
+            core_scope::reader::Proved::Owner {
+                worlds: &[world().world],
+            },
+        )
+    } else {
+        core_scope::reader::reader_scope(
+            who,
+            at,
+            core_scope::reader::Proved::Sights(&[core_rows::scope::Sight {
+                place: world(),
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }]),
+        )
+    }
+}
+
 #[test]
 fn room_n3_private_thread_shown_rows_and_derived_row_isolation() {
     let dir = tempfile::tempdir().unwrap();
@@ -1011,31 +1033,10 @@ fn room_n3_private_thread_shown_rows_and_derived_row_isolation() {
     let snap = gate.store.snapshot();
     let wake_row = snap.get(&wake_key).expect("wake row stands");
     let wake_kind = gate.tables.kinds.get(&EAR_WAKE).expect("ear.wake kind");
-    let scope_for = |who: Id, is_owner: bool| {
-        if is_owner {
-            core_scope::reader::reader_scope(
-                who,
-                Moment(1_600),
-                core_scope::reader::Proved::Owner {
-                    worlds: &[world().world],
-                },
-            )
-        } else {
-            core_scope::reader::reader_scope(
-                who,
-                Moment(1_600),
-                core_scope::reader::Proved::Sights(&[core_rows::scope::Sight {
-                    place: world(),
-                    window: Window::ALWAYS,
-                    floor: level::RESTRICTED,
-                }]),
-            )
-        }
-    };
-    let ana_s = scope_for(ana.0, false);
-    let ada_s = scope_for(ada.0, false);
-    let bob_s = scope_for(bob.0, false);
-    let owner_s = scope_for(owner, true);
+    let ana_s = scope_for(ana.0, false, Moment(1_600));
+    let ada_s = scope_for(ada.0, false, Moment(1_600));
+    let bob_s = scope_for(bob.0, false, Moment(1_600));
+    let owner_s = scope_for(owner, true, Moment(1_600));
     assert!(core_memory::plain_row_shown_to(
         &snap,
         wake_kind,
@@ -1705,27 +1706,6 @@ fn room_n3_sub_place_private_thread_and_nested_threads_rosters_and_negative_plac
     let snap = gate.store.snapshot();
     let wake_row = snap.get(&wake_key).expect("wake row stands");
     let wake_kind = gate.tables.kinds.get(&EAR_WAKE).expect("ear.wake kind");
-    let scope_for = |who: Id, is_owner: bool| {
-        if is_owner {
-            core_scope::reader::reader_scope(
-                who,
-                Moment(1_800),
-                core_scope::reader::Proved::Owner {
-                    worlds: &[world().world],
-                },
-            )
-        } else {
-            core_scope::reader::reader_scope(
-                who,
-                Moment(1_800),
-                core_scope::reader::Proved::Sights(&[core_rows::scope::Sight {
-                    place: world(),
-                    window: Window::ALWAYS,
-                    floor: level::RESTRICTED,
-                }]),
-            )
-        }
-    };
     for (who, is_owner, expected, label) in [
         (ana.0, false, true, "ana in both threads"),
         (ada_both.0, false, true, "ada_both in both threads"),
@@ -1734,7 +1714,7 @@ fn room_n3_sub_place_private_thread_and_nested_threads_rosters_and_negative_plac
         (cara_pt2.0, false, false, "cara_pt2 in pt2 only"),
         (dan_room.0, false, false, "dan_room in room only"),
     ] {
-        let s = scope_for(who, is_owner);
+        let s = scope_for(who, is_owner, Moment(1_800));
         assert_eq!(
             core_memory::plain_row_shown_to(&snap, wake_kind, &wake_key, &wake_row, [&s]),
             expected,

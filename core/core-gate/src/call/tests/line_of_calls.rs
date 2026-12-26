@@ -24,7 +24,7 @@ fn home() -> Place {
 
 /// A vault of start A in `dir`, its store on the journal and its keys in files, that has stated the key its machine
 /// signs receipts with: they are judged by that pin.
-fn vault(dir: &Path) -> Gate {
+pub(super) fn vault(dir: &Path) -> Gate {
     let mut gate = Gate::open(OpenArgs {
         store: StoreAt::Folder(dir.join("vault")),
         keystore: Keystore::open(&dir.join("keys")).expect("a keystore"),

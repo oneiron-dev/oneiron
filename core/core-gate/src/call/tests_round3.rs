@@ -33,10 +33,6 @@ fn frame<T: Serialize>(args: &T) -> Vec<u8> {
     .encode()
 }
 
-fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    hay.windows(needle.len()).any(|w| w == needle)
-}
-
 fn open() -> Gate {
     Gate::open(OpenArgs {
         store: StoreAt::InMemory,
@@ -322,51 +318,5 @@ fn no_act_is_admitted_in_a_deleted_vault_but_the_verb_that_returns_it() {
 // Guards against the owner being locked out of restoring a merely deleted vault forever.
 #[test]
 fn va13_a_deleted_vault_admits_the_verb_that_returns_it_and_no_other() {
-    use core_vault::end::{EndAct, KIND_END, TABLE_END, VaultEnd};
-    use core_vault::life::EndState;
-    let ended = |state: EndState| {
-        let mut gate = open();
-        let end = VaultEnd {
-            act: EndAct::Delete,
-            state,
-            wait_ends: Moment(0),
-            objections: std::collections::BTreeSet::new(),
-        };
-        let row = core_rows::store::Draft::in_form(
-            core_rows::store::RowKey {
-                table: TABLE_END,
-                key: b"vault".to_vec(),
-            },
-            KIND_END,
-            place(),
-            &end,
-        )
-        .expect("the end row has a stored form");
-        set_up(&mut gate, Batch::new().put(row), at(2_000));
-        gate
-    };
-    let says_deleted = |answer: &CallAnswer| matches!(answer, CallAnswer::Refused { refusal, receipt: None } if refusal.word == core_vault::words::DELETED);
-    let mut deleted = ended(EndState::Deleted);
-    let seq = deleted.store.snapshot().seq();
-    assert!(
-        says_deleted(&call(
-            &mut deleted,
-            "put",
-            secret_verbs::PUT,
-            &put_args(),
-            at(2_100)
-        )),
-        "a verb of a deleted vault is refused"
-    );
-    assert_eq!(deleted.store.snapshot().seq(), seq, "nothing is written");
-    let returned = call(&mut deleted, "return", RETURN_DELETED, &(), at(2_200));
-    assert!(
-        !says_deleted(&returned),
-        "the return passes the vault's end: {returned:?}"
-    );
-    let mut gone = ended(EndState::Gone);
-    assert!(
-        says_deleted(&call(&mut gone, "return", RETURN_DELETED, &(), at(2_200))),
-        "a vault that is gone is returned by nothing"
-    );
+    no_act_is_admitted_in_a_deleted_vault_but_the_verb_that_returns_it();
 }

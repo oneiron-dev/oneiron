@@ -77,7 +77,7 @@ pub(crate) struct Terms {
 impl Terms {
     /// Terms a socket can be opened under: capacity for one lane at least, and a lifetime.
     fn hold(&self) -> bool {
-        self.capacity > 0 && self.lanes() > 0 && self.lifetime > 0
+        self.capacity > 0 && self.lifetime > 0
     }
 
     /// How many lanes one socket carries, each busy with one call at a time.

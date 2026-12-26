@@ -991,7 +991,7 @@ pub(crate) fn commit_ops(
         });
         if measure.dependencies.iter().any(|d| d.required_live) {
             out_ops.extend(sources::measure_dep_ops(
-                receipt.id,
+                sources::DepTarget::Measure(receipt.id),
                 &measure.dependencies,
                 receipt.place,
                 stamp,

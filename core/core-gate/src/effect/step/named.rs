@@ -3,7 +3,7 @@
 //! but never fabricates a zero-sized Line take.
 use super::*;
 use crate::effect::rows::{Pending, Released};
-use crate::host::named::{ActiveUse, End, Facts, Issued, IssuerFacts, Line, Verified};
+use crate::host::named::{End, Facts, Issued, IssuerFacts, Line, Verified};
 use crate::{CallId, ReadState, budget, call, judge, live, meter};
 use core_line::{Cap, HeldFor, UnitClass};
 use core_pack_api::outside::named::{Finished, Frame, Outcome, Reported};
@@ -186,9 +186,6 @@ fn line_of(q: &meter::Quote, payer: Id, cap: Option<u64>) -> Line {
         unit: unit.name.clone(),
         cap,
     }
-}
-fn active_uses(gate: &Gate, read: &ReadState, exclude: Id) -> Result<Vec<ActiveUse>, Refusal> {
-    meter::active_uses_for_issuer(gate, read, exclude)
 }
 
 pub(in crate::effect) fn quote_for(
@@ -373,7 +370,7 @@ fn issue_with_decision(
         quote: frame.quote.clone(),
         reported: Reported::default(),
     };
-    let uses = match active_uses(gate, read, quote.effect) {
+    let uses = match meter::active_uses_for_issuer(gate, read, quote.effect) {
         Ok(u) => u,
         Err(r) => {
             return Err((

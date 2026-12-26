@@ -717,7 +717,6 @@ fn keep_under(
         None => Batch::new(),
     };
     let proof = awaited.and_then(|a| a.proof);
-    let named = proof.is_some();
     if let Some(proof) = proof {
         let intent = crate::effect::IntentKey {
             call: f.call,
@@ -746,7 +745,7 @@ fn keep_under(
     }
     let plan = CommitPlan {
         header,
-        end: if named || metered_awaited {
+        end: if is_named || metered_awaited {
             ReceiptEnd::IntentWritten
         } else {
             ReceiptEnd::Held
@@ -763,8 +762,6 @@ fn keep_under(
     };
     // Need N4: as the receipt of a hold says it (`held::hold_act`).
     let made = super::made_with::kept(view, f);
-    let read_state = gate.read_state(times);
-    let active_cut = super::run_cut::cut_for(&read_state, f).ok().flatten();
     let outer_read = match &f.origin {
         crate::types::Origin::Nested { read: above, .. } => above
             .iter()
@@ -782,7 +779,7 @@ fn keep_under(
         has_prior_stage: true,
         producer: None,
         agent_id: active_cut.as_ref().map(|a| a.record.agent).or_else(|| {
-            super::run_cut::agent_run_of(&read_state, f, active_cut.as_ref()).map(|r| r.agent)
+            super::run_cut::agent_run_of(&read, f, active_cut.as_ref()).map(|r| r.agent)
         }),
         work_of_try: f
             .work_of_try()
