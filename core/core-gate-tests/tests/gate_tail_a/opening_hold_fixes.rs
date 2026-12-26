@@ -5,6 +5,7 @@
 //! 3. Proposal-only Grants (`GrantKind::Proposal`) cannot view or settle non-risky missing-power asks
 //!    and do not grant `ApproveAlways` visibility or authority via `grant.give`.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_checkin::{AskState, RungKind, read_ask};

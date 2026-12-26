@@ -3,6 +3,7 @@
 //! any pack's name. With no file pack installed, number faces still work and picture faces are
 //! refused by a word.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::fingerprint::Id;

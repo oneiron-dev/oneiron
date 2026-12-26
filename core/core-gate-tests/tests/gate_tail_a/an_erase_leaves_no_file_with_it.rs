@@ -7,6 +7,7 @@
 //! feed, no record of the journal. The reader of before lets go at its next read
 //! (`store.moment_gone`), and the erase did not wait for it.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_decls::setting::Value;
 use core_gate::core_body::part_a::memory;

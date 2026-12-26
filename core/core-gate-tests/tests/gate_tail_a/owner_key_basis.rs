@@ -1,6 +1,7 @@
 //! What a verb that asks "is the Owner's branch open to this caller" is told, and what stands on the answer: the
 //! Grant or the Setting on the receipt, the kept answer of a call told again, the act that waited, the commit.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::Reply;

@@ -11,6 +11,7 @@
 //! 4. Cleanup on archive, delete, and erase removes `memory.index.graph.edge` and
 //!    `memory.index.row` entries so `graph_walk` no longer traverses them.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::fingerprint::Id;

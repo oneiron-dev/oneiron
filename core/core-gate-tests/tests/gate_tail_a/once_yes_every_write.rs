@@ -9,6 +9,7 @@
 //!   or widening a spent once-yes or signing one without authority counts for nothing on every
 //!   machine.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::fingerprint::Id;

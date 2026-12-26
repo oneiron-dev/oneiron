@@ -3,6 +3,7 @@
 //! No arrival names a row of a receipt any more, and the lines that stand leave the store on the tick, a page a tick;
 //! the tick that takes the last of them compacts it.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_gate::commit::ReceiptLine;

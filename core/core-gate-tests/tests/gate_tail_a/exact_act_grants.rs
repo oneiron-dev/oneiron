@@ -1,6 +1,7 @@
 //! A body may insist on the exact Grants its act stands on (`CoreCalls::expect_grants`): asked for and not met, at the
 //! entry or at the write, nothing lands; not asked for, another Grant that gives the power is as good.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::fingerprint::Id;
 use core_base::register::Name;

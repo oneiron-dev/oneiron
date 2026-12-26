@@ -1,5 +1,6 @@
 //! Proofs through the Gate for row `a-row-at-the-logs-place-leaves-as-the-row-it-is`.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::register::Name;

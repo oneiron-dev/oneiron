@@ -1,6 +1,7 @@
 //! A device hand-over: a sign-in (or a device) of the Owner's asks for one more key, and the first other device of
 //! his that approves performs it with its own signature. What is asked stays as it was filed, and settles once.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::ask::{KIND_HANDOVER, handover_key, read_handover};
