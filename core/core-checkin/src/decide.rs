@@ -31,7 +31,7 @@ pub enum GoBasis {
     /// exists (ARCH-0082 `#owner-own-acts`).
     OwnerOwnAct(OwnerOwnAct),
     /// The Owner switched these guards off (each a risky Setting, [`crate::act::GuardedEffect::switch_key`]):
-    /// his own act on them goes, with a receipt (card T10).
+    /// his own act on them goes (card T10), as does any agent's widening with its guard off (F30).
     GuardOff(Vec<GuardedEffect>),
     /// A Grant of the Owner's names these guards for the actor: another actor's act on them goes with
     /// no ask (card T10).
@@ -182,12 +182,13 @@ fn needs_veto_window(input: &DecideIn<'_>, guarded: &BTreeSet<GuardedEffect>) ->
     (by_effect || by_class) && input.live_owners >= 2 && !skipped && input.veto_window_ms > 0
 }
 
-/// The Gate's call until it joins card T10: [`decide_with_guards`] with every guard but erase read
-/// as switched off for the Owner, which is the trial's reading (his erase held for his confirm, his
-/// other guarded acts on his own proof at the call).
-// TRIAL[join-checkin-guards]: the Gate (`core-gate-read` `does_it_wait`) calls this until it reads the guard switches (`guards_off`) and the Owner's Grants that name a guard, binds each act's effects to what the call does (`row_change_reaches`, `setting_change_reaches`), confirms an Owner's own act on his proof, and calls `decide_with_guards`; the walk's Owner acts on guarded effects (`people.enrol_key`, `checkin.write_mode_row`) would be held for that confirm today.
+/// The trial decision without Settings: keep erase and an agent's widening on, and read the
+/// other guards as off for the Owner. The Gate passes live switches to [`decide_with_guards`].
 pub fn decide(input: &DecideIn<'_>) -> Decision {
-    let off = GuardedEffect::ALL.into_iter().filter(|g| *g != GuardedEffect::Erase).collect();
+    let off = GuardedEffect::ALL
+        .into_iter()
+        .filter(|g| !matches!(g, GuardedEffect::Erase | GuardedEffect::WorldWideningByAgent))
+        .collect();
     decide_with_guards(input, &Guards { off, granted: BTreeSet::new() })
 }
 
@@ -226,7 +227,7 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
     if act.reads_only {
         return Decision::Go(GoBasis::Read);
     }
-    let guarded = act.guarded(actor.kind);
+    let mut guarded = act.guarded(actor.kind);
     let window = needs_veto_window(input, &guarded).then_some(input.veto_window_ms);
 
     if let Some(own) = act.own_data {
@@ -239,12 +240,16 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         return Decision::Ask(always_ask(AskTo::OwnData(own.about), input.class));
     }
 
-    // "for widening, yeah, it can really fuck up someone so we always ask" (his, 19 Oct 2026):
-    // the people it affects, whoever the agent is, under every mode and every row.
-    // CHOICE[T10]: eight switches, not nine. An agent's widening has none: it asks the people it
-    // affects, an agent that is itself an Owner included, and no Owner's switch or Grant speaks for
-    // them. Card T10 counts nine: the ninth is one arm of `GuardedEffect::switch_key`.
-    if guarded.contains(&GuardedEffect::WorldWideningByAgent) {
+    // F30: the active widening guard asks the affected people, even for an agent Owner.
+    // Only a non-Owner's composed bypass names rows covering every guarded effect; an
+    // Owner's class row does not.
+    let widening = GuardedEffect::WorldWideningByAgent;
+    let ungranted = guarded.contains(&widening) && !guards.granted.contains(&widening);
+    let widening_off = ungranted && guards.off.contains(&widening);
+    let loosened_by_row = !actor.is_owner
+        && !input.mode.bypassed_by.is_empty()
+        && input.mode.mode != Mode::AlwaysAsk;
+    if ungranted && !widening_off && !loosened_by_row {
         return Decision::Ask(AskPlan {
             to: AskTo::Affected,
             proof: ProofWanted { answer: Some(proofs_of(input.class, true)), quorum: None, window_ms: None },
@@ -282,6 +287,12 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         }
         return Decision::Go(GoBasis::GuardOff(guarded.into_iter().collect()));
     }
+
+    // F30: for a non-Owner the widening switch lifts just that floor. Keep a named
+    // Grant as the basis where present, and judge every other guard as usual.
+    if widening_off {
+        guarded.remove(&widening);
+    }
     if !guarded.is_empty() && guarded.is_subset(&guards.granted) {
         if let Some(ms) = window {
             return window_only(ms, Mode::AlwaysAsk, Vec::new());
@@ -290,6 +301,17 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
     }
 
     let mut mode = input.mode.mode;
+    // Composition applied the floor before the Gate read the switch. Do not lift
+    // a separate ask from an explicit mode, a narrowing row or an unreadable row.
+    let widening_only = widening_off && guarded.is_empty();
+    if widening_only
+        && input.mode.floor
+        && input.mode.narrowed_by.is_empty()
+        && !matches!(input.mode.start, Start::VaultRow(_))
+        && !input.mode.unreadable
+    {
+        mode = Mode::NeverAsk;
+    }
     // The floor, held here as well as in the composition: a mode handed in that did not pass
     // `mode_in_force` cannot loosen a guarded act.
     if !guarded.is_empty() && !actor.is_owner && input.mode.bypassed_by.is_empty() {
@@ -315,6 +337,7 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         return plan(Mode::AlwaysAsk, Silence::Hold);
     }
     match mode {
+        Mode::NeverAsk if widening_only => Decision::Go(GoBasis::GuardOff(vec![widening])),
         // The reason is named: a loosening row of the Owner's the act went under, else the rows at the vault that
         // took the default's place, else the default itself.
         Mode::NeverAsk => Decision::Go(match &input.mode.start {

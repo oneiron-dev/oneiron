@@ -18,7 +18,9 @@ fn asks_the_ladder(d: &Decision) -> bool {
 #[test]
 fn a_standing_yes_is_a_grant_that_names_the_guard_and_covers_nothing_else() {
     let deputy = actor("deputy", PersonKind::Human, roles::DEPUTY);
-    let switched: Vec<GuardedEffect> = GuardedEffect::ALL.into_iter().filter(|g| g.switch_key().is_some()).collect();
+    let effects = GuardedEffect::ALL.map(GuardedEffect::name);
+    let all = act(classes::REVERSIBLE_WORK, &effects, Undo::OneWay);
+    let switched: Vec<_> = all.guarded(deputy.kind).into_iter().collect();
     for (n, g) in switched.iter().copied().enumerate() {
         let other = switched[(n + 1) % switched.len()];
         let a = act(classes::REVERSIBLE_WORK, &[g.name()], Undo::OneWay);
@@ -40,11 +42,22 @@ fn a_standing_yes_is_a_grant_that_names_the_guard_and_covers_nothing_else() {
         // Taken back, the same act asks again at the next call: the lifetime is the Grant's alone.
         assert!(asks_the_ladder(&decide_as(&a, &deputy, &yes(), 1, &granted(&[]))));
     }
-    // No Grant and no switch covers an agent's widening of a world: the people it affects are asked.
+    // An agent also reaches the widening guard. Its Grant covers that effect alone.
     let agent = actor("agent", PersonKind::Agent, roles::DEPUTY);
+    let guard = GuardedEffect::WorldWideningByAgent;
     let widening = act(classes::REVERSIBLE_WORK, &[effects::WORLD_WIDENING], Undo::OneWay);
-    let every = Guards { off: GuardedEffect::ALL.into_iter().collect(), granted: GuardedEffect::ALL.into_iter().collect() };
-    assert!(matches!(decide_as(&widening, &agent, &yes(), 1, &every), Decision::Ask(p) if p.to == AskTo::Affected));
+    let covered = granted(&[guard]);
+    assert_eq!(
+        decide_as(&widening, &agent, &yes(), 1, &covered),
+        Decision::Go(GoBasis::GuardGranted(vec![guard]))
+    );
+    let both = act(classes::ERASE, &[effects::WORLD_WIDENING, effects::ERASE], Undo::OneWay);
+    assert!(asks_the_ladder(&decide_as(&both, &agent, &yes(), 1, &covered)));
+    let erase_only = granted(&[GuardedEffect::Erase]);
+    assert!(matches!(
+        decide_as(&both, &agent, &yes(), 1, &erase_only),
+        Decision::Ask(p) if p.to == AskTo::Affected
+    ));
     // Check-in stores nothing for a standing yes: its rows are the ask, an answer passed on, a mode row, and a
     // person's sudo mode (card T23-FIRST-KEY), and the activity entry of an erase (the ruling ERASE-WAIT).
     assert_eq!(kinds().len(), 6);

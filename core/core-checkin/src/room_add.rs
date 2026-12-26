@@ -3,8 +3,8 @@
 //! `#closed-room`): what Check-in must know of it beyond its class, `member_add`. The room, its
 //! roster and its owners are a pack's rows; the Gate hands the facts in as values. Two rules are
 //! kept. An agent's add that shows the newcomer the earlier history widens what the people in that
-//! history shared, so it asks them ([`room_add_reaches`]). Any add to a closed room asks the room's
-//! owners, whoever adds, unless a person who owns the room adds ([`closed_room_ask`]). Everything
+//! history shared, so by default it asks them ([`room_add_reaches`]). A closed room's owners
+//! are asked unless a person who owns the room adds ([`closed_room_ask`]). Everything
 //! else about the add (the adder's power, the mode of its role, the model's "unsure", the spend of
 //! the answer by the exact add) is the one decision and the one ask, with nothing of its own here.
 
@@ -26,10 +26,10 @@ pub struct RoomAdd<'a> {
 }
 
 /// The effects an add reaches beyond what its verb declares, bound to what the add does (card T15):
-/// an agent's add with the earlier history reaches the widening of a world, so the people it affects
-/// are asked under every mode, row and switch ([`crate::decide_with_guards`]); the Gate hands the
-/// people that history holds in as `LadderValues.affected`. An agent's add from now on, and a
-/// person's add, reach nothing here.
+/// an agent's add with the earlier history reaches the widening of a world. While that guard
+/// holds, the affected people are asked ([`crate::decide_with_guards`]); the Gate hands them
+/// in as `LadderValues.affected`. An agent's add from now on, and a person's add, reach
+/// nothing here.
 pub fn room_add_reaches(add: &RoomAdd<'_>) -> BTreeSet<Name> {
     if add.full_history && add.adder_kind == PersonKind::Agent {
         [effects::WORLD_WIDENING].into_iter().collect()

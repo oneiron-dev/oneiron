@@ -7,7 +7,7 @@ fn add<'a>(adder: &str, kind: PersonKind, full_history: bool, closed_room_owners
 }
 
 /// The old fix ROOM-ADD-FULL-HISTORY-AFFECTED-OK: the earlier history is shown to a newcomer an agent
-/// adds only with the OK of the people it affects, under every mode, switch and Grant.
+/// adds only with the OK of the people it affects while the widening guard holds.
 #[test]
 fn an_agents_add_with_the_earlier_history_asks_the_people_it_affects() {
     assert!(room_add_reaches(&add("agent", PersonKind::Agent, false, None)).is_empty(), "an agent's add from now on");
@@ -16,11 +16,23 @@ fn an_agents_add_with_the_earlier_history_asks_the_people_it_affects() {
     let a = Act { reaches, ..act(classes::MEMBER_ADD, &[], Undo::Undoable) };
     let agent = actor("agent", PersonKind::Agent, roles::DEPUTY);
     let classes = act_classes();
-    let every = Guards { off: GuardedEffect::ALL.into_iter().collect(), granted: GuardedEffect::ALL.into_iter().collect() };
+    let widening = GuardedEffect::WorldWideningByAgent;
+    let every = Guards {
+        off: GuardedEffect::ALL.into_iter().collect(),
+        granted: GuardedEffect::ALL.into_iter().collect(),
+    };
+    let mut others = every.clone();
+    others.off.remove(&widening);
+    others.granted.remove(&widening);
     for mode in [Mode::NeverAsk, Mode::AskWhenUnsure, Mode::AlwaysAsk] {
         let input = DecideIn { act: &a, actor: &agent, power: &yes(), mode: &mode_in(mode), class: classes.iter().find(|c| c.class == a.class), standing: None, model: Some(port::Sureness::Sure), live_owners: 1, veto_window_ms: 0 };
-        let d = decide_with_guards(&input, &every);
-        assert!(matches!(d, Decision::Ask(p) if p.to == AskTo::Affected && p.mode == Mode::AlwaysAsk && p.silence == Silence::Hold));
+        let d = decide_with_guards(&input, &others);
+        assert!(matches!(d, Decision::Ask(p) if p.to == AskTo::Affected
+            && p.mode == Mode::AlwaysAsk && p.silence == Silence::Hold));
+        assert_eq!(
+            decide_with_guards(&input, &every),
+            Decision::Go(GoBasis::GuardGranted(vec![widening]))
+        );
     }
 }
 

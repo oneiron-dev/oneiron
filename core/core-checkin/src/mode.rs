@@ -87,7 +87,7 @@ pub enum Author {
     /// The parent or grantor, narrowing a child's row: it only narrows.
     Parent(PersonId),
     /// The Owner's explicit row at one project or one thread (the bypass grant): it may loosen,
-    /// a guarded act too, never at the vault and never an agent's widening of a world.
+    /// a guarded act too, but never at the vault.
     OwnerLoosening(PersonId),
     /// "Stop asking writes a rung 0 row with a bound": a standing row from an answer. It is not
     /// part of the mode; it is rung 0 of the ladder (nobody is asked), and never on the floor.
@@ -403,9 +403,6 @@ fn compose(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, c
         let covering: Option<Vec<&ModeRow>> = guarded
             .iter()
             .map(|g| {
-                if g.never_loosened() {
-                    return None;
-                }
                 let name = g.name();
                 let rows: Vec<&ModeRow> = loosening.iter().copied().filter(|r| r.about == Subject::Effect(name.clone())).collect();
                 (!rows.is_empty()).then_some(rows)
@@ -540,9 +537,6 @@ pub fn judge_row_change(
             }
             if row.at == Reach::Vault {
                 return refused(words::NEVER_THE_VAULT, "an Owner's row loosens a guarded act for one project or one thread, never the vault");
-            }
-            if guarded.is_some_and(GuardedEffect::never_loosened) {
-                return refused(words::WIDENING_NEVER_LOOSENED, "nothing loosens an agent's widening of a world");
             }
             ChangeVerdict::Lands
         }

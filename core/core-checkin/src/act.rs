@@ -75,8 +75,7 @@ impl GuardedEffect {
     }
 
     /// The risky Setting that switches this guard (card T10): `true`, the default, asks; the Owner
-    /// may switch it off, and only he (or a Grant of his that names the key) moves it. An agent's
-    /// widening of a world has none: it asks the people it affects, for whom no Owner's switch speaks.
+    /// may switch it off, and only he (or a Grant of his that names the key) moves it.
     pub fn switch_key(self) -> Option<Name> {
         Some(match self {
             GuardedEffect::SignAsVault => Name::new("checkin.guard.sign_as_vault"),
@@ -87,13 +86,15 @@ impl GuardedEffect {
             GuardedEffect::SecurityControlOff => Name::new("checkin.guard.security_control_off"),
             GuardedEffect::SecretsOutInBulk => Name::new("checkin.guard.secrets_out_in_bulk"),
             GuardedEffect::ProtectedRefMoveOrDelete => Name::new("checkin.guard.protected_ref_move_or_delete"),
-            GuardedEffect::WorldWideningByAgent => return None,
+            GuardedEffect::WorldWideningByAgent => {
+                Name::new("checkin.guard.world_widening_by_agent")
+            }
         })
     }
 
-    /// The effects an Owner's explicit row can never loosen.
+    /// Every guard with a switch also admits an Owner's explicit loosening row.
     pub fn never_loosened(self) -> bool {
-        matches!(self, GuardedEffect::WorldWideningByAgent)
+        self.switch_key().is_none()
     }
 }
 

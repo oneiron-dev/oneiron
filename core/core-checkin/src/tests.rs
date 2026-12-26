@@ -416,7 +416,7 @@ fn an_owner_row_loosens_a_guarded_act_for_one_project_never_the_vault() {
 }
 
 #[test]
-fn nothing_loosens_an_agents_widening_of_a_world() {
+fn only_an_owner_can_loosen_world_widening_by_project_row() {
     let owner1 = person("owner1");
     let owner = Changer { person: owner1, kind: PersonKind::Human, is_owner: true, policy_holder: true, parent_of: Vec::new() };
     let about = Subject::Effect(effects::WORLD_WIDENING);
@@ -430,19 +430,37 @@ fn nothing_loosens_an_agents_widening_of_a_world() {
         author: Author::OwnerLoosening(owner1),
     };
     let d = shipped_role_defaults();
+    let change = RowChange::Put(row.clone());
+    let not_owner = Changer { is_owner: false, ..owner.clone() };
     assert!(matches!(
-        judge_row_change(&RowChange::Put(row.clone()), None, &owner, &d),
-        ChangeVerdict::Refused(r) if r.word == words::WIDENING_NEVER_LOOSENED
+        judge_row_change(&change, None, &not_owner, &d),
+        ChangeVerdict::Refused(r) if r.word == words::OWNER_ONLY
     ));
-    // Even a row that got in by another path does not loosen it.
-    let rows = ModeRows { rows: vec![row], unreadable: 0 };
+    assert_eq!(judge_row_change(&change, None, &owner, &d), ChangeVerdict::Lands);
+    let rows = ModeRows { rows: vec![row.clone()], unreadable: 0 };
+    let a = act(classes::WIDEN_OTHERS_GRANT, &[effects::WORLD_WIDENING], Undo::Undoable);
+    let agent = actor("ag", PersonKind::Agent, roles::DEPUTY);
+    let mode = mode_in_force(&rows, &d, &a, &agent, &chain_of("p1", None));
+    assert_eq!(
+        decide_for(&a, &agent, &yes(), &mode, None, 1),
+        Decision::Go(GoBasis::NeverAsk { bypassed_by: vec![row.id] })
+    );
+}
+
+#[test]
+fn world_widening_by_agent_asks_affected_by_default() {
     let a = act(Name::new("memory.world.widen"), &[effects::WORLD_WIDENING], Undo::Undoable);
     let agent = actor("ag", PersonKind::Agent, roles::DEPUTY);
-    assert_eq!(mode_in_force(&rows, &d, &a, &agent, &chain_of("p1", None)).mode, Mode::AlwaysAsk);
     let agent_owner = actor("ai-owner", PersonKind::Agent, roles::OWNER);
     for who in [&agent, &agent_owner] {
         match decide_for(&a, who, &yes(), &mode_in(Mode::NeverAsk), Some(port::Sureness::Sure), 1) {
-            Decision::Ask(plan) => assert_eq!((plan.to, plan.silence), (AskTo::Affected, Silence::Hold)),
+            Decision::Ask(plan) => {
+                assert_eq!(plan.to, AskTo::Affected);
+                assert_eq!(plan.mode, Mode::AlwaysAsk);
+                assert_eq!(plan.silence, Silence::Hold);
+                assert_eq!(plan.proof.answer, Some(hk()));
+                assert_eq!(plan.proof.window_ms, None);
+            }
             other => panic!("an agent's widening asks the people it affects, not {other:?}"),
         }
     }
@@ -450,6 +468,99 @@ fn nothing_loosens_an_agents_widening_of_a_world() {
     let human = actor("hal", PersonKind::Human, roles::OWNER);
     assert!(a.guarded(PersonKind::Human).is_empty());
     assert_eq!(decide_for(&a, &human, &yes(), &mode_in(Mode::NeverAsk), None, 1), Decision::Go(GoBasis::NeverAsk { bypassed_by: Vec::new() }));
+}
+
+#[test]
+fn all_nine_guarded_effects_have_risky_switch_keys() {
+    let declarations = setting_keys();
+    let mut switches = BTreeSet::new();
+    for guard in GuardedEffect::ALL {
+        let key = guard.switch_key().expect("each guard has a switch");
+        assert!(!guard.never_loosened(), "{guard:?}");
+        assert!(key.as_str().starts_with("checkin.guard."));
+        let decl = declarations.iter().find(|d| d.name == key).expect("declared switch");
+        assert_eq!(decl.value_type, ValueType::Bool, "{key}");
+        assert_eq!(decl.default, Value::Bool(true), "{key}");
+        assert_eq!(decl.set_by, core_setting::SetBy::Risky, "{key}");
+        switches.insert(key);
+    }
+    assert_eq!(switches.len(), 9);
+}
+
+#[test]
+fn owner_can_switch_world_widening_guard_off_and_back_on() {
+    use core_setting::{ChangeSigner, KeyTable, ReadAt, SettingPlace, set_as, value_in_force};
+
+    let key = Name::new("checkin.guard.world_widening_by_agent");
+    let declarations = setting_keys().into_iter().map(|d| (Name::new("checkin"), d));
+    let keys = KeyTable::build(declarations).unwrap();
+    let mut vault = Vault::new();
+    vault.apply(core_setting::first_commit(&keys)).unwrap();
+    let owner = actor("ai-owner", PersonKind::Agent, roles::OWNER);
+    let agent = actor("ag", PersonKind::Agent, roles::DEPUTY);
+    let a = act(classes::WIDEN_OTHERS_GRANT, &[effects::WORLD_WIDENING], Undo::OneWay);
+    let mut both = a.clone();
+    both.reaches.insert(effects::OWNERSHIP_TRANSFER);
+    let defaults = shipped_role_defaults();
+    let rows = ModeRows::default();
+    let chain = chain_of("p1", None);
+    for on in [false, true] {
+        let write = set_as(
+            &vault.view(), &keys, &key, SettingPlace::Vault, Value::Bool(on),
+            ChangeSigner::Owner, None,
+        );
+        vault.apply(write.unwrap()).unwrap();
+        let value = value_in_force(&vault.view(), &keys, &key, &ReadAt::vault()).unwrap();
+        let off = guards_off_in(&BTreeMap::from([(key.clone(), value.value)]));
+        let guards = Guards { off, ..Guards::default() };
+        if !on {
+            // An independent ask, unlike the widening floor, still holds.
+            let ask = mode_in(Mode::AlwaysAsk);
+            assert!(matches!(
+                decide_under(&a, &agent, &yes(), &ask, None, 1, &guards),
+                Decision::Ask(p) if p.to == AskTo::Ladder
+            ));
+        }
+        for (who, other_ask) in [(&owner, AskTo::OwnProof(owner.person)), (&agent, AskTo::Ladder)] {
+            let mode = mode_in_force(&rows, &defaults, &a, who, &chain);
+            let decision = decide_under(&a, who, &yes(), &mode, None, 1, &guards);
+            if on {
+                assert!(matches!(decision, Decision::Ask(p) if p.to == AskTo::Affected));
+            } else {
+                assert_eq!(
+                    decision,
+                    Decision::Go(GoBasis::GuardOff(vec![GuardedEffect::WorldWideningByAgent]))
+                );
+                let loose = mode_in(Mode::NeverAsk);
+                assert!(matches!(
+                    decide_under(&both, who, &yes(), &loose, None, 1, &guards),
+                    Decision::Ask(p) if p.to == other_ask && p.mode == Mode::AlwaysAsk
+                ));
+            }
+        }
+    }
+}
+
+#[test]
+fn non_owner_cannot_loosen_world_widening_guard() {
+    use core_setting::{Caller, MayChange, OwnerGrant, SetBy, may_change};
+
+    let key = GuardedEffect::WorldWideningByAgent.switch_key().unwrap();
+    let decl = setting_keys().into_iter().find(|d| d.name == key).unwrap();
+    assert_eq!(decl.set_by, SetBy::Risky);
+    let off = core_setting::direction(decl.rule, &decl.default, &Value::Bool(false));
+    assert_eq!(off, core_setting::Direction::Loosens);
+    let caller = Caller { is_owner: false, owner_grants: &[] };
+    assert_eq!(
+        word(may_change(&key, decl.set_by, &caller)),
+        core_setting::words::RISKY_NEEDS_OWNER
+    );
+    let grant = OwnerGrant { grant: id("grant"), keys: vec![key.clone()] };
+    let allowed = Caller { owner_grants: &[grant], ..caller };
+    assert_eq!(
+        may_change(&key, decl.set_by, &allowed),
+        Ok(MayChange::UnderOwnerGrant(id("grant")))
+    );
 }
 
 #[test]
