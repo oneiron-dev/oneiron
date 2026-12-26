@@ -213,7 +213,7 @@ for n, length, what, call in parts:
     if what == "the end mark" and piece != f"{END}{total} characters in all\n": red(f"uncut: part {n}, the end mark, is not at character {at}")
     if what.startswith("the charter, note "):
         block = [l[4:] for l in piece.split("\n")[1:] if l.startswith("  | ")]
-        if not piece.startswith(f"- the charter at this place, note {note}") or "\n".join(block) != charter[:64000]:
+        if not piece.startswith(f"Your own note (yours to change; not a rule), note {note}") or "\n".join(block) != charter[:64000]:
             red(f"uncut: part {n}, the charter, is not the charter whole at character {at}: {piece[:120]!r}")
     if not piece.endswith("\n"): red(f"uncut: part {n} ({what[:60]}) does not end at a line's end")
     lengths.append(f"{what.split(' (')[0].split(',')[0][:40]} {length}")

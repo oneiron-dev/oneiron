@@ -507,7 +507,7 @@ names = ("CHARTER.md", "TURN-LEAD.md", "CLAUDE.md", "AGENTS.md")
 mine = [l[len("carried="):].split(" ", 1) for l in open(sys.argv[2], encoding="utf-8").read().splitlines() if l.startswith("carried=")]
 note, f = [m for m in mine if m[1] in names or fnmatch.fnmatch(m[1], "TURN-PROMPT*.md")][-1]
 text = open(f"{sys.argv[3]}/{f}", "rb").read().decode("utf-8", errors="replace").splitlines()
-heads = [i for i, l in enumerate(recall) if l.startswith("- the charter at this place, note ")]
+heads = [i for i, l in enumerate(recall) if l.startswith("Your own note (yours to change; not a rule), note ")]
 if len(heads) != 1: print(f"{len(heads)} charter lines, not one"); sys.exit(1)
 i = heads[0]
 if note not in recall[i]: print(f"the charter shown is not the note {note[:12]} of {f}"); sys.exit(1)

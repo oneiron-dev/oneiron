@@ -231,17 +231,16 @@ pub enum HandOver {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum HandedOver {
     Posted(Box<PostPlan>),
-    /// A cancel whose text no act could ever post: its writer is no longer of the room, the turn it goes to (or that
-    /// turn's thread, parent or answered turn) is gone from this act's view or complete, or its quote is refused.
+    /// The writer cancelled but the writer, recipients, links or quote no longer allow a post.
     /// Every row of the stream is deleted, nothing is posted, and the answer ends in `talk.dropped`.
     Dropped,
-    /// The idle firing found its writer off the roster: the same deadline is armed again at
-    /// `talk.stream.idle_after`, so the text is posted at the first firing after the writer is of the room again.
+    /// The roster did not admit the writer or the addressed people. Keep the text and arm
+    /// the same deadline again at `talk.stream.idle_after`.
     Waits,
 }
 
-/// The plan of a hand-over: `plan_post`, but a writer who is no longer of the room drops the text with a cancel
-/// and leaves it waiting at the idle firing. A finish and a flush are refused, and the text stays saved.
+/// Only cancel discards a draft on a roster refusal. Idle retries; finish and flush leave
+/// the draft open and tell the writer why the text could not be posted.
 pub fn plan_hand_over(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<HandedOver, PlanRefused> {
     match (plan_post(standing, ask, limits), ask.from_stream.map(|read| read.by)) {
         // A cancel is never stuck and never destroys what its writer can still post. A head this act is not shown
@@ -250,8 +249,15 @@ pub fn plan_hand_over(standing: &Standing, ask: &PostAsk, limits: Limits) -> Res
         // tell which, and no act of the writer brings either back) or a turn already complete is gone for good: the
         // text is dropped, and the answer's word says so. So is a quote the plan refuses: its message is gone from
         // view, or the quote breaks a rule its fixed span and thread meet at every hand-over alike.
-        (Err(PlanRefused::WriterLeftRoom(_) | PlanRefused::Link(_) | PlanRefused::Quote(_)), Some(HandOver::Cancel)) => Ok(HandedOver::Dropped),
-        (Err(PlanRefused::WriterLeftRoom(_)), Some(HandOver::IdleFiring)) => Ok(HandedOver::Waits),
+        (Err(PlanRefused::Link(_) | PlanRefused::Quote(_)), Some(HandOver::Cancel)) => {
+            Ok(HandedOver::Dropped)
+        }
+        // Includes unresolved or ambiguous handles in drafts saved before resolution at begin.
+        (Err(why), Some(by)) if why.word() == words::NOT_IN_ROOM => match by {
+            HandOver::Cancel => Ok(HandedOver::Dropped),
+            HandOver::IdleFiring => Ok(HandedOver::Waits),
+            HandOver::Flush | HandOver::Finish => Err(why),
+        },
         (plan, _) => plan.map(|plan| HandedOver::Posted(Box::new(plan))),
     }
 }
@@ -495,6 +501,20 @@ pub fn resolve_addressed_with_aliases(
     Ok(people)
 }
 
+pub(crate) const CONTINUED_NOT_SHOWN: &str =
+    "continues names no turn this act is shown in this room";
+
+/// Addressing belongs to the turn, not its messages. An exact replay after resolution
+/// adds nothing; the continued turn's row is never rewritten.
+pub(crate) fn check_continued_address(turn: &Turn, addressed: &[Id]) -> Result<(), PlanRefused> {
+    if !addressed.is_empty() && addressed != turn.addressed_to {
+        return Err(PlanRefused::Link(
+            "continues cannot change the people addressed; start a new turn to change recipients",
+        ));
+    }
+    Ok(())
+}
+
 /// The first answer that stands in the way of a post with `once_for` (TALK-I5): an answer of the same author to
 /// the same turn (either scope), and for scope all also an answer of anybody posted with scope all. "First" is by
 /// time, then id.
@@ -607,7 +627,7 @@ fn check_quotes(ask: &PostAsk, placing: &TurnPlacing, standing: &Standing, shape
 pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<PostPlan, PlanRefused> {
     // A trunk post with no head, by a writer not shown this machine's head, goes on from that head: so nobody is
     // told an id they were not shown, and nobody is stuck. A head the input names is one this act is shown. A
-    // stream's begin reads no turn, so the head it named is judged at the hand-over: when this act is not shown it
+    // stream's begin does not judge its head. At hand-over, when this act is not shown it
     // (unseen, erased or never there alike), the saved text goes on from this machine's head.
     // THE STRICT LINE (the lead's ruling, talk-7 line 2): a post never follows a head this act is not shown when the
     // act is shown a turn of the trunk to move the head onto. It is refused before the commit, alike for a head that
@@ -615,7 +635,7 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     // (a room after a member joined from now on) goes on from this machine's head: else no post could ever land.
     let mut placing = ask.placing.clone();
     let named_not_shown = placing.head.is_some_and(|head| standing_turn(standing, head, HEAD_NOT_SHOWN).is_err());
-    // A stream's begin read no turn: with no head it goes on from this machine's head, shown or not (else, in a room
+    // A stream with no head goes on from this machine's head, shown or not (else, in a room
     // whose head is shown, both its ends met "a nonempty conversation requires a parent" for ever).
     let take_the_machines = (placing.head.is_none() && (standing.head_shown().is_none() || ask.from_stream.is_some())) || (named_not_shown && ask.from_stream.is_some());
     let shown_a_trunk_turn = standing.turns.iter().any(|turn| turn.live && turn.row.thread.is_none() && !standing.unseen.contains(&turn.id));
@@ -661,7 +681,8 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
 
     if let Some(continued) = placing.continues {
         // Further messages of the SAME turn: the writer's own, still incomplete; no turn, no head move, no session.
-        let turn = standing_turn(standing, continued, "continues names no turn this act is shown in this room")?;
+        let turn = standing_turn(standing, continued, CONTINUED_NOT_SHOWN)?;
+        check_continued_address(&turn.row, &addressed_to)?;
         if turn.end == End::Complete {
             return Err(PlanRefused::Link("continues names a turn that is complete"));
         }

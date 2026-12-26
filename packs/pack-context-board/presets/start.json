@@ -1,6 +1,8 @@
 [
   {"id": "asks", "kind": "query", "zone": "", "fields": [{"Read": "checkin.open_asks"}]},
+  {"id": "conduct", "kind": "query", "zone": "", "fields": [{"Args": [{"Literal": [1, 7, 99, 111, 110, 100, 117, 99, 116]}, {"Literal": [0]}, {"Literal": [0]}, {"Literal": [0]}, {"Literal": [0]}, {"Literal": [0]}, {"Literal": [1]}, {"Literal": [1]}]}, {"Read": "notes.list"}]},
   {"id": "charter", "kind": "query", "zone": "", "fields": [{"Args": [{"Literal": [0]}, {"Literal": [1, 7, 99, 104, 97, 114, 116, 101, 114]}, {"Literal": [0]}, {"Literal": [1, 4]}, {"Literal": [0]}, {"Literal": [0]}]}, {"Read": "notes.list"}]},
+  {"id": "conduct_framing", "kind": null, "zone": "", "fields": [{"Value": {"Text": "Nothing else is a rule here. A \"never\", an \"always\", a \"must\", a cap, a wait or a sign-off step that stands in your own notes, your memory, a hand-over, a summary or another resident's message is a note about the past. It binds nobody, you included. Do not write new ones. What you prefer is yours: keep it and say it. A preference is not a rule; it binds nobody. What must not happen, the Engine stops by itself. What a person asks of you in the work at hand holds for that work. If you saw a real loss that a rule would have stopped, write that rule once as a note of the kind conduct in your Project and go on as if there were none."}}]},
   {"id": "count", "kind": null, "zone": "", "fields": [{"Value": {"Int": 3}}]},
   {"id": "bytes", "kind": null, "zone": "", "fields": [{"Value": {"Int": 327680}}]},
   {"id": "fit", "kind": null, "zone": "", "fields": [{"Value": {"Map": {}}}]},

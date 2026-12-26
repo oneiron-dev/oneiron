@@ -354,7 +354,7 @@ def reopen():
         assert notes[title]["kind"] == kind
         assert lead.read(notes[title]["note"])["text"].encode() == (hub / path).read_bytes()
     assert notes[charter]["kind"] == "plan" and "charter" in notes[charter]["tags"]
-    assert f"the charter at this place, note {notes[charter]['note']}" in recall and "Keep the gauge log in metres." in recall
+    assert f"Your own note (yours to change; not a rule), note {notes[charter]['note']}" in recall and "Keep the gauge log in metres." in recall
     assert lead.read(notes[charter]["note"])["text"].endswith((hub / "CHARTER.md").read_text())
     turns = lead.call("talk.read.room", room(lead))["turns"]
     order, = [t for t in turns if t["row"]["author"] == owner]

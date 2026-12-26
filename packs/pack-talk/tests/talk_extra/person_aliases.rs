@@ -74,6 +74,96 @@ fn house_lab() -> Lab {
 }
 
 #[test]
+fn draft_stream_resolves_addresses_at_begin_rejects_new_address_on_continue_and_recovers_stale_target()
+ {
+    let mut lab = house_lab();
+    let writer = lab.person("Writer");
+    let who = Some(writer.key);
+    let first = lab.person("Ariadne");
+    let second = lab.person("Aristotle");
+    let begin = |placing| StreamBeginArgs {
+        placing,
+        quote: None,
+    };
+    let part = |stream, text: &str| StreamAppendArgs {
+        stream,
+        text: text.into(),
+    };
+
+    // The same alias names nobody, then one member, then two, then the other member.
+    lab.set(pack_talk::keys::MESSAGE_SPLIT_AT, 16.into());
+    let draft = begin(handles_placing(&lab, &["@Ari"]));
+    assert_eq!(
+        lab.refused(who, verbs::STREAM_BEGIN, &draft),
+        words::NOT_IN_ROOM
+    );
+    edit_aliases(&mut lab, Some(first.key), first, &["Ari"], &[]);
+    let saved: StreamSeen = lab.done(who, verbs::STREAM_BEGIN, &draft);
+    edit_aliases(&mut lab, Some(second.key), second, &["Ari"], &[]);
+    assert_eq!(
+        lab.refused(who, verbs::STREAM_BEGIN, &draft),
+        words::NOT_IN_ROOM
+    );
+    edit_aliases(&mut lab, Some(first.key), first, &[], &["Ari"]);
+    let stream = saved.stream;
+    let _: StreamSeen = lab.done(
+        who,
+        verbs::STREAM_APPEND,
+        &part(stream, "long enough to flush"),
+    );
+    let ended: StreamEnded = lab.done(who, verbs::STREAM_CANCEL, &StreamEndArgs { stream });
+    let open = ended.posted.unwrap();
+    assert_eq!(addressed_of(&mut lab, writer, &open), [first.person.0]);
+
+    let changed = TurnPlacing {
+        continues: Some(open.turn),
+        ..draft.placing
+    };
+    let post = turn(changed.clone(), "more");
+    let refusal = proofs_host::refused(lab.call(who, verbs::TURN_POST, &post));
+    assert_eq!(refusal.word, words::LINK_REFUSED);
+    assert!(refusal.why.contains("start a new turn"), "{refusal}");
+    assert_eq!(
+        lab.refused(who, verbs::STREAM_BEGIN, &begin(changed)),
+        words::LINK_REFUSED
+    );
+    let replay = TurnPlacing {
+        continues: Some(open.turn),
+        ..handles_placing(&lab, &["Ariadne", "@Ariadne"])
+    };
+    assert_eq!(lab.post(who, replay, "done").turn, open.turn);
+
+    // Losing the target blocks publication, not edits, idle retries or explicit discard.
+    lab.set(pack_talk::keys::STREAM_IDLE_AFTER, 30.into());
+    let draft = begin(lab.to(&[second.person.0]));
+    let saved: StreamSeen = lab.done(who, verbs::STREAM_BEGIN, &draft);
+    let stream = saved.stream;
+    let _: StreamSeen = lab.done(who, verbs::STREAM_APPEND, &part(stream, "draft"));
+    lab.leave(second);
+    let end = StreamEndArgs { stream };
+    assert_eq!(
+        lab.refused(who, verbs::STREAM_FINISH, &end),
+        words::NOT_IN_ROOM
+    );
+    let edited: StreamSeen = lab.done(who, verbs::STREAM_APPEND, &part(stream, " edit"));
+    assert_eq!(edited.parts, 2);
+    for _ in 0..2 {
+        let tick = lab.vault.tick_after(31_000);
+        assert!(
+            tick.receipts
+                .iter()
+                .any(|r| r.verb == verbs::STREAM_END_IDLE)
+        );
+    }
+    let dropped: StreamEnded = lab.done(who, verbs::STREAM_CANCEL, &end);
+    assert!(dropped.posted.is_none());
+    assert_eq!(
+        lab.refused(who, verbs::STREAM_FINISH, &end),
+        words::NO_SUCH_STREAM
+    );
+}
+
+#[test]
 fn a_post_to_an_alias_or_its_at_form_or_the_shown_name_reaches_the_person_once() {
     let mut lab = house_lab();
     let writer = lab.person("Writer");

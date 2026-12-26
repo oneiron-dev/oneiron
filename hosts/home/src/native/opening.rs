@@ -365,7 +365,7 @@ impl<'a> Seat<'a> {
     }
 
     fn more(&self, line: &str) -> Result<Option<String>, String> {
-        if (line.starts_with("- the charter at this place, ")
+        if (line.starts_with(hook::PERSONAL_NOTE)
             || line.starts_with("- the charter is shown to ")
             || line.starts_with("- the handover is shown to "))
             && let Some((_, args)) = line.rsplit_once(": memory.read_document_at ")

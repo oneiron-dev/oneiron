@@ -7,18 +7,24 @@
 
 use super::kept::{self, Ask};
 use super::{Call, done, refuse};
-use crate::forms::{End, PartArgs, QuoteArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs, StreamEnded, StreamSeen, TurnPlacing};
+use crate::forms::{
+    Addressed, End, PartArgs, QuoteArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs,
+    StreamEnded, StreamSeen, TurnPlacing,
+};
+use crate::kept_forms::{turn_of, turn_row_key};
 use crate::stream_text::{
     NEVER, flush_cut, idle_at, part_key, stream_id, stream_key, turn_of_stream,
 };
-use crate::turn_plan::{self, HandOver, PostAsk, StreamRead};
+use crate::turn_plan::{self, HandOver, PostAsk, RosterMember, StreamRead};
 use crate::{PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::grant::HolderKind;
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::{Moment, Place, Window};
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
-use core_pack_api::{Answer, armed_about};
+use core_pack_api::{
+    ActInput, Answer, InnerCall, READ_ROSTER, ScopeRoster, ScopeRosterQuery, armed_about,
+};
 use serde::{Deserialize, Serialize};
 
 /// The row of an open stream (`talk.stream`): where its turn will be written, counts and moments. The text is in
@@ -27,6 +33,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct StreamRow {
     pub stream: Id,
     pub writer: Id,
+    /// New drafts store only `Addressed::Person`. Keep the wire form for older drafts.
     pub placing: TurnPlacing,
     /// The one quote of the turn's text (old FIX 2028: one quote for each message), proved when the turn is written.
     pub quote: Option<QuoteArgs>,
@@ -42,18 +49,29 @@ pub(crate) struct StreamRow {
 }
 
 impl StreamRow {
-    fn begun(stream: Id, writer: Id, placing: TurnPlacing, quote: Option<QuoteArgs>, at: Moment, idle_at: Moment) -> StreamRow {
+    fn begun(
+        stream: Id,
+        writer: Id,
+        mut placing: TurnPlacing,
+        quote: Option<QuoteArgs>,
+        at: Moment,
+        idle_at: Moment,
+    ) -> StreamRow {
         let turn = placing.continues.unwrap_or_else(|| turn_of_stream(stream));
+        if placing.continues.is_some() {
+            // Begin verified that this was only a replay of the turn's own addressing.
+            placing.addressed.clear();
+        }
         StreamRow { stream, writer, placing, quote, parts: 0, bytes: 0, begun_at: at, idle_at, turn, flushed: false }
     }
 
     /// The post that hands saved text over: by the stream's writer, into the stream's ONE turn. While that turn
     /// does not stand (no `continues` at the begin, no flush yet) the post writes it, at the stream's placing. From
     /// then on the post goes on with it: a turn gone on with is neither answered once nor made again a second
-    /// time, and the people addressed at the begin are not resolved again (a post that goes on writes no turn's
-    /// row, so it addresses nobody). The quote sits on the first message the stream posts.
+    /// time. Only the first publish checks the saved recipients against the current roster.
+    /// The quote sits on the first message the stream posts.
     fn hand_over(&self, version: Id, at: Moment, act: Id, text: String, by: HandOver) -> PostAsk {
-        let placing = match self.flushed || self.placing.continues.is_some() {
+        let placing = match self.flushed {
             true => TurnPlacing { continues: Some(self.turn), once_for: None, regenerates: None, addressed: Vec::new(), ..self.placing.clone() },
             false => self.placing.clone(),
         };
@@ -101,6 +119,35 @@ fn put(key: &RowKey, place: Place, row: &StreamRow) -> Result<Draft, Refusal> {
     Draft::in_form(key.clone(), kinds::STREAM, place, row).map_err(|_| unreadable("the stream's row"))
 }
 
+/// Use the same scoped read as a post. Only a handle needs People's labels and aliases.
+fn resolve_at_begin(call: &Call<'_>, placing: &TurnPlacing) -> Result<Vec<Id>, Refusal> {
+    let labels = placing.addressed.iter().any(|a| matches!(a, Addressed::Handle(_)));
+    let query = ScopeRosterQuery { of: placing.room, within: Window::ALWAYS, labels };
+    let frame = ActInput {
+        args: postcard::to_allocvec(&query).expect("plain data"),
+        ..ActInput::default()
+    };
+    call.view.inner_read();
+    let roster: Option<ScopeRoster> = match call.core.call_verb(&READ_ROSTER, &frame.encode()) {
+        InnerCall::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| {
+            refuse(words::INPUT_UNREADABLE, "the roster's answer does not decode".into())
+        })?,
+        InnerCall::Refused(refusal) => return Err(refusal),
+        _ => None,
+    };
+    let (members, aliases) = roster.map(|r| (r.members, r.aliases)).unwrap_or_default();
+    let current: Vec<_> = members
+        .into_iter()
+        .filter(|member| member.in_now)
+        .map(|member| RosterMember {
+            person: member.who,
+            handles: member.label.into_iter().collect(),
+        })
+        .collect();
+    turn_plan::resolve_addressed_with_aliases(&current, &aliases, &placing.addressed)
+        .map_err(kept::refused)
+}
+
 /// `talk.stream.begin`: the stream's row at the room's place, and its deadline.
 pub(crate) fn begin(call: &Call<'_>, args: StreamBeginArgs) -> Result<Answer, Refusal> {
     let quoting = PartArgs { text: String::new(), quote: args.quote };
@@ -113,17 +160,23 @@ pub(crate) fn begin(call: &Call<'_>, args: StreamBeginArgs) -> Result<Answer, Re
     if cx.actor.kind != HolderKind::Person {
         return Err(refuse(words::NOT_IN_ROOM, "a stream is begun by the person or the agent whose turn it is, as the proved actor of the act: its saved text is kept under that writer and goes with their erase. This act is a machine's or a pack's own, and an author is never taken from the input".into()));
     }
+    let mut placing = args.placing;
+    if !placing.addressed.is_empty() {
+        let people = resolve_at_begin(call, &placing)?;
+        if let Some(continued) = placing.continues {
+            let key = turn_row_key(placing.room, continued);
+            let (turn, ..) = call.view.get(&key).and_then(|row| turn_of(&row)).ok_or_else(|| {
+                refuse(words::LINK_REFUSED, turn_plan::CONTINUED_NOT_SHOWN.into())
+            })?;
+            turn_plan::check_continued_address(&turn, &people).map_err(kept::refused)?;
+        } else {
+            placing.addressed = people.into_iter().map(Addressed::Person).collect();
+        }
+    }
     let stream = stream_id(cx.act);
     let key = stream_key(cx.actor.id, stream);
     let idle_at = next_idle_end(call)?;
-    let row = StreamRow::begun(
-        stream,
-        cx.actor.id,
-        args.placing,
-        args.quote,
-        cx.at,
-        idle_at,
-    );
+    let row = StreamRow::begun(stream, cx.actor.id, placing, args.quote, cx.at, idle_at);
     let batch = Batch::new().put(put(&key, cx.place, &row)?);
     Ok(armed(done(&seen(&row), batch), key, row.idle_at).ending_in(receipts::ARRIVING))
 }
@@ -261,7 +314,7 @@ fn end_stream(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, by: Han
     if text.is_empty() {
         return Ok(ended_with_no_turn(&key, version, dropping));
     }
-    // What the keeper answers IN PLACE of the post when the plan finds the writer off the room's roster
+    // What the keeper answers IN PLACE of the post on a writer or recipient roster failure
     // (`turn_plan::plan_hand_over`): a cancel drops the stream and posts nothing; the idle firing arms the same
     // deadline again; a finish is refused, and the saved text stays under its writer.
     let writer_left = match by {
@@ -292,8 +345,8 @@ fn ended_with_no_turn(key: &RowKey, version: Id, parts: Vec<RowKey>) -> Answer {
 }
 
 /// An idle stream waits on: its row with the deadline moved to `next_look`, and that same deadline armed again. No
-/// new key and no expiry: the text is posted at the first firing that finds its writer of the room again, and it
-/// goes with the writer's erase.
+/// new key and no expiry: the text waits for a roster that allows the post, or its writer's
+/// cancellation. It goes with the writer's erase.
 fn waiting_on(call: &Call<'_>, key: &RowKey, stored: &Row, mut row: StreamRow) -> Result<Answer, Refusal> {
     row.idle_at = next_look(call, stored, &row);
     let batch = Batch::new().expect(key.clone(), Expected::Version(stored.version())).put(put(key, stored.place, &row)?);
@@ -330,6 +383,33 @@ mod tests {
     use proptest::prelude::*;
 
     proptest! {
+        // A draft saved before begin resolved handles can still fail either way at hand-over.
+        #[test]
+        fn legacy_drafts_with_unresolvable_handles_wait_or_drop_only_on_cancel(
+            handle in "[a-z]{1,16}",
+            ambiguous in any::<bool>(),
+        ) {
+            use crate::turn_plan::{HandedOver, PlanRefused, plan_hand_over};
+
+            let mut standing = room();
+            let why = if ambiguous {
+                standing.roster_aliases = vec![(id(2), handle.clone()), (id(3), handle.clone())];
+                PlanRefused::HandleNamesMany(handle.clone())
+            } else {
+                PlanRefused::HandleNamesNobody(handle.clone())
+            };
+            let mut draft =
+                StreamRow::begun(id(500), id(1), placing(None), None, Moment(5), Moment(35));
+            draft.placing.addressed.push(Addressed::Handle(handle));
+            let plan = |by| {
+                let ask = draft.hand_over(id(9), Moment(35), id(10), "saved".into(), by);
+                plan_hand_over(&standing, &ask, LIMITS)
+            };
+            prop_assert_eq!(plan(HandOver::Finish), Err(why));
+            prop_assert_eq!(plan(HandOver::IdleFiring), Ok(HandedOver::Waits));
+            prop_assert_eq!(plan(HandOver::Cancel), Ok(HandedOver::Dropped));
+        }
+
         // The stream's row names ONE turn from the begin on (the turn it goes on with, or the turn its first
         // hand-over writes), and every flush and the end write into that turn. Over a begin with and without
         // `continues`, any number of flushes and each way to end: every byte lands once, in order, in one turn

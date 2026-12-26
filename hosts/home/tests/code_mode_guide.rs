@@ -161,19 +161,27 @@ fn setup(mcp: &mut Mcp) -> (String, String) {
 fn a_long_charter_costs_the_start_at_the_door_no_line_of_the_guide() {
     let (home, seat) = desk();
     home.set("notes.start.charter", json!({"Text": "first"}));
-    for chars in [1_200, 2_100] {
+    // With conduct before the personal note, 1,200 already puts the guide
+    // beyond the cut. Keep a cut *inside* the guide as well.
+    for (chars, before_guide) in [(600, false), (1_200, true), (2_100, true)] {
         let line = "Prune the quince before the medlar, and both before the frost.\n";
         let charter = line.repeat(chars / line.len() + 1);
         home.note_by(&seat, "plan", "Charter", &charter, &["charter"]);
         let mut mcp = home.mcp(&seat, &["--start-at-door"]);
         let (_, start) = setup(&mut mcp);
+        assert_eq!(
+            start
+                .matches("Rules of conduct in force here: none.")
+                .count(),
+            1
+        );
         assert!(
             start.contains(&format!(" ({} lines):\n", charter.lines().count())),
             "{start}"
         );
         assert_eq!(
             start.contains("its first 2000 of "),
-            chars > 2_000,
+            before_guide,
             "{start}"
         );
         assert_eq!(start.matches(&guide()).count(), 1, "{start}");

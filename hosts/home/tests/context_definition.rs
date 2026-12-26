@@ -892,6 +892,7 @@ fn a_configured_board_draws_what_it_drew_before_its_shape_was_a_definition() {
         .collect();
     let asks = [
         ("asks", Some("checkin.open_asks")),
+        ("conduct", Some("notes.list")),
         ("charter", Some("notes.list")),
     ];
     assert_eq!(slots, asks);

@@ -51,14 +51,14 @@
 //!   THE DIRECTION AT THE TABLE (row m3-look-cycle-inside): with a table, the lane's direction note there (the newest
 //!   note at the table's place tagged [`DIRECTION_TAG`], listed in the recall request, its text read in the last one),
 //!   whole, line by line, with who wrote it and who rewrote it last: the one note the steering seat rewrites in place.
-//!   THE CHARTER AT THE PLACE: the person's own newest note tagged [`CHARTER_TAG`]. Read its
+//!   THE RULES IN FORCE: approved conduct in this world, widest first, before the personal note.
+//!   THE PERSONAL NOTE: the person's own newest note tagged [`CHARTER_TAG`]. Read its
 //!   version and the start policy with the recall. Show the whole text once per intact context
-//!   by default, then the versioned read until the page or the context changes. A place with
-//!   none shows what it showed before, byte for byte. A charter longer than the one
+//!   by default, then the versioned read until the page or the context changes. A charter longer than the one
 //!   slice read there (row m3-long-charter-shown-whole) is read on by further slices at the same version, in ONE more
 //!   request, to its end, and shown whole, in order and once; past [`CHARTER_SHOWN`] characters it is shown to them
 //!   with one last line that says so and names the read that gives the rest.
-//!   THE BLOCKS OF THE START VIEW (row start-reads-asks-and-charter-as-blocks): the open asks and the charter are two
+//!   THE BLOCKS OF THE START VIEW (row start-reads-asks-and-charter-as-blocks): the asks, conduct and personal note are
 //!   blocks of the board's start view, and how much a start carries (its count, its bytes, the ranking, the fit) are
 //!   fields of it, so a reader changes what its starts show by an edit of its own view (`board.layout.set`), which
 //!   holds from its next start on. With a Board the view is asked in the recall request, in one call after all the
@@ -427,6 +427,8 @@ const DIRECTION_SHOWN: usize = 8000;
 
 /// The tag of a company's standing order. The move-in carries the charter in as that note.
 pub const CHARTER_TAG: &str = "charter";
+/// The personal note's heading, also used to verify native openings.
+pub const PERSONAL_NOTE: &str = "Your own note (yours to change; not a rule)";
 /// The label the charter's text is read under, in a start's last request.
 const CHARTER_READ: &str = "charter.read";
 /// How many characters of a charter a start shows (row m3-long-charter-shown-whole, q94 (1)): the charter is read by
@@ -610,7 +612,7 @@ fn with_map_within(
     map_call: &str,
     shown_limit: Option<usize>,
 ) -> (Vec<String>, Vec<String>) {
-    let (shown, map, _) = with_map_layout_within(out, parts, partial, map_call, false, shown_limit);
+    let (shown, map, _) = layout(out, parts, partial, map_call, false, shown_limit);
     (shown, map)
 }
 
@@ -625,9 +627,57 @@ struct Laid {
     names: view::Opening,
 }
 
+/// The board reserves space by priority (notably, the personal note before
+/// recall). Read the fitted blocks in start order instead, *before* assigning
+/// names and computing the recovery map. Each shown unit supplied one part.
+fn with_map_layout_within(
+    mut out: Vec<String>,
+    parts: &[Part],
+    partial: bool,
+    map_call: &str,
+    separate: bool,
+    shown_limit: Option<usize>,
+) -> (Vec<String>, Vec<String>, view::Opening) {
+    let mut offset = usize::from(partial);
+    let mut order: Vec<_> = parts
+        .iter()
+        .enumerate()
+        .map(|(index, part)| {
+            let start = offset;
+            offset += part.lines;
+            let group = part.name.split_whitespace().next().unwrap_or_default();
+            (index, start..offset, group)
+        })
+        .collect();
+    order.sort_by_key(|(_, _, group)| match *group {
+        "word" | "words" | "notice" | "guide" => 0,
+        "ask" | "asks" => 1,
+        "conduct" => 2,
+        _ => 3,
+    });
+    let mut body = Vec::with_capacity(offset);
+    for (_, range, _) in &order {
+        body.extend(out[range.clone()].iter_mut().map(std::mem::take));
+    }
+    out.splice(usize::from(partial)..offset, body);
+    let count = out.len();
+    let (lines, map, names) = layout(out, parts, partial, map_call, separate, shown_limit);
+    let mut at = usize::from(partial) + (lines.len() - count).saturating_sub(1);
+    let mut sizes = vec![0; parts.len()];
+    let mut conduct = false;
+    for (index, range, group) in order {
+        let end = at + range.len();
+        sizes[index] = lines[at..end].iter().map(|line| line.len() + 1).sum();
+        conduct |= group == "conduct";
+        at = end;
+    }
+    start_blocks::fitted(sizes, conduct && !partial);
+    (lines, map, names)
+}
+
 // A long sessionless Board charter needs a separate recovery map even when
 // its only other part is the plan and both calls would fit in the head.
-fn with_map_layout_within(
+fn layout(
     out: Vec<String>,
     parts: &[Part],
     partial: bool,
@@ -1199,8 +1249,9 @@ const SMALL_WORDS: &[&str] = &[
     "could", "also", "only", "here", "these", "those", "please",
 ];
 
-/// One person a hook turn addresses: a full person id or a typed handle.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One person a hook turn addresses. Serialize the explicit variants directly as Talk's
+/// `Addressed` input; the text of the post is never a source of recipients.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 enum AddressedRef {
     Person(String),
     Handle(String),
@@ -1257,13 +1308,6 @@ impl AddressedRef {
         trimmed.split(',').filter_map(Self::parse).collect()
     }
 
-    fn to_json(&self) -> Value {
-        match self {
-            Self::Person(id) => json!({ "Person": id }),
-            Self::Handle(handle) => json!({ "Handle": handle }),
-        }
-    }
-
     /// Whether this names ONE person who is in the room now, by the room's `roster`
     /// (`scope.read_roster`) and the rule a post is judged by: an id, or a handle, less its `@`,
     /// that one of them is shown by, or that none is shown by and one has as an alias.
@@ -1309,6 +1353,24 @@ impl HookPlacing {
 
     fn addressed(&self) -> &[AddressedRef] {
         &self.addressed
+    }
+
+    fn new_turn<'a>(&'a self, thread: Option<&'a str>, head: &'a Value) -> PostPlace<'a> {
+        let answers = self.answers();
+        let addressed = self.addressed();
+        match thread {
+            Some(thread) => PostPlace::NewInThread {
+                thread,
+                after: head.as_str().filter(|s| !s.is_empty()).unwrap_or(thread),
+                answers,
+                addressed,
+            },
+            None => PostPlace::NewOnTrunk {
+                head,
+                answers,
+                addressed,
+            },
+        }
     }
 }
 
@@ -3877,7 +3939,6 @@ fn placed_parts_args(
             addressed,
         ),
     };
-    let addressed: Vec<Value> = addressed.iter().map(AddressedRef::to_json).collect();
     let mut post = json!({
         "placing": {
             "room": room, "thread": thread, "head": head, "answers": answers, "addressed": addressed,
@@ -4751,22 +4812,7 @@ impl Hook {
         end: &str,
         host_ended: bool,
     ) -> String {
-        let place = match target_thread {
-            Some(thread) => {
-                let after = head.as_str().filter(|s| !s.is_empty()).unwrap_or(thread);
-                PostPlace::NewInThread {
-                    thread,
-                    after,
-                    answers: self.placing.answers(),
-                    addressed: self.placing.addressed(),
-                }
-            }
-            None => PostPlace::NewOnTrunk {
-                head,
-                answers: self.placing.answers(),
-                addressed: self.placing.addressed(),
-            },
-        };
+        let place = self.placing.new_turn(target_thread, head);
         placed_parts_args(room, place, texts, end, host_ended)
     }
 
@@ -5937,8 +5983,9 @@ impl Hook {
         // start, after all that is asked without it.
         let asked_at = start_blocks::now();
         if self.place.is_some() {
+            calls.extend(start_blocks::question("conduct"));
             calls.extend(start_blocks::question("charter"));
-            calls.push(standing::policy_call());
+            calls.extend(standing::policy_calls());
             calls.extend(stream::calls());
             calls.push((
                 "gpu.report.page",
@@ -6338,7 +6385,7 @@ impl Hook {
                     .map(Vec::as_slice)
                     .unwrap_or_default();
                 let mut hits = near_rank_newer_first(notes);
-                hits.retain(|n| !standing::tagged(n));
+                hits.retain(|n| n["kind"] != "conduct" && !standing::tagged(n));
                 found_any = !hits.is_empty();
                 let left = slots.saturating_sub(shown.len());
                 let found_at = lines.len();
@@ -6515,15 +6562,24 @@ impl Hook {
                 .iter()
                 .map(|item| format!("report {}", item.report.to_hex())),
         );
-        // What the start's view shows but the charter, in its order: the person's open asks, each as the vault gives it.
-        // The person they were answered to is the one tasks are given to.
+        // Without a board the asks and conduct precede the recall heading.
+        // With one, these are units of the same fit as the personal note.
         let asker = start_view.reader.clone();
-        start_view.show(&mut start_blocks::Page {
-            lines: &mut lines,
+        let mut before_recall = Vec::new();
+        let mut page = start_blocks::Page {
+            lines: &mut before_recall,
             parts: &mut parts,
             unread: &mut unread,
             board: board.as_mut(),
-        });
+        };
+        start_view.show(&mut page);
+        let conduct = start_blocks::charter::conduct(
+            self,
+            &mut start_view,
+            &answered,
+            epoch.as_ref(),
+            &mut page,
+        );
         // The direction note at the table: the newest note there tagged `direction`.
         let direction: Option<Value> = match answered.remove(DIRECTION_TAG) {
             None => None,
@@ -6535,7 +6591,7 @@ impl Hook {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|n| !standing::tagged(n))
+                .filter(|n| n["kind"] != "conduct" && !standing::tagged(n))
                 .find(|n| {
                     n["tags"]
                         .as_array()
@@ -6554,6 +6610,7 @@ impl Hook {
         );
         let charter_block = charter.as_ref().map(|charter| (charter.id(), charter.at));
         let total = lines.len()
+            + before_recall.len()
             + unkept_lines.len()
             + thread_lines_shown.len()
             + usize::from(plan.is_some())
@@ -6668,7 +6725,7 @@ impl Hook {
         {
             let read = format!("memory.read_document_at {args}");
             let lines = [view::line(format!(
-                "- the charter at this place{}: {}",
+                "{PERSONAL_NOTE}{}: {}",
                 view::aside(&**id),
                 view::call(&*read)
             ))];
@@ -7145,6 +7202,7 @@ impl Hook {
                 _ => {}
             }
             b.seen = seen;
+            standing::frame_conduct(conduct.filter(|_| unread.is_empty()));
             return b.finish(
                 self, start_view, session, mark, room, head, asked, &words, &whom, post_told,
                 unread, delivery, generation, late,
@@ -7253,6 +7311,7 @@ impl Hook {
         // before the recall; none, no line.
         out.extend(thread_lines_shown);
         out.extend(answer_lines_shown);
+        out.extend(before_recall);
         if !lines.is_empty() {
             let who = match &person {
                 Value::Null => String::new(),
@@ -7330,6 +7389,9 @@ impl Hook {
                     "oneiron hook: the whole map of this start is not left in the key folder: {e}"
                 );
             }
+        }
+        if !partial {
+            noted.extend(conduct);
         }
         if let Err(e) = standing::emit(&shown_lines, noted) {
             return said(&format!("the start was not written: {e}"));
@@ -8582,6 +8644,39 @@ mod tests {
         );
         let beta = "- project beta: note ship the beta in spring: \"ship the beta in spring\" (a note of kind plan, written by me)";
         assert_eq!(of("- project "), [beta]);
+    }
+
+    #[test]
+    fn posting_hook_forwards_explicit_typed_addressed_and_keeps_prose_inert() {
+        use pack_talk::forms::{Addressed, PostArgs};
+        use proofs_host::seats::id;
+
+        let prose = "Ask @other about this, not @everyone";
+        let post = |placing: HookPlacing| -> PostArgs {
+            let room = id("room").to_hex();
+            let head = Value::Null;
+            let place = placing.new_turn(placing.thread(), &head);
+            let raw = placed_parts_args(&room, place, &[prose], "Incomplete", false);
+            serde_json::from_str(&raw).unwrap()
+        };
+        let explicit = json!([{"Person": id("member")}, {"Handle": "@lead"}]);
+        let told = post(HookPlacing {
+            thread: Some(id("thread").to_hex()),
+            answers: Some(id("message").to_hex()),
+            addressed: AddressedRef::parse_env(&explicit.to_string()),
+        });
+        assert_eq!(told.placing.thread, Some(id("thread")));
+        assert_eq!(told.placing.answers, Some(id("message")));
+        assert_eq!(
+            told.placing.addressed,
+            [
+                Addressed::Person(id("member")),
+                Addressed::Handle("@lead".into())
+            ]
+        );
+        let plain = post(HookPlacing::default());
+        assert!(plain.placing.addressed.is_empty());
+        assert_eq!(plain.parts[0].text, prose);
     }
 
     /// A post is told again where another turn landed since the head was read, and stands refused otherwise.

@@ -170,6 +170,8 @@ pub mod keys {
     pub const LOCKED_ACCESS_LOG: Name = Name::new("notes.locked_access_log");
     /// The most bytes a note's text may have; unset: no cap.
     pub const NOTE_MAX_BYTES: Name = Name::new("notes.note.max_bytes");
+    /// Show the rules in force once per context and revision (`first`) or every start (`each`).
+    pub const START_CONDUCT: Name = Name::new("notes.start.conduct");
     /// Show the charter once per context (`first`), every start (`each`) or by reference (`title`).
     pub const START_CHARTER: Name = Name::new("notes.start.charter");
     /// The newest lines of the pad shown whole on the board.

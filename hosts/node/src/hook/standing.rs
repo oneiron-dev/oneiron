@@ -1,5 +1,5 @@
 //! What a key folder keeps of a session's starts at a place. Compact changes the session generation;
-//! only a complete start on stdout can acknowledge a charter's version in that generation.
+//! only a complete delivery on stdout acknowledges conduct or the personal note in that generation.
 
 use super::stream::Answers;
 use super::{CHARTER_TAG, DOOR_SESSION, GOES_ON, Hook};
@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 const POLICY: &str = "notes.start.charter";
+pub(super) const CONDUCT: &str = "notes.start.conduct";
 
 pub(super) fn compact_event(input: &str) -> bool {
     serde_json::from_str::<Value>(input)
@@ -86,6 +87,11 @@ impl Stamp {
         fs::read_to_string(&self.path).is_ok_and(|v| v == self.value)
     }
 
+    fn acknowledge(self) {
+        // A failed cache write only costs another full delivery; still open the turn.
+        let _ = replace(&self.path, &self.value);
+    }
+
     /// Takes away whatever value is noted there.
     pub(super) fn forget(&self) {
         let _ = fs::remove_file(&self.path);
@@ -111,6 +117,14 @@ impl Epoch {
         }
     }
 
+    /// Keep only a fingerprint, never the words or the list of a former authority.
+    pub(super) fn conduct(&self, hook: &Hook, reader: &Value, revision: &str) -> Stamp {
+        Stamp {
+            path: self.path("start-conduct", hook, reader),
+            value: json!([self.generation, revision]).to_string(),
+        }
+    }
+
     fn path(&self, kept: &str, hook: &Hook, writer: &Value) -> PathBuf {
         let place = hook
             .place
@@ -122,9 +136,9 @@ impl Epoch {
     }
 }
 
-/// The Setting that says when a start shows the charter whole.
-pub(super) fn policy_call() -> (&'static str, &'static str, String) {
-    (POLICY, "setting.read", json!(POLICY).to_string())
+/// The Settings that say when a start shows its standing texts whole.
+pub(super) fn policy_calls() -> [(&'static str, &'static str, String); 2] {
+    [CONDUCT, POLICY].map(|key| (key, "setting.read", json!(key).to_string()))
 }
 
 pub(super) fn policy<'a>(answers: &'a Answers<'_>) -> Option<&'a str> {
@@ -142,15 +156,27 @@ pub(super) fn tagged(note: &Value) -> bool {
     has_tag(note, CHARTER_TAG)
 }
 
+thread_local! {
+    // The frame can refit after a late read. Wait for its final layout *and*
+    // the stdout flush; a hook's exit code alone does not prove delivery.
+    static PENDING: std::cell::RefCell<Option<Stamp>> = const { std::cell::RefCell::new(None) };
+}
+
+pub(super) fn frame_conduct(stamp: Option<Stamp>) {
+    PENDING.set(stamp);
+}
+
 pub(super) fn emit(lines: &[String], pending: impl IntoIterator<Item = Stamp>) -> io::Result<()> {
     let mut out = io::stdout().lock();
     for line in lines {
         writeln!(out, "{line}")?;
     }
     out.flush()?;
-    for stamp in pending {
-        // A failed cache write only costs another full delivery; still open the turn.
-        let _ = replace(&stamp.path, &stamp.value);
+    let conduct = PENDING
+        .take()
+        .filter(|_| super::start_blocks::conduct_shown());
+    for stamp in pending.into_iter().chain(conduct) {
+        stamp.acknowledge();
     }
     Ok(())
 }

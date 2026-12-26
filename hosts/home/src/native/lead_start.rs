@@ -637,7 +637,7 @@ impl<'a> Reader<'a> {
                         let call = self.pinned(&note)?;
                         let pin = note["note"]["pin"].as_str().unwrap_or("-");
                         let full =
-                            format!("- the charter at this place, note {id} at its version {pin},");
+                            format!("{}, note {id} at its version {pin},", hook::PERSONAL_NOTE);
                         if !fitted.contains(&full) && !fitted.contains(&call) {
                             return Err("charter version changed".into());
                         }

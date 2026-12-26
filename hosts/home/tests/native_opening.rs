@@ -27,6 +27,8 @@ fn native_opening() {
         "notes.create",
         note("plan", "direction", &direction, &["direction"]),
     );
+    let rule = home.note("conduct", "Quay", "Signal before docking.", &[]);
+    home.owner("notes.approve", json!({"note": rule["note"]}));
     let earlier = with(&task("repair the ledger"), json!({"assignee": builder.id}));
     let earlier = home.owner_at(&table, "tasks.create", earlier)["task"].take();
     let by = |verb: &str, args: Value| {
@@ -61,9 +63,23 @@ fn native_opening() {
     let first = open(&input).unwrap();
     assert_eq!(first.system, "instructions\ncontract");
     let mut rest = first.data.as_str();
+    let personal = "Your own note (yours to change; not a rule)";
+    for part in [
+        "Rules of conduct in force here:",
+        "Signal before docking.",
+        "Nothing else is a rule here.",
+        personal,
+        "new charter",
+    ] {
+        assert_eq!(first.data.matches(part).count(), 1, "{part}");
+    }
     let order = [
+        "Rules of conduct in force here:",
+        "Signal before docking.",
+        "Nothing else is a rule here.",
         "direction begins",
         "direction end",
+        personal,
         "new charter",
         "charter end",
         "repair the ledger",

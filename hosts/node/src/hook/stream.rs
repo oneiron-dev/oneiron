@@ -432,7 +432,7 @@ fn notes(pool: &mut Pool, found: &Value, reserved: &BTreeSet<String>) -> Result<
         {
             return Err(MALFORMED);
         }
-        if raw <= 0. || standing::tagged(n) || reserved.contains(id) {
+        if raw <= 0. || n["kind"] == "conduct" || standing::tagged(n) || reserved.contains(id) {
             continue;
         }
         let at = n["written"].as_u64().ok_or(MALFORMED)?;

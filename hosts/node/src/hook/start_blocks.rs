@@ -1,5 +1,5 @@
 //! THE BLOCKS OF A START (row start-reads-asks-and-charter-as-blocks): what a start shows of the person's open asks and
-//! of its charter, and how much it may carry, are the blocks and the fields of the board's start view
+//! of conduct and the personal note, and how much it may carry, are the blocks and the fields of the board's start view
 //! (`presets/start.json` of the context board), which a reader edits for itself with `board.layout.set`.
 //!
 //! Where the board is in force a start asks it for that view, once and beside its other reads ([`peek`]): the board
@@ -56,7 +56,11 @@ static SHIPPED: LazyLock<ViewPlan> = LazyLock::new(|| {
 });
 
 /// The blocks whose questions a start puts itself, and the label of each answer.
-static DIRECT: [(&str, &str); 2] = [("asks", "start.asks"), ("charter", "start.charter")];
+static DIRECT: [(&str, &str); 3] = [
+    ("asks", "start.asks"),
+    ("conduct", "start.conduct"),
+    ("charter", "start.charter"),
+];
 
 /// The question of the block `id` as the view ships it.
 fn shipped(id: &str) -> Option<&'static Query> {
@@ -327,6 +331,21 @@ impl ViewUsed {
     }
 }
 
+thread_local! {
+    // Like the names in model_start, the final layout belongs to this one
+    // hook thread. A refit replaces it. A receipt visits units in fit order.
+    static LAYOUT: std::cell::RefCell<(Vec<usize>, bool)> =
+        const { std::cell::RefCell::new((Vec::new(), false)) };
+}
+
+pub(super) fn fitted(sizes: Vec<usize>, conduct: bool) {
+    LAYOUT.set((sizes, conduct));
+}
+
+pub(super) fn conduct_shown() -> bool {
+    LAYOUT.with_borrow(|layout| layout.1)
+}
+
 /// A unit of a start after its fit: the block it was made of, its key, its lines, and its bytes where it is printed.
 pub(super) struct Fitted {
     pub block: Option<usize>,
@@ -346,8 +365,20 @@ pub(super) struct View {
     /// The person its questions were answered to.
     pub reader: Value,
     blocks: Vec<Block>,
+    framing: String,
     /// The pin of the board's plan and the moment it was asked for; `None`: this is the view this program ships.
     plan: Option<(DefinitionDigest, Moment)>,
+}
+
+fn framing(values: &[core_pack_api::definition::PlannedValue]) -> String {
+    let value = values
+        .iter()
+        .chain(&SHIPPED.values)
+        .find(|v| v.path == [BlockId::from("conduct_framing")]);
+    value
+        .and_then(|v| v.value.as_text())
+        .unwrap_or_default()
+        .to_owned()
 }
 
 impl View {
@@ -388,6 +419,7 @@ impl View {
             sources,
             reader,
             blocks: blocks.map(|block| Block::shipped(block, answers)).collect(),
+            framing: framing(&[]),
             plan: None,
         }
     }
@@ -397,21 +429,40 @@ impl View {
             |(zone, key): &'static (&'static str, Name)| (key.as_str(), plan.source(zone, key));
         let sources = FIELDS.iter().map(source).collect();
         let slots = plan.slots.into_iter().zip(&plan.why.blocks);
+        let mut blocks: Vec<_> = slots
+            .map(|(slot, seen)| Block::planned(slot, seen, answers))
+            .collect();
+        // A board from before conduct may still give a plan. Preserve its pin and the
+        // reader's selection of a personal note, but supply the missing question.
+        if !blocks.iter().any(|block| block.id.0 == "conduct") {
+            let at = blocks
+                .iter()
+                .position(Block::is_charter)
+                .unwrap_or(blocks.len());
+            let conduct = SHIPPED
+                .blocks
+                .iter()
+                .find(|block| block.path.last() == Some(&BlockId::from("conduct")))
+                .expect("the start view ships conduct");
+            blocks.insert(at, Block::shipped(conduct, answers));
+        }
         View {
             values: plan.values,
             sources,
             reader,
-            blocks: slots
-                .map(|(slot, seen)| Block::planned(slot, seen, answers))
-                .collect(),
+            blocks,
+            framing: framing(&plan.why.values),
             plan: Some((plan.why.digest, opened)),
         }
     }
 
-    /// Shows every block but the charter, whose text is read with the start's last request, in the view's order.
+    /// Shows the asks and ordinary blocks. The standing texts have their own delivery policy.
     pub fn show(&mut self, page: &mut Page<'_>) {
         let mut shown = BTreeSet::new();
         for (at, block) in self.blocks.iter_mut().enumerate() {
+            if block.id.0 == "conduct" {
+                continue;
+            }
             if block.reads() == Some(asks::READ) {
                 asks::show(at, block, &mut shown, page);
             } else if !block.is_charter() {
@@ -430,11 +481,15 @@ impl View {
     pub fn used(&self, units: impl Iterator<Item = Fitted>) -> Option<ViewUsed> {
         let (pin, opened) = self.plan?;
         let mut blocks: Vec<BlockUsed> = self.blocks.iter().map(Block::used).collect();
+        let mut sizes = LAYOUT
+            .with_borrow_mut(|layout| std::mem::take(&mut layout.0))
+            .into_iter();
         for unit in units {
+            let bytes = unit.bytes.map(|bytes| sizes.next().unwrap_or(bytes));
             let Some(block) = unit.block.and_then(|at| blocks.get_mut(at)) else {
                 continue;
             };
-            if let Some(bytes) = unit.bytes {
+            if let Some(bytes) = bytes {
                 block.shown.push(unit.key);
                 block.lines += unit.lines;
                 block.bytes += bytes;
