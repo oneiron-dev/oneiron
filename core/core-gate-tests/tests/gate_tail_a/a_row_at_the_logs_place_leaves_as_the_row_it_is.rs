@@ -6,13 +6,11 @@ mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::Reach;
 use core_decls::setting::Value;
-use core_gate::CallAnswer;
 use core_gate::core_body::part_a::memory::{
-    ERASE, PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput,
+    PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput,
 };
 use core_gate::receive::Pass;
 use core_gate::tables::keys::COMPACTION_THRESHOLD_BYTES;
-use core_gate::tick::TickBudget;
 use core_machine::{
     MachineId, MachinePart, MachineRecord, MachineStanding, Residence, ResidenceLevel,
 };
@@ -26,7 +24,9 @@ use core_replica::copies::rows::{
     ArchiveTaken, BroughtBack, KIND_ARCHIVE_TAKEN, KIND_BROUGHT_BACK, KIND_LEGAL_COPY,
     LegalCopyRecord, RetainedState, TABLE_ARCHIVE_TAKEN, TABLE_BROUGHT_BACK, TABLE_LEGAL_COPY,
 };
-use core_replica::holding::{Carriage, EraseConfirmation, HolderAnswer, Holding, record_holding};
+use core_replica::holding::{
+    Carriage, EraseConfirmation, HolderAnswer, Holding, confirmations, record_holding,
+};
 use core_replica::versions_beside::{read_beside, read_seen};
 use core_replica::{
     CarriedRow, KIND_ERASE_CONFIRMATION, Level, MergeRule, PeerWants, TABLE_DELETE_MARK,
@@ -87,27 +87,6 @@ fn put_contact_at_log(
         None => a.call_at(OWNER, PUT_ENTITY, &input, log_place()),
     };
     decode(&done(ans).0)
-}
-
-/// Begins and confirms `memory.erase` for `key` at `log_place()` on `a`.
-/// Runs one tick step so `erase_begin` lands (without assuming a network path port to peers).
-fn confirm_erase_at_log(a: &mut Lab, key: &RowKey) {
-    let ans = a.call_at(OWNER, ERASE, key, log_place());
-    if let CallAnswer::Held { held, receipt } = ans {
-        done(a.answer(OWNER, held, core_checkin::Reply::ApproveOnce));
-        let t = a.next();
-        let report = a.gate.tick(t, TickBudget { max_steps: 1 });
-        assert!(
-            report
-                .receipts
-                .iter()
-                .any(|r| r.call == receipt.call && r.end == core_gate::ReceiptEnd::Applied),
-            "erase must apply after Owner confirmation: {:?}",
-            report.receipts
-        );
-    } else {
-        done(ans);
-    }
 }
 
 /// Seeds A and B on disk in the exact state left by the old program:
@@ -424,14 +403,22 @@ fn an_erase_on_one_machine_reaches_the_others_copy_of_a_row_at_the_logs_place() 
         "erase mark at log_place() must not leave as a plain Unit::Row"
     );
 
-    // Exchange A -> B, sweep B, return confirmation to A, and finish on A.
+    // The mark takes out live bytes. Only the sweep earns B's confirmation.
     a.exchange(&mut b.gate);
+    let sweep = core_memory::words::WORK_ERASE_SWEEP_ARRIVED;
+    assert!(
+        b.rows()
+            .owes_for(&sweep, &core_memory::erase_marker_key(&row))
+    );
+    assert!(!confirmations(&b.rows(), &row).contains(&b.machine()));
     b.rest();
+    assert!(b.gate.store.markers(&sweep).is_empty());
+    assert!(confirmations(&b.rows(), &row).contains(&b.machine()));
+    let after_b = b.unpacked();
+    assert_eq!((after_b.unopened, &after_b.unlisted), (0, &Vec::new()));
     a.exchange(&mut b.gate);
     a.rest();
 
-    // On B: row, index entries, and every live byte are destroyed; erase mark and sweep marker stand;
-    // late copy is refused with ROW_ERASED. On A: every byte is gone from disk.
     assert!(b.rows().get(&row).is_none(), "the bytes are destroyed on B");
     assert!(
         b.rows()
@@ -443,17 +430,14 @@ fn an_erase_on_one_machine_reaches_the_others_copy_of_a_row_at_the_logs_place() 
         matches!(mark_of(&b.rows(), &row), Some(Mark::Erased { .. })),
         "RP-3: erase mark kept on B"
     );
-    assert!(
-        !b.gate
-            .store
-            .markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED)
-            .is_empty(),
-        "B owes arrived-erase carrier sweep"
-    );
     let b_snap = b.rows();
     let after_a = a.unpacked();
     assert_eq!((after_a.unopened, &after_a.unlisted), (0, &Vec::new()));
     for word in WORDS {
+        assert!(
+            !after_b.holds(word.as_bytes()),
+            "{word} must be gone from every file on B"
+        );
         assert!(
             !live_rows_hold_word(&b_snap, word),
             "{word} must be in no live row on B"
@@ -475,10 +459,8 @@ fn an_erase_on_one_machine_reaches_the_others_copy_of_a_row_at_the_logs_place() 
     assert!(b.rows().get(&row).is_none());
 
     let (stage, _) = erase_case(&a.rows(), &row).expect("erase case on A");
-    assert!(matches!(
-        stage,
-        PresenceState::ErasedCompleteOnMachine | PresenceState::ErasedCompleteInVault
-    ));
+    assert_eq!(stage, PresenceState::ErasedCompleteInVault);
+    assert!(!a.rows().owes(&core_memory::words::WORK_ERASE_CARRY));
 }
 
 #[test]
@@ -563,6 +545,13 @@ fn an_erase_of_a_source_reaches_the_others_copy_of_a_row_at_the_logs_place_writt
     let t2 = b.next();
     let r = b.gate.receive(a.machine(), src_erase_mark, t2);
     assert!(r.refused.is_empty(), "{:?}", r.refused);
+    assert!(
+        !b.gate
+            .store
+            .markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED)
+            .is_empty(),
+        "B owes arrived-erase carrier sweep"
+    );
 
     // Complete sweeps and exchange confirmations.
     b.rest();
@@ -588,11 +577,11 @@ fn an_erase_of_a_source_reaches_the_others_copy_of_a_row_at_the_logs_place_writt
         );
     }
     assert!(
-        !b.gate
+        b.gate
             .store
             .markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED)
             .is_empty(),
-        "B owes arrived-erase carrier sweep"
+        "B drained arrived-erase carrier sweep on rest"
     );
     let b_snap = b.rows();
     let after_a = a.unpacked();
@@ -1114,6 +1103,14 @@ fn an_erase_reaches_the_copy_of_a_narrow_carriage_machine_at_the_logs_place() {
     confirm_erase_at_log(&mut a, &src);
     a.rest();
     a.exchange(&mut narrow.gate);
+    assert!(
+        !narrow
+            .gate
+            .store
+            .markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED)
+            .is_empty(),
+        "narrow-carriage machine owes arrived-erase carrier sweep"
+    );
     narrow.rest();
     a.exchange(&mut narrow.gate);
     a.rest();
@@ -1148,12 +1145,12 @@ fn an_erase_reaches_the_copy_of_a_narrow_carriage_machine_at_the_logs_place() {
     ));
 
     assert!(
-        !narrow
+        narrow
             .gate
             .store
             .markers(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED)
             .is_empty(),
-        "narrow-carriage machine owes arrived-erase carrier sweep"
+        "narrow-carriage machine drained arrived-erase carrier sweep on rest"
     );
     let narrow_snap = narrow.rows();
     assert!(

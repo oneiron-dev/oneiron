@@ -59,6 +59,15 @@ impl RowRun {
         }
     }
 
+    /// Read marker debt over the same moment as the rows, including an erase taken
+    /// earlier in this run. The run can owe markers but cannot clear them.
+    pub(super) fn owes(&self, work: &Name, key: &[u8]) -> bool {
+        self.base.owes_for(work, key)
+            || self.batch.wants.iter().any(|want| {
+                matches!(want, Want::Owe { work: w, key: k } if w == work && k == key)
+            })
+    }
+
     /// The large bytes the row at `key` uses on this machine, by the snapshot the run is judged on.
     pub(crate) fn used_here(&self, key: &RowKey) -> Vec<BlobHash> {
         self.base.blobs_of_row(key)

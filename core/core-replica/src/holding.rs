@@ -406,7 +406,8 @@ pub fn carry_erase(view: &dyn View, marker_key: &[u8], who: &WhoHolds, this: Mac
 pub struct CarryProgress {
     pub holders: BTreeSet<MachineId>,
     pub confirmed: BTreeSet<MachineId>,
-    /// True when every machine that held the bytes has confirmed (ME-6).
+    /// Every frozen holder confirmed or was named as removed in the closed case (ME-6).
+    /// `confirmed` contains only actual confirmations.
     pub complete: bool,
 }
 
@@ -426,7 +427,11 @@ pub fn confirmations(view: &dyn View, asked: &RowKey) -> BTreeSet<MachineId> {
 pub fn carry_progress(view: &dyn View, asked: &RowKey) -> Option<CarryProgress> {
     let carry: EraseCarry = view.get(&carry_key(asked))?.read_in_form().ok()?;
     let confirmed = confirmations(view, asked);
-    let complete = carry.holders.iter().all(|m| confirmed.contains(m));
+    let complete = carry.holders.is_subset(&confirmed)
+        || erase_case(view, asked).is_some_and(|(stage, case)| {
+            stage == PresenceState::ErasedClosedWithRemovedMachine
+                && carry.holders.difference(&confirmed).all(|m| case.never_confirmed.contains(&m.0))
+        });
     Some(CarryProgress { holders: carry.holders, confirmed, complete })
 }
 

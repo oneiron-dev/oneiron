@@ -47,6 +47,7 @@ mod project_erase_reach;
 mod put_again_sources;
 mod put_again_unseen;
 mod paging;
+mod partition_erase;
 mod record_in_batch;
 mod restore_sealed;
 mod root_edited;

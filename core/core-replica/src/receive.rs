@@ -22,9 +22,8 @@ use crate::versions_beside::{
     join_states, parse_version_beside_key, read_beside, read_local_state, seen_draft, seen_key,
     version_beside_key, version_beside_row, winner_and_beside,
 };
-use crate::copies::copy_state;
 use crate::copies::pending::Pending;
-use crate::holding::{Carriage, EraseConfirmation, confirmation_draft, confirmation_key, vault_wide};
+use crate::holding::{Carriage, EraseConfirmation, confirm_here, vault_wide};
 use crate::life::{ARRIVAL_LIFE, ArrivalMove, ArrivalState};
 use crate::merge::{AnyMark, MergeRule, Merged, is_memory_table, merge_rows, rule_for};
 use crate::reach::{Removal, delete_mark_of, is_mark_table, kept_out_here, memory_mark_arrived, owes_sweep_here};
@@ -71,6 +70,9 @@ pub struct Handed<'a> {
     /// one is refused while the hold stands. The sealed copy for a legal order is not such a hold.
     // TRIAL[replica-15]: no notion keeps such holds yet; the Gate hands in the held rows' keys.
     pub under_hold: &'a BTreeSet<RowKey>,
+    /// Earlier work still owed for this unit's erase, including units sharing its commit.
+    /// A raw row view cannot see Store markers. See [`sweep_owed_for`].
+    pub sweep_owed: bool,
     /// Tables of rows the engine protects beside the authority log (receipts, a project's signed
     /// revisions): a delete mark for one of them is kept as evidence and the row stays (RP-3).
     pub protected: &'a [Name],
@@ -305,6 +307,22 @@ fn local_authority(kinds: &Register<KindDecl>, table: &Name, kind: Option<&Name>
         return !k.travels();
     }
     kinds.iter().any(|d| &d.what.table == table && !d.what.travels())
+}
+
+/// The two markers that can keep this unit from confirming an erase. Only the asked
+/// row's own mark may confirm it, including when carried as an ordinary row.
+pub fn sweep_owed_for(unit: &Unit, owes: impl Fn(&Name, &[u8]) -> bool) -> bool {
+    let key = match unit {
+        Unit::EraseMark(m) => &m.key,
+        Unit::Row(c) if c.key.table == TABLE_MARK => &c.key,
+        _ => return false,
+    };
+    let Some(asked) = core_memory::row_of_mark_key(key) else {
+        return false;
+    };
+    let key = core_memory::erase_marker_key(&asked);
+    owes(&core_memory::words::WORK_ERASE_SWEEP_ARRIVED, &key)
+        || owes(&core_memory::words::WORK_ERASE_SWEEP, &key)
 }
 
 /// The one function the Gate calls for each arriving unit. `view` must be the raw snapshot
@@ -1303,12 +1321,12 @@ fn take_mark(
     // The bytes go in the same commit as the mark (ME-3 on this machine: the mark lands with the
     // purge), with every index entry (ME-8), and so do the rows of this machine's own reach. A
     // machine that never held the row keeps the mark alone.
-    let mut sweep_owed = false;
+    let mut sweep_owed = h.sweep_owed;
     let mut thin_targets = vec![marked.clone()];
     match arrived {
         Some(a) => {
             thin_targets.extend(a.reach.iter().map(|r| r.key.clone()));
-            sweep_owed = owes_sweep_here(&a.batch);
+            sweep_owed |= owes_sweep_here(&a.batch);
             taken.batch = taken.batch.and(a.batch);
             if erase {
                 taken.then.extend(a.retire.into_iter().map(Then::RetireKeys));
@@ -1356,10 +1374,8 @@ fn take_mark(
     // erase in (the join's own work) but never confirms it: its bytes came with an image, and its
     // word would count for a machine of the vault (RP-12, seam 11).
     let asked_here = matches!(&mark, AnyMark::Memory(Mark::Erased { case, .. }) if *case == marked);
-    let key = confirmation_key(&marked, h.this);
-    if erase && asked_here && !sweep_owed && copy_state(view).joined && view.get(&key).is_none() {
-        let conf = EraseConfirmation { asked: marked.clone(), machine: h.this, at: h.at };
-        taken.batch = taken.batch.expect(key, Expected::Absent).put(confirmation_draft(&conf));
+    if erase && asked_here && !sweep_owed {
+        taken.batch = taken.batch.and(confirm_here(view, &marked, h.this, h.at));
     }
     let to = if taken.is_empty() { AS::Unchanged } else { AS::Applied };
     ARRIVAL_LIFE.go(AS::Arrives, AM::TakeIn, to)?;

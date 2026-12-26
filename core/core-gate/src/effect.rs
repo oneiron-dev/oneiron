@@ -656,11 +656,19 @@ pub(crate) fn mark_ended(gate: &Gate, view: &dyn View, request_key: &[u8]) -> Ba
 /// stand, which is a changed envelope. So does the first answer of a paid read made from it, kept for an act that has
 /// not landed ([`PaidRead::read`]).
 pub(crate) fn drop_kept_of_row(view: &dyn View, erased: &core_rows::store::RowKey) -> Batch {
+    drop_kept_of_rows(view, std::slice::from_ref(erased))
+}
+
+/// Match the whole reach in one pass: one intent or answer may name several erased rows.
+pub(crate) fn drop_kept_of_rows(view: &dyn View, erased: &[core_rows::store::RowKey]) -> Batch {
     let bound: Vec<IntentKey> = view
         .scan(&crate::kinds::TABLE_INTENT, &[])
         .into_iter()
         .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
-        .filter(|intent| intent.bound.as_ref().is_some_and(|b| b.row == *erased) || intent.read.iter().any(|(read, _)| read == erased))
+        .filter(|intent| {
+            intent.bound.as_ref().is_some_and(|b| erased.contains(&b.row))
+                || intent.read.iter().any(|(read, _)| erased.contains(read))
+        })
         .map(|intent| intent.key)
         .collect();
     drop_kept(view, &bound).and(paid::drop_answers_made_from(view, erased))

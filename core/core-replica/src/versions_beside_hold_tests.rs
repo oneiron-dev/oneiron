@@ -110,6 +110,7 @@ fn handed_for<'a>(copy: &'a Copy, v: &'a Vault, from: core_machine::MachineId) -
         sender_carries: &v.carries[&from],
         kinds: &copy.kinds,
         under_hold: &v.under_hold,
+        sweep_owed: false,
         protected: &v.protected,
         removed_through: &v.removed_through,
         pins: &v.pins,

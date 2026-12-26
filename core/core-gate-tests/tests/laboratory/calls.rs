@@ -290,6 +290,31 @@ impl Lab {
     }
 }
 
+/// Begins and confirms `memory.erase` for `key` at `log_place()` on `a`.
+/// Runs one tick step so `erase_begin` lands (without assuming a network path port to peers).
+pub fn confirm_erase_at_log(a: &mut Lab, key: &RowKey) {
+    use core_gate::core_body::part_a::memory::ERASE;
+    use core_gate::tick::TickBudget;
+    use core_vault::log::log_place;
+
+    let ans = a.call_at(OWNER, ERASE, key, log_place());
+    if let CallAnswer::Held { held, receipt } = ans {
+        done(a.answer(OWNER, held, core_checkin::Reply::ApproveOnce));
+        let t = a.next();
+        let report = a.gate.tick(t, TickBudget { max_steps: 1 });
+        assert!(
+            report
+                .receipts
+                .iter()
+                .any(|r| r.call == receipt.call && r.end == core_gate::ReceiptEnd::Applied),
+            "erase must apply after Owner confirmation: {:?}",
+            report.receipts
+        );
+    } else {
+        done(ans);
+    }
+}
+
 /// The entity kept at `key`.
 pub fn entity_of(key: &RowKey) -> EntityId {
     EntityId(Id::from_stored(&key.key).unwrap())

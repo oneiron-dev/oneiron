@@ -204,6 +204,7 @@ impl Copy {
             sender_carries: &v.carries[&from],
             kinds: &self.kinds,
             under_hold: &v.under_hold,
+            sweep_owed: crate::receive::sweep_owed_for(unit, |w, k| view.owes_for(w, k)),
             protected: &v.protected,
             removed_through: &v.removed_through,
             pins: &v.pins,

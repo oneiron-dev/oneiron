@@ -56,7 +56,7 @@ impl HandedValues {
         }
     }
 
-    pub(crate) fn handed(&self) -> Handed<'_> {
+    pub(crate) fn handed(&self, sweep_owed: bool) -> Handed<'_> {
         Handed {
             this: self.this,
             from: self.from,
@@ -65,6 +65,7 @@ impl HandedValues {
             sender_carries: &self.sender_carries,
             kinds: &self.tables.kinds,
             under_hold: &self.under_hold,
+            sweep_owed,
             protected: &self.protected,
             removed_through: &self.removed_through,
             pins: &self.pins,

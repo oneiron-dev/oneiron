@@ -102,7 +102,12 @@ pub(crate) const MARKERS: &[MarkerDrain] = &[
     MarkerDrain {
         work: core_memory::words::WORK_ERASE_SWEEP,
         what: "Memory: the old carriers to sweep; a due row of memory.erase_sweep armed, run as a Run by the due step, which clears the marker",
-        drain: super::erase::arm_sweeps,
+        drain: |g, p| super::erase::arm_sweeps(g, p, &core_memory::words::WORK_ERASE_SWEEP),
+    },
+    MarkerDrain {
+        work: core_memory::words::WORK_ERASE_SWEEP_ARRIVED,
+        what: "Memory: an arriving erase took bytes here; scrub before this machine confirms",
+        drain: |g, p| super::erase::arm_sweeps(g, p, &core_memory::words::WORK_ERASE_SWEEP_ARRIVED),
     },
     MarkerDrain {
         work: core_secret::custody::WORK_RETIRE_KEYS,

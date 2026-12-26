@@ -106,11 +106,7 @@ impl Gate {
         if settled {
             return true;
         }
-        let sweep_unarmed = view.markers(&core_memory::words::WORK_ERASE_SWEEP).into_iter().any(|m| {
-            let key = core_schedule::DueKey::new(super::erase::JOB_ERASE_SWEEP, Some(super::due::subject_of(&m.key)));
-            view.get(&key.row_key()).is_none()
-        });
-        sweep_unarmed || super::erase::confirmations_to_fold(self)
+        super::erase::sweep_unarmed(&view) || super::erase::confirmations_to_fold(self)
     }
 }
 

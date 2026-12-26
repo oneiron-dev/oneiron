@@ -376,8 +376,8 @@ pub(crate) fn may_have_paid(view: &dyn View, call: &CallId) -> bool {
 }
 
 /// For an erase's sweep: the first answer of every paid read whose request may have been made from the erased row.
-pub(super) fn drop_answers_made_from(view: &dyn View, erased: &RowKey) -> Batch {
-    let made_from = |paid: &PaidRead| paid.read.iter().any(|(read, _)| read == erased);
+pub(super) fn drop_answers_made_from(view: &dyn View, erased: &[RowKey]) -> Batch {
+    let made_from = |paid: &PaidRead| paid.read.iter().any(|(read, _)| erased.contains(read));
     view.scan(&TABLE_PAID_READ, &[])
         .into_iter()
         .filter_map(|(_, row)| Some((row.read_in_form::<PaidRead>().ok()?, row.version())))

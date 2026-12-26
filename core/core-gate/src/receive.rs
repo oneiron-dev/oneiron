@@ -589,7 +589,7 @@ fn take_acts(gate: &mut Gate, cx: &Receiving, acts: &[SignedAct], report: &mut R
             report.refused.push(refusal);
             continue;
         }
-        match core_replica::receive(&snapshot, &Unit::Act(act.clone()), &values.handed()) {
+        match core_replica::receive(&snapshot, &Unit::Act(act.clone()), &values.handed(false)) {
             Err(refusal) => report.refused.push(refusal),
             Ok(t) if t.outcome == Outcome::Unchanged => report.known += 1,
             // Still waiting for what it waited for: nothing new to write (C.4 step 9).
@@ -792,7 +792,8 @@ fn unstage_each(gate: &mut Gate, staged: &[BlobHash]) {
 }
 
 fn judge_staging(gate: &mut Gate, r: &RowRun, unit: &Unit, cx: &Receiving, ask: &mut Option<AskSender<'_>>, staged: &mut Vec<BlobHash>) -> Result<Option<Taken>, Refusal> {
-    let h = r.handed.handed();
+    let sweep_owed = core_replica::receive::sweep_owed_for(unit, |w, k| r.owes(w, k));
+    let h = r.handed.handed(sweep_owed);
     let (key, used, names, used_beside) = match unit {
         Unit::Row(c) => {
             let mut used_beside = std::collections::BTreeMap::new();

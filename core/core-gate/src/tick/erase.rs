@@ -7,18 +7,17 @@
 //! 1. `memory.erase.carry` ([`carry_erases`]): Replica's `who_else_holds` and `carry_erase` (the
 //!    carrier's record, whom it waits for, this machine included); the erase marks sent to every
 //!    other machine that has not confirmed, through the path port; once this machine has swept,
-//!    Memory's case folded one confirmation per commit (`next_memory_confirmation`); the marker
-//!    cleared once Replica's record is complete and Memory says "complete in the vault".
-//! 2. `memory.erase.sweep` ([`arm_sweeps`]): "the core, at `tick` (a Schedule row, taken as a
-//!    Run)". The drain arms a one-time due row of [`JOB_ERASE_SWEEP`] about the erase; the due
-//!    step claims and runs it; its move ([`sweep`]) compacts the Store's log, then lands
-//!    `sweep_done` and this machine's confirmation (`confirm_here`) and clears the marker.
+//!    Memory folds confirmations and closes with the missing holders named if all were removed.
+//! 2. `memory.erase.sweep` and `memory.erase.sweep_arrived`: the tick arms a one-time
+//!    [`JOB_ERASE_SWEEP`] about the erase. Its move scrubs the Store, then records the sweep,
+//!    confirms here (if joined) and clears the marker in one commit.
 
 use super::due::{CoreMove, arm_once, marker_of, row_key_of, subject_of};
 use super::{CoreCommit, Pass, land};
 use crate::types::Times;
 use crate::Gate;
-use core_machine::MachineId;
+use core_machine::{MachineId, MachineStanding};
+use core_memory::words::{WORK_ERASE_SWEEP, WORK_ERASE_SWEEP_ARRIVED};
 use core_memory::PresenceState as S;
 use core_base::register::{Name, Refusal};
 use core_schedule::DueItem;
@@ -99,59 +98,79 @@ fn carry_one(gate: &mut Gate, marker: &Marker, pass: &mut Pass<'_>) -> Result<bo
         // The record is work this pass did: a tick that only carries an erase on is not quiet.
         pass.drained(1);
     }
-    send_marks(gate, pass, &asked, this, units);
-    // 2. Memory's case, one confirmation per commit, once this machine has swept (Memory refuses a
-    //    confirmation before its own sweep).
-    if stage_of(gate, &asked).is_some_and(|s| s != S::ErasedSweepOwed && s != S::EraseBegun) {
-        loop {
-            let next = core_replica::next_memory_confirmation(&gate.store.snapshot(), &writer(gate, pass.times), &asked)?;
-            let Some(batch) = next else { break };
-            let c = CoreCommit::new(gate, core_memory::words::WORK_ERASE_CARRY, &marker.key).batch(batch);
-            pass.landed(land(gate, c, pass.times)?);
-            // A confirmation folded into Memory's case is work this pass did, as the record above is.
-            pass.drained(1);
-        }
-    }
-    // 3. Complete in the vault: every machine that held the bytes has confirmed (ME-6).
-    let progress = core_replica::carry_progress(&gate.store.snapshot(), &asked);
-    let complete = progress.is_some_and(|p| p.complete)
-        && stage_of(gate, &asked).is_some_and(|s| matches!(s, S::ErasedCompleteInVault | S::ErasedClosedWithRemovedMachine));
-    if !complete {
+    let Some(facts) = holder_facts(gate, &asked) else {
         return Ok(false);
+    };
+    send_marks(gate, pass, &facts, this, units);
+    // The holder list is frozen. Only Memory's case changes between these steps.
+    let cx = writer(gate, pass.times);
+    loop {
+        let view = gate.store.snapshot();
+        let step = core_memory::carry_step(&view, &cx, marker, &facts)?;
+        let clear = step.done && accounted_for(&facts);
+        if !clear && step.batch.is_empty() {
+            return Ok(false);
+        }
+        let mut c = CoreCommit::new(gate, marker.work.clone(), &marker.key).batch(step.batch);
+        if clear {
+            c = c.clear(marker.clone());
+        }
+        pass.landed(land(gate, c, pass.times)?);
+        if clear {
+            return Ok(true);
+        }
+        pass.drained(1);
     }
-    let c = CoreCommit::new(gate, core_memory::words::WORK_ERASE_CARRY, &marker.key).clear(marker.clone());
-    pass.landed(land(gate, c, pass.times)?);
-    Ok(true)
 }
 
-/// True when a carried erase has a confirmation for Memory's case to fold now, or is complete and
-/// its marker is to be cleared (for `Gate::owes_work`; a carry that waits for other machines is
-/// not work owed now).
+/// A holder absent from this fold is unknown, not proved removed.
+fn holder_facts(gate: &Gate, asked: &RowKey) -> Option<core_memory::HolderFacts> {
+    let machines = &gate.folded.machine;
+    let removed = machines
+        .all_machines()
+        .into_iter()
+        .filter(|m| machines.record(m).is_some_and(|r| r.standing == MachineStanding::Removed))
+        .collect();
+    core_replica::holder_facts(&gate.store.snapshot(), asked, &removed)
+}
+
+/// Even a terminal mark may have arrived from a peer. Check our own frozen list and proofs.
+fn accounted_for(facts: &core_memory::HolderFacts) -> bool {
+    facts.held_by.difference(&facts.confirmed).all(|m| facts.removed.contains(m))
+}
+
+/// A tick can fold a confirmation, close with proved removals or clear a finished carry.
+/// Waiting for another machine alone is not work owed now.
 pub(super) fn confirmations_to_fold(gate: &Gate) -> bool {
     let view = gate.store.snapshot();
     let cx = writer(gate, Times { recording: Moment(0), authority: Moment(0) });
-    gate.store.markers(&core_memory::words::WORK_ERASE_CARRY).into_iter().any(|m| {
-        let Ok(asked) = row_key_of(&m) else { return false };
-        match core_memory::erase_case(&view, &asked).map(|(stage, _)| stage) {
-            Some(S::ErasedCompleteInVault | S::ErasedClosedWithRemovedMachine) => {
-                core_replica::carry_progress(&view, &asked).is_some_and(|p| p.complete)
-            }
-            Some(S::ErasedCompleteOnMachine) => core_replica::next_memory_confirmation(&view, &cx, &asked).is_ok_and(|b| b.is_some()),
-            _ => false,
-        }
+    gate.store.markers(&core_memory::words::WORK_ERASE_CARRY).into_iter().any(|marker| {
+        let Ok(asked) = row_key_of(&marker) else { return false };
+        let Some(facts) = holder_facts(gate, &asked) else { return false };
+        core_memory::carry_step(&view, &cx, &marker, &facts)
+            .is_ok_and(|step| !step.batch.is_empty() || (step.done && accounted_for(&facts)))
     })
 }
 
 /// The erase marks sent to each machine Replica's record waits for that has not confirmed. No
 /// path, or a peer that cannot be reached: the report says so, and the next tick sends again
-/// (the marker stays until every machine has confirmed).
+/// (the marker stays until every holder is accounted for).
 // TRIAL[gate-j2-4]: Replica's `carry_erase` gives the marks and says nothing of when to send them again; Replica's retry job (`retry_exchange`) sends `units_for(peer)`, not an erase's marks; built: the marks sent again at every tick while the marker stays.
-fn send_marks(gate: &mut Gate, pass: &mut Pass<'_>, asked: &RowKey, this: MachineId, units: Vec<core_replica::Unit>) {
+fn send_marks(
+    gate: &mut Gate,
+    pass: &mut Pass<'_>,
+    facts: &core_memory::HolderFacts,
+    this: MachineId,
+    units: Vec<core_replica::Unit>,
+) {
     if units.is_empty() {
         return;
     }
-    let Some(progress) = core_replica::carry_progress(&gate.store.snapshot(), asked) else { return };
-    let owed: Vec<MachineId> = progress.holders.iter().filter(|m| **m != this && !progress.confirmed.contains(m)).copied().collect();
+    let owed: Vec<_> = facts.held_by.difference(&facts.confirmed)
+        .filter(|m| **m != this.0 && !facts.removed.contains(*m))
+        .copied()
+        .map(MachineId)
+        .collect();
     if owed.is_empty() {
         return;
     }
@@ -176,11 +195,32 @@ fn send_marks(gate: &mut Gate, pass: &mut Pass<'_>, asked: &RowKey, this: Machin
 // memory.erase.sweep
 // ---------------------------------------------------------------------------------------------
 
-/// Every marker of `memory.erase.sweep`: a one-time due row of the sweep armed about it, due now,
-/// unless one is armed already. The marker stays: it is the record of the work, and the sweep's
-/// move clears it.
-pub(super) fn arm_sweeps(gate: &mut Gate, pass: &mut Pass<'_>) {
-    for marker in gate.store.markers(&core_memory::words::WORK_ERASE_SWEEP) {
+/// A reached row's mark can arrive before the asked row's mark. As in Memory's
+/// `Needs::AskedRowsMark`, leave its marker pending without scheduling a busy loop.
+fn ready(view: &dyn View, marker: &Marker) -> bool {
+    marker.work == WORK_ERASE_SWEEP || row_key_of(marker).is_ok_and(|asked| {
+        matches!(core_memory::mark_of(view, &asked), Some(core_memory::Mark::Erased { .. }))
+    })
+}
+
+pub(super) fn sweep_unarmed(view: &core_store::Snapshot) -> bool {
+    [WORK_ERASE_SWEEP, WORK_ERASE_SWEEP_ARRIVED].iter().any(|work| {
+        view.markers(work).into_iter().any(|marker| {
+            let subject = Some(subject_of(&marker.key));
+            let key = core_schedule::DueKey::new(JOB_ERASE_SWEEP, subject);
+            ready(view, &marker) && view.get(&key.row_key()).is_none()
+        })
+    })
+}
+
+/// Local and arrived debt for the same erase share one due row. The sweep clears
+/// the markers, not the arming commit.
+pub(super) fn arm_sweeps(gate: &mut Gate, pass: &mut Pass<'_>, work: &Name) {
+    let view = gate.store.snapshot();
+    for marker in view.markers(work) {
+        if !ready(&view, &marker) {
+            continue;
+        }
         let armed = match arm_once(gate, pass, &JOB_ERASE_SWEEP, subject_of(&marker.key), pass.times.authority) {
             Ok(Some(batch)) => batch,
             Ok(None) => continue,
@@ -204,23 +244,49 @@ pub(super) fn arm_sweeps(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
-/// The sweep job's move. The old carriers of the bytes on this machine are the Store's log
-/// records written before the purge: the log is compacted (not a commit), then one commit lands
-/// Memory's `sweep_done` ("erased, complete on this machine", the second receipt), this machine's
-/// confirmation, and the marker's clear. A sweep found done already (a next try after a crash)
-/// writes the confirmation if it is missing and clears the marker.
-// TRIAL[gate-j2-5]: no notion names the "old carriers" of an erase on one machine (step 3, 1.5: "the list of old carriers still to sweep"; Memory's case holds no such list); built: the Store's log, compacted at the sweep whatever its size.
+/// The travelling case need not list rows derived only on this receiver. Their
+/// marks name the same erase, even after the arrival took their lineage out.
+fn swept_rows(view: &dyn View, asked: &RowKey, arrived: bool) -> Vec<RowKey> {
+    let mut rows = BTreeSet::from([asked.clone()]);
+    if let Some((_, case)) = core_memory::erase_case(view, asked) {
+        rows.extend(case.reach);
+    }
+    if arrived {
+        let table = core_memory::shapes::TABLE_MARK;
+        for (key, row) in view.scan(&table, &[]) {
+            if let Some(core_memory::Mark::Erased { case, .. }) = row.read::<core_memory::Mark>()
+                && case == *asked
+                && let Some(key) = core_memory::row_of_mark_key(&RowKey::new(table.clone(), key))
+            {
+                rows.insert(key);
+            }
+        }
+    }
+    rows.into_iter().collect()
+}
+
+/// The local marker advances the case; an arrived marker needs only the mark.
+/// Both require the same destruction before this machine can confirm.
 pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<CoreMove, Refusal> {
-    let Some(marker) = marker_of(gate, &core_memory::words::WORK_ERASE_SWEEP, item.key.subject) else {
-        // Nothing owed: the marker was cleared by an earlier try.
+    let clear: Vec<_> = [WORK_ERASE_SWEEP, WORK_ERASE_SWEEP_ARRIVED]
+        .iter()
+        .filter_map(|work| marker_of(gate, work, item.key.subject))
+        .collect();
+    let Some(marker) = clear.first() else {
         return Ok(CoreMove::default());
     };
-    let asked = row_key_of(&marker)?;
-    let stage = stage_of(gate, &asked).ok_or_else(|| Refusal::new(core_memory::words::NO_SUCH_ERASE, "no erase was begun for the swept row"))?;
-    if stage == S::EraseBegun {
-        return Err(Refusal::new(core_memory::words::NO_SUCH_ERASE, "the erase is not purged yet; nothing is swept before the purge"));
+    let asked = row_key_of(marker)?;
+    if marker.work == WORK_ERASE_SWEEP {
+        match stage_of(gate, &asked) {
+            None | Some(S::EraseBegun) => return Err(Refusal::new(
+                core_memory::words::NO_SUCH_ERASE,
+                "no purged erase for the swept row",
+            )),
+            _ => {}
+        }
     }
-    let this = MachineId(gate.machine);
+    let arrived = clear.iter().any(|m| m.work == WORK_ERASE_SWEEP_ARRIVED);
+    let all_erased = swept_rows(&gate.store.snapshot(), &asked, arrived);
     // Card T12: what the Gate kept of a send bound to the erased row (the request and the far side's answer on its
     // intents, the act's kept answer) leaves in a commit of its own BEFORE the log is compacted, so that the
     // compaction below drops the old carriers of these bytes with the erased row's.
@@ -232,33 +298,31 @@ pub(super) fn sweep(gate: &mut Gate, item: &DueItem, times: Times) -> Result<Cor
     // The packs' need TAG-N8: the same for every held or waiting act whose request may have been made from a row
     // that was erased, whatever its body named.
     let fills_dropped = drop_acts_during_sweep(gate, times);
-    let kept = crate::effect::drop_kept_of_row(&gate.store.snapshot(), &asked);
+    let kept = crate::effect::drop_kept_of_rows(&gate.store.snapshot(), &all_erased);
     if !kept.is_empty() {
         land(gate, CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(kept), times)?;
     }
     // The audit's H14: the hooks' notes and the kept answer of every act that READ a row this erase reached leave
     // too, found by the erased keys their measurement rows name, in a commit of its own before the compaction.
     let now = gate.store.snapshot();
-    let reached: Vec<RowKey> = core_memory::erase_case(&now, &asked).map(|(_, case)| case.reach.into_iter().collect()).unwrap_or_default();
-    let all_erased = [std::slice::from_ref(&asked), &reached[..]].concat();
     let read = crate::call::drop_kept_of_rows_read(&now, &all_erased)
         .and(crate::commit::run_measure::sweep_erased_or_redacted(&now, &all_erased));
     drop(now);
     if !read.is_empty() {
         land(gate, CoreCommit::new(gate, JOB_ERASE_SWEEP, &marker.key).batch(read), times)?;
     }
-    // The log is compacted BEFORE a refused drop is answered: this erase's old carriers leave at this tick, also
-    // while an act bound to another row will not drop. The sweep is not written done until every drop landed.
-    if stage == S::ErasedSweepOwed {
-        crate::commit::compact_leaving_no_older(gate)?;
-    }
+    // Scrub includes compaction. As before, destroy old carriers even if an unrelated
+    // drop refused, but never record completion until every drop and the scrub succeeded.
+    let scrubbed = gate.writer.handle.scrub()?;
     fills_dropped?;
-    let mut batch = core_rows::store::Batch::new();
-    if stage == S::ErasedSweepOwed {
-        batch = core_memory::sweep_done(&gate.store.snapshot(), &writer(gate, times), &asked)?;
+    let left: Vec<_> = scrubbed.left.iter().map(|carrier| format!("{carrier:?}")).collect();
+    let view = gate.store.snapshot();
+    let step = core_memory::sweep_step_scrubbed(&view, &writer(gate, times), marker, &left)?;
+    if !step.done {
+        return Ok(CoreMove::default());
     }
-    batch = batch.and(core_replica::confirm_here(&gate.store.snapshot(), &asked, this, times.recording));
-    Ok(CoreMove { batch, acts: Vec::new(), clear: vec![marker] })
+    let here = core_replica::confirm_here(&view, &asked, MachineId(gate.machine), times.recording);
+    Ok(CoreMove { batch: step.batch.and(here), acts: Vec::new(), clear })
 }
 
 // ---------------------------------------------------------------------------------------------
