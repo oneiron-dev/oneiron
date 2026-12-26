@@ -39,6 +39,9 @@ pub enum ProjectMove {
     Meet,
     /// A change of the project entity's shown name (label only; no signed revision).
     Rename,
+    /// Changes to the project's other shown facts, under the rename rule.
+    SetSymbol,
+    SetFace,
     /// Archives a started project (status only on its entity; no signed revision).
     Archive,
     /// Restores an archived project to active (status only on its entity; no signed revision).
@@ -72,6 +75,8 @@ pub static PROJECT_LIFE: Life<ProjectState, ProjectMove> = Life {
         // TRIAL[project-2]: the rooting seals every project whose history was unsigned, so a seal is also a move of a started project.
         Row { from: S::Started, by: M::Seal, to: S::Started, keeps: &[] },
         Row { from: S::Started, by: M::Rename, to: S::Started, keeps: &[] },
+        Row { from: S::Started, by: M::SetSymbol, to: S::Started, keeps: &[] },
+        Row { from: S::Started, by: M::SetFace, to: S::Started, keeps: &[] },
         Row { from: S::Started, by: M::Archive, to: S::Started, keeps: &[] },
         Row { from: S::Started, by: M::Restore, to: S::Started, keeps: &[] },
     ],

@@ -109,8 +109,26 @@ impl ProjectStatus {
     }
 }
 
-/// The declared kind of a project's entity row (in Memory's table `memory.entity`).
-pub const KIND_PROJECT: Name = Name::new("project.project");
+pub use core_decls::people::{Face, FaceSeen};
+pub use core_rows::memory::{FIELD_SYMBOL, KIND_PROJECT};
+/// A face kept in the same field form as a person's.
+pub const FIELD_FACE: &str = "face";
+
+pub const KEY_SYMBOL_MAX_BYTES: Name = Name::new("project.symbol_max_bytes");
+pub const SYMBOL_MAX_BYTES_DEFAULT: i64 = 64;
+
+/// A symbol is measured as typed, in UTF-8 bytes. An unreadable bound allows no bytes.
+pub fn setting_keys() -> Vec<core_decls::setting::KeyDecl> {
+    use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+    vec![KeyDecl::new(
+        KEY_SYMBOL_MAX_BYTES,
+        Value::Int(SYMBOL_MAX_BYTES_DEFAULT),
+        Value::Int(0),
+        CompareRule::SmallerIsStricter,
+    )
+    .at(&[PlaceKind::Vault, PlaceKind::Project])]
+}
+
 /// One signed revision of a project, keyed by the project and the revision.
 pub const TABLE_REVISION: Name = Name::new("project.revision");
 pub const KIND_REVISION: Name = Name::new("project.revision");
@@ -185,6 +203,7 @@ pub mod words {
     pub const LEAD_MAY_ONLY_REMOVE: Name = Name::new("project.lead_may_only_remove");
     pub const RESOLUTION_BOARD_ONLY: Name = Name::new("project.resolution_board_only");
     pub const SEAL_OWNER_ONLY: Name = Name::new("project.seal_owner_only");
+    pub const SYMBOL_TOO_LONG: Name = Name::new("project.symbol_too_long");
     pub const RENAME_LEAD_OR_BOARD_ONLY: Name =
         Name::new("project.rename_lead_or_board_only");
     pub const CYCLE: Name = Name::new("project.cycle");
@@ -218,7 +237,7 @@ pub mod words {
         CARD_CLOSED, NOT_SHOWN_TO, AGENT_NEVER_CONFIRMS, PROPOSER_NOT_ASKED, BIRTH_NOT_CARD, FORKED, NOT_FORKED,
         NOT_ON_HEAD, NO_CHANGE, RESOLUTION_MUST_SEE_EVERY_BRANCH, SEAL_NEEDED, SEAL_MUST_SEE_EVERY_SEAL, DID_NOT_INSTALL,
         ROW_UNREADABLE,
-        RENAME_LEAD_OR_BOARD_ONLY,
+        RENAME_LEAD_OR_BOARD_ONLY, SYMBOL_TOO_LONG,
     ];
 }
 

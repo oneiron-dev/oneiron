@@ -360,6 +360,8 @@ fn store_only_core_write_countable(
             | "project.draft_revision"
             | "project.revise"
             | "project.rename"
+            | "project.set_symbol"
+            | "project.set_face"
             | "project.archive"
             | "project.restore"
             | "schedule.arm"

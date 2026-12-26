@@ -153,6 +153,7 @@ pub(crate) use waiting::{send_decided, wake_parked};
 
 use crate::Gate;
 use crate::commit::{self, KeptCall};
+use crate::core_body::{part_a::project, part_b::people};
 use crate::effect::{Carried, CarriedRow, JournalFacts};
 use crate::judge::{self, FirstProof, Judged, Money, ProvedActor, Waits};
 use crate::life::{ActMove, ActState, GATE_LIFE};
@@ -2460,12 +2461,12 @@ fn body_would_answer(
         use core_gate_bodies::core_body::part_b::pack_tap::act_admission;
         return act_admission(&judged.context(), &view, &f.input, &core).map(|_| ());
     }
-    if judged.verb.name == crate::core_body::part_b::people::SET_OWN_FACE {
+    if let Some(face) = face_body(&judged.verb.name) {
         let file_packs = file_packs_shown(read, judged, active_cut.as_ref());
         let may_read = |verb: &Name, place| {
             may_read_file_for(read, judged, f, active_cut.as_ref(), verb, place)
         };
-        return crate::core_body::part_b::people::set_own_face_with_files(
+        return face(
             &judged.context(),
             &view,
             &read.snapshot,
@@ -2477,6 +2478,23 @@ fn body_would_answer(
         .map(|_| ());
     }
     body(&judged.context(), &view, &f.input, &core).map(|_| ())
+}
+
+/// Both preflight and execution must judge a face against the caller's narrowed file view.
+fn face_body(verb: &Name) -> Option<people::FaceBody> {
+    if *verb == people::SET_OWN_FACE {
+        Some(people::set_own_face_with_files)
+    } else if *verb == people::READ {
+        Some(people::read_who_is_in_with_files)
+    } else if *verb == project::SET_FACE {
+        Some(project::set_face_with_files)
+    } else if *verb == project::READ_CHILDREN {
+        Some(project::read_children_with_files)
+    } else if *verb == project::READ {
+        Some(project::read_project_with_files)
+    } else {
+        None
+    }
 }
 
 /// Check-in's facts of one act, with ALL it reaches and what covers it: the effects its verb
@@ -4160,26 +4178,12 @@ fn run_body_with_input(
                     |pack| crate::open::read_proved_catalogue_record(&read.snapshot, pack),
                     |over| pack_batch_once::rebuild_tables_for_batch(gate, &read, over),
                 )?
-            } else if *verb == crate::core_body::part_b::people::READ {
+            } else if let Some(face) = face_body(verb) {
                 let file_packs = file_packs_shown(&read, judged, active_cut.as_ref());
                 let may_read = |verb: &Name, place| {
                     may_read_file_for(&read, judged, f, active_cut.as_ref(), verb, place)
                 };
-                crate::core_body::part_b::people::read_who_is_in_with_files(
-                    &cx,
-                    &view,
-                    &read.snapshot,
-                    Some(&file_packs),
-                    &may_read,
-                    &f.input,
-                    &facts,
-                )?
-            } else if *verb == crate::core_body::part_b::people::SET_OWN_FACE {
-                let file_packs = file_packs_shown(&read, judged, active_cut.as_ref());
-                let may_read = |verb: &Name, place| {
-                    may_read_file_for(&read, judged, f, active_cut.as_ref(), verb, place)
-                };
-                crate::core_body::part_b::people::set_own_face_with_files(
+                face(
                     &cx,
                     &view,
                     &read.snapshot,

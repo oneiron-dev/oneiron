@@ -1009,6 +1009,62 @@ fn readable_face_file(
     })
 }
 
+/// The Gate supplies the same narrowed file view and live power check to every face verb.
+pub type FaceBody = fn(
+    cx: &ActContext,
+    view: &dyn View,
+    probe_view: &dyn View,
+    file_packs: Option<&FilePacks>,
+    may_read_file: &dyn Fn(&Name, Place) -> bool,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal>;
+
+/// At the test bench, use the same local judgement for every face verb.
+pub(crate) fn with_default_files(
+    body: FaceBody,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let holders = default_holders(cx);
+    let may_read = |verb: &Name, place| may_read_file_at(view, facts, &holders, verb, place);
+    body(cx, view, view, None, &may_read, input, facts)
+}
+
+/// Check a file once for either kind of setter. Pin both rows for the commit, without
+/// serving their contents into the entity that holds the face.
+pub(crate) fn face_file_pins(
+    file_packs: Option<&FilePacks>,
+    probe_view: &dyn View,
+    may_read_file: &dyn Fn(&Name, Place) -> bool,
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+    file: Id,
+    version: u64,
+) -> Result<Batch, Refusal> {
+    let Some(found) = readable_face_file(
+        file_packs,
+        probe_view,
+        may_read_file,
+        cx,
+        facts,
+        file,
+        version,
+    ) else {
+        return Err(Refusal::new(
+            core_memory::words::NO_SUCH_ROW,
+            "no such readable file version is shown to this caller",
+        ));
+    };
+    let mut pins = Batch::new();
+    for (key, row) in found {
+        pins = pins.expect(key, Expected::Version(row.version()));
+    }
+    Ok(pins)
+}
+
 /// `people.set_own_face` run with the Gate's narrowed rows of the packs that keep files
 /// (`file_packs`) and the Gate's judgement of a pack's read at a place (`may_read_file`), so a
 /// picture face is accepted only when its file and a standing non-archived version row with bound
@@ -1029,9 +1085,8 @@ pub fn set_own_face_with_files(
     let me = person_of(cx)?;
     let target = a.person.unwrap_or(me);
     check_rename_caller(cx, facts, target, &SET_OWN_FACE)?;
-    let mut pins = Batch::new();
-    if let Some(Face::File { file, version }) = a.face {
-        let Some(found) = readable_face_file(
+    let pins = match a.face {
+        Some(Face::File { file, version }) => face_file_pins(
             file_packs,
             probe_view,
             may_read_file,
@@ -1039,16 +1094,9 @@ pub fn set_own_face_with_files(
             facts,
             file,
             version,
-        ) else {
-            return Err(Refusal::new(
-                core_memory::words::NO_SUCH_ROW,
-                "no such readable file version is shown to this caller",
-            ));
-        };
-        for (key, row) in found {
-            pins = pins.expect(key, Expected::Version(row.version()));
-        }
-    }
+        )?,
+        _ => Batch::new(),
+    };
     let batch =
         core_people::person::set_person_face(view, &facts.folded.people, target, a.face, cx.place)?
             .and(pins);
@@ -1065,9 +1113,7 @@ fn set_own_face(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let holders = default_holders(cx);
-    let may_read = |verb: &Name, place| may_read_file_at(view, facts, &holders, verb, place);
-    set_own_face_with_files(cx, view, view, None, &may_read, input, facts)
+    with_default_files(set_own_face_with_files, cx, view, input, facts)
 }
 
 fn check_rename_caller(
@@ -1194,7 +1240,7 @@ fn unbind_companion(
     })
 }
 
-fn face_seen(
+pub(crate) fn face_seen(
     cx: &ActContext,
     view: &dyn View,
     probe_view: &dyn View,
@@ -1301,9 +1347,7 @@ fn read_who_is_in(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let holders = default_holders(cx);
-    let may_read = |verb: &Name, place| may_read_file_at(view, facts, &holders, verb, place);
-    read_who_is_in_with_files(cx, view, view, None, &may_read, input, facts)
+    with_default_files(read_who_is_in_with_files, cx, view, input, facts)
 }
 
 /// `people.read_own`: the `PersonId` the Gate proved for this call, the person the key that

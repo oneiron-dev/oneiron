@@ -28,6 +28,10 @@ pub const MEMORY: Name = Name::new("memory");
 /// The table entities live in.
 pub const TABLE_ENTITY: Name = Name::new("memory.entity");
 
+/// Shared with Memory's word index: a Project's symbol is for display, not for finding it.
+pub const KIND_PROJECT: Name = Name::new("project.project");
+pub const FIELD_SYMBOL: &str = "symbol";
+
 /// The body of an entity row. Make one with [`EntityBody::new`] and set fields after; do not
 /// write a struct literal outside this crate (fields may be added).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

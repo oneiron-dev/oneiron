@@ -231,6 +231,9 @@ pub const WHO_MAY_REVISE: &[MayRevise] = &[
 
 /// The row of [`WHO_MAY_REVISE`] for `by`; a move no row names is the board's.
 pub fn who_may_revise(by: ProjectMove) -> MayRevise {
+    if matches!(by, ProjectMove::SetSymbol | ProjectMove::SetFace) {
+        return MayRevise { by, ..who_may_revise(ProjectMove::Rename) };
+    }
     let board = MayRevise { by, who: Who::Board, refused: words::LEAD_MAY_ONLY_REMOVE, why: "every change no row names is the board's" };
     WHO_MAY_REVISE.iter().find(|r| r.by == by).cloned().unwrap_or(board)
 }

@@ -1632,13 +1632,7 @@ fn entity_live_text_in_view(
     id: core_memory::EntityId,
     body: &core_memory::EntityBody,
 ) -> String {
-    let mut parts = vec![body.label.clone()];
-    parts.extend(body.fields.values().cloned());
-    let doc = core_memory::moves::document_text(view, id);
-    if !doc.is_empty() {
-        parts.push(doc);
-    }
-    parts.join(" ")
+    core_memory::indexing::entity_words(body, [core_memory::moves::document_text(view, id)])
 }
 
 fn entity_live_sources_in_view(

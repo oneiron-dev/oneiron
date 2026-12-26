@@ -145,10 +145,16 @@ pub(crate) fn entity_text(view: &dyn View, entity: EntityId, body: &EntityBody, 
     entity_words(body, std::iter::once(doc).chain(blocks))
 }
 
-/// The words of an entity's index entry: its label, its fields, the texts of its document (its own, then its blocks').
-pub(crate) fn entity_words(body: &EntityBody, texts: impl IntoIterator<Item = String>) -> String {
+/// The words of an entity's index entry, both when indexing and when checking a live entry.
+/// A Project's symbol is display only, never a way to find the Project.
+pub fn entity_words(body: &EntityBody, texts: impl IntoIterator<Item = String>) -> String {
+    use core_rows::memory::{FIELD_SYMBOL, KIND_PROJECT};
     let mut parts = vec![body.label.clone()];
-    parts.extend(body.fields.values().cloned());
+    for (key, value) in &body.fields {
+        if key != FIELD_SYMBOL || body.kind != KIND_PROJECT {
+            parts.push(value.clone());
+        }
+    }
     parts.extend(texts.into_iter().filter(|text| !text.is_empty()));
     parts.join(" ")
 }

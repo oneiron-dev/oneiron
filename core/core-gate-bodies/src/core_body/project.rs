@@ -12,6 +12,7 @@
 //! Project checks the signature and the seat. A revision names its signer, who must be the proved actor.
 
 use super::{answer, args, inside_act_place, person_of, read_answer, words};
+use crate::core_body::part_b::people;
 use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_base::fingerprint::Id;
 use core_rows::memory::{EntityId, read_entity};
@@ -43,13 +44,15 @@ pub const START: Name = core_project::powers::START;
 pub const DRAFT_REVISION: Name = Name::new("project.draft_revision");
 pub const REVISE: Name = Name::new("project.revise");
 pub const RENAME: Name = Name::new("project.rename");
+pub const SET_SYMBOL: Name = Name::new("project.set_symbol");
+pub const SET_FACE: Name = Name::new("project.set_face");
 pub const ARCHIVE: Name = Name::new("project.archive");
 pub const RESTORE: Name = Name::new("project.restore");
 pub const READ_SEATS: Name = Name::new("project.read_seats");
 pub const READ_PARENT_CHAIN: Name = Name::new("project.read_parent_chain");
 /// The projects directly below one: each whose parents in force hold it.
 pub const READ_CHILDREN: Name = Name::new("project.read_children");
-/// One project by its id: its name, goal, lead, home room and status.
+/// One project by its id: name, symbol, face, goal, lead, home room and status.
 pub const READ: Name = Name::new("project.read");
 /// The standing lead of the vault's root project, read with no `ProjectId` in hand.
 pub const READ_ROOT_LEAD: Name = Name::new("project.read_root_lead");
@@ -63,6 +66,8 @@ const F_REVISION: Name = Name::new("project.revision");
 const F_REVISED: Name = Name::new("project.revised");
 const F_REVISION_ID: Name = Name::new("project.revision_id");
 const F_RENAME: Name = Name::new("project.rename_input");
+const F_SET_SYMBOL: Name = Name::new("project.set_symbol_input");
+const F_SET_FACE: Name = Name::new("project.set_face_input");
 const F_SEATS: Name = Name::new("project.seats");
 const F_PARENT_CHAIN: Name = Name::new("project.parent_chain");
 const F_CHILDREN: Name = Name::new("project.children");
@@ -77,7 +82,9 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb { decl: start_decl(), run: start },
         CoreVerb { decl: draft_revision_decl(), run: draft_revision },
         CoreVerb { decl: revise_decl(), run: revise },
-        CoreVerb { decl: rename_decl(), run: rename },
+        CoreVerb { decl: shown_decl(RENAME, F_RENAME), run: rename },
+        CoreVerb { decl: shown_decl(SET_SYMBOL, F_SET_SYMBOL), run: set_symbol },
+        CoreVerb { decl: shown_decl(SET_FACE, F_SET_FACE), run: set_face },
         CoreVerb { decl: archive_decl(), run: archive },
         CoreVerb { decl: restore_decl(), run: restore },
         CoreVerb { decl: read_seats_decl(), run: read_seats },
@@ -131,16 +138,16 @@ fn revise_decl() -> VerbDecl {
         ..VerbDecl::write(REVISE, F_REVISED, F_REVISION_ID, classes::MEMBER_ADD, Undo::ByVerb { verb: REVISE }, &[EFFECT_SEATS])
     }
 }
-fn rename_decl() -> VerbDecl {
+fn shown_decl(verb: Name, input: Name) -> VerbDecl {
     VerbDecl {
         place: PlaceFrom::Input,
         power: powers::WORK,
         ..VerbDecl::write(
-            RENAME,
-            F_RENAME,
+            verb.clone(),
+            input,
             F_PROJECT_ID,
             classes::REVERSIBLE_WORK,
-            Undo::ByVerb { verb: RENAME },
+            Undo::ByVerb { verb },
             &[super::memory::EFFECT_CONTENT],
         )
     }
@@ -223,6 +230,18 @@ pub enum Revised {
 pub struct RenameInput {
     pub project: ProjectId,
     pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetSymbolInput {
+    pub project: ProjectId,
+    pub symbol: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetFaceInput {
+    pub project: ProjectId,
+    pub face: Option<core_project::Face>,
 }
 
 /// The input of a verb that takes nothing but its frame.
@@ -393,20 +412,30 @@ fn revise(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>)
     Ok(answer(&id, batch))
 }
 
+fn editor(
+    cx: &ActContext,
+    view: &dyn View,
+    project: ProjectId,
+    facts: &CoreFacts<'_>,
+) -> Result<PersonId, Refusal> {
+    let (person, _) = person_of(cx, facts)?;
+    if let Some(in_force) = core_project::read_in_force(view, project) {
+        inside_act_place(cx, &in_force.place)?;
+        if let Some((row, _)) = read_entity(view, &EntityId(project.0)) {
+            inside_act_place(cx, &row.place)?;
+        }
+    }
+    Ok(person)
+}
+
 fn rename(
     cx: &ActContext,
     view: &dyn View,
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let a: RenameInput = args(&rename_decl(), cx, input)?;
-    let (person, _) = person_of(cx, facts)?;
-    if let Some(in_force) = core_project::read_in_force(view, a.project) {
-        inside_act_place(cx, &in_force.place)?;
-        if let Some((row, _)) = read_entity(view, &EntityId(a.project.0)) {
-            inside_act_place(cx, &row.place)?;
-        }
-    }
+    let a: RenameInput = args(&shown_decl(RENAME, F_RENAME), cx, input)?;
+    let person = editor(cx, view, a.project, facts)?;
     let batch = core_project::moves::rename(
         view,
         a.project,
@@ -414,6 +443,82 @@ fn rename(
         person,
         &handed(facts),
         cx.at,
+    )?;
+    Ok(answer(&a.project, batch))
+}
+
+fn symbol_max_bytes(
+    view: &dyn View,
+    project: ProjectId,
+    facts: &CoreFacts<'_>,
+) -> Result<usize, Refusal> {
+    let at = ReadAt {
+        chain: core_project::parent_chain(view, project)?,
+        ..ReadAt::vault()
+    };
+    let key = &core_project::KEY_SYMBOL_MAX_BYTES;
+    let bound = core_setting::value_in_force(view, &facts.tables.keys, key, &at)?;
+    Ok(bound.value.as_int().unwrap_or(0).max(0) as usize)
+}
+
+fn set_symbol(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: SetSymbolInput = args(&shown_decl(SET_SYMBOL, F_SET_SYMBOL), cx, input)?;
+    let person = editor(cx, view, a.project, facts)?;
+    let batch = core_project::moves::set_symbol(
+        view,
+        a.project,
+        a.symbol,
+        person,
+        &handed(facts),
+        cx.at,
+        || symbol_max_bytes(view, a.project, facts),
+    )?;
+    Ok(answer(&a.project, batch))
+}
+
+fn set_face(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    people::with_default_files(set_face_with_files, cx, view, input, facts)
+}
+
+pub fn set_face_with_files(
+    cx: &ActContext,
+    view: &dyn View,
+    probe_view: &dyn View,
+    file_packs: Option<&people::FilePacks>,
+    may_read_file: &dyn Fn(&Name, Place) -> bool,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let a: SetFaceInput = args(&shown_decl(SET_FACE, F_SET_FACE), cx, input)?;
+    let person = editor(cx, view, a.project, facts)?;
+    let batch = core_project::moves::set_face(
+        view,
+        a.project,
+        a.face,
+        person,
+        &handed(facts),
+        cx.at,
+        |file, version| {
+            people::face_file_pins(
+                file_packs,
+                probe_view,
+                may_read_file,
+                cx,
+                facts,
+                file,
+                version,
+            )
+        },
     )?;
     Ok(answer(&a.project, batch))
 }
@@ -532,9 +637,26 @@ fn read_children(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
+    people::with_default_files(read_children_with_files, cx, view, input, facts)
+}
+
+pub fn read_children_with_files(
+    cx: &ActContext,
+    view: &dyn View,
+    probe_view: &dyn View,
+    file_packs: Option<&people::FilePacks>,
+    may_read_file: &dyn Fn(&Name, Place) -> bool,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let project: ProjectId = args(&read_children_decl(), cx, input)?;
     let reached = crate::core_body::within_reach(cx, view, facts, read_children_decl().power);
-    Ok(read_answer(&core_project::read::children(&reached, project)))
+    let see = |face| {
+        people::face_seen(cx, view, probe_view, file_packs, may_read_file, facts, face)
+    };
+    Ok(read_answer(&core_project::read::children_with_face(
+        &reached, project, &see,
+    )))
 }
 
 /// One project by its id: its name, goal, lead, home room and status. Reads within the caller's
@@ -546,9 +668,26 @@ fn read_project(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
+    people::with_default_files(read_project_with_files, cx, view, input, facts)
+}
+
+pub fn read_project_with_files(
+    cx: &ActContext,
+    view: &dyn View,
+    probe_view: &dyn View,
+    file_packs: Option<&people::FilePacks>,
+    may_read_file: &dyn Fn(&Name, Place) -> bool,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let project: ProjectId = args(&read_project_decl(), cx, input)?;
     let reached = crate::core_body::within_reach(cx, view, facts, read_project_decl().power);
-    Ok(read_answer(&core_project::read::read_project(&reached, project)))
+    let see = |face| {
+        people::face_seen(cx, view, probe_view, file_packs, may_read_file, facts, face)
+    };
+    Ok(read_answer(&core_project::read::read_project_with_face(
+        &reached, project, &see,
+    )))
 }
 
 /// The standing lead of the vault's root project, for a caller who holds no `ProjectId`. As the
@@ -826,6 +965,8 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<Revised>(F_REVISED);
     w.form::<RevisionId>(F_REVISION_ID);
     w.form::<RenameInput>(F_RENAME);
+    w.form::<SetSymbolInput>(F_SET_SYMBOL);
+    w.form::<SetFaceInput>(F_SET_FACE);
     // A project beyond the caller's reach reads as none (`core_project::read_seats`).
     w.form::<Option<core_project::Seats>>(F_SEATS);
     w.form::<core_scope::ParentChain>(F_PARENT_CHAIN);

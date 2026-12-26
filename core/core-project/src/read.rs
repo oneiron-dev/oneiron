@@ -10,8 +10,8 @@ use crate::fold::InForce;
 use crate::graph::{Link, Links, ancestors, chain_from_links};
 use crate::revision::{GoalRecord, RevisionId, SignedRevision, Slice, folded_digest};
 use crate::{
-    KIND_PROJECT, ProjectId, ProjectStatus, Seats, TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT,
-    roles, words,
+    FIELD_FACE, FIELD_SYMBOL, Face, FaceSeen, KIND_PROJECT, ProjectId, ProjectStatus, Seats,
+    TABLE_IN_FORCE, TABLE_REVISION, TABLE_ROOT, roles, words,
 };
 use core_base::fingerprint::Id;
 use core_people::PersonId;
@@ -132,76 +132,100 @@ pub fn parent_chain(view: &dyn View, project: ProjectId) -> Result<ParentChain, 
     chain_from_links(project, &links(view))
 }
 
-/// One direct child of a project, with what the core holds of it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Child {
-    pub project: ProjectId,
-    /// The name its card gave it: the label of its entity, `None` where the view shows none.
-    pub name: Option<String>,
-    pub goal: Option<GoalRecord>,
-    pub lead: Option<PersonId>,
-    /// The id of its home room.
-    pub home_room: Id,
-    /// Whether the project is active or archived. No stored status means active.
-    pub status: ProjectStatus,
-}
-
-/// One project read by itself, with what the core holds of it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A project read by itself or as a direct child, with what the core can show of it.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ProjectSeen {
     pub project: ProjectId,
     /// The shown name: the label of its entity, `None` where the view shows none.
     pub name: Option<String>,
     pub goal: Option<GoalRecord>,
     pub lead: Option<PersonId>,
-    /// The id of its home room.
     pub home_room: Id,
-    /// Whether the project is active or archived. No stored status means active.
     pub status: ProjectStatus,
+    pub symbol: Option<String>,
+    pub face: Option<FaceSeen>,
 }
 
-fn entity_name_and_status(view: &dyn View, project: ProjectId) -> (Option<String>, ProjectStatus) {
-    match read_entity(view, &EntityId(project.0)).filter(|(_, body)| body.kind == KIND_PROJECT) {
-        Some((_, entity)) => {
-            let status = ProjectStatus::from_fields(&entity.fields);
-            (Some(entity.label), status)
+/// The parent's read hands the same facts as the read by id.
+pub use ProjectSeen as Child;
+
+impl Serialize for ProjectSeen {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        // Preserve the original text form for a project with neither fact. Positional
+        // answers always carry both Option tags, including in a list of children.
+        let shown = !s.is_human_readable() || self.symbol.is_some() || self.face.is_some();
+        let mut row = s.serialize_struct("ProjectSeen", if shown { 8 } else { 6 })?;
+        row.serialize_field("project", &self.project)?;
+        row.serialize_field("name", &self.name)?;
+        row.serialize_field("goal", &self.goal)?;
+        row.serialize_field("lead", &self.lead)?;
+        row.serialize_field("home_room", &self.home_room)?;
+        row.serialize_field("status", &self.status)?;
+        if shown {
+            row.serialize_field("symbol", &self.symbol)?;
+            row.serialize_field("face", &self.face)?;
         }
-        None => (None, ProjectStatus::Active),
+        row.end()
     }
 }
 
-/// One project by its id, if this view can read its state in force. No stored status means active.
+/// Without a file judgement a picture cannot be shown.
+fn number_only(face: Face) -> Option<FaceSeen> {
+    match face {
+        Face::Number(n) => Some(FaceSeen::Number(n)),
+        Face::File { .. } => None,
+    }
+}
+
+/// One project by its id, if this view can read its state in force.
 pub fn read_project(view: &dyn View, project: ProjectId) -> Option<ProjectSeen> {
+    read_project_with_face(view, project, &number_only)
+}
+
+/// The Gate hands in the same judgement of a face as for a person.
+pub fn read_project_with_face(
+    view: &dyn View,
+    project: ProjectId,
+    see: &dyn Fn(Face) -> Option<FaceSeen>,
+) -> Option<ProjectSeen> {
     let held = read_in_force(view, project)?;
-    let (name, status) = entity_name_and_status(view, project);
-    Some(ProjectSeen {
+    let mut seen = ProjectSeen {
         project,
-        name,
+        name: None,
         goal: held.goal,
         lead: held.seats.lead,
         home_room: held.home_room,
-        status,
-    })
+        status: ProjectStatus::Active,
+        symbol: None,
+        face: None,
+    };
+    if let Some((_, mut body)) =
+        read_entity(view, &EntityId(project.0)).filter(|(_, body)| body.kind == KIND_PROJECT)
+    {
+        seen.name = Some(body.label);
+        seen.status = ProjectStatus::from_fields(&body.fields);
+        seen.symbol = body.fields.remove(FIELD_SYMBOL);
+        seen.face = body.fields.get(FIELD_FACE).and_then(|v| Face::from_field(v)).and_then(see);
+    }
+    Some(seen)
 }
 
 /// The direct children of `parent`, in the order of their ids: each project this view can read
 /// whose parents in force hold `parent`. The projects below a child are the child's own children.
 pub fn children(view: &dyn View, parent: ProjectId) -> Vec<Child> {
-    let below = links(view).into_iter().filter(|(_, link)| link.parents.contains(&parent));
-    below
-        .filter_map(|(project, _)| {
-            let held = read_in_force(view, project)?;
-            let (name, status) = entity_name_and_status(view, project);
-            let lead = held.seats.lead;
-            Some(Child {
-                project,
-                name,
-                goal: held.goal,
-                lead,
-                home_room: held.home_room,
-                status,
-            })
-        })
+    children_with_face(view, parent, &number_only)
+}
+
+pub fn children_with_face(
+    view: &dyn View,
+    parent: ProjectId,
+    see: &dyn Fn(Face) -> Option<FaceSeen>,
+) -> Vec<Child> {
+    links(view)
+        .into_iter()
+        .filter(|(_, link)| link.parents.contains(&parent))
+        .filter_map(|(project, _)| read_project_with_face(view, project, see))
         .collect()
 }
 

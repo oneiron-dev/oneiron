@@ -18,14 +18,15 @@ use crate::revision::{
     CardId, GoalRecord, Revision, RevisionId, RevisionKind, SignedRevision, Slice, folded_digest, home_room_of, place_of,
 };
 use crate::{
-    FIELD_STATUS, KIND_CARD, KIND_IN_FORCE, KIND_PROJECT, KIND_REVISION, KIND_ROOT, ProjectId,
-    ProjectStatus, Seats, TABLE_CARD, normalized, powers, project_kind, words,
+    FIELD_FACE, FIELD_STATUS, FIELD_SYMBOL, Face, KIND_CARD, KIND_IN_FORCE, KIND_PROJECT,
+    KIND_REVISION, KIND_ROOT, ProjectId, ProjectStatus, Seats, TABLE_CARD, normalized, powers,
+    project_kind, words,
 };
 use core_base::fingerprint::Id;
 use core_decls::grant::Holder;
 use core_grant::{Reach, RoleTable};
 use core_rows::memory::{
-    EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass, read_entity,
+    EntityBody, EntityId, TABLE_ENTITY, WriteContext, Writer, WriterClass,
 };
 use core_people::{PeoplePart, PersonId, PersonKind};
 use core_base::register::Refusal;
@@ -421,9 +422,16 @@ fn project_entity_for_edit(
     at_head.through_parent = through_parent(view, in_force.body.seats.parents.iter().copied());
     let rank = rank_at(&in_force.body, by, &at_head);
     may(ProjectMove::Rename, rank, handed.owners.contains(&by))?;
-    let (row, entity) = read_entity(view, &EntityId(project.0))
-        .filter(|(_, body)| body.kind == KIND_PROJECT)
+    let row = view
+        .get(&RowKey::by_id(TABLE_ENTITY, project.0))
+        .filter(|row| row.kind == KIND_PROJECT)
         .ok_or_else(unknown_project)?;
+    let entity = row.read::<EntityBody>().ok_or_else(|| {
+        Refusal::new(words::ROW_UNREADABLE, "the project's entity cannot be read")
+    })?;
+    if entity.kind != KIND_PROJECT {
+        return Err(unknown_project());
+    }
     let class = match kind {
         PersonKind::Human => WriterClass::Human,
         PersonKind::Agent => WriterClass::Agent,
@@ -447,10 +455,26 @@ pub fn rename(
     handed: &Handed,
     at: Moment,
 ) -> Result<Batch, Refusal> {
-    let (row, mut entity, cx) =
-        project_entity_for_edit(view, project, ProjectMove::Rename, by, handed, at)?;
-    entity.label = name.into();
-    core_memory::put_entity(
+    edit_shown(view, project, ProjectMove::Rename, by, handed, at, |entity| {
+        entity.label = name.into();
+        Ok(Batch::new())
+    })
+}
+
+/// Check standing and the existing row before consulting the bound or probing a file. A
+/// picture check adds only version expectations, never a link that could prevent an erase.
+fn edit_shown(
+    view: &dyn View,
+    project: ProjectId,
+    change: ProjectMove,
+    by: PersonId,
+    handed: &Handed,
+    at: Moment,
+    edit: impl FnOnce(&mut EntityBody) -> Result<Batch, Refusal>,
+) -> Result<Batch, Refusal> {
+    let (row, mut entity, cx) = project_entity_for_edit(view, project, change, by, handed, at)?;
+    let pins = edit(&mut entity)?;
+    let updated = core_memory::put_entity(
         view,
         &project_kind(),
         &cx,
@@ -458,7 +482,59 @@ pub fn rename(
         row.place,
         &entity,
         &[],
-    )
+    )?;
+    Ok(updated.and(pins))
+}
+
+/// Set the symbol verbatim, or remove the field. No symbol is needed to clear one.
+pub fn set_symbol(
+    view: &dyn View,
+    project: ProjectId,
+    symbol: Option<String>,
+    by: PersonId,
+    handed: &Handed,
+    at: Moment,
+    max_bytes: impl FnOnce() -> Result<usize, Refusal>,
+) -> Result<Batch, Refusal> {
+    edit_shown(view, project, ProjectMove::SetSymbol, by, handed, at, |entity| {
+        if let Some(text) = symbol {
+            let limit = max_bytes()?;
+            if text.len() > limit {
+                return Err(Refusal::new(
+                    words::SYMBOL_TOO_LONG,
+                    format!("a project symbol may contain at most {limit} bytes"),
+                ));
+            }
+            entity.fields.insert(FIELD_SYMBOL.into(), text);
+        } else {
+            entity.fields.remove(FIELD_SYMBOL);
+        }
+        Ok(Batch::new())
+    })
+}
+
+/// Set or clear the face. The Gate supplies the same file check as for a person's face.
+pub fn set_face(
+    view: &dyn View,
+    project: ProjectId,
+    face: Option<Face>,
+    by: PersonId,
+    handed: &Handed,
+    at: Moment,
+    check_file: impl FnOnce(Id, u64) -> Result<Batch, Refusal>,
+) -> Result<Batch, Refusal> {
+    edit_shown(view, project, ProjectMove::SetFace, by, handed, at, |entity| {
+        let pins = match face {
+            Some(Face::File { file, version }) => check_file(file, version)?,
+            _ => Batch::new(),
+        };
+        if let Some(face) = face {
+            entity.fields.insert(FIELD_FACE.into(), face.to_field());
+        } else {
+            entity.fields.remove(FIELD_FACE);
+        }
+        Ok(pins)
+    })
 }
 
 /// Sets the status of `project` on its entity (`memory.entity`, under `EntityId(project.0)`),

@@ -1444,3 +1444,67 @@ mod status_law_properties {
         }
     }
 }
+
+#[test]
+fn unreadable_face_field_hands_none_and_unreadable_entity_row_refuses_writes() {
+    let v = Vault::new();
+    let mut m = Machine::new("root");
+    let p = rooted(&v, &mut [&mut m]);
+    let id = EntityId(p.0);
+    let (row, body) = core_rows::memory::read_entity(&m.view(), &id).unwrap();
+    let malformed = body.with(FIELD_FACE, "file:bad:1");
+    m.apply(Batch::new().put(core_rows::memory::entity_draft(id, row.place, &malformed)));
+    let seen = read_project_with_face(&m.view(), p, &|_| panic!("not a face")).unwrap();
+    assert_eq!(seen.face, None);
+    assert_eq!(seen.name, Some(malformed.label));
+
+    let key = RowKey::by_id(TABLE_ENTITY, p.0);
+    m.apply(Batch::new().put(Draft::new(key, KIND_PROJECT, row.place, vec![0xff])));
+    let view = m.view();
+    let who = person("ann");
+    let handed = v.handed();
+    let at = Moment(20);
+    let symbol = set_symbol(&view, p, None, who, &handed, at, || Ok(64));
+    let face = set_face(&view, p, None, who, &handed, at, |_, _| unreachable!());
+    assert_eq!(symbol.unwrap_err().word, words::ROW_UNREADABLE);
+    assert_eq!(face.unwrap_err().word, words::ROW_UNREADABLE);
+}
+
+proptest::proptest! {
+    #![proptest_config(proptest::test_runner::Config::with_cases(32))]
+
+    // Even for an unsuitable value, a caller without rename authority learns nothing about
+    // the file or the bound. Include a board seat inherited through the parent and an agent.
+    #[test]
+    fn the_rename_decision_precedes_both_value_checks(
+        actor in proptest::sample::select(vec!["ann", "lou", "bob", "mia", "nia", "cat", "out"]),
+        n in 1u64..,
+        symbol in ".{1,16}",
+    ) {
+        use proptest::prop_assert_eq;
+        let v = Vault::new();
+        let mut m = Machine::new("p");
+        let root = rooted(&v, &mut [&mut m]);
+        let above = plan("hill", &[root], Some("cat"), &["bob"], &[]);
+        let parent = start(&v, &mut [&mut m], above);
+        let card = plan("tree", &[parent], Some("lou"), &["nia"], &["mia"]);
+        let p = start(&v, &mut [&mut m], card);
+        let view = m.view();
+        let by = person(actor);
+        let at = Moment(20);
+        let handed = v.handed();
+        let decision = rename(&view, p, "grove", by, &handed, at).err();
+        let picture = Face::File { file: id("tile"), version: n };
+        let face = set_face(&view, p, Some(picture), by, &handed, at, |_, _| {
+            assert!(decision.is_none(), "no probe before admission");
+            Ok(Batch::new())
+        });
+        let text = set_symbol(&view, p, Some(symbol), by, &handed, at, || {
+            assert!(decision.is_none(), "no setting read before admission");
+            Ok(0)
+        });
+        let refused = decision.map(|r| r.word);
+        prop_assert_eq!(face.err().map(|r| r.word), refused.clone());
+        prop_assert_eq!(text.unwrap_err().word, refused.unwrap_or(words::SYMBOL_TOO_LONG));
+    }
+}

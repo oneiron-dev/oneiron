@@ -585,6 +585,7 @@ fn machine_part() -> NotionPart {
 fn project_part() -> NotionPart {
     let mut p = empty("project");
     p.part.kinds = core_project::kinds();
+    p.part.keys = core_project::setting_keys();
     p.part.effects = vec![effect(effects::PROJECT)];
     p.part.words.error_words = core_project::words();
     p.part.words.purposes = purpose_names(&core_project::purposes());

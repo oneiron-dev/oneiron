@@ -380,6 +380,7 @@ pub(crate) mod testing {
         );
         // Machine's keys: a machine's level is set through `setting.set` too.
         d.keys.extend(core_machine::settings::setting_keys());
+        d.keys.extend(core_project::setting_keys());
         d.keys.push(
             KeyDecl::new(
                 KEY_LOCAL,
