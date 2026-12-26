@@ -273,7 +273,7 @@ impl Unit {
             // The calls that the units after it print are run as the guide says.
             "notice" | "guide" => 1,
             "plan" if shared => 1,
-            "answer" => 2,
+            "answer" | "thread" => 2,
             "outside" => 3,
             "handover" => 4,
             "plan" => 5,
@@ -742,7 +742,7 @@ impl Frame {
                 &named,
                 asked,
             );
-            let args = post_args(room, &head, &Value::Null, &text, "Incomplete");
+            let args = hook.new_post_args(room, &head, &text, "Incomplete");
             let mut params = vec![hook.params(POST, &args, Some(post_told))];
             let reads: Vec<_> = late
                 .into_iter()
@@ -775,20 +775,29 @@ impl Frame {
                 output = self.render(&self.prefix(&unread), mode, shared);
             }
             let again = owner_words::raced(&text, self.owner.read_to);
-            let (posted, tries) = hook.post_after_head(room, first, |h| {
-                post_args(room, h, &Value::Null, &again, "Incomplete")
+            let (posted, tries) = hook.post_after_head_on(room, hook.retry_line(), first, |h| {
+                hook.new_post_args(room, h, &again, "Incomplete")
             });
             match posted {
                 Ok(p) => turn = p["output"]["turn"].as_str().map(str::to_owned),
+                Err(e) if hook.placing.is_explicit() => return hook.start_failed(&e),
                 Err(e) => eprintln!(
                     "oneiron hook: the turn is not opened in the room: {e} (told {tries} times)"
                 ),
             }
             if let (Some(folder), Some(mark), Some(turn)) = (&hook.folder, mark, turn.as_deref()) {
-                resumed::bind_open_mark(folder, mark, hook.place.as_deref(), room, turn, asked);
+                resumed::bind_open_mark_in(
+                    folder,
+                    mark,
+                    hook.place.as_deref(),
+                    room,
+                    hook.placing.thread(),
+                    turn,
+                    asked,
+                );
             }
         } else if room.is_none() {
-            resumed::finish_opening(hook, session, mark, room, asked, &None, 0, None);
+            let _ = resumed::finish_opening(hook, session, mark, room, asked, &None, 0, None);
         }
         if !output.map.is_empty()
             && let Some(folder) = &hook.folder

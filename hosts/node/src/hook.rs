@@ -287,6 +287,10 @@ use std::time::{Duration, Instant};
 /// The variables a harness may set in place of the flags.
 pub const PLACE_VAR: &str = "ONEIRON_PLACE";
 pub const ROOM_VAR: &str = "ONEIRON_ROOM";
+/// The variables a harness may set in place of `--thread`, `--answers`, and `--addressed`.
+pub const THREAD_VAR: &str = "ONEIRON_THREAD";
+pub const ANSWERS_VAR: &str = "ONEIRON_ANSWERS";
+pub const ADDRESSED_VAR: &str = "ONEIRON_ADDRESSED";
 /// The words a start looks up in place of those of its prompt, when no `--query` gives them.
 pub const FOCUS_VAR: &str = "ONEIRON_FOCUS";
 pub const AS_VAR: &str = "ONEIRON_AS";
@@ -1186,6 +1190,104 @@ const SMALL_WORDS: &[&str] = &[
     "could", "also", "only", "here", "these", "those", "please",
 ];
 
+/// One person a hook turn addresses: a full person id or a typed handle.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum AddressedRef {
+    Person(String),
+    Handle(String),
+}
+
+impl AddressedRef {
+    fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        if trimmed.starts_with('{')
+            && let Ok(val) = serde_json::from_str::<Value>(trimmed)
+        {
+            if let Some(id) = val.get("Person").and_then(Value::as_str)
+                && !id.trim().is_empty()
+            {
+                return Some(Self::Person(id.trim().to_string()));
+            }
+            if let Some(handle) = val.get("Handle").and_then(Value::as_str)
+                && !handle.trim().is_empty()
+            {
+                return Some(Self::Handle(handle.trim().to_string()));
+            }
+        }
+        let token = trimmed.trim_matches('"').trim();
+        if token.is_empty() {
+            return None;
+        }
+        if serde_json::from_value::<core_base::fingerprint::Id>(json!(token)).is_ok() {
+            Some(Self::Person(token.to_string()))
+        } else {
+            Some(Self::Handle(token.to_string()))
+        }
+    }
+
+    fn parse_env(raw: &str) -> Vec<Self> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Vec::new();
+        }
+        if trimmed.starts_with('[')
+            && let Ok(items) = serde_json::from_str::<Vec<Value>>(trimmed)
+        {
+            return items
+                .into_iter()
+                .filter_map(|item| match item {
+                    Value::String(s) => Self::parse(&s),
+                    Value::Object(_) => Self::parse(&item.to_string()),
+                    _ => None,
+                })
+                .collect();
+        }
+        trimmed.split(',').filter_map(Self::parse).collect()
+    }
+
+    fn to_json(&self) -> Value {
+        match self {
+            Self::Person(id) => json!({ "Person": id }),
+            Self::Handle(handle) => json!({ "Handle": handle }),
+        }
+    }
+}
+
+/// The explicit turn placing told to a hook start or end: thread anchor, answered message, and
+/// addressed people. When empty, the hook places its turn on the trunk exactly as before.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct HookPlacing {
+    thread: Option<String>,
+    answers: Option<String>,
+    addressed: Vec<AddressedRef>,
+}
+
+impl HookPlacing {
+    fn is_explicit(&self) -> bool {
+        self.thread.is_some() || self.answers.is_some() || !self.addressed.is_empty()
+    }
+
+    fn thread(&self) -> Option<&str> {
+        self.thread.as_deref()
+    }
+
+    fn answers(&self) -> Option<&str> {
+        self.answers.as_deref()
+    }
+
+    fn addressed(&self) -> &[AddressedRef] {
+        &self.addressed
+    }
+}
+
+fn trim_id_opt(raw: Option<String>) -> Option<String> {
+    raw.map(|s| s.trim().trim_matches('"').to_string())
+        .filter(|s| !s.is_empty())
+}
+
 struct Hook {
     started: Instant,
     count_set: bool,
@@ -1199,6 +1301,7 @@ struct Hook {
     folder: Option<PathBuf>,
     place: Option<String>,
     room: Option<String>,
+    placing: HookPlacing,
     /// The place where the lane's rows stand: a start shows the tasks given to the person there.
     table: Option<String>,
     /// What a start shows of the earlier work on each task given to the person ([`HANDOFF_VAR`]).
@@ -1216,6 +1319,9 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         std::env::var(ROOM_VAR).ok(),
         None::<usize>,
     );
+    let mut thread = std::env::var(THREAD_VAR).ok();
+    let mut answers = std::env::var(ANSWERS_VAR).ok();
+    let mut addressed_flags: Vec<String> = Vec::new();
     let mut session = None;
     let (mut compact, mut goes_on, mut host_ended) = (false, false, false);
     let mut table = std::env::var(TABLE_VAR).ok();
@@ -1239,6 +1345,13 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
             ["--cause", "compact"] if event == "start" => compact = true,
             ["--place", at] => place = Some(at.to_string()),
             ["--room", id] => room = Some(id.to_string()),
+            ["--thread", id] if matches!(event, "start" | "end") => thread = Some(id.to_string()),
+            ["--answers", id] if matches!(event, "start" | "end") => {
+                answers = Some(id.to_string());
+            }
+            ["--addressed", who] if matches!(event, "start" | "end") => {
+                addressed_flags.push(who.to_string());
+            }
             ["--session", id] => session = Some(id.to_string()),
             ["--table", at] => table = Some(at.to_string()),
             ["--count", n] => match n.parse() {
@@ -1274,9 +1387,23 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
     {
         return said("the table's place is no JSON (it is what `id` prints)");
     }
-    let room = room
-        .map(|r| r.trim().trim_matches('"').to_string())
-        .filter(|r| !r.is_empty());
+    let room = trim_id_opt(room);
+    let addressed = if !addressed_flags.is_empty() {
+        addressed_flags
+            .iter()
+            .filter_map(|s| AddressedRef::parse(s))
+            .collect()
+    } else {
+        std::env::var(ADDRESSED_VAR)
+            .ok()
+            .map(|raw| AddressedRef::parse_env(&raw))
+            .unwrap_or_default()
+    };
+    let placing = HookPlacing {
+        thread: trim_id_opt(thread),
+        answers: trim_id_opt(answers),
+        addressed,
+    };
     if let Some(p) = &place
         && serde_json::from_str::<&serde_json::value::RawValue>(p).is_err()
     {
@@ -1304,6 +1431,7 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
         folder,
         place,
         room,
+        placing,
         table,
         handoff: Handoff::named(std::env::var(HANDOFF_VAR).ok().as_deref()).unwrap_or_default(),
     };
@@ -1376,10 +1504,11 @@ pub fn main(as_folder: Option<&str>, event: &str, rest: &[&str]) -> ExitCode {
 fn usage() -> ExitCode {
     eprintln!(
         "usage: [--as <folder>] hook start [--query <words>] [--cause compact] [--place <json>] \
-         [--room <id>] [--count <n>] [--session <id>] [--goes-on] [--table <json>] | \
+         [--room <id>] [--thread <id>] [--answers <id>] [--addressed <person>] [--count <n>] \
+         [--session <id>] [--goes-on] [--table <json>] | \
          [--as <folder>] hook compact [--session <id>] | \
-         [--as <folder>] hook end [--place <json>] [--room <id>] [--session <id>] \
-         [--host-ended] < turn"
+         [--as <folder>] hook end [--place <json>] [--room <id>] [--thread <id>] \
+         [--answers <id>] [--addressed <person>] [--session <id>] [--host-ended] < turn"
     );
     ExitCode::from(1)
 }
@@ -1787,6 +1916,7 @@ fn start_given_for(
     let room = room
         .map(|r| r.trim().trim_matches('"'))
         .filter(|r| !r.is_empty());
+    let env_thread = trim_id_opt(std::env::var(THREAD_VAR).ok());
     if let Some(own) = session
         && std::fs::read_to_string(open_file(folder, own))
             .is_ok_and(|text| text.lines().next().map(str::trim) == Some(own))
@@ -1823,14 +1953,18 @@ fn start_given_for(
             // the mark's processes: the hook start, its parent, its grandparent
             let hook: Vec<&str> = lines.collect();
             let other_room = room.is_some_and(|r| mark_room(&text).is_some_and(|mr| mr != r));
+            let other_thread = env_thread.as_deref() != resumed::mark_thread(&text);
             let free = !kept_by_live(&text);
             // the room joins a turn no other door of the seat holds now: a server that took it and still runs is another
             // session's (a second harness of the seat in its room gets its own start, as the m3-killed-* checks hold)
-            let joined = by_room && room.is_some_and(|room| open_in_room(&text, room)) && free;
+            let joined = by_room
+                && room.is_some_and(|room| open_in_room(&text, room))
+                && !other_thread
+                && free;
             // the SSH form shares no process: a server told no name takes only a mark not held by another live server
             // and not open in another room
-            let far_match = far && !other_room && free;
-            let kin = !other_room && free && same_harness(&mine, &hook);
+            let far_match = far && !other_room && !other_thread && free;
+            let kin = !other_room && !other_thread && free && same_harness(&mine, &hook);
             (far_match || joined || kin).then(|| (kin, at, theirs.to_string()))
         })
         .max_by_key(|(kin, at, _)| (*kin, *at))
@@ -2574,7 +2708,8 @@ fn close_killed_starts(
                 "asked: the start at the door\ndone and said: {ENDED_WITHOUT_END_MARK}the door's MCP server of session {theirs} ended without an end (killed, cut, or its machine lost): {why}. {when} Found at {found_at} by {by}, which closed this turn then; when the server ended is not known, and this end is kept at the finding.\n"
             )
         };
-        match end_session(folder, theirs, place, room, &said) {
+        let killed_thread = resumed::mark_thread(&text);
+        match end_session(folder, theirs, place, room, killed_thread, &said) {
             Ok(turn) => {
                 let _ = std::fs::remove_file(&taken);
                 closed.push(format!(
@@ -2607,7 +2742,7 @@ fn close_killed_starts(
         ));
     }
     // Include the closing notice in the frame's byte limit and stdout digest.
-    if resumed::find_adoptable_door(folder, session, room).is_some() {
+    if resumed::find_adoptable_door_in(folder, session, room, hook.placing.thread()).is_some() {
         return Some(line);
     }
     hook.notice.replace(Some(line));
@@ -2687,6 +2822,7 @@ fn end_session(
     session: &str,
     place: Option<&str>,
     room: Option<&str>,
+    thread: Option<&str>,
     said: &str,
 ) -> Result<Option<String>, String> {
     use std::io::Write;
@@ -2696,12 +2832,18 @@ fn end_session(
     end.arg("--as")
         .arg(folder)
         .args(["hook", "end", "--session", session, HOST_ENDED])
-        .env_remove(SESSION_VAR);
+        .env_remove(SESSION_VAR)
+        .env_remove(THREAD_VAR)
+        .env_remove(ANSWERS_VAR)
+        .env_remove(ADDRESSED_VAR);
     if let Some(place) = place {
         end.args(["--place", place]);
     }
     if let Some(room) = room {
         end.args(["--room", room]);
+    }
+    if let Some(thread) = thread {
+        end.args(["--thread", thread]);
     }
     let mut child = end
         .stdin(Stdio::piped())
@@ -3601,17 +3743,57 @@ fn turn_args(room: &str, turn: &Value) -> String {
 }
 
 const READ_TURN: &str = "talk.read.turn";
+const READ_THREAD: &str = "talk.read.thread";
 
-/// The arguments of `talk.turn.post`: a turn after `head`, or further messages of the person's own open turn.
-fn post_args(room: &str, head: &Value, continues: &Value, text: &str, end: &str) -> String {
-    parts_args(room, head, continues, &[text], end, false)
+/// Where one `talk.turn.post` places its turn: on the trunk, inside a named thread (where a trunk
+/// fallback or null thread is unrepresentable), or continuing an open turn in place.
+#[derive(Clone, Copy, Debug)]
+enum PostPlace<'a> {
+    NewOnTrunk {
+        head: &'a Value,
+        answers: Option<&'a str>,
+        addressed: &'a [AddressedRef],
+    },
+    NewInThread {
+        thread: &'a str,
+        after: &'a str,
+        answers: Option<&'a str>,
+        addressed: &'a [AddressedRef],
+    },
+    ContinueTurn {
+        continues: &'a Value,
+        thread: Option<&'a str>,
+        head: &'a Value,
+        answers: Option<&'a str>,
+        addressed: &'a [AddressedRef],
+    },
 }
 
-/// The same of a post in several texts; `host_ended`: the words it ends its turn with are the host's own.
-fn parts_args(
+/// Which line a retried post re-reads when contended: the room's trunk head, or one thread's tip.
+/// A thread retry never reads the trunk head and never retries `talk.shape_refused`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RetryLine<'a> {
+    Trunk,
+    Thread(&'a str),
+}
+
+impl RetryLine<'_> {
+    fn retries_word(self, word: &str) -> bool {
+        match self {
+            Self::Trunk => RACED.contains(&word),
+            Self::Thread(_) => word == "gate.stale",
+        }
+    }
+
+    fn raced(self, answer: &Value) -> bool {
+        end_notice::refusal_word(answer).is_some_and(|word| self.retries_word(word))
+    }
+}
+
+/// The arguments of `talk.turn.post` built from a typed [`PostPlace`].
+fn placed_parts_args(
     room: &str,
-    head: &Value,
-    continues: &Value,
+    place: PostPlace<'_>,
     texts: &[impl AsRef<str>],
     end: &str,
     host_ended: bool,
@@ -3620,9 +3802,36 @@ fn parts_args(
         .iter()
         .map(|s| json!({"text": s.as_ref(), "quote": null}))
         .collect();
+    let (thread, head, continues, answers, addressed) = match place {
+        PostPlace::NewOnTrunk {
+            head,
+            answers,
+            addressed,
+        } => (Value::Null, head.clone(), Value::Null, answers, addressed),
+        PostPlace::NewInThread {
+            thread,
+            after,
+            answers,
+            addressed,
+        } => (json!(thread), json!(after), Value::Null, answers, addressed),
+        PostPlace::ContinueTurn {
+            continues,
+            thread,
+            head,
+            answers,
+            addressed,
+        } => (
+            thread.map_or(Value::Null, |t| json!(t)),
+            head.clone(),
+            continues.clone(),
+            answers,
+            addressed,
+        ),
+    };
+    let addressed: Vec<Value> = addressed.iter().map(AddressedRef::to_json).collect();
     let mut post = json!({
         "placing": {
-            "room": room, "thread": null, "head": head, "answers": null, "addressed": [],
+            "room": room, "thread": thread, "head": head, "answers": answers, "addressed": addressed,
             "once_for": null, "continues": continues, "regenerates": null, "started_session": null
         },
         "parts": parts,
@@ -3634,6 +3843,110 @@ fn parts_args(
     post.to_string()
 }
 
+/// The arguments of `talk.read.thread`: one page of replies in `thread`, oldest first.
+fn thread_args(room: &str, thread: &str, after: &Value, rows: Option<usize>) -> String {
+    json!({
+        "room": room,
+        "thread": thread,
+        "after": after,
+        "rows": rows,
+    })
+    .to_string()
+}
+
+/// The turn a new reply in `thread` follows: the thread's last reply, or `thread` itself when none
+/// stands yet.
+fn thread_tip(thread: &str, replies: &[Value]) -> String {
+    replies
+        .last()
+        .and_then(|t| t["turn"].as_str())
+        .filter(|id| !id.is_empty())
+        .unwrap_or(thread)
+        .to_string()
+}
+
+fn turn_has_message(turn: &Value, message: &str) -> bool {
+    turn["messages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .any(|m| m["message"].as_str() == Some(message))
+}
+
+/// Verifies that an answered message belongs to the named thread (its trunk anchor or one of its
+/// replies) whenever the anchor itself is a readable trunk turn. When the anchor is missing,
+/// unreadable, or itself a reply turn, lets `talk.turn.post` give the room's own word.
+fn verify_answers_in_thread(
+    anchor: Option<&Value>,
+    replies: &[Value],
+    answers: &str,
+) -> Result<(), String> {
+    let Some(anchor) = anchor.filter(|t| t["row"]["thread"].is_null()) else {
+        return Ok(());
+    };
+    if turn_has_message(anchor, answers)
+        || replies.iter().any(|turn| turn_has_message(turn, answers))
+    {
+        return Ok(());
+    }
+    Err(format!(
+        "{POST}: refused (talk.link_refused): answers names no message in this thread"
+    ))
+}
+
+/// Context lines a start in `thread` shows so the post it answers and recent replies stay visible.
+fn thread_context_block(
+    room: &str,
+    thread: &str,
+    anchor: &Value,
+    replies: &[Value],
+    answers: Option<&str>,
+) -> Option<(Vec<String>, Vec<String>, String)> {
+    if !anchor["row"]["thread"].is_null() {
+        return None;
+    }
+    let anchor_text = one_line(&whole_text(anchor), 400);
+    let anchor_author = view::person(text_of(&anchor["row"]["author"]));
+    let root_answered = answers.is_some_and(|m| turn_has_message(anchor, m));
+    let mark = if root_answered { " [answered]" } else { "" };
+    let mut lines = vec![view::line(format!(
+        "- thread {} ({} replies; root by {anchor_author}{mark}): {anchor_text}",
+        view::thing(thread),
+        replies.len()
+    ))];
+    let mut refs = vec![format!("turn {thread}")];
+    let keep = 8usize;
+    let tail_from = replies.len().saturating_sub(keep);
+    let mut shown_indices: Vec<usize> = Vec::new();
+    if let Some(ans) = answers
+        && let Some(idx) = replies.iter().position(|r| turn_has_message(r, ans))
+        && idx < tail_from
+    {
+        shown_indices.push(idx);
+    }
+    shown_indices.extend(tail_from..replies.len());
+    for idx in shown_indices {
+        let reply = &replies[idx];
+        let id = text_of(&reply["turn"]);
+        let author = view::person(text_of(&reply["row"]["author"]));
+        let answered = answers.is_some_and(|m| turn_has_message(reply, m));
+        let tag = if answered { " [answered]" } else { "" };
+        lines.push(view::line(format!(
+            "  - reply {} by {author}{tag}: {}",
+            view::thing(&*id),
+            one_line(&whole_text(reply), 300)
+        )));
+        if !id.is_empty() {
+            refs.push(format!("turn {id}"));
+        }
+    }
+    let call = format!(
+        "{READ_THREAD} {}",
+        thread_args(room, thread, &Value::Null, Some(READ_ROOM_ROWS))
+    );
+    Some((lines, refs, call))
+}
+
 const POST: &str = "talk.turn.post";
 
 /// The words of a post refused for the turn it follows when another session's turn landed in the room between the
@@ -3643,9 +3956,9 @@ const RACED: [&str; 2] = ["talk.shape_refused", "gate.stale"];
 /// How many times a post refused so is told again, the room's head read anew before each.
 const POST_AGAIN: usize = 5;
 
-/// Whether a post's raw answer is a refusal of [`RACED`].
+#[cfg(test)]
 fn raced(answer: &Value) -> bool {
-    end_notice::refusal_word(answer).is_some_and(|word| RACED.contains(&word))
+    RetryLine::Trunk.raced(answer)
 }
 
 /// The pause before the `n`th post again (from 1): a few tens of milliseconds, apart for each process, never 200.
@@ -4367,37 +4680,166 @@ impl Hook {
         Ok(page.pointer("/output/head").cloned().unwrap_or(Value::Null))
     }
 
-    /// A new turn's post in the room, `first` its answer as the door gave it (told after the head `args_after` was
-    /// made with). When it was refused because another session's turn landed in the room since the head was read
-    /// ([`RACED`]), the head is read again and the post told once more after it, at most [`POST_AGAIN`] times, a
-    /// short pause before each. The post's result, and the number of times it was told.
-    fn post_after_head(
+    fn retry_line(&self) -> RetryLine<'_> {
+        match self.placing.thread() {
+            Some(thread) => RetryLine::Thread(thread),
+            None => RetryLine::Trunk,
+        }
+    }
+
+    fn new_post_args(&self, room: &str, head: &Value, text: &str, end: &str) -> String {
+        self.new_post_args_in(room, self.placing.thread(), head, &[text], end, false)
+    }
+
+    fn new_post_args_in(
         &self,
         room: &str,
+        target_thread: Option<&str>,
+        head: &Value,
+        texts: &[impl AsRef<str>],
+        end: &str,
+        host_ended: bool,
+    ) -> String {
+        let place = match target_thread {
+            Some(thread) => {
+                let after = head.as_str().filter(|s| !s.is_empty()).unwrap_or(thread);
+                PostPlace::NewInThread {
+                    thread,
+                    after,
+                    answers: self.placing.answers(),
+                    addressed: self.placing.addressed(),
+                }
+            }
+            None => PostPlace::NewOnTrunk {
+                head,
+                answers: self.placing.answers(),
+                addressed: self.placing.addressed(),
+            },
+        };
+        placed_parts_args(room, place, texts, end, host_ended)
+    }
+
+    /// Finishes paginating `talk.read.thread` starting from an already-read first page.
+    fn read_thread_rest(
+        &self,
+        room: &str,
+        thread: &str,
+        mut turns: Vec<Value>,
+        mut after: Value,
+        mut person: Value,
+    ) -> Result<(Vec<Value>, Value), String> {
+        while !after.is_null() {
+            let page = self.call(
+                READ_THREAD,
+                &thread_args(room, thread, &after, Some(READ_ROOM_ROWS)),
+            )?;
+            if person.is_null() {
+                person = page
+                    .pointer("/receipt/actor/id")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+            }
+            let out = page.get("output").cloned().unwrap_or(Value::Null);
+            turns.extend(out["turns"].as_array().cloned().unwrap_or_default());
+            match &out["next_after"] {
+                Value::Null => break,
+                next if *next == after => {
+                    return Err(format!(
+                        "{READ_THREAD} gave the page after {after} again, after {} turns",
+                        turns.len()
+                    ));
+                }
+                next => after = next.clone(),
+            }
+        }
+        Ok((turns, person))
+    }
+
+    /// Reads all replies in `thread` oldest-first, along with the caller's actor id.
+    fn read_thread_all(&self, room: &str, thread: &str) -> Result<(Vec<Value>, Value), String> {
+        let page = self.call(
+            READ_THREAD,
+            &thread_args(room, thread, &Value::Null, Some(READ_ROOM_ROWS)),
+        )?;
+        let person = page
+            .pointer("/receipt/actor/id")
+            .cloned()
+            .unwrap_or(Value::Null);
+        let out = page.get("output").cloned().unwrap_or(Value::Null);
+        let turns = out["turns"].as_array().cloned().unwrap_or_default();
+        self.read_thread_rest(room, thread, turns, out["next_after"].clone(), person)
+    }
+
+    /// The thread's newest turn as it stands now (or `thread` itself when empty).
+    fn thread_head_now(&self, room: &str, thread: &str) -> Result<Value, String> {
+        let (replies, _) = self.read_thread_all(room, thread)?;
+        Ok(json!(thread_tip(thread, &replies)))
+    }
+
+    /// The replies of `thread`, NEWEST first for `EndMatcher`, along with the thread's tip (never
+    /// the room's trunk head) and the caller's actor id.
+    pub(super) fn thread_turns(
+        &self,
+        room: &str,
+        thread: &str,
+    ) -> Result<(Vec<Value>, Value, Value), String> {
+        let (mut replies, person) = self.read_thread_all(room, thread)?;
+        let tip = json!(thread_tip(thread, &replies));
+        replies.reverse();
+        Ok((replies, tip, person))
+    }
+
+    /// Verifies that `answers` belongs to `thread` (a reply or its trunk anchor) when the anchor
+    /// is a readable trunk turn.
+    pub(super) fn check_answers_in_thread(
+        &self,
+        room: &str,
+        thread: &str,
+        answers: &str,
+        replies: &[Value],
+    ) -> Result<(), &'static str> {
+        if replies.iter().any(|turn| turn_has_message(turn, answers)) {
+            return Ok(());
+        }
+        let anchor = self
+            .call(READ_TURN, &turn_args(room, &json!(thread)))
+            .ok()
+            .and_then(|mut ans| ans.pointer_mut("/output/turn").map(Value::take))
+            .filter(|t| !t.is_null());
+        verify_answers_in_thread(anchor.as_ref(), replies, answers).map_err(|_| "talk.link_refused")
+    }
+
+    /// A new turn's post in the room or thread, retrying only along `line`.
+    fn post_after_head_on(
+        &self,
+        room: &str,
+        line: RetryLine<'_>,
         first: Result<Value, String>,
         args_after: impl Fn(&Value) -> String,
     ) -> (Result<Value, String>, usize) {
-        let (answer, tries) = self.post_after_head_raw(room, first, args_after);
+        let (answer, tries) = self.post_after_head_raw_on(room, line, first, args_after);
         let posted = posted_done(answer.and_then(|answer| result_of(POST, &answer)));
         (posted, tries)
     }
 
-    /// [`Self::post_after_head`] with the last answer as the door gave it (`result` or `error`):
-    /// an end tells a refusal from an answer that never came.
-    fn post_after_head_raw(
+    /// [`Self::post_after_head_on`] with the last answer as the door gave it (`result` or `error`).
+    fn post_after_head_raw_on(
         &self,
         room: &str,
+        line: RetryLine<'_>,
         first: Result<Value, String>,
         args_after: impl Fn(&Value) -> String,
     ) -> (Result<Value, String>, usize) {
         let mut answer = first;
         let mut tries = 1;
-        while tries <= POST_AGAIN && answer.as_ref().is_ok_and(raced) {
+        while tries <= POST_AGAIN && answer.as_ref().is_ok_and(|a| line.raced(a)) {
             pause_before(tries);
             tries += 1;
-            answer = self
-                .head_now(room)
-                .and_then(|head| self.call_raw(POST, &args_after(&head)));
+            let next_head = match line {
+                RetryLine::Trunk => self.head_now(room),
+                RetryLine::Thread(thread) => self.thread_head_now(room, thread),
+            };
+            answer = next_head.and_then(|head| self.call_raw(POST, &args_after(&head)));
         }
         (answer, tries)
     }
@@ -4831,33 +5273,80 @@ impl Hook {
         (whole, to_read)
     }
 
-    /// One post in the room: a turn after `head`, or further messages of the person's own open turn `continues`.
-    /// Told once, its answer read as an end reads it ([`EndPost`]): a refusal apart from an answer
-    /// that never came.
-    fn post(
+    /// Continues an open turn in place with the hook's explicit placing (`answers`/`addressed`)
+    /// and thread preserved.
+    #[allow(clippy::too_many_arguments)]
+    fn post_continue(
         &self,
         room: &str,
+        target_thread: Option<&str>,
         head: &Value,
         continues: &Value,
         texts: &[String],
         end: &str,
         host_ended: bool,
     ) -> EndPost {
-        let args = parts_args(room, head, continues, texts, end, host_ended);
+        let continue_head = if target_thread.is_some() {
+            continues
+        } else {
+            head
+        };
+        let place = PostPlace::ContinueTurn {
+            continues,
+            thread: target_thread,
+            head: continue_head,
+            answers: self.placing.answers(),
+            addressed: self.placing.addressed(),
+        };
+        let args = placed_parts_args(room, place, texts, end, host_ended);
+        EndPost::from_raw(self.call_raw(POST, &args))
+    }
+
+    /// Posts the fixed unkept notice onto an open turn (host-ended, no user answers/addressed).
+    fn post_continue_notice(
+        &self,
+        room: &str,
+        target_thread: Option<&str>,
+        head: &Value,
+        continues: &Value,
+        texts: &[String],
+    ) -> EndPost {
+        let continue_head = if target_thread.is_some() {
+            continues
+        } else {
+            head
+        };
+        let place = PostPlace::ContinueTurn {
+            continues,
+            thread: target_thread,
+            head: continue_head,
+            answers: None,
+            addressed: &[],
+        };
+        let args = placed_parts_args(room, place, texts, "Incomplete", true);
         EndPost::from_raw(self.call_raw(POST, &args))
     }
 
     /// The post that closes a turn its session's next ask cut: whatever it says is the host's own.
+    #[allow(clippy::too_many_arguments)]
     fn post_at(
         &self,
         place: Option<&str>,
         room: &str,
+        thread: Option<&str>,
         head: &Value,
         continues: &Value,
         texts: &[String],
         end: &str,
     ) -> Result<Value, String> {
-        let args = parts_args(room, head, continues, texts, end, true);
+        let post_place = PostPlace::ContinueTurn {
+            continues,
+            thread,
+            head,
+            answers: None,
+            addressed: &[],
+        };
+        let args = placed_parts_args(room, post_place, texts, end, true);
         posted_done(self.call_at(place, POST, &args))
     }
 
@@ -5252,7 +5741,10 @@ impl Hook {
             return self.start_failed("the focus contains private material: nothing is looked up");
         }
         let words: Vec<String> = words_of(&sought).into_iter().take(WORDS).collect();
-        if !words.is_empty() && self.place.is_none() {
+        if self.placing.is_explicit() && self.room.is_none() {
+            return self.start_failed(&format!("no room: give --room <id> or set {ROOM_VAR}"));
+        }
+        if (!words.is_empty() || self.placing.is_explicit()) && self.place.is_none() {
             return self.start_failed(&format!(
                 "no place: give --place <json> or set {PLACE_VAR} (it is what `id` prints)"
             ));
@@ -5267,7 +5759,9 @@ impl Hook {
         // `SessionStart` gives a session and no prompt, and its turn is opened all the same (an end of that session
         // finds it). A start with neither opens no turn, for no end could tell that turn as its own.
         let read_room = self.room.as_deref();
-        let room = read_room.filter(|_| !words_of(asked).is_empty() || session.is_some());
+        let room = read_room.filter(|_| {
+            !words_of(asked).is_empty() || session.is_some() || self.placing.is_explicit()
+        });
         // Each call under a label of its own (the newest of two kinds are two lists), its verb and its arguments.
         let list_of = |kind: &str| {
             format!(
@@ -5307,6 +5801,18 @@ impl Hook {
                 newest_headers_args(read_room, ROOM_TURNS)
             };
             calls.push(("talk.read.room", "talk.read.room", args));
+            if let Some(thread) = self.placing.thread() {
+                calls.push((
+                    "thread.anchor",
+                    READ_TURN,
+                    turn_args(read_room, &json!(thread)),
+                ));
+                calls.push((
+                    "thread.replies",
+                    READ_THREAD,
+                    thread_args(read_room, thread, &Value::Null, Some(READ_ROOM_ROWS)),
+                ));
+            }
         }
         let open_turns = elsewhere.iter();
         calls.extend(open_turns.map(|open| (&*open.label, READ_TURN, open.args())));
@@ -5486,6 +5992,40 @@ impl Hook {
         let room_page = room_read.map(|page| {
             page.map(|mut p| headed(p.get_mut("output").map(Value::take).unwrap_or_default()))
         });
+        let room_err = room_page.as_ref().and_then(|r| r.as_ref().err().cloned());
+        let anchor_turn: Option<Value> = answered
+            .remove("thread.anchor")
+            .and_then(Result::ok)
+            .and_then(|mut ans| ans.pointer_mut("/output/turn").map(Value::take))
+            .filter(|t| !t.is_null());
+        let thread_replies: Vec<Value> = match (
+            read_room,
+            self.placing.thread(),
+            answered.remove("thread.replies"),
+        ) {
+            (Some(read_room), Some(thread), Some(Ok(page))) => {
+                let actor = page
+                    .pointer("/receipt/actor/id")
+                    .cloned()
+                    .unwrap_or(Value::Null);
+                let out = page.get("output").cloned().unwrap_or(Value::Null);
+                let first_turns = out["turns"].as_array().cloned().unwrap_or_default();
+                let next_after = out["next_after"].clone();
+                if next_after.is_null() {
+                    first_turns
+                } else {
+                    self.read_thread_rest(read_room, thread, first_turns, next_after, actor)
+                        .map(|(turns, _)| turns)
+                        .unwrap_or_default()
+                }
+            }
+            _ => Vec::new(),
+        };
+        if let (Some(_), Some(answers)) = (self.placing.thread(), self.placing.answers())
+            && let Err(e) = verify_answers_in_thread(anchor_turn.as_ref(), &thread_replies, answers)
+        {
+            return self.start_failed(&e);
+        }
         if let Some(b) = &mut board {
             if let Some(line) = notice {
                 b.add(Unit::new("notice", "ended", &[line], String::new()));
@@ -5767,8 +6307,19 @@ impl Hook {
         if !carrying {
             handover = handover.map(|handover| handover.after(&seen));
         }
+        if self.placing.is_explicit()
+            && self.placing.thread().is_none()
+            && mark.is_some()
+            && head.is_none()
+            && let Some(err) = room_err
+        {
+            return self.start_failed(&err);
+        }
         // A start with no mark to bind goes on with its session's open turn: it opens none after the head.
-        let head = head.filter(|_| mark.is_some());
+        let head = match self.placing.thread() {
+            Some(thread) => mark.map(|_| json!(thread_tip(thread, &thread_replies))),
+            None => head.filter(|_| mark.is_some()),
+        };
         let read_to = owner.read_to;
         resumed::merge_reconciled(
             reconciled,
@@ -5807,6 +6358,32 @@ impl Hook {
                     .cloned()
                     .collect();
                 b.add(Unit::new("notice", "unkept", &unkept_lines, call).with_refs(ids));
+            }
+        }
+        let mut thread_lines_shown = Vec::new();
+        if let (Some(thread), Some(r), Some(anchor)) =
+            (self.placing.thread(), read_room, anchor_turn.as_ref())
+            && let Some((block, refs, call)) =
+                thread_context_block(r, thread, anchor, &thread_replies, self.placing.answers())
+        {
+            if let Some(b) = &mut board {
+                b.add(Unit::new("thread", thread, &block, call).with_refs(refs));
+            } else {
+                if let Some(first) = block.first() {
+                    let args_str = call
+                        .strip_prefix(&format!("{READ_THREAD} "))
+                        .unwrap_or(&call);
+                    parts.push(Part::of(
+                        first,
+                        block.len(),
+                        "the thread this turn stands in".into(),
+                        READ_THREAD,
+                        args_str,
+                        None,
+                    ));
+                }
+                recalled.extend(refs);
+                thread_lines_shown = block;
             }
         }
         let answer_lines_shown = answer_block_with_reports(&answers, read_room, &owed_reports);
@@ -5877,6 +6454,7 @@ impl Hook {
         let charter_block = charter.as_ref().map(|charter| (charter.id(), charter.at));
         let total = lines.len()
             + unkept_lines.len()
+            + thread_lines_shown.len()
             + usize::from(plan.is_some())
             + usize::from(charter.is_some())
             + answers.len()
@@ -5908,7 +6486,7 @@ impl Hook {
         let opens_last = maybe_first || owner.any();
         let post = opening
             .as_ref()
-            .map(|(room, head, text)| post_args(room, head, &Value::Null, text, "Incomplete"));
+            .map(|(room, head, text)| self.new_post_args(room, head, text, "Incomplete"));
         // THE OPENING NAMES WHAT WAS CARRIED: a start that may be its session's first reads what was carried in this
         // request, and opens its turn after it, in one request of its own.
         // NO QUERY IS NO NO-MATCH (row door-start-no-query-shows-old-turns): a first start carries the person's last
@@ -6572,6 +7150,7 @@ impl Hook {
         out.extend(outside_lines);
         // THE ANSWERS TO THE PERSON'S ASKS AND REQUESTS (row m3-lead-sees-answers-and-knows-requests): a block of its own,
         // before the recall; none, no line.
+        out.extend(thread_lines_shown);
         out.extend(answer_lines_shown);
         if !lines.is_empty() {
             let who = match &person {
@@ -6600,6 +7179,22 @@ impl Hook {
         }
         if let Some((_, _, text)) = &mut opening {
             *text = opening_text(&carried_named, owner_shown);
+        }
+        let settled_early = self.placing.is_explicit();
+        if settled_early
+            && let Err(e) = self.settle_opening(
+                session,
+                mark,
+                room,
+                asked,
+                &opening,
+                opens_last,
+                post_told,
+                read_to,
+                last_answers.remove(POST),
+            )
+        {
+            return self.start_failed(&e);
         }
         // A START A HARNESS CUTS (row m3-start-cut-by-a-harness-still-whole): a long one names its length and its parts.
         // EVERY PART HAS ITS READ (row m3-cut-start-every-part-has-a-read): a head shortened to stand inside what a
@@ -6638,14 +7233,39 @@ impl Hook {
         if let Err(e) = standing::emit(&shown_lines, noted) {
             return said(&format!("the start was not written: {e}"));
         }
-        // Another session of the key may have opened its turn in the room since the head was read (a builder and its
-        // helper start together): the post is told again after the head as it stands then.
-        // A start that may be its session's first opens its turn now, in one request of its own, its opening naming what
-        // was carried and shown; the key folder then notes the room, so a later start of the session posts as before.
-        // So does one that has any of the Owner's words.
-        let posted_now = match (&opening, opens_last) {
+        if !settled_early {
+            let _ = self.settle_opening(
+                session,
+                mark,
+                room,
+                asked,
+                &opening,
+                opens_last,
+                post_told,
+                read_to,
+                last_answers.remove(POST),
+            );
+        }
+        seen.keep(self.opened_turn(session, mark, room));
+        ExitCode::SUCCESS
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn settle_opening(
+        &self,
+        session: Option<&str>,
+        mark: Option<&str>,
+        room: Option<&str>,
+        asked: &str,
+        opening: &Option<(&str, Value, String)>,
+        opens_last: bool,
+        post_told: &Told,
+        read_to: u64,
+        from_last: Option<Result<Value, String>>,
+    ) -> Result<(), String> {
+        let posted_now = match (opening, opens_last) {
             (Some((room, head, text)), true) => {
-                let args = post_args(room, head, &Value::Null, text, "Incomplete");
+                let args = self.new_post_args(room, head, text, "Incomplete");
                 Some(
                     match door::ask_calls(&self.door, &[self.params(POST, &args, Some(post_told))])
                     {
@@ -6660,10 +7280,8 @@ impl Hook {
             }
             _ => None,
         };
-        let first = posted_now.or_else(|| last_answers.remove(POST));
-        resumed::finish_opening(self, session, mark, room, asked, &opening, read_to, first);
-        seen.keep(self.opened_turn(session, mark, room));
-        ExitCode::SUCCESS
+        let first = posted_now.or(from_last);
+        resumed::finish_opening(self, session, mark, room, asked, opening, read_to, first)
     }
 
     /// The turn a session's first start in `room` opened there, as its mark in the key folder names it once the room
@@ -8353,6 +8971,7 @@ mod tests {
             folder: None,
             place: Some("{}".to_string()),
             room: Some("r1".to_string()),
+            placing: HookPlacing::default(),
             table: None,
             handoff: Handoff::default(),
         };
@@ -8429,6 +9048,85 @@ mod tests {
             );
             let klive = harness_state_on(&kept_local_live, age, &here);
             proptest::prop_assert_eq!(klive, HarnessState::Lives);
+        }
+
+        /// Law (row the-hook-places-its-turn-in-a-thread): a turn placed in a thread never
+        /// produces a null thread or null head (cannot fall back to trunk), a thread retry line
+        /// never retries `talk.shape_refused` or any non-`gate.stale` refusal, and `thread_tip`
+        /// follows the thread's last reply or its anchor when empty.
+        #[test]
+        fn thread_post_place_never_falls_back_to_trunk_or_retries_shape_refusal(
+            room in "[a-f0-9]{8,16}",
+            thread in "[a-f0-9]{8,16}",
+            replies in proptest::collection::vec("[a-f0-9]{8,16}", 0..6),
+            answers in proptest::option::of("[a-f0-9]{8,16}"),
+            handles in proptest::collection::vec("[a-z0-9_-]{1,12}", 0..4),
+            host_ended in proptest::bool::ANY,
+            word in proptest::prop_oneof![
+                proptest::strategy::Just("talk.shape_refused".to_string()),
+                proptest::strategy::Just("talk.link_refused".to_string()),
+                proptest::strategy::Just("talk.not_in_room".to_string()),
+                proptest::strategy::Just("gate.stale".to_string()),
+                proptest::strategy::Just("grant.missing_power".to_string()),
+                r"[a-z]{3,8}\.[a-z_]{3,12}",
+            ],
+        ) {
+            let reply_vals: Vec<Value> = replies.iter().map(|id| json!({"turn": id})).collect();
+            let tip = thread_tip(&thread, &reply_vals);
+            if let Some(last) = replies.last() {
+                proptest::prop_assert_eq!(&tip, last);
+            } else {
+                proptest::prop_assert_eq!(&tip, &thread);
+            }
+
+            let addressed: Vec<AddressedRef> = handles
+                .into_iter()
+                .map(AddressedRef::Handle)
+                .collect();
+            let raw = placed_parts_args(
+                &room,
+                PostPlace::NewInThread {
+                    thread: &thread,
+                    after: &tip,
+                    answers: answers.as_deref(),
+                    addressed: &addressed,
+                },
+                &["hello"],
+                "Incomplete",
+                host_ended,
+            );
+            let parsed: Value = serde_json::from_str(&raw).unwrap();
+            proptest::prop_assert_eq!(parsed["placing"]["room"].as_str(), Some(room.as_str()));
+            proptest::prop_assert_eq!(parsed["placing"]["thread"].as_str(), Some(thread.as_str()));
+            proptest::prop_assert_eq!(parsed["placing"]["head"].as_str(), Some(tip.as_str()));
+            proptest::prop_assert!(parsed["placing"]["continues"].is_null());
+            proptest::prop_assert_eq!(parsed["placing"]["answers"].as_str(), answers.as_deref());
+            proptest::prop_assert_eq!(
+                parsed["placing"]["addressed"].as_array().map(Vec::len),
+                Some(addressed.len())
+            );
+
+            let trunk_raw = placed_parts_args(
+                &room,
+                PostPlace::NewOnTrunk {
+                    head: &Value::Null,
+                    answers: None,
+                    addressed: &[],
+                },
+                &["hello"],
+                "Incomplete",
+                false,
+            );
+            let trunk_parsed: Value = serde_json::from_str(&trunk_raw).unwrap();
+            proptest::prop_assert!(trunk_parsed["placing"]["thread"].is_null());
+            proptest::prop_assert!(trunk_parsed["placing"]["answers"].is_null());
+            proptest::prop_assert_eq!(&trunk_parsed["placing"]["addressed"], &json!([]));
+
+            let line = RetryLine::Thread(&thread);
+            proptest::prop_assert!(!line.retries_word("talk.shape_refused"));
+            proptest::prop_assert!(!line.retries_word("talk.link_refused"));
+            proptest::prop_assert!(!line.retries_word("talk.not_in_room"));
+            proptest::prop_assert_eq!(line.retries_word(&word), word == "gate.stale");
         }
     }
 

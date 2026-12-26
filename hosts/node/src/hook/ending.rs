@@ -242,18 +242,24 @@ impl Hook {
             handed,
             asked.as_deref(),
             took,
-            room,
+            (room.as_str(), self.placing.thread()),
         );
+        let target_thread = self.placing.thread().or_else(|| matcher.bound_thread());
         let own_open = |t: &Value, person: &Value| matcher.stops_scan(t, person);
         let mut limit = late_end::EndLimit::enter(self, handed, session);
         // The whole log first: the turn names what the vault keeps it as, whatever becomes of the turn.
         handed.log.deliver(self);
         let mut partial = None;
         let mut read = RoomRead::Done;
-        let (turns, head, person) = match self.room_turns(room, own_open) {
+        let read_res = match target_thread {
+            Some(thread) => self.thread_turns(room, thread),
+            None => self.room_turns(room, own_open),
+        };
+        let fallback_head = target_thread.map_or(Value::Null, |t| json!(t));
+        let (turns, head, person) = match read_res {
             Ok(read) => read,
             // Private material is never posted, whatever the read: no open turn to mark.
-            Err(_) if restricted => (Vec::new(), Value::Null, Value::Null),
+            Err(_) if restricted => (Vec::new(), fallback_head, Value::Null),
             Err(e) => {
                 read = match refusal_code(&e) {
                     Some(code) if !code.starts_with("host.") => RoomRead::Refused,
@@ -265,7 +271,7 @@ impl Hook {
                     "the room's turns, so no open turn of this session is gone on with",
                     &e,
                 )]));
-                (Vec::new(), Value::Null, Value::Null)
+                (Vec::new(), fallback_head, Value::Null)
             }
         };
         let open = matcher.pick_open(&turns, &person);
@@ -273,7 +279,21 @@ impl Hook {
             handed.log.turn(room, &text_of(&open["turn"]));
         }
         if restricted {
-            let (code, kept) = self.refused_end(room, &head, open, end_notice::PRIVATE, &limit);
+            let (code, kept) = self.refused_end(
+                room,
+                &head,
+                open,
+                end_notice::PRIVATE,
+                &limit,
+                target_thread,
+            );
+            return (code, kept, Vec::new());
+        }
+        if let (Some(thread), Some(answers)) = (target_thread, self.placing.answers())
+            && read == RoomRead::Done
+            && let Err(word) = self.check_answers_in_thread(room, thread, answers, &turns)
+        {
+            let (code, kept) = self.refused_end(room, &head, None, word, &limit, target_thread);
             return (code, kept, Vec::new());
         }
         // The writes since the open turn go on with it. With no open turn of its own, the end names
@@ -289,7 +309,8 @@ impl Hook {
             }
             None => String::new(),
         };
-        let posted = limit.keep(|| self.post_end(room, &head, open, handed, &wrote, read));
+        let posted =
+            limit.keep(|| self.post_end(room, &head, open, handed, &wrote, read, target_thread));
         // Keep the partial-read report, but never prefix a refusal receipt with it.
         if let Some(line) = partial {
             match posted {
@@ -303,7 +324,11 @@ impl Hook {
                 turn
             }
             EndPost::Refused(why) => {
-                let (code, kept) = self.refused_end(room, &head, open, why, &limit);
+                let mark_open = open.filter(|_| {
+                    !(self.placing.is_explicit() && end_notice::is_placing_refusal(why))
+                });
+                let (code, kept) =
+                    self.refused_end(room, &head, mark_open, why, &limit, target_thread);
                 return (code, kept, Vec::new());
             }
             // The post may stand: it is told no second time, and no turn is named kept.

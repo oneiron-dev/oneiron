@@ -6,8 +6,8 @@
 //! no word of the reply, so the person's next start names the lost turn. A post whose answer never
 //! came may stand: it is no refusal, and it is not told again.
 use super::{
-    Handed, Hook, NOT_KEPT_WHOLE, POST, RACED, UNREAD, current_seat, late_end::EndLimit,
-    live_import, parts_args, said, text_of, whole_text,
+    Handed, Hook, NOT_KEPT_WHOLE, POST, RACED, RetryLine, UNREAD, current_seat, late_end::EndLimit,
+    live_import, said, text_of, whole_text,
 };
 use crate::door::PATH_SILENT;
 use serde_json::Value;
@@ -32,9 +32,30 @@ pub(super) fn refusal_word(answer: &Value) -> Option<&str> {
 }
 
 /// Whether a continuation refused with `word` lost its open turn: then, and only then, the reply
-/// is told again as a turn of its own.
-fn lost_the_open_turn(word: &str) -> bool {
-    RACED.contains(&word) || word == LINK_REFUSED
+/// is told again as a turn of its own. On a thread, `talk.shape_refused` is never retried.
+fn lost_the_open_turn(word: &str, target_thread: Option<&str>) -> bool {
+    let raced = match target_thread {
+        Some(_) => word == "gate.stale",
+        None => RACED.contains(&word),
+    };
+    raced || word == LINK_REFUSED
+}
+
+/// Whether `word` is a refusal of a turn placing name (thread, answered message, addressed person,
+/// shape, or room standing) rather than of the turn body itself: an end told explicit placing names
+/// writes nothing onto any turn when refused so.
+pub(super) fn is_placing_refusal(word: &str) -> bool {
+    matches!(
+        word,
+        "talk.link_refused"
+            | "talk.shape_refused"
+            | "talk.not_in_room"
+            | "talk.too_many"
+            | "talk.input_unreadable"
+            | "grant.missing_power"
+            | "gate.bad_args"
+            | crate::forms::DOOR_FRAME
+    )
 }
 
 /// What an end knows of the room's turns when it posts.
@@ -68,8 +89,18 @@ impl EndPost {
             // Keep only known codes, never free text from an error about the refused work.
             let mut known = RACED.into_iter().chain([
                 LINK_REFUSED,
+                "talk.not_in_room",
+                "talk.too_many",
+                "talk.input_unreadable",
+                "talk.nothing_to_post",
+                "talk.quote_refused",
+                "talk.already_answered",
+                "talk.stale_head",
+                "grant.missing_power",
+                "gate.bad_args",
                 "secret.content_holds_a_secret",
                 "gate.not_available_here",
+                crate::forms::DOOR_FRAME,
             ]);
             let reason = known.find(|&code| code == word).unwrap_or("post refused");
             return EndPost::Refused(reason);
@@ -90,6 +121,7 @@ impl Hook {
     /// (`wrote`), else a turn of its own, as ever. A continuation that lost its open turn is told
     /// again as a turn of its own, which names no writes (they are the open turn's); any other
     /// refusal of it is the end's outcome. A post whose answer never came is not told again.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn post_end(
         &self,
         room: &str,
@@ -98,6 +130,7 @@ impl Hook {
         handed: &Handed,
         wrote: &str,
         read: RoomRead,
+        target_thread: Option<&str>,
     ) -> EndPost {
         // A room not read gives no evidence of an open turn we could safely finish.
         let unfinished = handed.unread.is_some() || handed.broken.is_some();
@@ -111,27 +144,39 @@ impl Hook {
         let mut wrote = wrote;
         if let Some(open) = open {
             let closing = handed.recording(Some(&whole_text(open)), wrote, &seat);
-            match self.post(room, head, &open["turn"], &closing, end, host_ended) {
+            match self.post_continue(
+                room,
+                target_thread,
+                head,
+                &open["turn"],
+                &closing,
+                end,
+                host_ended,
+            ) {
                 // Only losing the open turn is a reason to post separately. A refusal
                 // of the work itself must not be retried as a smaller recording.
-                EndPost::Refused(word) if lost_the_open_turn(word) => {
+                EndPost::Refused(word) if lost_the_open_turn(word, target_thread) => {
                     eprintln!("oneiron hook: lost the open turn; trying a separate turn: {word}");
                 }
                 posted => return posted,
             }
             wrote = "";
         }
-        // A turn of its own goes after the head; when another's turn landed since it was read,
-        // after the head then.
+        // A turn of its own goes after the head (in the thread when named, never on the trunk).
         let parts = handed.recording(None, wrote, &seat);
         let digest = live_import::turn_digest(&parts);
+        let line = match target_thread {
+            Some(thread) => RetryLine::Thread(thread),
+            None => RetryLine::Trunk,
+        };
+        let args_for =
+            |h: &Value| self.new_post_args_in(room, target_thread, h, &parts, end, host_ended);
         let posted = if read == RoomRead::Refused {
             // No head to follow, and a refused read is never told again.
-            self.post(room, head, &Value::Null, &parts, end, host_ended)
+            EndPost::from_raw(self.call_raw(POST, &args_for(head)))
         } else {
-            let args = |head: &Value| parts_args(room, head, &Value::Null, &parts, end, host_ended);
-            let first = self.call_raw(POST, &args(head));
-            let (answer, _) = self.post_after_head_raw(room, first, args);
+            let first = self.call_raw(POST, &args_for(head));
+            let (answer, _) = self.post_after_head_raw_on(room, line, first, args_for);
             EndPost::from_raw(answer)
         };
         match posted {
@@ -153,6 +198,7 @@ impl Hook {
         open: Option<&Value>,
         why: &'static str,
         limit: &EndLimit<'_>,
+        target_thread: Option<&str>,
     ) -> (ExitCode, bool) {
         println!("{NOT_KEPT_WHOLE}");
         let Some(open) = open else {
@@ -161,7 +207,7 @@ impl Hook {
         };
         // 58 characters: a start that reads only a header's first 60 of a message names it whole.
         let notice = [format!("{UNREAD}{NOT_KEPT_WHOLE}")];
-        let posted = self.post(room, head, &open["turn"], &notice, "Incomplete", true);
+        let posted = self.post_continue_notice(room, target_thread, head, &open["turn"], &notice);
         let marked = match &posted {
             EndPost::Kept(_) => "its end is marked not kept for the next start",
             EndPost::Refused(_) => "the line that marks its end not kept is refused too",

@@ -7,10 +7,10 @@ use super::turn_walk::{self, PlacedWalk, TurnWalk};
 use super::{
     DOOR_SESSION, ENDED_WITHOUT_END_MARK, GIVEN_AT_DOOR, HARNESS, HOOK_SESSION, Handed, Hook,
     KEPT_BY, MACHINE, NOT_KEPT_WHOLE, OPEN_TURNS, OPENED, POST_AGAIN, Part, READ_TURN, ROOM_LINE,
-    ROOM_TURNS, TOOK, UNREAD, asks_digest, close_killed_starts, close_sessionless_in, closing_text,
-    current_seat, doors_taken, exchange, flat, harness_gone, harness_of, keep_mark, kept_by_live,
-    lineage, mark_closed, mark_line, mark_open, mark_opened, newest_room_args, one_line, open_file,
-    open_in_room, opened_of, over_ssh, own_turn, owner_words, pause_before, post_args,
+    ROOM_TURNS, THREAD_VAR, TOOK, UNREAD, asks_digest, close_killed_starts, close_sessionless_in,
+    closing_text, current_seat, doors_taken, exchange, flat, harness_gone, harness_of, keep_mark,
+    kept_by_live, lineage, mark_closed, mark_line, mark_open, mark_opened, newest_room_args,
+    one_line, open_file, open_in_room, opened_of, over_ssh, own_turn, owner_words, pause_before,
     refusal_code, result_of, same_harness, same_machine, server_gone, session_file, session_named,
     session_of, sessionless_mark, standing, text_of, this_machine, turn_args, utc_text, view,
     whole_text, words_of,
@@ -26,6 +26,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// cannot be reached while reconciling an interrupted earlier opening.
 pub const INTERRUPTED_TURNS: &str = "sessions-interrupted";
 
+/// Mark file line binding the thread anchor of an open turn written in a thread.
+const THREAD_LINE: &str = "thread ";
 /// Mark file line binding the actual posted turn ID of an open turn.
 const TURN_LINE: &str = "turn ";
 /// Mark file line binding the normalized whole-ask FNV-1a digest (never raw prompt text).
@@ -56,9 +58,32 @@ const BOOKED: &str = "booked";
 const WENT_ON_FIELD: &str = "went_on";
 const CLOSE_EMPTY: &str = "close_empty";
 
+/// The thread a mark's text says its start opened its turn in ([`THREAD_LINE`]), trimmed.
+pub(super) fn mark_thread(text: &str) -> Option<&str> {
+    text.lines()
+        .find_map(|l| l.trim().strip_prefix(THREAD_LINE))
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+}
+
+fn thread_matches(mark_thread: Option<&str>, end_thread: Option<&str>) -> bool {
+    match end_thread {
+        Some(want) => mark_thread == Some(want),
+        None => true,
+    }
+}
+
+fn read_mark_text_for_end(folder: &Path, session: &str, killed: bool) -> Option<String> {
+    let file = open_file(folder, session);
+    std::fs::read_to_string(&file)
+        .ok()
+        .or_else(|| killed.then(|| closing_text(&file)).flatten())
+}
+
 /// Whether a line in a mark file is bound metadata rather than a process lineage entry.
 pub(super) fn is_mark_meta(line: &str) -> bool {
     line.starts_with(ROOM_LINE)
+        || line.starts_with(THREAD_LINE)
         || line.starts_with(TURN_LINE)
         || line.starts_with(ASKS_LINE)
         || line.starts_with(TOOK)
@@ -251,16 +276,6 @@ impl OpenMark {
         Self::parse(&text)
     }
 
-    /// Reads the active open mark, falling back to `<mark>.<pid>.closing` during killed-start
-    /// closing so the closing end binds the exact turn the killed session opened.
-    fn read_for_end(folder: &Path, session: &str, killed: bool) -> Option<Self> {
-        let file = open_file(folder, session);
-        let text = std::fs::read_to_string(&file)
-            .ok()
-            .or_else(|| killed.then(|| closing_text(&file)).flatten())?;
-        Self::parse(&text)
-    }
-
     /// Returns the older ask digest when this mark bound a non-promptless ask that differs from
     /// `new_asked`.
     #[cfg(test)]
@@ -415,6 +430,24 @@ enum ReconcileOutcome {
     Deferred(String),
 }
 
+/// The room (and optional thread) an [`EndMatcher`] targets.
+pub(super) struct MatchScope<'a> {
+    room: &'a str,
+    thread: Option<&'a str>,
+}
+
+impl<'a> From<&'a str> for MatchScope<'a> {
+    fn from(room: &'a str) -> Self {
+        Self { room, thread: None }
+    }
+}
+
+impl<'a> From<(&'a str, Option<&'a str>)> for MatchScope<'a> {
+    fn from((room, thread): (&'a str, Option<&'a str>)) -> Self {
+        Self { room, thread }
+    }
+}
+
 /// Whole-ask and mark-aware open-turn matcher used by `Hook::end`.
 pub(super) struct EndMatcher<'a> {
     session: Option<&'a str>,
@@ -424,6 +457,8 @@ pub(super) struct EndMatcher<'a> {
     killed_closing: bool,
     mark_rejects: bool,
     bound_turn: Option<String>,
+    bound_thread: Option<String>,
+    target_thread: Option<String>,
     bound_asks: Option<AskDigest>,
     booked: BTreeSet<String>,
     may_book_without_turn: bool,
@@ -438,13 +473,24 @@ impl<'a> EndMatcher<'a> {
         handed: &Handed,
         asked: Option<&'a str>,
         took: &'a [String],
-        room: &str,
+        scope: impl Into<MatchScope<'a>>,
     ) -> Self {
+        let MatchScope { room, thread } = scope.into();
         let killed_closing = is_killed_closing(handed);
-        let mark = folder
+        let mark_entry = folder
             .zip(session)
-            .and_then(|(f, s)| OpenMark::read_for_end(f, s, killed_closing))
-            .filter(|m| m.room.as_deref().is_none_or(|r| r == room));
+            .and_then(|(f, s)| read_mark_text_for_end(f, s, killed_closing))
+            .and_then(|text| {
+                let mt = mark_thread(&text).map(str::to_owned);
+                OpenMark::parse(&text).map(|m| (m, mt))
+            })
+            .filter(|(m, mt)| {
+                m.room.as_deref().is_none_or(|r| r == room) && thread_matches(mt.as_deref(), thread)
+            });
+        let (mark, mark_thread) = match mark_entry {
+            Some((m, mt)) => (Some(m), mt),
+            None => (None, None),
+        };
         let bound_asks = mark.as_ref().and_then(|m| match &m.asks {
             Some(BoundAsk::Named(digest)) => Some(digest.clone()),
             _ => None,
@@ -452,6 +498,8 @@ impl<'a> EndMatcher<'a> {
         let tie = mark.as_ref().map(|m| m.tie(handed, Some(room)));
         let own = mark.as_ref().filter(|_| tie == Some(EndTie::CompletesOpen));
         let bound_turn = own.and_then(|m| m.turn.clone());
+        let bound_thread = own.and(mark_thread);
+        let target_thread = thread.map(str::to_owned).or_else(|| bound_thread.clone());
         let booked = mark.as_ref().map(|m| m.booked.clone()).unwrap_or_default();
         // Empty/whitespace text is no text, and the opening of a turn that went on holds its first
         // ask alone, so a later one is not held against it.
@@ -482,12 +530,18 @@ impl<'a> EndMatcher<'a> {
             killed_closing,
             mark_rejects,
             bound_turn,
+            bound_thread,
+            target_thread,
             bound_asks,
             booked,
             may_book_without_turn,
             interrupted_turns,
             scan_saw_own: Cell::new(false),
         }
+    }
+
+    pub(super) fn bound_thread(&self) -> Option<&str> {
+        self.bound_thread.as_deref()
     }
 
     pub(super) fn booked(&self) -> &BTreeSet<String> {
@@ -545,6 +599,7 @@ impl<'a> EndMatcher<'a> {
         if self.mark_rejects
             || turn["end"] != "Incomplete"
             || turn["row"]["author"] != *person
+            || turn["row"]["thread"].as_str() != self.target_thread.as_deref()
             || closing::closed(turn)
         {
             return false;
@@ -626,7 +681,9 @@ pub(super) fn run_start(
         }
         return hook.start(words, count, session, None, epoch, &[]);
     }
-    if !words_of(words).is_empty() && hook.place.is_none() {
+    if ((!words_of(words).is_empty() || hook.placing.is_explicit()) && hook.place.is_none())
+        || (hook.placing.is_explicit() && hook.room.is_none())
+    {
         return hook.start(words, count, session, None, epoch, &[]);
     }
     if went_on {
@@ -666,6 +723,11 @@ fn go_on(hook: &Hook, words: &str, session: Option<&str>, transcript: Option<&Tr
         return false;
     };
     let text = std::fs::read_to_string(open_file(folder, session)).unwrap_or_default();
+    if let Some(thread) = hook.placing.thread()
+        && mark_thread(&text) != Some(thread)
+    {
+        return false;
+    }
     let open = OpenMark::parse(&text).filter(|open| {
         let place = open.place.as_deref().or(hook.place.as_deref());
         stands_open(open, |args| hook.call_at(place, READ_TURN, args))
@@ -710,6 +772,15 @@ pub fn go_on_at_door(
     };
     if !room.is_some_and(|room| open_in_room(&text, room)) {
         return not("its open turn is in another room than this server is told");
+    }
+    let env_thread = std::env::var(THREAD_VAR)
+        .ok()
+        .map(|t| t.trim().trim_matches('"').to_string())
+        .filter(|t| !t.is_empty());
+    if let Some(thread) = env_thread.as_deref()
+        && mark_thread(&text) != Some(thread)
+    {
+        return not("its open turn is in another thread than this server is told");
     }
     let mine = lineage();
     if !ran_here(&text, &mine) {
@@ -812,10 +883,9 @@ fn open_turn(
     reconciled: &[ReconciledNotice],
     went_on: bool,
 ) -> ExitCode {
-    let door_gave = hook
-        .folder
-        .as_deref()
-        .and_then(|folder| find_adoptable_door(folder, session, hook.room.as_deref()));
+    let door_gave = hook.folder.as_deref().and_then(|folder| {
+        find_adoptable_door_in(folder, session, hook.room.as_deref(), hook.placing.thread())
+    });
     let mark = session
         .map(str::to_string)
         .unwrap_or_else(|| sessionless_mark(words));
@@ -825,12 +895,13 @@ fn open_turn(
             mark_line(folder, &mark, &format!("{TOOK}{door}"));
             mark_closed(folder, &door);
         } else {
-            adopt_door_mark(
+            adopt_door_mark_in(
                 folder,
                 &mark,
                 &door,
                 hook.place.as_deref(),
                 hook.room.as_deref(),
+                hook.placing.thread(),
                 words,
             );
         }
@@ -856,10 +927,13 @@ fn open_turn(
 /// this end) so the open turn holds nothing of the later ask when closed.
 pub(super) fn run_end(hook: &Hook, handed: &Handed, session: Option<&str>) -> ExitCode {
     let sessionless_asked = handed.asked.as_deref().or(handed.asked_image.then_some(""));
+    let thread = hook.placing.thread();
     let took = hook
         .folder
         .as_deref()
-        .filter(|folder| took_allowed_for_end(folder, session, handed, hook.room.as_deref()))
+        .filter(|folder| {
+            took_allowed_for_end_in(folder, session, handed, hook.room.as_deref(), thread)
+        })
         .map(|folder| doors_taken(folder, session, sessionless_asked))
         .unwrap_or_default();
     // Record a Rule-A cut on the open mark before `end_recording` posts this dropped-start end so
@@ -872,12 +946,12 @@ pub(super) fn run_end(hook: &Hook, handed: &Handed, session: Option<&str>) -> Ex
             .as_deref()
             .zip(session)
             .is_some_and(|(folder, session)| {
-                record_cut_before_end(folder, session, handed, hook.room.as_deref())
+                record_cut_before_end(folder, session, handed, hook.room.as_deref(), thread)
             });
     let (ended, kept, booked) = hook.end_recording(handed, session, &took);
     match (&hook.folder, session) {
         (Some(folder), Some(session)) => {
-            if kept && should_close_mark(folder, session, handed, hook.room.as_deref()) {
+            if kept && should_close_mark_in(folder, session, handed, hook.room.as_deref(), thread) {
                 mark_closed(folder, session);
             } else if !booked.is_empty()
                 && (cut_open || OpenMark::read(folder, session).is_some_and(|m| m.cut.is_some()))
@@ -926,6 +1000,7 @@ fn record_cut_before_end(
     session: &str,
     handed: &Handed,
     room: Option<&str>,
+    thread: Option<&str>,
 ) -> bool {
     if session.starts_with(DOOR_SESSION) || session.starts_with(HOOK_SESSION) {
         return false;
@@ -933,7 +1008,13 @@ fn record_cut_before_end(
     if is_killed_closing(handed) {
         return false;
     }
-    let Some(mark) = OpenMark::read(folder, session) else {
+    let Ok(text) = std::fs::read_to_string(open_file(folder, session)) else {
+        return false;
+    };
+    if !thread_matches(mark_thread(&text), thread) {
+        return false;
+    }
+    let Some(mark) = OpenMark::parse(&text) else {
         return false;
     };
     if mark.cut.is_some() {
@@ -980,6 +1061,7 @@ fn record_booked_on_mark(folder: &Path, session: &str, booked: &[String]) {
 
 /// Posts the opening turn when one was prepared, and binds the open mark ONLY on successful
 /// opening (or writes a bare mark when no room opening was intended).
+#[allow(clippy::too_many_arguments)]
 pub(super) fn finish_opening(
     hook: &Hook,
     session: Option<&str>,
@@ -989,13 +1071,14 @@ pub(super) fn finish_opening(
     opening: &Option<(&str, Value, String)>,
     read_to: u64,
     first: Option<Result<Value, String>>,
-) {
+) -> Result<(), String> {
     if let (Some((room, _, text)), Some(first)) = (opening, first) {
         let again = owner_words::raced(text, read_to);
-        let (posted, tries) = hook.post_after_head(room, first, |head| {
-            post_args(room, head, &Value::Null, &again, "Incomplete")
+        let (posted, tries) = hook.post_after_head_on(room, hook.retry_line(), first, |head| {
+            hook.new_post_args(room, head, &again, "Incomplete")
         });
         match posted {
+            Err(e) if hook.placing.is_explicit() => return Err(e),
             Err(e) => eprintln!(
                 "oneiron hook: the turn is not opened in the room: {e} (told {tries} times)"
             ),
@@ -1008,11 +1091,19 @@ pub(super) fn finish_opening(
                         .pointer("/output/turn")
                         .and_then(Value::as_str)
                         .unwrap_or_default();
-                    bind_open_mark(folder, mark, hook.place.as_deref(), room, turn, asked);
+                    bind_open_mark_in(
+                        folder,
+                        mark,
+                        hook.place.as_deref(),
+                        room,
+                        hook.placing.thread(),
+                        turn,
+                        asked,
+                    );
                 }
             }
         }
-        return;
+        return Ok(());
     }
     if room.is_none()
         && let (Some(folder), Some(mark)) = (hook.folder.as_deref(), mark)
@@ -1020,6 +1111,7 @@ pub(super) fn finish_opening(
     {
         mark_open(folder, mark);
     }
+    Ok(())
 }
 
 /// THE TURN ANOTHER SESSION HOLDS OPEN (row a-resident-answers-in-its-room-while-its-fork-works-a-task): a turn that
@@ -1107,19 +1199,33 @@ impl Hook {
     /// be told another room than the one where it has its turn open. The end is kept in that one.
     pub(super) fn goes_where_it_died(&mut self, handed: &Handed, session: Option<&str>) {
         let folder = self.folder.as_deref();
+        let explicit_thread = self.placing.thread().map(str::to_owned);
         let open = folder
             .zip(session)
             .filter(|_| matches!(handed.broken, Some(Broken::Died(_))))
-            .and_then(|(folder, session)| OpenMark::read(folder, session))
-            .filter(|open| open.matches_end(handed, None));
-        if let Some(OpenMark {
-            room: Some(room),
-            place,
-            ..
-        }) = open
+            .and_then(|(folder, session)| std::fs::read_to_string(open_file(folder, session)).ok())
+            .and_then(|text| {
+                let mt = mark_thread(&text).map(str::to_owned);
+                OpenMark::parse(&text).map(|open| (open, mt))
+            })
+            .filter(|(open, mt)| {
+                thread_matches(mt.as_deref(), explicit_thread.as_deref())
+                    && open.matches_end(handed, None)
+            });
+        if let Some((
+            OpenMark {
+                room: Some(room),
+                place,
+                ..
+            },
+            mt,
+        )) = open
         {
             self.room = Some(room);
             self.place = place.or_else(|| self.place.take());
+            if self.placing.thread.is_none() {
+                self.placing.thread = mt;
+            }
         }
     }
 }
@@ -1319,16 +1425,26 @@ fn is_promptless_opening(turn: &Value) -> bool {
 /// door's own session, and none when there is none. `run_start` and the hook's tests choose by this
 /// one function. Its rules are those of rows m3-hooked-seat-gets-one-start (one start, the other
 /// way) and m3-door-start-joins-the-seats-open-turn (the join key is the room).
+#[cfg(test)]
 pub(super) fn find_adoptable_door(
     folder: &Path,
     session: Option<&str>,
     room: Option<&str>,
 ) -> Option<String> {
+    find_adoptable_door_in(folder, session, room, None)
+}
+
+pub(super) fn find_adoptable_door_in(
+    folder: &Path,
+    session: Option<&str>,
+    room: Option<&str>,
+    thread: Option<&str>,
+) -> Option<String> {
     if session.is_some_and(|s| s.starts_with(DOOR_SESSION)) {
         return None;
     }
     let files = std::fs::read_dir(folder.join(OPEN_TURNS)).ok()?;
-    let reach = DoorReach::here(room);
+    let reach = DoorReach::here(room, thread);
     // of equally new marks, the last read, as before
     files
         .flatten()
@@ -1339,20 +1455,22 @@ pub(super) fn find_adoptable_door(
 }
 
 /// A hook start that may adopt a door's start: its processes, whether it runs at the far end of an
-/// ssh ([`over_ssh`]), the room it was told, and the moment it looks (to age a mark's beat).
+/// ssh ([`over_ssh`]), the room and thread it was told, and the moment it looks (to age a mark's beat).
 struct DoorReach<'a> {
     mine: Vec<String>,
     far: bool,
     room: Option<&'a str>,
+    thread: Option<&'a str>,
     now: SystemTime,
 }
 
 impl<'a> DoorReach<'a> {
-    fn here(room: Option<&'a str>) -> Self {
+    fn here(room: Option<&'a str>, thread: Option<&'a str>) -> Self {
         Self {
             mine: lineage(),
             far: over_ssh(),
             room,
+            thread,
             now: SystemTime::now(),
         }
     }
@@ -1386,6 +1504,9 @@ impl<'a> DoorReach<'a> {
     /// names no room, by its server's kinship with this start's harness ([`same_harness`]) or at
     /// the far end of an ssh.
     fn reaches(&self, text: &str, server: &[&str]) -> bool {
+        if mark_thread(text) != self.thread {
+            return false;
+        }
         let mut named = text
             .lines()
             .filter_map(|l| l.trim().strip_prefix(ROOM_LINE));
@@ -1460,6 +1581,7 @@ fn compact_place(place: Option<&str>) -> Option<String> {
         .or_else(|| (!raw.contains('\n') && !raw.contains('\r')).then(|| raw.to_string()))
 }
 
+#[cfg(test)]
 pub(super) fn bind_open_mark(
     folder: &Path,
     mark: &str,
@@ -1468,7 +1590,22 @@ pub(super) fn bind_open_mark(
     turn: &str,
     asked: &str,
 ) {
+    bind_open_mark_in(folder, mark, place, room, None, turn, asked);
+}
+
+pub(super) fn bind_open_mark_in(
+    folder: &Path,
+    mark: &str,
+    place: Option<&str>,
+    room: &str,
+    thread: Option<&str>,
+    turn: &str,
+    asked: &str,
+) {
     let mut extras = vec![format!("{ROOM_LINE}{room}")];
+    if let Some(thread) = thread.filter(|t| !t.is_empty()) {
+        extras.push(format!("{THREAD_LINE}{thread}"));
+    }
     if let Some(place) = compact_place(place) {
         extras.push(format!("{PLACE_LINE}{place}"));
     }
@@ -1479,6 +1616,7 @@ pub(super) fn bind_open_mark(
     write_open_mark(folder, mark, &extras);
 }
 
+#[cfg(test)]
 pub(super) fn adopt_door_mark(
     folder: &Path,
     mark: &str,
@@ -1487,7 +1625,28 @@ pub(super) fn adopt_door_mark(
     fallback_room: Option<&str>,
     asked: &str,
 ) {
-    let door_mark = OpenMark::read(folder, door);
+    adopt_door_mark_in(
+        folder,
+        mark,
+        door,
+        fallback_place,
+        fallback_room,
+        None,
+        asked,
+    );
+}
+
+pub(super) fn adopt_door_mark_in(
+    folder: &Path,
+    mark: &str,
+    door: &str,
+    fallback_place: Option<&str>,
+    fallback_room: Option<&str>,
+    fallback_thread: Option<&str>,
+    asked: &str,
+) {
+    let door_text = std::fs::read_to_string(open_file(folder, door)).ok();
+    let door_mark = door_text.as_deref().and_then(OpenMark::parse);
     let place = door_mark
         .as_ref()
         .and_then(|m| m.place.as_deref())
@@ -1496,10 +1655,17 @@ pub(super) fn adopt_door_mark(
         .as_ref()
         .and_then(|m| m.room.as_deref())
         .or(fallback_room);
+    let thread = door_text
+        .as_deref()
+        .and_then(mark_thread)
+        .or(fallback_thread);
     let turn = door_mark.as_ref().and_then(|m| m.turn.as_deref());
     let mut extras = vec![format!("{TOOK}{door}")];
     if let Some(room) = room.filter(|r| !r.is_empty()) {
         extras.push(format!("{ROOM_LINE}{room}"));
+    }
+    if let Some(thread) = thread.filter(|t| !t.is_empty()) {
+        extras.push(format!("{THREAD_LINE}{thread}"));
     }
     if let Some(place) = compact_place(place) {
         extras.push(format!("{PLACE_LINE}{place}"));
@@ -1512,23 +1678,47 @@ pub(super) fn adopt_door_mark(
     mark_closed(folder, door);
 }
 
-fn took_allowed_for_end(
+fn took_allowed_for_end_in(
     folder: &Path,
     session: Option<&str>,
     handed: &Handed,
     room: Option<&str>,
+    thread: Option<&str>,
 ) -> bool {
     let Some(session) = session else {
         return true;
     };
-    match OpenMark::read(folder, session) {
+    let Ok(text) = std::fs::read_to_string(open_file(folder, session)) else {
+        return true;
+    };
+    if !thread_matches(mark_thread(&text), thread) {
+        return false;
+    }
+    match OpenMark::parse(&text) {
         Some(mark) => mark.matches_end(handed, room),
         None => true,
     }
 }
 
+#[cfg(test)]
 fn should_close_mark(folder: &Path, session: &str, handed: &Handed, room: Option<&str>) -> bool {
-    let Some(mark) = OpenMark::read(folder, session) else {
+    should_close_mark_in(folder, session, handed, room, None)
+}
+
+fn should_close_mark_in(
+    folder: &Path,
+    session: &str,
+    handed: &Handed,
+    room: Option<&str>,
+    thread: Option<&str>,
+) -> bool {
+    let Ok(text) = std::fs::read_to_string(open_file(folder, session)) else {
+        return false;
+    };
+    if !thread_matches(mark_thread(&text), thread) {
+        return false;
+    }
+    let Some(mark) = OpenMark::parse(&text) else {
         return false;
     };
     mark.matches_end(handed, room)
@@ -1709,6 +1899,7 @@ fn reconcile_record(
         match hook.post_at(
             place,
             &record.room,
+            turn["row"]["thread"].as_str(),
             &turn_val,
             &turn_val,
             &texts,
