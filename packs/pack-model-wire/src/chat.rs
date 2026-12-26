@@ -5,7 +5,10 @@
 
 use crate::capabilities::admit;
 use crate::forms::{Failure, FailureClass, Finish, ImageContent, InputUsage, Message, ModelLimits, OutputUsage, Part, ReasoningKind, ResponseFormat, Role, SlotRequest, Served, StreamEvent, Terminal, Usage, WireReply, WireRequest, WireResult};
-use crate::wire_common::{Assembly, apply_output_cap, fail, is_limit_status, limit_failure, response_format, stream_error_status, wire_params};
+use crate::wire_common::{
+    Assembly, apply_output_cap_with_options, fail, is_limit_status, limit_failure,
+    response_format, stream_error_status, wire_params,
+};
 use serde_json::{Value, json};
 
 /// The path of a chat request after the route's base path (old `backend.rs` `DEFAULT_CHAT_ENDPOINT_PATH`).
@@ -79,12 +82,15 @@ pub fn build_request(request: &SlotRequest, limits: &ModelLimits, stream: bool) 
     let format = response_format(request)?;
     admit(request, limits, &format, options.requires_reasoning(), stream, audio_format)?;
     let mut body = wire_params(request, &["reasoning_effort"])?;
-    for (key, value) in options.to_wire_fields() {
-        body.insert(key, value);
-    }
     // NAMES[model-routing]: the old provider row named the spelling its endpoint reads (`output_limit_field`:
     // `max_tokens` or `max_completion_tokens`); the port's request carries no such choice, so `max_tokens` is written.
-    apply_output_cap(&mut body, "max_tokens", limits, None);
+    apply_output_cap_with_options(
+        &mut body,
+        options.to_wire_fields(),
+        "max_tokens",
+        limits,
+        None,
+    );
     if let Some(text) = request.params.get("reasoning_effort") {
         let effort = serde_json::from_str::<Value>(text).ok().and_then(|value| value.as_str().map(str::to_owned)).ok_or_else(|| fail(FailureClass::InvalidRequest, "reasoning_effort"))?;
         let reasoning = match body.remove("reasoning") {

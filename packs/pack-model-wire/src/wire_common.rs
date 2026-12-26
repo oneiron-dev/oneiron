@@ -58,10 +58,43 @@ const OUTPUT_CAP_KEYS: [&str; 3] = ["max_tokens", "max_completion_tokens", "max_
 /// the ceiling); the tightest one asked, else `fallback`, is held to the ceiling of the offer's model and written
 /// once as `field`, the name the endpoint reads. The old ceiling was the provider row's configured one
 /// (`provider_max_output_tokens`), sent also when nothing was asked; the model's own maximum holds beside it, and
-/// the lower of the two is the ceiling. A codec calls this AFTER the caller's raw provider options are laid over
-/// the body, as the old backends did: an option cannot lift the cap or leave a second spelling behind.
-pub fn apply_output_cap(body: &mut serde_json::Map<String, Value>, field: &str, limits: &ModelLimits, fallback: Option<u64>) {
-    // No ceiling is stated by 0 (no row, or the row names none) and by the largest number (no bound drawn).
+/// the lower of the two is the ceiling. Codecs that overlay raw provider options call
+/// [`apply_output_cap_with_options`] so a same-name raw option cannot overwrite a stricter caller
+/// cap before the tightest limit is taken.
+pub fn apply_output_cap(
+    body: &mut serde_json::Map<String, Value>,
+    field: &str,
+    limits: &ModelLimits,
+    fallback: Option<u64>,
+) {
+    apply_output_cap_with_options(body, std::iter::empty(), field, limits, fallback);
+}
+
+fn is_output_cap_key(key: &str, field: &str) -> bool {
+    OUTPUT_CAP_KEYS.contains(&key) || key == field
+}
+
+fn tighten_asked(asked: &mut Option<u64>, value: &Value) {
+    if let Some(limit) = token_count(value) {
+        *asked = Some(asked.map_or(limit, |seen| seen.min(limit)));
+    }
+}
+
+/// Overlay raw provider `options` onto `body` and apply the output cap in one pass so a same-name
+/// raw option cannot raise or erase a stricter caller output cap before the tightest limit is
+/// chosen. Non-cap options overlay `body` as before; every spelling of the cap in
+/// `OUTPUT_CAP_KEYS` and `field` from both `body` and `options` is folded into the minimum and
+/// stripped before writing the resulting cap once under `field`.
+pub fn apply_output_cap_with_options<I>(
+    body: &mut serde_json::Map<String, Value>,
+    options: I,
+    field: &str,
+    limits: &ModelLimits,
+    fallback: Option<u64>,
+) where
+    I: IntoIterator<Item = (String, Value)>,
+{
+    // No ceiling is stated by 0 (no row, or the row names none) and by the largest number.
     let stated = |ceiling: u64| Some(ceiling).filter(|ceiling| (1..u64::MAX).contains(ceiling));
     let of_provider = stated(limits.provider_max_output_tokens);
     let ceiling = match (stated(limits.max_output_tokens), of_provider) {
@@ -70,14 +103,23 @@ pub fn apply_output_cap(body: &mut serde_json::Map<String, Value>, field: &str, 
     };
     let mut asked: Option<u64> = None;
     for key in OUTPUT_CAP_KEYS.into_iter().chain([field]) {
-        if let Some(limit) = body.remove(key).as_ref().and_then(token_count) {
-            asked = Some(asked.map_or(limit, |seen| seen.min(limit)));
+        if let Some(value) = body.remove(key) {
+            tighten_asked(&mut asked, &value);
         }
     }
-    // Old `models/output_cap.rs` `apply`: with no ask the provider's ceiling is sent, and the wire's fallback only
-    // where the provider states none (a row's 64000 is not cut at the Setting's 4096); each held to the ceiling.
+    for (key, value) in options {
+        if is_output_cap_key(&key, field) {
+            tighten_asked(&mut asked, &value);
+        } else {
+            body.insert(key, value);
+        }
+    }
+    // Old `models/output_cap.rs` `apply`: with no ask the provider's ceiling is sent, and the
+    // wire's fallback only where the provider states none (a row's 64000 is not cut at the
+    // Setting's 4096); each held to the ceiling.
     if let Some(limit) = asked.or(of_provider).or(fallback) {
-        body.insert(field.to_owned(), ceiling.map_or(limit, |ceiling| limit.min(ceiling)).into());
+        let clamped = ceiling.map_or(limit, |ceiling| limit.min(ceiling));
+        body.insert(field.to_owned(), clamped.into());
     }
 }
 

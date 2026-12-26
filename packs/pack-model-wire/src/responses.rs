@@ -176,10 +176,13 @@ pub fn build_turn(request: &SlotRequest, limits: &ModelLimits, chain: &Responses
         head.insert(key.clone(), json_text(value)?);
     }
     // The chat names of the output cap are one Responses field.
-    for (key, value) in options.to_wire_fields() {
-        head.insert(key, value);
-    }
-    crate::wire_common::apply_output_cap(&mut head, "max_output_tokens", limits, None);
+    crate::wire_common::apply_output_cap_with_options(
+        &mut head,
+        options.to_wire_fields(),
+        "max_output_tokens",
+        limits,
+        None,
+    );
     let mut reasoning = match head.remove("reasoning") {
         Some(Value::Object(options)) => options,
         Some(_) => return Err(failure(FailureClass::InvalidRequest)),

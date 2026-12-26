@@ -262,6 +262,164 @@ mod capabilities {
         assert_eq!(caps(&[], &row(4096, 2000)), [json!(2000), json!(2000), json!(2000), json!(2000)], "the lower of the two ceilings");
         assert_eq!(caps(&[], &row(0, 2000))[0], Value::Null, "no provider ceiling and none asked: the chat protocol names none");
     }
+
+    /// BUG-005: a raw provider option using the same output-cap key name as a caller parameter
+    /// cannot raise or erase a stricter caller cap, while a stricter raw option still tightens a
+    /// looser caller cap, across chat, Messages and Responses.
+    #[test]
+    fn same_name_raw_option_cannot_raise_stricter_caller_output_cap() {
+        use serde_json::{Value, json};
+        let body = |built: crate::forms::WireRequest| {
+            serde_json::from_slice::<Value>(&built.body).expect("JSON")
+        };
+        let row = |provider: u64, model: u64| ModelLimits {
+            provider_max_output_tokens: provider,
+            max_output_tokens: model,
+            ..limits_not_stated()
+        };
+        let assert_only_cap = |payload: &Value, expected_field: &str, expected_cap: u64| {
+            assert_eq!(payload[expected_field], json!(expected_cap), "{payload}");
+            for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+                if key != expected_field {
+                    assert_eq!(payload.get(key), None, "duplicate cap {key} in {payload}");
+                }
+            }
+            assert_eq!(payload["temperature"], json!(0.2), "{payload}");
+        };
+        let check = |key: &str, caller: &str, raw_opt: Value, limits: &ModelLimits, want: u64| {
+            let mut asked = request(
+                vec![Part::Text { text: "hi".into(), signature: None }],
+                Vec::new(),
+            );
+            asked.params.insert(key.into(), caller.into());
+            asked.params.insert("temperature".into(), "0.8".into());
+            let opt_json = json!({ key: raw_opt, "temperature": 0.2 }).to_string();
+            asked.provider_options.insert("openai".into(), opt_json.clone());
+            asked.provider_options.insert("anthropic".into(), opt_json);
+
+            let chat_req = crate::chat::build_request(&asked, limits, false).expect("chat");
+            assert_only_cap(&body(chat_req), "max_tokens", want);
+            let messages_req =
+                crate::messages::build_request(&asked, limits, 4096, false).expect("messages");
+            assert_only_cap(&body(messages_req), "max_tokens", want);
+            let turn = crate::responses::build_turn(
+                &asked,
+                limits,
+                &crate::responses::ResponsesChain::default(),
+                false,
+                false,
+            )
+            .expect("responses");
+            assert_only_cap(&body(turn.request), "max_output_tokens", want);
+        };
+
+        let none = limits_not_stated();
+        let high_ceilings = row(8000, 16000);
+        let provider_bound = row(150, 1000);
+        let model_bound = row(1000, 150);
+
+        for key in ["max_tokens", "max_completion_tokens", "max_output_tokens"] {
+            // Stricter caller cap beats larger same-name raw option.
+            check(key, "200", json!(4000), &none, 200);
+            check(key, "200", json!(4000), &high_ceilings, 200);
+            // Reverse: stricter same-name raw option beats larger caller cap.
+            check(key, "4000", json!(200), &none, 200);
+            check(key, "4000", json!(200), &high_ceilings, 200);
+            // Ceilings bound the tightest asked cap.
+            check(key, "200", json!(4000), &provider_bound, 150);
+            check(key, "4000", json!(200), &model_bound, 150);
+            // Non-numeric same-name raw option cannot erase the caller's cap.
+            check(key, "200", Value::Null, &none, 200);
+        }
+    }
+
+    proptest::proptest! {
+        /// Property for `apply_output_cap_with_options`: across caller cap spellings, raw option
+        /// cap spellings (including null), model/provider ceilings and fallback, the written cap
+        /// is always the tightest limit bounded by the tightest ceiling, every other cap spelling
+        /// is stripped, and non-cap raw options still overlay.
+        #[test]
+        fn output_cap_with_options_folds_tightest_limit(
+            caller in proptest::array::uniform4(
+                proptest::option::of(proptest::option::of(0u64..100_000)),
+            ),
+            raw in proptest::array::uniform4(
+                proptest::option::of(proptest::option::of(0u64..100_000)),
+            ),
+            provider_cap in proptest::option::of(1u64..100_000),
+            model_cap in proptest::option::of(1u64..100_000),
+            fallback in proptest::option::of(0u64..100_000),
+            field_idx in 0usize..4,
+        ) {
+            use serde_json::{Map, Value, json};
+            let keys = [
+                "max_tokens",
+                "max_completion_tokens",
+                "max_output_tokens",
+                "maxOutputTokens",
+            ];
+            let field = keys[field_idx];
+            let mut body = Map::new();
+            body.insert("temperature".into(), json!(0.8));
+            let mut options = BTreeMap::new();
+            options.insert("temperature".into(), json!(0.2));
+            let mut expected_asked: Option<u64> = None;
+
+            for i in 0..4 {
+                let is_cap = i < 3 || i == field_idx;
+                if let Some(val) = caller[i] {
+                    body.insert(keys[i].into(), val.map_or(Value::Null, Value::from));
+                    if is_cap && let Some(n) = val {
+                        expected_asked = Some(expected_asked.map_or(n, |seen| seen.min(n)));
+                    }
+                }
+                if let Some(val) = raw[i] {
+                    options.insert(keys[i].into(), val.map_or(Value::Null, Value::from));
+                    if is_cap && let Some(n) = val {
+                        expected_asked = Some(expected_asked.map_or(n, |seen| seen.min(n)));
+                    }
+                }
+            }
+
+            let limits = ModelLimits {
+                provider_max_output_tokens: provider_cap.unwrap_or(0),
+                max_output_tokens: model_cap.unwrap_or(u64::MAX),
+                ..limits_not_stated()
+            };
+            crate::wire_common::apply_output_cap_with_options(
+                &mut body,
+                options,
+                field,
+                &limits,
+                fallback,
+            );
+
+            let ceiling = match (model_cap, provider_cap) {
+                (Some(m), Some(p)) => Some(m.min(p)),
+                (m, p) => m.or(p),
+            };
+            let expected = expected_asked
+                .or(provider_cap)
+                .or(fallback)
+                .map(|limit| ceiling.map_or(limit, |c| limit.min(c)));
+
+            let expected_value = expected.map(Value::from);
+            proptest::prop_assert_eq!(body.get(field), expected_value.as_ref());
+            for (i, key) in keys.iter().enumerate() {
+                if (i < 3 || i == field_idx) && *key != field {
+                    proptest::prop_assert_eq!(body.get(*key), None);
+                }
+            }
+            if field_idx != 3 {
+                let expected_extra = raw[3]
+                    .or(caller[3])
+                    .map(|val| val.map_or(Value::Null, Value::from));
+                proptest::prop_assert_eq!(body.get("maxOutputTokens"), expected_extra.as_ref());
+            }
+            let expected_temp = json!(0.2);
+            proptest::prop_assert_eq!(body.get("temperature"), Some(&expected_temp));
+        }
+    }
 }
 
 mod embedding_width {

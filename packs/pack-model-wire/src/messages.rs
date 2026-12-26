@@ -6,7 +6,10 @@
 //! [`crate::chat`].
 
 use crate::capabilities::admit;
-use crate::wire_common::{Assembly, apply_output_cap, fail, is_limit_status, limit_failure, response_format, stream_error_status, wire_params};
+use crate::wire_common::{
+    Assembly, apply_output_cap_with_options, fail, is_limit_status, limit_failure,
+    response_format, stream_error_status, wire_params,
+};
 use crate::forms::{Failure, FailureClass, Finish, ImageContent, InputUsage, Message, ModelLimits, OutputUsage, Part, ReasoningKind, Role, SlotRequest, Served, StreamEvent, Terminal, ToolSpec, Usage, WireReply, WireRequest, WireResult};
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -169,10 +172,13 @@ pub fn build_request(request: &SlotRequest, limits: &ModelLimits, default_max_ou
 
     // The protocol must name a cap: the Setting `wire_messages.max_output_tokens` stands only when none is asked.
     let mut body = wire_params(request, &["reasoning_effort"])?;
-    for (key, value) in options.to_wire_fields() {
-        body.insert(key, value);
-    }
-    apply_output_cap(&mut body, "max_tokens", limits, Some(default_max_output_tokens));
+    apply_output_cap_with_options(
+        &mut body,
+        options.to_wire_fields(),
+        "max_tokens",
+        limits,
+        Some(default_max_output_tokens),
+    );
     if let Some(effort) = effort {
         let mut output_config = match body.remove("output_config") {
             Some(Value::Object(config)) => config,
