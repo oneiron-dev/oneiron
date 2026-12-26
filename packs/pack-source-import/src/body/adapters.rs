@@ -654,7 +654,7 @@ fn slack_export(bytes: &[u8], stem: Option<&str>, bounds: &Bounds) -> Result<Gat
     let mut gathered = threads(workspace.conversations, bounds, &named);
     // An item's own id is its conversation's id.
     (gathered.read_from, gathered.woven) = (workspace.read_from, workspace.woven);
-    gathered.complete &= unread == 0;
+    gathered.complete &= unread == 0 && workspace.days_complete;
     gathered.not_landed.other += unread;
     Ok(gathered)
 }

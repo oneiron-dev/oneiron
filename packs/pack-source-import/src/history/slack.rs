@@ -128,6 +128,8 @@ pub struct SlackWorkspace {
     pub key: String,
     pub members: Vec<SlackMember>,
     pub conversations: Vec<HistoryConversation>,
+    /// False if a day file did not read as an array, even when other days gave messages.
+    pub days_complete: bool,
     /// Files of the export that are neither a list nor a day file of a
     /// folder, passed over.
     pub passed: Vec<String>,
@@ -422,6 +424,7 @@ pub fn decode(export: &SlackExport, record_bytes: usize) -> IngestResult<SlackWo
             passed.push(file.path.clone());
         }
     }
+    let mut days_complete = true;
     for file in days {
         let Some((folder, _)) = file.path.split_once('/') else {
             continue;
@@ -447,7 +450,7 @@ pub fn decode(export: &SlackExport, record_bytes: usize) -> IngestResult<SlackWo
         };
         let conversation = &mut conversations[index];
         let (kept, skipped) = (conversation.messages.len(), conversation.skipped);
-        day(&file.path, &file.text, conversation, record_bytes);
+        days_complete &= day(&file.path, &file.text, conversation, record_bytes);
         if conversation.messages.len() > kept {
             read_from.entry(conversation.native_id.clone()).or_default().insert(file.path.clone());
             if conversation.skipped != skipped {
@@ -473,6 +476,7 @@ pub fn decode(export: &SlackExport, record_bytes: usize) -> IngestResult<SlackWo
         key,
         members,
         conversations,
+        days_complete,
         passed,
         read_from,
         woven,
@@ -566,12 +570,12 @@ fn ts_ms(ts: &str) -> Option<u64> {
     seconds.checked_mul(1000)?.checked_add(micros / 1000)
 }
 
-/// Reads one day file into `conversation`, counting what it does not keep.
-fn day(path: &str, text: &str, conversation: &mut HistoryConversation, record_bytes: usize) {
+/// Reads one day file into `conversation`. False for an unreadable day, not a skipped message.
+fn day(path: &str, text: &str, conversation: &mut HistoryConversation, record_bytes: usize) -> bool {
     let skipped = &mut conversation.skipped;
     let Ok(Value::Array(messages)) = document(path, text, record_bytes) else {
         skipped.unreadable += 1;
-        return;
+        return false;
     };
     for message in &messages {
         let Some(kept) = day_message(&conversation.native_id, message, skipped) else {
@@ -579,6 +583,7 @@ fn day(path: &str, text: &str, conversation: &mut HistoryConversation, record_by
         };
         conversation.messages.push(kept);
     }
+    true
 }
 
 /// One message of a day file, kept when it holds a person's words. Its id is

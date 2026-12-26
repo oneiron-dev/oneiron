@@ -49,6 +49,48 @@ fn standing(vault: &mut Vault, batch: Id) -> Vec<String> {
     documents_of(vault, batch).into_iter().map(|id| document(vault, id).text).collect()
 }
 
+#[test]
+fn read_document_refuses_when_document_head_is_unavailable_while_allowing_empty_text() {
+    use core_gate::core_body::part_a::memory::{DocumentEditForm, EDIT_DOCUMENT};
+    use core_pack_api::rows::memory::{EntityId, Source};
+    use core_pack_api::rows::readers::Readers;
+    use pack_source_import::forms::{Read, ReadAnswer};
+    use pack_source_import::words;
+    use proofs_host::{done, refused};
+
+    let mut vault = installed();
+    let source = crate::fixtures::folder(&mut vault, true);
+    let ran = run(&mut vault, source, &ledger(MARCH), None);
+    let id = documents_of(&mut vault, ran.batch)[0];
+    let clear = DocumentEditForm::replace(
+        EntityId(id),
+        String::new(),
+        None,
+        Source::UserStated,
+        Vec::new(),
+    );
+    done(vault.call_at(None, EDIT_DOCUMENT, &clear, home()), &EDIT_DOCUMENT);
+    let reader = vault.let_in("Ledger reader", Some(home())).key;
+    let ask = Read::Document { document: id };
+    let ReadAnswer::Document(empty) = vault.done_by(Some(reader), verbs::READ, &ask, home()) else {
+        panic!("the cleared document still reads");
+    };
+    assert!(empty.text.is_empty());
+
+    // Withhold one edit, not the entity: the same reader can still ask about the document.
+    let edit = vault
+        .stored_rows()
+        .into_iter()
+        .map(|(key, _)| key)
+        .find(|key| key.table.as_str() == "memory.document" && key.key.starts_with(&id.to_stored()))
+        .expect("an edit of this document");
+    vault.hold_rows(&[edit], Readers::named([]));
+    let found = Read::Found { document: id };
+    done(vault.call_as(&reader, verbs::READ, &found, home()), &verbs::READ);
+    let refusal = refused(vault.call_as(&reader, verbs::READ, &ask, home()));
+    assert_eq!(refusal.word, words::NO_SUCH_DOCUMENT);
+}
+
 /// Of two items one export gives under one id, the first stands (`LeftOutWhy::Twice` says so): a later one that
 /// has no words does not push the earlier, readable one out.
 #[test]
@@ -71,6 +113,25 @@ fn handbook(path: &str, text: &str) -> Vec<u8> {
 }
 
 const TIDES: &str = "# Tides\n\nThe tide table hangs by the door.\n\n# Boats\n\nThe skiff is moored at the quay.\n";
+
+#[test]
+fn document_segment_ids_stay_stable_when_earlier_heading_is_inserted() {
+    use pack_source_import::forms::{Adapter, Format};
+    let mut vault = installed();
+    let source = crate::fixtures::attach(&mut vault, Adapter::Shipped(Format::DocsExport), true);
+    let mut page = |text: &str| {
+        let ran = run(&mut vault, source, &handbook("tides.md", text), None);
+        let id = documents_of(&mut vault, ran.batch)[0];
+        document(&mut vault, id).segments
+    };
+    let before = page(TIDES);
+    let after = page(&format!("# Introduction\n\n{TIDES}"));
+    let old = before.last().unwrap();
+    let new = after.last().unwrap();
+    assert_eq!(old.text, new.text);
+    assert_eq!((old.heading.as_str(), new.heading.as_str()), ("2", "3"));
+    assert_eq!(old.id, new.id);
+}
 
 /// What the source gave is its title too: a page that moves with the same text is a new version under its new
 /// title, not called known; the same page again is known.

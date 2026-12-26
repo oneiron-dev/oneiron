@@ -93,7 +93,16 @@ impl CompiledBody for Drive {
             // A file named `~unreachable` stands for a part of the drive that could not be listed: it is not an
             // item, and while it is there the list says it is not complete.
             let (cut_off, all): (Vec<_>, Vec<_>) = files_of(asked.source).into_iter().partition(|(id, _)| id == UNREACHABLE);
-            let items = all.iter().skip(from).take(PAGE).map(|(id, text)| ItemListed { id: id.clone(), hash: file_hash(text.as_bytes()) }).collect();
+            // A second listing of the same id, with its own hash, on a later page.
+            let items = all
+                .iter()
+                .skip(from)
+                .take(PAGE)
+                .map(|(id, text)| ItemListed {
+                    id: id.strip_suffix("~duplicate").unwrap_or(id).to_owned(),
+                    hash: file_hash(text.as_bytes()),
+                })
+                .collect();
             let next = (from + PAGE < all.len()).then(|| postcard::to_allocvec(&((from + PAGE) as u32)).expect("plain data"));
             return answer(encode(&Listed { items, next, complete: cut_off.is_empty() }), Batch::new());
         }
@@ -167,6 +176,35 @@ fn reads(vault: &mut proofs_host::Vault) -> usize {
     let count = vault.stored_rows().into_iter().filter(|(key, row)| key.table.as_str() == "gate.receipt" && proofs_host::holds(&row.body, READ.as_str().as_bytes())).count();
     vault.reopen();
     count
+}
+
+#[test]
+fn duplicate_item_id_with_earlier_change_and_later_unchanged_keeps_earlier_change() {
+    use pack_source_import::forms::{LeftOutWhy, Planned};
+    let (declaration, body) = drive();
+    let mut vault = installed_with(declaration, body);
+    put(&mut vault, "tide-log", Some("Low water"));
+    let source = attach(&mut vault, Adapter::Filler(PACK), true);
+    let run = Run { source, upload: None, file_stem: None, lose_unlanded: false };
+    let first: Ran = vault.owner(verbs::RUN, &run, home());
+    assert_eq!(first.counts.landed, 1);
+
+    put(&mut vault, "tide-log", Some("High water"));
+    put(&mut vault, "tide-log~duplicate", Some("Low water"));
+    let plan: Planned = vault.owner(verbs::PLAN, &run, home());
+    let ran: Ran = vault.owner(verbs::RUN, &run, home());
+    assert_eq!(
+        ran.counts,
+        Counts { seen: 1, superseded: 1, left_out: 1, ..Counts::default() }
+    );
+    let [later] = ran.left_out.as_slice() else {
+        panic!("only the duplicate should be left out");
+    };
+    assert_eq!((later.ordinal, later.why), (1, LeftOutWhy::Twice));
+    assert_eq!(plan.counts, ran.counts);
+    assert_eq!(plan.left_out, ran.left_out);
+    let id = documents_of(&mut vault, ran.batch)[0];
+    assert_eq!(document(&mut vault, id).text, "High water");
 }
 
 /// The port's turn form holds for a filler built before models were stated: turns it encodes in the first form (three

@@ -214,10 +214,9 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
         }
         Read::Document { document: id } => {
             let (row, body) = document(act, id)?;
-            let text = act
-                .memory()
-                .read_document(act.view, EntityId(id))
-                .unwrap_or_default();
+            let Some(text) = act.memory().read_document(act.view, EntityId(id)) else {
+                return refuse(words::NO_SUCH_DOCUMENT, "the document's text does not read");
+            };
             // The stable part of a segment's id is the ITEM, not this version's document: an unchanged segment keeps
             // its id when another part of the page changes (old `ingest/docs_import.rs`: corpus, page, block).
             let page = body
@@ -228,11 +227,7 @@ pub(crate) fn read(act: &Act, args: Read) -> Result<Answer, Refusal> {
             let segments = docs_semantic_segments(&text)
                 .into_iter()
                 .map(|segment| SegmentSeen {
-                    id: docs_extraction_id(
-                        "import",
-                        &page,
-                        &format!("{}/{}", segment.section, segment.block),
-                    ),
+                    id: docs_extraction_id("import", &page, &segment.block),
                     heading: segment.section,
                     text: segment.text,
                 })

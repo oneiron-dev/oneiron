@@ -216,6 +216,24 @@ fn a_slack_export_is_one_document_of_turns_for_each_conversation_with_each_speak
     assert_eq!(gather(Format::SlackExport, &zip_of(&files[1..]), None, &BOUNDS).expect_err("no users.json").word, words::EXPORT_UNREADABLE);
 }
 
+#[test]
+fn slack_adapter_marks_incomplete_when_day_json_is_malformed_or_non_array() {
+    for day in ["[", "{}"] {
+        let files = [
+            ("users.json".to_owned(), b"[]".to_vec()),
+            ("general/2026-11-01.json".to_owned(), day.as_bytes().to_vec()),
+            (
+                "general/2026-11-02.json".to_owned(),
+                br#"[{"type":"message","ts":"1762041700.000100","text":"Still open"}]"#.to_vec(),
+            ),
+        ];
+        let gathered = gather(Format::SlackExport, &zip_of(&files), None, &BOUNDS).unwrap();
+        assert!(!gathered.complete, "unreadable day: {day}");
+        assert_eq!(gathered.not_landed.other, 1);
+        assert!(gathered.items[0].text.contains("Still open"));
+    }
+}
+
 /// A kept Slack export is cut by entry (way 1): the entries ONLY a given conversation was read from (its day files,
 /// a list that names no other conversation) leave the kept file. A shared entry that a conversation left out was
 /// also read from (`users.json`, `channels.json` naming a left-out channel, `dms.json`) stays, so the kept file
@@ -264,6 +282,30 @@ fn a_kept_slack_export_is_cut_to_what_no_given_conversation_alone_was_read_from_
     let mut woven = files;
     woven[3].1 = joined;
     assert_eq!(entries_read(&given_channel(&export(&woven))), None, "a woven day keeps the whole file on way (2)");
+}
+
+#[test]
+fn meeting_transcript_turns_preserve_unix_milliseconds_and_subsecond_offsets() {
+    let meeting = serde_json::json!({
+        "schema": crate::normalized::MEETING_TRANSCRIPT_SCHEMA_V1,
+        "recording": {
+            "recording_id": "morning",
+            "capture_started_at": 1_700_000_000,
+            "duration_ms": 3000
+        },
+        "words": [],
+        "turns": [
+            {"turn_id": "a", "start_ms": 125, "end_ms": 900, "text": "Ready?", "source_word_ids": []},
+            {"turn_id": "b", "start_ms": 1750, "end_ms": 2200, "text": "Yes", "source_word_ids": []}
+        ]
+    });
+    let bytes = serde_json::to_vec(&meeting).unwrap();
+    let gathered = gather(Format::MeetingTranscript, &bytes, None, &BOUNDS).unwrap();
+    let turns = kept_turns(&gathered.items[0].original).unwrap();
+    assert_eq!(
+        turns.iter().map(|turn| turn.at_ms).collect::<Vec<_>>(),
+        [Some(1_700_000_000_125), Some(1_700_000_001_750)]
+    );
 }
 
 /// Every format the form names and the body wires reads its smallest export into one document of turns: no arm of

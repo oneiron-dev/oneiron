@@ -154,6 +154,7 @@ fn from_filler(
         complete: true,
         ..Gathered::default()
     };
+    let mut listed_ids = BTreeSet::new();
     let mut unchanged = Vec::new();
     let mut cursor = None;
     let mut ordinal = 0u32;
@@ -182,8 +183,13 @@ fn from_filler(
         for item in listed.items {
             let this = ordinal;
             ordinal += 1;
-            let hash = ContentHash(item.hash);
             let id = item_id(source, &item.id);
+            // Resolve duplicates in listing order, before separating known items from reads.
+            if !listed_ids.insert(id) {
+                gathered.left_out.push((item.id, this, LeftOutWhy::Twice));
+                continue;
+            }
+            let hash = ContentHash(item.hash);
             // Not read again: an item whose listed hash is the one it landed with, and an item whose document
             // was erased here (nothing stands of its words: it does not land again from this source).
             let stands = ledger
@@ -681,15 +687,13 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
         ..Counts::default()
     };
     let mut seen: BTreeSet<Id> = unchanged.into_iter().collect();
-    let (first, unchanged) = (first_given(args.source, &gathered), seen.clone());
-    let stands =
-        |item: &Id, ordinal: u32| first.get(item) == Some(&ordinal) && !unchanged.contains(item);
+    let first = first_given(args.source, &gathered);
     let left = |(own_id, ordinal, why): &(String, u32, LeftOutWhy)| {
         let item = item_id(args.source, own_id);
         LeftOut {
             item,
             ordinal: *ordinal,
-            why: if stands(&item, *ordinal) {
+            why: if first.get(&item) == Some(ordinal) {
                 *why
             } else {
                 LeftOutWhy::Twice
@@ -710,12 +714,8 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
         .iter()
         .map(|own_id| (item_id(args.source, own_id), 0, None));
     for (item, ordinal, hash) in hashed.chain(listed) {
-        // A read item stands when it is the first given under its id; a listed one, when no entry came before it.
-        if if hash.is_some() {
-            !stands(&item, ordinal)
-        } else {
-            seen.contains(&item)
-        } {
+        // The filler already left out duplicate listings. Only shipped items need comparing here.
+        if hash.is_some() && first.get(&item) != Some(&ordinal) {
             left_out.push(LeftOut {
                 item,
                 ordinal,
@@ -854,9 +854,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     let mut seen: BTreeSet<Id> = unchanged.into_iter().collect();
     let mut left_out: Vec<LeftOut> = Vec::new();
     // Of two entries under one id the first given stands, whatever the second is.
-    let (first, unchanged) = (first_given(args.source, &gathered), seen.clone());
-    let stands =
-        |item: &Id, ordinal: u32| first.get(item) == Some(&ordinal) && !unchanged.contains(item);
+    let first = first_given(args.source, &gathered);
     // An item left out was still given by the source: it is seen, so a rescan leaves what it became alone.
     for (own_id, ordinal, why) in &gathered.left_out {
         let item = item_id(args.source, own_id);
@@ -864,7 +862,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
         left_out.push(LeftOut {
             item,
             ordinal: *ordinal,
-            why: if stands(&item, *ordinal) {
+            why: if first.get(&item) == Some(ordinal) {
                 *why
             } else {
                 LeftOutWhy::Twice
@@ -873,7 +871,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
     }
     for given in &gathered.items {
         let item = item_id(args.source, &given.own_id);
-        if !stands(&item, given.ordinal) {
+        if first.get(&item) != Some(&given.ordinal) {
             left_out.push(LeftOut {
                 item,
                 ordinal: given.ordinal,
