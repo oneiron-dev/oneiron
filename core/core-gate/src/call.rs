@@ -3532,9 +3532,7 @@ fn armers_program_of(read: &ReadState, f: &Flight) -> Option<nested::ArmersProgr
     })
 }
 
-/// The Gate's own step for `memory.open_held`: validates the input frame and any active run cut,
-/// plans the move through [`commit::plan_open_held`], and returns pre-stamped ops in `gate_ops`
-/// beside atomic expectations, `memory.holders` deletion, and shared index upkeep in `bound`.
+/// Borrows `batch` as a write probe, or clones it combined with `bound` and `gate_ops`.
 fn body_write_batch<'a>(
     batch: &'a Batch,
     bound: &Batch,
@@ -3588,6 +3586,9 @@ pub(crate) fn run_with_cut(
     }
 }
 
+/// The Gate's own step for `memory.open_held`: validates the input frame and any active run cut,
+/// plans the move through [`commit::plan_open_held`], and returns pre-stamped ops in `gate_ops`
+/// beside atomic expectations, `memory.holders` deletion, and shared index upkeep in `bound`.
 fn open_held_step(
     gate: &Gate,
     read: &ReadState,
@@ -6570,8 +6571,7 @@ fn give_back(gate: &Gate, f: &Flight, times: Times) -> Batch {
         .unwrap_or_default()
 }
 
-/// Lands a refusal's plan. A fresh act writes it with the key of its call (an open stage of the
-/// same request ends with it); a resumed act without, so its key stays "held" with its held row.
+/// Decodes an optional `OutcomeTold` call id from `Origin::Outcome` args.
 fn outcome_of_call_arg(origin: &Origin, args: &[u8]) -> Option<CallId> {
     if !matches!(origin, Origin::Outcome { .. }) {
         return None;
@@ -6624,6 +6624,8 @@ fn refusal_measure_ctx(
     }
 }
 
+/// Lands a refusal's plan. A fresh act writes it with the key of its call (an open stage of the
+/// same request ends with it); a resumed act without, so its key stays "held" with its held row.
 fn land_refusal(
     gate: &mut Gate,
     f: &Flight,
