@@ -1,6 +1,7 @@
 //! Discover the door and send one JSON-RPC request per connection.
 
 use crate::answers::{call_answers, parse_answer};
+use crate::clock::{Clock, Wait, read_line};
 use serde::de;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -135,10 +136,15 @@ impl Deadline {
         Self(prior, std::marker::PhantomData)
     }
 
+    /// Now, on the clock that this thread's deadlines are counted on.
+    pub fn now() -> Instant {
+        Clock::here().now()
+    }
+
     pub fn remaining() -> Option<Duration> {
         UNTIL
             .get()
-            .map(|end| end.saturating_duration_since(Instant::now()))
+            .map(|end| end.saturating_duration_since(Self::now()))
     }
 }
 
@@ -178,19 +184,25 @@ fn expired() -> io::Error {
     io::Error::new(io::ErrorKind::TimedOut, "door request deadline exceeded")
 }
 
+/// What a request under a deadline holds until it is over: its timer's stop, and its wait.
+type Timed = (mpsc::Sender<()>, Option<Wait>);
+
 // A socket timeout alone restarts with each fragment. Instead a timer owns a
 // duplicate of the socket until the caller drops its sender. Connect here too:
 // a full accept queue must not block the requesting thread past the same end.
-fn open_request(door: &Path) -> io::Result<(UnixStream, Option<mpsc::Sender<()>>)> {
+fn open_request(door: &Path) -> io::Result<(UnixStream, Option<Timed>)> {
     let Some(end) = UNTIL.get() else {
         return UnixStream::connect(door).map(|stream| (stream, None));
     };
-    if Instant::now() >= end {
+    let clock = Clock::here();
+    if clock.now() >= end {
         return Err(expired());
     }
+    let wait = clock.wait(end);
     let path = door.to_owned();
     let (send, opened) = mpsc::channel();
     let (stop, done) = mpsc::channel();
+    let timer = clock.clone();
     std::thread::Builder::new().spawn(move || {
         let socket = UnixStream::connect(path);
         let copy = socket
@@ -199,19 +211,16 @@ fn open_request(door: &Path) -> io::Result<(UnixStream, Option<mpsc::Sender<()>>
             .and_then(UnixStream::try_clone);
         if send.send(copy).is_ok()
             && let Ok(socket) = socket
-            && let Err(mpsc::RecvTimeoutError::Timeout) =
-                done.recv_timeout(end.saturating_duration_since(Instant::now()))
+            && let Err(mpsc::RecvTimeoutError::Timeout) = timer.recv(&done, end)
         {
             let _ = socket.shutdown(Shutdown::Both);
         }
     })?;
-    let stream = opened
-        .recv_timeout(end.saturating_duration_since(Instant::now()))
-        .map_err(|_| expired())??;
-    if Instant::now() >= end {
+    let stream = clock.recv(&opened, end).map_err(|_| expired())??;
+    if clock.now() >= end {
         return Err(expired());
     }
-    Ok((stream, Some(stop)))
+    Ok((stream, Some((stop, wait))))
 }
 
 /// One request through the door; `fresh`: a challenge for names no call was told under before,
@@ -248,14 +257,16 @@ pub(crate) fn ask_line(door: &Path, method: &str, params: &str, fresh: bool) -> 
         json!(method)
     )
     .and_then(|()| stream.flush());
+    let mut wait = None;
     if method == "call"
         && let Some((until, more)) = ANSWER_WAIT.get()
     {
-        let wait = until.saturating_duration_since(Instant::now()) + more;
-        stream.set_read_timeout(Some(wait.max(Duration::from_millis(1))))?;
+        let clock = Clock::here();
+        let left = until.saturating_duration_since(clock.now()) + more;
+        wait = clock.bound_reads(&stream, left.max(Duration::from_millis(1)))?;
     }
     let mut line = Vec::new();
-    let read = written.and_then(|()| answers.read_until(b'\n', &mut line));
+    let read = written.and_then(|()| read_line(&mut answers, &mut line, wait.as_ref()));
     let silent = watch.end();
     if Deadline::remaining() == Some(Duration::ZERO) {
         return Err(expired());
@@ -990,6 +1001,35 @@ mod tests {
         assert!(err.to_string().contains("exactly one"), "{err}");
         drop(conn);
         server.join().unwrap();
+    }
+
+    // Where no test's clock is entered, the machine's time alone ends each wait for a door that
+    // never answers.
+    #[test]
+    fn a_wait_on_the_machines_clock_ends_by_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        let door = door_in(dir.path());
+        let _never_answers = UnixListener::bind(&door).unwrap();
+        let short = Duration::from_millis(50);
+        let end = Instant::now() + short;
+        let held = Deadline::enter(end);
+        match open_request(&door) {
+            Ok((stream, _timed)) => {
+                // The deadline shuts it. If it never did, this would fail the test, not hang it.
+                let patience = Duration::from_secs(120);
+                stream.set_read_timeout(Some(patience)).unwrap();
+                let read = BufReader::new(stream).read_line(&mut String::new());
+                assert_eq!(read.unwrap(), 0);
+            }
+            // The machine was too slow to connect before the deadline.
+            Err(e) => assert_eq!(e.kind(), io::ErrorKind::TimedOut),
+        }
+        assert!(Instant::now() >= end);
+        drop(held);
+        let _again = AnswerWait::enter(end, short);
+        let unanswered = ask_line(&door, "call", "{}", true).unwrap_err();
+        assert_eq!(unanswered.kind(), io::ErrorKind::WouldBlock);
+        assert!(Instant::now() >= end + short);
     }
 
     // A write that left and whose answer never comes must be told not confirmed, never not sent.

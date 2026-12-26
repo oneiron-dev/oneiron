@@ -46,7 +46,7 @@ impl<'a> EndLimit<'a> {
     /// Counted from now, when the turn is in hand: a harness slow to hand it over takes none of the
     /// door's time.
     pub(super) fn enter(hook: &'a Hook, handed: &Handed, session: Option<&'a str>) -> Self {
-        let now = Instant::now();
+        let now = Deadline::now();
         let initial = now + Duration::from_millis(stream::DEFAULT_MS);
         let ms = {
             let _initial = Deadline::enter(initial);

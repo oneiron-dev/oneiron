@@ -1,15 +1,18 @@
 //! Whole hooks as a harness runs them, each a process of its own at a stand-in door: what they print, how they end, and the
-//! mark a late end leaves for the seat's next start.
+//! mark a late end leaves for the seat's next start. An end that its door makes late shares its process with that door, and
+//! both go by one clock that the door alone moves ([`LateEnd`]).
 use super::*;
 use crate::hook::*;
+use crate::test_door::TestDoor;
+use host_door_client::ManualClock;
+use proofs_host::program::{PATIENCE, wait_for};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::Command;
-use crate::test_door::TestDoor;
-use std::collections::BTreeSet;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
-/// The variable that makes [`runs_as_a_hook`] one hook: its command line, as a JSON list.
+/// The variable that makes a test's process one hook ([`runs_as_a_hook`]): its command line, as a JSON list.
 const AS_HOOK: &str = "ONEIRON_TEST_LATE_END_AS_HOOK";
 /// Stands around what that hook prints, to tell it from the test program's own lines.
 const EDGE: &str = "<<the hook's own output>>";
@@ -18,8 +21,11 @@ const END: &[&str] = &["end", "--place", "{}", "--room", "r1", "--session", "s2"
 const START: &[&str] = &["start", "--place", "{}", "--room", "r1", "--session", "s2"];
 /// A start at the place alone opens no turn.
 const START_ALONE: &[&str] = &["start", "--place", "{}"];
-/// A deadline short enough to wait for.
+/// The deadline of an end that its door makes late, on the clock that door moves.
 const MS: u64 = 1_000;
+const DEADLINE: Duration = Duration::from_millis(MS);
+/// The deadline of a hook that is to end in time.
+const IN_TIME_MS: u64 = 1_000 * PATIENCE.as_secs();
 
 /// The hook a test here runs ([`Seat::hook`]). On its own it has nothing to do.
 #[test]
@@ -51,18 +57,10 @@ impl Seat {
         self.0.path().join("door")
     }
 
-    /// A door that is well but for the verbs `gives` answers.
-    fn at_a_door(
-        &self,
-        ms: u64,
-        gives: impl Fn(&str, &Value) -> Gives + Send + Sync + 'static,
-    ) -> TestDoor {
+    /// A door that is well but for the verbs `gives` answers, for hooks that are to end in time.
+    fn at_a_door(&self, gives: impl Fn(&str, &Value) -> Gives + Send + Sync + 'static) -> TestDoor {
         TestDoor::open(&self.door(), move |verb, call| {
-            match gives(verb, &call["args"]) {
-                Gives::This(answer) => Some(answer),
-                Gives::Nothing => None,
-                Gives::Well => Some(well(ms, verb, &call["args"])),
-            }
+            gives(verb, &call["args"]).answer(IN_TIME_MS, verb, &call["args"])
         })
     }
 
@@ -83,8 +81,14 @@ impl Seat {
         found
     }
 
-    /// One hook of the seat, handed `input`, which ends with success: its output, its errors and how long it took.
-    fn hook(&self, words: &[&str], input: &str) -> (String, String, Duration) {
+    /// One hook of the seat, handed `input`, which ends with success: its output and its errors.
+    fn hook(&self, words: &[&str], input: &str) -> (String, String) {
+        let (out, err, _) = self.process("runs_as_a_hook", words, input);
+        (out, err)
+    }
+
+    /// The same, in a process that is `test` run again; and what that process prints once the hook has ended.
+    fn process(&self, test: &str, words: &[&str], input: &str) -> (String, String, String) {
         let handed = self.0.path().join("handed");
         fs::write(&handed, input).unwrap();
         let mut hook = Command::new(std::env::current_exe().unwrap());
@@ -96,10 +100,9 @@ impl Seat {
             .env(AS_HOOK, json!(words).to_string());
         hook.args([
             "--exact",
-            "hook::late_end::tests::runs_as_a_hook",
+            &format!("hook::late_end::tests::{test}"),
             "--nocapture",
         ]);
-        let began = Instant::now();
         let ran = hook
             .stdin(fs::File::open(handed).unwrap())
             .output()
@@ -113,7 +116,8 @@ impl Seat {
             said.len() == 3 && said[2].starts_with("true\n"),
             "{out}\n{err}"
         );
-        (said[1].to_owned(), err, began.elapsed())
+        let after = said[2]["true\n".len()..].to_owned();
+        (said[1].to_owned(), err, after)
     }
 }
 
@@ -124,6 +128,97 @@ enum Gives {
     Nothing,
 }
 use Gives::{Nothing, This, Well};
+
+impl Gives {
+    /// The door's answer to `verb`, `ms` the deadline that a well door names.
+    fn answer(self, ms: u64, verb: &str, args: &Value) -> Option<Value> {
+        match self {
+            This(answer) => Some(answer),
+            Nothing => None,
+            Well => Some(well(ms, verb, args)),
+        }
+    }
+}
+
+/// The end of [`TURN`] at a door that makes it late. Both ran in one process on one [`ManualClock`]: however slow the machine
+/// was, no time passed for the end but what the door let pass.
+struct LateEnd {
+    seat: Seat,
+    /// The seat's files before it.
+    before: BTreeSet<PathBuf>,
+    out: String,
+    err: String,
+    /// How much had passed on the clock when it was over.
+    took: Duration,
+    /// Each call its door was told, and how much had passed by then.
+    told: Vec<(Duration, Value)>,
+}
+
+impl LateEnd {
+    /// The end that the command line `words` runs, at a door that is well but for the verbs `gives` answers; `gives` moves the
+    /// clock. What a hook prints is heard only from outside its process, so `test`, the test that calls this, is run again as
+    /// the process of the two; there this gives none.
+    fn at(
+        test: &str,
+        words: &[&str],
+        gives: impl Fn(&ManualClock, &str, &Value) -> Gives + Send + Sync + 'static,
+    ) -> Option<LateEnd> {
+        if std::env::var_os(AS_HOOK).is_some() {
+            let clock = ManualClock::default();
+            let told = Arc::new(Mutex::new(Vec::new()));
+            let (moved, hears) = (clock.clone(), told.clone());
+            let _door = TestDoor::open(&door::found_door().unwrap(), move |verb, call| {
+                // Not the challenges and the beats, which are no calls.
+                if call["verb"] == verb {
+                    let now = (moved.elapsed(), call.clone());
+                    hears.lock().unwrap().push(now);
+                }
+                gives(&moved, verb, &call["args"]).answer(MS, verb, &call["args"])
+            });
+            let _entered = clock.enter();
+            runs_as_a_hook();
+            println!("{}", json!([clock.elapsed(), *told.lock().unwrap()]));
+            return None;
+        }
+        let seat = Seat::new();
+        let before = seat.files();
+        let (out, err, after) = seat.process(test, words, TURN);
+        let (took, told) = serde_json::from_str(after.lines().next().unwrap()).unwrap();
+        Some(LateEnd {
+            seat,
+            before,
+            out,
+            err,
+            took,
+            told,
+        })
+    }
+
+    /// The verb of each call its door was told, and how much had passed by then.
+    fn calls(&self) -> Vec<(&str, Duration)> {
+        let told = self.told.iter();
+        told.map(|(at, call)| (call["verb"].as_str().unwrap(), *at))
+            .collect()
+    }
+
+    /// The posts its door was told.
+    fn posts(&self) -> Vec<&Value> {
+        let told = self.told.iter().map(|(_, call)| call);
+        told.filter(|call| call["verb"] == "talk.turn.post")
+            .collect()
+    }
+}
+
+/// How long the end still waits for the answer to the call its door holds, once it waits.
+fn awaited(clock: &ManualClock) -> Duration {
+    wait_for("the end to wait for its answer", || clock.awaited())
+}
+
+/// The door never answers, and all the time the end waits for it passes.
+fn never(clock: &ManualClock) -> Gives {
+    clock.advance(awaited(clock));
+    Nothing
+}
 
 fn done(output: Value) -> Value {
     json!({"result": {"answer": "done", "output": output, "receipt": {"actor": {"id": "me"}}}})
@@ -153,35 +248,48 @@ fn well(ms: u64, verb: &str, args: &Value) -> Value {
     }
 }
 
-/// A door that lets the end keep nothing: the end is over soon after its deadline, says so, and leaves one file, the mark,
-/// which names no word of the turn.
+/// A door that lets the end keep nothing: the end is over at its deadline, says so, and leaves one file, the mark, which
+/// names no word of the turn.
 #[test]
 fn an_end_cut_at_the_notice_of_a_refused_reply_keeps_both_reasons() {
-    let seat = Seat::new();
-    let before = seat.files();
-    let _door = seat.at_a_door(MS, |verb, args| match verb {
-        "talk.read.room" => This(room(Some("s2"))),
-        "talk.turn.post" if args["end"] == "Complete" => This(refused("talk.too_long")),
-        "talk.turn.post" => Nothing,
-        _ => Well,
-    });
-    let (out, err, took) = seat.hook(END, TURN);
-    let deadline = Duration::from_millis(MS);
-    assert!(took >= deadline && took < deadline * 3, "{took:?}");
+    let Some(end) = LateEnd::at(
+        "an_end_cut_at_the_notice_of_a_refused_reply_keeps_both_reasons",
+        END,
+        |clock, verb, args| match verb {
+            "talk.read.room" => This(room(Some("s2"))),
+            "talk.turn.post" if args["end"] == "Complete" => This(refused("talk.too_long")),
+            "talk.turn.post" => never(clock),
+            _ => Well,
+        },
+    ) else {
+        return;
+    };
+    let calls = [
+        "setting.read",
+        "talk.read.room",
+        "notes.list",
+        "talk.turn.post",
+        "talk.turn.post",
+    ];
+    assert_eq!(end.calls(), calls.map(|verb| (verb, Duration::ZERO)));
+    let posts = end.posts();
+    let ends: Vec<&Value> = posts.iter().map(|post| &post["args"]["end"]).collect();
+    assert_eq!(ends, ["Complete", "Incomplete"]);
+    assert_eq!(end.took, DEADLINE);
     let line = format!(
         "not kept: timeout: the door did not answer in time (the deadline is {MS} ms, board.start.deadline_ms): \
          hook.turn_not_kept_whole: post refused; turn 0a in room r1: the line that marks its end not kept is not confirmed"
     );
-    assert_eq!(out, "hook.turn_not_kept_whole\n");
+    assert_eq!(end.out, "hook.turn_not_kept_whole\n");
     assert_eq!(
-        err,
+        end.err,
         format!(
             "oneiron hook: hook.turn_not_kept_in_time: the turn was {line}; the seat's next start says so\n"
         )
     );
-    let left: Vec<PathBuf> = seat.files().difference(&before).cloned().collect();
-    assert_eq!(left, [seat.folder().join(END_NOT_KEPT)]);
-    let mark = marked(&seat.folder()).unwrap();
+    let left: Vec<PathBuf> = end.seat.files().difference(&end.before).cloned().collect();
+    assert_eq!(left, [end.seat.folder().join(END_NOT_KEPT)]);
+    let mark = marked(&end.seat.folder()).unwrap();
     assert!(
         mark.starts_with(&format!("{LAST_END}{line} (session s2, at 2"))
             && !mark.contains("walnuts"),
@@ -193,32 +301,41 @@ fn an_end_cut_at_the_notice_of_a_refused_reply_keeps_both_reasons() {
 /// the door then takes to let it be told.
 #[test]
 fn a_turn_is_kept_when_the_rooms_turns_come_too_late() {
-    let seat = Seat::new();
-    let before = seat.files();
-    let slow = Duration::from_millis(MS * 5 / 2);
-    let late = AtomicBool::new(false);
-    let door = seat.at_a_door(MS, move |verb, _| match verb {
-        "talk.read.room" => {
-            late.store(true, Ordering::SeqCst);
-            Nothing
-        }
-        "challenge" if late.load(Ordering::SeqCst) => {
-            std::thread::sleep(slow);
-            Well
-        }
-        _ => Well,
-    });
-    let (out, err, took) = seat.hook(END, TURN);
-    assert!(took >= Duration::from_millis(MS) + slow, "{took:?}");
+    let slow = DEADLINE * 5 / 2;
+    let Some(end) = LateEnd::at(
+        "a_turn_is_kept_when_the_rooms_turns_come_too_late",
+        END,
+        move |clock, verb, _| match verb {
+            "talk.read.room" => never(clock),
+            // The post's own proof, for the end has just given up the room.
+            "challenge" if clock.elapsed() == DEADLINE => {
+                clock.advance(slow);
+                Well
+            }
+            _ => Well,
+        },
+    ) else {
+        return;
+    };
+    assert_eq!(
+        end.calls(),
+        [
+            ("setting.read", Duration::ZERO),
+            ("talk.read.room", Duration::ZERO),
+            ("talk.turn.post", DEADLINE + slow),
+        ]
+    );
+    assert_eq!(end.took, DEADLINE + slow);
     assert!(
-        out.starts_with("partial: not read: the room's turns, so no open turn of this session is gone on with (talk.read.room: "),
-        "{out}"
+        end.out.starts_with("partial: not read: the room's turns, so no open turn of this session is gone on with (talk.read.room: "),
+        "{}",
+        end.out
     );
     assert_eq!(
-        err,
+        end.err,
         "oneiron hook: hook.turn_not_kept_whole: the room was not read in time; the turn is NOT Complete\n"
     );
-    let posts = door.told("talk.turn.post");
+    let posts = end.posts();
     assert_eq!(posts.len(), 1, "{posts:?}");
     assert_eq!(posts[0]["args"]["end"], "Incomplete");
     let post = posts[0].to_string();
@@ -226,46 +343,56 @@ fn a_turn_is_kept_when_the_rooms_turns_come_too_late() {
         post.contains("walnuts") && post.contains("in nets, in the shed"),
         "{post}"
     );
-    assert_eq!(seat.files(), before);
+    assert_eq!(end.seat.files(), end.before);
 }
 
 /// The post that keeps the turn is still at work at the deadline: it is waited for, not cut.
 #[test]
 fn a_turn_the_door_keeps_past_the_deadline_is_kept() {
-    let seat = Seat::new();
-    let before = seat.files();
-    let slow = Duration::from_millis(MS + 500);
-    let door = seat.at_a_door(MS, move |verb, _| {
-        if verb == "talk.turn.post" {
-            std::thread::sleep(slow);
-        }
-        Well
-    });
-    let (out, err, took) = seat.hook(END, TURN);
-    assert!(took >= slow, "{took:?}");
+    let slow = DEADLINE * 3 / 2;
+    let Some(end) = LateEnd::at(
+        "a_turn_the_door_keeps_past_the_deadline_is_kept",
+        END,
+        move |clock, verb, _| {
+            if verb == "talk.turn.post" {
+                awaited(clock);
+                clock.advance(slow);
+            }
+            Well
+        },
+    ) else {
+        return;
+    };
+    let calls = ["setting.read", "talk.read.room", "talk.turn.post"];
+    assert_eq!(end.calls(), calls.map(|verb| (verb, Duration::ZERO)));
+    assert_eq!(end.took, slow);
     assert_eq!(
-        (out.as_str(), err.as_str()),
+        (end.out.as_str(), end.err.as_str()),
         ("kept turn ab12 in room r1\n", "")
     );
-    assert_eq!(door.told("talk.turn.post").len(), 1);
-    assert_eq!(seat.files(), before);
+    assert_eq!(end.posts().len(), 1);
+    assert_eq!(end.seat.files(), end.before);
 }
 
 /// An answer to the post that never comes is waited for as long again, and no longer. The turn may stand: it is told
 /// once, and the next start is told of it.
 #[test]
 fn an_answer_that_never_comes_ends_the_wait_and_not_the_post() {
-    let seat = Seat::new();
-    let before = seat.files();
-    let door = seat.at_a_door(MS, |verb, _| match verb {
-        "talk.turn.post" => Nothing,
-        _ => Well,
-    });
-    let (out, err, took) = seat.hook(END, TURN);
-    let deadline = Duration::from_millis(MS);
-    assert!(took >= deadline * 2 && took < deadline * 4, "{took:?}");
+    let Some(end) = LateEnd::at(
+        "an_answer_that_never_comes_ends_the_wait_and_not_the_post",
+        END,
+        |clock, verb, _| match verb {
+            "talk.turn.post" => never(clock),
+            _ => Well,
+        },
+    ) else {
+        return;
+    };
+    let calls = ["setting.read", "talk.read.room", "talk.turn.post"];
+    assert_eq!(end.calls(), calls.map(|verb| (verb, Duration::ZERO)));
+    assert_eq!(end.took, DEADLINE * 2);
     assert_eq!(
-        (out, err),
+        (end.out.clone(), end.err.clone()),
         (
             String::new(),
             format!(
@@ -275,9 +402,9 @@ fn an_answer_that_never_comes_ends_the_wait_and_not_the_post() {
             )
         )
     );
-    assert_eq!(door.told("talk.turn.post").len(), 1);
-    let left: Vec<PathBuf> = seat.files().difference(&before).cloned().collect();
-    assert_eq!(left, [seat.folder().join(END_NOT_KEPT)]);
+    assert_eq!(end.posts().len(), 1);
+    let left: Vec<PathBuf> = end.seat.files().difference(&end.before).cloned().collect();
+    assert_eq!(left, [end.seat.folder().join(END_NOT_KEPT)]);
 }
 
 /// An end that ends in time says what became of the turn, and leaves no mark.
@@ -349,7 +476,7 @@ fn an_end_in_time_is_as_it_was_and_leaves_no_mark() {
         let seat = Seat::new();
         let before = seat.files();
         let _door = (verb != "no door").then(|| {
-            seat.at_a_door(stream::DEFAULT_MS, move |asked, _| {
+            seat.at_a_door(move |asked, _| {
                 if asked == verb {
                     This(gives.clone())
                 } else {
@@ -381,7 +508,7 @@ fn a_start_that_the_door_gives_nothing_says_the_line_all_the_same() {
     let line = format!("{LAST_END}not kept: timeout: so and so");
     for refuses in [false, true] {
         assert!(keep(&seat.folder(), &line));
-        let _door = refuses.then(|| seat.at_a_door(MS, |_, _| This(refused("gate.no_key"))));
+        let _door = refuses.then(|| seat.at_a_door(|_, _| This(refused("gate.no_key"))));
         assert_eq!(seat.hook(START_ALONE, "").0, format!("{line}\n"));
         assert_eq!(seat.hook(START_ALONE, "").0, "");
     }
@@ -402,7 +529,7 @@ fn a_framed_start_counts_the_line_and_keeps_a_mark_it_has_no_room_for() {
     let seat = Seat::new();
     let wide = Arc::new(AtomicBool::new(false));
     let is_wide = wide.clone();
-    let _door = seat.at_a_door(stream::DEFAULT_MS, move |verb, args| match verb {
+    let _door = seat.at_a_door(move |verb, args| match verb {
         "pack.list_catalogue" => This(done(
             json!({"packs": [{"name": "board", "state": "Active"}]}),
         )),
@@ -464,6 +591,29 @@ fn room_of_a_thread() -> Value {
 /// start nor an end, told the thread or found in it, answers a message that it did not see there.
 #[test]
 fn thread_read_failure_and_unreadable_anchor_fail_closed() {
+    // The thread's replies never come: the end gives them up at its deadline.
+    let Some(end) = LateEnd::at(
+        "thread_read_failure_and_unreadable_anchor_fail_closed",
+        &[END, &["--thread", "0b", "--answers", "m1"]].concat(),
+        |clock, verb, _| match verb {
+            "talk.read.thread" => never(clock),
+            _ => Well,
+        },
+    ) else {
+        return;
+    };
+    let calls = ["setting.read", "talk.read.thread"];
+    assert_eq!(end.calls(), calls.map(|verb| (verb, Duration::ZERO)));
+    assert_eq!(end.took, DEADLINE);
+    assert_eq!(end.out, format!("{NOT_KEPT_WHOLE}\n"));
+    let late = format!("oneiron hook: {NOT_KEPT_IN_TIME}: the turn was not kept: timeout: ");
+    let unread = format!("{NOT_KEPT_WHOLE}: talk.read.thread: ");
+    assert!(
+        end.err.starts_with(&late) && end.err.contains(&unread),
+        "{}",
+        end.err
+    );
+    assert!(end.posts().is_empty());
     let no = "refused (gate.not_available_here): no";
     let no_replies = format!("talk.read.thread: {no}");
     let no_anchor = format!("talk.read.turn: {no}");
@@ -480,7 +630,7 @@ fn thread_read_failure_and_unreadable_anchor_fail_closed() {
         for (hook, told) in [(START, thread), (END, thread), (END, &[])] {
             let seat = Seat::new();
             let found = told.is_empty();
-            let door = seat.at_a_door(stream::DEFAULT_MS, move |verb, args| {
+            let door = seat.at_a_door(move |verb, args| {
                 let later = !args["after"].is_null();
                 match verb {
                     "talk.read.thread" if later && fails == "its second page" => {
@@ -498,7 +648,7 @@ fn thread_read_failure_and_unreadable_anchor_fail_closed() {
                 }
             });
             let words = [hook, told, &["--answers", answers]].concat();
-            let (out, err, _) = seat.hook(&words, if hook == END { TURN } else { "" });
+            let (out, err) = seat.hook(&words, if hook == END { TURN } else { "" });
             let posts = door.told("talk.turn.post");
             let case = format!("{words:?}, {fails:?} refused: {out}{err}");
             if why.is_empty() {
@@ -527,22 +677,6 @@ fn thread_read_failure_and_unreadable_anchor_fail_closed() {
             assert!(posts.is_empty(), "{case}");
         }
     }
-    let seat = Seat::new();
-    let door = seat.at_a_door(MS, |verb, _| match verb {
-        "talk.read.thread" => Nothing,
-        _ => Well,
-    });
-    let (out, err, _) = seat.hook(
-        &[END, &["--thread", "0b", "--answers", "m1"]].concat(),
-        TURN,
-    );
-    assert_eq!(out, format!("{NOT_KEPT_WHOLE}\n"));
-    let late = format!("oneiron hook: {NOT_KEPT_IN_TIME}: the turn was not kept: timeout: ");
-    assert!(
-        err.starts_with(&late) && err.contains(&format!("{NOT_KEPT_WHOLE}: talk.read.thread: ")),
-        "{err}"
-    );
-    assert!(door.told("talk.turn.post").is_empty());
 }
 
 /// An end that is told no thread, and has no mark of one, stays in the thread of its open turn whatever the door says to
@@ -555,7 +689,7 @@ fn an_end_stays_in_the_thread_of_its_open_turn() {
     ] {
         let seat = Seat::new();
         let replied = AtomicBool::new(false);
-        let door = seat.at_a_door(stream::DEFAULT_MS, move |verb, _| match verb {
+        let door = seat.at_a_door(move |verb, _| match verb {
             "talk.read.room" => This(room_of_a_thread()),
             "talk.turn.post" if !replied.swap(true, Ordering::SeqCst) => This(refused(word)),
             _ => Well,

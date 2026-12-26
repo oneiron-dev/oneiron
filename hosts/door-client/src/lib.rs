@@ -6,6 +6,7 @@
 
 pub mod answers;
 pub mod arrivals;
+pub mod clock;
 pub mod connection;
 pub mod invite;
 pub mod keys;
@@ -14,6 +15,7 @@ pub mod ws;
 
 pub use answers::{ROUNDS, call_as, fresh_proofs_as, proofs_as, sign_asked};
 pub use arrivals::{arrived, calls_with_arrivals};
+pub use clock::ManualClock;
 pub use connection::{
     AnswerWait, BEAT, DOOR_VAR, Deadline, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, ask,
     ask_calls, ask_calls_with, ask_raw, ask_waiting, door_in, found_door, fresh_bytes, fresh_name,
