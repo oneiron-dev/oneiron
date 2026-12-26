@@ -4,10 +4,6 @@
 use super::*;
 use core_rows::store::View;
 
-fn counts(w: &World) -> Vec<CountRow> {
-    w.view().scan(&TABLE_COUNT, b"").into_iter().filter_map(|(_, row)| row.read()).collect()
-}
-
 // Repeating the first take's give-back must not free the second take's hold.
 #[test]
 fn a_give_back_repeated_for_an_earlier_take_never_gives_back_a_later_take() {

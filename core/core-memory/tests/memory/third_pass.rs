@@ -1,15 +1,16 @@
 //! Memory's third pass: what the notions above Memory asked for, through a store in memory, as the
-//! Gate would apply the batches. The arriving marks are made by hand, as another machine's
-//! Replica would send them; step 3's first proof (1.19) is shown on ONE store here.
+//! Gate would apply the batches.
 
 use core_base::fingerprint::{Id, Purpose};
 use core_rows::memory::Query;
 use core_memory::index::{self, Embedder, VectorFill};
 use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
-use core_memory::shapes::{KIND_CLAIM, KIND_EDGE, KIND_ERASE_MARK, KIND_RECORD, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_MARK};
+use core_memory::shapes::{
+    KIND_CLAIM, KIND_EDGE, KIND_RECORD, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_MARK,
+};
 use core_memory::words as w;
 use core_memory::*;
-use core_base::register::{Name, Register, RegisterBuilder};
+use core_base::register::Name;
 use core_rows::scope::{Axis, Moment, Place, Window};
 use core_scope::{ScopeValue, Sight};
 use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Op, Row, RowKey, Shape, Stamp, View};
@@ -40,12 +41,6 @@ impl Vault {
     }
     fn apply(&mut self, cx: &WriteContext, batch: Batch) {
         self.handle.apply(Change::from_batch(batch, &stamp(cx.at))).expect("the batch applies");
-    }
-    /// The batch and, landed as Replica lands them (with the sender's stamp), the carried rows.
-    fn land(&mut self, at: u64, batch: Batch, carried: Vec<(RowKey, Row)>) {
-        let mut change = Change::from_batch(batch, &stamp(Moment(at)));
-        change.ops.extend(carried.into_iter().map(|(key, row)| Op::Put { key, row }));
-        self.handle.apply(change).expect("the arrival applies");
     }
     /// The Gate's `tick` for the index: every vector filled, every owed entry made.
     fn tick(&mut self, at: u64) {
@@ -91,9 +86,6 @@ fn agent(at: u64) -> WriteContext {
 fn core(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("this"), class: WriterClass::Core }, at: Moment(at) }
 }
-fn machine(at: u64) -> WriteContext {
-    WriteContext { writer: Writer { id: id("this"), class: WriterClass::Machine }, at: Moment(at) }
-}
 fn sight(place: Place, from: Option<u64>, until: Option<u64>) -> Sight {
     Sight { place, window: Window { from: from.map(Moment), until: until.map(Moment) }, floor: 9 }
 }
@@ -110,13 +102,6 @@ fn note_kind() -> KindDecl {
     let mut k = KindDecl::new(Name::new("test.note"), TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
     k.indexed.words = true;
     k
-}
-fn register() -> Register<KindDecl> {
-    let mut b = RegisterBuilder::new("kind");
-    for k in kinds().into_iter().chain([note_kind()]) {
-        b.declare(&Name::new("memory"), k.name.clone(), k).expect("a kind declared once");
-    }
-    b.close()
 }
 
 fn record(v: &mut Vault, cx: &WriteContext, place: Place, text: &str, from: Vec<RowKey>, origin: &str) -> RowKey {
@@ -176,31 +161,6 @@ fn edge(v: &mut Vault, cx: &WriteContext, from: EntityId, to: EntityId) -> RowKe
 fn words_query(text: &str, limit: usize) -> Query {
     Query { words: Some(text.to_string()), limit, ..Query::default() }
 }
-fn index_is_empty(view: &Snapshot) -> bool {
-    index::INDEX_TABLES.iter().all(|t| view.scan(t, b"").is_empty())
-}
-fn index_rows(view: &Snapshot) -> Vec<(Name, Vec<u8>, Vec<u8>)> {
-    index::INDEX_TABLES.iter().flat_map(|t| view.scan(t, b"").into_iter().map(move |(k, r)| (t.clone(), k, r.body))).collect()
-}
-
-/// An erase mark as another machine's Replica sends it: its key, and the row with the sender's stamp.
-fn arriving_erase(marked: &RowKey, case: &RowKey, stage: PresenceState, detail: Option<EraseCase>, at: u64) -> (RowKey, Row) {
-    let mark = Mark::Erased { at: Moment(at), case: case.clone(), stage, detail, kind: None };
-    arriving(marked, KIND_ERASE_MARK, &mark, at)
-}
-fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) {
-    let sender = Stamp { who: id("a"), when: Moment(at), basis: id("a-act"), machine: id("a") };
-    let row = Row { kind, place: Place::whole_world(id("world")), stamp: sender, body: core_memory::stored::bytes(mark), readers: None };
-    (mark_key_of(marked), row)
-}
-
-// ---------------------------------------------------------------------------------------------
-// Item 1: an erase that arrives is Memory's move (step 3's first proof, on one store)
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// Item 2: who writes
-// ---------------------------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------------------------
 // Item 3: what a level is; the keys both ways
@@ -239,10 +199,6 @@ fn every_side_key_and_marker_key_reads_back_to_its_row_and_fails_closed() {
     assert!(entities_of_part(&r).is_empty() && entities_of_part(&entity_key(e)).is_empty());
     assert!(entities_of_part(&RowKey::new(TABLE_MARK, c.key.clone())).is_empty());
 }
-
-// ---------------------------------------------------------------------------------------------
-// Item 4: many arrived rows indexed in one batch
-// ---------------------------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------------------------
 // Item 5: the erase's life to its end, by the steps alone
@@ -469,7 +425,3 @@ fn a_view_that_withholds_the_index_finds_nothing_and_one_that_gives_all_of_it_mo
     assert_eq!(rows(&leaky), rows(&exact));
     assert_ne!(leaky, exact, "but the hidden derived row counts in every word's frequency and moves every score (#9980)");
 }
-
-// ---------------------------------------------------------------------------------------------
-// One list per sort, after the third pass
-// ---------------------------------------------------------------------------------------------

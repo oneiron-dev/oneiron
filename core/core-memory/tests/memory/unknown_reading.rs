@@ -3,12 +3,11 @@
 //! KEY). The highest band a row ever read a source at is kept beside an unknown reading, so a later write that reads
 //! the source in one known state at one place opens the row again, at that band or the later one, whichever is higher.
 
-use super::body_moves::{Vault, card_kind, human, id, page, page_kind, whole};
+use super::body_moves::{card_kind, id, whole};
 use core_memory::*;
-use core_rows::memory::NewEntity;
 use core_rows::scope::{Moment, Place, Window, level};
 use core_memory::stored::Body;
-use core_rows::store::{Draft, Row, RowKey, Stamp, View};
+use core_rows::store::{Row, RowKey, Stamp};
 use core_scope::{ScopeValue, Sight};
 
 fn elsewhere() -> Place {
@@ -18,23 +17,6 @@ fn elsewhere() -> Place {
 pub(super) fn reader(floor: u8) -> ScopeValue {
     let sight = |place| Sight { place, window: Window::ALWAYS, floor };
     ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![sight(whole()), sight(elsewhere())] }
-}
-pub(super) fn note(band: u8, place: Place) -> NewEntity {
-    NewEntity { level: band, place, ..page("act-1/note", Some("the heron stands"), vec![]) }
-}
-pub(super) fn put(v: &mut Vault, at: u64, new: NewEntity) -> RowKey {
-    let (eid, batch) = put_entity_with_document(&v.view(), &|_: &RowKey| true, &page_kind(), &human(at), new).expect("the entity is put");
-    v.apply(&human(at), batch);
-    entity_key(eid)
-}
-pub(super) fn put_card(v: &mut Vault, at: u64, card: &RowKey, from: &[RowKey]) {
-    let draft = Draft::of(card.clone(), card_kind().name, whole(), &"a card of the note".to_string());
-    let batch = put_table_row(&v.view(), SideRows(&v.view()), &|_: &RowKey| true, &card_kind(), &human(at), draft, from).expect("the card is put");
-    v.apply(&human(at), batch);
-}
-pub(super) fn card_shown_to(v: &Vault, card: &RowKey, to: &ScopeValue) -> bool {
-    let row = v.view().get(card).expect("the card stands");
-    plain_row_shown_to(&v.view(), &card_kind(), card, &row, [to])
 }
 pub(super) fn card(name: &[u8]) -> RowKey {
     RowKey::new(card_kind().table, name)

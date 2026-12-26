@@ -74,3 +74,7 @@ R02-8 | CONTRACT-GAP | light | `Op::UseBlob` and `Op::DropBlob` (a use that name
 - **TRIAL[cw-c-personband-1]** `core/core-rows/src/memory.rs:141`: a `Power` holder reads nothing until the run that judges powers.
 - **TRIAL[cw2-m1-memory-2]** `core/core-rows/src/store/kinds.rs:343`: `SubjectAndOwner` fits a plain table again once subject id mapping in the Gate is settled.
 - **TRIAL[fo-c-memory-3]** `core/core-rows/src/store/kinds.rs:163`: core prefix list kept here so crates below Pack can query it (`core_pack::CORE_PREFIXES` checked equal by test).
+
+## Five-Loss Guard List
+
+- **sole-copy data lost**: A stored version 1 row from before the readers field still reads with its original body and stamp. Guard: `store::tests::t16_the_golden_row_of_version_1_keeps_its_bytes_and_its_version`. Break: in `src/store/mod.rs`, `Row::from_stored`, `crate::form::decode(stored)` becomes `crate::form::decode(&stored[1..])`.

@@ -125,10 +125,6 @@ pub(crate) fn erasable(kind: &KindDecl) -> bool {
     matches!(kind.shape, Shape::Record | Shape::Claim | Shape::Entity { .. })
 }
 
-fn hex(bytes: &[u8]) -> Vec<u8> {
-    bytes.iter().flat_map(|b| format!("{b:02x}").into_bytes()).collect()
-}
-
 fn holds(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
 }
@@ -150,7 +146,7 @@ pub(crate) fn check_origin(kind: &KindDecl, origin: &[u8], content: &[&str]) -> 
         let made_from = origin == c
             || (c.len() >= CONTENT_IN_ORIGIN_MIN && holds(origin, c))
             || holds(origin, &hash)
-            || holds(origin, &hex(&hash));
+            || holds(origin, core_base::hex::encode(&hash).as_bytes());
         if made_from {
             return Err(from_content());
         }

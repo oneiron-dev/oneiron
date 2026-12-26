@@ -1,18 +1,13 @@
-//! Memory's fourth pass: two faults of `erase_arrived` mended (Replica's third pass), the move for
-//! a redaction that arrives (replica-23), and no shared count row in the index (gate-j7c-1). Through
-//! a store in memory, as the Gate would apply the batches; arriving marks are made by hand, as
-//! another machine's Replica would send them.
+//! Arriving redactions (replica-23), through a store in memory. The Gate applies the batches;
+//! arriving marks are made by hand, as another machine's Replica would send them.
 
 use core_base::fingerprint::{Id, Purpose};
-use core_rows::memory::Query;
-use core_memory::index::{self};
-use core_rows::memory::{TABLE_CLAIM, TABLE_RECORD};
-use core_memory::shapes::{KIND_ERASE_MARK, KIND_RECORD, TABLE_ARCHIVED, TABLE_DOCUMENT, TABLE_EDGE, TABLE_ERASE_SWEPT, TABLE_LINEAGE, TABLE_MARK, KIND_REDACTION_MARK};
+use core_memory::shapes::{KIND_RECORD, KIND_REDACTION_MARK};
 use core_memory::*;
 use core_base::register::Name;
-use core_rows::scope::{Axis, Moment, Place, Window};
+use core_rows::scope::{Moment, Place, Window};
 use core_scope::{ScopeValue, Sight};
-use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Op, Row, RowKey, Shape, Stamp, View};
+use core_rows::store::{Batch, Change, KindDecl, Row, RowKey, Stamp};
 use core_store::{Snapshot, Store, WriteHandle};
 
 const P: Purpose = Purpose::new("test.memory.fourth");
@@ -40,26 +35,10 @@ impl Vault {
     fn apply(&mut self, at: u64, batch: Batch) {
         self.handle.apply(Change::from_batch(batch, &stamp(Moment(at)))).expect("the batch applies");
     }
-    /// The batch and, landed as Replica lands them (with the sender's stamp), the carried rows.
-    fn land(&mut self, at: u64, batch: Batch, carried: Vec<(RowKey, Row)>) {
-        let mut change = Change::from_batch(batch, &stamp(Moment(at)));
-        change.ops.extend(carried.into_iter().map(|(key, row)| Op::Put { key, row }));
-        self.handle.apply(change).expect("the arrival applies");
-    }
-}
-
-/// Every table Memory writes, its side tables and its index included.
-fn tables() -> Vec<Name> {
-    let mut t = vec![TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_LINEAGE, TABLE_MARK, TABLE_ARCHIVED, TABLE_ERASE_SWEPT];
-    t.extend(index::INDEX_TABLES.iter().cloned());
-    t
 }
 
 fn whole() -> Place {
     Place::whole_world(id("world"))
-}
-fn project(name: &str) -> Place {
-    Place { project: Axis::One(id(name)), ..whole() }
 }
 fn human(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("writer-a"), class: WriterClass::Human }, at: Moment(at) }
@@ -69,11 +48,6 @@ fn agent(at: u64) -> WriteContext {
 }
 fn kind(name: Name) -> KindDecl {
     kinds().into_iter().find(|k| k.name == name).expect("a kind of Memory")
-}
-fn note_kind() -> KindDecl {
-    let mut k = KindDecl::new(Name::new("test.note"), TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) });
-    k.indexed.words = true;
-    k
 }
 fn record(v: &mut Vault, cx: &WriteContext, place: Place, text: &str, from: Vec<RowKey>, origin: &str) -> RowKey {
     let new = NewRecord {
@@ -90,36 +64,14 @@ fn record(v: &mut Vault, cx: &WriteContext, place: Place, text: &str, from: Vec<
     v.apply(cx.at.0, b);
     record_key(rid)
 }
-fn entity(v: &mut Vault, at: u64, label: &str) -> EntityId {
-    let eid = entity_id(&note_kind().name, format!("act-1/{label}").as_bytes());
-    let b = put_entity(&v.view(), &note_kind(), &human(at), eid, whole(), &EntityBody::new(note_kind().name, label), &[]).unwrap();
-    v.apply(at, b);
-    eid
-}
 fn arriving(marked: &RowKey, kind: Name, mark: &Mark, at: u64) -> (RowKey, Row) {
     let sender = Stamp { who: id("a"), when: Moment(at), basis: id("a-act"), machine: id("a") };
     let row = Row { kind, place: whole(), stamp: sender, body: core_memory::stored::bytes(mark), readers: None };
     (mark_key_of(marked), row)
 }
-fn arriving_erase(marked: &RowKey, case: &RowKey, detail: Option<Vec<&RowKey>>, at: u64) -> (RowKey, Row) {
-    let detail = detail.map(|reach| EraseCase { reach: reach.into_iter().cloned().collect(), ..EraseCase::default() });
-    let mark = Mark::Erased { at: Moment(at), case: case.clone(), stage: PresenceState::ErasedSweepOwed, detail, kind: None };
-    arriving(marked, KIND_ERASE_MARK, &mark, at)
-}
-fn words_query(text: &str) -> Query {
-    Query { words: Some(text.to_string()), limit: 20, ..Query::default() }
-}
 fn sees_all() -> ScopeValue {
     ScopeValue { reader: id("reader"), at: Moment(1000), sights: vec![Sight { place: whole(), window: Window::ALWAYS, floor: 9 }] }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Item 1 (a): a repeat of an arriving erase changes nothing (RP-2)
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// Item 1 (b): two erases whose reaches overlap each keep their own case, in either order
-// ---------------------------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------------------------
 // Item 2: a redaction that arrives (replica-23; R5; ME-13)
@@ -143,61 +95,6 @@ fn a_redaction_that_arrives_seals_what_was_derived_here() {
         assert!(read_row(&view, &sees_all(), k).is_none(), "read by no one: {k:?}");
     }
 }
-
-// ---------------------------------------------------------------------------------------------
-// Item 3: no shared count row (gate-j7c-1)
-// ---------------------------------------------------------------------------------------------
-
-/// A view narrowed for one writer as the Gate's view narrows a pack's body: an index row is given
-/// only by `index::entry_admitted`. Memory's other rows pass (a record's put reads only its own
-/// key, its mark and its sources, none of them here hidden from the writer).
-struct Narrowed<'a> {
-    inner: &'a Snapshot,
-    scope: ScopeValue,
-}
-impl Narrowed<'_> {
-    fn gives(&self, key: &RowKey, row: &Row) -> bool {
-        !key.table.is_under(&index::INDEX_PREFIX) || index::entry_admitted(&self.scope, key, row)
-    }
-}
-impl View for Narrowed<'_> {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.inner.get(key).filter(|r| self.gives(key, r))
-    }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.inner.scan(table, prefix).into_iter().filter(|(k, r)| self.gives(&RowKey::new(table.clone(), k.clone()), r)).collect()
-    }
-    fn seq(&self) -> u64 {
-        self.inner.seq()
-    }
-}
-
-fn writer(name: &str, from: u64) -> (WriteContext, ScopeValue) {
-    let cx = WriteContext { writer: Writer { id: id(name), class: WriterClass::Human }, at: Moment(100) };
-    let scope = ScopeValue { reader: id(name), at: Moment(100), sights: vec![Sight { place: project("p"), window: Window { from: Some(Moment(from)), until: None }, floor: 9 }] };
-    (cx, scope)
-}
-
-// ---------------------------------------------------------------------------------------------
-// The core wave: the sealed reader scope (card T13), the sealed band and unproved sources (the
-// ruling "a sealed row is sealed from everyone else, and the Owner opens it"), gate G1's property
-// ---------------------------------------------------------------------------------------------
-
-fn for_reader(reader: &ReaderScope) -> narrowed::ScopedMemory<'static> {
-    narrowed::ScopedMemory::for_reader(reader.clone())
-}
-
-// ---------------------------------------------------------------------------------------------
-// Item 1 (a): a repeat of an arriving erase changes nothing (RP-2)
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// Item 1 (b): two erases whose reaches overlap each keep their own case, in either order
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// Item 2: a redaction that arrives (replica-23; R5; ME-13)
-// ---------------------------------------------------------------------------------------------
 
 fn arriving_redaction(marked: &RowKey, at: u64) -> (RowKey, Row) {
     arriving(marked, core_memory::shapes::KIND_REDACTION_MARK, &Mark::Redacted { at: Moment(at) }, at)

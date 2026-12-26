@@ -4,12 +4,11 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
-use core_memory::index::INDEX_PREFIX;
 use core_memory::shapes::{KIND_RECORD};
 use core_memory::words as w;
 use core_memory::*;
 use core_rows::scope::{Moment, Place, Window, level};
-use core_rows::store::{Batch, Change, DocumentForm, KindDecl, ReaderRule, RowKey, Shape, Stamp, View, Want};
+use core_rows::store::{Batch, Change, DocumentForm, KindDecl, ReaderRule, RowKey, Shape, Stamp};
 use core_scope::{ScopeValue, Sight};
 use core_store::{Snapshot, Store, WriteHandle};
 use std::collections::BTreeMap;
@@ -80,17 +79,6 @@ pub(super) fn page(origin: &str, document: Option<&str>, from: Vec<RowKey>) -> N
 }
 fn claim(subject: EntityId, from: Vec<RowKey>, origin: &str) -> NewClaim {
     NewClaim { subject, predicate: Name::new("test.seen_at"), value: "the north pond".into(), holds: Window::ALWAYS, place: whole(), source: Source::UserStated, stake: Stake::Ordinary, level: 0, written_from: from, origin: origin.as_bytes().to_vec() }
-}
-/// The tables a batch puts rows into, with how many, the index's tables counted as one.
-fn puts(batch: &Batch) -> BTreeMap<String, usize> {
-    let mut out = BTreeMap::new();
-    for want in &batch.wants {
-        if let Want::Put(d) = want {
-            let table = if d.key.table.is_under(&INDEX_PREFIX) { "index".to_string() } else { d.key.table.to_string() };
-            *out.entry(table).or_insert(0) += 1;
-        }
-    }
-    out
 }
 pub(super) fn word(r: Result<impl Sized, core_base::register::Refusal>) -> Name {
     r.err().expect("the move is refused").word

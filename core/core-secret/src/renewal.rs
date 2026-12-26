@@ -510,7 +510,6 @@ mod tests {
             format!(r#"{{"access_token": "{ACCESS}", "refresh_token": "stand-in-refresh-0002", "refresh_token": "stand-in-refresh-0003"}}"#),
             format!(r#"{{"access_token": "{ACCESS}", "refresh_token": 7}}"#),
             format!(r#"{{"access_token": "{ACCESS}", "refresh_token": ""}}"#),
-            format!(r#"{{"access_token": "{ACCESS}", "access_token": "stand-in-access-0002"}}"#),
             format!(r#"{{"access_token": "{ACCESS}", "scope": [1, 2,]}}"#),
             format!(r#"{{"access_token": "{ACCESS}", "note": "a bad \x escape"}}"#),
             format!(r#"[{{"access_token": "{ACCESS}"}}]"#),

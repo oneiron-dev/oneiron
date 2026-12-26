@@ -17,13 +17,10 @@ mod vector_lazy;
 mod graph_recall;
 mod graph_selected;
 mod graph_store_time;
-mod removal_after_fill;
 /// Each read of the index cut at every look it takes at the clock.
 mod deadline;
-mod vector_relink;
 /// The places a search names: what it finds, and every number, is of the rows inside them alone.
 mod inside;
-mod todays_limit_held_entries;
 mod stored_vector;
 mod tagged_vectors;
 

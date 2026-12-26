@@ -344,11 +344,9 @@ pub fn row_of_owner_access_key(key: &RowKey) -> Option<RowKey> {
 /// never written over and a commit that cannot write it lands nothing (the act's answer goes with it).
 pub fn owner_access_step(record: &OwnerAccess, place: Place) -> Batch {
     let at = owner_access_key(&record.row, record.call, record.act);
-    batch_expecting_absent(at.clone()).put(crate::stored::draft(at, KIND_OWNER_ACCESS, place, record))
-}
-
-fn batch_expecting_absent(at: RowKey) -> Batch {
-    Batch::new().expect(at, Expected::Absent)
+    Batch::new()
+        .expect(at.clone(), Expected::Absent)
+        .put(crate::stored::draft(at, KIND_OWNER_ACCESS, place, record))
 }
 
 /// The access records of the row `row` (or of every row, `None`) as `view` holds them, in key order. A body's view

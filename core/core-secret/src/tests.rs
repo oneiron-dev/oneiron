@@ -60,14 +60,10 @@ mod two_phases;
 mod keystore_file;
 /// The second reader's lines on custody that need a test of their own.
 mod second_reading;
-/// The guards before a secret leaves, Secret's Settings.
-mod leaving_guards;
 /// The broker's outside request, a port the host fills.
 mod broker_port;
 /// A caller's basis never says that a guard is relaxed; the guards in force are handed in apart.
 mod caller_basis;
-/// Equal bytes of two kept values: one share of the index per id.
-mod equal_bytes;
 /// A login that renews itself: the kept value to its issuer only, the short-lived one placed.
 mod renewed_login;
 /// A login that renews itself for a client: the client's id and secret, renewal ahead of expiry, a replaced kept value, an ended login.

@@ -6,8 +6,7 @@ use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::{Name};
-use core_rows::scope::{Axis, Moment, Place, Window};
-use core_scope::{ScopeValue, Sight};
+use core_rows::scope::{Moment, Place, Window};
 use core_rows::store::{Batch, Change, DocumentForm, KindDecl, RowKey, Shape, Stamp, View};
 use core_store::{Snapshot, Store, WriteHandle};
 
@@ -38,21 +37,11 @@ impl Vault {
 fn whole() -> Place {
     Place::whole_world(id("world"))
 }
-fn project(name: &str) -> Place {
-    Place { project: Axis::One(id(name)), ..whole() }
-}
 fn human(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("alder"), class: WriterClass::Human }, at: Moment(at) }
 }
 fn agent(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("dreamer"), class: WriterClass::Agent }, at: Moment(at) }
-}
-fn sees(places: &[Place]) -> ScopeValue {
-    ScopeValue {
-        reader: id("reader"),
-        at: Moment(1000),
-        sights: places.iter().map(|p| Sight { place: *p, window: Window::ALWAYS, floor: 9 }).collect(),
-    }
 }
 fn kind(name: Name) -> KindDecl {
     kinds().into_iter().find(|k| k.name == name).expect("a kind of Memory")

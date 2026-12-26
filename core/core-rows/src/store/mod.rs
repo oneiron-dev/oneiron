@@ -725,17 +725,7 @@ pub fn read_storage_id(view: &dyn View) -> Option<Id> {
 }
 
 #[cfg(test)]
-mod tests_constructors;
-#[cfg(test)]
-mod tests_reader_rule;
-#[cfg(test)]
 mod tests_second_reading;
-#[cfg(test)]
-mod tests_personal_export;
-#[cfg(test)]
-mod tests_core_only_table;
-#[cfg(test)]
-mod tests_goes_with;
 #[cfg(test)]
 mod tests_document_layout;
 

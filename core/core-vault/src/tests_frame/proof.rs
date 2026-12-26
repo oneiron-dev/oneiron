@@ -4,9 +4,6 @@
 
 use super::*;
 
-/// A word of the test's own for the owner's ruling (the Gate's fold passes Grant's word; any word is taken).
-const NO_OWNER_LEFT: Name = Name::new("test.no_owner_left");
-
 /// Two machines that hold the same log of ends (one fixture, so the same ids).
 fn two_machines() -> (Machine, Machine, [SignedAct; 4]) {
     let (chain, acts, _) = a_log_with_ends();

@@ -1,16 +1,9 @@
 //! The node of a vector goes by its key, whatever the writer's view shows of the graph, and a list
 //! that still names a removed row is mended by the next fill that rewrites it (the notes, cw4-1).
 
+use super::graph_selected::Written;
 use super::*;
 use crate::index::vector::{score_by_graph, score_by_scan};
-
-/// An embedder whose vector is the numbers written in the text.
-struct Written;
-impl Embedder for Written {
-    fn embed(&self, text: &str) -> Option<Vec<f32>> {
-        Some(text.split(' ').filter_map(|x| x.parse().ok()).collect())
-    }
-}
 
 /// Every node of the unnamed space by its row, and the rows the graph's path and the scan answer
 /// for `query` (they must be the same).

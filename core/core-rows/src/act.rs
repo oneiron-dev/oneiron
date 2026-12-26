@@ -161,18 +161,21 @@ mod tests {
         let rule = Counter;
         let first = act(1, &[2], &[]);
         let second = act(2, &[3], &[first.id]);
+        let stored = crate::form::encode(&second).unwrap();
+        let read = crate::form::decode::<ActParts>(&stored).unwrap();
+        assert_eq!(read, second);
+        assert_eq!(read.parents, [ParentRef(first.id)]);
+
         let mut part = 0;
-        for a in [&first, &second] {
+        for a in [&first, &read] {
             assert!(rule.kinds().contains(&a.kind));
             rule.fold_act(&mut part, a, &&10).unwrap();
         }
         assert_eq!(part, 5);
-        assert_eq!(rule.fold_act(&mut part, &act(3, &[9], &[second.id]), &&10).unwrap_err().word, REFUSED);
-        assert_eq!(part, 5, "a refused act leaves the part as it was");
-        assert_eq!(second.parents, vec![ParentRef(first.id)]);
-        // The value is plain data in the stored form: it reads back whole.
-        let stored = crate::form::encode(&second).unwrap();
-        assert_eq!(crate::form::decode::<ActParts>(&stored), Ok(second));
+        let before = part;
+        let third = act(3, &[9], &[read.id]);
+        assert_eq!(rule.fold_act(&mut part, &third, &&10).unwrap_err().word, REFUSED);
+        assert_eq!(part, before, "a refused act leaves the part as it was");
     }
 
     #[test]

@@ -4,7 +4,7 @@
 
 use super::body_moves::{Vault, card_kind, human, id, record_kind, whole};
 use super::erased_with::{PERSON, Rows, VOICEPRINT, declared, register, vault};
-use core_base::register::{Name, Refusal, Register};
+use core_base::register::{Name, Register};
 use core_memory::*;
 use core_rows::memory::{NewRecord, Source};
 use core_rows::scope::{Axis, Moment, Place};
@@ -16,9 +16,6 @@ pub(super) fn plain(key: &RowKey) -> Draft {
 }
 pub(super) fn put(v: &mut Vault, at: u64, key: &RowKey) {
     v.apply(&human(at), Batch::new().put(plain(key)));
-}
-pub(super) fn under(of: &RowKey, more: &[u8]) -> RowKey {
-    RowKey::new(VOICEPRINT, [of.key.as_slice(), more].concat())
 }
 
 /// A view of a body's own making: the vault's rows, and at chosen keys a row the body made up.
@@ -59,9 +56,6 @@ pub(super) fn card(name: &str) -> RowKey {
 }
 pub(super) fn card_draft(key: &RowKey) -> Draft {
     Draft::of(key.clone(), card_kind().name, room(), &"a card".to_string())
-}
-pub(super) fn refusal(r: Result<Batch, Refusal>) -> Refusal {
-    r.expect_err("the move is refused")
 }
 
 /// The kinds in force and one more pair: a kind of the person's table (`pets.pet`) that names `tags.tag`, which

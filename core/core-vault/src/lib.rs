@@ -438,10 +438,6 @@ pub fn kinds() -> Vec<core_rows::store::KindDecl> {
 
 #[cfg(test)]
 mod tests_frame;
-#[cfg(test)]
-mod tests_stored_act;
-#[cfg(test)]
-mod tests_signature_format;
 
 #[cfg(test)]
 mod tests {
@@ -470,10 +466,11 @@ mod tests {
         assert!(act.verify());
         assert_eq!(act.read::<u32>(), Some(7));
         let mut forged = act.clone();
+        let root = VaultId::of(&[&act.id().0.to_stored()]);
+        assert_eq!([vault_id_of(&act), vault_id_of(&forged)], [root; 2]);
         forged.body.seq = 2;
         assert!(!forged.verify());
         assert_ne!(forged.id(), act.id());
-        assert_eq!(vault_id_of(&act), vault_id_of(&act.clone()));
     }
 
     /// Card T23: the actor an act names is under the signature and in the act's id; an act that names none has

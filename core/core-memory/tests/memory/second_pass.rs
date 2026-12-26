@@ -9,7 +9,7 @@ use core_memory::shapes::{KIND_CLAIM, KIND_RECORD};
 use core_memory::words as w;
 use core_memory::*;
 use core_base::register::{Name, Register, RegisterBuilder};
-use core_rows::scope::{Axis, Moment, Place, Window};
+use core_rows::scope::{Moment, Place, Window};
 use core_scope::{ScopeValue, Sight};
 use core_rows::store::{Batch, Change, DocumentForm, KindDecl, Op, RowKey, Shape, Stamp, View};
 use core_store::{Snapshot, Store, WriteHandle};
@@ -75,9 +75,6 @@ impl Embedder for Letters {
 
 fn whole() -> Place {
     Place::whole_world(id("world"))
-}
-fn project(name: &str) -> Place {
-    Place { project: Axis::One(id(name)), ..whole() }
 }
 fn human(at: u64) -> WriteContext {
     WriteContext { writer: Writer { id: id("alder"), class: WriterClass::Human }, at: Moment(at) }
@@ -159,9 +156,6 @@ fn erase_fully(v: &mut Vault, key: &RowKey, at: u64) {
     let b = purge(&v.view(), &human(at + 1), key).unwrap();
     v.apply(&human(at + 1), b);
 }
-fn words(text: &str, limit: usize) -> Query {
-    Query { words: Some(text.to_string()), limit, ..Query::default() }
-}
 fn index_is_empty(view: &Snapshot) -> bool {
     index::INDEX_TABLES.iter().all(|t| view.scan(t, b"").is_empty())
 }
@@ -172,30 +166,6 @@ fn counts(view: &Snapshot, table: &Name) -> Vec<WordCount> {
 fn list_of(view: &Snapshot, key: &RowKey) -> Option<index::RowEntries> {
     view.get(&RowKey::new(index::TABLE_ROW, index::encode_row_key(key)))?.read()
 }
-
-// ---------------------------------------------------------------------------------------------
-// Item 1: narrow before any count, exactly
-// ---------------------------------------------------------------------------------------------
-
-/// A vault of visible rows in `a`, a source in `b`, and (when `derived`) a row in `a` derived from
-/// the source whose words match the query best.
-fn search_vault(derived: bool) -> Vault {
-    let mut v = Vault::new();
-    let (a, b) = (project("a"), project("b"));
-    record(&mut v, &human(10), a, "the river runs north past the mill", vec![], "act-10/1");
-    record(&mut v, &human(11), a, "river mill road", vec![], "act-11/1");
-    record(&mut v, &human(12), a, "a quiet road by the mill", vec![], "act-12/1");
-    let s = record(&mut v, &human(13), b, "notes from the mill in b", vec![], "act-13/1");
-    if derived {
-        record(&mut v, &agent(20), a, "river river mill north mill", vec![s], "act-20/1");
-    }
-    v.tick(30);
-    v
-}
-
-// ---------------------------------------------------------------------------------------------
-// Every index entry admits a reader only where the scoped read shows the row
-// ---------------------------------------------------------------------------------------------
 
 #[test]
 fn memory_claim_is_vector_indexed_stored_f16_and_purged_on_erase() {
@@ -300,18 +270,6 @@ fn memory_index_1_a_purge_of_a_source_and_two_rows_derived_from_it_leaves_no_ind
     erase_fully(&mut v, &r, 20);
     assert!(index_is_empty(&v.view()), "every entry and every count is gone (ME-8)");
 }
-
-// ---------------------------------------------------------------------------------------------
-// Item 3: one list per sort
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// Item 4: for Replica
-// ---------------------------------------------------------------------------------------------
-
-// ---------------------------------------------------------------------------------------------
-// Item 6: ME-7 against DESIGN.md 3.5, the reading built (the other is tested in the crate)
-// ---------------------------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------------------------
 // Item 7: what an id may be made from
