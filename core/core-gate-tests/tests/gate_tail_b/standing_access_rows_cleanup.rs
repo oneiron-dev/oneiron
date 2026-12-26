@@ -2,6 +2,7 @@
 //! for every held row each of those reads gave. Its ticks let them go, a page a tick, and the tick that takes the last
 //! one compacts the store, whose size is what this is about.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_gate::commit::ReceiptLine;
 use core_gate::kinds::{TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE};

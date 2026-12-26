@@ -1,6 +1,7 @@
 //! End-to-end tests for `WrittenApart::BothStand` rows through the Gate's own entries (`call`,
 //! `receive`, `exchange_until_quiet`) — never calling merge functions directly.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::fingerprint::{Id, Purpose};

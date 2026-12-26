@@ -11,6 +11,7 @@
 //! - Multi-write negative: a multi-write act touching Project A + Project B, Project A + Vault, or
 //!   Project A + Risky key never counts as full for any write.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::register::Name;

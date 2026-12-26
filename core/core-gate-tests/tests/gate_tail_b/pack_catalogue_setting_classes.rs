@@ -1,6 +1,7 @@
 //! The catalogue names a pack whose declaration cannot be read as one that asks for nothing it knows of, and names
 //! apart the rows it cannot read at all.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_gate::core_body::part_a::pack::listing_here;

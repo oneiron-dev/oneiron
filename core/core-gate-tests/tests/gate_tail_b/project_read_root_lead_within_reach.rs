@@ -1,6 +1,7 @@
 //! `project.read_root_lead`: who leads the vault's root project, read without naming a project. Within the caller's
 //! reach it is the root's own lead, never a sub-project's; beyond it, the bytes of a root with no lead.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_decls::grant::powers;
 use core_gate::core_body::part_a::project::*;

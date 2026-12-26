@@ -2,6 +2,7 @@
 //! own, with what is left under each limit where the reader sees enough to know it. A later correction is an entry of
 //! its own, and it holds the line until the Owner accepts it.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::fingerprint::Id;
 use core_base::register::Name;

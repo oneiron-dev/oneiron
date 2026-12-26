@@ -5,6 +5,7 @@
 //! 4. Opened entities whose access is later narrowed on home disappear completely from `replica.thin_index`.
 //! 5. Open-kind entities written with `written_from` a held source carry restricted `replica.thin_index` readers.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::fingerprint::Id;

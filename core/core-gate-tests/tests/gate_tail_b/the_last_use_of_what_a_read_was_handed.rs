@@ -2,6 +2,7 @@
 //! the recall door answers in one run, and one a phone's home answered for it. Such a read is a use of what it was
 //! handed, and of nothing it only weighed.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::fingerprint::Id;

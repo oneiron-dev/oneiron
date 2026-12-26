@@ -1,6 +1,7 @@
 //! `pack.accept_upgrade`: the version a build links runs once the Owner, or one he opened the verb to, accepts it;
 //! what it asks beyond the version before is given by the one who accepts, as far as they may give it.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::Reply;
