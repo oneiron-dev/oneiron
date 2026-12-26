@@ -59,3 +59,11 @@ the line that links the pack (`hosts/home/src/linked.rs`).
 - A program older than this pack opens a vault that holds its rows. The declaration stands in the vault, so the rows
   are carried and an erase reaches them; the verbs answer once a program links the pack again. `tests/themes.rs` opens
   one so.
+
+## Five-Loss Guard List (break-to-prove)
+
+One line per guarantee: the loss it stands against (strictly one of five: secret leaves, read/write beyond grant, cash leaves, sole-copy data lost, owner locked out), the guarantee, its guard test, and the smallest break of the product that undoes it (white space folded). To prove a guard, make its break, run its test, see it red, undo the break, see it green.
+
+- **read/write beyond grant**: Untrusted `media_type` values (including non-`image/*` and multi-byte UTF-8 straddling byte 6) are validated on raw bytes and rejected cleanly without panicking. Guard: `tests::normalized_image_media_type_never_panics_on_arbitrary_utf8`. Break: in `src/model_calls.rs`, `normalized_image_media_type`, `if bytes.len() <= 6 || bytes.len() > 64 || !bytes[..6].eq_ignore_ascii_case(b"image/") {` becomes `if bytes.len() <= 6 || bytes.len() > 64 || !base[..6].eq_ignore_ascii_case("image/") {`.
+- **secret leaves**: A URL-only `model.image` answer is refused with `themes.paint_unreadable` so the pack never accepts or fetches an outside URL. Guard: `tests::painted_image_extracts_exact_inline_bytes_and_refuses_url_or_multiple`. Break: in `src/model_calls.rs`, `extract_painted_image`, `let ImageContent::Base64 { data } = image else { return Err(paint_unreadable( "the image model answered with a URL; a picture is kept as inline bytes, never fetched", )); };` becomes `let data = match image { ImageContent::Base64 { data } => data.as_str(), ImageContent::Url { .. } => "aGVsbG8=" };`.
+- **read/write beyond grant**: `parse_draft_reply` drops every look key the model invented and keeps only keys handed by the caller. Guard: `tests::draft_reply_keeps_only_handed_keys_and_drops_invented_ones`. Break: in `src/model_calls.rs`, `parse_draft_reply`, `.filter(|(k, _)| allowed.contains(k.as_str()))` becomes `.filter(|(k, _)| allowed.contains(k.as_str()) || true)`.

@@ -137,13 +137,13 @@ pub(crate) fn paint_prompt_parts(
 /// Returns the normalized MIME type without parameters when it is a valid `image/*` media type.
 pub(crate) fn normalized_image_media_type(media_type: &str) -> Option<String> {
     let base = media_type.split(';').next()?.trim();
-    if base.len() <= 6 || base.len() > 64 || !base[..6].eq_ignore_ascii_case("image/") {
+    let bytes = base.as_bytes();
+    if bytes.len() <= 6 || bytes.len() > 64 || !bytes[..6].eq_ignore_ascii_case(b"image/") {
         return None;
     }
-    let subtype = &base[6..];
-    let valid = subtype
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+'));
+    let valid = bytes[6..]
+        .iter()
+        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'+'));
     valid.then(|| base.to_ascii_lowercase())
 }
 

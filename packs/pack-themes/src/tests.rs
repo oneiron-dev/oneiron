@@ -321,6 +321,83 @@ proptest! {
             words::PAINT_UNREADABLE
         );
     }
+
+    /// `normalized_image_media_type` never panics on arbitrary UTF-8 (including multi-byte
+    /// characters straddling byte 6), returns `None` for non-ASCII or invalid inputs, and
+    /// `extract_painted_image` refuses multi-byte straddlers with `themes.paint_unreadable`.
+    #[test]
+    fn normalized_image_media_type_never_panics_on_arbitrary_utf8(raw in any::<String>()) {
+        use crate::model_calls::{extract_painted_image, normalized_image_media_type};
+        use crate::words;
+        use forms_model_call::{CallAnswered, Finish, ImageContent, Locality, Part, ServedBy};
+
+        let base = raw.split(';').next().unwrap_or("").trim();
+        let chars: Vec<char> = base.chars().collect();
+        let expected = (chars.len() > 6
+            && chars.len() <= 64
+            && chars.iter().all(char::is_ascii)
+            && chars[..6]
+                .iter()
+                .map(char::to_ascii_lowercase)
+                .eq("image/".chars())
+            && chars[6..]
+                .iter()
+                .all(|&c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '+')))
+        .then(|| base.to_ascii_lowercase());
+
+        let got = normalized_image_media_type(&raw);
+        prop_assert_eq!(&got, &expected);
+        if !base.is_ascii() {
+            prop_assert!(got.is_none());
+        }
+
+        let served = ServedBy {
+            offer: "offer-img".to_owned(),
+            model: "family/img".to_owned(),
+            locality: Locality::OnDevice,
+            passed_over: Vec::new(),
+            cost: None,
+            attempt: Id::of(Purpose::new("themes.tests"), &[b"attempt"]),
+            model_answered: None,
+        };
+        if got.is_none() {
+            let answered = CallAnswered {
+                parts: vec![Part::Image {
+                    media_type: raw,
+                    image: ImageContent::Base64 {
+                        data: "aGVsbG8=".to_owned(),
+                    },
+                }],
+                finish: Finish::Stop,
+                usage: None,
+                served: served.clone(),
+                partial: None,
+            };
+            prop_assert_eq!(
+                extract_painted_image(&answered).unwrap_err().word,
+                words::PAINT_UNREADABLE
+            );
+        }
+        for straddler in ["imageé/png", "🎨🎨png"] {
+            prop_assert!(normalized_image_media_type(straddler).is_none());
+            let answered = CallAnswered {
+                parts: vec![Part::Image {
+                    media_type: straddler.to_owned(),
+                    image: ImageContent::Base64 {
+                        data: "aGVsbG8=".to_owned(),
+                    },
+                }],
+                finish: Finish::Stop,
+                usage: None,
+                served: served.clone(),
+                partial: None,
+            };
+            prop_assert_eq!(
+                extract_painted_image(&answered).unwrap_err().word,
+                words::PAINT_UNREADABLE
+            );
+        }
+    }
 }
 
 #[test]

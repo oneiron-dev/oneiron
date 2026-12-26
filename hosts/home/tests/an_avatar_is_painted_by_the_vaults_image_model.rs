@@ -1341,3 +1341,99 @@ fn an_answer_that_is_not_the_form_is_told_by_the_packs_word_and_nothing_is_kept(
     assert_eq!(list_after, list_before);
     assert!(list_files(&mut vault, Some(wren.key), home).is_empty());
 }
+
+#[test]
+fn paint_refuses_multibyte_utf8_media_type_without_panicking() {
+    let (mut vault, slot) = open_vault();
+    let home = log_place();
+    register_catalogue(&mut vault, home);
+    bind_roles(&mut vault, &[("image", &[IMAGE_OFFER])]);
+    let wren = vault.let_in("wren", Some(home));
+
+    let theme = register_theme(
+        &mut vault,
+        Some(wren.key),
+        home,
+        "slate",
+        "dry chalk on dark slate",
+        &[("bg", "#1c2026")],
+    );
+
+    // (i) Reference artifact uploaded with multi-byte UTF-8 media types straddling byte 6
+    //     must be refused cleanly with themes.no_such_picture before any model call.
+    for (idx, bad_mime) in ["imageé/png", "🎨🎨png"].iter().enumerate() {
+        let bad_ref: Uploaded = vault.done_by(
+            Some(wren.key),
+            artifact_verbs::UPLOAD,
+            &Upload {
+                file: None,
+                name: format!("bad-ref-{idx}.bin"),
+                media_type: (*bad_mime).to_owned(),
+                bytes: PNG_REF.to_vec(),
+                fork_from: None,
+                made_from: None,
+            },
+            home,
+        );
+        let ans = vault.call_as(
+            &wren.key,
+            theme_verbs::PAINT,
+            &PaintArgs {
+                theme: theme.theme,
+                who: Some(wren.person.0),
+                words: "a fox".to_owned(),
+                from: Some(Face::File {
+                    file: bad_ref.file,
+                    version: bad_ref.version,
+                }),
+                label: "bad ref".to_owned(),
+            },
+            home,
+        );
+        assert_eq!(
+            refused(ans).word,
+            theme_words::NO_SUCH_PICTURE,
+            "reference media_type {bad_mime:?} must refuse with themes.no_such_picture"
+        );
+    }
+    assert!(
+        slot.heard().is_empty(),
+        "invalid reference media_type must refuse before calling the image model"
+    );
+    let files_after_refs = list_files(&mut vault, Some(wren.key), home);
+    assert_eq!(files_after_refs.len(), 2);
+
+    // (ii) Image model answer returning Part::Image with multi-byte UTF-8 media types straddling
+    //      byte 6 must be refused cleanly with themes.paint_unreadable, writing no avatar row.
+    for bad_mime in ["imageé/png", "🎨🎨png"] {
+        slot.push_image(bad_mime, PNG_PAINTED);
+        let ans = vault.call_as(
+            &wren.key,
+            theme_verbs::PAINT,
+            &PaintArgs {
+                theme: theme.theme,
+                who: Some(wren.person.0),
+                words: "a fox".to_owned(),
+                from: None,
+                label: "bad answer".to_owned(),
+            },
+            home,
+        );
+        assert_eq!(
+            refused(ans).word,
+            theme_words::PAINT_UNREADABLE,
+            "model media_type {bad_mime:?} must refuse with themes.paint_unreadable"
+        );
+    }
+    assert_eq!(slot.heard().len(), 2);
+    assert_eq!(
+        list_files(&mut vault, Some(wren.key), home),
+        files_after_refs,
+        "refused paint must not upload a painted artifact"
+    );
+    let seen: ThemeSeen = vault.done_by(Some(wren.key), theme_verbs::READ, &theme, home);
+    assert!(
+        seen.avatars.is_empty(),
+        "refused paint must write no avatar row"
+    );
+}
