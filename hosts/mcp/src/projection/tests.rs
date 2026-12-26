@@ -306,6 +306,37 @@ fn a_comment_names_no_import_and_what_only_looks_like_one_hides_none() {
 }
 
 #[test]
+fn projection_scanner_handles_backslash_crlf_string_continuation() {
+    let door = Door::new(verbs(), ran(b"ok"));
+    for code in [
+        // Double- and single-quoted JS CRLF line continuations containing `//`:
+        // the string stays open across `\r\n`, so `//` does not swallow `notes.find({})`.
+        "const s = \"first\\\r\n// still in string\"; notes.find({}) // notes.create({})",
+        "const s = 'first\\\r\n// still in string'; notes.find({}) // notes.create({})",
+        // Odd number of backslashes before CRLF (`\\\\\\\r\n`) continues the string.
+        "const s = \"first\\\\\\\r\n// still in string\"; notes.find({}) // notes.create({})",
+        // Multiple CRLF continuations and an escaped quote after CRLF stay inside the string.
+        "const s = \"a\\\r\n//b\\\r\n\\\"//c\"; notes.find({}) // notes.create({})",
+        // Escaped backslash before CRLF (`\\\\\r\n`) does NOT continue the string, so a real `//`
+        // comment on the next line still hides `notes.create({})`.
+        "const s = \"first\\\\\r\n// notes.create({})\nnotes.find({})",
+        // Standalone `\r` escaped by `\` does not escape an immediately following closing quote.
+        "const s = \"first\\\r\"; notes.find({}) // notes.create({})",
+    ] {
+        let imports = inferred(&door, &json!({"code": code}));
+        assert_eq!(imports, json!(["notes.find"]), "{code:?}");
+    }
+    for code in [
+        "s = \"first\\\r\n# still in string\"\nnotes.find('a') # notes.create('b')",
+        "s = 'first\\\r\n# still in string'\nnotes.find('a') # notes.create('b')",
+    ] {
+        let arguments = json!({"code": code, "language": "python"});
+        let imports = inferred(&door, &arguments);
+        assert_eq!(imports, json!(["notes.find"]), "{code:?}");
+    }
+}
+
+#[test]
 fn a_regular_expression_can_follow_a_for_await() {
     let door = Door::new(verbs(), ran(b"ok"));
     for code in [

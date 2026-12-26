@@ -1067,4 +1067,249 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn reply_budget_refuses_when_envelope_leaves_no_room_without_advancing_board() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+        use std::sync::mpsc::channel;
+
+        let dir = folder("budget-no-room-board");
+        let door_path = dir.join("door.sock");
+        let listener = UnixListener::bind(&door_path).unwrap();
+        let (base_tx, base_rx) = channel::<Value>();
+        let payload_text = "x".repeat(420);
+        std::thread::spawn(move || {
+            for stream in listener.incoming().map_while(Result::ok) {
+                let mut line = String::new();
+                if BufReader::new(&stream).read_line(&mut line).is_err() {
+                    continue;
+                }
+                let req: Value = serde_json::from_str(&line).unwrap_or_default();
+                let params = &req["params"];
+                let mut ans = match params["verb"].as_str() {
+                    Some("board.frame.build") => {
+                        let base = params["args"]["base"].clone();
+                        let _ = base_tx.send(base.clone());
+                        let delta = (!base.is_null()).then(|| json!({"base": base, "lines": []}));
+                        json!({"result": {"answer": "done", "output": {
+                            "frame": "f1",
+                            "none": false,
+                            "state_text": "one task",
+                            "sections": [],
+                            "delta": delta,
+                            "cut": {"sections_left_out": []}
+                        }}})
+                    }
+                    Some("board.frame.read") => {
+                        json!({"result": {"answer": "done", "output": {"frame": params["args"]["frame"]}}})
+                    }
+                    _ => json!({"result": {"answer": "done", "output": {"text": payload_text}}}),
+                };
+                ans["jsonrpc"] = json!("2.0");
+                ans["id"] = json!(1);
+                let _ = writeln!(&stream, "{ans}");
+            }
+        });
+
+        let reader = Server {
+            door: door_path,
+            place: Some(r#"{"world":"w"}"#.into()),
+            ..server()
+        };
+        let make_call = |current_rev: bool, id_json: &str, name: &str, args: &str| {
+            if current_rev {
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":{id_json},"method":"tools/call","params":{{"name":"{name}","arguments":{args},{META}}}}}"#
+                )
+            } else {
+                format!(
+                    r#"{{"jsonrpc":"2.0","id":{id_json},"method":"tools/call","params":{{"name":"{name}","arguments":{args}}}}}"#
+                )
+            }
+        };
+
+        for (label, current_rev, tight_id_len, zero_id_len) in [
+            ("current", true, 360usize, 490usize),
+            ("legacy", false, 380, 515),
+        ] {
+            while base_rx.try_recv().is_ok() {}
+
+            // 1. Cut page 1 under a normal budget so the stdio board has a pending cursor `c1`.
+            let budget = 600;
+            let mut replies = Replies::new(budget);
+            let first_line = reader
+                .answer_within(
+                    &replies,
+                    &make_call(current_rev, "1", "notes.find", r#"{"args":{"q":"a"}}"#),
+                )
+                .unwrap();
+            assert!(
+                first_line.len() <= budget,
+                "{label}: first page {} > {budget}: {first_line}",
+                first_line.len()
+            );
+            let first: Value = serde_json::from_str(&first_line).unwrap();
+            assert_eq!(first["result"]["isError"], false, "{label}: {first}");
+            let first_text = first["result"]["content"][0]["text"].as_str().unwrap();
+            let c1 = cursor(first_text).expect("page 1 carries a continuation cursor");
+            assert_eq!(base_rx.try_recv().unwrap(), Value::Null, "{label}");
+            assert_eq!(
+                replies.lock_board().pending_cursor(),
+                Some(c1.as_str()),
+                "{label}: board must wait on page 1 cursor"
+            );
+            assert_eq!(replies.lock_board().delivered_frame(), None, "{label}");
+
+            // 2. Call `reply_more` with a long request id leaving no room for the pagination
+            //    header + 1 char: must refuse within budget and leave `Board` unadvanced.
+            let tight_id = format!(r#""{}""#, "a".repeat(tight_id_len));
+            let tight_line = reader
+                .answer_within(
+                    &replies,
+                    &make_call(
+                        current_rev,
+                        &tight_id,
+                        MORE_TOOL,
+                        &format!(r#"{{"cursor":"{c1}"}}"#),
+                    ),
+                )
+                .unwrap();
+            assert!(
+                tight_line.len() <= budget,
+                "{label}: tight refusal {} > {budget}: {tight_line}",
+                tight_line.len()
+            );
+            let tight: Value = serde_json::from_str(&tight_line).unwrap();
+            assert_eq!(tight["result"]["isError"], true, "{label}: {tight}");
+            let tight_msg = tight["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(
+                tight_msg.starts_with("reply_more.refused:"),
+                "{label}: expected refusal, got {tight_msg}"
+            );
+            assert_eq!(
+                replies.lock_board().pending_cursor(),
+                Some(c1.as_str()),
+                "{label}: tight budget refusal must not advance board cursor"
+            );
+            assert_eq!(replies.lock_board().delivered_frame(), None, "{label}");
+
+            // 3. Call `reply_more` with an even longer id leaving zero room for a tool-result
+            //    envelope: must fall back to a compact JSON-RPC error within budget without
+            //    advancing `Board`.
+            let zero_id = format!(r#""{}""#, "b".repeat(zero_id_len));
+            let zero_line = reader
+                .answer_within(
+                    &replies,
+                    &make_call(
+                        current_rev,
+                        &zero_id,
+                        MORE_TOOL,
+                        &format!(r#"{{"cursor":"{c1}"}}"#),
+                    ),
+                )
+                .unwrap();
+            assert!(
+                zero_line.len() <= budget,
+                "{label}: zero-room refusal {} > {budget}: {zero_line}",
+                zero_line.len()
+            );
+            let zero: Value = serde_json::from_str(&zero_line).unwrap();
+            assert!(zero.get("result").is_none(), "{label}: {zero}");
+            assert_eq!(zero["error"]["code"], -32602, "{label}: {zero}");
+            assert!(
+                zero["error"]["message"]
+                    .as_str()
+                    .is_some_and(|m| m.starts_with("reply_more.refused:")),
+                "{label}: {zero}"
+            );
+            assert_eq!(
+                replies.lock_board().pending_cursor(),
+                Some(c1.as_str()),
+                "{label}: zero-room refusal must not advance board cursor"
+            );
+            assert_eq!(replies.lock_board().delivered_frame(), None, "{label}");
+
+            // 4. Retrying the exact same cursor `c1` with normal request ids must succeed,
+            //    reconstruct the full reply byte-for-byte, and advance the board to frame `f1`.
+            let mut joined = first_text.split_once('\n').unwrap().1.to_string();
+            let (mut next, mut req_id) = (Some(c1), 10u64);
+            while let Some(handle) = next {
+                let page_line = reader
+                    .answer_within(
+                        &replies,
+                        &make_call(
+                            current_rev,
+                            &req_id.to_string(),
+                            MORE_TOOL,
+                            &format!(r#"{{"cursor":"{handle}"}}"#),
+                        ),
+                    )
+                    .unwrap();
+                assert!(
+                    page_line.len() <= budget,
+                    "{label}: retry page {} > {budget}: {page_line}",
+                    page_line.len()
+                );
+                let page: Value = serde_json::from_str(&page_line).unwrap();
+                assert_eq!(page["result"]["isError"], false, "{label}: {page}");
+                let body = page["result"]["content"][0]["text"].as_str().unwrap();
+                joined.push_str(body.split_once('\n').unwrap().1);
+                next = cursor(body);
+                req_id += 1;
+            }
+            let whole: Value = serde_json::from_str(&joined).unwrap();
+            assert_eq!(whole["board"]["frame"], "f1", "{label}");
+            assert_eq!(whole["output"]["text"], "x".repeat(420), "{label}");
+            assert_eq!(replies.lock_board().pending_cursor(), None, "{label}");
+            assert_eq!(
+                replies.lock_board().delivered_frame(),
+                Some("f1"),
+                "{label}: completing the retry chain must advance board"
+            );
+            replies.budget = 0;
+            let _ = reader
+                .answer_within(
+                    &replies,
+                    &make_call(current_rev, "99", "notes.find", r#"{"args":{"q":"b"}}"#),
+                )
+                .unwrap();
+            assert_eq!(
+                base_rx.try_recv().unwrap(),
+                json!("f1"),
+                "{label}: subsequent call sees delivered board frame f1"
+            );
+
+            // 5. Small positive budgets on an initial call that cannot fit even page 1 must
+            //    refuse within budget without holding a page or advancing `Board`.
+            for small_budget in [180usize, 80] {
+                let small_replies = Replies::new(small_budget);
+                let refused_line = reader
+                    .answer_within(
+                        &small_replies,
+                        &make_call(current_rev, "1", "notes.find", r#"{"args":{"q":"c"}}"#),
+                    )
+                    .unwrap();
+                assert!(
+                    refused_line.len() <= small_budget,
+                    "{label} budget {small_budget}: {} > {small_budget}: {refused_line}",
+                    refused_line.len()
+                );
+                let refused: Value = serde_json::from_str(&refused_line).unwrap();
+                let is_refusal =
+                    refused["result"]["isError"] == true || refused["error"]["code"] == -32602;
+                assert!(is_refusal, "{label} budget {small_budget}: {refused}");
+                assert!(small_replies.lock_pages().1.is_empty(), "{label}");
+                assert!(small_replies.lock_held().1.is_empty(), "{label}");
+                assert_eq!(small_replies.lock_board().pending_cursor(), None, "{label}");
+                assert_eq!(
+                    small_replies.lock_board().delivered_frame(),
+                    None,
+                    "{label}"
+                );
+            }
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

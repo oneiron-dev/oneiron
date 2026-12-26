@@ -252,6 +252,16 @@ impl Stream {
             }
         }
     }
+
+    #[cfg(test)]
+    pub(crate) fn pending_cursor(&self) -> Option<&str> {
+        self.pending.as_ref().map(|(cursor, _)| cursor.as_str())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn delivered_frame(&self) -> Option<&str> {
+        self.delivered.frame.as_deref()
+    }
 }
 
 impl Delivered {

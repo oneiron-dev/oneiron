@@ -14,9 +14,9 @@ use super::{
 use crate::projection::HELP_TOOL;
 use crate::{
     CallMeta, CallParams, HELD_REPLIES, Held, MIN_SLICE, MORE_TOOL, PageRelease, RowProbe,
-    START_FIELD, board, cursor_of, part, part_line_width,
+    START_FIELD, board, budget_refusal, cursor_of, fit_text, page_budget_refusal, part,
+    part_line_width, part_within, refused_result, sent_width, start_carried,
 };
-use crate::{part_said, refused_result, sent_len, sent_width, start_carried};
 use host_node::hook::MAP_TOOL;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -47,24 +47,24 @@ fn answer(server: &Server, replies: &Replies, request: &Request) -> Result<Value
             )))
         }
         MORE_TOOL => more(server, &pages, asked, &cursor_of(call.arguments.as_deref())),
-        MAP_TOOL => Ok(pages.budgeted(
+        MAP_TOOL => pages.budgeted(
             server,
             asked,
             server.start_map(),
             None,
             false,
             PageOrigin::None,
-        )),
+        ),
         HELP_TOOL => server
             .help(replies, &call)
-            .map(|said| {
+            .map_err(Refusal::of)
+            .and_then(|said| {
                 let origin = PageOrigin::Help {
                     call_name: call.name.clone(),
                     call_arguments: call.arguments.as_deref().map(|r| r.get().to_string()),
                 };
                 pages.budgeted(server, asked, said, None, false, origin)
-            })
-            .map_err(Refusal::of),
+            }),
         _ => invoke_tool(server, &pages, request, &call),
     }
 }
@@ -79,7 +79,8 @@ fn invoke_tool(
 ) -> Result<Value, Refusal> {
     let decision = form::handle(server, pages, request, call)?;
     let call_meta = std::cell::RefCell::new(None);
-    dispatch_decision(
+    let deliver_err = std::cell::RefCell::new(None);
+    let out = dispatch_decision(
         decision,
         call,
         |effective| tasks::prepare(server, request, effective),
@@ -91,16 +92,24 @@ fn invoke_tool(
             Ok(result)
         },
         |ready, result| tasks::wrap(server, ready, result),
-        |result| {
-            delivered(
-                server,
-                pages,
-                request.id,
-                result,
-                call_meta.borrow_mut().take(),
-            )
+        |result| match delivered(
+            server,
+            pages,
+            request.id,
+            result,
+            call_meta.borrow_mut().take(),
+        ) {
+            Ok(reply) => reply,
+            Err(refusal) => {
+                *deliver_err.borrow_mut() = Some(refusal);
+                Value::Null
+            }
         },
-    )
+    )?;
+    if let Some(refusal) = deliver_err.into_inner() {
+        return Err(refusal);
+    }
+    Ok(out)
 }
 
 /// Runs one `form::Decision` through the single unified dispatch pipeline (`prepare -> call_tool ->
@@ -140,7 +149,7 @@ fn delivered(
     asked: &Value,
     mut result: Value,
     meta: Option<CallMeta>,
-) -> Value {
+) -> Result<Value, Refusal> {
     let origin = match meta {
         Some(meta) => PageOrigin::Tool(meta),
         None => PageOrigin::None,
@@ -168,14 +177,14 @@ fn delivered(
     }
     let reply = match server.start_for_reply(pages.replies) {
         Some((start, beside)) => {
-            pages.budgeted(server, asked, result, Some(&start), beside, origin)
+            pages.budgeted(server, asked, result, Some(&start), beside, origin)?
         }
-        None => pages.budgeted(server, asked, result, None, false, origin),
+        None => pages.budgeted(server, asked, result, None, false, origin)?,
     };
     if let Some(update) = update {
         board.sent(update, &reply);
     }
-    reply
+    Ok(reply)
 }
 
 /// What `reply_more` answers the reader of `pages` for `cursor`: the next page of a reply cut for this reader, or a
@@ -191,6 +200,7 @@ fn more(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Result<V
 /// Resolves `cursor` for `pages` into the next page, or returns the refusal reason without mutating held replies or
 /// the board.
 fn next_page(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Result<Value, String> {
+    pages.replies.touch();
     let Some((id, at)) = cursor
         .rsplit_once('@')
         .and_then(|(id, at)| Some((id, at.parse::<usize>().ok()?)))
@@ -237,7 +247,15 @@ fn next_page(server: &Server, pages: &Pages, asked: &Value, cursor: &str) -> Res
             "reply_more.refused: the cursor {cursor} names no part of its reply"
         ));
     }
-    let text = part(id, &reply_text, at, pages.room(asked, &json!(false)));
+    let text = if pages.replies.budget == 0 {
+        part(id, &reply_text, at, usize::MAX)
+    } else {
+        let Some(text) = part_within(id, &reply_text, at, pages.room(asked, &json!(false)), None)
+        else {
+            return Err(budget_refusal(pages.replies.budget));
+        };
+        text
+    };
     let page = json!({"content": [{"type": "text", "text": text}], "isError": false});
     if !crate::in_http_dispatch() {
         pages.replies.lock_board().page(cursor, &page);
@@ -286,7 +304,7 @@ impl Pages<'_> {
         extra: Option<&str>,
         beside: bool,
         origin: PageOrigin,
-    ) -> Value {
+    ) -> Result<Value, Refusal> {
         let budget = self.replies.budget;
         let carried = with_start(result.clone(), extra);
         let long = match result
@@ -300,14 +318,14 @@ impl Pages<'_> {
             _ => None,
         };
         let Some(text) = long.map(str::to_string) else {
-            return carried;
+            return Ok(carried);
         };
         let mut alone = carried;
         if let Some(fields) = alone.as_object_mut() {
             fields.remove("structuredContent");
         }
         if sent(asked, &alone) <= budget {
-            return alone;
+            return Ok(alone);
         }
         self.paged(server, asked, &result, text, extra, beside, origin)
     }
@@ -323,11 +341,14 @@ impl Pages<'_> {
         extra: Option<&str>,
         beside: bool,
         origin: PageOrigin,
-    ) -> Value {
+    ) -> Result<Value, Refusal> {
+        self.replies.touch();
         let release = crate::in_http_dispatch().then(|| build_page_release(server, origin, &text));
         let failed = result.get("isError").cloned().unwrap_or(json!(false));
         let stamp = format!("{}-{}", self.replies.stamp, self.scope);
         let mut held = self.replies.lock_pages();
+        let saved_seq = held.0;
+        let saved_len = held.1.len();
         held.0 += 1;
         let id = format!("r{}-{stamp}", held.0);
         let room = self.room(asked, &failed);
@@ -338,16 +359,26 @@ impl Pages<'_> {
             (room >= part_line_width(&id, &text) + MIN_SLICE).then_some((start, room))
         });
         let content = match beside {
-            Some((start, room)) => {
-                let first = part(&id, &text, 0, room);
-                json!([{"type": "text", "text": first}, {"type": "text", "text": start}])
-            }
+            Some((start, room)) => part_within(&id, &text, 0, room, None).map(
+                |first| json!([{"type": "text", "text": first}, {"type": "text", "text": start}]),
+            ),
             None => {
                 let left =
                     room.saturating_sub(part_line_width(&id, &text) + sent_width(' ') + MIN_SLICE);
                 let said = extra.map(|start| start_carried(&mut held, &stamp, start, left));
-                json!([{"type": "text", "text": part_said(&id, &text, 0, room, said.as_deref())}])
+                part_within(&id, &text, 0, room, said.as_deref())
+                    .map(|first| json!([{"type": "text", "text": first}]))
             }
+        };
+        let Some(content) = content else {
+            held.0 = saved_seq;
+            held.1.truncate(saved_len);
+            drop(held);
+            return self.refused_word(
+                asked,
+                "reply_budget.refused",
+                &page_budget_refusal(self.replies.budget),
+            );
         };
         let board = board::in_text(result);
         held.1.push_back(Held {
@@ -359,7 +390,7 @@ impl Pages<'_> {
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
-        json!({"content": content, "isError": failed})
+        Ok(json!({"content": content, "isError": failed}))
     }
 
     /// A `reply_more` refusal shaped to the reply budget, counting the final line as sent: whole with its structured
@@ -398,43 +429,6 @@ impl Pages<'_> {
         let empty = json!({"content": [{"type": "text", "text": ""}], "isError": failed});
         self.replies.budget.saturating_sub(sent(asked, &empty))
     }
-}
-
-/// The longest non-empty prefix of `text` whose JSON-escaped bytes fit within `room` (with a trailing ellipsis when
-/// truncated and room allows), or `None` when no character fits.
-fn fit_text(text: &str, room: usize) -> Option<String> {
-    if text.is_empty() || room == 0 {
-        return None;
-    }
-    if sent_len(text) <= room {
-        return Some(text.to_string());
-    }
-    fit_ellipsized(text, room).or_else(|| {
-        let (end, _) = fit_prefix(text, room);
-        (end > 0).then(|| text[..end].to_string())
-    })
-}
-
-/// Fits a truncated prefix of `text` followed by `…` within `room`, when room allows at least one character plus `…`.
-fn fit_ellipsized(text: &str, room: usize) -> Option<String> {
-    let ellipsis = sent_width('…');
-    let limit = room.checked_sub(ellipsis)?;
-    let (end, used) = fit_prefix(text, limit);
-    (end > 0 && used + ellipsis <= room).then(|| format!("{}…", &text[..end]))
-}
-
-/// The byte end and JSON-escaped width of the longest prefix of `text` within `limit`.
-fn fit_prefix(text: &str, limit: usize) -> (usize, usize) {
-    let (mut end, mut used) = (0, 0);
-    for (at, ch) in text.char_indices() {
-        let width = sent_width(ch);
-        if used + width > limit {
-            break;
-        }
-        used += width;
-        end = at + ch.len_utf8();
-    }
-    (end, used)
 }
 
 pub(crate) enum PageOrigin {

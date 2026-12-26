@@ -109,6 +109,7 @@ use std::ffi::{OsStr, OsString};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 /// The MCP revisions this server speaks, newest first; `initialize` answers the one the client asks for when it is
@@ -408,6 +409,8 @@ impl KeyedServer<'_> {
     }
 }
 
+static REPLIES_TOUCH_SEQ: AtomicU64 = AtomicU64::new(1);
+
 struct RepliesState {
     held: Mutex<(u64, VecDeque<Held>)>,
     /// The long replies of revision 2026-07-28 (row mcp-version-on-each-request), held apart from the legacy ones:
@@ -415,6 +418,8 @@ struct RepliesState {
     pages: Mutex<(u64, VecDeque<Held>)>,
     board: Mutex<board::Stream>,
     start: Mutex<DoorStart>,
+    /// Monotonic usage counter for LRU eviction of idle HTTP reply buffers.
+    last_used: AtomicU64,
 }
 
 /// The reply budget in bytes (0: none) and the newest long replies, each by its id, for `reply_more`; and the start at
@@ -519,6 +524,7 @@ impl Replies {
                 pages: Mutex::new((0, VecDeque::new())),
                 board: Mutex::new(board::Stream::new()),
                 start: Mutex::new(DoorStart::Off),
+                last_used: AtomicU64::new(REPLIES_TOUCH_SEQ.fetch_add(1, Ordering::Relaxed)),
             }),
             at_initialize: false,
             exposed_tools: Arc::default(),
@@ -560,6 +566,21 @@ impl Replies {
             .board
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(crate) fn touch(&self) {
+        self.state.last_used.store(
+            REPLIES_TOUCH_SEQ.fetch_add(1, Ordering::Relaxed),
+            Ordering::Relaxed,
+        );
+    }
+
+    pub(crate) fn last_used(&self) -> u64 {
+        self.state.last_used.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn is_idle(&self) -> bool {
+        Arc::strong_count(&self.state) == 1
     }
 
     fn lock_start(&self) -> MutexGuard<'_, DoorStart> {
@@ -646,14 +667,14 @@ impl Replies {
         self.budgeted_shaped(asked, result, Some(start), true)
     }
 
-    fn budgeted_with_origin(
+    fn budgeted_with_origin_within(
         &self,
         server: &Server,
         asked: &Value,
         result: Value,
         origin: current::PageOrigin,
-    ) -> Value {
-        self.budgeted_shaped_for(Some(server), asked, result, None, false, origin)
+    ) -> Result<Value, Failed> {
+        self.budgeted_shaped_for_within(Some(server), asked, result, None, false, origin)
     }
 
     fn budgeted_shaped(
@@ -663,17 +684,22 @@ impl Replies {
         extra: Option<&str>,
         beside: bool,
     ) -> Value {
-        self.budgeted_shaped_for(
+        match self.budgeted_shaped_for_within(
             None,
             asked,
             result,
             extra,
             beside,
             current::PageOrigin::None,
-        )
+        ) {
+            Ok(value) => value,
+            Err((_, message)) => {
+                json!({"content": [{"type": "text", "text": message}], "isError": true})
+            }
+        }
     }
 
-    fn budgeted_shaped_for(
+    fn budgeted_shaped_for_within(
         &self,
         server: Option<&Server>,
         asked: &Value,
@@ -681,7 +707,7 @@ impl Replies {
         extra: Option<&str>,
         beside: bool,
         origin: current::PageOrigin,
-    ) -> Value {
+    ) -> Result<Value, Failed> {
         let with_extra = |mut result: Value| {
             if let (Some(extra), Some(content)) = (
                 extra,
@@ -715,7 +741,7 @@ impl Replies {
             _ => None,
         };
         let Some(text) = long else {
-            return with_extra(result);
+            return Ok(with_extra(result));
         };
         // THE TEXT WHOLE WITHOUT ITS COPY (row hole-room-newest-door-red-on-head): a reply whose line is over the budget
         // only by its structured copy comes whole as its text (with the door's start when it carries one), the copy left
@@ -725,8 +751,9 @@ impl Replies {
             fields.remove("structuredContent");
         }
         if line_of(asked, &alone).len() <= self.budget {
-            return alone;
+            return Ok(alone);
         }
+        self.touch();
         let http_scope = if in_http_dispatch() {
             server.map(current::scope)
         } else {
@@ -742,6 +769,8 @@ impl Replies {
         };
         let failed = result.get("isError").cloned().unwrap_or(json!(false));
         let mut held = self.lock_held();
+        let saved_seq = held.0;
+        let saved_len = held.1.len();
         held.0 += 1;
         let id = match http_scope.as_deref() {
             Some(scope) => format!("r{}-{}-{scope}", held.0, self.stamp),
@@ -754,9 +783,9 @@ impl Replies {
             (room >= part_line_width(&id, &text) + MIN_SLICE).then_some((start, room))
         });
         let content = match beside {
-            Some((start, room)) => {
-                json!([{"type": "text", "text": part(&id, &text, 0, room)}, {"type": "text", "text": start}])
-            }
+            Some((start, room)) => part_within(&id, &text, 0, room, None).map(
+                |first| json!([{"type": "text", "text": first}, {"type": "text", "text": start}]),
+            ),
             None => {
                 let said = extra.map(|start| {
                     start_carried(
@@ -768,8 +797,19 @@ impl Replies {
                         ),
                     )
                 });
-                json!([{"type": "text", "text": part_said(&id, &text, 0, room, said.as_deref())}])
+                part_within(&id, &text, 0, room, said.as_deref())
+                    .map(|first| json!([{"type": "text", "text": first}]))
             }
+        };
+        let Some(content) = content else {
+            held.0 = saved_seq;
+            held.1.truncate(saved_len);
+            drop(held);
+            return self.refused_within(
+                asked,
+                "reply_budget.refused",
+                &page_budget_refusal(self.budget),
+            );
         };
         let board = board::in_text(&result);
         held.1.push_back(Held {
@@ -781,7 +821,28 @@ impl Replies {
         while held.1.len() > HELD_REPLIES {
             held.1.pop_front();
         }
-        json!({"content": content, "isError": failed})
+        Ok(json!({"content": content, "isError": failed}))
+    }
+
+    /// A refusal shaped to the reply budget, counting the final legacy JSON-RPC line as sent:
+    /// whole with its structured copy when that fits; primary text alone without the structured copy
+    /// when that fits; fitted non-empty primary text when room remains; else a shorter compliant
+    /// JSON-RPC error frame fitted to the budget.
+    fn refused_within(&self, asked: &Value, word: &str, why: &str) -> Result<Value, Failed> {
+        let whole = refused_result(why, json!({"word": word, "message": why}));
+        if self.budget == 0 || line_of(asked, &whole).len() <= self.budget {
+            return Ok(whole);
+        }
+        let alone = json!({"content": [{"type": "text", "text": why}], "isError": true});
+        if line_of(asked, &alone).len() <= self.budget {
+            return Ok(alone);
+        }
+        if let Some(fitted) = fit_text(why, self.room(asked, &json!(true))) {
+            return Ok(json!({"content": [{"type": "text", "text": fitted}], "isError": true}));
+        }
+        let base = error(asked.clone(), (-32602, String::new())).len();
+        let message = fit_text(why, self.budget.saturating_sub(base)).unwrap_or_default();
+        Err((-32602, message))
     }
 
     /// The bytes a part's text may take, escaped as it is sent, in the line of the answer to `asked`.
@@ -798,9 +859,17 @@ impl Replies {
     /// What `reply_more` answers for a cursor in the request `asked`: the next part, or a refusal that says why and
     /// what to do.
     pub fn more(&self, asked: &Value, cursor: &str) -> Value {
-        let refused = |why: String| {
-            refused_result(&why, json!({"word": "reply_more.refused", "message": why}))
-        };
+        match self.more_within(asked, cursor) {
+            Ok(value) => value,
+            Err((_, message)) => {
+                json!({"content": [{"type": "text", "text": message}], "isError": true})
+            }
+        }
+    }
+
+    fn more_within(&self, asked: &Value, cursor: &str) -> Result<Value, Failed> {
+        self.touch();
+        let refused = |why: String| self.refused_within(asked, "reply_more.refused", &why);
         let Some((id, at)) = cursor
             .rsplit_once('@')
             .and_then(|(id, at)| Some((id, at.parse::<usize>().ok()?)))
@@ -810,8 +879,14 @@ impl Replies {
                 self.stamp
             ));
         };
-        let held = self.lock_held();
-        match held.1.iter().find(|h| h.id == id).map(|h| (&h.id, &h.text)) {
+        let found = {
+            let held = self.lock_held();
+            held.1
+                .iter()
+                .find(|h| h.id == id)
+                .map(|h| (h.id.clone(), h.text.clone()))
+        };
+        match found {
             None => refused(format!(
                 "reply_more.refused: the cursor {cursor} is of a long reply this server does not hold: it holds the {HELD_REPLIES} newest, for as long as it runs. Call the tool again: its reply comes with a new cursor"
             )),
@@ -819,7 +894,17 @@ impl Replies {
                 "reply_more.refused: the cursor {cursor} names no part of its reply"
             )),
             Some((id, text)) => {
-                json!({"content": [{"type": "text", "text": part(id, text, at, self.room(asked, &json!(false)))}], "isError": false})
+                let page = if self.budget == 0 {
+                    part(&id, &text, at, usize::MAX)
+                } else {
+                    let Some(page) =
+                        part_within(&id, &text, at, self.room(asked, &json!(false)), None)
+                    else {
+                        return refused(budget_refusal(self.budget));
+                    };
+                    page
+                };
+                Ok(json!({"content": [{"type": "text", "text": page}], "isError": false}))
             }
         }
     }
@@ -848,7 +933,18 @@ fn sent_len(text: &str) -> usize {
 /// `room` bytes, the line first: how many bytes are left after it and the cursor of the next part. A part ends on a
 /// character's edge and holds one character at least.
 pub fn part(id: &str, text: &str, at: usize, room: usize) -> String {
-    part_said(id, text, at, room, None)
+    part_within(id, text, at, room, None).unwrap_or_else(|| {
+        let end = if at < text.len() {
+            (at + 1..=text.len())
+                .find(|e| text.is_char_boundary(*e))
+                .unwrap_or(text.len())
+        } else {
+            at
+        };
+        let rem = text.len() - end;
+        let next = (rem > 0).then(|| format!("{id}@{end}"));
+        format!("{}\n{}", more_line(rem, next.as_deref()), &text[at..end])
+    })
 }
 
 /// The bytes the first line of a part of `text` (held as `id`) may take at most, escaped as it is sent, with its line
@@ -866,16 +962,28 @@ fn part_line_width(id: &str, text: &str) -> usize {
 /// wide as they are sent).
 const MIN_SLICE: usize = 12;
 
-/// [`part`], with `said` (one line, no line break: the start at the door) on the part's first line after its words.
-fn part_said(id: &str, text: &str, at: usize, room: usize, said: Option<&str>) -> String {
+/// Like [`part`], with `said` (one line, no line break: the start at the door) on the part's first line after its
+/// words, returning `None` when the pagination header and at least one character (when `at < text.len()`) cannot fit
+/// within `room` bytes as JSON-escaped.
+pub(crate) fn part_within(
+    id: &str,
+    text: &str,
+    at: usize,
+    room: usize,
+    said: Option<&str>,
+) -> Option<String> {
     let said = said.map(|said| format!(" {said}")).unwrap_or_default();
+    if at == text.len() {
+        let out = format!("{}{said}\n", more_line(0, None));
+        return (sent_len(&out) <= room).then_some(out);
+    }
     let widest = sent_len(&more_line(
         text.len() - at,
         Some(format!("{id}@{}", text.len()).as_str()),
     ))
     .max(sent_len(&more_line(0, None)))
         + sent_len(&said);
-    let mut left = room.saturating_sub(widest + sent_width('\n'));
+    let mut left = room.checked_sub(widest + sent_width('\n'))?;
     let mut end = at;
     for c in text[at..].chars() {
         let width = sent_width(c);
@@ -885,18 +993,66 @@ fn part_said(id: &str, text: &str, at: usize, room: usize, said: Option<&str>) -
         left -= width;
         end += c.len_utf8();
     }
-    if end == at && at < text.len() {
-        end = (at + 1..=text.len())
-            .find(|e| text.is_char_boundary(*e))
-            .unwrap_or(text.len());
+    if end == at {
+        return None;
     }
-    let left = text.len() - end;
-    let next = (left > 0).then(|| format!("{id}@{end}"));
-    format!(
+    let rem = text.len() - end;
+    let next = (rem > 0).then(|| format!("{id}@{end}"));
+    let out = format!(
         "{}{said}\n{}",
-        more_line(left, next.as_deref()),
+        more_line(rem, next.as_deref()),
         &text[at..end]
+    );
+    (sent_len(&out) <= room).then_some(out)
+}
+
+pub(crate) fn budget_refusal(budget: usize) -> String {
+    format!(
+        "reply_more.refused: reply budget ({budget} bytes) leaves no room for a page of this response"
     )
+}
+
+pub(crate) fn page_budget_refusal(budget: usize) -> String {
+    format!(
+        "reply_budget.refused: reply budget ({budget} bytes) leaves no room for a page of this response"
+    )
+}
+
+/// The longest non-empty prefix of `text` whose JSON-escaped bytes fit within `room` (with a trailing ellipsis when
+/// truncated and room allows), or `None` when no character fits.
+pub(crate) fn fit_text(text: &str, room: usize) -> Option<String> {
+    if text.is_empty() || room == 0 {
+        return None;
+    }
+    if sent_len(text) <= room {
+        return Some(text.to_string());
+    }
+    fit_ellipsized(text, room).or_else(|| {
+        let (end, _) = fit_prefix(text, room);
+        (end > 0).then(|| text[..end].to_string())
+    })
+}
+
+/// Fits a truncated prefix of `text` followed by `…` within `room`, when room allows at least one character plus `…`.
+fn fit_ellipsized(text: &str, room: usize) -> Option<String> {
+    let ellipsis = sent_width('…');
+    let limit = room.checked_sub(ellipsis)?;
+    let (end, used) = fit_prefix(text, limit);
+    (end > 0 && used + ellipsis <= room).then(|| format!("{}…", &text[..end]))
+}
+
+/// The byte end and JSON-escaped width of the longest prefix of `text` within `limit`.
+fn fit_prefix(text: &str, limit: usize) -> (usize, usize) {
+    let (mut end, mut used) = (0, 0);
+    for (at, ch) in text.char_indices() {
+        let width = sent_width(ch);
+        if used + width > limit {
+            break;
+        }
+        used += width;
+        end = at + ch.len_utf8();
+    }
+    (end, used)
 }
 
 /// THE START ON ONE LINE (row hole-reply-budget-with-the-door-start): the start at the door as the first part of a long
@@ -1217,22 +1373,28 @@ impl Server {
             }) {
                 Ok(call) if call.name == MORE_TOOL => {
                     let cursor = cursor_of(call.arguments.as_deref());
-                    Ok(self.more(replies, &id, &cursor))
+                    self.more(replies, &id, &cursor)
                 }
-                Ok(call) if call.name == MAP_TOOL => {
-                    Ok(replies.budgeted_with(&id, self.start_map(), None))
-                }
+                Ok(call) if call.name == MAP_TOOL => replies.budgeted_shaped_for_within(
+                    None,
+                    &id,
+                    self.start_map(),
+                    None,
+                    false,
+                    current::PageOrigin::None,
+                ),
                 Ok(call) if call.name == projection::HELP_TOOL => {
                     let origin = current::PageOrigin::Help {
                         call_name: call.name.clone(),
                         call_arguments: call.arguments.as_deref().map(|r| r.get().to_string()),
                     };
-                    self.help(replies, &call)
-                        .map(|result| replies.budgeted_with_origin(self, &id, result, origin))
+                    self.help(replies, &call).and_then(|result| {
+                        replies.budgeted_with_origin_within(self, &id, result, origin)
+                    })
                 }
                 Ok(call) => self
                     .call_tool_with_meta(replies, &call)
-                    .map(|(result, meta)| self.tool_reply(replies, &id, result, meta)),
+                    .and_then(|(result, meta)| self.tool_reply(replies, &id, result, meta)),
                 Err(why) => Err((-32602, why)),
             },
             Some("resources/list") => Ok(json!({"resources": []})),
@@ -1251,11 +1413,9 @@ impl Server {
         })
     }
 
-    fn more(&self, replies: &Replies, id: &Value, cursor: &str) -> Value {
+    fn more(&self, replies: &Replies, id: &Value, cursor: &str) -> Result<Value, Failed> {
         if in_http_dispatch() {
-            let refused = |why: String| {
-                refused_result(&why, json!({"word": "reply_more.refused", "message": why}))
-            };
+            let refused = |why: String| replies.refused_within(id, "reply_more.refused", &why);
             let Some((name, _at)) = cursor
                 .rsplit_once('@')
                 .and_then(|(name, at)| Some((name, at.parse::<usize>().ok()?)))
@@ -1298,7 +1458,7 @@ impl Server {
             if let Err(why) = current::verify_page_release(self, replies, release) {
                 return refused(why);
             }
-            return replies.more(id, cursor);
+            return replies.more_within(id, cursor);
         }
         let board_val = {
             let held = replies.lock_held();
@@ -1311,11 +1471,13 @@ impl Server {
             && !board::readable(self, board)
         {
             let why = "reply_more.refused: board no longer readable; call the tool again";
-            return refused_result(why, json!({"word": "reply_more.refused", "message": why}));
+            return replies.refused_within(id, "reply_more.refused", why);
         }
-        let reply = replies.more(id, cursor);
-        replies.lock_board().page(cursor, &reply);
-        reply
+        let reply = replies.more_within(id, cursor)?;
+        if reply["isError"] == false {
+            replies.lock_board().page(cursor, &reply);
+        }
+        Ok(reply)
     }
 
     fn tool_reply(
@@ -1324,7 +1486,7 @@ impl Server {
         id: &Value,
         mut result: Value,
         meta: Option<CallMeta>,
-    ) -> Value {
+    ) -> Result<Value, Failed> {
         let origin = meta.map_or(current::PageOrigin::None, current::PageOrigin::Tool);
         if in_http_dispatch() {
             let fresh_board = board::Stream::new();
@@ -1335,7 +1497,7 @@ impl Server {
             if let Some(update) = &mut update {
                 update.attach(&mut result);
             }
-            return replies.budgeted_with_origin(self, id, result, origin);
+            return replies.budgeted_with_origin_within(self, id, result, origin);
         }
         let mut board = replies.lock_board();
         let mut update = match result["isError"] {
@@ -1347,14 +1509,35 @@ impl Server {
         }
         // The start given in instructions rides beside the first reply, otherwise inside it.
         let reply = match self.start_for_reply(replies) {
-            Some((start, true)) => replies.budgeted_beside(id, result, &start),
-            Some((start, false)) => replies.budgeted_with(id, result, Some(&start)),
-            None => replies.budgeted(id, result),
+            Some((start, true)) => replies.budgeted_shaped_for_within(
+                None,
+                id,
+                result,
+                Some(&start),
+                true,
+                current::PageOrigin::None,
+            )?,
+            Some((start, false)) => replies.budgeted_shaped_for_within(
+                None,
+                id,
+                result,
+                Some(&start),
+                false,
+                current::PageOrigin::None,
+            )?,
+            None => replies.budgeted_shaped_for_within(
+                None,
+                id,
+                result,
+                None,
+                false,
+                current::PageOrigin::None,
+            )?,
         };
         if let Some(update) = update {
             board.sent(update, &reply);
         }
-        reply
+        Ok(reply)
     }
 
     /// Local key folder for stdio/harness helpers; always `None` during HTTP dispatch so

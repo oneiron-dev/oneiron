@@ -610,12 +610,28 @@ impl Access for BooksAccess {
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
             if let Some(existing) = pool.get(&seat_key) {
+                existing.touch();
                 existing.shared()
             } else {
-                let fresh = Replies::new(DEFAULT_BUDGET);
-                if pool.len() < MAX_REPLY_BUFFERS {
-                    pool.insert(seat_key, fresh.shared());
+                // Evict the least-recently-used idle buffer (falling back to overall LRU if every
+                // pooled entry has an in-flight handle) so an admitted seat is always pooled within
+                // `MAX_REPLY_BUFFERS` and never issues an unresolvable continuation cursor.
+                while pool.len() >= MAX_REPLY_BUFFERS {
+                    let victim = pool
+                        .iter()
+                        .filter(|(_, r)| r.is_idle())
+                        .min_by_key(|(_, r)| r.last_used())
+                        .or_else(|| pool.iter().min_by_key(|(_, r)| r.last_used()))
+                        .map(|(k, _)| k.clone());
+                    match victim {
+                        Some(key) => {
+                            pool.remove(&key);
+                        }
+                        None => break,
+                    }
                 }
+                let fresh = Replies::new(DEFAULT_BUDGET);
+                pool.insert(seat_key, fresh.shared());
                 fresh
             }
         };
@@ -970,6 +986,190 @@ mod tests {
         assert_eq!(m2["isError"], serde_json::json!(false), "{m2}");
         assert!(m1["content"][0]["text"].as_str().unwrap().contains('x'));
         assert!(m2["content"][0]["text"].as_str().unwrap().contains('y'));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn http_reply_pool_at_cap_never_issues_unresolvable_cursor() {
+        let dir = temp_dir("pool-cap-lru");
+        let keys_dir = dir.join("keys");
+        let recent_dir = dir.join("seat-recent");
+        let newcomer_dir = dir.join("seat-newcomer");
+        let second_newcomer_dir = dir.join("seat-newcomer-2");
+        for d in [&keys_dir, &recent_dir, &newcomer_dir, &second_newcomer_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let _ = OwnKey::make(&recent_dir).unwrap();
+        let _ = OwnKey::make(&newcomer_dir).unwrap();
+        let _ = OwnKey::make(&second_newcomer_dir).unwrap();
+        let books_path = keys_dir.join("mcp-books.json");
+
+        let issuer = "https://front.example.test";
+        let mut books = Books::new(issuer.into(), DEFAULT_SCOPE.into(), vec![]).unwrap();
+        for (tok, sub, folder) in [
+            ("tok-recent", "recent", recent_dir),
+            ("tok-newcomer", "newcomer", newcomer_dir),
+            ("tok-newcomer-2", "newcomer-2", second_newcomer_dir),
+        ] {
+            books
+                .add_entry(
+                    sample_entry(issuer, tok, sub, DEFAULT_SCOPE, folder),
+                    Some(&keys_dir),
+                )
+                .unwrap();
+        }
+        books.save_atomic(&books_path).unwrap();
+
+        let pool = Arc::new(Mutex::new(BTreeMap::new()));
+        let oldest_key = (
+            issuer.to_string(),
+            "idle-oldest".to_string(),
+            DEFAULT_SCOPE.to_string(),
+        );
+        let recent_key = (
+            issuer.to_string(),
+            "recent".to_string(),
+            DEFAULT_SCOPE.to_string(),
+        );
+        {
+            let mut guard = pool.lock().unwrap();
+            // Insert oldest first so it has the smallest LRU timestamp, then recent, then fill to cap.
+            guard.insert(oldest_key.clone(), Replies::new(DEFAULT_BUDGET));
+            guard.insert(recent_key.clone(), Replies::new(DEFAULT_BUDGET));
+            for i in 0..(MAX_REPLY_BUFFERS - 2) {
+                guard.insert(
+                    (
+                        issuer.to_string(),
+                        format!("idle-{i:03}"),
+                        DEFAULT_SCOPE.to_string(),
+                    ),
+                    Replies::new(DEFAULT_BUDGET),
+                );
+            }
+            assert_eq!(guard.len(), MAX_REPLY_BUFFERS);
+        }
+
+        let make_access = || {
+            BooksAccess::new(
+                books_path.clone(),
+                keys_dir.clone(),
+                dir.join("seats"),
+                Forms::walked(&[]),
+                "http://127.0.0.1:41234/mcp".into(),
+                Arc::clone(&pool),
+            )
+        };
+        let extract_cursor = |res: &serde_json::Value| -> String {
+            let line = res["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap();
+            line.split_whitespace()
+                .find(|w| w.contains('@'))
+                .unwrap()
+                .trim_end_matches(|c: char| {
+                    !c.is_ascii_alphanumeric() && c != '-' && c != '@' && c != '_'
+                })
+                .to_string()
+        };
+
+        // Touch `recent` and cut a cursor so it becomes newer than `idle-oldest`.
+        let recent_cursor = {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "recent", DEFAULT_SCOPE)
+                .expect("recent seat");
+            let long = serde_json::json!({
+                "content": [{"type": "text", "text": format!("RECENT-{}", "r".repeat(10_000))}],
+                "isError": false
+            });
+            let first = s.replies.budgeted(&serde_json::json!(1), long);
+            extract_cursor(&first)
+        };
+
+        // Admit a new seat while the pool is already at MAX_REPLY_BUFFERS.
+        let newcomer_cursor = {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "newcomer", DEFAULT_SCOPE)
+                .expect("newcomer seat");
+            let long = serde_json::json!({
+                "content": [{"type": "text", "text": format!("NEW-{}", "n".repeat(10_000))}],
+                "isError": false
+            });
+            let first = s.replies.budgeted(&serde_json::json!(2), long);
+            extract_cursor(&first)
+        };
+
+        // Cap is preserved, oldest idle entry was evicted, recent and newcomer are both pooled.
+        {
+            let guard = pool.lock().unwrap();
+            assert_eq!(guard.len(), MAX_REPLY_BUFFERS);
+            assert!(
+                !guard.contains_key(&oldest_key),
+                "least-recently-used idle entry must be evicted"
+            );
+            assert!(guard.contains_key(&recent_key));
+            assert!(guard.contains_key(&(
+                issuer.to_string(),
+                "newcomer".to_string(),
+                DEFAULT_SCOPE.to_string(),
+            )));
+        }
+
+        // Next request for newcomer MUST resolve the continuation cursor it was just issued.
+        {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "newcomer", DEFAULT_SCOPE)
+                .expect("newcomer follow-up");
+            let next = s.replies.more(&serde_json::json!(3), &newcomer_cursor);
+            assert_eq!(next["isError"], serde_json::json!(false), "{next}");
+            assert!(next["content"][0]["text"].as_str().unwrap().contains('n'));
+        }
+        // Recently used existing seat's cursor MUST still resolve too.
+        {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "recent", DEFAULT_SCOPE)
+                .expect("recent follow-up");
+            let next = s.replies.more(&serde_json::json!(4), &recent_cursor);
+            assert_eq!(next["isError"], serde_json::json!(false), "{next}");
+            assert!(next["content"][0]["text"].as_str().unwrap().contains('r'));
+        }
+
+        // Even if every entry in the pool holds an extra live handle (no idle entries),
+        // admitting another seat still evicts overall LRU and pools the newcomer so its cursor resolves.
+        let live_handles: Vec<Replies> = {
+            let guard = pool.lock().unwrap();
+            guard.values().map(Replies::shared).collect()
+        };
+        let second_cursor = {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "newcomer-2", DEFAULT_SCOPE)
+                .expect("newcomer-2 seat");
+            let long = serde_json::json!({
+                "content": [{"type": "text", "text": format!("TWO-{}", "z".repeat(10_000))}],
+                "isError": false
+            });
+            let first = s.replies.budgeted(&serde_json::json!(5), long);
+            extract_cursor(&first)
+        };
+        drop(live_handles);
+        assert_eq!(pool.lock().unwrap().len(), MAX_REPLY_BUFFERS);
+        {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "newcomer-2", DEFAULT_SCOPE)
+                .expect("newcomer-2 follow-up");
+            let next = s.replies.more(&serde_json::json!(6), &second_cursor);
+            assert_eq!(next["isError"], serde_json::json!(false), "{next}");
+            assert!(next["content"][0]["text"].as_str().unwrap().contains('z'));
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

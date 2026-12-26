@@ -340,11 +340,23 @@ fn comment(rest: &str, python: bool) -> Option<usize> {
 }
 
 /// The length of the literal `rest` opens with: to the first `end` that no backslash escapes, or to the
-/// `${` that breaks a template. Templates and Python triple-quoted strings can span lines.
+/// `${` that breaks a template. Templates and Python triple-quoted strings can span lines, and a
+/// backslash-CRLF line continuation (`\\\r\n`) keeps a single- or double-quoted string open across the break.
 fn literal(rest: &str, end: &str) -> usize {
     let (mut before, mut in_brackets) = (' ', false);
+    let mut after_escaped_cr = false;
     for (at, c) in rest.char_indices().skip(end.len()) {
+        if after_escaped_cr {
+            after_escaped_cr = false;
+            if c == '\n' && end != "/" {
+                before = ' ';
+                continue;
+            }
+        }
         match (before, c) {
+            ('\\', '\r') if end != "/" => {
+                after_escaped_cr = true;
+            }
             ('\\', _) => {}
             ('$', '{') if end == "`" => return at + 1,
             (_, '\n') if end != "`" && end.len() == 1 => return at,
