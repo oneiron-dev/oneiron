@@ -55,3 +55,29 @@ fn a_documents_export_with_a_page_twice_is_refused() {
         Err(IngestError::InvalidDocumentField { ref path, .. }) if path == "project_id"
     ));
 }
+
+#[test]
+fn file_drop_transcript_preserves_non_timestamp_bracket_prefix() {
+    let input = "[note] hello\n[1000] Chair: On schedule\n[tag] Alice: check\n";
+    let batch = FileDropTranscriptSource.normalize(input).expect("normalize");
+    assert_eq!(batch.records.len(), 3);
+
+    assert_eq!(batch.records[0].occurred_at, None);
+    assert_eq!(batch.records[0].speaker, None);
+    assert_eq!(batch.records[0].text, "[note] hello");
+
+    assert_eq!(batch.records[1].occurred_at, Some(1000));
+    assert_eq!(batch.records[1].speaker.as_deref(), Some("Chair"));
+    assert_eq!(batch.records[1].text, "On schedule");
+
+    assert_eq!(batch.records[2].occurred_at, None);
+    assert_eq!(batch.records[2].speaker.as_deref(), Some("[tag] Alice"));
+    assert_eq!(batch.records[2].text, "check");
+
+    let TranscriptParse::Turns(parsed) = parse_file_drop_transcript(input).expect("turns") else {
+        panic!("expected turns");
+    };
+    assert_eq!(parsed.turns[0].text, "[note] hello");
+    assert_eq!(parsed.turns[0].claimed_start_ms, None);
+    assert_eq!(parsed.turns[1].claimed_start_ms, Some(1000));
+}

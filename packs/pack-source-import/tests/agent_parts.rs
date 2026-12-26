@@ -651,3 +651,101 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn copilot_ephemeral_request_does_not_suppress_durable_execution_start() {
+    let rows = [
+        copilot(
+            "session.start",
+            "s-0",
+            0,
+            json!({"sessionId": "cp-ephemeral"}),
+        ),
+        // Ephemeral stream delta carrying a tool request is discarded by `whole`.
+        with(
+            copilot(
+                "assistant.message",
+                "m-ephemeral",
+                1,
+                json!({
+                    "content": "",
+                    "toolRequests": [{
+                        "toolCallId": "call-ephemeral",
+                        "name": "read_file",
+                        "arguments": {"path": "notes.md"}
+                    }]
+                }),
+            ),
+            json!({"ephemeral": true}),
+        ),
+        // Durable execution_start for the same call must NOT be suppressed by the discarded ephemeral row.
+        copilot(
+            "tool.execution_start",
+            "t-ephemeral",
+            2,
+            json!({
+                "toolCallId": "call-ephemeral",
+                "toolName": "read_file",
+                "arguments": {"path": "notes.md"}
+            }),
+        ),
+        // Durable assistant.message carrying a second tool request still suppresses its duplicate execution_start.
+        copilot(
+            "assistant.message",
+            "m-durable",
+            3,
+            json!({
+                "content": "Checking file",
+                "toolRequests": [{
+                    "toolCallId": "call-durable",
+                    "name": "write_file",
+                    "arguments": {"path": "out.md"}
+                }]
+            }),
+        ),
+        copilot(
+            "tool.execution_start",
+            "t-durable",
+            4,
+            json!({
+                "toolCallId": "call-durable",
+                "toolName": "write_file",
+                "arguments": {"path": "out.md"}
+            }),
+        ),
+    ];
+
+    let messages = read("copilot", &file("cp-ephemeral"), &rows);
+    let calls: Vec<(&str, &str)> = messages
+        .iter()
+        .flat_map(|message| message["parts"].as_array().into_iter().flatten())
+        .filter(|part| part["kind"] == "tool_call")
+        .map(|part| {
+            (
+                part["id"].as_str().expect("call id"),
+                part["name"].as_str().expect("call name"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        calls,
+        [
+            ("call-ephemeral", "read_file"),
+            ("call-durable", "write_file"),
+        ]
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["messageId"] == "copilot:t-ephemeral")
+            .count(),
+        1
+    );
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["messageId"] == "copilot:t-durable")
+            .count(),
+        0
+    );
+}

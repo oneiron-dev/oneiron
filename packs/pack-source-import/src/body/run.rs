@@ -374,19 +374,20 @@ fn origin_of(item: Id, batch: Id) -> Vec<u8> {
 }
 
 /// The turns of an item given as turns (its original is their stored form).
-fn stored_turns(original: &[u8]) -> Vec<StoredTurn<'_>> {
-    postcard::from_bytes(original).unwrap_or_default()
+fn stored_turns(original: &[u8]) -> Result<Vec<StoredTurn<'_>>, Refusal> {
+    postcard::from_bytes(original)
+        .or_else(|_| refuse(words::NO_SUCH_DOCUMENT, "the document's turns do not read"))
 }
 
 /// The versions of a document that a new put of `given` makes: one, for a document of turns.
-fn first_version(batch: Id, given: &Given) -> Vec<VersionRow> {
+fn first_version(batch: Id, given: &Given) -> Result<Vec<VersionRow>, Refusal> {
     if given.of_turns {
-        vec![VersionRow {
+        Ok(vec![VersionRow {
             batch,
-            turns: stored_turns(&given.original).len() as u32,
-        }]
+            turns: stored_turns(&given.original)?.len() as u32,
+        }])
     } else {
-        Vec::new()
+        Ok(Vec::new())
     }
 }
 
@@ -405,7 +406,10 @@ fn grows(
         return None;
     }
     let (_, _, bytes) = super::read::stored_of(act, row.document).ok()?;
-    let (old, new) = (stored_turns(&bytes), stored_turns(&given.original));
+    let (old, new) = (
+        stored_turns(&bytes).ok()?,
+        stored_turns(&given.original).ok()?,
+    );
     if old.is_empty() || new.len() <= old.len() || new[..old.len()] != old[..] {
         return None;
     }
@@ -461,11 +465,19 @@ fn shrink(act: &Act, source: Id, item: Id, document: Id) -> Result<Option<Batch>
         );
     };
     let (_, body, bytes) = super::read::stored_of(act, document)?;
+    let decoded = stored_turns(&bytes)?;
+    let needed = before.turns as usize;
+    if decoded.len() < needed {
+        return refuse(
+            words::NO_SUCH_DOCUMENT,
+            "the document holds fewer stored turns than the version before the batch",
+        );
+    }
     let models: BTreeMap<String, String> = landed.models.into_iter().collect();
     let page = hex::encode(&item.to_stored());
-    let turns: Vec<Turn> = stored_turns(&bytes)
+    let turns: Vec<Turn> = decoded
         .into_iter()
-        .take(before.turns as usize)
+        .take(needed)
         .enumerate()
         .map(|(n, turn)| {
             let segment = super::turn_segment(&page, n as u32);
@@ -979,7 +991,7 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                     };
                     let grew = grow.is_some();
                     let (origin, mut versions) = grow.unwrap_or_else(|| (batch_id, Vec::new()));
-                    versions.extend(first_version(batch_id, given));
+                    versions.extend(first_version(batch_id, given)?);
                     let (document, put) = match back {
                         Some(back) => back,
                         // A found tool call lands as a row only under `import.tools.land`; off, it is counted alone.
@@ -1064,18 +1076,18 @@ fn run_at(act: &Act, args: Run) -> Result<Result<(Ran, Batch), HeldAct>, Refusal
                     .archive(act.view, &writer, &document_key(row.document))
             {
                 batch = batch.and(archived);
+                counts.retracted += 1;
+                // The retraction remembers the batch that had landed the row: its undo gives the row back to that batch.
+                let retracted = ItemRow {
+                    document: row.document,
+                    state: ItemState::Retracted,
+                    batch: batch_id,
+                    before: Some(row.earlier()),
+                    older: row.chain(),
+                    grew: false,
+                };
+                batch = act.put_item(batch, args.source, *item, Some(row), &retracted)?;
             }
-            counts.retracted += 1;
-            // The retraction remembers the batch that had landed the row: its undo gives the row back to that batch.
-            let retracted = ItemRow {
-                document: row.document,
-                state: ItemState::Retracted,
-                batch: batch_id,
-                before: Some(row.earlier()),
-                older: row.chain(),
-                grew: false,
-            };
-            batch = act.put_item(batch, args.source, *item, Some(row), &retracted)?;
         }
     }
     if let Some(added) = keeper_landed_added
@@ -1383,4 +1395,454 @@ pub(crate) fn undo(act: &Act, args: BatchNamed) -> Result<Answer, Refusal> {
         ..Answer::default()
     }
     .ending_in(receipts::UNDONE))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::body::item_key;
+    use crate::declaration::declaration;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::memory::{
+        EntityBody, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext,
+    };
+    use core_pack_api::rows::store::{BlobHash, ByteRange, Draft, KindDecl, Row, View, Want};
+    use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, SettingsInForce};
+    use proofs_host::models::{Rows, call_of_a_person, id, stamp};
+    use std::borrow::Cow;
+    use std::cell::RefCell;
+
+    struct RunHarness {
+        blob: Vec<u8>,
+        document_text: Option<String>,
+        archive_fails: bool,
+        rewritten: RefCell<Vec<Option<String>>>,
+    }
+
+    impl MemoryCalls for RunHarness {
+        fn put_record(
+            &self,
+            _view: &dyn View,
+            _kind: &KindDecl,
+            _cx: &WriteContext,
+            _new: NewRecord,
+        ) -> Result<(RecordId, Batch), Refusal> {
+            unreachable!("not used by run/undo regression tests")
+        }
+
+        fn archive(
+            &self,
+            _view: &dyn View,
+            _cx: &WriteContext,
+            key: &RowKey,
+        ) -> Result<Batch, Refusal> {
+            if self.archive_fails {
+                Err(Refusal::new(
+                    Name::new("memory.not_shown"),
+                    "archive refused",
+                ))
+            } else {
+                Ok(Batch::new().owe(Name::new("test.archived"), key.key.clone()))
+            }
+        }
+
+        fn read_row(&self, view: &dyn View, key: &RowKey) -> Option<Row> {
+            view.get(key)
+        }
+
+        fn read_rows(
+            &self,
+            _view: &dyn View,
+            _table: &Name,
+            _filter: &Filter,
+            _limit: usize,
+        ) -> Vec<Seen> {
+            Vec::new()
+        }
+
+        fn plain_search(&self, _view: &dyn View, _query: &Query) -> Vec<Found> {
+            Vec::new()
+        }
+
+        fn read_document(&self, _view: &dyn View, _entity: EntityId) -> Option<String> {
+            self.document_text.clone()
+        }
+
+        fn put_entity(
+            &self,
+            _view: &dyn View,
+            kind: &KindDecl,
+            _cx: &WriteContext,
+            new: NewEntity,
+        ) -> Result<(EntityId, Batch), Refusal> {
+            self.rewritten.borrow_mut().push(new.document);
+            Ok((entity_id(&kind.name, &new.origin), Batch::new()))
+        }
+    }
+
+    impl CoreCalls for RunHarness {
+        fn call_verb(&self, _verb: &Name, _input: &[u8]) -> InnerCall {
+            unreachable!("not used by run/undo regression tests")
+        }
+
+        fn call_port(
+            &self,
+            call: &PortCall,
+            _request: &[u8],
+            _bound: Option<&BoundEnvelope>,
+        ) -> PortAnswer {
+            assert_eq!(call.operation, port::LIST);
+            PortAnswer::Answered(encode(&Listed {
+                items: Vec::new(),
+                next: None,
+                complete: true,
+            }))
+        }
+
+        fn fill_outcome(&self, _call: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+
+        fn stage_blob(&self, bytes: &[u8]) -> Result<BlobHash, Refusal> {
+            Ok(BlobHash::of(bytes))
+        }
+
+        fn read_blob(
+            &self,
+            _view: &dyn View,
+            _row: &RowKey,
+            _hash: &BlobHash,
+            _range: ByteRange,
+        ) -> Result<Vec<u8>, Refusal> {
+            Ok(self.blob.clone())
+        }
+
+        fn memory(&self) -> &dyn MemoryCalls {
+            self
+        }
+    }
+
+    fn put_form<T: serde::Serialize>(
+        rows: &mut Rows,
+        key: RowKey,
+        kind: Name,
+        place: Place,
+        value: &T,
+    ) {
+        let draft = Draft::in_form(key.clone(), kind, place, value).expect("form encodes");
+        rows.0.insert(
+            key,
+            Row::new(draft.kind, draft.place, stamp("row"), draft.body),
+        );
+    }
+
+    fn sample_turns(count: usize) -> Vec<StoredTurn<'static>> {
+        (0..count)
+            .map(|n| StoredTurn {
+                speaker: Cow::Borrowed(if n % 2 == 0 { "user" } else { "assistant" }),
+                at_ms: Some(1_000 + n as i64),
+                text: Cow::Owned(format!("turn {n}")),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn undo_refuses_corrupt_or_short_stored_original_turns() {
+        let decl = declaration();
+        let place = Place::whole_world(id("world"));
+        let cx = call_of_a_person(place, 10, SettingsInForce::new());
+        let source = id("source");
+        let batch_one = id("batch-1");
+        let batch_two = id("batch-2");
+        let item = item_id(source, "session-1");
+        let document = entity_id(&kinds::DOCUMENT, &origin_of(item, batch_one)).0;
+        let doc_text = "grown document text".to_owned();
+
+        let make_rows = |blob: &[u8]| -> Rows {
+            let mut rows = Rows::default();
+            put_form(
+                &mut rows,
+                RowKey::by_id(kinds::BATCH, batch_two),
+                kinds::BATCH,
+                place,
+                &BatchRow {
+                    source,
+                    by: cx.actor.id,
+                    at: cx.at,
+                    counts: Counts::default(),
+                    complete: true,
+                    state: BatchState::Landed,
+                },
+            );
+            put_form(
+                &mut rows,
+                item_key(source, item),
+                kinds::ITEM,
+                place,
+                &ItemRow {
+                    document,
+                    state: ItemState::Landed,
+                    batch: batch_two,
+                    before: Some(Earlier {
+                        document,
+                        batch: batch_one,
+                        grew: false,
+                    }),
+                    older: Vec::new(),
+                    grew: true,
+                },
+            );
+            put_form(
+                &mut rows,
+                landed_key(document),
+                kinds::LANDED,
+                place,
+                &LandedRow {
+                    hash: ContentHash::of(doc_text.as_bytes()),
+                    listed: None,
+                    whole: None,
+                    models: Vec::new(),
+                    versions: vec![
+                        VersionRow {
+                            batch: batch_one,
+                            turns: 2,
+                        },
+                        VersionRow {
+                            batch: batch_two,
+                            turns: 3,
+                        },
+                    ],
+                },
+            );
+            let mut entity = EntityBody::new(kinds::DOCUMENT, "Live session");
+            entity
+                .fields
+                .insert(FIELD_FORM.to_owned(), FORM_TURNS.to_owned());
+            entity.fields.insert(
+                FIELD_ORIGINAL.to_owned(),
+                hex::encode(&BlobHash::of(blob).0),
+            );
+            entity
+                .fields
+                .insert(FIELD_ORIGINAL_LEN.to_owned(), blob.len().to_string());
+            entity
+                .fields
+                .insert(FIELD_ITEM.to_owned(), hex::encode(&item.to_stored()));
+            rows.0.insert(
+                document_key(document),
+                Row::new(
+                    kinds::DOCUMENT,
+                    place,
+                    stamp("doc"),
+                    postcard::to_allocvec(&entity).expect("entity encodes"),
+                ),
+            );
+            rows
+        };
+
+        // 1. Corrupt postcard bytes must refuse undo instead of rewriting with empty turns.
+        let corrupt_blob = vec![0xff, 0xff, 0xff];
+        let rows = make_rows(&corrupt_blob);
+        let core = RunHarness {
+            blob: corrupt_blob,
+            document_text: Some(doc_text.clone()),
+            archive_fails: false,
+            rewritten: RefCell::new(Vec::new()),
+        };
+        let act = Act {
+            decl: &decl,
+            cx: &cx,
+            view: &rows,
+            core: &core,
+            place,
+        };
+        let err = undo(&act, BatchNamed { batch: batch_two })
+            .expect_err("corrupt stored turns must refuse undo");
+        assert_eq!(err.word, words::NO_SUCH_DOCUMENT);
+        assert!(core.rewritten.borrow().is_empty());
+
+        // 2. Valid postcard with fewer turns than `before.turns` (1 < 2) must refuse undo.
+        let short_blob = postcard::to_allocvec(&sample_turns(1)).expect("short turns encode");
+        let rows = make_rows(&short_blob);
+        let core = RunHarness {
+            blob: short_blob,
+            document_text: Some(doc_text.clone()),
+            archive_fails: false,
+            rewritten: RefCell::new(Vec::new()),
+        };
+        let act = Act {
+            decl: &decl,
+            cx: &cx,
+            view: &rows,
+            core: &core,
+            place,
+        };
+        let err = undo(&act, BatchNamed { batch: batch_two })
+            .expect_err("short stored turns must refuse undo");
+        assert_eq!(err.word, words::NO_SUCH_DOCUMENT);
+        assert!(core.rewritten.borrow().is_empty());
+
+        // 3. Valid stored turns with enough turns (>= 2) succeeds and cuts back to the first 2 turns.
+        let full_blob = postcard::to_allocvec(&sample_turns(3)).expect("full turns encode");
+        let rows = make_rows(&full_blob);
+        let core = RunHarness {
+            blob: full_blob,
+            document_text: Some(doc_text),
+            archive_fails: false,
+            rewritten: RefCell::new(Vec::new()),
+        };
+        let act = Act {
+            decl: &decl,
+            cx: &cx,
+            view: &rows,
+            core: &core,
+            place,
+        };
+        undo(&act, BatchNamed { batch: batch_two })
+            .expect("valid stored turns with at least before.turns succeeds");
+        let rewritten = core.rewritten.borrow();
+        let text = rewritten
+            .first()
+            .and_then(Option::as_deref)
+            .expect("rewritten document text");
+        assert!(text.contains("turn 0"));
+        assert!(text.contains("turn 1"));
+        assert!(!text.contains("turn 2"));
+    }
+
+    #[test]
+    fn retract_does_not_mark_item_retracted_when_memory_archive_fails() {
+        let decl = declaration();
+        let place = Place::whole_world(id("world"));
+        let cx = call_of_a_person(place, 20, SettingsInForce::new());
+        let source = id("standing-source");
+        let batch_one = id("batch-1");
+        let item = item_id(source, "note-1");
+        let document = entity_id(&kinds::DOCUMENT, &origin_of(item, batch_one)).0;
+        let item_row_key = item_key(source, item);
+
+        let mut rows = Rows::default();
+        put_form(
+            &mut rows,
+            source_key(source),
+            kinds::SOURCE,
+            place,
+            &SourceRow {
+                adapter: Adapter::Filler(Name::new("stand-in-filler")),
+                standing: true,
+                state: SourceState::Attached,
+                by: cx.actor.id,
+                names_its_readers: false,
+            },
+        );
+        put_form(
+            &mut rows,
+            item_row_key.clone(),
+            kinds::ITEM,
+            place,
+            &ItemRow {
+                document,
+                state: ItemState::Landed,
+                batch: batch_one,
+                before: None,
+                older: Vec::new(),
+                grew: false,
+            },
+        );
+        let entity = EntityBody::new(kinds::DOCUMENT, "Standing note");
+        rows.0.insert(
+            document_key(document),
+            Row::new(
+                kinds::DOCUMENT,
+                place,
+                stamp("doc"),
+                postcard::to_allocvec(&entity).expect("entity encodes"),
+            ),
+        );
+
+        let args = Run {
+            source,
+            upload: None,
+            file_stem: None,
+            lose_unlanded: false,
+        };
+
+        // 1. When memory.archive returns Err, do not increment retracted or mark the item Retracted.
+        let failing_core = RunHarness {
+            blob: Vec::new(),
+            document_text: None,
+            archive_fails: true,
+            rewritten: RefCell::new(Vec::new()),
+        };
+        let failing_act = Act {
+            decl: &decl,
+            cx: &cx,
+            view: &rows,
+            core: &failing_core,
+            place,
+        };
+        let failed_answer = run(&failing_act, args.clone()).expect("run completes cleanly");
+        let failed_ran: Ran =
+            postcard::from_bytes(&failed_answer.output).expect("ran answer decodes");
+        assert_eq!(failed_ran.counts.retracted, 0);
+        assert_eq!(failed_answer.ends_in, Some(receipts::KNOWN));
+        assert!(
+            !failed_answer.batch.wants.iter().any(|want| matches!(
+                want,
+                Want::Put(draft) if draft.key == item_row_key
+            )),
+            "ledger item must remain untouched in ItemState::Landed when archive fails"
+        );
+        assert!(
+            !failed_answer.batch.wants.iter().any(|want| matches!(
+                want,
+                Want::Owe { work, .. } if work.as_str() == "test.archived"
+            )),
+            "no archive step should be merged when archive fails"
+        );
+
+        // 2. Because the ledger stayed Landed, a retry once archive succeeds retracts the item.
+        let ok_core = RunHarness {
+            blob: Vec::new(),
+            document_text: None,
+            archive_fails: false,
+            rewritten: RefCell::new(Vec::new()),
+        };
+        let ok_act = Act {
+            decl: &decl,
+            cx: &cx,
+            view: &rows,
+            core: &ok_core,
+            place,
+        };
+        let ok_answer = run(&ok_act, args).expect("retry run succeeds");
+        let ok_ran: Ran = postcard::from_bytes(&ok_answer.output).expect("ran answer decodes");
+        assert_eq!(ok_ran.counts.retracted, 1);
+        assert_eq!(ok_answer.ends_in, Some(receipts::LANDED));
+        assert!(
+            ok_answer.batch.wants.iter().any(|want| matches!(
+                want,
+                Want::Owe { work, .. } if work.as_str() == "test.archived"
+            )),
+            "archive step must be merged on retry"
+        );
+        let retracted_draft = ok_answer
+            .batch
+            .wants
+            .iter()
+            .find_map(|want| match want {
+                Want::Put(draft) if draft.key == item_row_key => Some(draft),
+                _ => None,
+            })
+            .expect("item ledger row updated to Retracted on retry");
+        let retracted_row: ItemRow = Row::new(
+            retracted_draft.kind.clone(),
+            retracted_draft.place,
+            stamp("applied"),
+            retracted_draft.body.clone(),
+        )
+        .read_in_form()
+        .expect("retracted item row decodes");
+        assert_eq!(retracted_row.state, ItemState::Retracted);
+    }
 }

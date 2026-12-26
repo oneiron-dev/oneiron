@@ -144,3 +144,42 @@ fn each_history_that_states_the_model_of_a_reply_hands_it_on_with_the_reply_and_
     chatgpt[0]["mapping"]["u-1"]["message"]["metadata"] = serde_json::json!({"model_slug": "stand-in-model-a"});
     assert_eq!(models(&decode_chatgpt_export(&chatgpt.to_string(), MAX_RECORD_BYTES).expect("decode")), [(user, None), (assistant, a())]);
 }
+
+#[test]
+fn claude_code_inline_sidechain_queue_does_not_steal_main_prompt() {
+    let log = [
+        // Main enqueues a prompt while busy.
+        r#"{"type":"queue-operation","operation":"enqueue","content":"Main follow-up","timestamp":"2026-09-20T10:00:01Z"}"#,
+        // Sidechain dequeues with an empty sidechain queue: must NOT steal main's queued prompt.
+        r#"{"type":"queue-operation","operation":"dequeue","isSidechain":true,"agentId":"helper-a","timestamp":"2026-09-20T10:00:02Z"}"#,
+        // Sidechain enqueues & dequeues "Shared phrase" with no sidechain copy: main's later user line must NOT swallow it.
+        r#"{"type":"queue-operation","operation":"enqueue","content":"Shared phrase","isSidechain":true,"agentId":"helper-a","timestamp":"2026-09-20T10:00:03Z"}"#,
+        r#"{"type":"queue-operation","operation":"dequeue","isSidechain":true,"agentId":"helper-a","timestamp":"2026-09-20T10:00:04Z"}"#,
+        r#"{"type":"user","uuid":"u-main-same","timestamp":"2026-09-20T10:00:05Z","message":{"role":"user","content":"Shared phrase"}}"#,
+        // Sidechain enqueues & dequeues a prompt that DOES have a sidechain user copy: must deduplicate and alias it on the sidechain.
+        r#"{"type":"queue-operation","operation":"enqueue","content":"Sidechain copied","isSidechain":true,"agentId":"helper-a","timestamp":"2026-09-20T10:00:06Z"}"#,
+        r#"{"type":"queue-operation","operation":"dequeue","isSidechain":true,"agentId":"helper-a","timestamp":"2026-09-20T10:00:07Z"}"#,
+        r#"{"type":"user","uuid":"u-side-copy","isSidechain":true,"agentId":"helper-a","timestamp":"2026-09-20T10:00:08Z","message":{"role":"user","content":"Sidechain copied"}}"#,
+        // Main now dequeues its own prompt.
+        r#"{"type":"queue-operation","operation":"dequeue","timestamp":"2026-09-20T10:00:09Z"}"#,
+    ]
+    .join("
+");
+
+    let conversations = decode_claude_code_log(&log, &file("sess-1"), MAX_RECORD_BYTES);
+    assert_eq!(conversations.len(), 2);
+    let main = &conversations[0];
+    let side = &conversations[1];
+    assert_eq!(main.native_id, "sess-1");
+    assert_eq!(side.native_id, "sess-1/sidechain/helper-a");
+
+    let main_texts: Vec<&str> = main.messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(main_texts, ["Shared phrase", "Main follow-up"]);
+    assert_eq!(main.messages[0].alias, None);
+
+    let side_texts: Vec<&str> = side.messages.iter().map(|m| m.text.as_str()).collect();
+    assert_eq!(side_texts, ["Shared phrase", "Sidechain copied"]);
+    assert_eq!(side.messages[1].native_id, "u-side-copy");
+    assert_eq!(side.messages[1].alias.as_deref(), Some("sess-1#L5"));
+    assert_eq!(side.skipped.duplicates, 1);
+}

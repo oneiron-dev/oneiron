@@ -45,21 +45,49 @@ struct Thread {
     /// and where its words are.
     line: usize,
     lines: Vec<(usize, usize)>,
+    queued: VecDeque<Queued>,
+    said: Vec<SaidLine>,
+    /// The queued prompt's id, for each of `said` a hand-over took as its copy.
+    copied: Vec<Option<String>>,
 }
 
 impl Thread {
     fn new(conversation: HistoryConversation) -> Self {
+        Self::with_said(conversation, Vec::new())
+    }
+
+    fn with_said(conversation: HistoryConversation, said: Vec<SaidLine>) -> Self {
+        let copied = vec![None; said.len()];
         Self {
             conversation,
             pending_tools: Vec::new(),
             title_rank: 0,
             line: 0,
             lines: Vec::new(),
+            queued: VecDeque::new(),
+            said,
+            copied,
         }
     }
 
-    fn kept(self) -> Kept {
-        Kept { conversation: self.conversation, lines: self.lines }
+    fn kept(mut self) -> Kept {
+        // A read of the log between a hand-over and its copy landed the prompt
+        // from the queue; the copy is known by that identity too.
+        for (said, queue_id) in self.said.iter().zip(self.copied) {
+            if let Some(queue_id) = queue_id
+                && let Some(copy) = self
+                    .conversation
+                    .messages
+                    .iter_mut()
+                    .find(|message| message.native_id == said.native_id)
+            {
+                copy.alias = Some(queue_id);
+            }
+        }
+        Kept {
+            conversation: self.conversation,
+            lines: self.lines,
+        }
     }
 
     fn skipped(&mut self) -> &mut HistorySkips {
@@ -128,13 +156,14 @@ fn read<V: Borrow<Value>>(
         None => (file.stem.clone(), HistoryThreadKind::Main, None),
     };
     let said_by = (kind == HistoryThreadKind::Subagent).then_some(DELEGATING_AGENT);
-    let mut main = Thread::new(HistoryConversation::new(id.clone(), kind, parent));
+    let mut said_by_thread = said_lines(rows.clone(), kind, &id);
+    let mut main = Thread::with_said(
+        HistoryConversation::new(id.clone(), kind, parent),
+        said_by_thread.remove(&None).unwrap_or_default(),
+    );
     // Older logs keep a session's sidechains inline; each agent gets its own
     // conversation, in the order it first appears.
     let mut sidechains: Vec<(String, Thread)> = Vec::new();
-    let said = said_lines(rows.clone(), kind, &id);
-    let mut copied: Vec<Option<String>> = vec![None; said.len()];
-    let mut queued: VecDeque<Queued> = VecDeque::new();
 
     for (line, value) in rows {
         let Some(value) = value else {
@@ -151,7 +180,10 @@ fn read<V: Borrow<Value>>(
                         HistoryThreadKind::Sidechain,
                         Some(id.clone()),
                     );
-                    sidechains.push((agent.to_owned(), Thread::new(conversation)));
+                    let said = said_by_thread
+                        .remove(&Some(agent.to_owned()))
+                        .unwrap_or_default();
+                    sidechains.push((agent.to_owned(), Thread::with_said(conversation, said)));
                     sidechains.len() - 1
                 }
             };
@@ -170,14 +202,7 @@ fn read<V: Borrow<Value>>(
             Some("user") => user_line(thread, value, &fallback_id, said_by),
             Some("assistant") => assistant_line(thread, value, &fallback_id),
             Some("attachment") => attachment_line(thread, value, &fallback_id, said_by),
-            Some("queue-operation") => {
-                let queue = Queue {
-                    queued: &mut queued,
-                    said: &said,
-                    copied: &mut copied,
-                };
-                queue.line(thread, value, line, &fallback_id, said_by);
-            }
+            Some("queue-operation") => thread.queue_line(value, line, &fallback_id, said_by),
             Some("system") => thread.skipped().system += 1,
             Some("custom-title") => {
                 thread.title(str_field(value, "customTitle"), 3);
@@ -192,19 +217,6 @@ fn read<V: Borrow<Value>>(
                 thread.skipped().other += 1;
             }
             _ => thread.skipped().other += 1,
-        }
-    }
-    // A read of the log between a hand-over and its copy landed the prompt
-    // from the queue; the copy is known by that identity too.
-    for (said, queue_id) in said.iter().zip(copied) {
-        if let Some(queue_id) = queue_id
-            && let Some(copy) = main
-                .conversation
-                .messages
-                .iter_mut()
-                .find(|message| message.native_id == said.native_id)
-        {
-            copy.alias = Some(queue_id);
         }
     }
     let mut out = vec![main.kept()];
@@ -247,24 +259,22 @@ struct SaidLine {
     native_id: String,
 }
 
-/// Every message the log's own thread keeps on a line of its own (typed
-/// lines, queued command attachments, replies), each read the way it lands,
-/// so a queued prompt can find the copy that is its own. An inline
-/// sidechain's lines are its agent's, not the thread the queue feeds.
+/// Every message each thread keeps on a line of its own (typed lines, queued
+/// command attachments, replies), keyed by `None` for the log's own thread and
+/// `Some(agent)` for each inline sidechain, so each thread's queued prompts
+/// match only copies on that same thread.
 fn said_lines<V: Borrow<Value>>(
     rows: impl Iterator<Item = (usize, Option<V>)>,
     kind: HistoryThreadKind,
     id: &str,
-) -> Vec<SaidLine> {
-    let mut said = Vec::new();
+) -> BTreeMap<Option<String>, Vec<SaidLine>> {
+    let mut by_thread: BTreeMap<Option<String>, Vec<SaidLine>> = BTreeMap::new();
     for (line, value) in rows {
         let Some(value) = value else {
             continue;
         };
         let value = value.borrow();
-        if sidechain(kind, value).is_some() {
-            continue;
-        }
+        let owner = sidechain(kind, value).map(str::to_owned);
         let mut scratch = Thread::new(HistoryConversation::new(
             String::new(),
             HistoryThreadKind::Main,
@@ -277,43 +287,38 @@ fn said_lines<V: Borrow<Value>>(
             Some("attachment") => attachment_line(&mut scratch, value, &fallback_id, None),
             _ => {}
         }
-        said.extend(
-            scratch
-                .conversation
-                .messages
-                .into_iter()
-                .map(|message| SaidLine {
-                    line,
-                    role: message.role,
-                    text: message.text,
-                    native_id: message.native_id,
-                }),
-        );
+        by_thread
+            .entry(owner)
+            .or_default()
+            .extend(
+                scratch
+                    .conversation
+                    .messages
+                    .into_iter()
+                    .map(|message| SaidLine {
+                        line,
+                        role: message.role,
+                        text: message.text,
+                        native_id: message.native_id,
+                    }),
+            );
     }
-    said
+    by_thread
 }
 
-/// Claude Code's prompt queue: `enqueue` holds the words; `dequeue` hands the
-/// oldest to the next turn and `remove` hands one over mid-turn. Either may
-/// leave no other trace of the words (a meta wrapper, an attachment the log
-/// did not keep), so a handed-over prompt lands from here unless the log holds
-/// its own copy: a kept typed line or queued-command attachment with its words,
-/// after it was queued and before the reply that follows the hand-over, that
-/// no other hand-over took. The copy keeps the queued prompt's id as its
-/// alias. The same words asked at another time stay their own message.
-/// `popAll` takes the queue back into the input box: those prompts were
-/// withdrawn.
-struct Queue<'a> {
-    queued: &'a mut VecDeque<Queued>,
-    said: &'a [SaidLine],
-    /// The queued prompt's id, for each of `said` a hand-over took as its copy.
-    copied: &'a mut [Option<String>],
-}
-
-impl Queue<'_> {
-    fn line(
-        self,
-        thread: &mut Thread,
+impl Thread {
+    /// Claude Code's prompt queue, scoped to this thread: `enqueue` holds the
+    /// words; `dequeue` hands the oldest to the next turn and `remove` hands
+    /// one over mid-turn. Either may leave no other trace of the words (a meta
+    /// wrapper, an attachment the log did not keep), so a handed-over prompt
+    /// lands from here unless this thread holds its own copy: a kept typed line
+    /// or queued-command attachment with its words, after it was queued and
+    /// before the reply that follows the hand-over, that no other hand-over
+    /// took. The copy keeps the queued prompt's id as its alias. The same words
+    /// asked at another time stay their own message. `popAll` takes the queue
+    /// back into the input box: those prompts were withdrawn.
+    fn queue_line(
+        &mut self,
         value: &Value,
         line: usize,
         fallback_id: &str,
@@ -324,7 +329,7 @@ impl Queue<'_> {
             Some("enqueue") => {
                 match content {
                     Some(text) if !text.starts_with('<') && !is_injected(text) => {
-                        thread.skipped().other += 1;
+                        self.conversation.skipped.other += 1;
                         self.queued.push_back(Queued {
                             text: text.to_owned(),
                             at_ms: time_field(value, "timestamp"),
@@ -332,28 +337,28 @@ impl Queue<'_> {
                             line,
                         });
                     }
-                    _ => thread.skipped().injected += 1,
+                    _ => self.conversation.skipped.injected += 1,
                 }
                 None
             }
             Some("dequeue") => {
-                thread.skipped().other += 1;
+                self.conversation.skipped.other += 1;
                 self.queued.pop_front()
             }
             Some("remove") => {
-                thread.skipped().other += 1;
+                self.conversation.skipped.other += 1;
                 content.and_then(|text| {
                     let position = self.queued.iter().position(|queued| queued.text == text)?;
                     self.queued.remove(position)
                 })
             }
             Some("popAll") => {
-                thread.skipped().other += 1;
+                self.conversation.skipped.other += 1;
                 self.queued.clear();
                 None
             }
             _ => {
-                thread.skipped().other += 1;
+                self.conversation.skipped.other += 1;
                 None
             }
         };
@@ -378,10 +383,10 @@ impl Queue<'_> {
             });
         if let Some(copy) = copy {
             self.copied[copy] = Some(queued.native_id);
-            thread.skipped().duplicates += 1;
+            self.conversation.skipped.duplicates += 1;
             return;
         }
-        thread.push(HistoryMessage {
+        self.push(HistoryMessage {
             native_id: queued.native_id,
             parent_id: None,
             role: HistoryRole::User,
@@ -393,7 +398,7 @@ impl Queue<'_> {
             model: None,
         });
         // It stands where it was handed over; its words are where it was queued.
-        if let Some((_, words)) = thread.lines.last_mut() {
+        if let Some((_, words)) = self.lines.last_mut() {
             *words = queued.line;
         }
     }

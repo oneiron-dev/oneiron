@@ -42,6 +42,7 @@ impl IngestSource for ProviderSource {
             .get(field)
             .and_then(Value::as_array)
             .ok_or_else(|| self.invalid(field))?;
+        let thread_id = root.get("id").and_then(Value::as_str).map(str::to_owned);
         let mut records = Vec::new();
         if matches!(self.0, ProviderWire::Anthropic)
             && let Some(system) = root.get("system")
@@ -55,7 +56,7 @@ impl IngestSource for ProviderSource {
             }
             records.push(NormalizedIngestRecord {
                 source_record_id: "system".into(),
-                thread_id: None,
+                thread_id: thread_id.clone(),
                 speaker: Some("system".into()),
                 occurred_at: None,
                 text,
@@ -128,7 +129,7 @@ impl IngestSource for ProviderSource {
                     .get("id")
                     .and_then(Value::as_str)
                     .map_or_else(|| format!("{}:{index}", self.id()), str::to_owned),
-                thread_id: root.get("id").and_then(Value::as_str).map(str::to_owned),
+                thread_id: thread_id.clone(),
                 speaker: Some(if role == "model" { "assistant" } else { role }.into()),
                 occurred_at: None,
                 text,

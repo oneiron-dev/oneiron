@@ -891,6 +891,119 @@ proptest::proptest! {
     }
 }
 
+#[test]
+fn anthropic_provider_system_record_shares_root_thread_id() {
+    use crate::normalized::{IngestSource, ProviderSource, ProviderWire};
+
+    let with_id = r#"{
+        "id": "conv-root-42",
+        "system": "Answer concisely.",
+        "messages": [
+            {"role": "user", "content": "What is the tide?"},
+            {"role": "assistant", "content": "High water at six."}
+        ]
+    }"#;
+    let batch = ProviderSource(ProviderWire::Anthropic)
+        .normalize(with_id)
+        .expect("anthropic conversation with root id normalizes");
+    assert_eq!(batch.records.len(), 3);
+    assert_eq!(batch.records[0].source_record_id, "system");
+    assert_eq!(batch.records[0].thread_id.as_deref(), Some("conv-root-42"));
+    assert_eq!(batch.records[1].thread_id.as_deref(), Some("conv-root-42"));
+    assert_eq!(batch.records[2].thread_id.as_deref(), Some("conv-root-42"));
+
+    // Through `adapters::gather` with a distinct file stem, system and messages stay one item.
+    let gathered = gather(
+        Format::AnthropicConversation,
+        with_id.as_bytes(),
+        Some("different-file-stem"),
+        &BOUNDS,
+    )
+    .expect("gather succeeds");
+    assert_eq!(gathered.items.len(), 1);
+    assert_eq!(gathered.items[0].own_id, "conv-root-42");
+    let turns = kept_turns(&gathered.items[0].original).expect("turns stored");
+    assert_eq!(turns.len(), 3);
+    assert_eq!(turns[0].speaker, "system");
+    assert_eq!(turns[0].text, "Answer concisely.");
+
+    // Without a root string "id", both system and message records keep `thread_id: None`.
+    let without_id = r#"{
+        "system": "Be brief.",
+        "messages": [{"role": "user", "content": "Hello"}]
+    }"#;
+    let batch = ProviderSource(ProviderWire::Anthropic)
+        .normalize(without_id)
+        .expect("anthropic conversation without root id normalizes");
+    assert_eq!(batch.records.len(), 2);
+    assert_eq!(batch.records[0].thread_id, None);
+    assert_eq!(batch.records[1].thread_id, None);
+}
+
+#[test]
+fn session_resolver_prefers_main_over_claude_code_slash_sidechain() {
+    use crate::session::{history_file_of, parse_session_messages, resolve_identity};
+    use serde_json::json;
+
+    let log = [
+        r#"{"type":"user","uuid":"u-side","isSidechain":true,"agentId":"helper-1","timestamp":"2026-09-20T10:00:01Z","message":{"role":"user","content":"Check harbour log"}}"#,
+        r#"{"type":"user","uuid":"u-main","timestamp":"2026-09-20T10:00:02Z","message":{"role":"user","content":"Plan the crossing"}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let file = history_file_of("main-sess", None);
+    let messages =
+        parse_session_messages("claude-code", &file, &log, 1_000).expect("claude-code parses");
+    assert_eq!(messages.len(), 2);
+    assert_eq!(
+        messages[0]["conversationId"].as_str(),
+        Some("main-sess/sidechain/helper-1")
+    );
+    assert_eq!(messages[1]["conversationId"].as_str(), Some("main-sess"));
+
+    let resolved = resolve_identity("claude-code", &file, &log, &messages);
+    assert_eq!(resolved.native_session, "main-sess");
+    assert_eq!(resolved.parent_session, None);
+
+    // Legacy "/sidechain:" conversation ids remain excluded too.
+    let legacy = vec![
+        json!({"conversationId": "legacy-sess/sidechain:old", "parent": "legacy-sess"}),
+        json!({"conversationId": "legacy-sess"}),
+    ];
+    let resolved_legacy = resolve_identity("claude-code", &file, "", &legacy);
+    assert_eq!(resolved_legacy.native_session, "legacy-sess");
+    assert_eq!(resolved_legacy.parent_session, None);
+}
+
+#[test]
+fn codex_metadata_only_fork_keeps_first_own_session_id() {
+    use crate::session::{history_file_of, parse_session_messages, resolve_identity};
+
+    let meta_only_log = [
+        r#"{"timestamp":"2026-09-20T10:00:00Z","type":"session_meta","payload":{"id":"child-fork","parent_thread_id":"parent-sess","forked_from_id":"parent-sess"}}"#,
+        r#"{"timestamp":"2026-09-20T09:00:00Z","type":"session_meta","payload":{"id":"parent-sess","parent_thread_id":"grandparent-sess"}}"#,
+    ]
+    .join("\n")
+        + "\n";
+
+    let file = history_file_of("rollout-child-fork", None);
+    let meta_only = resolve_identity("codex", &file, &meta_only_log, &[]);
+    assert_eq!(meta_only.native_session, "child-fork");
+    assert_eq!(meta_only.parent_session.as_deref(), Some("parent-sess"));
+
+    // Message-bearing import of the same fork converges on the exact same session id.
+    let with_message_log = format!(
+        "{meta_only_log}{}\n",
+        r#"{"timestamp":"2026-09-20T10:00:05Z","type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Continue from fork"}]}}"#
+    );
+    let messages =
+        parse_session_messages("codex", &file, &with_message_log, 1_000).expect("codex parses");
+    let with_messages = resolve_identity("codex", &file, &with_message_log, &messages);
+    assert_eq!(with_messages.native_session, meta_only.native_session);
+    assert_eq!(with_messages.native_session, "child-fork");
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

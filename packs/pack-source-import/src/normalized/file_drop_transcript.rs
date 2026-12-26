@@ -52,7 +52,10 @@ fn parse_time_prefix(line: &str) -> (Option<u64>, &str) {
     let Some((stamp, rest)) = rest.split_once(']') else {
         return (None, line);
     };
-    (stamp.trim().parse().ok(), rest.trim())
+    match stamp.trim().parse::<u64>() {
+        Ok(ts) => (Some(ts), rest.trim()),
+        Err(_) => (None, line),
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

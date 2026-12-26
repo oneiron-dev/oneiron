@@ -135,7 +135,7 @@ pub fn resolve_identity(
         .find(|m| {
             m["conversationId"]
                 .as_str()
-                .is_some_and(|cid| !cid.contains("/sidechain:"))
+                .is_some_and(|cid| !cid.contains("/sidechain/") && !cid.contains("/sidechain:"))
         })
         .or_else(|| messages.first());
 
@@ -230,17 +230,20 @@ fn codex_meta_ids(text: &str) -> (Option<String>, Option<String>) {
         };
         if v["type"].as_str() == Some("session_meta") {
             let payload = &v["payload"];
-            if let Some(id) = payload["id"].as_str().filter(|s| !s.is_empty()) {
+            if session.is_none()
+                && let Some(id) = payload["id"].as_str().filter(|s| !s.is_empty())
+            {
                 session = Some(id.to_owned());
             }
-            if let Some(pid) = payload["parent_thread_id"]
-                .as_str()
-                .or_else(|| {
-                    payload
-                        .pointer("/source/subagent/thread_spawn/parent_thread_id")
-                        .and_then(Value::as_str)
-                })
-                .filter(|s| !s.is_empty())
+            if parent.is_none()
+                && let Some(pid) = payload["parent_thread_id"]
+                    .as_str()
+                    .or_else(|| {
+                        payload
+                            .pointer("/source/subagent/thread_spawn/parent_thread_id")
+                            .and_then(Value::as_str)
+                    })
+                    .filter(|s| !s.is_empty())
             {
                 parent = Some(pid.to_owned());
             }

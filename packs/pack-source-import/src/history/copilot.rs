@@ -304,8 +304,12 @@ pub(super) fn whole(rows: Vec<Row<'_>>, file: &HistoryFile) -> Log {
     let branch = start.and_then(|row| row.value.pointer("/data/context/branch")?.as_str());
     let branch = branch.map(str::to_owned);
     let (threads, mut said) = agent::said(read(rows.iter().map(Row::record), session, file));
-    // The calls that messages ask for. The start of one is its second telling.
-    let mut asked: HashSet<String> = rows.iter().flat_map(|row| requests(&row.value)).collect();
+    // The calls that retained durable messages ask for. The start of one is its second telling.
+    let mut asked: HashSet<String> = rows
+        .iter()
+        .filter(|row| row.value.get("ephemeral").and_then(Value::as_bool) != Some(true))
+        .flat_map(|row| requests(&row.value))
+        .collect();
     let mut messages = Vec::new();
     for row in rows {
         if row.value.get("ephemeral").and_then(Value::as_bool) == Some(true) {
