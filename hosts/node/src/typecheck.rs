@@ -566,7 +566,9 @@ sys.exit(1)
 "#;
         fs::write(&probe, script).unwrap();
         fs::set_permissions(&probe, fs::Permissions::from_mode(0o700)).unwrap();
-        let checker = FencedTsrs::with_binary(probe, Duration::from_secs(5));
+        // A failsafe patience bound for a host under load, not a timing bar: past it a hung probe
+        // fails the test instead of blocking it.
+        let checker = FencedTsrs::with_binary(probe, Duration::from_secs(60));
         let feedback = checker.check_typescript(TypecheckMode::Feedback, "declarations", "program");
         assert_eq!(feedback.status, CheckerStatus::Checked);
         let run = Path::new(&feedback.diagnostics[0].message);
