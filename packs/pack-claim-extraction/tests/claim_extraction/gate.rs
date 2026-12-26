@@ -140,6 +140,34 @@ fn drop_hint(vault: &mut Vault, named: &HintNamed) -> Option<core_pack_api::base
     }
 }
 
+#[test]
+fn hint_put_enforces_distinct_hint_ceiling_across_repeated_puts() {
+    use core_pack_api::rows::memory::{ClaimId, EntityId, claim_key};
+    use pack_claim_extraction::hint_text::HINTS_PER_CLAIM_MAX;
+
+    let mut vault = vault();
+    let (topic, id): (Id, Id) = vault.owner(STATE, &("tally", "moved to Wednesday"), home());
+    let mut asked = HintsAsked {
+        claim: claim_key(EntityId(topic), ClaimId(id)),
+        hints: (0..HINTS_PER_CLAIM_MAX - 1)
+            .map(|n| format!("hint {n}"))
+            .collect(),
+    };
+    let first: HintsChanged = vault.owner(verbs::HINT_PUT, &asked, home());
+    assert_eq!(first.made.len(), HINTS_PER_CLAIM_MAX - 1);
+
+    asked.hints = vec![" hint 0 ".into(), "last".into(), " last ".into()];
+    let full: HintsChanged = vault.owner(verbs::HINT_PUT, &asked, home());
+    assert_eq!((full.changed, full.unchanged), (1, 1));
+    let again: HintsChanged = vault.owner(verbs::HINT_PUT, &asked, home());
+    assert_eq!((again.changed, again.unchanged), (0, 2));
+
+    asked.hints.push("one more".into());
+    let over = refused(vault.owner_answer(verbs::HINT_PUT, &asked, home()));
+    assert_eq!(over.word, pack_claim_extraction::words::OVER_CEILING);
+    assert_eq!(over.why, "too many hints for one claim");
+}
+
 /// A hint hangs on an active claim when it is PUT (the old indexer's rule); a drop takes a hint of any claim the
 /// caller is shown. After the claim is withdrawn, no hint is put on it, and its hint is dropped out of the index.
 #[test]

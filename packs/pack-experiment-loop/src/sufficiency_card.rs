@@ -176,8 +176,8 @@ pub fn sufficiency_card(input: SufficiencyInput) -> Result<SufficiencyCard, Suff
     })
 }
 
-/// Whether a waiting decision wants a label ask: its card is unknown for a reason more labels could settle. A
-/// wanted ask needs a bounded decision reference and two bounded, distinct options.
+/// Ask for labels only if they could settle every reason a waiting decision is unknown.
+/// A wanted ask needs a bounded decision reference and two bounded, distinct options.
 pub fn label_ask_wanted(
     card: &SufficiencyCard,
     decision_reference: &str,
@@ -187,7 +187,7 @@ pub fn label_ask_wanted(
     let SufficiencyVerdict::Unknown(reasons) = &card.verdict else {
         return Ok(false);
     };
-    if !reasons.iter().any(UnknownReason::labels_help) {
+    if reasons.is_empty() || !reasons.iter().all(UnknownReason::labels_help) {
         return Ok(false);
     }
     let bounded = |text: &str| !text.trim().is_empty() && text.len() <= LABEL_ASK_TEXT_MAX_BYTES;
@@ -250,6 +250,19 @@ mod tests {
             ..input((-0.04, 0.1))
         };
         assert!(!sufficiency_card(no_canary).unwrap().approves());
+    }
+
+    #[test]
+    fn label_ask_not_wanted_when_rubric_or_case_set_also_moved() {
+        for (rubric_changed, set_changed) in [(true, false), (false, true)] {
+            let card = sufficiency_card(SufficiencyInput {
+                rubric_changed,
+                set_changed,
+                ..input((-0.1, 0.1))
+            })
+            .unwrap();
+            assert_eq!(label_ask_wanted(&card, "proposal-1", "A", "B"), Ok(false));
+        }
     }
 
     #[test]

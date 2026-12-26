@@ -367,7 +367,15 @@ impl Bed {
     pub fn cohort_cut_by(&mut self, by_the_writer: bool, purpose: CasePurpose, tag: &str, cases: usize) -> (Id, Vec<RowKey>) {
         let who = by_the_writer.then_some(self.writer.key);
         let sources: Vec<RowKey> = (0..cases).map(|n| note(&mut self.vault, &format!("the task of case {tag} {n}"), home())).collect();
-        let drafts = sources.iter().enumerate().map(|(n, source)| CaseDraft { source: source.clone(), family: Id::of(TEST, &[b"family", tag.as_bytes(), &[n as u8]]), label: Some(label_of(source)) }).collect();
+        let drafts = sources
+            .iter()
+            .enumerate()
+            .map(|(n, source)| CaseDraft {
+                source: source.clone(),
+                family: Id::of(TEST, &[b"family", tag.as_bytes(), &(n as u64).to_le_bytes()]),
+                label: Some(label_of(source)),
+            })
+            .collect();
         let cut: CohortState = self.vault.done_by(who, verbs::CASES_AUTHOR, &AuthorArgs { thing: self.thing.clone(), purpose, cases: drafts }, home());
         if purpose != CasePurpose::Development {
             let sealing = match who {

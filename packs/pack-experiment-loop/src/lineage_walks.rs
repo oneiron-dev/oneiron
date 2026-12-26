@@ -44,14 +44,14 @@ pub fn within_project<K: Copy + Ord>(
     let mut pending = VecDeque::from([project]);
     let mut seen = BTreeSet::new();
     while let Some(id) = pending.pop_front() {
-        if id == goal_project {
-            return true;
-        }
         if !seen.insert(id) {
             continue;
         }
         if seen.len() > PROJECT_LINEAGE_MAX {
             return false;
+        }
+        if id == goal_project {
+            return true;
         }
         pending.extend(parents_of(id));
     }
@@ -77,6 +77,13 @@ mod tests {
             Ok(None),
             "a cycle or a long chain ends at RETRY_LINEAGE_MAX"
         );
+    }
+
+    #[test]
+    fn lineage_walk_rejects_goal_beyond_project_lineage_max() {
+        let parents = |n| vec![n + 1, n + 1];
+        assert!(within_project(PROJECT_LINEAGE_MAX, 1, parents));
+        assert!(!within_project(PROJECT_LINEAGE_MAX + 1, 1, parents));
     }
 
     #[test]

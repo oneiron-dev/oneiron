@@ -129,7 +129,7 @@ impl ArchiveDescriptor {
                 if blank(model_revision) || dimensions == 0 {
                     return Err(ArchiveRefusal::ClustersInvalid);
                 }
-                // The old code compared each centre with every earlier one; a set of bit patterns keeps it linear.
+                // Distance treats both signs of zero alike, so give them one key in the set.
                 let mut seen = BTreeSet::new();
                 for center in centers {
                     if center.len() != dimensions
@@ -137,7 +137,13 @@ impl ArchiveDescriptor {
                         || !seen.insert(
                             center
                                 .iter()
-                                .map(|value| value.to_bits())
+                                .map(|value| {
+                                    if *value == 0.0 {
+                                        0.0_f64.to_bits()
+                                    } else {
+                                        value.to_bits()
+                                    }
+                                })
                                 .collect::<Vec<_>>(),
                         )
                     {
@@ -509,6 +515,15 @@ mod tests {
             OutputArchive::rebuild("v2", &axes(), &placements, &scores),
             Err(ArchiveRefusal::ReceiptNotOfPin)
         );
+    }
+
+    #[test]
+    fn output_archive_rejects_duplicate_centers_differing_only_by_signed_zero() {
+        let clusters = ArchiveDescriptor::EmbeddingClusters {
+            model_revision: "m@1".into(),
+            centers: vec![vec![1.0, 0.0], vec![1.0, -0.0]],
+        };
+        assert_eq!(clusters.validate(), Err(ArchiveRefusal::ClustersInvalid));
     }
 
     #[test]

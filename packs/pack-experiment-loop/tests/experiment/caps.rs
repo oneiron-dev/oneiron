@@ -8,6 +8,49 @@ use pack_experiment_loop::{keys, verbs};
 use proofs_host::refused;
 
 #[test]
+fn no_filler_campaign_with_max_declared_axes_is_accepted_with_synthetic_honesty_floor() {
+    use pack_experiment_loop::goal_vector::GOAL_AXES_MAX;
+    use pack_experiment_loop::words::GOAL_AXES_INVALID;
+
+    let mut bed = bed();
+    let mut axes: Vec<_> = (1..GOAL_AXES_MAX)
+        .map(|n| GoalAxis {
+            name: format!("cost_{n}"),
+            kind: AxisKind::Cost,
+            from: AxisFrom::Run,
+        })
+        .collect();
+    axes.extend(quality());
+    let mut args = bed.open_args(axes, None);
+    let opened: CampaignState = bed.vault.owner(verbs::OPEN, &args, home());
+    assert_eq!(opened.state, CampaignStateWord::Running);
+
+    args.axes.push(GoalAxis {
+        name: "extra".into(),
+        kind: AxisKind::Cost,
+        from: AxisFrom::Run,
+    });
+    let over = refused(bed.vault.owner_answer(verbs::OPEN, &args, home()));
+    assert_eq!(over.word, GOAL_AXES_INVALID);
+    assert!(over.why.contains("GOAL_AXES_MAX"));
+
+    args.axes.pop();
+    args.axes[0].name = args.axes[1].name.clone();
+    let duplicate = refused(bed.vault.owner_answer(verbs::OPEN, &args, home()));
+    assert_eq!(duplicate.word, GOAL_AXES_INVALID);
+}
+
+#[test]
+fn a_cohort_of_257_cases_has_257_distinct_families() {
+    let mut bed = bed();
+    let (cohort, _) = bed.cohort(CasePurpose::Development, "families", 257);
+    let shown = bed.cohort_shown(cohort);
+    let families: std::collections::BTreeSet<_> =
+        shown.cases.iter().map(|case| case.family).collect();
+    assert_eq!(families.len(), 257);
+}
+
+#[test]
 fn one_call_takes_any_number_of_cases_until_the_owner_sets_one() {
     let mut bed = bed();
     // One more than the old cap of a call.

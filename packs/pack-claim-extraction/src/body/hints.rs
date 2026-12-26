@@ -4,14 +4,14 @@
 
 use super::{ExtractBody, encode, hint_kind, not_eligible, write_context};
 use crate::forms::{HintNamed, HintsAsked, HintsChanged};
-use crate::hint_text::{HintRefusal, normalize_hints};
+use crate::hint_text::{HINTS_PER_CLAIM_MAX, HintRefusal, normalize_hints};
 use crate::{theirs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::memory::{ApprovalState, BeliefState, ClaimBody, NewRecord, RecordBody, Source, TABLE_CLAIM, TABLE_RECORD, record_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CoreCalls, InnerCall};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The field of a hint record that names its claim (the claim's key bytes in hex).
 pub const FIELD_CLAIM: &str = "claim";
@@ -50,11 +50,21 @@ impl ExtractBody {
         if claim.approval != ApprovalState::Approved || claim.belief != BeliefState::Believed {
             return Err(not_eligible("hints hang on an approved claim that is still believed"));
         }
-        let hints = normalize_hints(&asked.hints.iter().map(String::as_str).collect::<Vec<_>>()).map_err(|r| match r {
+        let too_many = || Refusal::new(words::OVER_CEILING, "too many hints for one claim");
+        let given: Vec<_> = asked.hints.iter().map(String::as_str).collect();
+        let hints = normalize_hints(&given).map_err(|r| match r {
             HintRefusal::HintTooLong => Refusal::new(words::OVER_CEILING, "a hint is too long"),
-            HintRefusal::TooManyHints => Refusal::new(words::OVER_CEILING, "too many hints for one claim"),
+            HintRefusal::TooManyHints => too_many(),
         })?;
-        let held: Vec<String> = self.hints_of(view, core, &asked.claim).into_iter().map(|(_, text)| text).collect();
+        let held: BTreeSet<_> = self
+            .hints_of(view, core, &asked.claim)
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect();
+        let new_count = hints.iter().filter(|hint| !held.contains(*hint)).count();
+        if held.len() + new_count > HINTS_PER_CLAIM_MAX {
+            return Err(too_many());
+        }
         let wcx = write_context(cx, core);
         let mut batch = Batch::new();
         let (mut changed, mut unchanged, mut made) = (0u32, 0u32, Vec::new());

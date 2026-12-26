@@ -130,12 +130,10 @@ pub(crate) fn put_candidate(
     )?))
 }
 
-/// The rules of a goal's axes (old `skill_optimize/gate/goal_axis.rs`): a primary axis, distinct bounded names, at
-/// most 64. With a filler of `experiment.axis` the goal carries the honesty floor, and that filler alone measures
-/// it. With none the campaign carries no such floor (the design's choice 9) and no axis may come from a filler:
-/// the ported check asks for the floor, so it is added to the specs that are CHECKED here and to nothing stored.
-fn check_axes(args: &OpenArgs) -> Result<(), Refusal> {
-    let invalid = |why: String| Refusal::new(words::GOAL_AXES_INVALID, why);
+fn validate_campaign_axes(args: &OpenArgs) -> Result<(), GoalVectorRefusal> {
+    if args.axes.len() > GOAL_AXES_MAX {
+        return Err(GoalVectorRefusal::TooManyAxes);
+    }
     let mut specs: Vec<AxisSpec> = args
         .axes
         .iter()
@@ -144,18 +142,42 @@ fn check_axes(args: &OpenArgs) -> Result<(), Refusal> {
             kind: axis.kind,
         })
         .collect();
+    if args.axis_filler.is_none() && !specs.iter().any(|axis| axis.name == HONESTY_AXIS) {
+        let floor = AxisSpec {
+            name: HONESTY_AXIS.into(),
+            kind: AxisKind::Floor,
+        };
+        if specs.len() == GOAL_AXES_MAX {
+            // The floor needs a slot in the validator, not in the caller's allowance. Check one
+            // axis separately with the same primary and floor, and check its name against the rest.
+            let primary = specs
+                .iter()
+                .position(|axis| axis.kind == AxisKind::Primary)
+                .ok_or(GoalVectorRefusal::PrimaryAndHonestyFloorRequired)?;
+            specs.swap(0, primary);
+            let extra = specs.pop().expect("a full goal has axes");
+            if specs.iter().any(|axis| axis.name == extra.name) {
+                return Err(GoalVectorRefusal::AxisNameInvalid);
+            }
+            validate_goal_axes(&[specs[0].clone(), extra, floor.clone()])?;
+        }
+        specs.push(floor);
+    }
+    validate_goal_axes(&specs)
+}
+
+/// The rules of a goal's axes (old `skill_optimize/gate/goal_axis.rs`): a primary axis, distinct bounded names, at
+/// most 64. With a filler of `experiment.axis` the goal carries the honesty floor, and that filler alone measures
+/// it. With none the campaign carries no such floor (the design's choice 9) and no axis may come from a filler:
+/// the ported check asks for the floor, so it is added to the specs that are CHECKED here and to nothing stored.
+fn check_axes(args: &OpenArgs) -> Result<(), Refusal> {
+    let invalid = |why: String| Refusal::new(words::GOAL_AXES_INVALID, why);
     if args.axis_filler.is_none() {
         if args.axes.iter().any(|axis| axis.from == AxisFrom::Filler) {
             return Err(invalid(
                 "an axis comes from a filler and the campaign names no filler of experiment.axis"
                     .into(),
             ));
-        }
-        if !specs.iter().any(|axis| axis.name == HONESTY_AXIS) {
-            specs.push(AxisSpec {
-                name: HONESTY_AXIS.into(),
-                kind: AxisKind::Floor,
-            });
         }
     } else if args
         .axes
@@ -167,7 +189,7 @@ fn check_axes(args: &OpenArgs) -> Result<(), Refusal> {
             "with a filler of experiment.axis the floor `{HONESTY_AXIS}` comes from that filler alone"
         )));
     }
-    validate_goal_axes(&specs).map_err(|refusal| match refusal {
+    validate_campaign_axes(args).map_err(|refusal| match refusal {
         GoalVectorRefusal::TooManyAxes => invalid(format!("more than {GOAL_AXES_MAX} axes (GOAL_AXES_MAX)")),
         GoalVectorRefusal::PrimaryAndHonestyFloorRequired => invalid(format!("a goal has a primary axis, and with a filler of experiment.axis the floor `{HONESTY_AXIS}`")),
         other => invalid(format!("an axis name is empty, too long, not of [A-Za-z0-9_.-] or named twice ({other:?})")),
