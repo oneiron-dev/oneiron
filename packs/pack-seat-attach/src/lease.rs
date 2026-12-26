@@ -30,13 +30,17 @@ pub fn gone(last_call: Moment, at: Moment, lease: u64) -> bool {
 }
 
 /// The wakes of the carried try from `cursor` on, at most `page`, and the cursor to read on from. `handed` counts the
-/// wakes of the tries before: a cursor below it starts at the carried try's first wake, one past its end gives none.
+/// wakes of the tries before: a cursor below it starts at the carried try's first wake. At or
+/// past the end, the page is empty and the cursor stays put.
 /// A page of 0 or below reads as the default (`CHOICE[DISP-8]`: a page size refuses nothing).
 pub fn page_from(handed: u64, wakes: &[Id], cursor: u64, page: i64) -> (Vec<Id>, u64) {
+    if cursor >= handed.saturating_add(wakes.len() as u64) {
+        return (Vec::new(), cursor);
+    }
     let page = if page > 0 { page as usize } else { crate::declaration::WAKES_PAGE as usize };
-    let start = cursor.saturating_sub(handed).min(wakes.len() as u64) as usize;
+    let start = cursor.saturating_sub(handed) as usize;
     let taken: Vec<Id> = wakes[start..].iter().take(page).copied().collect();
-    let next = handed + (start + taken.len()) as u64;
+    let next = handed.saturating_add((start + taken.len()) as u64);
     (taken, next)
 }
 
@@ -171,21 +175,31 @@ pub fn result(a: &mut AttachmentRow, run: &Id, end: HarnessEnd, streams: &[Strea
 /// one carry, one end, never carried again. A carried try of another run that ended (its result landed, its lease
 /// lapsed or its wrap passed) is closed with its kept end before the new try is carried. No end is ever dropped:
 /// while the kept ends and the carried try fill `kept`, a new run is given back (`GaveBack`, the port's "not now":
-/// nothing changes) until the dispatcher has heard one. The newest `alive` is copied in FIRST, on every path that
-/// answers, so the caller may delete the recorded calls in the same write.
+/// nothing changes) until the dispatcher has heard one. An answer that keeps a try carried copies
+/// in the newest `alive` so the caller may delete the recorded calls. A give-back keeps the calls.
 pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64, kept: usize, last_alive: Option<Moment>) -> Result<(SeatEnded, bool), Refusal> {
     let parked = SeatEnded { end: SeatEnd::Parked { after_ms: lease, left: Vec::new() }, undone: Vec::new(), streams: Vec::new() };
-    let renewed = renew(a, last_alive);
     if let Some(e) = a.ended.as_ref().filter(|e| e.id == request.id) {
-        return if request.landed >= e.landed { Ok((e.answer.clone(), renewed)) } else { Err(Refusal::new(words::NOT_THIS_TRY, "an older try of a run this seat answered with its end")) };
+        if request.landed < e.landed {
+            return Err(Refusal::new(
+                words::NOT_THIS_TRY,
+                "an older try of a run this seat answered with its end",
+            ));
+        }
+        return Ok((e.answer.clone(), renew(a, last_alive)));
     }
     if let Some(i) = a.unanswered.iter().position(|e| e.id == request.id) {
+        renew(a, last_alive);
         let e = a.unanswered.remove(i);
         let answer = e.answer.clone();
         a.ended = Some(EndedTry { landed: request.landed, ..e });
         return Ok((answer, true));
     }
-    let lapsed = |c: &CarriedTry| c.end.is_none() && (gone(c.last_call, at, lease) || past_wrap(c, at));
+    // Count the newest call for the lease, but leave it in the log on a give-back.
+    let lapsed = |c: &CarriedTry| {
+        let last_call = last_alive.map_or(c.last_call, |t| t.max(c.last_call));
+        c.end.is_none() && (gone(last_call, at, lease) || past_wrap(c, at))
+    };
     match a.carried.take() {
         Some(c) if c.id == request.id => {
             let end = match &c.end {
@@ -193,7 +207,7 @@ pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64
                 None if lapsed(&c) => SeatEnd::Failed { word: words::SEAT_GONE },
                 None => {
                     a.carried = Some(c);
-                    return Ok((parked, renewed));
+                    return Ok((parked, renew(a, last_alive)));
                 }
             };
             let e = close(a, c, end, request.landed);

@@ -59,9 +59,13 @@ pub struct KeptStep {
 pub fn kept_steps(view: &dyn core_pack_api::rows::store::View, run: &Id) -> Vec<KeptStep> {
     use crate::forms::{StepPart, StepRow};
     let mut steps: Vec<KeptStep> = Vec::new();
-    for (_, row) in view.scan(&kinds::STEP, &run_prefix(run)) {
+    let prefix = run_prefix(run);
+    for (key, row) in view.scan(&kinds::STEP, &prefix) {
+        let Some(number) = key.get(prefix.len()..).and_then(|tail| tail.first_chunk()) else {
+            continue;
+        };
         let Ok(stored) = row.read_in_form::<StepRow>() else { continue };
-        if &stored.run != run {
+        if &stored.run != run || u64::from_be_bytes(*number) != stored.step {
             continue;
         }
         if steps.last().is_none_or(|last| last.step != stored.step) {
@@ -97,4 +101,44 @@ pub fn cut_to(text: &str, most: usize) -> String {
         end -= 1;
     }
     text[..end].to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forms::{StepClosed, StepEnd, StepPart, StepRow};
+    use core_pack_api::rows::scope::Place;
+    use core_pack_api::rows::store::Draft;
+    use proofs_host::models::{Rows, id, stamp};
+
+    #[test]
+    fn kept_steps_skips_a_misnumbered_row_and_groups_matching_parts_in_order() {
+        let run = id("run");
+        let place = Place::whole_world(id("world"));
+        let closed = StepClosed {
+            replied: None,
+            console: String::new(),
+            acts: vec![],
+            turn: None,
+            end: StepEnd::NotConfirmed,
+        };
+        let mut rows = Rows::default();
+        for (at, step, half, part) in [
+            (256, 256, Half::Board, StepPart::Board(vec![2])),
+            (2, 3, Half::Board, StepPart::Board(vec![3])),
+            (1, 1, Half::Board, StepPart::Board(vec![1])),
+            (1, 1, Half::Closed, StepPart::Closed(closed)),
+        ] {
+            let key = step_key(&run, at, half);
+            let stored = StepRow { run, step, part };
+            let draft = Draft::in_form(key, kinds::STEP, place, &stored).expect("step row");
+            let (key, row) = draft.stamped(&stamp("step"));
+            rows.0.insert(key, row);
+        }
+        let kept = kept_steps(&rows, &run);
+        assert_eq!(kept.iter().map(|s| s.step).collect::<Vec<_>>(), [1, 256]);
+        assert!(kept[0].closed.is_some());
+        assert_eq!(kept[0].board, Some(vec![1]));
+        assert_eq!(kept[1].board, Some(vec![2]));
+    }
 }

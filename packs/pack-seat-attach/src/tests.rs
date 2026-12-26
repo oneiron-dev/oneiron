@@ -237,6 +237,26 @@ fn while_the_kept_ends_are_full_a_new_run_is_given_back_and_no_end_is_dropped() 
     assert!(matches!(hand_over(&mut row, a_try(0, 3), Moment(203), 100, 1, None).expect("carried").0.end, SeatEnd::Parked { .. }), "heard: the seat carries again");
 }
 
+#[test]
+fn a_cursor_past_the_last_wake_is_not_rewound() {
+    assert_eq!(page_from(3, &[id(1), id(2)], 7, 10), (vec![], 7));
+}
+
+#[test]
+fn giving_back_a_new_run_leaves_the_carried_result_and_last_call_untouched() {
+    let mut row = a_row();
+    let carried = a_try(0, 2);
+    let run = carried.id;
+    hand_over(&mut row, carried, Moment(0), 100, 1, None).expect("carried");
+    assert!(lease::result(&mut row, &run, HarnessEnd::Ended, &[], Moment(1)).expect("result"));
+    let before = row.clone();
+    let (answer, changed) =
+        hand_over(&mut row, a_try(0, 3), Moment(3), 100, 1, Some(Moment(2))).expect("not now");
+    assert_eq!(answer.end, SeatEnd::GaveBack);
+    assert!(!changed);
+    assert_eq!(row, before);
+}
+
 /// An ack after the try's result changes no mark and writes nothing (the `undone` told is what stood at the result).
 #[test]
 fn an_ack_after_the_result_changes_no_mark() {

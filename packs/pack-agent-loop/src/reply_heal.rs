@@ -232,15 +232,15 @@ fn structural_gate(code: &str, trailing_speak: &str) -> Result<(), HealRefusal> 
 /// transition the console scan uses, so the two cannot disagree.
 fn has_wire_structure_in_source(text: &str) -> bool {
     let mut cursor = 0_usize;
-    let mut state = SourceState::Code;
+    let mut source = Source::default();
     let mut line_prefix_blank = true;
     while cursor < text.len() {
         let rest = &text[cursor..];
-        if state == SourceState::Code && line_prefix_blank && starts_with_wire_token(rest) {
+        if source.state == SourceState::Code && line_prefix_blank && starts_with_wire_token(rest) {
             return true;
         }
         let Some(ch) = rest.chars().next() else { break };
-        let width = advance_source_state(&mut state, rest, ch);
+        let width = advance_source_state(&mut source, rest, ch);
         let span = &text[cursor..cursor + width];
         line_prefix_blank = span.contains('\n') || (line_prefix_blank && span.trim().is_empty());
         cursor += width;
@@ -289,9 +289,22 @@ pub enum ConsoleRegion {
     Trailing,
 }
 
+/// The braces open inside template interpolations. Only a `}` matching `${` resumes template text.
+enum Brace {
+    Interpolation,
+    Block,
+}
+
+#[derive(Default)]
+struct Source {
+    state: SourceState,
+    braces: Vec<Brace>,
+}
+
 /// Minimal source state: enough that a console token inside a string, a template or a comment is left alone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum SourceState {
+    #[default]
     Code,
     LineComment,
     BlockComment,
@@ -320,7 +333,7 @@ fn discard_console_blocks_into(input: &str, region: ConsoleRegion, discarded: &m
         region,
         out: String::with_capacity(input.len()),
         discarded: 0,
-        state: SourceState::Code,
+        source: Source::default(),
         depth: 0,
         line_prefix_blank: true,
         after_closer: false,
@@ -336,7 +349,7 @@ struct ConsoleScanner<'a> {
     region: ConsoleRegion,
     out: String,
     discarded: u32,
-    state: SourceState,
+    source: Source,
     /// Line-oriented `<exec>` nesting depth.
     depth: u32,
     /// Everything before the cursor on this line is whitespace.
@@ -359,7 +372,7 @@ impl ConsoleScanner<'_> {
     /// Takes one wrapper, fence or console token where the grammar can carry one: at a line start, or just after
     /// a closer token that itself began a line.
     fn take_wire_token(&mut self) -> Result<bool, HealRefusal> {
-        if self.state != SourceState::Code {
+        if self.source.state != SourceState::Code {
             return Ok(false);
         }
         let rest = &self.input[self.cursor..];
@@ -428,7 +441,7 @@ impl ConsoleScanner<'_> {
         };
         let width = match self.region {
             ConsoleRegion::Trailing => ch.len_utf8(),
-            ConsoleRegion::Candidate => advance_source_state(&mut self.state, rest, ch),
+            ConsoleRegion::Candidate => advance_source_state(&mut self.source, rest, ch),
         };
         let end = self.cursor + width;
         let span = &self.input[self.cursor..end];
@@ -455,7 +468,8 @@ fn rest_of_line_is_blank(input: &str, from: usize) -> (bool, Option<usize>) {
 }
 
 /// One source-state transition; returns the UTF-8 width it consumed. Only strings, template literals and comments.
-fn advance_source_state(state: &mut SourceState, rest: &str, ch: char) -> usize {
+fn advance_source_state(source: &mut Source, rest: &str, ch: char) -> usize {
+    let Source { state, braces } = source;
     match *state {
         SourceState::Code => {
             if rest.starts_with("//") {
@@ -470,6 +484,14 @@ fn advance_source_state(state: &mut SourceState, rest: &str, ch: char) -> usize 
                 '\'' => SourceState::Single,
                 '"' => SourceState::Double,
                 '`' => SourceState::Template,
+                '{' if !braces.is_empty() => {
+                    braces.push(Brace::Block);
+                    SourceState::Code
+                }
+                '}' => match braces.pop() {
+                    Some(Brace::Interpolation) => SourceState::Template,
+                    _ => SourceState::Code,
+                },
                 _ => SourceState::Code,
             };
             ch.len_utf8()
@@ -491,6 +513,11 @@ fn advance_source_state(state: &mut SourceState, rest: &str, ch: char) -> usize 
             if ch == '\\' {
                 // The escaped character cannot close the literal.
                 return 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
+            }
+            if *state == SourceState::Template && rest.starts_with("${") {
+                braces.push(Brace::Interpolation);
+                *state = SourceState::Code;
+                return 2;
             }
             let closes = match *state {
                 SourceState::Single => ch == '\'',
@@ -555,6 +582,34 @@ mod tests {
             assert_eq!(reply.code, text);
             assert_eq!(repairs.discarded_console_blocks, 0, "{text:?}");
         }
+    }
+
+    #[test]
+    fn a_console_block_in_a_nested_template_stays_in_the_program() {
+        let text = r#"const t = `outer ${(() => {
+    const braces = { left: "{", right: '}' };
+    // }
+    return `inner ${/* } */ braces.left}
+<console>
+not output
+</console>
+`;
+})()}`;"#;
+        let (repairs, reply) = healed(text);
+        assert_eq!(reply.code, text);
+        assert_eq!(repairs.discarded_console_blocks, 0);
+    }
+
+    #[test]
+    fn only_the_unmatched_exec_outside_the_nested_template_is_refused() {
+        let text = r#"const t = `outer ${`inner \${literal}
+<exec>
+${`deeper`}
+</exec>
+`}`;"#;
+        assert_eq!(healed(text).1.code, text);
+        let (_, refusal) = refused(&format!("{text}\n</exec>"));
+        assert_eq!(refusal, HealRefusal::WirePackagingKept);
     }
 
     #[test]

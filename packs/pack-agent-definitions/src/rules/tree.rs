@@ -6,10 +6,8 @@
 //! nothing out itself: the shared planner of definitions (`core_pack_api::definition::resolve`)
 //! says where each entry stands, and this module names the entry a refusal is about.
 //!
-//! Beside it stands the block pool of a version, for the code that owns the version's rows.
-//! [`Tree::stage`] stages each distinct text once, [`StagedBlocks::attach`] makes the new version's
-//! form row their user, and [`BlockIndex::hydrate`] reads them back by that row's key. The row
-//! keeps the [`BlockIndex`], which holds no text of a block.
+//! `DefinitionWriter` saves the blocks in the definition's document. The version's `FormRow`
+//! records the document cut at which `DefinitionReader` reads them back.
 
 use crate::forms::Definition;
 use crate::words;

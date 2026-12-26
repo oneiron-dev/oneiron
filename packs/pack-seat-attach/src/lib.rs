@@ -80,8 +80,9 @@ pub mod words {
     pub const AGENT_NOT_NAMED_HERE: Name = Name::new("seatattach.agent_not_named_here");
     /// Another person's attachment of that agent stands here.
     pub const ATTACHED_BY_ANOTHER: Name = Name::new("seatattach.attached_by_another");
-    /// An ack, a result or an `alive` names a try the attachment does not carry (or one whose run passed its
-    /// `wrap_at` with no result), or a hand-over names an older try of a run this seat answered with its end.
+    /// An ack, a result or an `alive` names a try the attachment does not carry, or a hand-over
+    /// names an older try of a run this seat answered with its end. Passing `wrap_at` takes effect
+    /// at hand-over; while the try is carried, all three calls still land.
     pub const NOT_THIS_TRY: Name = Name::new("seatattach.not_this_try");
     /// The attach names an id the act's view shows no person for at this place.
     pub const NO_SUCH_AGENT: Name = Name::new("seatattach.no_such_agent");

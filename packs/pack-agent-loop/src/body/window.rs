@@ -82,8 +82,7 @@ pub fn wake_line(run: &SeatRun) -> Option<String> {
 
 /// Part 3 today: the run's own kept steps, each closed one with a reply as its program, console and the heal's
 /// refusal as feedback. NEEDS[C1]: the log along HEAD from the epoch's watermark (`talk.read.span`: a stub in place of
-/// each folded span, raw turns otherwise, an unfolded span appended at the end, labelled) waits on talk storing
-/// turns and on the fold join; it is not stood in for.
+/// each folded span, raw turns otherwise, an unfolded span appended at the end, labelled) waits on the fold join.
 fn log(run: &SeatRun, kept: &[KeptStep]) -> (Vec<PastStep>, Vec<RowKey>) {
     let mut rows = Vec::new();
     let steps = kept
@@ -296,10 +295,10 @@ pub fn build(
     } = digest_only(cx, view, core, tools, run, kept)?;
     let mut parts = Vec::new();
     parts.push(WindowPart { part: WindowPartName::Prefix, rows: prefix_rows });
-    // Part 2, the epoch: NEEDS[C1]: `fold.window` folds talk's turns, and talk stores none before C1.
-    // Part 5, the new turn. NEEDS[C1] (the marked place): when the keeper stores talk's turns and the fold join lands,
-    // talk's log along HEAD (part 3) comes before the board and the new turn moves after it. Today the log is the
-    // run's own steps, which ANSWER the new turn, so they follow it (old `engine_executor/repl/request.rs`'s order).
+    // Part 2, the epoch: NEEDS[C1]: set `fold_epoch` from `fold.window` at the fold join.
+    // Part 5, the new turn: Talk already supplies kept `memory.turn` and `memory.message` rows.
+    // After the fold join, Talk's log along HEAD (part 3) comes before the board and the new turn
+    // moves after it. Today the log is the run's own steps, which answer the new turn and follow it.
     parts.push(WindowPart { part: WindowPartName::NewTurn, rows: cause.sources.clone() });
     // Part 3 today, the run's own steps.
     let (past_steps, log_rows) = log(run, kept);

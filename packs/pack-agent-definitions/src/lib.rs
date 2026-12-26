@@ -119,7 +119,8 @@ pub mod powers {
 /// Its Setting key: the default seat (the brief, section 2, names this one key).
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// The seat that runs a definition that names none; `get` answers it in the version's `seat`.
+    /// `seat_of` uses this default when the definition names no seat. `get` returns the saved
+    /// `seat` unchanged, including `None`.
     pub const DEFAULT_SEAT: Name = Name::new("agentdef.default_seat");
     /// Recipe skill parameters: risky, NotComparable Map at the vault, keyed by exact place then skill.
     pub const SKILL_LIMITS: Name = Name::new("agentdef.skill_limits");
