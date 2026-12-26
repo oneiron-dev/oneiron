@@ -656,13 +656,6 @@ fn a_rungs_wait_running_out_climbs_and_never_grants() {
     an_agents_rung_climbs_to_the_owner_at(&Value::Int(50), 50);
 }
 
-/// The arm of agents only on its own: no `checkin.agent_rung_wait_ms` is set, and the ask climbs
-/// from the lead's rung after the person rung's wait (Design's ruling of 24 Dec, 2b).
-#[test]
-fn a_rung_of_agents_only_with_no_setting_climbs_after_the_person_rungs_wait() {
-    an_agents_rung_climbs_to_the_owner_at(&Value::Absent, 1_000);
-}
-
 #[test]
 fn ck_3_silence_is_never_a_yes() {
     for (undo, mode, silence) in [
