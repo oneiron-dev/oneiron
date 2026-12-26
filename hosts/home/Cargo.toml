@@ -150,6 +150,8 @@ host-built-from = { path = "../built-from" }
 [dev-dependencies]
 core-memory = { workspace = true }
 core-pack = { workspace = true }
+# The list of the modules of the one test program `all` (tests/all/main.rs), made from the folder at each build.
+proofs-home-all = { path = "../../proofs/proofs-home-all" }
 proofs-host = { workspace = true }
 proofs-outside-service = { workspace = true }
 proptest = { workspace = true }

@@ -1,0 +1,14 @@
+# The test files of tests/ that keep a process of their own: no module of the one program `all` (the list of its modules,
+# made by proofs/proofs-home-all/build.rs, leaves them out), each its own program as before, run after the runs of `all`.
+# One line each: <file stem> <reason>. The kinds are closed: it ends the process, takes a signal, holds a fixed port,
+# changes an environment word or the working folder that others see, installs a global logger, cannot stand as program
+# and module at once, or starts a build.
+lane_revert_on_head starts a build: its tests run tools/lane/day_revert.py, which runs day_stamp.py's probe and prepare (cargo on a copy of the workspace, into this run's target)
+lane_stamp_at_the_merge starts a build: tools/lane/day_stamp.py prepare runs cargo on a copy of the workspace, into this run's target
+lane_stamp_new_pack starts a build: tools/lane/day_stamp.py prepare, and cargo test in a copy of the workspace
+lane_stamp_non_pin_paths starts a build: tools/lane/day_stamp.py prepare, and cargo in a copy of the workspace
+native_pair cannot stand as program and module at once: it starts this program again as the serving host with its test by the bare name (--exact native_pair); in all that test is native_pair::native_pair, so the host would run no test
+seat_meter_wire cannot stand as program and module at once: it runs cuts_at_the_last_port and unknown_keeps_the_bill again by their bare names (--exact) in a child that must end by abort; in all those names match no test
+start_judgment installs a global logger's kind: host-node's one judgment policy of the process (stream::install_judge sets a OnceLock), which every start of every other test in that process would then go through
+train_data_by_pin_and_checkpoints cannot stand as program and module at once: each test runs its body in a child by its bare name (--exact, the file's own apart); in all no test has that name, the child passes with none run and the body never runs
+train_named_numbers_and_seeds cannot stand as program and module at once: each test runs its body in a child by its bare name (--exact, proofs_host::seats::apart); in all no test has that name, the child passes with none run and the body never runs

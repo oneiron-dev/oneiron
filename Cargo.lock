@@ -2857,6 +2857,7 @@ dependencies = [
  "pack-web-access",
  "pack-work-planning",
  "postcard",
+ "proofs-home-all",
  "proofs-host",
  "proofs-outside-service",
  "proptest",
@@ -7028,6 +7029,10 @@ dependencies = [
  "rmp-serde",
  "serde",
 ]
+
+[[package]]
+name = "proofs-home-all"
+version = "0.0.1"
 
 [[package]]
 name = "proofs-host"
