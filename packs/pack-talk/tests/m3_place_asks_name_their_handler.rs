@@ -7,7 +7,7 @@ use core_gate::core_body::part_a::setting::SET;
 use core_pack_api::decls::grant::{Holder, Reach};
 use laboratory::*;
 use pack_talk::forms::*;
-use pack_talk::kept_forms::conversation_row_key;
+use pack_talk::kept_forms::{conversation_row_key, turn_row_key};
 use pack_talk::{keys, kinds, powers, verbs, words};
 use proofs_host::setting_key_power;
 use serde_json::{Value, json};
@@ -390,6 +390,128 @@ fn place_asks_reroute_applies_without_restart() {
     );
     o.lab.set(keys::CARRY, json!({}));
     assert!(o.read().decisions.is_empty());
+}
+
+/// Keep a legacy ask's message keys visible but make the payloads unreadable. Decoding
+/// before the ANSWERED probe would lose those ids and report a fourth, empty ask.
+struct LegacyMessages<'a> {
+    view: &'a dyn View,
+    turn: RowKey,
+    seen: std::cell::Cell<usize>,
+    turns: std::cell::Cell<usize>,
+}
+
+impl View for LegacyMessages<'_> {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        if key.table == kinds::TURN {
+            self.turns.set(self.turns.get() + 1);
+        }
+        self.view.get(key)
+    }
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let mut rows = self.view.scan(table, prefix);
+        if *table == kinds::MESSAGE {
+            for (key, row) in &mut rows {
+                if key.starts_with(&self.turn.key) {
+                    row.body.clear();
+                    self.seen.set(self.seen.get() + 1);
+                }
+            }
+        }
+        rows
+    }
+    fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
+        self.view.kept(what)
+    }
+    fn keep(&self, what: &[u8], sum: &[u8]) {
+        self.view.keep(what, sum);
+    }
+    fn seq(&self) -> u64 {
+        self.view.seq()
+    }
+}
+
+#[test]
+fn asks_by_index_deletes_answered_ask_and_decodes_only_open_asks() {
+    let mut o = office();
+    let room = o.lab.room.id;
+    let prefix = [conversation_row_key(room).key.as_slice(), b"/index/k/"].concat();
+    let candidates = |o: &mut Office| {
+        o.lab
+            .rows(&kinds::ROOM_INDEX)
+            .into_iter()
+            .filter(|(key, _)| key.key.starts_with(&prefix))
+            .collect::<Vec<_>>()
+    };
+    let to = [o.lead.person.0];
+    let mut parts = turn(o.lab.to(&[o.lab.owner]), "First part. ");
+    parts.parts.push(PartArgs {
+        text: "Second part?".into(),
+        quote: None,
+    });
+    let first = o.lab.post_with(Some(o.lead.key), verbs::TURN_POST, &parts);
+    let (key, row) = candidates(&mut o).pop().unwrap();
+    let legacy = Draft::new(key, kinds::ROOM_INDEX, row.place, row.body);
+    o.lab.post(None, o.lab.answering(&first, &to), "yes");
+    for n in 1..50 {
+        let ask = o.ask(&format!("old {n}?"));
+        o.lab.post(None, o.lab.answering(&ask, &to), "yes");
+    }
+    assert!(candidates(&mut o).is_empty());
+
+    let mut expected = Vec::new();
+    for (at, text) in [(90_000, "late"), (80_000, "one"), (80_000, "two")] {
+        o.lab.vault.machine.at(at);
+        let open = o.ask(text);
+        expected.push(PlaceAsk {
+            id: open.turn,
+            kind: "ask".into(),
+            at: Moment(at + 10),
+            asker: o.lead.person.0,
+            text: text.into(),
+            messages: open.messages,
+        });
+    }
+    expected.sort_by_key(|a| (a.at, a.id));
+    o.lab.vault.machine.at(100_000);
+    assert_eq!(candidates(&mut o).len(), 3);
+    assert_eq!(o.read().items, expected);
+
+    o.lab.plant(vec![legacy]);
+    assert_eq!(o.read().items, expected);
+    o.lab.steps.next(verbs::READ_PLACE_ASKS, move |call| {
+        let view = LegacyMessages {
+            view: call.view,
+            turn: turn_row_key(room, first.turn),
+            seen: std::cell::Cell::new(0),
+            turns: std::cell::Cell::new(0),
+        };
+        let answer = call.answer_over(&view)?;
+        assert_eq!(view.seen.get(), 2);
+        // A repeat poll needs just the three open turns, the legacy one and its answer.
+        assert!(view.turns.get() <= 5, "walked the answered history");
+        Ok(answer)
+    });
+    assert_eq!(raw(&o.read()), raw(&PlaceAsks { items: expected }));
+}
+
+#[test]
+fn erasing_the_last_shown_answer_reopens_an_indexed_ask() {
+    let mut o = office();
+    let ask = o.ask("Again?");
+    let to = [o.lead.person.0];
+    let answer = o.lab.post(None, o.lab.answering(&ask, &to), "yes");
+    let other = o.lab.post(None, o.lab.answering(&ask, &to), "also yes");
+    assert!(o.open().is_empty());
+    let room = o.lab.room;
+    o.lab
+        .vault
+        .erase(&turn_row_key(room.id, answer.turn), room.place);
+    assert!(o.open().is_empty());
+    o.lab
+        .vault
+        .erase(&turn_row_key(room.id, other.turn), room.place);
+    assert_eq!(o.open(), [ask.turn]);
 }
 
 /// The view a call is given, with the turns it reads by a scan counted.

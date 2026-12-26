@@ -22,13 +22,13 @@ use crate::kept_forms::{
     conversation_row_key, message_ended_of, message_of, message_row_key, turn_of, turn_row_key,
 };
 use crate::kinds;
-use crate::turn_plan::WrittenOn;
+use crate::turn_plan::{PostPlan, WrittenOn};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::conversation::TABLE_MESSAGE;
 use core_pack_api::rows::scope::{Moment, Place};
-use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -1602,12 +1602,15 @@ pub(super) fn read_named(
     })
 }
 
-/// Each addressed turn that answers no message (an ask, and a carried answer to a request), oldest first; and each
+/// Open ask candidates (including carried answers to requests), oldest first; and each
 /// turn or message that answers a message, under the message it answers (q164, row m3-place-asks-read-by-its-ask-index):
 /// a room's open asks are read by them, not by decoding the room whole. Ids alone, each row at its own turn's (or
 /// message's) place, so a row is shown where its turn is; a read confirms each id by a point read of its row. Complete
 /// under the marker [`asks_marker_key`].
 const ASK: u8 = b'k';
+/// When an ask leaves ASK, remember which answer closed it. An erase does not call the pack,
+/// and the answer may be outside a later reader's view (see `asks_to_recheck`).
+const CLOSED_ASK: u8 = b'c';
 const ANSWERED: u8 = b'n';
 const JOB_END: u8 = b'j';
 
@@ -1677,20 +1680,109 @@ pub(super) fn answering_message_row(
         .transpose()
 }
 
+/// A direct answer closes an ask even under the stricter routing rule in `carrier`.
+/// Other answers (including carried ones) need that rule's current settings and owners.
+fn direct_answer(ask: &Turn, author: Id, to: &[Id], mark: Option<TurnMark>, end: End) -> bool {
+    mark.is_none()
+        && end == End::Complete
+        && to == [ask.author]
+        && ask.addressed_to.contains(&author)
+}
+
+const REQUEST_ANSWER: &str = "answer to request ";
+
+/// All the pieces of a post share one answer link. Follow the planned link, not the input
+/// (a stream can drop it), to the shown turn that actually holds that message.
+fn answered_ask<'a>(read: &'a Read, plan: &PostPlan) -> Option<(&'a StandingTurn, Id)> {
+    let mid = plan
+        .new_turn
+        .as_ref()
+        .and_then(|turn| turn.answers)
+        .or_else(|| plan.messages.first()?.row.answers)?;
+    let id = read.message_turn(&mid)?;
+    let ask = &read.standing.turns[*read.shown.get(&id)?];
+    // A reply to a request must still close the request after somebody replies to it.
+    if !is_ask(&ask.row) {
+        return None;
+    }
+    let request = ask
+        .messages
+        .iter()
+        .filter_map(|id| read.messages.get(id))
+        .any(|(message, text, _)| message.order == 0 && text.starts_with(REQUEST_ANSWER));
+    (!request).then_some((ask, mid))
+}
+
+/// Retire the candidate in the same batch as its ANSWERED rows. When upgrading, don't
+/// create the candidate in `complete_asks` only to delete it again in this batch.
+pub(super) fn index_asks(
+    call: &Call<'_>,
+    read: &Read,
+    room: Id,
+    place: Place,
+    plan: &PostPlan,
+    mut batch: Batch,
+) -> Result<Batch, Refusal> {
+    let current = asks_marker_current(call, room);
+    let mut skip = None;
+    if let Some((ask, mid)) = answered_ask(read, plan) {
+        let key = RowKey::new(kinds::ROOM_INDEX, by_time(room, ASK, ask.row.at, ask.id));
+        let held = call.view.get(&key);
+        let here = match &held {
+            Some(row) => row.place == place && row.read::<Id>() == Some(ask.id),
+            None => {
+                !current
+                    && call
+                        .view
+                        .get(&turn_row_key(room, ask.id))
+                        .is_some_and(|row| row.place == place)
+            }
+        };
+        if here {
+            if let Some(row) = held {
+                batch = batch
+                    .expect(key.clone(), Expected::Version(row.version()))
+                    .delete(key.clone());
+            }
+            // A complete, single-part reply has a stable end. For multiple pieces the
+            // last visible end can change, so a detailed read must judge it again.
+            let direct = plan.new_turn.as_ref().is_some_and(|t| {
+                plan.messages.len() <= 1
+                    && direct_answer(&ask.row, t.author, &t.addressed_to, t.mark, t.end)
+            });
+            let closed = by_time(room, CLOSED_ASK, ask.row.at, ask.id);
+            batch = batch.put(Draft::of(
+                RowKey::new(kinds::ROOM_INDEX, closed),
+                kinds::ROOM_INDEX,
+                place,
+                &(mid, plan.turn, direct),
+            ));
+            skip = Some(key.key);
+        }
+    }
+    if current {
+        Ok(batch)
+    } else {
+        complete_asks(call, read, room, place, batch, skip)
+    }
+}
+
 /// Completes or upgrades the families by ask, answered message and job end for an older room
 /// on its next post.
-pub(super) fn complete_asks(
+fn complete_asks(
     call: &Call<'_>,
     read: &Read,
     room: Id,
     place: Place,
     mut batch: Batch,
+    skip: Option<Vec<u8>>,
 ) -> Result<Batch, Refusal> {
     let mut standing: BTreeSet<Vec<u8>> = [ASK, ANSWERED, JOB_END]
         .into_iter()
         .flat_map(|f| call.view.scan(&kinds::ROOM_INDEX, &family(room, f)))
         .map(|(key, _)| key)
         .collect();
+    standing.extend(skip);
     let mut add = |b: Batch, d: Draft| {
         if standing.insert(d.key.key.clone()) {
             b.put(d)
@@ -1771,19 +1863,19 @@ pub(crate) struct IndexedRoom {
     pub job_ends: Vec<IndexedJobEnd>,
 }
 
-fn scan_turn_messages(
-    call: &Call<'_>,
-    room: Id,
-    turn_id: Id,
-) -> Vec<(u32, Id, String, Option<End>)> {
-    let mut prefix = crate::kept_forms::conversation_prefix(room);
-    prefix.extend_from_slice(&turn_id.to_stored());
-    let mut msgs: Vec<(u32, Id, String, Option<End>)> = call
-        .view
-        .scan(&TABLE_MESSAGE, &prefix)
+fn turn_message_rows(call: &Call<'_>, room: Id, turn_id: Id) -> Vec<(Id, Row)> {
+    let prefix = turn_row_key(room, turn_id);
+    call.view
+        .scan(&TABLE_MESSAGE, &prefix.key)
         .into_iter()
-        .filter_map(|(key, row)| {
-            let mid = crate::kept_forms::own_id(&key)?;
+        .filter_map(|(key, row)| Some((crate::kept_forms::own_id(&key)?, row)))
+        .collect()
+}
+
+fn decode_turn_messages(turn_id: Id, rows: Vec<(Id, Row)>) -> Vec<(u32, Id, String, Option<End>)> {
+    let mut msgs: Vec<_> = rows
+        .into_iter()
+        .filter_map(|(mid, row)| {
             let (message, text, _) = message_of(&row)?;
             (message.turn == turn_id).then_some((message.order, mid, text, message.end))
         })
@@ -1797,6 +1889,45 @@ fn effective_end_of(turn_end: End, msgs: &[(u32, Id, String, Option<End>)]) -> E
         .map_or(turn_end, |(_, _, _, end)| end.unwrap_or(End::Incomplete))
 }
 
+/// An answer can be erased without a post, or hidden from this reader. Keep just the
+/// exceptions in the Gate's per-view sum: it invalidates the sum when any table we read
+/// changes. A clock poll on the same view need not walk past answers at all. Views that
+/// don't keep sums do the same point confirmations each time.
+fn asks_to_recheck(call: &Call<'_>, room: Id, detailed: bool) -> Option<Vec<Id>> {
+    let prefix = family(room, CLOSED_ASK);
+    let what = postcard::to_allocvec(&(&prefix, call.cx.place, detailed)).ok()?;
+    let view = call.view.view;
+    if let Some(kept) = view.kept(&what) {
+        return postcard::from_bytes(&kept).ok();
+    }
+    let mut check = Vec::new();
+    for (key, row) in call.view.scan(&kinds::ROOM_INDEX, &prefix) {
+        let Some((_, ask)) = key.get(prefix.len()..).and_then(of_time_suffix) else {
+            continue;
+        };
+        let confirmed = row
+            .read::<(Id, Id, bool)>()
+            .is_some_and(|(mid, by, direct)| {
+                (!detailed || direct)
+                    && call
+                        .view
+                        .get(&turn_row_key(room, by))
+                        .filter(|r| r.place == call.cx.place)
+                        .and_then(|r| turn_of(&r))
+                        .is_some_and(|(turn, _, _)| turn.answers == Some(mid))
+                    && call
+                        .view
+                        .get(&message_row_key(room, ask, mid))
+                        .is_some_and(|r| call.cx.place.is_inside(&r.place))
+            });
+        if !confirmed {
+            check.push(ask);
+        }
+    }
+    view.keep(&what, &postcard::to_allocvec(&check).ok()?);
+    Some(check)
+}
+
 /// The asks (and, when `detailed`, job ends and answering turn facts) of `room` by its index.
 /// `None` when the required marker is absent so the caller falls back to a whole-room scan.
 pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option<IndexedRoom> {
@@ -1807,10 +1938,12 @@ pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option
     let place = call.cx.place;
     let mut seen = BTreeSet::new();
     let mut asks = Vec::new();
-    for (_, row) in call.view.scan(&kinds::ROOM_INDEX, &family(room, ASK)) {
-        let Ok(id) = postcard::from_bytes::<Id>(&row.body) else {
-            continue;
-        };
+    let candidates = call
+        .view
+        .scan(&kinds::ROOM_INDEX, &family(room, ASK))
+        .into_iter()
+        .filter_map(|(_, row)| row.read::<Id>());
+    for id in candidates.chain(asks_to_recheck(call, room, detailed)?) {
         if !seen.insert(id) {
             continue;
         }
@@ -1827,11 +1960,33 @@ pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option
         if turn.room != room || !is_ask(&turn) {
             continue;
         }
-        let full = scan_turn_messages(call, room, id);
+        // A legacy ASK may already be answered. Check all its visible message ids before
+        // decoding any one of their texts, and reuse the same scan for an open turn.
+        let rows = turn_message_rows(call, room, id);
+        let (answered, answers_from) = collect_answers(call, room, &rows, detailed);
+        let closed = if detailed {
+            answers_from.iter().any(|a| {
+                a.room == room
+                    && a.place == place
+                    && direct_answer(&turn, a.author, &a.addressed_to, a.mark, a.effective_end)
+            })
+        } else {
+            answered
+        };
+        // The family also holds replies to requests. Their first line still closes the
+        // request. Stored strings are contiguous UTF-8; only a possible match needs decoding.
+        if closed
+            && !rows.iter().any(|(_, row)| {
+                row.body
+                    .windows(REQUEST_ANSWER.len())
+                    .any(|w| w == REQUEST_ANSWER.as_bytes())
+            })
+        {
+            continue;
+        }
+        let full = decode_turn_messages(id, rows);
         let effective_end = effective_end_of(turn.end, &full);
-        let messages: Vec<(u32, Id, String)> =
-            full.into_iter().map(|(o, mid, t, _)| (o, mid, t)).collect();
-        let (answered, answers_from) = collect_answers(call, room, &messages, detailed);
+        let messages = full.into_iter().map(|(o, mid, t, _)| (o, mid, t)).collect();
         asks.push(IndexedAsk {
             id,
             place: turn_row.place,
@@ -1842,6 +1997,7 @@ pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option
             answered,
         });
     }
+    asks.sort_by_key(|a| (a.turn.at, a.id));
     let job_ends = if detailed {
         indexed_job_ends(call, room)
     } else {
@@ -1853,17 +2009,17 @@ pub(crate) fn asks_by_index(call: &Call<'_>, room: Id, detailed: bool) -> Option
 fn collect_answers(
     call: &Call<'_>,
     room: Id,
-    messages: &[(u32, Id, String)],
+    messages: &[(Id, Row)],
     detailed: bool,
 ) -> (bool, Vec<AnsweringTurn>) {
     if !detailed {
         let any = messages
             .iter()
-            .any(|(_, mid, _)| answered_shown(call, room, *mid));
+            .any(|(mid, _)| answered_shown(call, room, *mid));
         return (any, Vec::new());
     }
     let mut out = Vec::new();
-    for (_, mid, _) in messages {
+    for (mid, _) in messages {
         out.extend(answering_turns_for(call, room, *mid));
     }
     (!out.is_empty(), out)
@@ -1893,7 +2049,7 @@ fn indexed_job_ends(call: &Call<'_>, room: Id) -> Vec<IndexedJobEnd> {
         if turn.room != room || turn.mark != Some(TurnMark::JobEnd) {
             continue;
         }
-        let msgs = scan_turn_messages(call, room, id);
+        let msgs = decode_turn_messages(id, turn_message_rows(call, room, id));
         let effective_end = effective_end_of(turn.end, &msgs);
         let first_line = msgs
             .iter()
@@ -1910,6 +2066,23 @@ fn indexed_job_ends(call: &Call<'_>, room: Id) -> Vec<IndexedJobEnd> {
     out
 }
 
+/// Confirmation needs the link and the last end, not the answering message's text.
+fn message_kept(row: &Row) -> Option<crate::kept_forms::MessageKept> {
+    let bytes = row.field_in_form::<Vec<u8>>("kept").ok()?;
+    core_pack_api::rows::form::decode(&bytes).ok()
+}
+
+fn answer_end(call: &Call<'_>, room: Id, turn: Id, end: End) -> End {
+    turn_message_rows(call, room, turn)
+        .into_iter()
+        .filter_map(|(id, row)| {
+            let order = row.field_in_form::<u32>("order").ok()?;
+            Some((order, id, message_kept(&row)?.end))
+        })
+        .max_by_key(|(order, id, _)| (*order, *id))
+        .map_or(end, |(_, _, e)| e.unwrap_or(End::Incomplete))
+}
+
 fn answering_turns_for(call: &Call<'_>, room: Id, message: Id) -> Vec<AnsweringTurn> {
     let prefix = [family(room, ANSWERED).as_slice(), &message.to_stored()].concat();
     let mut seen_turns = BTreeSet::new();
@@ -1921,6 +2094,9 @@ fn answering_turns_for(call: &Call<'_>, room: Id, message: Id) -> Vec<AnsweringT
         ) else {
             continue;
         };
+        if seen_turns.contains(&turn_id) {
+            continue;
+        }
         let Some(turn_row) = call
             .view
             .get(&turn_row_key(room, turn_id))
@@ -1936,14 +2112,14 @@ fn answering_turns_for(call: &Call<'_>, room: Id, message: Id) -> Vec<AnsweringT
         } else {
             call.view
                 .get(&message_row_key(room, turn_id, by))
-                .and_then(|r| message_of(&r))
-                .is_some_and(|(m, _, _)| m.answers == Some(message))
+                .and_then(|r| message_kept(&r))
+                .is_some_and(|m| m.answers == Some(message))
         };
-        if !matches || !seen_turns.insert(turn_id) {
+        if !matches {
             continue;
         }
-        let msgs = scan_turn_messages(call, room, turn_id);
-        let effective_end = effective_end_of(turn.end, &msgs);
+        seen_turns.insert(turn_id);
+        let effective_end = answer_end(call, room, turn_id, turn.end);
         out.push(AnsweringTurn {
             author: turn.author,
             room: turn.room,
@@ -1982,8 +2158,8 @@ fn answered_shown(call: &Call<'_>, room: Id, message: Id) -> bool {
             } else {
                 call.view
                     .get(&message_row_key(room, turn, by))
-                    .and_then(|r| message_of(&r))
-                    .is_some_and(|(m, _, _)| m.answers == Some(message))
+                    .and_then(|r| message_kept(&r))
+                    .is_some_and(|m| m.answers == Some(message))
             }
         })
 }

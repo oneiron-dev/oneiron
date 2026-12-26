@@ -1224,7 +1224,7 @@ fn write_post(
         read,
         room,
         place,
-        plan.new_turn.is_some(),
+        &plan,
         indexing,
         private_thread,
         needs_thread_place_row,
@@ -1340,7 +1340,7 @@ fn index_post_markers(
     read: &Read,
     room: Id,
     place: Place,
-    has_new_turn: bool,
+    plan: &PostPlan,
     indexing: bool,
     private_thread: bool,
     needs_thread_place_row: bool,
@@ -1360,7 +1360,7 @@ fn index_post_markers(
     }
     if call.view.get(&room_index::place_marker_key(room)).is_none() {
         batch = room_index::complete_by_place(call, read, room, place, batch)?;
-    } else if has_new_turn
+    } else if plan.new_turn.is_some()
         && call
             .view
             .get(&room_index::place_key(room, &place)?)
@@ -1371,10 +1371,7 @@ fn index_post_markers(
     if call.view.get(&room_index::links_marker_key(room)).is_none() {
         batch = room_index::complete_links(call, read, room, place, batch)?;
     }
-    if !room_index::asks_marker_current(call, room) {
-        batch = room_index::complete_asks(call, read, room, place, batch)?;
-    }
-    Ok(batch)
+    room_index::index_asks(call, read, room, place, plan, batch)
 }
 
 /// This pack's rows of a post: the rows the plan expects as it read them, the head it moves, the line it marks, the
