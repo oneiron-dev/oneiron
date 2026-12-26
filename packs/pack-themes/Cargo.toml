@@ -9,9 +9,13 @@ publish.workspace = true
 layer = "pack"
 
 [dependencies]
+base64 = "=0.22.1"
 core-pack-api = { workspace = true }
-serde = { workspace = true }
+forms-artifacts = { path = "../forms-artifacts" }
+forms-model-call = { path = "../forms-model-call" }
 postcard = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
 
 [dev-dependencies]
 proofs-host = { workspace = true }

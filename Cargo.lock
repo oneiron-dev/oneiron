@@ -6384,11 +6384,15 @@ dependencies = [
 name = "pack-themes"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "core-pack-api",
+ "forms-artifacts",
+ "forms-model-call",
  "postcard",
  "proofs-host",
  "proptest",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

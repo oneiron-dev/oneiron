@@ -155,6 +155,256 @@ proptest! {
     }
 }
 
+proptest! {
+    /// `parse_draft_reply` keeps only keys from the caller's handed list with their exact values,
+    /// drops every key the model invented, and refuses non-Stop or malformed replies with
+    /// `themes.draft_unreadable`.
+    #[test]
+    fn draft_reply_keeps_only_handed_keys_and_drops_invented_ones(
+        name in "[A-Za-z0-9 ]{0,24}",
+        style in "[A-Za-z0-9 ,.-]{0,32}",
+        handed in vec(("[a-z]{1,6}", "[a-z0-9#]{1,8}"), 0..5),
+        invented in vec(("inv_[a-z]{1,6}", "[a-z0-9#]{1,8}"), 1..4),
+    ) {
+        use crate::forms::DraftKey;
+        use crate::model_calls::parse_draft_reply;
+        use crate::words;
+        use forms_model_call::{CallAnswered, Finish, Locality, Part, ServedBy};
+        use serde_json::{Map, Value, json};
+
+        let keys: Vec<DraftKey> = handed
+            .iter()
+            .map(|(k, _)| DraftKey {
+                key: k.clone(),
+                about: "host key".to_owned(),
+            })
+            .collect();
+        let mut expected_look = BTreeMap::new();
+        let mut raw_look = Map::new();
+        for (k, v) in &handed {
+            expected_look.insert(k.clone(), v.clone());
+            raw_look.insert(k.clone(), Value::String(v.clone()));
+        }
+        for (k, v) in &invented {
+            raw_look.insert(k.clone(), Value::String(v.clone()));
+        }
+        let body = json!({
+            "name": name,
+            "look": Value::Object(raw_look),
+            "style": style,
+        })
+        .to_string();
+        let served = ServedBy {
+            offer: "offer-text".to_owned(),
+            model: "family/text".to_owned(),
+            locality: Locality::OnDevice,
+            passed_over: Vec::new(),
+            cost: None,
+            attempt: Id::of(Purpose::new("themes.tests"), &[b"attempt"]),
+            model_answered: None,
+        };
+        let answered = CallAnswered {
+            parts: vec![Part::Text {
+                text: body.clone(),
+                signature: None,
+            }],
+            finish: Finish::Stop,
+            usage: None,
+            served: served.clone(),
+            partial: None,
+        };
+        let draft = parse_draft_reply(&answered, &keys).expect("valid draft parses");
+        prop_assert_eq!(draft.name, name);
+        prop_assert_eq!(draft.style, style);
+        prop_assert_eq!(&draft.look, &expected_look);
+        for (k, _) in &invented {
+            prop_assert!(!draft.look.contains_key(k));
+        }
+
+        let truncated = CallAnswered {
+            finish: Finish::Length,
+            ..answered.clone()
+        };
+        let err = parse_draft_reply(&truncated, &keys).unwrap_err();
+        prop_assert_eq!(err.word, words::DRAFT_UNREADABLE);
+
+        let not_json = CallAnswered {
+            parts: vec![Part::Text {
+                text: "not json".to_owned(),
+                signature: None,
+            }],
+            ..answered
+        };
+        let err = parse_draft_reply(&not_json, &keys).unwrap_err();
+        prop_assert_eq!(err.word, words::DRAFT_UNREADABLE);
+    }
+
+    /// `extract_painted_image` recovers exact bytes from one inline base64 image part and refuses
+    /// URL-only answers, multiple images, empty bytes, and non-image media types with
+    /// `themes.paint_unreadable`.
+    #[test]
+    fn painted_image_extracts_exact_inline_bytes_and_refuses_url_or_multiple(
+        bytes in vec(any::<u8>(), 1..128),
+        mime in prop_oneof![
+            Just("image/png"),
+            Just("image/jpeg"),
+            Just("image/webp"),
+            Just("IMAGE/PNG; charset=binary"),
+        ],
+    ) {
+        use crate::model_calls::extract_painted_image;
+        use crate::words;
+        use base64::Engine as _;
+        use base64::engine::general_purpose::STANDARD;
+        use forms_model_call::{CallAnswered, Finish, ImageContent, Locality, Part, ServedBy};
+
+        let encoded = STANDARD.encode(&bytes);
+        let served = ServedBy {
+            offer: "offer-img".to_owned(),
+            model: "family/img".to_owned(),
+            locality: Locality::OnDevice,
+            passed_over: Vec::new(),
+            cost: None,
+            attempt: Id::of(Purpose::new("themes.tests"), &[b"attempt"]),
+            model_answered: None,
+        };
+        let one_inline = Part::Image {
+            media_type: mime.to_owned(),
+            image: ImageContent::Base64 { data: encoded },
+        };
+        let answered = CallAnswered {
+            parts: vec![one_inline.clone()],
+            finish: Finish::Stop,
+            usage: None,
+            served: served.clone(),
+            partial: None,
+        };
+        let (out_mime, out_bytes) =
+            extract_painted_image(&answered).expect("single inline image extracts");
+        prop_assert_eq!(out_bytes, bytes);
+        prop_assert!(out_mime.starts_with("image/"));
+
+        let url_only = CallAnswered {
+            parts: vec![Part::Image {
+                media_type: "image/png".to_owned(),
+                image: ImageContent::Url {
+                    url: "https://example.invalid/avatar.png".to_owned(),
+                },
+            }],
+            ..answered.clone()
+        };
+        prop_assert_eq!(
+            extract_painted_image(&url_only).unwrap_err().word,
+            words::PAINT_UNREADABLE
+        );
+
+        let two_images = CallAnswered {
+            parts: vec![one_inline.clone(), one_inline],
+            ..answered.clone()
+        };
+        prop_assert_eq!(
+            extract_painted_image(&two_images).unwrap_err().word,
+            words::PAINT_UNREADABLE
+        );
+
+        let non_image = CallAnswered {
+            parts: vec![Part::Image {
+                media_type: "text/plain".to_owned(),
+                image: ImageContent::Base64 {
+                    data: "aGVsbG8=".to_owned(),
+                },
+            }],
+            ..answered
+        };
+        prop_assert_eq!(
+            extract_painted_image(&non_image).unwrap_err().word,
+            words::PAINT_UNREADABLE
+        );
+    }
+}
+
+#[test]
+fn bind_prompt_and_draft_request_helpers_hold_their_shapes() {
+    use crate::forms::DraftKey;
+    use crate::model_calls::{
+        draft_request_json, normalized_image_media_type, paint_prompt_parts, painted_file_name,
+        parse_bind,
+    };
+    use crate::words;
+    use forms_model_call::{Bind, ImageContent, Part};
+
+    assert_eq!(parse_bind("image").unwrap(), Bind::Role("image".to_owned()));
+    assert_eq!(
+        parse_bind("role:painter").unwrap(),
+        Bind::Role("painter".to_owned())
+    );
+    assert_eq!(
+        parse_bind("purpose:chat").unwrap(),
+        Bind::Purpose("chat".to_owned())
+    );
+    assert_eq!(parse_bind("").unwrap_err().word, words::INPUT_UNREADABLE);
+    assert_eq!(
+        parse_bind("other:x").unwrap_err().word,
+        words::INPUT_UNREADABLE
+    );
+
+    let parts = paint_prompt_parts(
+        "  in chalk  ",
+        "  a fox  ",
+        Some(("image/png".to_owned(), vec![1, 2, 3])),
+    )
+    .expect("prompt parts");
+    assert_eq!(
+        parts,
+        vec![
+            Part::Text {
+                text: "  in chalk  ".to_owned(),
+                signature: None,
+            },
+            Part::Text {
+                text: "  a fox  ".to_owned(),
+                signature: None,
+            },
+            Part::Image {
+                media_type: "image/png".to_owned(),
+                image: ImageContent::Base64 {
+                    data: "AQID".to_owned(),
+                },
+            },
+        ]
+    );
+    assert_eq!(
+        paint_prompt_parts("   ", "", None).unwrap_err().word,
+        words::INPUT_UNREADABLE
+    );
+
+    assert_eq!(
+        normalized_image_media_type("IMAGE/PNG; charset=binary").as_deref(),
+        Some("image/png")
+    );
+    assert!(normalized_image_media_type("application/pdf").is_none());
+    assert_eq!(
+        painted_file_name("Chalk Fox!", "image/webp"),
+        "chalk-fox.webp"
+    );
+    assert_eq!(painted_file_name("", "image/png"), "avatar.png");
+
+    let keys = vec![DraftKey {
+        key: "bg".to_owned(),
+        about: "background".to_owned(),
+    }];
+    let look = BTreeMap::from([("bg".to_owned(), "#111".to_owned())]);
+    let raw = draft_request_json("warm study", &keys, Some((&look, "chalk")));
+    let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+    let obj = parsed.as_object().expect("json object");
+    assert_eq!(obj.len(), 3);
+    assert_eq!(obj["words"], "warm study");
+    assert_eq!(
+        obj["from"],
+        serde_json::json!({"look": {"bg": "#111"}, "style": "chalk"})
+    );
+}
+
 /// The declaration under its VERSION, on one line (row pack-declaration-pin, q56): see `packs/declaration_pin.rs`.
 #[test]
 fn declaration_pin() {

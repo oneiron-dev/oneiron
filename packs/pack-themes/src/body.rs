@@ -2,25 +2,35 @@
 //! nothing beside it, and what a caller sees is laid together from the rows whenever it is read.
 
 use crate::forms::{
-    AvatarAddArgs, AvatarPickArgs, AvatarRef, AvatarSeen, Face, FaceSeen, Layer, Look, Nothing,
-    RegisterArgs, ReviseArgs, ThemeList, ThemeRef, ThemeSeen, Worn, WornFace,
+    AvatarAddArgs, AvatarPickArgs, AvatarRef, AvatarSeen, CanServe, DraftArgs, Face, FaceSeen,
+    Layer, Look, Nothing, PaintArgs, Painted, RegisterArgs, ReviseArgs, ThemeList, ThemeRef,
+    ThemeSeen, Worn, WornFace,
+};
+use crate::model_calls::{
+    ArtifactBytesRead, ArtifactReadAsked, ArtifactUpload, ArtifactUploaded, draft_reply_schema,
+    draft_request_json, extract_painted_image, normalized_image_media_type, paint_prompt_parts,
+    painted_file_name, parse_bind, parse_draft_reply,
 };
 use crate::rows::{
     AvatarRow, LayerRow, PickRow, Sheet, avatar_id, avatar_key, containing, layer_key, list_prefix,
     narrowness, pick_key, sheet_key, theme_key,
 };
-use crate::{declaration, keys, kinds, stock, verbs, words};
+use crate::{declaration, keys, kinds, stock, theirs, verbs, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{
-    EntityId, NewEntity, Source, WriteContext, Writer, WriterClass, read_entity,
+    EntityId, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass, read_entity,
 };
 use core_pack_api::rows::scope::{Moment, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, View, subject_of_key};
 use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
-    read_input,
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeldAct, HookOutcome,
+    HookPoint, InnerCall, Pin, read_input,
+};
+use forms_model_call::{
+    Bind, BoundHead, CallAnswered, CallAsked, CallKind, Message, OffersAsked, OffersShown, Part,
+    Role,
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -108,6 +118,16 @@ impl CompiledBody for ThemesBody {
             n if *n == verbs::AVATAR_ADD => act.avatar_add(self.args(n, cx, input)?),
             n if *n == verbs::AVATAR_REMOVE => act.avatar_remove(self.args(n, cx, input)?),
             n if *n == verbs::AVATAR_PICK => act.avatar_pick(self.args(n, cx, input)?),
+            n if *n == verbs::PAINT => act.paint(self.args(n, cx, input)?),
+            n if *n == verbs::CAN_PAINT => {
+                let Nothing {} = self.args(n, cx, input)?;
+                act.can_serve(&keys::PAINT_BIND, CallKind::Image)
+            }
+            n if *n == verbs::DRAFT => act.draft_theme(self.args(n, cx, input)?),
+            n if *n == verbs::CAN_DRAFT => {
+                let Nothing {} = self.args(n, cx, input)?;
+                act.can_serve(&keys::DRAFT_BIND, CallKind::Generate)
+            }
             other => Err(Refusal::new(
                 words::NO_SUCH_ENTRY,
                 format!("the themes pack has no verb {other}"),
@@ -428,65 +448,78 @@ impl Act<'_> {
         )
     }
 
-    /// `themes.avatar.add`: adds an avatar for a person of the vault, or a spare figure (`who: None`),
-    /// to a registered or stock theme.
-    fn avatar_add(&self, args: AvatarAddArgs) -> Result<Answer, Refusal> {
-        let theme = self.theme_meta(args.theme).ok_or_else(no_such_theme)?;
+    /// Shared validation for `themes.avatar.add` and `themes.paint`: theme existence, place,
+    /// label size, person existence, and row 2's permission rule of who may add for `who`.
+    fn validate_avatar_add(
+        &self,
+        theme_id: Id,
+        who: Option<Id>,
+        label: &str,
+    ) -> Result<ThemeSeen, Refusal> {
+        let theme = self.theme_meta(theme_id).ok_or_else(no_such_theme)?;
         if let Some(place) = theme.place
             && place != self.cx.place
         {
             return Err(at_another_place());
         }
-        self.fits_label(&args.label)?;
-        match args.who {
+        self.fits_label(label)?;
+        match who {
             Some(target) => {
                 if !self.core.person_is_in(target) {
                     return Err(no_such_person());
                 }
                 if !self.acts_for_person(target) && !self.manages_theme(&theme) {
-                    return Err(not_yours(
-                        "an avatar for another person is added by that person, the person behind an agent, the theme's maker, an Admin or the Owner",
-                    ));
+                    return Err(not_yours(concat!(
+                        "an avatar for another person is added by that person, ",
+                        "the person behind an agent, the theme's maker, an Admin or the Owner"
+                    )));
                 }
             }
             None => {
                 if !self.manages_theme(&theme) {
-                    return Err(not_yours(
-                        "a spare figure is added by the theme's maker, an Admin of its place or the Owner",
-                    ));
+                    return Err(not_yours(concat!(
+                        "a spare figure is added by the theme's maker, ",
+                        "an Admin of its place or the Owner"
+                    )));
                 }
             }
         }
-        if let Face::File { file, version } = args.face
-            && self.core.artifact_file_place(file, version).is_none()
-        {
-            return Err(no_such_picture());
-        }
+        Ok(theme)
+    }
+
+    /// Writes a new `themes.avatar` row for `who` in `theme`, returning its id and batch.
+    fn put_avatar_row(
+        &self,
+        theme: &ThemeSeen,
+        who: Option<Id>,
+        face: Face,
+        label: String,
+    ) -> Result<(Id, Batch), Refusal> {
         let next_seq = self
             .view
             .scan(&kinds::AVATAR, b"")
             .into_iter()
             .filter(|(_, row)| row.place == self.cx.place)
             .filter_map(|(_, row)| row.read_in_form::<AvatarRow>().ok())
-            .filter(|row| row.theme == args.theme)
+            .filter(|row| row.theme == theme.theme)
             .map(|row| row.seq)
             .max()
             .map_or(0, |top| top.saturating_add(1));
         let avatar = avatar_id(self.cx.act);
         let row = AvatarRow {
             avatar,
-            theme: args.theme,
-            who: args.who,
-            face: args.face,
-            label: args.label,
+            theme: theme.theme,
+            who,
+            face,
+            label,
             seq: next_seq,
             on: true,
         };
-        let key = avatar_key(args.who, args.theme, avatar);
-        // Name the registered theme as source so erasing the theme erases its avatars. A picture file
-        // is never named as a source or pinned, so erasing the file is never held back and a held
-        // picture never narrows who reads any row here.
-        let source = (!theme.stock).then(|| theme_key(args.theme));
+        let key = avatar_key(who, theme.theme, avatar);
+        // Name the registered theme as source so erasing the theme erases its avatars. A picture
+        // file is never named as a source or pinned, so erasing the file is never held back and a
+        // held picture never narrows who reads any row here.
+        let source = (!theme.stock).then(|| theme_key(theme.theme));
         let batch = self.core.memory().put_table_row(
             self.view,
             self.kind(&kinds::AVATAR),
@@ -494,7 +527,327 @@ impl Act<'_> {
             self.draft(key, &row),
             source.as_slice(),
         )?;
+        Ok((avatar, batch))
+    }
+
+    /// `themes.avatar.add`: adds an avatar for a person of the vault, or a spare figure
+    /// (`who: None`), to a registered or stock theme.
+    fn avatar_add(&self, args: AvatarAddArgs) -> Result<Answer, Refusal> {
+        let theme = self.validate_avatar_add(args.theme, args.who, &args.label)?;
+        if let Face::File { file, version } = args.face
+            && self.core.artifact_file_place(file, version).is_none()
+        {
+            return Err(no_such_picture());
+        }
+        let (avatar, batch) = self.put_avatar_row(&theme, args.who, args.face, args.label)?;
         Ok(answer(&AvatarRef { avatar }, batch))
+    }
+
+    /// `themes.can_paint` and `themes.can_draft`: reads `model.offers` for the pack's bound role
+    /// or purpose and call kind, sending nothing outside and writing nothing.
+    fn can_serve(&self, bind_key: &Name, kind: CallKind) -> Result<Answer, Refusal> {
+        let bind = self.bind_setting(bind_key)?;
+        let asked = OffersAsked { bind, kind };
+        match self.core.call_verb(&theirs::MODEL_OFFERS, &framed(&asked)) {
+            InnerCall::Done(bytes) => {
+                let (shown, _) =
+                    postcard::take_from_bytes::<OffersShown>(&bytes).map_err(|_| {
+                        Refusal::new(
+                            words::INPUT_UNREADABLE,
+                            "the answer of model.offers did not read as OffersShown",
+                        )
+                    })?;
+                let offers: Vec<String> = shown.able.into_iter().map(|o| o.offer).collect();
+                let out = CanServe {
+                    able: !offers.is_empty(),
+                    offers,
+                    unable: shown.unable,
+                    word: None,
+                    why: None,
+                };
+                Ok(answer(&out, Batch::new()))
+            }
+            InnerCall::Refused(refusal) if refusal.word == theirs::MODEL_NO_OFFER => {
+                let out = CanServe {
+                    able: false,
+                    offers: Vec::new(),
+                    unable: Vec::new(),
+                    word: Some(refusal.word),
+                    why: Some(refusal.why),
+                };
+                Ok(answer(&out, Batch::new()))
+            }
+            InnerCall::Refused(refusal) => Err(refusal),
+            InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) => Err(not_confirmed(
+                "model.offers ran before and its answer is not at hand",
+            )),
+        }
+    }
+
+    /// `themes.paint`: paints one avatar picture through `model.image` as the caller, keeps the
+    /// returned bytes as a vault file via `artifacts.upload`, and adds it as an avatar of `who`.
+    fn paint(&self, args: PaintArgs) -> Result<Answer, Refusal> {
+        let theme = self.validate_avatar_add(args.theme, args.who, &args.label)?;
+        let bind = self.bind_setting(&keys::PAINT_BIND)?;
+        if theme.style.trim().is_empty() && args.words.trim().is_empty() {
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                "themes.paint requires non-empty style or words",
+            ));
+        }
+        let reference = match self.read_reference_picture(args.from)? {
+            Ok(reference) => reference,
+            Err(held) => return Ok(Answer::waiting_on(held)),
+        };
+        let parts = paint_prompt_parts(&theme.style, &args.words, reference)?;
+        let bound_at = match self.bind_for(&bind, CallKind::Image)? {
+            Ok(at) => at,
+            Err(held) => return Ok(Answer::waiting_on(held)),
+        };
+        let deadline = self.deadline_from(bound_at, &keys::PAINT_DEADLINE_SECS);
+        let call = CallAsked {
+            bind,
+            messages: vec![Message {
+                role: Role::User,
+                parts,
+            }],
+            tools: Vec::new(),
+            params: BTreeMap::new(),
+            schema: None,
+            deadline,
+            nobody_waits: false,
+            voice: None,
+        };
+        let raw_answer = match self.core.call_verb(&theirs::MODEL_IMAGE, &framed(&call)) {
+            InnerCall::Done(bytes) => bytes,
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) => {
+                return Err(not_confirmed(
+                    "model.image ran before and its answer is not at hand",
+                ));
+            }
+            InnerCall::Refused(refusal) => return Err(refusal),
+        };
+        let (answered, _) =
+            postcard::take_from_bytes::<CallAnswered>(&raw_answer).map_err(|_| {
+                Refusal::new(
+                    words::PAINT_UNREADABLE,
+                    "the answer of model.image did not read as CallAnswered",
+                )
+            })?;
+        let (media_type, image_bytes) = extract_painted_image(&answered)?;
+        let upload = ArtifactUpload {
+            file: None,
+            name: painted_file_name(&args.label, &media_type),
+            media_type,
+            bytes: image_bytes,
+            fork_from: None,
+            made_from: None,
+        };
+        let raw_upload = match self
+            .core
+            .call_verb(&theirs::ARTIFACTS_UPLOAD, &framed(&upload))
+        {
+            InnerCall::Done(bytes) => bytes,
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) => {
+                return Err(not_confirmed(
+                    "artifacts.upload ran before and its answer is not at hand",
+                ));
+            }
+            InnerCall::Refused(refusal) => return Err(refusal),
+        };
+        let uploaded: ArtifactUploaded = postcard::from_bytes(&raw_upload).map_err(|_| {
+            Refusal::new(
+                words::PAINT_UNREADABLE,
+                "the answer of artifacts.upload did not read as Uploaded",
+            )
+        })?;
+        let face = Face::File {
+            file: uploaded.file,
+            version: uploaded.version,
+        };
+        let (avatar, batch) = self.put_avatar_row(&theme, args.who, face, args.label)?;
+        let painted = Painted {
+            avatar,
+            face: FaceSeen::File {
+                file: uploaded.file,
+                version: uploaded.version,
+                place: self.cx.place,
+            },
+            served: answered.served,
+        };
+        Ok(answer(&painted, batch))
+    }
+
+    /// `themes.draft`: proposes `{name, look, style}` through `model.generate` as the caller.
+    /// Writes no theme, list, or file; keeps only keys from the caller's handed `keys` list.
+    fn draft_theme(&self, args: DraftArgs) -> Result<Answer, Refusal> {
+        let from_theme = match args.from {
+            Some(id) => Some(self.theme_meta(id).ok_or_else(no_such_theme)?),
+            None => None,
+        };
+        let bind = self.bind_setting(&keys::DRAFT_BIND)?;
+        let instruction = self.text_setting(&keys::DRAFT_INSTRUCTION)?;
+        let from_parts = from_theme
+            .as_ref()
+            .map(|theme| (&theme.look, theme.style.as_str()));
+        let user_text = draft_request_json(&args.words, &args.keys, from_parts);
+        let bound_at = match self.bind_for(&bind, CallKind::Generate)? {
+            Ok(at) => at,
+            Err(held) => return Ok(Answer::waiting_on(held)),
+        };
+        let deadline = self.deadline_from(bound_at, &keys::DRAFT_DEADLINE_SECS);
+        let call = CallAsked {
+            bind,
+            messages: vec![
+                Message {
+                    role: Role::System,
+                    parts: vec![Part::Text {
+                        text: instruction,
+                        signature: None,
+                    }],
+                },
+                Message {
+                    role: Role::User,
+                    parts: vec![Part::Text {
+                        text: user_text,
+                        signature: None,
+                    }],
+                },
+            ],
+            tools: Vec::new(),
+            params: BTreeMap::new(),
+            schema: Some(draft_reply_schema()),
+            deadline,
+            nobody_waits: false,
+            voice: None,
+        };
+        let raw_answer = match self.core.call_verb(&theirs::MODEL_GENERATE, &framed(&call)) {
+            InnerCall::Done(bytes) => bytes,
+            InnerCall::Held(held) => return Ok(Answer::waiting_on(held)),
+            InnerCall::DoneNotAtHand(_) => {
+                return Err(not_confirmed(
+                    "model.generate ran before and its answer is not at hand",
+                ));
+            }
+            InnerCall::Refused(refusal) if refusal.word == theirs::MODEL_SCHEMA_NOT_MET => {
+                return Err(Refusal::new(
+                    words::DRAFT_UNREADABLE,
+                    format!(
+                        "the text model's reply did not match the theme draft form ({})",
+                        refusal.why
+                    ),
+                ));
+            }
+            InnerCall::Refused(refusal) => return Err(refusal),
+        };
+        let (answered, _) =
+            postcard::take_from_bytes::<CallAnswered>(&raw_answer).map_err(|_| {
+                Refusal::new(
+                    words::DRAFT_UNREADABLE,
+                    "the answer of model.generate did not read as CallAnswered",
+                )
+            })?;
+        let draft = parse_draft_reply(&answered, &args.keys)?;
+        Ok(answer(&draft, Batch::new()))
+    }
+
+    /// Reads the reference picture bytes when `from` names a readable picture file; refuses
+    /// unreadable, absent, archived, or non-image files before anything is sent.
+    fn read_reference_picture(
+        &self,
+        from: Option<Face>,
+    ) -> Result<Result<Option<(String, Vec<u8>)>, HeldAct>, Refusal> {
+        let Some(Face::File { file, version }) = from else {
+            return Ok(Ok(None));
+        };
+        if self.core.artifact_file_place(file, version).is_none() {
+            return Err(no_such_picture());
+        }
+        let read_req = ArtifactReadAsked {
+            artifact: RowKey::by_id(TABLE_ENTITY, file),
+            version: Some(version),
+            from: 0,
+            len: None,
+        };
+        let raw = match self
+            .core
+            .call_verb(&theirs::ARTIFACTS_READ, &framed(&read_req))
+        {
+            InnerCall::Done(bytes) => bytes,
+            InnerCall::Held(held) => return Ok(Err(held)),
+            InnerCall::DoneNotAtHand(_) => {
+                return Err(not_confirmed(
+                    "artifacts.read ran before and its bytes are not at hand",
+                ));
+            }
+            InnerCall::Refused(refusal)
+                if refusal.word == theirs::ARTIFACTS_NO_SUCH_ARTIFACT
+                    || refusal.word == theirs::ARTIFACTS_NO_SUCH_VERSION =>
+            {
+                return Err(no_such_picture());
+            }
+            InnerCall::Refused(refusal) => return Err(refusal),
+        };
+        let read: ArtifactBytesRead = postcard::from_bytes(&raw).map_err(|_| no_such_picture())?;
+        if read.bytes.is_empty() || read.bytes.len() as u64 != read.total {
+            return Err(no_such_picture());
+        }
+        let Some(mime) = normalized_image_media_type(&read.media_type) else {
+            return Err(no_such_picture());
+        };
+        Ok(Ok(Some((mime, read.bytes))))
+    }
+
+    /// Calls `model.bind` once to pin the bind moment for deadline computation across held retries.
+    fn bind_for(&self, bind: &Bind, kind: CallKind) -> Result<Result<Moment, HeldAct>, Refusal> {
+        let asked = OffersAsked {
+            bind: bind.clone(),
+            kind,
+        };
+        match self.core.call_verb(&theirs::MODEL_BIND, &framed(&asked)) {
+            InnerCall::Done(bytes) => {
+                let (bound, _) = postcard::take_from_bytes::<BoundHead>(&bytes).map_err(|_| {
+                    Refusal::new(
+                        words::INPUT_UNREADABLE,
+                        "the answer of model.bind did not read as BoundHead",
+                    )
+                })?;
+                Ok(Ok(bound.at))
+            }
+            InnerCall::Held(held) => Ok(Err(held)),
+            InnerCall::DoneNotAtHand(_) => Err(not_confirmed(
+                "model.bind ran before and its answer is not at hand",
+            )),
+            InnerCall::Refused(refusal) => Err(refusal),
+        }
+    }
+
+    fn bind_setting(&self, key: &Name) -> Result<Bind, Refusal> {
+        let raw = match self.cx.settings.get(key) {
+            Some(Value::Text(text)) => text.as_str(),
+            Some(Value::Name(name)) => name.as_str(),
+            _ => "",
+        };
+        parse_bind(raw)
+    }
+
+    fn text_setting(&self, key: &Name) -> Result<String, Refusal> {
+        match self.cx.settings.get(key) {
+            Some(Value::Text(text)) => Ok(text.clone()),
+            _ => Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!("Setting {key} is missing or not text"),
+            )),
+        }
+    }
+
+    fn deadline_from(&self, start: Moment, key: &Name) -> Option<Moment> {
+        let secs = self.cx.settings.get(key).and_then(Value::as_int)?;
+        let ms = u64::try_from(secs.max(0)).unwrap_or(0).saturating_mul(1000);
+        Some(Moment(start.0.saturating_add(ms)))
     }
 
     /// `themes.avatar.remove`: removes a standing avatar. A person can always remove an avatar of
@@ -898,6 +1251,18 @@ fn at_another_place() -> Refusal {
 
 fn not_yours(why: &str) -> Refusal {
     Refusal::new(words::NOT_YOURS, why)
+}
+
+fn not_confirmed(why: &str) -> Refusal {
+    Refusal::new(words::NOT_CONFIRMED, why)
+}
+
+fn framed<T: Serialize>(args: &T) -> Vec<u8> {
+    ActInput {
+        args: postcard::to_allocvec(args).expect("a form encodes: every field is plain data"),
+        ..ActInput::default()
+    }
+    .encode()
 }
 
 fn answer<T: Serialize>(output: &T, batch: Batch) -> Answer {

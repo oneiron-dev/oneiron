@@ -4,7 +4,7 @@ What a vault looks like is rows, and one read that lays them together. No code o
 the line that links the pack (`hosts/home/src/linked.rs`).
 
 ## What it is made of
-- `themes.theme`, an entity of Memory's: its label is the theme's name. `themes.sheet`, one row keyed under it: maker,
+- `themes.theme`, an entity of Memory's: its label is its name. `themes.sheet`, one row keyed under it: maker,
   look, style, and whether it is withdrawn. An erase of the theme takes both.
 - `themes.layer`: one theme in one list. Everybody's list at a place is the layers keyed `<place>/`, a person's own the
   layers keyed `<person>/<place>/`; `<place>` is a fingerprint of the place. A layer names its theme as its source, so
@@ -17,6 +17,8 @@ the line that links the pack (`hosts/home/src/linked.rs`).
 - `themes.pick`: one person's picked avatar in a theme at a place, keyed `<who>/<place>/<theme>`, going with both the
   person's erase and the registered theme's erase.
 - `src/stock.rs`: the four themes the pack ships (`default`, `Tea paper`, `Harbour night`, `Winter`), as data.
+- `src/model_calls.rs`: pure helpers for `themes.paint`, `themes.can_paint`, `themes.draft`, and `themes.can_draft`
+  (bind parsing, prompt building, inline image extraction, draft request/reply parsing, and `artifacts` wire shapes).
 
 ## Choices
 - **One Face everywhere.** `Face` and `FaceSeen` live in `core-decls::people` and are re-exported by `core-people`,
@@ -25,7 +27,21 @@ the line that links the pack (`hosts/home/src/linked.rs`).
   `artifacts.version` (non-archived, bound bytes) through `artifacts`'s narrowed view and asks `judge::judge_power_under`
   for `artifacts.read` at the file's place (including `packs_grants_count` and pause checks). Readers shown `FaceSeen::File`
   pass its `place` to `artifacts.read`. On writes (`themes.avatar.add`, `themes.avatar.pick`) the probe does not add the
-  picture rows to the act's served floor, so a held picture never taints the written row.
+  picture rows to the act's served floor, so a held picture never taints the written row. In `themes.paint`, `from` is
+  first checked with `artifact_file_place` and then read via nested `artifacts.read` before any model call is made.
+- **Nested model and artifact calls run as the caller.** `themes.paint`, `themes.can_paint`, `themes.draft`, and
+  `themes.can_draft` invoke `model.offers`, `model.bind`, `model.image`, `model.generate`, `artifacts.read`, and
+  `artifacts.upload` via `CoreCalls::call_verb` inside one act. Each inner act runs under `[caller, pack_holder("themes")]`,
+  enforcing the caller's own Grants, reach, pause state, `model.roles`, `model.agent.models`, and `model.roles.local_only`.
+  `pack-themes` omits `model.attempt.paid` from `grant_asked.powers` while the paid path is closed, and names only its
+  own verbs in `role_presets` (foreign powers are supplied by `model` and `artifacts`'s presets).
+- **Deadlines come from Settings pinned to the bind moment.** `themes.paint` and `themes.draft` call `model.bind` first
+  to pin `BoundHead::at`, then add `themes.paint.deadline_secs` / `themes.draft.deadline_secs` so a re-run after a held
+  attempt keeps the exact same `CallAsked::deadline` and inner call id. `nobody_waits` is `false`.
+- **URL answers are never fetched.** All three working linked image wires (`Wire::ImageOpenai`, `Wire::ImageGemini`,
+  `Wire::ImageOpenrouter`) enforce inline `b64_json` / `inlineData` and return `ImageContent::Base64`; `Wire::ImageComfyui`
+  currently returns `FailureClass::Unsupported`. If any filler returns `ImageContent::Url`, `extract_painted_image`
+  refuses with `themes.paint_unreadable` without fetching anything, leaving no file and no avatar.
 - **Who may act on avatars.** `CoreCalls::companion_of` and `CoreCalls::person_is_in` read People's folded roster without
   requiring `people.read`, so an explicit Grant carrying `themes.avatar.*` works on its own.
 - **Deterministic "last added".** Each `AvatarRow` carries a monotonic `seq` within `(theme, place)` (kept monotonic by
@@ -39,8 +55,7 @@ the line that links the pack (`hosts/home/src/linked.rs`).
   Grants and held to other sizes. It is read from any place by whoever may read its own.
 
 ## For the hosts
-- `sub.open` holds `themes.worn` as it holds any plain read: the first answer comes at once, and a new one after each
-  change of what it is made of (including avatar adds, picks, removes, and picture erases).
+- `sub.open` holds `themes.worn` (and the pure reads `themes.can_paint`, `themes.can_draft`) as it holds any plain read.
 - A program older than this pack opens a vault that holds its rows. The declaration stands in the vault, so the rows
   are carried and an erase reaches them; the verbs answer once a program links the pack again. `tests/themes.rs` opens
   one so.

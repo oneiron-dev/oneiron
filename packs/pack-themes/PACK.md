@@ -29,23 +29,39 @@ each person wears a list of their own at each place.
 - `themes.avatar.remove {avatar}` removes an avatar. Answers `{avatar}`.
 - `themes.avatar.pick {theme, who, avatar}` picks which of `who`'s avatars in `theme` shows (`null` clears the pick).
   Answers `{theme, who, avatar}`.
+- `themes.paint {theme, who, words, from, label}` paints ONE picture for `who` (person or `null` spare) in `theme` by
+  calling `model.image` as the caller with the theme's `style` words, the caller's `words`, and (when `from` is a
+  picture file the caller may read) that picture's bytes as reference. Keeps the returned inline picture bytes as a
+  vault file via `artifacts.upload` and adds it as an avatar of `who` in `theme`. Answers `{avatar, face, served}`.
+- `themes.can_paint {}` is a read that asks `model.offers` (kind `Image`) whether an image call can be served here for
+  this caller now. Answers `{able, offers, unable, word, why}`, sending nothing outside and writing nothing.
+- `themes.draft {words, keys, from}` calls `model.generate` as the caller with the pack's draft instruction, `words`,
+  the host's handed `keys` list (`{key, about}`), and (when `from` names a theme the caller may read) that theme's
+  `look` and `style`. Answers a proposal `{name, look, style}` holding only keys from `keys` (invented keys are
+  dropped). Writes no theme, list, or file.
+- `themes.can_draft {}` is a read that asks `model.offers` (kind `Generate`) whether a text call can be served here for
+  this caller now. Answers `{able, offers, unable, word, why}`, sending nothing outside and writing nothing.
 
 The vault's own place contains every place, and a World contains its projects; a project under another project is not
 inside it. A list you may not read, a theme you may not read and a withdrawn theme are passed over. A picture file that
 is erased, archived or unreadable to the reader hands no face from that avatar, and the next rule applies.
 
 ## Whose
-Whoever works at a place (an Admin, a member, a delegate) registers themes there, wears what they like, and adds,
-removes or picks their own avatars (and those of a bound companion agent; a Grant can also carry these verbs). Adding
-an avatar for another person or adding/removing a spare is the theme's maker, an Admin of its place or the Owner. A
-person can always remove an avatar of itself that another added, and pick another. A theme is changed by its maker, by
-an Admin of its place and by the Owner, in a call at the theme's own `place`. An Admin and the Owner dress a place for
-everybody. A theme or avatar gives nobody a power, and no read of any file beyond what the reader may read.
+Whoever works at a place (an Admin, a member, a delegate) registers themes there, wears what they like, adds, removes
+or picks their own avatars (and those of a bound companion agent; a Grant can also carry these verbs), paints avatars
+they are allowed to add, and drafts theme proposals. Adding or painting an avatar for another person or a spare is the
+theme's maker, an Admin of its place or the Owner. A person can always remove an avatar of itself that another added,
+and pick another. A theme is changed by its maker, by an Admin of its place and by the Owner, in a call at the theme's
+own `place`. An Admin and the Owner dress a place for everybody. A theme or avatar gives nobody a power, and no read of
+any file beyond what the reader may read.
 
-## Sizes
-A theme has no limit but its size in bytes: `themes.name_max_bytes` (256), `themes.look_max_bytes` (65536, its keys and
-values together), `themes.style_max_bytes` (16384), and `themes.label_max_bytes` (256). Each is set for the vault or
-for a project, and the smaller holds.
+## Settings
+- Sizes (vault or project, smaller wins): `themes.name_max_bytes` (256), `themes.look_max_bytes` (65536, keys and
+  values together), `themes.style_max_bytes` (16384), `themes.label_max_bytes` (256).
+- Model calls (vault or project): `themes.paint.bind` (default `"image"`), `themes.paint.deadline_secs` (default 120,
+  smaller wins), `themes.draft.bind` (default `"chat"`), `themes.draft.instruction` (default JSON draft prompt),
+  `themes.draft.deadline_secs` (default 60, smaller wins). Bind strings accept `"role:<name>"`, `"purpose:<name>"`, or
+  a bare role name.
 
 ## Stock themes
 The pack ships four themes of its own (`stock: true`, no avatars shipped): `default` (empty look and style, lying under
@@ -64,4 +80,7 @@ like any other, and its name, look and style are changed by nobody.
 | `themes.is_stock` | Nobody changes a stock theme. Register one of your own from it. |
 | `themes.not_worn` | It is not on that list at this place. |
 | `themes.too_large` | Make it smaller, or have the Setting the refusal names raised. |
-| `themes.input_unreadable` | The input is not the verb's form. |
+| `themes.input_unreadable` | The input or bind Setting is not the verb's form. |
+| `themes.paint_unreadable` | The image model returned no single inline picture of valid bytes. |
+| `themes.draft_unreadable` | The text model's reply did not read as `{name, look, style}`. |
+| `themes.not_confirmed` | A nested model or artifact call ran before and its answer is not at hand. |
