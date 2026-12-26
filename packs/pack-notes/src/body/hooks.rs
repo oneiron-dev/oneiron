@@ -7,9 +7,12 @@
 // either form: a field that pack adds after the first changes nothing here.
 
 use super::note::hangs_on;
-use crate::leans_on::{DOCUMENTS_EDIT, DOCUMENTS_WRITE_WHOLE};
+use super::writes::SealRow;
+use crate::leans_on::{
+    DOCUMENTS_ACCEPT, DOCUMENTS_EDIT, DOCUMENTS_UNDO_ACCEPT, DOCUMENTS_WRITE_WHOLE,
+};
 use crate::note_lifecycle::{SealedHeadAnswer, sealed_head_answer};
-use crate::{kinds, words};
+use crate::{kinds, verbs, words};
 use core_pack_api::document::DocumentId;
 use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::store::View;
@@ -23,16 +26,23 @@ pub const SEALED_HEAD: &str = "the note is sealed: its head does not move. Open 
 enum HeadMove {
     /// Another verb, or an edit of a fork: no head is in question.
     NoHead,
-    /// The head of this entity is what the call writes on.
+    /// The head of this entity is what `documents.edit` or `documents.write_whole` writes on.
     Head(EntityId),
-    /// A call of one of the two verbs whose frame, or whose leading id, does not read.
+    /// The head of this entity is what `documents.accept` or `documents.undo_accept` settles on:
+    /// stopped for approved notes (which change only through `notes.approve`), left alone for writer-sealed notes.
+    ApprovedHead(EntityId),
+    /// A call of one of the guarded verbs whose frame, or whose leading id, does not read.
     Unreadable,
 }
 
 /// The Gate hands a hook the input the body runs with: the call's frame (`ActInput`), the verb's own arguments in
 /// its `args`. Of the arguments the hook reads the leading id and nothing after it.
 fn head_moved(point: &HookPoint) -> HeadMove {
-    if point.verb != DOCUMENTS_EDIT && point.verb != DOCUMENTS_WRITE_WHOLE {
+    let guarded = point.verb == DOCUMENTS_EDIT
+        || point.verb == DOCUMENTS_WRITE_WHOLE
+        || point.verb == DOCUMENTS_ACCEPT
+        || point.verb == DOCUMENTS_UNDO_ACCEPT;
+    if !guarded {
         return HeadMove::NoHead;
     }
     let Ok(frame) = postcard::from_bytes::<ActInput>(&point.args) else { return HeadMove::Unreadable };
@@ -42,27 +52,64 @@ fn head_moved(point: &HookPoint) -> HeadMove {
             Ok((document, _)) => HeadMove::Head(document.entity),
             Err(_) => HeadMove::Unreadable,
         }
+    } else if point.verb == DOCUMENTS_WRITE_WHOLE {
+        postcard::take_from_bytes::<EntityId>(&frame.args)
+            .map_or(HeadMove::Unreadable, |(entity, _)| HeadMove::Head(entity))
+    } else if point.verb == DOCUMENTS_ACCEPT {
+        // Every variant of `AcceptArgs` (`Fork`, `Proposal`, `ForkAt`) begins with `EntityId` (directly or as `DocumentId.entity`).
+        match postcard::take_from_bytes::<u32>(&frame.args) {
+            Ok((0..=2, rest)) => postcard::take_from_bytes::<EntityId>(rest)
+                .map_or(HeadMove::Unreadable, |(entity, _)| HeadMove::ApprovedHead(entity)),
+            _ => HeadMove::Unreadable,
+        }
     } else {
-        postcard::take_from_bytes::<EntityId>(&frame.args).map_or(HeadMove::Unreadable, |(entity, _)| HeadMove::Head(entity))
+        postcard::take_from_bytes::<EntityId>(&frame.args)
+            .map_or(HeadMove::Unreadable, |(entity, _)| {
+                HeadMove::ApprovedHead(entity)
+            })
     }
 }
 
 /// The hook's answer. A call on the head of an entity that carries no seal of this pack continues: a document that
 /// is no note, and an unsealed note. A call on the head of a SEALED note is not run, with the word `notes.sealed`.
-/// A call whose frame or leading id does not read is not run either, with `notes.edit_unreadable`: it could be an
-/// edit of a sealed head. Every call of the two verbs counts as one that moves the head: the hook does not read
-/// the edits, so an edit of a sealed head that holds no change is stopped too, and nothing is lost by it.
+/// A `documents.accept` or `documents.undo_accept` on an APPROVED note is stopped with `notes.approval_required`.
+/// A call whose frame or leading id does not read is not run either, with `notes.edit_unreadable`.
 pub fn sealed_head(view: &dyn View, point: &HookPoint) -> HookOutcome {
-    let EntityId(entity) = match head_moved(point) {
-        HeadMove::NoHead => return HookOutcome::Continue,
-        HeadMove::Unreadable => return HookOutcome::Skip { reason: format!("{}: the hook {} cannot read the document this call of {} names, so it cannot tell whether a sealed note's head would move: the call is not run", words::EDIT_UNREADABLE, crate::HOOK_SEALED_HEAD, point.verb) },
-        HeadMove::Head(entity) => entity,
-    };
-    let sealed = view.get(&hangs_on(kinds::SEAL, entity, "/seal")).is_some();
-    match sealed_head_answer(sealed) {
-        SealedHeadAnswer::Continue => HookOutcome::Continue,
-        SealedHeadAnswer::OnNewFork => HookOutcome::Skip {
-            reason: format!("{}: {SEALED_HEAD}", words::SEALED),
+    match head_moved(point) {
+        HeadMove::NoHead => HookOutcome::Continue,
+        HeadMove::Unreadable => HookOutcome::Skip {
+            reason: format!(
+                "{}: the hook {} cannot read the document this call of {} names, so it cannot tell whether a sealed note's head would move: the call is not run",
+                words::EDIT_UNREADABLE,
+                crate::HOOK_SEALED_HEAD,
+                point.verb
+            ),
         },
+        HeadMove::Head(EntityId(entity)) => {
+            let sealed = view.get(&hangs_on(kinds::SEAL, entity, "/seal")).is_some();
+            match sealed_head_answer(sealed) {
+                SealedHeadAnswer::Continue => HookOutcome::Continue,
+                SealedHeadAnswer::OnNewFork => HookOutcome::Skip {
+                    reason: format!("{}: {SEALED_HEAD}", words::SEALED),
+                },
+            }
+        }
+        HeadMove::ApprovedHead(EntityId(entity)) => {
+            let approved = view
+                .get(&hangs_on(kinds::SEAL, entity, "/seal"))
+                .and_then(|row| row.read_in_form::<SealRow>().ok())
+                .is_some_and(|seal| seal.approved_by.is_some() && seal.superseded_by.is_none());
+            if approved {
+                HookOutcome::Skip {
+                    reason: format!(
+                        "{}: an approved note's text changes only by editing into a draft fork and approving it with {}",
+                        words::APPROVAL_REQUIRED,
+                        verbs::APPROVE
+                    ),
+                }
+            } else {
+                HookOutcome::Continue
+            }
+        }
     }
 }

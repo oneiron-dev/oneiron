@@ -4464,6 +4464,14 @@ fn run_body_with_input(
                 )
                 .with_armers_program(armers_program, program_answer_handed)
                 .settled_by_an_answer(f.resumed.is_some())
+                .with_settled_by(
+                    f.resumed
+                        .as_ref()
+                        .and_then(|(held, _)| core_checkin::read_ask(&read.snapshot, held.ask).ok())
+                        .and_then(|(ask, _)| ask.settlement)
+                        .map(|s| s.by.into_iter().map(|p| p.0).collect())
+                        .unwrap_or_default(),
+                )
                 .with_deadline(deadline_ms);
             let owner = || judge::proved_owner(&read, &f.actor);
             let called = || body.call(verb, &cx, &view, input, calls.as_ref());

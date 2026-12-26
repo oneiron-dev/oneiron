@@ -98,6 +98,12 @@ impl Projects {
     /// birth, and the project starts.
     #[track_caller]
     pub fn confirms(&self, card: &Value, proposed: Value) -> Project {
+        self.confirms_at(&self.place, card, proposed)
+    }
+
+    /// Like [`Projects::confirms`], starting the project in `world_place`.
+    #[track_caller]
+    pub fn confirms_at(&self, world_place: &Value, card: &Value, proposed: Value) -> Project {
         let receipt = proposed["result"]["receipt"].clone();
         let id: CardId = read(&output(proposed));
         let owner: PersonId = read(self.first_person());
@@ -115,7 +121,7 @@ impl Projects {
             card: id,
             signed: Some(signed(&self.device, birth)),
         };
-        let call = json!({"verb": START, "place": self.place, "args_raw": raw(&start)});
+        let call = json!({"verb": START, "place": world_place, "args_raw": raw(&start)});
         let started = output(self.tell_as(&self.device, call));
         Project {
             id: started["project"].clone(),
@@ -128,8 +134,28 @@ impl Projects {
     /// A project of the Owner's own card.
     #[track_caller]
     pub fn starts(&self, name: &str, goal: &str, lead: &Seat, parents: &[&Value]) -> Project {
-        let card = self.card(name, goal, lead, parents);
-        self.confirms(&card, self.proposes(&self.device, &self.place, &card))
+        self.starts_in(&self.place, name, goal, lead, parents)
+    }
+
+    /// Like [`Projects::starts`], in `world_place` (e.g. `self.root_project().place` for the root's world).
+    #[track_caller]
+    pub fn starts_in(
+        &self,
+        world_place: &Value,
+        name: &str,
+        goal: &str,
+        lead: &Seat,
+        parents: &[&Value],
+    ) -> Project {
+        let card = with(
+            &self.card(name, goal, lead, parents),
+            json!({ "world": world_place["world"] }),
+        );
+        self.confirms_at(
+            world_place,
+            &card,
+            self.proposes(&self.device, world_place, &card),
+        )
     }
 
     /// A finished turn of `who` in the project's home room, addressed to these people, written with `verb`

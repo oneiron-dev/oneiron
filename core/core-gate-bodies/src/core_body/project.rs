@@ -484,7 +484,42 @@ fn read_seats(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 
 fn read_parent_chain(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let project: ProjectId = args(&read_parent_chain_decl(), cx, input)?;
-    Ok(read_answer(&core_project::parent_chain(&crate::core_body::within_reach(cx, view, facts, read_parent_chain_decl().power), project)?))
+    let reached = crate::core_body::within_reach(cx, view, facts, read_parent_chain_decl().power);
+    let links = core_project::read::links(&reached);
+    if !links.contains_key(&project) {
+        return Err(Refusal::new(
+            core_project::words::UNKNOWN_PROJECT,
+            "a project on the chain has no link record",
+        ));
+    }
+    // Walk only projects within the caller's reach: an ancestor above the caller's Grant
+    // (such as the vault's root for a project member) is omitted rather than failing the
+    // whole chain, and nothing outside `reached` is read (NI-1).
+    let mut ancestors = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut pending = std::collections::VecDeque::from([(project, 0u32)]);
+    while let Some((p, d)) = pending.pop_front() {
+        if !seen.insert(p) {
+            continue;
+        }
+        let Some(link) = links.get(&p) else {
+            continue;
+        };
+        if link.parents.contains(&project) {
+            return Err(Refusal::new(
+                core_project::words::CYCLE,
+                "the project is its own ancestor: a cycle serves no authority",
+            ));
+        }
+        ancestors.push((d, link.place));
+        for parent in &link.parents {
+            if !seen.contains(parent) {
+                pending.push_back((*parent, d + 1));
+            }
+        }
+    }
+    ancestors.sort();
+    Ok(read_answer(&core_scope::ParentChain { ancestors }))
 }
 
 /// The direct children of a project: each project whose parents in force hold it, with its name,
@@ -625,6 +660,55 @@ mod tests {
         b.folded.grant = core_grant::rows::part_from_rows(&b.view()).0.into();
         let seats: Option<Seats> = output(&b.call(&READ_SEATS, reader, elsewhere, &beds.project).expect("within reach through the parent"));
         assert_eq!(seats.and_then(|s| s.lead), Some(person), "the Grant at the parent project reaches the sub-project's seats");
+    }
+
+    #[test]
+    fn read_parent_chain_returns_reachable_ancestors_without_failing_on_unreached_root() {
+        let (mut b, ana, root) = with_root();
+        let person = ana.as_person().unwrap();
+        let start = |b: &mut Bench, card: NewCard| -> Started {
+            let prop = CardProposal { card, shown_to: person };
+            let card_id: CardId = output(&b.call(&PROPOSE, ana, world(), &prop).unwrap());
+            let input = StartInput { card: card_id, signed: None };
+            output(&b.call(&START, ana, world(), &input).unwrap())
+        };
+        let garden = start(&mut b, card(root, person));
+        let beds_card = NewCard {
+            name: "beds".into(),
+            parents: vec![garden.project],
+            ..card(root, person)
+        };
+        let beds = start(&mut b, beds_card);
+        let reader = b.person("reader", PersonKind::Human);
+        let at_garden = core_rows::scope::Place {
+            project: core_rows::scope::Axis::One(garden.project.0),
+            ..world()
+        };
+        let at_beds = core_rows::scope::Place {
+            project: core_rows::scope::Axis::One(beds.project.0),
+            ..world()
+        };
+        let give = core_grant::fold::Give {
+            holder: reader,
+            role: None,
+            powers: [read_parent_chain_decl().power].into_iter().collect(),
+            reach: core_grant::Reach::At(at_garden),
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        b.call(&crate::core_body::part_b::grant::GIVE, ana, world(), &give)
+            .expect("the Owner gives");
+        b.folded.grant = core_grant::rows::part_from_rows(&b.view()).0.into();
+        let ans = b
+            .call(&READ_PARENT_CHAIN, reader, at_beds, &beds.project)
+            .expect("reachable ancestors");
+        let chain: ParentChain = output(&ans);
+        assert_eq!(
+            chain.ancestors,
+            vec![(0, at_beds), (1, at_garden)],
+            "root is omitted without breaking the chain"
+        );
     }
 
     #[test]

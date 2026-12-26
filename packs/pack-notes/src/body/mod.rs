@@ -20,7 +20,10 @@ use crate::{jobs as job, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{MemoryCalls, WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, KindDecl, View};
-use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, read_input};
+use core_pack_api::{
+    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, MadeOn, Pin,
+    read_input,
+};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -112,6 +115,7 @@ impl CompiledBody for NotesBody {
             n if n == &verbs::CREATE => with_args!(writes::create),
             n if n == &verbs::EDIT => with_args!(writes::edit),
             n if n == &verbs::SEAL => with_args!(writes::seal),
+            n if n == &verbs::APPROVE => with_args!(writes::approve),
             n if n == &verbs::ARCHIVE => with_args!(writes::archive),
             n if n == &verbs::RESTORE => with_args!(writes::restore),
             n if n == &verbs::CITE => with_args!(writes::cite),
@@ -151,6 +155,20 @@ impl CompiledBody for NotesBody {
             return Err(no_such_entry(hook));
         }
         Ok(vec![hooks::sealed_head(view, point)])
+    }
+
+    fn made_on(&self, verb: &Name, args: &[u8]) -> Option<MadeOn> {
+        if verb != &verbs::APPROVE {
+            return None;
+        }
+        let (named, rest) = postcard::take_from_bytes::<crate::forms::NoteNamed>(args).ok()?;
+        if !rest.is_empty() {
+            return None;
+        }
+        Some(MadeOn {
+            read: verbs::LIST,
+            rows: vec![note::note_key(named.note)],
+        })
     }
 }
 

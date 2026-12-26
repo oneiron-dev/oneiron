@@ -95,6 +95,9 @@ pub mod verbs {
     pub const CREATE: Name = Name::new("notes.create");
     pub const EDIT: Name = Name::new("notes.edit");
     pub const SEAL: Name = Name::new("notes.seal");
+    /// Sets a note's seal where its kind needs a granted seal (`notes.kind.seal = granted`);
+    /// held by the Owner and by whoever a Grant names for it at the note's place.
+    pub const APPROVE: Name = Name::new("notes.approve");
     pub const ARCHIVE: Name = Name::new("notes.archive");
     pub const RESTORE: Name = Name::new("notes.restore");
     pub const CITE: Name = Name::new("notes.cite");
@@ -151,6 +154,8 @@ pub mod keys {
     pub const KIND_LEVEL: Name = Name::new("notes.kind.level");
     /// The days after which a note of a kind is archived; unset: not archived by time.
     pub const KIND_ARCHIVE_AFTER: Name = Name::new("notes.kind.archive_after");
+    /// Who may seal a note of a kind: `writer` (the default; any caller of `notes.seal`) or `granted` (`notes.approve`).
+    pub const KIND_SEAL: Name = Name::new("notes.kind.seal");
     /// The shortest text of an agent's own note at its birth, in characters.
     pub const AUTO_MIN_CHARS: Name = Name::new("notes.auto.min_chars");
     /// The cadence of `notes.age`.
@@ -193,6 +198,11 @@ pub mod leans_on {
     /// The two verbs of `document-editing` that move a document's head: the hook `notes.sealed_head` runs before them.
     pub const DOCUMENTS_EDIT: Name = Name::new("documents.edit");
     pub const DOCUMENTS_WRITE_WHOLE: Name = Name::new("documents.write_whole");
+    /// The two verbs of `document-editing` that move a document's head by settling a fork: blocked for approved notes.
+    pub const DOCUMENTS_ACCEPT: Name = Name::new("documents.accept");
+    pub const DOCUMENTS_UNDO_ACCEPT: Name = Name::new("documents.undo_accept");
+    /// The core read that names a project's chain of parents, for `notes.list` with places above.
+    pub const PROJECT_READ_PARENT_CHAIN: Name = Name::new("project.read_parent_chain");
     /// The tags of the two notes the Engine's start hook keeps of its own starts: the map of a long
     /// start, and a start mark that ended with no turn (`START_MAP_TAG` and `ENDED_NO_TURN_TAG` of
     /// `hosts/node/src/hook.rs`).
@@ -214,6 +224,8 @@ pub mod words {
     pub const TOO_SHORT: Name = Name::new("notes.too_short");
     /// The note is sealed: its head does not move.
     pub const SEALED: Name = Name::new("notes.sealed");
+    /// The note requires `notes.approve` (a granted kind's seal, or archiving/restoring an approved note).
+    pub const APPROVAL_REQUIRED: Name = Name::new("notes.approval_required");
     /// The text is longer than `notes.note.max_bytes` in force.
     pub const TOO_LONG: Name = Name::new("notes.too_long");
     /// No note with that id is shown at this place.
@@ -233,10 +245,11 @@ pub mod words {
     pub const RELAY_DENIED: Name = Name::new("relay.denied");
     pub const RELAY_BAD_SOURCE: Name = Name::new("relay.bad_source");
     pub const RELAY_SOURCE_CONFLICT: Name = Name::new("relay.source_conflict");
-    pub const ALL: [Name; 13] = [
+    pub const ALL: [Name; 14] = [
         KIND_UNKNOWN,
         TOO_SHORT,
         SEALED,
+        APPROVAL_REQUIRED,
         TOO_LONG,
         NO_SUCH_NOTE,
         REFUSED_BY_RULE,

@@ -38,6 +38,12 @@ macro_rules! methods {
     fn grant_basis(&self) -> core_decls::grant::GrantBasis {
         core_decls::grant::GrantBasis::None
     }
+    /// When this act resumed because its Check-in ask was answered, the person ids who answered
+    /// (`Settlement::by`); empty when the act ran directly or settled without an answerer.
+    /// Read-only provenance for records; it grants no authority.
+    fn settled_by(&self) -> Vec<Id> {
+        Vec::new()
+    }
     /// Narrow read-back yes/no for a shown row version's making receipt: true ONLY when `row` is
     /// given by this act's own narrowed view at `version` (serving the row into what the act was
     /// shown) AND its making receipt (`Row::stamp.basis`) recorded an Owner-opened act (`Direct`,

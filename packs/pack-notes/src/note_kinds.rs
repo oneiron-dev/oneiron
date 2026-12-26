@@ -46,6 +46,16 @@ pub enum Retention {
     ArchiveAfterDays,
 }
 
+/// Who may seal a note of the kind (`notes.kind.seal`): any caller of `notes.seal` (`writer`,
+/// the default) or a holder of `notes.approve` (`granted`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Seal {
+    #[default]
+    Writer,
+    Granted,
+}
+
 /// A kind's defaults. `archive_after_days` is set exactly when `retention` is `ArchiveAfterDays`,
 /// and is then positive.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,21 +64,51 @@ pub struct KindDefaults {
     pub level: Level,
     pub retention: Retention,
     pub archive_after_days: Option<u32>,
+    #[serde(default)]
+    pub seal: Seal,
 }
 
-const fn defaults(extraction: Extraction, level: Level, retention: Retention, archive_after_days: Option<u32>) -> KindDefaults {
-    KindDefaults { extraction, level, retention, archive_after_days }
+const fn defaults(
+    extraction: Extraction,
+    level: Level,
+    retention: Retention,
+    archive_after_days: Option<u32>,
+) -> KindDefaults {
+    KindDefaults {
+        extraction,
+        level,
+        retention,
+        archive_after_days,
+        seal: Seal::Writer,
+    }
+}
+
+const fn granted_defaults(
+    extraction: Extraction,
+    level: Level,
+    retention: Retention,
+    archive_after_days: Option<u32>,
+) -> KindDefaults {
+    KindDefaults {
+        extraction,
+        level,
+        retention,
+        archive_after_days,
+        seal: Seal::Granted,
+    }
 }
 
 /// The kinds that ship, by name. A brief is the first kind added (`notes.kind.register`). None ships private: a note
 /// is its writer's alone only where its writer locks it, with [`NoteOverrides::level`] at [`Level::WriterOnly`].
-pub const SHIPPED_KINDS: [(&str, KindDefaults); 6] = [
+/// `conduct` ships with `seal: Seal::Granted` (rules of conduct need approval via `notes.approve`).
+pub const SHIPPED_KINDS: [(&str, KindDefaults); 7] = [
     ("scratchpad", defaults(Extraction::AfterSeal, Level::Relationship, Retention::SessionSealed, None)),
     ("observation", defaults(Extraction::Allowed, Level::Relationship, Retention::Durable, None)),
     ("handoff", defaults(Extraction::AfterSeal, Level::Relationship, Retention::ArchiveAfterDays, Some(60))),
     ("research", defaults(Extraction::AfterSeal, Level::Vault, Retention::Durable, None)),
     ("reflection", defaults(Extraction::AfterSeal, Level::Relationship, Retention::Durable, None)),
     ("diary", defaults(Extraction::PrivateOnly, Level::Relationship, Retention::Durable, None)),
+    ("conduct", granted_defaults(Extraction::AfterSeal, Level::Vault, Retention::Durable, None)),
 ];
 
 /// A shipped kind's defaults.
@@ -213,7 +253,8 @@ mod tests {
         let stray = defaults(Extraction::Allowed, Level::Vault, Retention::Durable, Some(3));
         assert_eq!(check_kind_registration("notes", "notes/x", &stray), Err(KindRefusal::RetentionDaysMismatch));
         let listed = kinds_in_force([("handoff", brief), ("notes/brief", brief)]);
-        assert_eq!(listed.len(), 7);
+        assert_eq!(listed.len(), SHIPPED_KINDS.len() + 1);
+        assert_eq!(shipped_kind_defaults("conduct").map(|d| d.seal), Some(Seal::Granted));
         assert_eq!(listed["handoff"], shipped_kind_defaults("handoff").unwrap(), "a row cannot change a shipped kind");
         assert_eq!(kind_defaults("notes/brief", Some(brief)), Some(brief));
         assert_eq!(kind_defaults("handoff", Some(brief)), shipped_kind_defaults("handoff"));

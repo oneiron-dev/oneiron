@@ -347,6 +347,8 @@ pub(crate) struct GateCalls<'g> {
     outer_program_owner: Option<opening::OuterProgramOwner>,
     /// True for an act that was asked about and goes on because its ask was answered (`Flight::resumed`).
     settled: bool,
+    /// Person ids who answered the Check-in ask that settled this resumed act (`Settlement::by`).
+    settled_by: Vec<core_base::fingerprint::Id>,
     /// Write-side producer observations recorded via `CoreCalls::note_run_fact` during this run.
     run_facts: RefCell<Vec<core_pack_api::run_evidence::ProducerFact>>,
     /// Need ROOM-N3 (Design 12:33 + 14:01): kept rows handed to this hearing entry's stretch,
@@ -446,6 +448,7 @@ impl<'g> GateCalls<'g> {
             agent_run: None,
             outer_program_owner: None,
             settled: false,
+            settled_by: Vec::new(),
             run_facts: RefCell::new(Vec::new()),
             heard_rows: None,
             armers_program: None,
@@ -520,6 +523,14 @@ impl<'g> GateCalls<'g> {
     /// Whether the act goes on because its ask was answered, which its body may read (`CoreCalls::settled`).
     pub(crate) fn settled_by_an_answer(&mut self, settled: bool) -> &mut Self {
         self.settled = settled;
+        self
+    }
+    /// Who answered the Check-in ask that resumed this act (`CoreCalls::settled_by`).
+    pub(crate) fn with_settled_by(
+        &mut self,
+        settled_by: Vec<core_base::fingerprint::Id>,
+    ) -> &mut Self {
+        self.settled_by = settled_by;
         self
     }
     /// The deadline the act's frame carries (`ActInput::deadline_ms`).
@@ -1422,6 +1433,19 @@ impl<'g> GateCalls<'g> {
         )
         .into_result()
         .ok()?;
+        let cites_proposal = allowed
+            .under
+            .iter()
+            .filter_map(|u| u.basis.grant())
+            .any(|id| {
+                gate.folded
+                    .grant
+                    .grant(&id)
+                    .is_some_and(|(g, _)| g.kind.is_proposal())
+            });
+        if cites_proposal {
+            return Some(false);
+        }
         Some(grants_unpaused(
             &gate,
             &whole,
@@ -1812,6 +1836,8 @@ impl CoreCalls for GateCalls<'_> {
     calls_agent::slot_actor_in_lineage_of!();
 
     calls_grants::slot_grant_basis!();
+
+    calls_grants::slot_settled_by!();
 
     calls_grants::slot_version_made_by_owner_access!();
 

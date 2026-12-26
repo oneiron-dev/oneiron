@@ -4,8 +4,8 @@ A note is the working text of a person or an agent: free markdown about one or m
 summaries and deliverables. Writing a note asks no model and waits for none.
 
 Kinds that ship: `scratchpad` (one pad for each run; its lines are marked keep, scratch or pin), `observation`,
-`handoff` (archived after 60 days), `research`, `reflection`, `diary` (kept from the Dreamer). A `brief` and every
-other kind is registered with `notes.kind.register`.
+`handoff` (archived after 60 days), `research`, `reflection`, `diary` (kept from the Dreamer), `conduct` (rules of
+conduct; sealed only by `notes.approve`). A `brief` and every other kind is registered with `notes.kind.register`.
 
 Every kind ships open: whoever reads the place of a note reads the note. A note is private where its writer locks it,
 at its birth, with the override `level: writer_only`: no list, no search and no view then gives it to another. The

@@ -6,11 +6,11 @@
 //! `core_pack_api::rows::scope::Moment`, `Source` `core_pack_api::rows::memory::Source`, and a place in a note's
 //! text is the core's: `core_pack_api::document::{TextCursor, Version}`.
 
-use crate::note_kinds::{Extraction, KindDefaults, Level, NoteOverrides, Retention};
+use crate::note_kinds::{Extraction, KindDefaults, Level, NoteOverrides, Retention, Seal};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::document::{OpId, TextCursor, Version};
 use core_pack_api::rows::memory::Source;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 pub use forms_talk::RelaySource;
 use serde::{Deserialize, Serialize};
@@ -119,6 +119,13 @@ where
     given_or(from, T::default)
 }
 
+fn read_tail_bool<'de, D: serde::Deserializer<'de>>(from: D) -> Result<bool, D::Error> {
+    if from.is_human_readable() {
+        return given_or_none(from);
+    }
+    core_pack_api::room_binding::read_tail(from)
+}
+
 /// The source of a note whose writer names none: the label a person and an agent may both give words
 /// of their own (`UserStated` is a person's alone, `Generated` an agent's, and a form is not told who
 /// writes).
@@ -134,7 +141,7 @@ fn given_source<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Source, D::
 /// and calls no other pack. `kind`, `title` and `text` make a note: every other field may be left out, or `null`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CreateArgs {
-    /// The kind's name: a shipped one (`scratchpad`, `observation`, `handoff`, `research`, `reflection`, `diary`)
+    /// The kind's name: a shipped one (`scratchpad`, `observation`, `handoff`, `research`, `reflection`, `diary`, `conduct`)
     /// or a registered one (`brief`, `<pack>/<tag>`). Another name ends in `notes.kind_unknown`.
     pub kind: String,
     /// The title shown to people. Two notes may carry one title.
@@ -239,6 +246,16 @@ pub struct NoteSeen {
     /// The note entity's exact row key (`RowKey::by_id(TABLE_ENTITY, note)`).
     /// What `memory.erase` takes, so a caller need not build it by hand.
     pub key: RowKey,
+    /// Where the note stands.
+    pub place: Place,
+    /// Whether this note holds a granted seal (`notes.approve`) and has not been superseded by an approved fork.
+    pub approved: bool,
+    /// Who approved this note (`None` when not approved).
+    pub approved_by: Option<Id>,
+    /// When this note was approved (`None` when not approved).
+    pub approved_at: Option<Moment>,
+    /// When this note was forked from an approved note (`notes.edit` on an approved note), the id of that note.
+    pub fork_of: Option<Id>,
 }
 
 /// The order of `notes.list` (row hole-list-by-edit). `written` (and none named): the newest first by when each note
@@ -270,6 +287,13 @@ pub struct ListArgs {
     pub order: Option<ListOrder>,
     #[serde(default)]
     pub since: Option<Moment>,
+    /// When true, hand only notes that are currently approved (`notes.approve`).
+    #[serde(default, deserialize_with = "read_tail_bool")]
+    pub approved_only: bool,
+    /// When true, include notes at the call's place and at every place above it (its project above a room,
+    /// and ancestor projects along the project parent chain).
+    #[serde(default, deserialize_with = "read_tail_bool")]
+    pub include_above: bool,
 }
 
 /// `notes.find`: Memory's plain search by words of the title and the text, inside the call's place.
@@ -709,6 +733,10 @@ pub struct KindSeen {
     pub level: Level,
     pub retention: Retention,
     pub archive_after_days: Option<u32>,
+    pub seal: Seal,
+    /// The kind's `notes.kind` row key at this place when registered as a row (`None` for a shipped kind
+    /// with no row yet); what `setting.set_at_row` takes for `notes.kind.*` keys.
+    pub key: Option<RowKey>,
 }
 
 /// One note the monthly review proposed to delete, as `notes.tombstone.proposed` gives it: archived by its kind's

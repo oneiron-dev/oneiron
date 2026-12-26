@@ -2,12 +2,15 @@
 //! are the row's, and a Setting at the row replaces each.
 // PORTED FROM crates/oneiron/src/note/kinds.rs, kind_contract.rs and overrides.rs (the rules; the side tables are rows).
 
-use super::note::{EXTRACTIONS, LEVELS, of_word};
+use super::note::{EXTRACTIONS, LEVELS, SEALS, of_word};
 use super::project_kind::{name_of_key, new_key, registration_for, registration_here};
 use super::{Act, by_rule, read, wrote};
 use crate::declaration::AS_THE_KIND_SAYS;
 use crate::forms::{KindArgs, KindNamed, KindSeen};
-use crate::note_kinds::{KindDefaults, KindRefusal, Retention, SHIPPED_KINDS, check_kind_registration, check_person_registration, kind_defaults, shipped_kind_defaults};
+use crate::note_kinds::{
+    KindDefaults, KindRefusal, Retention, SHIPPED_KINDS, Seal, check_kind_registration,
+    check_person_registration, kind_defaults, shipped_kind_defaults,
+};
 use crate::{keys, kinds, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -46,8 +49,9 @@ impl Act<'_> {
     /// row where one stands, else at the vault. `None`: the kind is not in force there (`notes.kind_unknown`).
     pub fn kind_in_force(&self, kind: &str, place: &Place) -> Option<KindDefaults> {
         let stands = registration_for(self.view, kind, place)
-            .and_then(|(key, row)| Some((key, row.read_in_form::<KindRow>().ok()?)));
-        let registered = stands.as_ref().filter(|(_, row)| !row.archived).map(|(_, row)| row.defaults);
+            .and_then(|(key, row)| Some((key, row.read_in_form::<KindRow>().ok()?)))
+            .filter(|(_, row)| !row.archived);
+        let registered = stands.as_ref().map(|(_, row)| row.defaults);
         let mut defaults = kind_defaults(kind, registered)?;
         let set = |key: Name| match &stands {
             Some((row_key, _)) => self.core.setting_at_row(&key, &kinds::KIND, row_key, None).ok(),
@@ -65,6 +69,9 @@ impl Act<'_> {
             defaults.retention = Retention::ArchiveAfterDays;
             defaults.archive_after_days = Some(days);
         }
+        if let Some(seal) = word(keys::KIND_SEAL).and_then(|w| of_word(&SEALS, &w)) {
+            defaults.seal = seal;
+        }
         Some(defaults)
     }
 }
@@ -74,7 +81,14 @@ impl Act<'_> {
 /// world outside every project) stands there: the same again writes nothing, an archived kind is taken back in,
 /// another set of defaults for a kind in force is refused.
 pub fn register(act: &Act, args: KindArgs) -> Result<Answer, Refusal> {
-    let defaults = KindDefaults { extraction: args.extraction, level: args.level, retention: args.retention, archive_after_days: args.archive_after_days };
+    let seal = shipped_kind_defaults(&args.kind).map_or(Seal::Writer, |s| s.seal);
+    let defaults = KindDefaults {
+        extraction: args.extraction,
+        level: args.level,
+        retention: args.retention,
+        archive_after_days: args.archive_after_days,
+        seal,
+    };
     match act.core.calling_pack() {
         Some(pack) => check_kind_registration(pack.as_str(), &args.kind, &defaults).map_err(refusal)?,
         None => {
@@ -138,7 +152,20 @@ pub fn list(act: &Act) -> Result<Answer, Refusal> {
             }),
     ).filter_map(|(kind, name, shipped)| {
         let d = act.kind_in_force(&kind, &act.cx.place)?;
-        Some(KindSeen { kind, name, shipped, extraction: d.extraction, level: d.level, retention: d.retention, archive_after_days: d.archive_after_days })
+        let key = registration_for(act.view, &kind, &act.cx.place)
+            .filter(|(_, row)| row.read_in_form::<KindRow>().is_ok_and(|stored| !stored.archived))
+            .map(|(key, _)| key);
+        Some(KindSeen {
+            kind,
+            name,
+            shipped,
+            extraction: d.extraction,
+            level: d.level,
+            retention: d.retention,
+            archive_after_days: d.archive_after_days,
+            seal: d.seal,
+            key,
+        })
     }).collect();
     seen.sort_by(|a, b| a.kind.cmp(&b.kind));
     read(&seen)

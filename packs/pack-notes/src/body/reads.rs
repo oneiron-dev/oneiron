@@ -18,7 +18,7 @@ use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::document::DocumentId;
 use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, Newest, Query, TABLE_ENTITY, claim_key};
-use core_pack_api::rows::scope::{Moment, Window};
+use core_pack_api::rows::scope::{Axis, Moment, Place, Window};
 use core_pack_api::rows::store::Row;
 use core_pack_api::{ActInput, Answer, InnerCall, ReadLogged};
 
@@ -205,24 +205,66 @@ fn tags_are_listed(tags: &[String], asked: Option<&str>) -> bool {
 /// Without `since` or `about`, a list of one indexed tag walks that tag alone, even without
 /// a count. A bounded untagged list walks the order of the kind or of the whole place.
 /// With `since` alone, the walk stops at the first note edited before that moment.
+/// The answer of `project.read_parent_chain`: `ParentChain { ancestors: Vec<(distance, Place)> }`.
+#[derive(serde::Deserialize)]
+struct ParentChainRead {
+    ancestors: Vec<(u32, Place)>,
+}
+
+fn ancestor_project_places(act: &Act) -> Vec<Place> {
+    let Axis::One(project) = act.cx.place.project else {
+        return Vec::new();
+    };
+    let frame = ActInput {
+        args: postcard::to_allocvec(&project).expect("an id encodes"),
+        ..ActInput::default()
+    };
+    match act.core.call_verb(&crate::leans_on::PROJECT_READ_PARENT_CHAIN, &frame.encode()) {
+        InnerCall::Done(output) => postcard::from_bytes::<ParentChainRead>(&output)
+            .map(|chain| chain.ancestors.into_iter().map(|(_, place)| place).collect())
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
+}
+
 pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     let order = args.order.unwrap_or_default();
-    let by_order = match (args.since, args.count) {
-        (Some(since), _) if args.tag.is_none() && args.about.is_none() => {
-            listed_since(act, &args, since)
+    let by_order = if args.include_above {
+        None
+    } else {
+        match (args.since, args.count) {
+            (Some(since), _) if args.tag.is_none() && args.about.is_none() => {
+                listed_since(act, &args, since)
+            }
+            (None, Some(count))
+                if args.about.is_none() && args.tag.as_deref().is_none_or(tag_is_a_facet) =>
+            {
+                listed_by_order(act, &args, order, Some(count as usize))
+            }
+            (None, None)
+                if args.about.is_none() && args.tag.as_deref().is_some_and(tag_is_a_facet) =>
+            {
+                listed_by_order(act, &args, order, None)
+            }
+            _ => None,
         }
-        (None, Some(count))
-            if args.about.is_none() && args.tag.as_deref().is_none_or(tag_is_a_facet) =>
-        {
-            listed_by_order(act, &args, order, Some(count as usize))
-        }
-        (None, None) if args.about.is_none() && args.tag.as_deref().is_some_and(tag_is_a_facet) => {
-            listed_by_order(act, &args, order, None)
-        }
-        _ => None,
     };
     let mut seen: Vec<NoteSeen> = match by_order {
         Some(seen) => seen,
+        None if args.include_above => {
+            let ancestors = ancestor_project_places(act);
+            let filter = Filter {
+                kinds: ROW_KINDS.to_vec(),
+                inside: Some(Place::whole_world(act.cx.place.world)),
+                written: Window::ALWAYS,
+            };
+            let notes = act
+                .memory()
+                .read_rows(act.view, &TABLE_ENTITY, &filter, 0)
+                .into_iter()
+                .filter_map(|seen| act.note_at_or_above(&seen.key, seen.row, &ancestors));
+            noted(act, &args, notes, order)
+        }
         None => {
             let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
             let notes = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row));
@@ -244,7 +286,13 @@ fn noted(act: &Act, args: &ListArgs, notes: impl Iterator<Item = Note>, order: L
         .filter(|note| act.for_this_reader(note, args.kind.as_deref()))
         .filter(|note| tags_are_listed(&note.tags(), args.tag.as_deref()))
         .filter(|note| args.about.is_none_or(|about| note.about().contains(&about)))
-        .map(|note| note.seen(act.status(note.id)))
+        .filter_map(|note| {
+            let (status, approval) = act.seal_info(note.id);
+            if args.approved_only && approval.is_none() {
+                return None;
+            }
+            Some(note.seen(status, approval))
+        })
         .map(|seen| if order == ListOrder::Edited || args.since.is_some() { act.with_edited(seen) } else { seen })
         .filter(|seen| args.since.is_none_or(|since| seen.edited >= since))
         .collect()
@@ -306,7 +354,7 @@ fn listed_since(act: &Act, args: &ListArgs, since: Moment) -> Option<Vec<NoteSee
             for row in rows {
                 let Some(note) = act.note_from(&row.key, row.row) else { continue };
                 // Its moment in the order, whoever reads it: the first older than `since` ends the read.
-                if act.with_edited(note.seen(Status::Active)).edited < since {
+                if act.with_edited(note.seen(Status::Active, None)).edited < since {
                     break 'pages;
                 }
                 if !seen.iter().any(|kept| kept.note == note.id) {
@@ -344,8 +392,9 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         ));
         let hits = asked.iter().filter(|word| has.contains(*word)).count();
         if hits > 0 {
+            let (status, approval) = act.seal_info(note.id);
             held.push(NoteFound {
-                note: note.seen(act.status(note.id)),
+                note: note.seen(status, approval),
                 score: hits as f32 / asked.len() as f32,
                 excerpt: String::new(),
             });
@@ -404,7 +453,8 @@ fn found_note(act: &Act, args: &FindArgs, found: core_pack_api::rows::memory::Fo
     if !act.for_this_reader(&note, args.kind.as_deref()) || args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
         return None;
     }
-    let note = note.seen(act.status(note.id));
+    let (status, approval) = act.seal_info(note.id);
+    let note = note.seen(status, approval);
     Some(NoteFound {
         note,
         score,
@@ -533,9 +583,14 @@ fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refu
             claims: if shown.hidden { Vec::new() } else { stored.claims },
         })
     }).collect();
-    let status = status.unwrap_or_else(|| act.status(note.id));
+    let (seal_status, approval) = act.seal_info(note.id);
+    let status = status.unwrap_or(seal_status);
     let version = at.map(|read| read.version);
-    let seen = NoteSeen { pin: version.as_ref().and_then(|version| version.pin()), version: version.clone(), ..act.with_edited(note.seen(status)) };
+    let seen = NoteSeen {
+        pin: version.as_ref().and_then(|version| version.pin()),
+        version: version.clone(),
+        ..act.with_edited(note.seen(status, approval))
+    };
     read(&crate::forms::RelayBriefView {
         relay: super::relay::evidence(act, seen.note),
         carry: super::carry_fields::for_author(act, &note),
@@ -617,7 +672,9 @@ pub fn diary_read(act: &Act, args: DiaryReadArgs) -> Result<Answer, Refusal> {
     let note = act.note_whoever_wrote_it(args.note)?;
     let text = act.text_of(note.id)?;
     act.record_locked_access(&note, diary_read_reason(&args.reason))?;
-    read(&DiaryRead { note: act.with_edited_and_version(note.seen(act.status(note.id))), text })
+    let (status, approval) = act.seal_info(note.id);
+    let note = act.with_edited_and_version(note.seen(status, approval));
+    read(&DiaryRead { note, text })
 }
 
 /// `notes.locked_access.record`: the Gate leaves the row of it, in its own commit. It answers this

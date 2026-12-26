@@ -4,14 +4,16 @@
 
 use super::hooks::SEALED_HEAD;
 use super::jobs::AgedRow;
-use super::note::{Note, ROW_KINDS, fields_of, hangs_on, note_key, row_kind};
+use super::note::{Note, ROW_KINDS, fields_of, fields_of_fork, hangs_on, note_key, row_kind};
 use super::{Act, by_rule, no_such_note, wrote};
 use crate::forms::{CiteArgs, Cited, ClaimNamed, CreateArgs, Created, NoteNamed, NoteState, ReviewArgs, Status, UnciteArgs, Verdict};
 use crate::forms::{DiaryReadsCleared, EditArgs, Edited};
 use crate::dreamer_note_text::dreamer_note_text;
 use crate::note_edit::changed_span;
 use crate::note_kinds::{Level, NoteOverrides, check_overrides, note_defaults};
-use crate::note_lifecycle::{SealedHeadAnswer, seal_once, sealed_head_answer};
+use crate::note_lifecycle::{
+    EditAction, archive_or_restore_allowed, edit_action, seal_allowed, seal_once,
+};
 use crate::note_write_floor::check_note_birth;
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -52,11 +54,16 @@ fn within_the_cap(act: &Act, text: &str) -> Result<u64, Refusal> {
 const CITATION: Purpose = Purpose::new("notes.citation");
 
 /// The seal of a note: the version of its head when it was sealed, where the core's text door gave one, and when.
-/// It names no person.
+/// A granted seal (`notes.approve`) also names who approved it, and if an approved fork later replaces this note,
+/// `superseded_by` names that successor so this note is never restored alongside it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SealRow {
     pub version: Option<Version>,
     pub at: Moment,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approved_by: Option<Id>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_by: Option<Id>,
 }
 
 /// A citation: the passage between two cursors of the note's document at a version, and the claims cited there.
@@ -109,6 +116,39 @@ impl Act<'_> {
     pub fn put_note(&self, stored_as: &Name, origin: Vec<u8>, kind: &str, title: String, text: String, tags: &[String], about: &[Id], overrides: &NoteOverrides, run: Option<Id>, source: core_pack_api::rows::memory::Source, written_from: Vec<core_pack_api::rows::store::RowKey>) -> Result<(Id, Batch), Refusal> {
         let new = NewEntity { origin, place: self.cx.place, label: title, fields: fields_of(kind, tags, about, overrides, run), level: level::PRIVATE, document: Some(text), source, written_from };
         let (EntityId(note), batch) = self.memory().put_entity(self.view, self.kind(stored_as), &self.write_context(), new)?;
+        Ok((note, batch))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn put_fork_note(
+        &self,
+        stored_as: &Name,
+        place: core_pack_api::rows::scope::Place,
+        origin: Vec<u8>,
+        kind: &str,
+        title: String,
+        text: String,
+        tags: &[String],
+        about: &[Id],
+        overrides: &NoteOverrides,
+        fork_of: Id,
+        source: core_pack_api::rows::memory::Source,
+        written_from: Vec<core_pack_api::rows::store::RowKey>,
+    ) -> Result<(Id, Batch), Refusal> {
+        let fields = fields_of_fork(kind, tags, about, overrides, fork_of);
+        let new = NewEntity {
+            origin,
+            place,
+            label: title,
+            fields,
+            level: level::PRIVATE,
+            document: Some(text),
+            source,
+            written_from,
+        };
+        let kind_decl = self.kind(stored_as);
+        let (EntityId(note), batch) =
+            self.memory().put_entity(self.view, kind_decl, &self.write_context(), new)?;
         Ok((note, batch))
     }
 
@@ -188,8 +228,10 @@ pub fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         let why = format!("the note is archived: take it back with {restore} to edit it");
         return Err(archived.map_or_else(no_such_note, |_| Refusal::new(words::ARCHIVED, why)));
     };
-    if sealed_head_answer(act.sealed(note.id)) == SealedHeadAnswer::OnNewFork {
-        return Err(Refusal::new(words::SEALED, SEALED_HEAD));
+    match edit_action(act.sealed(note.id), act.approval(note.id).is_some()) {
+        EditAction::RefuseSealed => return Err(Refusal::new(words::SEALED, SEALED_HEAD)),
+        EditAction::ForkDraft => return fork_approved(act, &note, args.text),
+        EditAction::InPlace => {}
     }
     let bytes = within_the_cap(act, &args.text)?;
     let head = DocumentId::head(EntityId(note.id));
@@ -227,31 +269,174 @@ pub fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     wrote(&edited(&version), batch)
 }
 
+/// Opens a draft fork of an approved note: the approved note's head stays untouched and the new draft
+/// carries `fork_of` naming it so `notes.approve` on the fork replaces it atomically.
+fn fork_approved(act: &Act, note: &Note, new_text: String) -> Result<Answer, Refusal> {
+    let bytes = within_the_cap(act, &new_text)?;
+    let head = DocumentId::head(EntityId(note.id));
+    let read = act.memory().read_at(act.view, head, None).ok_or_else(no_such_note)?;
+    if read.text == new_text {
+        return wrote(&Edited { note: note.id, bytes, pin: read.version.pin() }, Batch::new());
+    }
+    let source = match act.writer().class {
+        WriterClass::Human => Source::UserStated,
+        WriterClass::Agent => Source::Generated,
+        _ => Source::ToolOutput,
+    };
+    let written_from = act
+        .memory()
+        .sources_of(act.view, &note_key(note.id))
+        .map_or_else(Vec::new, |s| s.shown);
+    let origin = act.origin_of(None);
+    let (fork, batch) = act.put_fork_note(
+        &note.row.kind,
+        note.row.place,
+        origin,
+        note.kind(),
+        note.body.label.clone(),
+        new_text,
+        &note.tags(),
+        &note.about(),
+        &note.overrides(),
+        note.id,
+        source,
+        written_from,
+    )?;
+    let pin = act
+        .memory()
+        .version_written(act.view, &batch, EntityId(fork))
+        .and_then(|version| version.pin());
+    wrote(&Edited { note: fork, bytes, pin }, batch)
+}
+
 /// `notes.seal`: the head and its version are frozen once (FIX 2401): sealing a sealed note keeps the first seal.
+/// Notes of a kind whose `notes.kind.seal` in force is `granted` are refused here and name `notes.approve`.
 pub fn seal(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     let note = act.note(args.note)?;
+    if !seal_allowed(act.kind_defaults_of(&note).seal) {
+        return Err(Refusal::new(
+            words::APPROVAL_REQUIRED,
+            format!("notes of kind {:?} need a granted seal: call {}", note.kind(), verbs::APPROVE),
+        ));
+    }
     let state = NoteState { note: note.id, status: Status::Sealed };
     if act.sealed(note.id) {
         return wrote(&state, Batch::new());
     }
     let version = act.memory().read_at(act.view, DocumentId::head(EntityId(note.id)), None).map(|read| read.version);
-    let row = seal_once(None, SealRow { version, at: act.cx.at });
+    let fresh = SealRow {
+        version,
+        at: act.cx.at,
+        approved_by: None,
+        superseded_by: None,
+    };
+    let row = seal_once(None, fresh);
     wrote(&state, act.put_on_note(kinds::SEAL, &note, "/seal", &row)?)
 }
 
+/// `notes.approve`: sets a note's granted seal (held by the vault's Owner and whoever a Grant names for it at
+/// the note's place). When the note is a draft fork of an approved note, approving it supersedes and archives
+/// the current approved note of that lineage in the same batch so one note never has two approved texts.
+pub fn approve(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
+    let note = act.note(args.note)?;
+    let state = NoteState { note: note.id, status: Status::Sealed };
+    if act.approval(note.id).is_some() {
+        return wrote(&state, Batch::new());
+    }
+    let version = act
+        .seal_row(note.id)
+        .and_then(|s| s.version)
+        .or_else(|| {
+            let head = DocumentId::head(EntityId(note.id));
+            act.memory().read_at(act.view, head, None).map(|read| read.version)
+        });
+    let approved_by = act
+        .core
+        .settled_by()
+        .into_iter()
+        .next()
+        .unwrap_or(act.cx.actor.id);
+    let seal = SealRow {
+        version,
+        at: act.cx.at,
+        approved_by: Some(approved_by),
+        superseded_by: None,
+    };
+    let mut batch = act.put_on_note(kinds::SEAL, &note, "/seal", &seal)?;
+    if let Some(mut prev_id) = note.fork_of() {
+        let mut seen = std::collections::BTreeSet::new();
+        while seen.insert(prev_id) && seen.len() <= 1024 {
+            match act.seal_row(prev_id).and_then(|s| s.superseded_by) {
+                Some(next) if next != note.id => prev_id = next,
+                _ => break,
+            }
+        }
+        if prev_id != note.id {
+            if let Ok(prev) = act.note_whoever_wrote_it(prev_id) {
+                if let Some(prev_seal) = act.seal_row(prev.id) {
+                    let replaced = SealRow { superseded_by: Some(note.id), ..prev_seal };
+                    batch = batch.and(act.put_on_note(kinds::SEAL, &prev, "/seal", &replaced)?);
+                }
+                let arch = act.memory().archive(
+                    act.view,
+                    &act.write_context(),
+                    &note_key(prev.id),
+                )?;
+                batch = batch.and(arch);
+            } else if let Some(prev) = act.archived_note(prev_id) {
+                if let Some(prev_seal) = act.seal_row(prev.id) {
+                    let replaced = SealRow { superseded_by: Some(note.id), ..prev_seal };
+                    let key = hangs_on(kinds::SEAL, prev.id, "/seal");
+                    let draft = Draft::in_form(key, kinds::SEAL, prev.row.place, &replaced)
+                        .map_err(|_| by_rule("the seal row does not encode"))?;
+                    batch = batch.put(draft);
+                }
+            }
+        }
+    }
+    wrote(&state, batch)
+}
+
 /// `notes.archive`: Memory's archive mark. The note is out of the lists and the search, and stays.
+/// Archiving an approved note requires `notes.approve` at its place; a draft or writer-sealed note passes as today.
 pub fn archive(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     let note = act.note(args.note)?;
+    if !archive_or_restore_allowed(act.approval(note.id).is_some(), act.can_approve()) {
+        return Err(Refusal::new(
+            words::APPROVAL_REQUIRED,
+            format!(
+                "only a holder of {} at the note's place may archive an approved note",
+                verbs::APPROVE
+            ),
+        ));
+    }
     wrote(&NoteState { note: note.id, status: Status::Archived }, act.memory().archive(act.view, &act.write_context(), &note_key(note.id))?)
 }
 
 /// `notes.restore`: the archive mark goes. One answer where no archived note of that id is the caller's to read.
+/// Restoring an approved note requires `notes.approve` at its place; a superseded approved note cannot be restored.
 pub fn restore(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     let key = note_key(args.note);
     let row = act.memory().read_archived_row(act.view, &key).ok_or_else(no_such_note)?;
     let note = act.note_from(&key, row).ok_or_else(no_such_note)?;
     if act.writer_only(&note) && note.row.stamp.who != act.cx.actor.id {
         return Err(no_such_note());
+    }
+    if let Some(seal) = act.seal_row(note.id) {
+        if seal.superseded_by.is_some() {
+            return Err(by_rule(
+                "this approved note was replaced by a newer approved fork and cannot be restored",
+            ));
+        }
+        if !archive_or_restore_allowed(seal.approved_by.is_some(), act.can_approve()) {
+            return Err(Refusal::new(
+                words::APPROVAL_REQUIRED,
+                format!(
+                    "only a holder of {} at the note's place may restore an approved note",
+                    verbs::APPROVE
+                ),
+            ));
+        }
     }
     let mut batch = act.memory().restore(act.view, &act.write_context(), &key)?;
     // A note the job archived: its time counts from this restore, so the next run does not archive it at once.

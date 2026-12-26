@@ -45,7 +45,15 @@ pub fn declaration() -> Declaration {
     ];
     // The head of a sealed note does not move: the hook runs before the two verbs of `document-editing` that move it.
     // (The second hook of the design, on an edit across a cited span, is not declared: see `brief_citation`.)
-    let moves_the_head = VerbSelector { verbs: vec![VerbPattern::Exact(leans_on::DOCUMENTS_EDIT), VerbPattern::Exact(leans_on::DOCUMENTS_WRITE_WHOLE)], keys: Vec::new() };
+    let moves_the_head = VerbSelector {
+        verbs: vec![
+            VerbPattern::Exact(leans_on::DOCUMENTS_EDIT),
+            VerbPattern::Exact(leans_on::DOCUMENTS_WRITE_WHOLE),
+            VerbPattern::Exact(leans_on::DOCUMENTS_ACCEPT),
+            VerbPattern::Exact(leans_on::DOCUMENTS_UNDO_ACCEPT),
+        ],
+        keys: Vec::new(),
+    };
     d.hooks = vec![HookDecl { name: HOOK_SEALED_HEAD, at: HookAt::Before(moves_the_head), actors: Vec::new(), priority: 0, outcomes: vec![OutcomeKind::Continue, OutcomeKind::Skip] }];
     d.ports_filled = vec![leans_on::BOARD_SECTION, leans_on::ARTIFACTS_KIND];
     d.words.error_words = words::ALL.to_vec();
@@ -67,13 +75,17 @@ pub fn declaration() -> Declaration {
             powers::READ,
             run_before(&leans_on::DOCUMENTS_EDIT),
             run_before(&leans_on::DOCUMENTS_WRITE_WHOLE),
+            run_before(&leans_on::DOCUMENTS_ACCEPT),
+            run_before(&leans_on::DOCUMENTS_UNDO_ACCEPT),
         ]
         .into_iter()
         .collect(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     let of_the_list = |mark| (verbs::LIST, mark);
-    d.verb_marks = [VerbMark::ListsRows, VerbMark::ReadBeside].map(of_the_list).to_vec();
+    d.verb_marks = [VerbMark::ListsRows, VerbMark::ReadBesideOnTheGatesThread]
+        .map(of_the_list)
+        .to_vec();
     let as_a_note = |kind| (kind, Citation::As("no".to_string()));
     d.cited = [kinds::NOTE, kinds::PRIVATE_NOTE].map(as_a_note).to_vec();
     d
@@ -137,6 +149,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         ),
         // A seal is set once and is not taken off: a later change of the text is a fork.
         work(verbs::SEAL, form::NOTE_NAMED, form::NOTE_STATE, Undo::OneWay),
+        // A granted seal: held by the Owner and whoever a Grant names for it at the note's place (in no role preset).
+        work(verbs::APPROVE, form::NOTE_NAMED, form::NOTE_STATE, Undo::OneWay),
         work(verbs::ARCHIVE, form::NOTE_NAMED, form::NOTE_STATE, by(verbs::RESTORE)),
         work(verbs::RESTORE, form::NOTE_NAMED, form::NOTE_STATE, by(verbs::ARCHIVE)),
         work(verbs::CITE, form::CITE_ARGS, form::CITED, by(verbs::UNCITE)),
@@ -206,6 +220,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         by_kind(word(keys::KIND_LEVEL)),
         // Days; unset: the kind's own time, and a kind with none is not archived by time.
         by_kind(KeyDecl::new(keys::KIND_ARCHIVE_AFTER, Value::Absent, Value::Int(1), CompareRule::SmallerIsStricter).absent(AbsentEnd::Loosest, ValueType::Int)),
+        by_kind(word(keys::KIND_SEAL)),
         // No floor: an agent's own note may be as short as it likes until somebody sets one.
         KeyDecl::new(
             keys::AUTO_MIN_CHARS,

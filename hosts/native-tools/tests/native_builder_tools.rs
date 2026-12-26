@@ -330,12 +330,8 @@ impl Builder {
 
     fn notes(&mut self) -> Vec<notes::NoteSeen> {
         let args = notes::ListArgs {
-            kind: None,
-            tag: None,
             about: Some(self.a.task),
-            count: None,
-            order: None,
-            since: None,
+            ..Default::default()
         };
         self.v.owner(note::LIST, &args, self.a.work_place)
     }

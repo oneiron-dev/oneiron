@@ -48,6 +48,18 @@ macro_rules! slot_grant_basis {
 }
 pub(super) use slot_grant_basis;
 
+macro_rules! slot_settled_by {
+    () => {
+        fn settled_by(&self) -> Vec<core_base::fingerprint::Id> {
+            if self.stopped.borrow().is_some() {
+                return Vec::new();
+            }
+            self.settled_by.clone()
+        }
+    };
+}
+pub(super) use slot_settled_by;
+
 macro_rules! slot_version_made_by_owner_access {
     () => {
         fn version_made_by_owner_access(

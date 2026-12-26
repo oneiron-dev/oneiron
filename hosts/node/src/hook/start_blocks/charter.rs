@@ -44,6 +44,8 @@ pub(super) fn written(args: &ListArgs) -> String {
         count,
         order,
         since,
+        approved_only,
+        include_above,
     } = args;
     let mut written = json!({"kind": kind, "tag": tag, "about": about, "count": count});
     if let Some(order) = order {
@@ -51,6 +53,12 @@ pub(super) fn written(args: &ListArgs) -> String {
     }
     if let Some(since) = since {
         written["since"] = json!(since);
+    }
+    if *approved_only {
+        written["approved_only"] = json!(true);
+    }
+    if *include_above {
+        written["include_above"] = json!(true);
     }
     written.to_string()
 }

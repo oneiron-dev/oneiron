@@ -1246,7 +1246,12 @@ impl Home {
 
     /// The open asks about acts at the vault's own place that reached a seat.
     pub fn asks_of(&self, seat: &Seat) -> Vec<Value> {
-        let asks = self.call_as(seat, &Value::Null, "checkin.open_asks", Value::Null);
+        self.asks_of_at(seat, &Value::Null)
+    }
+
+    /// The open asks that reached `seat`, called at `place`.
+    pub fn asks_of_at(&self, seat: &Seat, place: &Value) -> Vec<Value> {
+        let asks = self.call_as(seat, place, "checkin.open_asks", Value::Null);
         read(&output(asks))
     }
 
@@ -1266,6 +1271,36 @@ impl Home {
             "ask": ask["ask"], "effect": ask["effect"], "reply": reply, "proof": "HolderKey",
         });
         output(self.call_as(seat, &Value::Null, "checkin.answer", answer));
+    }
+
+    /// Answers a missing-power ask (`ask["opening"]["choices"]`) as `seat` under its key at
+    /// `ask["place"]`, returning the raw door answer.
+    pub fn answer_power_ask_as(&self, seat: &Seat, ask: &Value, reply: &str) -> Value {
+        let choice = ask["opening"]["choices"]
+            .as_array()
+            .expect("missing-power ask offers choices")
+            .iter()
+            .find(|c| c["choice"] == reply && c["proof"] == "HolderKey")
+            .or_else(|| {
+                ask["opening"]["choices"]
+                    .as_array()
+                    .and_then(|cs| cs.iter().find(|c| c["choice"] == reply))
+            })
+            .unwrap_or_else(|| panic!("no {reply:?} choice offered on ask: {ask}"));
+        self.tell_as(
+            seat,
+            json!({
+                "verb": "checkin.answer",
+                "place": ask["place"],
+                "call": choice["call_name"],
+                "args": {
+                    "ask": ask["ask"],
+                    "effect": ask["effect"],
+                    "reply": reply,
+                    "proof": choice["proof"],
+                },
+            }),
+        )
     }
 
     /// The same with the parameters of the door's `call` as they stand.

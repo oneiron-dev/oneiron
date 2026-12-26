@@ -1,12 +1,18 @@
 //! The declaration, and the properties of the body's pure parts (the ported rules carry theirs in their modules).
 
 use crate::body::hooks::sealed_head;
-use crate::body::note::{EXTRACTIONS, LEVELS, Note, RETENTIONS, fields_of, hangs_on, hex_of_id, id_of_hex, of_word, word_of};
+use crate::body::note::{
+    EXTRACTIONS, LEVELS, Note, RETENTIONS, SEALS, fields_of, hangs_on, hex_of_id, id_of_hex,
+    of_word, word_of,
+};
 use crate::body::pad::with_line_marked;
 use crate::body::reads::record_for_the_writer;
 use crate::brief_citation::edit_crosses_cited_span;
 use crate::forms::{DiaryReadArgs, NoteNamed, ReadRecord, ReviewNextArgs};
-use crate::note_kinds::{Extraction, KindDefaults, Level, NoteOverrides, Retention, check_kind_registration, check_person_registration};
+use crate::note_kinds::{
+    Extraction, KindDefaults, Level, NoteOverrides, Retention, Seal, check_kind_registration,
+    check_person_registration,
+};
 use crate::pad_lines::{PadMark, pad_lines};
 use crate::{declaration, kinds, leans_on};
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -266,7 +272,13 @@ proptest! {
     /// days without the retention that names them, nor a shipped kind with other defaults.
     #[test]
     fn a_persons_registration_takes_every_kind_a_pack_may_register_and_refuses_days_that_do_not_agree(tag in "[a-z]{1,10}", e in 0usize..4, l in 0usize..4, r in 0usize..3, days in proptest::option::of(0u32..400)) {
-        let defaults = KindDefaults { extraction: EXTRACTIONS[e].1, level: LEVELS[l].1, retention: RETENTIONS[r].1, archive_after_days: days };
+        let defaults = KindDefaults {
+            extraction: EXTRACTIONS[e].1,
+            level: LEVELS[l].1,
+            retention: RETENTIONS[r].1,
+            archive_after_days: days,
+            seal: Seal::Writer,
+        };
         let agree = (defaults.retention == Retention::ArchiveAfterDays) == days.is_some_and(|days| days > 0);
         let under_pack = format!("planner/{tag}");
         prop_assert_eq!(check_kind_registration("planner", &under_pack, &defaults).is_ok(), agree);
@@ -279,13 +291,65 @@ proptest! {
 
     /// The word of each of a kind's three values reads back, and a word that is none reads as none.
     #[test]
-    fn the_words_of_a_kinds_values_read_back(e in 0usize..4, l in 0usize..4, r in 0usize..3, noise in "[A-Z]{1,8}") {
+    fn the_words_of_a_kinds_values_read_back(
+        e in 0usize..4,
+        l in 0usize..4,
+        r in 0usize..3,
+        s in 0usize..2,
+        noise in "[A-Z]{1,8}",
+    ) {
         prop_assert_eq!(of_word(&EXTRACTIONS, word_of(&EXTRACTIONS, EXTRACTIONS[e].1)), Some(EXTRACTIONS[e].1));
         prop_assert_eq!(of_word(&LEVELS, word_of(&LEVELS, LEVELS[l].1)), Some(LEVELS[l].1));
         prop_assert_eq!(of_word(&RETENTIONS, word_of(&RETENTIONS, RETENTIONS[r].1)), Some(RETENTIONS[r].1));
+        prop_assert_eq!(of_word(&SEALS, word_of(&SEALS, SEALS[s].1)), Some(SEALS[s].1));
         prop_assert_eq!(of_word::<Extraction>(&EXTRACTIONS, &noise), None);
         prop_assert_eq!(of_word::<Level>(&LEVELS, &noise), None);
+        prop_assert_eq!(of_word::<Seal>(&SEALS, &noise), None);
     }
+}
+
+/// `ListArgs` still decodes the 6-field postcard literal kept in `pack-context-board/presets/start.json`,
+/// and defaults `approved_only` and `include_above` to false in both postcard and JSON.
+#[test]
+fn list_args_decodes_older_six_field_postcard_and_empty_json() {
+    let six_fields: &[u8] = &[0, 1, 7, 99, 104, 97, 114, 116, 101, 114, 0, 1, 4, 0, 0];
+    let parsed: crate::forms::ListArgs =
+        postcard::from_bytes(six_fields).expect("older 6-field ListArgs");
+    assert_eq!(parsed.tag.as_deref(), Some("charter"));
+    assert_eq!(parsed.count, Some(4));
+    assert!(!parsed.approved_only && !parsed.include_above);
+
+    let from_json: crate::forms::ListArgs = serde_json::from_str("{}").expect("empty json");
+    assert_eq!(from_json, crate::forms::ListArgs::default());
+
+    let both = crate::forms::ListArgs {
+        approved_only: true,
+        include_above: true,
+        ..crate::forms::ListArgs::default()
+    };
+    let bytes = postcard::to_allocvec(&both).unwrap();
+    let roundtrip: crate::forms::ListArgs = postcard::from_bytes(&bytes).unwrap();
+    assert_eq!(roundtrip, both);
+}
+
+/// `notes.approve` names the note entity it acts on (readable via `notes.list`) so the Gate holds
+/// a call by a reader without `notes.approve` on the Check-in ladder; other verbs and bad bytes return `None`.
+#[test]
+fn approve_is_made_on_its_note_entity() {
+    use core_pack_api::CompiledBody;
+    let body = crate::body::NotesBody::new();
+    let note_id = Id::of(Purpose::new("test.notes.made_on"), &[b"conduct-1"]);
+    let bytes = postcard::to_allocvec(&NoteNamed { note: note_id }).unwrap();
+    let on = body
+        .made_on(&crate::verbs::APPROVE, &bytes)
+        .expect("notes.approve is made on its note");
+    assert_eq!(on.read, crate::verbs::LIST);
+    assert_eq!(on.rows, vec![crate::body::note::note_key(note_id)]);
+    let mut trailing = bytes.clone();
+    trailing.push(0);
+    assert_eq!(body.made_on(&crate::verbs::APPROVE, &trailing), None);
+    assert_eq!(body.made_on(&crate::verbs::APPROVE, &bytes[..4]), None);
+    assert_eq!(body.made_on(&crate::verbs::SEAL, &bytes), None);
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
