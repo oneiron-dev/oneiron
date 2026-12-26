@@ -738,6 +738,1534 @@ pub(super) fn changed(before: &dyn View, ops: &[Op]) -> Vec<Changed> {
     changed.into_values().collect()
 }
 
+// ============================================================================
+// Versioned v2 group-commit batch receipts, domain-separated Merkle inclusion
+// proofs, authorized place openings, strict wire dispatch, and P19 writer API
+// (Move-In Stack D · P18 / N4=B).
+// ============================================================================
+
+pub use core_gate_read::crypto_policy::{
+    BatchPolicyEpoch, BatchPolicyHistory, BatchSuiteOrigin, BatchSuiteOverrideVerdict,
+    BatchSuiteSelection, MixedReceiptVerdict, PendingProofReason, RECEIPT_WIRE_V1,
+    RECEIPT_WIRE_V2_BATCH, ReceiptWireVersion, UnreceiptedReason,
+};
+
+/// Wire version byte for v2 group-commit batch heads, leaves, signed batches, and inclusion proofs.
+pub const RECEIPT_BATCH_FORMAT_V2: u8 = RECEIPT_WIRE_V2_BATCH;
+
+/// Distinct signing purpose for v2 group-commit batch roots (separate from direct v1
+/// [`PURPOSE_RECEIPT_SIGNATURE`]).
+pub const PURPOSE_RECEIPT_BATCH_SIGNATURE: Purpose = Purpose::new("gate.receipt_batch_signature");
+
+/// Domain-separated fingerprint purpose for v2 batch Merkle leaves (and leaf sub-commitments).
+pub const PURPOSE_BATCH_MERKLE_LEAF: Purpose = Purpose::new("gate.receipt_batch_leaf");
+/// Domain-separated fingerprint purpose for v2 batch Merkle internal nodes.
+pub const PURPOSE_BATCH_MERKLE_NODE: Purpose = Purpose::new("gate.receipt_batch_node");
+/// Domain-separated fingerprint purpose for v2 batch signed roots.
+pub const PURPOSE_BATCH_MERKLE_ROOT: Purpose = Purpose::new("gate.receipt_batch_root");
+
+/// All purposes introduced for v2 group-commit batch receipts (for registration in `commit::purposes`).
+pub fn batch_purposes() -> [Purpose; 4] {
+    [
+        PURPOSE_RECEIPT_BATCH_SIGNATURE,
+        PURPOSE_BATCH_MERKLE_LEAF,
+        PURPOSE_BATCH_MERKLE_NODE,
+        PURPOSE_BATCH_MERKLE_ROOT,
+    ]
+}
+
+/// Versioned v2 group-commit batch head carrying vault, machine, term/cut, batch sequence, count,
+/// ordered logical write IDs, dual suite, policy revision, and domain-separated Merkle root.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptBatchHead {
+    /// Stored wire version; MUST equal [`RECEIPT_BATCH_FORMAT_V2`] (`2`).
+    pub version: u8,
+    /// Vault bound by this batch.
+    pub vault: core_vault::VaultId,
+    /// Machine that committed and signed this batch (`MachineId::of_key(&signer).0` for single-key).
+    pub machine: Id,
+    /// Writer term or cut boundary binding this batch to its tenure.
+    pub term_or_cut: u64,
+    /// Monotonic batch sequence number within `term_or_cut`.
+    pub batch_seq: u64,
+    /// Number of leaves in this batch (`>= 1`, MUST equal `logical_write_ids.len()`).
+    pub count: u32,
+    /// Logical write IDs in canonical leaf-index order (`0..count`).
+    pub logical_write_ids: Vec<Id>,
+    /// Dual signature suite declared for this batch root (`Ed25519SlhDsa` or `Ed25519MlDsa87`).
+    pub suite: core_secret::DualSuite,
+    /// Crypto policy revision (epoch, `>= 1`) under which `suite` was authorized.
+    pub policy_revision: u64,
+    /// Domain-separated Merkle root over the `count` canonical leaves in `0..count` order.
+    pub merkle_root: Id,
+}
+
+/// Versioned v2 leaf binding one indexed write in a batch to its canonical receipt head, immutable
+/// payload commitment, and salted per-place travelling-line commitments.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptBatchLeaf {
+    /// Stored wire version; MUST equal [`RECEIPT_BATCH_FORMAT_V2`] (`2`).
+    pub version: u8,
+    /// Zero-based leaf index in the batch (`0..head.count`).
+    pub leaf_index: u32,
+    /// Logical write ID at `head.logical_write_ids[leaf_index]`.
+    pub logical_write_id: Id,
+    /// Receipt id of the bound canonical receipt head.
+    pub receipt_id: ReceiptId,
+    /// Domain-separated digest of the canonical receipt head bytes ([`receipt_head_digest`]).
+    pub head_digest: Id,
+    /// Immutable commitment to the write's payload.
+    pub payload_commitment: Id,
+    /// Digest of `place_commitments` via existing [`commitments_digest`].
+    pub place_commitments_digest: Id,
+    /// Sorted unique salted commitments, one per place with travelling lines (identical scheme to
+    /// v1 `ReceiptSignature::place_commitments`; leaks no place ids or other places' keys).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub place_commitments: Vec<Id>,
+}
+
+/// One authorized place's opening carried inside a reader-projected inclusion proof.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthorizedPlaceOpening {
+    pub place: Place,
+    pub opening: PlaceOpening,
+}
+
+/// Versioned v2 signed group-commit batch head.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedReceiptBatch {
+    /// Stored wire version; MUST equal [`RECEIPT_BATCH_FORMAT_V2`] (`2`).
+    pub version: u8,
+    pub head: ReceiptBatchHead,
+    pub signer: PublicKey,
+    pub signature: Signature,
+}
+
+/// Versioned v2 inclusion proof for a single leaf, carrying leaf index, tree size, canonical
+/// sibling path, bound leaf record, and ONLY authorized place openings for its recipient.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptInclusionProof {
+    /// Stored wire version; MUST equal [`RECEIPT_BATCH_FORMAT_V2`] (`2`).
+    pub version: u8,
+    pub leaf_index: u32,
+    pub tree_size: u32,
+    /// Canonical bottom-up sibling hashes (exact length determined by `(leaf_index, tree_size)`).
+    pub sibling_path: Vec<Id>,
+    pub leaf: ReceiptBatchLeaf,
+    /// Strictly sorted by `Place`, containing ONLY openings authorized for this reader/replica.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub authorized_openings: Vec<AuthorizedPlaceOpening>,
+}
+
+/// Self-contained v2 stored batch proof pairing a [`SignedReceiptBatch`] with one
+/// [`ReceiptInclusionProof`] (for fixture encoding and mixed-version wire dispatch).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptBatchProofRecord {
+    /// Stored wire version; MUST equal [`RECEIPT_BATCH_FORMAT_V2`] (`2`).
+    pub version: u8,
+    pub batch: SignedReceiptBatch,
+    pub proof: ReceiptInclusionProof,
+}
+
+/// Version-dispatched stored receipt proof across mixed v1 and v2 receipt histories.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StoredReceiptProof {
+    /// Wire version 1 (`0x01`): legacy classical-only or direct v1 Ed25519 + ML-DSA-87 signature.
+    /// Encodes byte-for-byte identically to `core_rows::form::encode(&ReceiptSignature)`.
+    DirectV1(ReceiptSignature),
+    /// Wire version 2 (`0x02`): versioned group-commit batch signature + Merkle inclusion proof.
+    GroupBatchV2(ReceiptBatchProofRecord),
+}
+
+/// Failure encoding or decoding a versioned receipt proof codec.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BatchCodecError {
+    Empty,
+    UnknownWireVersion(u8),
+    Unreadable(String),
+    NotCanonical,
+    NoCanonicalBytes(String),
+    InvalidStructure(&'static str),
+}
+
+/// Failure constructing or signing a v2 group-commit batch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BatchBuildError {
+    EmptyBatch,
+    TooManyLeaves,
+    ReceiptMachineMismatch { leaf_index: u32 },
+    InvalidPolicyRevision,
+    SignUnavailable(core_secret::signing::DualSignUnavailable),
+}
+
+/// Specific reason a v2 batch inclusion proof failed verification (or could not yet be proved).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BatchVerifyError {
+    BadVersion,
+    BadHeadShape,
+    VaultMismatch,
+    TermMismatch,
+    TreeSizeMismatch,
+    IndexOutOfRange,
+    LeafIndexMismatch,
+    SiblingShapeMismatch,
+    LogicalWriteIdMismatch,
+    ReceiptIdMismatch,
+    ReceiptMachineMismatch,
+    HeadDigestMismatch,
+    PayloadCommitmentMismatch,
+    PlaceCommitmentsMalformed,
+    MerkleRootMismatch,
+    PolicyEpochNotAllowed,
+    MissingTrustedPin,
+    TermOutOfKeyWindow,
+    SignerMismatch,
+    MissingRequiredSuitePin(core_secret::DualSuite),
+    InvalidSignature,
+    DuplicateOrUnsortedOpenings,
+    UnauthorizedOpening(Place),
+    OpeningReceiptMismatch,
+    OpeningCommitmentMismatch(Place),
+    MissingOpeningForPlace(Place),
+}
+
+/// Input for one logical write when assembling a v2 group-commit batch (`P19`).
+#[derive(Clone, Debug)]
+pub struct BatchLeafInput<'a> {
+    pub logical_write_id: Id,
+    pub receipt: &'a Receipt,
+    pub payload_commitment: Id,
+    pub travelling_lines: &'a [(Place, ReceiptLine)],
+}
+
+/// Batch-level metadata stamped into [`ReceiptBatchHead`] when signing a group-commit batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchMetadata {
+    pub vault: core_vault::VaultId,
+    pub machine: Id,
+    pub term_or_cut: u64,
+    pub batch_seq: u64,
+    pub suite: core_secret::DualSuite,
+    pub policy_revision: u64,
+}
+
+/// Complete producer-side output of signing one v2 group-commit batch, from which reader-specific
+/// [`ReceiptInclusionProof`]s are projected with ONLY authorized place openings.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceiptBatchBundle {
+    pub signed_batch: SignedReceiptBatch,
+    pub leaves: Vec<ReceiptBatchLeaf>,
+    leaf_digests: Vec<Id>,
+    place_openings: Vec<Vec<AuthorizedPlaceOpening>>,
+}
+
+/// One trusted historical signer pin record with its valid term window (for replay across key
+/// rotation).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PinnedKeyRecord {
+    pub machine: Id,
+    pub keys: SignerKeys,
+    pub from_term: u64,
+    pub until_term: Option<u64>,
+}
+
+/// Lookup result in a [`TrustedPinDirectory`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PinLookup<'a> {
+    /// Trusted pin found and active for the batch's machine and term.
+    Matched(&'a SignerKeys),
+    /// Signer is known for this machine, but not active at the batch's `term_or_cut`.
+    OutOfTermWindow,
+    /// No trusted pin stands for this machine/signer.
+    NotPinned,
+}
+
+/// Directory of trusted historical signer pins supporting replay across key rotation and mixed
+/// v1/v2 receipt histories without ever trusting unpinned wire keys.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TrustedPinDirectory {
+    records: Vec<PinnedKeyRecord>,
+}
+
+impl TrustedPinDirectory {
+    /// Registers a trusted pin record for `machine` valid over `from_term..=until_term` (inclusive
+    /// when `Some`, unbounded above when `None`).
+    pub fn insert(&mut self, record: PinnedKeyRecord) {
+        self.records.push(record);
+    }
+
+    /// Convenience registration deriving `machine` from `MachineId::of_key(&keys.classical).0`.
+    pub fn insert_machine_key(
+        &mut self,
+        keys: SignerKeys,
+        from_term: u64,
+        until_term: Option<u64>,
+    ) {
+        let machine = core_machine::MachineId::of_key(&keys.classical).0;
+        self.insert(PinnedKeyRecord {
+            machine,
+            keys,
+            from_term,
+            until_term,
+        });
+    }
+
+    /// Resolves a trusted pin for `(machine, signer, term_or_cut)` during v2 batch verification.
+    pub fn lookup(&self, machine: &Id, signer: &PublicKey, term_or_cut: u64) -> PinLookup<'_> {
+        let mut saw_signer_for_machine = false;
+        for record in &self.records {
+            if record.machine == *machine && record.keys.classical == *signer {
+                saw_signer_for_machine = true;
+                let after_start = term_or_cut >= record.from_term;
+                let before_end = record.until_term.is_none_or(|until| term_or_cut <= until);
+                if after_start && before_end {
+                    return PinLookup::Matched(&record.keys);
+                }
+            }
+        }
+        if saw_signer_for_machine {
+            PinLookup::OutOfTermWindow
+        } else {
+            PinLookup::NotPinned
+        }
+    }
+
+    /// Resolves a trusted pin for a direct v1 receipt (which carries no `term_or_cut`).
+    pub fn lookup_v1(&self, machine: &Id, signer: &PublicKey) -> Option<&SignerKeys> {
+        self.records
+            .iter()
+            .find(|record| record.machine == *machine && record.keys.classical == *signer)
+            .map(|record| &record.keys)
+    }
+}
+
+/// Verification context handed to [`verify_batch_inclusion`] and mixed-history dispatchers.
+pub struct BatchVerifyContext<'a> {
+    /// When `Some`, requires `batch.head.vault == expected_vault`.
+    pub expected_vault: Option<core_vault::VaultId>,
+    /// When `Some`, requires `proof.leaf.payload_commitment == expected_payload_commitment`.
+    pub expected_payload_commitment: Option<Id>,
+    /// When `Some`, requires `batch.head.term_or_cut == expected_term_or_cut`.
+    pub expected_term_or_cut: Option<u64>,
+    /// Historical policy epochs authorizing `(policy_revision, suite)` pairs independently of
+    /// whatever suite is currently configured for new commits.
+    pub policy_history: &'a BatchPolicyHistory,
+    /// Travelling lines of this receipt held locally by the verifying reader/replica.
+    pub held_travelling_lines: &'a [(Place, ReceiptLine)],
+    /// Predicate deciding whether an opening for `place` is authorized for this reader/replica.
+    pub opening_authorized: &'a dyn Fn(&Place) -> bool,
+    /// Places that MUST be opened in the proof (e.g. to detect erased openings at expected places).
+    pub required_places: &'a [Place],
+    /// Separate place openings held for direct v1 receipts when dispatching stored proof bytes.
+    pub v1_place_openings: &'a [AuthorizedPlaceOpening],
+}
+
+fn allow_all_places(_: &Place) -> bool {
+    true
+}
+
+impl<'a> BatchVerifyContext<'a> {
+    /// Full-sight verification context (accepts any place opening) with no optional vault/payload/term filters.
+    pub fn full_sight(
+        policy_history: &'a BatchPolicyHistory,
+        held_travelling_lines: &'a [(Place, ReceiptLine)],
+    ) -> Self {
+        Self {
+            expected_vault: None,
+            expected_payload_commitment: None,
+            expected_term_or_cut: None,
+            policy_history,
+            held_travelling_lines,
+            opening_authorized: &allow_all_places,
+            required_places: &[],
+            v1_place_openings: &[],
+        }
+    }
+}
+
+/// Verified attribution emitted ONLY after every shape, index, Merkle digest, signer, trusted pin,
+/// dual signature, policy epoch, and authorized place opening check passes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerifiedBatchAttribution {
+    pub suite: core_secret::DualSuite,
+    pub policy_revision: u64,
+    pub term_or_cut: u64,
+    pub batch_seq: u64,
+    pub leaf_index: u32,
+    pub tree_size: u32,
+    pub logical_write_id: Id,
+    pub opened_places: Vec<Place>,
+    pub total_place_commitments: usize,
+    pub all_places_here: bool,
+}
+
+/// Stored or pending proof state for a receipt in a mixed-history stream.
+#[derive(Clone, Copy, Debug)]
+pub enum ReceiptProofState<'a> {
+    /// Intentionally unreceipted (arrival receipt, plain read, or explicit policy skip).
+    IntentionallyUnreceipted(UnreceiptedReason),
+    /// Pending / not yet proved (awaiting batch seal, missing head/proof/pin, etc.).
+    Pending(PendingProofReason),
+    /// Stored versioned proof bytes (wire v1 or self-contained wire v2).
+    StoredBytes(&'a [u8]),
+    /// Detached v2 batch head + inclusion proof (stored separately, as in `P19`).
+    DetachedV2 {
+        batch: Option<&'a SignedReceiptBatch>,
+        proof: Option<&'a ReceiptInclusionProof>,
+    },
+}
+
+/// Domain-separated digest of the canonical receipt head bytes ([`head_bytes`]).
+pub fn receipt_head_digest(receipt: &Receipt) -> Id {
+    Id::of(
+        PURPOSE_BATCH_MERKLE_LEAF,
+        &[
+            &[RECEIPT_BATCH_FORMAT_V2],
+            b"receipt-head",
+            &head_bytes(receipt),
+        ],
+    )
+}
+
+/// Domain-separated immutable commitment over a write's payload bytes.
+pub fn payload_commitment(payload: &[u8]) -> Id {
+    Id::of(
+        PURPOSE_BATCH_MERKLE_LEAF,
+        &[&[RECEIPT_BATCH_FORMAT_V2], b"immutable-payload", payload],
+    )
+}
+
+/// Whether `reader` is admitted to observe openings at `place` at moment `at`.
+pub fn reader_admits_place(reader: &Reader, place: &Place, at: core_rows::scope::Moment) -> bool {
+    reader
+        .value_over(&BTreeSet::from([place.world]))
+        .admits(place, at, 0)
+}
+
+fn encode_v2_raw<T: Serialize>(value: &T) -> Result<Vec<u8>, BatchCodecError> {
+    let record = core_base::fingerprint::canonical_bytes(value)
+        .map_err(|e| BatchCodecError::NoCanonicalBytes(e.to_string()))?;
+    let mut out = Vec::with_capacity(record.len() + 1);
+    out.push(RECEIPT_BATCH_FORMAT_V2);
+    out.extend_from_slice(&record);
+    Ok(out)
+}
+
+fn decode_v2_raw<T: Serialize + serde::de::DeserializeOwned>(
+    bytes: &[u8],
+) -> Result<T, BatchCodecError> {
+    let (&version, rest) = bytes.split_first().ok_or(BatchCodecError::Empty)?;
+    if version != RECEIPT_BATCH_FORMAT_V2 {
+        return Err(BatchCodecError::UnknownWireVersion(version));
+    }
+    core_base::fingerprint::read_canonical(rest).map_err(|err| match err {
+        core_base::fingerprint::CanonicalReadError::Unreadable(why) => {
+            BatchCodecError::Unreadable(why)
+        }
+        core_base::fingerprint::CanonicalReadError::NotCanonical => BatchCodecError::NotCanonical,
+    })
+}
+
+fn validate_batch_head(head: &ReceiptBatchHead) -> Result<(), BatchCodecError> {
+    if head.version != RECEIPT_BATCH_FORMAT_V2 {
+        return Err(BatchCodecError::InvalidStructure(
+            "batch head version must be 2",
+        ));
+    }
+    if head.count == 0 {
+        return Err(BatchCodecError::InvalidStructure(
+            "batch head count must be >= 1",
+        ));
+    }
+    if head.logical_write_ids.len() != head.count as usize {
+        return Err(BatchCodecError::InvalidStructure(
+            "batch head logical_write_ids length must equal count",
+        ));
+    }
+    if head.policy_revision == 0 {
+        return Err(BatchCodecError::InvalidStructure(
+            "batch head policy_revision must be >= 1",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_batch_leaf(leaf: &ReceiptBatchLeaf) -> Result<(), BatchCodecError> {
+    if leaf.version != RECEIPT_BATCH_FORMAT_V2 {
+        return Err(BatchCodecError::InvalidStructure(
+            "batch leaf version must be 2",
+        ));
+    }
+    if !leaf
+        .place_commitments
+        .windows(2)
+        .all(|pair| pair[0] < pair[1])
+    {
+        return Err(BatchCodecError::InvalidStructure(
+            "batch leaf place_commitments must be strictly sorted and unique",
+        ));
+    }
+    if leaf.place_commitments_digest != commitments_digest(&leaf.place_commitments) {
+        return Err(BatchCodecError::InvalidStructure(
+            "batch leaf place_commitments_digest must match commitments_digest",
+        ));
+    }
+    Ok(())
+}
+
+fn validate_inclusion_proof_shape(proof: &ReceiptInclusionProof) -> Result<(), BatchCodecError> {
+    if proof.version != RECEIPT_BATCH_FORMAT_V2 {
+        return Err(BatchCodecError::InvalidStructure(
+            "inclusion proof version must be 2",
+        ));
+    }
+    validate_batch_leaf(&proof.leaf)?;
+    if proof.tree_size == 0 || proof.leaf_index >= proof.tree_size {
+        return Err(BatchCodecError::InvalidStructure(
+            "inclusion proof index must lie within non-empty tree_size",
+        ));
+    }
+    if proof.leaf.leaf_index != proof.leaf_index {
+        return Err(BatchCodecError::InvalidStructure(
+            "inclusion proof leaf_index must match leaf.leaf_index",
+        ));
+    }
+    if expected_sibling_count(proof.leaf_index, proof.tree_size) != Some(proof.sibling_path.len()) {
+        return Err(BatchCodecError::InvalidStructure(
+            "inclusion proof sibling_path length does not match exact tree shape",
+        ));
+    }
+    if !proof
+        .authorized_openings
+        .windows(2)
+        .all(|pair| pair[0].place < pair[1].place)
+    {
+        return Err(BatchCodecError::InvalidStructure(
+            "inclusion proof authorized_openings must be strictly sorted by place",
+        ));
+    }
+    if proof
+        .authorized_openings
+        .iter()
+        .any(|o| o.opening.receipt != proof.leaf.receipt_id)
+    {
+        return Err(BatchCodecError::InvalidStructure(
+            "inclusion proof opening receipt must match leaf.receipt_id",
+        ));
+    }
+    Ok(())
+}
+
+/// Canonical versioned wire encoding of [`ReceiptBatchHead`] (leading wire byte `2`).
+pub fn encode_batch_head(head: &ReceiptBatchHead) -> Result<Vec<u8>, BatchCodecError> {
+    validate_batch_head(head)?;
+    encode_v2_raw(head)
+}
+
+/// Strict canonical wire decoder of [`ReceiptBatchHead`].
+pub fn decode_batch_head(bytes: &[u8]) -> Result<ReceiptBatchHead, BatchCodecError> {
+    let head: ReceiptBatchHead = decode_v2_raw(bytes)?;
+    validate_batch_head(&head)?;
+    Ok(head)
+}
+
+/// Canonical versioned wire encoding of [`ReceiptBatchLeaf`] (leading wire byte `2`).
+pub fn encode_batch_leaf(leaf: &ReceiptBatchLeaf) -> Result<Vec<u8>, BatchCodecError> {
+    validate_batch_leaf(leaf)?;
+    encode_v2_raw(leaf)
+}
+
+/// Strict canonical wire decoder of [`ReceiptBatchLeaf`].
+pub fn decode_batch_leaf(bytes: &[u8]) -> Result<ReceiptBatchLeaf, BatchCodecError> {
+    let leaf: ReceiptBatchLeaf = decode_v2_raw(bytes)?;
+    validate_batch_leaf(&leaf)?;
+    Ok(leaf)
+}
+
+/// Canonical versioned wire encoding of [`SignedReceiptBatch`] (leading wire byte `2`).
+pub fn encode_signed_batch(batch: &SignedReceiptBatch) -> Result<Vec<u8>, BatchCodecError> {
+    if batch.version != RECEIPT_BATCH_FORMAT_V2 {
+        return Err(BatchCodecError::InvalidStructure(
+            "signed batch version must be 2",
+        ));
+    }
+    validate_batch_head(&batch.head)?;
+    encode_v2_raw(batch)
+}
+
+/// Strict canonical wire decoder of [`SignedReceiptBatch`].
+pub fn decode_signed_batch(bytes: &[u8]) -> Result<SignedReceiptBatch, BatchCodecError> {
+    let batch: SignedReceiptBatch = decode_v2_raw(bytes)?;
+    if batch.version != RECEIPT_BATCH_FORMAT_V2 {
+        return Err(BatchCodecError::InvalidStructure(
+            "signed batch version must be 2",
+        ));
+    }
+    validate_batch_head(&batch.head)?;
+    Ok(batch)
+}
+
+/// Canonical versioned wire encoding of [`ReceiptInclusionProof`] (leading wire byte `2`).
+pub fn encode_inclusion_proof(proof: &ReceiptInclusionProof) -> Result<Vec<u8>, BatchCodecError> {
+    validate_inclusion_proof_shape(proof)?;
+    encode_v2_raw(proof)
+}
+
+/// Strict canonical wire decoder of [`ReceiptInclusionProof`].
+pub fn decode_inclusion_proof(bytes: &[u8]) -> Result<ReceiptInclusionProof, BatchCodecError> {
+    let proof: ReceiptInclusionProof = decode_v2_raw(bytes)?;
+    validate_inclusion_proof_shape(&proof)?;
+    Ok(proof)
+}
+
+/// Canonical versioned wire encoding of [`ReceiptBatchProofRecord`] (leading wire byte `2`).
+pub fn encode_batch_proof_record(
+    record: &ReceiptBatchProofRecord,
+) -> Result<Vec<u8>, BatchCodecError> {
+    if record.version != RECEIPT_BATCH_FORMAT_V2 || record.batch.version != RECEIPT_BATCH_FORMAT_V2
+    {
+        return Err(BatchCodecError::InvalidStructure(
+            "batch proof record version must be 2",
+        ));
+    }
+    validate_batch_head(&record.batch.head)?;
+    validate_inclusion_proof_shape(&record.proof)?;
+    encode_v2_raw(record)
+}
+
+/// Strict canonical wire decoder of [`ReceiptBatchProofRecord`].
+pub fn decode_batch_proof_record(bytes: &[u8]) -> Result<ReceiptBatchProofRecord, BatchCodecError> {
+    let record: ReceiptBatchProofRecord = decode_v2_raw(bytes)?;
+    if record.version != RECEIPT_BATCH_FORMAT_V2 || record.batch.version != RECEIPT_BATCH_FORMAT_V2
+    {
+        return Err(BatchCodecError::InvalidStructure(
+            "batch proof record version must be 2",
+        ));
+    }
+    validate_batch_head(&record.batch.head)?;
+    validate_inclusion_proof_shape(&record.proof)?;
+    Ok(record)
+}
+
+/// Reads the stored wire version byte from encoded receipt proof bytes without decoding the body.
+pub fn wire_version_of_stored_proof(bytes: &[u8]) -> Option<ReceiptWireVersion> {
+    bytes
+        .first()
+        .copied()
+        .and_then(ReceiptWireVersion::from_wire_byte)
+}
+
+/// Encodes a [`StoredReceiptProof`]: v1 is byte-for-byte identical to `core_rows::form::encode`
+/// (`0x01 || canonical_bytes`), while v2 begins with `0x02`.
+pub fn encode_stored_receipt_proof(proof: &StoredReceiptProof) -> Result<Vec<u8>, BatchCodecError> {
+    match proof {
+        StoredReceiptProof::DirectV1(signed) => {
+            core_rows::form::encode(signed).map_err(|err| match err {
+                core_rows::form::FormError::NoCanonicalBytes(why) => {
+                    BatchCodecError::NoCanonicalBytes(why)
+                }
+                other => BatchCodecError::Unreadable(other.to_string()),
+            })
+        }
+        StoredReceiptProof::GroupBatchV2(record) => encode_batch_proof_record(record),
+    }
+}
+
+/// Decodes a [`StoredReceiptProof`] dispatching strictly on byte 0 (`1 => DirectV1`, `2 => GroupBatchV2`).
+pub fn decode_stored_receipt_proof(bytes: &[u8]) -> Result<StoredReceiptProof, BatchCodecError> {
+    let &first = bytes.first().ok_or(BatchCodecError::Empty)?;
+    match ReceiptWireVersion::from_wire_byte(first) {
+        Some(ReceiptWireVersion::DirectV1) => core_rows::form::decode::<ReceiptSignature>(bytes)
+            .map(StoredReceiptProof::DirectV1)
+            .map_err(|err| match err {
+                core_rows::form::FormError::Empty => BatchCodecError::Empty,
+                core_rows::form::FormError::OtherVersion(v) => {
+                    BatchCodecError::UnknownWireVersion(v)
+                }
+                core_rows::form::FormError::NotCanonical => BatchCodecError::NotCanonical,
+                core_rows::form::FormError::Unreadable(why) => BatchCodecError::Unreadable(why),
+                core_rows::form::FormError::NoCanonicalBytes(why) => {
+                    BatchCodecError::NoCanonicalBytes(why)
+                }
+            }),
+        Some(ReceiptWireVersion::GroupBatchV2) => {
+            decode_batch_proof_record(bytes).map(StoredReceiptProof::GroupBatchV2)
+        }
+        None => Err(BatchCodecError::UnknownWireVersion(first)),
+    }
+}
+
+/// Domain-separated Merkle leaf digest over a canonical [`ReceiptBatchLeaf`].
+/// Commits to `leaf.leaf_index` and all canonical leaf fields under [`PURPOSE_BATCH_MERKLE_LEAF`],
+/// guaranteeing distinct leaf digests even for duplicate-content leaves at different indices.
+pub fn merkle_leaf_digest(leaf: &ReceiptBatchLeaf) -> Id {
+    let encoded = encode_v2_raw(leaf).expect("a batch leaf encodes: every field is plain data");
+    Id::of(
+        PURPOSE_BATCH_MERKLE_LEAF,
+        &[
+            &[RECEIPT_BATCH_FORMAT_V2],
+            b"merkle-leaf",
+            &leaf.leaf_index.to_le_bytes(),
+            &encoded,
+        ],
+    )
+}
+
+/// Domain-separated Merkle internal node digest combining ordered `(left, right)` children under
+/// [`PURPOSE_BATCH_MERKLE_NODE`]. Distinct from leaf and signed-root domains.
+pub fn merkle_node_digest(left: &Id, right: &Id) -> Id {
+    Id::of(
+        PURPOSE_BATCH_MERKLE_NODE,
+        &[
+            &[RECEIPT_BATCH_FORMAT_V2],
+            b"merkle-node",
+            &left.to_stored(),
+            &right.to_stored(),
+        ],
+    )
+}
+
+/// Domain-separated signed root digest over the canonical [`ReceiptBatchHead`] under
+/// [`PURPOSE_BATCH_MERKLE_ROOT`]. This digest is what [`PURPOSE_RECEIPT_BATCH_SIGNATURE`] signs.
+pub fn batch_root_digest(head: &ReceiptBatchHead) -> Id {
+    let encoded = encode_v2_raw(head).expect("a batch head encodes: every field is plain data");
+    Id::of(
+        PURPOSE_BATCH_MERKLE_ROOT,
+        &[&[RECEIPT_BATCH_FORMAT_V2], b"signed-root", &encoded],
+    )
+}
+
+/// Exact number of sibling hashes required for `(leaf_index, tree_size)` under deterministic
+/// odd-rightmost-node promotion (equivalent to RFC 6962 binary split without node duplication).
+/// Returns `None` if `tree_size == 0` or `leaf_index >= tree_size`.
+pub fn expected_sibling_count(leaf_index: u32, tree_size: u32) -> Option<usize> {
+    if tree_size == 0 || leaf_index >= tree_size {
+        return None;
+    }
+    let mut idx = u64::from(leaf_index);
+    let mut width = u64::from(tree_size);
+    let mut count = 0usize;
+    while width > 1 {
+        if (idx ^ 1) < width {
+            count += 1;
+        }
+        idx >>= 1;
+        width = width.div_ceil(2);
+    }
+    Some(count)
+}
+
+/// Computes the canonical Merkle root over `leaf_digests` (`len >= 1`) with deterministic
+/// odd-rightmost-node promotion (zero duplicated nodes).
+pub fn compute_merkle_root(leaf_digests: &[Id]) -> Option<Id> {
+    if leaf_digests.is_empty() {
+        return None;
+    }
+    let mut level = leaf_digests.to_vec();
+    while level.len() > 1 {
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        for pair in level.chunks(2) {
+            match pair {
+                [left, right] => next.push(merkle_node_digest(left, right)),
+                [odd_last] => next.push(*odd_last),
+                _ => unreachable!("chunks(2) yields 1 or 2 elements"),
+            }
+        }
+        level = next;
+    }
+    Some(level[0])
+}
+
+/// Builds the exact canonical sibling path for `leaf_index` over `leaf_digests` with deterministic
+/// odd-rightmost-node promotion (zero duplicated nodes).
+pub fn build_merkle_sibling_path(leaf_digests: &[Id], leaf_index: u32) -> Option<Vec<Id>> {
+    let idx_usize = leaf_index as usize;
+    if leaf_digests.is_empty() || idx_usize >= leaf_digests.len() {
+        return None;
+    }
+    let mut level = leaf_digests.to_vec();
+    let mut idx = idx_usize;
+    let mut siblings = Vec::new();
+    while level.len() > 1 {
+        let sibling_idx = idx ^ 1;
+        if sibling_idx < level.len() {
+            siblings.push(level[sibling_idx]);
+        }
+        let mut next = Vec::with_capacity(level.len().div_ceil(2));
+        for pair in level.chunks(2) {
+            match pair {
+                [left, right] => next.push(merkle_node_digest(left, right)),
+                [odd_last] => next.push(*odd_last),
+                _ => unreachable!("chunks(2) yields 1 or 2 elements"),
+            }
+        }
+        level = next;
+        idx >>= 1;
+    }
+    Some(siblings)
+}
+
+/// Verifies a Merkle inclusion proof against `expected_root`, enforcing exact tree shape, index
+/// bounds, exact sibling count, canonical left/right ordering, and deterministic odd-node promotion.
+pub fn verify_merkle_sibling_path(
+    leaf_digest: &Id,
+    leaf_index: u32,
+    tree_size: u32,
+    sibling_path: &[Id],
+    expected_root: &Id,
+) -> bool {
+    if expected_sibling_count(leaf_index, tree_size) != Some(sibling_path.len()) {
+        return false;
+    }
+    let mut idx = u64::from(leaf_index);
+    let mut width = u64::from(tree_size);
+    let mut current = *leaf_digest;
+    let mut siblings = sibling_path.iter();
+    while width > 1 {
+        if (idx ^ 1) < width {
+            let Some(sibling) = siblings.next() else {
+                return false;
+            };
+            current = if idx & 1 == 0 {
+                merkle_node_digest(&current, sibling)
+            } else {
+                merkle_node_digest(sibling, &current)
+            };
+        }
+        idx >>= 1;
+        width = width.div_ceil(2);
+    }
+    siblings.next().is_none() && current == *expected_root
+}
+
+impl ReceiptBatchBundle {
+    /// Number of leaves in this signed batch.
+    pub fn leaf_count(&self) -> u32 {
+        self.signed_batch.head.count
+    }
+
+    /// All openings for `leaf_index`, in canonical `Place` order (for full-sight producers/tests).
+    pub fn all_openings_for_leaf(&self, leaf_index: u32) -> Option<&[AuthorizedPlaceOpening]> {
+        self.place_openings
+            .get(leaf_index as usize)
+            .map(Vec::as_slice)
+    }
+
+    /// Emits an inclusion proof for `leaf_index` containing ONLY place openings where
+    /// `opening_allowed(&place)` returns `true`.
+    pub fn project_inclusion_proof(
+        &self,
+        leaf_index: u32,
+        opening_allowed: impl Fn(&Place) -> bool,
+    ) -> Option<ReceiptInclusionProof> {
+        self.project_inclusion_proof_excluding_erased(leaf_index, opening_allowed, |_| false)
+    }
+
+    /// Emits an inclusion proof for `leaf_index` containing ONLY place openings where
+    /// `opening_allowed(&place)` is `true` AND `opening_erased(&place)` is `false`.
+    pub fn project_inclusion_proof_excluding_erased(
+        &self,
+        leaf_index: u32,
+        opening_allowed: impl Fn(&Place) -> bool,
+        opening_erased: impl Fn(&Place) -> bool,
+    ) -> Option<ReceiptInclusionProof> {
+        let idx = leaf_index as usize;
+        let leaf = self.leaves.get(idx)?.clone();
+        let openings = self.place_openings.get(idx)?;
+        let sibling_path = build_merkle_sibling_path(&self.leaf_digests, leaf_index)?;
+        let authorized_openings: Vec<AuthorizedPlaceOpening> = openings
+            .iter()
+            .filter(|entry| opening_allowed(&entry.place) && !opening_erased(&entry.place))
+            .cloned()
+            .collect();
+        Some(ReceiptInclusionProof {
+            version: RECEIPT_BATCH_FORMAT_V2,
+            leaf_index,
+            tree_size: self.signed_batch.head.count,
+            sibling_path,
+            leaf,
+            authorized_openings,
+        })
+    }
+
+    /// Emits an inclusion proof for `leaf_index` projected to `reader`'s sight at moment `at`.
+    pub fn project_inclusion_proof_for_reader(
+        &self,
+        leaf_index: u32,
+        reader: &Reader,
+        at: core_rows::scope::Moment,
+    ) -> Option<ReceiptInclusionProof> {
+        self.project_inclusion_proof(leaf_index, |place| reader_admits_place(reader, place, at))
+    }
+
+    /// Emits an inclusion proof for `leaf_index` carrying every place opening (for full-sight
+    /// producers or negative tests verifying unauthorized-opening rejection).
+    pub fn full_inclusion_proof(&self, leaf_index: u32) -> Option<ReceiptInclusionProof> {
+        self.project_inclusion_proof(leaf_index, |_| true)
+    }
+
+    /// Projects a self-contained [`ReceiptBatchProofRecord`] for `leaf_index` with ONLY authorized
+    /// place openings.
+    pub fn project_proof_record(
+        &self,
+        leaf_index: u32,
+        opening_allowed: impl Fn(&Place) -> bool,
+    ) -> Option<ReceiptBatchProofRecord> {
+        let proof = self.project_inclusion_proof(leaf_index, opening_allowed)?;
+        Some(ReceiptBatchProofRecord {
+            version: RECEIPT_BATCH_FORMAT_V2,
+            batch: self.signed_batch.clone(),
+            proof,
+        })
+    }
+}
+
+/// Builds and signs a v2 group-commit batch over `inputs`, computing canonical leaves, salted
+/// per-place travelling-line commitments, domain-separated Merkle root, and ONE cached dual
+/// signature over the signed root under [`PURPOSE_RECEIPT_BATCH_SIGNATURE`].
+///
+/// Requires `pinned` to hold a valid trusted pin matching `key` for `meta.suite` and refuses
+/// silently substituting any other suite or format.
+pub fn build_and_sign_receipt_batch(
+    meta: BatchMetadata,
+    inputs: &[BatchLeafInput<'_>],
+    keystore: &Keystore,
+    key: &KeyHandle,
+    pinned: Option<&SignerKeys>,
+) -> Result<ReceiptBatchBundle, BatchBuildError> {
+    build_and_sign_receipt_batch_inner(
+        meta,
+        inputs,
+        keystore,
+        key,
+        pinned,
+        |_, _| crate::open::fresh_bytes(b"gate.receipt_place_opening"),
+        None,
+    )
+}
+
+/// Deterministic / custom-RNG variant of [`build_and_sign_receipt_batch`] for `P19` and golden
+/// fixtures: place salts come from `salt_for_place(leaf_index, place)` and dual-signature hedge
+/// randomness comes from `draw`.
+pub fn build_and_sign_receipt_batch_from(
+    meta: BatchMetadata,
+    inputs: &[BatchLeafInput<'_>],
+    keystore: &Keystore,
+    key: &KeyHandle,
+    pinned: Option<&SignerKeys>,
+    salt_for_place: impl FnMut(u32, &Place) -> [u8; 32],
+    draw: &mut core_secret::Draw<'_>,
+) -> Result<ReceiptBatchBundle, BatchBuildError> {
+    build_and_sign_receipt_batch_inner(
+        meta,
+        inputs,
+        keystore,
+        key,
+        pinned,
+        salt_for_place,
+        Some(draw),
+    )
+}
+
+fn build_and_sign_receipt_batch_inner(
+    meta: BatchMetadata,
+    inputs: &[BatchLeafInput<'_>],
+    keystore: &Keystore,
+    key: &KeyHandle,
+    pinned: Option<&SignerKeys>,
+    mut salt_for_place: impl FnMut(u32, &Place) -> [u8; 32],
+    draw: Option<&mut core_secret::Draw<'_>>,
+) -> Result<ReceiptBatchBundle, BatchBuildError> {
+    if inputs.is_empty() {
+        return Err(BatchBuildError::EmptyBatch);
+    }
+    if meta.policy_revision == 0 {
+        return Err(BatchBuildError::InvalidPolicyRevision);
+    }
+    let count = u32::try_from(inputs.len()).map_err(|_| BatchBuildError::TooManyLeaves)?;
+    let signer = keystore
+        .public(key)
+        .ok_or(BatchBuildError::SignUnavailable(
+            core_secret::signing::DualSignUnavailable::KeyNotKept,
+        ))?;
+    if core_machine::MachineId::of_key(&signer).0 != meta.machine {
+        return Err(BatchBuildError::SignUnavailable(
+            core_secret::signing::DualSignUnavailable::SignerMismatch,
+        ));
+    }
+
+    let mut logical_write_ids = Vec::with_capacity(inputs.len());
+    let mut leaves = Vec::with_capacity(inputs.len());
+    let mut leaf_digests = Vec::with_capacity(inputs.len());
+    let mut place_openings = Vec::with_capacity(inputs.len());
+
+    for (index, input) in inputs.iter().enumerate() {
+        let leaf_index = index as u32;
+        if input.receipt.machine != meta.machine {
+            return Err(BatchBuildError::ReceiptMachineMismatch { leaf_index });
+        }
+        // Build salted commitments per place using the exact v1 `place_commitment` rule.
+        let mut by_commitment: BTreeMap<Id, AuthorizedPlaceOpening> = BTreeMap::new();
+        for (place, lines) in lines_by_place(input.travelling_lines) {
+            let opening = PlaceOpening {
+                receipt: input.receipt.id,
+                salt: salt_for_place(leaf_index, &place),
+            };
+            let commitment = place_commitment(&opening.salt, &input.receipt.id, &place, lines);
+            by_commitment.insert(commitment, AuthorizedPlaceOpening { place, opening });
+        }
+        let place_commitments: Vec<Id> = by_commitment.keys().copied().collect();
+        let place_commitments_digest = commitments_digest(&place_commitments);
+        let mut openings_sorted: Vec<AuthorizedPlaceOpening> =
+            by_commitment.into_values().collect();
+        openings_sorted.sort_by_key(|entry| entry.place);
+
+        let leaf = ReceiptBatchLeaf {
+            version: RECEIPT_BATCH_FORMAT_V2,
+            leaf_index,
+            logical_write_id: input.logical_write_id,
+            receipt_id: input.receipt.id,
+            head_digest: receipt_head_digest(input.receipt),
+            payload_commitment: input.payload_commitment,
+            place_commitments_digest,
+            place_commitments,
+        };
+        let digest = merkle_leaf_digest(&leaf);
+        logical_write_ids.push(input.logical_write_id);
+        leaves.push(leaf);
+        leaf_digests.push(digest);
+        place_openings.push(openings_sorted);
+    }
+
+    let merkle_root =
+        compute_merkle_root(&leaf_digests).expect("inputs was verified non-empty above");
+    let head = ReceiptBatchHead {
+        version: RECEIPT_BATCH_FORMAT_V2,
+        vault: meta.vault,
+        machine: meta.machine,
+        term_or_cut: meta.term_or_cut,
+        batch_seq: meta.batch_seq,
+        count,
+        logical_write_ids,
+        suite: meta.suite,
+        policy_revision: meta.policy_revision,
+        merkle_root,
+    };
+    let root_bytes = batch_root_digest(&head).to_stored();
+    let signature = match draw {
+        Some(draw) => keystore.sign_batch_root_from(
+            key,
+            meta.suite,
+            pinned,
+            PURPOSE_RECEIPT_BATCH_SIGNATURE,
+            &root_bytes,
+            draw,
+        ),
+        None => keystore.sign_batch_root(
+            key,
+            meta.suite,
+            pinned,
+            PURPOSE_RECEIPT_BATCH_SIGNATURE,
+            &root_bytes,
+        ),
+    }
+    .map_err(BatchBuildError::SignUnavailable)?;
+
+    let signed_batch = SignedReceiptBatch {
+        version: RECEIPT_BATCH_FORMAT_V2,
+        head,
+        signer,
+        signature,
+    };
+    Ok(ReceiptBatchBundle {
+        signed_batch,
+        leaves,
+        leaf_digests,
+        place_openings,
+    })
+}
+
+/// Verifies a v2 group-commit batch inclusion proof for `receipt` against a single trusted
+/// `SignerKeys` pin record. Enforces exact shape, index, leaf binding, Merkle digest, signer,
+/// trusted pin, dual signature (BOTH parts), policy epoch, and authorized place openings before
+/// attributing the write.
+pub fn verify_batch_inclusion(
+    receipt: &Receipt,
+    batch: &SignedReceiptBatch,
+    proof: &ReceiptInclusionProof,
+    pinned: Option<&SignerKeys>,
+    ctx: &BatchVerifyContext<'_>,
+) -> Result<VerifiedBatchAttribution, BatchVerifyError> {
+    verify_batch_inclusion_core(
+        receipt,
+        batch,
+        proof,
+        |machine, signer, _term| match pinned {
+            None => PinLookup::NotPinned,
+            Some(keys) => {
+                if core_machine::MachineId::of_key(&keys.classical).0 == *machine
+                    && keys.classical == *signer
+                {
+                    PinLookup::Matched(keys)
+                } else {
+                    // Explicit non-matching pin presented for this signer/machine.
+                    PinLookup::NotPinned
+                }
+            }
+        },
+        pinned.is_some(),
+        ctx,
+    )
+}
+
+/// Like [`verify_batch_inclusion`], deterministically scoping any ML-DSA-87 verification through
+/// `provider` without reading or mutating process-global provider state.
+pub fn verify_batch_inclusion_with_provider(
+    provider: core_secret::signing::MlDsa87ProviderId,
+    receipt: &Receipt,
+    batch: &SignedReceiptBatch,
+    proof: &ReceiptInclusionProof,
+    pinned: Option<&SignerKeys>,
+    ctx: &BatchVerifyContext<'_>,
+) -> Result<VerifiedBatchAttribution, BatchVerifyError> {
+    core_secret::signing::with_mldsa87_provider(provider, || {
+        verify_batch_inclusion(receipt, batch, proof, pinned, ctx)
+    })
+}
+
+/// Verifies a v2 group-commit batch inclusion proof against a [`TrustedPinDirectory`] supporting
+/// historical replay across key rotation and strict term-window enforcement.
+pub fn verify_batch_inclusion_with_directory(
+    receipt: &Receipt,
+    batch: &SignedReceiptBatch,
+    proof: &ReceiptInclusionProof,
+    pins: &TrustedPinDirectory,
+    ctx: &BatchVerifyContext<'_>,
+) -> Result<VerifiedBatchAttribution, BatchVerifyError> {
+    verify_batch_inclusion_core(
+        receipt,
+        batch,
+        proof,
+        |machine, signer, term| pins.lookup(machine, signer, term),
+        false,
+        ctx,
+    )
+}
+
+/// Convenience wrapper verifying a reader-projected v2 inclusion proof directly against a Gate
+/// [`Reader`] at moment `at`.
+pub fn verify_batch_inclusion_for_reader(
+    receipt: &Receipt,
+    batch: &SignedReceiptBatch,
+    proof: &ReceiptInclusionProof,
+    pinned: Option<&SignerKeys>,
+    policy_history: &BatchPolicyHistory,
+    reader: &Reader,
+    at: core_rows::scope::Moment,
+    held_travelling_lines: &[(Place, ReceiptLine)],
+) -> Result<VerifiedBatchAttribution, BatchVerifyError> {
+    let authorized = |place: &Place| reader_admits_place(reader, place, at);
+    let ctx = BatchVerifyContext {
+        expected_vault: None,
+        expected_payload_commitment: None,
+        expected_term_or_cut: None,
+        policy_history,
+        held_travelling_lines,
+        opening_authorized: &authorized,
+        required_places: &[],
+        v1_place_openings: &[],
+    };
+    verify_batch_inclusion(receipt, batch, proof, pinned, &ctx)
+}
+
+fn verify_batch_inclusion_core<'a>(
+    receipt: &Receipt,
+    batch: &SignedReceiptBatch,
+    proof: &ReceiptInclusionProof,
+    lookup_pin: impl FnOnce(&Id, &PublicKey, u64) -> PinLookup<'a>,
+    single_pin_provided: bool,
+    ctx: &BatchVerifyContext<'_>,
+) -> Result<VerifiedBatchAttribution, BatchVerifyError> {
+    // 1. Strict version checks.
+    if batch.version != RECEIPT_BATCH_FORMAT_V2
+        || batch.head.version != RECEIPT_BATCH_FORMAT_V2
+        || proof.version != RECEIPT_BATCH_FORMAT_V2
+        || proof.leaf.version != RECEIPT_BATCH_FORMAT_V2
+    {
+        return Err(BatchVerifyError::BadVersion);
+    }
+
+    // 2. Head structural shape checks.
+    let head = &batch.head;
+    if head.count == 0
+        || head.logical_write_ids.len() != head.count as usize
+        || head.policy_revision == 0
+    {
+        return Err(BatchVerifyError::BadHeadShape);
+    }
+
+    // 3. Vault and term/cut expectation checks.
+    if ctx.expected_vault.is_some_and(|v| v != head.vault) {
+        return Err(BatchVerifyError::VaultMismatch);
+    }
+    if ctx
+        .expected_term_or_cut
+        .is_some_and(|t| t != head.term_or_cut)
+    {
+        return Err(BatchVerifyError::TermMismatch);
+    }
+
+    // 4. Tree size, index, and exact sibling-path shape checks.
+    if proof.tree_size != head.count {
+        return Err(BatchVerifyError::TreeSizeMismatch);
+    }
+    if proof.leaf_index >= proof.tree_size {
+        return Err(BatchVerifyError::IndexOutOfRange);
+    }
+    if proof.leaf.leaf_index != proof.leaf_index {
+        return Err(BatchVerifyError::LeafIndexMismatch);
+    }
+    if expected_sibling_count(proof.leaf_index, proof.tree_size) != Some(proof.sibling_path.len()) {
+        return Err(BatchVerifyError::SiblingShapeMismatch);
+    }
+
+    // 5. Leaf binding checks: logical write ID order, receipt id, machine, head digest, payload
+    //    commitment, and canonical salted place commitments.
+    let expected_write_id = head.logical_write_ids[proof.leaf_index as usize];
+    if proof.leaf.logical_write_id != expected_write_id {
+        return Err(BatchVerifyError::LogicalWriteIdMismatch);
+    }
+    if proof.leaf.receipt_id != receipt.id {
+        return Err(BatchVerifyError::ReceiptIdMismatch);
+    }
+    if receipt.machine != head.machine {
+        return Err(BatchVerifyError::ReceiptMachineMismatch);
+    }
+    if proof.leaf.head_digest != receipt_head_digest(receipt) {
+        return Err(BatchVerifyError::HeadDigestMismatch);
+    }
+    if ctx
+        .expected_payload_commitment
+        .is_some_and(|expected| expected != proof.leaf.payload_commitment)
+    {
+        return Err(BatchVerifyError::PayloadCommitmentMismatch);
+    }
+    if !proof
+        .leaf
+        .place_commitments
+        .windows(2)
+        .all(|pair| pair[0] < pair[1])
+        || proof.leaf.place_commitments_digest != commitments_digest(&proof.leaf.place_commitments)
+    {
+        return Err(BatchVerifyError::PlaceCommitmentsMalformed);
+    }
+
+    // 6. Domain-separated Merkle inclusion proof check.
+    let leaf_digest = merkle_leaf_digest(&proof.leaf);
+    if !verify_merkle_sibling_path(
+        &leaf_digest,
+        proof.leaf_index,
+        proof.tree_size,
+        &proof.sibling_path,
+        &head.merkle_root,
+    ) {
+        return Err(BatchVerifyError::MerkleRootMismatch);
+    }
+
+    // 7. Policy epoch check (against historical policy epoch, NOT currently configured suite).
+    if !ctx.policy_history.allows(head.policy_revision, head.suite) {
+        return Err(BatchVerifyError::PolicyEpochNotAllowed);
+    }
+
+    // 8. Trusted signer pin resolution (never trusts an unpinned key from the wire).
+    let pinned = match lookup_pin(&head.machine, &batch.signer, head.term_or_cut) {
+        PinLookup::Matched(keys) => keys,
+        PinLookup::OutOfTermWindow => return Err(BatchVerifyError::TermOutOfKeyWindow),
+        PinLookup::NotPinned if single_pin_provided => {
+            return Err(BatchVerifyError::SignerMismatch);
+        }
+        PinLookup::NotPinned => return Err(BatchVerifyError::MissingTrustedPin),
+    };
+    if pinned.classical != batch.signer
+        || core_machine::MachineId::of_key(&pinned.classical).0 != head.machine
+    {
+        return Err(BatchVerifyError::SignerMismatch);
+    }
+
+    // 9. Dual signature verification requiring valid evidence for BOTH parts under the distinct
+    //    batch signing purpose over the domain-separated signed root digest.
+    let root_bytes = batch_root_digest(head).to_stored();
+    match core_secret::signing::verify_dual_evidence(
+        pinned,
+        head.suite,
+        PURPOSE_RECEIPT_BATCH_SIGNATURE,
+        &root_bytes,
+        &batch.signature,
+    ) {
+        core_secret::signing::DualEvidenceVerdict::Verified(verified_suite)
+            if verified_suite == head.suite => {}
+        core_secret::signing::DualEvidenceVerdict::MissingPin(suite) => {
+            return Err(BatchVerifyError::MissingRequiredSuitePin(suite));
+        }
+        _ => return Err(BatchVerifyError::InvalidSignature),
+    }
+
+    // 10. Authorized place openings and locally-held travelling lines verification.
+    if !proof
+        .authorized_openings
+        .windows(2)
+        .all(|pair| pair[0].place < pair[1].place)
+    {
+        return Err(BatchVerifyError::DuplicateOrUnsortedOpenings);
+    }
+    let held_by_place = lines_by_place(ctx.held_travelling_lines);
+    let mut opened_commitments = BTreeSet::new();
+    let mut opened_places = Vec::with_capacity(proof.authorized_openings.len());
+    let mut opened_places_set = BTreeSet::new();
+    for entry in &proof.authorized_openings {
+        if !(ctx.opening_authorized)(&entry.place) {
+            return Err(BatchVerifyError::UnauthorizedOpening(entry.place));
+        }
+        if entry.opening.receipt != receipt.id {
+            return Err(BatchVerifyError::OpeningReceiptMismatch);
+        }
+        let commitment = place_commitment(
+            &entry.opening.salt,
+            &receipt.id,
+            &entry.place,
+            held_by_place
+                .get(&entry.place)
+                .into_iter()
+                .flatten()
+                .copied(),
+        );
+        if proof
+            .leaf
+            .place_commitments
+            .binary_search(&commitment)
+            .is_err()
+            || !opened_commitments.insert(commitment)
+        {
+            return Err(BatchVerifyError::OpeningCommitmentMismatch(entry.place));
+        }
+        opened_places.push(entry.place);
+        opened_places_set.insert(entry.place);
+    }
+    for place in held_by_place.keys() {
+        if !opened_places_set.contains(place) {
+            return Err(BatchVerifyError::MissingOpeningForPlace(*place));
+        }
+    }
+    for place in ctx.required_places {
+        if !opened_places_set.contains(place) {
+            return Err(BatchVerifyError::MissingOpeningForPlace(*place));
+        }
+    }
+
+    let total_place_commitments = proof.leaf.place_commitments.len();
+    let all_places_here = opened_commitments.len() == total_place_commitments;
+    Ok(VerifiedBatchAttribution {
+        suite: head.suite,
+        policy_revision: head.policy_revision,
+        term_or_cut: head.term_or_cut,
+        batch_seq: head.batch_seq,
+        leaf_index: proof.leaf_index,
+        tree_size: proof.tree_size,
+        logical_write_id: proof.leaf.logical_write_id,
+        opened_places,
+        total_place_commitments,
+        all_places_here,
+    })
+}
+
+/// Converts a detailed v2 verification result into a truthful [`MixedReceiptVerdict`].
+pub fn batch_result_to_mixed_verdict(
+    result: &Result<VerifiedBatchAttribution, BatchVerifyError>,
+) -> MixedReceiptVerdict {
+    match result {
+        Ok(attr) => MixedReceiptVerdict::BatchV2Dual {
+            suite: attr.suite,
+            policy_revision: attr.policy_revision,
+            all_places_here: attr.all_places_here,
+        },
+        Err(BatchVerifyError::MissingTrustedPin) => {
+            MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingTrustedPin)
+        }
+        Err(BatchVerifyError::MissingRequiredSuitePin(suite)) => {
+            MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingRequiredSuitePin(
+                *suite,
+            ))
+        }
+        Err(_) => MixedReceiptVerdict::Refused,
+    }
+}
+
+/// Verifies v1 travelling lines against explicitly supplied place openings (detached from a `View`),
+/// mirroring [`lines_held`] and enforcing `opening_authorized`.
+fn verify_v1_openings(
+    receipt_id: &ReceiptId,
+    signed: &ReceiptSignature,
+    ctx: &BatchVerifyContext<'_>,
+) -> Option<bool> {
+    if signed.lines.is_none() {
+        return Some(true);
+    }
+    if signed.lines != Some(commitments_digest(&signed.place_commitments)) {
+        return None;
+    }
+    let held_by_place = lines_by_place(ctx.held_travelling_lines);
+    let mut openings_by_place: BTreeMap<Place, Vec<&PlaceOpening>> = BTreeMap::new();
+    for entry in ctx.v1_place_openings {
+        if !(ctx.opening_authorized)(&entry.place) || entry.opening.receipt != *receipt_id {
+            return None;
+        }
+        openings_by_place
+            .entry(entry.place)
+            .or_default()
+            .push(&entry.opening);
+    }
+    if held_by_place
+        .keys()
+        .any(|p| !openings_by_place.contains_key(p))
+    {
+        return None;
+    }
+    let mut opened = BTreeSet::new();
+    for (place, at) in &openings_by_place {
+        let [opening] = at.as_slice() else {
+            return None;
+        };
+        let commitment = place_commitment(
+            &opening.salt,
+            receipt_id,
+            place,
+            held_by_place.get(place).into_iter().flatten().copied(),
+        );
+        if !signed.place_commitments.contains(&commitment) || !opened.insert(commitment) {
+            return None;
+        }
+    }
+    if ctx
+        .required_places
+        .iter()
+        .any(|p| !openings_by_place.contains_key(p))
+    {
+        return None;
+    }
+    Some(opened.len() == signed.place_commitments.len())
+}
+
+/// Verifies stored receipt proof bytes dispatching STRICTLY by stored wire version byte (`1` =>
+/// direct v1 / legacy classical, `2` => v2 group-commit batch; all other bytes refused). Never
+/// reads whatever batch suite is currently configured for new commits.
+pub fn verify_stored_receipt_proof_bytes(
+    receipt: &Receipt,
+    stored_proof_bytes: &[u8],
+    pins: &TrustedPinDirectory,
+    ctx: &BatchVerifyContext<'_>,
+) -> MixedReceiptVerdict {
+    let Ok(decoded) = decode_stored_receipt_proof(stored_proof_bytes) else {
+        return MixedReceiptVerdict::Refused;
+    };
+    match decoded {
+        StoredReceiptProof::DirectV1(signed) => {
+            if signed.receipt != receipt.id {
+                return MixedReceiptVerdict::Refused;
+            }
+            let Some(pinned) = pins.lookup_v1(&receipt.machine, &signed.signer) else {
+                return MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingTrustedPin);
+            };
+            match verify_receipt(receipt, &signed, pinned) {
+                SignatureVerdict::LegacyClassicalOnly => {
+                    if verify_v1_openings(&receipt.id, &signed, ctx).is_some() {
+                        MixedReceiptVerdict::LegacyClassicalOnly
+                    } else {
+                        MixedReceiptVerdict::Refused
+                    }
+                }
+                SignatureVerdict::Dual(suite) => {
+                    match verify_v1_openings(&receipt.id, &signed, ctx) {
+                        Some(all_places_here) => MixedReceiptVerdict::DirectV1Dual {
+                            suite,
+                            all_places_here,
+                        },
+                        None => MixedReceiptVerdict::Refused,
+                    }
+                }
+                SignatureVerdict::Refused => {
+                    // Preserve explicit MissingRequiredSuitePin ONLY if the v1 signature actually
+                    // names Ed25519 + ML-DSA-87 (never for SLH-as-direct-v1, which is always Refused).
+                    let names_lattice =
+                        signed.parts_named() == [SignaturePart::Classical, SignaturePart::Lattice];
+                    if names_lattice
+                        && !pinned.has_pin_for(core_secret::DualSuite::Ed25519MlDsa87)
+                        && core_secret::classical_part_verifies(
+                            &pinned.classical,
+                            PURPOSE_RECEIPT_SIGNATURE,
+                            &signed_bytes(receipt, signed.lines),
+                            &signed.signature,
+                        )
+                    {
+                        MixedReceiptVerdict::PendingUnproved(
+                            PendingProofReason::MissingRequiredSuitePin(
+                                core_secret::DualSuite::Ed25519MlDsa87,
+                            ),
+                        )
+                    } else {
+                        MixedReceiptVerdict::Refused
+                    }
+                }
+            }
+        }
+        StoredReceiptProof::GroupBatchV2(record) => {
+            let res = verify_batch_inclusion_with_directory(
+                receipt,
+                &record.batch,
+                &record.proof,
+                pins,
+                ctx,
+            );
+            batch_result_to_mixed_verdict(&res)
+        }
+    }
+}
+
+/// Truthfully judges one entry in a mixed receipt history (stored v1/v2 proof bytes, detached v2
+/// batch head + inclusion proof, pending/unproved state, or intentionally unreceipted write).
+/// Never fabricates a verified flag.
+pub fn judge_receipt_history_entry(
+    receipt: &Receipt,
+    state: ReceiptProofState<'_>,
+    pins: &TrustedPinDirectory,
+    ctx: &BatchVerifyContext<'_>,
+) -> MixedReceiptVerdict {
+    match state {
+        ReceiptProofState::IntentionallyUnreceipted(reason) => {
+            MixedReceiptVerdict::IntentionallyUnreceipted(reason)
+        }
+        ReceiptProofState::Pending(reason) => {
+            if receipt.end == ReceiptEnd::Received {
+                MixedReceiptVerdict::IntentionallyUnreceipted(UnreceiptedReason::ArrivalStaysLocal)
+            } else {
+                MixedReceiptVerdict::PendingUnproved(reason)
+            }
+        }
+        ReceiptProofState::StoredBytes(bytes) => {
+            verify_stored_receipt_proof_bytes(receipt, bytes, pins, ctx)
+        }
+        ReceiptProofState::DetachedV2 { batch, proof } => match (batch, proof) {
+            (None, _) => MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingBatchHead),
+            (Some(_), None) => {
+                MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingInclusionProof)
+            }
+            (Some(batch), Some(proof)) => {
+                let res = verify_batch_inclusion_with_directory(receipt, batch, proof, pins, ctx);
+                batch_result_to_mixed_verdict(&res)
+            }
+        },
+    }
+}
+
 #[cfg(test)]
 #[path = "receipt_signature_tests.rs"]
 mod signature_tests;

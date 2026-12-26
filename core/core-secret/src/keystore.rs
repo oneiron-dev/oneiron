@@ -777,6 +777,122 @@ impl Keystore {
         }
     }
 
+    /// Signs `message` for `purpose` in format 2 under an explicit [`crate::DualSuite`], reusing
+    /// this key's cached expanded post-quantum signing key. Returns an explicit
+    /// [`crate::signing::DualSignUnavailable`] on missing key or failed randomness draw, and never
+    /// silently substitutes format 1 or another dual suite.
+    pub fn sign_dual_suite(
+        &self,
+        handle: &KeyHandle,
+        suite: crate::DualSuite,
+        purpose: Purpose,
+        message: &[u8],
+    ) -> Result<Signature, crate::signing::DualSignUnavailable> {
+        let mut draw = |bytes: &mut [u8]| {
+            crate::envelope::fill_random(bytes);
+            Ok(())
+        };
+        self.sign_dual_suite_from(handle, suite, purpose, message, &mut draw)
+    }
+
+    /// [`Self::sign_dual_suite`] using the host randomness draw `draw` for hedged post-quantum
+    /// signing. A failing draw returns `Err(DualSignUnavailable::DrawFailed)` without panicking or
+    /// substituting another format or suite.
+    pub fn sign_dual_suite_from(
+        &self,
+        handle: &KeyHandle,
+        suite: crate::DualSuite,
+        purpose: Purpose,
+        message: &[u8],
+        draw: &mut crate::Draw<'_>,
+    ) -> Result<Signature, crate::signing::DualSignUnavailable> {
+        let entry = self
+            .keys
+            .get(handle)
+            .ok_or(crate::signing::DualSignUnavailable::KeyNotKept)?;
+        let mut rng = crate::envelope::DrawRng(draw);
+        crate::signing::sign_dual_cached(
+            &entry.seed.0,
+            &entry.expanded,
+            suite,
+            purpose,
+            message,
+            self.mldsa87_provider,
+            &mut rng,
+        )
+        .ok_or(crate::signing::DualSignUnavailable::DrawFailed)
+    }
+
+    /// Signs a group-commit batch root under `suite`, requiring trusted `pinned` keys that carry
+    /// a valid post-quantum pin matching this kept key for `suite`. Missing key, missing/invalid
+    /// pin, mismatched signer/pin, or failed randomness draw yields an explicit
+    /// [`crate::signing::DualSignUnavailable`] — never silent substitution.
+    pub fn sign_batch_root(
+        &self,
+        handle: &KeyHandle,
+        suite: crate::DualSuite,
+        pinned: Option<&crate::SignerKeys>,
+        purpose: Purpose,
+        message: &[u8],
+    ) -> Result<Signature, crate::signing::DualSignUnavailable> {
+        let mut draw = |bytes: &mut [u8]| {
+            crate::envelope::fill_random(bytes);
+            Ok(())
+        };
+        self.sign_batch_root_from(handle, suite, pinned, purpose, message, &mut draw)
+    }
+
+    /// [`Self::sign_batch_root`] drawing all hedge randomness from `draw`.
+    pub fn sign_batch_root_from(
+        &self,
+        handle: &KeyHandle,
+        suite: crate::DualSuite,
+        pinned: Option<&crate::SignerKeys>,
+        purpose: Purpose,
+        message: &[u8],
+        draw: &mut crate::Draw<'_>,
+    ) -> Result<Signature, crate::signing::DualSignUnavailable> {
+        use crate::signing::DualSignUnavailable;
+        let entry = self
+            .keys
+            .get(handle)
+            .ok_or(DualSignUnavailable::KeyNotKept)?;
+        let pinned = pinned.ok_or(DualSignUnavailable::MissingPin(suite))?;
+        if pinned.classical != entry.public {
+            return Err(DualSignUnavailable::SignerMismatch);
+        }
+        if !pinned.has_valid_pin_for(suite) {
+            return Err(DualSignUnavailable::MissingPin(suite));
+        }
+        let expected_pq =
+            entry
+                .expanded
+                .verifying_key_for(&entry.seed.0, suite, self.mldsa87_provider);
+        if pinned.post_quantum_bytes(suite) != Some(expected_pq) {
+            return Err(DualSignUnavailable::SignerMismatch);
+        }
+        let mut rng = crate::envelope::DrawRng(draw);
+        crate::signing::sign_dual_cached(
+            &entry.seed.0,
+            &entry.expanded,
+            suite,
+            purpose,
+            message,
+            self.mldsa87_provider,
+            &mut rng,
+        )
+        .ok_or(DualSignUnavailable::DrawFailed)
+    }
+
+    /// Read-only cached signing counters for a kept signing key (derivations and completed dual
+    /// signatures per post-quantum suite). Exposes no key material. `None` if the key is not kept.
+    pub fn cached_signing_stats(
+        &self,
+        handle: &KeyHandle,
+    ) -> Option<crate::signing::CachedSigningStats> {
+        self.keys.get(handle).map(|entry| entry.expanded.stats())
+    }
+
     /// This machine's key to receive what is sealed for it (card T26, MA-6: a machine has two keys
     /// from its first commit, one to sign and one to receive). Made and saved on the first ask,
     /// before any row names it; the same key on every later ask. The public half goes into the

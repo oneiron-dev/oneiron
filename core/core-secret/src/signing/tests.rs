@@ -93,7 +93,17 @@ fn the_post_quantum_keys_come_from_the_kept_seed_and_survive_a_reopen() {
 #[test]
 fn the_rules_per_use_are_one_row_each() {
     use SignatureUse::*;
-    let uses = [Root, Release, Checkpoint, BackupCommitment, PolicyAct, MarkList, Receipt, FrequentAct];
+    let uses = [
+        Root,
+        Release,
+        Checkpoint,
+        BackupCommitment,
+        PolicyAct,
+        MarkList,
+        Receipt,
+        ReceiptBatch,
+        FrequentAct,
+    ];
     assert_eq!(SIGNATURE_RULES.map(|rule| rule.use_of), uses);
     for rule in &SIGNATURE_RULES {
         let written = rule.written.map_or(&[SignaturePart::Classical][..], DualSuite::parts);
@@ -101,6 +111,8 @@ fn the_rules_per_use_are_one_row_each() {
     }
     assert_eq!(rule_of(PolicyAct).written, Some(DualSuite::Ed25519SlhDsa));
     assert_eq!(rule_of(Receipt).written, Some(DualSuite::Ed25519MlDsa87));
+    assert_eq!(rule_of(ReceiptBatch).written, Some(DualSuite::Ed25519SlhDsa));
+    assert_eq!(rule_of(ReceiptBatch).needs, &[SignaturePart::Classical, SignaturePart::HashBased]);
     assert_eq!(rule_of(FrequentAct).written, None);
 }
 
@@ -488,4 +500,314 @@ fn signer_keys_for_receipt_derives_only_lattice_without_slhdsa() {
 
     drop(ks);
     assert_eq!(live.load(Ordering::SeqCst), 0);
+}
+
+/// Group-commit batch roots seed to Ed25519 + SLH-DSA-SHA2-256s via `SignatureUse::ReceiptBatch`,
+/// retain Ed25519 + ML-DSA-87 as a selectable dual suite, and reuse the expanded key cache with
+/// accurate derivation and per-suite sign counters (P18 / N4=B).
+#[test]
+fn receipt_batch_use_seeds_slh_dsa_and_allows_ml_dsa_87_with_cached_counts() {
+    let mut ks = Keystore::in_memory();
+    ks.set_mldsa87_provider(MlDsa87ProviderId::FastPq);
+    let live = ks.test_live_cached_pq_keys();
+    let key = ks.generate();
+
+    assert_eq!(SEED_BATCH_DUAL_SUITE, DualSuite::Ed25519SlhDsa);
+    assert_eq!(
+        DualSuite::parse(DualSuite::Ed25519SlhDsa.as_str()),
+        Some(DualSuite::Ed25519SlhDsa)
+    );
+    assert_eq!(
+        DualSuite::parse(DualSuite::Ed25519MlDsa87.as_str()),
+        Some(DualSuite::Ed25519MlDsa87)
+    );
+    assert_eq!(DualSuite::parse("ed25519-only"), None);
+
+    // Asking pins for `SignatureUse::ReceiptBatch` derives ONLY SLH-DSA without deriving ML-DSA-87.
+    let batch_seed_keys = ks
+        .signer_keys_for_use(&key, SignatureUse::ReceiptBatch)
+        .expect("kept here");
+    assert_eq!(batch_seed_keys.hash_based.as_ref().map(Vec::len), Some(64));
+    assert!(batch_seed_keys.lattice.is_none());
+    assert_eq!(
+        ks.cached_signing_stats(&key),
+        Some(CachedSigningStats { pq_derivations: 1, slhdsa_signs: 0, mldsa87_signs: 0 })
+    );
+    assert!(ks.test_has_pq_cached(&key, PqCacheKey::SlhDsa));
+    assert!(!ks.test_has_pq_cached(&key, PqCacheKey::MlDsa87(MlDsa87ProviderId::FastPq)));
+
+    let batch_purpose = Purpose::new("test.secret.receipt_batch");
+    let sig_use = ks
+        .sign_for_use(&key, SignatureUse::ReceiptBatch, batch_purpose, MESSAGE)
+        .expect("seeded batch sign");
+    assert_eq!(
+        verify_dual_evidence(
+            &batch_seed_keys,
+            DualSuite::Ed25519SlhDsa,
+            batch_purpose,
+            MESSAGE,
+            &sig_use
+        ),
+        DualEvidenceVerdict::Verified(DualSuite::Ed25519SlhDsa)
+    );
+    assert_eq!(
+        ks.cached_signing_stats(&key),
+        Some(CachedSigningStats { pq_derivations: 1, slhdsa_signs: 1, mldsa87_signs: 0 })
+    );
+
+    // Second SLH-DSA batch root via `sign_batch_root` hits warm cache (0 extra derivations, +1 sign).
+    let sig_slh = ks
+        .sign_batch_root(
+            &key,
+            DualSuite::Ed25519SlhDsa,
+            Some(&batch_seed_keys),
+            batch_purpose,
+            MESSAGE,
+        )
+        .expect("cached SLH-DSA batch sign");
+    assert_eq!(
+        verify_dual_evidence(
+            &batch_seed_keys,
+            DualSuite::Ed25519SlhDsa,
+            batch_purpose,
+            MESSAGE,
+            &sig_slh
+        ),
+        DualEvidenceVerdict::Verified(DualSuite::Ed25519SlhDsa)
+    );
+    assert_eq!(
+        ks.cached_signing_stats(&key),
+        Some(CachedSigningStats { pq_derivations: 1, slhdsa_signs: 2, mldsa87_signs: 0 })
+    );
+
+    // Selectable ML-DSA-87 suite uses its own cached slot and counts independently.
+    let full_pins = ks.signer_keys(&key).expect("kept here");
+    assert_eq!(
+        ks.cached_signing_stats(&key),
+        Some(CachedSigningStats { pq_derivations: 2, slhdsa_signs: 2, mldsa87_signs: 0 })
+    );
+    let _ = take_last_mldsa87_sign_provider();
+    let sig_ml = ks
+        .sign_batch_root(&key, DualSuite::Ed25519MlDsa87, Some(&full_pins), batch_purpose, MESSAGE)
+        .expect("cached ML-DSA-87 batch sign");
+    assert_eq!(take_last_mldsa87_sign_provider(), Some(MlDsa87ProviderId::FastPq));
+    assert_eq!(
+        verify_dual_evidence_with_provider(
+            MlDsa87ProviderId::RustCrypto,
+            &full_pins,
+            DualSuite::Ed25519MlDsa87,
+            batch_purpose,
+            MESSAGE,
+            &sig_ml
+        ),
+        DualEvidenceVerdict::Verified(DualSuite::Ed25519MlDsa87)
+    );
+    assert_eq!(
+        ks.cached_signing_stats(&key),
+        Some(CachedSigningStats { pq_derivations: 2, slhdsa_signs: 2, mldsa87_signs: 1 })
+    );
+
+    drop(ks);
+    assert_eq!(live.load(Ordering::SeqCst), 0);
+}
+
+/// Requiring valid evidence for BOTH parts of a dual suite: missing pin, mismatched pin, unknown
+/// key, or failed draw yields an explicit unavailable result and never silently substitutes format 1
+/// or another suite; tampering either the classical part or the post-quantum part fails verification.
+#[test]
+fn dual_batch_signing_and_evidence_never_silently_substitute_on_missing_pin_or_failed_draw() {
+    let mut ks = Keystore::in_memory();
+    let (key, other) = (ks.generate(), ks.generate());
+    let full_pins = ks.signer_keys(&key).expect("kept here");
+    let slh_only_pins = ks
+        .signer_keys_for(&key, DualSuite::Ed25519SlhDsa)
+        .expect("kept here");
+    let ml_only_pins = ks
+        .signer_keys_for(&key, DualSuite::Ed25519MlDsa87)
+        .expect("kept here");
+    let classical_only_pins = SignerKeys::classical_only(full_pins.classical);
+    let other_pins = ks.signer_keys(&other).expect("kept here");
+
+    let batch_purpose = Purpose::new("test.secret.receipt_batch.strict");
+    let unknown_handle = crate::KeyHandle(Id::of(batch_purpose, &[b"not kept"]));
+
+    // Missing key, missing pin, cross-suite pin, malformed pin, wrong signer, failed draw.
+    assert_eq!(
+        ks.sign_batch_root(
+            &unknown_handle,
+            DualSuite::Ed25519SlhDsa,
+            Some(&full_pins),
+            batch_purpose,
+            MESSAGE,
+        ),
+        Err(DualSignUnavailable::KeyNotKept)
+    );
+    for suite in BATCH_SELECTABLE_SUITES {
+        assert_eq!(
+            ks.sign_batch_root(&key, suite, None, batch_purpose, MESSAGE),
+            Err(DualSignUnavailable::MissingPin(suite))
+        );
+        assert_eq!(
+            ks.sign_batch_root(&key, suite, Some(&classical_only_pins), batch_purpose, MESSAGE),
+            Err(DualSignUnavailable::MissingPin(suite))
+        );
+        assert_eq!(
+            ks.sign_batch_root(&key, suite, Some(&other_pins), batch_purpose, MESSAGE),
+            Err(DualSignUnavailable::SignerMismatch)
+        );
+    }
+    // Pin holding ONLY lattice must not substitute for SLH-DSA, and vice versa.
+    assert_eq!(
+        ks.sign_batch_root(
+            &key,
+            DualSuite::Ed25519SlhDsa,
+            Some(&ml_only_pins),
+            batch_purpose,
+            MESSAGE,
+        ),
+        Err(DualSignUnavailable::MissingPin(DualSuite::Ed25519SlhDsa))
+    );
+    assert_eq!(
+        ks.sign_batch_root(
+            &key,
+            DualSuite::Ed25519MlDsa87,
+            Some(&slh_only_pins),
+            batch_purpose,
+            MESSAGE,
+        ),
+        Err(DualSignUnavailable::MissingPin(DualSuite::Ed25519MlDsa87))
+    );
+    // Right classical key with another key's PQ pin must fail with SignerMismatch.
+    let swapped_pq = SignerKeys {
+        classical: full_pins.classical,
+        hash_based: other_pins.hash_based.clone(),
+        lattice: other_pins.lattice.clone(),
+    };
+    assert_eq!(
+        ks.sign_batch_root(
+            &key,
+            DualSuite::Ed25519SlhDsa,
+            Some(&swapped_pq),
+            batch_purpose,
+            MESSAGE,
+        ),
+        Err(DualSignUnavailable::SignerMismatch)
+    );
+    // Malformed PQ pin bytes yield MissingPin rather than substituting.
+    let malformed = SignerKeys {
+        classical: full_pins.classical,
+        hash_based: Some(vec![0u8; 7]),
+        lattice: Some(vec![0u8; 7]),
+    };
+    assert_eq!(
+        ks.sign_batch_root(
+            &key,
+            DualSuite::Ed25519SlhDsa,
+            Some(&malformed),
+            batch_purpose,
+            MESSAGE,
+        ),
+        Err(DualSignUnavailable::MissingPin(DualSuite::Ed25519SlhDsa))
+    );
+
+    // Failed RNG draw yields DrawFailed and does not increment sign counters.
+    let before_stats = ks.cached_signing_stats(&key).expect("kept here");
+    let mut failing = |_: &mut [u8]| Err(leaf_crypto::Error::Rng);
+    assert_eq!(
+        ks.sign_batch_root_from(
+            &key,
+            DualSuite::Ed25519SlhDsa,
+            Some(&full_pins),
+            batch_purpose,
+            MESSAGE,
+            &mut failing,
+        ),
+        Err(DualSignUnavailable::DrawFailed)
+    );
+    assert_eq!(
+        ks.sign_batch_root_from(
+            &key,
+            DualSuite::Ed25519MlDsa87,
+            Some(&full_pins),
+            batch_purpose,
+            MESSAGE,
+            &mut failing,
+        ),
+        Err(DualSignUnavailable::DrawFailed)
+    );
+    assert_eq!(
+        ks.cached_signing_stats(&key).expect("kept here").total_dual_signs(),
+        before_stats.total_dual_signs(),
+        "failed draws must not count as completed signatures"
+    );
+
+    // Verification evidence: missing PQ pin yields MissingPin (never Verified); classical-only,
+    // wrong suite, or corruption of EITHER classical or PQ part yields Refused.
+    let legacy = ks.sign(&key, batch_purpose, MESSAGE).expect("legacy format 1");
+    for suite in BATCH_SELECTABLE_SUITES {
+        assert_eq!(
+            verify_dual_evidence(&full_pins, suite, batch_purpose, MESSAGE, &legacy),
+            DualEvidenceVerdict::Refused,
+            "format-1 classical-only must never verify as dual evidence"
+        );
+        let sig = ks
+            .sign_batch_root(&key, suite, Some(&full_pins), batch_purpose, MESSAGE)
+            .expect("valid dual batch sig");
+        assert_eq!(
+            verify_dual_evidence(&full_pins, suite, batch_purpose, MESSAGE, &sig),
+            DualEvidenceVerdict::Verified(suite)
+        );
+        let other_suite = match suite {
+            DualSuite::Ed25519SlhDsa => DualSuite::Ed25519MlDsa87,
+            DualSuite::Ed25519MlDsa87 => DualSuite::Ed25519SlhDsa,
+        };
+        assert_eq!(
+            verify_dual_evidence(&full_pins, other_suite, batch_purpose, MESSAGE, &sig),
+            DualEvidenceVerdict::Refused,
+            "wrong expected suite must be refused"
+        );
+        assert_eq!(
+            verify_dual_evidence(&classical_only_pins, suite, batch_purpose, MESSAGE, &sig),
+            DualEvidenceVerdict::MissingPin(suite)
+        );
+        // Corrupt the PQ part (last byte) while classical part stays valid.
+        let mut bad_pq = sig.to_stored();
+        *bad_pq.last_mut().expect("pq byte") ^= 0x80;
+        let bad_pq_sig = Signature::from_stored(&bad_pq).expect("stored");
+        assert!(
+            classical_part_verifies(&full_pins.classical, batch_purpose, MESSAGE, &bad_pq_sig),
+            "classical part remains intact when only PQ byte is flipped"
+        );
+        assert_eq!(
+            verify_dual_evidence(&full_pins, suite, batch_purpose, MESSAGE, &bad_pq_sig),
+            DualEvidenceVerdict::Refused
+        );
+        // Corrupt the classical Ed25519 signature bytes (first entry's signature body) while PQ stays valid.
+        let parsed = leaf_crypto::SignatureRecord::parse(sig.record()).expect("record");
+        let leaf_crypto::RecordBody::Signatures(entries) = parsed.body() else {
+            panic!("expected signatures body");
+        };
+        let ed_sig = &entries[0].signature;
+        let stored = sig.to_stored();
+        let ed_pos = stored
+            .windows(ed_sig.len())
+            .position(|w| w == ed_sig.as_slice())
+            .expect("locate classical signature bytes");
+        let mut bad_ed = stored;
+        bad_ed[ed_pos] ^= 0x01;
+        let bad_ed_sig = Signature::from_stored(&bad_ed).expect("stored");
+        assert!(
+            !classical_part_verifies(&full_pins.classical, batch_purpose, MESSAGE, &bad_ed_sig),
+            "classical part must fail after classical byte flip"
+        );
+        assert_eq!(
+            verify_dual_evidence(&full_pins, suite, batch_purpose, MESSAGE, &bad_ed_sig),
+            DualEvidenceVerdict::Refused
+        );
+        // A forged classical signature with missing PQ pin is Refused (not MissingPin).
+        assert_eq!(
+            verify_dual_evidence(&classical_only_pins, suite, batch_purpose, MESSAGE, &bad_ed_sig),
+            DualEvidenceVerdict::Refused
+        );
+    }
 }

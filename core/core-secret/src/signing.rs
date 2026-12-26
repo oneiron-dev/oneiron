@@ -24,11 +24,9 @@ pub use leaf_crypto::{
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
 #[cfg(test)]
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
-};
+use std::sync::Arc;
 use zeroize::ZeroizeOnDrop;
 
 /// The version of the second signature format: the leaf's dual record, classical and post-quantum together.
@@ -50,16 +48,49 @@ pub enum SignaturePart {
     Lattice,
 }
 
+/// Canonical Setting/wire name for the Ed25519 + SLH-DSA-SHA2-256s dual suite.
+pub const DUAL_SUITE_NAME_ED25519_SLHDSA: &str = "ed25519+slh-dsa-sha2-256s";
+/// Canonical Setting/wire name for the Ed25519 + ML-DSA-87 dual suite.
+pub const DUAL_SUITE_NAME_ED25519_MLDSA87: &str = "ed25519+ml-dsa-87";
+/// The seeded default dual suite for group-commit batch receipt roots.
+pub const SEED_BATCH_DUAL_SUITE: DualSuite = DualSuite::Ed25519SlhDsa;
+/// All dual suites selectable for group-commit batch receipt roots under policy.
+pub const BATCH_SELECTABLE_SUITES: [DualSuite; 2] =
+    [DualSuite::Ed25519SlhDsa, DualSuite::Ed25519MlDsa87];
+
 /// The two dual records of format 2.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum DualSuite {
-    /// Ed25519 + SLH-DSA-SHA2-256s, the leaf's `0x0203`: roots, releases, checkpoints, acts on the policy, marks.
+    /// Ed25519 + SLH-DSA-SHA2-256s, the leaf's `0x0203`: roots, releases, checkpoints, acts on the policy, marks,
+    /// and the seeded default for group-commit batch receipt roots.
     Ed25519SlhDsa,
-    /// Ed25519 + ML-DSA-87, the leaf's `0x0205`: receipts.
+    /// Ed25519 + ML-DSA-87, the leaf's `0x0205`: direct v1 receipts, and selectable for group-commit batch roots.
     Ed25519MlDsa87,
 }
 
 impl DualSuite {
+    /// Canonical stable text name of this suite (used in Setting overrides and diagnostics).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Ed25519SlhDsa => DUAL_SUITE_NAME_ED25519_SLHDSA,
+            Self::Ed25519MlDsa87 => DUAL_SUITE_NAME_ED25519_MLDSA87,
+        }
+    }
+
+    /// Parses a canonical dual suite name; rejects unknown names without guessing or substituting.
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            DUAL_SUITE_NAME_ED25519_SLHDSA => Some(Self::Ed25519SlhDsa),
+            DUAL_SUITE_NAME_ED25519_MLDSA87 => Some(Self::Ed25519MlDsa87),
+            _ => None,
+        }
+    }
+
+    /// Whether this dual suite is selectable for group-commit batch receipt roots.
+    pub const fn is_batch_selectable(self) -> bool {
+        matches!(self, Self::Ed25519SlhDsa | Self::Ed25519MlDsa87)
+    }
+
     /// The leaf's suite of the record.
     pub const fn leaf_suite(self) -> SuiteId {
         match self {
@@ -100,8 +131,11 @@ pub enum SignatureUse {
     PolicyAct,
     /// Our mark list.
     MarkList,
-    /// A receipt of the Gate.
+    /// A receipt of the Gate (direct v1).
     Receipt,
+    /// A group-commit batch receipt root (v2): seeded to Ed25519 + SLH-DSA-SHA2-256s, with
+    /// Ed25519 + ML-DSA-87 selectable under an authorized policy suite override.
+    ReceiptBatch,
     /// Every other signed act: frequent, and under a hash-signed checkpoint once the batching is built.
     FrequentAct,
 }
@@ -122,7 +156,7 @@ const CLASSICAL_AND_HASH: &[SignaturePart] = &[SignaturePart::Classical, Signatu
 
 /// The rules per use (part 12; the owner's ruling ENC-SWITCH-SIGNATURES of 3 Dec 2026 for receipts). One row per
 /// [`SignatureUse`], in its order.
-pub const SIGNATURE_RULES: [SignatureRule; 8] = {
+pub const SIGNATURE_RULES: [SignatureRule; 9] = {
     use SignatureUse::*;
     const HASH: Option<DualSuite> = Some(DualSuite::Ed25519SlhDsa);
     const RARE: &str = "at least 1 classical and at least 1 hash-based part";
@@ -138,6 +172,12 @@ pub const SIGNATURE_RULES: [SignatureRule; 8] = {
             needs: &[SignaturePart::Classical, SignaturePart::Lattice],
             written: Some(DualSuite::Ed25519MlDsa87),
             says: "at least 1 classical and at least 1 lattice part (ML-DSA-87)",
+        },
+        SignatureRule {
+            use_of: ReceiptBatch,
+            needs: CLASSICAL_AND_HASH,
+            written: Some(SEED_BATCH_DUAL_SUITE),
+            says: "at least 1 classical and 1 hash-based part (seed Ed25519+SLH-DSA; ML-DSA-87 via policy)",
         },
         SignatureRule {
             use_of: FrequentAct,
@@ -187,10 +227,79 @@ impl SignerKeys {
         Self { classical, hash_based: None, lattice: None }
     }
 
+    /// Public key bytes pinned for `dual`'s post-quantum part, if present.
+    pub fn post_quantum_bytes(&self, dual: DualSuite) -> Option<&[u8]> {
+        self.post_quantum(dual)
+    }
+
+    /// True when this pin record carries a post-quantum public key for `dual`.
+    pub fn has_pin_for(&self, dual: DualSuite) -> bool {
+        self.post_quantum(dual).is_some()
+    }
+
+    /// True when this pin record carries a syntactically valid post-quantum public key for `dual`.
+    pub fn has_valid_pin_for(&self, dual: DualSuite) -> bool {
+        self.post_quantum(dual).is_some_and(|key| {
+            leaf_crypto::VerifyingKey::from_bytes(dual.post_quantum_suite(), key).is_ok()
+        })
+    }
+
     fn post_quantum(&self, dual: DualSuite) -> Option<&[u8]> {
         match dual {
             DualSuite::Ed25519SlhDsa => self.hash_based.as_deref(),
             DualSuite::Ed25519MlDsa87 => self.lattice.as_deref(),
+        }
+    }
+}
+
+/// Why a dual signature could not be produced without silently substituting another suite or format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DualSignUnavailable {
+    /// The requested signing key handle is not kept in this keystore.
+    KeyNotKept,
+    /// A required trusted post-quantum pin for the requested dual suite is missing or invalid.
+    MissingPin(DualSuite),
+    /// The pinned classical or post-quantum key does not match the kept signing key.
+    SignerMismatch,
+    /// The host randomness draw failed while signing the hedged post-quantum part.
+    DrawFailed,
+}
+
+/// Explicit verification outcome when valid evidence for BOTH parts of a specific [`DualSuite`]
+/// is required (such as v2 group-commit batch roots). Distinguishes a missing trusted post-quantum
+/// pin from a cryptographic or structural refusal, and never substitutes classical-only or another
+/// suite as verified.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DualEvidenceVerdict {
+    /// Both the classical part and the required post-quantum part verified against pinned keys.
+    Verified(DualSuite),
+    /// The classical part verified, but the trusted pin for `DualSuite`'s post-quantum key is
+    /// absent. Never reported as verified.
+    MissingPin(DualSuite),
+    /// Not a valid dual signature of the required suite, purpose, signer, or message (including
+    /// format-1 classical-only, wrong suite, malformed pin, or corruption in either part).
+    Refused,
+}
+
+impl DualEvidenceVerdict {
+    /// True only when valid evidence for BOTH parts of the required dual suite verified.
+    pub const fn is_verified(&self) -> bool {
+        matches!(self, Self::Verified(_))
+    }
+
+    /// The verified dual suite, or `None` for missing pin or refusal.
+    pub const fn verified_suite(&self) -> Option<DualSuite> {
+        match self {
+            Self::Verified(suite) => Some(*suite),
+            Self::MissingPin(_) | Self::Refused => None,
+        }
+    }
+
+    /// The dual suite whose post-quantum pin was missing, if unavailable for that reason.
+    pub const fn missing_pin(&self) -> Option<DualSuite> {
+        match self {
+            Self::MissingPin(suite) => Some(*suite),
+            Self::Verified(_) | Self::Refused => None,
         }
     }
 }
@@ -294,6 +403,83 @@ fn verify_dual(keys: &SignerKeys, purpose: Purpose, message: &[u8], record: &[u8
     record.verify(&signed_bytes_dual(purpose, message), &policy, &verifying).ok().map(|()| dual)
 }
 
+/// Verifies a dual signature requiring valid evidence for BOTH parts of `expected_suite` against
+/// trusted `keys`.
+///
+/// - Rejects format-1 classical-only signatures and records of any other dual suite as `Refused`.
+/// - Checks the classical part first: a forged classical signature is always `Refused`, even if a
+///   post-quantum pin is absent.
+/// - When the classical part is valid under `keys.classical` and the required post-quantum pin is
+///   absent, returns [`DualEvidenceVerdict::MissingPin`] (never substituting classical-only or
+///   another suite).
+/// - When the post-quantum pin is present, verifies BOTH components via strict record verification
+///   and returns [`DualEvidenceVerdict::Verified`] only when both pass.
+pub fn verify_dual_evidence(
+    keys: &SignerKeys,
+    expected_suite: DualSuite,
+    purpose: Purpose,
+    message: &[u8],
+    signature: &Signature,
+) -> DualEvidenceVerdict {
+    if signature.format() != SIGNATURE_FORMAT_DUAL {
+        return DualEvidenceVerdict::Refused;
+    }
+    let Ok(record) = leaf_crypto::SignatureRecord::parse(signature.record()) else {
+        return DualEvidenceVerdict::Refused;
+    };
+    let Some(dual) = DualSuite::of_leaf(record.suite()) else {
+        return DualEvidenceVerdict::Refused;
+    };
+    if dual != expected_suite {
+        return DualEvidenceVerdict::Refused;
+    }
+    let Ok(classical) =
+        leaf_crypto::VerifyingKey::from_bytes(SuiteId::SIG_ED25519_V1, keys.classical.as_bytes())
+    else {
+        return DualEvidenceVerdict::Refused;
+    };
+    let signer = keys.classical.id().to_stored();
+    let policy = leaf_crypto::VerifyPolicy {
+        suite: dual.leaf_suite(),
+        purpose: crate::RECORD_PURPOSE,
+        signer: &signer,
+        min_epoch: crate::RECORD_EPOCH,
+    };
+    let subject = signed_bytes_dual(purpose, message);
+    let Some(pinned) = keys.post_quantum(dual) else {
+        return match record.verify_one(&subject, &policy, &signer, &classical) {
+            Ok(()) => DualEvidenceVerdict::MissingPin(dual),
+            Err(_) => DualEvidenceVerdict::Refused,
+        };
+    };
+    let Ok(post_quantum) =
+        leaf_crypto::VerifyingKey::from_bytes(dual.post_quantum_suite(), pinned)
+    else {
+        return DualEvidenceVerdict::Refused;
+    };
+    let pq_id = post_quantum_key_id(dual, pinned).to_stored();
+    let verifying = [(&signer[..], &classical), (&pq_id[..], &post_quantum)];
+    match record.verify(&subject, &policy, &verifying) {
+        Ok(()) => DualEvidenceVerdict::Verified(dual),
+        Err(_) => DualEvidenceVerdict::Refused,
+    }
+}
+
+/// Like [`verify_dual_evidence`], deterministically scoping any ML-DSA-87 verification through
+/// `provider` without reading or mutating process-global provider state.
+pub fn verify_dual_evidence_with_provider(
+    provider: MlDsa87ProviderId,
+    keys: &SignerKeys,
+    expected_suite: DualSuite,
+    purpose: Purpose,
+    message: &[u8],
+    signature: &Signature,
+) -> DualEvidenceVerdict {
+    with_mldsa87_provider(provider, || {
+        verify_dual_evidence(keys, expected_suite, purpose, message, signature)
+    })
+}
+
 /// What format 2 signs: the format version, the purpose and the message, framed by Fingerprint's rule as format 1
 /// frames them, so that no signature of one format is read as the other's.
 fn signed_bytes_dual(purpose: Purpose, message: &[u8]) -> [u8; 32] {
@@ -381,6 +567,33 @@ impl Drop for CachedPqKey {
     }
 }
 
+/// Read-only cached signing counters for one kept signing key slot: holds only counts, never secret
+/// bytes or expanded key material.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CachedSigningStats {
+    /// Number of cold post-quantum key derivations performed for this kept key.
+    pub pq_derivations: usize,
+    /// Number of completed `Ed25519 + SLH-DSA-SHA2-256s` dual signatures produced from this cache.
+    pub slhdsa_signs: usize,
+    /// Number of completed `Ed25519 + ML-DSA-87` dual signatures produced from this cache.
+    pub mldsa87_signs: usize,
+}
+
+impl CachedSigningStats {
+    /// Total completed dual signatures across all post-quantum suites.
+    pub const fn total_dual_signs(self) -> usize {
+        self.slhdsa_signs + self.mldsa87_signs
+    }
+
+    /// Completed dual signatures for `suite`.
+    pub const fn signs_for(self, suite: DualSuite) -> usize {
+        match suite {
+            DualSuite::Ed25519SlhDsa => self.slhdsa_signs,
+            DualSuite::Ed25519MlDsa87 => self.mldsa87_signs,
+        }
+    }
+}
+
 /// Process-only cache of expanded signing keys for ONE kept signing key slot.
 ///
 /// Owned by the keystore's entry for that key, so unloading, replacing, locking, or closing the
@@ -394,8 +607,9 @@ pub(crate) struct ExpandedSigningCache {
     mldsa87_fastpq: OnceLock<CachedPqKey>,
     #[cfg(test)]
     live_pq_keys: Arc<AtomicUsize>,
-    #[cfg(test)]
     pq_derivations: AtomicUsize,
+    slhdsa_signs: AtomicUsize,
+    mldsa87_signs: AtomicUsize,
 }
 
 impl ZeroizeOnDrop for ExpandedSigningCache {}
@@ -415,6 +629,9 @@ impl ExpandedSigningCache {
             slhdsa: OnceLock::new(),
             mldsa87_rustcrypto: OnceLock::new(),
             mldsa87_fastpq: OnceLock::new(),
+            pq_derivations: AtomicUsize::new(0),
+            slhdsa_signs: AtomicUsize::new(0),
+            mldsa87_signs: AtomicUsize::new(0),
         }
     }
 
@@ -431,6 +648,8 @@ impl ExpandedSigningCache {
             mldsa87_fastpq: OnceLock::new(),
             live_pq_keys,
             pq_derivations: AtomicUsize::new(0),
+            slhdsa_signs: AtomicUsize::new(0),
+            mldsa87_signs: AtomicUsize::new(0),
         }
     }
 
@@ -462,11 +681,9 @@ impl ExpandedSigningCache {
             let signing_key = post_quantum_signing_key(seed, dual, provider);
             let verifying_key = signing_key.verifying_key().to_bytes();
             let pq_id = post_quantum_key_id(dual, &verifying_key).to_stored();
+            self.pq_derivations.fetch_add(1, Ordering::SeqCst);
             #[cfg(test)]
-            {
-                self.pq_derivations.fetch_add(1, Ordering::SeqCst);
-                self.live_pq_keys.fetch_add(1, Ordering::SeqCst);
-            }
+            self.live_pq_keys.fetch_add(1, Ordering::SeqCst);
             CachedPqKey {
                 signing_key,
                 verifying_key,
@@ -475,6 +692,30 @@ impl ExpandedSigningCache {
                 live_counter: Arc::clone(&self.live_pq_keys),
             }
         })
+    }
+
+    pub(crate) fn verifying_key_for(
+        &self,
+        seed: &[u8; 32],
+        dual: DualSuite,
+        mldsa87: Option<MlDsa87ProviderId>,
+    ) -> &[u8] {
+        self.post_quantum(seed, dual, mldsa87).verifying_key.as_slice()
+    }
+
+    fn record_dual_sign(&self, dual: DualSuite) {
+        match dual {
+            DualSuite::Ed25519SlhDsa => self.slhdsa_signs.fetch_add(1, Ordering::SeqCst),
+            DualSuite::Ed25519MlDsa87 => self.mldsa87_signs.fetch_add(1, Ordering::SeqCst),
+        };
+    }
+
+    pub(crate) fn stats(&self) -> CachedSigningStats {
+        CachedSigningStats {
+            pq_derivations: self.pq_derivations.load(Ordering::SeqCst),
+            slhdsa_signs: self.slhdsa_signs.load(Ordering::SeqCst),
+            mldsa87_signs: self.mldsa87_signs.load(Ordering::SeqCst),
+        }
     }
 
     #[cfg(test)]
@@ -580,7 +821,7 @@ pub(crate) fn sign_dual_cached(
     let classical = cache.classical(seed);
     let post_quantum = cache.post_quantum(seed, dual, mldsa87);
     let subject = signed_bytes_dual(purpose, message);
-    sign_dual_parts(
+    let signed = sign_dual_parts(
         dual,
         &cache.signer_id,
         classical,
@@ -588,7 +829,9 @@ pub(crate) fn sign_dual_cached(
         &post_quantum.signing_key,
         &subject,
         rng,
-    )
+    )?;
+    cache.record_dual_sign(dual);
+    Some(signed)
 }
 
 /// The pinned keys of the signing key made from `seed`, whose classical key is `public`,

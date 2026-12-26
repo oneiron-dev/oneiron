@@ -11,14 +11,18 @@
 
 use core_base::fingerprint::Id;
 use core_base::register::Name;
-use core_decls::setting::{SlotStanding, Value};
+use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SetBy, SlotStanding, Value};
 use core_rows::scope::Place;
 use core_rows::store::{Batch, Draft, RowKey, View};
 use core_secret::inventory::{KIND_CAPSULE_REGISTRATION, TABLE_CAPSULE_REGISTRATION};
 use core_secret::policy::KEY_CRYPTO_POLICY;
-use core_secret::{PolicyRead, PolicyStanding, Registration};
-use core_setting::{KeyTable, ReadAt};
-use std::collections::BTreeSet;
+use core_secret::signing::{
+    DUAL_SUITE_NAME_ED25519_MLDSA87, DUAL_SUITE_NAME_ED25519_SLHDSA, SEED_BATCH_DUAL_SUITE,
+};
+use core_secret::{DualSuite, PolicyRead, PolicyStanding, Registration};
+use core_setting::{Caller, KeyTable, MayChange, ReadAt};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// THE ONE READ of the encryption policy: Setting's value in force of `vault.crypto_policy` at the vault with the
 /// standing of its slot, and whether this copy has joined a live machine (`joined`; a restored copy that has not
@@ -240,6 +244,443 @@ pub fn not_under_read(view: &dyn View, policy: &PolicyRead) -> Inventory {
     inventory
 }
 
+/// Stored wire version for direct per-receipt signatures (legacy classical Ed25519-only and
+/// direct v1 Ed25519 + ML-DSA-87 receipts). Byte-identical to `core_rows::form::FORM_V1`.
+pub const RECEIPT_WIRE_V1: u8 = 1;
+/// Stored wire version for v2 group-commit batch receipts (N4=B: versioned batch head, leaf,
+/// domain-separated Merkle inclusion proof, and authorized place openings).
+pub const RECEIPT_WIRE_V2_BATCH: u8 = 2;
+
+/// Stored wire version discriminator for receipt proof dispatch. Verifiers MUST dispatch strictly
+/// by stored wire version, never by whatever suite is currently configured.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ReceiptWireVersion {
+    /// Wire version 1: direct per-receipt signature (`ReceiptSignature`).
+    DirectV1,
+    /// Wire version 2: group-commit batch receipt with Merkle inclusion proof.
+    GroupBatchV2,
+}
+
+impl ReceiptWireVersion {
+    /// Parses the stored wire version byte strictly. Unknown bytes return `None`.
+    pub const fn from_wire_byte(byte: u8) -> Option<Self> {
+        match byte {
+            RECEIPT_WIRE_V1 => Some(Self::DirectV1),
+            RECEIPT_WIRE_V2_BATCH => Some(Self::GroupBatchV2),
+            _ => None,
+        }
+    }
+
+    /// The canonical wire version byte.
+    pub const fn to_wire_byte(self) -> u8 {
+        match self {
+            Self::DirectV1 => RECEIPT_WIRE_V1,
+            Self::GroupBatchV2 => RECEIPT_WIRE_V2_BATCH,
+        }
+    }
+}
+
+/// Risky Vault Setting key selecting the dual signature suite for new v2 group-commit batch roots.
+/// Seed default is `ed25519+slh-dsa-sha2-256s`; `ed25519+ml-dsa-87` is selectable only by the
+/// Owner or under a standing Owner Grant naming this key.
+pub const KEY_BATCH_RECEIPT_SUITE: Name = Name::new("vault.crypto.batch_receipt_suite");
+/// Canonical Setting value for the seeded default batch suite (`Ed25519 + SLH-DSA-SHA2-256s`).
+pub const BATCH_SUITE_ED25519_SLHDSA: &str = DUAL_SUITE_NAME_ED25519_SLHDSA;
+/// Canonical Setting value for the selectable override batch suite (`Ed25519 + ML-DSA-87`).
+pub const BATCH_SUITE_ED25519_MLDSA87: &str = DUAL_SUITE_NAME_ED25519_MLDSA87;
+
+/// Declaration of [`KEY_BATCH_RECEIPT_SUITE`]: Vault-scoped, risky, seeded and strictest at
+/// `Ed25519 + SLH-DSA-SHA2-256s`.
+pub fn batch_receipt_suite_key_decl() -> KeyDecl {
+    KeyDecl::new(
+        KEY_BATCH_RECEIPT_SUITE,
+        Value::Text(BATCH_SUITE_ED25519_SLHDSA.into()),
+        Value::Text(BATCH_SUITE_ED25519_SLHDSA.into()),
+        CompareRule::NotComparable,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
+}
+
+/// Reads the policy revision (epoch) in force from a [`PolicyRead`]: `Some(1)` on an empty
+/// un-overridden slot, `Some(rev)` on a settled readable policy, and `None` on a restored copy or
+/// any pending/held/conflicted/unreadable standing.
+pub fn policy_revision_of_read(policy: &PolicyRead) -> Option<u64> {
+    if policy.restored_copy {
+        return None;
+    }
+    match policy.standing {
+        PolicyStanding::Empty => Some(1),
+        PolicyStanding::Settled => core_secret::policy::revision_of(&policy.value),
+        PolicyStanding::Pending
+        | PolicyStanding::Held
+        | PolicyStanding::Conflict
+        | PolicyStanding::Unreadable => None,
+    }
+}
+
+/// How an authorized group-commit batch suite selection arose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BatchSuiteOrigin {
+    /// No override configured: seeded default (`Ed25519 + SLH-DSA-SHA2-256s`).
+    SeedDefault,
+    /// Authorized override through the risky Setting key (by the Owner or under an Owner Grant).
+    SettingOverride(MayChange),
+}
+
+/// Truthful judgement of a Setting/Grant request to configure or override the batch receipt suite.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BatchSuiteOverrideVerdict {
+    /// Seed default or authorized Setting/Grant suite selection.
+    Allowed {
+        suite: DualSuite,
+        origin: BatchSuiteOrigin,
+        policy_revision: u64,
+    },
+    /// Caller lacked authority (neither Owner nor standing Owner Grant naming
+    /// [`KEY_BATCH_RECEIPT_SUITE`]). The override is NOT applied; `fallback` remains the seed
+    /// default.
+    Unauthorized {
+        requested: Option<DualSuite>,
+        fallback: DualSuite,
+        refusal: core_base::register::Refusal,
+    },
+    /// Caller had authority, but the requested value is not a valid selectable batch dual suite
+    /// (or policy revision is invalid). Never silently substitutes another suite.
+    InvalidValue {
+        fallback: DualSuite,
+        policy_revision: u64,
+    },
+}
+
+impl BatchSuiteOverrideVerdict {
+    /// Effective suite that may be used (always falls back to [`SEED_BATCH_DUAL_SUITE`] on
+    /// unauthorized or invalid overrides).
+    pub const fn effective_suite(&self) -> DualSuite {
+        match self {
+            Self::Allowed { suite, .. } => *suite,
+            Self::Unauthorized { fallback, .. } | Self::InvalidValue { fallback, .. } => *fallback,
+        }
+    }
+
+    /// True only when the selection was authorized and valid.
+    pub const fn is_authorized(&self) -> bool {
+        matches!(self, Self::Allowed { .. })
+    }
+
+    /// Converts this verdict into the single-epoch policy rule it authorizes. An unauthorized or
+    /// invalid override NEVER adds the requested suite to the allowed set.
+    pub fn policy_epoch(&self) -> BatchPolicyEpoch {
+        match self {
+            Self::Allowed { suite, policy_revision, .. } => {
+                BatchPolicyEpoch::with_suites(*policy_revision, vec![*suite])
+            }
+            Self::Unauthorized { fallback, .. } => {
+                BatchPolicyEpoch::with_suites(1, vec![*fallback])
+            }
+            Self::InvalidValue { fallback, policy_revision } => {
+                BatchPolicyEpoch::with_suites(*policy_revision, vec![*fallback])
+            }
+        }
+    }
+}
+
+/// Judges a Setting/Grant request to select or override [`KEY_BATCH_RECEIPT_SUITE`] at
+/// `policy_revision`. Enforces Setting's risky-key authorization (`core_setting::may_change`):
+/// only the Owner or a standing Owner Grant naming [`KEY_BATCH_RECEIPT_SUITE`] may select an
+/// override; unauthorized overrides return [`BatchSuiteOverrideVerdict::Unauthorized`].
+pub fn judge_batch_suite_override(
+    requested: &Value,
+    mark: SetBy,
+    caller: &Caller<'_>,
+    policy_revision: u64,
+) -> BatchSuiteOverrideVerdict {
+    if policy_revision == 0 {
+        return BatchSuiteOverrideVerdict::InvalidValue {
+            fallback: SEED_BATCH_DUAL_SUITE,
+            policy_revision,
+        };
+    }
+    if matches!(requested, Value::Absent) {
+        return BatchSuiteOverrideVerdict::Allowed {
+            suite: SEED_BATCH_DUAL_SUITE,
+            origin: BatchSuiteOrigin::SeedDefault,
+            policy_revision,
+        };
+    }
+    match core_setting::may_change(&KEY_BATCH_RECEIPT_SUITE, mark, caller) {
+        Err(refusal) => BatchSuiteOverrideVerdict::Unauthorized {
+            requested: requested.as_text().and_then(DualSuite::parse),
+            fallback: SEED_BATCH_DUAL_SUITE,
+            refusal,
+        },
+        Ok(may_change) => match requested.as_text().and_then(DualSuite::parse) {
+            Some(suite) if suite.is_batch_selectable() => BatchSuiteOverrideVerdict::Allowed {
+                suite,
+                origin: BatchSuiteOrigin::SettingOverride(may_change),
+                policy_revision,
+            },
+            _ => BatchSuiteOverrideVerdict::InvalidValue {
+                fallback: SEED_BATCH_DUAL_SUITE,
+                policy_revision,
+            },
+        },
+    }
+}
+
+/// Snapshot read of [`KEY_BATCH_RECEIPT_SUITE`] from Setting's value in force at the vault.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BatchSuiteSelection {
+    /// Resolved suite (seed default when empty, invalid, or non-settled).
+    pub suite: DualSuite,
+    /// Standing of the Setting slot.
+    pub standing: PolicyStanding,
+    /// Policy revision associated with this read.
+    pub policy_revision: u64,
+    /// True when the seed default is active with no override row.
+    pub is_default: bool,
+    /// True when the slot is cleanly Empty (seed default) or Settled with a valid suite value.
+    pub valid: bool,
+}
+
+/// Reads the vault's configured group-commit batch suite from Setting. Empty slots yield the seed
+/// default (`Ed25519 + SLH-DSA-SHA2-256s`); conflicted, pending, held, unreadable, or malformed
+/// values report `valid: false` and fall back to the seed default without silently authorizing an
+/// override.
+pub fn batch_receipt_suite_read(
+    view: &dyn View,
+    keys: &KeyTable,
+    policy_revision: u64,
+) -> BatchSuiteSelection {
+    match core_setting::value_in_force(view, keys, &KEY_BATCH_RECEIPT_SUITE, &ReadAt::vault()) {
+        Ok(in_force) => {
+            let slot_standing = standing(in_force.standing);
+            match slot_standing {
+                PolicyStanding::Empty => BatchSuiteSelection {
+                    suite: SEED_BATCH_DUAL_SUITE,
+                    standing: slot_standing,
+                    policy_revision,
+                    is_default: true,
+                    valid: policy_revision >= 1,
+                },
+                PolicyStanding::Settled => {
+                    match in_force.value.as_text().and_then(DualSuite::parse) {
+                        Some(suite) if suite.is_batch_selectable() => BatchSuiteSelection {
+                            suite,
+                            standing: slot_standing,
+                            policy_revision,
+                            is_default: false,
+                            valid: policy_revision >= 1,
+                        },
+                        _ => BatchSuiteSelection {
+                            suite: SEED_BATCH_DUAL_SUITE,
+                            standing: slot_standing,
+                            policy_revision,
+                            is_default: false,
+                            valid: false,
+                        },
+                    }
+                }
+                PolicyStanding::Pending
+                | PolicyStanding::Held
+                | PolicyStanding::Conflict
+                | PolicyStanding::Unreadable => BatchSuiteSelection {
+                    suite: SEED_BATCH_DUAL_SUITE,
+                    standing: slot_standing,
+                    policy_revision,
+                    is_default: false,
+                    valid: false,
+                },
+            }
+        }
+        Err(_) => BatchSuiteSelection {
+            suite: SEED_BATCH_DUAL_SUITE,
+            standing: PolicyStanding::Unreadable,
+            policy_revision,
+            is_default: false,
+            valid: false,
+        },
+    }
+}
+
+/// Policy-epoch rule recording which dual suite(s) were authorized for v2 group-commit batch roots
+/// at `revision`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchPolicyEpoch {
+    /// Policy revision (epoch), strictly `>= 1`.
+    pub revision: u64,
+    /// Dual suites authorized at this policy revision.
+    pub allowed_suites: Vec<DualSuite>,
+}
+
+impl BatchPolicyEpoch {
+    /// Seed-default epoch authorizing ONLY `Ed25519 + SLH-DSA-SHA2-256s`.
+    pub fn seed_default(revision: u64) -> Self {
+        Self { revision, allowed_suites: vec![SEED_BATCH_DUAL_SUITE] }
+    }
+
+    /// Epoch authorizing the exact `allowed_suites` list.
+    pub fn with_suites(revision: u64, allowed_suites: Vec<DualSuite>) -> Self {
+        Self { revision, allowed_suites }
+    }
+
+    /// True iff `revision >= 1`, `self.revision == revision`, and `suite` is authorized in this
+    /// epoch.
+    pub fn allows(&self, revision: u64, suite: DualSuite) -> bool {
+        self.revision >= 1 && self.revision == revision && self.allowed_suites.contains(&suite)
+    }
+}
+
+/// Historical map of policy epochs for verifying stored v2 batch receipts independently of
+/// whatever suite is currently configured for new commits.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BatchPolicyHistory {
+    epochs: BTreeMap<u64, BatchPolicyEpoch>,
+}
+
+impl BatchPolicyHistory {
+    /// History with a single seed-default epoch at `revision`.
+    pub fn seed_only(revision: u64) -> Self {
+        let mut history = Self::default();
+        history.record_epoch(BatchPolicyEpoch::seed_default(revision));
+        history
+    }
+
+    /// Builds a history from an iterator of epochs.
+    pub fn from_epochs(epochs: impl IntoIterator<Item = BatchPolicyEpoch>) -> Self {
+        let mut history = Self::default();
+        for epoch in epochs {
+            history.record_epoch(epoch);
+        }
+        history
+    }
+
+    /// Records (or replaces) the authorized suites for `epoch.revision`. Ignores invalid revision 0.
+    pub fn record_epoch(&mut self, epoch: BatchPolicyEpoch) {
+        if epoch.revision >= 1 {
+            self.epochs.insert(epoch.revision, epoch);
+        }
+    }
+
+    /// Builder-style helper adding one epoch.
+    pub fn with_epoch(mut self, epoch: BatchPolicyEpoch) -> Self {
+        self.record_epoch(epoch);
+        self
+    }
+
+    /// True iff `policy_revision` is recorded in history and authorizes `suite`.
+    pub fn allows(&self, policy_revision: u64, suite: DualSuite) -> bool {
+        self.epochs.get(&policy_revision).is_some_and(|epoch| epoch.allows(policy_revision, suite))
+    }
+}
+
+/// Why a receipt or event is intentionally unreceipted (never fabricated as verified, and distinct
+/// from refusal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UnreceiptedReason {
+    /// Local arrival receipt (`ReceiptEnd::Received`): stays on this machine and is never signed.
+    ArrivalStaysLocal,
+    /// Plain read that changed no rows: leaves no commit, no receipt, and no signature.
+    PlainReadLeavesNothing,
+    /// Explicitly unreceipted by policy for this operation class.
+    ExplicitPolicySkip,
+}
+
+/// Why a receipt is currently pending / unproved (never fabricated as verified, and distinct from
+/// cryptographic refusal).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PendingProofReason {
+    /// Write is committed or queued in a group-commit batch awaiting its sealed batch signature.
+    AwaitingBatchSeal,
+    /// Inclusion proof is present or expected, but the signed batch head is not yet available.
+    MissingBatchHead,
+    /// Signed batch head is available, but this receipt's Merkle inclusion proof is missing.
+    MissingInclusionProof,
+    /// The verifier holds no trusted pin for the signing machine yet.
+    MissingTrustedPin,
+    /// The signer's trusted pin record lacks the post-quantum key required for `DualSuite`.
+    MissingRequiredSuitePin(DualSuite),
+    /// Travelling lines or authorized place openings are incomplete/pending arrival.
+    LinesOrOpeningsIncomplete,
+}
+
+/// Truthful verification verdict across mixed receipt histories (legacy classical-only, direct v1
+/// Ed25519 + ML-DSA-87, versioned v2 group-commit batch receipts, pending/unproved, intentionally
+/// unreceipted, or refused). Never fabricates a verified flag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MixedReceiptVerdict {
+    /// Legacy format-1 Ed25519-only direct receipt (wire v1). Never reported as PQ dual-verified.
+    LegacyClassicalOnly,
+    /// Direct v1 receipt verified under Ed25519 + ML-DSA-87 (wire v1).
+    DirectV1Dual {
+        suite: DualSuite,
+        all_places_here: bool,
+    },
+    /// Versioned v2 group-commit batch receipt verified with exact Merkle inclusion proof,
+    /// authorized place openings, trusted signer pin, and valid policy epoch.
+    BatchV2Dual {
+        suite: DualSuite,
+        policy_revision: u64,
+        all_places_here: bool,
+    },
+    /// Receipt is pending or lacks an available pin/head/proof. Never fabricated as verified.
+    PendingUnproved(PendingProofReason),
+    /// Receipt or event is intentionally unreceipted. Never fabricated as verified.
+    IntentionallyUnreceipted(UnreceiptedReason),
+    /// Cryptographic, wire-version, structural, signer, opening, or policy-epoch check failed.
+    Refused,
+}
+
+impl MixedReceiptVerdict {
+    /// True ONLY when both classical and post-quantum parts verified cleanly (direct v1 or batch v2).
+    /// Always `false` for legacy classical-only, pending/unproved, intentionally unreceipted, and refused.
+    pub const fn is_dual_verified(&self) -> bool {
+        matches!(self, Self::DirectV1Dual { .. } | Self::BatchV2Dual { .. })
+    }
+
+    /// True ONLY for a legacy classical-only mark.
+    pub const fn is_legacy(&self) -> bool {
+        matches!(self, Self::LegacyClassicalOnly)
+    }
+
+    /// True ONLY for a pending/unproved receipt.
+    pub const fn is_pending(&self) -> bool {
+        matches!(self, Self::PendingUnproved(_))
+    }
+
+    /// True ONLY for an intentionally unreceipted entry.
+    pub const fn is_intentionally_unreceipted(&self) -> bool {
+        matches!(self, Self::IntentionallyUnreceipted(_))
+    }
+
+    /// True ONLY for a refused entry.
+    pub const fn is_refused(&self) -> bool {
+        matches!(self, Self::Refused)
+    }
+
+    /// The stored wire version that verified, or `None` for non-verified outcomes.
+    pub const fn wire_version(&self) -> Option<ReceiptWireVersion> {
+        match self {
+            Self::LegacyClassicalOnly | Self::DirectV1Dual { .. } => {
+                Some(ReceiptWireVersion::DirectV1)
+            }
+            Self::BatchV2Dual { .. } => Some(ReceiptWireVersion::GroupBatchV2),
+            Self::PendingUnproved(_) | Self::IntentionallyUnreceipted(_) | Self::Refused => None,
+        }
+    }
+
+    /// The verified dual suite, or `None` for legacy, pending, unreceipted, or refused.
+    pub const fn dual_suite(&self) -> Option<DualSuite> {
+        match self {
+            Self::DirectV1Dual { suite, .. } | Self::BatchV2Dual { suite, .. } => Some(*suite),
+            Self::LegacyClassicalOnly
+            | Self::PendingUnproved(_)
+            | Self::IntentionallyUnreceipted(_)
+            | Self::Refused => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,5 +717,161 @@ mod tests {
             owners_pinned_for_a_raise(&[keep], &[], &[], |_| false).is_ok(),
             "an act that does not raise the line is not judged here"
         );
+    }
+
+    #[test]
+    fn batch_suite_override_enforces_seed_default_and_setting_grant_auth() {
+        let decl = batch_receipt_suite_key_decl();
+        assert_eq!(decl.name, KEY_BATCH_RECEIPT_SUITE);
+        assert_eq!(decl.set_by, SetBy::Risky);
+        assert_eq!(decl.default, Value::Text(BATCH_SUITE_ED25519_SLHDSA.into()));
+        assert_eq!(decl.strictest, Value::Text(BATCH_SUITE_ED25519_SLHDSA.into()));
+
+        let non_owner = Caller { is_owner: false, owner_grants: &[] };
+        let owner = Caller { is_owner: true, owner_grants: &[] };
+        let grant_purpose = core_base::fingerprint::Purpose::new("test.gate_read.batch_suite");
+        let grant_id = Id::of(grant_purpose, &[b"grant"]);
+        let matching_grant = [core_setting::OwnerGrant {
+            grant: grant_id,
+            keys: vec![KEY_BATCH_RECEIPT_SUITE],
+        }];
+        let other_grant = [core_setting::OwnerGrant {
+            grant: grant_id,
+            keys: vec![KEY_CRYPTO_POLICY],
+        }];
+        let granted_caller = Caller { is_owner: false, owner_grants: &matching_grant };
+        let wrong_grant_caller = Caller { is_owner: false, owner_grants: &other_grant };
+
+        // 1. Seed default (absent override) yields Ed25519 + SLH-DSA-SHA2-256s.
+        let seed = judge_batch_suite_override(&Value::Absent, SetBy::Risky, &non_owner, 1);
+        assert_eq!(
+            seed,
+            BatchSuiteOverrideVerdict::Allowed {
+                suite: DualSuite::Ed25519SlhDsa,
+                origin: BatchSuiteOrigin::SeedDefault,
+                policy_revision: 1,
+            }
+        );
+        assert!(seed.is_authorized());
+        assert!(seed.policy_epoch().allows(1, DualSuite::Ed25519SlhDsa));
+        assert!(!seed.policy_epoch().allows(1, DualSuite::Ed25519MlDsa87));
+
+        // 2. Authorized Owner override to Ed25519 + ML-DSA-87.
+        let ml_val = Value::Text(BATCH_SUITE_ED25519_MLDSA87.into());
+        let by_owner = judge_batch_suite_override(&ml_val, SetBy::Risky, &owner, 2);
+        assert_eq!(
+            by_owner,
+            BatchSuiteOverrideVerdict::Allowed {
+                suite: DualSuite::Ed25519MlDsa87,
+                origin: BatchSuiteOrigin::SettingOverride(MayChange::Owner),
+                policy_revision: 2,
+            }
+        );
+        assert!(by_owner.is_authorized());
+        assert!(by_owner.policy_epoch().allows(2, DualSuite::Ed25519MlDsa87));
+        assert!(!by_owner.policy_epoch().allows(2, DualSuite::Ed25519SlhDsa));
+
+        // 3. Authorized Owner Grant override naming KEY_BATCH_RECEIPT_SUITE.
+        let by_grant = judge_batch_suite_override(&ml_val, SetBy::Risky, &granted_caller, 3);
+        assert_eq!(
+            by_grant,
+            BatchSuiteOverrideVerdict::Allowed {
+                suite: DualSuite::Ed25519MlDsa87,
+                origin: BatchSuiteOrigin::SettingOverride(MayChange::UnderOwnerGrant(grant_id)),
+                policy_revision: 3,
+            }
+        );
+        assert!(by_grant.is_authorized());
+
+        // 4. Unauthorized caller (no owner, no grant; or grant naming another key) is refused and
+        //    never authorizes ML-DSA-87.
+        for caller in [&non_owner, &wrong_grant_caller] {
+            let denied = judge_batch_suite_override(&ml_val, SetBy::Risky, caller, 2);
+            match &denied {
+                BatchSuiteOverrideVerdict::Unauthorized { requested, fallback, refusal } => {
+                    assert_eq!(*requested, Some(DualSuite::Ed25519MlDsa87));
+                    assert_eq!(*fallback, DualSuite::Ed25519SlhDsa);
+                    assert_eq!(refusal.word, core_setting::words::RISKY_NEEDS_OWNER);
+                }
+                other => panic!("expected Unauthorized, got {other:?}"),
+            }
+            assert!(!denied.is_authorized());
+            assert_eq!(denied.effective_suite(), DualSuite::Ed25519SlhDsa);
+            assert!(!denied.policy_epoch().allows(2, DualSuite::Ed25519MlDsa87));
+        }
+
+        // 5. Unknown suite value even by Owner yields InvalidValue and never fabricates an override.
+        let bogus_val = Value::Text("ed25519-only".into());
+        let bogus = judge_batch_suite_override(&bogus_val, SetBy::Risky, &owner, 4);
+        assert_eq!(
+            bogus,
+            BatchSuiteOverrideVerdict::InvalidValue {
+                fallback: DualSuite::Ed25519SlhDsa,
+                policy_revision: 4,
+            }
+        );
+        assert!(!bogus.is_authorized());
+        assert_eq!(bogus.effective_suite(), DualSuite::Ed25519SlhDsa);
+
+        // 6. Historical policy epochs validate each batch strictly by its stored revision.
+        let history = BatchPolicyHistory::seed_only(1)
+            .with_epoch(by_owner.policy_epoch())
+            .with_epoch(by_grant.policy_epoch());
+        assert!(history.allows(1, DualSuite::Ed25519SlhDsa));
+        assert!(!history.allows(1, DualSuite::Ed25519MlDsa87));
+        assert!(history.allows(2, DualSuite::Ed25519MlDsa87));
+        assert!(!history.allows(2, DualSuite::Ed25519SlhDsa));
+        assert!(!history.allows(99, DualSuite::Ed25519SlhDsa));
+        assert!(!history.allows(0, DualSuite::Ed25519SlhDsa));
+    }
+
+    #[test]
+    fn wire_version_dispatch_and_mixed_history_verdicts_never_fabricate_verified_flags() {
+        assert_eq!(
+            ReceiptWireVersion::from_wire_byte(RECEIPT_WIRE_V1),
+            Some(ReceiptWireVersion::DirectV1)
+        );
+        assert_eq!(
+            ReceiptWireVersion::from_wire_byte(RECEIPT_WIRE_V2_BATCH),
+            Some(ReceiptWireVersion::GroupBatchV2)
+        );
+        for unknown in [0u8, 3, 4, 255] {
+            assert_eq!(ReceiptWireVersion::from_wire_byte(unknown), None);
+        }
+
+        let legacy = MixedReceiptVerdict::LegacyClassicalOnly;
+        let direct = MixedReceiptVerdict::DirectV1Dual {
+            suite: DualSuite::Ed25519MlDsa87,
+            all_places_here: true,
+        };
+        let batch = MixedReceiptVerdict::BatchV2Dual {
+            suite: DualSuite::Ed25519SlhDsa,
+            policy_revision: 1,
+            all_places_here: false,
+        };
+        let pending = MixedReceiptVerdict::PendingUnproved(PendingProofReason::AwaitingBatchSeal);
+        let unreceipted = MixedReceiptVerdict::IntentionallyUnreceipted(
+            UnreceiptedReason::ArrivalStaysLocal,
+        );
+        let refused = MixedReceiptVerdict::Refused;
+
+        assert!(legacy.is_legacy() && !legacy.is_dual_verified());
+        assert_eq!(legacy.wire_version(), Some(ReceiptWireVersion::DirectV1));
+        assert!(direct.is_dual_verified());
+        assert_eq!(direct.dual_suite(), Some(DualSuite::Ed25519MlDsa87));
+        assert!(batch.is_dual_verified());
+        assert_eq!(batch.wire_version(), Some(ReceiptWireVersion::GroupBatchV2));
+        for non_verified in [legacy, pending, unreceipted, refused] {
+            assert!(
+                !non_verified.is_dual_verified(),
+                "{non_verified:?} must never claim dual verification"
+            );
+            assert_eq!(non_verified.dual_suite(), None);
+        }
+        assert!(pending.is_pending() && !pending.is_refused());
+        assert!(!pending.is_intentionally_unreceipted());
+        assert!(unreceipted.is_intentionally_unreceipted() && !unreceipted.is_pending());
+        assert!(!unreceipted.is_refused());
+        assert!(refused.is_refused());
     }
 }
