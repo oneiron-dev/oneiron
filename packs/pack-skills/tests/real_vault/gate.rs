@@ -143,3 +143,83 @@ fn an_agents_admit_of_a_protected_skill_is_refused() {
     assert!(refusal.why.contains("skills.protected.agent_or_verdict_admit"), "the refusal names the setting: {}", refusal.why);
     assert_eq!((get(&mut vault, protected.skill).seen.state, get(&mut vault, candidate.skill).seen.state), (SkillState::InUse, SkillState::Candidate), "the protected version stays in use");
 }
+
+#[test]
+fn fork_unchanged_skill_with_metadata_requires_round_trips_without_duplicate_capability() {
+    let mut vault = installed();
+    let cases = [
+        (
+            "meta-inline",
+            concat!(
+                "---\n",
+                "name: meta-inline\n",
+                "description: Uses inline metadata requires.\n",
+                "version: 1.0.0\n",
+                "metadata: {\"requires\": {\"bins\": [\"git\"], \"env\": [\"API_KEY\"], ",
+                "\"mcp\": [\"github\"]}}\n",
+                "---\n",
+                "Body inline.\n",
+            ),
+        ),
+        (
+            "meta-yaml",
+            concat!(
+                "---\n",
+                "name: meta-yaml\n",
+                "description: Uses nested metadata requires plus flat bin.\n",
+                "version: 1.0.0\n",
+                "requires-bins: [\"jq\"]\n",
+                "metadata:\n",
+                "  requires:\n",
+                "    bins: git\n",
+                "    anyBins: [\"curl\", \"wget\"]\n",
+                "    env: [\"TOKEN\"]\n",
+                "    mcp: [\"srv\"]\n",
+                "---\n",
+                "Body yaml.\n",
+            ),
+        ),
+        (
+            "meta-vendor",
+            concat!(
+                "---\n",
+                "name: meta-vendor\n",
+                "description: Uses vendor metadata requires.\n",
+                "version: 1.0.0\n",
+                "metadata:\n",
+                "  openclaw: {\"requires\": {\"bins\": [\"rg\"], \"env\": [\"OPENCLAW_KEY\"], ",
+                "\"mcp\": [\"tools\"]}}\n",
+                "---\n",
+                "Body vendor.\n",
+            ),
+        ),
+    ];
+    for (name, source) in cases {
+        let parent: Saved = vault.owner(verbs::SAVE, &save_args(source.to_owned()), home());
+        let parent_got = get(&mut vault, parent.skill);
+        let fork_args = ForkArgs {
+            parent: parent.skill,
+            name: format!("{name}-fork"),
+            version: "2.0.0".to_owned(),
+            file: None,
+            files: None,
+        };
+        let forked: Saved = vault.owner(verbs::FORK, &fork_args, home());
+        let forked_got = get(&mut vault, forked.skill);
+        assert_eq!(
+            forked_got.seen.needs,
+            parent_got.seen.needs,
+            "{name}: needs preserved across unchanged fork"
+        );
+        let expected = pack_skills::skill_file::read_skill_file(source)
+            .expect("source SKILL.md reads");
+        let fork_text = forked_got.text.as_deref().expect("fork text");
+        let parsed = pack_skills::skill_file::read_skill_file(fork_text)
+            .expect("forked SKILL.md must round-trip without duplicate capability");
+        assert_eq!(
+            parsed.needs,
+            expected.needs,
+            "{name}: reparsed fork matches parent needs"
+        );
+    }
+}

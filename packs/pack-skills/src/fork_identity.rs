@@ -56,13 +56,17 @@ pub fn fork_instruction_text(
     needs: &CapabilitySurface,
 ) -> Result<String, FrontmatterFault> {
     let front = source_frontmatter(text)?;
+    let in_metadata = front.map(crate::skill_file::metadata_needs).unwrap_or_default();
+    let remaining = |all: &BTreeSet<String>, covered: &BTreeSet<String>| {
+        JsonValue::from(all.difference(covered).cloned().collect::<Vec<_>>()).to_string()
+    };
     let set = |values: &BTreeSet<String>| JsonValue::from(values.iter().cloned().collect::<Vec<_>>()).to_string();
     let replacements = BTreeMap::from([
         ("name", JsonValue::from(name).to_string()),
         ("version", JsonValue::from(version).to_string()),
-        ("requires-bins", set(&needs.bins)),
-        ("requires-env", set(&needs.env)),
-        ("requires-mcp", set(&needs.mcp)),
+        ("requires-bins", remaining(&needs.bins, &in_metadata.bins)),
+        ("requires-env", remaining(&needs.env, &in_metadata.env)),
+        ("requires-mcp", remaining(&needs.mcp, &in_metadata.mcp)),
         ("allowed-tools", set(&needs.allowed_tools)),
     ]);
     let mut changed = String::from("---\n");

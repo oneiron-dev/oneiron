@@ -3,7 +3,7 @@
 
 use super::claim::{line_of, line_rows};
 use super::offer::{counts, engagement, state_of};
-use super::turn::stamped_turn;
+use super::turn::{StampedTurn, stamped_turn};
 use super::{RoomBody, encode, id_of_key};
 use crate::claim_line::Line;
 use crate::forms::{AwaitedSeen, CardRef, CardSeen, OfferStored, Who, WhoArgs};
@@ -11,8 +11,19 @@ use crate::turns_awaiting_answer::{ClaimHolder, RecentTurn, turns_awaiting_answe
 use crate::{keys, kinds};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::store::View;
+use core_pack_api::rows::conversation::TABLE_TURN;
+use core_pack_api::rows::store::{Row, View};
 use core_pack_api::{ActContext, Answer};
+
+fn turn_in_scope(row: &Row, stands: Option<&StampedTurn>, args: &WhoArgs) -> bool {
+    if row.kind != TABLE_TURN {
+        return true;
+    }
+    stands.is_some_and(|turn| {
+        turn.room == args.room
+            && args.thread.is_none_or(|thread| turn.thread == Some(thread))
+    })
+}
 
 pub(crate) fn who(body: &RoomBody, cx: &ActContext, view: &dyn View, args: WhoArgs) -> Result<Answer, Refusal> {
     // Not set: every turn the reader named is read.
@@ -28,14 +39,17 @@ pub(crate) fn who(body: &RoomBody, cx: &ActContext, view: &dyn View, args: WhoAr
     let mut recent = Vec::new();
     for key in args.turns.iter().take(turns_max) {
         let (Some(turn), Some(row)) = (id_of_key(key), view.get(key).filter(|row| row.place.is_inside(&cx.place))) else { continue };
+        let stands = stamped_turn(key, &row);
+        if !turn_in_scope(&row, stands.as_ref(), &args) {
+            continue;
+        }
         let claim = match line_of(&line_rows(view, Some(&cx.place), &turn)?)? {
             // A holder this act's view does not show holds the turn and is named by no answer.
             Line::Held { holder, .. } if super::shown(view, holder) => Some(ClaimHolder::Holder(holder)),
             Line::Held { .. } => Some(ClaimHolder::NamesNoOne),
             Line::Free { .. } => None,
         };
-        let names_reader = stamped_turn(key, &row)
-            .is_some_and(|stands| stands.addressed_to.contains(&reader));
+        let names_reader = stands.is_some_and(|stands| stands.addressed_to.contains(&reader));
         // NEED[G50]: "an answer holds its slot" is read from `talk`'s turns that carry `once_for` of this turn.
         recent.push(RecentTurn { turn, answered: false, claim, names_reader });
     }

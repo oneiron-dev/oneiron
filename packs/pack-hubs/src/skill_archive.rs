@@ -58,6 +58,7 @@ const UNREADABLE_GZIP: &str = "a skill archive is not readable gzip";
 const UNREADABLE_ZIP: &str = "a skill archive is not readable zip";
 const CUT_SHORT: &str = "a skill archive is cut short";
 const LEAVES_FOLDER: &str = "a skill archive path leaves the skill folder";
+const MALFORMED_PAX: &str = "a skill archive has a malformed pax header";
 
 /// The files of a skill archive, told apart by its leading bytes: gzip (a tar inside) or zip.
 ///
@@ -119,7 +120,7 @@ fn tar_gz(bytes: &[u8], bounds: &PackageBounds) -> Result<Vec<PackageFile>, &'st
             b'1' => files.link(&name, &text(&header[157..257]), true)?,
             b'2' => files.link(&name, &text(&header[157..257]), false)?,
             b'5' | b'g' => {}
-            b'x' => long_name = pax_path(&body),
+            b'x' => long_name = pax_path(&body)?,
             b'L' => long_name = Some(text(&body)),
             _ => return Err("a skill archive holds a device or pipe"),
         }
@@ -284,9 +285,36 @@ fn octal(bytes: &[u8]) -> Option<usize> {
     usize::from_str_radix(digits, 8).ok()
 }
 
-/// The `path` record of a pax extended header (`<length> path=<value>`).
-fn pax_path(body: &[u8]) -> Option<String> {
-    std::str::from_utf8(body).ok()?.lines().find_map(|line| line.split_once(' ')?.1.strip_prefix("path=").map(str::to_owned))
+/// The `path` record of a pax extended header, parsed by each record's exact decimal byte length
+/// (`<length> <key>=<value>\n`).
+fn pax_path(body: &[u8]) -> Result<Option<String>, &'static str> {
+    let mut rest = body;
+    let mut path = None;
+    while !rest.is_empty() {
+        let space = rest.iter().position(|byte| *byte == b' ').ok_or(MALFORMED_PAX)?;
+        let digits = &rest[..space];
+        if digits.is_empty() || digits[0] == b'0' || !digits.iter().all(u8::is_ascii_digit) {
+            return Err(MALFORMED_PAX);
+        }
+        let len: usize = std::str::from_utf8(digits)
+            .ok()
+            .and_then(|s| s.parse().ok())
+            .ok_or(MALFORMED_PAX)?;
+        if len <= space + 1 || len > rest.len() || rest[len - 1] != b'\n' {
+            return Err(MALFORMED_PAX);
+        }
+        let record = &rest[space + 1..len - 1];
+        let eq = record.iter().position(|byte| *byte == b'=').ok_or(MALFORMED_PAX)?;
+        if eq == 0 {
+            return Err(MALFORMED_PAX);
+        }
+        if &record[..eq] == b"path" {
+            let value = std::str::from_utf8(&record[eq + 1..]).map_err(|_| MALFORMED_PAX)?;
+            path = Some(value.to_owned());
+        }
+        rest = &rest[len..];
+    }
+    Ok(path)
 }
 
 #[cfg(test)]
@@ -371,10 +399,22 @@ mod tests {
         assert_eq!(tight(|b| b.max_bytes = 150), Err(PAST_BOUNDS));
     }
 
+    fn pax_record(key: &str, value: &str) -> String {
+        let rest = format!(" {key}={value}\n");
+        let mut len = rest.len() + 1;
+        loop {
+            let candidate = format!("{len}{rest}");
+            if candidate.len() == len {
+                return candidate;
+            }
+            len = candidate.len();
+        }
+    }
+
     #[test]
     fn a_pax_or_gnu_long_name_names_the_next_entry_and_a_cut_tar_refuses() {
         let long = format!("{}/SKILL.md", "d".repeat(120));
-        let pax = format!("30 path={long}\n");
+        let pax = pax_record("path", &long);
         let files = read_skill_archive(&tar_of(&[("SKILL.md", b'0', "", b"x"), ("pax", b'x', "", pax.as_bytes()), ("short", b'0', "", b"y")]), &PackageBounds::DEFAULT).unwrap();
         assert_eq!(files[1].path, long);
         let files = read_skill_archive(&tar_of(&[("././@LongLink", b'L', "", long.as_bytes()), ("x", b'0', "", b"y"), ("SKILL.md", b'0', "", b"z")]), &PackageBounds::DEFAULT).unwrap();
@@ -385,5 +425,46 @@ mod tests {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder.write_all(&cut).unwrap();
         assert_eq!(read_skill_archive(&encoder.finish().unwrap(), &PackageBounds::DEFAULT), Err(CUT_SHORT));
+    }
+
+    #[test]
+    fn pax_extended_header_preserves_multiline_path_by_byte_length() {
+        let multiline = "docs/line1\nline2.md";
+        let pax = format!(
+            "{}{}{}",
+            pax_record("mtime", "1700000000"),
+            pax_record("path", multiline),
+            pax_record("comment", "trailing\nrecord"),
+        );
+        let archive = tar_of(&[
+            ("SKILL.md", b'0', "", b"x"),
+            ("pax", b'x', "", pax.as_bytes()),
+            ("short", b'0', "", b"body"),
+        ]);
+        let files = read_skill_archive(&archive, &PackageBounds::DEFAULT)
+            .expect("valid pax archive reads");
+        assert_eq!(files[1].path, multiline);
+
+        for malformed in [
+            b"0 path=a\n".as_slice(),
+            b"5 path=a\n".as_slice(),
+            b"999 path=a\n".as_slice(),
+            b"12 path=ab\nc".as_slice(),
+            b"30 path=docs/a/b/c.md\n".as_slice(),
+            b"abc path=a\n".as_slice(),
+            b"09 path=a\n".as_slice(),
+        ] {
+            let bad = tar_of(&[
+                ("SKILL.md", b'0', "", b"x"),
+                ("pax", b'x', "", malformed),
+                ("short", b'0', "", b"body"),
+            ]);
+            assert_eq!(
+                read_skill_archive(&bad, &PackageBounds::DEFAULT),
+                Err(MALFORMED_PAX),
+                "malformed pax header must be rejected: {:?}",
+                String::from_utf8_lossy(malformed)
+            );
+        }
     }
 }

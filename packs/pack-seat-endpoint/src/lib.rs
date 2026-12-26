@@ -44,6 +44,10 @@ pub mod outside {
     pub const DISPATCH_SEAT_NOTE: Name = Name::new("dispatch.seat.note");
     // NAMES[agentdef]
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
+    /// Which definition, version, state and seat an admitted resident agent runs from.
+    pub const AGENTDEF_SEAT_OF: Name = Name::new("agentdef.seat_of");
+    /// `agentdef.seat_of`'s refusal when no definition at the call's place names the agent.
+    pub const AGENTDEF_NO_SUCH_AGENT: Name = Name::new("agentdef.no_such_agent");
     /// What a run was started with, under the power of [`AGENTDEF_GET`]: a forked child's effective instructions.
     pub const AGENTDEF_RESOLVE: Name = Name::new("agentdef.resolve");
     /// The Gate's word for a verb no installed pack declares: an agent-definitions from before that read, or none.

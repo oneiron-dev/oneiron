@@ -18,7 +18,9 @@ use core_pack_api::{ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCa
 use pack_model_routing::forms::names as model_form;
 use pack_model_routing::forms::{CacheWindows, CallKind, FailureClass, Locality, Model, ModelHere, OfferRow, PaidBy, Part, Prices, Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest};
 use pack_seat_endpoint::forms::names as form;
-use pack_seat_endpoint::forms::{Bound, Definition, DefinitionSeen, GetArgs, SeatEnd, SeatEnded, VersionRef};
+use pack_seat_endpoint::forms::{
+    Bound, Definition, DefinitionSeen, GetArgs, SeatEnd, SeatEnded, SeatOf, SeatOfArgs, VersionRef,
+};
 use pack_seat_endpoint::forms::{Kit, KitCompileArgs, KitPart, KitSection, LeavesTo};
 use pack_seat_endpoint::{ROLE, outside};
 use proofs_host::{Build, Vault};
@@ -72,6 +74,7 @@ pub fn dispatch() -> Declaration {
     // the power of the verb an endpoint's answer names (sentence 4), so that a seat that obeyed it would not be stopped here.
     d.grant_asked.powers = [
         outside::AGENTDEF_GET,
+        outside::AGENTDEF_SEAT_OF,
         outside::MODEL_OFFERS,
         outside::MODEL_ATTEMPT_FREE_UNKEPT,
         outside::PERSONA_KIT_COMPILE,
@@ -116,9 +119,26 @@ impl CompiledBody for Dispatch {
 pub fn agentdef() -> Declaration {
     let mut d = Declaration::new(Name::new("agentdef"), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.verbs = vec![VerbDecl::read(outside::AGENTDEF_GET, Name::new("agentdef.form.get_args"), Name::new("agentdef.form.definition_seen"))];
-    d.words.error_words = vec![Name::new("agentdef.no_such_definition")];
-    d.words.role_presets = vec![RolePreset { role: MEMBER, powers: vec![outside::AGENTDEF_GET] }];
+    d.verbs = vec![
+        VerbDecl::read(
+            outside::AGENTDEF_GET,
+            Name::new("agentdef.form.get_args"),
+            Name::new("agentdef.form.definition_seen"),
+        ),
+        VerbDecl::read(
+            outside::AGENTDEF_SEAT_OF,
+            Name::new("agentdef.form.seat_of_args"),
+            Name::new("agentdef.form.seat_of"),
+        ),
+    ];
+    d.words.error_words = vec![
+        Name::new("agentdef.no_such_definition"),
+        outside::AGENTDEF_NO_SUCH_AGENT,
+    ];
+    d.words.role_presets = vec![RolePreset {
+        role: MEMBER,
+        powers: vec![outside::AGENTDEF_GET, outside::AGENTDEF_SEAT_OF],
+    }];
     d
 }
 
@@ -139,20 +159,54 @@ pub fn definition(seat: Option<&str>, models: &[&str]) -> Definition {
     }
 }
 
-pub struct Agentdef(Declaration, Definition, bool, bool);
+pub struct Agentdef(Declaration, Definition, Id, u32, bool, bool);
 
 impl CompiledBody for Agentdef {
     fn pin(&self) -> Pin {
         self.0.pin()
     }
 
-    fn call(&self, _: &Name, cx: &ActContext, _: &dyn View, input: &[u8], _: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let asked: GetArgs = postcard::from_bytes(&postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args).map_err(|_| unreadable())?;
-        if asked.definition != agent() {
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _: &dyn View,
+        input: &[u8],
+        _: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
+        if name == &outside::AGENTDEF_SEAT_OF {
+            let asked: SeatOfArgs = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+            if asked.agent != agent() {
+                return Err(Refusal::new(outside::AGENTDEF_NO_SUCH_AGENT, "no such agent"));
+            }
+            let seat = SeatOf {
+                definition: self.2,
+                version: self.3,
+                on: !self.4,
+                retired: self.5,
+                seat: self.1.seat.clone().unwrap_or(pack_seat_endpoint::PACK),
+            };
+            let output = postcard::to_allocvec(&seat).expect("plain data");
+            return Ok(Answer { output, ..Answer::default() });
+        }
+        let asked: GetArgs = postcard::from_bytes(&args).map_err(|_| unreadable())?;
+        if asked.definition != self.2 || asked.version.is_some_and(|version| version != self.3) {
             return Err(Refusal::new(Name::new("agentdef.no_such_definition"), "no such definition"));
         }
-        let made = VersionRef { definition: agent(), version: 1 };
-        let seen = DefinitionSeen { made, version_id: agent(), newest: 1, on: !self.2, retired: self.3, forked_from: None, place: cx.place, saved_at: Moment(0), saved_by: agent(), fields: self.1.clone() };
+        let made = VersionRef { definition: self.2, version: self.3 };
+        let seen = DefinitionSeen {
+            made,
+            version_id: self.2,
+            newest: self.3,
+            on: !self.4,
+            retired: self.5,
+            forked_from: None,
+            place: cx.place,
+            saved_at: Moment(0),
+            saved_by: agent(),
+            fields: self.1.clone(),
+        };
         Ok(Answer { output: postcard::to_allocvec(&seen).expect("plain data"), ..Answer::default() })
     }
 
@@ -307,6 +361,8 @@ impl CompiledBody for Wire {
 /// How the endpoint is set up for a test.
 pub struct Setup {
     pub definition: Definition,
+    pub definition_id: Id,
+    pub definition_version: u32,
     pub script: Script,
     pub paid: PaidBy,
     pub asks_first: bool,
@@ -325,6 +381,8 @@ pub struct Setup {
 pub fn setup(script: Script) -> Setup {
     Setup {
         definition: definition(Some("seatendpoint"), &[SLUG]),
+        definition_id: agent(),
+        definition_version: 1,
         script,
         paid: PaidBy::Free,
         asks_first: false,
@@ -345,7 +403,17 @@ pub fn vault(setup: Setup) -> Vault {
     let build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(wire_d.clone(), Wire(wire_d.clone(), setup.script))
-        .with_pack(agentdef(), Agentdef(agentdef(), setup.definition, setup.off, setup.retired))
+        .with_pack(
+            agentdef(),
+            Agentdef(
+                agentdef(),
+                setup.definition,
+                setup.definition_id,
+                setup.definition_version,
+                setup.off,
+                setup.retired,
+            ),
+        )
         .with_pack(dispatch(), Dispatch(dispatch()))
         .with_pack(pack_tasks::declaration(), pack_tasks::body())
         .with_pack(pack_seat_endpoint::declaration(), pack_seat_endpoint::body());

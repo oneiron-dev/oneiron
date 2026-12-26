@@ -168,3 +168,35 @@ fn a_try_for_an_agent_switched_off_or_retired_ends_agent_off_and_sends_nothing()
         assert_eq!(requests(&mut vault), 0, "off: {off}, retired: {retired}");
     }
 }
+
+#[test]
+fn non_child_resident_resolves_definition_via_agentdef_seat_of_with_distinct_ids() {
+    let distinct_def = Id::of(
+        core_pack_api::base::fingerprint::Purpose::new("seatendpoint.tests"),
+        &[b"distinct-definition-id"],
+    );
+    assert_ne!(distinct_def, agent());
+    let mut vault = vault(Setup {
+        definition_id: distinct_def,
+        definition_version: 3,
+        ..setup(answers)
+    });
+    let ended = try_once(&mut vault);
+    assert_eq!(ended.end, SeatEnd::Ended);
+    let reply = answered(&ended);
+    assert_eq!(reply.answer, answers());
+    assert_eq!(word_of_the_entry(&mut vault), Some(words::ANSWERED));
+    assert_eq!(
+        handed(&mut vault),
+        vec![Handed {
+            host: Some("endpoint.example.com".to_string()),
+            texts: vec!["answer the wake".to_string(), "[]".to_string()],
+        }]
+    );
+    assert!(
+        receipts(&mut vault)
+            .iter()
+            .any(|receipt| receipt.verb == pack_seat_endpoint::outside::AGENTDEF_SEAT_OF),
+        "resident try must resolve its definition via agentdef.seat_of"
+    );
+}

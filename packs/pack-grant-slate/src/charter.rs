@@ -28,9 +28,13 @@ pub struct Issue {
     pub why: &'static str,
 }
 
+fn hash_normalized(normalized: &str) -> Id {
+    Id::of(TEXT_HASH, &[normalized.as_bytes()])
+}
+
 /// The hash of a text, CRLF read as LF.
 pub fn text_hash(text: &str) -> Id {
-    Id::of(TEXT_HASH, &[text.replace("\r\n", "\n").as_bytes()])
+    hash_normalized(&text.replace("\r\n", "\n"))
 }
 
 /// The hash of compiled rows.
@@ -57,7 +61,7 @@ pub fn compile(text: &str) -> Result<Compiled, Issue> {
     }
     rows.sort();
     rows.dedup();
-    Ok(Compiled { text_hash: text_hash(&normalized), rows_hash: rows_hash(&rows), rows })
+    Ok(Compiled { text_hash: hash_normalized(&normalized), rows_hash: rows_hash(&rows), rows })
 }
 
 const UNRECOGNIZED: &str = "unrecognized charter directive";

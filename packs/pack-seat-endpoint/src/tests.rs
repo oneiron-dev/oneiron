@@ -126,7 +126,16 @@ fn try_on(attempt: fn() -> core_pack_api::InnerCall) -> (SeatEnded, Option<Name>
 impl core_pack_api::CoreCalls for RepeatedTry {
     fn call_verb(&self, verb: &Name, _input: &[u8]) -> core_pack_api::InnerCall {
         self.calls.borrow_mut().push(verb.clone());
-        let bytes = if verb == &crate::outside::AGENTDEF_GET {
+        let bytes = if verb == &crate::outside::AGENTDEF_SEAT_OF {
+            let seat = SeatOf {
+                definition: id("agent"),
+                version: 1,
+                on: true,
+                retired: false,
+                seat: crate::PACK,
+            };
+            postcard::to_allocvec(&seat).unwrap()
+        } else if verb == &crate::outside::AGENTDEF_GET {
             let mut fields = Definition { name: String::new(), description: String::new(), instructions: String::new(), skills: Vec::new(), connectors: Vec::new(), models: vec!["offer-a".to_string()], voice: None, persona_hole: None, seat: Some(crate::PACK), bound: Bound { verbs: Vec::new(), places: Vec::new(), propose_only: false }, dials: Vec::new() };
             fields.instructions.push_str("answer");
             let place = core_pack_api::rows::scope::Place::whole_world(id("world"));
@@ -163,7 +172,15 @@ fn on_a_hand_written_core_a_repeated_try_whose_attempt_is_not_at_hand_sends_noth
     let (ended, receipt, calls) = try_on(not_kept);
     assert_eq!(ended, SeatEnded { end: SeatEnd::Failed { word: words::ANSWER_NOT_AT_HAND }, undone: Vec::new(), streams: Vec::new() });
     assert_eq!(receipt, Some(words::END_NOT_KNOWN), "never a word that says nothing was sent");
-    assert_eq!(calls, vec![crate::outside::AGENTDEF_GET, crate::outside::MODEL_OFFERS, crate::outside::MODEL_ATTEMPT_FREE_UNKEPT]);
+    assert_eq!(
+        calls,
+        vec![
+            crate::outside::AGENTDEF_SEAT_OF,
+            crate::outside::AGENTDEF_GET,
+            crate::outside::MODEL_OFFERS,
+            crate::outside::MODEL_ATTEMPT_FREE_UNKEPT,
+        ]
+    );
 }
 
 // A UNIT TEST on a hand-written core (the seat never waits on a held call, so the hub's `model.not_confirmed`, said on

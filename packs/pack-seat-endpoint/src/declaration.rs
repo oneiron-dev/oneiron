@@ -41,6 +41,7 @@ pub fn declaration() -> Declaration {
             verbs::SEAT_RUN,
             verbs::SEAT_NOTE,
             outside::AGENTDEF_GET,
+            outside::AGENTDEF_SEAT_OF,
             outside::MODEL_OFFERS,
             outside::MODEL_ATTEMPT_FREE_UNKEPT,
             outside::PERSONA_KIT_COMPILE,

@@ -1563,3 +1563,107 @@ fn room_heard_wakes_named_agents_at_strict_sub_places_of_room_thread_and_nested_
         );
     }
 }
+
+#[test]
+fn who_awaiting_filters_out_turns_from_other_rooms_and_threads() {
+    let mut scene = Scene::open();
+    let other_place = rel_place("other-room-who");
+    let other_room = scene.vault.make_room(other_place, &[scene.agent.person]);
+    let agent = scene.agent.person.0;
+    let agent_key = Some(scene.agent.key);
+
+    let (trunk_a, reply_a) = scene.a_trunk_turn_and_its_reply();
+    let trunk_b = scene.post(scene.to_the_agent(Some(trunk_a)));
+    let reply_b = scene.post(TurnPlacing {
+        thread: Some(trunk_b),
+        ..scene.to_the_agent(Some(trunk_b))
+    });
+    let other_placing = TurnPlacing {
+        room: other_room,
+        thread: None,
+        head: None,
+        ..scene.to_the_agent(None)
+    };
+    let other_room_claimed = post_at(&mut scene.vault, None, None, other_place, other_placing);
+    let other_unclaimed_placing = TurnPlacing {
+        room: other_room,
+        thread: None,
+        head: Some(other_room_claimed),
+        ..scene.to_the_agent(None)
+    };
+    let other_room_unclaimed = post_at(
+        &mut scene.vault,
+        None,
+        None,
+        other_place,
+        other_unclaimed_placing,
+    );
+
+    // Claim one turn in the other room and one reply in `trunk_b` so both addressed and claimed
+    // turns from other rooms/threads are tested.
+    let claim_other_room = ClaimArgs {
+        room: other_room,
+        thread: None,
+        turn: turn_row_key(other_room, other_room_claimed),
+        agent,
+    };
+    crate::write_as_at(
+        &mut scene.vault,
+        &scene.agent,
+        verbs::CLAIM,
+        &claim_other_room,
+        other_place,
+    )
+    .expect("claimed in other room");
+    let claim_reply_b = ClaimArgs {
+        room: scene.room,
+        thread: Some(trunk_b),
+        turn: turn_row_key(scene.room, reply_b),
+        agent,
+    };
+    write_as(&mut scene.vault, &scene.agent, verbs::CLAIM, &claim_reply_b)
+        .expect("claimed in thread b");
+
+    let mixed_turns = vec![
+        turn_row_key(other_room, other_room_unclaimed),
+        turn_row_key(other_room, other_room_claimed),
+        turn_row_key(scene.room, reply_b),
+        turn_row_key(scene.room, reply_a),
+        turn_row_key(scene.room, trunk_a),
+    ];
+
+    let awaited = |turn, holder| AwaitedSeen { turn, holder };
+    let ask = |vault: &mut Vault, reader: Option<KeyHandle>, thread: Option<Id>| -> Who {
+        let asked = WhoArgs {
+            room: scene.room,
+            thread,
+            turns: mixed_turns.clone(),
+        };
+        vault.done_by(reader, verbs::WHO, &asked, home())
+    };
+
+    // Room-wide query excludes both addressed and claimed turns from `other_room`.
+    assert_eq!(
+        ask(&mut scene.vault, agent_key, None).awaiting,
+        vec![awaited(reply_a, None), awaited(trunk_a, None)]
+    );
+    assert_eq!(
+        ask(&mut scene.vault, None, None).awaiting,
+        vec![awaited(reply_b, Some(agent))]
+    );
+
+    // Thread-scoped query keeps only turns in the requested thread (excluding other rooms, trunk,
+    // and sibling threads).
+    assert_eq!(
+        ask(&mut scene.vault, agent_key, Some(trunk_a)).awaiting,
+        vec![awaited(reply_a, None)]
+    );
+    assert_eq!(
+        ask(&mut scene.vault, None, Some(trunk_a)).awaiting,
+        Vec::<AwaitedSeen>::new()
+    );
+    assert_eq!(
+        ask(&mut scene.vault, None, Some(trunk_b)).awaiting,
+        vec![awaited(reply_b, Some(agent))]
+    );
+}

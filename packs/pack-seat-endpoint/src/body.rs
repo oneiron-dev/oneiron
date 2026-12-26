@@ -161,15 +161,39 @@ pub fn request(definition: &Definition, run: &SeatRun, kit: Option<&str>) -> Vec
     messages
 }
 
+/// NAMES[agentdef]: a child names its definition and version; a resident agent's definition and
+/// version come from `agentdef.seat_of` for its admitted person id, falling back to `run.agent`
+/// only when no binding exists or the installed pack predates `agentdef.seat_of`.
+fn definition_asked(core: &dyn CoreCalls, run: &SeatRun) -> Result<Result<GetArgs, Name>, Refusal> {
+    if let Some(child) = &run.child {
+        return Ok(Ok(GetArgs { definition: child.definition, version: Some(child.version) }));
+    }
+    let seat = core.call_verb(
+        &outside::AGENTDEF_SEAT_OF,
+        &frame(&SeatOfArgs { agent: run.agent }),
+    );
+    if matches!(
+        &seat,
+        InnerCall::Refused(refusal)
+            if refusal.word == outside::NO_SUCH_VERB
+                || refusal.word == outside::AGENTDEF_NO_SUCH_AGENT
+    ) {
+        return Ok(Ok(GetArgs { definition: run.agent, version: None }));
+    }
+    let bytes = match done_bytes(seat)? {
+        Ok(bytes) => bytes,
+        Err(word) => return Ok(Err(word)),
+    };
+    let seat: SeatOf = decode(&bytes, "the answer of agentdef.seat_of")?;
+    Ok(Ok(GetArgs { definition: seat.definition, version: Some(seat.version) }))
+}
+
 impl SeatEndpoint {
     pub(crate) fn run(&self, core: &dyn CoreCalls, place: Place, args: &[u8]) -> Result<Answer, Refusal> {
         let run: SeatRun = decode(args, "the request of dispatch.seat.run")?;
-        // NAMES[agentdef]: a child names its definition and version; a resident agent's id is read as its
-        // definition's id, at the newest version. `agentdef.seat_of` (agent-dispatch's names: the definition and
-        // version the try's agent sits on) is not in agent-definitions' names yet; once it is, read that version.
-        let asked = match &run.child {
-            Some(child) => GetArgs { definition: child.definition, version: Some(child.version) },
-            None => GetArgs { definition: run.agent, version: None },
+        let asked = match definition_asked(core, &run)? {
+            Ok(asked) => asked,
+            Err(word) => return Ok(failed(word)),
         };
         let saved = core.call_verb(&outside::AGENTDEF_GET, &frame(&asked));
         let mut seen: DefinitionSeen = match done_bytes(saved)? {

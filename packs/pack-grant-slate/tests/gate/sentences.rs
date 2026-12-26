@@ -165,3 +165,27 @@ fn a_charter_changed_between_the_review_and_the_yes_is_not_stamped() {
     assert_eq!(proofs_host::refused(vault.owner_answer(verbs::ACCEPT, &yes(&slate, reviewed(&reviewed_one)), home())).word, pack_grant_slate::words::HASH_DIFFERS);
     assert_eq!(charter_of(&mut vault, reviewed_one.charter).in_force, None, "nothing was stamped");
 }
+
+#[test]
+fn charter_compile_and_stamp_hash_agree_on_cr_before_crlf() {
+    let text = "never delete\r\r\ncap 10 sends per day on email\r\r\n";
+    let compiled = pack_grant_slate::charter::compile(text).expect("charter compiles");
+    assert_eq!(compiled.text_hash, pack_grant_slate::charter::text_hash(text));
+    assert!(pack_grant_slate::charter::in_force(
+        Some((compiled.text_hash, compiled.rows_hash)),
+        text,
+        &compiled.rows,
+    ));
+
+    let mut vault = with_slate();
+    let agent = Id::of(TEST, &[b"own agent cr-crlf"]);
+    let staged = compile(&mut vault, agent, text);
+    assert_eq!(staged.text_hash, compiled.text_hash);
+    let slate = agent_slate(&mut vault, agent);
+    owner_write::<_, SlateAnswer>(&mut vault, verbs::ACCEPT, &yes(&slate, reviewed(&staged)));
+    let stamped = charter_of(&mut vault, staged.charter);
+    assert_eq!(
+        (stamped.in_force.as_ref().map(|b| b.rows.len()), &stamped.staged),
+        (Some(2), &None),
+    );
+}

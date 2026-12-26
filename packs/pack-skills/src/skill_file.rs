@@ -204,6 +204,70 @@ fn bounded(value: String, max: usize, why: &'static str) -> Result<String, Skill
     if value.is_empty() || value.len() > max || value.chars().any(char::is_control) { fault(why) } else { Ok(value) }
 }
 
+fn metadata_require_line(line: &str, needs: &mut CapabilitySurface) -> bool {
+    let Some(req) = line.strip_prefix("    ").filter(|s| !s.starts_with(char::is_whitespace))
+    else {
+        return false;
+    };
+    if let Some((kind, value)) = req.split_once(':')
+        && let Ok(entries) = capability_list(value.trim())
+    {
+        let array = JsonValue::Array(entries.into_iter().map(JsonValue::String).collect());
+        let _ = add_requirement(kind, &array, needs);
+    }
+    true
+}
+
+fn metadata_nested_line(line: &str, needs: &mut CapabilitySurface) -> bool {
+    let Some(nested) = line.strip_prefix("  ").filter(|s| !s.starts_with(char::is_whitespace))
+    else {
+        return false;
+    };
+    let Some((key, value)) = nested.split_once(':') else { return false };
+    let value = value.trim();
+    if key == "requires" && value.is_empty() {
+        return true;
+    }
+    if value.starts_with('{')
+        && let Ok(vendor) = json_object(value, "metadata map requires a JSON object")
+    {
+        let map = JsonMap::from_iter([(key.to_owned(), JsonValue::Object(vendor))]);
+        let _ = metadata_requirements(&map, needs);
+    }
+    false
+}
+
+/// The needs already declared by preserved `metadata` blocks in `front`, read by the same rules as
+/// [`read_skill_file`]. Malformed lines or blocks are skipped so the full reader still reports
+/// their exact fault.
+pub(crate) fn metadata_needs(front: &str) -> CapabilitySurface {
+    let mut needs = CapabilitySurface::default();
+    let (mut metadata_block, mut requires_block) = (false, false);
+    for line in front.lines().take(FRONTMATTER_LINES_CEILING) {
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if requires_block && metadata_require_line(line, &mut needs) {
+            continue;
+        }
+        requires_block = false;
+        if line.starts_with(char::is_whitespace) {
+            requires_block = metadata_block && metadata_nested_line(line, &mut needs);
+            continue;
+        }
+        metadata_block = false;
+        let Some(("metadata", value)) = line.split_once(':') else { continue };
+        let value = value.trim();
+        metadata_block = value.is_empty();
+        if !metadata_block
+            && let Ok(metadata) = json_object(value, "metadata requires a JSON object")
+        {
+            let _ = metadata_requirements(&metadata, &mut needs);
+        }
+    }
+    needs
+}
+
 /// Reads a `SKILL.md`: its frontmatter is required, its fields are bounded, a field named twice or a field this
 /// reader does not know is refused. The refusals come in the old reader's order: the lines top to bottom, then the
 /// role, the call, the version, the name and the description.

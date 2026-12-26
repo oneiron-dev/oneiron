@@ -115,6 +115,15 @@ mod tests {
         fn call_verb(&self, verb: &Name, input: &[u8]) -> InnerCall {
             let args = postcard::from_bytes::<ActInput>(input).expect("a frame");
             self.calls.borrow_mut().push((verb.clone(), args.args));
+            if verb == &outside::AGENTDEF_SEAT_OF {
+                return done(&SeatOf {
+                    definition: id("helper"),
+                    version: 1,
+                    on: true,
+                    retired: false,
+                    seat: crate::PACK,
+                });
+            }
             if verb == &outside::AGENTDEF_GET {
                 return done(&DefinitionSeen {
                     made: VersionRef {
