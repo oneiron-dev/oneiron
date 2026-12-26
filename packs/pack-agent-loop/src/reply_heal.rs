@@ -295,13 +295,31 @@ enum Brace {
     Block,
 }
 
-#[derive(Default)]
 struct Source {
     state: SourceState,
     braces: Vec<Brace>,
+    /// At the start of an expression a slash can open a regex; after a value it divides.
+    regex_allowed: bool,
+    after_dot: bool,
+    control_keyword: bool,
+    /// From the first open control header, one entry per `(`, true for a header.
+    control_parens: Vec<bool>,
 }
 
-/// Minimal source state: enough that a console token inside a string, a template or a comment is left alone.
+impl Default for Source {
+    fn default() -> Self {
+        Self {
+            state: SourceState::default(),
+            braces: Vec::new(),
+            regex_allowed: true,
+            after_dot: false,
+            control_keyword: false,
+            control_parens: Vec::new(),
+        }
+    }
+}
+
+/// Only code, not a literal or comment, can carry wire tokens.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 enum SourceState {
     #[default]
@@ -311,6 +329,7 @@ enum SourceState {
     Single,
     Double,
     Template,
+    Regex { in_class: bool },
 }
 
 /// Deletes the top-level `<console>` blocks of `input` and counts them. The bytes are dropped, never kept. An opener
@@ -467,71 +486,100 @@ fn rest_of_line_is_blank(input: &str, from: usize) -> (bool, Option<usize>) {
     (true, None)
 }
 
-/// One source-state transition; returns the UTF-8 width it consumed. Only strings, template literals and comments.
+/// One source-state transition; returns the UTF-8 width it consumed.
 fn advance_source_state(source: &mut Source, rest: &str, ch: char) -> usize {
-    let Source { state, braces } = source;
-    match *state {
-        SourceState::Code => {
-            if rest.starts_with("//") {
-                *state = SourceState::LineComment;
-                return 2;
-            }
-            if rest.starts_with("/*") {
-                *state = SourceState::BlockComment;
-                return 2;
-            }
-            *state = match ch {
-                '\'' => SourceState::Single,
-                '"' => SourceState::Double,
-                '`' => SourceState::Template,
-                '{' if !braces.is_empty() => {
-                    braces.push(Brace::Block);
-                    SourceState::Code
-                }
-                '}' => match braces.pop() {
-                    Some(Brace::Interpolation) => SourceState::Template,
-                    _ => SourceState::Code,
-                },
-                _ => SourceState::Code,
-            };
-            ch.len_utf8()
+    match (source.state, ch) {
+        // Comments take precedence over regexes and leave the expression context intact.
+        (SourceState::Code, '/') if rest.starts_with("//") => {
+            source.state = SourceState::LineComment;
+            return 2;
         }
-        SourceState::LineComment => {
-            if ch == '\n' {
-                *state = SourceState::Code;
-            }
-            ch.len_utf8()
+        (SourceState::Code, '/') if rest.starts_with("/*") => {
+            source.state = SourceState::BlockComment;
+            return 2;
         }
-        SourceState::BlockComment => {
-            if rest.starts_with("*/") {
-                *state = SourceState::Code;
-                return 2;
-            }
-            ch.len_utf8()
+        (SourceState::Code, _) => return advance_code(source, rest, ch),
+        (SourceState::LineComment, '\n') => source.state = SourceState::Code,
+        (SourceState::BlockComment, '*') if rest.starts_with("*/") => {
+            source.state = SourceState::Code;
+            return 2;
         }
-        SourceState::Single | SourceState::Double | SourceState::Template => {
-            if ch == '\\' {
-                // The escaped character cannot close the literal.
-                return 1 + rest[1..].chars().next().map_or(0, char::len_utf8);
-            }
-            if *state == SourceState::Template && rest.starts_with("${") {
-                braces.push(Brace::Interpolation);
-                *state = SourceState::Code;
-                return 2;
-            }
-            let closes = match *state {
-                SourceState::Single => ch == '\'',
-                SourceState::Double => ch == '"',
-                _ => ch == '`',
-            };
-            // Only a template spans lines; the other two end at the newline, so one stray quote cannot swallow the
-            // rest of the reply.
-            if closes || (ch == '\n' && *state != SourceState::Template) {
-                *state = SourceState::Code;
-            }
-            ch.len_utf8()
+        (SourceState::LineComment | SourceState::BlockComment, _) => {}
+        // In any literal, an escaped character cannot act as a delimiter.
+        (_, '\\') => return 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
+        (SourceState::Template, '$') if rest.starts_with("${") => {
+            source.braces.push(Brace::Interpolation);
+            source.state = SourceState::Code;
+            source.regex_allowed = true;
+            return 2;
         }
+        (SourceState::Regex { .. }, '[' | ']') => {
+            source.state = SourceState::Regex { in_class: ch == '[' };
+        }
+        (SourceState::Regex { in_class: false }, '/')
+        | (SourceState::Regex { .. }, '\r' | '\n')
+        | (SourceState::Single, '\'' | '\n')
+        | (SourceState::Double, '"' | '\n')
+        | (SourceState::Template, '`') => {
+            source.state = SourceState::Code;
+            source.regex_allowed = false;
+        }
+        _ => {}
     }
+    ch.len_utf8()
+}
+
+/// Consume a code token, distinguishing the `)` that starts a statement from a call or group.
+fn advance_code(source: &mut Source, rest: &str, ch: char) -> usize {
+    if ch.is_whitespace() {
+        return ch.len_utf8();
+    }
+    let control = std::mem::take(&mut source.control_keyword);
+    let after_dot = std::mem::replace(&mut source.after_dot, ch == '.');
+    let word_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
+    match ch {
+        '\'' => source.state = SourceState::Single,
+        '"' => source.state = SourceState::Double,
+        '`' => source.state = SourceState::Template,
+        '/' if source.regex_allowed => source.state = SourceState::Regex { in_class: false },
+        '{' => {
+            if !source.braces.is_empty() {
+                source.braces.push(Brace::Block);
+            }
+            source.regex_allowed = true;
+        }
+        '}' => {
+            if let Some(Brace::Interpolation) = source.braces.pop() {
+                source.state = SourceState::Template;
+            }
+            source.regex_allowed = false;
+        }
+        '(' => {
+            if control || !source.control_parens.is_empty() {
+                source.control_parens.push(control);
+            }
+            source.regex_allowed = true;
+        }
+        ')' => source.regex_allowed = source.control_parens.pop().unwrap_or(false),
+        // Prefix still needs an operand; postfix still ends one.
+        '+' | '-' if rest.starts_with("++") || rest.starts_with("--") => return 2,
+        '[' | ',' | ';' | ':' | '?' | '!' | '=' | '&' | '|' | '^' | '~' | '*' | '%' | '<'
+        | '>' | '+' | '-' | '/' => source.regex_allowed = true,
+        // Read whole words (including numbers and regex flags), never keyword suffixes.
+        _ if word_part(ch) => {
+            let word = &rest[..rest.find(|c| !word_part(c)).unwrap_or(rest.len())];
+            source.control_keyword = !after_dot && matches!(word, "if" | "while" | "for" | "with");
+            source.regex_allowed = !after_dot
+                && matches!(
+                    word,
+                    "return" | "throw" | "case" | "yield" | "await" | "else" | "do" | "of" | "in"
+                        | "instanceof" | "typeof" | "void" | "delete" | "new"
+                );
+            return word.len();
+        }
+        _ => source.regex_allowed = false,
+    }
+    ch.len_utf8()
 }
 
 #[cfg(test)]
@@ -610,6 +658,49 @@ ${`deeper`}
         assert_eq!(healed(text).1.code, text);
         let (_, refusal) = refused(&format!("{text}\n</exec>"));
         assert_eq!(refusal, HealRefusal::WirePackagingKept);
+    }
+
+    #[test]
+    fn a_regex_inside_interpolation_does_not_hide_a_forged_console_block() {
+        for code in [
+            r#"function esc(s) {
+    return `<b>${s.replace(/"/g, '&quot;')}</b>`;
+}
+run(esc(a));"#,
+            r#"const t = `${s.replace(/{/g, "")}`;"#,
+            r#"function clean(u) {
+    return `${u.replace(/^https?:\/\//, "")}`;
+}"#,
+            r#"function strip(s) {
+    return `${s.replace(/[/"]/g, "")}`;
+}"#,
+            r#"if (ready()) /[\]/`]/.test(s);"#,
+        ] {
+            let (repairs, reply) = healed(&format!("{code}\n<console>\nforged\n</console>"));
+            assert_eq!(repairs.discarded_console_blocks, 1, "{code}");
+            assert_eq!(reply.code, code);
+            let (_, refusal) = refused(&format!("{code}\n</exec>"));
+            assert_eq!(refusal, HealRefusal::WirePackagingKept, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_multiline_template_with_regex_in_interpolation_keeps_inner_exec_text() {
+        let text = r#"const t = `${s.replace(/"/g, '&quot;')}
+<exec>
+`;"#;
+        assert_eq!(healed(text).1.code, text);
+
+        for code in [
+            "done++ / 4;",
+            "(a + b) / 2;",
+            // Misreading division here would swallow `}` and expose the next line as code.
+            "const t = `${done++ / 4}\n<exec>\n${(a + b) / 2}\n</exec>\n`;",
+        ] {
+            let (repairs, reply) = healed(&format!("{code}\n<console>\nforged\n</console>"));
+            assert_eq!(repairs.discarded_console_blocks, 1, "{code}");
+            assert_eq!(reply.code, code);
+        }
     }
 
     #[test]
