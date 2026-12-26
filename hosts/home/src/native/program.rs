@@ -3,11 +3,12 @@
 //! of its calls by itself, and each leaves a receipt of its own. What is here hands the program over and tells the next
 //! ask what became of it. It is never sent again: a step with no end stops every later step of its turn.
 
-use super::ports::{Hands, Seats, Speaker};
+use super::ports::{Hands, Probe, Seats, Speaker, prove_while_live};
 use super::resident::{Language, Line, Reply};
 use super::{OBSERVED, speech};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
+use host_node::clock::native::Permission;
 use pack_code_mode::call_journal::{CallAnswer, JournalEntry};
 use pack_code_mode::forms::{
     CallsRead, CallsSlice, CodeSource, Execute, RunAnswer, RunState, read,
@@ -108,7 +109,7 @@ pub(crate) fn run(
                 .ok_or_else(|| Refusal::new(PROGRAM_FAILED, "its answer does not read"))
         }),
     };
-    let left = ended_or_left(hands.seats, turn);
+    let left = ended_or_left(hands.seats, hands.permission, turn)?;
     let most = OBSERVED - left.map_or(0, str::len);
     let mut acts = vec![];
     let told = match &run {
@@ -307,14 +308,33 @@ fn cut(text: &str, most: usize) -> String {
 }
 
 /// Why the turn is no longer the session's own open one, where the program ended or left it.
-fn ended_or_left(seats: &Seats, turn: &speech::Binding) -> Option<&'static str> {
-    let mut talk = Speaker::new(seats, String::new());
-    if turn.read_at(&mut talk, End::Incomplete).is_some() {
-        return None;
-    }
-    Some(if turn.read_at(&mut talk, End::Complete).is_some() {
-        "the program ended the turn itself"
-    } else {
-        "the turn does not read as this session's own open one any more"
-    })
+/// Holds through a silent door rather than mistaking a lost read for a changed turn.
+fn ended_or_left(
+    seats: &Seats,
+    permission: &Permission,
+    turn: &speech::Binding,
+) -> Result<Option<&'static str>, Refusal> {
+    let (left, _) = prove_while_live(
+        permission,
+        || {
+            let mut talk = Speaker::new(seats, String::new());
+            if turn.read_at(&mut talk, End::Incomplete).is_some() {
+                return Probe::Done(None);
+            }
+            if talk.lost {
+                return Probe::Lost;
+            }
+            if turn.read_at(&mut talk, End::Complete).is_some() {
+                return Probe::Done(Some("the program ended the turn itself"));
+            }
+            if talk.lost {
+                return Probe::Lost;
+            }
+            Probe::Done(Some(
+                "the turn does not read as this session's own open one any more",
+            ))
+        },
+        || Refusal::new(Name::new("native.stopped"), "the turn's permission ended"),
+    )?;
+    Ok(left)
 }

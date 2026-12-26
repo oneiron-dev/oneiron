@@ -18,7 +18,9 @@ use core_pack_api::decls::setting::Value as SettingValue;
 use core_pack_api::outside::named::Frame;
 use core_pack_api::rows::scope::{Moment, Place};
 use host_native_tools::CallerPort;
-use host_node::clock::native::{Delivery, NativeState, NativeStep, Permission, Steps};
+use host_node::clock::native::{
+    Begin, Delivery, LeaseMark, NativeState, NativeStep, Permission, Since, Steps,
+};
 use host_node::door::{self, OwnKey};
 use pack_code_mode::forms::Execute;
 use pack_code_mode::verbs::EXECUTE;
@@ -130,6 +132,111 @@ pub fn configure_ports(ports: &mut core_gate::Ports) {
     lead_files::install(ports, bindings);
 }
 
+/// What one door read or proof saw before checking whether the permission crossed a hold.
+pub(crate) enum Probe<T, E> {
+    /// The door answered and the check stood.
+    Done(T),
+    /// No answer came from the door (silent or dropped path): not a vault refusal.
+    Lost,
+    /// The door answered and refused or showed that the condition no longer stands.
+    Refused(E),
+}
+
+/// How [`prove_while_live`] waits through holds and detects whether a hold occurred during a probe.
+pub(crate) trait HoldGate {
+    type Mark: Copy;
+    fn wait_live(&self) -> Option<Self::Mark>;
+    fn since(&self, mark: Self::Mark) -> Since;
+}
+
+impl HoldGate for &Permission {
+    type Mark = LeaseMark;
+
+    fn wait_live(&self) -> Option<LeaseMark> {
+        self.wait_live_mark()
+    }
+
+    fn since(&self, mark: LeaseMark) -> Since {
+        Permission::since(self, mark)
+    }
+}
+
+#[cfg(test)]
+impl<F: Fn() -> bool> HoldGate for F {
+    type Mark = ();
+
+    fn wait_live(&self) -> Option<()> {
+        self().then_some(())
+    }
+
+    fn since(&self, (): ()) -> Since {
+        if self() { Since::Live } else { Since::Ended }
+    }
+}
+
+/// A mark spans the *whole* probe. Even a hold that has already ended invalidates its
+/// answer. A positive refusal (including a stop) is not a dropped connection.
+pub(crate) fn prove_while_live<T, E, G: HoldGate>(
+    gate: G,
+    mut probe: impl FnMut() -> Probe<T, E>,
+    ended: impl Fn() -> E,
+) -> Result<(T, G::Mark), E> {
+    loop {
+        let mark = gate.wait_live().ok_or_else(&ended)?;
+        match (probe(), gate.since(mark)) {
+            (_, Since::Ended) => return Err(ended()),
+            (Probe::Refused(err), _) => return Err(err),
+            (Probe::Done(value), Since::Live) => return Ok((value, mark)),
+            (Probe::Lost, Since::Live) => {
+                // The path can close just before the lease expires. Don't spin on a silent door.
+                std::thread::sleep(LOOK);
+            }
+            (_, Since::Held) => {
+                #[cfg(test)]
+                observe(Point::Held);
+            }
+        }
+    }
+}
+
+/// The integration laboratory can block at a boundary, but never supply a decision.
+#[cfg(test)]
+pub(crate) enum Point<'a> {
+    Prompt,
+    Program,
+    Before(&'a str),
+    After(&'a str, Begin),
+    Held,
+    Failed(&'a str),
+}
+
+#[cfg(test)]
+type Observer = Box<dyn FnMut(Point<'_>)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static OBSERVER: std::cell::RefCell<Option<Observer>> = const {
+        std::cell::RefCell::new(None)
+    };
+}
+
+#[cfg(test)]
+pub(crate) fn observe(point: Point<'_>) {
+    OBSERVER.with_borrow_mut(|observer| {
+        if let Some(notify) = observer {
+            notify(point);
+        }
+    });
+}
+
+/// What a single read call at the door came to: answered and decoded (`Done`), refused or
+/// unreadable (`Refused`), or no answer came from the door (`Lost`).
+pub(crate) enum ReadOutcome<T> {
+    Done(T),
+    Refused,
+    Lost,
+}
+
 /// What the door told of one call.
 pub(crate) enum Told {
     Answered(Box<CallAnswer>, Value),
@@ -227,51 +334,84 @@ impl Seats {
         Told::Answered(Box::new(answer), native)
     }
 
+    pub(crate) fn try_read<T: DeserializeOwned>(
+        &self,
+        place: Place,
+        verb: &Name,
+        args: &impl serde::Serialize,
+    ) -> ReadOutcome<T> {
+        let Ok(args) = postcard::to_allocvec(args) else {
+            return ReadOutcome::Refused;
+        };
+        let Told::Answered(answer, _) = self.call(place, verb, &args, &door::fresh_name()) else {
+            return ReadOutcome::Lost;
+        };
+        let CallAnswer::Done { output, .. } = *answer else {
+            return ReadOutcome::Refused;
+        };
+        postcard::from_bytes(&output).map_or(ReadOutcome::Refused, ReadOutcome::Done)
+    }
+
     pub(crate) fn read<T: DeserializeOwned>(
         &self,
         place: Place,
         verb: &Name,
         args: &impl serde::Serialize,
     ) -> Option<T> {
-        let args = postcard::to_allocvec(args).ok()?;
-        let Told::Answered(answer, _) = self.call(place, verb, &args, &door::fresh_name()) else {
-            return None;
-        };
-        let CallAnswer::Done { output, .. } = *answer else {
-            return None;
-        };
-        postcard::from_bytes(&output).ok()
+        match self.try_read(place, verb, args) {
+            ReadOutcome::Done(value) => Some(value),
+            ReadOutcome::Refused | ReadOutcome::Lost => None,
+        }
+    }
+
+    /// Whether the note `word` is the last word on the wakes of `place`, distinguishing a silent
+    /// door (`Lost`) from a vault answer (`Done`) or refusal (`Refused`).
+    pub(crate) fn try_is_last_word(&self, place: Place, word: Id) -> ReadOutcome<bool> {
+        match self.try_last_word(place) {
+            ReadOutcome::Done(last) => ReadOutcome::Done(last == Some(word)),
+            ReadOutcome::Refused => ReadOutcome::Refused,
+            ReadOutcome::Lost => ReadOutcome::Lost,
+        }
     }
 
     /// Whether the note `word` is the last word on the wakes of `place`. `None`: the vault did not say.
     pub(crate) fn is_last_word(&self, place: Place, word: Id) -> Option<bool> {
-        Some(self.last_word(place)? == Some(word))
+        match self.try_is_last_word(place, word) {
+            ReadOutcome::Done(same) => Some(same),
+            ReadOutcome::Refused | ReadOutcome::Lost => None,
+        }
     }
 
-    /// The last word on the wakes of `place`, when there is any. `None`: the vault did not say.
-    pub(crate) fn last_word(&self, place: Place) -> Option<Option<Id>> {
+    /// The last word on the wakes of `place`, distinguishing a silent door (`Lost`) from a vault
+    /// answer (`Done`) or refusal (`Refused`).
+    pub(crate) fn try_last_word(&self, place: Place) -> ReadOutcome<Option<Id>> {
         let last = ListArgs {
             tag: Some("wake-pause".into()),
             count: Some(1),
             ..Default::default()
         };
-        let seen: Vec<NoteSeen> = self.read(place, &pack_notes::verbs::LIST, &last)?;
-        Some(seen.first().map(|note| note.note))
+        match self.try_read::<Vec<NoteSeen>>(place, &pack_notes::verbs::LIST, &last) {
+            ReadOutcome::Done(seen) => ReadOutcome::Done(seen.first().map(|note| note.note)),
+            ReadOutcome::Refused => ReadOutcome::Refused,
+            ReadOutcome::Lost => ReadOutcome::Lost,
+        }
     }
 
-    /// The offers of `role` this resident is shown now, with what a pin of one takes: one snapshot of the host's. Or
-    /// why it is shown none.
-    pub(crate) fn offers(
+    /// The offers of `role` this resident is shown now, distinguishing a silent door (`Lost`) from
+    /// a vault refusal (`Refused`).
+    pub(crate) fn try_offers(
         &self,
         place: Place,
         role: &str,
         difficulty: &str,
         need: &str,
         max_ms: u64,
-    ) -> Result<Offers, String> {
+    ) -> Probe<Offers, String> {
         let unshown = |why: &str| format!("the live offers were not shown: {why}");
-        let calls: Vec<Value> = door::fresh_proofs_as(&self.at, &self.key, 3)
-            .map_err(|e| unshown(&e.to_string()))?
+        let Ok(proofs) = door::fresh_proofs_as(&self.at, &self.key, 3) else {
+            return Probe::Lost;
+        };
+        let calls: Vec<Value> = proofs
             .into_iter()
             .map(|(call, proof)| json!({"call": call, "as": proof}))
             .collect();
@@ -282,14 +422,18 @@ impl Seats {
             "args": {"ticket": none, "lead": self.builder, "role": role, "difficulty": difficulty, "need": need, "max_ms": max_ms, "existing_only": false},
             "calls": calls,
         });
-        let reply = door::ask_raw(&self.at, "detached_facts", &params.to_string())
-            .map_err(|e| unshown(&e.to_string()))?;
-        Offers::read(&reply["result"]).ok_or_else(|| {
-            let told = &reply["result"];
-            let said = [&reply["error"]["message"], &told["word"], &told["status"]];
-            let mut said = said.iter().filter_map(|word| word.as_str());
-            unshown(said.find(|word| !word.is_empty()).unwrap_or("-"))
-        })
+        let Ok(reply) = door::ask_raw(&self.at, "detached_facts", &params.to_string()) else {
+            return Probe::Lost;
+        };
+        match Offers::read(&reply["result"]) {
+            Some(offers) => Probe::Done(offers),
+            None => {
+                let told = &reply["result"];
+                let said = [&reply["error"]["message"], &told["word"], &told["status"]];
+                let mut said = said.iter().filter_map(|word| word.as_str());
+                Probe::Refused(unshown(said.find(|word| !word.is_empty()).unwrap_or("-")))
+            }
+        }
     }
 }
 
@@ -427,6 +571,8 @@ pub(crate) struct Speaker<'a> {
     pub posted: Option<Receipt>,
     /// Why nothing of the post stands in the vault. `None`: it does, or nobody can tell.
     pub unsaid: Option<String>,
+    /// Set when a read call received no answer from the door (`Told::Lost`), not a vault answer.
+    pub lost: bool,
 }
 
 impl<'a> Speaker<'a> {
@@ -436,6 +582,7 @@ impl<'a> Speaker<'a> {
             name,
             posted: None,
             unsaid: Some("the turn is not open as its own any more".into()),
+            lost: false,
         }
     }
 }
@@ -449,8 +596,22 @@ impl speech::Talk for Speaker<'_> {
             order: Default::default(),
             limit: None,
         };
-        let read: TurnRead = self.seats.read(place, &talk::READ_TURN, &args)?;
-        let room: RoomPage = self.seats.read(place, &talk::READ_ROOM, &page)?;
+        let read: TurnRead = match self.seats.try_read(place, &talk::READ_TURN, &args) {
+            ReadOutcome::Done(read) => read,
+            ReadOutcome::Lost => {
+                self.lost = true;
+                return None;
+            }
+            ReadOutcome::Refused => return None,
+        };
+        let room: RoomPage = match self.seats.try_read(place, &talk::READ_ROOM, &page) {
+            ReadOutcome::Done(room) => room,
+            ReadOutcome::Lost => {
+                self.lost = true;
+                return None;
+            }
+            ReadOutcome::Refused => return None,
+        };
         Some((read.turn?, room.head))
     }
 
@@ -479,6 +640,14 @@ impl speech::Talk for Speaker<'_> {
     }
 }
 
+/// Outcome of writing a step's intent to the turn's journal.
+pub(crate) enum Begun {
+    Step(NativeStep),
+    Held,
+    Ended,
+    Refused,
+}
+
 /// The turn's steps in the clock's own journal: each intent before its effect, each observation after it.
 pub(crate) struct Journal {
     steps: Steps,
@@ -487,6 +656,7 @@ pub(crate) struct Journal {
     ordinal: u64,
     after: Option<String>,
     reads: u64,
+    last_mark: Option<LeaseMark>,
 }
 
 impl Journal {
@@ -497,6 +667,7 @@ impl Journal {
             ordinal: 0,
             after: None,
             reads: 0,
+            last_mark: None,
         }
     }
 
@@ -511,14 +682,22 @@ impl Journal {
         format!("read.{}", self.reads)
     }
 
-    /// Writes the intent of one step. `None`: it is not this turn's to make, and nothing may be done.
-    pub(crate) fn begin(
+    /// A read may share the previous step's proof only until the first intervening hold.
+    pub(crate) fn current_mark(&self, permission: &Permission) -> Option<LeaseMark> {
+        self.last_mark
+            .filter(|mark| permission.since(*mark) == Since::Live)
+    }
+
+    /// Writes the intent of one step only if the permission stayed continuously live in `mark`,
+    /// returning the bridge's exact decision without a second read of the permission.
+    pub(crate) fn begin_in(
         &mut self,
         operation: &str,
         tool: Option<&Name>,
         input: &[u8],
         call: &str,
-    ) -> Option<NativeStep> {
+        mark: LeaseMark,
+    ) -> Begun {
         let step = NativeStep {
             ordinal: self.next(),
             operation: operation.into(),
@@ -528,9 +707,21 @@ impl Journal {
             after: self.after.clone(),
             ..self.about.clone()
         };
-        self.steps.begin(&step).then_some(())?;
-        self.ordinal += 1;
-        Some(step)
+        #[cfg(test)]
+        observe(Point::Before(operation));
+        let answer = self.steps.try_begin_in(&step, mark);
+        #[cfg(test)]
+        observe(Point::After(operation, answer));
+        match answer {
+            Begin::Begun => {
+                self.ordinal += 1;
+                self.last_mark = Some(mark);
+                Begun::Step(step)
+            }
+            Begin::Held => Begun::Held,
+            Begin::Ended => Begun::Ended,
+            Begin::Refused => Begun::Refused,
+        }
     }
 
     fn next_after(step: &NativeStep, effect: &str) -> String {
@@ -625,8 +816,8 @@ impl Hands<'_> {
         )
     }
 
-    /// Holds while the permission is held, proves at the door when `prove` says so, and writes the step's intent once
-    /// the permission is live. If the lease lapses between proof and journal, waits and proves afresh.
+    /// An effect always proves; even a read proves again after a hold. The bridge
+    /// admits the step only in the continuous lease of that proof.
     fn begin_step(
         &mut self,
         prove: bool,
@@ -636,30 +827,32 @@ impl Hands<'_> {
         why_ended: &str,
     ) -> Result<(NativeStep, String), Refusal> {
         loop {
-            if !self.permission.wait_live() {
-                return Err(refused(why_ended));
-            }
-            if prove && !(self.proved)() {
-                if self.permission.is_held() {
-                    continue;
+            let mark = self
+                .permission
+                .wait_live_mark()
+                .ok_or_else(|| refused(why_ended))?;
+            if prove || self.journal.last_mark != Some(mark) {
+                let proved = (self.proved)();
+                match self.permission.since(mark) {
+                    Since::Held => continue,
+                    Since::Live if proved => {}
+                    Since::Live | Since::Ended => return Err(refused(why_ended)),
                 }
-                return Err(refused(why_ended));
             }
             let call = format!(
                 "native/{}/{}",
                 self.journal.about.session,
                 self.journal.next()
             );
-            if let Some(step) = self.journal.begin(operation, Some(tool), args, &call) {
-                return Ok((step, call));
+            match self
+                .journal
+                .begin_in(operation, Some(tool), args, &call, mark)
+            {
+                Begun::Step(step) => return Ok((step, call)),
+                Begun::Held => continue,
+                Begun::Ended => return Err(refused(why_ended)),
+                Begun::Refused => return Err(refused("the step is not this turn's to make")),
             }
-            if self.permission.is_held() {
-                continue;
-            }
-            if self.permission.is_ended() {
-                return Err(refused(why_ended));
-            }
-            return Err(refused("the step is not this turn's to make"));
         }
     }
 

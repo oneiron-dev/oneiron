@@ -206,8 +206,21 @@ pub enum Stage {
 
 type Fold = Vec<(NativeStep, Option<NativeState>)>;
 
+/// Outcome of asking the clock's journal bridge to begin a step.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Begin {
+    /// The permission was live (and in the expected lease, when checked) and the step was written.
+    Begun,
+    /// Refused because the permission was held (or crossed a hold since the supplied [`LeaseMark`]).
+    Held,
+    /// Refused because the permission had ended (stopped or past deadline).
+    Ended,
+    /// The permission was live, but the store refused the step (or the bridge was already closed).
+    Refused,
+}
+
 enum Ask {
-    Begin(Box<NativeStep>, mpsc::Sender<bool>),
+    Begin(Box<NativeStep>, Option<LeaseMark>, mpsc::Sender<Begin>),
     End(Box<NativeStep>, NativeState, mpsc::Sender<bool>),
     Fold(mpsc::Sender<Option<Fold>>),
 }
@@ -232,10 +245,20 @@ impl Steps {
         answer.recv().ok()
     }
 
+    fn ask_begin(&self, step: &NativeStep, mark: Option<LeaseMark>) -> Begin {
+        self.asked(|answer| Ask::Begin(Box::new(step.clone()), mark, answer))
+            .unwrap_or(Begin::Refused)
+    }
+
     /// Writes the intent of `step`. True: this caller alone may make its effect.
     pub fn begin(&self, step: &NativeStep) -> bool {
-        self.asked(|answer| Ask::Begin(Box::new(step.clone()), answer))
-            .unwrap_or(false)
+        self.ask_begin(step, None) == Begin::Begun
+    }
+
+    /// Writes the intent of `step` only if the permission is still live in `mark` (no hold since
+    /// `mark` was taken), returning the exact reason if refused.
+    pub fn try_begin_in(&self, step: &NativeStep, mark: LeaseMark) -> Begin {
+        self.ask_begin(step, Some(mark))
     }
 
     /// Writes what became of `step`.
@@ -291,10 +314,29 @@ pub enum Standing {
     Deadline,
 }
 
+/// Identifies one continuous live lease (before any hold). Two checks with the same `LeaseMark`
+/// and `Standing::Live` guarantee the permission did not enter `Standing::Held` in between.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LeaseMark(u64);
+
+/// What happened to a permission since a [`LeaseMark`] taken while it was live.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Since {
+    /// Still live in the very same lease (no hold occurred since the mark).
+    Live,
+    /// Currently held, or a hold occurred and already resumed since the mark.
+    Held,
+    /// Permanently over (stopped or past deadline).
+    Ended,
+}
+
 #[derive(Debug)]
 struct Lease {
     expires: Instant,
     cancelled: bool,
+    /// Incremented every time a held permission recovers to `Standing::Live`.
+    /// Never changes while continuously `Standing::Live`.
+    epoch: u64,
 }
 
 #[derive(Debug)]
@@ -336,6 +378,7 @@ impl PermissionState {
             lease: Mutex::new(Lease {
                 expires,
                 cancelled: false,
+                epoch: 0,
             }),
             changed: Condvar::new(),
             host_stop,
@@ -388,7 +431,8 @@ impl PermissionState {
     }
 
     pub(super) fn standing(&self) -> Standing {
-        self.standing_at(Instant::now())
+        let lease = self.lease.lock().unwrap();
+        self.standing_in(&lease, Instant::now())
     }
 
     /// Permanently stops this permission and wakes any thread holding on it.
@@ -398,15 +442,25 @@ impl PermissionState {
         self.changed.notify_all();
     }
 
+    #[cfg(test)]
+    fn renew_at(&self, stood_at: Instant, lease_len: Duration, now: Instant) -> bool {
+        self.renew_in(&mut self.lease.lock().unwrap(), stood_at, lease_len, now)
+    }
+
     /// The door read at `stood_at` that the wake stands, granting one `lease_len` from that read.
     /// While live, advances `expires` when `stood_at + lease_len` is later. While held after a lapse,
     /// renews only when the word was read at or after the lapse (`stood_at >= expires`) and its own
     /// lease is still live (`now < stood_at + lease_len`). A word read before the lapse that arrives
     /// late renews nothing, and a stopped or timed-out permission never comes back.
-    fn renew_at(&self, stood_at: Instant, lease_len: Duration, now: Instant) -> bool {
-        let mut lease = self.lease.lock().unwrap();
+    fn renew_in(
+        &self,
+        lease: &mut Lease,
+        stood_at: Instant,
+        lease_len: Duration,
+        now: Instant,
+    ) -> bool {
         let new_expires = stood_at + lease_len;
-        match self.standing_in(&lease, now) {
+        match self.standing_in(lease, now) {
             Standing::Revoked | Standing::Deadline => false,
             Standing::Live => {
                 if new_expires > lease.expires {
@@ -419,6 +473,7 @@ impl PermissionState {
             Standing::Held => {
                 if stood_at >= lease.expires && now < new_expires {
                     lease.expires = new_expires;
+                    lease.epoch += 1;
                     self.changed.notify_all();
                     true
                 } else {
@@ -429,7 +484,10 @@ impl PermissionState {
     }
 
     pub(super) fn renew(&self, stood_at: Instant, lease_len: Duration) -> bool {
-        self.renew_at(stood_at, lease_len, Instant::now())
+        // Sample time under the same lock as a waiter: once it has seen Held, a
+        // concurrent renewal cannot treat the old lease as continuously live.
+        let mut lease = self.lease.lock().unwrap();
+        self.renew_in(&mut lease, stood_at, lease_len, Instant::now())
     }
 
     pub(super) fn revoked(&self) -> bool {
@@ -459,15 +517,27 @@ impl PermissionState {
         self.remaining_at(Instant::now())
     }
 
-    /// Waits while this permission is held until a fresh word after the lapse makes it live (`true`)
-    /// or a stop or deadline ends it (`false`).
-    pub(super) fn wait_live(&self) -> bool {
+    fn since_in(&self, lease: &Lease, mark: LeaseMark, now: Instant) -> Since {
+        match self.standing_in(lease, now) {
+            Standing::Revoked | Standing::Deadline => Since::Ended,
+            Standing::Held => Since::Held,
+            Standing::Live if lease.epoch != mark.0 => Since::Held,
+            Standing::Live => Since::Live,
+        }
+    }
+
+    fn since(&self, mark: LeaseMark) -> Since {
+        let lease = self.lease.lock().unwrap();
+        self.since_in(&lease, mark, Instant::now())
+    }
+
+    fn wait_live_mark(&self) -> Option<LeaseMark> {
         let mut lease = self.lease.lock().unwrap();
         loop {
             let now = Instant::now();
             match self.standing_in(&lease, now) {
-                Standing::Live => return true,
-                Standing::Revoked | Standing::Deadline => return false,
+                Standing::Live => return Some(LeaseMark(lease.epoch)),
+                Standing::Revoked | Standing::Deadline => return None,
                 Standing::Held => {
                     let left = self.deadline_at.saturating_duration_since(now);
                     let (guard, _) = self
@@ -478,6 +548,12 @@ impl PermissionState {
                 }
             }
         }
+    }
+
+    /// Waits while this permission is held until a fresh word after the lapse makes it live (`true`)
+    /// or a stop or deadline ends it (`false`).
+    pub(super) fn wait_live(&self) -> bool {
+        self.wait_live_mark().is_some()
     }
 }
 
@@ -513,6 +589,15 @@ impl Permission {
 
     pub fn wait_live(&self) -> bool {
         self.state.wait_live()
+    }
+
+    /// Wait through a hold. The returned mark also detects a hold that ends before the next check.
+    pub fn wait_live_mark(&self) -> Option<LeaseMark> {
+        self.state.wait_live_mark()
+    }
+
+    pub fn since(&self, mark: LeaseMark) -> Since {
+        self.state.since(mark)
     }
 
     /// What ended the permission, as the clock first saw it end; `None` while it is live or held.
@@ -1386,6 +1471,33 @@ impl NativeWatch<'_> {
     }
 }
 
+fn bridge_begin(
+    state: &PermissionState,
+    store: &mut Store,
+    step: &NativeStep,
+    mark: Option<LeaseMark>,
+) -> Begin {
+    let since = match mark {
+        Some(mark) => state.since(mark),
+        None => match state.standing() {
+            Standing::Live => Since::Live,
+            Standing::Held => Since::Held,
+            Standing::Revoked | Standing::Deadline => Since::Ended,
+        },
+    };
+    match since {
+        Since::Live => {
+            if store.native_step(step, None).is_ok() {
+                Begin::Begun
+            } else {
+                Begin::Refused
+            }
+        }
+        Since::Held => Begin::Held,
+        Since::Ended => Begin::Ended,
+    }
+}
+
 impl NativeWatch<'_> {
     /// Answers the turn's asks of the journal until `over`: a step it still asks for before that is written, also
     /// when its permission went, so what an effect left behind is settled.
@@ -1398,9 +1510,8 @@ impl NativeWatch<'_> {
             };
             let mut store = self.store.lock().unwrap();
             match ask {
-                Ask::Begin(step, answer) => {
-                    let _ =
-                        answer.send(self.state.is_live() && store.native_step(&step, None).is_ok());
+                Ask::Begin(step, mark, answer) => {
+                    let _ = answer.send(bridge_begin(&self.state, &mut store, &step, mark));
                 }
                 Ask::End(step, state, answer) => {
                     let proved = |kept: &NativeStep| Some((kept.clone(), state.clone()));
@@ -1819,7 +1930,11 @@ mod tests {
         ] {
             let state = PermissionState {
                 deadline_at,
-                lease: Mutex::new(Lease { expires, cancelled }),
+                lease: Mutex::new(Lease {
+                    expires,
+                    cancelled,
+                    epoch: 0,
+                }),
                 changed: Condvar::new(),
                 host_stop: Some(Arc::new(AtomicBool::new(stopped))),
                 ended: OnceLock::new(),
@@ -1954,6 +2069,68 @@ mod tests {
                         proptest::prop_assert_eq!(state.standing_at(now), Standing::Revoked);
                     }
                 }
+            }
+        }
+
+        /// Across arbitrary sequences of time steps, door words, and stops, `since_in(lease, mark, now)`
+        /// is `Since::Live` iff the permission stayed continuously `Standing::Live` at every point
+        /// from when `mark` was taken through `now`, `Since::Held` whenever currently held OR a
+        /// hold occurred and already resumed in between, and `Since::Ended` iff revoked or past
+        /// deadline.
+        #[test]
+        fn lease_mark_and_since_detect_every_hold_including_resumed_ones(
+            deadline_ms in 2_000u64..60_000,
+            lease_ms in 100u64..15_000,
+            events in proptest::collection::vec(
+                (0u64..8_000, 0u8..5, 0u64..20_000),
+                1..40,
+            )
+        ) {
+            STOP.store(false, Ordering::Release);
+            let base = Instant::now();
+            let lease_len = Duration::from_millis(lease_ms);
+            let deadline = base + Duration::from_millis(deadline_ms);
+            let host_stop = Arc::new(AtomicBool::new(false));
+            let state = PermissionState::new(deadline, base + lease_len, Some(host_stop.clone()));
+            let mut now = base;
+            let mut mark = LeaseMark(0);
+            let mut held_since_mark = false;
+
+            for (dt_ms, kind, read_ago_ms) in events {
+                now += Duration::from_millis(dt_ms);
+                if state.standing_at(now) == Standing::Held {
+                    held_since_mark = true;
+                }
+                match kind {
+                    0 | 1 => {
+                        let read_at = now
+                            .checked_sub(Duration::from_millis(read_ago_ms))
+                            .unwrap_or(base);
+                        let _ = state.renew_at(read_at, lease_len, now);
+                    }
+                    2 => {
+                        // Take a fresh mark whenever currently live.
+                        let lease = state.lease.lock().unwrap();
+                        if state.standing_in(&lease, now) == Standing::Live {
+                            mark = LeaseMark(lease.epoch);
+                            held_since_mark = false;
+                        }
+                    }
+                    3 => state.cancel(),
+                    _ => host_stop.store(true, Ordering::Release),
+                }
+                let standing = state.standing_at(now);
+                if standing == Standing::Held {
+                    held_since_mark = true;
+                }
+                let expected = match standing {
+                    Standing::Revoked | Standing::Deadline => Since::Ended,
+                    Standing::Held => Since::Held,
+                    Standing::Live if held_since_mark => Since::Held,
+                    Standing::Live => Since::Live,
+                };
+                let lease = state.lease.lock().unwrap();
+                proptest::prop_assert_eq!(state.since_in(&lease, mark, now), expected);
             }
         }
     }

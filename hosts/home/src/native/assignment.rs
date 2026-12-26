@@ -165,6 +165,7 @@ pub trait TaskReader {
 pub struct DoorReader<'a> {
     door: &'a Path,
     key: &'a OwnKey,
+    lost: bool,
 }
 
 #[derive(Deserialize)]
@@ -214,7 +215,16 @@ fn wider_places(table: Place) -> Vec<Place> {
 
 impl<'a> DoorReader<'a> {
     pub fn new(door: &'a Path, key: &'a OwnKey) -> Self {
-        Self { door, key }
+        Self {
+            door,
+            key,
+            lost: false,
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn was_lost(&self) -> bool {
+        self.lost
     }
 
     fn call_bytes<A: Serialize>(
@@ -224,8 +234,10 @@ impl<'a> DoorReader<'a> {
         args: &A,
     ) -> Result<(Vec<u8>, Place), String> {
         let raw = postcard::to_allocvec(args).map_err(|err| format!("{verb} encode: {err}"))?;
-        let mut proofs = door::fresh_proofs_as(self.door, self.key, 1)
-            .map_err(|err| format!("door {verb} failed: {err}"))?;
+        let mut proofs = door::fresh_proofs_as(self.door, self.key, 1).map_err(|err| {
+            self.lost = true;
+            format!("door {verb} failed: {err}")
+        })?;
         let (call, proof) = proofs
             .pop()
             .ok_or_else(|| format!("{verb}: missing challenge proof"))?;
@@ -236,8 +248,10 @@ impl<'a> DoorReader<'a> {
             "place": place,
             "args_raw": hex::encode(&raw),
         });
-        let reply = door::ask(self.door, "call", &params)
-            .map_err(|err| format!("door {verb} failed: {err}"))?;
+        let reply = door::ask(self.door, "call", &params).map_err(|err| {
+            self.lost = true;
+            format!("door {verb} failed: {err}")
+        })?;
         decode_reply_bytes(verb, &reply)
     }
 

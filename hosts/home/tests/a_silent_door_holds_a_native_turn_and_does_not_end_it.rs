@@ -7,12 +7,22 @@
 //!   while the next step waits for the door;
 //! - a pause heard while the door answers stops the turn as fast as before.
 
+#[allow(dead_code)]
+#[path = "../src/native/mod.rs"]
+mod native;
+
+use host_node::clock::native::{Begin, Permission};
+use native::ports::{OBSERVER, Point};
 use proofs_host::between::Between;
+use proofs_host::native::delivered;
 use proofs_host::program::{PATIENCE, wait_for};
-use proofs_host::seats::native_lead::{LEAD_READS, NativeLead};
+use proofs_host::program::{in_a_home_of_its_own, program, read};
+use proofs_host::seats::native_lead::{LEAD_PROGRAMS, LEAD_READS, LEAD_WORKS, Line, NativeLead};
 use proofs_host::shows;
 use serde_json::{Value, json};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -55,6 +65,7 @@ struct GateState {
     captured_receipt_ms: Option<u64>,
     release_late: bool,
     late_delivered: usize,
+    lose_turn_read: Option<Permission>,
 }
 
 /// A deterministic gate over the door's wake polls: the test owns every silence and every next word.
@@ -74,6 +85,7 @@ impl Gate {
             captured_receipt_ms: None,
             release_late: false,
             late_delivered: 0,
+            lose_turn_read: None,
         }));
         let cv = Arc::new(Condvar::new());
         let (st_before, cv_before) = (state.clone(), cv.clone());
@@ -82,6 +94,17 @@ impl Gate {
             real,
             move |request| {
                 if !is_wake_poll(request) {
+                    if request["method"] == "call" && request["params"]["verb"] == "talk.read.turn"
+                    {
+                        let lose = st_before.lock().unwrap().lose_turn_read.take();
+                        if let Some(permission) = lose {
+                            // The call is in flight. Only drop it once the clock actually holds.
+                            wait_for("the read to cross the lapse", || {
+                                permission.is_held().then_some(())
+                            });
+                            return false;
+                        }
+                    }
                     return true;
                 }
                 let mut st = st_before.lock().unwrap();
@@ -529,4 +552,249 @@ fn a_late_word_renews_nothing() {
     assert_eq!(lead.home.clock_events("end").len(), 1);
     lead.rests(1);
     lead.clock_stops();
+}
+
+/// Use the real journal and lease in this process so we can stop on either side
+/// of a decision. The observer cannot supply a proof or a journal answer.
+fn drive(
+    lead: &Rc<NativeLead>,
+    home: &Path,
+    orders: Value,
+    mut at: impl FnMut(Point<'_>, &Permission, &Gate, &NativeLead) + 'static,
+) -> Value {
+    let gate = Gate::new(&lead.home.seats);
+    let profile = lead.profile_at(&gate.door(), orders);
+    let (session, before) = delivered(&profile, |delivery| {
+        // A slow intent write can lose its one-second take window. The clock
+        // records that as an end without ever starting or delivering a turn.
+        let session = delivery.session.clone();
+        assert_eq!(delivery.takes, 1);
+        let starts = lead.home.clock_events_in(home, "start");
+        assert_eq!(starts.len(), 1, "{starts:?}");
+        assert_eq!(starts[0]["session"], session);
+        let before = lead.home.clock_events_in(home, "end");
+        for event in &before {
+            assert_eq!(event["outcome"], "no-take", "{event}");
+            assert_ne!(event["session"], session);
+        }
+        let permission = delivery.permission.clone();
+        let lead = lead.clone();
+        let prior = before.clone();
+        let folder = home.to_owned();
+        OBSERVER.set(Some(Box::new(move |point| {
+            if matches!(point, Point::Held) {
+                assert_eq!(lead.home.clock_events_in(&folder, "end"), prior);
+            }
+            at(point, &permission, &gate, &lead)
+        })));
+        let outcome = native::deliver_with_program(delivery, &program());
+        OBSERVER.set(None);
+        (outcome, (session, before))
+    });
+    let mut ends = lead.home.clock_events_in(home, "end");
+    let end = ends.pop().expect("the delivered turn ended");
+    assert_eq!(end["session"], session);
+    assert_eq!(ends, before, "only the delivered turn ended");
+    end
+}
+
+fn hold(gate: &Gate, permission: &Permission) {
+    gate.silence_and_wait_blocked();
+    wait_for("the lease to lapse", || permission.is_held().then_some(()));
+}
+
+fn resume(gate: &Gate, permission: &Permission) {
+    gate.open();
+    assert!(
+        permission.wait_live(),
+        "a fresh word must restore the lease"
+    );
+}
+
+#[test]
+fn after_a_hold_the_lead_program_proves_again_before_its_effect() {
+    in_a_home_of_its_own(
+        module_path!(),
+        "after_a_hold_the_lead_program_proves_again_before_its_effect",
+        |home| {
+            let lead = Rc::new(NativeLead::of(
+                Line::Program,
+                &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS, "notes.find"],
+            ));
+            lead.is_asked("Rule on the tide table.");
+            lead.answers(
+                "await rule('The tide table', 'The June paper stands.');\nawait reply('Ruled.');",
+            );
+            let runs = || {
+                lead.home
+                    .receipts()
+                    .iter()
+                    .filter(|r| r["verb"] == "codemode.execute")
+                    .count()
+            };
+            let before = runs();
+            let refused = Rc::new(Cell::new(false));
+            let changed = refused.clone();
+            let end = drive(
+                &lead,
+                home,
+                json!({}),
+                move |point, permission, gate, lead| match point {
+                    Point::Program => {
+                        // The initial proof is done. Remove an *unused* power, leaving both
+                        // the ruling and the post possible if the program gets through.
+                        hold(gate, permission);
+                        lead.home.take_back(&lead.grants[3]);
+                        resume(gate, permission);
+                    }
+                    Point::Failed(why) => {
+                        assert_eq!(why, "the lead's leave changed under its turn");
+                        changed.set(true);
+                    }
+                    _ => {}
+                },
+            );
+            assert_eq!(runs(), before, "the program ran on pre-hold authority");
+            shows!(end, {"outcome": "failed", "turn": null});
+            assert!(refused.get(), "the turn must say why it stopped");
+            let steps = lead.steps_in(home);
+            assert_eq!(steps.len(), 1, "{steps:?}");
+            assert_eq!(steps[0].0, "model");
+            let decisions: Vec<Value> =
+                read(&lead.home.owner("notes.list", json!({"kind": "decision"})));
+            assert!(
+                decisions
+                    .iter()
+                    .all(|note| note["writer"] != lead.team.lead.id)
+            );
+            lead.has_said(&[], "Incomplete");
+        },
+    );
+}
+
+#[test]
+fn a_hold_that_ends_between_a_refused_begin_and_the_check_does_not_fail_the_turn() {
+    in_a_home_of_its_own(
+        module_path!(),
+        "a_hold_that_ends_between_a_refused_begin_and_the_check_does_not_fail_the_turn",
+        |home| {
+            let lead = Rc::new(NativeLead::open(&[LEAD_READS]));
+            lead.is_asked("When is high water?");
+            lead.says(reply("At nine."));
+            let attempts = Rc::new(Cell::new(0));
+            let count = attempts.clone();
+            let end = drive(
+                &lead,
+                home,
+                json!({}),
+                move |point, permission, gate, _| match point {
+                    Point::Before("close") if count.get() == 0 => hold(gate, permission),
+                    Point::After("close", answer) => {
+                        if count.get() == 0 {
+                            assert_eq!(answer, Begin::Held);
+                            // The real bridge already refused, but its caller has not seen the answer.
+                            resume(gate, permission);
+                        } else {
+                            assert_eq!(answer, Begin::Begun);
+                        }
+                        count.set(count.get() + 1);
+                    }
+                    _ => {}
+                },
+            );
+            shows!(end, {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
+            assert_eq!(attempts.get(), 2);
+            lead.has_said(&["At nine."], "Complete");
+            let steps = lead.steps_in(home);
+            assert_eq!(steps.len(), 2, "{steps:?}");
+            assert_eq!(
+                (steps[0].0.as_str(), steps[1].0.as_str()),
+                ("model", "close")
+            );
+            assert!(steps[0].1["Applied"].is_object() && steps[1].1["Complete"].is_object());
+        },
+    );
+}
+
+#[test]
+fn a_prompt_door_proves_again_after_a_hold() {
+    in_a_home_of_its_own(
+        module_path!(),
+        "a_prompt_door_proves_again_after_a_hold",
+        |home| {
+            let lead = Rc::new(NativeLead::of(
+                Line::Program,
+                &[LEAD_READS, LEAD_PROGRAMS, LEAD_WORKS],
+            ));
+            let order = lead.approves("the tide table");
+            lead.is_asked("Have the tide table made.");
+            assert!(!lead.approvals_file().exists());
+            let at_prompt = Rc::new(Cell::new(false));
+            let hit = at_prompt.clone();
+            let end = drive(
+                &lead,
+                home,
+                json!({"tide-table": order}),
+                move |point, permission, gate, lead| {
+                    if let Point::Prompt = point {
+                        // The answer was already judged prompt. Stop right before the final lease check.
+                        assert!(!hit.replace(true));
+                        hold(gate, permission);
+                        lead.home.take_back(&lead.grants[1]);
+                        resume(gate, permission);
+                    }
+                },
+            );
+            assert!(at_prompt.get());
+            assert!(
+                !lead.approvals_file().exists(),
+                "orders approved on a stale proof"
+            );
+            assert!(lead.turns().is_empty(), "turn opened on a stale proof");
+            assert!(lead.steps_in(home).is_empty());
+            shows!(end, {"outcome": "failed", "turn": null});
+        },
+    );
+}
+
+#[test]
+fn a_door_read_that_meets_a_hold_holds_and_does_not_fail() {
+    in_a_home_of_its_own(
+        module_path!(),
+        "a_door_read_that_meets_a_hold_holds_and_does_not_fail",
+        |home| {
+            let lead = Rc::new(NativeLead::of(Line::Program, &[LEAD_READS, LEAD_PROGRAMS]));
+            lead.is_asked("When is high water?");
+            lead.answers("await reply('At nine.');");
+            let held = Rc::new(Cell::new(false));
+            let seen = held.clone();
+            let folder = home.to_owned();
+            let end = drive(
+                &lead,
+                home,
+                json!({}),
+                move |point, permission, gate, lead| match point {
+                    Point::Program => {
+                        gate.silence_and_wait_blocked();
+                        gate.state.lock().unwrap().lose_turn_read = Some(permission.clone());
+                    }
+                    Point::Held => {
+                        assert!(permission.is_held());
+                        assert!(gate.state.lock().unwrap().lose_turn_read.is_none());
+                        assert_eq!(lead.steps_in(&folder).len(), 1);
+                        lead.has_said(&[], "Incomplete");
+                        seen.set(true);
+                        resume(gate, permission);
+                    }
+                    _ => {}
+                },
+            );
+            assert!(held.get(), "the lost door read did not hold");
+            shows!(end, {"outcome": "complete", "turn": lead.turns()[0]["turn"]});
+            lead.has_said(&["At nine."], "Complete");
+            let ops: Vec<String> = lead.steps_in(home).into_iter().map(|(op, _)| op).collect();
+            assert_eq!(ops, ["model", "program", "close"]);
+            shows!(lead.home.wake(&lead.team), {"takes": 1});
+        },
+    );
 }

@@ -4,6 +4,7 @@
 //! down before a program and takes it up after it, follows the check that the program left running, and tells the next
 //! ask of both. No word of a program reaches what the turn ends on: that is the host's own work, as its tools gave it.
 
+use super::ports::{self, Probe, ReadOutcome};
 use super::program;
 use super::resident::{Language, Line, Proved, Reply};
 use super::{OBSERVED, Open, Stop, came_to, claimed_try, within};
@@ -88,7 +89,13 @@ impl Open<'_> {
         let (scope, builder) = (self.scope, self.builder);
         let (turn, ask, binding) = (self.turn, self.asks, self.binding());
         let who = builder.seats.builder;
-        self.wait_live()?;
+        if self
+            .journal
+            .current_mark(&self.delivery.permission)
+            .is_none()
+        {
+            self.proved()?;
+        }
         let input = json!({"room": binding.room, "turn": turn, "ask": ask});
         native_job::lay_acts(scope, who, &runner.lay(turn, ask))
             .map_err(|e| format!("the work was not laid down for the program: {e}"))?;
@@ -102,15 +109,22 @@ impl Open<'_> {
             return Err(Stop::Failed(why.unwrap_or_default()));
         }
 
-        let stood = builder
-            .seats
-            .read(builder.place, &acts::STOOD, &())
-            .ok_or("where the acts of the program left the work does not read")?;
+        let (stood, _) = ports::prove_while_live(
+            &self.delivery.permission,
+            || match builder.seats.try_read(builder.place, &acts::STOOD, &()) {
+                ReadOutcome::Done(stood) => Probe::Done(stood),
+                ReadOutcome::Lost => Probe::Lost,
+                ReadOutcome::Refused => Probe::Refused(
+                    "where the acts of the program left the work does not read".into(),
+                ),
+            },
+            || Stop::Permission,
+        )?;
         let refused = runner
             .take_over(turn, ask, stood)
             .map_err(|refusal| refusal.why.to_string())?;
         if self.claimed.is_none() && runner.attempt().is_some() {
-            let claimed = claimed_try(builder)?;
+            let claimed = claimed_try(&self.delivery.permission, builder)?;
             self.claimed = Some(claimed);
             let about = &mut self.journal.about;
             about.order = Some(claimed.to_hex());

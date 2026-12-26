@@ -394,8 +394,9 @@ impl NativeLead {
         self.starts_at(&seats, orders);
     }
 
-    /// The same, the clock at another door than the house's own.
-    pub fn starts_at(&mut self, door: &Path, orders: Value) {
+    /// Writes the operator's bound clock profile pointing at `door`, without starting a clock
+    /// subprocess (for tests that drive `main_with_native` in-process).
+    pub fn profile_at(&self, door: &Path, orders: Value) -> PathBuf {
         let (home, team) = (&self.home, &self.team);
         let who = json!({
             "vault": home.status["vault"], "place": home.place, "room": team.room,
@@ -415,8 +416,20 @@ impl NativeLead {
             "new": home.file("new"), "entries": [entry],
             "native": {"ticket": ticket, "resident": resident},
         });
-        let profile = kept(home, "profile", &with(&who, profile));
-        self.clock = Some(Clock::start(home, &profile));
+        kept(home, "profile", &with(&who, profile))
+    }
+
+    /// The same, the clock at another door than the house's own.
+    pub fn starts_at(&mut self, door: &Path, orders: Value) {
+        let profile = self.profile_at(door, orders);
+        self.clock = Some(Clock::start(&self.home, &profile));
+    }
+
+    /// Where the operator's approvals for this lead are kept by the local scope.
+    pub fn approvals_file(&self) -> PathBuf {
+        self.home
+            .file("state/native_orders")
+            .join(text(&self.team.lead.id))
     }
 
     /// The clock, running.
@@ -591,7 +604,12 @@ impl NativeLead {
 
     /// The steps of the lead's turns in the clock's journal: the word of each, and what became of it.
     pub fn steps(&self) -> Vec<(String, Value)> {
-        let rows = self.home.clock_events("native");
+        self.steps_in(&self.home.file("home"))
+    }
+
+    /// The same, reading from a clock whose `HOME` folder is `home_dir`.
+    pub fn steps_in(&self, home_dir: &Path) -> Vec<(String, Value)> {
+        let rows = self.home.clock_events_in(home_dir, "native");
         let state = |call: &Value| {
             let seen = rows.iter().find(|row| row["observed"] == *call);
             seen.map_or(Value::Null, |row| row["state"].clone())

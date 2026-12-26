@@ -7,10 +7,11 @@
 //! No program is run twice, whatever became of it: a turn that waits stays as it stands, and the next wake opens one of
 //! its own. What a program there may ask for once more, a ruling or an order, has a name of its own and is made once.
 
-use super::super::ports::{Hands, Speaker};
+use super::super::ports::{self, Begun, Hands, Probe, Speaker};
 use super::super::program::{FENCE, run, script_in, written_in};
 use super::super::resident::{Language, Line, Reply};
-use super::{FORMS, Stop, Turn};
+use super::super::speech;
+use super::{FORMS, LeadProof, Stop, Turn};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use pack_code_mode::typed_prepare::prepare_program;
@@ -239,6 +240,29 @@ fn program_in<'a>(line: Line, reply: &'a str, functions: &str) -> Result<&'a str
 }
 
 impl Turn<'_> {
+    /// Reads the turn at `end` at the door, holding through a silent door rather than failing and
+    /// retrying if a hold intervened.
+    fn read_turn_at(
+        &self,
+        binding: &speech::Binding,
+        end: End,
+        why: &str,
+    ) -> Result<(TurnSeen, Option<Id>), Stop> {
+        let (seen, _) = ports::prove_while_live(
+            &self.delivery.permission,
+            || {
+                let mut speaker = Speaker::new(&self.lead.seats, String::new());
+                match binding.read_at(&mut speaker, end) {
+                    Some(found) => Probe::Done(found),
+                    None if speaker.lost => Probe::Lost,
+                    None => Probe::Refused(why.into()),
+                }
+            },
+            || Stop::Permission,
+        )?;
+        Ok(seen)
+    }
+
     /// Runs one answer of the model. True: its program ended the turn with the lead's reply, and the turn is over.
     pub(super) fn run(&mut self, reply: &str) -> Result<bool, Stop> {
         let (lead, delivery) = (self.lead, self.delivery);
@@ -251,11 +275,28 @@ impl Turn<'_> {
             }
         };
         self.proved()?;
+        #[cfg(test)]
+        ports::observe(ports::Point::Program);
         let binding = self.binding();
-        let read_at = |end| binding.read_at(&mut Speaker::new(&lead.seats, String::new()), end);
         // A turn that another hand ended is no program's to go on with.
-        read_at(End::Incomplete).ok_or("the turn is not open as its own any more")?;
-        let mut proved = || true;
+        self.read_turn_at(
+            &binding,
+            End::Incomplete,
+            "the turn is not open as its own any more",
+        )?;
+        let proof = LeadProof {
+            delivery: self.delivery,
+            lead: self.lead,
+            due: self.due,
+            word: self.word,
+            powers: &self.powers,
+            route: &self.route,
+        };
+        let mut proof_stop = None;
+        let mut proved = || {
+            proof_stop = proof.proved().err();
+            proof_stop.is_none()
+        };
         let mut hands = Hands {
             seats: &lead.seats,
             journal: &mut self.journal,
@@ -277,11 +318,12 @@ impl Turn<'_> {
             Ok(ran) => ran,
             Err(stop) => {
                 self.not_ended()?;
-                return Err(stop.why.into());
+                return Err(proof_stop.unwrap_or_else(|| stop.why.into()));
             }
         };
         if !ran.open {
-            let (seen, _) = read_at(End::Complete).ok_or("the turn does not read as its own")?;
+            let (seen, _) =
+                self.read_turn_at(&binding, End::Complete, "the turn does not read as its own")?;
             self.closed(&seen)?;
             return Ok(true);
         }
@@ -304,17 +346,23 @@ impl Turn<'_> {
         let last = seen.messages.last().ok_or("the turn ended with no word")?;
         let words = last.text.as_deref().unwrap_or_default();
         let step = loop {
-            self.wait_live()?;
+            let mark = match self.journal.current_mark(&self.delivery.permission) {
+                Some(mark) => mark,
+                None => self.proved()?,
+            };
             let (session, next) = (&self.delivery.session, self.journal.next());
             let name = format!("native/{session}/close/{next}");
-            if let Some(step) = self.journal.begin("close", None, words.as_bytes(), &name) {
-                break step;
+            match self
+                .journal
+                .begin_in("close", None, words.as_bytes(), &name, mark)
+            {
+                Begun::Step(step) => break step,
+                Begun::Held => continue,
+                Begun::Ended => return Err(Stop::Permission),
+                Begun::Refused => {
+                    return Err("the end of the turn was not kept in the journal".into());
+                }
             }
-            if self.delivery.permission.is_held() {
-                continue;
-            }
-            self.not_ended()?;
-            return Err("the end of the turn was not kept in the journal".into());
         };
         self.journal
             .complete(&step, &last.message.to_hex())

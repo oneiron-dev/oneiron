@@ -129,8 +129,34 @@ fn turned<T: Copy>(dials: &[DialValue], key: Name, words: [(&str, T); 2]) -> Res
     })
 }
 
+/// Whether proving a resident failed because no answer came from the door (`Lost`) or because
+/// the vault answered and refused / showed a changed resident (`Refused`).
+#[allow(dead_code)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProveError {
+    Lost(String),
+    Refused(String),
+}
+
+impl ProveError {
+    pub fn into_string(self) -> String {
+        match self {
+            ProveError::Lost(s) | ProveError::Refused(s) => s,
+        }
+    }
+}
+
 pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved, String> {
-    check_reference(reference)?;
+    prove_at_door(door, key, reference).map_err(ProveError::into_string)
+}
+
+#[allow(dead_code)]
+pub fn prove_at_door(
+    door: &Path,
+    key: &OwnKey,
+    reference: &Reference,
+) -> Result<Proved, ProveError> {
+    check_reference(reference).map_err(ProveError::Refused)?;
     let mut machine = None;
     let mut used_grants = BTreeSet::new();
 
@@ -143,7 +169,7 @@ pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved,
         &(),
         &mut used_grants,
     )?;
-    check_vault_seen(&vault_seen, reference.vault)?;
+    check_vault_seen(&vault_seen, reference.vault).map_err(ProveError::Refused)?;
 
     let me: PersonId = proved_read(
         door,
@@ -155,7 +181,9 @@ pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved,
         &mut used_grants,
     )?;
     if me != reference.person {
-        return Err("proving key does not speak for reference person".into());
+        return Err(ProveError::Refused(
+            "proving key does not speak for reference person".into(),
+        ));
     }
 
     let seat_args = SeatOfArgs { agent: me.0 };
@@ -168,7 +196,7 @@ pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved,
         &seat_args,
         &mut used_grants,
     )?;
-    check_seat(&seat, reference)?;
+    check_seat(&seat, reference).map_err(ProveError::Refused)?;
 
     let get_args = GetArgs {
         definition: reference.definition,
@@ -183,7 +211,7 @@ pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved,
         &get_args,
         &mut used_grants,
     )?;
-    check_definition(&seen, reference)?;
+    check_definition(&seen, reference).map_err(ProveError::Refused)?;
 
     let made_args = MadeFromArgs {
         definition: reference.definition,
@@ -197,7 +225,7 @@ pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved,
         &made_args,
         &mut used_grants,
     )?;
-    check_made_from(&made, reference)?;
+    check_made_from(&made, reference).map_err(ProveError::Refused)?;
 
     let shown: Shown = proved_read(
         door,
@@ -208,10 +236,11 @@ pub fn prove(door: &Path, key: &OwnKey, reference: &Reference) -> Result<Proved,
         &(),
         &mut used_grants,
     )?;
-    let mut powers = check_live_grants(&shown, reference, &used_grants)?;
+    let mut powers =
+        check_live_grants(&shown, reference, &used_grants).map_err(ProveError::Refused)?;
 
     let (fields, _) = seen.fields.into_parts();
-    let line = Line::of(&fields.dials)?;
+    let line = Line::of(&fields.dials).map_err(ProveError::Refused)?;
     powers.retain(|power| fields.bound.verbs.contains(power));
     Ok(Proved {
         person: me,
@@ -258,23 +287,30 @@ fn check_vault_seen(seen: &VaultSeen, expected_vault: Id) -> Result<(), String> 
     Ok(())
 }
 
-fn proof_for_read(door: &Path, key: &OwnKey, call_name: &str, verb: &str) -> Result<Value, String> {
+fn proof_for_read(
+    door: &Path,
+    key: &OwnKey,
+    call_name: &str,
+    verb: &str,
+) -> Result<Value, ProveError> {
     let mut proofs = door::proofs_as(door, key, &[call_name.to_string()])
-        .map_err(|e| format!("{verb}: caller proof failed: {e}"))?;
+        .map_err(|e| ProveError::Lost(format!("{verb}: caller proof failed: {e}")))?;
     if proofs.len() != 1 {
-        return Err(format!(
+        return Err(ProveError::Refused(format!(
             "{verb}: expected 1 caller proof, got {}",
             proofs.len()
-        ));
+        )));
     }
     let proof = proofs.remove(0);
     if proof.get("second").is_some_and(|v| !v.is_null()) {
-        return Err(format!("{verb}: recovery kit is not a resident own key"));
+        return Err(ProveError::Refused(format!(
+            "{verb}: recovery kit is not a resident own key"
+        )));
     }
     let expected_key = serde_json::to_value(key.public())
-        .map_err(|e| format!("{verb}: public key failed to encode: {e}"))?;
+        .map_err(|e| ProveError::Refused(format!("{verb}: public key failed to encode: {e}")))?;
     if proof.get("key") != Some(&expected_key) {
-        return Err(format!("{verb}: proof key mismatch"));
+        return Err(ProveError::Refused(format!("{verb}: proof key mismatch")));
     }
     Ok(proof)
 }
@@ -287,12 +323,12 @@ fn proved_read<A: Serialize, O: for<'de> Deserialize<'de>>(
     verb: &str,
     args: &A,
     used_grants: &mut BTreeSet<Id>,
-) -> Result<O, String> {
+) -> Result<O, ProveError> {
     let call_name = door::fresh_name();
     let expected_call = CallId::of(&[call_name.as_bytes()]);
     let proof = proof_for_read(door, key, &call_name, verb)?;
-    let bytes =
-        postcard::to_allocvec(args).map_err(|e| format!("{verb}: args failed to encode: {e}"))?;
+    let bytes = postcard::to_allocvec(args)
+        .map_err(|e| ProveError::Refused(format!("{verb}: args failed to encode: {e}")))?;
     let params = json!({
         "call": call_name,
         "as": proof,
@@ -300,20 +336,23 @@ fn proved_read<A: Serialize, O: for<'de> Deserialize<'de>>(
         "args_raw": hex::encode(&bytes),
         "place": reference.place,
     });
-    let reply =
-        door::ask(door, "call", &params).map_err(|e| format!("{verb}: door call failed: {e}"))?;
+    let reply = door::ask(door, "call", &params)
+        .map_err(|e| ProveError::Lost(format!("{verb}: door call failed: {e}")))?;
     if let Some(error) = reply.get("error") {
-        return Err(format!("{verb}: refused: {error}"));
+        return Err(ProveError::Refused(format!("{verb}: refused: {error}")));
     }
     let result = reply
         .get("result")
-        .ok_or_else(|| format!("{verb}: missing result"))?;
+        .ok_or_else(|| ProveError::Refused(format!("{verb}: missing result")))?;
     if result.get("answer").and_then(Value::as_str) != Some("done") {
-        return Err(format!("{verb}: call did not finish done: {result}"));
+        return Err(ProveError::Refused(format!(
+            "{verb}: call did not finish done: {result}"
+        )));
     }
-    let under = check_receipt(result, verb, expected_call, machine, reference)?;
+    let under = check_receipt(result, verb, expected_call, machine, reference)
+        .map_err(ProveError::Refused)?;
     used_grants.extend(under);
-    decode_raw(result, verb)
+    decode_raw(result, verb).map_err(ProveError::Refused)
 }
 
 fn check_receipt(

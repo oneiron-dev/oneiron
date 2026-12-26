@@ -9,7 +9,7 @@
 
 mod program;
 
-use super::ports::{self, Asked, Journal, Seats, Speaker, Told};
+use super::ports::{self, Asked, Begun, Journal, Probe, ReadOutcome, Seats, Speaker, Told};
 use super::speech::{self, Talk};
 use super::{
     LOOK, MOST_ASKS, OBSERVED, Stop, about, admitted_of, at_a_prompt_door, attempt, care,
@@ -25,7 +25,7 @@ use core_pack_api::document::{DocumentId, Version};
 use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Moment, Place};
 use host_node::clock::native::{
-    Delivery, Due, NativeBinding, NativeLead, NativeStep, Permission, Stage, Standing,
+    Delivery, Due, LeaseMark, NativeBinding, NativeLead, NativeStep, Permission, Since, Stage,
 };
 use host_node::native_job::{self, LeadWin};
 use host_node::outside::local_scope::LocalScope;
@@ -44,6 +44,7 @@ use pack_tasks::verbs as tasks;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread::{self, JoinHandle};
@@ -322,29 +323,56 @@ impl<'a> Lead<'a> {
             .ok_or_else(|| "the local scope is another lead's".into())
     }
 
-    /// The resident as it stands now, and the route a wake of `due` would be asked by.
-    fn prove(&self, due: &Due) -> Result<(resident::Proved, Route), String> {
-        let resident = resident::prove(&self.seats.at, &self.seats.key, &self.reference)?;
+    /// The resident as it stands now, and the route a wake of `due` would be asked by,
+    /// distinguishing a silent/lost door (`Probe::Lost`) from a vault refusal (`Probe::Refused`).
+    fn prove_probe(&self, due: &Due) -> Probe<(resident::Proved, Route), Stop> {
+        let resident =
+            match resident::prove_at_door(&self.seats.at, &self.seats.key, &self.reference) {
+                Ok(resident) => resident,
+                Err(resident::ProveError::Lost(_)) => return Probe::Lost,
+                Err(resident::ProveError::Refused(why)) => return Probe::Refused(why.into()),
+            };
         if !resident.powers.contains(&pack_talk::powers::POST) {
-            return Err("the lead may not speak in its room: a turn of its has no end".into());
+            return Probe::Refused(
+                "the lead may not speak in its room: a turn of its has no end".into(),
+            );
         }
         let runs = resident.powers.contains(&pack_code_mode::verbs::EXECUTE);
         if resident.line.act == resident::Act::Program && !runs {
-            return Err("the lead may run no program: a turn of its can do nothing".into());
+            return Probe::Refused(
+                "the lead may run no program: a turn of its can do nothing".into(),
+            );
         }
-        let route = self.route(&resident, due)?;
+        let route = match self.route_probe(&resident, due) {
+            Probe::Done(route) => route,
+            Probe::Lost => return Probe::Lost,
+            Probe::Refused(why) => return Probe::Refused(why.into()),
+        };
         let above = measure(&system(&resident, self.leave), "");
         if above + route.pin.cap as usize >= route.window {
-            return Err(format!(
-                "the window of {} is too small for the lead's instructions and an answer",
-                due.model
-            ));
+            return Probe::Refused(
+                format!(
+                    "the window of {} is too small for the lead's instructions and an answer",
+                    due.model
+                )
+                .into(),
+            );
         }
-        Ok((resident, route))
+        Probe::Done((resident, route))
+    }
+
+    /// The resident as it stands now, and the route a wake of `due` would be asked by.
+    fn prove(&self, due: &Due) -> Result<(resident::Proved, Route), String> {
+        match self.prove_probe(due) {
+            Probe::Done(proved) => Ok(proved),
+            Probe::Lost => Err("nobody answered at the door while proving the lead".into()),
+            Probe::Refused(Stop::Failed(why)) => Err(why),
+            Probe::Refused(_) => Err("the lead's wakes were stopped".into()),
+        }
     }
 
     /// Whether `provider` has a server named on `wire`.
-    fn has_server(&self, wire: Wire, provider: &str) -> Result<bool, String> {
+    fn has_server(&self, wire: Wire, provider: &str) -> Probe<bool, String> {
         let setting = wire.name("servers");
         let (told, seen) = self.seats.call_in_json(
             self.place,
@@ -353,28 +381,50 @@ impl<'a> Lead<'a> {
             &door::fresh_name(),
         );
         match told {
-            Told::Answered(..) => Ok(seen["value"]["Map"].get(provider).is_some()),
-            Told::Lost => Err(format!("{setting} was not read")),
+            Told::Answered(..) => Probe::Done(seen["value"]["Map"].get(provider).is_some()),
+            Told::Lost => Probe::Lost,
         }
     }
 
     /// The offer of the lead's role that serves the model the wake's entry names, the first in the Owner's order, on a
     /// named server of the Messages or the Chat wire. There is no other to fall back to: an offer that cannot serve
     /// says why.
-    fn route(&self, resident: &resident::Proved, due: &Due) -> Result<Route, String> {
+    fn route_probe(&self, resident: &resident::Proved, due: &Due) -> Probe<Route, String> {
         let leave = self.leave;
         let (tier, tier_word) = difficulty(&leave.difficulty);
         let role = format!("{}.{tier_word}", leave.role);
         let max_ms = due.deadline.as_millis() as u64;
-        let offers = self
-            .seats
-            .offers(self.place, &leave.role, tier_word, &leave.need, max_ms)
-            .map_err(|why| format!("{role}: {why}"))?;
-        let (offer, provider, account) = offers
-            .first_of(&due.model)
-            .ok_or_else(|| format!("no offer of the role {role} serves {} now", due.model))?;
-        if !self.has_server(Wire::Messages, provider)? && !self.has_server(Wire::Chat, provider)? {
-            return Err(format!(
+        let offers =
+            match self
+                .seats
+                .try_offers(self.place, &leave.role, tier_word, &leave.need, max_ms)
+            {
+                Probe::Done(offers) => offers,
+                Probe::Lost => return Probe::Lost,
+                Probe::Refused(why) => return Probe::Refused(format!("{role}: {why}")),
+            };
+        let Some((offer, provider, account)) = offers.first_of(&due.model) else {
+            return Probe::Refused(format!(
+                "no offer of the role {role} serves {} now",
+                due.model
+            ));
+        };
+        let on_messages = match self.has_server(Wire::Messages, provider) {
+            Probe::Done(yes) => yes,
+            Probe::Lost => return Probe::Lost,
+            Probe::Refused(why) => return Probe::Refused(why),
+        };
+        let on_chat = if on_messages {
+            false
+        } else {
+            match self.has_server(Wire::Chat, provider) {
+                Probe::Done(yes) => yes,
+                Probe::Lost => return Probe::Lost,
+                Probe::Refused(why) => return Probe::Refused(why),
+            }
+        };
+        if !on_messages && !on_chat {
+            return Probe::Refused(format!(
                 "{provider} has no server on a wire a lead is served by"
             ));
         }
@@ -400,11 +450,13 @@ impl<'a> Lead<'a> {
             provider: provider.into(),
             model: due.model.clone(),
         };
-        let pinned = pick::match_plan(&won, &permissions, &ticket, &offers)
-            .map_err(|e| format!("the route of {role}: {e:?}"))?;
-        let (wire, window, most) = offers
-            .pin(offer)
-            .ok_or("the offer names no model at its far side")?;
+        let pinned = match pick::match_plan(&won, &permissions, &ticket, &offers) {
+            Ok(pinned) => pinned,
+            Err(e) => return Probe::Refused(format!("the route of {role}: {e:?}")),
+        };
+        let Some((wire, window, most)) = offers.pin(offer) else {
+            return Probe::Refused("the offer names no model at its far side".into());
+        };
         let pin = attempt::Pin {
             offer: offer.into(),
             model: pinned.model.clone(),
@@ -418,7 +470,7 @@ impl<'a> Lead<'a> {
             "effort": pin.effort, "window": window, "provider": provider, "account": account,
             "revision": pinned.plan.selected.revision, "rule": pinned.plan.rule_revision,
         });
-        Ok(Route {
+        Probe::Done(Route {
             pin,
             window: *window as usize,
             rests_on,
@@ -530,14 +582,65 @@ struct Turn<'a> {
     asks: u32,
 }
 
+/// The immutable proof inputs of an open lead turn, usable even while `Turn::journal` is borrowed
+/// by [`super::ports::Hands`].
+#[derive(Clone, Copy)]
+struct LeadProof<'a> {
+    delivery: &'a Delivery,
+    lead: &'a Lead<'a>,
+    due: &'a Due,
+    word: Id,
+    powers: &'a BTreeSet<Name>,
+    route: &'a Route,
+}
+
+impl LeadProof<'_> {
+    /// Waits through any hold and proves at the door that the Owner's word, the resident, its
+    /// powers and its route still stand in one continuous live lease. Returns the [`LeaseMark`]
+    /// under which the proof succeeded so a subsequent journal `begin_in` proves no hold intervened.
+    fn proved(&self) -> Result<LeaseMark, Stop> {
+        let ((), mark) = ports::prove_while_live(
+            &self.delivery.permission,
+            || {
+                match self.lead.seats.try_is_last_word(self.lead.place, self.word) {
+                    ReadOutcome::Done(true) => {}
+                    ReadOutcome::Done(false) => return Probe::Refused(Stop::Word),
+                    ReadOutcome::Lost => return Probe::Lost,
+                    ReadOutcome::Refused => {
+                        return Probe::Refused(
+                            "nobody can tell whether the lead's wakes go on".into(),
+                        );
+                    }
+                }
+                let (resident, route) = match self.lead.prove_probe(self.due) {
+                    Probe::Done(proved) => proved,
+                    Probe::Lost => return Probe::Lost,
+                    Probe::Refused(why) => return Probe::Refused(why),
+                };
+                if resident.powers != *self.powers {
+                    return Probe::Refused("the lead's leave changed under its turn".into());
+                }
+                if route.rests_on != self.route.rests_on {
+                    return Probe::Refused("the route changed under the turn".into());
+                }
+                Probe::Done(())
+            },
+            || Stop::Permission,
+        )?;
+        Ok(mark)
+    }
+}
+
 impl Turn<'_> {
-    /// Waits while the permission is held, returning `Ok` once live or `Stop::Permission` once ended.
-    fn wait_live(&self) -> Result<(), Stop> {
-        self.delivery
-            .permission
-            .wait_live()
-            .then_some(())
-            .ok_or(Stop::Permission)
+    fn proof(&self) -> LeadProof<'_> {
+        LeadProof {
+            delivery: self.delivery,
+            lead: self.lead,
+            due: self.due,
+            word: self.word,
+            powers: &self.powers,
+            route: &self.route,
+        }
     }
 
     /// Fails with `Stop::Permission` only when the permission has ended (not during a hold).
@@ -554,38 +657,8 @@ impl Turn<'_> {
 
     /// The permission, the Owner's word, the resident, its powers and its route, read again before each ask and each
     /// effect: what the turn was opened on still stands. Holds while the lease lapsed and proves afresh once live again.
-    fn proved(&self) -> Result<(), Stop> {
-        loop {
-            self.wait_live()?;
-            match self.goes_on() {
-                Some(true) => {}
-                Some(false) => return Err(Stop::Word),
-                None if self.delivery.permission.is_held() => continue,
-                None => {
-                    self.not_ended()?;
-                    return Err("nobody can tell whether the lead's wakes go on".into());
-                }
-            }
-            let (resident, route) = match self.lead.prove(self.due) {
-                Ok(proved) => proved,
-                Err(_) if self.delivery.permission.is_held() => continue,
-                Err(why) => {
-                    self.not_ended()?;
-                    return Err(why.into());
-                }
-            };
-            if resident.powers != self.powers {
-                return Err("the lead's leave changed under its turn".into());
-            }
-            if route.rests_on != self.route.rests_on {
-                return Err("the route changed under the turn".into());
-            }
-            match self.delivery.permission.standing() {
-                Standing::Live => return Ok(()),
-                Standing::Held => continue,
-                Standing::Revoked | Standing::Deadline => return Err(Stop::Permission),
-            }
-        }
+    fn proved(&self) -> Result<LeaseMark, Stop> {
+        self.proof().proved()
     }
 
     /// What the next ask is told, cut to what leaves room for more of it.
@@ -638,22 +711,29 @@ impl Turn<'_> {
             return Err("the turn asked its model too often".into());
         }
         self.asks += 1;
-        let (step, begun) = loop {
-            self.proved()?;
-            let asked = self.request()?;
+        let (step, begun, mark) = loop {
+            let mark = self.proved()?;
+            // Rebuilding the request rereads the opening at the door. A lost
+            // read that crossed a hold invalidates the proof as well.
+            let asked = match self.request() {
+                Ok(asked) => asked,
+                Err(why) => match self.delivery.permission.since(mark) {
+                    Since::Held => continue,
+                    Since::Ended => return Err(Stop::Permission),
+                    Since::Live => return Err(why.into()),
+                },
+            };
             let step = step_of(self.delivery, self.turn, self.asks, "lead", asked);
             let name = ports::name_of(&step);
-            if let Some(begun) = self
+            match self
                 .journal
-                .begin("model", None, &step.digest.to_stored(), &name)
+                .begin_in("model", None, &step.digest.to_stored(), &name, mark)
             {
-                break (step, begun);
+                Begun::Step(begun) => break (step, begun, mark),
+                Begun::Held => continue,
+                Begun::Ended => return Err(Stop::Permission),
+                Begun::Refused => return Err("the ask is not this turn's to make".into()),
             }
-            if self.delivery.permission.is_held() {
-                continue;
-            }
-            self.not_ended()?;
-            return Err("the ask is not this turn's to make".into());
         };
         let answered = ports::ask(
             &self.lead.seats,
@@ -688,8 +768,15 @@ impl Turn<'_> {
             return self.parked(&begun, &why);
         };
         self.applied(&begun, &format!("{receipt} {}", json!(terminal.usage)))?;
-        // Take the in-flight answer above, then hold before acting on it until the permission is live.
-        self.wait_live()?;
+        // Take the in-flight answer above; if a hold occurred during or after the ask, hold until
+        // live and prove afresh before acting on the answer.
+        match self.delivery.permission.since(mark) {
+            Since::Live => {}
+            Since::Held => {
+                self.proved()?;
+            }
+            Since::Ended => return Err(Stop::Permission),
+        }
         Ok(text.to_string())
     }
 
@@ -716,7 +803,7 @@ impl Turn<'_> {
     ) -> Result<Option<(NativeStep, String)>, Stop> {
         let asked = (operation, tool.map(Name::as_str), file_hash(input));
         loop {
-            self.proved()?;
+            let mark = self.proved()?;
             let made = self
                 .delivery
                 .steps
@@ -734,14 +821,12 @@ impl Turn<'_> {
                 self.delivery.session,
                 self.journal.next()
             );
-            if let Some(step) = self.journal.begin(operation, tool, input, &name) {
-                return Ok(Some((step, name)));
+            match self.journal.begin_in(operation, tool, input, &name, mark) {
+                Begun::Step(step) => return Ok(Some((step, name))),
+                Begun::Held => continue,
+                Begun::Ended => return Err(Stop::Permission),
+                Begun::Refused => return Err("the step is not this turn's to make".into()),
             }
-            if self.delivery.permission.is_held() {
-                continue;
-            }
-            self.not_ended()?;
-            return Err("the step is not this turn's to make".into());
         }
     }
 
@@ -777,20 +862,21 @@ impl Turn<'_> {
         let operation = self.journal.next_read();
         let input = args.to_string();
         let (step, name) = loop {
-            self.wait_live()?;
+            let mark = match self.journal.current_mark(&self.delivery.permission) {
+                Some(mark) => mark,
+                None => self.proved()?,
+            };
             let next = self.journal.next();
             let name = format!("native/{}/{next}", self.delivery.session);
-            if let Some(step) = self
+            match self
                 .journal
-                .begin(&operation, Some(verb), input.as_bytes(), &name)
+                .begin_in(&operation, Some(verb), input.as_bytes(), &name, mark)
             {
-                break (step, name);
+                Begun::Step(step) => break (step, name),
+                Begun::Held => continue,
+                Begun::Ended => return Err(Stop::Permission),
+                Begun::Refused => return Err("the read is not this turn's to make".into()),
             }
-            if self.delivery.permission.is_held() {
-                continue;
-            }
-            self.not_ended()?;
-            return Err("the read is not this turn's to make".into());
         };
         let (effect, seen) = match self.call(verb, args, &name, true) {
             (Some(CallAnswer::Done { receipt, .. }), output) => {
@@ -1070,7 +1156,11 @@ fn end_with(
 }
 
 /// One won wake of a native lead, from its opening to its own last reply.
-pub(super) fn turn(delivery: &Delivery, leave: &NativeLead) -> Result<String, Stop> {
+pub(super) fn turn(
+    delivery: &Delivery,
+    leave: &NativeLead,
+    program: &Path,
+) -> Result<String, Stop> {
     let binding = &*delivery.binding;
     let lead = Lead::of(binding, leave)?;
     let due = Due {
@@ -1078,14 +1168,20 @@ pub(super) fn turn(delivery: &Delivery, leave: &NativeLead) -> Result<String, St
         model: delivery.model.clone(),
         deadline: delivery.deadline,
     };
-    if !delivery.permission.wait_live() {
-        return Err(Stop::Permission);
-    }
-    let word = lead
-        .seats
-        .last_word(lead.place)
-        .ok_or("nobody can tell whether the lead's wakes go on")?
-        .ok_or("no word says that the lead's wakes go on")?;
+    let (word, _) = ports::prove_while_live(
+        &delivery.permission,
+        || match lead.seats.try_last_word(lead.place) {
+            ReadOutcome::Done(Some(word)) => Probe::Done(word),
+            ReadOutcome::Done(None) => {
+                Probe::Refused("no word says that the lead's wakes go on".into())
+            }
+            ReadOutcome::Lost => Probe::Lost,
+            ReadOutcome::Refused => {
+                Probe::Refused("nobody can tell whether the lead's wakes go on".into())
+            }
+        },
+        || Stop::Permission,
+    )?;
     let left = delivery.permission.remaining().as_millis() as u64;
     let win = LeadWin {
         win_id: id(&delivery.receipt)?,
@@ -1098,21 +1194,11 @@ pub(super) fn turn(delivery: &Delivery, leave: &NativeLead) -> Result<String, St
     let _armed = Armed::arm(lead.scope()?, win, &delivery.permission)?;
     // A mark that an earlier turn left behind is not ended again by this one's start.
     lead.recover(binding);
-    let mut rests = None;
-    at_a_prompt_door(
-        || {
-            rests = Some(lead.prove(&due)?);
-            Ok(())
-        },
-        || delivery.permission.wait_live(),
-    )?;
-    let (resident, route) = rests.ok_or("the lead was not proved")?;
+    let (resident, route) = at_a_prompt_door(|| lead.prove_probe(&due), &delivery.permission)?;
     if resident.line.act == resident::Act::Program {
         native_job::approve_orders(&lead.scope()?, &leave.orders)
             .map_err(|e| format!("what orders are approved is not kept: {e}"))?;
     }
-
-    let program = std::env::current_exe().map_err(|e| e.to_string())?;
     let place = json!(lead.place).to_string();
     let system = system(&resident, leave);
     let told: Vec<&str> = delivery
@@ -1124,7 +1210,7 @@ pub(super) fn turn(delivery: &Delivery, leave: &NativeLead) -> Result<String, St
         .collect();
     let told = told.join("\n");
     let input = lead_start::Input {
-        program: &program,
+        program,
         door: &lead.seats.at,
         key: &binding.key,
         person: &binding.builder,

@@ -38,8 +38,8 @@ use core_pack_api::decls::setting::Value as Setting;
 use core_pack_api::rows::scope::{Moment, Place};
 use host_native_tools::{NativeToolRunner, ToolAction, ToolOutcome};
 use host_node::clock::native::{
-    Delivery, Ended, NativeBinding, NativeHost, NativeOrder, NativeStep, Outcome, Permission,
-    Stage, Standing,
+    Delivery, Ended, LeaseMark, NativeBinding, NativeHost, NativeOrder, NativeStep, Outcome,
+    Permission, Since, Stage,
 };
 use host_node::detached::{Completion, Selection};
 use host_node::door::OwnKey;
@@ -52,7 +52,7 @@ use pack_model_routing::job_offer::{Care, Difficulty};
 use pack_talk::forms::{End, ReadTurnArgs};
 use pack_web_access::forms::{FetchArgs, SearchArgs};
 use pack_web_access::verbs::{FETCH, SEARCH};
-use ports::{Asked, Hands, Journal, Seats, Speaker};
+use ports::{Asked, Begun, Hands, HoldGate, Journal, Probe, ReadOutcome, Seats, Speaker};
 use serde::Serialize;
 use serde_json::{Value, json};
 use speech::Talk;
@@ -324,32 +324,69 @@ impl Builder {
         })
     }
 
+    /// Whether neither stop of the order fell, distinguishing a silent door (`Lost`) from a vault
+    /// answer (`Done`) or refusal (`Refused`).
+    fn try_unstopped(&self) -> ReadOutcome<bool> {
+        let mut stands = true;
+        for (place, word) in &self.stops {
+            match self.seats.try_is_last_word(*place, *word) {
+                ReadOutcome::Done(same) => stands = same && stands,
+                ReadOutcome::Lost => return ReadOutcome::Lost,
+                ReadOutcome::Refused => return ReadOutcome::Refused,
+            }
+        }
+        ReadOutcome::Done(stands)
+    }
+
     /// Whether neither stop of the order fell: the last word on the wakes of each of its places is the one it was
     /// approved under. A later word stops it also when that lets the place's wakes go on: what goes on then is a new
     /// order. `None`: the vault did not say.
     fn unstopped(&self) -> Option<bool> {
-        self.stops.iter().try_fold(true, |stands, (place, word)| {
-            Some(self.seats.is_last_word(*place, *word)? && stands)
-        })
+        match self.try_unstopped() {
+            ReadOutcome::Done(stands) => Some(stands),
+            ReadOutcome::Lost | ReadOutcome::Refused => None,
+        }
     }
 
-    /// The order is not stopped, the person is the resident the profile names and the task is its own now, as
-    /// `claimed` says; all read anew.
-    fn prove(&self, claimed: Option<Id>) -> Result<(resident::Proved, Verified), String> {
-        match self.unstopped() {
-            Some(true) => {}
-            Some(false) => return Err("the order is stopped".into()),
-            None => return Err("nobody says whether the order is stopped".into()),
+    /// Proves order, resident, and assignment at the door, distinguishing a silent door
+    /// (`Probe::Lost`) from a vault refusal (`Probe::Refused`).
+    fn prove_probe(&self, claimed: Option<Id>) -> Probe<(resident::Proved, Verified), Stop> {
+        match self.try_unstopped() {
+            ReadOutcome::Done(true) => {}
+            ReadOutcome::Done(false) => return Probe::Refused("the order is stopped".into()),
+            ReadOutcome::Lost => return Probe::Lost,
+            ReadOutcome::Refused => {
+                return Probe::Refused("nobody says whether the order is stopped".into());
+            }
         }
-        let proved = resident::prove(&self.seats.at, &self.seats.key, &self.reference)?;
+        let proved = match resident::prove_at_door(&self.seats.at, &self.seats.key, &self.reference)
+        {
+            Ok(proved) => proved,
+            Err(resident::ProveError::Lost(_)) => return Probe::Lost,
+            Err(resident::ProveError::Refused(why)) => return Probe::Refused(why.into()),
+        };
         let target = Target {
             claimed_try: claimed,
             ..self.target.clone()
         };
         let mut reader = DoorReader::new(&self.seats.at, &self.seats.key);
-        let verified = assignment::verify(&mut reader, &target)
-            .map_err(|stop| format!("the assignment: {stop:?}"))?;
-        Ok((proved, verified))
+        let verified = match assignment::verify(&mut reader, &target) {
+            Ok(verified) => verified,
+            Err(_) if reader.was_lost() => return Probe::Lost,
+            Err(stop) => return Probe::Refused(format!("the assignment: {stop:?}").into()),
+        };
+        Probe::Done((proved, verified))
+    }
+
+    /// The order is not stopped, the person is the resident the profile names and the task is its own now, as
+    /// `claimed` says; all read anew.
+    fn prove(&self, claimed: Option<Id>) -> Result<(resident::Proved, Verified), String> {
+        match self.prove_probe(claimed) {
+            Probe::Done(proved) => Ok(proved),
+            Probe::Lost => Err("nobody answered at the door while proving the builder".into()),
+            Probe::Refused(Stop::Failed(why)) => Err(why),
+            Probe::Refused(_) => Err("the order is stopped".into()),
+        }
     }
 }
 
@@ -532,15 +569,29 @@ impl From<&str> for Stop {
 
 /// The clock's delivery of one won wake.
 fn deliver(delivery: Delivery) -> Outcome {
+    let program = match std::env::current_exe() {
+        Ok(program) => program,
+        Err(why) => {
+            eprintln!("native: the turn did not end whole: {why}");
+            return Outcome::Failed { code: None };
+        }
+    };
+    deliver_with_program(delivery, &program)
+}
+
+/// The clock's delivery of one won wake, opening turns through `program` (`oneiron`).
+pub(crate) fn deliver_with_program(delivery: Delivery, program: &Path) -> Outcome {
     let turned = match &delivery.binding.lead {
-        Some(leave) => lead::turn(&delivery, leave),
-        None => turn(&delivery),
+        Some(leave) => lead::turn(&delivery, leave, program),
+        None => turn(&delivery, program),
     };
     match turned {
         Ok(turn) => Outcome::Complete { turn },
         Err(stop) => {
             let (outcome, why) = ended_by(stop, &delivery);
             eprintln!("native: the turn did not end whole: {why}");
+            #[cfg(test)]
+            ports::observe(ports::Point::Failed(&why));
             // Whatever ended the turn, nobody can say what its open step came to: no other end would be true of it.
             if delivery.steps.unsettled() {
                 return Outcome::Unknown;
@@ -776,21 +827,26 @@ struct Route<'a> {
 }
 
 impl Route<'_> {
-    /// The offer as it stands now, with the far side's name of its model and the tokens its window takes.
-    fn pinned(
+    /// The offer as it stands now, distinguishing a silent door (`Probe::Lost`) from a vault
+    /// refusal (`Probe::Refused`).
+    fn pinned_probe(
         &self,
         builder: &Builder,
         resident: &resident::Proved,
-    ) -> Result<(pick::Pinned, attempt::Pin, usize), String> {
+    ) -> Probe<(pick::Pinned, attempt::Pin, usize), Stop> {
         let asked = &self.order.dispatch;
         let (tier, tier_word) = difficulty(&asked.difficulty);
-        let offers = builder.seats.offers(
+        let offers = match builder.seats.try_offers(
             self.order.ticket.target.place,
             &asked.role,
             tier_word,
             &asked.need,
             self.selection.maximum_ms,
-        )?;
+        ) {
+            Probe::Done(offers) => offers,
+            Probe::Lost => return Probe::Lost,
+            Probe::Refused(why) => return Probe::Refused(why.into()),
+        };
         // The definition says which models this resident may be; the vault says which it may use here and now.
         let live = admitted_of(resident, &offers);
         let won = pick::Won {
@@ -816,16 +872,20 @@ impl Route<'_> {
             provider: selected.provider.clone(),
             model: selected.model.clone(),
         };
-        let pinned = pick::match_plan(&won, &permissions, &ticket, &offers)
-            .map_err(|e| format!("the route: {e:?}"))?;
+        let pinned = match pick::match_plan(&won, &permissions, &ticket, &offers) {
+            Ok(pinned) => pinned,
+            Err(e) => return Probe::Refused(format!("the route: {e:?}").into()),
+        };
         if pinned.plan.selected.revision != self.selection.revision
             || pinned.plan.rule_revision != self.selection.rule_revision
         {
-            return Err("the offer or its rule changed since the order was approved".into());
+            return Probe::Refused(
+                "the offer or its rule changed since the order was approved".into(),
+            );
         }
-        let (wire, window, most) = offers
-            .pin(&selected.offer)
-            .ok_or("the offer names no model at its far side")?;
+        let Some((wire, window, most)) = offers.pin(&selected.offer) else {
+            return Probe::Refused("the offer names no model at its far side".into());
+        };
         let reserve = reserve_of(*window, *most);
         let pin = attempt::Pin {
             offer: selected.offer.clone(),
@@ -835,7 +895,7 @@ impl Route<'_> {
             cap: reserve,
             effort: self.selection.effort.clone(),
         };
-        Ok((pinned, pin, *window as usize))
+        Probe::Done((pinned, pin, *window as usize))
     }
 }
 
@@ -860,14 +920,90 @@ struct Open<'a> {
     asks: u32,
 }
 
+/// The immutable proof inputs of an open builder turn, usable even while `Open::journal` is
+/// borrowed by [`Hands`].
+#[derive(Clone, Copy)]
+struct OpenProof<'a> {
+    delivery: &'a Delivery,
+    builder: &'a Builder,
+    route: &'a Route<'a>,
+    scope: &'a LocalScope,
+    key: Id,
+    pin: &'a attempt::Pin,
+    window: usize,
+    claimed: Option<Id>,
+}
+
+impl OpenProof<'_> {
+    /// Why the order runs no more, while the permission lives or holds: a stop of the order that is heard comes first,
+    /// then the end of its unit, with the unit's own word.
+    fn halted(&self) -> Stop {
+        if self.builder.unstopped() == Some(false) {
+            return Stop::Ordered;
+        }
+        match native_job::unit_runs(self.scope, self.key) {
+            Ok(false) => {
+                let word = native_job::unit_end_word(self.scope, self.key);
+                Stop::Unit(word.map(str::to_owned))
+            }
+            _ => "the order runs no more".into(),
+        }
+    }
+
+    /// Waits through any hold and proves at the door that the unit, order, stops, resident, task,
+    /// try, brief, and pinned route still stand in one continuous live lease.
+    fn proved(&self) -> Result<LeaseMark, Stop> {
+        let ((), mark) = ports::prove_while_live(
+            &self.delivery.permission,
+            || {
+                if !matches!(native_job::unit_runs(self.scope, self.key), Ok(true)) {
+                    return Probe::Refused(self.halted());
+                }
+                let (resident, _) = match self.builder.prove_probe(self.claimed) {
+                    Probe::Done(proved) => proved,
+                    Probe::Lost => return Probe::Lost,
+                    Probe::Refused(why) => return Probe::Refused(why),
+                };
+                let (_, pin, window) = match self.route.pinned_probe(self.builder, &resident) {
+                    Probe::Done(pinned) => pinned,
+                    Probe::Lost => return Probe::Lost,
+                    Probe::Refused(why) => return Probe::Refused(why),
+                };
+                if (
+                    pin.offer.as_str(),
+                    pin.model.as_str(),
+                    pin.wire.as_str(),
+                    pin.cap,
+                    window,
+                ) != (
+                    self.pin.offer.as_str(),
+                    self.pin.model.as_str(),
+                    self.pin.wire.as_str(),
+                    self.pin.cap,
+                    self.window,
+                ) {
+                    return Probe::Refused("the route changed under the turn".into());
+                }
+                Probe::Done(())
+            },
+            || Stop::Permission,
+        )?;
+        Ok(mark)
+    }
+}
+
 impl Open<'_> {
-    /// Waits while the permission is held, returning `Ok` once live or `Stop::Permission` once ended.
-    fn wait_live(&self) -> Result<(), Stop> {
-        self.delivery
-            .permission
-            .wait_live()
-            .then_some(())
-            .ok_or(Stop::Permission)
+    fn proof(&self) -> OpenProof<'_> {
+        OpenProof {
+            delivery: self.delivery,
+            builder: self.builder,
+            route: &self.route,
+            scope: self.scope,
+            key: self.bound.key,
+            pin: &self.pin,
+            window: self.window,
+            claimed: self.claimed,
+        }
     }
 
     /// Fails with `Stop::Permission` only when the permission has ended (not during a hold).
@@ -882,67 +1018,10 @@ impl Open<'_> {
         native_job::unit_runs(self.scope, self.bound.key)
     }
 
-    /// Why the order runs no more, while the permission lives or holds: a stop of the order that is heard comes first,
-    /// then the end of its unit, with the unit's own word.
-    fn halted(&self) -> Stop {
-        if self.builder.unstopped() == Some(false) {
-            return Stop::Ordered;
-        }
-        match self.unit_runs() {
-            Ok(false) => {
-                let word = native_job::unit_end_word(self.scope, self.bound.key);
-                Stop::Unit(word.map(str::to_owned))
-            }
-            _ => "the order runs no more".into(),
-        }
-    }
-
     /// The order, both its stops, person, definition, task, try, brief, route and both principals' leave, read again
     /// before an effect. Holds while the lease lapsed and proves afresh once live again.
-    fn proved(&self) -> Result<(), Stop> {
-        loop {
-            self.wait_live()?;
-            if !matches!(self.unit_runs(), Ok(true)) {
-                self.not_ended()?;
-                return Err(self.halted());
-            }
-            let (resident, _) = match self.builder.prove(self.claimed) {
-                Ok(proved) => proved,
-                Err(_) if self.delivery.permission.is_held() => continue,
-                Err(why) => {
-                    self.not_ended()?;
-                    return Err(why.into());
-                }
-            };
-            let (_, pin, window) = match self.route.pinned(self.builder, &resident) {
-                Ok(pinned) => pinned,
-                Err(_) if self.delivery.permission.is_held() => continue,
-                Err(why) => {
-                    self.not_ended()?;
-                    return Err(why.into());
-                }
-            };
-            if (
-                pin.offer.as_str(),
-                pin.model.as_str(),
-                pin.wire.as_str(),
-                pin.cap,
-                window,
-            ) != (
-                self.pin.offer.as_str(),
-                self.pin.model.as_str(),
-                self.pin.wire.as_str(),
-                self.pin.cap,
-                self.window,
-            ) {
-                return Err("the route changed under the turn".into());
-            }
-            match self.delivery.permission.standing() {
-                Standing::Live => return Ok(()),
-                Standing::Held => continue,
-                Standing::Revoked | Standing::Deadline => return Err(Stop::Permission),
-            }
-        }
+    fn proved(&self) -> Result<LeaseMark, Stop> {
+        self.proof().proved()
     }
 
     /// What one ask tells: what the turn opened with, the task as it was asked, what was observed from the `from`th on,
@@ -993,8 +1072,8 @@ impl Open<'_> {
             .request(now)
             .ok_or("the request does not fit the window")?;
         let ask_ordinal = self.asks + 1;
-        let (step, name, kept) = loop {
-            self.proved()?;
+        let (step, name, kept, mark) = loop {
+            let mark = self.proved()?;
             let step = step_of(
                 self.delivery,
                 self.turn,
@@ -1003,18 +1082,18 @@ impl Open<'_> {
                 messages.clone(),
             );
             let name = ports::name_of(&step);
-            if let Some(kept) = self
+            match self
                 .journal
-                .begin("model", None, &step.digest.to_stored(), &name)
+                .begin_in("model", None, &step.digest.to_stored(), &name, mark)
             {
-                self.asks = ask_ordinal;
-                break (step, name, kept);
+                Begun::Step(kept) => {
+                    self.asks = ask_ordinal;
+                    break (step, name, kept, mark);
+                }
+                Begun::Held => continue,
+                Begun::Ended => return Err(Stop::Permission),
+                Begun::Refused => return Err("the ask is not this turn's to make".into()),
             }
-            if self.delivery.permission.is_held() {
-                continue;
-            }
-            self.not_ended()?;
-            return Err("the ask is not this turn's to make".into());
         };
         let place = self.order.ticket.target.place;
         let delivered = match ports::ask(
@@ -1032,7 +1111,7 @@ impl Open<'_> {
             Asked::Stopped(hold) => {
                 self.journal.held(&kept, &hold);
                 self.not_ended()?;
-                return Err(self.halted());
+                return Err(self.proof().halted());
             }
             Asked::Failed(why) => {
                 self.journal.held(&kept, "no answer");
@@ -1043,8 +1122,15 @@ impl Open<'_> {
         if !self.journal.applied(&kept, &delivered.made.id.0.to_hex()) {
             return Err("the answer was not kept in the journal".into());
         }
-        // Take the in-flight answer above, then hold before keeping the exchange or beginning the next step.
-        self.wait_live()?;
+        // Take the in-flight answer above; if a hold occurred during or after the ask, hold until
+        // live and prove afresh before keeping the exchange or beginning the next step.
+        match self.delivery.permission.since(mark) {
+            Since::Live => {}
+            Since::Held => {
+                self.proved()?;
+            }
+            Since::Ended => return Err(Stop::Permission),
+        }
         let text = reply::whole(&delivered.answer.answer, &delivered.wire)
             .ok_or("the answer is not whole")?;
         let request = json!({"ask": name, "model": delivered.answer.model}).to_string();
@@ -1066,13 +1152,20 @@ impl Open<'_> {
         &mut self,
         act: impl FnOnce(&mut Hands<'_>) -> Result<T, Refusal>,
     ) -> Result<Option<T>, Stop> {
-        let (builder, claimed) = (self.builder, self.claimed);
-        let (route, scope, key) = (&self.route, self.scope, self.bound.key);
+        let proof = OpenProof {
+            delivery: self.delivery,
+            builder: self.builder,
+            route: &self.route,
+            scope: self.scope,
+            key: self.bound.key,
+            pin: &self.pin,
+            window: self.window,
+            claimed: self.claimed,
+        };
+        let mut proof_stop = None;
         let mut proved = || {
-            matches!(native_job::unit_runs(scope, key), Ok(true))
-                && builder
-                    .prove(claimed)
-                    .is_ok_and(|(resident, _)| route.pinned(builder, &resident).is_ok())
+            proof_stop = proof.proved().err();
+            proof_stop.is_none()
         };
         let mut hands = Hands {
             seats: &self.builder.seats,
@@ -1084,10 +1177,17 @@ impl Open<'_> {
         self.not_ended()?;
         match outcome {
             Ok(outcome) => Ok(Some(outcome)),
-            Err(refusal) if refusal.word.as_str() == "native.stopped" => Err(match self.halted() {
-                Stop::Failed(_) => Stop::Failed(refusal.why.to_string()),
-                halted => halted,
-            }),
+            Err(refusal) if refusal.word.as_str() == "native.stopped" => {
+                // Keep a stop already heard in the proof. Otherwise the unit may
+                // have ended in the step itself, after the proof succeeded.
+                Err(match proof_stop {
+                    Some(stop @ (Stop::Ordered | Stop::Unit(_))) => stop,
+                    _ => match proof.halted() {
+                        Stop::Failed(_) => Stop::Failed(refusal.why.to_string()),
+                        halted => halted,
+                    },
+                })
+            }
             Err(refusal) => {
                 self.observed.push(format!(
                     "refused: {}: {}",
@@ -1160,20 +1260,21 @@ impl Open<'_> {
             ("say", End::Incomplete)
         };
         let (step, name) = loop {
-            self.proved()?;
+            let mark = self.proved()?;
             let name = format!(
                 "native/{}/{operation}/{}",
                 self.delivery.session,
                 self.journal.next()
             );
-            if let Some(step) = self.journal.begin(operation, None, text.as_bytes(), &name) {
-                break (step, name);
+            match self
+                .journal
+                .begin_in(operation, None, text.as_bytes(), &name, mark)
+            {
+                Begun::Step(step) => break (step, name),
+                Begun::Held => continue,
+                Begun::Ended => return Err(Stop::Permission),
+                Begun::Refused => return Err("the words are not this turn's to say".into()),
             }
-            if self.delivery.permission.is_held() {
-                continue;
-            }
-            self.not_ended()?;
-            return Err("the words are not this turn's to say".into());
         };
         let mut speaker = Speaker::new(&self.builder.seats, name.clone());
         let posted = speech::continue_turn(
@@ -1226,47 +1327,98 @@ fn file_at_base(order: &NativeOrder) -> Result<String, String> {
     ))
 }
 
-/// Asks until an answer comes promptly, for as long as a turn waits for its unit at most; then any door has to do. A
-/// refusal ends it at once, and so does the end of the permission.
-fn at_a_prompt_door(
-    mut asked: impl FnMut() -> Result<(), String>,
-    live: impl Fn() -> bool,
-) -> Result<(), Stop> {
+/// Converts an answer from an [`at_a_prompt_door`] probe into [`Probe<Self::Output, Stop>`].
+trait IntoProbe {
+    type Output;
+    fn into_probe(self) -> Probe<Self::Output, Stop>;
+}
+
+impl<T> IntoProbe for Probe<T, Stop> {
+    type Output = T;
+    fn into_probe(self) -> Probe<T, Stop> {
+        self
+    }
+}
+
+#[cfg(test)]
+impl IntoProbe for Result<(), String> {
+    type Output = ();
+    fn into_probe(self) -> Probe<(), Stop> {
+        match self {
+            Ok(()) => Probe::Done(()),
+            Err(why) => Probe::Refused(Stop::Failed(why)),
+        }
+    }
+}
+
+/// Asks until an answer comes promptly in one continuous live lease, for as long as a turn waits
+/// for its unit at most; then any live answer has to do. Never accepts a proof from before a hold:
+/// if the permission crossed a hold during or after `asked`, waits until live and runs `asked`
+/// again. A lost door read holds and retries; a vault refusal or an ended permission ends at once.
+fn at_a_prompt_door<P: IntoProbe>(
+    mut asked: impl FnMut() -> P,
+    gate: impl HoldGate + Copy,
+) -> Result<P::Output, Stop> {
     let waited = Instant::now();
     loop {
-        if !live() {
-            return Err(Stop::Permission);
-        }
-        let began = Instant::now();
-        asked()?;
+        let mut began = Instant::now();
+        let (value, mark) = ports::prove_while_live(
+            gate,
+            || {
+                began = Instant::now();
+                asked().into_probe()
+            },
+            || Stop::Permission,
+        )?;
         if began.elapsed() < PROMPT || waited.elapsed() >= UNIT_WAIT {
-            return live().then_some(()).ok_or(Stop::Permission);
+            #[cfg(test)]
+            ports::observe(ports::Point::Prompt);
+            match gate.since(mark) {
+                Since::Live => return Ok(value),
+                Since::Held => continue,
+                Since::Ended => return Err(Stop::Permission),
+            }
         }
     }
 }
 
 /// One won wake, from its order's unit to the order's product.
-fn turn(delivery: &Delivery) -> Result<String, Stop> {
+fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
     let binding = &*delivery.binding;
     let order = binding
         .order
         .as_ref()
         .ok_or("the wake has no approved order")?;
     let builder = Builder::of(binding)?;
-    let (resident, assigned) = builder.prove(None)?;
+    let ((resident, assigned), mark) = ports::prove_while_live(
+        &delivery.permission,
+        || builder.prove_probe(None),
+        || Stop::Permission,
+    )?;
     let (scope, bound, selection) = bound(order)?;
     let route = Route {
         delivery,
         order,
         selection: &selection,
     };
-    let (pinned, pin, window) = route.pinned(&builder, &resident)?;
+    let ((pinned, _, _), _) = ports::prove_while_live(
+        &delivery.permission,
+        || route.pinned_probe(&builder, &resident),
+        || Stop::Permission,
+    )?;
     let by_programs = resident.line.act == resident::Act::Program;
     let of_this_machine = pinned.plan.selected.offer.locality == Locality::OnDevice;
     let mut beside = BTreeMap::new();
-    if by_programs && of_this_machine && !thinks(&builder)? {
-        let (name, off) = NO_THINKING;
-        beside.insert(name.into(), off.into());
+    if by_programs && of_this_machine {
+        let (can_think, _) = ports::prove_while_live(
+            &delivery.permission,
+            || thinks_probe(&builder),
+            || Stop::Permission,
+        )?;
+        if !can_think {
+            let (name, off) = NO_THINKING;
+            beside.insert(name.into(), off.into());
+        }
     }
     let brief = serde_json::to_value(&assigned.brief).map_err(|e| e.to_string())?;
     for word in [&order.work.file, &order.work.command, &order.work.expect] {
@@ -1277,8 +1429,27 @@ fn turn(delivery: &Delivery) -> Result<String, Stop> {
     let file = file_at_base(order)?;
 
     // The order's unit starts under this win and under nothing else; with no unit there is no turn.
-    if !delivery.permission.wait_live() {
-        return Err(Stop::Permission);
+    let recheck = || {
+        let (fresh, _) = match builder.prove_probe(None) {
+            Probe::Done(proved) => proved,
+            Probe::Lost => return Probe::Lost,
+            Probe::Refused(why) => return Probe::Refused(why),
+        };
+        if fresh.powers != resident.powers {
+            return Probe::Refused("the builder's leave changed before the turn opened".into());
+        }
+        match route.pinned_probe(&builder, &fresh) {
+            Probe::Done((_, pin, window)) => Probe::Done((fresh, pin, window)),
+            Probe::Lost => Probe::Lost,
+            Probe::Refused(why) => Probe::Refused(why),
+        }
+    };
+    match delivery.permission.since(mark) {
+        Since::Live => {}
+        Since::Held => {
+            ports::prove_while_live(&delivery.permission, recheck, || Stop::Permission)?;
+        }
+        Since::Ended => return Err(Stop::Permission),
     }
     let win = Win::arm(&scope, &bound, id(&delivery.receipt)?, &delivery.permission)?;
     if !win.wait(&delivery.permission, || {
@@ -1290,12 +1461,7 @@ fn turn(delivery: &Delivery) -> Result<String, Stop> {
         return Err("the approved order's unit did not start".into());
     }
     // The wait was long enough for a stop or a change: the turn is opened on what stands now.
-    at_a_prompt_door(
-        || builder.prove(None).map(|_| ()),
-        || delivery.permission.wait_live(),
-    )?;
-
-    let program = std::env::current_exe().map_err(|e| e.to_string())?;
+    let (resident, pin, window) = at_a_prompt_door(recheck, &delivery.permission)?;
     let entries: Vec<&str> = delivery
         .when_lines
         .iter()
@@ -1312,7 +1478,7 @@ fn turn(delivery: &Delivery) -> Result<String, Stop> {
         CONTRACT.to_string()
     };
     let first = opening::open(&opening::Input {
-        program: &program,
+        program,
         door: &builder.seats.at,
         key: &binding.key,
         builder: &binding.builder,
@@ -1406,7 +1572,7 @@ fn turn(delivery: &Delivery) -> Result<String, Stop> {
             }
             Action::Claim {} => match open.step(&mut runner, ToolAction::Claim)? {
                 outcome if outcome.ok => {
-                    let claimed = claimed_try(&builder)?;
+                    let claimed = claimed_try(&open.delivery.permission, &builder)?;
                     open.claimed = Some(claimed);
                     (open.journal.about.order, open.journal.about.attempt) =
                         (Some(claimed.to_hex()), Some(u64::from(bound.attempt)));
@@ -1509,38 +1675,59 @@ fn close(
 
 /// Whether the resident's definition lets a model of this machine think before it answers: its dial `loop.act.thinking`
 /// says `on`, or `off`, which is also what a definition says that leaves the dial alone.
-fn thinks(builder: &Builder) -> Result<bool, String> {
+fn thinks_probe(builder: &Builder) -> Probe<bool, Stop> {
     let asked = GetArgs {
         definition: builder.reference.definition,
         version: Some(builder.reference.version),
     };
-    let seen: DefinitionSeen<DefinitionWithEntries> = builder
-        .seats
-        .read(builder.place, &pack_agent_definitions::verbs::GET, &asked)
-        .ok_or("the definition does not read")?;
+    let seen: DefinitionSeen<DefinitionWithEntries> =
+        match builder
+            .seats
+            .try_read(builder.place, &pack_agent_definitions::verbs::GET, &asked)
+        {
+            ReadOutcome::Done(seen) => seen,
+            ReadOutcome::Lost => return Probe::Lost,
+            ReadOutcome::Refused => return Probe::Refused("the definition does not read".into()),
+        };
     let (fields, _) = seen.fields.into_parts();
     let key = Name::new("loop.act.thinking");
     let turned: Vec<_> = fields.dials.iter().filter(|dial| dial.key == key).collect();
     match turned.as_slice() {
-        [] => Ok(false),
-        [dial] if dial.value == Setting::Text("off".into()) => Ok(false),
-        [dial] if dial.value == Setting::Text("on".into()) => Ok(true),
-        _ => Err(format!(
-            "definition turns the dial {key} to neither off nor on"
-        )),
+        [] => Probe::Done(false),
+        [dial] if dial.value == Setting::Text("off".into()) => Probe::Done(false),
+        [dial] if dial.value == Setting::Text("on".into()) => Probe::Done(true),
+        _ => {
+            Probe::Refused(format!("definition turns the dial {key} to neither off nor on").into())
+        }
     }
 }
 
-/// The try the vault gave the builder's claim.
-fn claimed_try(builder: &Builder) -> Result<Id, String> {
+/// The try the vault gave the builder's claim, holding through a silent door rather than failing.
+fn claimed_try(permission: &Permission, builder: &Builder) -> Result<Id, Stop> {
     use assignment::TaskReader;
-    let mut reader = DoorReader::new(&builder.seats.at, &builder.seats.key);
-    let seen = reader.get_task(builder.target.table, builder.target.task)?;
-    let claimed = seen
-        .attempt
-        .filter(|_| seen.holder == Some(builder.target.builder))
-        .ok_or("the task shows no try of the builder's")?;
-    builder.prove(Some(claimed))?;
+    let (claimed, _) = ports::prove_while_live(
+        permission,
+        || {
+            let mut reader = DoorReader::new(&builder.seats.at, &builder.seats.key);
+            let seen = match reader.get_task(builder.target.table, builder.target.task) {
+                Ok(seen) => seen,
+                Err(_) if reader.was_lost() => return Probe::Lost,
+                Err(why) => return Probe::Refused(why.into()),
+            };
+            let Some(claimed) = seen
+                .attempt
+                .filter(|_| seen.holder == Some(builder.target.builder))
+            else {
+                return Probe::Refused("the task shows no try of the builder's".into());
+            };
+            match builder.prove_probe(Some(claimed)) {
+                Probe::Done(_) => Probe::Done(claimed),
+                Probe::Lost => Probe::Lost,
+                Probe::Refused(why) => Probe::Refused(why),
+            }
+        },
+        || Stop::Permission,
+    )?;
     Ok(claimed)
 }
 

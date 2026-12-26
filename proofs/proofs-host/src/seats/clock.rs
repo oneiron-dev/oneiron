@@ -122,8 +122,13 @@ impl Home {
 
     /// The clock's own record of what it did, one kind of event.
     pub fn clock_events(&self, kind: &str) -> Vec<Value> {
+        self.clock_events_in(&self.file("home"), kind)
+    }
+
+    /// The same, reading from a clock whose `HOME` folder is `home_dir`.
+    pub fn clock_events_in(&self, home_dir: &Path, kind: &str) -> Vec<Value> {
         let (vault, world) = (text(&self.status["vault"]), text(&self.place["world"]));
-        let record = self.file(&format!("home/.oneiron/clock/{vault}/{world}/events.jsonl"));
+        let record = home_dir.join(format!(".oneiron/clock/{vault}/{world}/events.jsonl"));
         let lines = std::fs::read_to_string(record).unwrap_or_default();
         let events = lines
             .lines()
