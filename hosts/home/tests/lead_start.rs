@@ -6,12 +6,14 @@ mod lead_start;
 use lead_start::{Input, Opening, open};
 use proofs_host::program::{Home, Seat, program, text};
 use serde_json::{Value, json};
+use std::path::PathBuf;
 
 struct Desk {
     home: Home,
     lead: Seat,
     room: Value,
     place: String,
+    program: PathBuf,
 }
 
 impl Desk {
@@ -24,6 +26,7 @@ impl Desk {
         let room = home.room(&[&lead]);
         Desk {
             place: home.place.to_string(),
+            program: program(),
             home,
             lead,
             room,
@@ -41,7 +44,7 @@ impl Desk {
 
     fn input(&self) -> Input<'_> {
         Input {
-            program: Box::leak(Box::new(program())),
+            program: &self.program,
             door: &self.home.seats,
             key: &self.lead.folder,
             person: text(&self.lead.id),

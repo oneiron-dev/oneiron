@@ -4,6 +4,7 @@
 //! judged by the Gate; nothing here decides.
 
 use super::{attempt, lead_files, speech};
+use core_gate::call::words::KEPT_RECEIPT_MISSING;
 use core_gate::effect::IntentKey;
 use core_gate::meter;
 use core_gate::types::ReadState;
@@ -970,6 +971,10 @@ impl Hands<'_> {
                 self.journal.applied(&step, &receipt.id.0.to_hex()),
                 Ok(output),
             ),
+            CallAnswer::Refused { refusal, .. } if refusal.word == KEPT_RECEIPT_MISSING => {
+                // The call was kept, but its outcome is unknown. Leave its intent open.
+                return Err(refusal);
+            }
             CallAnswer::Refused { refusal, .. } => (
                 self.journal
                     .applied(&step, &format!("refused:{}", refusal.word.as_str())),
@@ -1236,6 +1241,57 @@ mod tests {
     use proofs_host::native::delivered;
     use proofs_host::program::{in_a_home_of_its_own, read, text, wait_for};
     use proofs_host::seats::native_lead::{LEAD_READS, NativeLead};
+
+    #[test]
+    fn hands_made_leaves_step_unresolved_on_kept_receipt_missing_and_applies_definite_refusal() {
+        use core_gate::call::words::SKIPPED_BY_HOOK;
+        use proofs_host::native::{StandInDoor, any_challenge};
+
+        in_a_home_of_its_own(
+            module_path!(),
+            "hands_made_leaves_step_unresolved_on_kept_receipt_missing_and_applies_definite_refusal",
+            |_| {
+                let lead = NativeLead::open(&[LEAD_READS]);
+                let turn = lead.is_asked("When is high water?");
+                let profile = lead.profile_at(&lead.home.seats, json!({}));
+                delivered(&profile, |wake| {
+                    let step = about(&wake, text(&turn), &Value::Null);
+                    let mut journal = Journal::new(wake.steps.clone(), step);
+                    let place = wake.binding.place;
+                    for word in [SKIPPED_BY_HOOK, KEPT_RECEIPT_MISSING] {
+                        let error = json!({"error": {"data": {"word": word.as_str()}}});
+                        let door = StandInDoor::new(move |method, _| match method {
+                            "beat" => json!({"result": {}}),
+                            "challenge" => json!({"result": any_challenge()}),
+                            "call" => error.clone(),
+                            _ => Value::Null,
+                        });
+                        let seats = Seats {
+                            at: door.door.clone(),
+                            key: lead.team.lead.key(),
+                            builder: read(&lead.team.lead.id),
+                        };
+                        let mut hands = Hands {
+                            seats: &seats,
+                            journal: &mut journal,
+                            permission: &wake.permission,
+                            proved: &mut || true,
+                        };
+                        let args = word.as_str().as_bytes();
+                        let made = hands.made(true, "program", &EXECUTE, place, args, "ended");
+                        assert_eq!(made.unwrap_err().word, word);
+                    }
+                    let steps = wake.steps.fold().unwrap();
+                    assert!(matches!(
+                        steps.as_slice(),
+                        [(_, Some(NativeState::Applied { effect, .. })), (_, None)]
+                            if effect == "refused:gate.skipped_by_hook"
+                    ));
+                    (Outcome::Unknown, ())
+                });
+            },
+        );
+    }
 
     #[test]
     fn begin_step_returns_stop_immediately_when_proof_fails_after_hold() {

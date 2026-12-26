@@ -28,7 +28,7 @@ fn ports(ports: &mut Ports) {
 }
 
 /// `oneiron run`, with other units than this machine's.
-fn serves(units: Units, vault: [&str; 2], flags: &[&str]) -> ExitCode {
+pub(super) fn serves(units: Units, vault: [&str; 2], flags: &[&str]) -> ExitCode {
     let quote = native::ports::quote;
     serve_with_units("oneiron", linked::linked, ports, quote, units, vault, flags)
 }

@@ -1515,6 +1515,11 @@ fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
             continue;
         };
         phase = match action {
+            Action::Say { text } if text.trim().is_empty() => {
+                open.observed
+                    .push("there were no words: nothing was said".into());
+                phase
+            }
             Action::Say { text } => {
                 open.speak(&text, None)?;
                 open.observed

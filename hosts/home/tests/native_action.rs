@@ -45,3 +45,26 @@ fn native_action() {
         assert_eq!(decode(Claim, input.as_str().unwrap()), None, "{input}");
     }
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn native_builder_blank_say_leaves_phase_unchanged_without_parking_turn() {
+    use super::native_builder_program::serves;
+    use proofs_host::seats::native_seat::NativeSeat;
+
+    let mut turn = NativeSeat::open(serves, "", "", &[]).begins();
+    turn.asked();
+    turn.says(r#"{"op":"claim"}"#);
+    let phase = "THE PHASE NOW: plan.";
+    assert!(turn.asked().told.contains(phase));
+    for text in ["", " \t\n"] {
+        turn.says(&json!({"op": "say", "text": text}).to_string());
+        let next = turn.asked().told;
+        assert!(next.contains(phase), "{next}");
+        assert!(next.contains("there were no words: nothing was said"));
+        assert!(!next.contains("said in the room:"));
+    }
+    let events = turn.seat.home.clock_events("native");
+    assert!(events.iter().any(|e| e["step"]["operation"] == "model"));
+    assert!(!events.iter().any(|e| e["step"]["operation"] == "say"));
+}
