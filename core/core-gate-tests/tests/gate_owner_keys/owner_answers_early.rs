@@ -2,6 +2,7 @@
 //! ladder ask he may answer and may answer early inside an earlier rung's wait, with no earlier
 //! notice or wake, and with the receipt naming both where the ask stood and which rung answered.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::fingerprint::{Id, Purpose};

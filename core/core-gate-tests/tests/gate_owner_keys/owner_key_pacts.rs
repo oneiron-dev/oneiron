@@ -1,6 +1,7 @@
 //! The four verbs about pacts are the Owner's, each opened by its own key; and a pact's signed act by another person
 //! counts only for what the key opens: the end from this side and the re-signing of a pact its signer knew.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::GuestPower::{Propose, Read};

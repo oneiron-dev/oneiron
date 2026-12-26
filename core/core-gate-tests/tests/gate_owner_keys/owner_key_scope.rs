@@ -1,6 +1,7 @@
 //! The ten verbs of rooms, private threads and contacts that are the Owner's (each opened by its key: proofs-host's
 //! `openings_of_the_core`): what an opening does not reach, and what the fold makes of the signed acts under one.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::fingerprint::Id;
 use core_base::register::Name;

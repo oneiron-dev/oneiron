@@ -1,6 +1,7 @@
 //! `grant.resume` gives a Grant that paused for want of use its life back: by the Owner, or by whom he opened it to
 //! with an opening that is itself alive. Nobody resumes a Grant of their own, and a Grant that ended stays ended.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::Reply;

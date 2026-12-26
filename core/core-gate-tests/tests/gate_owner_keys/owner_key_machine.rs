@@ -1,6 +1,7 @@
 //! `machine.set_name` is the Owner's: beside the openings themselves (proved in proofs-host's `openings_of_the_core`),
 //! the fold judges each signed name again on what its signer knew.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::core_body::part_b::machine::{MachineArgs, NameArgs, REMOVE, SET_NAME};

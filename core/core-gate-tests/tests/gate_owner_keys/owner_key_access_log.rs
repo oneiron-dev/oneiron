@@ -2,6 +2,7 @@
 //! the Owner and whom he opens it to see all, and it gives nobody the words. No read of the Owner's is recorded any
 //! more, so the records here stood before.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::{owner_open_setting_basis, powers};

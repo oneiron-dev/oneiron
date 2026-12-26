@@ -1,6 +1,7 @@
 //! `checkin.erase_entries` shows the vault's erases, the oldest first; and who may read them by an opening is no
 //! Owner anywhere else: they are not counted for the veto of an erase, and object to none.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::keys::VETO_WINDOW_MS;

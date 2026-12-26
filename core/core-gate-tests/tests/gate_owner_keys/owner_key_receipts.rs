@@ -1,6 +1,7 @@
 //! `vault.receipts` in each form of its question: closed it says nothing, not even how many there are; opened it says
 //! to the letter what it says to the Owner.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_decls::grant::powers;
 use core_gate::core_body::part_b::machine::{NameArgs, SET_NAME};

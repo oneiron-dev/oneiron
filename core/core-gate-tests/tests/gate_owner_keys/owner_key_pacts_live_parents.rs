@@ -2,6 +2,7 @@
 //! suspended or never seen by them it is refused; and moves made without knowing of each other come to the same pact
 //! in whatever order they arrive.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::GuestPower::Read;
