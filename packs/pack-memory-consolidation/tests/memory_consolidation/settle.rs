@@ -799,3 +799,115 @@ fn retrying_imported_or_tool_output_proposal_writes_no_duplicate() {
         3
     );
 }
+
+fn vault_with_outside_steward(hold: bool) -> Vault {
+    let mut v = vault();
+    let machine = v.this_machine();
+    v.give(
+        machine,
+        Some(core_pack_api::decls::grant::roles::STEWARD),
+        &[],
+        core_grant::Reach::At(home()),
+    );
+    v.never_ask_for_reversible_work();
+    v.put_setting(core_memory::KEY_HOLD_OUTSIDE_CLAIMS, Value::Bool(hold));
+    v
+}
+
+#[test]
+fn replace_honors_hold_outside_claims_both_false_and_true() {
+    for hold in [false, true] {
+        let mut v = vault_with_outside_steward(hold);
+        v.put_setting(
+            keys::SINGLE_VALUED_PREDICATES,
+            Value::Text("fact.drinks".into()),
+        );
+        let ana = entity(&mut v, "ana", home());
+        let prior = claim(&mut v, ana, "water", Source::Imported, &[], "first", home());
+        let before = row(&mut v, &prior).version();
+        let tea = v.keep_record("tea", home());
+        let ask = SettleAsked {
+            candidates: vec![candidate(&mut v, ana, "tea", &tea)],
+        };
+        let (bytes, receipt) = done(
+            v.as_the_machine(verbs::SETTLE, &ask, home()),
+            &verbs::SETTLE,
+        );
+        let result: Settled = decode(&bytes);
+        let (key, approval) = match (&result.items[0].outcome, hold) {
+            (ItemOutcome::Replaced { head, by }, false) => {
+                assert_eq!(head, &prior);
+                assert_eq!(body_of(&mut v, head).belief, BeliefState::Replaced);
+                (by, ApprovalState::Approved)
+            }
+            (ItemOutcome::Proposed { head, proposed }, true) => {
+                assert_eq!(head, &prior);
+                assert_eq!(receipt.word, Some(words::HELD));
+                assert_eq!(body_of(&mut v, head).belief, BeliefState::Believed);
+                assert_eq!(row(&mut v, head).version(), before);
+                (proposed, ApprovalState::Proposed)
+            }
+            _ => panic!("hold_outside_claims={hold}: {result:?}"),
+        };
+        let replacement = body_of(&mut v, key);
+        assert_eq!(replacement.writer.class, core_memory::WriterClass::Outside);
+        assert_eq!(replacement.source, Source::Imported);
+        assert_eq!(replacement.approval, approval);
+    }
+}
+
+#[test]
+fn outside_writer_settles_and_reverts_conflict_under_hold_outside_claims() {
+    let mut v = vault_with_outside_steward(true);
+    let ana = entity(&mut v, "ana", home());
+    let source = v.keep_record("tea or coffee", home());
+    let candidates = vec![
+        candidate(&mut v, ana, "tea", &source),
+        candidate(&mut v, ana, "coffee", &source),
+    ];
+    let _: Settled = v.owner(verbs::SETTLE, &SettleAsked { candidates }, home());
+    let open = conflicts(&mut v, ana).remove(0);
+    let [winner, loser] = open.members.as_slice() else {
+        panic!("expected two members")
+    };
+    for member in [winner, loser] {
+        assert_ne!(body_of(&mut v, member).source, Source::UserStated);
+    }
+    let ask = ConflictSettleAsked {
+        marker: open.marker.clone(),
+        answer: Some(ConflictAnswer::KeepOne {
+            keep: winner.clone(),
+        }),
+    };
+    let (bytes, _) = done(
+        v.as_the_machine(verbs::CONFLICT_SETTLE, &ask, home()),
+        &verbs::CONFLICT_SETTLE,
+    );
+    let closed: ConflictSettled = decode(&bytes);
+    let resolved = closed.resolved.unwrap();
+    let answer = body_of(&mut v, &resolved);
+    assert_eq!(answer.predicate, kinds::CONFLICT_RESOLVED);
+    assert_eq!(answer.writer.class, core_memory::WriterClass::Outside);
+    assert_eq!(answer.source, Source::ToolOutput);
+    assert_eq!(answer.approval, ApprovalState::Approved);
+    assert_eq!(answer.belief, BeliefState::Believed);
+    assert_eq!(body_of(&mut v, &open.marker).belief, BeliefState::Withdrawn);
+    assert_eq!(body_of(&mut v, loser).belief, BeliefState::Withdrawn);
+    assert_eq!(body_of(&mut v, winner).belief, BeliefState::Believed);
+    assert!(conflicts(&mut v, ana).is_empty());
+
+    let undo = RevertAsked {
+        round: closed.round.unwrap(),
+        item: None,
+    };
+    let (bytes, _) = done(
+        v.as_the_machine(verbs::REVERT, &undo, home()),
+        &verbs::REVERT,
+    );
+    assert_eq!(decode::<Reverted>(&bytes).reverted, vec![0]);
+    assert_eq!(body_of(&mut v, &resolved).belief, BeliefState::Withdrawn);
+    assert_eq!(body_of(&mut v, loser).belief, BeliefState::Believed);
+    let reopened = conflicts(&mut v, ana).remove(0);
+    assert_eq!(reopened.marker, open.marker);
+    assert_eq!(reopened.members, open.members);
+}

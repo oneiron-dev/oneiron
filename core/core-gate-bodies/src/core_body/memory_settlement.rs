@@ -92,6 +92,13 @@ fn planner(facts: &CoreFacts<'_>) -> Result<(), Refusal> {
     Ok(())
 }
 
+fn bookkeeping_source(class: WriterClass) -> Source {
+    match class {
+        WriterClass::Outside => Source::ToolOutput,
+        _ => Source::Inferred,
+    }
+}
+
 struct Lane<'a, 'f> {
     cx: &'a ActContext,
     view: &'a dyn View,
@@ -440,8 +447,13 @@ impl Lane<'_, '_> {
         let (subject, predicate) = identity.ok_or_else(|| refuse(BAD))?;
         for at in heads {
             let row = self.pinned(&at, false)?;
-            let c = row.read::<ClaimBody>().ok_or_else(|| refuse(NOT_SHOWN))?;
-            if c.subject != subject || c.predicate != predicate || c.belief != BeliefState::Believed
+            if row.kind != KIND_CLAIM
+                || !row.read::<ClaimBody>().is_some_and(|c| {
+                    c.subject == subject
+                        && c.predicate == predicate
+                        && c.belief == BeliefState::Believed
+                        && c.approval == ApprovalState::Approved
+                })
             {
                 return Err(refuse(CHANGED));
             }
@@ -459,7 +471,7 @@ impl Lane<'_, '_> {
             predicate: OPEN,
             value: String::new(),
             holds: Window::ALWAYS,
-            source: Source::Inferred,
+            source: bookkeeping_source(self.writer.writer.class),
             stake: Stake::Ordinary,
             level: core_rows::scope::level::PRIVATE,
             place: self.cx.place,
@@ -469,7 +481,7 @@ impl Lane<'_, '_> {
         not_a_packs_claim_kind(self.cx, self.facts, &OPEN, &DERIVE_BATCH)?;
         let kind = kind_decl(self.facts, &OPEN)?;
         let over = moves::claims_in_batch(view, &batch, &self.stamp);
-        let (id, put) = moves::state_conflict_marker(&over, kind, &self.writer, marker)?;
+        let (id, put) = moves::state_settlement_bookkeeping(&over, kind, &self.writer, marker)?;
         drop(over);
         let key = claim_key(subject, id);
         Ok(Step {
@@ -551,24 +563,33 @@ impl Lane<'_, '_> {
             predicate: RESOLVED,
             value,
             holds: Window::ALWAYS,
-            source: Source::Inferred,
+            source: bookkeeping_source(self.writer.writer.class),
             stake: Stake::Ordinary,
             level: open.level,
             place: self.cx.place,
             written_from: from.clone(),
             origin: origin(self.cx, 0, 0),
         };
-        let (key, mut batch) = self.state(view, RESOLVED, resolved)?;
+        not_a_packs_claim_kind(self.cx, self.facts, &RESOLVED, &DERIVE_BATCH)?;
+        let kind = kind_decl(self.facts, &RESOLVED)?;
+        let (answer, mut batch) =
+            moves::state_settlement_bookkeeping(view, kind, &self.writer, resolved)?;
+        let key = claim_key(open.subject, answer);
         let mut withdrawn = Vec::new();
         let mut decided = false;
         if let Some(winner) = keep {
+            // Accepting a proposal can replace its head. Withdraw that head first,
+            // regardless of the order of their keys.
+            let mut accept = false;
             for (member, (version, approval)) in live {
-                if approval == ApprovalState::Proposed {
+                if member == winner {
+                    accept = approval == ApprovalState::Proposed;
+                } else if approval == ApprovalState::Proposed {
                     batch = self.append(view, batch, |over| {
-                        self.decide_proposal(over, &member, member == winner)
+                        self.decide_proposal(over, &member, false)
                     })?;
                     decided = true;
-                } else if member != winner {
+                } else {
                     let at = At {
                         key: member,
                         version,
@@ -576,6 +597,12 @@ impl Lane<'_, '_> {
                     batch = self.append(view, batch, |over| self.withdraw(over, &at, true))?;
                     withdrawn.push(at.key);
                 }
+            }
+            if accept {
+                batch = self.append(view, batch, |over| {
+                    self.decide_proposal(over, &winner, true)
+                })?;
+                decided = true;
             }
         }
         batch = self.append(view, batch, |over| {
@@ -918,13 +945,20 @@ impl Lane<'_, '_> {
         if row.kind != RESOLVED
             || row.stamp.basis != record
             || claim.belief != BeliefState::Believed
-            || claim.approval != ApprovalState::Approved
+            || !matches!(
+                claim.approval,
+                ApprovalState::Approved | ApprovalState::Proposed
+            )
             || Self::dependent(view, answer, None)?.is_some()
         {
             return Err(refuse(CHANGED));
         }
         // Keep this batch private until every restoration has passed its checks.
-        let mut batch = core_memory::withdraw_claim(view, &self.writer, claim.subject, id)?;
+        let mut batch = if claim.approval == ApprovalState::Proposed {
+            core_memory::reject_claim(view, claim.subject, id)?
+        } else {
+            core_memory::withdraw_claim(view, &self.writer, claim.subject, id)?
+        };
         for key in std::iter::once(marker).chain(losers) {
             batch = self.append(view, batch, |over| {
                 self.restore_withdrawn(over, key, record)
@@ -1074,3 +1108,7 @@ fn revert(
     reverted.sort();
     Ok(answer(&(reverted, stayed), coalesce(batch)))
 }
+
+#[cfg(test)]
+#[path = "memory_settlement_tests.rs"]
+mod memory_settlement_tests;

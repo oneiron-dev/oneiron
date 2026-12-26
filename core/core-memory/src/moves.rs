@@ -32,7 +32,7 @@ use crate::marks::{
 };
 use crate::shapes::{
     ClaimBody, ClaimId, DocumentEdit, EdgeBody, KIND_DOCUMENT_EDIT, RecordBody, RecordId, Source,
-    TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_RECORD, WriteContext, WriterClass,
+    Stake, TABLE_CLAIM, TABLE_DOCUMENT, TABLE_EDGE, TABLE_RECORD, WriteContext, WriterClass,
     check_entity_id, check_origin, claim_id, claim_key, document_key, edge_key, entity_key,
     is_content_table, key_bytes, record_id, record_key,
 };
@@ -923,6 +923,13 @@ fn persons_word(view: &dyn View, subject: EntityId, predicate: &Name) -> Option<
         })
 }
 
+enum ClaimIntent {
+    State,
+    Propose,
+    // A person's content claim with a matching predicate cannot put a verdict on hold.
+    Settlement,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn claim_batch(
     view: &dyn View,
@@ -931,7 +938,7 @@ fn claim_batch(
     cx: &WriteContext,
     new: NewClaim,
     supersedes: Option<ClaimId>,
-    propose_only: bool,
+    intent: ClaimIntent,
     subject_must_exist: bool,
     admits: AdmitsImport<'_>,
     hold_outside: bool,
@@ -960,16 +967,15 @@ fn claim_batch(
         admitted,
         hold_outside,
     );
-    if supersedes.is_none()
-        && waits_beside_a_persons_word(
-            persons_word(view, new.subject, &new.predicate).as_deref(),
-            &new.value,
-            cx.writer.class,
-        )
+    if matches!(intent, ClaimIntent::Propose)
+        || (matches!(intent, ClaimIntent::State)
+            && supersedes.is_none()
+            && waits_beside_a_persons_word(
+                persons_word(view, new.subject, &new.predicate).as_deref(),
+                &new.value,
+                cx.writer.class,
+            ))
     {
-        how = ApprovalMove::HoldForApproval;
-    }
-    if propose_only {
         how = ApprovalMove::HoldForApproval;
     }
     let approval = APPROVAL_LIFE.only(ApprovalState::Written, how)?;
@@ -1037,7 +1043,7 @@ pub(crate) fn claim_batch_for_new_subject(
         cx,
         new,
         None,
-        false,
+        ClaimIntent::State,
         false,
         admits,
         hold_outside,
@@ -1050,7 +1056,8 @@ pub(crate) fn claim_batch_for_new_subject(
 /// for EVERY source a claim names: a claim drawn from an admitted account beside any other source is held.
 pub type AdmitsImport<'a> = &'a dyn Fn(&RowKey) -> bool;
 
-/// Admits no source: every imported claim is held for approval, as the design has it by default.
+/// Admits no import source. For Outside writers, `memory.hold_outside_claims` holds ordinary
+/// claims when enabled; critical claims are always held (see [`approval_at_birth_with`]).
 pub(crate) fn admits_none(_: &RowKey) -> bool {
     false
 }
@@ -1109,7 +1116,7 @@ pub(crate) fn state_claim_admitted(
         cx,
         new,
         None,
-        false,
+        ClaimIntent::State,
         about_entity,
         admits,
         hold_outside,
@@ -1118,20 +1125,38 @@ pub(crate) fn state_claim_admitted(
     Ok((id, batch.and(ix.finish())))
 }
 
-/// Only the consolidation planner's open marker may name claims still under review.
-/// It carries their full lineage, including all seals and source bands.
-pub fn state_conflict_marker(
+/// Record an authorized consolidation decision, not a new belief about the subject.
+/// Only the open marker can name proposals; the answer must cite the approved marker.
+pub fn state_settlement_bookkeeping(
     view: &dyn View,
     kind: &KindDecl,
     cx: &WriteContext,
     new: NewClaim,
 ) -> Result<(ClaimId, Batch), Refusal> {
-    if kind.name != Name::new("consolidate.conflict.open")
-        || new.predicate != kind.name
-        || new.source != Source::Inferred
-        || !new.value.is_empty()
-        || new.written_from.len() < 2
+    states_beliefs(cx.writer.class)?;
+    let source = match cx.writer.class {
+        WriterClass::Outside => Source::ToolOutput,
+        _ => Source::Inferred,
+    };
+    if new.predicate != kind.name
+        || new.stake != Stake::Ordinary
+        || new.source != source
         || new.written_from.iter().any(|k| k.table != TABLE_CLAIM)
+    {
+        return Err(not_shown());
+    }
+    let open = Name::new("consolidate.conflict.open");
+    let marker = kind.name == open;
+    if marker {
+        if !new.value.is_empty() || new.written_from.len() < 2 {
+            return Err(not_shown());
+        }
+    } else if kind.name != Name::new("consolidate.conflict.resolved")
+        || new.value.is_empty()
+        || new.written_from.len() != 1
+        || !view
+            .get(&new.written_from[0])
+            .is_some_and(|r| r.kind == open)
     {
         return Err(not_shown());
     }
@@ -1143,11 +1168,17 @@ pub fn state_conflict_marker(
         cx,
         new,
         None,
-        false,
+        ClaimIntent::Settlement,
         true,
         &admits_none,
         false,
-        &|members| crate::lineage::conflict_members(view, members),
+        &|from| {
+            if marker {
+                crate::lineage::conflict_members(view, from)
+            } else {
+                lineage_read(view, from, &BTreeSet::new())
+            }
+        },
     )?;
     Ok((id, batch.and(ix.finish())))
 }
@@ -1244,7 +1275,7 @@ pub fn supersede_with_approval(
         cx,
         new,
         Some(old),
-        false,
+        ClaimIntent::State,
         true,
         &admits_none,
         hold_outside,
@@ -1293,7 +1324,7 @@ pub fn propose_claim(
         cx,
         new,
         Some(old),
-        true,
+        ClaimIntent::Propose,
         true,
         &admits_none,
         true,
