@@ -312,7 +312,7 @@ impl Prefix {
 /// An open array or object.
 struct Frame<'s> {
     members: Members<'s>,
-    /// Whether everything read in it so far is within its contract.
+    /// Container kind, array items and absence of unknown keys. Named fields are judged at close.
     matched: bool,
     /// Whether no member has been read yet.
     first: bool,
@@ -323,8 +323,12 @@ struct Frame<'s> {
 enum Members<'s> {
     /// Each item against one shape; `None` reads it through.
     Array(Option<&'s JsonValue>),
-    /// The contract's fields sorted by bytes, which of them were seen, and how many are still unseen.
-    Fields { names: Vec<(&'s str, &'s JsonValue)>, seen: Vec<bool>, unseen: usize },
+    /// A missing field and a field whose last value did not match both count as false.
+    Fields {
+        names: Vec<(&'s str, &'s JsonValue)>,
+        field_matched: Vec<bool>,
+        active: Option<usize>,
+    },
     /// Any keys, each value read through.
     AnyKeys,
 }
@@ -336,7 +340,7 @@ impl<'s> Frame<'s> {
                 let mut names: Vec<(&str, &JsonValue)> =
                     fields.iter().map(|(name, kind)| (name.as_str(), kind)).collect();
                 names.sort_unstable_by(|left, right| left.0.cmp(right.0));
-                Members::Fields { seen: vec![false; names.len()], unseen: names.len(), names }
+                Members::Fields { field_matched: vec![false; names.len()], names, active: None }
             }
             _ => Members::AnyKeys,
         };
@@ -389,7 +393,14 @@ impl<'s, R: Read> Checker<'s, R> {
                         Some(_) => Err(AnswerFault::NotJson),
                     };
                 };
-                frame.matched &= matched;
+                match &mut frame.members {
+                    Members::Fields { field_matched, active, .. } => match active.take() {
+                        // As in a parsed object, only the last value of each key counts.
+                        Some(at) => field_matched[at] = matched,
+                        None => frame.matched = false, // A key outside the contract.
+                    },
+                    Members::Array(_) | Members::AnyKeys => frame.matched &= matched,
+                }
             }
             done = self.step()?;
         }
@@ -421,21 +432,10 @@ impl<'s, R: Read> Checker<'s, R> {
         let frame = self.stack.last_mut().ok_or(AnswerFault::NotJson)?;
         let (child, value_first) = match &mut frame.members {
             Members::Array(item) => (*item, first),
-            Members::Fields { names, seen, unseen } => match self.input.key(first, true, Some(names.as_slice()))? {
-                Some(at) => {
-                    if !seen[at] {
-                        seen[at] = true;
-                        *unseen -= 1;
-                    }
-                    (Some(names[at].1), None)
-                }
-                None => {
-                    // A field outside the contract: the object is outside it, and the value is still read to
-                    // its end.
-                    frame.matched = false;
-                    (None, None)
-                }
-            },
+            Members::Fields { names, active, .. } => {
+                *active = self.input.key(first, true, Some(names))?;
+                (active.map(|at| names[at].1), None)
+            }
             Members::AnyKeys => {
                 self.input.key(first, frame.judged, None)?;
                 (None, None)
@@ -490,7 +490,9 @@ impl<'s, R: Read> Checker<'s, R> {
     fn close(&mut self) -> Step<bool> {
         let frame = self.stack.pop().ok_or(AnswerFault::NotJson)?;
         Ok(match frame.members {
-            Members::Fields { unseen, .. } => frame.matched && unseen == 0,
+            Members::Fields { field_matched, .. } => {
+                frame.matched && field_matched.into_iter().all(|ok| ok)
+            }
             Members::Array(_) | Members::AnyKeys => frame.matched,
         })
     }
@@ -538,6 +540,21 @@ mod tests {
             let expected = if matches_shape(answer, &shape) { AnswerFit::Within } else { AnswerFit::Outside };
             assert_eq!(check(&bytes, &shape).unwrap(), expected, "{answer}");
             assert_eq!(check_answer(ByteAtATime(&bytes), &shape).unwrap(), expected, "{answer}");
+        }
+    }
+
+    #[test]
+    fn streaming_answer_check_duplicate_key_matches_last_value_like_parsed_shape() {
+        let shape = json!({"n": "integer"});
+        for answer in [
+            r#"{"n":"bad","n":42}"#,
+            r#"{"n":42,"n":"bad"}"#,
+            r#"{"n":[1,2],"\u006e":42}"#,
+            r#"{"n":"bad","extra":0,"n":42}"#,
+        ] {
+            let parsed = serde_json::from_str(answer).unwrap();
+            let fit = check_answer(ByteAtATime(answer.as_bytes()), &shape).unwrap();
+            assert_eq!(fit == AnswerFit::Within, matches_shape(&parsed, &shape), "{answer}");
         }
     }
 

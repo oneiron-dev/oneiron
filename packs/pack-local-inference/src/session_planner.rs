@@ -67,19 +67,42 @@ impl<B: Ord + Clone> TailPlanner<B> {
     /// Takes one fork's report into `binding`'s evidence: the share of its prepared tail the turn reused (nothing
     /// for a prepare that prepared no token).
     pub fn learn(&mut self, binding: &B, prepared_tokens: u64, reused_tokens: u64, settings: PlannerSettings) {
-        let share = if prepared_tokens == 0 { 0.0 } else { reused_tokens as f64 / prepared_tokens as f64 };
         let room = settings.bindings.min(PLANNER_BINDINGS_AT_MOST);
-        if !self.evidence.contains_key(binding) && self.evidence.len() >= room {
-            if let Some((_, least)) = self.by_forks.pop_first() {
-                self.evidence.remove(&least);
-            }
+        if room == 0 {
+            self.evidence.clear();
+            self.by_forks.clear();
+            return;
         }
-        let weight = f64::from(settings.weight_permille) / 1000.0;
-        let seen = self.evidence.entry(binding.clone()).or_insert(Evidence { reuse: share, forks: 0 });
-        self.by_forks.remove(&(seen.forks, binding.clone()));
-        seen.reuse = if seen.forks == 0 { share } else { seen.reuse + weight * (share - seen.reuse) };
-        seen.forks = seen.forks.saturating_add(1);
-        self.by_forks.insert((seen.forks, binding.clone()));
+
+        let share = if prepared_tokens == 0 {
+            0.0
+        } else {
+            reused_tokens as f64 / prepared_tokens as f64
+        };
+        // Keep this binding out of the eviction index until the other bindings fit.
+        let forks = if let Some(seen) = self.evidence.get_mut(binding) {
+            self.by_forks.remove(&(seen.forks, binding.clone()));
+            let weight = f64::from(settings.weight_permille) / 1000.0;
+            seen.reuse += weight * (share - seen.reuse);
+            seen.forks = seen.forks.saturating_add(1);
+            let forks = seen.forks;
+            while self.evidence.len() > room {
+                self.evict_least();
+            }
+            forks
+        } else {
+            while self.evidence.len() >= room {
+                self.evict_least();
+            }
+            self.evidence.insert(binding.clone(), Evidence { reuse: share, forks: 1 });
+            1
+        };
+        self.by_forks.insert((forks, binding.clone()));
+    }
+
+    fn evict_least(&mut self) {
+        let (_, least) = self.by_forks.pop_first().expect("at least one other binding is indexed");
+        self.evidence.remove(&least);
     }
 
     /// The reuse learned for `binding` and its forks.
@@ -154,6 +177,32 @@ mod tests {
         assert!((reuse - 0.7).abs() < 1e-12, "the first report is taken whole, the next at weight 0.3");
         planner.learn(&3, 0, 0, settings);
         assert_eq!(planner.evidence_of(&3), Some((0.0, 1)));
+    }
+
+    #[test]
+    fn tail_planner_enforces_zero_room_and_shrinking_binding_cap() {
+        let mut settings = PlannerSettings::default();
+        let mut planner = TailPlanner::default();
+        for binding in [1, 2, 2, 3, 3, 4, 4, 5, 5, 5] {
+            planner.learn(&binding, 1, 1, settings);
+        }
+
+        settings.bindings = 3;
+        planner.learn(&1, 1, 1, settings);
+        assert_eq!(planner.evidence.len(), 3);
+        assert_eq!(planner.evidence_of(&1), Some((1.0, 2)));
+        assert_eq!(planner.by_forks, BTreeSet::from([(2, 1), (2, 4), (3, 5)]));
+
+        settings.bindings = 2;
+        planner.learn(&6, 1, 0, settings);
+        assert_eq!(planner.evidence.len(), 2);
+        assert_eq!(planner.evidence_of(&6), Some((0.0, 1)));
+        assert_eq!(planner.by_forks, BTreeSet::from([(1, 6), (3, 5)]));
+
+        settings.bindings = 0;
+        planner.learn(&5, 1, 1, settings);
+        assert!(planner.evidence.is_empty());
+        assert!(planner.by_forks.is_empty());
     }
 
     #[test]

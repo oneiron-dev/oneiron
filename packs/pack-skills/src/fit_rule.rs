@@ -130,7 +130,12 @@ fn rule_fit(input: &FitInput<'_>) -> (FitOutcome, String) {
         let tail = ", which the caller does not hold";
         return (FitOutcome::Ask, bounded_list("it requests ", &missing, tail, input.analysis_bytes));
     }
-    (FitOutcome::Ready, "code-free; it requests no permission the caller does not hold".to_owned())
+    let analysis = if code.is_empty() {
+        "code-free; it requests no permission the caller does not hold"
+    } else {
+        "carries code (allowed by setting); it requests no permission the caller does not hold"
+    };
+    (FitOutcome::Ready, analysis.to_owned())
 }
 
 /// Names `items` between `lead` and `tail` within `bound`; the ones that do not fit are counted.
@@ -266,6 +271,24 @@ mod tests {
             analysis: "it requests env:TOKEN, tool:write, which the caller does not hold".to_owned()
         });
         assert_eq!(fit(&CLEAN, &["SKILL.md"], &surface(&["read"], &[]), &[], 512).outcome, FitOutcome::Ready);
+    }
+
+    #[test]
+    fn fit_rule_ready_with_scripts_and_code_hold_off_does_not_claim_code_free() {
+        let decision = fit_package(&FitInput {
+            kind: FitKind::RuleFit,
+            file_paths: &["scripts/a.js".to_owned()],
+            surface: &CapabilitySurface::default(),
+            scan: &CLEAN,
+            caller_holds: &|_| true,
+            advisory_ids: &[],
+            advisory_ask: true,
+            analysis_bytes: usize::MAX,
+            hold_code: false,
+        });
+        assert_eq!(decision.outcome, FitOutcome::Ready);
+        assert!(decision.analysis.contains("carries code (allowed by setting)"));
+        assert!(!decision.analysis.contains("code-free"));
     }
 
     #[test]

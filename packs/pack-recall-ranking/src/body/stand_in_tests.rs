@@ -609,7 +609,7 @@ fn a_reply_whose_every_row_the_budget_cut_is_degraded_in_the_frozen_form() {
     assert_eq!(reply.mark, Mark::Degraded);
     let empty = reply.empty.as_ref().expect("an empty reply says why");
     assert_eq!(empty.reason, "filter_matched_none");
-    assert!(empty.hint.starts_with("Raise budget.token_budget"), "{empty:?}");
+    assert!(empty.hint.starts_with("Raise recall.reader_budget"), "{empty:?}");
     assert!(crate::tests::an_older_callers_copy_of_the_reply::reads_exactly(&reply), "the frozen form reads it: {:?}", reply.why);
 }
 

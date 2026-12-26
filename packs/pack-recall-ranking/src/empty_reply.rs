@@ -45,7 +45,7 @@ pub fn empty_reason(has_rows: bool, stage_reason: Option<EmptyReason>, rows_cons
 pub fn empty_hint(reason: EmptyReason, dropped: Option<DroppedFor>) -> &'static str {
     match (dropped, reason) {
         (Some(DroppedFor::TokenBudget), _) => {
-            "Raise budget.token_budget or request a less restrictive view to return context-pack results"
+            "Raise recall.reader_budget (or reader_token_budget) or request a less restrictive view to return context-pack results"
         }
         (Some(DroppedFor::ItemBudget), _) => {
             "Raise budget.max_item_tokens or request a less restrictive view to return context-pack results"
@@ -98,8 +98,19 @@ mod tests {
         assert_eq!(empty_reason(false, None, 0), Some(EmptyReason::NoData));
         assert_eq!(empty_reason(false, None, 3), Some(EmptyReason::FilterMatchedNone));
         assert_eq!(empty_reason(false, Some(EmptyReason::SkippedByReader), 0), Some(EmptyReason::SkippedByReader));
-        assert!(empty_hint(EmptyReason::NoData, Some(DroppedFor::TokenBudget)).starts_with("Raise budget.token_budget"));
+        assert!(
+            empty_hint(EmptyReason::NoData, Some(DroppedFor::TokenBudget))
+                .starts_with("Raise recall.reader_budget")
+        );
         assert!(empty_hint(EmptyReason::NoData, None).starts_with("Add data"));
+    }
+
+    #[test]
+    fn empty_hint_for_token_budget_names_recall_reader_budget() {
+        let hint = empty_hint(EmptyReason::FilterMatchedNone, Some(DroppedFor::TokenBudget));
+        assert!(hint.contains(crate::keys::READER_BUDGET.as_str()));
+        assert!(hint.contains("reader_token_budget"));
+        assert!(!hint.contains("budget.token_budget"));
     }
 
     #[test]
