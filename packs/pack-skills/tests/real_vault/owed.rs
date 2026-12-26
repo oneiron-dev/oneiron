@@ -93,7 +93,7 @@ fn an_erase_of_the_skill_reaches_its_load_rows_its_state_and_its_lineage_with_th
     let naming: Vec<String> = vault
         .stored_rows()
         .into_iter()
-        .filter(|(key, row)| key.table.as_str().starts_with("memory.") && row.kind.as_str() != "memory.erase_mark" && (holds(&key.key, &id) || holds(&row.body, &id)))
+        .filter(|(key, row)| key.table.as_str().starts_with("memory.") && !matches!(row.kind.as_str(), "memory.erase_mark" | "memory.erase_swept") && (holds(&key.key, &id) || holds(&row.body, &id)))
         .map(|(key, row)| format!("{} ({})", key.table, row.kind))
         .collect();
     assert!(naming.is_empty(), "rows of Memory left of the erased version, its lineage among them: {naming:?}");

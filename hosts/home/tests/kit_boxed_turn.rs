@@ -23,7 +23,7 @@ const PROGRAM: &str = r#"#!/usr/bin/python3 -I
 import json, os, pathlib, subprocess, sys
 here = pathlib.Path(__file__)
 shipped = [str(here.with_name('shipped')), *sys.argv[1:]]
-if sys.argv[-1] != 'mcp':
+if 'mcp' not in sys.argv[1:]:
     os.execv(shipped[0], shipped)
 server = subprocess.Popen(shipped, stdin=subprocess.PIPE)
 for line in sys.stdin.buffer:
