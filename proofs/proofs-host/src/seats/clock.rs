@@ -121,26 +121,23 @@ impl Home {
     }
 
     fn clock_journal(&self) -> Vec<Value> {
+        self.clock_journal_in(&self.file("home"))
+    }
+
+    fn clock_journal_in(&self, home_dir: &Path) -> Vec<Value> {
+        let (vault, world) = (text(&self.status["vault"]), text(&self.place["world"]));
+        clock_journal_at(home_dir, &vault, &world)
+    }
+
+    /// The clock's own record of what it did, one kind of event.
+    pub fn clock_events(&self, kind: &str) -> Vec<Value> {
         self.clock_events_in(&self.file("home"), kind)
     }
 
     /// The same, reading from a clock whose `HOME` folder is `home_dir`.
     pub fn clock_events_in(&self, home_dir: &Path, kind: &str) -> Vec<Value> {
         let (vault, world) = (text(&self.status["vault"]), text(&self.place["world"]));
-        let record = home_dir.join(format!(".oneiron/clock/{vault}/{world}/events.jsonl"));
-        let lines = std::fs::read_to_string(record).unwrap_or_default();
-        lines
-            .lines()
-            .map(|line| serde_json::from_str::<Value>(line).expect("an event"))
-            .collect()
-    }
-
-    /// The clock's own record of what it did, one kind of event.
-    pub fn clock_events(&self, kind: &str) -> Vec<Value> {
-        self.clock_journal()
-            .into_iter()
-            .filter(|event| event["kind"] == kind)
-            .collect()
+        clock_events_at(home_dir, &vault, &world, kind)
     }
 
     /// The ends of attempts that took a wake, in journal order. An attempt whose read outlived its
@@ -150,6 +147,22 @@ impl Home {
     pub fn clock_taken_ends(&self) -> Vec<Value> {
         taken_ends(&self.clock_journal())
     }
+}
+
+fn clock_journal_at(home_dir: &Path, vault: &str, world: &str) -> Vec<Value> {
+    let record = home_dir.join(format!(".oneiron/clock/{vault}/{world}/events.jsonl"));
+    let lines = std::fs::read_to_string(record).unwrap_or_default();
+    lines
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).expect("an event"))
+        .collect()
+}
+
+fn clock_events_at(home_dir: &Path, vault: &str, world: &str, kind: &str) -> Vec<Value> {
+    clock_journal_at(home_dir, vault, world)
+        .into_iter()
+        .filter(|event| event["kind"] == kind)
+        .collect()
 }
 
 fn taken_ends(events: &[Value]) -> Vec<Value> {
@@ -527,5 +540,36 @@ mod tests {
             json!({"kind": "end", "session": "s0", "outcome": "no-take", "code": null, "signal": null, "elapsed_ms": null, "turn": null}),
         ];
         assert!(catch_unwind(AssertUnwindSafe(|| taken_ends(&bad))).is_err());
+    }
+
+    #[test]
+    fn clock_events_at_filters_by_kind_while_clock_journal_at_reads_all() {
+        let dir = tempfile::tempdir().expect("a temp home");
+        let journal = dir.path().join(".oneiron/clock/v1/w1/events.jsonl");
+        std::fs::create_dir_all(journal.parent().expect("parent")).expect("clock dir");
+        let contents = [
+            json!({"kind": "intent", "session": "s1"}),
+            json!({"kind": "start", "session": "s1"}),
+            json!({"kind": "end", "session": "s1", "outcome": "done"}),
+        ]
+        .into_iter()
+        .map(|event| event.to_string())
+        .collect::<Vec<_>>()
+        .join("\n");
+        std::fs::write(&journal, format!("{contents}\n")).expect("journal written");
+
+        let all = clock_journal_at(dir.path(), "v1", "w1");
+        assert_eq!(all.len(), 3);
+
+        let ends = clock_events_at(dir.path(), "v1", "w1", "end");
+        assert_eq!(ends.len(), 1);
+        assert_eq!(ends[0]["kind"], "end");
+        assert_eq!(ends[0]["outcome"], "done");
+
+        let native = clock_events_at(dir.path(), "v1", "w1", "native");
+        assert!(native.is_empty());
+
+        let missing = clock_events_at(dir.path(), "v1", "missing-world", "end");
+        assert!(missing.is_empty());
     }
 }
