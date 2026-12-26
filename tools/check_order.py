@@ -23,6 +23,8 @@ What it does
   (8) a `forms` crate that is not named `forms-<port>`, whose publisher is neither a workspace pack nor its listed
       hub publisher, or that names a workspace crate other than `core-pack-api` and crates of its own layer.
       `tools/check_forms.py` holds that no pack spells one of its types again.
+  (9) a consolidated heavy crate listed in `TEST_BINARY_LIMITS` whose integration test binary count (`kind` contains
+      `"test"`) exceeds its limit; add new tests as submodules inside an existing suite rather than new `tests/*.rs`.
   Dev-dependencies are free (a notion tests on a real Store, a pack in a real vault) and are listed with --verbose.
 
 Arguments
@@ -42,6 +44,39 @@ HUB_PUBLISHERS = {
     ("forms-task-types", "pack-task-types"),
     ("forms-tools", "pack-tool-connectors"),
 }
+
+# Integration test binary ratchet for consolidated heavy crates (rule 9).
+# Add new tests as submodules of an existing suite (e.g. tests/all/ or tests/*_suite/) rather than new tests/*.rs.
+TEST_BINARY_LIMITS = {
+    "core-base": 1,
+    "core-checkin": 1,
+    "core-gate": 4,
+    "core-gate-read": 1,
+    "core-gate-tests": 9,
+    "core-memory": 1,
+    "core-store": 2,
+    "host-home": 13,
+    "host-job-unit": 1,
+    "host-node": 29,
+    "proofs-host": 3,
+}
+
+
+def check_test_binary_limits(packages):
+    faults = []
+    for p in sorted(packages, key=lambda item: item["name"]):
+        name = p["name"]
+        limit = TEST_BINARY_LIMITS.get(name)
+        if limit is None:
+            continue
+        tests = sorted(t["name"] for t in p.get("targets", []) if "test" in (t.get("kind") or []))
+        if len(tests) > limit:
+            faults.append((
+                9,
+                name,
+                f"has {len(tests)} integration test binaries (ratchet limit {limit}); add new tests inside an existing suite instead of a new top-level tests/*.rs",
+            ))
+    return faults
 
 def main():
     ap = argparse.ArgumentParser(add_help=False)
@@ -128,6 +163,7 @@ def main():
             for i in sorted(seen & members):
                 if layer(name_of[i]) not in ("values", "forms"):
                     faults.append((6, name, f"reaches {name_of[i]} (layer {layer(name_of[i])}) through its normal dependencies"))
+    faults.extend(check_test_binary_limits(by_id[i] for i in members))
     if a.json:
         print(json.dumps({"faults": [{"rule": r, "crate": c, "what": w} for r, c, w in faults],
                           "members": {n: {"layer": m["layer"], "row": m["row"], "normal": sorted(m["normal"]), "dev": sorted(m["dev"])} for n, m in info.items()}}, indent=1))
@@ -141,4 +177,5 @@ def main():
             print(f"  FAULT ({r}) {c}: {w}")
     return 1 if faults else 0
 
-sys.exit(main())
+if __name__ == "__main__":
+    sys.exit(main())
