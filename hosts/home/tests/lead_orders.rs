@@ -6,7 +6,7 @@ mod lead_orders;
 use host_home::linked::linked;
 use lead_orders::{Status, submit};
 use proofs_host::program::{Seat, read, with};
-use proofs_host::seats::{Company, id};
+use proofs_host::seats::{Company, at_a_door, id, passed_on, raw};
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -77,6 +77,43 @@ impl Desk {
         let kept: Value = serde_json::from_slice(&std::fs::read(kept).unwrap()).unwrap();
         kept["phase"]["TicketFrozen"]["ticket"].clone()
     }
+}
+
+#[test]
+fn a_refused_observation_does_not_undo_an_applied_authorization() {
+    let desk = Desk::new();
+    let c = &desk.company;
+    let lead = &c.team.lead;
+    let submit_refusing = |work: &Value, refused: &str| {
+        let dispatch: host_node::detached::Dispatch = read(work);
+        let mut applied = false;
+        let mut intercepted = false;
+        let answer = |request: &Value| {
+            let verb = &request["params"]["verb"];
+            if verb == refused {
+                intercepted = true;
+                return Some(json!({"error": {"data": {"word": "grant.missing_power"}}}));
+            }
+            let reply = passed_on(&c.seats, request);
+            if verb == "gpu.order.authorize" && reply["result"]["receipt"]["end"] == "Applied" {
+                applied = reply["result"]["output_raw"] == raw(&dispatch.ticket);
+            }
+            Some(reply)
+        };
+        let status = at_a_door(c.machine.folder(), answer, |door| {
+            submit(door, &lead.key(), &desk.state, &dispatch)
+        });
+        assert!(intercepted, "did not reach {refused}");
+        (status, applied)
+    };
+
+    let work = desk.work("cedar desk");
+    let (status, applied) = submit_refusing(&work, "gpu.order.for_ticket");
+    assert!(applied);
+    let note = read(&desk.frozen(&work)["target"]["request"]);
+    assert_eq!(status, Status::Accepted(note));
+    let denied = submit_refusing(&desk.work("oak desk"), "gpu.order.authorize");
+    assert_eq!(denied, (Status::Rejected, false));
 }
 
 #[test]

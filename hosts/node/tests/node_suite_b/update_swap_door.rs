@@ -20,8 +20,20 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// The bound of every wait of these tests.
+/// The bound of one wait.
 const WAIT: Duration = Duration::from_secs(30);
+
+/// Bounds the whole series of swaps, even if individual calls keep succeeding.
+const SWAP_LIMIT: Duration = Duration::from_secs(120);
+
+/// Signal before the scope joins its callers, even when the coordinator panics.
+struct SignalOver<'a>(&'a AtomicBool);
+
+impl Drop for SignalOver<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+}
 
 /// Long enough for a line written on a taken connection to reach the engine's queue.
 const REACHES_THE_QUEUE: Duration = Duration::from_millis(100);
@@ -302,9 +314,11 @@ fn update_swap_no_caller_is_refused_while_engines_change_places() {
     const ENGINES: [&str; 3] = ["engine_a", "engine_b", "engine_c"];
     let over = AtomicBool::new(false);
     let first = kept.engine(ENGINES[0], &clock);
+    let deadline = Instant::now() + SWAP_LIMIT;
     let calls = || {
         let mut heard = Vec::new();
         while !over.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "engine swaps did not finish");
             let began = Instant::now();
             let answer = Caller::connect(&kept.door()).and_then(|mut one| one.ask("linked"));
             heard.push(engine_of(&answer.unwrap()));
@@ -313,6 +327,7 @@ fn update_swap_no_caller_is_refused_while_engines_change_places() {
         heard
     };
     let (heard, engine) = thread::scope(|scope| {
+        let signal = SignalOver(&over);
         let callers: Vec<_> = (0..4).map(|_| scope.spawn(calls)).collect();
         let mut engine = first;
         for next in &ENGINES[1..] {
@@ -324,7 +339,7 @@ fn update_swap_no_caller_is_refused_while_engines_change_places() {
         let mut last = Caller::connect(&kept.door()).unwrap();
         last.ask("linked").unwrap();
         thread::sleep(REACHES_THE_QUEUE);
-        over.store(true, Ordering::SeqCst);
+        drop(signal);
         let heard = callers.into_iter().flat_map(|one| one.join().unwrap());
         (heard.collect::<Vec<_>>(), engine)
     });
@@ -381,8 +396,10 @@ fn update_swap_no_proved_call_is_refused_while_engines_change_places() {
     let over = AtomicBool::new(false);
     let first = kept.engine("engine_a", &clock);
     kept.answered_by("engine_a");
+    let deadline = Instant::now() + SWAP_LIMIT;
     let calls = |apart: Duration| {
         while !over.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "engine swaps did not finish");
             let proved = kept.proved();
             thread::sleep(apart);
             let read = kept.read(proved);
@@ -390,6 +407,7 @@ fn update_swap_no_proved_call_is_refused_while_engines_change_places() {
         }
     };
     let last = thread::scope(|scope| {
+        let _signal = SignalOver(&over);
         for n in 0..6 {
             scope.spawn(move || calls(Duration::from_millis(50 * n)));
         }
@@ -401,7 +419,6 @@ fn update_swap_no_proved_call_is_refused_while_engines_change_places() {
             engine = kept.engine(next, &clock);
             kept.answered_by(next);
         }
-        over.store(true, Ordering::SeqCst);
         engine
     });
     kept.stop();

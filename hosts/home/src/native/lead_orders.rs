@@ -1025,9 +1025,10 @@ fn authorize_and_observe(
                     ..
                 } => Status::Accepted(request_note),
                 // The proved Applied receipt of `gpu.order.authorize` already established acceptance.
-                CallOutcome::Unknown => Status::Accepted(request_note),
+                CallOutcome::Unknown | CallOutcome::Refused { .. } => {
+                    Status::Accepted(request_note)
+                }
                 CallOutcome::Held => Status::Held,
-                CallOutcome::Refused { .. } => Status::Rejected,
             }
         }
         CallOutcome::Held => Status::Held,

@@ -882,7 +882,7 @@ impl LocalScopePort {
         }
         let machine = self.scope.machine;
         let now = read.times.authority;
-        let load = node.read(host_capacity(&self.scope.scratch).0, &held_here(rt));
+        let load = node.read(host_threads(), &held_here(rt));
         let runs = |job: Name| {
             let row = read.snapshot.get(&DueKey::new(job, None).row_key())?;
             Some(DueRow::from_row(&row)?.due_at() <= read.times.recording)
@@ -1568,7 +1568,7 @@ impl LocalScopePort {
             scratch: &self.scope.scratch,
         };
         let env = WithCard { env, card };
-        let threads = host_capacity(&self.scope.scratch).0;
+        let threads = host_threads();
         let held = held_here(rt);
         // Asked under the journal's lock, the last time with the unit armed: whatever held this
         // launch back until now, the reading and the clock are those of its release.
@@ -4508,16 +4508,82 @@ fn read_regular_slice(base: &Path, rel: &Path, from: u64, len: u64) -> Option<Ve
     Some(buf)
 }
 
-fn host_capacity(_scratch: &Path) -> (u32, u64, u64) {
-    let threads = std::thread::available_parallelism()
-        .map(|n| u32::try_from(n.get()).unwrap_or(u32::MAX))
-        .unwrap_or(4)
-        .max(4);
-    let mem_mib = read_mem_total_mib().unwrap_or(4096).max(1024);
-    let disk_mib = 16_384;
+fn host_threads() -> u32 {
+    thread_count(std::thread::available_parallelism().ok())
+}
+
+fn thread_count(available: Option<std::num::NonZeroUsize>) -> u32 {
+    available.map_or(0, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+}
+
+fn host_capacity(scratch: &Path) -> (u32, u64, u64) {
+    let threads = host_threads();
+    let mem_mib = read_mem_total_mib().unwrap_or(0);
+    #[cfg(unix)]
+    let disk_mib = scratch_available_mib(scratch).unwrap_or(0);
+    #[cfg(not(unix))]
+    let disk_mib = 0;
     (threads, mem_mib, disk_mib)
 }
 
+/// Only an absent directory lets us ask its parent. An inaccessible scratch may be on another disk.
+#[cfg(unix)]
+fn scratch_directory(mut path: &Path) -> Option<&Path> {
+    loop {
+        match path.metadata() {
+            Ok(meta) => return meta.is_dir().then_some(path),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                path = path.parent()?;
+                if path.as_os_str().is_empty() {
+                    return Some(Path::new("."));
+                }
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+#[cfg(unix)]
+fn scratch_available_mib(scratch: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
+    let dir = scratch_directory(scratch)?;
+    let path = CString::new(dir.as_os_str().as_bytes()).ok()?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+    #[allow(unsafe_code)]
+    // SAFETY: `path` is NUL-terminated and `stats` is writable. Read it only on success.
+    let stats = unsafe {
+        if libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) != 0 {
+            return None;
+        }
+        stats.assume_init()
+    };
+    let bytes = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
+    u64::try_from(bytes / u128::from(MIB)).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn read_mem_total_mib() -> Option<u64> {
+    let mut name = [libc::CTL_HW, libc::HW_MEMSIZE];
+    let mut bytes = 0_u64;
+    let mut size = size_of::<u64>();
+    #[allow(unsafe_code)]
+    // SAFETY: the name and the writable output buffer are live and passed with their exact lengths.
+    let result = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            name.len() as libc::c_uint,
+            (&raw mut bytes).cast(),
+            &raw mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    (result == 0 && size == size_of::<u64>()).then_some(bytes / MIB)
+}
+
+#[cfg(not(target_os = "macos"))]
 fn read_mem_total_mib() -> Option<u64> {
     let text = fs::read_to_string("/proc/meminfo").ok()?;
     for line in text.lines() {
@@ -4539,6 +4605,40 @@ mod tests {
     use proofs_host::cards::{CARDS, two_cards};
     use proofs_host::seats::Unit;
     use std::process::Command;
+
+    #[test]
+    fn small_and_unknown_thread_counts_are_not_rounded_up() {
+        for n in 0..=4 {
+            assert_eq!(thread_count(std::num::NonZeroUsize::new(n)), n as u32);
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn existing_and_missing_scratch_space_match_statvfs() {
+        let machine = proofs_host::Machine::new();
+        let root = machine.folder();
+        let missing = root.join("not-yet/scratch");
+        assert_eq!(scratch_directory(&missing), Some(root));
+        for path in [missing.as_path(), root] {
+            // Other tests can write between the two readings. Require an exact match on a pair.
+            let matches = (0..3).any(|_| {
+                let reported = host_capacity(path).2;
+                let stats = rustix::fs::statvfs(root).unwrap();
+                let bytes = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
+                u128::from(reported) == bytes / u128::from(MIB)
+            });
+            assert!(matches, "scratch space differs from statvfs for {path:?}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_unmeasurable_scratch_does_not_offer_disk_space() {
+        let machine = proofs_host::Machine::new();
+        let invalid = machine.folder().join("bad\0path");
+        assert_eq!(host_capacity(&invalid).2, 0);
+    }
 
     fn tid(label: &str) -> Id {
         Id::of(
