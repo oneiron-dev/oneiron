@@ -314,6 +314,92 @@ fn program_reads_and_reuses_short_id(forms: Forms, key: Value, raw: Vec<u8>) {
     assert_eq!(bytes(&forms, &CLAIM, &returned), expected);
 }
 
+#[test]
+fn talk_post_resolves_typed_person_short_id_and_ignores_prose_at_mention() {
+    use core_rows::conversation::TurnBody;
+    use core_rows::store::View;
+    use pack_room_participation::wake_rule::{
+        NewTurn, UnnamedWake, WakeCause, WakeableRoom, whom_a_turn_wakes,
+    };
+    use pack_talk::kept_forms::{TurnKept, turn_row_key};
+    use pack_talk::turn_plan::PlanRefused;
+    use proofs_host::program::read;
+    use std::collections::BTreeSet;
+
+    let talk = pack_talk::declaration();
+    let build = Build::default()
+        .with_pack(talk.clone(), pack_talk::body())
+        .opening_with(|opening| opening.forms.push(pack_talk::forms));
+    let mut vault = Vault::open(build);
+    // Admit Nyx before the first tick numbers the older rows of the vault.
+    let nyx = vault.let_in_agent("Nyx", Some(place())).person;
+    vault.install(&talk);
+    vault.never_ask_for_reversible_work();
+    let room = vault.make_room(place(), &[nyx]);
+    let view = vault.host().gate().store_snapshot();
+    assert_eq!(Gate::resolve_model_id(&view, "pr1"), Some(nyx.0));
+
+    let socket = door_in(&vault.machine.keys());
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let door = socket.clone();
+    let client = std::thread::spawn(move || {
+        let post = |head: &Value, addressed: Value, text: &str| {
+            json!({"verb":"talk.turn.post", "place":place(), "args":{
+                "placing":{"room":room, "head":head, "addressed":addressed},
+                "parts":[{"text":text}], "end":"Complete"
+            }})
+        };
+        let result = std::panic::catch_unwind(|| {
+            let typed = post(&Value::Null, json!([{"Person":"pr1"}]), "Hello");
+            let sent = call(&door, typed);
+            let head = &sent["output"]["turn"];
+            let handle = post(head, json!([{"Handle":"pr1"}]), "By name");
+            let refused = ask(&door, "call", &handle).unwrap();
+            let plain = call(&door, post(head, json!([]), "@Nyx, is pr1 your id?"));
+            (sent, refused, plain)
+        });
+        ask(&door, "stop", &json!({})).unwrap();
+        result.unwrap()
+    });
+    let host = vault.host();
+    host.serve_listeners(&socket, None, vec![listener]).unwrap();
+    let (typed, handle, plain) = client.join().unwrap();
+    let nobody = PlanRefused::HandleNamesNobody("pr1".into());
+    let error = &handle["error"]["data"];
+    assert_eq!(error["word"], nobody.word().as_str(), "{handle}");
+    assert_eq!(error["why"], nobody.reason());
+
+    // Run the room's wake rule on the stamped names. Nyx is its only agent.
+    let view = host.gate().store_snapshot();
+    let around = WakeableRoom {
+        wakeable: &BTreeSet::from([nyx.0]),
+        unnamed_wake: UnnamedWake::Nobody,
+        host: None,
+        writers_companion: None,
+    };
+    let recorded = |post: &Value| {
+        let key = turn_row_key(room, read(&post["output"]["turn"]));
+        let body: TurnBody = view.get(&key).unwrap().read_in_form().unwrap();
+        let kept: TurnKept = core_rows::form::decode(&body.kept).unwrap();
+        let turn = NewTurn {
+            speaker: &body.author,
+            speaker_is_human: true,
+            named_agents: &kept.addressed_to,
+            answers_turn_of: None,
+            task_holders: &BTreeSet::new(),
+        };
+        let wakes = whom_a_turn_wakes(&turn, &around).unwrap();
+        (kept.addressed_to, wakes)
+    };
+    let (addressed_to, wakes) = recorded(&typed);
+    assert_eq!(addressed_to, [nyx.0]);
+    assert_eq!(wakes.get(&nyx.0), Some(&WakeCause::Named));
+    let (addressed_to, wakes) = recorded(&plain);
+    assert!(addressed_to.is_empty());
+    assert!(wakes.is_empty());
+}
+
 /// Successive immutable snapshots published to an already walked set of forms.
 #[test]
 fn a_pair_arriving_after_binding_is_read_by_key() {

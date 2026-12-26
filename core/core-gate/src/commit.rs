@@ -660,8 +660,11 @@ fn land_with_outcomes(
     // The one copy of a fork's change goes with the prompt, a version, the caller or the agent it was made from.
     let erased_changes = crate::call::run_cut::spawn::forks::erased_with(&before, &erased);
     batch = batch.and(erased_changes);
-    // An erase takes every concurrent version beside and version vector of each erased row (and any version beside derived from one).
     if !erased.is_empty() {
+        // The short numbers leave with the erased objects, not with an ordinary delete.
+        let erased_numbers = crate::kinds::model_numbers::erased_with(gate, &before, &erased);
+        batch = batch.and(erased_numbers);
+        // An erase takes every concurrent version beside and version vector of each erased row (and any version beside derived from one).
         let already_deleted: std::collections::BTreeSet<RowKey> = batch
             .wants
             .iter()

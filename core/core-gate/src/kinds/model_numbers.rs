@@ -7,8 +7,8 @@
 //! - `gate.model_number`: a prefix, to the number it gave last.
 //!
 //! A pair stands while each of its two rows names the other. One row alone, or two rows of different pairs, is no
-//! pair, in whatever order the rows came in. The rows hold ids and numbers and no word of the thing named, so its
-//! erase leaves them as they are and its number stays taken.
+//! pair, in whatever order the rows came in. A hard erase takes both rows of the thing it erases, even if only
+//! one has arrived. The high water stays: the number is never given again.
 //!
 //! A token is no power: what it resolves to is read under the reader's own scope, as a full id is. The planners
 //! propose a batch and land nothing; `tick::model_ids` says when a machine gives a number, and in which commit.
@@ -144,17 +144,43 @@ fn named_by(view: &dyn View, word: &str) -> Option<Named> {
     long(view, word).filter(|named| short(view, named).as_deref() == Some(word))
 }
 
+/// All the tokens that name this thing or place, even if its own row is missing or disagrees.
+fn long_keys(view: &dyn View, named: Named, short: &RowKey) -> impl Iterator<Item = RowKey> {
+    view.indexed(&LONG_BY_NAMED, &short.key)
+        .unwrap_or_else(|| view.scan(&LONG, b""))
+        .into_iter()
+        .filter(move |(_, row)| body(row, &LONG) == Some(named))
+        .map(|(word, _)| RowKey::new(LONG, word))
+}
+
 /// True when a row of either table is about `named`: where no pair stands, half of one is left.
 fn is_named(view: &dyn View, named: Named) -> bool {
     let key = named.key();
-    let filed = || {
-        view.indexed(&LONG_BY_NAMED, &key.key)
-            .unwrap_or_else(|| view.scan(&LONG, b""))
-    };
-    view.get(&key).is_some()
-        || filed()
-            .iter()
-            .any(|(_, row)| body(row, &LONG) == Some(named))
+    view.get(&key).is_some() || long_keys(view, named, &key).next().is_some()
+}
+
+/// Drop each half independently. A token in a mismatched short row may belong to another thing.
+pub(crate) fn erased_with(gate: &Gate, view: &dyn View, erased: &[RowKey]) -> Batch {
+    let mut gone = BTreeSet::new();
+    for key in erased {
+        // After a delete the mark keeps the kind. Even without it, Memory's shared tables
+        // and conversation rows give the object's own id by their layout.
+        let kind = view
+            .get(key)
+            .map(|row| row.kind)
+            .or_else(|| core_memory::mark_of(view, key)?.kept_kind().cloned())
+            .unwrap_or_else(|| key.table.clone());
+        let Some((_, id)) = Gate::model_subject(&gate.tables, &kind, key) else {
+            continue;
+        };
+        let named = Named::Thing(id);
+        let short = named.key();
+        gone.extend(long_keys(view, named, &short));
+        if view.get(&short).is_some() {
+            gone.insert(short);
+        }
+    }
+    gone.into_iter().fold(Batch::new(), Batch::delete)
 }
 
 /// True when a token of `prefix` has a row. Its number starts with a digit, and `:` comes right after `9`.

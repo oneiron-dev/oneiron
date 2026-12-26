@@ -7,6 +7,9 @@
 //! the row, or in the one that the pass over the older rows leaves for a row no marker names. The first tick after the
 //! high water came pays it.
 
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
+
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
 use core_gate::core_body::part_a::memory::PutRecordInput;
@@ -639,4 +642,39 @@ fn however_the_numbers_come_back_in_two_parts_every_marked_row_has_its_own() {
 #[test]
 fn however_the_numbers_come_back_in_two_parts_every_older_row_has_its_own() {
     every_split_ends_with_every_number(Known::ByThePass);
+}
+
+#[test]
+fn hard_erase_purges_model_short_and_long_mappings_without_reusing_number() {
+    use core_gate::core_body::part_a::memory::ERASE;
+    use core_memory::KIND_CONTACT;
+    use laboratory::{Lab, OWNER, entity_of};
+
+    let mut lab = Lab::rooted();
+    let first = lab.keep_entity(OWNER, KIND_CONTACT, "first", vault_place());
+    let id = entity_of(&first).0;
+    let before = lab.rows();
+    assert_eq!(Gate::model_id(&before, id).as_deref(), Some("en1"));
+    assert_eq!(Gate::resolve_model_id(&before, "en1"), Some(id));
+    let (short, _) = before
+        .scan(&SHORT, b"")
+        .into_iter()
+        .find(|(_, row)| row.read_in_form::<String>().unwrap() == "en1")
+        .unwrap();
+
+    lab.owner(ERASE, &first);
+    lab.rest();
+    let after = lab.rows();
+    assert!(after.get(&first).is_none());
+    assert!(after.get(&RowKey::new(LONG, "en1")).is_none());
+    assert!(after.get(&RowKey::new(SHORT, short)).is_none());
+    assert_eq!(Gate::resolve_model_id(&after, "en1"), None);
+    assert_eq!(Gate::model_id(&after, id), None);
+    assert_eq!(high_water(&lab.gate, "en"), 1);
+
+    let second = lab.keep_entity(OWNER, KIND_CONTACT, "second", vault_place());
+    let next = entity_of(&second).0;
+    assert_eq!(Gate::model_id(&lab.rows(), next).as_deref(), Some("en2"));
+    assert_eq!(Gate::resolve_model_id(&lab.rows(), "en2"), Some(next));
+    assert_eq!(Gate::resolve_model_id(&lab.rows(), "en1"), None);
 }
