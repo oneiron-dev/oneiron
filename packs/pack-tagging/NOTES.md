@@ -101,11 +101,9 @@ And ten tests of the pure parts in `src/tests.rs`, four of them properties (the 
 
 ## The keeper's turns (`memory.turn` and `memory.message`, `src/talk/keeper.rs`)
 
-- HEARD BESIDE the older two kinds (`talk.turn`, `talk.message`), whose turns are read, sent and tagged as before.
-  A build whose pack `talk` is the keeper declares neither older name, and the core takes no build in which a pack
-  hears a kind of another pack of the build that nobody declares (`pack.unknown_reference`). Such a host adds
-  `declaration_beside_keeper()` with `body_beside_keeper()`: the same pack without the two older names. When nothing
-  writes the older kinds any more, `declaration()` drops them and this pair goes.
+- `declaration()` hears only `memory.turn` and `memory.message`, the core rows written by `talk`.
+  Older `talk.turn` and `talk.message` entities remain readable, but neither kind is declared by the keeper.
+  `declaration_beside_keeper()` and `body_beside_keeper()` remain compatibility names for the same pack.
 - A message's turn is what its stored body names (`talk::turn_of_message`), also where it says nothing. A message
   that is gone still names its turn by its key.
 - WHAT AN IMPORTED TURN SAYS is the ordered parts of its messages, each with its kind (`text`, `reasoning`,
@@ -262,13 +260,9 @@ NOT carried, each with its reason:
 
 ## Stand-ins of the tests, and what they answer as
 
-- `talk` (`tests/tagging/standins.rs`): NO PROVIDER EXISTS YET. The pack `talk` has published no names; the form
-  is this pack's assumption from talk's brief, kept in ONE file, `src/talk.rs`: a turn is an entity of the kind
-  `talk.turn` with the fields `follows`, `side`, `messages`; a message is an entity of the kind `talk.message`
-  whose document is its text, with the field `turn`. When talk publishes its names, that file and the stand-in follow.
-  A BUILD THAT HOLDS THIS PACK MUST HOLD A PACK THAT DECLARES THE KINDS `talk.turn` AND `talk.message`: the core
-  refuses to open a build whose pack hears a kind nobody declares (`pack.unknown_reference`). The two names are
-  constants of `src/lib.rs` (`theirs::TURN`, `theirs::MESSAGE`).
+- `talk` (`tests/tagging/standins.rs`): the stand-in fills the conversation keeper port to write `memory.turn`
+  and `memory.message` outside rooms, including a turn following one at a different place. `tests/tagging/gate.rs`
+  also installs the real `talk` and `tag` together and imports a session, then a correction to its message.
 - `model`: answers `model.tag` and `model.offers` in the forms the pack `model` published (`CallAsked`,
   `CallAnswered`, `OffersAsked`, `OffersShown`), declared as that pack declares them (a write of reversible work that
   is one way; a read), and refuses with its words `model.no_offer` and `model.unpaid`. The JSON of the tag slot's

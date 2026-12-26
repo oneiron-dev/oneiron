@@ -55,7 +55,7 @@ pub fn declaration() -> Declaration {
         // Each machine makes its own observations, so each machine looks for what is missing or old on it.
         JobDecl::new(verbs::REMARK, When::Setting(keys::REMARK_EVERY)).under_power(verbs::REMARK).may_be_taken_again(),
     ];
-    d.hears = vec![theirs::TURN, theirs::MESSAGE, theirs::KEPT_TURN, theirs::KEPT_MESSAGE];
+    d.hears = vec![theirs::KEPT_TURN, theirs::KEPT_MESSAGE];
     d.words = Words {
         purposes: Vec::new(),
         receipt_words: words::RECEIPTS.to_vec(),
@@ -69,13 +69,9 @@ pub fn declaration() -> Declaration {
     d
 }
 
-/// [`declaration`] for a build whose pack `talk` is the keeper of the core's turns. That `talk` declares neither of
-/// the two older kinds, and the core takes no build in which a pack hears a kind of another pack of the build that
-/// nobody declares (`pack.unknown_reference`): there the two older names are left out. All else is the same.
+/// Compatibility name for hosts that already used the keeper's kinds.
 pub fn declaration_beside_keeper() -> Declaration {
-    let mut d = declaration();
-    d.hears.retain(|kind| ![theirs::TURN, theirs::MESSAGE].contains(kind));
-    d
+    declaration()
 }
 
 /// The kind others hear is a derived Record of Memory's: it is read by whoever reads every source it was written

@@ -2,7 +2,7 @@
 //! whose row is gone, a turn with nothing to read, the old refusals of held tags, the old fix 11314.
 
 use crate::gate::{SPANS, WORDS, armed, home, pay_words, read, set, stored_in, turn, vault};
-use crate::standins::{tagger, talk};
+use crate::standins::tagger;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
 use pack_tagging::forms::{Freshness, HeldTags, Marked, Outcome, Reading, TurnArgs, TurnOutput};
@@ -37,7 +37,7 @@ fn a_second_reading_whose_answer_is_refused_stays_owed_and_the_next_tag_remark_a
     vault.ticks(8);
     set(&mut vault, tagger::ANSWER, Value::Text(NOT_THE_FORM.into()));
     // A later turn with no message: it makes the first due for its second reading, and no tagger reads it.
-    let _later: RowKey = vault.owner(talk::POST_TURN, &talk::PostTurn { origin: "t2".into(), follows: Some(first.clone()), side: Some("A".into()) }, home());
+    turn(&mut vault, "t2", Some(&first), "");
     let (receipts, refusals) = vault.ticks_and_refusals(8);
     assert_eq!((pay_words(&receipts), refusals.len()), (vec![words::READING_REFUSED], 0), "the second reading ends done in the word, once: {receipts:?} {refusals:?}");
     assert_eq!(armed(&mut vault).armed.iter().map(|each| (each.turn.clone(), each.reading)).collect::<Vec<_>>(), vec![(first.clone(), Reading::Second)], "tag.status lists the second reading as owed");

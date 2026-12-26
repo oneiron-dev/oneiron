@@ -6313,6 +6313,7 @@ dependencies = [
  "forms-model-call",
  "forms-tag",
  "pack-model-routing",
+ "pack-talk",
  "postcard",
  "proofs-host",
  "proptest",

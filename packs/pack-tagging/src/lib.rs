@@ -134,7 +134,7 @@ pub mod theirs {
     /// an offer that is free or paid by use): a nested verb needs the first caller's power too, so this pack's
     /// Grant asks them beside `model.tag`. Without them every reading ends `grant.missing_power`.
     pub const MODEL_INSIDE_TAG: [Name; 3] = [Name::new("model.bind"), Name::new("model.attempt.free"), Name::new("model.attempt.paid")];
-    // NAMES[talk]: the kinds of a turn and of one of its messages, which this pack hears and reads.
+    // NAMES[talk]: older entities remain readable, but only the keeper's kinds are heard.
     pub const TURN: Name = Name::new("talk.turn");
     pub const MESSAGE: Name = Name::new("talk.message");
     /// The same two as the keeper of conversations writes them since: kinds of the core's, in tables of Memory's.

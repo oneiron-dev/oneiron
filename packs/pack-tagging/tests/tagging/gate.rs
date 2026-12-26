@@ -44,16 +44,20 @@ pub(crate) fn vault_as_installed() -> Vault {
     vault
 }
 
-/// The packs of every test's vault: the stand-in `talk`, the REAL pack `model-routing` that serves the tag slot,
-/// the stand-in of the outside tagger that fills its port, and the tag pack.
 fn build() -> Build {
-    Build::default().with_pack(talk::declaration(), talk::body()).with_pack(pack_model_routing::declaration(), pack_model_routing::body()).with_pack(tagger::declaration(), tagger::body()).with_pack(pack_tagging::declaration(), pack_tagging::body())
+    with_tagging(Build::default().with_pack(talk::declaration(), talk::body()))
 }
 
-/// Each installed with the core's verb and one tick; then the serving pack's catalogue, put by the Owner through
-/// its own verbs in both places of the tests and at the vault's level, and the tagger's answer [`SPANS`].
+fn with_tagging(build: Build) -> Build {
+    build
+        .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
+        .with_pack(tagger::declaration(), tagger::body())
+        .with_pack(pack_tagging::declaration(), pack_tagging::body())
+}
+
+/// Install the linked packs, then put the serving pack's catalogue and the tagger's answer.
 fn install(vault: &mut Vault) {
-    for declaration in [talk::declaration(), pack_model_routing::declaration(), tagger::declaration(), pack_tagging::declaration()] {
+    for declaration in vault.build.compiled.clone() {
         vault.install(&declaration);
     }
     for place in [home(), elsewhere(), core_vault::log::log_place()] {
@@ -67,24 +71,40 @@ pub(crate) fn set(vault: &mut Vault, key: Name, value: Value) {
     vault.done_or_confirmed(answer, &Name::new("setting.set"));
 }
 
-/// A turn with one message, written through the stand-in talk pack's verbs at `place`: the turn's key.
-pub(crate) fn turn_at(vault: &mut Vault, origin: &str, follows: Option<&RowKey>, text: &str, place: Place) -> RowKey {
-    turn_and_message(vault, origin, follows, text, place).0
-}
-
-pub(crate) fn turn_and_message(vault: &mut Vault, origin: &str, follows: Option<&RowKey>, text: &str, place: Place) -> (RowKey, RowKey) {
-    let turn: RowKey = vault.owner(talk::POST_TURN, &talk::PostTurn { origin: origin.into(), follows: follows.cloned(), side: Some("A".into()) }, place);
-    let message = write_message(vault, origin, &turn, text, place);
-    (turn, message)
+/// The stand-in writes the text on the turn itself, so a reading in a different place
+/// can follow it by key even where a scan would not show its messages.
+fn turn_at(
+    vault: &mut Vault,
+    origin: &str,
+    follows: Option<&RowKey>,
+    text: &str,
+    place: Place,
+) -> RowKey {
+    use core_pack_api::rows::conversation::TurnId;
+    let follows = follows.map(|row| TurnId(pack_talk::kept_forms::own_id(&row.key).unwrap()));
+    let args = talk::PostTurn {
+        origin: origin.into(),
+        follows,
+        text: text.into(),
+        message: None,
+    };
+    let (key, _): (RowKey, Option<RowKey>) = vault.owner(talk::POST_TURN, &args, place);
+    key
 }
 
 pub(crate) fn turn(vault: &mut Vault, origin: &str, follows: Option<&RowKey>, text: &str) -> RowKey {
     turn_at(vault, origin, follows, text, home())
 }
 
-/// The first message of a turn, written or written again (an edit).
-pub(crate) fn write_message(vault: &mut Vault, turn_origin: &str, turn: &RowKey, text: &str, place: Place) -> RowKey {
-    vault.owner(talk::POST_MESSAGE, &talk::PostMessage { origin: format!("{turn_origin}/0"), turn_origin: turn_origin.into(), turn: turn.clone(), text: text.into() }, place)
+fn turn_and_message(vault: &mut Vault, origin: &str, text: &str) -> (RowKey, RowKey) {
+    let args = talk::PostTurn {
+        origin: origin.into(),
+        follows: None,
+        text: String::new(),
+        message: Some(text.into()),
+    };
+    let (key, message): (RowKey, Option<RowKey>) = vault.owner(talk::POST_TURN, &args, home());
+    (key, message.expect("the message of the turn"))
 }
 
 /// Which observation is the current one of a turn, as the pack's own row says it.
@@ -138,6 +158,51 @@ pub(crate) fn pay_words(receipts: &[core_gate::Receipt]) -> Vec<Name> {
 
 pub(crate) fn tag_now(vault: &mut Vault, turn: &RowKey) -> TurnOutput {
     vault.owner(verbs::TURN, &TurnArgs { turn: turn.clone(), held: None }, home())
+}
+
+#[test]
+fn tag_hears_a_kept_turn_and_a_later_message_revision_from_talk() {
+    use core_pack_api::rows::conversation::ConversationId;
+    use pack_talk::session::{IngestSession, Ingested};
+    use serde_json::json;
+
+    let build = Build::default().with_pack(pack_talk::declaration(), pack_talk::body());
+    let mut vault = Vault::open(with_tagging(build));
+    install(&mut vault);
+    vault.never_ask_for_reversible_work();
+    let ingest = |vault: &mut Vault, text: &str| {
+        let message = json!({
+            "messageId": "one", "platformSource": "local", "conversationId": "chat",
+            "role": "assistant", "speakerId": "speaker", "content": text,
+            "parts": [{"kind": "text", "text": text}]
+        });
+        let session = IngestSession {
+            source: "local:tagging".into(),
+            native_session: "chat".into(),
+            raw: json!([message]).to_string().into_bytes(),
+            messages: vec![message],
+            ..IngestSession::default()
+        };
+        let kept: Ingested = asked(vault, None, pack_talk::verbs::SESSION_INGEST, &session, home());
+        kept.associations[0].keys(ConversationId(kept.conversation))
+    };
+
+    let (turn, message) = ingest(&mut vault, WORDS);
+    vault.tick_after(1_000);
+    assert_eq!(armed(&mut vault).armed[0].turn, turn);
+    vault.ticks(8);
+    let first = read(&mut vault, &turn).turns.remove(0).observation;
+    assert_eq!(first.mentions.len(), 3);
+
+    // A correction writes a new message, not a new turn. Only hearing the message can rearm it.
+    let (same, revised) = ingest(&mut vault, "Marguerite met Jonas in Lisbon today");
+    assert_eq!(same, turn);
+    assert_ne!(revised, message);
+    vault.tick_after(1_000);
+    assert_eq!(armed(&mut vault).armed[0].turn, turn);
+    vault.ticks(8);
+    let next = read(&mut vault, &turn).turns.remove(0).observation;
+    assert_ne!(first.envelope.input_hash, next.envelope.input_hash);
 }
 
 #[test]
@@ -218,7 +283,7 @@ fn held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call() {
     assert_eq!(read(&mut vault, &turn).turns.len(), 1, "the held tags stand after the firing that was due");
     assert_eq!(stored_in(&mut vault, &tagger::CALLS), 0, "no tagger was called");
     // Tags sent with the list of the messages they were read from: they land only when they read the turn's text.
-    let second = turn_and_message(&mut vault, "t2", None, WORDS, home());
+    let second = turn_and_message(&mut vault, "t2", WORDS);
     vault.tick_after(1_000);
     let with_sent = |text: &str| TurnArgs {
         turn: second.0.clone(),
@@ -236,7 +301,6 @@ fn held_tags_of_an_import_land_through_the_same_checks_with_no_tagger_call() {
 fn another_pack_that_hears_tag_observation_is_told_of_it_and_reads_it_through_tag_read_with_the_heard_key() {
     let mut vault = Vault::open(build().with_pack(listener::declaration(), listener::body()));
     install(&mut vault);
-    vault.install(&listener::declaration());
     vault.never_ask_for_reversible_work();
     let turn = turn(&mut vault, "t1", None, WORDS);
     vault.ticks(8);

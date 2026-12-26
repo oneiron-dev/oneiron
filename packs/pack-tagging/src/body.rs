@@ -637,17 +637,17 @@ impl Act<'_> {
         let mut marked = Marked::default();
         let mut talk_went = false;
         for change in &heard.changes {
-            talk_went |= change.how == HeardHow::Erased;
-            let turn = if change.kind == theirs::MESSAGE {
-                turn_of_message(self.view, &change.key)
+            let of_a_turn = change.kind == theirs::KEPT_TURN;
+            let turn = if of_a_turn {
+                Some(change.key.clone())
             } else if change.kind == theirs::KEPT_MESSAGE {
-                // A message of the keeper's that is gone still names its turn by its key: the turn reads otherwise now.
+                // A message that is gone still names its turn by its key.
                 turn_of_message(self.view, &change.key).or_else(|| keeper::turn_under(&change.key))
             } else {
-                Some(change.key.clone())
+                continue;
             };
+            talk_went |= change.how == HeardHow::Erased;
             let Some(turn) = turn else { continue };
-            let of_a_turn = change.kind == theirs::TURN || change.kind == theirs::KEPT_TURN;
             // A turn that was archived or erased owes nothing. Any change of a message is a change of its turn's
             // text: the turn, when it still reads, is read again.
             let gone = of_a_turn && !matches!(change.how, HeardHow::Written | HeardHow::Changed);
@@ -658,11 +658,6 @@ impl Act<'_> {
                 answer.batch = answer.batch.and(dropped);
                 continue;
             };
-            // Off, nothing is armed. The sweep lists the older turns itself; a turn of the keeper's it knows by the
-            // pack's own rows alone, so one that is heard now is kept there as not read ([`Act::arm`]).
-            if !self.on() && turn.table != TABLE_TURN {
-                continue;
-            }
             if !arm.iter().any(|(armed, ..)| *armed == turn) {
                 // An edit keeps the reading the turn already waits for ([`Act::arm`]).
                 arm.push((turn.clone(), seen.place, None));

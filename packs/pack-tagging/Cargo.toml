@@ -30,6 +30,7 @@ proofs-host = { workspace = true }
 # The pack that serves the tag slot: it is installed in the tests' vault, and the names this pack spells of it are held
 # to its own (`tests/tagging/slot.rs`).
 pack-model-routing = { path = "../pack-model-routing" }
+pack-talk = { path = "../pack-talk" }
 proptest = { workspace = true }
 
 [[test]]

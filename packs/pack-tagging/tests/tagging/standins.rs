@@ -1,16 +1,14 @@
-//! The stand-in packs. `talk` writes a turn and its messages in the form `src/talk.rs` reads (the pack `talk` is
-//! not built; its brief is the source). `tagger` is the OUTSIDE tagger: a filler of the port `model.slot` of the
+//! The stand-in packs. `talk` keeps turns outside rooms, including turns with no text and turns in different
+//! places. `tagger` is the OUTSIDE tagger: a filler of the port `model.slot` of the
 //! real pack `model-routing`, which serves `model.tag` and `model.offers` in these tests. `listener` hears.
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Value};
-use core_pack_api::rows::memory::{EntityId, NewEntity, Source, TABLE_ENTITY, WriteContext, Writer, WriterClass, read_entity};
 use core_pack_api::rows::scope::level;
-use core_pack_api::rows::store::{Batch, DocumentForm, Draft, KindDecl, RowKey, Shape, View};
+use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, Shape, View};
 use core_pack_api::{ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl, HookOutcome, HookPoint, Pin, Undo, VerbDecl, Version, read_input};
-use pack_tagging::talk::to_hex;
 use serde::{Deserialize, Serialize};
 
 fn unreadable(pack: &'static str) -> Refusal {
@@ -26,37 +24,34 @@ pub struct Standin(pub Declaration);
 
 pub mod talk {
     use super::*;
+    use core_pack_api::rows::conversation::{
+        ConversationBody, ConversationId, MessageBody, MessageId, PORT_CONVERSATION_KEEPER,
+        SessionBody, SessionId, TABLE_CONVERSATION, TABLE_MESSAGE, TABLE_SESSION, TABLE_TURN,
+        TurnBody, TurnId, conversation_key, message_key, session_key, turn_key,
+    };
+    use core_pack_api::rows::store::Expected;
+
     pub const PACK: Name = Name::new("talk");
-    pub const TURN: Name = Name::new("talk.turn");
-    pub const MESSAGE: Name = Name::new("talk.message");
     pub const POST_TURN: Name = Name::new("talk.turn.post");
-    pub const POST_MESSAGE: Name = Name::new("talk.message.post");
     const ROWS: Name = Name::new("talk.rows");
     const FORM: Name = Name::new("talk.form.any");
 
-    /// A turn: its origin (what names it), the turn it follows, its side.
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+    #[derive(Serialize, Deserialize)]
     pub struct PostTurn {
         pub origin: String,
-        pub follows: Option<RowKey>,
-        pub side: Option<String>,
-    }
-
-    /// A message of a turn, or the same message with its text written again (an edit).
-    #[derive(Clone, Debug, Serialize, Deserialize)]
-    pub struct PostMessage {
-        pub origin: String,
-        pub turn_origin: String,
-        pub turn: RowKey,
+        pub follows: Option<TurnId>,
         pub text: String,
+        pub message: Option<String>,
     }
 
     pub fn declaration() -> Declaration {
         let mut d = Declaration::new(PACK, Version::new(0, 1, 0));
         d.body = BodyForm::Compiled;
-        d.kinds = vec![KindDecl::new(TURN, TABLE_ENTITY, Shape::Entity { document: None }), KindDecl::new(MESSAGE, TABLE_ENTITY, Shape::Entity { document: Some(DocumentForm::Text) })];
+        d.ports_filled = vec![PORT_CONVERSATION_KEEPER];
         d.effects = vec![EffectDecl { name: ROWS, guarded: false }];
-        d.verbs = [POST_TURN, POST_MESSAGE].map(|verb| VerbDecl::write(verb, FORM, FORM, REVERSIBLE_WORK, Undo::Unstated, &[ROWS])).to_vec();
+        d.verbs = vec![VerbDecl::write(
+            POST_TURN, FORM, FORM, REVERSIBLE_WORK, Undo::Unstated, &[ROWS],
+        )];
         d.words.error_words = vec![Name::new("talk.unreadable")];
         d
     }
@@ -65,35 +60,76 @@ pub mod talk {
         Standin(declaration())
     }
 
-    pub(super) fn call(decl: &Declaration, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let verb = decl.verbs.iter().find(|verb| verb.name == *name).ok_or_else(|| unreadable("talk"))?;
-        let frame = read_input(verb, &cx.place, input)?;
-        let kind = |name: Name| decl.kinds.iter().find(|kind| kind.name == name).expect("declared");
-        let writer = WriteContext { writer: Writer { id: cx.actor.id, class: WriterClass::Human }, at: cx.at };
-        let entity = |origin: &str, fields, document, written_from| NewEntity { origin: origin.as_bytes().to_vec(), place: cx.place, label: "talk".into(), fields, level: level::PRIVATE, document, source: Source::UserStated, written_from };
-        if *name == POST_TURN {
-            let args: PostTurn = postcard::from_bytes(&frame.args).map_err(|_| unreadable("talk"))?;
-            let mut fields = std::collections::BTreeMap::new();
-            fields.extend(args.follows.map(|follows| ("follows".to_string(), to_hex(&follows.key))));
-            fields.extend(args.side.map(|side| ("side".to_string(), side)));
-            let (EntityId(id), batch) = core.memory().put_entity(view, kind(TURN), &writer, entity(&args.origin, fields, None, Vec::new()))?;
-            return done(&RowKey::by_id(TABLE_ENTITY, id), batch);
+    fn born(batch: Batch, row: Draft) -> Batch {
+        batch.expect(row.key.clone(), Expected::Absent).put(row)
+    }
+
+    pub(super) fn call(
+        decl: &Declaration,
+        cx: &ActContext,
+        view: &dyn View,
+        input: &[u8],
+    ) -> Result<Answer, Refusal> {
+        let frame = read_input(&decl.verbs[0], &cx.place, input)?;
+        let args: PostTurn = postcard::from_bytes(&frame.args).map_err(|_| unreadable("talk"))?;
+        let conversation = ConversationId::of(&[b"talk"]);
+        let session = SessionId::of(&[b"talk"]);
+        let turn = TurnId::of(&[args.origin.as_bytes()]);
+        let mut batch = Batch::new();
+        let level = level::PRIVATE;
+        let at = cx.at;
+        let key = conversation_key(conversation);
+        if view.get(&key).is_none() {
+            let roomless = ConversationBody {
+                person: cx.actor.id,
+                at,
+                level,
+                within: None,
+                kept: Vec::new(),
+            };
+            let opened = SessionBody {
+                conversation,
+                at,
+                anchor: None,
+                seated: None,
+                level,
+                kept: Vec::new(),
+            };
+            let row = Draft::in_form(key, TABLE_CONVERSATION, cx.place, &roomless).unwrap();
+            batch = born(batch, row);
+            let key = session_key(conversation, session);
+            batch = born(batch, Draft::in_form(key, TABLE_SESSION, cx.place, &opened).unwrap());
         }
-        let args: PostMessage = postcard::from_bytes(&frame.args).map_err(|_| unreadable("talk"))?;
-        let fields = [("turn".to_string(), to_hex(&args.turn.key))].into_iter().collect();
-        let (EntityId(id), batch) = core.memory().put_entity(view, kind(MESSAGE), &writer, entity(&args.origin, fields, Some(args.text), Vec::new()))?;
-        let message = RowKey::by_id(TABLE_ENTITY, id);
-        // The turn names its messages in order: written again when this message is new to it.
-        let turn_id = Id::from_stored(&args.turn.key).ok_or_else(|| unreadable("talk"))?;
-        let (_, mut turn) = read_entity(view, &EntityId(turn_id)).ok_or_else(|| unreadable("talk"))?;
-        let hex = to_hex(&message.key);
-        let listed = turn.fields.entry("messages".to_string()).or_default();
-        if listed.split(' ').any(|each| each == hex) {
-            return done(&message, batch);
+        let body = TurnBody {
+            conversation,
+            session,
+            author: cx.actor.id,
+            at,
+            follows: args.follows,
+            thread: None,
+            text: args.text,
+            level,
+            kept: Vec::new(),
+        };
+        let key = turn_key(conversation, turn);
+        batch = born(batch, Draft::in_form(key.clone(), TABLE_TURN, cx.place, &body).unwrap());
+        let message = args.message.map(|text| {
+            let body = MessageBody {
+                conversation,
+                turn,
+                order: 0,
+                text,
+                level,
+                kept: Vec::new(),
+            };
+            let key = message_key(conversation, turn, MessageId::of(&[args.origin.as_bytes()]));
+            Draft::in_form(key, TABLE_MESSAGE, cx.place, &body).unwrap()
+        });
+        let keys = (key, message.as_ref().map(|row| row.key.clone()));
+        if let Some(row) = message {
+            batch = born(batch, row);
         }
-        *listed = if listed.is_empty() { hex } else { format!("{listed} {hex}") };
-        let (_, again) = core.memory().put_entity(view, kind(TURN), &writer, entity(&args.turn_origin, turn.fields, None, Vec::new()))?;
-        done(&message, batch.and(again))
+        done(&keys, batch)
     }
 }
 
@@ -282,7 +318,7 @@ impl CompiledBody for Standin {
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         match self.0.name.as_str() {
-            "talk" => talk::call(&self.0, name, cx, view, input, core),
+            "talk" => talk::call(&self.0, cx, view, input),
             "listener" => listener::call(view, input, core),
             _ => tagger::call(name, cx, input),
         }
