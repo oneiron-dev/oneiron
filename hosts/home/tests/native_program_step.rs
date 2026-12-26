@@ -101,13 +101,16 @@ fn woken(test: &str) -> Option<(House, PathBuf)> {
 }
 
 /// The first program a host runs waits until its guest is built, and a permission does not outlive a long wait: a turn
-/// of several programs is woken behind one of the Owner's.
-fn warmed(house: &House) {
+/// that runs programs is woken behind one of the Owner's. His run is given back, for a test that counts the resident's.
+/// It has to finish: one that waits for a review builds no guest.
+fn warmed(house: &House) -> Id {
     let first = json!({
         "code": "finish('ready')", "input": [], "imports": [], "source": "Vault", "framed": [],
         "language": "typescript",
     });
-    house.vault.owner("codemode.execute", first);
+    let ran = house.vault.owner("codemode.execute", first);
+    assert_eq!(ran["state"], "Finished", "{ran}");
+    read(&ran["run"])
 }
 
 /// Who a clock says the resident is.
@@ -254,10 +257,12 @@ fn asked(house: &mut House) -> Vec<String> {
     verbs.split_off(opened.expect("the opening words") + 1)
 }
 
-/// The one run of this house, by the row that keeps it.
-fn run(house: &House) -> Id {
+/// The one run of the resident's in this house, by the row that keeps it. `ready` is the Owner's before it.
+fn run(house: &House, ready: Id) -> Id {
     let rows = wait_for("the rows", || house.vault.machine.rows_so_far());
-    let runs = rows.iter().filter(|(_, row)| row.kind == RUN);
+    let runs = rows
+        .iter()
+        .filter(|(key, row)| row.kind == RUN && key.key != ready.to_stored());
     let runs: Vec<_> = runs.map(|(key, _)| Id::from_stored(&key.key)).collect();
     let [Some(run)] = runs[..] else {
         panic!("one run: {runs:?}")
@@ -319,6 +324,7 @@ fn a_reply_reads_speaks_and_writes_as_one_program() {
         "finish('two words and a note');",
     ]
     .concat();
+    warmed(&house);
     delivered(&profile, |wake| {
         let mut turn = Turn::opened(&house, &wake);
         turn.input["task"] = task;
@@ -357,14 +363,21 @@ fn an_uncaught_refusal_ends_the_program_and_names_the_calls_that_stand() {
     let Some((mut house, profile)) = woken(test) else {
         return;
     };
+    let ready = warmed(&house);
     delivered(&profile, |wake| {
         let mut turn = Turn::opened(&house, &wake);
         let (vault, p) = (&house.vault, &house.p);
-        // From here on no Grant lets the resident post.
+        // From here on no Grant lets the resident post. The lesser one is given before the old one is taken back: the
+        // clock looks once a second, and a lead that it finds with no Grant has its turn ended.
+        let before = vault.owner("grant.show", Value::Null);
         let mut rest = POWERS.to_vec();
         rest.retain(|power| *power != "talk.turn.post");
-        vault.revoke(&p.lead);
         vault.give(p.lead.holder(), &rest);
+        for given in before["grants"].as_array().unwrap() {
+            if given[0]["holder"]["id"] == p.lead.id && given[1] == "Standing" {
+                vault.take_back(text(&given[0]["id"]));
+            }
+        }
 
         let note = plan_note("Low tide", SENTINEL, &["tides"]);
         let reply = [
@@ -393,7 +406,7 @@ fn an_uncaught_refusal_ends_the_program_and_names_the_calls_that_stand() {
         assert_eq!(kept(&house), ["Low tide"]);
 
         // The whole of the read behind it, as the Owner is given it.
-        let all = json!({"run": run(&house), "from": 0, "count": 9});
+        let all = json!({"run": run(&house, ready), "from": 0, "count": 9});
         let read = vault.owner_act(&p.place, CALLS_READ.as_str(), all);
         let read = hex::decode_vec(text(&read["output_raw"])).unwrap();
         assert_eq!(proofs_host::decode::<CallsSlice>(&read).entries.len(), 3);
@@ -420,6 +433,7 @@ fn a_long_journal_is_told_by_its_newest_calls() {
         return;
     };
     let made = program::NAMED + 27;
+    let ready = warmed(&house);
     delivered(&profile, |wake| {
         let mut turn = Turn::opened(&house, &wake);
         let reply = format!(
@@ -444,7 +458,7 @@ fn a_long_journal_is_told_by_its_newest_calls() {
 
         // The read that the step made, once more: by the resident, and by the Owner, whose calls alone are profiled.
         let newest = CallsRead {
-            run: run(&house),
+            run: run(&house, ready),
             from: made - program::NAMED,
             count: program::NAMED,
         };
@@ -513,6 +527,7 @@ fn a_caught_refusal_is_the_programs_to_tell() {
         "finish('told');",
     ]
     .concat();
+    warmed(&house);
     delivered(&profile, |wake| {
         let mut turn = Turn::opened(&house, &wake);
         // Handed to it, but no Grant of the resident's gives it.
@@ -540,6 +555,7 @@ fn a_program_whose_host_was_lost_is_not_run_again() {
     let reply = notes.join("for (let n = 0; n < 200000000; n++) {}\n");
     let begun = [(PROGRAM.0.to_string(), PROGRAM.1.to_string(), false)];
 
+    let ready = warmed(&house);
     let turn = delivered(&profile, |wake| {
         let mut turn = Turn::opened(&house, &wake);
         let vault = &mut house.vault;
@@ -590,7 +606,11 @@ fn a_program_whose_host_was_lost_is_not_run_again() {
     assert_eq!(kept(&house), ["Low tide"]);
     house.vault.stop();
     let rows = house.vault.machine.stored_rows();
-    assert!(!rows.iter().any(|(_, row)| [RUN, CALL].contains(&row.kind)));
+    assert!(
+        !rows
+            .iter()
+            .any(|(key, row)| [RUN, CALL].contains(&row.kind) && key.key != ready.to_stored())
+    );
 }
 
 /// Nothing is run of a reply that holds no program, of one that is not the block its line asks for, and of any while
@@ -600,6 +620,7 @@ fn a_reply_that_is_no_program_starts_nothing() {
     let Some((mut house, profile)) = woken("a_reply_that_is_no_program_starts_nothing") else {
         return;
     };
+    let ready = warmed(&house);
     let review = |on: bool| {
         let key = "codemode.outside_code.review";
         house.vault.set(key, json!({ "Bool": on }));
@@ -658,7 +679,10 @@ fn a_reply_that_is_no_program_starts_nothing() {
     assert_eq!(kept(&house), [""; 0]);
     house.vault.stop();
     let rows = house.vault.machine.stored_rows();
-    let runs = rows.iter().filter(|(_, row)| row.kind == RUN).count();
+    let runs = rows
+        .iter()
+        .filter(|(key, row)| row.kind == RUN && key.key != ready.to_stored())
+        .count();
     assert_eq!(runs, 2, "the one that waits and the one block");
 }
 

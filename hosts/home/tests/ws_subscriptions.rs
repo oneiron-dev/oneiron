@@ -124,6 +124,31 @@ fn host_commit(home: &Home) -> u64 {
         .expect("status commit")
 }
 
+/// The host's commit number once it holds still: the background `gate.tick` that earlier writes
+/// left behind is committed. That tick waits until the door was quiet for 50 ms (`DOOR_QUIET`), and
+/// any line at the door, a look of this one's too, cuts it short; but one runs whole at least every
+/// 500 ms (`WHOLE_TICK_AT_LEAST`). So the number has to be found again by looks that span more than
+/// that: a single one could be what held the tick back.
+fn settle_host_commit(home: &Home) -> u64 {
+    let began = Instant::now();
+    let mut commit = host_commit(home);
+    let mut found_again = 0;
+    while found_again < 6 {
+        thread::sleep(Duration::from_millis(120));
+        let now_commit = host_commit(home);
+        if now_commit == commit {
+            found_again += 1;
+            continue;
+        }
+        assert!(
+            began.elapsed() < TICK_DEADLINE,
+            "the host still commits after {TICK_DEADLINE:?}: {commit}, then {now_commit}"
+        );
+        (commit, found_again) = (now_commit, 0);
+    }
+    commit
+}
+
 /// Transparent raw TCP relay in front of the real `oneiron` WebSocket door that can be frozen on
 /// demand to simulate a black-holed silent network path without closing either TCP endpoint.
 struct FreezeProxy {
@@ -277,8 +302,9 @@ fn subscriptions_push_in_causal_order_deduplicate_and_separate_id_spaces() {
     assert_eq!(tasks_json["result"]["receipt"], Value::Null);
     assert!(task_lines(&tasks_json).is_empty());
 
-    // Refuse non-read / write call cleanly on `sub.open` without breaking the wire or writing.
-    let commit_before_bad_sub = host_commit(&home);
+    // Refuse non-read / write call cleanly on `sub.open` without breaking the wire or writing. The
+    // setup's own background `gate.tick` finishes first, so a commit after it is the refused call's.
+    let commit_before_bad_sub = settle_host_commit(&home);
     let write_sub = json!({
         "verb": "tasks.create",
         "args": task("must not be created by sub.open"),
@@ -451,15 +477,7 @@ fn subscription_writes_zero_receipts_and_vault_receipts_does_not_self_loop() {
 
     // Wait for any post-setup background `gate.tick` (after DOOR_QUIET=50ms) to finish so the
     // commit counter is quiescent before opening the subscription.
-    let mut commit_before = host_commit(&home);
-    for _ in 0..10 {
-        thread::sleep(Duration::from_millis(120));
-        let now_commit = host_commit(&home);
-        if now_commit == commit_before {
-            break;
-        }
-        commit_before = now_commit;
-    }
+    let commit_before = settle_host_commit(&home);
 
     let mut wire = home.connect_ws(&owner, &ws_addr, Some("https://app.example"));
     wire.open_sub(&owner_key, 10, receipts_req().to_string().as_bytes())
