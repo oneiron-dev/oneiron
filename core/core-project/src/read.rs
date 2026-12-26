@@ -133,7 +133,7 @@ pub fn parent_chain(view: &dyn View, project: ProjectId) -> Result<ParentChain, 
 }
 
 /// A project read by itself or as a direct child, with what the core can show of it.
-#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProjectSeen {
     pub project: ProjectId,
     /// The shown name: the label of its entity, `None` where the view shows none.
@@ -148,27 +148,6 @@ pub struct ProjectSeen {
 
 /// The parent's read hands the same facts as the read by id.
 pub use ProjectSeen as Child;
-
-impl Serialize for ProjectSeen {
-    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::SerializeStruct;
-        // Preserve the original text form for a project with neither fact. Positional
-        // answers always carry both Option tags, including in a list of children.
-        let shown = !s.is_human_readable() || self.symbol.is_some() || self.face.is_some();
-        let mut row = s.serialize_struct("ProjectSeen", if shown { 8 } else { 6 })?;
-        row.serialize_field("project", &self.project)?;
-        row.serialize_field("name", &self.name)?;
-        row.serialize_field("goal", &self.goal)?;
-        row.serialize_field("lead", &self.lead)?;
-        row.serialize_field("home_room", &self.home_room)?;
-        row.serialize_field("status", &self.status)?;
-        if shown {
-            row.serialize_field("symbol", &self.symbol)?;
-            row.serialize_field("face", &self.face)?;
-        }
-        row.end()
-    }
-}
 
 /// Without a file judgement a picture cannot be shown.
 fn number_only(face: Face) -> Option<FaceSeen> {

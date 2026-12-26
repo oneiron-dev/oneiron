@@ -12,6 +12,18 @@ fn entity_key(p: &Project) -> Value {
     json!(RowKey::by_id(TABLE_ENTITY, id.0))
 }
 
+#[track_caller]
+fn assert_present_null(entry: &Value, field: &str) {
+    let map = entry
+        .as_object()
+        .unwrap_or_else(|| panic!("expected JSON object, got {entry}"));
+    assert_eq!(
+        map.get(field),
+        Some(&Value::Null),
+        "field `{field}` must be present and null in {entry}"
+    );
+}
+
 #[test]
 fn a_lead_sets_a_symbol_and_a_number_face_and_the_parent_reads_both() {
     let home = Projects::with(&[]);
@@ -39,7 +51,11 @@ fn a_lead_sets_a_symbol_and_a_number_face_and_the_parent_reads_both() {
         );
     };
     let before = child();
-    assert!(before["symbol"].is_null() && before["face"].is_null());
+    assert_present_null(&before, "symbol");
+    assert_present_null(&before, "face");
+    let before_read = home.owner_at(&p.place, "project.read", p.id.clone());
+    assert_present_null(&before_read, "symbol");
+    assert_present_null(&before_read, "face");
     symbol(json!("  🌱 "));
     face(json!(0));
     let shown = child();
@@ -61,11 +77,15 @@ fn a_lead_sets_a_symbol_and_a_number_face_and_the_parent_reads_both() {
     assert_eq!(back["face"], shown["face"]);
     symbol(Value::Null);
     let one = child();
-    assert!(one["symbol"].is_null());
+    assert_present_null(&one, "symbol");
     assert_eq!(one["face"], 0);
     face(Value::Null);
     let cleared = child();
-    assert!(cleared["symbol"].is_null() && cleared["face"].is_null());
+    assert_present_null(&cleared, "symbol");
+    assert_present_null(&cleared, "face");
+    let cleared_read = home.owner_at(&p.place, "project.read", p.id.clone());
+    assert_present_null(&cleared_read, "symbol");
+    assert_present_null(&cleared_read, "face");
 }
 
 #[test]
@@ -146,7 +166,9 @@ fn a_picture_face_is_taken_by_the_persons_rule_and_its_file_erases() {
     assert_eq!(face["version"], picture["version"]);
     assert_eq!(face["place"], home.place);
     home.take_back(&grant);
-    assert!(seen()["face"].is_null());
+    let hidden = seen();
+    assert_present_null(&hidden, "symbol");
+    assert_present_null(&hidden, "face");
     let key = artifact(&picture["file"]);
     let bytes = json!({"artifact": key, "version": picture["version"], "from": 0, "len": null});
     let denied = home.call_as(&lead, &home.place, "artifacts.read", bytes);
@@ -156,7 +178,9 @@ fn a_picture_face_is_taken_by_the_persons_rule_and_its_file_erases() {
     assert_eq!(children()[0]["face"], *face);
     home.owner("memory.erase", key.clone());
     assert!(home.owner("memory.read_row", key).is_null());
-    assert!(children()[0]["face"].is_null());
+    let after_erase = children();
+    assert_present_null(&after_erase[0], "symbol");
+    assert_present_null(&after_erase[0], "face");
 }
 
 #[test]
