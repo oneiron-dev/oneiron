@@ -100,7 +100,7 @@ TEAM2-17 bash tools/m2/team2_recall_bytes.sh
 TEAM3-01 bash tools/m2/team3_landing_record.sh replace
 TEAM3-02 bash tools/m2/team3_landing_old_try.sh
 TEAM3-03 bash tools/m2/team3_export_handins.sh
-TEAM3-04 env STAGE1_ROWS_PY=.read-stage1.py bash tools/m2/team3_stage1_switch.sh
+TEAM3-04 env STAGE1_ROWS_PY=tools/m2/stage1_rows_replay.py bash tools/m2/team3_stage1_switch.sh
 TEAM3-05 bash tools/m2/team3_restore_blocked_held.sh
 TEAM3-06 bash tools/m2/team3_disconnect_at_accept.sh
 TEAM3-07 bash tools/m2/team3_landing_record.sh build

@@ -7,16 +7,17 @@ pack's brief, then the examples: `proofs/proofs-test-client/` (small: the test c
 bytes, a Setting at a row). Where this page and the code differ, the code wins, and that is one line for your lead.
 
 ## 1. What a pack may touch, and what it may not
-- YOURS: the folder `packs/pack-<name>/` and nothing else. A new folder joins the workspace by itself (`packs/*`); the
-  one file outside it that changes is `Cargo.lock`, which cargo writes. That is not a broken rule.
+- Keep routine pack PRs inside `packs/pack-<name>/` to avoid merge conflicts. A new folder joins the workspace
+  by itself (`packs/*`); Cargo may update `Cargo.lock` outside it.
+- With an explicit override and the Owner's approval, a pack may modify the core or replace the engine.
 - Your crate names ONE crate of the core as a normal dependency: `core-pack-api` (with `serde` and `postcard` from the
   workspace). It gives you the contract and, named again, the values it is made of (`core_pack_api::base`, `rows`,
   `decls`). Dev-dependencies may name what your tests open: `proofs-host` (part 6), the core crates whose forms your
   tests name, `proptest`, and a pack whose port you fill or whose kind you hear.
 - What ANOTHER PACK PUBLISHES you name by its crate of forms (`packs/forms-*`, one a port): `forms-tasks = { path =
   "../forms-tasks" }`, a normal dependency. Its types are the forms; you spell none of them again.
-- NOT YOURS, ever: `core/`, `hosts/`, `proofs/`, `tools/`, the root manifest, another pack. You copy no type of the
-  core, name no second crate of the core to reach a type, and keep no table of your own in place of Memory's rows.
+- Use the core's types through `core-pack-api` rather than copying them or naming a second core crate. Use
+  Memory's rows rather than keeping a table of your own in their place.
 - A library the old code leaned on for parsing or encoding (charsets, base64, dates, an HTML tree) is BROUGHT, in your
   own `Cargo.toml`, at the old lock file's version; never its twin by hand (mail's date reader overflowed, three
   scans were quadratic). Measure its first build. No outside crate reads a clock, opens a socket or starts a thread.
@@ -202,10 +203,11 @@ never widen. A second verb: `core.call_verb(...)` gives done, refused or HELD; a
   moves in the commit of your batch, so a stretch is done once; a refusal moves nothing and it is told again.
 
 ## 5. When the core lacks something
-You have no write access to the core and you do not need it. A need is ONE line in `CORE-CHANGE-REQUESTS.md`
+File ONE line in your pack's `CORE-CHANGE-REQUESTS.md`
 (`id | the signature or behaviour you need | why, in ten words | which sentence it blocks`) and one line starting
-`NEED-NOW` for your lead; then you go on and report the blocked sentence as NOT PASSED. The answer is a change by a
-builder of the core, named to you as a branch to merge: never an edit of yours, a way round or a weakened sentence.
+`NEED-NOW` for your lead. For a seam change, work against a local stand-in marked `// TRIAL[seam-<id>]`.
+Report the blocked sentence as NOT PASSED until the real change is in place. Normally a core builder gives you
+a branch to merge; for an override see part 1.
 - File a need EVEN WHEN YOUR GATE PASSES WITHOUT IT. Mail's stand-in answered a look-up with a 404 that no mail
   service gives: the gate passed and the pack could not have worked. A stand-in shaped to fit the core is a request.
 - A need your brief lists by its id is not filed again: say the sentence is not passed, with that id. Count honestly.

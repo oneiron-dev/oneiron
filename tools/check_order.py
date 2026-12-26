@@ -20,9 +20,9 @@ What it does
       crates of published forms, or whose resolved closure of normal dependencies holds a workspace crate that is
       neither of layer `values` nor of layer `forms` (a pack reaches no crate that holds rules);
   (7) a `proof` crate that is a normal dependency of a core crate, a crate of forms or a pack;
-  (8) a `forms` crate that is not named `forms-<port>`, whose publisher is no pack of the workspace, or that names a
-      workspace crate other than `core-pack-api` and crates of its own layer. `tools/check_forms.py` holds that no
-      pack spells one of its types again.
+  (8) a `forms` crate that is not named `forms-<port>`, whose publisher is neither a workspace pack nor its listed
+      hub publisher, or that names a workspace crate other than `core-pack-api` and crates of its own layer.
+      `tools/check_forms.py` holds that no pack spells one of its types again.
   Dev-dependencies are free (a notion tests on a real Store, a pack in a real vault) and are listed with --verbose.
 
 Arguments
@@ -34,6 +34,14 @@ Exit codes
   0  no fault    1  a fault    2  the workspace cannot be read (cargo metadata failed)
 """
 import argparse, json, os, subprocess, sys
+
+# These forms stay in the workspace when their publishers move to the hub in Wave 0.
+HUB_PUBLISHERS = {
+    ("forms-agent-voices", "pack-agent-voices"),
+    ("forms-code-verification", "pack-code-verification"),
+    ("forms-task-types", "pack-task-types"),
+    ("forms-tools", "pack-tool-connectors"),
+}
 
 def main():
     ap = argparse.ArgumentParser(add_help=False)
@@ -85,8 +93,11 @@ def main():
         if layer(name) == "forms" or name.startswith("forms-"):
             if layer(name) != "forms" or not name.startswith("forms-"):
                 faults.append((8, name, "a crate of published forms is named `forms-<port>` and is of layer `forms`"))
-            elif info.get(m["publisher"], {}).get("layer") != "pack":
-                faults.append((8, name, f"its publisher {m['publisher']} is no pack of the workspace"))
+            elif m["publisher"] in info:
+                if layer(m["publisher"]) != "pack":
+                    faults.append((8, name, f"its publisher {m['publisher']} is no pack of the workspace"))
+            elif (name, m["publisher"]) not in HUB_PUBLISHERS:
+                faults.append((8, name, f"its publisher {m['publisher']} is neither a workspace pack nor its hub publisher"))
         for dep in sorted(m["normal"]):
             d = info[dep]
             if name.startswith("core-"):

@@ -43,10 +43,121 @@ fn read(path: &Path) -> String {
     fs::read_to_string(path).unwrap_or_else(|why| panic!("{}: {why}", path.display()))
 }
 
+/// Names declared under `packs/*/src` before the Wave 0 split. Keep the whole set so moving
+/// packs to the hub cannot remove a name from the guard. The live walk adds new names.
+const WAVE_0_PACK_NAMES: &[&str] = &[
+    "ads",
+    "affect",
+    "agent-buyers",
+    "agentdef",
+    "agentvoice",
+    "app",
+    "artifacts",
+    "asr",
+    "attribution",
+    "board",
+    "booking",
+    "browser",
+    "budget",
+    "buildcache",
+    "calendar",
+    "care",
+    "channels",
+    "clipboard",
+    "coach",
+    "code",
+    "codemode",
+    "commitments",
+    "compliance",
+    "consolidate",
+    "correction",
+    "critic",
+    "crm",
+    "delivery",
+    "discovery",
+    "dispatch",
+    "documents",
+    "dreamer",
+    "egress",
+    "esign",
+    "experiment",
+    "extract",
+    "fed",
+    "feedback",
+    "fold",
+    "git",
+    "google",
+    "gpu",
+    "heal",
+    "health",
+    "hubs",
+    "identity",
+    "import",
+    "judge",
+    "keepsake",
+    "lane",
+    "lens",
+    "lensadopt",
+    "library",
+    "linear",
+    "linkedin",
+    "linux-scope",
+    "local",
+    "loop",
+    "mail",
+    "meetings",
+    "model",
+    "nativemail",
+    "notes",
+    "offer",
+    "owner-ops",
+    "persona",
+    "phone",
+    "plan",
+    "program",
+    "queue",
+    "recall",
+    "release",
+    "rented.gce",
+    "rented.nebius",
+    "rented.runpod",
+    "resolve",
+    "room",
+    "sandbox",
+    "savedquery",
+    "seal",
+    "search-visibility",
+    "seatattach",
+    "seatendpoint",
+    "share",
+    "skills",
+    "slate",
+    "speaker",
+    "standq",
+    "storage",
+    "summary",
+    "tag",
+    "talk",
+    "tasks",
+    "tasktype",
+    "themes",
+    "timers",
+    "tools",
+    "train",
+    "trust",
+    "verification",
+    "views",
+    "voice",
+    "volume",
+    "web",
+    "workspace",
+];
+
 fn packs() -> BTreeSet<String> {
     let mut files = Vec::new();
     rust_files(&root().join("packs"), &mut files);
     let mut names = BTreeSet::new();
+    names.extend(WAVE_0_PACK_NAMES.iter().copied().map(str::to_owned));
     for path in files {
         let code = read(&path);
         let after = code.split(SAID).skip(1);
@@ -278,6 +389,13 @@ fn listed() -> BTreeMap<(&'static str, &'static str), &'static str> {
         assert!(twice.is_none(), "one text of a file has one line: {line}");
     }
     list
+}
+
+#[test]
+fn the_names_behind_listed_texts_survive_the_move_to_the_hub() {
+    for name in ["plan", "tools", "booking", "phone", "queue"] {
+        assert!(WAVE_0_PACK_NAMES.contains(&name), "missing {name}");
+    }
 }
 
 #[test]

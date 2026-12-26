@@ -234,6 +234,7 @@ BANNED_WORD = re.compile("con" + "sent", re.IGNORECASE)
 # rows quote the statutes that govern outreach (UK PECR reg 22, ePrivacy directive art. 13, UWG §7, CAN-SPAM, ...); a
 # statute's own word for the lawful basis is kept as the statute writes it, so the outreach verdicts keep their source.
 # The exception is that file and that field alone: a line holding only the `requirement` field of an entry of `rows`.
+# W0-6 removes this exception alongside packs/pack-compliance/.
 QUOTED_LAW_FILE = "packs/pack-compliance/seed_v1.json"
 QUOTED_LAW_FIELD = "requirement"
 QUOTED_LAW_LINE = re.compile(r'^\s*"' + QUOTED_LAW_FIELD + r'"\s*:\s*(".*")\s*,?\s*$')

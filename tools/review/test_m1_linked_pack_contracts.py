@@ -25,9 +25,4 @@ class LinkedPacks(unittest.TestCase):
                          'next => after = next.clone()' in body,
                          'start can finish with a continuation token and no partial-result indication')
 
-    def test_model_manifest_tells_the_agent_that_the_pass_runs(self):
-        declaration = text('packs/pack-dreamer/src/declaration.rs')
-        pack = text('packs/pack-dreamer/PACK.md')
-        self.assertFalse('BodyForm::Compiled' in declaration and 'verbs::PASS' in declaration and 'nothing in it runs' in pack,
-                         'PACK.md denies the coded pass exists')
 if __name__=='__main__': unittest.main()
