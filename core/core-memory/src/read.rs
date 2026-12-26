@@ -17,7 +17,7 @@ use core_base::register::Name;
 use core_base::fingerprint::Id;
 use core_rows::scope::{Moment, Place, Window};
 use core_scope::ScopeValue;
-use core_rows::store::{KindDecl, Row, RowKey, View};
+use core_rows::store::{KindDecl, ROWS_A_LOOK, Row, RowKey, View};
 
 pub use core_rows::memory::{Filter, Found, Seen};
 
@@ -236,27 +236,80 @@ pub fn read_page(view: &dyn View, scope: &ScopeValue, table: &Name, filter: &Fil
         return (Vec::new(), None);
     }
     let cut = if limit == 0 { usize::MAX } else { limit };
-    let rosters = Rosters::of(view, scope.reader);
-    let mut seen: Vec<Seen> = view
-        .scan(table, b"")
-        .into_iter()
-        .filter(|(k, _)| after.is_none_or(|cursor| k.as_slice() > cursor.after.as_slice()))
-        .map(|(k, row)| (RowKey::new(table.clone(), k), row))
-        .filter(|(key, row)| filter.selects(row) && shows(view, &rosters, scope, key, row))
-        .map(|(key, row)| Seen { key, row })
-        .take(cut.saturating_add(1))
-        .collect();
+    let mut seen: Vec<Seen> =
+        scoped_rows(view, scope, table, filter, after, cut.saturating_add(1)).collect();
     let more = seen.len() > cut;
     seen.truncate(cut);
     let next = seen.last().filter(|_| more).map(|last| Cursor { table: table.clone(), after: last.key.key.clone() });
     (seen, next)
 }
 
+/// Walk a page without retaining earlier batches. Only a matching row spends a place on the
+/// page, but the next range starts past the last key *read*, even if none were shown.
+pub(crate) fn matching_rows(
+    view: &dyn View,
+    table: &Name,
+    filter: &Filter,
+    prefix: &[u8],
+    after: Option<&[u8]>,
+    limit: usize,
+    shown: impl Fn(&RowKey, &Row) -> bool,
+) -> impl Iterator<Item = Seen> {
+    // Range starts are inclusive. Appending zero skips just this key, not its extensions.
+    let past = |key: &[u8]| [key, &[0]].concat();
+    let mut from = Some(match after {
+        Some(key) if key >= prefix => past(key),
+        _ => prefix.to_vec(),
+    });
+    let mut left = if limit == 0 { usize::MAX } else { limit };
+    let mut rows = Vec::new().into_iter();
+    std::iter::from_fn(move || {
+        while left > 0 {
+            if rows.as_slice().is_empty() {
+                let asked = left.min(ROWS_A_LOOK);
+                let batch = view.scan_range(table, &from.take()?, None, asked);
+                if batch.len() == asked {
+                    from = batch.last().map(|(key, _)| past(key));
+                }
+                rows = batch.into_iter();
+            }
+            let (bytes, row) = rows.next()?;
+            if !bytes.starts_with(prefix) {
+                return None;
+            }
+            if !filter.selects(&row) {
+                continue;
+            }
+            let key = RowKey::new(table.clone(), bytes);
+            if shown(&key, &row) {
+                left -= 1;
+                return Some(Seen { key, row });
+            }
+        }
+        None
+    })
+}
+
+fn scoped_rows(
+    view: &dyn View,
+    scope: &ScopeValue,
+    table: &Name,
+    filter: &Filter,
+    after: Option<&Cursor>,
+    limit: usize,
+) -> impl Iterator<Item = Seen> {
+    let rosters = Rosters::of(view, scope.reader);
+    let after = after.map(|cursor| cursor.after.as_slice());
+    matching_rows(view, table, filter, b"", after, limit, move |key, row| {
+        shows(view, &rosters, scope, key, row)
+    })
+}
+
 /// How many rows of a table the filter selects and the reader may see. The rows are weighed for the count, none is
 /// handed (`View::weighs`).
 pub fn count_rows(view: &dyn View, scope: &ScopeValue, table: &Name, filter: &Filter) -> usize {
     view.weighs(true);
-    let count = read_rows(view, scope, table, filter, 0).len();
+    let count = scoped_rows(view, scope, table, filter, None, 0).count();
     view.weighs(false);
     count
 }
@@ -666,3 +719,6 @@ pub fn narrow_hits(view: &dyn View, scope: &ScopeValue, hits: Vec<Hit>, limit: u
     });
     found
 }
+
+#[cfg(test)]
+mod tests;
