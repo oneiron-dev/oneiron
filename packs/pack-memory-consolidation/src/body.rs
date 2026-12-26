@@ -258,10 +258,15 @@ impl ConsolidateBody {
         let restricted = self.predicates(cx, &keys::ACCESS_RESTRICTING_PREDICATES)?;
         for subject in subjects {
             for (key, row, claim) in self.claims_about(cx, view, core, subject)? {
-                // A head takes part as vetted (believed, approved) or as unvetted: a generated claim still proposed,
-                // which a candidate equal to it restates (old FIX 12043). No other claim is a head.
+                // A proposal can match a retry but cannot take evidence or stand as a vetted head.
                 let vetted = is_head(&row, &claim);
-                let unvetted = !row.kind.is_under(&PACK) && claim.belief == BeliefState::Believed && claim.approval == ApprovalState::Proposed && matches!(claim.source, Source::Generated | Source::Inferred);
+                let unvetted = !row.kind.is_under(&PACK)
+                    && claim.belief == BeliefState::Believed
+                    && claim.approval == ApprovalState::Proposed
+                    && matches!(
+                        claim.source,
+                        Source::Generated | Source::Inferred | Source::Imported | Source::ToolOutput
+                    );
                 let Some((_, id)) = claim_of_key(&key).filter(|_| vetted || unvetted) else { continue };
                 let counted = core.memory().sources_of(view, &key)
                     .map(|s| s.shown.into_iter().collect()).unwrap_or_default();

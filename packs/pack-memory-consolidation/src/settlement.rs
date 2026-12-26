@@ -51,7 +51,8 @@ enum Landed {
     Proposed(RowKey, RowKey),
     Marker(RowKey, Vec<RowKey>),
     Demoted(RowKey),
-    Resolved(RowKey),
+    // Answer, open marker, withdrawn losers, and any irreversible approval change.
+    Resolved(RowKey, RowKey, Vec<RowKey>, bool),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -407,7 +408,7 @@ impl ConsolidateBody {
     ) -> Result<Answer, Refusal> {
         let (row, body) = self.claim_shown(cx, view, core, &asked.marker)?;
         if let Some(report) = journal(cx, view)? {
-            return single_answer(report, &asked.marker);
+            return single_answer(cx, report, &asked.marker);
         }
         let members = self
             .open_marker_members(cx, view, core, &asked.marker, &row, &body)
@@ -417,6 +418,7 @@ impl ConsolidateBody {
                 return Ok(read_only(&ConflictSettled {
                     marker: asked.marker,
                     resolved: None,
+                    round: None,
                 }));
             }
             Some(ConflictAnswer::Dismissed) => (None, "dismissed".into()),
@@ -458,21 +460,26 @@ fn one(
         InnerCall::Done(bytes) => decode(&bytes)?,
         InnerCall::DoneNotAtHand(_) => journal(cx, view)?.ok_or_else(changed)?,
     };
-    single_answer(report, &target)
+    single_answer(cx, report, &target)
 }
 
-fn single_answer(report: Round, target: &RowKey) -> Result<Answer, Refusal> {
+fn single_answer(cx: &ActContext, report: Round, target: &RowKey) -> Result<Answer, Refusal> {
+    let round = RowKey::by_id(kinds::ROUND, cx.act);
     match report.items.into_iter().next().ok_or_else(changed)?.1 {
         // ClaimBody has no weight, confidence or stale slot. Withdrawal is
         // the only applicable lever; never report a change to a missing field.
         Ok(Landed::Demoted(claim)) if claim == *target => Ok(read_only(&Demoted {
             claim,
             lever: DemoteLever::Withdraw,
+            round,
         })),
-        Ok(Landed::Resolved(key)) => Ok(read_only(&ConflictSettled {
-            marker: target.clone(),
-            resolved: Some(key),
-        })),
+        Ok(Landed::Resolved(key, marker, ..)) if marker == *target => {
+            Ok(read_only(&ConflictSettled {
+                marker,
+                resolved: Some(key),
+                round: Some(round),
+            }))
+        }
         Err((_, word)) => Err(Refusal::new(word, "Memory refused the change")),
         _ => Err(changed()),
     }

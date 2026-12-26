@@ -311,6 +311,20 @@ pub(crate) fn lineage_read_with_bands(
     written_from: &[RowKey],
     plain: &BTreeMap<RowKey, Option<u8>>,
 ) -> Result<Lineage, Refusal> {
+    read_sources(view, written_from, plain, false)
+}
+
+/// A conflict names the alternatives under review, not evidence for a new belief.
+pub(crate) fn conflict_members(view: &dyn View, members: &[RowKey]) -> Result<Lineage, Refusal> {
+    read_sources(view, members, &BTreeMap::new(), true)
+}
+
+fn read_sources(
+    view: &dyn View,
+    written_from: &[RowKey],
+    plain: &BTreeMap<RowKey, Option<u8>>,
+    conflict: bool,
+) -> Result<Lineage, Refusal> {
     let mut out = Lineage::default();
     for key in written_from {
         if !is_content_table(&key.table) && !plain.contains_key(key) {
@@ -341,10 +355,11 @@ pub(crate) fn lineage_read_with_bands(
             continue;
         };
         if key.table == TABLE_CLAIM {
-            let approved = row
-                .body::<ClaimBody>()
-                .is_some_and(|c| c.approval == ApprovalState::Approved);
-            if !approved {
+            let allowed = row.body::<ClaimBody>().is_some_and(|c| {
+                c.approval == ApprovalState::Approved
+                    || (conflict && c.approval == ApprovalState::Proposed)
+            });
+            if !allowed {
                 return Err(Refusal::new(
                     words::SOURCE_NOT_APPROVED,
                     "a proposed or rejected claim is not built on",

@@ -78,7 +78,7 @@ pub enum ItemOutcome {
     CountedBefore { head: RowKey },
     /// A single-valued head replaced by a candidate from a source trusted at least as much.
     Replaced { head: RowKey, by: RowKey },
-    /// The head was stated by a person: it is not closed, and the replacement waits as proposed.
+    /// The head stays believed while the replacement waits for approval.
     Proposed { head: RowKey, proposed: RowKey },
     /// It disagrees with a head or with another candidate and no rule decides: a marker, every member kept.
     ConflictOpen { marker: RowKey },
@@ -237,6 +237,7 @@ pub struct ConflictSettled {
     pub marker: RowKey,
     /// The appended answer's row; none while the marker stays open.
     pub resolved: Option<RowKey>,
+    pub round: Option<RowKey>,
 }
 
 // ---- `consolidate.demote`
@@ -252,6 +253,7 @@ pub struct DemoteAsked {
 pub struct Demoted {
     pub claim: RowKey,
     pub lever: DemoteLever,
+    pub round: RowKey,
 }
 
 /// The levers, least force first.

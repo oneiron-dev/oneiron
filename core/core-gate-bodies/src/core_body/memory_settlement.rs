@@ -186,8 +186,12 @@ impl<'a, 'f> Lane<'a, 'f> {
 
     // A held decision may outlive the Setting the planner read. The same
     // restriction guards replacement, conflict settlement and demotion.
-    fn may_close(&self, claim: &ClaimBody) -> Result<(), Refusal> {
-        if claim.writer.class == WriterClass::Human && claim.source == Source::UserStated {
+    fn may_close(&self, claim: &ClaimBody, resolving: bool) -> Result<(), Refusal> {
+        // Only an explicit human verdict may set aside a person's statement.
+        if claim.writer.class == WriterClass::Human
+            && claim.source == Source::UserStated
+            && !(resolving && self.writer.writer.class == WriterClass::Human)
+        {
             return Err(refuse(CHANGED));
         }
         let setting = |key| {
@@ -284,7 +288,8 @@ enum Landed {
     Proposed(RowKey, RowKey),
     Marker(RowKey, Vec<RowKey>),
     Demoted(RowKey),
-    Resolved(RowKey),
+    // Answer, open marker, withdrawn losers, and any irreversible approval change.
+    Resolved(RowKey, RowKey, Vec<RowKey>, bool),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -376,17 +381,25 @@ impl Lane<'_, '_> {
         let from = new.written_from.clone();
         self.lineage(&from)?;
         let kind = kind_decl(self.facts, &KIND_CLAIM)?;
-        let (by, batch) = if propose {
-            moves::propose_claim(view, kind, &self.writer, id, new)?
+        let (by, approval, batch) = if propose {
+            let (by, batch) = moves::propose_claim(view, kind, &self.writer, id, new)?;
+            (by, ApprovalState::Proposed, batch)
         } else {
-            self.may_close(&old)?;
-            core_memory::supersede_claim(view, kind, &self.writer, id, new)?
+            self.may_close(&old, false)?;
+            moves::supersede_with_approval(
+                view,
+                kind,
+                &self.writer,
+                id,
+                new,
+                hold_outside_claims(self.view, self.facts),
+            )?
         };
         let key = claim_key(old.subject, by);
-        let landed = if propose {
-            Landed::Proposed(head.key, key)
-        } else {
-            Landed::Replaced(head.key, key)
+        let landed = match approval {
+            ApprovalState::Proposed => Landed::Proposed(head.key, key),
+            ApprovalState::Approved => Landed::Replaced(head.key, key),
+            _ => return Err(refuse(CHANGED)),
         };
         Ok(Step {
             landed,
@@ -417,7 +430,9 @@ impl Lane<'_, '_> {
             {
                 return Err(refuse(BAD));
             }
-            let (key, put) = self.state(view, KIND_CLAIM, new)?;
+            let over = moves::claims_in_batch(view, &batch, &self.stamp);
+            let (key, put) = self.state(&over, KIND_CLAIM, new)?;
+            drop(over);
             members.push(key.clone());
             made.push(key);
             batch = batch.and(put);
@@ -430,6 +445,10 @@ impl Lane<'_, '_> {
             {
                 return Err(refuse(CHANGED));
             }
+            batch = batch.expect(
+                at.key.clone(),
+                core_rows::store::Expected::Version(at.version),
+            );
             members.push(at.key);
         }
         if members.len() < 2 {
@@ -444,26 +463,66 @@ impl Lane<'_, '_> {
             stake: Stake::Ordinary,
             level: core_rows::scope::level::PRIVATE,
             place: self.cx.place,
-            written_from: members.clone(),
+            written_from: members,
             origin: origin(self.cx, index, 0),
         };
+        not_a_packs_claim_kind(self.cx, self.facts, &OPEN, &DERIVE_BATCH)?;
+        let kind = kind_decl(self.facts, &OPEN)?;
         let over = moves::claims_in_batch(view, &batch, &self.stamp);
-        let (key, put) = self.state(&over, OPEN, marker)?;
+        let (id, put) = moves::state_conflict_marker(&over, kind, &self.writer, marker)?;
         drop(over);
+        let key = claim_key(subject, id);
         Ok(Step {
+            // The journal inherits every member through the approved marker. It
+            // cannot itself cite a proposal as evidence.
+            from: vec![key.clone()],
             landed: Landed::Marker(key, made),
             batch: batch.and(put),
-            from: members,
         })
     }
 
-    fn withdraw(&self, at: &At) -> Result<Batch, Refusal> {
-        let (c, id) = self.head(at, &KIND_CLAIM)?;
-        self.may_close(&c)?;
-        core_memory::withdraw_claim(self.view, &self.writer, c.subject, id)
+    // Each move reads the index and claims left by the earlier moves in this act.
+    fn append(
+        &self,
+        view: &dyn View,
+        batch: Batch,
+        write: impl FnOnce(&dyn View) -> Result<Batch, Refusal>,
+    ) -> Result<Batch, Refusal> {
+        let next = write(&moves::claims_in_batch(view, &batch, &self.stamp))?;
+        Ok(batch.and(next))
     }
 
-    fn resolve(&self, marker: At, keep: Option<RowKey>, value: String) -> Result<Step, Refusal> {
+    fn withdraw(&self, view: &dyn View, at: &At, resolving: bool) -> Result<Batch, Refusal> {
+        let (c, id) = self.head(at, &KIND_CLAIM)?;
+        self.may_close(&c, resolving)?;
+        core_memory::withdraw_claim(view, &self.writer, c.subject, id)
+    }
+
+    fn decide_proposal(
+        &self,
+        view: &dyn View,
+        key: &RowKey,
+        winner: bool,
+    ) -> Result<Batch, Refusal> {
+        let (row, c, id) = self.checked_claim(key, &DERIVE_BATCH)?;
+        if row.kind != KIND_CLAIM || (winner && self.writer.writer.class != WriterClass::Human) {
+            return Err(refuse(CHANGED));
+        }
+        if winner {
+            let kind = kind_decl(self.facts, &KIND_CLAIM)?;
+            core_memory::accept_claim(view, kind, &self.writer, c.subject, id)
+        } else {
+            core_memory::reject_claim(view, c.subject, id)
+        }
+    }
+
+    fn resolve(
+        &self,
+        view: &dyn View,
+        marker: At,
+        keep: Option<RowKey>,
+        value: String,
+    ) -> Result<Step, Refusal> {
         let (open, id) = self.head(&marker, &OPEN)?;
         let members = core_memory::lineage_of(self.view, &marker.key)
             .ok_or_else(|| refuse(NOT_SHOWN))?
@@ -476,10 +535,10 @@ impl Lane<'_, '_> {
                 return Err(refuse(APART));
             }
             if c.belief == BeliefState::Believed
-                && c.approval == ApprovalState::Approved
+                && c.approval != ApprovalState::Rejected
                 && c.holds_at(self.cx.at)
             {
-                live.insert(key, row.version());
+                live.insert(key, (row.version(), c.approval));
             }
         }
         if live.len() < 2 || keep.as_ref().is_some_and(|k| !live.contains_key(k)) {
@@ -499,18 +558,32 @@ impl Lane<'_, '_> {
             written_from: from.clone(),
             origin: origin(self.cx, 0, 0),
         };
-        let (key, mut batch) = self.state(self.view, RESOLVED, resolved)?;
+        let (key, mut batch) = self.state(view, RESOLVED, resolved)?;
+        let mut withdrawn = Vec::new();
+        let mut decided = false;
         if let Some(winner) = keep {
-            for (key, version) in live {
-                if key != winner {
-                    batch = batch.and(self.withdraw(&At { key, version })?);
+            for (member, (version, approval)) in live {
+                if approval == ApprovalState::Proposed {
+                    batch = self.append(view, batch, |over| {
+                        self.decide_proposal(over, &member, member == winner)
+                    })?;
+                    decided = true;
+                } else if member != winner {
+                    let at = At {
+                        key: member,
+                        version,
+                    };
+                    batch = self.append(view, batch, |over| self.withdraw(over, &at, true))?;
+                    withdrawn.push(at.key);
                 }
             }
         }
-        let close = core_memory::withdraw_claim(self.view, &self.writer, open.subject, id)?;
+        batch = self.append(view, batch, |over| {
+            core_memory::withdraw_claim(over, &self.writer, open.subject, id)
+        })?;
         Ok(Step {
-            landed: Landed::Resolved(key),
-            batch: batch.and(close),
+            landed: Landed::Resolved(key, marker.key, withdrawn, decided),
+            batch,
             from,
         })
     }
@@ -542,14 +615,14 @@ impl Lane<'_, '_> {
             Item::Propose(head, f) => self.replace(view, head, f, i, true),
             Item::Marker(heads, facts) => self.marker(view, heads, facts, i, bad),
             Item::Demote(at) => {
-                let batch = self.withdraw(&at)?;
+                let batch = self.withdraw(view, &at, false)?;
                 Ok(Step {
                     landed: Landed::Demoted(at.key.clone()),
                     batch,
                     from: vec![at.key],
                 })
             }
-            Item::Resolve(marker, keep, answer) => self.resolve(marker, keep, answer),
+            Item::Resolve(marker, keep, answer) => self.resolve(view, marker, keep, answer),
         }
     }
 }
@@ -785,14 +858,141 @@ impl Lane<'_, '_> {
         })
     }
 
-    fn undo(&self, change: &Landed, record: Id) -> Result<Result<Batch, Stayed>, Refusal> {
+    fn dependent(
+        view: &dyn View,
+        key: &RowKey,
+        ignore: Option<&RowKey>,
+    ) -> Result<Option<Stayed>, Refusal> {
+        for dependent in core_memory::lineage::written_from(view, key) {
+            if Some(&dependent) != ignore
+                && dependent.table == TABLE_CLAIM
+                && let Some(row) = view.get(&dependent)
+            {
+                let other = row.read::<ClaimBody>().ok_or_else(|| refuse(CHANGED))?;
+                if other.belief == BeliefState::Believed
+                    && other.approval != ApprovalState::Rejected
+                {
+                    return Ok(Some(if row.kind == RESOLVED {
+                        Stayed::ResolvedAnswerNamesIt
+                    } else {
+                        Stayed::LaterClaimRestsOnIt
+                    }));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn restore_withdrawn(
+        &self,
+        view: &dyn View,
+        key: &RowKey,
+        record: Id,
+    ) -> Result<Batch, Refusal> {
+        let (row, claim, id) = self.checked_claim(key, &REVERT_CLAIM)?;
+        if row.stamp.basis != record
+            || claim.belief != BeliefState::Withdrawn
+            || claim.approval != ApprovalState::Approved
+        {
+            return Err(refuse(CHANGED));
+        }
+        self.lineage(std::slice::from_ref(key))?;
+        moves::restore_withdrawn_claim(
+            view,
+            &self.writer,
+            claim.subject,
+            id,
+            self.facts.grant_basis.is_direct_owner(),
+        )
+    }
+
+    fn undo_resolution(
+        &self,
+        view: &dyn View,
+        record: Id,
+        answer: &RowKey,
+        marker: &RowKey,
+        losers: &[RowKey],
+    ) -> Result<Batch, Refusal> {
+        let (row, claim, id) = self.checked_claim(answer, &REVERT_CLAIM)?;
+        if row.kind != RESOLVED
+            || row.stamp.basis != record
+            || claim.belief != BeliefState::Believed
+            || claim.approval != ApprovalState::Approved
+            || Self::dependent(view, answer, None)?.is_some()
+        {
+            return Err(refuse(CHANGED));
+        }
+        // Keep this batch private until every restoration has passed its checks.
+        let mut batch = core_memory::withdraw_claim(view, &self.writer, claim.subject, id)?;
+        for key in std::iter::once(marker).chain(losers) {
+            batch = self.append(view, batch, |over| {
+                self.restore_withdrawn(over, key, record)
+            })?;
+        }
+        Ok(batch)
+    }
+
+    fn undo_marker(
+        &self,
+        view: &dyn View,
+        record: Id,
+        marker: &RowKey,
+        made: &[RowKey],
+    ) -> Result<Result<Batch, Stayed>, Refusal> {
+        let mut members = Vec::new();
+        for member in made {
+            let (row, claim, id) = self.checked_claim(member, &REVERT_CLAIM)?;
+            if row.stamp.basis != record
+                || claim.belief != BeliefState::Believed
+                || claim.approval == ApprovalState::Rejected
+            {
+                return Ok(Err(Stayed::LaterClaimRestsOnIt));
+            }
+            if let Some(why) = Self::dependent(view, member, Some(marker))? {
+                return Ok(Err(why));
+            }
+            members.push((claim, id));
+        }
+        let (subject, id) = claim_of_key(marker).ok_or_else(|| refuse(NOT_SHOWN))?;
+        let mut batch = core_memory::withdraw_claim(view, &self.writer, subject, id)?;
+        for (claim, id) in members {
+            batch = self.append(view, batch, |over| {
+                if claim.approval == ApprovalState::Proposed {
+                    core_memory::reject_claim(over, claim.subject, id)
+                } else {
+                    core_memory::withdraw_claim(over, &self.writer, claim.subject, id)
+                }
+            })?;
+        }
+        Ok(Ok(batch))
+    }
+
+    fn undo(
+        &self,
+        view: &dyn View,
+        change: &Landed,
+        record: Id,
+    ) -> Result<Result<Batch, Stayed>, Refusal> {
         let key = match change {
             Landed::Replaced(_, key)
             | Landed::Claim(key)
             | Landed::Proposed(_, key)
             | Landed::Marker(key, _) => key,
-            // A source already counted is not detached from a standing claim.
-            _ => return Ok(Err(Stayed::LaterClaimRestsOnIt)),
+            Landed::Demoted(key) => {
+                return Ok(self
+                    .restore_withdrawn(view, key, record)
+                    .map_err(|_| Stayed::LaterClaimRestsOnIt));
+            }
+            Landed::Resolved(answer, marker, losers, false) => {
+                return Ok(self
+                    .undo_resolution(view, record, answer, marker, losers)
+                    .map_err(|_| Stayed::LaterClaimRestsOnIt));
+            }
+            // Neither supporting evidence nor an Accept/Reject has an inverse.
+            Landed::Evidence(_) | Landed::Resolved(_, _, _, true) => {
+                return Ok(Err(Stayed::LaterClaimRestsOnIt));
+            }
         };
         let (row, c, id) = self.checked_claim(key, &REVERT_CLAIM)?;
         if row.stamp.basis != record || c.belief != BeliefState::Believed {
@@ -802,19 +1002,11 @@ impl Lane<'_, '_> {
                 Stayed::LaterClaimRestsOnIt
             }));
         }
-        for dependent in core_memory::lineage::written_from(self.view, key) {
-            if dependent.table == TABLE_CLAIM
-                && let Some(row) = self.view.get(&dependent)
-            {
-                let other = row.read::<ClaimBody>().ok_or_else(|| refuse(CHANGED))?;
-                if other.belief == BeliefState::Believed {
-                    return Ok(Err(if row.kind == RESOLVED {
-                        Stayed::ResolvedAnswerNamesIt
-                    } else {
-                        Stayed::LaterClaimRestsOnIt
-                    }));
-                }
-            }
+        if let Some(why) = Self::dependent(view, key, None)? {
+            return Ok(Err(why));
+        }
+        if let Landed::Marker(_, made) = change {
+            return self.undo_marker(view, record, key, made);
         }
         if let Landed::Replaced(old, _) = change {
             let (before, first, prior) = self.checked_claim(old, &REVERT_CLAIM)?;
@@ -827,7 +1019,7 @@ impl Lane<'_, '_> {
             self.lineage(std::slice::from_ref(key))?;
             self.lineage(std::slice::from_ref(old))?;
             return moves::revert_claim(
-                self.view,
+                view,
                 &self.writer,
                 c.subject,
                 prior,
@@ -836,25 +1028,10 @@ impl Lane<'_, '_> {
             )
             .map(Ok);
         }
-        if let Landed::Proposed(_, _) = change {
-            return core_memory::reject_claim(self.view, c.subject, id).map(Ok);
+        if c.approval == ApprovalState::Proposed {
+            return core_memory::reject_claim(view, c.subject, id).map(Ok);
         }
-        let mut batch = core_memory::withdraw_claim(self.view, &self.writer, c.subject, id)?;
-        if let Landed::Marker(_, made) = change {
-            for member in made {
-                let (row, claim, id) = self.checked_claim(member, &REVERT_CLAIM)?;
-                if row.stamp.basis != record {
-                    return Ok(Err(Stayed::LaterClaimRestsOnIt));
-                }
-                batch = batch.and(core_memory::withdraw_claim(
-                    self.view,
-                    &self.writer,
-                    claim.subject,
-                    id,
-                )?);
-            }
-        }
-        Ok(Ok(batch))
+        core_memory::withdraw_claim(view, &self.writer, c.subject, id).map(Ok)
     }
 }
 
@@ -881,7 +1058,10 @@ fn revert(
             continue;
         }
         let selected = indices.iter().copied().filter(|i| pending.remove(i));
-        match lane.undo(change, round.record)? {
+        let prior = moves::claims_in_batch(view, &batch, &lane.stamp);
+        let result = lane.undo(&prior, change, round.record)?;
+        drop(prior);
+        match result {
             Ok(put) => {
                 batch = batch.and(put);
                 reverted.extend(selected);
@@ -892,5 +1072,5 @@ fn revert(
     stayed.extend(pending.into_iter().map(|i| (i, Stayed::WroteNothing)));
     stayed.sort_by_key(|(i, _)| *i);
     reverted.sort();
-    Ok(answer(&(reverted, stayed), batch))
+    Ok(answer(&(reverted, stayed), coalesce(batch)))
 }

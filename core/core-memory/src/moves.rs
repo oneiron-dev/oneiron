@@ -935,7 +935,7 @@ fn claim_batch(
     subject_must_exist: bool,
     admits: AdmitsImport<'_>,
     hold_outside: bool,
-    accounts: &BTreeSet<RowKey>,
+    read: &dyn Fn(&[RowKey]) -> Result<Lineage, Refusal>,
 ) -> Result<(ClaimId, ClaimBody, Batch), Refusal> {
     check_shape(kind, &TABLE_CLAIM, kind.shape == Shape::Claim)?;
     states_beliefs(cx.writer.class)?;
@@ -947,7 +947,7 @@ fn claim_batch(
     let id = claim_id(new.subject, &new.predicate, &new.origin);
     let key = claim_key(new.subject, id);
     refuse_if_there(view, &key)?;
-    let lineage = lineage_read(view, &new.written_from, accounts)?;
+    let lineage = read(&new.written_from)?;
     let state = birth(&lineage)?;
     // Settled only when what the claim is drawn from IS the admitted account: every source it names is admitted.
     let admitted = supersedes.is_none()
@@ -1041,7 +1041,7 @@ pub(crate) fn claim_batch_for_new_subject(
         false,
         admits,
         hold_outside,
-        accounts,
+        &|from| lineage_read(view, from, accounts),
     )
 }
 
@@ -1113,7 +1113,41 @@ pub(crate) fn state_claim_admitted(
         about_entity,
         admits,
         hold_outside,
-        accounts,
+        &|from| lineage_read(view, from, accounts),
+    )?;
+    Ok((id, batch.and(ix.finish())))
+}
+
+/// Only the consolidation planner's open marker may name claims still under review.
+/// It carries their full lineage, including all seals and source bands.
+pub fn state_conflict_marker(
+    view: &dyn View,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    new: NewClaim,
+) -> Result<(ClaimId, Batch), Refusal> {
+    if kind.name != Name::new("consolidate.conflict.open")
+        || new.predicate != kind.name
+        || new.source != Source::Inferred
+        || !new.value.is_empty()
+        || new.written_from.len() < 2
+        || new.written_from.iter().any(|k| k.table != TABLE_CLAIM)
+    {
+        return Err(not_shown());
+    }
+    let mut ix = Upkeep::new(view);
+    let (id, _, batch) = claim_batch(
+        view,
+        &mut ix,
+        kind,
+        cx,
+        new,
+        None,
+        false,
+        true,
+        &admits_none,
+        false,
+        &|members| crate::lineage::conflict_members(view, members),
     )?;
     Ok((id, batch.and(ix.finish())))
 }
@@ -1175,6 +1209,20 @@ pub fn supersede_claim_holding_outside(
     new: NewClaim,
     hold_outside: bool,
 ) -> Result<(ClaimId, Batch), Refusal> {
+    supersede_with_approval(view, kind, cx, old, new, hold_outside)
+        .map(|(id, _, batch)| (id, batch))
+}
+
+/// Return the actual birth decision alongside the batch, so the journal records
+/// a replacement only when the old head was closed.
+pub fn supersede_with_approval(
+    view: &dyn View,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    old: ClaimId,
+    new: NewClaim,
+    hold_outside: bool,
+) -> Result<(ClaimId, ApprovalState, Batch), Refusal> {
     let old_key = claim_key(new.subject, old);
     let (old_row, old_body) = claim_row(view, &old_key).ok_or_else(no_such_row)?;
     if presence(view, &old_key) != Some(PS::Shown) {
@@ -1200,7 +1248,7 @@ pub fn supersede_claim_holding_outside(
         true,
         &admits_none,
         hold_outside,
-        &BTreeSet::new(),
+        &|from| lineage_for(view, from),
     )?;
     if body.approval == ApprovalState::Approved {
         batch = batch.and(close_claim(
@@ -1214,7 +1262,7 @@ pub fn supersede_claim_holding_outside(
             cx.at,
         ));
     }
-    Ok((id, batch.and(ix.finish())))
+    Ok((id, body.approval, batch.and(ix.finish())))
 }
 
 /// A suggestion, not a replacement. In particular even a human caller cannot approve
@@ -1249,7 +1297,7 @@ pub fn propose_claim(
         true,
         &admits_none,
         true,
-        &BTreeSet::new(),
+        &|from| lineage_for(view, from),
     )?;
     Ok((
         id,
@@ -1367,6 +1415,32 @@ pub fn claims_in_batch<'a>(
         stamp,
         use_draft_wb_stamp: false,
     }
+}
+
+/// Undo a withdrawal, not a replacement or an approval decision. Only the
+/// withdrawing actor or the Owner can reopen the original belief window.
+pub fn restore_withdrawn_claim(
+    view: &dyn View,
+    cx: &WriteContext,
+    subject: EntityId,
+    id: ClaimId,
+    owner: bool,
+) -> Result<Batch, Refusal> {
+    let key = claim_key(subject, id);
+    let (row, body) = claim_row(view, &key).ok_or_else(no_such_row)?;
+    if presence(view, &key) != Some(PS::Shown)
+        || body.subject != subject
+        || body.belief != BeliefState::Withdrawn
+        || body.approval != ApprovalState::Approved
+        || (!owner && cx.writer.id != row.stamp.who)
+    {
+        return Err(not_shown());
+    }
+    may_replace(body.writer.class, body.source, cx.writer.class)?;
+    let back = BELIEF_LIFE.go(body.belief, BeliefMove::Revert, BeliefState::Believed)?;
+    let mut ix = Upkeep::new(view);
+    let batch = close_claim(view, &mut ix, key, row, body, back, None, cx.at);
+    Ok(batch.and(ix.finish()))
 }
 
 /// Withdraws a believed claim: it is closed; nothing is deleted.

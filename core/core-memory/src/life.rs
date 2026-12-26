@@ -99,6 +99,7 @@ pub static BELIEF_LIFE: Life<BeliefState, BeliefMove> = Life {
     rows: &[
         LifeRow { from: BS::Believed, by: BM::Replace, to: BS::Replaced, keeps: &["ME-1", "ME-2"] },
         LifeRow { from: BS::Replaced, by: BM::Revert, to: BS::Believed, keeps: &["ME-1", "ME-2"] },
+        LifeRow { from: BS::Withdrawn, by: BM::Revert, to: BS::Believed, keeps: &["ME-1", "ME-2"] },
         LifeRow { from: BS::Believed, by: BM::Withdraw, to: BS::Withdrawn, keeps: &["ME-1"] },
     ],
 };
