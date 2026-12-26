@@ -349,4 +349,136 @@ mod tests {
         assert_send_sync::<Transport>();
         assert_send_sync::<ChannelKind>();
     }
+
+    #[test]
+    fn external_channel_validates_exact_target_generation_and_vault_with_no_home_fallback() {
+        use core_base::fingerprint::Purpose;
+        use core_base::register::Refusal;
+        use core_pack_api::{
+            ActContext, Answer, ContentHash, CoreCalls, HookOutcome, HookPoint, Version,
+        };
+        use core_rows::store::View;
+        use std::sync::Mutex;
+
+        struct DummyBody(Pin);
+        impl CompiledBody for DummyBody {
+            fn pin(&self) -> Pin {
+                self.0.clone()
+            }
+            fn call(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &[u8],
+                _: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                unreachable!()
+            }
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+
+        struct DummyPort;
+        impl ModelPort for DummyPort {
+            fn accept(&self, _: Id, bytes: &[u8]) -> Option<Vec<u8>> {
+                Some(bytes.to_vec())
+            }
+        }
+
+        let id = |s: &str| Id::of(Purpose::new("test.model_channel.ext"), &[s.as_bytes()]);
+        let target_a = id("target-a");
+        let target_b = id("target-b");
+        let vault_a = id("vault-a");
+        let vault_b = id("vault-b");
+        let owner = PersonId(id("owner"));
+        let machines = MachinePart::default();
+
+        let pack = Name::new("wire_embed");
+        let pin = Pin {
+            name: pack.clone(),
+            version: Version::new(1, 0, 0),
+            hash: ContentHash::of(b"dummy-embed-body"),
+        };
+        let path = ModelPath {
+            call: PortCall::new(Name::new("embedder"), Name::new("memory.index.vector"))
+                .filled_by(pack),
+            entry: Name::new("wire_embed.serve"),
+            pin: pin.clone(),
+            body: Arc::new(DummyBody(pin)),
+            transport: Transport::Runtime(Arc::new(DummyPort)),
+            outside: Vec::new(),
+        };
+
+        let live_vault = Arc::new(Mutex::new(vault_a));
+        let live_gen = Arc::new(Mutex::new(id("gen-1")));
+        let live_kind = Arc::new(Mutex::new(ChannelKind::External(target_a)));
+        let session_transport = path.transport.clone();
+
+        let link = Link {
+            path: path.clone(),
+            expected: ChannelKind::External(target_a),
+            attest: Some(Arc::new({
+                let live_vault = live_vault.clone();
+                let live_gen = live_gen.clone();
+                let live_kind = live_kind.clone();
+                move || {
+                    Some(Session {
+                        vault: *live_vault.lock().unwrap(),
+                        generation: *live_gen.lock().unwrap(),
+                        kind: *live_kind.lock().unwrap(),
+                        transport: session_transport.clone(),
+                    })
+                }
+            })),
+        };
+        let registry = Registry::new(vec![link]);
+        let facts = Facts {
+            path: &path,
+            vault: vault_a,
+            owner,
+            machines: &machines,
+        };
+
+        // Exact match resolves and revalidates as External(target_a).
+        let channel = registry.resolve(&facts).expect("resolves exact external");
+        assert_eq!(channel.kind(), ChannelKind::External(target_a));
+        assert!(registry.revalidate(&channel, &facts));
+
+        // Wrong target_id in live session must fail (no fallback).
+        *live_kind.lock().unwrap() = ChannelKind::External(target_b);
+        assert!(!registry.revalidate(&channel, &facts));
+        assert!(registry.resolve(&facts).is_none());
+
+        // Attempting to attest as Supervised / Home must fail (no fallback to Home).
+        *live_kind.lock().unwrap() = ChannelKind::Supervised;
+        assert!(!registry.revalidate(&channel, &facts));
+        assert!(registry.resolve(&facts).is_none());
+
+        // Restore kind, change vault -> must fail.
+        *live_kind.lock().unwrap() = ChannelKind::External(target_a);
+        *live_vault.lock().unwrap() = vault_b;
+        assert!(!registry.revalidate(&channel, &facts));
+        assert!(registry.resolve(&facts).is_none());
+
+        // Restore vault, rotate generation -> existing witness must fail revalidation.
+        *live_vault.lock().unwrap() = vault_a;
+        *live_gen.lock().unwrap() = id("gen-2");
+        assert!(!registry.revalidate(&channel, &facts));
+        assert!(registry.with_channel(channel, &facts, |_, _| ()).is_none());
+
+        // Fresh resolution picks up the new generation.
+        let fresh = registry.resolve(&facts).expect("resolves new gen");
+        assert_eq!(
+            registry.with_channel(fresh, &facts, |_, generation| generation),
+            Some(id("gen-2"))
+        );
+    }
 }

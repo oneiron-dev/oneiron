@@ -558,3 +558,257 @@ fn wipe(bytes: &mut [u8]) {
     bytes.fill(0);
     std::hint::black_box(bytes);
 }
+
+fn check_embedder_placement(placement: &core_secret::broker::Placement) -> Result<(), Refusal> {
+    use core_secret::broker::Placement;
+    match placement {
+        Placement::BearerHeader => Ok(()),
+        Placement::Header(name)
+            if !name.is_empty()
+                && !matches!(
+                    name.to_ascii_lowercase().as_str(),
+                    "host"
+                        | "content-length"
+                        | "connection"
+                        | "transfer-encoding"
+                        | "idempotency-key"
+                ) =>
+        {
+            Ok(())
+        }
+        _ => Err(Refusal::new(
+            core_secret::words::WRONG_SECRET,
+            "a remote embedder login uses BearerHeader or a safe request header placement",
+        )),
+    }
+}
+
+impl Gate {
+    /// Validates a kept login for a remote index embedder through `core_secret::broker`
+    /// (`admit_use` and `place`) against `(login, account, hosts, path, purposes)` and returns the
+    /// placed header together with the custody row's version. Never includes secret bytes in any
+    /// refusal.
+    pub fn place_embedder_login(
+        &self,
+        login: Id,
+        account: Id,
+        hosts: &[&str],
+        path: &str,
+        purposes: &[Name],
+    ) -> Result<(PlacedRequest, Id), Refusal> {
+        let snap = self.store.snapshot();
+        let row = snap
+            .get(&RowKey::by_id(TABLE_CUSTODY, login))
+            .ok_or_else(|| {
+                Refusal::new(
+                    words::SECRET_RECORD_MISSING,
+                    "the kept login is missing from custody",
+                )
+            })?;
+        let record = core_secret::custody::read_custody_record(&row.body)
+            .ok()
+            .or_else(|| row.read::<CustodyRecord>())
+            .ok_or_else(|| {
+                Refusal::new(
+                    words::SECRET_RECORD_MISSING,
+                    "the kept login record could not be read",
+                )
+            })?;
+        check_embedder_placement(&record.placement)?;
+        let (binding, matched_host) = record
+            .bindings
+            .iter()
+            .find_map(|binding| {
+                if binding.account != account
+                    || !purposes.iter().any(|purpose| binding.purpose == *purpose)
+                {
+                    return None;
+                }
+                let host = hosts.iter().copied().find(|host| {
+                    core_secret::broker::destination_admits(&binding.destination, host)
+                })?;
+                Some((binding.clone(), host))
+            })
+            .ok_or_else(|| {
+                Refusal::new(
+                    core_secret::words::BINDING_NOT_ON_RECORD,
+                    "the kept login has no binding matching this account, destination host and purpose",
+                )
+            })?;
+        let request = BrokerRequest {
+            host: matched_host.to_string(),
+            method: "POST".to_string(),
+            path: path.to_string(),
+        };
+        let table = RequestTable {
+            shapes: vec![RequestShape {
+                host: matched_host.to_string(),
+                method: "POST".to_string(),
+                path: path.to_string(),
+                class: core_decls::secret::RequestClass::Send,
+            }],
+        };
+        let ask = UseAsk {
+            granted: Some(binding),
+            request,
+            hold: None,
+        };
+        let admitted = admit_use(&record, ask, &table)?;
+        let placed = core_secret::broker::place(&self.keystore, &record, admitted)?;
+        Ok((placed, row.version()))
+    }
+}
+
+#[cfg(test)]
+mod embedder_login_tests {
+    use super::*;
+    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::types::Times;
+    use core_base::fingerprint::Purpose;
+    use core_rows::scope::{Moment, Place};
+    use core_rows::store::{Batch, Draft, Expected};
+    use core_secret::broker::{Destination, Placement};
+    use core_secret::custody::{KIND_CUSTODY_RECORD, PutAsk, PutBy, take_back};
+    use core_secret::{Keystore, SecretValue};
+
+    fn test_id(label: &str) -> Id {
+        Id::of(
+            Purpose::new("test.broker.embedder_login"),
+            &[label.as_bytes()],
+        )
+    }
+
+    fn at(ms: u64) -> Times {
+        Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        }
+    }
+
+    fn open_gate() -> Gate {
+        OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(10))
+            .start(Start::OwnersKey)
+            .first_person("Owner")
+            .open()
+            .expect("open gate")
+    }
+
+    #[test]
+    fn place_embedder_login_enforces_host_purpose_account_and_revocation() {
+        let mut gate = open_gate();
+        let owner = gate.first_person().expect("owner").0;
+        let account = test_id("acct");
+        let purpose = Name::new("wire_embed.serve");
+        let wrong_purpose = Name::new("mail.send");
+        let secret_text = "embed-broker-unit-secret-0001";
+        let place = Place::whole_world(test_id("world"));
+
+        let ask = PutAsk {
+            place,
+            bindings: vec![Binding {
+                account,
+                destination: Destination {
+                    host: "embed.example.test".into(),
+                    subdomains: false,
+                },
+                purpose: purpose.clone(),
+            }],
+            placement: Placement::BearerHeader,
+            paid: false,
+            by: PutBy::Owner(owner),
+            now: Moment(11),
+        };
+        let kept =
+            core_secret::custody::put(&mut gate.keystore, SecretValue::from_text(secret_text), ask)
+                .expect("put secret");
+        let login = kept.record.id.0;
+        let key = RowKey::by_id(TABLE_CUSTODY, login);
+        let batch = Batch::new()
+            .expect(key.clone(), Expected::Absent)
+            .put(Draft::of(
+                key.clone(),
+                KIND_CUSTODY_RECORD,
+                place,
+                &kept.record,
+            ));
+        let commit =
+            crate::tick::CoreCommit::new(&gate, Name::new("gate.test.embed_login"), b"put")
+                .batch(batch);
+        crate::tick::land(&mut gate, commit, at(12)).expect("land custody");
+
+        let (placed, version) = gate
+            .place_embedder_login(
+                login,
+                account,
+                &["embed.example.test"],
+                "/v1/embeddings",
+                &[purpose.clone()],
+            )
+            .expect("valid login places");
+        assert_eq!(placed.secret_header().0, "authorization");
+        assert_eq!(
+            placed.secret_header().1,
+            format!("Bearer {secret_text}").as_bytes()
+        );
+        assert_eq!(
+            version,
+            gate.store.snapshot().get(&key).expect("row").version()
+        );
+
+        // Wrong host, wrong purpose, wrong account, missing login all refuse with zero secret bytes.
+        for err in [
+            gate.place_embedder_login(
+                login,
+                account,
+                &["other.example.test"],
+                "/v1/embeddings",
+                &[purpose.clone()],
+            )
+            .unwrap_err(),
+            gate.place_embedder_login(
+                login,
+                account,
+                &["embed.example.test"],
+                "/v1/embeddings",
+                &[wrong_purpose],
+            )
+            .unwrap_err(),
+            gate.place_embedder_login(
+                login,
+                test_id("other-acct"),
+                &["embed.example.test"],
+                "/v1/embeddings",
+                &[purpose.clone()],
+            )
+            .unwrap_err(),
+            gate.place_embedder_login(
+                test_id("missing"),
+                account,
+                &["embed.example.test"],
+                "/v1/embeddings",
+                &[purpose.clone()],
+            )
+            .unwrap_err(),
+        ] {
+            assert!(!err.why.contains(secret_text));
+        }
+
+        // Revocation (take_back) refuses subsequent placement.
+        let closed = take_back(&kept.record, &[], owner).expect("take_back");
+        let tb_batch = Batch::new().put(Draft::of(key, KIND_CUSTODY_RECORD, place, &closed.record));
+        let tb_commit =
+            crate::tick::CoreCommit::new(&gate, Name::new("gate.test.embed_login"), b"tb")
+                .batch(tb_batch);
+        crate::tick::land(&mut gate, tb_commit, at(13)).expect("land take_back");
+        let revoked = gate
+            .place_embedder_login(
+                login,
+                account,
+                &["embed.example.test"],
+                "/v1/embeddings",
+                &[purpose],
+            )
+            .unwrap_err();
+        assert!(!revoked.why.contains(secret_text));
+    }
+}

@@ -1,11 +1,14 @@
-//! Bound home embedder resolution and exact live source verification for `WORK_VECTOR`.
+//! Bound index embedder resolution and exact live source verification for `WORK_VECTOR`.
 //!
-//! `Ports::embedder` is a synchronous host port with no journal or remote admission: only the
-//! installed embedder object bound via [`Gate::bind_index_embedder`] to a proved home
-//! [`ModelChannel`] (`InProcess`, `Supervised`, or live `Paired` as `Yours` for this vault and
-//! owner) may embed, and only after verifying the exact live index source revision and transitive
-//! lineage (`NarrowedView::word_sources`) on the same stable snapshot. A question is embedded by the
-//! same bound embedder on the same proof ([`Gate::question_vector`]).
+//! Only the installed embedder object bound via [`Gate::bind_index_embedder`] to a proved
+//! [`ModelChannel`] — either a home channel (`InProcess`, `Supervised`, or live `Paired` as
+//! `Yours` for this vault and owner -> `Destination::Home`) or a proved external endpoint channel
+//! (`ChannelKind::External(target_id)` -> `Destination::External(target_id)`) — may embed, and
+//! only after verifying the exact live index source revision, transitive lineage
+//! (`NarrowedView::word_sources`), and `scope.model_routes` on the same stable snapshot. For any
+//! external embedder, unpermitted places, bands above the route floor, and all `level::SEALED`
+//! rows are blocked before any bytes leave. A question is embedded by the same bound embedder on
+//! the same proof and route check for the caller's `Place` ([`Gate::question_vector`]).
 
 use super::{CoreCommit, land};
 use crate::commit::{
@@ -32,24 +35,27 @@ use core_memory::shapes::TABLE_DOCUMENT;
 use core_memory::stored::Body;
 use core_memory::{EntityId, TABLE_ENTITY, lineage_key};
 use core_people::PersonId;
-use core_rows::scope::Moment;
+use core_rows::scope::{Moment, Place, level};
 use core_rows::store::{Batch, Expectation, Expected, Marker, Row, RowKey, View};
+use core_setting::KeyTable;
 use core_store::Snapshot;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, MutexGuard, PoisonError};
 
-struct ProvedHome {
+struct ProvedEmbedder {
     registry: Arc<Registry>,
     path: ModelPath,
     vault: Id,
     owner: PersonId,
     channel: ModelChannel,
+    destination: Destination,
     binding_gen: u64,
 }
 
-pub(super) struct BoundHomeReady {
+pub(super) struct BoundEmbedderReady {
     pub(super) embedder: Arc<dyn Embedder + Send + Sync>,
     owner: PersonId,
+    destination: Destination,
     binding_gen: u64,
     session_gen: Id,
     space: Id,
@@ -81,7 +87,11 @@ pub(crate) struct FeedRecency {
 impl FeedRecency {
     /// The feed as the store keeps it now.
     fn of(gate: &Gate) -> MutexGuard<'_, FeedRecency> {
-        let mut recency = gate.index_embedder.recency.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut recency = gate
+            .index_embedder
+            .recency
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         recency.catch_up(gate);
         recency
     }
@@ -172,13 +182,13 @@ impl Gate {
         let generation = self.index_embedder.next_binding_gen.saturating_add(1);
         self.index_embedder.next_binding_gen = generation;
         let path = link.path.clone();
-        let at_home = is_home_channel(link.expected);
+        let destination = destination_of_channel(link.expected);
         self.index_embedder.binding = Some(BoundIndexEmbedder {
             embedder: Arc::downgrade(&embedder),
             registry: Arc::new(Registry::new(vec![link])),
             path,
             generation,
-            at_home,
+            destination,
         });
         self.index_embedder.bound_anew = true;
         self.index_embedder.deferred_no_answer.clear();
@@ -192,20 +202,51 @@ impl Gate {
         self.index_embedder.deferred_no_answer.clear();
     }
 
-    /// The space of the embedder bound at home, whether it answers now or not. `None`: none is.
+    /// The space of the bound embedder (home or external), whether it answers now or not. `None`: none is.
     pub(crate) fn bound_index_space(&self) -> Option<Id> {
         let installed = self.ports.embedder.as_ref()?;
         installed_binding(self, installed)?;
-        let bound = self.index_embedder.binding.as_ref()?;
-        bound.at_home.then(|| installed.space())
+        Some(installed.space())
+    }
+
+    /// True when an embedder is bound and permitted to embed questions from `place`.
+    /// For home channels, any bound channel returns true. For external channels, `scope.model_routes`
+    /// must admit `place` at least at `level::PRIVATE` for the bound target.
+    pub(crate) fn has_bound_embedder_for(&self, place: Place) -> bool {
+        let Some(installed) = self.ports.embedder.as_ref() else {
+            return false;
+        };
+        let Some((_, _, _, destination)) = installed_binding(self, installed) else {
+            return false;
+        };
+        match destination {
+            Destination::Home => true,
+            Destination::External(target) => {
+                let snap = self.store.snapshot();
+                external_place_admits_question(&snap, &self.tables.keys, target, place)
+            }
+        }
     }
 
     /// The vector of a question in the bound space, with that space: what lets a search by words
-    /// alone find a row by its meaning. `None`: no embedder proves a home channel, or it gives no
-    /// vector within `within_ms` and its own bound; the words then answer alone.
-    pub(crate) fn question_vector(&self, question: &str, within_ms: u64) -> Option<(Vec<f32>, Id)> {
+    /// alone find a row by its meaning. `None`: no embedder proves its bound channel, `place` is not
+    /// admitted by `scope.model_routes` for an external embedder, or it gives no vector within
+    /// `within_ms` and its own bound; the words then answer alone and zero query bytes leave.
+    pub(crate) fn question_vector(
+        &self,
+        place: Place,
+        question: &str,
+        within_ms: u64,
+    ) -> Option<(Vec<f32>, Id)> {
         let installed = self.ports.embedder.as_ref()?;
-        let proved = prove_home_channel(self, installed)?;
+        let proved = prove_embedder_channel(self, installed)?;
+        let destination = proved.destination;
+        if let Destination::External(target) = destination {
+            let snap = self.store.snapshot();
+            if !external_place_admits_question(&snap, &self.tables.keys, target, place) {
+                return None;
+            }
+        }
         let facts = Facts {
             path: &proved.path,
             vault: proved.vault,
@@ -215,7 +256,7 @@ impl Gate {
         let vector = proved
             .registry
             .with_channel(proved.channel, &facts, |transport, _| {
-                matches!(transport, Transport::Runtime(_))
+                transport_admitted(destination, transport)
                     .then(|| installed.embed_question(question, within_ms))
             })
             .flatten()
@@ -247,34 +288,36 @@ pub(super) fn owe_after_bind(gate: &mut Gate, times: Times) -> Result<Option<Com
     landed.map(Some)
 }
 
-/// Returns the installed embedder and live runtime session metadata when bound and currently
-/// proving a home channel; clears deferred `NoAnswer` suppression when readiness drops.
-pub(super) fn bound_home_embedder(gate: &mut Gate) -> Option<BoundHomeReady> {
-    let ready = ready_home(gate);
+/// Returns the installed embedder and live session metadata when bound and currently proving
+/// its bound channel (home or external); clears deferred `NoAnswer` suppression when readiness drops.
+pub(super) fn bound_index_embedder(gate: &mut Gate) -> Option<BoundEmbedderReady> {
+    let ready = ready_embedder(gate);
     if ready.is_none() {
         gate.index_embedder.deferred_no_answer.clear();
     }
     ready
 }
 
-/// The installed embedder and its live runtime session, while it is bound and proves a home channel.
-fn ready_home(gate: &Gate) -> Option<BoundHomeReady> {
+/// The installed embedder and its live session, while it is bound and proves its channel.
+fn ready_embedder(gate: &Gate) -> Option<BoundEmbedderReady> {
     let installed = gate.ports.embedder.clone()?;
-    let proved = prove_home_channel(gate, &installed)?;
+    let proved = prove_embedder_channel(gate, &installed)?;
     let owner = proved.owner;
+    let destination = proved.destination;
     let binding_gen = proved.binding_gen;
-    let session_gen = proved_runtime_session(gate, proved)?;
+    let session_gen = proved_session(gate, proved)?;
     let space = installed.space();
-    Some(BoundHomeReady {
+    Some(BoundEmbedderReady {
         embedder: installed,
         owner,
+        destination,
         binding_gen,
         session_gen,
         space,
     })
 }
 
-impl BoundHomeReady {
+impl BoundEmbedderReady {
     /// True while the embedder's last word on `marker` was no answer and neither the marker, its
     /// text, its source, the binding nor what the embedder has answered has moved since.
     fn waits(&self, gate: &Gate, snap: &Snapshot, marker: &Marker, progress: u64) -> bool {
@@ -296,7 +339,9 @@ impl BoundHomeReady {
 /// Drops in-memory deferral and stale-witness entries whose markers are no longer pending.
 pub(super) fn prune_marker_state(gate: &mut Gate, snap: &Snapshot) {
     let live = |key: &Vec<u8>| snap.owes_for(&WORK_VECTOR, key);
-    gate.index_embedder.deferred_no_answer.retain(|k, _| live(k));
+    gate.index_embedder
+        .deferred_no_answer
+        .retain(|k, _| live(k));
     gate.index_embedder.stale_witnesses.retain(|k, _| live(k));
 }
 
@@ -337,7 +382,11 @@ pub(crate) fn latch_stale_vector_markers(gate: &mut Gate) {
     }
     prune_marker_state(gate, &snap);
     let keys: BTreeSet<Vec<u8>> = match looked {
-        None => snap.markers(&WORK_VECTOR).into_iter().map(|m| m.key).collect(),
+        None => snap
+            .markers(&WORK_VECTOR)
+            .into_iter()
+            .map(|m| m.key)
+            .collect(),
         Some(looked) => {
             let mut keys = owed;
             for entry in gate.store.feed_since(looked) {
@@ -370,7 +419,7 @@ pub(crate) fn latch_stale_vector_markers(gate: &mut Gate) {
     gate.index_embedder.stale_witnesses.extend(stale);
 }
 
-/// True when `gate` has a proved home embedder and at least one runnable `WORK_VECTOR` marker.
+/// True when `gate` has a proved embedder (home or external) and at least one runnable `WORK_VECTOR` marker.
 pub(crate) fn has_runnable_vector_work(gate: &Gate, snap: &Snapshot) -> bool {
     if gate.ports.embedder.is_none() {
         return false;
@@ -379,7 +428,7 @@ pub(crate) fn has_runnable_vector_work(gate: &Gate, snap: &Snapshot) -> bool {
     if markers.is_empty() {
         return false;
     }
-    let Some(ready) = ready_home(gate) else {
+    let Some(ready) = ready_embedder(gate) else {
         return false;
     };
     let Some(progress) = ready.embedder.progress() else {
@@ -393,7 +442,7 @@ pub(crate) fn has_runnable_vector_work(gate: &Gate, snap: &Snapshot) -> bool {
     markers.iter().any(|m| {
         !ready.waits(gate, snap, m, progress)
             && !matches!(
-                resolve_live_source(gate, snap, m, ready.owner, times, &feed),
+                resolve_live_source(gate, snap, m, ready.owner, ready.destination, times, &feed),
                 IndexSourceState::Blocked
             )
     })
@@ -404,7 +453,7 @@ pub(crate) fn has_runnable_vector_work(gate: &Gate, snap: &Snapshot) -> bool {
 pub(super) fn marker_is_runnable(
     gate: &Gate,
     marker: &Marker,
-    ready: &BoundHomeReady,
+    ready: &BoundEmbedderReady,
     progress: u64,
     times: Times,
 ) -> bool {
@@ -414,14 +463,22 @@ pub(super) fn marker_is_runnable(
     }
     let feed = FeedRecency::of(gate);
     !matches!(
-        resolve_live_source(gate, &snap, marker, ready.owner, times, &feed),
+        resolve_live_source(
+            gate,
+            &snap,
+            marker,
+            ready.owner,
+            ready.destination,
+            times,
+            &feed
+        ),
         IndexSourceState::Blocked
     )
 }
 
-/// Drains one `WORK_VECTOR` marker only through the bound installed home embedder and exact live
-/// source revision; returns `Ok(None)` without calling `embed` when unbound, remote, unattested,
-/// stale, or deferred after `NoAnswer`.
+/// Drains one `WORK_VECTOR` marker only through the bound installed embedder, exact live source
+/// revision, and admitted model route; returns `Ok(None)` without calling `embed` when unbound,
+/// unattested, route-blocked, stale, or deferred after `NoAnswer`.
 pub(super) fn vector_one_bound(
     gate: &mut Gate,
     marker: &Marker,
@@ -437,9 +494,10 @@ pub(super) fn vector_one_bound(
     ) {
         return Ok(None);
     }
-    let Some(proved) = prove_home_channel(gate, &installed) else {
+    let Some(proved) = prove_embedder_channel(gate, &installed) else {
         return Ok(None);
     };
+    let destination = proved.destination;
     let binding_gen = proved.binding_gen;
     let space = installed.space();
     // Read before the text is handed over: an answer that comes in from here on is not missed.
@@ -449,7 +507,7 @@ pub(super) fn vector_one_bound(
     let snap = gate.store.snapshot();
     let source = {
         let feed = FeedRecency::of(gate);
-        resolve_live_source(gate, &snap, marker, proved.owner, times, &feed)
+        resolve_live_source(gate, &snap, marker, proved.owner, destination, times, &feed)
     };
     let witness = match source {
         IndexSourceState::NothingOwed => {
@@ -471,7 +529,7 @@ pub(super) fn vector_one_bound(
     let Some((asked, filled)) = proved
         .registry
         .with_channel(proved.channel, &facts, |transport, session_gen| {
-            if !matches!(transport, Transport::Runtime(_)) {
+            if !transport_admitted(destination, transport) {
                 return None;
             }
             let asked = DeferredVectorWork {
@@ -530,28 +588,61 @@ fn live_vault_owner(gate: &Gate) -> Option<PersonId> {
     live.then_some(candidate)
 }
 
-fn is_home_channel(kind: ChannelKind) -> bool {
-    matches!(
-        kind,
-        ChannelKind::InProcess | ChannelKind::Supervised | ChannelKind::Paired(_)
-    )
+fn destination_of_channel(kind: ChannelKind) -> Destination {
+    match kind {
+        ChannelKind::InProcess | ChannelKind::Supervised | ChannelKind::Paired(_) => {
+            Destination::Home
+        }
+        ChannelKind::External(target) => Destination::External(target),
+    }
+}
+
+fn transport_admitted(destination: Destination, transport: &Transport) -> bool {
+    match destination {
+        Destination::Home => matches!(transport, Transport::Runtime(_)),
+        Destination::External(_) => {
+            matches!(transport, Transport::Runtime(_) | Transport::Http(_))
+        }
+    }
+}
+
+fn external_place_admits_question(
+    snap: &Snapshot,
+    keys: &KeyTable,
+    target: Id,
+    place: Place,
+) -> bool {
+    let (route, _) = model_routes::read(
+        snap,
+        keys,
+        &WORK_VECTOR,
+        Destination::External(target),
+        &[place],
+    );
+    route.may_carry(&place, level::PRIVATE)
 }
 
 fn installed_binding(
     gate: &Gate,
     installed: &Arc<dyn Embedder + Send + Sync>,
-) -> Option<(Arc<Registry>, ModelPath, u64)> {
+) -> Option<(Arc<Registry>, ModelPath, u64, Destination)> {
     let entry = gate.index_embedder.binding.as_ref()?;
     let bound = entry.embedder.upgrade()?;
-    std::ptr::addr_eq(Arc::as_ptr(&bound), Arc::as_ptr(installed))
-        .then(|| (entry.registry.clone(), entry.path.clone(), entry.generation))
+    std::ptr::addr_eq(Arc::as_ptr(&bound), Arc::as_ptr(installed)).then(|| {
+        (
+            entry.registry.clone(),
+            entry.path.clone(),
+            entry.generation,
+            entry.destination,
+        )
+    })
 }
 
-fn prove_home_channel(
+fn prove_embedder_channel(
     gate: &Gate,
     installed: &Arc<dyn Embedder + Send + Sync>,
-) -> Option<ProvedHome> {
-    let (registry, path, binding_gen) = installed_binding(gate, installed)?;
+) -> Option<ProvedEmbedder> {
+    let (registry, path, binding_gen, expected_destination) = installed_binding(gate, installed)?;
     let vault = gate.folded.vault.vault()?.0;
     let owner = live_vault_owner(gate)?;
     let facts = Facts {
@@ -561,27 +652,30 @@ fn prove_home_channel(
         machines: &gate.folded.machine,
     };
     let channel = registry.resolve(&facts)?;
-    is_home_channel(channel.kind()).then_some(ProvedHome {
+    let destination = destination_of_channel(channel.kind());
+    (destination == expected_destination).then_some(ProvedEmbedder {
         registry,
         path,
         vault,
         owner,
         channel,
+        destination,
         binding_gen,
     })
 }
 
-fn proved_runtime_session(gate: &Gate, proved: ProvedHome) -> Option<Id> {
+fn proved_session(gate: &Gate, proved: ProvedEmbedder) -> Option<Id> {
     let facts = Facts {
         path: &proved.path,
         vault: proved.vault,
         owner: proved.owner,
         machines: &gate.folded.machine,
     };
+    let destination = proved.destination;
     proved
         .registry
         .with_channel(proved.channel, &facts, |transport, session_gen| {
-            matches!(transport, Transport::Runtime(_)).then_some(session_gen)
+            transport_admitted(destination, transport).then_some(session_gen)
         })
         .flatten()
 }
@@ -591,6 +685,7 @@ fn resolve_live_source(
     snap: &Snapshot,
     marker: &Marker,
     owner: PersonId,
+    destination: Destination,
     times: Times,
     feed: &FeedRecency,
 ) -> IndexSourceState {
@@ -626,7 +721,15 @@ fn resolve_live_source(
         return IndexSourceState::Blocked;
     }
     let source_version = source_row.version();
-    if !home_route_admits_word_sources(gate, snap, &row, source_version, owner, times) {
+    if !embedder_route_admits_word_sources(
+        gate,
+        snap,
+        &row,
+        source_version,
+        owner,
+        destination,
+        times,
+    ) {
         return IndexSourceState::Blocked;
     }
     let text_version = text_row.version();
@@ -781,12 +884,13 @@ fn provenance_binds_exact_revision(
     false
 }
 
-fn home_route_admits_word_sources(
+fn embedder_route_admits_word_sources(
     gate: &Gate,
     snap: &Snapshot,
     row: &RowKey,
     witnessed_source_version: Id,
     owner: PersonId,
+    destination: Destination,
     times: Times,
 ) -> bool {
     let read = ReadState {
@@ -819,14 +923,14 @@ fn home_route_admits_word_sources(
     if ws.shown.is_empty() {
         return false;
     }
+    if matches!(destination, Destination::External(_))
+        && ws.shown.iter().any(|s| s.level >= level::SEALED)
+    {
+        return false;
+    }
     let visible: Vec<_> = ws.shown.iter().map(|s| s.place).collect();
-    let (route, _) = model_routes::read(
-        snap,
-        &gate.tables.keys,
-        &WORK_VECTOR,
-        Destination::Home,
-        &visible,
-    );
+    let (route, _) =
+        model_routes::read(snap, &gate.tables.keys, &WORK_VECTOR, destination, &visible);
     route.check_all(&ws.shown).is_ok()
 }
 
@@ -995,6 +1099,14 @@ mod tests {
                 .lock()
                 .expect("calls lock")
                 .push(text.to_string());
+            Some(self.vec.clone())
+        }
+
+        fn embed_question(&self, question: &str, _within_ms: u64) -> Option<Vec<f32>> {
+            self.calls
+                .lock()
+                .expect("calls lock")
+                .push(question.to_string());
             Some(self.vec.clone())
         }
 
@@ -1687,5 +1799,311 @@ mod tests {
         assert_eq!(r3.drained, 0);
         assert!(embedder.calls().is_empty());
         assert_eq!(reopened.store.markers(&WORK_VECTOR).len(), 1);
+    }
+
+    fn make_external_link(vault: Id, target: Id, generation: Arc<Mutex<Id>>) -> Link {
+        let pin = Pin {
+            name: PACK_HOME,
+            version: Version::new(1, 0, 0),
+            hash: ContentHash::of(b"external-body"),
+        };
+        let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(StubBody(pin.clone()));
+        let transport = Transport::Runtime(Arc::new(StubPort));
+        let session_transport = transport.clone();
+        let kind = ChannelKind::External(target);
+        Link {
+            path: ModelPath {
+                call: PortCall::new(crate::tables::ports::EMBEDDER, WORK_VECTOR)
+                    .filled_by(PACK_HOME),
+                entry: ENTRY_EMBED,
+                pin,
+                body,
+                transport,
+                outside: Vec::new(),
+            },
+            expected: kind,
+            attest: Some(Arc::new(move || {
+                Some(crate::host::model_channel::Session {
+                    vault,
+                    generation: *generation.lock().expect("gen lock"),
+                    kind,
+                    transport: session_transport.clone(),
+                })
+            })),
+        }
+    }
+
+    fn set_model_routes(gate: &mut Gate, value: core_decls::setting::Value, tag: &[u8], ms: u64) {
+        let call = CallId::of(&[b"set-model-routes", tag]);
+        let presented = gate.present_signing_key(call, at(ms)).expect("owner key");
+        let slot = core_decls::setting::SlotValue {
+            key: model_routes::KEY_MODEL_ROUTES,
+            place: core_setting::SettingPlace::Vault,
+            value,
+        };
+        let input = ActInput {
+            args: postcard::to_allocvec(&slot).expect("encode slot"),
+            ..ActInput::default()
+        }
+        .encode();
+        let ans = gate.call(
+            CallReq {
+                call,
+                verb: crate::core_body::part_a::setting::SET,
+                input,
+                presented,
+                for_whom: None,
+                place: core_vault::log::log_place(),
+            },
+            at(ms),
+        );
+        assert!(matches!(ans, CallAnswer::Done { .. }), "{ans:?}");
+    }
+
+    fn write_record_in(
+        gate: &mut Gate,
+        place: Place,
+        tag: &str,
+        text: &str,
+        band: u8,
+        written_from: Vec<RowKey>,
+        ms: u64,
+    ) -> RowKey {
+        let owner = gate.first_person().expect("owner");
+        let kind = gate
+            .tables
+            .kinds
+            .get(&KIND_RECORD)
+            .expect("record kind")
+            .clone();
+        let cx = WriteContext {
+            writer: Writer {
+                id: owner.0,
+                class: WriterClass::Human,
+            },
+            at: Moment(ms),
+        };
+        let (rid, batch) = put_record(
+            &gate.store.snapshot(),
+            &kind,
+            &cx,
+            NewRecord {
+                place,
+                text: text.to_string(),
+                fields: BTreeMap::new(),
+                source: Source::UserStated,
+                level: band,
+                written_from,
+                origin: tag.as_bytes().to_vec(),
+                occurred: None,
+            },
+        )
+        .expect("put_record");
+        let mut commit =
+            CoreCommit::new(gate, Name::new("gate.test_model_index"), tag.as_bytes()).batch(batch);
+        commit.actor = Holder {
+            kind: HolderKind::Person,
+            id: owner.0,
+        };
+        commit.place = place;
+        land(gate, commit, at(ms)).expect("core commit lands");
+        record_key(rid)
+    }
+
+    #[test]
+    fn external_embedder_enforces_scope_model_routes_blocks_sealed_and_gates_question_vector() {
+        let embedder = SpyEmbedder::new(test_id("ext-space"), vec![1.0, 0.0]);
+        let mut gate = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), at(10))
+            .ports(Ports {
+                embedder: Some(embedder.clone()),
+                ..Ports::default()
+            })
+            .start(Start::OwnersKey)
+            .first_person("Local Owner")
+            .open()
+            .expect("open gate");
+        let _ = gate.tick(at(11), TickBudget::default());
+
+        let vault = gate.folded.vault.vault().expect("vault").0;
+        let target = model_routes::target(
+            &WORK_VECTOR,
+            &model_routes::Endpoint {
+                provider: "remote",
+                filler: "standin.embed",
+                codec: "openai.embed",
+                scheme: "https",
+                host: "embed.example.test",
+                port: 443,
+                base_path: "/v1",
+                account: None,
+                custody: None,
+                server: None,
+            },
+        );
+        let other_target = test_id("other-target");
+        let session_gen = Arc::new(Mutex::new(test_id("ext-gen-1")));
+        assert!(gate.bind_index_embedder(
+            embedder.clone(),
+            make_external_link(vault, target, session_gen),
+        ));
+        assert_eq!(gate.bound_index_space(), Some(test_id("ext-space")));
+
+        let permitted = Place::whole_world(test_id("permitted-world"));
+        let unlisted = Place::whole_world(test_id("unlisted-world"));
+
+        let k_perm_priv = write_record_in(
+            &mut gate,
+            permitted,
+            "perm-priv",
+            "permitted private row",
+            level::PRIVATE,
+            Vec::new(),
+            20,
+        );
+        let k_perm_sens = write_record_in(
+            &mut gate,
+            permitted,
+            "perm-sens",
+            "permitted sensitive row",
+            level::SENSITIVE,
+            Vec::new(),
+            21,
+        );
+        let k_perm_sealed = write_record_in(
+            &mut gate,
+            permitted,
+            "perm-sealed",
+            "permitted sealed row",
+            level::SEALED,
+            Vec::new(),
+            22,
+        );
+        let k_derived_from_sealed = write_record_in(
+            &mut gate,
+            permitted,
+            "derived-sealed",
+            "private row derived from sealed",
+            level::PRIVATE,
+            vec![k_perm_sealed.clone()],
+            23,
+        );
+        let k_unlisted = write_record_in(
+            &mut gate,
+            unlisted,
+            "unlisted-priv",
+            "unlisted world row",
+            level::PRIVATE,
+            Vec::new(),
+            24,
+        );
+
+        // Empty scope.model_routes: zero rows embedded, zero questions embedded, no spin.
+        assert!(!gate.has_bound_embedder_for(permitted));
+        assert!(gate.question_vector(permitted, "blocked q1", 100).is_none());
+        assert!(!gate.owes_work());
+        let r0 = gate.tick(at(25), TickBudget::default());
+        assert!(r0.refused.is_empty());
+        assert!(embedder.calls().is_empty());
+
+        // Wrong target_id in scope.model_routes: still admits nothing.
+        let empty = core_decls::setting::Value::Map(BTreeMap::new());
+        let (wrong_map, _) = model_routes::preview(
+            &empty,
+            &WORK_VECTOR,
+            other_target,
+            &[(permitted, None)],
+            &[],
+        )
+        .expect("preview wrong target");
+        set_model_routes(&mut gate, wrong_map, b"wrong-target", 26);
+        assert!(!gate.has_bound_embedder_for(permitted));
+        assert!(gate.question_vector(permitted, "blocked q2", 100).is_none());
+        let _ = gate.tick(at(27), TickBudget::default());
+        assert!(embedder.calls().is_empty());
+
+        // Exact target_id admitting permitted at default PRIVATE floor.
+        let (good_map, _) =
+            model_routes::preview(&empty, &WORK_VECTOR, target, &[(permitted, None)], &[])
+                .expect("preview good target");
+        set_model_routes(&mut gate, good_map, b"good-target", 28);
+        assert!(gate.has_bound_embedder_for(permitted));
+        assert!(!gate.has_bound_embedder_for(unlisted));
+
+        assert!(gate.owes_work());
+        let r1 = gate.tick(at(29), TickBudget::default());
+        assert!(r1.refused.is_empty());
+        assert_eq!(embedder.calls(), vec!["permitted private row".to_string()]);
+        assert!(!gate.owes_work(), "blocked rows must not spin");
+        assert!(
+            gate.store
+                .snapshot()
+                .get(&vector_key(&encode_row_key(&k_perm_priv)))
+                .is_some()
+        );
+        for blocked in [
+            &k_perm_sens,
+            &k_perm_sealed,
+            &k_derived_from_sealed,
+            &k_unlisted,
+        ] {
+            assert!(
+                gate.store
+                    .snapshot()
+                    .get(&vector_key(&encode_row_key(blocked)))
+                    .is_none()
+            );
+        }
+
+        // question_vector: permitted place embeds; unlisted place returns None with zero embedder calls.
+        assert!(
+            gate.question_vector(unlisted, "unlisted query", 100)
+                .is_none()
+        );
+        assert_eq!(embedder.calls().len(), 1);
+        let qv = gate
+            .question_vector(permitted, "permitted query", 100)
+            .expect("permitted question embeds");
+        assert_eq!(qv.1, test_id("ext-space"));
+        assert_eq!(
+            embedder.calls(),
+            vec![
+                "permitted private row".to_string(),
+                "permitted query".to_string()
+            ]
+        );
+
+        // Even if scope.model_routes sets floor = SEALED, sealed rows (and lineage from sealed) NEVER leave.
+        let (sealed_floor_map, _) = model_routes::preview(
+            &empty,
+            &WORK_VECTOR,
+            target,
+            &[(permitted, Some(level::SEALED))],
+            &[],
+        )
+        .expect("preview sealed floor");
+        set_model_routes(&mut gate, sealed_floor_map, b"sealed-floor", 30);
+        let r2 = gate.tick(at(31), TickBudget::default());
+        assert!(r2.refused.is_empty());
+        assert_eq!(
+            embedder.calls(),
+            vec![
+                "permitted private row".to_string(),
+                "permitted query".to_string(),
+                "permitted sensitive row".to_string()
+            ]
+        );
+        assert!(
+            gate.store
+                .snapshot()
+                .get(&vector_key(&encode_row_key(&k_perm_sealed)))
+                .is_none()
+        );
+        assert!(
+            gate.store
+                .snapshot()
+                .get(&vector_key(&encode_row_key(&k_derived_from_sealed)))
+                .is_none()
+        );
+        assert!(!gate.owes_work());
     }
 }

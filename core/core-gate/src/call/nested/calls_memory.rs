@@ -12,7 +12,7 @@ macro_rules! slot_question_vector {
     () => {
         fn question_vector(&self, question: &str, within_ms: u64) -> Option<(Vec<f32>, Id)> {
             let gate = self.gate.try_borrow().ok()?;
-            gate.question_vector(question, within_ms)
+            gate.question_vector(self.place, question, within_ms)
         }
     };
 }
@@ -22,7 +22,7 @@ macro_rules! slot_has_embedder {
     () => {
         fn has_embedder(&self) -> bool {
             let gate = self.gate.try_borrow();
-            gate.is_ok_and(|gate| gate.bound_index_space().is_some())
+            gate.is_ok_and(|gate| gate.has_bound_embedder_for(self.place))
         }
     };
 }

@@ -1025,7 +1025,7 @@ fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
         Ok(None) => {}
         Err(r) => pass.refuse(r),
     }
-    let Some(ready) = model_index::bound_home_embedder(gate) else {
+    let Some(ready) = model_index::bound_index_embedder(gate) else {
         return;
     };
     let markers = gate.store.markers(&core_memory::index::WORK_VECTOR);

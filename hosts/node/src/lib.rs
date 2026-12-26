@@ -142,8 +142,9 @@ pub struct Opening {
     /// or at `stop` and the close.
     pub read_wait: Duration,
     /// The programs that serve the vault's embedder on this machine, one for each provider the role
-    /// `retrieval_embedder` of the model routes may lead to ([`outside::home_embedder`]). With none, no embedder is
-    /// bound; an embedder handed in under `ports` is kept, and these are then not read.
+    /// `retrieval_embedder` of the model routes may lead to ([`outside::home_embedder`]). Even with none, the host
+    /// still installs [`outside::home_embedder::HomeEmbedder`] when `ports.embedder` is `None`, so remote HTTPS
+    /// embedders named by the role are served; an embedder handed in under `ports` is kept, and these are then not read.
     pub embedders: outside::home_embedder::Programs,
     /// What a native builder's turn may do through this host's ports ([`native_serving`]); none: this host serves no
     /// local scope, and nothing here is a native builder's.
@@ -515,8 +516,8 @@ pub struct Host {
     /// Absolute path of this host's own Owner Unix door while serving, returned to newly joined
     /// machines over the outside door so the two link over their doors without a restart.
     owner_door_path: Option<PathBuf>,
-    /// What serves the vault's embedder here, when the opener gave programs for it: it follows the role before each
-    /// tick, so that the tick fills through what the role names now.
+    /// What serves the vault's embedder (local supervised or remote HTTPS), whenever `ports.embedder` was not supplied
+    /// directly: it follows the role before each tick, so that the tick fills through what the role names now.
     home_embedder: Option<Arc<outside::home_embedder::HomeEmbedder>>,
 }
 
@@ -690,8 +691,12 @@ impl Host {
         let vault_ids = vault_ids::VaultIds::default();
         let forms = Arc::new(vault_ids.bind(forms::Forms::of(&core, &compiled, &forms)));
         configure(&mut ports, forms.clone());
-        let home_embedder = (ports.embedder.is_none() && !embedders.is_empty())
-            .then(|| Arc::new(outside::home_embedder::HomeEmbedder::of(embedders)));
+        let home_embedder = ports.embedder.is_none().then(|| {
+            Arc::new(outside::home_embedder::HomeEmbedder::of(
+                embedders,
+                network.clone(),
+            ))
+        });
         if let Some(home) = &home_embedder {
             ports.embedder = Some(home.clone());
         }
@@ -1017,6 +1022,7 @@ impl Host {
         );
         self.vault_ids.refresh(&self.gate);
         self.meet_paired(&verb, &answer);
+        self.follow_embedder_if_secret_changed(&verb, &answer);
         Some(answer)
     }
 
@@ -1087,6 +1093,25 @@ impl Host {
     /// and can therefore sign `machine.redeem` directly without waiting for an Owner press.
     pub fn can_sign_redeem_here(&self) -> bool {
         self.gate.can_sign_owner_acts_here()
+    }
+
+    /// Secret-scrubbed diagnostic lines recorded by the host's index embedder.
+    pub fn embedder_diagnostics(&self) -> Vec<String> {
+        self.home_embedder
+            .as_ref()
+            .map_or_else(Vec::new, |home| home.diagnostics())
+    }
+
+    pub(crate) fn follow_embedder_if_secret_changed(&mut self, verb: &Name, answer: &CallAnswer) {
+        if matches!(answer, CallAnswer::Done { .. })
+            && matches!(
+                verb.as_str(),
+                "secret.take_back" | "secret.erase" | "secret.rotate"
+            )
+            && let Some(home) = &self.home_embedder
+        {
+            home.follow(&mut self.gate);
+        }
     }
 
     /// One tick at the time the host reads.

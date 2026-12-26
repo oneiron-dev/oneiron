@@ -26,6 +26,7 @@ impl Host {
         };
         self.vault_ids.refresh(&self.gate);
         self.meet_paired(&verb, &answer);
+        self.follow_embedder_if_secret_changed(&verb, &answer);
         (answer, receiver)
     }
 }

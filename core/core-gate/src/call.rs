@@ -4122,7 +4122,7 @@ fn run_body_with_input(
             } else if *verb == crate::core_body::part_a::memory::SEARCH {
                 // The wait for the embedder takes at most half of the frame's deadline: the reads behind it need time too.
                 let within_ms = deadline_ms.map_or(u64::MAX, |ms| ms / 2);
-                let embed = |question: &str| gate.question_vector(question, within_ms);
+                let embed = |question: &str| gate.question_vector(cx.place, question, within_ms);
                 crate::core_body::part_a::memory::search_by_meaning(&cx, &view, &f.input, embed)?
             } else if *verb == crate::core_body::part_a::memory::VECTOR_STATUS {
                 let bound = gate.bound_index_space();

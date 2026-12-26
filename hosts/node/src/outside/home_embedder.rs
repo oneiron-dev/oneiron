@@ -35,25 +35,29 @@ use core_base::fingerprint::{Id, Purpose};
 use core_gate::Gate;
 use core_gate::effect::{OutsidePort, SendOutcome, WireRequest};
 use core_gate::host::model_channel::{ChannelKind, Link, ModelPath, ModelPort, Session, Transport};
+use core_gate::model_routes::{self, Endpoint};
 use core_gate::tables::ports::EMBEDDER;
 use core_memory::index::{Embedder, PURPOSE_SPACE, WORK_VECTOR, text_fingerprint, unnamed_space};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::{CompiledBody, FarAnswer, PortCall};
 use core_rows::scope::Place;
 use core_rows::store::View;
+use core_secret::broker::PlacedRequest;
 use core_vault::log::{identity, log_place};
-use pack_model_routing::forms::{Bind, CallKind, Model, OfferRow, Provider, Season};
+use pack_model_routing::forms::{Bind, CallKind, Locality, Model, OfferRow, Provider, Season};
 use pack_model_routing::role_binding::{self, BindingFrom};
 use pack_model_routing::{keys, kinds};
-use pack_model_wire::embed::{EmbedPrefixes, EmbedRole, EmbedShape};
+use pack_model_wire::embed::{EmbedPrefixes, EmbedRole, EmbedShape, OPENAI_PATH};
 use pack_model_wire::{Wire, forms as slot};
+use rustls::pki_types::ServerName;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::net::{Ipv4Addr, SocketAddrV4, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, TcpListener};
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
+use zeroize::{Zeroize, Zeroizing};
 
 /// The role of the model routes that names the vault's embedder.
 pub const ROLE: &str = "retrieval_embedder";
@@ -96,6 +100,7 @@ const LONGEST_PAUSE: Duration = Duration::from_secs(60);
 
 const SESSION: Purpose = Purpose::new("host.embedder.session");
 const REQUEST: Purpose = Purpose::new("host.embedder.request");
+const MAX_DIAGNOSTICS: usize = 64;
 static STARTED: AtomicU64 = AtomicU64::new(0);
 
 /// One program as `run --embedder` takes it: `<provider>=<JSON array of the program and its arguments>`.
@@ -120,18 +125,52 @@ pub(crate) fn programs_from_env() -> Result<Programs, String> {
         .collect()
 }
 
-/// What the role names, as this host serves it: a change of any part ends one process and starts another.
+/// Credential-free fingerprint of a remote login bound to a remote route: carries only handles and
+/// the custody row version so rotation or revocation triggers a clean rebind without storing secret bytes.
+#[derive(Clone, PartialEq, Eq)]
+struct RemoteLogin {
+    login: Id,
+    account: Id,
+    custody_version: Id,
+}
+
+/// Validated remote HTTPS embedding endpoint: off-loopback, mandatory TLS (`over_tls: true`),
+/// canonical `scope.model_routes` target fingerprint, and optional broker-validated login metadata.
+#[derive(Clone, PartialEq, Eq)]
+struct RemoteTarget {
+    provider: String,
+    codec: String,
+    server_name: String,
+    raw_host: String,
+    port: u16,
+    address: Address,
+    target_id: Id,
+    login: Option<RemoteLogin>,
+}
+
+/// Where an embedding route runs: either a supervised local loopback program (`Destination::Home`)
+/// or a remote named HTTPS server (`Destination::External(target_id)`). Making these distinct
+/// variants makes a plaintext remote route or a loopback remote route unrepresentable.
+#[derive(Clone, PartialEq, Eq)]
+enum RouteTarget {
+    Local {
+        address: SocketAddrV4,
+        program: Vec<String>,
+    },
+    Remote(RemoteTarget),
+}
+
+/// What the role names, as this host serves it: a change of any part ends one server and starts another.
 #[derive(Clone, PartialEq, Eq)]
 struct Route {
     model: String,
     wire_model: String,
-    address: SocketAddrV4,
     base_path: String,
     shape: EmbedShape,
     prefixes: EmbedPrefixes,
     question_fields: BTreeMap<String, String>,
     document_fields: BTreeMap<String, String>,
-    program: Vec<String>,
+    target: RouteTarget,
 }
 
 impl Route {
@@ -172,23 +211,224 @@ impl Route {
             EmbedShape::Cohere => BTreeMap::new(),
         }
     }
+
+    fn destination(&self) -> String {
+        match &self.target {
+            RouteTarget::Local { address, .. } => address.to_string(),
+            RouteTarget::Remote(remote) => remote.server_name.clone(),
+        }
+    }
+
+    fn display_endpoint(&self) -> String {
+        match &self.target {
+            RouteTarget::Local { address, .. } => address.to_string(),
+            RouteTarget::Remote(remote) => {
+                format!("https://{}:{}", remote.server_name, remote.port)
+            }
+        }
+    }
+
+    fn is_remote(&self) -> bool {
+        matches!(self.target, RouteTarget::Remote(_))
+    }
+
+    fn requires_login(&self) -> bool {
+        matches!(&self.target, RouteTarget::Remote(remote) if remote.login.is_some())
+    }
+
+    fn channel_kind(&self) -> ChannelKind {
+        match &self.target {
+            RouteTarget::Local { .. } => ChannelKind::Supervised,
+            RouteTarget::Remote(remote) => ChannelKind::External(remote.target_id),
+        }
+    }
+}
+
+struct ParsedHost {
+    raw_lower: String,
+    server_name: String,
+    explicit_port: Option<u16>,
+    ip: Option<IpAddr>,
+    is_loopback: bool,
+}
+
+fn parse_port(text: &str) -> Result<u16, String> {
+    if text.is_empty() || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("has an invalid port".into());
+    }
+    let port: u16 = text
+        .parse()
+        .map_err(|_| "has an invalid port".to_string())?;
+    if port == 0 {
+        return Err("uses port 0".into());
+    }
+    Ok(port)
+}
+
+fn parse_host(raw: &str) -> Result<ParsedHost, String> {
+    if raw.is_empty() {
+        return Err("has an empty host".into());
+    }
+    if raw.chars().any(|c| c.is_control() || c.is_whitespace())
+        || raw.contains(['@', '?', '#', '\\'])
+    {
+        return Err("has an invalid host".into());
+    }
+    let lower = raw.to_ascii_lowercase();
+    if lower.starts_with("http://") {
+        return Err(
+            "uses plaintext http off loopback; remote embedders require https (TLS)".into(),
+        );
+    }
+    if lower.contains("://") || raw.contains('/') {
+        return Err("names a scheme or path in host; give a bare host or host:port".into());
+    }
+    if let Some(rest) = raw.strip_prefix('[') {
+        let (inner, after) = rest
+            .split_once(']')
+            .ok_or_else(|| "has an unclosed IPv6 host bracket".to_string())?;
+        let addr: Ipv6Addr = inner
+            .parse()
+            .map_err(|_| "has an invalid IPv6 address".to_string())?;
+        if addr.is_unspecified() {
+            return Err("uses an unspecified address".into());
+        }
+        let explicit_port = match after {
+            "" => None,
+            port_part => {
+                Some(parse_port(port_part.strip_prefix(':').ok_or_else(
+                    || "has trailing characters after IPv6 host".to_string(),
+                )?)?)
+            }
+        };
+        let server_name = addr.to_string();
+        let raw_lower = match explicit_port {
+            Some(port) => format!("[{server_name}]:{port}"),
+            None => format!("[{server_name}]"),
+        };
+        return Ok(ParsedHost {
+            raw_lower,
+            server_name,
+            explicit_port,
+            ip: Some(IpAddr::V6(addr)),
+            is_loopback: addr.is_loopback(),
+        });
+    }
+    let (host_part, explicit_port) = match raw.split_once(':') {
+        Some((host, port_part)) => {
+            if port_part.contains(':') {
+                return Err("IPv6 hosts must be enclosed in brackets".into());
+            }
+            (host, Some(parse_port(port_part)?))
+        }
+        None => (raw, None),
+    };
+    if host_part.is_empty()
+        || !host_part
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_'))
+    {
+        return Err("has an invalid host name".into());
+    }
+    let server_name = host_part.to_ascii_lowercase();
+    let ip = server_name.parse::<IpAddr>().ok();
+    if ip.is_some_and(|addr| addr.is_unspecified()) {
+        return Err("uses an unspecified address".into());
+    }
+    let is_loopback = ip.is_some_and(|addr| addr.is_loopback())
+        || server_name == "localhost"
+        || server_name.ends_with(".localhost");
+    Ok(ParsedHost {
+        raw_lower: lower,
+        server_name,
+        explicit_port,
+        ip,
+        is_loopback,
+    })
+}
+
+fn target_id_for(
+    provider: &Provider,
+    codec: &str,
+    server_name: &str,
+    port: u16,
+    base_path: &str,
+) -> Id {
+    let account_hex = provider.login.map(|handle| handle.account.to_hex());
+    let custody_hex = provider.login.map(|handle| handle.login.to_hex());
+    model_routes::target(
+        &WORK_VECTOR,
+        &Endpoint {
+            provider: &provider.name,
+            filler: provider.filler.as_str(),
+            codec,
+            scheme: "https",
+            host: server_name,
+            port,
+            base_path,
+            account: account_hex.as_deref(),
+            custody: custody_hex.as_deref(),
+            server: None,
+        },
+    )
+}
+
+/// Computes the canonical `scope.model_routes` target fingerprint for a remote HTTPS embedding
+/// provider and codec (`openai.embed` or `infinity.embed`).
+pub fn remote_target(provider: &Provider, codec: &str) -> Result<Id, String> {
+    let raw_host = provider
+        .host
+        .as_deref()
+        .ok_or_else(|| format!("provider {} has no host", provider.name))?;
+    let parsed = parse_host(raw_host)?;
+    if parsed.is_loopback {
+        return Err(format!(
+            "provider {} is on loopback, not remote",
+            provider.name
+        ));
+    }
+    let port = parsed.explicit_port.unwrap_or(443);
+    let base_path = provider.base_path.trim_end_matches('/');
+    Ok(target_id_for(
+        provider,
+        codec,
+        &parsed.server_name,
+        port,
+        base_path,
+    ))
 }
 
 /// What the role names now. `Ok(None)`: nothing. `Err`: something this host does not serve, and why.
-fn named(gate: &Gate, view: &dyn View, programs: &Programs) -> Result<Option<Route>, String> {
+fn named(
+    gate: &Gate,
+    view: &dyn View,
+    programs: &Programs,
+    host_network: &Network,
+) -> Result<Option<(Route, Option<PlacedRequest>)>, String> {
     let in_force = |key| gate.machine_setting_in_force(&key);
     let listed = |roles: Value| {
         let offers = roles.as_map()?.get(ROLE)?.as_list()?.iter();
         let offers = offers.filter_map(Value::as_text).map(str::to_string);
         Some((ROLE.to_string(), offers.collect::<Vec<_>>()))
     };
-    let roles = in_force(keys::ROLES).and_then(listed).into_iter().collect();
+    let roles: BTreeMap<String, Vec<String>> =
+        in_force(keys::ROLES).and_then(listed).into_iter().collect();
     let season = in_force(keys::SEASON);
     let season = season.as_ref().and_then(Value::as_text);
+    // Fast path when model routing is not installed or neither roles nor season is in force.
+    if roles.is_empty() && season.is_none() {
+        return Ok(None);
+    }
+    let local_only =
+        in_force(keys::LOCAL_ONLY).is_some_and(|value| role_binding::kept_here(&value, ROLE));
     // The role is the vault's, the catalogue's rows stand where the Owner put them: at the vault's own place, or for
     // the whole of a world. The first place whose rows serve the role is taken, the vault's own before the others.
-    let rows = view.scan(&kinds::OFFER, &[]).into_iter();
-    let worlds: BTreeSet<Place> = rows
+    let offer_rows = view.scan(&kinds::OFFER, &[]);
+    if offer_rows.is_empty() && roles.is_empty() {
+        return Ok(None);
+    }
+    let worlds: BTreeSet<Place> = offer_rows
+        .into_iter()
         .map(|(_, row)| row.place)
         .filter(|place| *place == Place::whole_world(place.world))
         .collect();
@@ -229,8 +469,8 @@ fn named(gate: &Gate, view: &dyn View, programs: &Programs) -> Result<Option<Rou
         let providers = nearest_rows(view, &kinds::PROVIDER, place, by_name);
         for offer in bound.able.iter().filter_map(|name| offers.get(name)) {
             let provider = providers.get(&offer.provider).map(|(_, row)| row);
-            match route_of(offer, provider, programs) {
-                Ok(route) => return Ok(Some(route)),
+            match route_of(gate, offer, provider, programs, host_network, local_only) {
+                Ok(resolved) => return Ok(Some(resolved)),
                 Err(e) => why = why.or(Some(format!("the offer {}: {e}", offer.name))),
             }
         }
@@ -241,13 +481,20 @@ fn named(gate: &Gate, view: &dyn View, programs: &Programs) -> Result<Option<Rou
     why.map_or(Ok(None), Err)
 }
 
-/// The route of an offer this host serves; `Err`: why it does not. `model.local_only` stops none: what is served
-/// here never leaves the machine.
+/// The route of an offer this host serves; `Err`: why it does not.
+/// - Local loopback (`127.0.0.1:<port>` with no login and a configured local program) binds
+///   `ChannelKind::Supervised` -> `Destination::Home`; `model.roles.local_only` stops none.
+/// - Remote named HTTPS servers (`OwnServer` or `ThirdParty` locality, non-loopback host, mandatory
+///   TLS `over_tls: true`, optional broker-validated kept login) require no local program and bind
+///   `ChannelKind::External(target_id)` -> `Destination::External(target_id)`.
 fn route_of(
+    gate: &Gate,
     offer: &OfferRow,
     provider: Option<&Provider>,
     programs: &Programs,
-) -> Result<Route, String> {
+    host_network: &Network,
+    local_only: bool,
+) -> Result<(Route, Option<PlacedRequest>), String> {
     let provider = provider.ok_or("its provider is not in the catalogue")?;
     let name = &provider.name;
     let codec = provider
@@ -260,25 +507,8 @@ fn route_of(
         .ok_or_else(|| {
             format!("its provider {name} speaks neither openai.embed nor infinity.embed")
         })?;
-    if provider.login.is_some() {
-        return Err(format!(
-            "its provider {name} takes a login, and a program of this machine is handed none"
-        ));
-    }
-    let address = provider
-        .host
-        .as_deref()
-        .and_then(|host| host.parse::<SocketAddrV4>().ok());
-    let address = address
-        .filter(|at| *at.ip() == Ipv4Addr::LOCALHOST && at.port() != 0)
-        .ok_or_else(|| format!("its provider {name} is not at 127.0.0.1:<port>"))?;
-    let program = programs
-        .get(name)
-        .ok_or_else(|| format!("this host was given no program for its provider {name}"))?;
-    if offer.wire_model.starts_with('-') {
-        return Err("a program could read its provider's name for the model as an option".into());
-    }
-    // The wire refuses every request that holds such a field. The offer is told of here, and no program is started that
+    let codec_name = codec.expect("shape matched codec").clone();
+    // The wire refuses every request that holds such a field. The offer is told of here, and no server is started that
     // could be asked nothing.
     for (set, fields) in [
         ("question_fields", &offer.question_fields),
@@ -290,32 +520,167 @@ fn route_of(
             ));
         }
     }
-    let filled = |word: &String| {
-        word.replace("{host}", &address.ip().to_string())
-            .replace("{port}", &address.port().to_string())
-            .replace("{model}", &offer.wire_model)
-    };
-    Ok(Route {
-        model: offer.model.clone(),
-        wire_model: offer.wire_model.clone(),
-        address,
-        base_path: provider.base_path.trim_end_matches('/').to_string(),
-        shape,
-        prefixes: EmbedPrefixes {
-            question: offer.question_prefix.clone(),
-            document: offer.document_prefix.clone(),
+    let raw_host = provider
+        .host
+        .as_deref()
+        .ok_or_else(|| format!("its provider {name} has no host"))?;
+    let parsed = parse_host(raw_host).map_err(|why| format!("its provider {name} {why}"))?;
+    let base_path = provider.base_path.trim_end_matches('/').to_string();
+
+    if parsed.is_loopback {
+        if provider.login.is_some() {
+            return Err(format!(
+                "its provider {name} takes a login, and a program of this machine is handed none"
+            ));
+        }
+        let address = match (parsed.ip, parsed.explicit_port) {
+            (Some(IpAddr::V4(ip)), Some(port)) if ip == Ipv4Addr::LOCALHOST && port != 0 => {
+                SocketAddrV4::new(ip, port)
+            }
+            _ => return Err(format!("its provider {name} is not at 127.0.0.1:<port>")),
+        };
+        let program = programs
+            .get(name)
+            .ok_or_else(|| format!("this host was given no program for its provider {name}"))?;
+        if offer.wire_model.starts_with('-') {
+            return Err(
+                "a program could read its provider's name for the model as an option".into(),
+            );
+        }
+        let filled = |word: &String| {
+            word.replace("{host}", &address.ip().to_string())
+                .replace("{port}", &address.port().to_string())
+                .replace("{model}", &offer.wire_model)
+        };
+        return Ok((
+            Route {
+                model: offer.model.clone(),
+                wire_model: offer.wire_model.clone(),
+                base_path,
+                shape,
+                prefixes: EmbedPrefixes {
+                    question: offer.question_prefix.clone(),
+                    document: offer.document_prefix.clone(),
+                },
+                question_fields: offer.question_fields.clone(),
+                document_fields: offer.document_fields.clone(),
+                target: RouteTarget::Local {
+                    address,
+                    program: program.iter().map(filled).collect(),
+                },
+            },
+            None,
+        ));
+    }
+
+    // Remote named HTTPS embedding server (no local program required).
+    if !matches!(
+        provider.locality,
+        Locality::OwnServer | Locality::ThirdParty
+    ) {
+        return Err(format!(
+            "its provider {name} must have OwnServer or ThirdParty locality for a remote embedder"
+        ));
+    }
+    if local_only {
+        return Err(format!(
+            "the role {ROLE} is kept on this machine by model.roles.local_only"
+        ));
+    }
+    let port = parsed.explicit_port.unwrap_or(443);
+    ServerName::try_from(parsed.server_name.clone()).map_err(|_| {
+        format!(
+            "its provider {name} host {:?} cannot be verified against a TLS certificate",
+            parsed.server_name
+        )
+    })?;
+    let configured = host_network
+        .leads_to
+        .get(raw_host)
+        .or_else(|| host_network.leads_to.get(&parsed.raw_lower))
+        .or_else(|| host_network.leads_to.get(&parsed.server_name));
+    let address = match configured {
+        Some(reached) if !reached.over_tls => {
+            return Err(format!(
+                "its provider {name} is configured without TLS (over_tls: false); plaintext HTTP off loopback is refused"
+            ));
+        }
+        Some(reached) => reached.address,
+        None => match parsed.ip {
+            Some(ip) => Address::Fixed(SocketAddr::new(ip, port)),
+            None => Address::ResolvedAtPort(port),
         },
-        question_fields: offer.question_fields.clone(),
-        document_fields: offer.document_fields.clone(),
-        program: program.iter().map(filled).collect(),
-    })
+    };
+    let target_id = target_id_for(provider, &codec_name, &parsed.server_name, port, &base_path);
+    let (remote_login, placed_login) = match provider.login {
+        None => (None, None),
+        Some(handle) => {
+            let embed_path = format!("{base_path}{OPENAI_PATH}");
+            let purposes = [Wire::Embed.serve(), WORK_VECTOR];
+            let hosts: Vec<&str> = if parsed.raw_lower != parsed.server_name {
+                vec![parsed.raw_lower.as_str(), parsed.server_name.as_str()]
+            } else {
+                vec![parsed.server_name.as_str()]
+            };
+            let (placed, custody_version) = gate
+                .place_embedder_login(handle.login, handle.account, &hosts, &embed_path, &purposes)
+                .map_err(|refusal| {
+                    format!("its login is refused ({}): {}", refusal.word, refusal.why)
+                })?;
+            (
+                Some(RemoteLogin {
+                    login: handle.login,
+                    account: handle.account,
+                    custody_version,
+                }),
+                Some(placed),
+            )
+        }
+    };
+    Ok((
+        Route {
+            model: offer.model.clone(),
+            wire_model: offer.wire_model.clone(),
+            base_path,
+            shape,
+            prefixes: EmbedPrefixes {
+                question: offer.question_prefix.clone(),
+                document: offer.document_prefix.clone(),
+            },
+            question_fields: offer.question_fields.clone(),
+            document_fields: offer.document_fields.clone(),
+            target: RouteTarget::Remote(RemoteTarget {
+                provider: provider.name.clone(),
+                codec: codec_name,
+                server_name: parsed.server_name,
+                raw_host: parsed.raw_lower,
+                port,
+                address,
+                target_id,
+                login: remote_login,
+            }),
+        },
+        placed_login,
+    ))
 }
 
-/// The one embedder object a host that was given programs installs at its open. What serves behind it follows the
-/// role ([`HomeEmbedder::follow`]); with nothing named, it answers nothing.
+fn record_diagnostic(diagnostics: &Mutex<VecDeque<String>>, line: String) {
+    eprintln!("{line}");
+    let mut log = diagnostics.lock().unwrap_or_else(PoisonError::into_inner);
+    if log.len() >= MAX_DIAGNOSTICS {
+        log.pop_front();
+    }
+    log.push_back(line);
+}
+
+/// The one embedder object a host installs at its open when no explicit `Ports::embedder` is given.
+/// What serves behind it follows the role ([`HomeEmbedder::follow`]) for both supervised local
+/// loopback programs and remote named HTTPS servers; with nothing named, it answers nothing.
 pub struct HomeEmbedder {
     programs: Programs,
+    network: Network,
     follows: Mutex<Follows>,
+    diagnostics: Arc<Mutex<VecDeque<String>>>,
 }
 
 /// The role as it was last read, the commit it was read at, and the server of what it named.
@@ -326,7 +691,7 @@ struct Follows {
 }
 
 impl HomeEmbedder {
-    pub(crate) fn of(programs: Programs) -> HomeEmbedder {
+    pub(crate) fn of(programs: Programs, network: Network) -> HomeEmbedder {
         let follows = Follows {
             read_at: None,
             named: Ok(None),
@@ -334,8 +699,19 @@ impl HomeEmbedder {
         };
         HomeEmbedder {
             programs,
+            network,
             follows: Mutex::new(follows),
+            diagnostics: Arc::new(Mutex::new(VecDeque::new())),
         }
+    }
+
+    pub(crate) fn diagnostics(&self) -> Vec<String> {
+        self.diagnostics
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .cloned()
+            .collect()
     }
 
     fn follows(&self) -> MutexGuard<'_, Follows> {
@@ -359,22 +735,40 @@ impl HomeEmbedder {
         let Some(vault) = identity(&view).map(|identity| identity.vault.0) else {
             return;
         };
-        let named = named(gate, &view, &self.programs);
-        if self.follows().named == named {
+        let resolved = named(gate, &view, &self.programs, &self.network);
+        let (named_route, placed_login) = match resolved {
+            Ok(Some((route, placed))) => (Ok(Some(route)), placed),
+            Ok(None) => (Ok(None), None),
+            Err(why) => (Err(gate.mask_known_values(&why)), None),
+        };
+        if self.follows().named == named_route {
+            drop(placed_login);
             return;
         }
         gate.unbind_index_embedder();
-        let server = match &named {
-            Ok(Some(route)) => Some(Server::start(route.clone())),
-            Ok(None) => None,
+        let server = match &named_route {
+            Ok(Some(route)) => Some(Server::start(
+                route.clone(),
+                &self.network,
+                placed_login,
+                self.diagnostics.clone(),
+            )),
+            Ok(None) => {
+                drop(placed_login);
+                None
+            }
             Err(why) => {
-                eprintln!("host.embedder: the role {ROLE} is not served here: {why}");
+                drop(placed_login);
+                record_diagnostic(
+                    &self.diagnostics,
+                    format!("host.embedder: the role {ROLE} is not served here: {why}"),
+                );
                 None
             }
         };
         let before = {
             let mut follows = self.follows();
-            follows.named = named;
+            follows.named = named_route;
             std::mem::replace(&mut follows.server, server.clone())
         };
         if let Some(before) = before {
@@ -412,20 +806,29 @@ impl Embedder for HomeEmbedder {
     }
 }
 
-/// The server of one route: its process, the texts it was handed and the vectors that came in.
+/// The server of one route: its local process or remote HTTPS session, the texts it was handed and the vectors that came in.
 struct Server {
     route: Route,
     space: Id,
     http: HttpPort,
+    diagnostics: Arc<Mutex<VecDeque<String>>>,
     state: Mutex<State>,
     /// Told when a text comes to wait, when a question waited for nothing, and at the end.
     news: Condvar,
+}
+
+/// Live session state for a remote HTTPS embedder: holds its attested session generation and, when
+/// configured, the broker-placed credential (which wipes itself on drop).
+struct RemoteSession {
+    session: Id,
+    login: Option<PlacedRequest>,
 }
 
 #[derive(Default)]
 struct State {
     ended: bool,
     process: Option<Process>,
+    remote: Option<RemoteSession>,
     /// The texts that wait for the server, the first first; the ones it is asked for now are still among them.
     waiting: VecDeque<(Id, String)>,
     /// The vectors that came in, each with when, until the tick takes them.
@@ -479,24 +882,74 @@ enum Next {
 }
 
 impl Server {
-    fn start(route: Route) -> Arc<Server> {
-        let reached = Reached {
-            address: Address::Fixed(route.address.into()),
-            look_up: None,
-            over_tls: false,
-            leaves_in_the_clear_beyond_this_machine: false,
+    fn start(
+        route: Route,
+        host_network: &Network,
+        placed_login: Option<PlacedRequest>,
+        diagnostics: Arc<Mutex<VecDeque<String>>>,
+    ) -> Arc<Server> {
+        let (network, remote_state) = match &route.target {
+            RouteTarget::Local { address, .. } => {
+                drop(placed_login);
+                let reached = Reached {
+                    address: Address::Fixed((*address).into()),
+                    look_up: None,
+                    over_tls: false,
+                    leaves_in_the_clear_beyond_this_machine: false,
+                };
+                let network = Network {
+                    leads_to: BTreeMap::from([(address.to_string(), reached)]),
+                    deadline: FILL,
+                    largest_answer: LARGEST_ANSWER,
+                    more_trusted_roots: Vec::new(),
+                    resolver: Resolver::Fixed(BTreeMap::new()),
+                };
+                (network, None)
+            }
+            RouteTarget::Remote(remote) => {
+                let reached = Reached {
+                    address: remote.address,
+                    look_up: None,
+                    over_tls: true,
+                    leaves_in_the_clear_beyond_this_machine: false,
+                };
+                let deadline = if host_network.deadline.is_zero() {
+                    FILL
+                } else {
+                    host_network.deadline
+                };
+                let largest_answer = if host_network.largest_answer == 0 {
+                    LARGEST_ANSWER
+                } else {
+                    host_network.largest_answer
+                };
+                let network = Network {
+                    leads_to: BTreeMap::from([(remote.server_name.clone(), reached)]),
+                    deadline,
+                    largest_answer,
+                    more_trusted_roots: host_network.more_trusted_roots.clone(),
+                    resolver: host_network.resolver.clone(),
+                };
+                let count = STARTED.fetch_add(1, Ordering::Relaxed).to_le_bytes();
+                let session = Id::of(SESSION, &[&std::process::id().to_le_bytes(), &count]);
+                (
+                    network,
+                    Some(RemoteSession {
+                        session,
+                        login: placed_login,
+                    }),
+                )
+            }
         };
-        let network = Network {
-            leads_to: BTreeMap::from([(route.address.to_string(), reached)]),
-            deadline: FILL,
-            largest_answer: LARGEST_ANSWER,
-            more_trusted_roots: Vec::new(),
-            resolver: Resolver::Fixed(BTreeMap::new()),
+        let state = State {
+            remote: remote_state,
+            ..State::default()
         };
         let server = Arc::new(Server {
             space: route.space(),
             http: HttpPort::new(network),
-            state: Mutex::default(),
+            diagnostics,
+            state: Mutex::new(state),
             news: Condvar::new(),
             route,
         });
@@ -505,8 +958,10 @@ impl Server {
         server
     }
 
-    /// The link the Gate proves before it hands a text over: a supervised channel to this very process.
+    /// The link the Gate proves before it hands a text over: a supervised channel for a local
+    /// loopback process or an external channel bound to `target_id` for a remote HTTPS server.
     fn link(self: &Arc<Self>, vault: Id) -> Link {
+        let expected = self.route.channel_kind();
         let body = pack_model_wire::body(Wire::Embed);
         let transport = Transport::Runtime(self.clone());
         let path = ModelPath {
@@ -522,13 +977,13 @@ impl Server {
             Some(Session {
                 vault,
                 generation: server.session()?,
-                kind: ChannelKind::Supervised,
+                kind: expected,
                 transport: transport.clone(),
             })
         };
         Link {
             path,
-            expected: ChannelKind::Supervised,
+            expected,
             attest: Some(Arc::new(attest)),
         }
     }
@@ -537,26 +992,63 @@ impl Server {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// One line to whoever runs the host, once until another takes its place. It names no word of a row.
+    /// One line to whoever runs the host, once until another takes its place. It names no word of a
+    /// row and strips any kept login value before emitting.
     fn say(&self, line: String) {
         let mut state = self.state();
         if state.said != line && !state.ended {
-            eprintln!(
-                "host.embedder: {} at {}: {line}",
-                self.route.model, self.route.address
-            );
+            let safe = match state.remote.as_ref().and_then(|r| r.login.as_ref()) {
+                Some(placed) => {
+                    let stripped = placed.strip_answer(line.as_bytes());
+                    String::from_utf8_lossy(&stripped).into_owned()
+                }
+                None => line.clone(),
+            };
             state.said = line;
+            drop(state);
+            record_diagnostic(
+                &self.diagnostics,
+                format!(
+                    "host.embedder: {} at {}: {safe}",
+                    self.route.model,
+                    self.route.display_endpoint()
+                ),
+            );
         }
     }
 
-    /// The session of the process, while that very process lives and is proved to answer.
+    /// The session of the local process (while it lives and answers) or of the live remote route.
     fn session(&self) -> Option<Id> {
         let mut state = self.state();
-        let process = state.process.as_mut().filter(|process| process.answers)?;
-        matches!(process.child.try_wait(), Ok(None)).then_some(process.session)
+        if state.ended {
+            return None;
+        }
+        match &self.route.target {
+            RouteTarget::Local { .. } => {
+                let process = state.process.as_mut().filter(|process| process.answers)?;
+                matches!(process.child.try_wait(), Ok(None)).then_some(process.session)
+            }
+            RouteTarget::Remote(_) => state.remote.as_ref().map(|remote| remote.session),
+        }
     }
 
-    /// The end of it: the process is ended, and nothing is asked any more.
+    /// Returns the placed auth header for this request: `None` if the server ended or a required
+    /// login is missing (refuse to send); `Some(None)` if no login is configured; `Some(Some(..))`
+    /// with the placed header bytes otherwise.
+    fn login_header(&self) -> Option<Option<(String, Vec<u8>)>> {
+        let state = self.state();
+        if state.ended {
+            return None;
+        }
+        if !self.route.requires_login() {
+            return Some(None);
+        }
+        let placed = state.remote.as_ref()?.login.as_ref()?;
+        let (name, value) = placed.secret_header();
+        Some(Some((name.to_string(), value.to_vec())))
+    }
+
+    /// The end of it: the process is ended, any placed login is dropped and wiped, and nothing is asked any more.
     fn end(&self) {
         let mut state = self.state();
         state.ended = true;
@@ -564,6 +1056,7 @@ impl Server {
         if let Some(process) = state.process.take() {
             process.end();
         }
+        state.remote.take();
         self.news.notify_all();
     }
 
@@ -687,7 +1180,10 @@ impl Server {
             }
         };
         drop(state);
-        let sockets = listening_at(self.route.address);
+        let RouteTarget::Local { address, .. } = &self.route.target else {
+            return Next::Now;
+        };
+        let sockets = listening_at(*address);
         if sockets.is_empty() || !held_by(group, &sockets) {
             return Next::Soon;
         }
@@ -710,9 +1206,12 @@ impl Server {
     /// Starts the program at an address nobody listens at, in a process group of its own, with a watcher as every
     /// program of this host has one ([`WATCH`]). It is handed nothing of the host's own: no variable that names it.
     fn launch(&self) -> Result<(), String> {
-        let free = TcpListener::bind(self.route.address);
+        let RouteTarget::Local { address, program } = &self.route.target else {
+            return Err("remote route launches no local program".into());
+        };
+        let free = TcpListener::bind(*address);
         drop(free.map_err(|e| format!("another program is at the address ({})", e.kind()))?);
-        let mut words = self.route.program.iter();
+        let mut words = program.iter();
         let mut command = Command::new(words.next().ok_or("it has no name")?);
         command.args(words).process_group(0);
         command
@@ -886,21 +1385,36 @@ impl Server {
             .documents_as(&asked, &self.route.wire_model, role, &self.route.prefixes)
             .ok()?
             .pop()?;
-        let request = WireRequest {
-            act: Id::of(REQUEST, &[&document.request.body]),
+        let header = self.login_header()?;
+        let act = Id::of(REQUEST, &[&document.request.body]);
+        let mut request = WireRequest {
+            act,
             number: 0,
-            destination: self.route.address.to_string(),
+            destination: self.route.destination(),
             method: document.request.method,
             path: format!("{}{}", self.route.base_path, document.request.path),
             query: document.request.query,
             headers: document.request.headers,
-            header: None,
+            header,
             payload: document.request.body,
             is_look_up: false,
             within_ms: Some(u64::try_from(within.as_millis()).unwrap_or(u64::MAX)),
         };
-        let answer = self.sent(request.act, &postcard::to_allocvec(&request).ok()?)?;
-        let answer = FarAnswer::read(&answer).filter(|answer| answer.status == 200)?;
+        let encoded = postcard::to_allocvec(&request).ok().map(Zeroizing::new);
+        if let Some((_, ref mut value)) = request.header {
+            value.zeroize();
+        }
+        request.payload.zeroize();
+        let encoded = encoded?;
+        let answer = self.sent(act, &encoded)?;
+        drop(encoded);
+        let answer = FarAnswer::read(&answer)?;
+        if answer.status != 200 {
+            if self.route.is_remote() {
+                self.say(format!("remote server answered HTTP {}", answer.status));
+            }
+            return None;
+        }
         let body = serde_json::from_slice(&answer.body).ok()?;
         let vectors = shape.vectors(&body, document.count)?;
         vectors
@@ -910,21 +1424,39 @@ impl Server {
             .then_some(vectors)
     }
 
-    /// One request to the process, and its whole answer. It leaves only while the sockets that listen at the address
-    /// are the ones the process was proved by; else the process is proved again before anything is asked.
+    /// One request to the server, and its whole answer. For a local process it leaves only while
+    /// the sockets listening at the loopback address are the ones the process was proved by; for a
+    /// remote HTTPS server it leaves over TLS while the server has not ended.
     fn sent(&self, act: Id, request: &[u8]) -> Option<Vec<u8>> {
-        let listening = listening_at(self.route.address);
-        {
-            let mut state = self.state();
-            let process = state.process.as_mut()?;
-            if listening.is_empty() || process.sockets != listening {
-                process.answers = false;
-                return None;
+        match &self.route.target {
+            RouteTarget::Local { address, .. } => {
+                let listening = listening_at(*address);
+                {
+                    let mut state = self.state();
+                    let process = state.process.as_mut()?;
+                    if listening.is_empty() || process.sockets != listening {
+                        process.answers = false;
+                        return None;
+                    }
+                }
+                match self.http.send(act, request) {
+                    SendOutcome::Sent { answer } => Some(answer),
+                    SendOutcome::Failed { .. } | SendOutcome::Unknown => None,
+                }
             }
-        }
-        match self.http.send(act, request) {
-            SendOutcome::Sent { answer } => Some(answer),
-            SendOutcome::Failed { .. } | SendOutcome::Unknown => None,
+            RouteTarget::Remote(_) => {
+                if self.state().ended {
+                    return None;
+                }
+                match self.http.send(act, request) {
+                    SendOutcome::Sent { answer } => Some(answer),
+                    SendOutcome::Failed { why } => {
+                        self.say(format!("request did not leave: {why}"));
+                        None
+                    }
+                    SendOutcome::Unknown => None,
+                }
+            }
         }
     }
 }
@@ -1018,7 +1550,6 @@ mod tests {
         Route {
             model: "fam/m".into(),
             wire_model: "m".into(),
-            address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1),
             base_path: String::new(),
             shape: EmbedShape::OpenAi,
             prefixes: EmbedPrefixes {
@@ -1027,7 +1558,10 @@ mod tests {
             },
             question_fields,
             document_fields,
-            program: Vec::new(),
+            target: RouteTarget::Local {
+                address: SocketAddrV4::new(Ipv4Addr::LOCALHOST, 1),
+                program: Vec::new(),
+            },
         }
     }
 
@@ -1110,5 +1644,156 @@ mod tests {
             };
             prop_assert_eq!(space_of(&one) == space_of(&other), one == other);
         }
+    }
+
+    #[test]
+    fn parse_host_distinguishes_loopback_remote_and_refuses_plaintext_scheme() {
+        let local = parse_host("127.0.0.1:8080").expect("loopback");
+        assert!(local.is_loopback);
+        assert_eq!(local.server_name, "127.0.0.1");
+        assert_eq!(local.explicit_port, Some(8080));
+
+        let localhost = parse_host("localhost:8080").expect("localhost");
+        assert!(localhost.is_loopback);
+
+        let v6_local = parse_host("[::1]:8080").expect("v6 loopback");
+        assert!(v6_local.is_loopback);
+
+        let remote_dns = parse_host("Embed.Example.Test").expect("remote dns");
+        assert!(!remote_dns.is_loopback);
+        assert_eq!(remote_dns.server_name, "embed.example.test");
+        assert_eq!(remote_dns.explicit_port, None);
+
+        let remote_dns_port = parse_host("embed.example.test:8443").expect("remote dns:port");
+        assert!(!remote_dns_port.is_loopback);
+        assert_eq!(remote_dns_port.server_name, "embed.example.test");
+        assert_eq!(remote_dns_port.explicit_port, Some(8443));
+
+        let remote_ip = parse_host("10.0.0.5:8443").expect("remote ip:port");
+        assert!(!remote_ip.is_loopback);
+        assert_eq!(remote_ip.server_name, "10.0.0.5");
+        assert_eq!(remote_ip.explicit_port, Some(8443));
+
+        let remote_v6 = parse_host("[2001:db8::1]:8443").expect("remote v6:port");
+        assert!(!remote_v6.is_loopback);
+        assert_eq!(remote_v6.server_name, "2001:db8::1");
+        assert_eq!(remote_v6.explicit_port, Some(8443));
+
+        for bad in [
+            "",
+            "http://embed.example.test:8080",
+            "https://embed.example.test",
+            "user@embed.example.test",
+            "embed.example.test/v1",
+            "embed.example.test:0",
+            "0.0.0.0:8443",
+            "[::]:8443",
+            "2001:db8::1",
+        ] {
+            assert!(parse_host(bad).is_err(), "must reject {bad:?}");
+        }
+    }
+
+    #[test]
+    fn route_of_refuses_plaintext_leads_to_and_computes_canonical_remote_target() {
+        use core_gate::open::{OpenArgs, Start, StoreAt};
+        use core_gate::types::Times;
+        use core_rows::scope::Moment;
+        use core_secret::Keystore;
+        use pack_model_routing::forms::{CacheWindows, PaidBy};
+
+        let gate = OpenArgs::new(
+            StoreAt::InMemory,
+            Keystore::in_memory(),
+            Times {
+                recording: Moment(1),
+                authority: Moment(1),
+            },
+        )
+        .start(Start::OwnersKey)
+        .first_person("Owner")
+        .open()
+        .expect("open gate");
+
+        let provider = Provider {
+            name: "remote".into(),
+            filler: Wire::Embed.pack(),
+            locality: Locality::OwnServer,
+            host: Some("embed.example.test:8443".into()),
+            base_path: "/v1/".into(),
+            login: None,
+            codecs: BTreeMap::from([(CallKind::Embed, "openai.embed".into())]),
+            requests_a_minute: 0,
+            cache: CacheWindows::default(),
+            prepaid: false,
+            sends_output_cap: true,
+            max_output_tokens: 0,
+        };
+        let offer = OfferRow {
+            name: "remote-one".into(),
+            model: "fam/m".into(),
+            provider: "remote".into(),
+            wire_model: "m".into(),
+            kinds: vec![CallKind::Embed],
+            paid: PaidBy::Free,
+            outside_agent: false,
+            question_prefix: String::new(),
+            document_prefix: String::new(),
+            question_fields: BTreeMap::new(),
+            document_fields: BTreeMap::new(),
+        };
+
+        // Plaintext leads_to off loopback is refused even with leaves_in_the_clear_beyond_this_machine.
+        let mut plaintext_net = Network::reaching_nothing();
+        plaintext_net.leads_to.insert(
+            "embed.example.test".into(),
+            Reached {
+                address: Address::Fixed("127.0.0.1:9999".parse().unwrap()),
+                look_up: None,
+                over_tls: false,
+                leaves_in_the_clear_beyond_this_machine: true,
+            },
+        );
+        let err = route_of(
+            &gate,
+            &offer,
+            Some(&provider),
+            &Programs::new(),
+            &plaintext_net,
+            false,
+        )
+        .err()
+        .expect("plaintext off loopback must fail");
+        assert!(err.contains("TLS"), "{err}");
+
+        // local_only stops remote embedder.
+        assert!(
+            route_of(
+                &gate,
+                &offer,
+                Some(&provider),
+                &Programs::new(),
+                &Network::reaching_nothing(),
+                true,
+            )
+            .is_err()
+        );
+
+        // Valid remote HTTPS route resolves with zero local programs and matches remote_target().
+        let (resolved, placed) = route_of(
+            &gate,
+            &offer,
+            Some(&provider),
+            &Programs::new(),
+            &Network::reaching_nothing(),
+            false,
+        )
+        .expect("valid remote HTTPS route");
+        assert!(placed.is_none());
+        let expected_target = remote_target(&provider, "openai.embed").expect("remote_target");
+        assert_eq!(
+            resolved.channel_kind(),
+            ChannelKind::External(expected_target)
+        );
     }
 }

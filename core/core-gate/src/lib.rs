@@ -51,7 +51,7 @@ pub mod tables; // G2: the core's own declaration; the tables of declarations
 // The read side is the crate `core-gate-read` (judge, view, fold, folded, the table of verbs, the types, the words). Its modules
 // keep the paths they had in this crate, so `crate::judge::...` here and `core_gate::judge::...` in a host read as before the cut.
 // CHOICE[bgc-1]: paths kept by re-export, not rewritten in every file, so that the cut is the moved files and the lines it forced.
-pub use core_gate_read::{fold, folded, judge, memory_door, opening, view, words};
+pub use core_gate_read::{fold, folded, judge, memory_door, model_routes, opening, view, words};
 
 /// The types that cross the seams between the Gate's modules (`core_gate_read::types`), and what only a host and the entries
 /// share ([`crate::host`]).
@@ -719,6 +719,11 @@ impl Gate {
         self.store.snapshot()
     }
 
+    /// Masks any secret value known to this machine's keystore in `text`.
+    pub fn mask_known_values(&self, text: &str) -> String {
+        self.keystore.mask_known_values(text)
+    }
+
     /// Feed items (each carrying key, kind, deleted flag, and place) committed strictly after
     /// `after` that the Store's feed still keeps, in commit order.
     pub fn feed_items_since(&self, after: u64) -> Vec<core_store::FeedItem> {
@@ -1016,8 +1021,9 @@ pub(crate) struct BoundIndexEmbedder {
     pub(crate) registry: Arc<host::model_channel::Registry>,
     pub(crate) path: host::model_channel::ModelPath,
     pub(crate) generation: u64,
-    /// The link names a home channel: no other is asked for its space.
-    pub(crate) at_home: bool,
+    /// The proved destination of the bound link: `Destination::Home` for home channels,
+    /// `Destination::External(target)` for external endpoints.
+    pub(crate) destination: core_gate_read::model_routes::Destination,
 }
 
 /// Exact state under which a `WORK_VECTOR` marker received `VectorFill::NoAnswer`.

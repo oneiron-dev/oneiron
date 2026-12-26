@@ -810,3 +810,857 @@ fn an_offer_that_states_a_field_the_request_holds_itself_is_not_served() {
     lab.state(&json!({}));
     assert_eq!(lab.filled(), filled);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Remote named HTTPS embedders + `scope.model_routes` enforcement (no local program required)
+// ---------------------------------------------------------------------------------------------
+
+mod remote_https {
+    use super::*;
+    use base64::Engine as _;
+    pub(super) use core_gate::core_body::part_b::secret::{
+        PutArgs, PutDone, SecretArgs, TAKE_BACK,
+    };
+    use core_gate::model_routes::KEY_MODEL_ROUTES;
+    pub(super) use core_gate::model_routes::{self, Endpoint};
+    pub(super) use core_memory::index::WORK_VECTOR;
+    pub(super) use core_secret::SecretId;
+    pub(super) use core_secret::broker::{Binding, Destination, Placement};
+    pub(super) use core_vault::log::log_place;
+    pub(super) use host_node::outside::home_embedder::remote_target;
+    pub(super) use host_node::outside::{Address, Reached, Resolver};
+    pub(super) use pack_model_routing::forms::LoginHandle;
+    pub(super) use pack_model_wire::Wire;
+    pub(super) use proofs_host::{Answer, Authority, Route, Seen, Service};
+    pub(super) use std::net::{IpAddr, Ipv4Addr};
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    pub(super) const REMOTE_HOST: &str = "embed.example.test";
+    pub(super) const REMOTE_TOKEN: &str = "remote-embed-bearer-token-0001";
+
+    static NEXT_ORIGIN: AtomicU64 = AtomicU64::new(1);
+
+    fn semantic_vector(text: &str) -> Vec<f32> {
+        const MEANINGS: [&[&str]; 3] = [
+            &["schooner", "harbour", "vessel", "sailing"],
+            &["loaf", "oven", "bread", "baking"],
+            &["orchard", "pruned", "fruit", "trees"],
+        ];
+        let mut axes = vec![0.0_f32; 4];
+        for (n, meaning) in MEANINGS.iter().enumerate() {
+            axes[n] = text
+                .split_whitespace()
+                .filter(|word| meaning.contains(word))
+                .count() as f32;
+        }
+        if axes.iter().all(|v| *v == 0.0) {
+            axes[3] = 1.0;
+        }
+        axes
+    }
+
+    pub(super) fn embed_route(expected_bearer: Option<&'static str>) -> Route {
+        Route::new("POST", "/v1/embeddings", move |seen: &Seen| {
+            if let Some(token) = expected_bearer {
+                let want = format!("Bearer {token}");
+                if seen.header("authorization") != Some(want.as_str()) {
+                    return Answer::new(401, b"unauthorized");
+                }
+            }
+            let Ok(asked) = serde_json::from_slice::<serde_json::Value>(&seen.body) else {
+                return Answer::new(400, b"bad json");
+            };
+            let Some(texts) = asked.get("input").and_then(|v| v.as_array()) else {
+                return Answer::new(400, b"missing input");
+            };
+            let data: Vec<serde_json::Value> = texts
+                .iter()
+                .enumerate()
+                .map(|(n, item)| {
+                    let text = item.as_str().unwrap_or_default();
+                    json!({ "index": n, "embedding": semantic_vector(text) })
+                })
+                .collect();
+            let body = serde_json::to_vec(&json!({ "data": data })).expect("encode response");
+            Answer::new(200, body)
+        })
+    }
+
+    pub(super) fn remote_build() -> Build {
+        // Zero local `--embedder` programs supplied!
+        Build::default()
+            .with_pack(
+                pack_model_routing::declaration(),
+                pack_model_routing::body(),
+            )
+            .with_pack(
+                pack_recall_ranking::declaration(),
+                pack_recall_ranking::body(),
+            )
+    }
+
+    pub(super) fn open_vault(build: Build) -> Vault {
+        let mut vault = Vault::open(build);
+        vault.install(&pack_model_routing::declaration());
+        vault.install(&pack_recall_ranking::declaration());
+        vault
+    }
+
+    pub(super) fn put_remote_offer(
+        vault: &mut Vault,
+        place: Place,
+        provider_name: &str,
+        offer_name: &str,
+        locality: Locality,
+        host: &str,
+        codec: &str,
+        login: Option<LoginHandle>,
+    ) -> Provider {
+        let provider = Provider {
+            name: provider_name.into(),
+            filler: Wire::Embed.pack(),
+            locality,
+            host: Some(host.into()),
+            base_path: "/v1".into(),
+            login,
+            codecs: BTreeMap::from([(CallKind::Embed, codec.into())]),
+            requests_a_minute: 0,
+            cache: CacheWindows::default(),
+            prepaid: false,
+            sends_output_cap: true,
+            max_output_tokens: 0,
+        };
+        let _: RowsChanged = vault.owner(verbs::PROVIDER_PUT, &provider, place);
+        let model = Model {
+            id: format!("remote/{offer_name}"),
+            kinds: vec![CallKind::Embed],
+            takes_images: false,
+            takes_audio: false,
+            context_tokens: 2_048,
+            max_output_tokens: 0,
+            prices: Prices::default(),
+            descriptions: ["remote embedding model", "", "", ""].map(String::from),
+            scores: Vec::new(),
+            retires_at: None,
+            abilities: Vec::new(),
+        };
+        let offer = Offer {
+            name: offer_name.into(),
+            model: model.id.clone(),
+            provider: provider_name.into(),
+            wire_model: offer_name.into(),
+            kinds: vec![CallKind::Embed],
+            paid: PaidBy::Free,
+        };
+        let _: RowsChanged = vault.owner(verbs::MODEL_PUT, &model, place);
+        let _: RowsChanged = vault.owner(verbs::OFFER_PUT, &offer, place);
+        provider
+    }
+
+    pub(super) fn select_embedder_role(vault: &mut Vault, offer: &str) {
+        let offers = Value::List(vec![Value::Text(offer.into())]);
+        let roles = Value::Map(BTreeMap::from([(ROLE.to_string(), offers)]));
+        vault.put_setting(keys::ROLES, roles);
+        vault.tick_after(10);
+    }
+
+    pub(super) fn set_embedder_routes(
+        vault: &mut Vault,
+        target: Id,
+        bounds: &[(Place, Option<u8>)],
+    ) {
+        let empty = Value::Map(BTreeMap::new());
+        let (authored, _) = model_routes::preview(&empty, &WORK_VECTOR, target, bounds, &[])
+            .expect("preview WORK_VECTOR model_routes");
+        vault.put_setting(KEY_MODEL_ROUTES, authored);
+        vault.tick_after(10);
+    }
+
+    pub(super) fn write_record_in(vault: &mut Vault, place: Place, text: &str, band: u8) -> RowKey {
+        let origin = NEXT_ORIGIN
+            .fetch_add(1, Ordering::Relaxed)
+            .to_le_bytes()
+            .to_vec();
+        let new = PutRecordInput {
+            kind: KIND_RECORD,
+            text: text.into(),
+            fields: BTreeMap::new(),
+            source: Source::UserStated,
+            level: band,
+            written_from: Vec::new(),
+            origin,
+            occurred: None,
+        };
+        let bytes = done(
+            vault.owner_frame(PUT_RECORD, at(place, &new), place),
+            &PUT_RECORD,
+        )
+        .0;
+        decode(&bytes)
+    }
+
+    pub(super) fn search_in(vault: &mut Vault, place: Place, query: &SearchQuery) -> Vec<RowKey> {
+        let bytes = done(vault.owner_frame(SEARCH, plain(query), place), &SEARCH).0;
+        let hits: Vec<SearchHit> = decode(&bytes);
+        hits.into_iter().map(|hit| hit.key).collect()
+    }
+
+    pub(super) fn ask_in(vault: &mut Vault, place: Place, args: &AskArgs) -> Reply {
+        let bytes = done(vault.owner_frame(ASK, at(place, args), place), &ASK).0;
+        decode(&bytes)
+    }
+
+    pub(super) fn counts_in(vault: &mut Vault, place: Place) -> Option<VectorCounts> {
+        let bytes = done(
+            vault.owner_frame(VECTOR_STATUS, plain(&()), place),
+            &VECTOR_STATUS,
+        )
+        .0;
+        decode(&bytes)
+    }
+
+    pub(super) fn seen_bodies_text(service: &Service) -> String {
+        service
+            .seen()
+            .into_iter()
+            .map(|seen| String::from_utf8_lossy(&seen.body).into_owned())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    pub(super) fn assert_no_secret(label: &str, bytes: &[u8], secret: &str) {
+        let text = String::from_utf8_lossy(bytes);
+        let b64 = base64::engine::general_purpose::STANDARD.encode(secret.as_bytes());
+        let b64_nopad = base64::engine::general_purpose::STANDARD_NO_PAD.encode(secret.as_bytes());
+        let hex_lower = core_base::hex::encode(secret.as_bytes());
+        for needle in [secret, b64.as_str(), b64_nopad.as_str(), hex_lower.as_str()] {
+            assert!(
+                !text.contains(needle)
+                    && !text
+                        .to_ascii_lowercase()
+                        .contains(&needle.to_ascii_lowercase()),
+                "{label} leaked secret representation ({needle:?}): {text}"
+            );
+        }
+    }
+}
+
+#[test]
+fn remote_https_embedder_with_kept_login_fills_permitted_rows_without_local_program() {
+    use remote_https::*;
+    let authority = Authority::new();
+    let service = Service::start_over_tls(
+        vec![embed_route(Some(REMOTE_TOKEN))],
+        authority.certificate_for(REMOTE_HOST),
+    );
+    let build = remote_build().reaching_over_tls(REMOTE_HOST, &service, &authority);
+    let mut vault = open_vault(build);
+
+    let permitted = Place::whole_world(id("remote-permitted"));
+    let account = id("remote-embed-account");
+    let login = vault.keep_login(
+        account,
+        REMOTE_HOST,
+        &[Wire::Embed.serve()],
+        REMOTE_TOKEN.as_bytes(),
+    );
+    let handle = LoginHandle { login, account };
+    let provider = put_remote_offer(
+        &mut vault,
+        permitted,
+        "remote",
+        "remote-one",
+        Locality::OwnServer,
+        REMOTE_HOST,
+        "openai.embed",
+        Some(handle),
+    );
+    let expected_target = model_routes::target(
+        &WORK_VECTOR,
+        &Endpoint {
+            provider: "remote",
+            filler: "wire_embed",
+            codec: "openai.embed",
+            scheme: "https",
+            host: REMOTE_HOST,
+            port: 443,
+            base_path: "/v1",
+            account: Some(&account.to_hex()),
+            custody: Some(&login.to_hex()),
+            server: None,
+        },
+    );
+    assert_eq!(
+        remote_target(&provider, "openai.embed").expect("remote_target"),
+        expected_target
+    );
+
+    let boat = write_record_in(&mut vault, permitted, BOAT, level::PRIVATE);
+    set_embedder_routes(&mut vault, expected_target, &[(permitted, None)]);
+    select_embedder_role(&mut vault, "remote-one");
+
+    let filled = wait_for("remote HTTPS embedder fills permitted row", || {
+        vault.tick_after(10);
+        counts_in(&mut vault, permitted).filter(|c| c.owed == 0 && c.standing == 1)
+    });
+    assert_eq!((filled.owed, filled.standing), (0, 1));
+
+    let seen = service.seen();
+    assert!(
+        !seen.is_empty(),
+        "remote HTTPS server received embed request"
+    );
+    assert!(
+        seen.iter().all(|req| {
+            req.path == "/v1/embeddings"
+                && req.header("authorization") == Some(format!("Bearer {REMOTE_TOKEN}").as_str())
+        }),
+        "every outbound TLS request carries the broker-placed Bearer header: {seen:?}"
+    );
+    assert!(seen_bodies_text(&service).contains(BOAT));
+
+    // Semantic search (zero word overlap) and recall.ask both work in permitted place.
+    let found = wait_for("permitted question finds boat by meaning", || {
+        Some(search_in(&mut vault, permitted, &words(WHICH_VESSEL))).filter(|hits| !hits.is_empty())
+    });
+    assert_eq!(found, [boat.clone()]);
+    let reply = wait_for("recall.ask uses remote embedder in permitted place", || {
+        Some(ask_in(&mut vault, permitted, &question(WHICH_VESSEL))).filter(read_by_meaning)
+    });
+    assert_eq!(reply.rows.first().map(|row| &row.key), Some(&boat));
+
+    // Also works with infinity.embed and ThirdParty locality.
+    let provider_inf = put_remote_offer(
+        &mut vault,
+        permitted,
+        "remote-inf",
+        "remote-inf-one",
+        Locality::ThirdParty,
+        REMOTE_HOST,
+        "infinity.embed",
+        Some(handle),
+    );
+    let inf_target = remote_target(&provider_inf, "infinity.embed").expect("inf target");
+    set_embedder_routes(&mut vault, inf_target, &[(permitted, None)]);
+    select_embedder_role(&mut vault, "remote-inf-one");
+    let inf_filled = wait_for("infinity.embed remote server fills permitted row", || {
+        vault.tick_after(10);
+        counts_in(&mut vault, permitted)
+            .filter(|c| c.space != filled.space && c.owed == 0 && c.standing == 1)
+    });
+    assert_eq!((inf_filled.owed, inf_filled.standing), (0, 1));
+}
+
+#[test]
+fn remote_embedder_withholds_rows_not_admitted_by_scope_model_routes_and_sealed_rows() {
+    use remote_https::*;
+    let authority = Authority::new();
+    let service = Service::start_over_tls(
+        vec![embed_route(None)],
+        authority.certificate_for(REMOTE_HOST),
+    );
+    let build = remote_build().reaching_over_tls(REMOTE_HOST, &service, &authority);
+    let mut vault = open_vault(build);
+
+    let permitted = Place::whole_world(id("routes-permitted"));
+    let unlisted = Place::whole_world(id("routes-unlisted"));
+    let provider = put_remote_offer(
+        &mut vault,
+        permitted,
+        "remote",
+        "remote-one",
+        Locality::OwnServer,
+        REMOTE_HOST,
+        "openai.embed",
+        None,
+    );
+    let target = remote_target(&provider, "openai.embed").expect("target");
+    select_embedder_role(&mut vault, "remote-one");
+
+    let allowed_text = "permitted private schooner on calm harbour";
+    let sensitive_text = "sensitive-band-must-wait-until-admitted";
+    let sealed_text = "sealed-row-must-never-leave-this-machine";
+    let unlisted_text = "unlisted-world-must-never-leave-this-machine";
+
+    let _k_allowed = write_record_in(&mut vault, permitted, allowed_text, level::PRIVATE);
+    let k_sensitive = write_record_in(&mut vault, permitted, sensitive_text, level::SENSITIVE);
+    let k_sealed = write_record_in(&mut vault, permitted, sealed_text, level::SEALED);
+    let k_unlisted = write_record_in(&mut vault, unlisted, unlisted_text, level::PRIVATE);
+
+    // Before scope.model_routes admits anything: ZERO requests leave the machine.
+    vault.ticks(5);
+    assert!(
+        service.seen().is_empty(),
+        "zero bytes may leave before scope.model_routes admits the target: {:?}",
+        service.seen()
+    );
+
+    // Wrong target_id in scope.model_routes: still ZERO requests leave.
+    let wrong_target = id("different-remote-target");
+    set_embedder_routes(&mut vault, wrong_target, &[(permitted, None)]);
+    vault.ticks(5);
+    assert!(
+        service.seen().is_empty(),
+        "zero bytes may leave for a mismatched target_id"
+    );
+
+    // Admit ONLY `permitted` at default `PRIVATE` floor for the exact `target`.
+    set_embedder_routes(&mut vault, target, &[(permitted, None)]);
+    let counts = wait_for("permitted private row embeds remotely", || {
+        vault.tick_after(10);
+        counts_in(&mut vault, permitted).filter(|c| c.standing == 1)
+    });
+    assert_eq!(counts.standing, 1);
+    assert_eq!(counts.owed, 3);
+    vault.ticks(5);
+
+    let sent = seen_bodies_text(&service);
+    assert!(
+        sent.contains(allowed_text),
+        "permitted private row was sent"
+    );
+    assert!(
+        !sent.contains(sensitive_text),
+        "SENSITIVE row must be withheld under PRIVATE floor: {sent}"
+    );
+    assert!(
+        !sent.contains(sealed_text),
+        "SEALED row must never leave: {sent}"
+    );
+    assert!(
+        !sent.contains(unlisted_text),
+        "unlisted place row must never leave: {sent}"
+    );
+
+    // Unembedded rows still remain searchable by their words locally (supplying a caller vector
+    // keeps word-only lookup from asking the remote embedder for the query).
+    let local_word_search = |text: &str| SearchQuery {
+        vector: Some(vec![0.0, 0.0, 0.0, 1.0]),
+        ..words(text)
+    };
+    assert_eq!(
+        search_in(&mut vault, permitted, &local_word_search("sensitive")),
+        [k_sensitive]
+    );
+    assert_eq!(
+        search_in(&mut vault, permitted, &local_word_search("sealed")),
+        [k_sealed]
+    );
+    assert_eq!(
+        search_in(&mut vault, unlisted, &local_word_search("unlisted")),
+        [k_unlisted]
+    );
+
+    // Even if scope.model_routes sets floor = SEALED on `permitted`, SEALED rows STILL never leave!
+    set_embedder_routes(&mut vault, target, &[(permitted, Some(level::SEALED))]);
+    let after = wait_for(
+        "sensitive row now embeds while sealed and unlisted stay blocked",
+        || {
+            vault.tick_after(10);
+            counts_in(&mut vault, permitted).filter(|c| c.standing == 2)
+        },
+    );
+    assert_eq!((after.standing, after.owed), (2, 2));
+    vault.ticks(5);
+    let sent_after = seen_bodies_text(&service);
+    assert!(sent_after.contains(sensitive_text));
+    assert!(
+        !sent_after.contains(sealed_text),
+        "SEALED row must never leave even when route floor is SEALED"
+    );
+    assert!(
+        !sent_after.contains(unlisted_text),
+        "unlisted place must never leave"
+    );
+}
+
+#[test]
+fn remote_embedder_blocks_plaintext_http_off_loopback_and_unlisted_question_place() {
+    use remote_https::*;
+    // Part A1: Plaintext `leads_to` (`over_tls: false`) off loopback is refused before binding,
+    // even if `leaves_in_the_clear_beyond_this_machine` is set.
+    let plaintext = Service::start(vec![embed_route(None)]);
+    let mut build = remote_build();
+    build.network.leads_to.insert(
+        REMOTE_HOST.into(),
+        Reached {
+            address: Address::Fixed(plaintext.address()),
+            look_up: None,
+            over_tls: false,
+            leaves_in_the_clear_beyond_this_machine: true,
+        },
+    );
+    let mut vault = open_vault(build);
+    let permitted = Place::whole_world(id("plain-permitted"));
+    let provider = put_remote_offer(
+        &mut vault,
+        permitted,
+        "remote-plain",
+        "plain-one",
+        Locality::OwnServer,
+        REMOTE_HOST,
+        "openai.embed",
+        None,
+    );
+    let target = remote_target(&provider, "openai.embed").expect("target");
+    set_embedder_routes(&mut vault, target, &[(permitted, None)]);
+    write_record_in(&mut vault, permitted, BOAT, level::PRIVATE);
+    select_embedder_role(&mut vault, "plain-one");
+    vault.ticks(5);
+    assert_eq!(
+        counts_in(&mut vault, permitted),
+        None,
+        "plaintext remote embedder off loopback must not bind"
+    );
+    assert!(
+        plaintext.seen().is_empty(),
+        "zero bytes may reach plaintext server off loopback"
+    );
+
+    // Part A2: Resolved DNS off loopback targeting a plaintext HTTP server forces TLS handshake
+    // and fails before any HTTP request bytes leave.
+    let plaintext_resolved = Service::start(vec![embed_route(None)]);
+    let host_with_port = format!("{REMOTE_HOST}:{}", plaintext_resolved.address().port());
+    let mut resolved_build = remote_build();
+    resolved_build.network.resolver = Resolver::Fixed(BTreeMap::from([(
+        REMOTE_HOST.into(),
+        vec![IpAddr::V4(Ipv4Addr::LOCALHOST)],
+    )]));
+    let mut resolved_vault = open_vault(resolved_build);
+    let provider_res = put_remote_offer(
+        &mut resolved_vault,
+        permitted,
+        "remote-res",
+        "res-one",
+        Locality::OwnServer,
+        &host_with_port,
+        "openai.embed",
+        None,
+    );
+    let res_target = remote_target(&provider_res, "openai.embed").expect("res target");
+    set_embedder_routes(&mut resolved_vault, res_target, &[(permitted, None)]);
+    write_record_in(&mut resolved_vault, permitted, BOAT, level::PRIVATE);
+    select_embedder_role(&mut resolved_vault, "res-one");
+    resolved_vault.ticks(5);
+    assert!(
+        plaintext_resolved.seen().is_empty(),
+        "TLS handshake fails before any HTTP bytes reach plaintext server"
+    );
+
+    // Part B: Working remote HTTPS embedder admits `permitted` questions, and blocks `unlisted`
+    // question places before any query bytes leave (words still answer alone).
+    let authority = Authority::new();
+    let tls_service = Service::start_over_tls(
+        vec![embed_route(None)],
+        authority.certificate_for(REMOTE_HOST),
+    );
+    let tls_build = remote_build().reaching_over_tls(REMOTE_HOST, &tls_service, &authority);
+    let mut tls_vault = open_vault(tls_build);
+
+    let unlisted = Place::whole_world(id("plain-unlisted"));
+    let provider_tls = put_remote_offer(
+        &mut tls_vault,
+        permitted,
+        "remote-tls",
+        "tls-one",
+        Locality::OwnServer,
+        REMOTE_HOST,
+        "openai.embed",
+        None,
+    );
+    let tls_target = remote_target(&provider_tls, "openai.embed").expect("tls target");
+    let boat = write_record_in(&mut tls_vault, permitted, BOAT, level::PRIVATE);
+    let unlisted_row = write_record_in(
+        &mut tls_vault,
+        unlisted,
+        "lantern cedar alcove",
+        level::PRIVATE,
+    );
+    set_embedder_routes(&mut tls_vault, tls_target, &[(permitted, None)]);
+    select_embedder_role(&mut tls_vault, "tls-one");
+
+    wait_for("permitted row embeds over TLS", || {
+        tls_vault.tick_after(10);
+        counts_in(&mut tls_vault, permitted).filter(|c| c.standing == 1)
+    });
+
+    // Permitted place question embeds and finds boat by meaning.
+    let found = wait_for("permitted question embeds", || {
+        Some(search_in(&mut tls_vault, permitted, &words(WHICH_VESSEL)))
+            .filter(|hits| !hits.is_empty())
+    });
+    assert_eq!(found, [boat]);
+
+    let seen_before = tls_service.seen().len();
+    // Unlisted place: search and recall.ask MUST send zero query bytes, while words still answer.
+    assert!(
+        search_in(
+            &mut tls_vault,
+            unlisted,
+            &words("unlisted-question-zephyr-secret"),
+        )
+        .is_empty()
+    );
+    let unlisted_reply = ask_in(
+        &mut tls_vault,
+        unlisted,
+        &question("unlisted-ask-quasar-secret"),
+    );
+    assert!(!read_by_meaning(&unlisted_reply));
+    assert_eq!(
+        search_in(&mut tls_vault, unlisted, &words("alcove")),
+        [unlisted_row],
+        "word search still answers in unlisted place"
+    );
+    assert_eq!(
+        tls_service.seen().len(),
+        seen_before,
+        "zero query requests may leave for an unlisted place"
+    );
+    let all_bodies = seen_bodies_text(&tls_service);
+    assert!(!all_bodies.contains("zephyr"));
+    assert!(!all_bodies.contains("quasar"));
+}
+
+#[test]
+fn remote_embedder_never_leaks_login_secret_in_logs_or_errors() {
+    use remote_https::*;
+    const SECRET: &str = "embed-secret-never-leak-9f8e7d6c";
+    const ECHO500_HOST: &str = "echo500.example.test";
+    const UNTRUSTED_HOST: &str = "untrusted.example.test";
+
+    let trusted = Authority::new();
+    let untrusted = Authority::new();
+
+    let service_ok = Service::start_over_tls(
+        vec![embed_route(Some(SECRET))],
+        trusted.certificate_for(REMOTE_HOST),
+    );
+    // Server that deliberately echoes the Authorization header in a 500 error body.
+    let service_echo500 = Service::start_over_tls(
+        vec![Route::new("POST", "/v1/embeddings", |seen: &Seen| {
+            let auth = seen.header("authorization").unwrap_or("");
+            Answer::new(500, format!("echoed secret error: {auth}"))
+        })],
+        trusted.certificate_for(ECHO500_HOST),
+    );
+    let service_untrusted = Service::start_over_tls(
+        vec![embed_route(Some(SECRET))],
+        untrusted.certificate_for(UNTRUSTED_HOST),
+    );
+
+    let mut build = remote_build()
+        .reaching_over_tls(REMOTE_HOST, &service_ok, &trusted)
+        .reaching_over_tls(ECHO500_HOST, &service_echo500, &trusted);
+    // Point UNTRUSTED_HOST over TLS without adding `untrusted.root()` to `more_trusted_roots`.
+    build.network.leads_to.insert(
+        UNTRUSTED_HOST.into(),
+        Reached {
+            address: Address::Fixed(service_untrusted.address()),
+            look_up: None,
+            over_tls: true,
+            leaves_in_the_clear_beyond_this_machine: false,
+        },
+    );
+    let mut vault = open_vault(build);
+    let permitted = Place::whole_world(id("secret-permitted"));
+    let account = id("secret-account");
+
+    let put_bound_login = |vault: &mut Vault, host: &str, purpose: Name| -> Id {
+        let put = PutArgs {
+            bindings: vec![Binding {
+                account,
+                destination: Destination {
+                    host: host.into(),
+                    subdomains: false,
+                },
+                purpose,
+            }],
+            placement: Placement::BearerHeader,
+            paid: false,
+            value: SECRET.as_bytes().to_vec(),
+        };
+        let kept: PutDone = vault.owner(Name::new("secret.put"), &put, log_place());
+        kept.secret.0
+    };
+
+    // 1. Wrong host binding: refused, zero bytes sent, zero secret in diagnostics.
+    let wrong_host_login = put_bound_login(&mut vault, "other.example.test", Wire::Embed.serve());
+    put_remote_offer(
+        &mut vault,
+        permitted,
+        "prov-wrong-host",
+        "offer-wrong-host",
+        Locality::OwnServer,
+        REMOTE_HOST,
+        "openai.embed",
+        Some(LoginHandle {
+            login: wrong_host_login,
+            account,
+        }),
+    );
+    select_embedder_role(&mut vault, "offer-wrong-host");
+    assert_eq!(counts_in(&mut vault, permitted), None);
+    assert!(service_ok.seen().is_empty());
+
+    // 2. Wrong purpose binding: refused, zero bytes sent.
+    let wrong_purpose_login =
+        put_bound_login(&mut vault, REMOTE_HOST, Name::new("other.unrelated.verb"));
+    put_remote_offer(
+        &mut vault,
+        permitted,
+        "prov-wrong-purpose",
+        "offer-wrong-purpose",
+        Locality::OwnServer,
+        REMOTE_HOST,
+        "openai.embed",
+        Some(LoginHandle {
+            login: wrong_purpose_login,
+            account,
+        }),
+    );
+    select_embedder_role(&mut vault, "offer-wrong-purpose");
+    assert_eq!(counts_in(&mut vault, permitted), None);
+    assert!(service_ok.seen().is_empty());
+
+    // 3. Missing login handle: refused, zero bytes sent.
+    put_remote_offer(
+        &mut vault,
+        permitted,
+        "prov-missing",
+        "offer-missing",
+        Locality::OwnServer,
+        REMOTE_HOST,
+        "openai.embed",
+        Some(LoginHandle {
+            login: id("does-not-exist"),
+            account,
+        }),
+    );
+    select_embedder_role(&mut vault, "offer-missing");
+    assert_eq!(counts_in(&mut vault, permitted), None);
+    assert!(service_ok.seen().is_empty());
+
+    // 4. Server returning HTTP 500 that echoes the Authorization header: error diagnostic must
+    // record status without leaking the secret.
+    let echo_login = put_bound_login(&mut vault, ECHO500_HOST, Wire::Embed.serve());
+    let echo_prov = put_remote_offer(
+        &mut vault,
+        permitted,
+        "prov-echo500",
+        "offer-echo500",
+        Locality::OwnServer,
+        ECHO500_HOST,
+        "openai.embed",
+        Some(LoginHandle {
+            login: echo_login,
+            account,
+        }),
+    );
+    let echo_target = remote_target(&echo_prov, "openai.embed").expect("echo target");
+    set_embedder_routes(&mut vault, echo_target, &[(permitted, None)]);
+    write_record_in(&mut vault, permitted, BOAT, level::PRIVATE);
+    select_embedder_role(&mut vault, "offer-echo500");
+    wait_for("HTTP 500 diagnostic recorded", || {
+        vault.tick_after(10);
+        vault
+            .host()
+            .embedder_diagnostics()
+            .into_iter()
+            .any(|line| line.contains("HTTP 500"))
+            .then_some(())
+    });
+
+    // 5. Untrusted TLS certificate: handshake fails before any request/secret bytes leave.
+    let untrusted_login = put_bound_login(&mut vault, UNTRUSTED_HOST, Wire::Embed.serve());
+    let untrusted_prov = put_remote_offer(
+        &mut vault,
+        permitted,
+        "prov-untrusted",
+        "offer-untrusted",
+        Locality::OwnServer,
+        UNTRUSTED_HOST,
+        "openai.embed",
+        Some(LoginHandle {
+            login: untrusted_login,
+            account,
+        }),
+    );
+    let untrusted_target =
+        remote_target(&untrusted_prov, "openai.embed").expect("untrusted target");
+    set_embedder_routes(&mut vault, untrusted_target, &[(permitted, None)]);
+    select_embedder_role(&mut vault, "offer-untrusted");
+    wait_for("TLS refusal diagnostic recorded", || {
+        vault.tick_after(10);
+        vault
+            .host()
+            .embedder_diagnostics()
+            .into_iter()
+            .any(|line| line.contains("outside.certificate_refused"))
+            .then_some(())
+    });
+    assert!(
+        service_untrusted.seen().is_empty(),
+        "no HTTP request may reach an untrusted TLS peer"
+    );
+    for raw in service_untrusted.heard_without_a_session() {
+        assert_no_secret("TLS handshake bytes", &raw, SECRET);
+    }
+
+    // 6. Valid login works, then revoking it (`secret.take_back`) immediately unbinds and blocks sends.
+    let live_login = put_bound_login(&mut vault, REMOTE_HOST, Wire::Embed.serve());
+    let live_prov = put_remote_offer(
+        &mut vault,
+        permitted,
+        "prov-live",
+        "offer-live",
+        Locality::OwnServer,
+        REMOTE_HOST,
+        "openai.embed",
+        Some(LoginHandle {
+            login: live_login,
+            account,
+        }),
+    );
+    let live_target = remote_target(&live_prov, "openai.embed").expect("live target");
+    set_embedder_routes(&mut vault, live_target, &[(permitted, None)]);
+    select_embedder_role(&mut vault, "offer-live");
+    wait_for("live remote embedder fills permitted row", || {
+        vault.tick_after(10);
+        counts_in(&mut vault, permitted).filter(|c| c.owed == 0 && c.standing == 1)
+    });
+    let seen_before_revoke = service_ok.seen().len();
+    let _: core_secret::custody::CustodyReceipt = vault.owner(
+        TAKE_BACK,
+        &SecretArgs {
+            secret: SecretId(live_login),
+        },
+        log_place(),
+    );
+    assert_eq!(
+        counts_in(&mut vault, permitted),
+        None,
+        "revoked login immediately unbinds the remote embedder"
+    );
+    write_record_in(&mut vault, permitted, BREAD, level::PRIVATE);
+    vault.ticks(5);
+    assert_eq!(
+        service_ok.seen().len(),
+        seen_before_revoke,
+        "no request may leave after login revocation"
+    );
+
+    // Check EVERY diagnostic line emitted to stderr and EVERY raw stored row in the vault.
+    let diagnostics = vault.host().embedder_diagnostics();
+    assert!(
+        diagnostics.len() >= 4,
+        "expected multiple failure diagnostics to inspect: {diagnostics:?}"
+    );
+    for line in &diagnostics {
+        assert_no_secret("embedder diagnostic", line.as_bytes(), SECRET);
+    }
+    for (key, row) in vault.stored_rows() {
+        assert_no_secret("vault row key", &key.key, SECRET);
+        assert_no_secret("vault row body", &row.body, SECRET);
+    }
+}

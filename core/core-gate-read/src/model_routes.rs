@@ -10,6 +10,7 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
+use core_memory::index::WORK_VECTOR;
 use core_pack::CORE;
 use core_rows::scope::{Axis, Place, level};
 use core_rows::store::View;
@@ -246,6 +247,7 @@ fn is_derived_route_name(name: &Name) -> bool {
     text.starts_with("model.route.")
         || text.starts_with("model.clone.")
         || text.starts_with("model.train.")
+        || *name == WORK_VECTOR
 }
 
 fn parse_routes_map(value: &Value) -> Option<BTreeMap<Name, RouteEntry>> {
@@ -386,4 +388,115 @@ fn encode_entry(target: Id, bounds: &[(Place, Option<u8>, u8)]) -> Value {
     map.insert("target".to_string(), Value::Text(target.to_hex()));
     map.insert("bounds".to_string(), Value::List(list));
     Value::Map(map)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_rows::scope::Moment;
+    use core_rows::store::{Change, Stamp};
+    use core_setting::{CompareRule, KeyDecl, first_commit, set};
+    use core_store::Store;
+
+    fn test_id(label: &str) -> Id {
+        Id::of(Purpose::new("test.model_routes.unit"), &[label.as_bytes()])
+    }
+
+    #[test]
+    fn work_vector_route_previews_and_reads_for_exact_external_target() {
+        let endpoint = Endpoint {
+            provider: "remote-embed",
+            filler: "wire_embed",
+            codec: "openai.embed",
+            scheme: "https",
+            host: "embed.example.test",
+            port: 443,
+            base_path: "/v1",
+            account: Some("acct"),
+            custody: Some("custody"),
+            server: None,
+        };
+        let expected_target = target(&WORK_VECTOR, &endpoint);
+        let other_target = target(
+            &WORK_VECTOR,
+            &Endpoint {
+                host: "other.example.test",
+                ..endpoint
+            },
+        );
+        let permitted = Place::whole_world(test_id("permitted"));
+        let unlisted = Place::whole_world(test_id("unlisted"));
+
+        let empty = Value::Map(BTreeMap::new());
+        let (authored, _) = preview(
+            &empty,
+            &WORK_VECTOR,
+            expected_target,
+            &[(permitted, None)],
+            &[],
+        )
+        .expect("WORK_VECTOR is an admitted model route name");
+
+        let (store, mut writer) = Store::open_in_memory();
+        let decl = KeyDecl::new(
+            KEY_MODEL_ROUTES,
+            empty.clone(),
+            empty,
+            CompareRule::NotComparable,
+        );
+        let keys = KeyTable::build([(CORE, decl.risky())]).expect("keys");
+        let stamp = |at| Stamp {
+            who: test_id("owner"),
+            when: Moment(at),
+            basis: test_id("basis"),
+            machine: test_id("machine"),
+        };
+        let init = first_commit(&keys);
+        if !init.is_empty() {
+            writer
+                .apply(Change::from_batch(init, &stamp(1)))
+                .expect("init");
+        }
+        let batch = set(
+            &store.snapshot(),
+            &keys,
+            &KEY_MODEL_ROUTES,
+            SettingPlace::Vault,
+            authored,
+        )
+        .expect("set model_routes");
+        writer
+            .apply(Change::from_batch(batch, &stamp(2)))
+            .expect("apply");
+
+        let snap = store.snapshot();
+        let (route, rev) = read(
+            &snap,
+            &keys,
+            &WORK_VECTOR,
+            Destination::External(expected_target),
+            &[permitted, unlisted],
+        );
+        assert!(rev.is_some());
+        assert_eq!(
+            route.carries,
+            vec![Carry {
+                bound: permitted,
+                floor: level::PRIVATE
+            }]
+        );
+        assert!(route.may_carry(&permitted, level::PRIVATE));
+        assert!(!route.may_carry(&permitted, level::SENSITIVE));
+        assert!(!route.may_carry(&unlisted, level::PUBLIC));
+
+        let (wrong_route, wrong_rev) = read(
+            &snap,
+            &keys,
+            &WORK_VECTOR,
+            Destination::External(other_target),
+            &[permitted],
+        );
+        assert!(wrong_rev.is_none());
+        assert!(wrong_route.carries.is_empty());
+    }
 }
