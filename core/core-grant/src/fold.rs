@@ -338,9 +338,6 @@ impl Entry {
     }
 }
 
-/// Grant's part of the folded state: every Grant given (ended ones stay, so a second take-back
-/// writes nothing, GR-6), by holder; a person's own yeses; the passes; the pacts with their guest
-/// Grants, apart. Filled only by [`fold_act`] or, with no root, from rows.
 /// Talk read power carried by an admitted agent's automatic house-room Grant.
 pub const HOUSE_ROOM_TALK_READ: Name = Name::new("talk.read.room");
 /// Talk post power carried by an admitted agent's automatic house-room Grant.
@@ -365,6 +362,9 @@ fn grant_narrows_power_at(g: &Grant, place: &Place, power: &Name) -> bool {
     })
 }
 
+/// Grant's part of the folded state: every Grant given (ended ones stay, so a second take-back
+/// writes nothing, GR-6), by holder; a person's own yeses; the passes; the pacts with their guest
+/// Grants, apart. Filled only by [`fold_act`] or, with no root, from rows.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct GrantPart {
     pub(crate) grants: BTreeMap<GrantId, Entry>,

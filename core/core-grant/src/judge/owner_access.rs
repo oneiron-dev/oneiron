@@ -1,5 +1,5 @@
-//! Single policy decision for Owner-only access (`Direct`, `Named { grant, giver }`,
-//! `SettingOpen`, or `Closed`), for live calls ([`owner_access`]) and historical signed acts
+//! Single policy decision for Owner-only access (`Direct`, `Named { grant, giver }`, or
+//! `Closed`), for live calls ([`owner_access`]) and historical signed acts
 //! ([`owner_access_at`]).
 
 use super::{
@@ -78,8 +78,8 @@ pub fn owner_access(
 impl<'a> OwnerAccessIn<'a> {
     /// Bound one-act Owner-access decision.
     ///
-    /// Keeps [`owner_access`] unchanged whenever an ordinary opening (`Direct`, `Named`, or
-    /// `SettingOpen`) already stands. When the ordinary branch is [`OwnerAccess::Closed`], admits
+    /// Keeps [`owner_access`] unchanged whenever an ordinary opening (`Direct` or `Named`)
+    /// already stands. When the ordinary branch is [`OwnerAccess::Closed`], admits
     /// a local `Once` opening only when a live caller's top-level `resume` `(ask, held_act,
     /// effect)` matches the Gate `opening` `(ask, actor, owner_open_key, scope, held_act, effect)`
     /// and `verify_spend` prepares a non-empty Check-in spend [`Batch`] at the current snapshot.

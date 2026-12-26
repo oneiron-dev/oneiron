@@ -518,7 +518,9 @@ pub(crate) fn erased_bindings(view: &dyn View, batch: &Batch) -> Batch {
 }
 
 /// Gate body-execution wrapper for `import.session` and nested `talk.session.ingest`, falling
-/// through to [`super::room_seat::run_body_guarded`] for every other verb.
+/// through to [`shallow_read::run_body_or_fetch`] for every other verb (which routes eligible
+/// shallow reads to peer fetch/forwarding and non-eligible or local calls to
+/// [`super::room_seat::run_body_guarded`]).
 pub(super) fn run_body_guarded(
     gate: &mut Gate,
     read: &ReadState,

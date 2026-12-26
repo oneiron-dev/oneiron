@@ -267,8 +267,6 @@ pub fn act_power_name(verb: &str) -> Option<Name> {
     (power != parsed_verb).then_some(power)
 }
 
-/// Inverse of [`act_power_name`]: returns the verb `x.y` for a valid `x.power.y` act power.
-/// Returns `None` for ordinary powers like `x.y` or malformed strings.
 /// Zero-allocation predicate: true iff `power` has the privileged act-power shape `<first>.power.<rest>`.
 pub fn is_act_power_name(power: &Name) -> bool {
     power
@@ -282,6 +280,8 @@ pub fn is_act_power_name(power: &Name) -> bool {
         })
 }
 
+/// Inverse of [`act_power_name`]: returns the verb `x.y` for a valid `x.power.y` act power.
+/// Returns `None` for ordinary powers like `x.y` or malformed strings.
 pub fn verb_of_act_power(power: &Name) -> Option<Name> {
     let (first, tail) = power.as_str().split_once('.')?;
     let rest = tail.strip_prefix("power.")?;

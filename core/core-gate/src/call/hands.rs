@@ -631,8 +631,6 @@ fn not_built(route: &HandRoute, why: &str) -> Refusal {
     )
 }
 
-/// A routed step's answer with what its view served: the rows shown and, for the audience's bind, what the view PROVED
-/// of their sources (SC26: a served row or a source that cannot be found is shown to nobody), as a body's answer has.
 /// The row that keeps the image the hand-over of the call `call` sealed (card T26).
 pub(crate) fn sealed_image_key(call: crate::CallId) -> RowKey {
     RowKey::by_id(crate::kinds::TABLE_SEALED_IMAGE, call.0)
@@ -756,6 +754,8 @@ fn commit_offer_left(
     crate::commit::commit_at(gate, plan, times).map(|_| ())
 }
 
+/// A routed step's answer with what its view served: the rows shown and, for the audience's bind, what the view PROVED
+/// of their sources (SC26: a served row or a source that cannot be found is shown to nobody), as a body's answer has.
 pub(super) fn plain(output: Vec<u8>, batch: Batch, view: &crate::view::NarrowedView) -> BodyOut {
     BodyOut {
         output,

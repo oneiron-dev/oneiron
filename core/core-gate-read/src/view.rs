@@ -147,9 +147,9 @@ impl Reader {
     }
 }
 
-/// The view a body reads through. It records every row it gives out; interior mutability, since
-/// `View` reads through `&self`. It is made for one body run and dropped after it.
-/// [`NarrowedView::erase_word_seen`] for the readers an act was judged with: the commit check asks it too.
+/// Returns `true` when `readers` is non-empty and every reader, valued over `place.world`,
+/// could have been shown an erased row of `pack` (and optional `kind`) at `place`
+/// (`core_memory::could_see_erased`). Used by [`NarrowedView`] and the commit check.
 pub fn erase_word_seen(
     readers: &[Reader],
     pack: &Name,
@@ -163,6 +163,8 @@ pub fn erase_word_seen(
         })
 }
 
+/// The view a body reads through. It records every row it gives out; interior mutability, since
+/// `View` reads through `&self`. It is made for one body run and dropped after it.
 pub struct NarrowedView {
     /// The store as this act reads it: as it stood at the act's start, and after each inner act of this act committed
     /// ([`NarrowedView::see_own_inner_commit`]).

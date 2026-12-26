@@ -173,8 +173,6 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
     ]
 }
 
-/// Replica's `say_follows` for the machine that calls: only a machine for itself (Replica refuses
-/// another machine's row), and only worlds its Grant admits (`Carriage::of`, as `receive` reads it).
 /// `replica.thin_index`: lists every room, task, note and entity visible to the caller at `cx.place`
 /// by title and time, combining folded room rosters (`scope.room` + `scope.room_description`), locally
 /// held content entities (`memory.entity`), and thin index rows (`replica.thin_index`).
@@ -288,6 +286,8 @@ fn thin_index(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
     })
 }
 
+/// Replica's `say_follows` for the machine that calls: only a machine for itself (Replica refuses
+/// another machine's row), and only worlds its Grant admits (`Carriage::of_at`, as `receive` reads it).
 fn say_follows(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: SayFollowsArgs = args(&SAY_FOLLOWS, input)?;
     let this = super::this_machine(facts);

@@ -65,7 +65,8 @@ pub struct Shown {
     /// shown, nothing.
     #[serde(default)]
     pub ends: Vec<GrantEndSeen>,
-    /// All live explicit openings for a direct Owner; empty for every other reader.
+    /// Retired `owner_open` opening list, kept only for wire compatibility when decoding older
+    /// `grant.show` bytes; `grant.show` now unconditionally returns an empty list.
     #[serde(default, deserialize_with = "grant_openings::read_list")]
     pub openings: Vec<GrantOpening>,
 }
