@@ -87,6 +87,9 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::SpanRead, pack_talk::forms::SpanRead>("SpanRead");
     kept.holds::<forms::Turn, pack_talk::forms::Turn>("Turn");
     kept.holds::<forms::TurnHeader, pack_talk::forms::TurnHeader>("TurnHeader");
+    kept.holds::<forms::TurnHeader, pack_talk::forms::TurnHeader>(
+        "TurnHeader, with `thread`, `answers` and `addressed_to`",
+    );
     kept.holds::<forms::TurnKept, pack_talk::kept_forms::TurnKept>("TurnKept");
     kept.holds::<Vec<forms::TurnMark>, Vec<pack_talk::forms::TurnMark>>("TurnMark, every case");
     kept.holds::<Vec<forms::TurnMark>, Vec<pack_talk::forms::TurnMark>>(

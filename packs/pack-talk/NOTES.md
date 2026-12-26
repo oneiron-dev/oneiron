@@ -1,5 +1,22 @@
 # pack-talk: notes of the first build, its mend runs and the keeper's run
 
+## A header carries its turn's thread and whom it addresses (Sat 26 Dec 2026, row a-turns-header-carries-its-thread-and-whom-it-addresses)
+- `TurnHeader`, what a read of a room with `limit` hands, carries `thread`, `answers` and `addressed_to` as the turn's
+  row does: an app that reads an open room as headers folds a thread into one row, and counts as new for a person only
+  what addresses them, with no turn read whole. `TurnHeader::of`, the one place that builds a header, takes the three
+  from the turn already cut for the reader (`seen_by`), so a link the whole read clears is in no header.
+- IN JSON the three are named together where the turn says any of them (`null` or `[]` for one it does not say) and left
+  out together where it says none, as `reactions` is where no mark stands. So the header of a plain turn reads as it did,
+  and ten of them still come in one reply of a seat's MCP server (`tools/m2/room_newest_door.sh`).
+- IN THE BYTES a header stands in the middle of a page and has no end to add at: the three stand with `answered`, as a
+  third case of that option (`forms_talk::AnsweredBytes`). A header from before reads with the three empty; a program
+  from before refuses a page with a header that says any of them, and never misreads it. One macro,
+  `forms_talk::turn_header_form!`, writes and reads the `TurnHeader` of both crates, and names every field of it.
+- Nothing is taught to the two packs that read a page or a turn in bytes (`pack-agent-dispatch`, `pack-agent-loop`): both
+  name `forms-talk` now. What READ WITH THE TURN below says of them held while each spelled these forms again.
+- NOT GROWN: `talk.read.last_activity` (a room and a moment), `talk.read.asks` (has `thread`), `talk.relay.read`, and the
+  start hook's own cut of a header (`headed`, `hosts/node/src/hook.rs`), which hands on `answers` alone.
+
 ## A room's threads, and the project a thread became (Fri 25 Dec 2026, row a-room-lists-its-threads-with-their-state-and-counts)
 - `talk.read.threads` answers every thread of a room its reader is shown, by links and moments and with no word of a
   turn: the root, the newest reply, the count of the replies (of one page's threads) and the project. The indexes of a

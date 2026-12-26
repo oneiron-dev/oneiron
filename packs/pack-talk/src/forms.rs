@@ -338,7 +338,6 @@ macro_rules! with_reactions {
 }
 with_reactions!(MessageSeen: message, row, text);
 with_reactions!(TurnSeen: turn, row, messages, end, answered);
-with_reactions!(TurnHeader: room, turn, at, seat, end, messages, follows, answered);
 with_reactions!(MessageHeader: order, bytes, shown, text);
 
 /// A message as a read gives it.
@@ -492,7 +491,10 @@ const BODY_LIMIT_SAYS: &str = "a whole number: the most bytes of each message's 
     and per message `order`, `bytes` (its body's whole length) and `text`, which shows \
     `shown` of those bytes: with 0 (HEADERS ALONE) its first line, at most its first 60 characters, above 0 its body \
     cut to at most that many bytes. On a turn or a message with standing marks, `reactions` gives each and who put \
-    it. The field `order` gives the read's order: OldestFirst (absent: the default) or \
+    it. A turn that sits in a thread, answers a message or addresses people has all three of \
+    `thread` (the id of the turn the thread hangs on), `answers` (the message's id) and \
+    `addressed_to` (the people's ids); any other turn has none of them. \
+    The field `order` gives the read's order: OldestFirst (absent: the default) or \
     NewestFirst (the newest turn first; `after` then pages toward older turns). FOR A LONG ROOM read headers first \
     (limit 0, order NewestFirst; `after`, the value to hand in as after to read on toward older turns, and `more` \
     stand first in the answer, before the rows), then one turn in full with talk_read_turn, \
@@ -533,8 +535,11 @@ impl<'de> Deserialize<'de> for BodyLimit {
     }
 }
 
+forms_talk::turn_header_form!(TurnHeader: room, turn, at, seat, end, messages, follows);
+
 /// A turn as a read of a room with `limit` gives it: where it stands and what it holds, its bodies cut.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "Self")]
 pub struct TurnHeader {
     /// The room and the turn, as `talk.read.turn` takes them: hand both to it to read the turn whole.
     pub room: Id,
@@ -554,6 +559,15 @@ pub struct TurnHeader {
     /// The turn's standing marks, whole, whatever the `limit`: as [`TurnSeen::reactions`].
     #[serde(default)]
     pub reactions: Vec<ReactionSeen>,
+    /// The trunk turn whose thread it sits in, the message it answers and the people it addresses: each as the turn's
+    /// row says it to the same reader ([`Turn::thread`], [`Turn::answers`], [`Turn::addressed_to`]). JSON leaves out all
+    /// three where the turn says none of them.
+    #[serde(default)]
+    pub thread: Option<Id>,
+    #[serde(default)]
+    pub answers: Option<Id>,
+    #[serde(default)]
+    pub addressed_to: Vec<Id>,
 }
 
 /// The most characters of a message's first line a header with `limit` 0 shows: a header stays small whatever the
@@ -605,6 +619,9 @@ impl TurnHeader {
             follows: turn.row.follows,
             answered: turn.answered,
             reactions: turn.reactions.clone(),
+            thread: turn.row.thread,
+            answers: turn.row.answers,
+            addressed_to: turn.row.addressed_to.clone(),
         }
     }
 }

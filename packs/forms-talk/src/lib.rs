@@ -3,8 +3,9 @@
 //! and no other crate spells a type of it. Postcard, the fields and the cases in the order written here.
 //!
 //! A field is added at the end of a form and a case at the end of an enum; nothing is taken out or moved. A form that
-//! grew keeps its earlier bytes in `kept_bytes.tsv`, where each line is one value of one form: a line is added there and
-//! none is ever changed (`tests/kept_bytes.rs`).
+//! stands in the middle of another's bytes has no end to add at: what it takes on goes into its last option
+//! ([`AnsweredBytes`]). A form that grew keeps its earlier bytes in `kept_bytes.tsv`, where each line is one value of one
+//! form: a line is added there and none is ever changed (`tests/kept_bytes.rs`).
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::reaction_chain::Reactor;
@@ -221,7 +222,6 @@ macro_rules! with_reactions {
 }
 with_reactions!(MessageSeen: message, row, text);
 with_reactions!(TurnSeen: turn, row, messages, end, answered);
-with_reactions!(TurnHeader: room, turn, at, seat, end, messages, follows, answered);
 with_reactions!(MessageHeader: order, bytes, shown, text);
 
 /// A message as a read gives it.
@@ -299,8 +299,91 @@ pub struct AnsweredLink {
     pub author: Id,
 }
 
+/// What stands in the bytes of a [`TurnHeader`] where `answered` stood before the header carried `thread`, `answers` and
+/// `addressed_to`: a header stands in the middle of a page, where no tail is read. The first two cases are that option's
+/// own, so a header whose turn says none of the three is written as it was before; the third holds the option and the
+/// three. A build from before refuses it and never misreads it: an option has no third case.
+#[derive(Serialize, Deserialize)]
+pub enum AnsweredBytes<Links> {
+    Unsaid,
+    Said(AnsweredLink),
+    With(Option<AnsweredLink>, Links),
+}
+
+impl<Links> AnsweredBytes<Links> {
+    pub fn of(answered: Option<AnsweredLink>, links: Option<Links>) -> AnsweredBytes<Links> {
+        match (answered, links) {
+            (answered, Some(links)) => AnsweredBytes::With(answered, links),
+            (Some(answered), None) => AnsweredBytes::Said(answered),
+            (None, None) => AnsweredBytes::Unsaid,
+        }
+    }
+
+    pub fn apart(self) -> (Option<AnsweredLink>, Option<Links>) {
+        match self {
+            AnsweredBytes::Unsaid => (None, None),
+            AnsweredBytes::Said(answered) => (Some(answered), None),
+            AnsweredBytes::With(answered, links) => (answered, Some(links)),
+        }
+    }
+}
+
+/// How a [`TurnHeader`] is written and read, this crate's and the publisher's own. In JSON `reactions` is left out where
+/// no mark stands, as in every form with marks, and `thread`, `answers` and `addressed_to` are named together where the
+/// turn says any of them and left out together where it says none, so the header of such a turn reads as it did before
+/// it had them. In the bytes the three stand with `answered` ([`AnsweredBytes`]).
+#[macro_export]
+macro_rules! turn_header_form {
+    ($header:ident: $($field:ident),+) => {
+        impl serde::Serialize for $header {
+            fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+                use serde::ser::SerializeStruct;
+                let $header {
+                    $($field,)+ answered, reactions, thread, answers, addressed_to
+                } = self;
+                let linked = thread.is_some() || answers.is_some() || !addressed_to.is_empty();
+                if !to.is_human_readable() {
+                    let links = linked.then_some((thread, answers, addressed_to));
+                    let answered = $crate::AnsweredBytes::of(*answered, links);
+                    return serde::Serialize::serialize(&($($field,)+ answered, reactions), to);
+                }
+                let marked = !reactions.is_empty();
+                let always = [$(stringify!($field),)+ "answered"].len();
+                let fields = always + usize::from(marked) + 3 * usize::from(linked);
+                let mut form = to.serialize_struct(stringify!($header), fields)?;
+                $(form.serialize_field(stringify!($field), $field)?;)+
+                form.serialize_field("answered", answered)?;
+                if marked {
+                    form.serialize_field("reactions", reactions)?;
+                }
+                if linked {
+                    form.serialize_field("thread", thread)?;
+                    form.serialize_field("answers", answers)?;
+                    form.serialize_field("addressed_to", addressed_to)?;
+                }
+                form.end()
+            }
+        }
+
+        impl<'de> serde::Deserialize<'de> for $header {
+            fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<$header, D::Error> {
+                if from.is_human_readable() {
+                    // The type's own, which reads each field by its name (`remote = "Self"`).
+                    return $header::deserialize(from);
+                }
+                let ($($field,)+ answered, reactions) = serde::Deserialize::deserialize(from)?;
+                let (answered, links) = $crate::AnsweredBytes::apart(answered);
+                let (thread, answers, addressed_to) = links.unwrap_or_default();
+                Ok($header { $($field,)+ answered, reactions, thread, answers, addressed_to })
+            }
+        }
+    };
+}
+turn_header_form!(TurnHeader: room, turn, at, seat, end, messages, follows);
+
 /// A turn as a read of a room with `limit` gives it: where it stands and what it holds, its bodies cut.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(remote = "Self")]
 pub struct TurnHeader {
     /// The room and the turn, as `talk.read.turn` takes them: hand both to it to read the turn whole.
     pub room: Id,
@@ -320,6 +403,15 @@ pub struct TurnHeader {
     /// The turn's standing marks, whole, whatever the `limit`: as [`TurnSeen::reactions`].
     #[serde(default)]
     pub reactions: Vec<ReactionSeen>,
+    /// The trunk turn whose thread it sits in, the message it answers and the people it addresses: each as the turn's
+    /// row says it to the same reader ([`Turn::thread`], [`Turn::answers`], [`Turn::addressed_to`]). JSON leaves out all
+    /// three where the turn says none of them.
+    #[serde(default)]
+    pub thread: Option<Id>,
+    #[serde(default)]
+    pub answers: Option<Id>,
+    #[serde(default)]
+    pub addressed_to: Vec<Id>,
 }
 
 /// A message as a header gives it: its place in the turn, its body's whole length, and as much of the body as asked.
