@@ -97,7 +97,7 @@ fn call_line(line: &str) -> Option<(&'static str, &str)> {
 /// calls but no `SAY` (the seat text's last call, `then SAY done`) ends with the try's own turn after them, saying
 /// done; the agent's work is never left with no word in the task's thread. A reply with no call at all carries none.
 pub fn program(reply: &str, asked: &TryAsked, place: Place) -> Vec<CarriedCall> {
-    let reply = reply.rsplit("</think>").next().unwrap_or(reply);
+    let reply = reply.rsplit("</think>").next().unwrap();
     let mut calls = Vec::new();
     let mut said = false;
     for line in reply.lines() {

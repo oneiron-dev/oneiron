@@ -57,7 +57,6 @@ pub struct Bound {
     pub propose_only: bool,
 }
 
-/// One dial's value.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DialValue {
     pub key: Name,

@@ -4,14 +4,12 @@ use crate::stand_ins::*;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::store::RowKey;
-use pack_model_routing::forms::{AttemptAnswered, Failure, FailureClass, Finish, Part, PaidBy, SlotAnswer, Terminal};
+use pack_model_routing::forms::{AttemptAnswered, Finish, PaidBy, Part, SlotAnswer, Terminal};
 use pack_seat_endpoint::forms::{ChildStart, RunRef, SeatEnd, SeatEnded, SeatRun};
 use pack_seat_endpoint::{STREAM_ANSWER, verbs, words};
 use proofs_host::Vault;
 
 pub const ANSWER_WORDS: &str = "the-endpoint-answer-5e31";
-/// The provider's own error text in a failed answer: no byte of it may reach the port's answer.
-pub const PROVIDER_DETAIL: &str = "provider-detail-marker-7c1";
 
 fn served(parts: Vec<Part>) -> SlotAnswer {
     SlotAnswer::Served { parts, terminal: Terminal { finish: Finish::Stop, usage: None, model_answered: None, partial: None } }
@@ -19,30 +17,6 @@ fn served(parts: Vec<Part>) -> SlotAnswer {
 
 fn answers() -> SlotAnswer {
     served(vec![Part::Text { text: ANSWER_WORDS.to_string(), signature: None }])
-}
-
-fn failing(class: FailureClass) -> SlotAnswer {
-    SlotAnswer::Failed(Failure { detail: PROVIDER_DETAIL.to_string(), ..Failure::of(class) })
-}
-
-fn server_error() -> SlotAnswer {
-    failing(FailureClass::ServerError)
-}
-
-fn cut_after_send() -> SlotAnswer {
-    failing(FailureClass::CutAfterSend)
-}
-
-fn route_refused() -> SlotAnswer {
-    failing(FailureClass::RouteRefused)
-}
-
-fn unsupported() -> SlotAnswer {
-    failing(FailureClass::Unsupported)
-}
-
-fn invalid_request() -> SlotAnswer {
-    failing(FailureClass::InvalidRequest)
 }
 
 fn the_try() -> SeatRun {

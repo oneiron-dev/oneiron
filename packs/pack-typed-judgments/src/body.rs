@@ -145,14 +145,6 @@ impl JudgeBody {
         Ok(read_only(encode(&FitsShown { fits })))
     }
 
-    /// `judge.fit.run`. The labelled answers are another pack's rows, and a pack reads another pack's rows only through
-    /// a read verb that pack declares (a nested call under the caller's audience): never its table through the view.
-    /// The read is `standq.labels` of `standing-questions`, every question the caller may read, page by page; its
-    /// answer is handed to [`JudgeBody::fit_from`] as it is.
-    fn fit_run(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        self.fit_from(cx, view, LabelsRead::of(core))
-    }
-
     /// The fit of `labels`, the answer of the read of the labelled answers: each labelled answer with the place its
     /// label row sits at, `None` for a row that did not read as its form. A read NOT SERVED fits and deletes nothing,
     /// and the run's receipt ends in `judge.labels_not_served`.
@@ -225,7 +217,8 @@ pub(crate) enum LabelsRead {
 }
 
 impl LabelsRead {
-    /// Every page of `standq.labels`, nested, under the caller's audience.
+    /// `judge.fit.run` reads standing-questions' labels through `standq.labels`, never its table.
+    /// Each page is a nested call under the caller's audience.
     pub(crate) fn of(core: &dyn CoreCalls) -> LabelsRead {
         LabelsRead::paged(|after| {
             let frame = ActInput { args: encode(&LabelsAsked { after, ..LabelsAsked::default() }), ..ActInput::default() };
@@ -268,7 +261,7 @@ impl CompiledBody for JudgeBody {
             let asked = self.args(name, cx, input)?;
             self.fit_read(cx, view, asked)
         } else if name == &verbs::FIT_RUN {
-            self.fit_run(cx, view, core)
+            self.fit_from(cx, view, LabelsRead::of(core))
         } else {
             Err(Refusal::new(words::NO_SUCH_ENTRY, format!("the judge pack has no entry {name}")))
         }

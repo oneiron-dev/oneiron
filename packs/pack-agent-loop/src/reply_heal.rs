@@ -189,9 +189,10 @@ fn strip_one_whole_fence(input: &str) -> Result<Option<&str>, HealRefusal> {
     if !lines[first].text.trim_start().starts_with(CODE_FENCE) {
         return Ok(None);
     }
-    let Some(last) = lines.iter().rposition(|line| !line.text.trim().is_empty()) else {
-        return Ok(None);
-    };
+    let last = lines
+        .iter()
+        .rposition(|line| !line.text.trim().is_empty())
+        .expect("the opener is non-empty");
     if last == first {
         return Err(HealRefusal::UnpairedFence);
     }
@@ -239,7 +240,7 @@ fn has_wire_structure_in_source(text: &str) -> bool {
         if source.state == SourceState::Code && line_prefix_blank && starts_with_wire_token(rest) {
             return true;
         }
-        let Some(ch) = rest.chars().next() else { break };
+        let ch = rest.chars().next().expect("cursor precedes the end of input");
         let width = advance_source_state(&mut source, rest, ch);
         let span = &text[cursor..cursor + width];
         line_prefix_blank = span.contains('\n') || (line_prefix_blank && span.trim().is_empty());
@@ -430,8 +431,6 @@ impl ConsoleScanner<'_> {
     /// Deletes one whole console block, and the line it owned outright with its terminator, so a discard cannot
     /// glue two surviving lines together.
     fn discard_console_block(&mut self) -> Result<(), HealRefusal> {
-        let recognition_continues =
-            self.line_prefix_blank || self.after_closer || self.region == ConsoleRegion::Trailing;
         let body_at = self.cursor + CONSOLE_OPEN.len();
         let offset = self.input[body_at..].find(CONSOLE_CLOSE).ok_or(HealRefusal::UnterminatedConsoleBlock)?;
         let mut next = body_at + offset + CONSOLE_CLOSE.len();
@@ -448,16 +447,13 @@ impl ConsoleScanner<'_> {
         // A discard is itself a recognised closer: glued sibling blocks are taken one after another, and the
         // deleted bytes never turn a non-blank prefix blank.
         self.line_prefix_blank = owned_the_line || self.line_prefix_blank;
-        self.after_closer = recognition_continues;
+        self.after_closer = true;
         Ok(())
     }
 
     fn take_source_span(&mut self) {
         let rest = &self.input[self.cursor..];
-        let Some(ch) = rest.chars().next() else {
-            self.cursor = self.input.len();
-            return;
-        };
+        let ch = rest.chars().next().expect("cursor precedes the end of input");
         let width = match self.region {
             ConsoleRegion::Trailing => ch.len_utf8(),
             ConsoleRegion::Candidate => advance_source_state(&mut self.source, rest, ch),

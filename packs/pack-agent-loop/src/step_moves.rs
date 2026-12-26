@@ -1,5 +1,3 @@
-// PORTED FROM crates/oneiron/src/engine_executor/repl.rs @ fc850abbb26 (the moves at an entry and at a step's end)
-// PORTED FROM crates/oneiron/src/engine_executor/repl/deadline.rs @ fc850abbb26 (the check of a kept program)
 //! The state table of a run's steps: what an entry does first, what a kept program must still match, and what a
 //! step's end leads to. The spine reads the rows and acts; these rules choose.
 //!

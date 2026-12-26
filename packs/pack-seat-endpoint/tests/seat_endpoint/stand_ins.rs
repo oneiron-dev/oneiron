@@ -10,7 +10,7 @@
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
+use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, RowKey, Shape, View};
@@ -309,15 +309,21 @@ pub struct Handed {
     pub texts: Vec<String>,
 }
 
-pub fn wire(asks_first: bool, keeps_its_answer: bool) -> Declaration {
+pub fn wire() -> Declaration {
     let mut d = Declaration::new(Name::new(WIRE), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
     d.kinds = vec![KindDecl::new(REQUESTS, REQUESTS, Shape::Table)];
     d.effects = vec![EffectDecl { name: Name::new("wire.request_rows"), guarded: false }];
-    // An endpoint that asks first is a one-way send: the Gate holds it for an ask every time.
-    let (class, undo) = if asks_first { (OUTBOUND_SEND, Undo::OneWay) } else { (REVERSIBLE_WORK, Undo::Unstated) };
-    let mut serve = VerbDecl::write(Name::new("wire.serve"), model_form::SLOT_REQUEST, model_form::SLOT_ANSWER, class, undo, &[Name::new("wire.request_rows")]).filling(pack_model_routing::port::SLOT, pack_model_routing::port::SERVE);
-    serve.answer_not_kept = !keeps_its_answer;
+    let mut serve = VerbDecl::write(
+        Name::new("wire.serve"),
+        model_form::SLOT_REQUEST,
+        model_form::SLOT_ANSWER,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[Name::new("wire.request_rows")],
+    )
+    .filling(pack_model_routing::port::SLOT, pack_model_routing::port::SERVE);
+    serve.answer_not_kept = true;
     d.verbs = vec![VerbDecl::read(Name::new("wire.describe"), model_form::NOTHING, model_form::SLOT_DESCRIBED).filling(pack_model_routing::port::SLOT, pack_model_routing::port::DESCRIBE), serve];
     d.ports_filled = vec![pack_model_routing::port::SLOT];
     d.grant_asked.powers = [Name::new("wire.describe"), Name::new("wire.serve")].into_iter().collect();
@@ -365,11 +371,6 @@ pub struct Setup {
     pub definition_version: u32,
     pub script: Script,
     pub paid: PaidBy,
-    pub asks_first: bool,
-    /// The endpoint's entry keeps its answer (model-routing's unkept attempt does not serve it).
-    pub keeps_its_answer: bool,
-    /// The Owner marks the endpoint's offer as an outside agent (`OfferRow.outside_agent`): no walk hands a call to it.
-    pub marked: bool,
     /// Where the endpoint's provider runs: at a provider with a host unless a test says `OnDevice` (no host).
     pub locality: Locality,
     /// The definition as `agentdef.get` shows it is switched off.
@@ -385,9 +386,6 @@ pub fn setup(script: Script) -> Setup {
         definition_version: 1,
         script,
         paid: PaidBy::Free,
-        asks_first: false,
-        keeps_its_answer: false,
-        marked: false,
         locality: Locality::ThirdParty,
         off: false,
         retired: false,
@@ -399,7 +397,7 @@ pub fn setup(script: Script) -> Setup {
 /// role of outside agents.
 pub fn vault(setup: Setup) -> Vault {
     let with_kit = setup.definition.persona_hole.is_some();
-    let wire_d = wire(setup.asks_first, setup.keeps_its_answer);
+    let wire_d = wire();
     let build = Build::default()
         .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
         .with_pack(wire_d.clone(), Wire(wire_d.clone(), setup.script))
@@ -442,7 +440,7 @@ pub fn vault(setup: Setup) -> Vault {
         wire_model: "wire-model".to_string(),
         kinds: vec![CallKind::Generate],
         paid: setup.paid,
-        outside_agent: setup.marked,
+        outside_agent: false,
         question_prefix: String::new(),
         document_prefix: String::new(),
         question_fields: BTreeMap::new(),

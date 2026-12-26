@@ -17,7 +17,6 @@ pub(crate) use board_view::Rode;
 pub use offered::{LocalTool, LocalToolSource};
 
 use super::run::{ShownCause, WIRE_TEACHING, shown_cause, source_of};
-use super::talk::ResolvedBranch;
 use super::encode;
 use crate::forms::*;
 use crate::model_request::{self, PastStep, PastStepShown, PastTurn, RequestParts};
@@ -50,8 +49,6 @@ pub struct Built {
     pub(crate) sources: Vec<RowKey>,
     /// Why the board it carries is as it is, for the try that sends it; None: no board rode.
     pub(crate) board: Option<Rode>,
-    #[allow(dead_code)]
-    pub(crate) talk: Option<ResolvedBranch>,
 }
 
 fn language(cx: &ActContext) -> String {
@@ -326,7 +323,6 @@ pub fn build(
     if !memory_rows.is_empty() {
         parts.push(WindowPart { part: WindowPartName::Memories, rows: memory_rows });
     }
-    // Part 7, the opener.
     if opener.is_some() && past_steps.is_empty() {
         parts.push(WindowPart { part: WindowPartName::Opener, rows: Vec::new() });
     }
@@ -387,6 +383,5 @@ pub fn build(
         window,
         sources: cause.sources,
         board: board.record,
-        talk: cause.talk,
     })
 }

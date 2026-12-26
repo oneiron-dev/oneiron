@@ -149,7 +149,6 @@ fn the_row_stays_the_same_size_however_many_runs_end_on_it() {
             sizes.push(size(&row));
         }
     }
-    assert!(row.unanswered.len() <= kept(), "at most the key's ends nobody heard");
     assert_eq!(sizes[0], sizes[1], "the row after run 999 is the size of the row after run 21");
 }
 

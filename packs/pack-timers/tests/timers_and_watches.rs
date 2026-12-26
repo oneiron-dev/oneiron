@@ -48,6 +48,19 @@ struct Home {
     resident: LetIn,
 }
 
+/// Close and reopen the vault to read every wake, earliest first.
+fn wakes_in(vault: &mut Vault) -> Vec<Wake> {
+    let rows = vault.rows_and_reopen().into_iter();
+    let mut wakes: Vec<Wake> = rows
+        .filter(|(key, _)| key.table == CURSOR && key.key.ends_with(b"/wake"))
+        .map(|(_, row)| row.read_in_form::<CursorRow>())
+        .map(|read| read.expect("a wake reads as its form"))
+        .map(|CursorRow::Wake(wake)| wake)
+        .collect();
+    wakes.sort_by_key(|wake| wake.woken_at);
+    wakes
+}
+
 impl Home {
     fn new() -> Home {
         let build = Build::default()
@@ -95,26 +108,13 @@ impl Home {
         refused(answer).word
     }
 
-    /// Every wake there is, the first one first. The vault is closed for it and opened again: a stop and a start.
-    fn wakes(&mut self) -> Vec<Wake> {
-        let rows = self.vault.rows_and_reopen().into_iter();
-        let mut wakes: Vec<Wake> = rows
-            .filter(|(key, _)| key.table == CURSOR && key.key.ends_with(b"/wake"))
-            .map(|(_, row)| row.read_in_form::<CursorRow>())
-            .map(|read| read.expect("a wake reads as its form"))
-            .map(|CursorRow::Wake(wake)| wake)
-            .collect();
-        wakes.sort_by_key(|wake| wake.woken_at);
-        wakes
-    }
-
     /// When each wake's occurrence was due: the end of the key of the row it names as its cause.
     fn rung(&mut self) -> Vec<Moment> {
         let due = |wake: &Wake| {
             let due = wake.cause.row.key.last_chunk().expect("a moment");
             Moment(u64::from_be_bytes(*due))
         };
-        self.wakes().iter().map(due).collect()
+        wakes_in(&mut self.vault).iter().map(due).collect()
     }
 }
 
@@ -136,14 +136,14 @@ fn a_timer_once_at_a_moment_wakes_its_armer_once_with_its_words() {
     assert_eq!(armed.next_due, Some(at));
 
     home.vault.tick_after(HOUR / 2);
-    assert!(home.vault.open_asks().is_empty() && home.wakes().is_empty());
+    assert!(home.vault.open_asks().is_empty() && wakes_in(&mut home.vault).is_empty());
 
     // Due. The wake is a plain nested call under the pack's own Grant from inside its firing job:
     // in a vault as made it wakes the armer at once and opens no ask.
     home.vault.tick_after(HOUR / 2);
     assert!(home.vault.open_asks().is_empty());
 
-    let wakes = home.wakes();
+    let wakes = wakes_in(&mut home.vault);
     let [wake] = wakes.as_slice() else {
         panic!("one wake: {wakes:?}")
     };
@@ -159,7 +159,7 @@ fn a_timer_once_at_a_moment_wakes_its_armer_once_with_its_words() {
 
     home.vault.tick_after(DAY);
     home.vault.ticks(4);
-    assert_eq!(home.wakes().len(), 1);
+    assert_eq!(wakes_in(&mut home.vault).len(), 1);
 }
 
 #[test]
@@ -222,7 +222,7 @@ fn a_paused_timer_does_not_fire_and_a_disarmed_one_is_not_listed_as_due() {
     let hourly = home.arm("stretch", hourly).timer;
     home.turn(verbs::DISARM, hourly);
     home.vault.tick_after(DAY);
-    assert!(home.wakes().is_empty());
+    assert!(wakes_in(&mut home.vault).is_empty());
     let list: TimerList = home.call(verbs::LIST, &());
     let listed = list.timers.iter().map(|t| (t.timer, t.state, t.next_due));
     assert_eq!(listed.collect::<Vec<_>>(), [(once, State::Paused, None)]);
@@ -581,17 +581,14 @@ mod watch_support {
                         }
                     }
                 }
-                "list_notes_wake" => {
+                "list_notes_wake" | "list_notes_nothing" => {
                     let verb = proofs_test_client::verbs::LIST;
-                    self.pending_import = Some((verb.clone(), "list_wake".to_owned()));
-                    GuestStep::Import {
-                        import: verb,
-                        args: postcard::to_allocvec(&ListArgs::default()).expect("list args"),
-                    }
-                }
-                "list_notes_nothing" => {
-                    let verb = proofs_test_client::verbs::LIST;
-                    self.pending_import = Some((verb.clone(), "list_nothing".to_owned()));
+                    let mode = if op == "list_notes_wake" {
+                        "list_wake"
+                    } else {
+                        "list_nothing"
+                    };
+                    self.pending_import = Some((verb.clone(), mode.to_owned()));
                     GuestStep::Import {
                         import: verb,
                         args: postcard::to_allocvec(&ListArgs::default()).expect("list args"),
@@ -656,10 +653,6 @@ mod watch_support {
         /// Opens a vault with `dispatch`, `timers`, `codemode`, `skills`, and `notes` installed.
         /// When `resident_as_member` is false, the resident is admitted with no role so tests can
         /// grant and revoke exact powers without `MEMBER` defaults.
-        pub fn new(resident_as_member: bool) -> WatchHome {
-            Self::with_extra(resident_as_member, |b| b)
-        }
-
         pub fn with_extra(
             resident_as_member: bool,
             extra: impl FnOnce(Build) -> Build,
@@ -804,18 +797,6 @@ mod watch_support {
         pub fn list(&mut self) -> TimerList {
             self.vault
                 .done_by(Some(self.resident.key), verbs::LIST, &(), self.desk)
-        }
-
-        pub fn wakes(&mut self) -> Vec<Wake> {
-            let rows = self.vault.rows_and_reopen().into_iter();
-            let mut wakes: Vec<Wake> = rows
-                .filter(|(key, _)| key.table == CURSOR && key.key.ends_with(b"/wake"))
-                .map(|(_, row)| row.read_in_form::<CursorRow>())
-                .map(|read| read.expect("a wake reads as its form"))
-                .map(|CursorRow::Wake(wake)| wake)
-                .collect();
-            wakes.sort_by_key(|wake| wake.woken_at);
-            wakes
         }
 
         /// Calls `verb` as `who` with an explicit `for_whom` on the Gate request.
@@ -1202,7 +1183,7 @@ fn a_watch_that_says_nothing_three_times_then_wake_wakes_once_and_hands_its_valu
     use pack_timers::forms::{WatchAnswer, WatchProgram};
     use watch_support::WatchHome;
 
-    let mut home = WatchHome::new(true);
+    let mut home = WatchHome::with_extra(true, |b| b);
     home.vault.never_ask_for_reversible_work();
     let script_id = home.put_program(home.resident.key, "# count_then_wake 4\n", "watch-count");
     let first = home.vault.now() + HOUR;
@@ -1219,7 +1200,10 @@ fn a_watch_that_says_nothing_three_times_then_wake_wakes_once_and_hands_its_valu
     // and `timers.list` (the one read of a place) shows the watch's last answer each time.
     for expected in ["1", "2", "3"] {
         home.vault.tick_after(HOUR);
-        assert!(home.wakes().is_empty(), "no wake on nothing #{expected}");
+        assert!(
+            wakes_in(&mut home.vault).is_empty(),
+            "no wake on nothing #{expected}"
+        );
         let listed = home.list();
         let entry = listed
             .timers
@@ -1233,7 +1217,7 @@ fn a_watch_that_says_nothing_three_times_then_wake_wakes_once_and_hands_its_valu
 
     // Fourth firing: says "wake" with words and hands on value "4".
     home.vault.tick_after(HOUR);
-    let wakes = home.wakes();
+    let wakes = wakes_in(&mut home.vault);
     assert_eq!(wakes.len(), 1, "woken once: {wakes:?}");
     assert_eq!(wakes[0].agent, home.resident.person.0);
     // The wake itself is still the pack's own act under the pack's own Grant.
@@ -1292,7 +1276,7 @@ fn refused_watch_firing(state: Option<Vec<u8>>) {
     use std::sync::atomic::Ordering;
     use watch_support::WatchHome;
 
-    let mut home = WatchHome::new(true);
+    let mut home = WatchHome::with_extra(true, |b| b);
     home.vault.never_ask_for_reversible_work();
     let key = home.resident.key;
     let record = home.put_program(key, "# count_then_wake 4\n", "watch-state");
@@ -1347,7 +1331,7 @@ fn a_failing_watch_wakes_once_with_the_error_and_the_next_firing_runs() {
     use pack_timers::forms::{WatchAnswer, WatchProgram};
     use watch_support::WatchHome;
 
-    let mut home = WatchHome::new(true);
+    let mut home = WatchHome::with_extra(true, |b| b);
     home.vault.never_ask_for_reversible_work();
     // F, F, O, F: fails twice in a row (wakes only on 1st), recovers on 3rd, fails on 4th (new streak -> wakes again).
     let script_id = home.put_program(home.resident.key, "# fail_pattern F,F,O,F\n", "watch-fail");
@@ -1363,7 +1347,7 @@ fn a_failing_watch_wakes_once_with_the_error_and_the_next_firing_runs() {
 
     // Firing 1: fails -> stays armed, wakes ONCE with the error, preserves carried value.
     home.vault.tick_after(HOUR);
-    assert_eq!(home.wakes().len(), 1);
+    assert_eq!(wakes_in(&mut home.vault).len(), 1);
     let seen = home.read(armed.timer);
     assert_eq!(seen.state, State::Armed);
     assert!(seen.next_due.is_some(), "failing watch stays armed");
@@ -1387,7 +1371,7 @@ fn a_failing_watch_wakes_once_with_the_error_and_the_next_firing_runs() {
         "second firing ran"
     );
     assert_eq!(
-        home.wakes().len(),
+        wakes_in(&mut home.vault).len(),
         1,
         "no second wake during the same failure streak"
     );
@@ -1395,7 +1379,7 @@ fn a_failing_watch_wakes_once_with_the_error_and_the_next_firing_runs() {
 
     // Firing 3: succeeds -> resets streak, updates carried value, no wake.
     home.vault.tick_after(HOUR);
-    assert_eq!(home.wakes().len(), 1);
+    assert_eq!(wakes_in(&mut home.vault).len(), 1);
     let seen = home.read(armed.timer);
     let watch = seen.watch.expect("watch");
     assert_eq!(watch.value.as_deref(), Some("ok-3"));
@@ -1404,7 +1388,7 @@ fn a_failing_watch_wakes_once_with_the_error_and_the_next_firing_runs() {
     // Firing 4: fails again (new streak) -> wakes once more with the new error.
     home.vault.tick_after(HOUR);
     assert_eq!(
-        home.wakes().len(),
+        wakes_in(&mut home.vault).len(),
         2,
         "first failure of a new streak wakes again"
     );
@@ -1465,7 +1449,7 @@ fn a_watch_cannot_run_as_another_person() {
     use pack_timers::forms::{ArmWatchArgs, WatchLanguage, WatchProgram};
     use watch_support::WatchHome;
 
-    let mut home = WatchHome::new(true);
+    let mut home = WatchHome::with_extra(true, |b| b);
     home.vault.never_ask_for_reversible_work();
     let other = home.vault.let_in_agent("other", Some(home.desk));
     home.vault.name_agent(other.person);
@@ -1620,7 +1604,7 @@ fn a_read_the_armer_holds_works_in_a_watch_though_the_pack_does_not_hold_it() {
     use proofs_test_client::forms::PutArgs;
     use watch_support::WatchHome;
 
-    let mut home = WatchHome::new(false);
+    let mut home = WatchHome::with_extra(false, |b| b);
     home.vault.never_ask_for_reversible_work();
 
     // Verify `timers` does NOT hold `notes.note.list` in its own declaration or Grant.
@@ -1661,7 +1645,7 @@ fn a_read_the_armer_holds_works_in_a_watch_though_the_pack_does_not_hold_it() {
     );
 
     home.vault.tick_after(HOUR);
-    let wakes = home.wakes();
+    let wakes = wakes_in(&mut home.vault);
     assert_eq!(wakes.len(), 1, "watch read the note and woke its armer");
     assert_eq!(wakes[0].agent, home.resident.person.0);
     assert_eq!(wakes[0].woken_by, pack_holder(&PACK).id);
@@ -1681,7 +1665,7 @@ fn a_read_the_pack_holds_and_the_armer_does_not_is_refused_in_a_watch() {
     use pack_timers::forms::WatchProgram;
     use watch_support::WatchHome;
 
-    let mut home = WatchHome::new(false);
+    let mut home = WatchHome::with_extra(false, |b| b);
     home.vault.never_ask_for_reversible_work();
 
     // Give the `timers` pack itself `notes.note.list` at `desk`, while `resident` does NOT hold it
@@ -1753,7 +1737,10 @@ fn a_read_the_pack_holds_and_the_armer_does_not_is_refused_in_a_watch() {
         )),
         "pack's dispatch.wake was refused to the armer's program: {recorded:?}"
     );
-    assert!(home.wakes().is_empty(), "neither watch woke anybody");
+    assert!(
+        wakes_in(&mut home.vault).is_empty(),
+        "neither watch woke anybody"
+    );
 }
 
 #[test]
@@ -1764,7 +1751,7 @@ fn a_power_taken_from_the_armer_between_two_firings_is_refused_at_the_next_and_w
     use proofs_test_client::forms::PutArgs;
     use watch_support::WatchHome;
 
-    let mut home = WatchHome::new(false);
+    let mut home = WatchHome::with_extra(false, |b| b);
     home.vault.never_ask_for_reversible_work();
 
     let _: proofs_test_client::forms::PutOutput = home.vault.owner(
@@ -1799,7 +1786,7 @@ fn a_power_taken_from_the_armer_between_two_firings_is_refused_at_the_next_and_w
 
     // Firing 1: armer holds `notes.note.list` -> succeeds with "nothing", updates value, no wake.
     home.vault.tick_after(HOUR);
-    assert!(home.wakes().is_empty());
+    assert!(wakes_in(&mut home.vault).is_empty());
     let seen = home.read(armed.timer);
     let watch = seen.watch.expect("watch");
     assert_eq!(watch.value.as_deref(), Some("saw: morning tea"));
@@ -1811,7 +1798,11 @@ fn a_power_taken_from_the_armer_between_two_firings_is_refused_at_the_next_and_w
     // Firing 2: Grant is read AT THE FIRING -> `notes.note.list` is refused `grant.missing_power`,
     // watch fails, stays armed, and wakes the armer ONCE with the error.
     home.vault.tick_after(HOUR);
-    assert_eq!(home.wakes().len(), 1, "woken once when the power is gone");
+    assert_eq!(
+        wakes_in(&mut home.vault).len(),
+        1,
+        "woken once when the power is gone"
+    );
     let seen = home.read(armed.timer);
     assert!(
         seen.next_due.is_some(),
@@ -1836,7 +1827,7 @@ fn a_power_taken_from_the_armer_between_two_firings_is_refused_at_the_next_and_w
     // Firing 3: still refused, still in the same failure streak -> does NOT wake a second time.
     home.vault.tick_after(HOUR);
     assert_eq!(
-        home.wakes().len(),
+        wakes_in(&mut home.vault).len(),
         1,
         "still only woken once for the streak"
     );
@@ -1951,7 +1942,7 @@ fn a_held_wake_answered_later_hands_back_the_programs_answer_and_records_the_wak
 
     // Under an Owner's row that holds the pack's wakes, `dispatch.wake` is held for the Owner's
     // approval while the watch's carried program answer waits in Gate.
-    let mut home = WatchHome::new(true);
+    let mut home = WatchHome::with_extra(true, |b| b);
     home.vault.always_ask_for_effect_of(
         pack_agent_dispatch::effects::RUN_ROWS,
         pack_holder(&PACK).id,
@@ -1975,7 +1966,10 @@ fn a_held_wake_answered_later_hands_back_the_programs_answer_and_records_the_wak
     home.vault.tick_after(HOUR + 30_000);
     let fired_at = home.vault.now();
     assert_eq!(home.vault.open_asks().len(), 1, "dispatch.wake ask is open");
-    assert!(home.wakes().is_empty(), "not woken before Owner approves");
+    assert!(
+        wakes_in(&mut home.vault).is_empty(),
+        "not woken before Owner approves"
+    );
     assert_eq!(home.fence.runs.load(Ordering::SeqCst), 1);
     assert_eq!(
         *home.fence.seen_at.lock().expect("seen_at"),
@@ -1992,7 +1986,7 @@ fn a_held_wake_answered_later_hands_back_the_programs_answer_and_records_the_wak
         1,
         "carried program answer handed back on run_again without re-running the program"
     );
-    let wakes = home.wakes();
+    let wakes = wakes_in(&mut home.vault);
     assert_eq!(wakes.len(), 1, "armer woken once: {wakes:?}");
     assert_eq!(wakes[0].agent, home.resident.person.0);
     let seen1 = home.read(armed1.timer);
@@ -2035,7 +2029,11 @@ fn a_held_wake_answered_later_hands_back_the_programs_answer_and_records_the_wak
         2,
         "carried program answer handed back on refused run_again without re-running"
     );
-    assert_eq!(home.wakes().len(), 1, "refused ask wakes nobody");
+    assert_eq!(
+        wakes_in(&mut home.vault).len(),
+        1,
+        "refused ask wakes nobody"
+    );
     let seen2 = home.read(armed2.timer);
     let watch2 = seen2.watch.expect("watch fields");
     assert_eq!(
@@ -2081,7 +2079,7 @@ fn a_held_firing_whose_program_read_a_row_erased_before_the_answer_is_dropped_an
 
     // Case 1: Erase the read row BEFORE the erase sweep drains, then answer the wake ask.
     {
-        let mut home = WatchHome::new(true);
+        let mut home = WatchHome::with_extra(true, |b| b);
         home.vault.always_ask_for_effect_of(
             pack_agent_dispatch::effects::RUN_ROWS,
             pack_holder(&PACK).id,
@@ -2188,7 +2186,7 @@ fn a_held_firing_whose_program_read_a_row_erased_before_the_answer_is_dropped_an
 
     // Case 2: Redact the read row BEFORE `WORK_REDACTION_SWEEP` drains, then answer the wake ask.
     {
-        let mut home = WatchHome::new(true);
+        let mut home = WatchHome::with_extra(true, |b| b);
         home.vault.always_ask_for_effect_of(
             pack_agent_dispatch::effects::RUN_ROWS,
             pack_holder(&PACK).id,

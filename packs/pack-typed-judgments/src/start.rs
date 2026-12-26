@@ -353,7 +353,8 @@ fn replay(rows: &[&Case], model: Option<&Model>) -> Metrics {
         let raw = c.measured();
         result.abstentions += usize::from(model.is_some() && raw.is_none());
         let target = model.map_or(c.base, |m| {
-            tier(c.base, raw.map(|p| m.apply(p)), Some(m.cuts), c.in_band)
+            let chance = raw.map(|p| fit::apply_permille(&m.knots, p));
+            tier(c.base, chance, Some(m.cuts), c.in_band)
         });
         let shown = [Whole, Snippet, Title].into_iter().find(|&t| {
             c.admitted
@@ -384,11 +385,6 @@ fn replay(rows: &[&Case], model: Option<&Model>) -> Metrics {
 struct Model {
     knots: Vec<Knot>,
     cuts: (u16, u16),
-}
-impl Model {
-    fn apply(&self, p: u16) -> u16 {
-        fit::apply_permille(&self.knots, p)
-    }
 }
 
 #[derive(Debug)]
@@ -451,7 +447,8 @@ pub struct Accepted {
 impl Accepted {
     pub fn predict(&self, group: &Group, minimum: usize, p: u16) -> Option<(u16, (u16, u16))> {
         let model = self.models.get(group)?;
-        (self.minimum >= minimum && p <= 1000).then(|| (model.apply(p), model.cuts))
+        (self.minimum >= minimum && p <= 1000)
+            .then(|| (fit::apply_permille(&model.knots, p), model.cuts))
     }
 }
 

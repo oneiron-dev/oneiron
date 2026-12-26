@@ -121,13 +121,6 @@ fn score_readout(rung: Rung, parts: &[Part], width: usize) -> Option<Vec<f64>> {
     Some(scores)
 }
 
-fn answer_of(read: Read) -> RungAnswer {
-    match read {
-        Read::Answer(answer) => answer,
-        other => unreachable!("an abstention is an answer: {other:?}"),
-    }
-}
-
 /// A rung that answered nothing it can stand on (no offer, the payer's line at its cap, a contract it does not read,
 /// a reading its contract does not accept): it abstains, and the walk goes on to the next rung. A call that FAILED is
 /// not this: it is [`Read::Errored`], which ends the walk while work time is left.
@@ -167,10 +160,14 @@ pub fn read_scores(question: &DecisionQuestion, levels: &[String], level_max_byt
         return Read::Errored { pin: Some(pin) };
     };
     if rung == Rung::Head {
-        return match read_head(question, &readout, band) {
-            (DecisionAnswer::Abstain, chance) => Read::Answer(RungAnswer { chance_permille: chance, ..answer_of(abstained(pin)) }),
-            (answer, chance) => Read::Answer(RungAnswer { answer, chance_permille: chance, pin, think_more_permille: None, ask_up_permille: None }),
-        };
+        let (answer, chance_permille) = read_head(question, &readout, band);
+        return Read::Answer(RungAnswer {
+            answer,
+            chance_permille,
+            pin,
+            think_more_permille: None,
+            ask_up_permille: None,
+        });
     }
     if rung == Rung::LabelRead {
         // The old bound stands on the wire's f32 scores too: nothing is divided back to one. One f32 score is within

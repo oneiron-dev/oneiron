@@ -248,12 +248,6 @@ struct Try<'a> {
 }
 
 impl Try<'_> {
-    /// The full window for the try that sends the request. `opened`: when the turn began.
-    fn window(&self, kept: &[KeptStep], opened: Option<Moment>) -> Result<Built, Name> {
-        let Try { cx, view, core, .. } = self;
-        window::build(cx, *view, *core, self.tools, &self.run, kept, opened)
-    }
-
     /// When this run, which is one turn, opened its first step. An edit of the board made after it waits for the next.
     fn turn_opened(&self) -> Option<Moment> {
         let first = step_key(&self.run.id, 0, Half::Opened);
@@ -400,7 +394,16 @@ impl Try<'_> {
             .unwrap_or_else(|| vec![self.source.clone()]);
             return self.close_failed(step, StepEnd::NotConfirmed, &fallback);
         }
-        let (call, made, sources, board) = match self.window(kept, self.turn_opened()) {
+        let built = window::build(
+            self.cx,
+            self.view,
+            self.core,
+            self.tools,
+            &self.run,
+            kept,
+            self.turn_opened(),
+        );
+        let (call, made, sources, board) = match built {
             Ok(Built { call, made, sources, board, .. }) => (call, made, sources, board),
             Err(word) => return self.close_failed_unshown(step, StepEnd::Failed { word }),
         };
@@ -437,7 +440,6 @@ impl Try<'_> {
             InnerCall::Refused(refusal) => {
                 return match after_refusal(&refusal, self.run.wrap_at.is_some()) {
                     AfterRefusal::Parks => {
-                        // A wait may change it: the step closes waiting on the word, the try parks.
                         let closed = StepClosed {
                             replied: None,
                             console: String::new(),

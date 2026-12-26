@@ -1,7 +1,3 @@
-// PORTED FROM crates/oneiron/src/engine_executor/repl/request.rs @ fc850abbb26
-// PORTED FROM crates/oneiron/src/engine_executor/host/prompt.rs @ fc850abbb26
-// PORTED FROM crates/oneiron/src/engine_executor/continuation.rs @ fc850abbb26 (the note's frame and its turn)
-// PORTED FROM crates/oneiron/src/code_run/replay.rs @ fc850abbb26 (the frame of a past step)
 //! What the model is sent, and in which order.
 //!
 //! The spine reads the rows and asks the other packs (the fold, the board, the brief, the routing) for their

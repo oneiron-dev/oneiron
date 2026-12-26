@@ -20,7 +20,6 @@ use core_pack_api::{
 };
 use std::collections::BTreeMap;
 
-/// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 11, 0);
 
 /// The seat a definition that names none runs on: our own loop.
@@ -29,7 +28,6 @@ pub const DEFAULT_SEAT: Name = Name::new("loop");
 /// The text for models that says what the pack is for. The core stores and hashes it and does not read it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;

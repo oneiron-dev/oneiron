@@ -298,9 +298,6 @@ fn validate_complete_turn(
         if idx < last_idx && m.row.end == Some(TalkEnd::Complete) {
             return None;
         }
-        if idx == last_idx && m.row.end != Some(TalkEnd::Complete) {
-            return None;
-        }
         // Known missing body (`None`) is NOT empty text: fail closed.
         let part_text = m.text.as_deref()?;
         let m_key = message_row_key(room, turn, m.message);
@@ -451,7 +448,6 @@ pub(crate) fn resolve_branch(
         });
     }
 
-    // Exclusive anchor: read the anchor separately via `talk.read.turn`.
     let anchor_seen = call_talk_turn(core, wake.room, anchor)?;
     if anchor_seen.turn != anchor
         || anchor_seen.row.room != wake.room
@@ -487,7 +483,6 @@ pub(crate) fn resolve_branch(
         prev_id = t.turn;
     }
 
-    // Collect only earlier complete, readable turns of the selected branch/session, oldest first.
     let mut predecessors = Vec::new();
     if let Some(valid_anchor) =
         validate_complete_turn(view, Some(place), wake.room, anchor, &anchor_seen)

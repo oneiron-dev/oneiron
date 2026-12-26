@@ -106,10 +106,6 @@ fn recorded_alive(view: &dyn View, a: &AttachmentRow) -> (Vec<RowKey>, Option<Mo
     (keys, newest)
 }
 
-fn and_deleted(batch: Batch, keys: Vec<RowKey>) -> Batch {
-    keys.into_iter().fold(batch, Batch::delete)
-}
-
 impl SeatAttach {
     fn int(&self, cx: &ActContext, key: &Name) -> i64 {
         let decl = self.declaration.keys.iter().find(|k| &k.name == key);
@@ -208,7 +204,7 @@ impl SeatAttach {
         let (calls, newest) = recorded_alive(view, &a);
         lease::renew(&mut a, newest);
         let ended = lease::detach(&mut a);
-        let batch = and_deleted(put(Some(&read), &a)?, calls);
+        let batch = calls.into_iter().fold(put(Some(&read), &a)?, Batch::delete);
         Ok(Answer {
             output: encode(&Detached {
                 agent: args.agent,
@@ -366,7 +362,7 @@ impl SeatAttach {
         // hand-over interval of calls per carried try. A give-back changes nothing (the port's names), so writes nothing.
         let gave_back = answer.end == crate::forms::SeatEnd::GaveBack;
         let batch = if !gave_back && (changed || !calls.is_empty()) {
-            and_deleted(put(Some(&read), &a)?, calls)
+            calls.into_iter().fold(put(Some(&read), &a)?, Batch::delete)
         } else {
             Batch::new()
         };

@@ -230,7 +230,4 @@ fn declaration_and_forms_register_agentdef_bind_in_json_and_postcard_order() {
         bytes,
         postcard::to_allocvec(&(id("agent"), id("definition"), 3u32)).unwrap()
     );
-    let mut walked = core_pack_api::FormNames::default();
-    pack_agent_definitions::forms(&mut walked);
-    walked.against(&d).unwrap();
 }

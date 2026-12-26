@@ -186,7 +186,7 @@ impl Content {
             one.persona_hole != two.persona_hole,
             one.skills != two.skills,
             one.connectors != two.connectors,
-            self.models() != other.models(),
+            (&one.models, &self.labels) != (&two.models, &other.labels),
             one.seat != two.seat,
             one.bound != two.bound,
             one.dials != two.dials,

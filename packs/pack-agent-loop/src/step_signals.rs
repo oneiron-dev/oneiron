@@ -1,4 +1,3 @@
-// PORTED FROM crates/oneiron/src/engine_executor/run_signals.rs @ fc850abbb26
 //! What reached a run between its steps: which pending signals a step takes, which interrupts a model turn takes,
 //! and the text the model reads of them.
 //!

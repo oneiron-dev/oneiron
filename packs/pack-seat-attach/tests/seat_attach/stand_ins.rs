@@ -26,15 +26,10 @@ pub fn id(label: &str) -> Id {
 
 pub const TRY: Name = Name::new("dispatch.try");
 
-/// The word of a run whose outside seat parked, as `agent-dispatch`'s names publish it (CHANGED-5).
-pub const OUTSIDE_SEAT_PARKED: Name = Name::new("dispatch.outside_seat_parked");
-
 /// How the dispatcher reads a `Parked` from an outside seat (this seat's `describe` answers `outside: true`).
 // NAMES[agent-dispatch]
 #[derive(Clone, Copy, Debug)]
 pub enum OutsidePark {
-    /// The names as published today: the run ends `Failed` with `dispatch.outside_seat_parked`.
-    FailsTheRunAsTheNamesPublish,
     /// The mend `agent-dispatch` is to land: an outside seat's park stays live under the try's lease, and the next
     /// try is handed to the seat again. Every door run so is NOT PASSED (SEAT-PARK) until that mend lands.
     StaysLiveUnderTheTryLease,
@@ -57,7 +52,7 @@ pub fn dispatch() -> Declaration {
     d
 }
 
-pub struct Dispatch(Declaration, OutsidePark);
+pub struct Dispatch(Declaration);
 
 impl CompiledBody for Dispatch {
     fn pin(&self) -> Pin {
@@ -75,13 +70,12 @@ impl CompiledBody for Dispatch {
             }
             other => {
                 let output = other.answered()?;
-                let ended: SeatEnded = postcard::from_bytes(&output).map_err(|_| Refusal::new(Name::new("dispatch.unreadable"), "the seat's answer does not read"))?;
-                let output = match (self.1, ended.end) {
-                    (OutsidePark::FailsTheRunAsTheNamesPublish, SeatEnd::Parked { .. }) => {
-                        postcard::to_allocvec(&SeatEnded { end: SeatEnd::Failed { word: OUTSIDE_SEAT_PARKED }, ..ended }).expect("plain data")
-                    }
-                    _ => output,
-                };
+                postcard::from_bytes::<SeatEnded>(&output).map_err(|_| {
+                    Refusal::new(
+                        Name::new("dispatch.unreadable"),
+                        "the seat's answer does not read",
+                    )
+                })?;
                 Ok(Answer { output, ..Answer::default() })
             }
         }
@@ -93,8 +87,8 @@ impl CompiledBody for Dispatch {
 }
 
 /// The stand-in dispatcher's body.
-pub fn dispatcher(park: OutsidePark) -> Dispatch {
-    Dispatch(dispatch(), park)
+pub fn dispatcher(_: OutsidePark) -> Dispatch {
+    Dispatch(dispatch())
 }
 
 /// A rooted vault with this pack and the stand-in dispatcher installed (the core's verb and one tick each), and the

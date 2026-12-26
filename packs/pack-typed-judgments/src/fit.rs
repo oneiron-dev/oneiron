@@ -27,12 +27,11 @@ const SPLIT: Purpose = Purpose::new("judge.fit.split");
 /// One point as the fit reads it: (raw chance, label, weight).
 pub type Point = (f64, bool, f64);
 
-/// A labelled answer as a point. A chance outside 0..=1, or a weight that is not a finite positive number, weighs
-/// nothing.
+/// A chance outside 0..=1 or a nonpositive weight gives the labelled answer no weight.
 pub fn point(pair: &LabelledAnswer) -> Point {
     let p = f64::from(pair.chance_permille) / 1000.0;
     let w = f64::from(pair.weight_permille) / 1000.0;
-    let measured = p.is_finite() && (0.0..=1.0).contains(&p) && w.is_finite() && w > 0.0;
+    let measured = (0.0..=1.0).contains(&p) && w > 0.0;
     (p, pair.label, if measured { w } else { 0.0 })
 }
 

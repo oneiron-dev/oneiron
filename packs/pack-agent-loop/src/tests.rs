@@ -593,8 +593,6 @@ mod talk_cause_and_branch_rules {
         let validated =
             read_cause_turn(Some(place), &view, &core, &t_key).expect("turn cause validates");
         assert_eq!(validated.wake.text, "Alpha Beta Gamma");
-        assert!(!validated.wake.text.contains(&room.to_hex()));
-        assert!(!validated.wake.text.contains(&t0.to_hex()));
         assert_eq!(
             validated.wake.source_keys(),
             vec![

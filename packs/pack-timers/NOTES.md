@@ -53,3 +53,7 @@ first of the trigger's own times after now, as in the core's rule for a repeatin
 - After an Owner's restore, a timer that came due in between fires late, once. The core's own repeating jobs skip what
   a restore missed; each arming of a body's is a one-time deadline, which stands.
 - An armer who has left the vault is still woken until the Owner ends the timer.
+
+## Five-Loss Guard List
+
+- **read/write beyond grant**: A watch cannot be armed with another person's kept program or skill, even in the same project. Guard: `tests/timers_and_watches.rs::a_watch_cannot_run_as_another_person`. Break: in `src/body.rs`, `own_program`, `if row.stamp.who != armer {` becomes `if false && row.stamp.who != armer {`.

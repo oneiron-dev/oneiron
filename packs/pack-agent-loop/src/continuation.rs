@@ -1,4 +1,3 @@
-// PORTED FROM crates/oneiron/src/engine_executor/continuation.rs @ fc850abbb26 (where a continuation starts, its words)
 //! Where an owner-approved continuation of a failed run starts, and the words that refuse one.
 //!
 //! A continuation starts before the model call of a step of the failed run: the step of its latest captured start

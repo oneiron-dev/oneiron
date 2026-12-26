@@ -5,7 +5,6 @@
 //! `agent-dispatch` lands that behaviour; the doors named `..._against_the_names_as_published_...` run as published.
 
 use crate::stand_ins::*;
-use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::{Holder, Reach};
@@ -14,8 +13,7 @@ use core_pack_api::rows::store::{Row, RowKey};
 use pack_seat_attach::body::attachment_key;
 use pack_seat_attach::forms::*;
 use pack_seat_attach::{declaration, keys, kinds, verbs, words};
-use proofs_host::{LetIn, Vault, decode, done, refused};
-use serde::Serialize;
+use proofs_host::{Vault, decode, done, refused};
 
 const LIVE: OutsidePark = OutsidePark::StaysLiveUnderTheTryLease;
 
@@ -25,34 +23,6 @@ fn attach(vault: &mut Vault, agent: Id) -> Attached {
 
 fn take(vault: &mut Vault, agent: Id, cursor: u64) -> WakesTaken {
     vault.owner(verbs::TAKE, &TakeArgs { agent, cursor }, home())
-}
-
-fn ack(vault: &mut Vault, agent: Id, run: Id, wakes: Vec<Id>) -> Acked {
-    vault.owner(verbs::ACK, &AckArgs { agent, run, wakes }, home())
-}
-
-/// Who makes the harness's calls in a door.
-enum By<'a> {
-    Owner,
-    /// The agent's own key: its take and alive are reads and are done at once; its ack and result are one-way writes, held for
-    /// the Owner's ask on silence (ASK-ON-SILENCE) and confirmed the real way, through the core's ask.
-    Agent(&'a LetIn),
-}
-
-/// A call of the harness by `by`; the output when the act was done at once, None when it was held and confirmed.
-fn harness<T: Serialize>(vault: &mut Vault, by: &By, verb: Name, args: &T) -> Option<Vec<u8>> {
-    match by {
-        By::Owner => Some(done(vault.owner_answer(verb.clone(), args, home()), &verb).0),
-        By::Agent(agent) => {
-            let answer = vault.call_as(&agent.key, verb.clone(), args, home());
-            if verb == verbs::TAKE || verb == verbs::ALIVE {
-                return Some(done(answer, &verb).0);
-            }
-            assert!(matches!(answer, CallAnswer::Held { .. }), "the agent's {verb} asks the Owner on silence: {answer:?}");
-            vault.done_or_confirmed(answer, &verb);
-            None
-        }
-    }
 }
 
 /// Every stored row of the pack's two tables (the attachments, the log of alive calls), after a close (the vault is

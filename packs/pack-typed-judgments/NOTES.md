@@ -302,3 +302,6 @@ carries the single-seat path's rule is a line for the lead.
 - Lines: +36 of code (66 added, 30 removed), +91 of tests (104 added, 13 removed). Measured on the builders'
   machine: `test_change.py` 52 tests, 0 failed, 0 ignored, 3.7 s (build 3.2 s, run 0.5 s).
 
+## Five-Loss Guard List
+
+- **read/write beyond grant**: A fit read returns only fits at the call's own place, not those of another place or a project inside it. Guard: `tests::on_rows::the_job_writes_each_fit_at_the_place_of_its_labels_and_a_read_is_cut_to_the_calls_place`. Break: in `src/body.rs`, `fit_read`, `*place == cx.place` becomes `true`.
