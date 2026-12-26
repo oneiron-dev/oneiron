@@ -1,6 +1,7 @@
 //! A pack's kind that turns `Holders`, and back, by an upgrade: the word sums move its records out of the open facet,
 //! and back, in the moment of the Owner's `pack.accept_upgrade`, never at the open of the build that links it.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::powers;

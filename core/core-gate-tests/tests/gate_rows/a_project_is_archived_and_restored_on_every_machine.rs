@@ -3,6 +3,7 @@
 //! machine reads the same status and two machines that set it apart converge by `LaterStamp`
 //! (`(stamp.when, stamp.machine, version)`).
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_decls::grant::Reach;
 use core_gate::core_body::part_a::project::{

@@ -1,6 +1,7 @@
 //! Row a-text-rewritten-on-two-machines-is-kept: one task's brief rewritten on two machines before they met. Both
 //! machines then read one of the two whole, the other stands at the pin it was read at, and the brief is written on.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::fingerprint::Id;
 use core_decls::grant::powers;

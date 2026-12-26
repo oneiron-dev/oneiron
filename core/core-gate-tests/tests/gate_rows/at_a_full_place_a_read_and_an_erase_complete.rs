@@ -2,6 +2,7 @@
 //! at a truly full place, plain reads (including reads whose receipts wait), deletes, and the
 //! Gate's full erase & sweep before compaction all run from the reserve and the erase completes.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::fingerprint::{Id, Purpose};

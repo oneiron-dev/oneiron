@@ -4,6 +4,7 @@
 //! land together, or none of them does. Any other machine gives none, as before: what is put there gets its number from
 //! the home, at the tick after the row arrived.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::fingerprint::Id;
 use core_base::register::Name;

@@ -2,6 +2,7 @@
 //! proof; closed or expired invitations (even without a tick) are not handed; and any caller
 //! refused by `people.read` is refused by the same word.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_checkin::classes::MEMBER_ADD;

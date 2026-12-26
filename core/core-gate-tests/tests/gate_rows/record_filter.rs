@@ -1,6 +1,7 @@
 //! The vault's record (`vault.receipts`) narrowed for a reader: acts alone, what did not go through, one actor, one
 //! Grant. The upkeep left out is counted page by page, and nobody but the Owner reads any of it.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::{Holder, powers};

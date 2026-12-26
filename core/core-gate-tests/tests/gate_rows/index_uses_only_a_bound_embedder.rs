@@ -2,6 +2,7 @@
 //! machine of the Owner's, never elsewhere. It is handed the present words of a row alone; without one the word search
 //! stays whole and nothing waits in a circle.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::fingerprint::Id;
 use core_base::register::Name;

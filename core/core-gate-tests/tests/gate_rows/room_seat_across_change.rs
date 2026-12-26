@@ -2,6 +2,7 @@
 //! judgement and commit, neither a bind nor a bound inward write of a third-party pack (`porch`)
 //! lands; each answers `relay.denied`.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_base::fingerprint::{Id, Purpose};
