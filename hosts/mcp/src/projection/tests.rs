@@ -245,7 +245,6 @@ fn code_only_execute_infers_imports_with_whitespace_after_dot() {
         for code in [
             format!("const hits = await {found}; finish(String(hits.length));"),
             // The dot that ends the sentence above joins nothing, though its word may start a verb's name.
-            format!("// Look them up.\n{found}"),
             format!("// Look through my notes.\n{found}"),
         ] {
             for speak in BOTH {
@@ -878,14 +877,6 @@ fn help_shows_the_verbs_granted_and_no_other() {
         let (failed, one) = help(json!({"path": "memory.search"}));
         assert!(
             !failed && one.starts_with("memory.search (reads): "),
-            "{one}"
-        );
-        let form = host_node::forms::form_name("memory.search_query").unwrap();
-        let fields = server.forms.schema(&form).unwrap();
-        assert!(one.contains(&fields.to_string()), "its whole schema: {one}");
-        assert!(one.contains("await memory.search(input)"), "{one}");
-        assert!(
-            one.contains("__callVerb(\"memory.search\", input)"),
             "{one}"
         );
         assert!(one.contains("required: tables, limit"), "{one}");

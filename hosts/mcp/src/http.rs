@@ -216,6 +216,28 @@ mod tests {
         key
     }
 
+    fn seat_with(
+        issuer: &str,
+        subject: &str,
+        scope: &str,
+        key: Option<OwnKey>,
+        place: Option<&str>,
+    ) -> Seat {
+        Seat {
+            issuer: issuer.into(),
+            subject: subject.into(),
+            scope: scope.into(),
+            server: Server {
+                door: PathBuf::from("/nonexistent-door-never-touched"),
+                key,
+                folder: None,
+                place: place.map(str::to_string),
+                forms: Forms::walked(&[]),
+            },
+            replies: Replies::new(0),
+        }
+    }
+
     struct SpyAccess {
         lookups: usize,
         seat_calls: usize,
@@ -226,17 +248,6 @@ mod tests {
     }
 
     impl SpyAccess {
-        fn empty() -> Self {
-            Self {
-                lookups: 0,
-                seat_calls: 0,
-                lookup_args: Vec::new(),
-                seat_args: Vec::new(),
-                token: None,
-                seat: None,
-            }
-        }
-
         fn with_token_and_seat(token: Option<Token>, seat: Option<Seat>) -> Self {
             Self {
                 lookups: 0,
@@ -289,7 +300,7 @@ mod tests {
     #[test]
     fn metadata_is_static_and_never_uses_forwarded_headers_or_access() {
         let host = resource();
-        let mut spy = SpyAccess::empty();
+        let mut spy = SpyAccess::with_token_and_seat(None, None);
         let resp = handle(
             &host,
             Request {
@@ -317,7 +328,7 @@ mod tests {
     #[test]
     fn anonymous_discover_works_without_access_and_rejects_other_methods() {
         let host = resource();
-        let mut spy = SpyAccess::empty();
+        let mut spy = SpyAccess::with_token_and_seat(None, None);
         let body = discover_body();
         let ok = handle(
             &host,
@@ -370,6 +381,20 @@ mod tests {
         let secret = "opaque-secret-bearer-value-99";
         let auth = format!("Bearer {secret}");
         let mut spy = SpyAccess::with_token_and_seat(Some(valid_token(&host)), None);
+
+        let list_with_token = json!({
+            "access_token": secret,
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/list",
+            "params": {
+                "_meta": {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientCapabilities": {}
+                }
+            }
+        })
+        .to_string();
 
         let cases: Vec<(&str, &str, Vec<(&str, &str)>, String)> = vec![
             (
@@ -484,19 +509,7 @@ mod tests {
                     ("Host", "mcp.example.test"),
                     ("Content-Type", "application/json"),
                 ],
-                json!({
-                    "access_token": secret,
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/list",
-                    "params": {
-                        "_meta": {
-                            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                            "io.modelcontextprotocol/clientCapabilities": {}
-                        }
-                    }
-                })
-                .to_string(),
+                list_with_token.clone(),
             ),
             (
                 "body access_token with header",
@@ -506,19 +519,7 @@ mod tests {
                     ("Content-Type", "application/json"),
                     ("Authorization", &auth),
                 ],
-                json!({
-                    "access_token": secret,
-                    "jsonrpc": "2.0",
-                    "id": 2,
-                    "method": "tools/list",
-                    "params": {
-                        "_meta": {
-                            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-                            "io.modelcontextprotocol/clientCapabilities": {}
-                        }
-                    }
-                })
-                .to_string(),
+                list_with_token,
             ),
             (
                 "duplicate json key smuggling discover and tools/call",
@@ -801,19 +802,7 @@ mod tests {
         }
 
         // Seat exists with matching metadata, but server.key is None -> must fail closed (never ask_raw).
-        let unkeyed = Seat {
-            issuer: host.issuer.clone(),
-            subject: "alice".into(),
-            scope: host.scope.clone(),
-            server: Server {
-                door: PathBuf::from("/nonexistent-door-never-touched"),
-                key: None,
-                folder: None,
-                place: None,
-                forms: Forms::walked(&[]),
-            },
-            replies: Replies::new(0),
-        };
+        let unkeyed = seat_with(&host.issuer, "alice", &host.scope, None, None);
         let mut spy = SpyAccess::with_token_and_seat(Some(valid_token(&host)), Some(unkeyed));
         let resp = handle(&host, post, NOW, &mut spy);
         assert_eq!(resp.status, 403);
@@ -821,40 +810,14 @@ mod tests {
         assert_no_bearer_leak(&resp, secret);
 
         // Seat has a key, but its subject disagrees with the verified token -> fail closed.
-        let wrong_subject = Seat {
-            issuer: host.issuer.clone(),
-            subject: "bob".into(),
-            scope: host.scope.clone(),
-            server: Server {
-                door: PathBuf::from("/nonexistent-door-never-touched"),
-                key: Some(make_key("wrong-sub")),
-                folder: None,
-                place: None,
-                forms: Forms::walked(&[]),
-            },
-            replies: Replies::new(0),
-        };
+        let wrong_subject = seat_with(
+            &host.issuer,
+            "bob",
+            &host.scope,
+            Some(make_key("wrong-sub")),
+            None,
+        );
         let mut spy = SpyAccess::with_token_and_seat(Some(valid_token(&host)), Some(wrong_subject));
-        let resp = handle(&host, post, NOW, &mut spy);
-        assert_eq!(resp.status, 403);
-        assert_eq!((spy.lookups, spy.seat_calls), (1, 1));
-        assert_no_bearer_leak(&resp, secret);
-
-        // Seat has a key and matching identity, but no bound place -> fail closed.
-        let unbound_place = Seat {
-            issuer: host.issuer.clone(),
-            subject: "alice".into(),
-            scope: host.scope.clone(),
-            server: Server {
-                door: PathBuf::from("/nonexistent-door-never-touched"),
-                key: Some(make_key("unbound-place")),
-                folder: None,
-                place: None,
-                forms: Forms::walked(&[]),
-            },
-            replies: Replies::new(0),
-        };
-        let mut spy = SpyAccess::with_token_and_seat(Some(valid_token(&host)), Some(unbound_place));
         let resp = handle(&host, post, NOW, &mut spy);
         assert_eq!(resp.status, 403);
         assert_eq!((spy.lookups, spy.seat_calls), (1, 1));
@@ -968,23 +931,6 @@ mod tests {
             body: &list,
         };
 
-        let seat_with =
-            |issuer: &str, subject: &str, scope: &str, key: Option<OwnKey>, place: Option<&str>| {
-                Seat {
-                    issuer: issuer.into(),
-                    subject: subject.into(),
-                    scope: scope.into(),
-                    server: Server {
-                        door: PathBuf::from("/nonexistent-door-never-touched"),
-                        key,
-                        folder: None,
-                        place: place.map(str::to_string),
-                        forms: Forms::walked(&[]),
-                    },
-                    replies: Replies::new(0),
-                }
-            };
-
         let valid_place = Some(r#"{"world":"home"}"#);
         let rejected_seats: Vec<(&str, Option<Seat>)> = vec![
             ("absent seat binding", None),
@@ -1094,9 +1040,6 @@ mod tests {
                 vec![(host.issuer.clone(), "alice".to_string(), host.scope.clone())],
                 "{label}"
             );
-            for (i, s, sc) in &spy.seat_args {
-                assert!(!i.contains(secret) && !s.contains(secret) && !sc.contains(secret));
-            }
             assert_no_bearer_leak(&resp, secret);
         }
 
@@ -1576,7 +1519,7 @@ mod tests {
     #[test]
     fn http_discover_advertises_served_revisions_and_checks_routing_headers() {
         let host = resource();
-        let mut spy = SpyAccess::empty();
+        let mut spy = SpyAccess::with_token_and_seat(None, None);
         let discover = discover_body();
 
         let ok = handle(

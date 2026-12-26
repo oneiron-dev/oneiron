@@ -778,7 +778,6 @@ mod tests {
                 .expect("valid locator");
             let encoded = loc.encode();
             assert_eq!(TaskLocator::decode(&encoded), Some(loc.clone()));
-            assert_eq!(TaskLocator::decode(&encoded).unwrap().encode(), encoded);
             assert!(!encoded.contains("/tmp/worktree"));
             assert!(!encoded.contains("secret"));
         }

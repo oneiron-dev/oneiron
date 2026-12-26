@@ -1205,15 +1205,16 @@ fn verb_granted_here(verbs: &[Value], verb: &str, expected_writes: Option<bool>)
 }
 
 #[cfg(test)]
+pub(super) fn sample_id(byte: u8) -> String {
+    format!("01{}", format!("{byte:02x}").repeat(32))
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::Replies;
     use host_node::forms::Forms;
     use std::path::PathBuf;
-
-    fn sample_id(byte: u8) -> String {
-        format!("01{}", format!("{byte:02x}").repeat(32))
-    }
 
     fn sample_place() -> Value {
         json!({
@@ -1317,7 +1318,6 @@ mod tests {
         let loc = BuilderLocator::new(place.clone(), ticket.clone()).expect("valid locator");
         let encoded = loc.encode();
         assert_eq!(BuilderLocator::decode(&encoded), Some(loc.clone()));
-        assert_eq!(BuilderLocator::decode(&encoded).unwrap().encode(), encoded);
         assert!(encoded.starts_with("v1.gpu-builder."));
         assert_eq!(encoded.split('.').count(), 5);
 

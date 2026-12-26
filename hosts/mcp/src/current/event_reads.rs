@@ -502,10 +502,10 @@ fn parse_ask(entry: &Value) -> Option<AskRef> {
 /// Builds the [`AskCursor`] representing the delivered prefix `delivered`.
 pub(super) fn ask_cursor_for(delivered: &[AskRef]) -> AskCursor {
     let digest = ask_prefix_digest(delivered);
-    match delivered
-        .last()
-        .and_then(|last| NonZeroU64::new(delivered.len() as u64).map(|count| (last, count)))
-    {
+    match delivered.last().map(|last| {
+        let count = NonZeroU64::new(delivered.len() as u64).expect("nonempty prefix");
+        (last, count)
+    }) {
         Some((last, count)) => AskCursor::At {
             at: last.at,
             turn: last.turn.clone(),

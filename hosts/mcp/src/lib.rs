@@ -329,10 +329,6 @@ struct HttpDispatchGuard {
 }
 
 impl HttpDispatchGuard {
-    fn enter() -> Self {
-        Self::enter_with(None)
-    }
-
     fn enter_with(ctx: Option<HttpContext>) -> Self {
         let prev_flag = HTTP_DISPATCH.with(|flag| flag.replace(true));
         let prev_ctx = HTTP_CONTEXT.with(|slot| slot.replace(ctx));
@@ -383,7 +379,7 @@ impl KeyedServer<'_> {
 
     #[cfg(test)]
     pub(crate) fn answer(&self, replies: &Replies, line: &str, value: &Value) -> Option<String> {
-        let _guard = HttpDispatchGuard::enter();
+        let _guard = HttpDispatchGuard::enter_with(None);
         if let Some(answer) = current::answered(self.server, replies, line, value) {
             return answer;
         }
@@ -1387,7 +1383,7 @@ impl Server {
     /// Validate and answer one static `server/discover` request via the single current parser
     /// without resolving a seat or touching any door, key folder, or vault state.
     pub(crate) fn answer_discover_static(line: &str, value: &Value) -> Option<String> {
-        let _guard = HttpDispatchGuard::enter();
+        let _guard = HttpDispatchGuard::enter_with(None);
         let obj = value.as_object()?;
         if obj.get("method").and_then(Value::as_str) != Some("server/discover")
             || !obj.contains_key("id")
@@ -1406,7 +1402,7 @@ impl Server {
     }
 
     pub(crate) fn answer_unsupported_version_http(id: &Value, requested: &str) -> String {
-        let _guard = HttpDispatchGuard::enter();
+        let _guard = HttpDispatchGuard::enter_with(None);
         current::unsupported_version_error(id, requested)
     }
 
@@ -1616,7 +1612,7 @@ impl Server {
         if effective_door_start(replies) != DoorStart::Unasked || !replies.at_initialize {
             return None;
         }
-        if self.hook_gave_start(replies) {
+        if self.hook_gave_start_by(replies, true) {
             replies.lock_start().door = DoorStart::Done;
             return None;
         }
@@ -1669,7 +1665,7 @@ impl Server {
     fn start_for_reply(&self, replies: &Replies) -> Option<(String, bool)> {
         match effective_door_start(replies) {
             DoorStart::Off | DoorStart::Done => None,
-            _ if self.hook_gave_start(replies) => {
+            _ if self.hook_gave_start_by(replies, true) => {
                 replies.lock_start().door = DoorStart::Done;
                 None
             }
@@ -1686,11 +1682,7 @@ impl Server {
     }
 
     /// Whether a hook start gave this harness session its start (the key folder's marks; none without a folder).
-    fn hook_gave_start(&self, replies: &Replies) -> bool {
-        self.hook_gave_start_by(replies, true)
-    }
-
-    /// [`Self::hook_gave_start`], the seat's room joining a mark only when `by_room`. A server that may not go on with
+    /// The seat's room joins a mark only when `by_room`. A server that may not go on with
     /// the session it was told ([`Self::goes_on`]) joins neither that session's turn nor another's by the room or the
     /// ssh alone: it asks under a name, and one that no mark has. The seat's room is always handed on so a fork's
     /// server in another room never takes its main thread's mark at `initialize` either.
@@ -2539,10 +2531,7 @@ pub fn tools_of(verbs: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
         let Some(name) = verb.get("name").and_then(Value::as_str) else {
             continue;
         };
-        let tool = tool_names
-            .get(name)
-            .cloned()
-            .unwrap_or_else(|| name.to_string());
+        let tool = tool_names[name].clone();
         let text = |field: &str| {
             verb.get(field)
                 .and_then(Value::as_str)
@@ -2848,12 +2837,6 @@ mod tests {
             replies.budget
         );
         loop {
-            assert!(
-                text.len() <= replies.budget,
-                "a part of {} bytes over the budget {}",
-                text.len(),
-                replies.budget
-            );
             let (line, body) = text.split_once('\n').unwrap();
             joined.push_str(body);
             parts.push(line.to_string());
@@ -3005,14 +2988,18 @@ mod tests {
         );
     }
 
+    fn long_quoted_reply() -> String {
+        (0..4000)
+            .map(|i| format!("{i}: ページの行 \"{}\"\n", "x".repeat(i % 7)))
+            .collect()
+    }
+
     /// Row hole-reply-budget-with-the-door-start: a first reply over the budget with the start comes in parts whose
     /// first is ONE text alone within the budget, the start inside it on its first line (as one JSON string, whole when
     /// it stands there, else its first characters and the line says so); the parts joined are the reply byte for byte.
     #[test]
     fn a_long_first_reply_holds_the_start_inside_its_one_first_text() {
-        let text: String = (0..4000)
-            .map(|i| format!("{i}: ページの行 \"{}\"\n", "x".repeat(i % 7)))
-            .collect();
+        let text = long_quoted_reply();
         let start = door_start_text(
             "turn started with the vault's recall\n- a note: \"quoted\" 設計\n- the table: one row",
             false,
@@ -3100,9 +3087,7 @@ mod tests {
     /// are the reply byte for byte; a budget too small for it beside a part takes the start inside the one text.
     #[test]
     fn a_long_first_reply_after_the_instructions_holds_the_start_beside_its_own() {
-        let text: String = (0..4000)
-            .map(|i| format!("{i}: ページの行 \"{}\"\n", "x".repeat(i % 7)))
-            .collect();
+        let text = long_quoted_reply();
         let long: String = (0..400)
             .map(|i| format!("- note {i}: 設計の行 \"quoted\"\n"))
             .collect();

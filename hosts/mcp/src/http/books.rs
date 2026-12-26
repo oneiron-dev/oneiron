@@ -498,9 +498,6 @@ pub fn canonical_key_folder(raw: &Path) -> io::Result<PathBuf> {
         return Err(invalid_input("seat key folder must not be empty"));
     }
     let canonical = fs::canonicalize(raw)?;
-    if !canonical.is_absolute() {
-        return Err(invalid_data("canonical seat key folder must be absolute"));
-    }
     if !fs::metadata(&canonical)?.is_dir() {
         return Err(invalid_input(format!(
             "seat key folder is not a directory: {}",
@@ -562,15 +559,11 @@ impl BooksAccess {
             active: None,
         }
     }
-
-    fn release_active(&mut self) {
-        self.active = None;
-    }
 }
 
 impl Access for BooksAccess {
     fn lookup(&mut self, issuer: &str, bearer: &str) -> Option<Token> {
-        self.release_active();
+        self.active = None;
         let books = Books::load(&self.books_path).ok()?;
         let token = books.lookup_token(issuer, bearer, &self.endpoint)?;
         if token.revoked {
@@ -592,7 +585,7 @@ impl Access for BooksAccess {
     }
 
     fn seat(&mut self, issuer: &str, subject: &str, scope: &str) -> Option<&Seat> {
-        self.release_active();
+        self.active = None;
         let books = Books::load(&self.books_path).ok()?;
         let entry = books.resolve_seat_entry(issuer, subject, scope)?;
         if !entry.key_folder.is_absolute() || same_folder(&entry.key_folder, &self.owner_keys_dir) {

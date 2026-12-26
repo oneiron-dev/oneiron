@@ -140,11 +140,7 @@ fn optional_positive_u64(
     let Some(raw) = optional_positive_i64(mcp, field)? else {
         return Ok(None);
     };
-    u64::try_from(raw).map(Some).map_err(|_| {
-        invalid_input(format!(
-            "talk.lead.defaults mcp.{field} does not fit in u64"
-        ))
-    })
+    Ok(Some(raw as u64))
 }
 
 /// Narrow loopback HTTP/1.1 MCP server bound strictly to one host-supplied loopback listener.
@@ -728,23 +724,8 @@ fn write_http_response(
         if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
             return Err(io::Error::new(ErrorKind::Interrupted, "server stopping"));
         }
-        let timeout = if let Some(wd) = write_deadline {
-            let Some(rem) = wd.checked_duration_since(Instant::now()) else {
-                return Err(io::Error::new(ErrorKind::TimedOut, "write timed out"));
-            };
-            if rem.is_zero() {
-                return Err(io::Error::new(ErrorKind::TimedOut, "write timed out"));
-            }
-            Some(if stop.is_some() {
-                rem.min(STOP_POLL)
-            } else {
-                rem
-            })
-        } else if stop.is_some() {
-            Some(STOP_POLL)
-        } else {
-            None
-        };
+        let timeout = next_read_timeout(write_deadline, stop)
+            .map_err(|_| io::Error::new(ErrorKind::TimedOut, "write timed out"))?;
         stream.set_write_timeout(timeout)?;
         match stream.write(&wire[written..]) {
             Ok(0) => return Err(io::Error::new(ErrorKind::WriteZero, "write zero")),

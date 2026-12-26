@@ -500,6 +500,7 @@ fn budget_refusal(id: &Value, budget: usize, name: &str, needed: usize) -> Refus
 mod tests {
     use super::*;
     use crate::OwnKey;
+    use crate::current::builder::sample_id as id_hex;
     use host_node::forms::Forms;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -517,10 +518,6 @@ mod tests {
         r#""_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
         r#""io.modelcontextprotocol/clientCapabilities":{}}"#
     );
-
-    fn id_hex(byte: u8) -> String {
-        format!("01{}", format!("{byte:02x}").repeat(32))
-    }
 
     fn req_with(meta: &str, id: u64, method: &str, params: &str) -> String {
         let comma = if params.is_empty() { "" } else { "," };
