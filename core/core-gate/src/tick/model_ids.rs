@@ -497,6 +497,7 @@ mod tests {
             left_by_from: None,
             cancel_taken_by_to: None,
             picked_by_to: None,
+            term_evidence: None,
         }
     }
 

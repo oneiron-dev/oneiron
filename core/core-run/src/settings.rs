@@ -1,8 +1,5 @@
-//! The Setting keys Run reads (gate-g7-tick-6, gate-g7-7: "no Setting holds a try's lease").
-//! Run sits above Setting: it declares the keys ([`keys`]); the Gate's tables take them, the Gate
-//! reads the value in force (`core_setting::value_in_force`) and hands Run the number. Neither key
-//! refuses work: no loss of DESIGN.md part 2 rests on how long a lease runs (`NOTES.md`, trial
-//! point 2 of the first pass).
+//! Run declares the lease and Home policy keys. The Gate reads the values in force
+//! at each decision; a change does not rewrite the lease of a running try.
 
 use crate::words;
 use core_base::register::{Name, Refusal};
@@ -16,29 +13,44 @@ pub const KEY_LEASE_MS: Name = Name::new("run.lease_ms");
 /// others wait, are Settings", step 3 1.14, the row "take over").
 pub const KEY_TAKE_OVER_WAIT_MS: Name = Name::new("run.take_over_wait_ms");
 
-/// Today's executor lease of a send (`crates/oneiron/src/outbound/connector_task.rs:154`,
-/// `SEND_EXECUTOR_LEASE_HOLD_SECS = 15 * 60`).
-pub const LEASE_MS_DEFAULT: i64 = 15 * 60 * 1000;
+pub const KEY_TAKEOVER_MODE: Name = Name::new("run.takeover_mode");
+pub const KEY_AWAY_GAP_MS: Name = Name::new("run.away_gap_ms");
+pub const KEY_CLOCK_MARGIN_MS: Name = Name::new("run.clock_margin_ms");
+
+/// The deployed lease of a try, for both tick and send.
+pub const LEASE_MS_DEFAULT: i64 = 60_000;
+pub const AWAY_GAP_MS_DEFAULT: i64 = 300_000;
+pub const CLOCK_MARGIN_MS_DEFAULT: i64 = 30_000;
 /// Today's grace before a machine that is not the home takes a run over
 /// (`crates/oneiron/src/agent_dispatch/run_placement.rs:150`, `AGENT_RUN_HANDOVER_GRACE_SECS = 5 * 60`).
 pub const TAKE_OVER_WAIT_MS_DEFAULT: i64 = 5 * 60 * 1000;
 
-/// The declarations of Run's keys. Both may sit at the vault and at a machine: a lease and a wait
-/// are about how fast one machine's process and network are, so the narrowest row decides, and
-/// no row is stricter than another (a longer lease delays a take-over, a shorter one makes more
-/// lapses; neither stands before one of the four losses).
-// TRIAL[run-17]: the design names the lease and the order as Settings and gives no key, no default and no order; built: two keys with no order, at the vault and a machine, defaults lifted from today's code.
+/// No order: an explicit machine value overrides the vault value. An unreadable
+/// takeover mode cannot enable an unwitnessed takeover.
 pub fn keys() -> Vec<KeyDecl> {
     let at = [PlaceKind::Vault, PlaceKind::Machine];
-    vec![
-        KeyDecl::new(KEY_LEASE_MS, Value::Int(LEASE_MS_DEFAULT), Value::Int(LEASE_MS_DEFAULT), CompareRule::NotComparable).at(&at),
+    let duration = |key, ms| {
         KeyDecl::new(
-            KEY_TAKE_OVER_WAIT_MS,
-            Value::Int(TAKE_OVER_WAIT_MS_DEFAULT),
-            Value::Int(TAKE_OVER_WAIT_MS_DEFAULT),
+            key,
+            Value::Int(ms),
+            Value::Int(ms),
             CompareRule::NotComparable,
         )
-        .at(&at),
+        .at(&at)
+    };
+    vec![
+        duration(KEY_LEASE_MS, LEASE_MS_DEFAULT),
+        duration(KEY_TAKE_OVER_WAIT_MS, TAKE_OVER_WAIT_MS_DEFAULT),
+        duration(KEY_AWAY_GAP_MS, AWAY_GAP_MS_DEFAULT).risky(),
+        duration(KEY_CLOCK_MARGIN_MS, CLOCK_MARGIN_MS_DEFAULT).risky(),
+        KeyDecl::new(
+            KEY_TAKEOVER_MODE,
+            Value::Text("peer_or_owner".into()),
+            Value::Text("strict_witness".into()),
+            CompareRule::NotComparable,
+        )
+        .at(&at)
+        .risky(),
     ]
 }
 
@@ -68,4 +80,39 @@ pub fn take_over_wait_ms_of(value: &Value) -> Result<u64, Refusal> {
 // TRIAL[join-run-take-over-wait]: not joined. No step of the Gate's tick takes a lapsed try over: its step "lapsed" closes this machine's own tries (`lease_over`) and nothing calls `take_over` or `take_over_as` or reads `run.take_over_wait_ms`, so "the home goes first" is held by Run's own tests alone. The step that takes work over on a machine named for it hands this function the tick's answer to "is this the home" and the key's value in force.
 pub fn take_over_wait(home: crate::Home, others_wait_ms: u64) -> u64 {
     if home == crate::Home::ThisMachine { 0 } else { others_wait_ms }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::fingerprint::{Id, Purpose};
+    use core_setting::{Caller, KeyTable, MayChange, OwnerGrant, may_change};
+
+    #[test]
+    fn each_home_policy_needs_its_own_named_owner_grant() {
+        let table = KeyTable::build(keys().into_iter().map(|k| (crate::NOTION, k))).unwrap();
+        let grant = Id::of(Purpose::new("test.run.grant"), &[b"policy"]);
+        for key in [KEY_TAKEOVER_MODE, KEY_AWAY_GAP_MS, KEY_CLOCK_MARGIN_MS] {
+            let mark = table.get(&key).unwrap().set_by;
+            let grants = [OwnerGrant {
+                grant,
+                keys: vec![key.clone()],
+            }];
+            let caller = Caller {
+                is_owner: false,
+                owner_grants: &grants,
+            };
+            assert_eq!(
+                may_change(&key, mark, &caller),
+                Ok(MayChange::UnderOwnerGrant(grant))
+            );
+            let revoked = Caller {
+                is_owner: false,
+                owner_grants: &[],
+            };
+            let refusal = may_change(&key, mark, &revoked).unwrap_err();
+            assert_eq!(refusal.word, core_setting::words::RISKY_NEEDS_OWNER);
+            assert!(refusal.why.contains(key.as_str()));
+        }
+    }
 }

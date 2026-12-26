@@ -158,11 +158,9 @@ pub(crate) fn purposes() -> Vec<Purpose> {
     vec![PURPOSE_TICK]
 }
 
-/// The key of a try's lease in the tables in force: Run's own when the tables carry it, else the
-/// one the Gate declared for Run.
-// TRIAL[gate-ja-7]: two keys name one lease: `run.try_lease_ms` (declared by the Gate in `tables.rs`, 60 s) and `run.lease_ms` (Run's second pass, `core_run::keys()`, 15 min, not yet in the tables); built: Run's key once the tables hold it, the Gate's until then.
-pub(crate) fn lease_key(gate: &Gate) -> Name {
-    if gate.tables.keys.get(&core_run::KEY_LEASE_MS).is_some() { core_run::KEY_LEASE_MS } else { crate::tables::keys::TRY_LEASE_MS }
+/// New claims, renewals and sends use one Setting. The old spelling is an input only.
+pub(crate) fn lease_key() -> Name {
+    core_run::KEY_LEASE_MS
 }
 
 /// A Setting of milliseconds or bytes in force at this machine, as a whole number. `default` is
@@ -194,9 +192,54 @@ pub(crate) fn bound_in_force(gate: &Gate, key: &Name) -> Result<Option<u64>, Ref
         .ok_or_else(|| Refusal::new(words::SETTING_UNREADABLE, format!("{key} is not a whole number above zero")))
 }
 
-/// The lease of a try this machine claims, in force at this machine.
+/// Translate explicit slots, not defaults. A machine row under either spelling beats a
+/// vault row under either spelling. A disagreement at one place needs an explicit fix;
+/// neither a stamp nor the order in which the acts arrived can choose the lease.
 pub(crate) fn lease_ms(gate: &Gate) -> Result<u64, Refusal> {
-    number_in_force(gate, &lease_key(gate), crate::tables::TRY_LEASE_DEFAULT_MS)
+    use core_rows::store::View;
+    use core_setting::{ReadAt, SettingPlace, SlotStanding, Source, value_row_key};
+    let view = gate.store.snapshot();
+    let keys = &gate.tables.keys;
+    let mut lease = core_run::LEASE_MS_DEFAULT as u64;
+    for machine in [None, Some(gate.machine)] {
+        let place = machine.map_or(SettingPlace::Vault, SettingPlace::Machine);
+        let at = ReadAt {
+            machine,
+            ..ReadAt::vault()
+        };
+        let explicit = |key: Name| -> Result<Option<u64>, Refusal> {
+            if view.get(&value_row_key(&key, &place)).is_none() {
+                return Ok(None);
+            }
+            let value = core_setting::value_in_force(&view, keys, &key, &at)?;
+            if value.standing != SlotStanding::Settled {
+                return Err(Refusal::new(
+                    words::SETTING_UNREADABLE,
+                    format!("{key} at {place:?} is {:?}", value.standing),
+                ));
+            }
+            if value.source == Source::Row(place) {
+                return core_run::lease_ms_of(&value.value).map(Some);
+            }
+            Ok(None)
+        };
+        let new = explicit(lease_key())?;
+        let old = explicit(crate::tables::keys::TRY_LEASE_MS)?;
+        if let (Some(a), Some(b)) = (new, old)
+            && a != b
+        {
+            return Err(Refusal::new(
+                words::SETTING_UNREADABLE,
+                format!(
+                    "at {place:?} run.lease_ms={a} conflicts with run.try_lease_ms={b}; resolve"
+                ),
+            ));
+        }
+        if let Some(ms) = new.or(old) {
+            lease = ms;
+        }
+    }
+    Ok(lease)
 }
 
 /// How long a non-home machine waits after an executor's lease ends before taking work over.
@@ -296,6 +339,9 @@ pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &
     if let Err(r) = gate.serves() {
         report.refused.push(r);
         return report;
+    }
+    if gate.authority_snapshot().is_some() {
+        gate.recheck_authority(times.authority);
     }
     // A copy the tick's own work reads and hashes good (the mover's read back, a merge) is marked at its moment.
     gate.store.reads_at(times.recording);

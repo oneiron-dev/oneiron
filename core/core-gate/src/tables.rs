@@ -116,10 +116,11 @@ pub mod keys {
     /// of pages take at their place. A number of bytes in digits, or "free", the default: the disk's own end. A
     /// write that would pass it is refused with `store.no_room`.
     pub const ROOM_BYTES: Name = Name::new("store.room_bytes");
-    /// How long a worker holds a try before another may take it over, in milliseconds of the
-    /// recording clock (`tick` and `effect` used 60 s: `tick/due.rs` `LEASE_MS`, `effect/step.rs`
-    /// `SEND_LEASE_MS`).
+    /// Old signed acts keep this spelling. Only explicit slot values are translated.
     pub const TRY_LEASE_MS: Name = Name::new("run.try_lease_ms");
+    pub const TAKEOVER_MODE: Name = Name::new("run.takeover_mode");
+    pub const AWAY_GAP_MS: Name = Name::new("run.away_gap_ms");
+    pub const CLOCK_MARGIN_MS: Name = Name::new("run.clock_margin_ms");
     /// The recovery wait after a way back through sign-in: "an owner Setting key: 0, 1 h, 24 h (the
     /// default) or 72 h" (identity `#way-back-recovery-wait`). The name part B's verb reads
     /// (`core_body/people.rs`, verbs-b-4).
@@ -232,7 +233,7 @@ pub const COMPACTION_THRESHOLD_DEFAULT_BYTES: i64 = 64 * 1024 * 1024;
 /// The Store compresses unless this machine's row says otherwise.
 pub const COMPRESSION_DEFAULT: bool = true;
 /// The default lease of a try: 60 s, what `tick` and `effect` used.
-pub const TRY_LEASE_DEFAULT_MS: i64 = 60_000;
+pub const TRY_LEASE_DEFAULT_MS: i64 = core_run::LEASE_MS_DEFAULT;
 
 /// Need TASK-DEL: each entity kind a pack of this build names with its parent field (`Declaration::parent_fields`),
 /// kept only where that pack holds the kind in force (`CoreFacts::parent_fields`).
@@ -395,13 +396,38 @@ fn hold_outside_claims_key() -> KeyDecl {
         .at(&[PlaceKind::Vault])
 }
 
-/// The rules the core's notions supply for keys they own (Setting's seam 2), handed to the table of keys beside the
-/// declarations at every build of the Gate's tables. Today one: Secret's order and check of the encryption policy
-/// (`vault.crypto_policy`, the encryption switch's join line C1). A key of a pack cannot name one.
+/// Checks handed to the table of keys beside the core declarations at every build.
 pub(crate) fn supplied_rules() -> Vec<(Name, Name, core_decls::setting::SuppliedRule)> {
-    // The switch's piece 11: the policy's line is judged by each act's own signature in the fold (`fold.rs`).
-    // Secret's one call for it, in the same build as the fold's check and the policy act's signing (`call/sign.rs`).
-    core_secret::policy::supplied_rules_by_verdict()
+    use core_decls::setting::SuppliedRule;
+    let mut rules = core_secret::policy::supplied_rules_by_verdict();
+    let mode = SuppliedRule {
+        no_wider: |a, b| a == b,
+        check: |_, value, _| {
+            if value.is_some_and(|v| crate::TakeoverMode::from_value(v).is_none()) {
+                return Err(Refusal::new(
+                    crate::tick::words::SETTING_UNREADABLE,
+                    "run.takeover_mode must be peer_or_owner or strict_witness",
+                ));
+            }
+            Ok(())
+        },
+        check_signed: None,
+    };
+    let duration = SuppliedRule {
+        check: |_, value, _| {
+            if value.is_some_and(|v| v.as_int().is_none_or(|n| n < 0)) {
+                return Err(Refusal::new(
+                    crate::tick::words::SETTING_UNREADABLE,
+                    "a Home gap or clock margin must be nonnegative milliseconds",
+                ));
+            }
+            Ok(())
+        },
+        ..mode
+    };
+    rules.push((CORE, keys::TAKEOVER_MODE, mode));
+    rules.push((CORE, keys::AWAY_GAP_MS, duration));
+    rules
 }
 
 /// Pack's build of the tables with the supplied rules of the core's notions: the Gate's one way to put tables
@@ -626,7 +652,22 @@ fn replica_part() -> NotionPart {
 fn run_part() -> NotionPart {
     let mut p = empty("run");
     p.part.kinds = core_run::kinds();
-    p.part.keys = vec![try_lease_key()];
+    // Leave the separate executor wait as it was. Keep the old spelling in the table
+    // so the fold still understands a signed write or clear of that slot.
+    p.part.keys = core_run::keys()
+        .into_iter()
+        .filter(|k| k.name != core_run::KEY_TAKE_OVER_WAIT_MS)
+        .map(|k| {
+            if k.name == keys::TAKEOVER_MODE {
+                k.supplied_rule(keys::TAKEOVER_MODE)
+            } else if k.name == keys::AWAY_GAP_MS || k.name == keys::CLOCK_MARGIN_MS {
+                k.supplied_rule(keys::AWAY_GAP_MS)
+            } else {
+                k
+            }
+        })
+        .collect();
+    p.part.keys.push(try_lease_key());
     p.part.effects = vec![effect(effects::RUN)];
     p.part.words.error_words = core_run::words();
     p.part.words.purposes = purpose_names(&run_purposes());
@@ -1598,7 +1639,17 @@ pub(crate) mod tests {
         for j in [jobs::WAY_BACK_LANDING, jobs::INVITATION_END, jobs::ERASE_SWEEP] {
             assert!(tables.jobs.contains(&j), "the job {j}");
         }
-        for k in [keys::TRY_LEASE_MS, keys::COMPACTION_THRESHOLD_BYTES, keys::RECOVERY_WAIT_MS, keys::INVITATION_LASTS_MS, keys::FEED_RETENTION_MS] {
+        for k in [
+            keys::TRY_LEASE_MS,
+            core_run::KEY_LEASE_MS,
+            keys::TAKEOVER_MODE,
+            keys::AWAY_GAP_MS,
+            keys::CLOCK_MARGIN_MS,
+            keys::COMPACTION_THRESHOLD_BYTES,
+            keys::RECOVERY_WAIT_MS,
+            keys::INVITATION_LASTS_MS,
+            keys::FEED_RETENTION_MS,
+        ] {
             assert!(tables.keys.get(&k).is_some(), "the key {k}");
         }
         let lasts = tables.keys.get(&keys::INVITATION_LASTS_MS).expect("declared");

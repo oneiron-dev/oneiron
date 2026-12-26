@@ -11,7 +11,7 @@ use core_base::register::Name;
 use core_rows::scope::{Moment, Place};
 use core_secret::Signature;
 use core_rows::store::{Draft, Expected, Row, RowKey, Stamp, View};
-use core_vault::ActId;
+use core_vault::{ActId, VaultId};
 use serde::{Deserialize, Serialize};
 
 /// The state of this copy: one row, kept on this machine.
@@ -219,6 +219,34 @@ pub fn retained_rows(view: &dyn View, brought_back: Id) -> Vec<(RowKey, Retained
         .collect()
 }
 
+/// The writer signs the transition, not just the name of the new Home. The cut is the
+/// fingerprint of the compare. Term zero is the predecessor of the first versioned move.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HandOverTermEvidence {
+    pub vault: VaultId,
+    pub term: u64,
+    pub previous_term: u64,
+    pub successor: MachineId,
+    pub writer: MachineId,
+    pub cut: Id,
+    pub valid_from: Moment,
+    pub valid_until: Moment,
+    pub signature: Signature,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HandOverAdoption {
+    Adopted {
+        term: u64,
+    },
+    ReplayRejected,
+    QuarantinedConflict {
+        competing: MachineId,
+        term: u64,
+        unproved_cut: Id,
+    },
+}
+
 /// A hand-over of the home machine, as stored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct HandOverRecord {
@@ -247,6 +275,8 @@ pub struct HandOverRecord {
     /// arriving pick is taken only with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub picked_by_to: Option<Signature>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term_evidence: Option<HandOverTermEvidence>,
 }
 
 pub(crate) fn handover_key(id: Id) -> RowKey {

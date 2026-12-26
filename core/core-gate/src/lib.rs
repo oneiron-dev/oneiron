@@ -96,7 +96,12 @@ mod sealed_row; // row policy-seal: a row sealed to a machine at the door, opene
 pub mod tick; // G7
 pub mod tier_of; // objective 52: the core asks which copies a thing is kept as
 
+use core_rows::scope::Moment;
 pub use life::{ActMove, ActState, GATE_LIFE, INVARIANTS};
+pub use switch::{
+    AuthorityInvalidation, AuthorityRecheck, AuthoritySnapshot, HomeLinkState,
+    ManualTakeoverConfirmation, TakeoverMode, VaultAuthority, VaultFence,
+};
 pub use types::*;
 
 use std::sync::Arc;
@@ -153,6 +158,7 @@ pub struct Gate {
     /// The books of lines under a switch that were compared and opened since this open
     /// ([`switch`]). Memory of this open Gate only: a reopen and a restore begin with none.
     pub(crate) cleared: switch::Cleared,
+    home_authority: switch::HomeAuthority,
     /// "Sign this first": the bytes asked of a caller's own device and what it signed, for one call: memory of this
     /// open Gate only.
     pub(crate) own_key: call::sign::OwnKeyActs,
@@ -316,6 +322,69 @@ impl Gate {
 pub const CAME_IN_MOST: usize = 4096;
 
 impl Gate {
+    pub fn authority_snapshot(&self) -> Option<&switch::AuthoritySnapshot> {
+        self.home_authority.snapshot.as_ref()
+    }
+
+    /// A host reports a new Linked generation only after authenticating the current
+    /// Home. Reusing the same generation cannot refresh its age, or undo a wake.
+    pub fn set_authority_snapshot(&mut self, snapshot: switch::AuthoritySnapshot) {
+        let seen = &mut self.home_authority;
+        if seen
+            .generation
+            .is_some_and(|g| snapshot.contact_generation < g)
+            || seen
+                .snapshot
+                .is_some_and(|s| snapshot.home_term < s.home_term)
+        {
+            self.invalidate_authority_snapshot(AuthorityInvalidation::ConflictingProof);
+            return;
+        }
+        if seen.generation == Some(snapshot.contact_generation) && seen.snapshot.is_none() {
+            return;
+        }
+        if snapshot.state == HomeLinkState::Linked
+            && seen.generation != Some(snapshot.contact_generation)
+        {
+            seen.contact_at = None;
+        }
+        seen.generation = Some(snapshot.contact_generation);
+        seen.home = self.folded.machine.effective_home();
+        seen.snapshot = Some(snapshot);
+        seen.invalidated = None;
+    }
+
+    /// The host reports a wake here before using the Gate again. Neither an open nor
+    /// a wake can restore a snapshot from a row of a local copy.
+    pub fn invalidate_authority_snapshot(&mut self, reason: switch::AuthorityInvalidation) {
+        self.home_authority.snapshot = None;
+        self.home_authority.invalidated = Some(reason);
+    }
+
+    /// Observe current policy and stale proofs, without starting or renewing any work.
+    pub fn recheck_authority(&mut self, at: Moment) -> switch::AuthorityRecheck {
+        let mut status = switch::policy(self);
+        let contact = *self.home_authority.contact_at.get_or_insert(at);
+        if let Some(snapshot) = self.home_authority.snapshot {
+            let elapsed = at.0.checked_sub(contact.0);
+            let reason = if elapsed.is_none() {
+                Some(AuthorityInvalidation::Wake)
+            } else if snapshot.expires_at.is_some_and(|end| at >= end)
+                || elapsed.is_some_and(|ms| ms >= status.away_gap_ms)
+            {
+                Some(AuthorityInvalidation::Gap)
+            } else {
+                self.home_change(snapshot)
+            };
+            if let Some(reason) = reason {
+                self.invalidate_authority_snapshot(reason);
+            }
+        }
+        status.snapshot = self.home_authority.snapshot;
+        status.invalidated_reason = self.home_authority.invalidated;
+        status
+    }
+
     /// Puts a Gate together from parts already made, selecting the ML-DSA-87 provider purely
     /// per-instance without mutating process-global state or running `mldsa87_startup_status()`.
     /// For the tests of one module; `open.rs` calls [`Gate::from_parts_with_mldsa87`] after
@@ -386,6 +455,7 @@ impl Gate {
             ports,
             renewed: Default::default(),
             live: Default::default(),
+            home_authority: switch::HomeAuthority::open(),
             cleared: Default::default(),
             own_key: Default::default(),
             runner: Default::default(),

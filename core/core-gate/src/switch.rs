@@ -28,10 +28,13 @@ use crate::{Gate, commit, effect};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_decls::grant::Holder;
+use core_decls::setting::Value;
 use core_line::{BookStage, CutRow, EventId, HeldFor, HoldId, HoldRow, HoldStage};
 use core_line::{LineCount, LineId, LineRow, NotHappened, ThisMachine, Unit};
+use core_machine::MachineId;
 use core_rows::scope::Moment;
 use core_rows::store::{Batch, View};
+use core_vault::VaultId;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -109,6 +112,332 @@ pub trait Authority {
     fn manages(&self, line: &LineId) -> bool;
     /// The newest proof of the line, or none where there is no answer.
     fn fence(&self, line: &LineId) -> Option<Fence>;
+}
+
+/// Linked means authenticated contact with the current Home. A working network,
+/// including a connection to some other peer, is not such a contact.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeLinkState {
+    Linked,
+    Away,
+    Handed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AuthorityInvalidation {
+    Open,
+    Gap,
+    Wake,
+    Handover,
+    ConflictingProof,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AuthoritySnapshot {
+    pub home_term: u64,
+    pub contact_generation: u64,
+    pub state: HomeLinkState,
+    pub executor_epoch: u64,
+    pub account_epoch: u64,
+    pub expires_at: Option<Moment>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TakeoverMode {
+    PeerOrOwner,
+    StrictWitness,
+}
+
+impl TakeoverMode {
+    pub fn from_value(value: &Value) -> Option<Self> {
+        let Value::Text(mode) = value else {
+            return None;
+        };
+        match mode.as_str() {
+            "peer_or_owner" => Some(Self::PeerOrOwner),
+            "strict_witness" => Some(Self::StrictWitness),
+            _ => None,
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
+        Value::Text(
+            match self {
+                Self::PeerOrOwner => "peer_or_owner",
+                Self::StrictWitness => "strict_witness",
+            }
+            .into(),
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct VaultFence {
+    pub vault: VaultId,
+    pub term: u64,
+    pub holder: MachineId,
+    pub cut: Id,
+    pub from: Moment,
+    pub until: Moment,
+}
+
+/// A witness outside every vault copy. It issues half-open intervals without overlap
+/// across holders, including across reopens. Each fresh grant asks it again.
+pub trait VaultAuthority {
+    fn manages(&self, vault: &VaultId) -> bool;
+    fn fence(&self, vault: &VaultId) -> Option<VaultFence>;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManualTakeoverConfirmation {
+    pub confirmed_by_owner: bool,
+    pub partition_safety_proved: bool,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthorityRecheck {
+    pub snapshot: Option<AuthoritySnapshot>,
+    pub invalidated_reason: Option<AuthorityInvalidation>,
+    pub takeover_mode: TakeoverMode,
+    pub away_gap_ms: u64,
+    pub clock_margin_ms: u64,
+    /// Zero when a conflict blocks a fresh lease. Existing leases never change here.
+    pub lease_ms: u64,
+    pub lease_conflict: Option<String>,
+}
+
+/// Memory of this open Gate only. Invalidation drops permission, not the high water
+/// of a witnessed interval or the age of the last authenticated contact.
+pub(crate) struct HomeAuthority {
+    pub snapshot: Option<AuthoritySnapshot>,
+    pub invalidated: Option<AuthorityInvalidation>,
+    pub home: Option<MachineId>,
+    pub contact_at: Option<Moment>,
+    pub generation: Option<u64>,
+    witness: Option<std::sync::Arc<dyn VaultAuthority + Send + Sync>>,
+    last_fence: Option<VaultFence>,
+}
+
+impl HomeAuthority {
+    pub fn open() -> Self {
+        Self {
+            snapshot: None,
+            invalidated: Some(AuthorityInvalidation::Open),
+            home: None,
+            contact_at: None,
+            generation: None,
+            witness: None,
+            last_fence: None,
+        }
+    }
+}
+
+pub(crate) fn policy(gate: &Gate) -> AuthorityRecheck {
+    use crate::tables::keys;
+    let read = |key: Name| {
+        gate.machine_setting_in_force(&key).or_else(|| {
+            core_run::keys()
+                .into_iter()
+                .find(|k| k.name == key)
+                .map(|k| k.default)
+        })
+    };
+    let duration = |key| {
+        read(key)
+            .and_then(|v| v.as_int())
+            .and_then(|ms| u64::try_from(ms).ok())
+            .unwrap_or(u64::MAX)
+    };
+    let mode = read(keys::TAKEOVER_MODE)
+        .as_ref()
+        .and_then(TakeoverMode::from_value);
+    let lease = crate::tick::lease_ms(gate);
+    AuthorityRecheck {
+        snapshot: None,
+        invalidated_reason: None,
+        takeover_mode: mode.unwrap_or(TakeoverMode::StrictWitness),
+        away_gap_ms: duration(keys::AWAY_GAP_MS),
+        clock_margin_ms: duration(keys::CLOCK_MARGIN_MS),
+        lease_ms: lease.as_ref().copied().unwrap_or(0),
+        lease_conflict: lease.err().map(|r| r.why),
+    }
+}
+
+impl Gate {
+    /// Record a contact at its actual authority-clock time. A connection to any
+    /// machine other than Home cannot refresh a Linked snapshot.
+    pub fn authenticated_home_contact(
+        &mut self,
+        home: MachineId,
+        snapshot: AuthoritySnapshot,
+        at: Moment,
+    ) -> bool {
+        if self.folded.machine.effective_home() != Some(home)
+            || snapshot.state != HomeLinkState::Linked
+            || self
+                .home_authority
+                .generation
+                .is_some_and(|g| snapshot.contact_generation <= g)
+        {
+            return false;
+        }
+        self.set_authority_snapshot(snapshot);
+        self.recheck_authority(at).snapshot == Some(snapshot)
+    }
+
+    pub(crate) fn home_change(&self, snapshot: AuthoritySnapshot) -> Option<AuthorityInvalidation> {
+        use AuthorityInvalidation::{ConflictingProof, Handover};
+        use core_replica::copies::rows::{HandOverTermEvidence, handovers};
+        if self.folded.machine.effective_home() != self.home_authority.home {
+            return Some(Handover);
+        }
+        let view = self.store.snapshot();
+        let Ok(head) = HandOverTermEvidence::current(&view) else {
+            return Some(ConflictingProof);
+        };
+        if head.as_ref().is_some_and(|h| h.term != snapshot.home_term) {
+            return Some(Handover);
+        }
+        for record in handovers(&view) {
+            use core_replica::copies::HomeState;
+            if record.state == HomeState::HomeIsA {
+                continue;
+            }
+            if record.state == HomeState::SealedNotYetAdopted {
+                return Some(Handover);
+            }
+            if let Some(p) = record.term_evidence {
+                if Some(p.vault) != self.folded.vault.vault() || p.term > snapshot.home_term {
+                    return Some(Handover);
+                }
+                if p.term == snapshot.home_term && head.as_ref() != Some(&p) {
+                    return Some(ConflictingProof);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn set_vault_authority(
+        &mut self,
+        witness: std::sync::Arc<dyn VaultAuthority + Send + Sync>,
+    ) {
+        self.home_authority.witness = Some(witness);
+        self.invalidate_authority_snapshot(AuthorityInvalidation::Open);
+    }
+
+    /// Check a fresh lease for this Gate at the requested Home term and cut. Never
+    /// substitute a cached fence on outage. Remember the whole witnessed interval,
+    /// even if only a shorter lease was requested from it.
+    pub fn witnessed_lease(
+        &mut self,
+        term: u64,
+        cut: Id,
+        at: Moment,
+    ) -> Result<VaultFence, Refusal> {
+        let policy = self.recheck_authority(at);
+        if let Some(why) = policy.lease_conflict {
+            return Err(Refusal::new(crate::tick::words::SETTING_UNREADABLE, why));
+        }
+        let vault = self
+            .folded
+            .vault
+            .vault()
+            .ok_or_else(|| unproved("no rooted vault"))?;
+        let proof = self
+            .home_authority
+            .witness
+            .as_ref()
+            .filter(|w| w.manages(&vault))
+            .and_then(|w| w.fence(&vault))
+            .ok_or_else(|| unproved("no fresh witnessed Home lease"))?;
+        let conflict = self.home_authority.last_fence.is_some_and(|old| {
+            proof.term < old.term
+                || proof.from < old.until
+                || (proof.term == old.term && (proof.holder != old.holder || proof.cut != old.cut))
+        });
+        let head =
+            core_replica::copies::rows::HandOverTermEvidence::current(&self.store.snapshot())?;
+        if conflict
+            || head.is_some_and(|h| {
+                term < h.term || (term == h.term && (cut != h.cut || proof.holder != h.successor))
+            })
+            || proof.vault != vault
+            || proof.holder != MachineId(self.machine)
+            || proof.term != term
+            || proof.cut != cut
+            || policy.snapshot.is_some_and(|s| s.home_term > term)
+        {
+            self.invalidate_authority_snapshot(AuthorityInvalidation::ConflictingProof);
+            return Err(unproved(
+                "conflicting Home term, holder, cut or witness interval",
+            ));
+        }
+        let margin = policy.clock_margin_ms;
+        let until =
+            at.0.checked_add(policy.lease_ms)
+                .ok_or_else(|| unproved("lease overflow"))?;
+        if proof
+            .from
+            .0
+            .checked_add(margin)
+            .is_none_or(|start| start > at.0)
+            || until
+                .checked_add(margin)
+                .is_none_or(|end| end > proof.until.0)
+        {
+            return Err(unproved("the witness does not cover lease plus margin"));
+        }
+        self.home_authority.last_fence = Some(proof);
+        Ok(VaultFence {
+            from: at,
+            until: Moment(until),
+            ..proof
+        })
+    }
+
+    /// The host supplies an explicit Owner decision and the result of quarantining
+    /// the unproved tail. Neither one is evidence of a safe partition.
+    pub fn manual_takeover(
+        &mut self,
+        at: Moment,
+        confirmed_by_owner: bool,
+        tail_quarantined: bool,
+    ) -> Result<ManualTakeoverConfirmation, Refusal> {
+        let policy = self.recheck_authority(at);
+        if policy.takeover_mode == TakeoverMode::StrictWitness {
+            return Err(unproved(
+                "strict_witness requires a fresh witnessed Home lease",
+            ));
+        }
+        let gap = self
+            .home_authority
+            .contact_at
+            .and_then(|last| at.0.checked_sub(last.0));
+        if gap.is_none_or(|ms| ms < policy.away_gap_ms) || policy.snapshot.is_some() {
+            return Err(unproved(
+                "the authenticated Home contact gap has not elapsed",
+            ));
+        }
+        if !confirmed_by_owner || !tail_quarantined || policy.lease_conflict.is_some() {
+            return Err(unproved(
+                "need owner confirmation, quarantined tail and a resolved lease",
+            ));
+        }
+        if self
+            .home_authority
+            .last_fence
+            .is_some_and(|old| at < old.until)
+        {
+            return Err(unproved("a witnessed Home lease is still in force"));
+        }
+        Ok(ManualTakeoverConfirmation {
+            confirmed_by_owner,
+            partition_safety_proved: false,
+            reason: "Owner confirmed after gap and quarantine; partition safety is unproved".into(),
+        })
+    }
 }
 
 // --- The plain values that are compared ---------------------------------------------------------
@@ -2125,4 +2454,322 @@ fn exported(view: &dyn View, op: Operation, ran: &[String]) -> Result<Booking, R
         hold,
         state,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::tables::keys;
+    use crate::{CallAnswer, CallReq, tick};
+    use core_decls::setting::{SettingPlace, SlotValue};
+    use core_secret::Keystore;
+    use std::sync::Arc;
+
+    fn times(ms: u64) -> Times {
+        Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        }
+    }
+
+    fn open() -> Gate {
+        OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), times(1_000))
+            .start(Start::OwnersKey)
+            .first_person("Owner")
+            .open()
+            .unwrap()
+    }
+
+    fn set(gate: &mut Gate, slot: &SlotValue, owner: bool, ms: u64) -> CallAnswer {
+        let args = postcard::to_allocvec(slot).unwrap();
+        let call = CallId::of(&[&args, &ms.to_le_bytes()]);
+        let t = times(ms);
+        let presented = if owner {
+            gate.present_signing_key(call, t).unwrap()
+        } else {
+            let mut other = Keystore::in_memory();
+            let key = other.generate();
+            let msg = gate.challenge_for(call, t).message();
+            core_people::Presented::Key {
+                key: other.public(&key).unwrap(),
+                signature: other
+                    .sign(&key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                    .unwrap(),
+            }
+        };
+        gate.call(
+            CallReq {
+                call,
+                presented,
+                verb: crate::core_body::part_a::setting::SET,
+                input: core_pack_api::ActInput {
+                    args,
+                    ..Default::default()
+                }
+                .encode(),
+                for_whom: None,
+                place: core_vault::log::log_place(),
+            },
+            t,
+        )
+    }
+
+    fn owner_sets(gate: &mut Gate, slot: &SlotValue, ms: u64) {
+        let answer = set(gate, slot, true, ms);
+        assert!(matches!(answer, CallAnswer::Done { .. }), "{answer:?}");
+        let (_, signer) = gate.setting_slot_signed_act(&slot.key, slot.place).unwrap();
+        assert_eq!(signer, Holder::person(gate.first_person().unwrap().0));
+    }
+
+    #[test]
+    fn a_recheck_reads_the_current_signed_policy_not_an_unproved_request() {
+        let mut g = open();
+        let seed = g.recheck_authority(Moment(1_001));
+        assert_eq!(seed.takeover_mode, TakeoverMode::PeerOrOwner);
+        assert_eq!(
+            (seed.away_gap_ms, seed.clock_margin_ms, seed.lease_ms),
+            (300_000, 30_000, 60_000)
+        );
+        let place = SettingPlace::Machine(g.machine);
+        let choices = [
+            (keys::TAKEOVER_MODE, TakeoverMode::StrictWitness.to_value()),
+            (keys::AWAY_GAP_MS, Value::Int(17)),
+            (keys::CLOCK_MARGIN_MS, Value::Int(3)),
+            (core_run::KEY_LEASE_MS, Value::Int(50)),
+        ];
+        for (i, (key, value)) in choices.into_iter().enumerate() {
+            let slot = SlotValue { key, place, value };
+            let ms = 1_100 + 2 * i as u64;
+            let denied = set(&mut g, &slot, false, ms);
+            assert!(
+                matches!(&denied, CallAnswer::Refused { refusal, .. }
+                if !refusal.why.is_empty()),
+                "{denied:?}"
+            );
+            assert!(g.setting_slot_revision(&slot.key, place).is_none());
+            owner_sets(&mut g, &slot, ms + 1);
+        }
+        let changed = g.recheck_authority(Moment(1_200));
+        assert_eq!(changed.takeover_mode, TakeoverMode::StrictWitness);
+        assert_eq!(
+            (
+                changed.away_gap_ms,
+                changed.clock_margin_ms,
+                changed.lease_ms
+            ),
+            (17, 3, 50)
+        );
+        assert!(changed.snapshot.is_none());
+        let bad = SlotValue {
+            key: keys::TAKEOVER_MODE,
+            place,
+            value: Value::Text("auto".into()),
+        };
+        assert!(matches!(
+            set(&mut g, &bad, true, 1_300),
+            CallAnswer::Refused { .. }
+        ));
+    }
+
+    #[test]
+    fn only_current_home_contact_refreshes_the_gap_and_no_wake_restores_it() {
+        let mut g = open();
+        let status = g.recheck_authority(Moment(1_001));
+        assert_eq!(status.invalidated_reason, Some(AuthorityInvalidation::Open));
+        let home = g.folded.machine.effective_home().unwrap();
+        let mut s = AuthoritySnapshot {
+            home_term: 0,
+            contact_generation: 1,
+            state: HomeLinkState::Linked,
+            executor_epoch: 2,
+            account_epoch: 3,
+            expires_at: None,
+        };
+        assert!(g.authenticated_home_contact(home, s, Moment(2_000)));
+        assert!(!g.authenticated_home_contact(MachineId::of(&[b"peer"]), s, Moment(300_000)));
+        assert_eq!(g.recheck_authority(Moment(301_999)).snapshot, Some(s));
+        let gap = g.recheck_authority(Moment(302_000));
+        assert_eq!(gap.invalidated_reason, Some(AuthorityInvalidation::Gap));
+        assert!(gap.snapshot.is_none());
+        for reason in [
+            AuthorityInvalidation::Wake,
+            AuthorityInvalidation::Handover,
+            AuthorityInvalidation::ConflictingProof,
+        ] {
+            s.contact_generation += 1;
+            g.set_authority_snapshot(s);
+            assert_eq!(g.authority_snapshot(), Some(&s));
+            g.invalidate_authority_snapshot(reason);
+            g.set_authority_snapshot(s);
+            assert_eq!(
+                g.recheck_authority(Moment(303_000)).invalidated_reason,
+                Some(reason)
+            );
+            assert!(g.authority_snapshot().is_none());
+        }
+        s.contact_generation += 1;
+        s.expires_at = Some(Moment(304_000));
+        g.set_authority_snapshot(s);
+        assert!(g.recheck_authority(Moment(304_000)).snapshot.is_none());
+    }
+
+    struct Witness(Option<VaultFence>);
+
+    impl VaultAuthority for Witness {
+        fn manages(&self, _: &VaultId) -> bool {
+            true
+        }
+        fn fence(&self, _: &VaultId) -> Option<VaultFence> {
+            self.0
+        }
+    }
+
+    #[test]
+    fn manual_confirmation_is_not_partition_proof_and_strict_outage_grants_nothing() {
+        let mut g = open();
+        g.recheck_authority(Moment(1_000));
+        let at = Moment(301_000);
+        assert!(g.manual_takeover(Moment(300_999), true, true).is_err());
+        assert!(g.manual_takeover(at, false, true).is_err());
+        assert!(g.manual_takeover(at, true, false).is_err());
+        let decision = g.manual_takeover(at, true, true).unwrap();
+        assert!(decision.confirmed_by_owner && !decision.partition_safety_proved);
+        let strict = SlotValue {
+            key: keys::TAKEOVER_MODE,
+            place: SettingPlace::Vault,
+            value: TakeoverMode::StrictWitness.to_value(),
+        };
+        owner_sets(&mut g, &strict, at.0);
+        let proof = VaultFence {
+            vault: g.folded.vault.vault().unwrap(),
+            term: 1,
+            cut: g.machine,
+            holder: MachineId(g.machine),
+            from: Moment(271_000),
+            until: Moment(391_000),
+        };
+        g.set_vault_authority(Arc::new(Witness(Some(proof))));
+        let lease = g.witnessed_lease(1, proof.cut, at).unwrap();
+        assert_eq!(lease.until, Moment(361_000));
+        assert!(g.witnessed_lease(1, proof.cut, at).is_err(), "no replay");
+        g.set_vault_authority(Arc::new(Witness(None)));
+        assert!(g.witnessed_lease(1, proof.cut, at).is_err());
+        assert!(g.manual_takeover(Moment(500_000), true, true).is_err());
+        let overlap = VaultFence {
+            term: 2,
+            from: Moment(390_999),
+            until: Moment(600_000),
+            ..proof
+        };
+        g.set_vault_authority(Arc::new(Witness(Some(overlap))));
+        assert!(g.witnessed_lease(2, proof.cut, Moment(430_000)).is_err());
+        let recheck = g.recheck_authority(Moment(430_000));
+        assert_eq!(
+            recheck.invalidated_reason,
+            Some(AuthorityInvalidation::ConflictingProof)
+        );
+    }
+
+    // Commit a real Run claim with the shared lease reader used by due and effect/step.
+    fn claim(g: &mut Gate, kind: Name, ms: u64) -> core_run::TryId {
+        let here = tick::due::run_here(g, Moment(ms));
+        let work = core_run::WorkId::of(&[&ms.to_le_bytes()]);
+        let new = core_run::NewWork {
+            work,
+            kind: core_run::WorkKind::new(kind),
+            place: core_vault::log::log_place(),
+            paid: false,
+            named: [MachineId(g.machine)].into_iter().collect(),
+            root: None,
+            started_under: core_run::StartedUnder {
+                act: work.0,
+                grant: None,
+            },
+            parent: None,
+        };
+        let (id, batch) = core_run::enqueue_and_start(
+            &g.store.snapshot(),
+            &here,
+            new,
+            tick::due::worker(g),
+            tick::lease_ms(g).unwrap(),
+            true,
+            None,
+        )
+        .unwrap();
+        let commit = tick::CoreCommit::new(g, tick::VERB_TICK, &work.0.to_stored()).batch(batch);
+        tick::land(g, commit, times(ms)).unwrap();
+        id
+    }
+
+    #[test]
+    fn both_spellings_resolve_per_place_at_tick_and_send_without_rewriting_running_tries() {
+        let mut g = open();
+        let legacy = keys::TRY_LEASE_MS;
+        let new = core_run::KEY_LEASE_MS;
+        let machine = SettingPlace::Machine(g.machine);
+        let mut only_new = open();
+        let canonical = SlotValue {
+            key: new.clone(),
+            place: SettingPlace::Vault,
+            value: Value::Int(72_000),
+        };
+        owner_sets(&mut only_new, &canonical, 1_100);
+        for (ms, kind) in [
+            (1_101, tick::VERB_TICK),
+            (1_102, effect::rows::KIND_SEND_WORK),
+        ] {
+            let id = claim(&mut only_new, kind, ms);
+            let tr = core_run::read_try(&only_new.store.snapshot(), id).unwrap();
+            assert_eq!(tr.lease_end(), Some(Moment(ms + 72_000)));
+        }
+        let mut leases = Vec::new();
+        for (i, (slot, expected)) in [
+            (None, 60_000),
+            (Some((legacy.clone(), SettingPlace::Vault, 80_000)), 80_000),
+            (Some((new.clone(), machine, 70_000)), 70_000),
+            (Some((new.clone(), machine, 61_000)), 61_000),
+            (Some((legacy.clone(), machine, 61_000)), 61_000),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let ms = 2_000 + 10 * i as u64;
+            if let Some((key, place, n)) = slot {
+                owner_sets(
+                    &mut g,
+                    &SlotValue {
+                        key,
+                        place,
+                        value: Value::Int(n),
+                    },
+                    ms,
+                );
+            }
+            for (kind, at) in [
+                (tick::VERB_TICK, ms + 1),
+                (effect::rows::KIND_SEND_WORK, ms + 2),
+            ] {
+                leases.push((claim(&mut g, kind, at), Moment(at + expected)));
+            }
+        }
+        let conflict = SlotValue {
+            key: new,
+            place: machine,
+            value: Value::Int(62_000),
+        };
+        owner_sets(&mut g, &conflict, 2_100);
+        let why = g.recheck_authority(Moment(2_101)).lease_conflict.unwrap();
+        assert!(why.contains("61000") && why.contains("62000"));
+        assert_eq!(tick::lease_ms(&g).unwrap_err().why, why);
+        for (id, end) in leases {
+            assert_eq!(
+                core_run::read_try(&g.store.snapshot(), id)
+                    .unwrap()
+                    .lease_end(),
+                Some(end)
+            );
+        }
+    }
 }
