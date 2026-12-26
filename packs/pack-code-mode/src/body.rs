@@ -277,9 +277,6 @@ impl CodeModeBody {
         if core.called_by_a_body() {
             args.framed.clear();
         }
-        // FIX 8276: the authored program is text.
-        crate::script_program::authored_script(code.as_bytes())
-            .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "the program is no text"))?;
         // Before anything is written: a script that would be refused is not kept for a review either.
         let screened = prepare(args.language, &code, &args.imports, &args.input)?;
         drop(prep_span);
@@ -1349,13 +1346,7 @@ pub(crate) fn source_of(writer: &Writer) -> Source {
 /// verb's own pack, not a core notion's, is the verb's, which a replay hands the program again. The exact answer of
 /// whose a refusal is waits on CMODE-REFUSED-BY.
 pub(crate) fn journalled_refusal(import: &Name, word: &Name) -> CallAnswer {
-    let pack_of = |name: &Name| {
-        name.as_str()
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .to_owned()
-    };
+    let pack_of = |name: &Name| name.as_str().split('.').next().unwrap().to_owned();
     let word_text = word.as_str().to_owned();
     let core_word = CORE_PREFIXES.iter().any(|prefix| word.is_under(prefix));
     if pack_of(import) == pack_of(word) && !core_word {

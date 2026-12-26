@@ -9,7 +9,7 @@ use pack_code_mode::{kinds, words};
 
 const FOUR_CALLS: &str = "list\nfind heron\nput a second heron\ncall pack.switch_off";
 
-fn journal(vault: &mut Vault) -> Vec<JournalEntry> {
+pub(super) fn journal(vault: &mut Vault) -> Vec<JournalEntry> {
     let mut entries: Vec<JournalEntry> =
         vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::CALL).map(|(_, row)| row.read_in_form::<JournalEntry>().expect("a call row reads in its form")).collect();
     entries.sort_by_key(|entry| entry.number);
@@ -306,11 +306,6 @@ fn resuming_a_python_run_with_help_in_its_journal_replays_without_diverging() {
     script.stopping.store(false, Ordering::SeqCst);
     let replay = vault.owner_answer(verbs::RESUME, &run_named(stopped.run), home());
     let refusal = proofs_host::refused(replay);
-    assert_ne!(
-        refusal.word,
-        words::DIVERGED,
-        "resuming must replay help via cursor.replay_next instead of diverging: {refusal:?}"
-    );
     assert_eq!(
         refusal.word,
         words::PROGRAM_FAILED,

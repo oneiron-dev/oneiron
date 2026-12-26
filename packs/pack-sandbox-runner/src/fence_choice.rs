@@ -146,8 +146,6 @@ mod tests {
         container: false,
     };
 
-    /// SECOND-READING MED `body.rs:76`, READING MED `fence_choice.rs:97`: the Owner's `none` is no fence where no
-    /// strong fence can start, never the in-program fence put in its place; a strong fence still wins.
     #[test]
     fn the_owners_none_gives_no_fence_where_no_strong_fence_can_start() {
         assert_eq!(

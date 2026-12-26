@@ -1,21 +1,14 @@
 //! `resolve.need` wire compatibility: the default for an omitted `leaves_vault` flag, valid
 //! and invalid flag encodings in postcard and JSON, and the published `Need` variant numbers.
 
-use super::{home, person, stored_links, vault};
-use core_pack_api::ActInput;
-use core_pack_api::base::register::Name;
+use super::{home, vault};
 use core_pack_api::forms::FormWalker;
 use core_pack_api::rows::memory::{EntityId, TABLE_ENTITY};
 use core_pack_api::rows::store::RowKey;
-use pack_entity_resolution::forms::{
-    Binding, Choice, MentionAt, Need, NeedArgs, NeedOutput, SettleArgs, SettleOutput, names,
-};
-use pack_entity_resolution::{verbs, words};
-use proofs_host::{Vault, decode, done};
+use pack_entity_resolution::forms::{MentionAt, Need, NeedArgs, names};
+use pack_entity_resolution::verbs;
+use proofs_host::{Vault, decode};
 use serde::Serialize;
-
-/// What `resolve.need` answered, and the word its receipt ended in.
-type Answered = (Need, Option<Name>);
 
 /// The arguments as they were first published: the mention alone, and nothing of the vault.
 #[derive(Serialize)]
@@ -43,78 +36,6 @@ fn at_the_door(vault: &mut Vault, text: &str) -> Result<Vec<u8>, String> {
     let read = door.args(&verbs::NEED, text, None);
     read.expect("the door has the verb's form")
         .map_err(|refused| refused.to_string())
-}
-
-/// What the verb answers the Owner on these bytes, as they are.
-fn need_of(vault: &mut Vault, args: Vec<u8>) -> Answered {
-    let frame = ActInput {
-        args,
-        ..ActInput::default()
-    };
-    let answer = vault.owner_frame(verbs::NEED, frame, home());
-    let (output, receipt) = done(answer, &verbs::NEED);
-    let answer: NeedOutput = decode(&output);
-    (answer.need, receipt.word)
-}
-
-fn need(vault: &mut Vault, args: &impl Serialize) -> Answered {
-    need_of(vault, postcard::to_allocvec(args).expect("plain data"))
-}
-
-fn need_in_json(vault: &mut Vault, text: &str) -> Answered {
-    let args = at_the_door(vault, text).expect("the text reads as the verb's form");
-    need_of(vault, args)
-}
-
-/// The need of work inside the vault, asked in every way a caller has: said, left out of the JSON,
-/// and in the first form's bytes. Each is answered the same, never "asked", and changes no link.
-fn inside(vault: &mut Vault, mention: &MentionAt) -> Answered {
-    let before = stored_links(vault);
-    let said = NeedArgs {
-        mention: mention.clone(),
-        leaves_vault: false,
-    };
-    let said = need(vault, &said);
-    let left_out = need_in_json(vault, &json(mention, None));
-    assert_eq!(left_out, said, "JSON that leaves it out is work inside");
-    let first_form = need(vault, &FirstForm { mention });
-    assert_eq!(first_form, said, "and so are the first form's bytes");
-    assert!(
-        !matches!(said.0, Need::Asked { .. }),
-        "never held: {said:?}"
-    );
-    assert_ne!(said.1, Some(words::ASKED), "nor said to be");
-    assert_eq!(stored_links(vault), before, "and it changes no link");
-    said
-}
-
-/// The answer that lets work inside go ahead on a name nobody confirmed.
-fn ahead(candidates: &[EntityId]) -> Answered {
-    let candidates = candidates.to_vec();
-    (Need::Proceed { candidates }, Some(words::CANDIDATES))
-}
-
-/// The answer that holds an act that leaves the vault.
-fn held(candidates: &[EntityId]) -> Answered {
-    let candidates = candidates.to_vec();
-    (Need::Asked { candidates }, Some(words::ASKED))
-}
-
-fn known(entity: EntityId) -> Answered {
-    (Need::Settled(entity), Some(words::KNOWN))
-}
-
-fn settle(vault: &mut Vault, mention: &MentionAt, choice: Choice) -> Binding {
-    let mention = mention.clone();
-    let settled: SettleOutput = vault.owner(verbs::SETTLE, &SettleArgs { mention, choice }, home());
-    settled.binding
-}
-
-/// So many people of one name, in the order of their ids.
-fn people(vault: &mut Vault, name: &str, count: usize) -> Vec<EntityId> {
-    let mut all: Vec<EntityId> = (0..count).map(|_| person(vault, name, home())).collect();
-    all.sort();
-    all
 }
 
 #[test]

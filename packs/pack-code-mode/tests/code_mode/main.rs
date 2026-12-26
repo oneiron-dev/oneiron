@@ -7,7 +7,6 @@ mod gate;
 mod mend;
 mod mend_two;
 mod mend_three;
-mod mend_four;
 mod owner_sovereign;
 mod review_default;
 
@@ -141,10 +140,8 @@ fn encode<T: serde::Serialize>(value: &T) -> Vec<u8> {
 }
 
 /// A rooted vault with the test client pack and this one, each installed with the core's verb and a tick, and the
-/// host's in-program runner handed `script`. The Owner has turned `codemode.outside_code.review` off with the core's
-/// own `setting.set`, so the doors that run code handed in with the call open their runs after it; the doors of the
-/// review turn it on again ([`review_on`]).
-pub fn vault_with(script: &Arc<Script>) -> Vault {
+/// host's in-program runner handed `script`. Nobody has set `codemode.outside_code.review`.
+fn vault_with_the_key_never_set(script: &Arc<Script>) -> Vault {
     let build = Build::default()
         .with_pack(proofs_test_client::declaration(), proofs_test_client::body())
         .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
@@ -152,6 +149,12 @@ pub fn vault_with(script: &Arc<Script>) -> Vault {
     let mut vault = Vault::open(build);
     vault.install(&proofs_test_client::declaration());
     vault.install(&pack_code_mode::declaration());
+    vault
+}
+
+/// The Owner explicitly turns review off. Tests of review can turn it on again with [`review_on`].
+pub fn vault_with(script: &Arc<Script>) -> Vault {
+    let mut vault = vault_with_the_key_never_set(script);
     review(&mut vault, false);
     vault
 }

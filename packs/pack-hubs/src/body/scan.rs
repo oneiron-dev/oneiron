@@ -90,7 +90,7 @@ pub(crate) fn advisory_lookups(core: &dyn CoreCalls, coordinates: &[DependencyCo
         Err(why) => return Ok(Err(why)),
     };
     let mut lists = Vec::new();
-    for (sent, (body, asked)) in bodies.into_iter().zip(coordinates.chunks(batch.max(1))).enumerate() {
+    for (sent, (body, asked)) in bodies.into_iter().zip(coordinates.chunks(batch)).enumerate() {
         let frame = RequestFrame { host: ADVISORY_HOST.into(), method: "POST".into(), path: ADVISORY_PATH.into(), headers: vec![("content-type".into(), "application/json".into())], body, ..RequestFrame::default() };
         let answer = match core.call_port(&PortCall::new(ports::SCANNER, ports::SCANNER_ADVISORY), &frame.encode(), None).answered() {
             Ok(answer) => answer,

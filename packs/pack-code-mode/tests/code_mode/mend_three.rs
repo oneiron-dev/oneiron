@@ -59,7 +59,3 @@ fn a_coding_cookie_hiding_exec_in_a_comment_is_refused_with_no_run_and_no_guest_
     assert_eq!(script.loaded.load(Ordering::SeqCst), 0, "no guest was started");
     assert_eq!(runs_written(&mut vault), 0, "no run was written");
 }
-
-fn holds(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|window| window == needle)
-}

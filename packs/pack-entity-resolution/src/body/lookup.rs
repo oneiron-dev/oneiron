@@ -356,7 +356,6 @@ impl ResolveBody {
     /// observation) takes the row and the name in it.
     pub(super) fn put_provisional(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, place: Place, row: &Provisional) -> Result<Batch, Refusal> {
         let key = provisional_key(&row.id, &row.observation);
-        let _over = view.get(&key);
         let draft = Draft::in_form(key, kinds::PROVISIONAL, place, row).map_err(|_| Refusal::new(crate::words::INPUT_UNREADABLE, "the provisional row does not encode"))?;
         core.memory().put_table_row(view, self.kind(&kinds::PROVISIONAL), &writer(cx, core), draft, std::slice::from_ref(&row.observation))
     }

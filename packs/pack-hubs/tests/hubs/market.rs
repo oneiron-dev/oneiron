@@ -43,6 +43,23 @@ pub fn market() -> (Declaration, Market) {
     (d.clone(), Market(d))
 }
 
+fn get(
+    core: &dyn CoreCalls,
+    endpoint: &str,
+    path: String,
+    query: Vec<(String, String)>,
+) -> Result<FarAnswer, Refusal> {
+    let frame = RequestFrame {
+        host: endpoint.trim_start_matches("https://").trim_end_matches('/').to_string(),
+        method: "GET".into(),
+        path,
+        query,
+        ..RequestFrame::default()
+    };
+    let answer = core.call_port(&PortCall::new(WIRE, WIRE_GET), &frame.encode(), None).answered()?;
+    Ok(FarAnswer::read(&answer).expect("a far answer"))
+}
+
 impl CompiledBody for Market {
     fn pin(&self) -> Pin {
         self.0.pin()
@@ -53,18 +70,15 @@ impl CompiledBody for Market {
         if name == &LIST {
             // A search sends the caller's words to the marketplace, as its query.
             let request: ListRequest = postcard::from_bytes(&read_input(verb, &cx.place, input)?.args).expect("the request of hubs.transport.list");
-            let host = request.hub.endpoint.trim_start_matches("https://").trim_end_matches('/').to_string();
-            let frame = RequestFrame { host, method: "GET".into(), path: "/v1/packages".into(), query: request.query.into_iter().map(|words| ("q".to_string(), words)).collect(), ..RequestFrame::default() };
-            let far = FarAnswer::read(&core.call_port(&PortCall::new(WIRE, WIRE_GET), &frame.encode(), None).answered()?).expect("a far answer");
+            let query = request.query.into_iter().map(|words| ("q".into(), words)).collect();
+            let far = get(core, &request.hub.endpoint, "/v1/packages".into(), query)?;
             let listed: serde_json::Value = serde_json::from_slice(&far.body).expect("the marketplace's JSON");
             let entries = listed["packages"].as_array().expect("packages").iter().map(|entry| ListedEntry { ref_string: entry["ref"].as_str().expect("ref").into(), name: entry["name"].as_str().expect("name").into(), version: entry["revision"].as_str().expect("revision").into(), content_hash: None }).collect();
             return Ok(Answer { output: postcard::to_allocvec(&Listing { entries }).expect("plain data"), ..Answer::default() });
         }
         let request: FetchRequest = postcard::from_bytes(&read_input(verb, &cx.place, input)?.args).expect("the request of hubs.transport.fetch");
-        // The host of the request is the endpoint of the hub's row, as the caller handed it.
-        let host = request.hub.endpoint.trim_start_matches("https://").trim_end_matches('/').to_string();
-        let frame = RequestFrame { host, method: "GET".into(), path: format!("/v1/packages/{}", request.ref_string), ..RequestFrame::default() };
-        let far = FarAnswer::read(&core.call_port(&PortCall::new(WIRE, WIRE_GET), &frame.encode(), None).answered()?).expect("a far answer");
+        let path = format!("/v1/packages/{}", request.ref_string);
+        let far = get(core, &request.hub.endpoint, path, Vec::new())?;
         if far.status != 200 {
             return Err(Refusal::new(NOT_FOUND, format!("the marketplace answered {}", far.status)));
         }

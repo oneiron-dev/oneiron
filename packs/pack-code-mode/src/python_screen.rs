@@ -103,7 +103,12 @@ pub fn coding_declaration(source: &str) -> Option<usize> {
 
 /// A first line `#!...` that does not name Python: the body is another language's, whatever parses.
 fn other_interpreter(source: &str) -> bool {
-    let first = source.strip_prefix('\u{feff}').unwrap_or(source).split(['\n', '\r']).next().unwrap_or_default();
+    let first = source
+        .strip_prefix('\u{feff}')
+        .unwrap_or(source)
+        .split(['\n', '\r'])
+        .next()
+        .unwrap();
     first.starts_with("#!") && !first.to_ascii_lowercase().contains("python")
 }
 

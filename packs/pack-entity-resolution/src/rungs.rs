@@ -180,7 +180,11 @@ pub fn for_reader(binding: &Binding, reads: impl Fn(&EntityId) -> bool) -> Bindi
         Binding::Known(_) => Binding::Candidates(Vec::new()),
         Binding::Candidates(entities) => {
             let kept: Vec<EntityId> = entities.iter().copied().filter(|entity| reads(entity)).collect();
-            if kept.len() == entities.len() { binding.clone() } else if kept.is_empty() { Binding::Candidates(kept) } else { binding_of(kept) }
+            if kept.len() == entities.len() {
+                binding.clone()
+            } else {
+                binding_of(kept)
+            }
         }
         Binding::Provisional(_) => binding.clone(),
     }
@@ -421,23 +425,11 @@ pub fn took_out(answer: &Link, entity: &EntityId) -> bool {
     }
 }
 
-/// The mentions whose names are to be looked up: those with no visible stored/settled binding
-/// (`stored`), and each earlier mention of the turn that one of them takes its link from only
-/// when that earlier mention does not already have a visible stored/settled binding.
+/// Look up each mention without a visible stored/settled binding, including any antecedent.
 pub fn owed(inherit: &[Option<Inherit>], stored: &[Option<Stored>]) -> Vec<bool> {
-    let has_stored = |at: usize| stored.get(at).and_then(Option::as_ref).is_some();
-    let mut owed: Vec<bool> = (0..inherit.len()).map(|at| !has_stored(at)).collect();
-    // An antecedent is always an earlier mention; stop at any antecedent that already has a
-    // visible stored/settled binding so dependent mentions inherit it instead of looking up
-    // afresh.
-    for at in (0..inherit.len()).rev() {
-        if let (true, Some(Inherit::InTurn(from))) = (owed[at], &inherit[at])
-            && !has_stored(*from)
-        {
-            owed[*from] = true;
-        }
-    }
-    owed
+    (0..inherit.len())
+        .map(|at| stored.get(at).is_none_or(Option::is_none))
+        .collect()
 }
 
 /// The arms of the old save for each mention, in order (`T/save.rs` lines 260 to 338), inheriting

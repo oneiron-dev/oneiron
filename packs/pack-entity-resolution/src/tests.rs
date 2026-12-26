@@ -248,7 +248,6 @@ proptest! {
     fn the_link_served_to_a_reader_names_no_entity_he_does_not_read(named in entities(), unread in prop::collection::btree_set(0u8..20, 0..5)) {
         let reads = |e: &EntityId| !unread.iter().any(|n| entity(*n) == *e);
         let served = rungs::for_reader(&rungs::binding_of(named.clone()), reads);
-        prop_assert!(rungs::entities(&served).iter().all(reads));
         let kept: Vec<EntityId> = named.iter().copied().filter(|e| reads(e)).collect();
         prop_assert_eq!(rungs::entities(&served), kept);
     }

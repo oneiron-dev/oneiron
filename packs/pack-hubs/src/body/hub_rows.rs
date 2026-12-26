@@ -112,10 +112,13 @@ impl HubsBody {
         }
         let key = ref_key(&args.hub, &args.ref_string);
         let earlier: Option<RefRow> = own_row(view, cx, &key).map(|row| stored(&row)).transpose()?;
-        let (latest_seen, latest_taken) = earlier.as_ref().map(|e| (e.latest_seen.clone(), e.latest_taken.clone())).unwrap_or_default();
+        let new_ref = earlier.is_none();
+        let (latest_seen, latest_taken) = earlier
+            .map(|e| (e.latest_seen, e.latest_taken))
+            .unwrap_or_default();
         let row = RefRow { ref_string: args.ref_string, pin: args.pin, policy: args.policy, take_updates: args.take_updates, kind: args.kind, taker: args.taker, latest_seen, latest_taken };
         row.followed().check().map_err(invalid)?;
-        let refs = refs_of(view, cx, &args.hub).len() + usize::from(earlier.is_none());
+        let refs = refs_of(view, cx, &args.hub).len() + usize::from(new_ref);
         let batch = Batch::new().put(draft(key, kinds::REF, hub_row.place, &row)?);
         done(&HubDone { hub: args.hub, refs: u32::try_from(refs).unwrap_or(u32::MAX) }, batch)
     }

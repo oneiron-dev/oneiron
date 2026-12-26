@@ -34,7 +34,6 @@ pub mod defaults {
     pub const UPDATE_FIRST_DUE_MS: u64 = 253_402_300_800_000;
 }
 
-/// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;

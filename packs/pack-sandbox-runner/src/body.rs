@@ -84,9 +84,7 @@ impl SandboxBody {
             return refused(words::UNPROVEN_FENCE_REFUSED, keys::UNPROVEN_FENCE);
         }
         let mut run_labels = Vec::new();
-        if !proved {
-            run_labels.push(labels::FENCE_UNPROVEN);
-        }
+        run_labels.push(labels::FENCE_UNPROVEN);
         if foreign_code_reaches_the_engine(code, fence) {
             run_labels.push(labels::FOREIGN_CODE_REACHES_THE_ENGINE);
         }

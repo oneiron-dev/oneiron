@@ -2,11 +2,12 @@
 //! call row keeps. Each test was seen to fail on the tree before its mend.
 
 use super::*;
+use super::gate::journal;
 use core_gate::core_body::part_a::setting as setting_verbs;
 use core_pack_api::decls::grant::{Holder, Reach, powers};
 use core_pack_api::decls::setting::Value;
-use pack_code_mode::call_journal::{CallAnswer as Journalled, JournalEntry};
-use pack_code_mode::{keys, kinds, words};
+use pack_code_mode::call_journal::CallAnswer as Journalled;
+use pack_code_mode::{keys, words};
 
 /// HIGH 2: a member who holds the power of `setting.set` (given by the Owner with the core's own `grant.give`)
 /// cannot turn the RISKY review key off; the refusal names that the key is risky.
@@ -43,12 +44,7 @@ fn a_gate_refusal_is_journalled_as_the_gates_and_a_resume_stops_there() {
         home(),
     ));
     script.stopping.store(false, Ordering::SeqCst);
-    let rows = |vault: &mut Vault| -> Vec<JournalEntry> {
-        let rows = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::CALL).map(|(_, row)| row.read_in_form::<JournalEntry>().expect("a call row reads")).collect();
-        vault.reopen();
-        rows
-    };
-    let before = rows(&mut vault);
+    let before = journal(&mut vault);
     assert_eq!(before.iter().map(|e| e.answer.clone()).collect::<Vec<_>>(), [Journalled::GateRefused { word: "grant.missing_power".into() }]);
     let replay = vault.call_as(&member.key, verbs::RESUME, &run_named(stopped.run), home());
     assert_eq!(
@@ -56,5 +52,5 @@ fn a_gate_refusal_is_journalled_as_the_gates_and_a_resume_stops_there() {
         words::PROGRAM_FAILED,
         "the replay stops at the Gate's word"
     );
-    assert_eq!(rows(&mut vault), before, "a stopped replay writes nothing");
+    assert_eq!(journal(&mut vault), before, "a stopped replay writes nothing");
 }

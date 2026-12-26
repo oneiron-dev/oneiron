@@ -3,10 +3,10 @@
 //! was seen to fail on the tree before its mend (`before-mend.log` of the run).
 
 use super::*;
+use super::gate::journal;
 use core_pack_api::base::fingerprint::file_hash;
-use pack_code_mode::call_journal::{CallAnswer as Journalled, JournalEntry};
+use pack_code_mode::call_journal::CallAnswer as Journalled;
 use pack_code_mode::forms::RunState;
-use pack_code_mode::{kinds};
 
 fn named(record: Id) -> Execute {
     Execute { source: CodeSource::Record { record }, ..program("", &[notes::LIST]) }
@@ -31,12 +31,6 @@ fn record_by(vault: &mut Vault, origin: &str, text: &str, from: Vec<core_pack_ap
     let (bytes, _) = proofs_host::done(vault.call(None, PUT_RECORD, frame, home()), &PUT_RECORD);
     let key: RowKey = proofs_host::decode(&bytes);
     Id::from_stored(&key.key).expect("a record's key is its id")
-}
-
-fn journal(vault: &mut Vault) -> Vec<JournalEntry> {
-    let rows = vault.stored_rows().into_iter().filter(|(k, _)| k.table == kinds::CALL).map(|(_, row)| row.read_in_form::<JournalEntry>().expect("a call row reads")).collect();
-    vault.reopen();
-    rows
 }
 
 /// Ruling 1: a call row keeps no digest of the answer a read gave: no table holds the plain BLAKE3 of the bytes the

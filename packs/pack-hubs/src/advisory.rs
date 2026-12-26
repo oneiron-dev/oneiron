@@ -92,7 +92,7 @@ fn npm_lock(content: &[u8], out: &mut BTreeSet<DependencyCoordinate>) -> Result<
 fn pip_requirements(content: &[u8], out: &mut BTreeSet<DependencyCoordinate>) -> Result<(), &'static str> {
     let text = std::str::from_utf8(content).map_err(|_| INVALID)?;
     for line in text.lines() {
-        let line = line.split('#').next().unwrap_or_default().trim();
+        let line = line.split_once('#').map_or(line, |(text, _)| text).trim();
         let Some((name, version)) = line.split_once("==") else { continue };
         if name.starts_with('-') || version.contains(';') {
             continue;

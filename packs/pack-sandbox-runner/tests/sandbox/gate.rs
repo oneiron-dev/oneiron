@@ -10,15 +10,9 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::runner::{self, GuestStep, ImportAnswer, InProgramFence, InProgramGuest, RunnerStep};
-use pack_sandbox_runner::forms::{FenceFor, FencesAnswer, FencesAsked, GuestProgram, Origin};
+use pack_sandbox_runner::forms::{FenceFor, FencesAnswer, FencesAsked, Origin};
 use pack_sandbox_runner::{fences, keys, labels, verbs, words};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-
-fn run(vault: &mut proofs_host::Vault, program: &GuestProgram, input: &[u8], imports: Vec<Name>) -> Ran {
-    let asked = Run { program: program.encode(), input: input.to_vec(), imports };
-    vault.owner(caller::RUN, &asked, home())
-}
 
 fn fences(vault: &mut proofs_host::Vault, origin: Origin) -> FencesAnswer {
     vault.owner(verbs::FENCES, &FencesAsked { origin }, home())
@@ -34,24 +28,12 @@ fn name(text: &str) -> Value {
 }
 
 /// A guest kind of the TEST, not of this pack (whose fence admits no guest in this build): its code is the name of
-/// the one import it asks, with its input as the arguments, and it ends with that import's answer. Counted: each
-/// load, and each guest alive.
-#[derive(Default)]
-struct OneImport {
-    loaded: AtomicUsize,
-    alive: Arc<AtomicUsize>,
-}
+/// the one import it asks, with its input as the arguments, and it ends with that import's answer.
+struct OneImport;
 
 struct OneImportGuest {
     import: Name,
     args: Option<Vec<u8>>,
-    alive: Arc<AtomicUsize>,
-}
-
-impl Drop for OneImportGuest {
-    fn drop(&mut self) {
-        self.alive.fetch_sub(1, Ordering::SeqCst);
-    }
 }
 
 impl InProgramGuest for OneImportGuest {
@@ -68,9 +50,7 @@ impl InProgramGuest for OneImportGuest {
 impl InProgramFence for OneImport {
     fn load(&self, code: &[u8], input: &[u8], _fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
         let import = std::str::from_utf8(code).ok().and_then(|text| Name::parse(text).ok()).ok_or(words::GUEST_UNKNOWN)?;
-        self.loaded.fetch_add(1, Ordering::SeqCst);
-        self.alive.fetch_add(1, Ordering::SeqCst);
-        Ok(Box::new(OneImportGuest { import, args: Some(input.to_vec()), alive: self.alive.clone() }))
+        Ok(Box::new(OneImportGuest { import, args: Some(input.to_vec()) }))
     }
 }
 
@@ -133,7 +113,7 @@ fn the_three_risky_keys_are_changed_by_the_owner_only() {
 /// test's own kind: this pack's fence admits none in this build.
 #[test]
 fn a_guests_input_and_output_stay_in_no_stored_row_after_its_run_with_the_body_switched_off() {
-    let one_import = || vault_of(build_running(Arc::new(OneImport::default())));
+    let one_import = || vault_of(build_running(Arc::new(OneImport)));
     let mut control = one_import();
     let _: Ran = run_one_import(&mut control, caller::RUN_KEPT, &ECHO, b"marker-wren", vec![ECHO]);
     assert!(!control.tables_holding(b"echo:marker-wren").is_empty(), "the scan sees the guest's output in a kept answer");

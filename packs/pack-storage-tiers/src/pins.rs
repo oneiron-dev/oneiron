@@ -143,7 +143,7 @@ pub fn apply(rule: &Rule, base: &str, tiers: &Tiers) -> String {
                 base
             }
         }
-        Rule::Never(tier) if tiers.get(tier).is_none() || *tier != base => base,
+        Rule::Never(tier) if *tier != base => base,
         Rule::Never(tier) => {
             let Some(at) = tiers.list.iter().position(|listed| listed.name == *tier) else {
                 return base;

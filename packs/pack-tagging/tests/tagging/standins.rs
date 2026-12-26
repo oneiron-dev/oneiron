@@ -218,19 +218,6 @@ pub mod tagger {
         put(vault, verbs::SEASON_PUT, bytes(&Season { name: "latest".into(), roles: BTreeMap::from([(ROLE.to_string(), vec![offer_of(MODEL)])]), replaced: None }));
     }
 
-    /// The Owner's Setting of the serving pack that binds the tag slot's role to these models' offers, in the
-    /// whole vault; none: the role is bound to nothing, and no tagger serves.
-    pub fn bind(vault: &mut Vault, models: &[&str]) {
-        bind_offers(vault, &models.iter().map(|model| offer_of(model)).collect::<Vec<_>>());
-    }
-
-    /// The same Setting, by the offers' own names.
-    pub fn bind_offers(vault: &mut Vault, offers: &[String]) {
-        let offers = Value::List(offers.iter().map(|offer| Value::Text(offer.clone())).collect());
-        let answer = vault.set(None, pack_model_routing::keys::ROLES, Value::Map([(ROLE.to_string(), offers)].into_iter().collect()));
-        vault.done_or_confirmed(answer, &Name::new("setting.set"));
-    }
-
     mod erased {
         pub trait Row {
             fn bytes(&self) -> Vec<u8>;

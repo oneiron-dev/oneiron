@@ -175,7 +175,7 @@ fn line_starts(text: &str) -> impl Iterator<Item = usize> {
 
 fn line_at(text: &str, line: u32) -> Option<(usize, &str)> {
     let start = line_starts(text).nth(line as usize)?;
-    Some((start, text[start..].split(LINE_ENDS).next()?))
+    Some((start, text[start..].split(LINE_ENDS).next().unwrap()))
 }
 
 fn position(source: &str, byte_offset: u32) -> SourcePosition {

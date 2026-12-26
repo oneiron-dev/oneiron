@@ -32,7 +32,6 @@ pub mod defaults {
     pub const TYPECHECK: &str = "feedback";
 }
 
-/// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;

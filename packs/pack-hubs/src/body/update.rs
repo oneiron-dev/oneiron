@@ -47,7 +47,9 @@ impl HubsBody {
             Fetching::Kept { kept, batch, followed, place } => (kept, batch, followed, place),
         };
         let nothing = |batch| Ok(Looked::Looked { batch, proposed: false });
-        let Some(in_use) = followed.latest_taken.clone().filter(|taken| *taken != kept.content_hash) else { return nothing(batch) };
+        let Some(in_use) = followed.latest_taken.filter(|taken| *taken != kept.content_hash) else {
+            return nothing(batch);
+        };
         // The same hash is proposed once: a proposal that stands, was taken or was declined is not written again.
         let standing = standing_update(view, cx, &args.hub, &followed.ref_string);
         if standing.as_ref().is_some_and(|(_, _, row)| row.content_hash == kept.content_hash) {

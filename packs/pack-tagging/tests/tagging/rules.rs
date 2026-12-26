@@ -5,25 +5,15 @@ use crate::gate::{SPANS, WORDS, armed, home, pay_words, read, set, stored_in, tu
 use crate::standins::tagger;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::RowKey;
-use pack_tagging::forms::{Freshness, HeldTags, Marked, Outcome, Reading, TurnArgs, TurnOutput};
+use pack_tagging::forms::{Freshness, HeldTags, Outcome, Reading, TurnArgs, TurnOutput};
 use pack_tagging::{keys, kinds, verbs, words};
-use proofs_host::{Vault, refused};
+use proofs_host::refused;
 
 /// An answer of the tagger that does not read as the tag slot's answer.
 const NOT_THE_FORM: &str = "not the tag slot's form";
 
-/// How `tag.read` answers the one turn: stale, current, or nothing.
-fn states(vault: &mut Vault, turn: &RowKey) -> Vec<Freshness> {
-    read(vault, turn).turns.iter().map(|each| each.state).collect()
-}
-
 fn held(turn: &RowKey, model: &str) -> TurnArgs {
     TurnArgs { turn: turn.clone(), held: Some(HeldTags { model: model.into(), answer: SPANS.into(), sent: None }) }
-}
-
-/// A run of `tag.remark` by the Owner's hand at the tests' place: what it answers.
-fn remark(vault: &mut Vault) -> Marked {
-    vault.owner(verbs::REMARK, &(), home())
 }
 
 /// A second reading refused for good is not lost: the firing leaves its row as refused, with which reading it

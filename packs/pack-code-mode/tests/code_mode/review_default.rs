@@ -10,21 +10,6 @@ use core_pack_api::rows::scope::Axis;
 use pack_code_mode::forms::RunState::{AwaitingReview, Failed, Finished};
 use pack_code_mode::{keys, words};
 
-/// The vault [`vault_with`] makes, but for the review key: here nobody ever set it.
-fn vault_with_the_key_never_set(script: &Arc<Script>) -> Vault {
-    let build = Build::default()
-        .with_pack(
-            proofs_test_client::declaration(),
-            proofs_test_client::body(),
-        )
-        .with_pack(pack_code_mode::declaration(), pack_code_mode::body())
-        .with_in_program_runner(runner::FENCE_IN_PROGRAM, script.clone());
-    let mut vault = Vault::open(build);
-    vault.install(&proofs_test_client::declaration());
-    vault.install(&pack_code_mode::declaration());
-    vault
-}
-
 /// The Owner sets the review key at the project `at` names.
 fn review_at(vault: &mut Vault, at: Place, on: bool) {
     let Axis::One(project) = at.project else {
