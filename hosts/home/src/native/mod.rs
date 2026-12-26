@@ -50,8 +50,6 @@ use pack_agent_definitions::forms::{DefinitionSeen, DefinitionWithEntries, GetAr
 use pack_model_routing::forms::{Locality, Message, Part, Role};
 use pack_model_routing::job_offer::{Care, Difficulty};
 use pack_talk::forms::{End, ReadTurnArgs};
-use pack_web_access::forms::{FetchArgs, SearchArgs};
-use pack_web_access::verbs::{FETCH, SEARCH};
 use ports::{Asked, Begun, Hands, HoldGate, Journal, Probe, ReadOutcome, Seats, Speaker};
 use serde::Serialize;
 use serde_json::{Value, json};
@@ -96,6 +94,18 @@ const PROMPT: Duration = Duration::from_secs(2);
 
 /// The folder a finished turn hands its product to its unit in, whole or not at all.
 const HANDED: &str = "handed";
+
+// Postcard writes the fields in order, as the web verbs read them.
+#[derive(Serialize)]
+struct WebSearchArgs {
+    query: String,
+    results: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct WebFetchArgs {
+    address: String,
+}
 
 /// What the model is told of its answers: the one form each phase takes.
 const CONTRACT: &str = r#"You are the builder of ONE task. The host runs it in phases and names the phase of each ask. Answer with ONE JSON object and nothing beside it:
@@ -154,8 +164,8 @@ fn powers() -> BTreeSet<Name> {
         pack_program::builder::WITHIN,
         pack_program::builder::STOOD,
         // What its looks at the web take.
-        FETCH,
-        SEARCH,
+        ports::FETCH,
+        ports::SEARCH,
     ]
     .into_iter()
     .collect()
@@ -1563,11 +1573,11 @@ fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
                 phase
             }
             Action::WebSearch { query, results } => {
-                open.look(phase, SEARCH, &SearchArgs { query, results })?;
+                open.look(phase, ports::SEARCH, &WebSearchArgs { query, results })?;
                 phase
             }
             Action::WebFetch { address } => {
-                open.look(phase, FETCH, &FetchArgs { address })?;
+                open.look(phase, ports::FETCH, &WebFetchArgs { address })?;
                 phase
             }
             Action::Claim {} => match open.step(&mut runner, ToolAction::Claim)? {
@@ -1759,6 +1769,24 @@ fn hand_over(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn web_looks_keep_their_verb_names_and_postcard_bytes() {
+        assert_eq!(ports::SEARCH.as_str(), "web.search");
+        let mut search = WebSearchArgs {
+            query: "owl".into(),
+            results: Some(3),
+        };
+        assert_eq!(postcard::to_allocvec(&search).unwrap(), *b"\x03owl\x01\x03");
+        search.results = None;
+        assert_eq!(postcard::to_allocvec(&search).unwrap(), *b"\x03owl\x00");
+
+        assert_eq!(ports::FETCH.as_str(), "web.fetch");
+        let fetch = WebFetchArgs {
+            address: "https://a.co".into(),
+        };
+        assert_eq!(postcard::to_allocvec(&fetch).unwrap(), *b"\x0chttps://a.co");
+    }
 
     /// A turn is not opened on an answer that came late: it is asked for again until one comes promptly. A refusal and
     /// the end of the permission open none.

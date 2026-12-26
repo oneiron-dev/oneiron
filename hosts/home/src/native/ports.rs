@@ -58,12 +58,12 @@ const READS: [Name; 3] = [
     pack_program::verbs::LANDING,
 ];
 
+pub(super) const SEARCH: Name = Name::new("web.search");
+pub(super) const FETCH: Name = Name::new("web.fetch");
+
 /// The words of the calls that look at the web. A look may be asked again as a read may; but it leaves this machine, and
 /// a search is paid, so it is proved as an effect is.
-const LOOKS: [Name; 2] = [
-    pack_web_access::verbs::SEARCH,
-    pack_web_access::verbs::FETCH,
-];
+const LOOKS: [Name; 2] = [SEARCH, FETCH];
 
 pub(crate) fn unix_ms() -> u64 {
     SystemTime::now()
