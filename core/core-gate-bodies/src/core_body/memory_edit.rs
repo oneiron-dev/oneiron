@@ -203,6 +203,17 @@ impl<'de> Deserialize<'de> for Pin {
     }
 }
 
+/// The optional tail at the end of binary `DocumentEditForm` bytes: genuine EOF before it begins
+/// reads as `None` (legacy 6-field splice bytes), while any malformed tag or truncated payload once
+/// tail bytes start fails closed.
+struct TrailingTail(Option<Tail>);
+
+impl<'de> Deserialize<'de> for TrailingTail {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        core_gate_read::opening::read_trailing_option(d).map(Self)
+    }
+}
+
 impl<'de> Deserialize<'de> for DocumentEditForm {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         if d.is_human_readable() {
@@ -222,8 +233,11 @@ impl<'de> Deserialize<'de> for DocumentEditForm {
                 let insert = seq.next_element()?.ok_or_else(|| lacks(3))?;
                 let source = seq.next_element()?.ok_or_else(|| lacks(4))?;
                 let written_from = seq.next_element()?.ok_or_else(|| lacks(5))?;
-                // The old form ends here: its bytes, with nothing after them, are that splice.
-                let tail: Option<Tail> = seq.next_element::<Option<Tail>>().ok().flatten().flatten();
+                // The old form ends here: genuine EOF before the tail begins is that splice;
+                // once tail bytes start, any truncated or malformed tail fails closed.
+                let tail: Option<Tail> = seq
+                    .next_element::<TrailingTail>()?
+                    .and_then(|TrailingTail(tail)| tail);
                 let (replace, at) = tail.map_or((None, None), |tail| (tail.replace, tail.at));
                 let change = match replace {
                     Some(text) => EditChange::Replace { text },
@@ -384,6 +398,153 @@ mod tests {
         let pin = Version::of([OpId::of(&[b"op".as_slice()])]);
         for form in [read, DocumentEditForm::replace(entity(), "whole".into(), Some(pin), Source::Observed, Vec::new()), DocumentEditForm::replace(entity(), String::new(), None, Source::Observed, Vec::new())] {
             assert_eq!(postcard::from_bytes::<DocumentEditForm>(&postcard::to_allocvec(&form).unwrap()).unwrap(), form);
+        }
+    }
+
+    #[test]
+    fn document_edit_binary_distinguishes_legacy_splice_eof_from_truncated_replace_tail() {
+        let entity = entity();
+        let pin = Version::of([OpId::of(&[b"op".as_slice()])]);
+        let old = EditDocumentInput {
+            entity,
+            offset: 3,
+            remove: 2,
+            insert: "ab".into(),
+            source: Source::Observed,
+            written_from: Vec::new(),
+        };
+        let legacy_bytes = postcard::to_allocvec(&old).unwrap();
+        let expected_legacy = DocumentEditForm::splice(
+            entity,
+            3,
+            2,
+            "ab".into(),
+            Source::Observed,
+            Vec::new(),
+        );
+
+        let decl = super::super::memory::verbs()
+            .into_iter()
+            .find(|verb| verb.decl.name == super::super::memory::EDIT_DOCUMENT)
+            .expect("memory.edit_document verb")
+            .decl;
+        let actor_id = EntityId::of(&[b"actor".as_slice()]).id();
+        let actor = core_decls::grant::Holder::person(actor_id);
+        let place = core_vault::log::log_place();
+        let at = core_rows::scope::Moment(1);
+        let cx = ActContext {
+            actor,
+            for_whom: actor,
+            place,
+            settings: BTreeMap::new(),
+            at,
+            act: actor_id,
+            scope: core_rows::scope::ScopeValue::nothing(actor_id, at),
+        };
+        let decode_via_args = |raw: Vec<u8>| -> Result<DocumentEditForm, Refusal> {
+            let framed = core_pack_api::ActInput {
+                place: Some(place),
+                args: raw,
+                ..core_pack_api::ActInput::default()
+            }
+            .encode();
+            super::super::args(&decl, &cx, &framed)
+        };
+
+        // Genuine EOF right after the 6 legacy splice fields still reads as that splice.
+        assert_eq!(
+            postcard::from_bytes::<DocumentEditForm>(&legacy_bytes).unwrap(),
+            expected_legacy
+        );
+        assert_eq!(
+            decode_via_args(legacy_bytes.clone()).unwrap(),
+            expected_legacy
+        );
+
+        // Complete 7-field binary forms round-trip through both postcard and part_a::args.
+        let mut pinned_splice = expected_legacy.clone();
+        pinned_splice.at = Some(pin.clone());
+        let replace_unpinned = DocumentEditForm::replace(
+            entity,
+            "whole text".into(),
+            None,
+            Source::Observed,
+            Vec::new(),
+        );
+        let replace_pinned = DocumentEditForm::replace(
+            entity,
+            "whole text".into(),
+            Some(pin),
+            Source::Observed,
+            Vec::new(),
+        );
+        for form in [
+            expected_legacy,
+            pinned_splice.clone(),
+            replace_unpinned.clone(),
+            replace_pinned.clone(),
+        ] {
+            let bytes = postcard::to_allocvec(&form).unwrap();
+            assert_eq!(
+                postcard::from_bytes::<DocumentEditForm>(&bytes).unwrap(),
+                form
+            );
+            assert_eq!(decode_via_args(bytes).unwrap(), form);
+        }
+
+        // Replace writes placeholder splice fields (0, 0, "") followed by `Some(Tail)`.
+        // Every truncation once tail bytes begin must fail closed with INPUT_UNREADABLE.
+        let placeholder_prefix = postcard::to_allocvec(&EditDocumentInput {
+            entity,
+            offset: 0,
+            remove: 0,
+            insert: String::new(),
+            source: Source::Observed,
+            written_from: Vec::new(),
+        })
+        .unwrap();
+        for form in [replace_unpinned, replace_pinned] {
+            let bytes = postcard::to_allocvec(&form).unwrap();
+            assert!(bytes.starts_with(&placeholder_prefix));
+            assert_eq!(bytes[placeholder_prefix.len()], 1);
+            for cut in (placeholder_prefix.len() + 1)..bytes.len() {
+                let truncated = &bytes[..cut];
+                assert!(
+                    postcard::from_bytes::<DocumentEditForm>(truncated).is_err(),
+                    "truncated replace tail of {cut} bytes must fail"
+                );
+                let refused = decode_via_args(truncated.to_vec()).unwrap_err();
+                assert_eq!(refused.word, super::super::words::INPUT_UNREADABLE);
+            }
+        }
+
+        // Truncated pinned-splice tail must also fail closed.
+        let pinned_splice_bytes = postcard::to_allocvec(&pinned_splice).unwrap();
+        assert!(pinned_splice_bytes.starts_with(&legacy_bytes));
+        assert_eq!(pinned_splice_bytes[legacy_bytes.len()], 1);
+        for cut in (legacy_bytes.len() + 1)..pinned_splice_bytes.len() {
+            assert!(
+                postcard::from_bytes::<DocumentEditForm>(&pinned_splice_bytes[..cut]).is_err(),
+                "truncated pinned-splice tail of {cut} bytes must fail"
+            );
+        }
+
+        // Malformed tail bytes after the 6-field prefix must fail closed with INPUT_UNREADABLE.
+        for bad_tail in [
+            &[2u8][..],
+            &[0xFF][..],
+            &[1, 2, 0][..],
+            &[1, 1, 2, 0xFF, 0xFE, 0][..],
+            &[1, 1, 1, b'x', 2][..],
+        ] {
+            let mut bytes = placeholder_prefix.clone();
+            bytes.extend_from_slice(bad_tail);
+            assert!(
+                postcard::from_bytes::<DocumentEditForm>(&bytes).is_err(),
+                "malformed tail {bad_tail:?} must fail"
+            );
+            let refused = decode_via_args(bytes).unwrap_err();
+            assert_eq!(refused.word, super::super::words::INPUT_UNREADABLE);
         }
     }
 }

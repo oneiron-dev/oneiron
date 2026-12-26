@@ -144,9 +144,26 @@ pub(crate) fn fillers(gate: &Gate) -> usize {
         .count()
 }
 
-/// True when the two lists hold the same pairs, in any order: a thing kept at the pairs it is told moves nowhere.
+/// True when the two lists hold the same pairs with the same multiplicities, in any order: a thing
+/// kept at the pairs it is told moves nowhere.
 pub(crate) fn same_pairs(a: &[Pair], b: &[Pair]) -> bool {
-    a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
+    if a.len() != b.len() {
+        return false;
+    }
+    if a == b {
+        return true;
+    }
+    match a.len() {
+        0 | 1 => false,
+        2 => a[0] == b[1] && a[1] == b[0],
+        _ => {
+            let mut left = a.to_vec();
+            let mut right = b.to_vec();
+            left.sort_unstable();
+            right.sort_unstable();
+            left == right
+        }
+    }
 }
 
 /// The pair of the port for one copy as the Store keeps it.
@@ -209,12 +226,9 @@ fn tell(asked: &Asked, told: &Told, mover: &mut dyn Mover) -> usize {
         if answer.pairs.is_empty() || !done.insert(&answer.key) {
             continue;
         }
-        let same = |a: &[Pair], b: &[Pair]| {
-            a.iter().collect::<BTreeSet<_>>() == b.iter().collect::<BTreeSet<_>>()
-        };
         let in_the_folder = answer.pairs.iter().any(|pair| pair.spot == Spot::Folder);
-        let kept_there =
-            same(&answer.pairs, &thing.kept) && !mover.keeps_elsewhere(&answer.key, &answer.pairs);
+        let kept_there = same_pairs(&answer.pairs, &thing.kept)
+            && !mover.keeps_elsewhere(&answer.key, &answer.pairs);
         if kept_there || !(in_the_folder || thing.made_from_rows) {
             continue;
         }
@@ -533,5 +547,177 @@ mod tests {
         };
         assert_eq!(tell(&asked, &told, &mut half), 1);
         assert_eq!(half.told, [vec![pair(9)]]);
+    }
+
+    #[test]
+    fn tier_of_comparison_preserves_duplicate_pair_multiplicity() {
+        use crate::tick::tiers::{Told as TickTold, copies_to_move};
+        use core_rows::store::BlobHash;
+        use core_store::{CopyKept, LargeKept};
+
+        let pair = |level| Pair {
+            packing: Packing {
+                codec: Codec::Zstd,
+                level,
+                piece_bytes: 1 << 20,
+                one_unit: false,
+            },
+            spot: Spot::Folder,
+        };
+        let p = pair(9);
+        let q = pair(3);
+
+        // Multiset equality: order is ignored, duplicate pair multiplicity is preserved.
+        assert!(!same_pairs(&[p], &[p, p]));
+        assert!(!same_pairs(&[p, p], &[p]));
+        assert!(same_pairs(&[p, p], &[p, p]));
+        assert!(same_pairs(&[p, q], &[q, p]));
+        assert!(same_pairs(&[p, p, q], &[q, p, p]));
+        assert!(!same_pairs(&[p, p, q], &[p, q, q]));
+        assert!(!same_pairs(&[p, q, p], &[p, q]));
+        assert!(same_pairs(&[], &[]));
+
+        let key = RowKey::new(Name::new("test.file"), b"two-copies".to_vec());
+        let make_asked = |kept: Vec<Pair>| Asked {
+            things: vec![Thing {
+                key: key.clone(),
+                kind: Name::new("test.file"),
+                bytes: 2,
+                age_ms: 0,
+                unused_ms: 0,
+                place: core_vault::log::log_place(),
+                kept,
+                file: true,
+                made_from_rows: false,
+            }],
+            spaces: Vec::new(),
+        };
+        let make_told = |pairs: Vec<Pair>| Told {
+            things: vec![ToldThing {
+                key: key.clone(),
+                pairs,
+            }],
+        };
+
+        // `tell()` must not skip when a second copy at the same pair is requested or dropped.
+        let mut add_copy = TwoFiles {
+            second: vec![p],
+            told: Vec::new(),
+        };
+        assert_eq!(
+            tell(&make_asked(vec![p]), &make_told(vec![p, p]), &mut add_copy),
+            1
+        );
+        assert_eq!(add_copy.told, [vec![p, p]]);
+
+        let mut drop_copy = TwoFiles {
+            second: vec![p, p],
+            told: Vec::new(),
+        };
+        assert_eq!(
+            tell(&make_asked(vec![p, p]), &make_told(vec![p]), &mut drop_copy),
+            1
+        );
+        assert_eq!(drop_copy.told, [vec![p]]);
+
+        let mut diff_counts = TwoFiles {
+            second: vec![p, p, q],
+            told: Vec::new(),
+        };
+        assert_eq!(
+            tell(
+                &make_asked(vec![p, p, q]),
+                &make_told(vec![p, q, q]),
+                &mut diff_counts
+            ),
+            1
+        );
+        assert_eq!(diff_counts.told, [vec![p, q, q]]);
+
+        // Reordered multisets with identical multiplicities are skipped.
+        let mut reordered = TwoFiles {
+            second: vec![q, p, p],
+            told: Vec::new(),
+        };
+        assert_eq!(
+            tell(
+                &make_asked(vec![p, q, p]),
+                &make_told(vec![q, p, p]),
+                &mut reordered
+            ),
+            0
+        );
+        assert!(reordered.told.is_empty());
+
+        // `tick::tiers::Told::keeps_elsewhere` catches a second file missing the duplicate copy.
+        let h1 = BlobHash::of(b"file-1");
+        let h2 = BlobHash::of(b"file-2");
+        let files_missing_copy =
+            BTreeMap::from([(key.clone(), vec![(h1, vec![p, p]), (h2, vec![p])])]);
+        let mut tick_mover = TickTold {
+            files: &files_missing_copy,
+            things: Vec::new(),
+        };
+        assert_eq!(
+            tell(
+                &make_asked(vec![p, p]),
+                &make_told(vec![p, p]),
+                &mut tick_mover
+            ),
+            1
+        );
+        assert_eq!(tick_mover.things, [(key.clone(), vec![p, p])]);
+
+        let files_reordered =
+            BTreeMap::from([(key.clone(), vec![(h1, vec![p, q]), (h2, vec![q, p])])]);
+        let mut tick_same = TickTold {
+            files: &files_reordered,
+            things: Vec::new(),
+        };
+        assert_eq!(
+            tell(
+                &make_asked(vec![p, q]),
+                &make_told(vec![p, q]),
+                &mut tick_same
+            ),
+            0
+        );
+        assert!(tick_same.things.is_empty());
+
+        // `tick::tiers::copies_to_move` requests a move when copy multiplicity differs.
+        let cp_p = copies_for(&[p]).unwrap()[0];
+        let cp_q = copies_for(&[q]).unwrap()[0];
+        let kept_with = |pairs: &[CopyPair]| LargeKept {
+            plain_bytes: 2,
+            listed: true,
+            copies: pairs
+                .iter()
+                .map(|&pair| CopyKept {
+                    pair,
+                    bytes: 2,
+                    last_read_good: 1,
+                    missing: false,
+                })
+                .collect(),
+        };
+        let want_two = (vec![p, p], vec![cp_p, cp_p]);
+        assert_eq!(
+            copies_to_move(&kept_with(&[cp_p]), Some(&want_two)),
+            Some(vec![cp_p, cp_p])
+        );
+        assert_eq!(
+            copies_to_move(&kept_with(&[cp_p, cp_p]), Some(&want_two)),
+            None
+        );
+        let want_one = (vec![p], vec![cp_p]);
+        assert_eq!(
+            copies_to_move(&kept_with(&[cp_p, cp_p]), Some(&want_one)),
+            Some(vec![cp_p])
+        );
+        let want_swapped = (vec![q, p], vec![cp_q, cp_p]);
+        assert_eq!(
+            copies_to_move(&kept_with(&[cp_p, cp_q]), Some(&want_swapped)),
+            None
+        );
     }
 }

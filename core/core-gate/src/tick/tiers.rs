@@ -66,12 +66,12 @@ pub(crate) struct Walk {
 }
 
 /// The files of one row that may move, in the order the mover takes them, each with the pairs it is kept at.
-type Files = Vec<(BlobHash, Vec<Pair>)>;
+pub(crate) type Files = Vec<(BlobHash, Vec<Pair>)>;
 
 /// What the port told of one page, and the files of the page's rows.
-struct Told<'a> {
-    files: &'a BTreeMap<RowKey, Files>,
-    things: Vec<(RowKey, Vec<Pair>)>,
+pub(crate) struct Told<'a> {
+    pub(crate) files: &'a BTreeMap<RowKey, Files>,
+    pub(crate) things: Vec<(RowKey, Vec<Pair>)>,
 }
 
 impl Mover for Told<'_> {
@@ -107,6 +107,20 @@ fn pairs_of(kept: &LargeKept) -> Vec<Pair> {
 fn lacks_a_copy(copies: &[CopyKept]) -> bool {
     let missing = copies.iter().filter(|copy| copy.missing).count();
     0 < missing && missing < copies.len()
+}
+
+/// The copies to write for one file kept as `kept`, given what the port told its row (if anything):
+/// moves when the file's multiset of pairs differs from what it was told, else rewrites all listed
+/// copies when one counts as missing beside a good copy.
+pub(crate) fn copies_to_move(
+    kept: &LargeKept,
+    told: Option<&(Vec<Pair>, Vec<CopyPair>)>,
+) -> Option<Vec<CopyPair>> {
+    match told {
+        Some((pairs, copies)) if !same_pairs(&pairs_of(kept), pairs) => Some(copies.clone()),
+        _ if lacks_a_copy(&kept.copies) => Some(kept.copies.iter().map(|copy| copy.pair).collect()),
+        _ => None,
+    }
 }
 
 /// The thing the row at `key` is for the port, with the files of it that may move: its kind, its bytes not
@@ -266,12 +280,8 @@ fn move_files(gate: &mut Gate, pass: &mut Pass<'_>) {
             let Some(kept) = gate.store.large_kept(hash) else {
                 continue;
             };
-            let copies = match told {
-                Some((pairs, copies)) if !same_pairs(&pairs_of(&kept), pairs) => copies.clone(),
-                _ if lacks_a_copy(&kept.copies) => {
-                    kept.copies.iter().map(|copy| copy.pair).collect()
-                }
-                _ => continue,
+            let Some(copies) = copies_to_move(&kept, told) else {
+                continue;
             };
             if !pass.take() {
                 // The budget ran out, or a line waits at the door: this page is asked again at the next tick, and
