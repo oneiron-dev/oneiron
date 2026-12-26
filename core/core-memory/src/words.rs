@@ -102,6 +102,9 @@ pub const CHILDREN_NEED_A_PICK: Name = Name::new("memory.children_need_a_pick");
 /// nothing (a search narrows, a fill says `NoAnswer`), so these are all of the crate's.
 pub fn words() -> Vec<Name> {
     vec![
+        LAYOUT_NOT_DECLARED,
+        LAYOUT_MISMATCH,
+        FREEZE_NOT_DECLARED,
         WRONG_SHAPE,
         ROW_EXISTS,
         NO_SUCH_ROW,
@@ -130,6 +133,7 @@ pub fn words() -> Vec<Name> {
         NOT_A_MARK,
         SOURCE_NOT_SHOWN,
         NO_SOURCE_NAMED,
+        ID_TAKEN,
         MOVE_NOT_MADE,
         SIDE_ROWS_NOT_HANDED,
         CHILDREN_NEED_A_PICK,
@@ -146,4 +150,70 @@ pub fn work() -> Vec<Name> {
         crate::index::WORK_INDEX_OWED,
         WORK_ERASE_SWEEP_ARRIVED,
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeSet;
+
+    use super::*;
+
+    #[test]
+    fn words_contains_all_declared_memory_refusal_constants_without_duplicates() {
+        let expected = [
+            LAYOUT_NOT_DECLARED,
+            LAYOUT_MISMATCH,
+            FREEZE_NOT_DECLARED,
+            WRONG_SHAPE,
+            ROW_EXISTS,
+            NO_SUCH_ROW,
+            NOT_SHOWN,
+            SOURCE_MOVED,
+            CHANGED_SINCE,
+            NOT_ONE_PLACE,
+            INPUT_UNREADABLE,
+            NOT_ARCHIVABLE,
+            SETTING_UNREADABLE,
+            ROW_DELETED,
+            ROW_ERASED,
+            SOURCE_NOT_MEMORY,
+            SOURCE_NOT_APPROVED,
+            SOURCE_NOT_THE_WRITERS,
+            MODEL_OVER_PERSON,
+            NOT_THE_SAME_BELIEF,
+            ERASE_BEGUN,
+            NO_SUCH_ERASE,
+            HOLDERS_UNCONFIRMED,
+            NOT_REDACTABLE,
+            WEIGHT_NOT_FINITE,
+            ID_FROM_CONTENT,
+            WRITES_NO_CONTENT,
+            STATES_NO_BELIEF,
+            NOT_A_MARK,
+            SOURCE_NOT_SHOWN,
+            NO_SOURCE_NAMED,
+            ID_TAKEN,
+            MOVE_NOT_MADE,
+            SIDE_ROWS_NOT_HANDED,
+            CHILDREN_NEED_A_PICK,
+        ];
+        let listed = words();
+        let unique: BTreeSet<&Name> = listed.iter().collect();
+        assert_eq!(
+            unique.len(),
+            listed.len(),
+            "words() must not contain duplicates"
+        );
+        for word in &expected {
+            assert!(
+                unique.contains(word),
+                "missing memory refusal word from words(): {word}"
+            );
+        }
+        assert_eq!(
+            listed.len(),
+            expected.len(),
+            "words() must match the declared refusal words"
+        );
+    }
 }
