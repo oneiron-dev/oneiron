@@ -11,6 +11,12 @@ pub mod forms;
 pub mod rungs;
 pub mod tag_forms;
 
+// Share the real-vault tag fixture with the lookup regression.
+#[cfg(test)]
+extern crate self as pack_entity_resolution;
+#[cfg(test)]
+#[path = "../tests/real_vault/tag_stand_in.rs"]
+mod tag_stand_in;
 #[cfg(test)]
 mod tests;
 

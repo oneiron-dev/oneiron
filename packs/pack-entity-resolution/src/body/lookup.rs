@@ -10,6 +10,7 @@ use crate::{TAG_READ, kinds};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::conversation::{MessageBody, TABLE_MESSAGE};
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Query, TABLE_ENTITY};
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, RowKey, View};
@@ -492,14 +493,27 @@ pub(super) fn mentions_of(turn: &RowKey, observation: &Observation) -> Vec<Menti
 /// The most messages of one turn this code reads (a ceiling in code; a turn naming more is read as having none).
 pub const MESSAGES_CEILING: usize = 4_096;
 
-/// The texts of the messages the tagger read, in the observation's order (`Mention.message` indexes them): each the
-/// document of the message's entity, as this act's view gives it (`None`: not shown). A list past the ceiling reads
-/// as no text.
-pub(super) fn message_texts(view: &dyn View, core: &dyn CoreCalls, messages: &[RowKey]) -> Vec<Option<String>> {
+/// Texts in the tagger's order. Keeper offsets refer to the message's unmodified text; its key
+/// starts with a conversation id, not an entity id. An unseen or unreadable row keeps its slot.
+pub(super) fn message_texts(
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    messages: &[RowKey],
+) -> Vec<Option<String>> {
     if messages.len() > MESSAGES_CEILING {
         return Vec::new();
     }
-    messages.iter().map(|key| Id::from_stored(key.key.get(..33)?).and_then(|id| core.memory().read_document(view, EntityId(id)))).collect()
+    messages
+        .iter()
+        .map(|key| {
+            if key.table == TABLE_MESSAGE {
+                let row = view.get(key)?;
+                return Some(row.read_in_form::<MessageBody>().ok()?.text);
+            }
+            Id::from_stored(key.key.get(..33)?)
+                .and_then(|id| core.memory().read_document(view, EntityId(id)))
+        })
+        .collect()
 }
 
 /// The text of one mention: its message's text at its byte offsets, trimmed; `None` when there is none.
@@ -568,4 +582,81 @@ fn author_of(view: &dyn View, core: &dyn CoreCalls, turn: &RowKey) -> Option<Ent
     let digit = |byte: u8| (byte as char).to_digit(16).map(|d| d as u8);
     let bytes: Option<Vec<u8>> = (hex.len() == 66).then(|| hex.as_bytes().chunks(2).map(|pair| Some(digit(pair[0])? << 4 | digit(pair[1])?)).collect()).flatten();
     Id::from_stored(&bytes?).map(EntityId)
+}
+
+#[test]
+fn message_texts_reads_keeper_conversation_message_body_and_preserves_entity_fixture() {
+    use crate::forms::{ReadArgs, ReadOutput};
+    use crate::{tag_stand_in as tag, verbs};
+    use core_pack_api::rows::conversation::{
+        ConversationId, MessageBody, MessageId, TABLE_MESSAGE, TurnId, message_key, turn_key,
+    };
+    use proofs_host::models::{Rows, id, stamp};
+    use proofs_host::{Build, Steered, Steps, Vault};
+
+    let home = Place::whole_world(id("home"));
+    let steps = Steps::default();
+    let build = Build::default()
+        .with_pack(tag::declaration(), tag::body())
+        .with_pack(
+            crate::declaration(),
+            Steered::new(crate::body(), steps.clone()),
+        );
+    let mut vault = Vault::open(build);
+    vault.install(&tag::declaration());
+    vault.install(&crate::declaration());
+    let legacy = "the entity document";
+    let (_, document): (Id, Id) = vault.owner(tag::PUT_TURN, &tag::Text(legacy.into()), home);
+    let person = "Zoë Li";
+    let who: Id = vault.owner(tag::PUT_PERSON, &tag::Text(person.into()), home);
+
+    // Give the conversation the document's id: even a hidden message must not read that document.
+    let conversation = ConversationId(document);
+    let turn = TurnId::of(&[b"turn"]);
+    let message = message_key(conversation, turn, MessageId::of(&[b"message"]));
+    let text = "  Café: Zoë Li!\n";
+    let body = MessageBody {
+        conversation,
+        turn,
+        order: 0,
+        text: text.into(),
+        level: core_pack_api::rows::scope::level::PRIVATE,
+        kept: Vec::new(),
+    };
+    let draft = Draft::in_form(message.clone(), TABLE_MESSAGE, home, &body).unwrap();
+    let unreadable = message_key(conversation, turn, MessageId::of(&[b"unreadable"]));
+    let bad = Draft::new(unreadable.clone(), TABLE_MESSAGE, home, Vec::new());
+    let shown = Rows([bad.stamped(&stamp("bad")), draft.stamped(&stamp("message"))].into());
+
+    steps.next(verbs::READ, move |call| {
+        let texts = message_texts(&shown, call.core, &[unreadable, message.clone()]);
+        assert_eq!(texts, [None, Some(text.to_owned())]);
+        let start = text.find(person).unwrap() as u32;
+        let name = mention_text(&texts, 1, start, start + person.len() as u32).unwrap();
+        assert_eq!(name, person);
+        let (binding, rung, _) = crate::body().decide_name(
+            call.view,
+            call.core,
+            home,
+            &turn_key(conversation, turn),
+            Named {
+                name,
+                kind: tag::PERSON.as_str(),
+                label: "person",
+            },
+            None,
+            &ByName::default(),
+            None,
+        );
+        assert_eq!(
+            (binding, rung),
+            (Binding::Known(EntityId(who)), Rung::ExactKey)
+        );
+
+        let keys = [message, RowKey::by_id(TABLE_ENTITY, document)];
+        let narrowed = message_texts(call.view, call.core, &keys);
+        assert_eq!(narrowed, [None, Some(legacy.to_owned())]);
+        call.answer()
+    });
+    let _: ReadOutput = vault.owner(verbs::READ, &ReadArgs::Turns(vec![]), home);
 }
