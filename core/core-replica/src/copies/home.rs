@@ -406,10 +406,6 @@ pub struct HandedOver {
     pub batch: Batch,
 }
 
-fn open_from(view: &dyn View, me: MachineId) -> bool {
-    handovers(view).iter().any(|h| h.state == HomeState::SealedNotYetAdopted && (h.from == me || h.to == me))
-}
-
 /// What the old home signs when it seals an offer: the hand-over (its two machines and moment are
 /// in its id), the compare it was judged on and the image, so no other compare stands under it.
 pub(crate) fn sealed_statement(id: Id, compare: Id, image: Id) -> Vec<u8> {
@@ -643,10 +639,16 @@ impl HandOverRecord {
         machines: &MachinePart,
         at: Moment,
     ) -> Result<Batch, Refusal> {
-        if self.decided_term().is_none() {
+        let Some(proof) = self.decided_term() else {
+            return Ok(Batch::new());
+        };
+        // Validate an early decision at the start of its window. Until our clock
+        // catches up, keep the signed record but not the local advance.
+        let (_, batch) = self.advance_decision(view, machines, at.max(proof.valid_from))?;
+        if at < proof.valid_from {
             return Ok(Batch::new());
         }
-        self.advance_decision(view, machines, at).map(|(_, batch)| batch)
+        Ok(batch)
     }
 
     fn advance_decision(
@@ -783,10 +785,17 @@ fn may_hand_over(view: &dyn View, machines: &MachinePart, me: MachineId) -> Resu
     if machines.home() != Some(me) {
         return Err(refuse(words::NOT_THE_HOME, "only the home machine hands the home over"));
     }
-    if HandOverTermEvidence::current(view)?.is_some() && !home_work_allowed(view, machines, me) {
+    let has_head = HandOverTermEvidence::current(view)?.is_some();
+    if has_head && !home_work_allowed(view, machines, me) {
         return Err(term_error());
     }
-    if open_from(view, me) {
+    // With a head, the work check already blocks every newer offer. Use the
+    // open-offer rule only where there are no terms to compare.
+    if handovers(view).iter().any(|r| {
+        r.state == HomeState::SealedNotYetAdopted
+            && (r.from == me || r.to == me)
+            && (!has_head || r.term_evidence.is_none())
+    }) {
         return Err(refuse(words::HANDOVER_STATE, "a hand-over is already open"));
     }
     Ok(())
@@ -1246,7 +1255,7 @@ fn pick_until(
     ))
 }
 
-/// RP-9: a versioned Home serves only on its locally adopted term. A competing proof
+/// RP-9: a versioned Home serves only on its locally adopted term. A competing decision
 /// or a newer offer or decision stops work even when it cannot move the local head.
 /// Only a history with no terms uses the legacy hand-over rule.
 pub fn home_work_allowed(view: &dyn View, machines: &MachinePart, me: MachineId) -> bool {
@@ -1261,9 +1270,10 @@ pub fn home_work_allowed(view: &dyn View, machines: &MachinePart, me: MachineId)
         }
         return !records.iter().any(|r| {
             r.state != HomeState::HomeIsA
-                && r.term_evidence
-                    .as_ref()
-                    .is_some_and(|p| p.term >= head.term && p != &head)
+                && r.term_evidence.as_ref().is_some_and(|p| {
+                    p.term > head.term
+                        || (p.term == head.term && p != &head && r.decided_term().is_some())
+                })
         });
     }
     if records

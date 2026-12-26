@@ -9,9 +9,9 @@ use super::rows::{
 };
 use super::tests::{OpenHere, SealFor};
 use super::{
-    CompareRecord, HandOverOnCompare, HomeState, KeyCustody, RestoreFacts, adopt, compare_with_home,
-    countersign_compare, hand_over_on_compare, home_work_allowed, keep_compare, offer_leaves,
-    pick_another, point_at_home,
+    CompareRecord, HandOverOnCompare, HandedOver, HomeState, KeyCustody, RestoreFacts, adopt,
+    cancel_handover, compare_with_home, countersign_compare, hand_over_on_compare, home_work_allowed,
+    keep_compare, offer_leaves, pick_another, point_at_home,
 };
 use crate::MergeRule;
 use crate::tests::{Copy, Vault, mid, row_by};
@@ -230,7 +230,7 @@ impl Homes {
         .unwrap()
     }
 
-    fn hand_over(&mut self, from: &mut Copy, to: &mut Copy, at: u64) -> HandOverRecord {
+    fn seal(&self, from: &Copy, to: &mut Copy, at: u64) -> (HandedOver, FileKey) {
         let compare = self.compare(from, to, at);
         let facts = HandOverOnCompare {
             kinds: &self.kinds,
@@ -245,7 +245,13 @@ impl Homes {
         let old = &self.keys[&from.me];
         let handed =
             hand_over_on_compare(&from.view(), &facts, &seal, &self.ks, old, Moment(at)).unwrap();
+        (handed, key)
+    }
+
+    fn hand_over(&mut self, from: &mut Copy, to: &mut Copy, at: u64) -> HandOverRecord {
+        let (handed, key) = self.seal(from, to, at);
         from.write(at, handed.batch);
+        let old = &self.keys[&from.me];
         let (offer, left) = offer_leaves(&from.view(), &handed.record, &self.ks, old).unwrap();
         from.write(at + 1, left);
         let restore = RestoreFacts {
@@ -365,6 +371,59 @@ fn pick_after_handover_advances_term_and_stops_returning_old_home_via_production
     assert_eq!(head(&b), *proof);
     assert!(!home_work_allowed(&b.view(), &h.vault.machines, b.me));
     assert!(home_work_allowed(&a.view(), &h.vault.machines, a.me));
+}
+
+#[test]
+fn p01_cancelled_same_term_sealed_offer_does_not_stop_adopted_home() {
+    for to_b in [true, false] {
+        let (mut h, [mut a, mut b, mut c, mut late]) = Homes::new();
+        let (first, _) = h.seal(&a, &mut b, 10);
+        a.write(10, first.batch);
+        let next = if to_b { &mut b } else { &mut c };
+        h.deliver(&a, next, &first.record);
+        a.write(11, cancel_handover(&a.view(), &first.record).unwrap());
+
+        let rival = h.pick(&a, &mut late, 15);
+        h.hand_over(&mut a, next, 20);
+        let adopted = head(next);
+        assert_eq!(adopted.term, 1);
+        assert_eq!(first.record.term_evidence.as_ref().unwrap().term, adopted.term);
+        assert!(handovers(&next.view()).contains(&first.record));
+        assert!(home_work_allowed(&next.view(), &h.vault.machines, next.me));
+
+        // Run may_hand_over without committing a new freeze before the rival arrives.
+        let (onward, _) = h.seal(next, &mut a, 30);
+        assert_eq!(onward.record.term_evidence.unwrap().term, 2);
+
+        h.vault.machines.set_home(late.me);
+        h.deliver(&late, next, &rival);
+        h.vault.machines.set_home(next.me);
+        assert_eq!(rival.term_evidence.unwrap().term, adopted.term);
+        assert_eq!(head(next), adopted);
+        assert!(!home_work_allowed(&next.view(), &h.vault.machines, next.me));
+    }
+}
+
+#[test]
+fn p01_decision_arriving_before_valid_from_still_lands_and_stops_old_home() {
+    let (mut h, [mut a, mut b, _, _]) = Homes::new();
+    let first = h.hand_over(&mut a, &mut b, 10);
+    h.deliver(&b, &mut a, &first);
+    let before = head(&b);
+    assert_eq!(before.term, 1);
+
+    // Copy::take ticks B's clock once. A signs the pick one tick after the compare.
+    let arrival = Moment(1_000_000 + b.clock + 1);
+    let picked = h.pick(&b, &mut a, arrival.0);
+    let proof = picked.term_evidence.as_ref().unwrap();
+    assert_eq!(proof.term, 2);
+    assert!(arrival < proof.valid_from);
+    h.vault.machines.set_home(a.me);
+    assert!(home_work_allowed(&b.view(), &h.vault.machines, b.me));
+
+    h.deliver(&a, &mut b, &picked);
+    assert_eq!(head(&b), before);
+    assert!(!home_work_allowed(&b.view(), &h.vault.machines, b.me));
 }
 
 #[test]
