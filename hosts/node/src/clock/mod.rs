@@ -1,6 +1,7 @@
-//! One foreground controller per vault and whole world. The operator quiesces the
-//! old loop, reviews the first due reason and fixes HOME before arming. To hand
-//! back: pause, wait for cleanup and end, stop this process, then disarm.
+//! One foreground controller per execution lane (vault, world, lead, room).
+//! The operator quiesces the old loop, reviews the first due reason and fixes HOME
+//! before arming. To hand back: pause, wait for cleanup and end, stop this process,
+//! then disarm.
 //!
 //! `events.jsonl` is the store's ordered stream. Its `user.oneiron.clock`
 //! attribute seals the whole stream on the same inode. Every line carries
@@ -476,8 +477,13 @@ impl Profile {
             return Err(Unavailable);
         }
         record::create_dir(&root)?;
+        self.open_lane(&root)
+    }
+
+    fn open_lane(&self, root: &Path) -> ClockResult<Store> {
         record::create_dir(&root.join(&self.vault))?;
-        Store::open_clock(&root, &self.vault, &self.place.world.to_hex(), &self.room).map_err(|e| {
+        let world = self.place.world.to_hex();
+        Store::open_lane(root, &self.vault, &world, &self.lead, &self.room).map_err(|e| {
             if e.kind() == io::ErrorKind::WouldBlock {
                 Busy
             } else {
@@ -1881,6 +1887,36 @@ mod hold_defect_tests {
     }
 
     const DUE: &str = "due now: check the ledger";
+
+    #[test]
+    fn two_residents_and_two_forks_in_same_world_hold_distinct_execution_lane_locks() {
+        let seat = Seat::new(DUE);
+        let root = seat.dir.path().join("store");
+        let lead = &seat.profile;
+        let other = Profile {
+            lead: proofs_host::seats::id("another lead").to_hex(),
+            ..lead.clone()
+        };
+        let fork = Profile {
+            room: proofs_host::seats::id("another room").to_hex(),
+            ..lead.clone()
+        };
+        let mut first = lead.open_lane(&root).unwrap();
+        let request = wake(DUE).request(lead, false).unwrap();
+        assert_eq!(
+            first.admit(&request, time().unwrap()).unwrap(),
+            Decision::Admit
+        );
+        let second = other.open_lane(&root).unwrap();
+        let third = fork.open_lane(&root).unwrap();
+        for profile in [lead, &other, &fork] {
+            assert_eq!(profile.open_lane(&root).unwrap_err(), ClockError::Busy);
+        }
+        assert!(second.events().is_empty() && third.events().is_empty());
+        drop(first);
+        let reopened = lead.open_lane(&root).unwrap();
+        assert_eq!(reopened.events()[0]["session"], request.session);
+    }
 
     /// A runner that stands in the lead's folder of a [`Seat`]: it silences the door, asks the gate once whether its
     /// harness may run, and runs it where the gate lets it.

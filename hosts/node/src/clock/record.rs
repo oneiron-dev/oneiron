@@ -1,4 +1,4 @@
-//! One clock controller per (vault, whole world). The protected root belongs to the host,
+//! One clock controller per (vault, world, lead, room). The protected root belongs to the host,
 //! never to the lead. Only this process's live intent can authorize a run; the durable
 //! history is evidence for recovery and limits, not a work queue.
 
@@ -162,8 +162,7 @@ pub(crate) fn create_dir(path: &Path) -> Result<bool> {
         Err(e) if e.kind() == ErrorKind::AlreadyExists => false,
         Err(e) => return Err(e),
     };
-    let meta = fs::symlink_metadata(path)?;
-    require(meta.is_dir() && meta.uid() == current_euid() && meta.mode() & 0o077 == 0)?;
+    private_dir(path)?;
     if fresh {
         File::open(path.parent().ok_or_else(invalid)?)?.sync_all()?;
     }
@@ -237,6 +236,11 @@ fn checksum(_file: &File) -> Result<[u8; 32]> {
     ))
 }
 
+fn private_dir(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path)?;
+    require(meta.is_dir() && meta.uid() == current_euid() && meta.mode() & 0o077 == 0)
+}
+
 fn private_file(path: &Path) -> Result<File> {
     let meta = fs::symlink_metadata(path)?;
     require(
@@ -249,7 +253,17 @@ fn private_file(path: &Path) -> Result<File> {
 }
 
 pub(super) fn read_events(dir: &Path, vault: &str, world: &str) -> Result<Vec<Value>> {
-    Ok(Journal::lines(dir, vault, world)?.events)
+    // The read-only holds projection takes a world and selects its lead and room.
+    // Keep each lane's starts and refusals together. Admission never reads this view.
+    let mut events = Journal::lines(dir, vault, world)?.events;
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        if entry.file_name().as_encoded_bytes().starts_with(b"lane-") {
+            private_dir(&entry.path())?;
+            events.extend(Journal::lines(&entry.path(), vault, world)?.events);
+        }
+    }
+    Ok(events)
 }
 
 impl Journal {
@@ -278,7 +292,78 @@ impl Journal {
     }
 }
 
+fn lane(lead: &str, room: &str) -> Id {
+    Id::of(
+        Purpose::new("clock.lane"),
+        &[lead.as_bytes(), room.as_bytes()],
+    )
+}
+
 impl Store {
+    // Keep the original directory (and its recovery evidence) for exactly one
+    // lane. Other lanes have their own directory in it, never its lock.
+    #[allow(dead_code)]
+    pub(crate) fn open_lane(
+        root: &Path,
+        vault: &str,
+        world: &str,
+        lead: &str,
+        room: &str,
+    ) -> Result<Self> {
+        let key = lane(lead, room);
+        let dir = root.join(vault).join(world);
+        let binding = dir.join("first-lane");
+        if dir.try_exists()? {
+            private_dir(&dir)?;
+        }
+        if !binding.try_exists()? {
+            // Serialize only first installation. Publish the binding before
+            // letting any other opener choose a directory for this world.
+            let setup = File::open(root.join(vault))?;
+            setup.lock()?;
+            if !binding.try_exists()? {
+                let store = Self::open_clock(root, vault, world, room)?;
+                let first = store.bind_first(&binding, key)?;
+                if first == key {
+                    return store.for_lane(lead, room);
+                }
+            }
+        }
+        let file = private_file(&binding)?;
+        let first: Id = serde_json::from_reader(&file)?;
+        require(checksum(&file)? == file_hash(&first.to_stored()))?;
+        let dir = if key == first {
+            dir
+        } else {
+            dir.join(format!("lane-{}", key.to_hex()))
+        };
+        Self::open_at(dir, vault, world, Some(room.into()))?.for_lane(lead, room)
+    }
+
+    fn for_lane(self, lead: &str, room: &str) -> Result<Self> {
+        // A valid seal from another lane must not supply this one's recovery or limits.
+        for event in self.events() {
+            require(event["room"] == room)?;
+            require(event["kind"] == "native" || event["lead"] == lead)?;
+        }
+        Ok(self)
+    }
+
+    fn bind_first(&self, binding: &Path, requested: Id) -> Result<Id> {
+        // An existing single-profile journal belongs to its writer, even
+        // when a different resident is the first to start after the upgrade.
+        let first = match self.events().first() {
+            Some(e) => lane(
+                e["lead"].as_str().ok_or_else(invalid)?,
+                e["room"].as_str().ok_or_else(invalid)?,
+            ),
+            None => requested,
+        };
+        let seal = file_hash(&first.to_stored());
+        self.publish_file(binding, &serde_json::to_vec(&first)?, Some(&seal))?;
+        Ok(first)
+    }
+
     #[allow(dead_code)]
     pub(crate) fn open(root: &Path, vault: &str, world: &str) -> Result<Self> {
         require(!vault.is_empty() && !world.is_empty())?;
@@ -395,7 +480,12 @@ impl Store {
 
     fn publish(&mut self) -> Result<()> {
         self.journal.checksum = file_hash(&serde_json::to_vec(self.events())?);
-        let next = self.dir.join("events.next");
+        let seal = self.room.is_some().then_some(&self.journal.checksum);
+        self.publish_file(&self.path(), &self.encode()?, seal)
+    }
+
+    fn publish_file(&self, path: &Path, bytes: &[u8], seal: Option<&[u8; 32]>) -> Result<()> {
+        let next = path.with_extension("next");
         if next.symlink_metadata().is_ok() {
             fs::remove_file(&next)?;
         }
@@ -404,12 +494,12 @@ impl Store {
             .create_new(true)
             .mode(0o600)
             .open(&next)?;
-        file.write_all(&self.encode()?)?;
-        if self.room.is_some() {
-            save_checksum(&file, &self.journal.checksum)?;
+        file.write_all(bytes)?;
+        if let Some(hash) = seal {
+            save_checksum(&file, hash)?;
         }
         file.sync_all()?;
-        fs::rename(next, self.path())?;
+        fs::rename(next, path)?;
         self.lock.0.sync_all()
     }
 
