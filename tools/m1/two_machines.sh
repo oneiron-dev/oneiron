@@ -5,18 +5,18 @@
 # It prints one line per step asked, in order: "step N green: <what ran>" or "step N red: <the first answer that was not the
 # expected one>", naming the missing piece when the answer shows it. Steps 1 and 3 are the grader's (m1_steps.sh runs this
 # script for 2, 4, 5, 6, 7 and 8; of step 7 the grader reads back its own note and claim, and this script the conversation
-# and the Dreamer's result). Each step stops at its first unexpected answer; the steps share one vault on A (and one on B).
+# and the note written by loop.try). Each step stops at its first unexpected answer; the steps share one vault on A (and one on B).
 # Where B joins, each check of the Owner's confirm of his key enrolment (lib.sh, owners_confirm) is a line "passed: ..." first;
 # so are the enrolment's travel to B with its seconds (enrol_reaches_b, at most 30 s) and the room made before step 4's turn.
 #   step 2  a second machine joins and rows travel both ways            step 4  a turn posted and read back with its thread
-#   step 5  one Dreamer pass asks a model of our own and writes its row  step 6  the encryption policy stated, one seal, one open
-#   step 7  A is stopped and started, and the thread of step 4, the Dreamer's row of step 5 and the policy are read back
+#   step 5  loop.try asks a model of our own and writes a note           step 6  the encryption policy stated, one seal, one open
+#   step 7  A is stopped and started, and the thread of step 4, the note of step 5 and the policy are read back
 #   step 8  the 24 hours: reads the record of tools/m1/day.sh (it runs the loop; this script never waits a day). A run under way
 #           is green after one clean hour (the owner's ruling of 7 Dec 2026) and goes on to 24 h; a failed round is red; a
 #           record that names no build is red
 # Configuration beyond the environment: the file $M1_CONFIG (default ~/.config/oneiron/m1.env), lines NAME=value, for
 # M1_HOST_B, M1_MODEL_SERVER (host:port of a chat-completions server of our own), M1_MODEL_ID and M1_DAY_DIR; step 5 reads
-# M1_DREAMER_WRAP_AFTER_MS there too (the Owner's dreamer.wake.wrap_after_ms for the pass; unset, the vault's own: no deadline).
+# M1_WRAP_AFTER_MS there too (formerly M1_DREAMER_WRAP_AFTER_MS; unset, the vault's own loop.try.wrap_after_ms holds).
 # --keep leaves both hosts' folders (their paths on standard error). Exit 0 when every step asked is green, else 1; 2 usage.
 set -uo pipefail
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -79,96 +79,128 @@ step4() {
 }
 S4_ROOM=""; S4_TURN=""
 
-# ---- STEP 5: one Dreamer pass against a model of our own (design (e)5, MODEL-CALL-DESIGN (c) and (e))
-# The pass's deadline is the Owner's setting dreamer.wake.wrap_after_ms (not set by default: no deadline). The step states it:
-# M1_DREAMER_WRAP_AFTER_MS (the environment, else $M1_CONFIG, where M1_MODEL_ID is read) is set on the step's own vault
-# before the pass, as the Owner sets it (setting.set); unset, nothing is set and the vault's own value holds. The value in
-# force is read back and printed in the step's line, with the seconds from the pass told to its answer.
-M1_WRAP_KEY=dreamer.wake.wrap_after_ms
-M1_WRAP_SET='{"key":"dreamer.wake.wrap_after_ms","place":"Vault","value":{"Int":@MS@}}'
-# The Gate gives up an awaited send after gate.awaited_send_wait_ms (600000 by default), so a pass whose stated deadline is
-# longer would be ended there before it: with such a deadline the Owner states the same wait for the send.
-M1_SEND_WAIT_KEY=gate.awaited_send_wait_ms
-M1_SEND_WAIT_SET='{"key":"gate.awaited_send_wait_ms","place":"Vault","value":{"Int":@MS@}}'
+# ---- STEP 5: one loop.try against a model of our own (design (e)5, MODEL-CALL-DESIGN (c) and (e))
+M1_MS_SET='{"key":"@KEY@","place":"Vault","value":{"Int":@MS@}}'
+
+# The task has one part. Give loop.try the key of that message, not the id of the enclosing turn.
+task_message() { python3 -I -c '
+import json, sys
+d = json.load(open(sys.argv[1]))
+message, = [k for k in d["receipt"]["changed"] if k["table"] == "memory.message"]
+print(json.dumps(message))' "$1" 2>/dev/null; }
+
+# Compare notes.find hits by id: the input itself matches the search, and the model can vary the title or wording.
+new_note() { python3 -I -c '
+import json, sys
+def ids(path):
+    return [hit["note"]["note"] for hit in json.load(open(path))["output"]]
+before = set(ids(sys.argv[1]))
+for note in ids(sys.argv[2]):
+    if note not in before:
+        print(note)
+        break' "$1" "$2" 2>/dev/null; }
+
+read_note_row() {  # <id> <out> <when>
+  ask "memory.read_row of the carried note on A $3" "$2" oa call memory.read_row --place "$PLACE" "$(entity_key "$1")" || return 1
+  [ "$(jget "$2" kind)" = notes.note ] || { WHY="memory.read_row of $1 $3 gave no notes.note: $(first "$2")"; return 1; }
+}
+
 step5() {
   need_a || return 1
   [ -n "$M1_MODEL_SERVER" ] && [ -n "$M1_MODEL_ID" ] \
     || { WHY="no model server of our own is named: M1_MODEL_SERVER (host:port) and M1_MODEL_ID are not set (nor in $M1_CONF_FILE); the Orchestrator starts one for the grader"; return 1; }
-  local p; for p in notes model wire_chat dreamer; do need_pack "$p" || return 1; done
-  local wrap=${M1_DREAMER_WRAP_AFTER_MS:-} stated="M1_DREAMER_WRAP_AFTER_MS unset, the vault's own"
-  if [ -z "$wrap" ] && [ -f "$M1_CONF_FILE" ]; then
-    wrap=$(sed -n 's/^M1_DREAMER_WRAP_AFTER_MS=//p' "$M1_CONF_FILE" | head -1 | tr -d "\"' ")
-  fi
+  local p; for p in notes talk model wire_chat loop; do need_pack "$p" || return 1; done
+  # A place holds one room. Keep this task and its model catalogue separate from step 4's conversation.
+  ask "id for the task's place on A" "$T/task.place" oa id || return 1
+  local PLACE; PLACE=$(head -1 "$T/task.place")
+
+  # The Gate's default wait for an awaited send must not cut a longer deadline short.
+  local wrap=${M1_WRAP_AFTER_MS:-${M1_DREAMER_WRAP_AFTER_MS:-}} stated="the vault's own" key wrap_ms
+  local keys=(loop.try.wrap_after_ms)
   if [ -n "$wrap" ]; then
-    [[ "$wrap" =~ ^[0-9]+$ ]] || { WHY="M1_DREAMER_WRAP_AFTER_MS is not a whole number of milliseconds: '$wrap'"; return 1; }
-    ask "setting.set of $M1_WRAP_KEY to $wrap on A" "$T/mw" oa call setting.set "$(fill "$M1_WRAP_SET" MS "$wrap")" || return 1
-    [ "$(jget "$T/mw" answer)" = done ] || { WHY="setting.set of $M1_WRAP_KEY to $wrap on A, the Owner's own act at his own door, did not answer done: $(first "$T/mw")"; return 1; }
-    stated="set by M1_DREAMER_WRAP_AFTER_MS"
-    if [ "$wrap" -gt 600000 ]; then
-      ask "setting.set of $M1_SEND_WAIT_KEY to $wrap on A" "$T/mg" oa call setting.set "$(fill "$M1_SEND_WAIT_SET" MS "$wrap")" || return 1
-      [ "$(jget "$T/mg" answer)" = done ] || { WHY="setting.set of $M1_SEND_WAIT_KEY to $wrap on A, the Owner's own act at his own door, did not answer done: $(first "$T/mg")"; return 1; }
-      stated="$stated, and $M1_SEND_WAIT_KEY with it"
-    fi
+    stated=M1_WRAP_AFTER_MS
+    [ -n "${M1_WRAP_AFTER_MS:-}" ] || stated=M1_DREAMER_WRAP_AFTER_MS
+    [[ "$wrap" =~ ^[0-9]+$ ]] || { WHY="$stated is not a whole number of milliseconds: '$wrap'"; return 1; }
+    [ "$wrap" -le 600000 ] || keys+=(gate.awaited_send_wait_ms)
   fi
-  ask "setting.read of $M1_WRAP_KEY on A" "$T/mwr" oa call setting.read "\"$M1_WRAP_KEY\"" || return 1
-  local wrap_ms; wrap_ms=$(deadline_ms "$T/mwr") || { WHY="setting.read of $M1_WRAP_KEY on A gave no whole number: $(first "$T/mwr")"; return 1; }
-  [ -z "$wrap" ] || [ "$wrap_ms" = "$wrap" ] || { WHY="$M1_WRAP_KEY reads $wrap_ms on A after setting.set of $wrap: $(first "$T/mwr")"; return 1; }
-  [ -n "$wrap_ms" ] || stated="$stated: not set, no deadline"
-  local wrap_line="wrap_after_ms ${wrap_ms:+$wrap_ms }($stated)"
+  for key in "${keys[@]}"; do
+    if [ -n "$wrap" ]; then
+      ask "setting.set of $key to $wrap on A" "$T/$key.set" oa call setting.set "$(fill "$M1_MS_SET" KEY "$key" MS "$wrap")" || return 1
+      [ "$(jget "$T/$key.set" answer)" = done ] || { WHY="setting.set of $key on A did not answer done: $(first "$T/$key.set")"; return 1; }
+    fi
+    ask "setting.read of $key on A" "$T/$key.read" oa call setting.read "\"$key\"" || return 1
+    wrap_ms=$(deadline_ms "$T/$key.read") || { WHY="setting.read of $key on A gave no whole number: $(first "$T/$key.read")"; return 1; }
+    [ -z "$wrap" ] || [ "$wrap_ms" = "$wrap" ] || { WHY="$key reads $wrap_ms on A after setting.set of $wrap"; return 1; }
+  done
+  local deadline="${keys[0]} ${wrap_ms:+$wrap_ms ms }($stated)"
+  [ "${#keys[@]}" = 1 ] || deadline+=", ${keys[1]} $wrap_ms ms"
   ask "setting.set of wire_chat.own_server on A" "$T/m0" oa call setting.set "$(fill "$M1_OWN_SERVER_SET" SERVER "$M1_MODEL_SERVER")" || return 1
-  # the catalogue's rows are put in the world the pass runs in: model.offers reads them there
+  # the catalogue's rows are put in the world the try runs in: model.offers reads them there
   ask "model.provider.put on A" "$T/m1" oa call model.provider.put --place "$PLACE" "$(fill "$M1_PROVIDER" SERVER "$M1_MODEL_SERVER")" || return 1
   ask "model.model.put on A" "$T/m2" oa call model.model.put --place "$PLACE" "$(fill "$M1_MODEL_ROW" MODEL "$M1_MODEL_ID")" || return 1
   ask "model.offer.put on A" "$T/m3" oa call model.offer.put --place "$PLACE" "$(fill "$M1_OFFER" MODEL "$M1_MODEL_ID")" || return 1
-  ask "setting.set of model.roles on A" "$T/m4" oa call setting.set "$M1_ROLES_SET" || return 1
+  ask "setting.set of model.roles (chat) on A" "$T/m4" oa call setting.set "$M1_CHAT_ROLES_SET" || return 1
   ask "model.here.report on A" "$T/m5" oa call model.here.report --place "$PLACE" 'null' || return 1
   a_note "Orchard" "the pear tree was pruned in february and set fruit in may" || return 1
-  # an awaited send: the call is answered "held", the request leaves at the host's next turn and the Gate runs the act again
-  # with the model's answer. The end of a held call is read by telling the SAME call again (the same name, arguments and
-  # place: a retry with the same id is the same act), until it is done or the call's own time has passed.
-  local pass; pass=$(fill "$M1_PASS" ROW "$(entity_key "$NOTE")")
-  local name; name="m1-pass-$(basename "$T")"
-  # the step waits for the pass at least a minute past its deadline (M1_MODEL_SECS, when set, is the wait)
-  local secs=${M1_MODEL_SECS:-600} t0 ends took ok=yes
+  ask "scope.make_room for the task on A" "$T/task.room" oa call scope.make_room --place "$PLACE" "$M1_MAKE_ROOM" || return 1
+  local room turn message args
+  room=$(room_made "$T/task.room") || { WHY="scope.make_room made no task room: $(first "$T/task.room")"; return 1; }
+  local task="Summarize the Orchard note in one sentence. Write exactly two lines: NOTE Orchard-M1 | <summary> then SAY done on the next line."
+  ask "talk.turn.post of the task on A" "$T/task" oa call talk.turn.post --place "$PLACE" "$(fill "$M1_TURN" ROOM "$room" THREAD null HEAD null TEXT "$task")" || return 1
+  turn=$(jget "$T/task" turn) && message=$(task_message "$T/task") || { WHY="talk.turn.post gave no task turn and memory.message: $(first "$T/task")"; return 1; }
+  args=$(fill "$M1_TRY" ROOM "$room" TURN "$turn" TASK "$message" NOTE "$(entity_key "$NOTE")")
+  local find; find=$(fill "$M1_FIND" WORDS "Orchard-M1 pear")
+  ask "notes.find before loop.try" "$T/find.before" oa call notes.find --place "$PLACE" "$find" || return 1
+  jhas "$T/find.before" "$NOTE" || { WHY="notes.find did not find the Orchard input: $(first "$T/find.before")"; return 1; }
+
+  # One request at a time. Count only this try's seconds, not time in the queue for the server.
+  local name="m1-try-$(basename "$T")" held=no ok=no
+  local secs=${M1_MODEL_SECS:-600} t0 ends took
   [ -n "${M1_MODEL_SECS:-}" ] || [ "$secs" -gt $(( wrap_ms / 1000 + 60 )) ] || secs=$(( wrap_ms / 1000 + 60 ))
-  # ONE TRY AT A TIME at the model server (the lane's rule for it): a pass of another run on this machine has the model
-  # first and this one waits its turn here, before it is told, so the seconds counted below are this pass's own
-  exec 6>> "${M1_MODEL_LOCK:-/tmp/oneiron-m1-model.lock}"; flock 6
+  exec 6>> "${M1_MODEL_LOCK:-/tmp/oneiron-m1-model.lock}" && flock 6 || { WHY="cannot lock the model server for loop.try"; return 1; }
   t0=$(date +%s); ends=$(( t0 + secs ))
-  M1_CALL_SECS=$secs ask "dreamer.pass on A" "$T/dp" oa call dreamer.pass --place "$PLACE" --call "$name" "$pass" || ok=no
-  while [ "$ok" = yes ] && grep -q '"answer":"held"' "$T/dp"; do
-    if [ "$(date +%s)" -ge "$ends" ]; then
-      WHY="dreamer.pass on A is still held $secs s after it was told (its request left for $M1_MODEL_SERVER at the host's next turn; the same call told again answers held)"; ok=no; break
-    fi
+  # Telling the same call again reads its end without issuing another model request.
+  while M1_CALL_SECS=$secs ask "loop.try on A" "$T/try" oa call loop.try --place "$PLACE" --call "$name" "$args"; do
+    case "$(jget "$T/try" answer)" in
+      held) held=yes ;;
+      done) if [ "$held" = yes ]; then ok=yes; else WHY="loop.try answered done without a hold"; fi; break ;;
+      *) WHY="loop.try answered neither held nor done: $(first "$T/try")"; break ;;
+    esac
+    [ "$(date +%s)" -lt "$ends" ] || { WHY="loop.try on A is still held after $secs s"; break; }
     sleep 1
-    M1_CALL_SECS=$secs ask "dreamer.pass on A, the same call told again" "$T/dp" oa call dreamer.pass --place "$PLACE" --call "$name" "$pass" || ok=no
   done
   took=$(( $(date +%s) - t0 ))
   flock -u 6; exec 6>&-
-  local dn=""
-  if [ "$ok" = yes ] && ! dn=$(unwrap < "$T/dp" > "$T/dp.json" && jget "$T/dp.json" note); then
-    WHY="dreamer.pass answered no note: $(first "$T/dp")"; ok=no
-  fi
-  if [ "$ok" = no ]; then
-    # a pass that ended after its deadline says so first, with both numbers and the variable that states the deadline
-    in_time "$took" "$wrap_ms" \
-      || WHY="the pass's answer came after its deadline: dreamer.pass ended $took s after it was told, past $M1_WRAP_KEY $wrap_ms ms ($(( wrap_ms / 1000 )) s, $stated); the Owner's deadline is stated by M1_DREAMER_WRAP_AFTER_MS (the environment or $M1_CONF_FILE). $WHY"
-    return 1
-  fi
-  ask "memory.read_row of the Dreamer's note on A" "$T/dr" oa call memory.read_row --place "$PLACE" "$(entity_key "$dn")" || return 1
-  grep -q 'dreamer.note' "$T/dr" || { WHY="the Dreamer's row is no dreamer.note: $(first "$T/dr")"; return 1; }
-  # The number of requests is said only where it was counted: a server that keeps what it saw (stand_in_model.py <port>
-  # <seen file>, named here by M1_MODEL_SEEN) saw one request. With no such record the line says that nothing was counted.
-  local posts asked="the vault's one offer for the Dreamer's role is $M1_MODEL_ID at $M1_MODEL_SERVER (the server's requests were not counted: M1_MODEL_SEEN names no record of them)"
+  in_time "$took" "$wrap_ms" || { WHY="loop.try ended after $took s, past $deadline. $WHY"; return 1; }
+  [ "$ok" = yes ] || return 1
+  [ "$(jget "$T/try" model_calls)" = 1 ] && jhas "$T/try" '"notes.create"' \
+    || { WHY="loop.try did not report one model call and a notes.create: $(first "$T/try")"; return 1; }
+
+  local posts requests="server requests not counted (M1_MODEL_SEEN unset)"
   if [ -n "${M1_MODEL_SEEN:-}" ]; then
-    posts=$(grep -c . "$M1_MODEL_SEEN" 2>/dev/null); posts=${posts:-0}
-    [ "$posts" = 1 ] || { WHY="the model server at $M1_MODEL_SERVER saw $posts requests for one pass, not one ($M1_MODEL_SEEN)"; return 1; }
-    asked="$M1_MODEL_ID at $M1_MODEL_SERVER was asked once: the server's own record shows exactly one POST ($M1_MODEL_SEEN)"
+    posts=$(grep -c . "$M1_MODEL_SEEN" 2>/dev/null)
+    [ "$posts" = 1 ] && grep -Fxq '/v1/chat/completions' "$M1_MODEL_SEEN" \
+      || { WHY="expected exactly one POST /v1/chat/completions, saw ${posts:-0} requests: $(first "$M1_MODEL_SEEN")"; return 1; }
+    requests="exactly one POST /v1/chat/completions ($M1_MODEL_SEEN)"
   fi
-  S5_NOTE=$dn
-  WHY="dreamer.pass was held, the same call told again answered done, and its dreamer.note $dn was read; $asked; the model's answer came $took s after the pass was told, $( in_time "$took" "$wrap_ms" && echo inside || echo past ) $wrap_line"
+
+  # Done means the program was enqueued. Wait for its carried notes.create to commit.
+  local note
+  while :; do
+    ask "notes.find after loop.try" "$T/find.after" oa call notes.find --place "$PLACE" "$find" || return 1
+    note=$(new_note "$T/find.before" "$T/find.after") || { WHY="cannot read notes.find hits: $(first "$T/find.after")"; return 1; }
+    [ -n "$note" ] && break
+    [ "$(date +%s)" -lt "$ends" ] || { WHY="notes.find found no new Orchard note within $secs s of loop.try: $(first "$T/find.after")"; return 1; }
+    sleep 1
+  done
+  read_note_row "$note" "$T/nr" "after loop.try" || return 1
+  ask "memory.read_document of the carried note on A" "$T/nd" oa call memory.read_document --place "$PLACE" "\"$note\"" || return 1
+  [[ "$(jget "$T/nd" output)" =~ [^[:space:]] ]] || { WHY="memory.read_document gave no text for notes.note $note: $(first "$T/nd")"; return 1; }
+  S5_PLACE=$PLACE; S5_NOTE=$note
+  if [ -n "$wrap_ms" ]; then deadline="inside $deadline"; else deadline="no deadline: $deadline"; fi
+  WHY="loop.try was held, the same call answered done in $took s, $deadline; chat offer-own-server: $M1_MODEL_ID at $M1_MODEL_SERVER, one model call, $requests; notes.create persisted notes.note $S5_NOTE (notes.find, memory.read_row and non-empty memory.read_document)"
 }
-S5_NOTE=""
+S5_PLACE=""; S5_NOTE=""
 
 # ---- STEP 6: the encryption policy stated, and one seal and one open under it (design (e)6; row policy-seal)
 # The Owner states the policy at its next revision (setting.set), a claim written on A is sealed at A's door to the
@@ -205,12 +237,12 @@ step6() {
 }
 
 # ---- STEP 7, its part here (the grader's own part reads back the note and the claim of its step 3): A is stopped and started,
-# and what steps 4 and 5 left in the vault is read back as it read before the stop: the thread, the Dreamer's row, and the
+# and what steps 4 and 5 left in the vault is read back as it read before the stop: the thread, the carried note, and the
 # policy in force with them. Asked alone, it runs steps 4 and 5 first, on the same vault; a step 4 or 5 that this run
 # already saw red is not run again, and step 7 is red with that step's line.
-s7_read() {  # s7_read <before|after> <when, in words>: the three reads, each kept in $T/<th|dr|pr>.<before|after>
+s7_read() {  # s7_read <before|after> <when, in words>: the three reads, each kept in $T/<th|nr|pr>.<before|after>
   ask "talk.read.thread on A $2" "$T/th.$1" oa call talk.read.thread --place "$PLACE" "$(fill "$M1_THREAD" ROOM "$S4_ROOM" TURN "$S4_TURN")" || return 1
-  ask "memory.read_row of the Dreamer's note on A $2" "$T/dr.$1" oa call memory.read_row --place "$PLACE" "$(entity_key "$S5_NOTE")" || return 1
+  PLACE=$S5_PLACE read_note_row "$S5_NOTE" "$T/nr.$1" "$2" || return 1
   ask "setting.read of vault.crypto_policy on A $2" "$T/pr.$1" oa call setting.read "$M1_POLICY_READ" || return 1
 }
 step7() {
@@ -220,8 +252,8 @@ step7() {
     step4 || { WHY="no conversation to read back after a restart: $WHY"; return 1; }
   fi
   if [ -z "$S5_NOTE" ]; then
-    [ -z "${S5_RED:-}" ] || { WHY="no Dreamer result to read back after a restart: step 5 is red ($S5_RED)"; return 1; }
-    step5 || { WHY="no Dreamer result to read back after a restart: $WHY"; return 1; }
+    [ -z "${S5_RED:-}" ] || { WHY="no carried note to read back after a restart: step 5 is red ($S5_RED)"; return 1; }
+    step5 || { WHY="no carried note to read back after a restart: $WHY"; return 1; }
   fi
   s7_read before "before the stop" || return 1
   local old=$A_PID w
@@ -229,14 +261,16 @@ step7() {
   s7_read after "after the stop and the start" || return 1
   grep -q "$S4_TURN" "$T/th.after" && grep -q thursday "$T/th.after" \
     || { WHY="after a stop and a start talk.read.thread does not give the turn of step 4 and its reply: $(first "$T/th.after")"; return 1; }
-  grep -q 'dreamer.note' "$T/dr.after" || { WHY="after a stop and a start the Dreamer's row of step 5 is no dreamer.note: $(first "$T/dr.after")"; return 1; }
-  local -A what=([th]="talk.read.thread of step 4's thread" [dr]="memory.read_row of the Dreamer's note" [pr]="setting.read of vault.crypto_policy")
+  local raw; raw=$(jget "$T/nr.before" output_raw)
+  [ -n "$raw" ] && [ "$raw" = "$(jget "$T/nr.after" output_raw)" ] \
+    || { WHY="memory.read_row did not give identical bytes for notes.note $S5_NOTE before and after restart"; return 1; }
+  local -A what=([th]="talk.read.thread of step 4's thread" [nr]="memory.read_row of the carried note" [pr]="setting.read of vault.crypto_policy")
   local was is
-  for w in th dr pr; do
+  for w in th nr pr; do
     was=$(unwrap < "$T/$w.before") && is=$(unwrap < "$T/$w.after") && [ -n "$was" ] && [ "$was" = "$is" ] && continue
     WHY="after a stop and a start ${what[$w]} does not give what it gave before the stop: before $(unwrap < "$T/$w.before" | head -c 200); after $(unwrap < "$T/$w.after" | head -c 200)"; return 1
   done
-  WHY="A was stopped and started (process $old, then $A_PID); the thread of step 4 (talk.read.thread: the turn ${S4_TURN:0:12} and its reply), the Dreamer's row of step 5 (memory.read_row: dreamer.note $S5_NOTE) and the policy (setting.read) each read after the start as before the stop"
+  WHY="A was stopped and started (process $old, then $A_PID); the thread of step 4 (talk.read.thread: the turn ${S4_TURN:0:12} and its reply), the carried row of step 5 (memory.read_row: notes.note $S5_NOTE) and the policy (setting.read) each read after the start as before the stop"
 }
 
 # ---- STEP 8: 24 hours with a call every few minutes, on both machines: the record of tools/m1/day.sh

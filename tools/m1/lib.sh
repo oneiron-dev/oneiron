@@ -5,8 +5,8 @@
 # first answer that is not the expected one, and names the piece that is missing when the answer shows it.
 
 # ---- THE ARGUMENT TEXTS, from the Rust forms (notes CreateArgs and FindArgs, memory StateClaimInput, talk PostArgs and
-# ReadThreadArgs, Scope's Nothing, machine ShowLinkArgs and ResidenceArgs, model-routing Provider and Offer, checkin
-# AnswerArgs). @X@ is replaced before the call.
+# ReadThreadArgs, Scope's Nothing, machine ShowLinkArgs and ResidenceArgs, model-routing Provider and Offer, loop TryAsked,
+# checkin AnswerArgs). @X@ is replaced before the call.
 # A row whose step is red only because one of these texts is not the real form mends it HERE.
 M1_NOTE='{"kind":"observation","title":"@TITLE@","text":"@TEXT@","tags":[],"about":[],"overrides":{"extraction":null,"level":null,"retention":null,"archive_after_days":null},"source":"UserStated","written_from":[],"origin":null}'
 M1_FIND='{"words":"@WORDS@","kind":null,"count":null}'
@@ -22,6 +22,9 @@ M1_OWN_SERVER_SET='{"key":"wire_chat.own_server","place":"Vault","value":{"Text"
 M1_PROVIDER='{"name":"own-server","filler":"wire_chat","locality":"OwnServer","host":"@SERVER@","base_path":"/v1","login":null,"codecs":{"Generate":"openai.chat"},"requests_a_minute":0,"cache":{"warm_secs":0,"long_warm_secs":0,"blocks":0},"prepaid":false,"sends_output_cap":false,"max_output_tokens":0}'
 M1_MODEL_ROW='{"id":"own/@MODEL@","kinds":["Generate"],"takes_images":false,"takes_audio":false,"context_tokens":32768,"max_output_tokens":4096,"prices":{"input":0,"output":0,"cache_read":0,"cache_write":0,"image":0,"audio_in_second":0,"audio_out_second":0},"descriptions":["a model of our own","","",""],"scores":[],"retires_at":null,"abilities":[]}'
 M1_OFFER='{"name":"offer-own-server","model":"own/@MODEL@","provider":"own-server","wire_model":"@MODEL@","kinds":["Generate"],"paid":"Free"}'
+M1_CHAT_ROLES_SET='{"key":"model.roles","place":"Vault","value":{"Map":{"chat":{"List":[{"Text":"offer-own-server"}]}}}}'
+M1_TRY='{"room":"@ROOM@","turn":"@TURN@","rows":[@TASK@,@NOTE@]}'
+# The older pass arguments are still used by tools/m2.
 M1_ROLES_SET='{"key":"model.roles","place":"Vault","value":{"Map":{"dreamer.model.first":{"List":[{"Text":"offer-own-server"}]}}}}'
 M1_PASS='{"rows":[@ROW@]}'
 M1_CONFIRM='{"ask":"@ASK@","reply":"ApproveOnce","proof":"ConfirmByHand","effect":"@EFFECT@"}'
@@ -32,12 +35,15 @@ WHY=""
 . "$(dirname "${BASH_SOURCE[0]}")/trees_program.sh"
 
 # ---- configuration: the environment, then the file $M1_CONFIG (default ~/.config/oneiron/m1.env) for what is still empty.
-# Its names: M1_HOST_B, M1_MODEL_SERVER (host:port of a chat-completions server of our own), M1_MODEL_ID, M1_DAY_DIR.
 m1_config() {
   local conf=${M1_CONFIG:-$HOME/.config/oneiron/m1.env} k v
   if [ -f "$conf" ]; then
-    while IFS='=' read -r k v; do
-      case "$k" in M1_HOST_B|M1_MODEL_SERVER|M1_MODEL_ID|M1_DAY_DIR|M1_DAY_HOURS|M1_DAY_EVERY) ;; *) continue ;; esac
+    while IFS='=' read -r k v || [ -n "$k" ]; do
+      case "$k" in
+        M1_HOST_B|M1_MODEL_SERVER|M1_MODEL_ID|M1_DAY_DIR|M1_DAY_HOURS|M1_DAY_EVERY) ;;
+        M1_WRAP_AFTER_MS|M1_DREAMER_WRAP_AFTER_MS) v=$(tr -d "\"' " <<< "$v") ;;
+        *) continue ;;
+      esac
       [ -z "${!k:-}" ] && printf -v "$k" '%s' "${v%\"}" && printf -v "$k" '%s' "${!k#\"}"
     done < "$conf"
   fi
