@@ -1449,22 +1449,28 @@ impl NativeChildLease {
 
     /// Reports whether the supervised child process and channel are still alive and unrevoked.
     pub fn is_alive(&self) -> bool {
-        #[cfg(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+        #[cfg(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            target_os = "macos"
         ))]
         {
             self.ended.is_none()
                 && self
                     .stream
                     .as_ref()
-                    .is_some_and(|stream| !linux::stream_closed(stream.as_raw_fd()))
+                    .is_some_and(|stream| !platform::stream_closed(stream.as_raw_fd()))
                 && !self.running.is_revoked()
                 && self.running.still_alive()
         }
-        #[cfg(not(all(
-            target_os = "linux",
-            any(target_arch = "x86_64", target_arch = "aarch64")
+        #[cfg(not(any(
+            all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ),
+            target_os = "macos"
         )))]
         {
             false
@@ -1857,5 +1863,158 @@ mod tests {
         let rec = FenceRecord::unproven(SEATBELT_RUN_FENCE, "sandbox-exec missing");
         assert!(rec.is_unproven());
         assert_eq!(rec.badge(), Some(&FENCE_UNPROVEN_BADGE));
+    }
+
+    #[cfg(any(
+        all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ),
+        target_os = "macos"
+    ))]
+    mod on_unix {
+        use super::*;
+        use std::io::Read;
+        use std::os::unix::process::CommandExt;
+        use std::process::{Command, Stdio};
+
+        fn spawn_test_lease() -> (NativeChildLease, UnixStream) {
+            let run_dir = platform::create_private_run_dir(Some(&std::env::temp_dir()))
+                .expect("create private run dir");
+            let (near, far) = UnixStream::pair().expect("unix stream pair");
+            let child = Command::new("/bin/sleep")
+                .arg("60")
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .process_group(0)
+                .spawn()
+                .expect("spawn sleep child");
+            let pid = child.id();
+            #[cfg(all(
+                target_os = "linux",
+                any(target_arch = "x86_64", target_arch = "aarch64")
+            ))]
+            let guest = (
+                pid,
+                super::super::super::linux::process_handle(pid).expect("linux process handle"),
+            );
+            #[cfg(target_os = "macos")]
+            let guest = platform::find_guest(pid).expect("macos guest handle");
+
+            let config_path = run_dir.join("config.json");
+            let socket_path = run_dir.join("neon.sock");
+            let grant = Id::of(Purpose::new("test.native.is_alive"), &[b"grant"]);
+            let running = Arc::new(NativeRunning {
+                child: Mutex::new(child),
+                grant,
+                gate: Mutex::new(None),
+                guest,
+                run_dir: run_dir.clone(),
+                config_path,
+                socket_path: Some(socket_path.clone()),
+                revoked: AtomicBool::new(false),
+                reaped: AtomicBool::new(false),
+                cleaned: Mutex::new(false),
+                _copy: Mutex::new(None),
+            });
+            let budget = ChildBudget {
+                step: Duration::from_secs(5),
+                answer_bytes: 1 << 20,
+                frame_bytes: 4096,
+                memory_bytes: 1 << 30,
+                processes: 16,
+                descriptors: 64,
+                setting: TEST_SETTING,
+            };
+            let lease = NativeChildLease {
+                running,
+                stream: Some(near),
+                budget,
+                run_dir,
+                socket_path,
+                fence_record: FenceRecord::unproven(
+                    super::super::super::seatbelt::SEATBELT_RUN_FENCE,
+                    "unit test lease",
+                ),
+                ended: None,
+            };
+            (lease, far)
+        }
+
+        /// `platform::stream_closed` stays false while the peer is open (even with unread bytes
+        /// waiting, without consuming them) and turns true once the peer closes its end.
+        #[test]
+        fn native_stream_closed_detects_open_vs_peer_closed_socket() {
+            let (mut near, mut far) = UnixStream::pair().expect("unix stream pair");
+            assert!(
+                !platform::stream_closed(near.as_raw_fd()),
+                "open idle socket must not report closed"
+            );
+
+            far.write_all(b"ping").expect("write unread data");
+            assert!(
+                !platform::stream_closed(near.as_raw_fd()),
+                "open socket with unread bytes must not report closed"
+            );
+
+            let mut buf = [0u8; 4];
+            near.read_exact(&mut buf)
+                .expect("stream_closed must not consume unread bytes");
+            assert_eq!(&buf, b"ping");
+            assert!(
+                !platform::stream_closed(near.as_raw_fd()),
+                "open socket after draining unread bytes must not report closed"
+            );
+
+            drop(far);
+            assert!(
+                platform::stream_closed(near.as_raw_fd()),
+                "socket must report closed once peer drops"
+            );
+        }
+
+        /// A live `NativeChildLease` reports `is_alive() == true` while its child and peer socket
+        /// stay open, and drops to `false` on peer close, grant revocation, child exit, or failure.
+        #[test]
+        fn native_lease_is_alive_true_for_healthy_child_and_false_after_close() {
+            let (lease, mut far) = spawn_test_lease();
+            assert!(lease.is_alive(), "healthy lease must report alive");
+            far.write_all(b"ok").expect("write unread frame bytes");
+            assert!(
+                lease.is_alive(),
+                "healthy lease with unread peer bytes must remain alive"
+            );
+            drop(far);
+            assert!(
+                !lease.is_alive(),
+                "lease must report dead after peer closes socket"
+            );
+            drop(lease);
+
+            let (lease_revoked, _far_revoked) = spawn_test_lease();
+            assert!(lease_revoked.is_alive());
+            lease_revoked.running.revoked.store(true, Ordering::SeqCst);
+            assert!(!lease_revoked.is_alive(), "revoked lease must report dead");
+            drop(lease_revoked);
+
+            let (lease_exited, _far_exited) = spawn_test_lease();
+            assert!(lease_exited.is_alive());
+            let _ = lease_exited.running.child().kill();
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while lease_exited.is_alive() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            assert!(
+                !lease_exited.is_alive(),
+                "lease must report dead after child exits even with peer socket open"
+            );
+            drop(lease_exited);
+
+            let (mut lease_ended, _far_ended) = spawn_test_lease();
+            assert!(lease_ended.is_alive());
+            let _ = lease_ended.fail(Refusal::new(CHILD_ENDED, "ended in test"));
+            assert!(!lease_ended.is_alive(), "ended lease must report dead");
+        }
     }
 }

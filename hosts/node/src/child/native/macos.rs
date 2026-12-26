@@ -317,6 +317,52 @@ pub(super) fn child_ended_unreaped(pid: u32) -> bool {
     ended_unreaped(pid)
 }
 
+/// Non-blocking liveness probe for the peer side of an `AF_UNIX` stream descriptor.
+///
+/// Returns `true` when `poll(2)` reports hangup, error, or an invalid descriptor, or when
+/// `POLLIN` is set and a non-blocking `MSG_PEEK` observes EOF (`0`) or a socket error. Unread
+/// bytes from an open peer leave the socket buffer untouched and return `false`.
+pub(super) fn stream_closed(fd: RawFd) -> bool {
+    if fd < 0 {
+        return true;
+    }
+    let Ok(revents) = poll_once(fd, libc::POLLIN, Duration::ZERO) else {
+        return false;
+    };
+    if (revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL)) != 0 {
+        return true;
+    }
+    if (revents & libc::POLLIN) == 0 {
+        return false;
+    }
+    let mut byte = 0u8;
+    loop {
+        #[allow(unsafe_code)]
+        // SAFETY: `byte` is a valid 1-byte writable stack buffer; `MSG_PEEK | MSG_DONTWAIT` does
+        // not block or consume buffered bytes from the socket.
+        let rc = unsafe {
+            libc::recv(
+                fd,
+                (&raw mut byte).cast::<libc::c_void>(),
+                1,
+                libc::MSG_PEEK | libc::MSG_DONTWAIT,
+            )
+        };
+        if rc == 0 {
+            return true;
+        }
+        if rc > 0 {
+            return false;
+        }
+        let err = io::Error::last_os_error();
+        match err.kind() {
+            io::ErrorKind::Interrupted => continue,
+            io::ErrorKind::WouldBlock => return false,
+            _ => return true,
+        }
+    }
+}
+
 fn disable_sigpipe(fd: RawFd) -> io::Result<()> {
     let one: libc::c_int = 1;
     #[allow(unsafe_code)]
