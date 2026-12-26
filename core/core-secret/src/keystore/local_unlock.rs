@@ -180,9 +180,10 @@ impl Keystore {
         if KeyHandle(public.id()) != *handle {
             return Err(LocalUnlockError::Damaged);
         }
+        let kept = self.kept_key(seed, public);
         self.held_only.insert(*handle);
         self.local_owners.insert(*handle);
-        self.keys.insert(*handle, (seed, public));
+        self.keys.insert(*handle, kept);
         Ok(public)
     }
 

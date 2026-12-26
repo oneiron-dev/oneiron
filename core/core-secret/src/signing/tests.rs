@@ -203,3 +203,289 @@ fn receipt_signed_by_either_mldsa87_provider_verifies_under_the_other() {
         Some(MlDsa87ProviderId::RustCrypto)
     );
 }
+
+fn deterministic_draw(seed: u8) -> impl FnMut(&mut [u8]) -> Result<(), leaf_crypto::Error> {
+    let mut counter = 0u64;
+    move |out: &mut [u8]| {
+        for chunk in out.chunks_mut(32) {
+            let block = Id::of(
+                Purpose::new("test.secret.signing.deterministic_rng"),
+                &[&[seed], &counter.to_le_bytes()],
+            );
+            counter += 1;
+            chunk.copy_from_slice(&block.as_bytes()[..chunk.len()]);
+        }
+        Ok(())
+    }
+}
+
+fn sign_cached_det(
+    ks: &Keystore,
+    key: &crate::KeyHandle,
+    use_of: SignatureUse,
+    rng_seed: u8,
+) -> Signature {
+    let mut draw = deterministic_draw(rng_seed);
+    ks.sign_for_use_from(key, use_of, PURPOSE, MESSAGE, &mut draw)
+        .expect("cached dual sign succeeds")
+}
+
+fn sign_uncached_det(
+    seed: &[u8; 32],
+    public: &PublicKey,
+    dual: DualSuite,
+    provider: Option<MlDsa87ProviderId>,
+    rng_seed: u8,
+) -> Signature {
+    let mut draw = deterministic_draw(rng_seed);
+    let mut rng = crate::envelope::DrawRng(&mut draw);
+    sign_dual_with(seed, public, dual, PURPOSE, MESSAGE, provider, &mut rng)
+        .expect("uncached direct dual sign succeeds")
+}
+
+fn assert_cached_matches_uncached(
+    ks: &Keystore,
+    key: &crate::KeyHandle,
+    seed: &[u8; 32],
+    pinned: &SignerKeys,
+    use_of: SignatureUse,
+    dual: DualSuite,
+    provider: Option<MlDsa87ProviderId>,
+    rng_seed: u8,
+    expected_derivations_after: usize,
+) -> Signature {
+    let _ = take_last_mldsa87_sign_provider();
+    let sig_cold = sign_cached_det(ks, key, use_of, rng_seed);
+    if dual == DualSuite::Ed25519MlDsa87 {
+        assert_eq!(take_last_mldsa87_sign_provider(), provider);
+    }
+    assert_eq!(ks.test_pq_derivations(key), Some(expected_derivations_after));
+
+    let _ = take_last_mldsa87_sign_provider();
+    let sig_warm = sign_cached_det(ks, key, use_of, rng_seed);
+    if dual == DualSuite::Ed25519MlDsa87 {
+        assert_eq!(take_last_mldsa87_sign_provider(), provider);
+    }
+    assert_eq!(
+        ks.test_pq_derivations(key),
+        Some(expected_derivations_after),
+        "second cached sign must hit the cache without re-deriving"
+    );
+
+    let sig_uncached = sign_uncached_det(seed, &pinned.classical, dual, provider, rng_seed);
+    assert_eq!(
+        sig_cold.to_stored(),
+        sig_uncached.to_stored(),
+        "cold cached signature must be byte-identical to fresh direct derivation"
+    );
+    assert_eq!(
+        sig_warm.to_stored(),
+        sig_uncached.to_stored(),
+        "warm cached signature must be byte-identical to fresh direct derivation"
+    );
+    let verdict = match provider {
+        Some(p) if dual == DualSuite::Ed25519MlDsa87 => {
+            verify_verdict_with_provider(p, pinned, PURPOSE, MESSAGE, &sig_warm)
+        }
+        _ => verify_verdict(pinned, PURPOSE, MESSAGE, &sig_warm),
+    };
+    assert_eq!(verdict, SignatureVerdict::Dual(dual));
+    sig_warm
+}
+
+/// Golden-vector parity, cache-hit reuse, `(dual, provider)` isolation, hedge randomness
+/// preservation, and drop/zeroization on key unload and keystore close (A2-5).
+#[test]
+fn cached_dual_sign_matches_uncached_golden_signature_and_respects_provider() {
+    fn assert_zeroize_send_sync<T: ZeroizeOnDrop + Send + Sync>() {}
+    assert_zeroize_send_sync::<ExpandedSigningCache>();
+    assert_zeroize_send_sync::<CachedPqKey>();
+
+    let seed = [0x42u8; 32];
+    let mut ks = Keystore::in_memory();
+    let live = ks.test_live_cached_pq_keys();
+    assert_eq!(live.load(Ordering::SeqCst), 0);
+
+    let key = ks.test_insert_seed(seed);
+    let public = ks.public(&key).expect("kept here");
+    let pinned = signer_keys_of(&seed, &public);
+    assert_eq!(ks.test_pq_derivations(&key), Some(0));
+    assert_eq!(live.load(Ordering::SeqCst), 0);
+
+    // 1. ML-DSA-87 under FastPq: cold miss + warm hit both byte-identical to uncached derivation.
+    ks.set_mldsa87_provider(MlDsa87ProviderId::FastPq);
+    let sig_fastpq = assert_cached_matches_uncached(
+        &ks,
+        &key,
+        &seed,
+        &pinned,
+        SignatureUse::Receipt,
+        DualSuite::Ed25519MlDsa87,
+        Some(MlDsa87ProviderId::FastPq),
+        11,
+        1,
+    );
+    assert!(ks.test_has_pq_cached(&key, PqCacheKey::MlDsa87(MlDsa87ProviderId::FastPq)));
+    assert!(!ks.test_has_pq_cached(&key, PqCacheKey::MlDsa87(MlDsa87ProviderId::RustCrypto)));
+    assert!(!ks.test_has_pq_cached(&key, PqCacheKey::SlhDsa));
+    assert_eq!(live.load(Ordering::SeqCst), 1);
+
+    // Hedge randomness stays fresh per signature on the warm cache.
+    let sig_other_hedge = sign_cached_det(&ks, &key, SignatureUse::Receipt, 12);
+    assert_ne!(
+        sig_fastpq.to_stored(),
+        sig_other_hedge.to_stored(),
+        "different hedge rng draws must yield different signatures even on a warm cache"
+    );
+    assert_eq!(
+        verify_verdict_with_provider(
+            MlDsa87ProviderId::FastPq,
+            &pinned,
+            PURPOSE,
+            MESSAGE,
+            &sig_other_hedge
+        ),
+        SignatureVerdict::Dual(DualSuite::Ed25519MlDsa87)
+    );
+    assert_eq!(ks.test_pq_derivations(&key), Some(1));
+
+    // 2. Switching provider on the same keystore must miss FastPq and use RustCrypto.
+    ks.set_mldsa87_provider(MlDsa87ProviderId::RustCrypto);
+    assert_cached_matches_uncached(
+        &ks,
+        &key,
+        &seed,
+        &pinned,
+        SignatureUse::Receipt,
+        DualSuite::Ed25519MlDsa87,
+        Some(MlDsa87ProviderId::RustCrypto),
+        13,
+        2,
+    );
+    assert!(ks.test_has_pq_cached(&key, PqCacheKey::MlDsa87(MlDsa87ProviderId::RustCrypto)));
+    assert_eq!(live.load(Ordering::SeqCst), 2);
+
+    // 3. SLH-DSA dual suite on the same key occupies its own slot and matches uncached derivation.
+    assert_cached_matches_uncached(
+        &ks,
+        &key,
+        &seed,
+        &pinned,
+        SignatureUse::Root,
+        DualSuite::Ed25519SlhDsa,
+        None,
+        14,
+        3,
+    );
+    assert!(ks.test_has_pq_cached(&key, PqCacheKey::SlhDsa));
+    assert_eq!(live.load(Ordering::SeqCst), 3);
+
+    // 4. Unconfigured keystore (`mldsa87_provider() == None`) distinguishes scoped providers.
+    let mut ks_scoped = Keystore::in_memory();
+    let live_scoped = ks_scoped.test_live_cached_pq_keys();
+    let scoped_key = ks_scoped.test_insert_seed([0x55u8; 32]);
+    assert_eq!(ks_scoped.mldsa87_provider(), None);
+    let _ = with_mldsa87_provider(MlDsa87ProviderId::RustCrypto, || {
+        let _ = take_last_mldsa87_sign_provider();
+        let sig = sign_cached_det(&ks_scoped, &scoped_key, SignatureUse::Receipt, 21);
+        assert_eq!(take_last_mldsa87_sign_provider(), Some(MlDsa87ProviderId::RustCrypto));
+        sig
+    });
+    assert_eq!(ks_scoped.test_pq_derivations(&scoped_key), Some(1));
+    let _ = with_mldsa87_provider(MlDsa87ProviderId::FastPq, || {
+        let _ = take_last_mldsa87_sign_provider();
+        let sig = sign_cached_det(&ks_scoped, &scoped_key, SignatureUse::Receipt, 22);
+        assert_eq!(take_last_mldsa87_sign_provider(), Some(MlDsa87ProviderId::FastPq));
+        sig
+    });
+    assert_eq!(ks_scoped.test_pq_derivations(&scoped_key), Some(2));
+    assert_eq!(live_scoped.load(Ordering::SeqCst), 2);
+    drop(ks_scoped);
+    assert_eq!(live_scoped.load(Ordering::SeqCst), 0);
+
+    // 5. Replacing or unloading a key drops its cached expanded key immediately, and closing the
+    //    keystore drops every remaining cached expanded key.
+    let (kit_auth, _) = ks.hold_kit(&[0x99; 32]);
+    let _ = sign_cached_det(&ks, &kit_auth, SignatureUse::Receipt, 31);
+    assert_eq!(live.load(Ordering::SeqCst), 4);
+    let _ = ks.hold_kit(&[0x99; 32]);
+    assert_eq!(
+        live.load(Ordering::SeqCst),
+        3,
+        "replacing a kept key slot must drop its previous cached expanded key"
+    );
+    let _ = sign_cached_det(&ks, &kit_auth, SignatureUse::Receipt, 32);
+    assert_eq!(live.load(Ordering::SeqCst), 4);
+    ks.let_kit_go();
+    assert_eq!(
+        live.load(Ordering::SeqCst),
+        3,
+        "unloading a held key must drop its cached expanded key"
+    );
+    drop(ks);
+    assert_eq!(
+        live.load(Ordering::SeqCst),
+        0,
+        "closing the keystore must drop all cached expanded keys"
+    );
+}
+
+/// Lattice-only pin paths derive and cache only `ML-DSA-87` without computing an unused `SLH-DSA`
+/// keypair (A2-11).
+#[test]
+fn signer_keys_for_receipt_derives_only_lattice_without_slhdsa() {
+    let mut ks = Keystore::in_memory();
+    ks.set_mldsa87_provider(MlDsa87ProviderId::FastPq);
+    let live = ks.test_live_cached_pq_keys();
+    let key = ks.generate();
+    let other = ks.generate();
+
+    let receipt_keys = ks
+        .signer_keys_for_use(&key, SignatureUse::Receipt)
+        .expect("kept here");
+    assert!(receipt_keys.hash_based.is_none());
+    assert_eq!(receipt_keys.lattice.as_ref().map(Vec::len), Some(2_592));
+    assert_eq!(ks.test_pq_derivations(&key), Some(1));
+    assert!(ks.test_has_pq_cached(&key, PqCacheKey::MlDsa87(MlDsa87ProviderId::FastPq)));
+    assert!(
+        !ks.test_has_pq_cached(&key, PqCacheKey::SlhDsa),
+        "lattice-only signer keys must not derive SLH-DSA"
+    );
+
+    // Asking by DualSuite or signing a receipt reuses the cached ML-DSA-87 key.
+    assert_eq!(
+        ks.signer_keys_for(&key, DualSuite::Ed25519MlDsa87),
+        Some(receipt_keys.clone())
+    );
+    let sig = ks
+        .sign_for_use(&key, SignatureUse::Receipt, PURPOSE, MESSAGE)
+        .expect("kept here");
+    assert_eq!(ks.test_pq_derivations(&key), Some(1));
+    assert_eq!(
+        verify_verdict_with_provider(
+            MlDsa87ProviderId::FastPq,
+            &receipt_keys,
+            PURPOSE,
+            MESSAGE,
+            &sig
+        ),
+        SignatureVerdict::Dual(DualSuite::Ed25519MlDsa87)
+    );
+
+    // Full signer_keys reuses the cached ML-DSA-87 entry and derives only SLH-DSA.
+    let full = ks.signer_keys(&key).expect("kept here");
+    assert_eq!(full.lattice, receipt_keys.lattice);
+    assert_eq!(full.hash_based.as_ref().map(Vec::len), Some(64));
+    assert_eq!(ks.test_pq_derivations(&key), Some(2));
+    assert!(ks.test_has_pq_cached(&key, PqCacheKey::SlhDsa));
+
+    // FrequentAct needs only the classical key and derives no PQ keypair at all.
+    let frequent = ks
+        .signer_keys_for_use(&other, SignatureUse::FrequentAct)
+        .expect("kept here");
+    assert_eq!(frequent, SignerKeys::classical_only(ks.public(&other).unwrap()));
+    assert_eq!(ks.test_pq_derivations(&other), Some(0));
+
+    drop(ks);
+    assert_eq!(live.load(Ordering::SeqCst), 0);
+}

@@ -23,6 +23,13 @@ pub use leaf_crypto::{
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::sync::OnceLock;
+#[cfg(test)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use zeroize::ZeroizeOnDrop;
 
 /// The version of the second signature format: the leaf's dual record, classical and post-quantum together.
 pub const SIGNATURE_FORMAT_DUAL: u8 = 2;
@@ -321,8 +328,272 @@ fn post_quantum_signing_key(
     }
 }
 
+/// Identifies one post-quantum expanded key slot for a kept signing key.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(crate) enum PqCacheKey {
+    /// Ed25519 + SLH-DSA-SHA2-256s (provider-independent).
+    SlhDsa,
+    /// Ed25519 + ML-DSA-87 under an explicit effective catalogue provider.
+    MlDsa87(MlDsa87ProviderId),
+}
+
+impl PqCacheKey {
+    /// Resolves the cache slot key for `(dual, mldsa87)`.
+    /// For `Ed25519MlDsa87`, resolves `None` to the active provider so thread-local
+    /// (`with_mldsa87_provider`) and process-global provider switches cannot hit another
+    /// provider's entry; when `Some(provider)` is given, global provider state is never read.
+    /// For `Ed25519SlhDsa`, `mldsa87` is ignored and ML-DSA-87 provider state is never touched.
+    pub(crate) fn resolve(dual: DualSuite, mldsa87: Option<MlDsa87ProviderId>) -> Self {
+        match dual {
+            DualSuite::Ed25519SlhDsa => Self::SlhDsa,
+            DualSuite::Ed25519MlDsa87 => {
+                Self::MlDsa87(mldsa87.unwrap_or_else(active_mldsa87_provider))
+            }
+        }
+    }
+}
+
+/// Cached deterministic post-quantum signing key with its precomputed public key bytes and `pq_id`.
+///
+/// Secret key material lives solely inside `signing_key: leaf_crypto::SigningKey`, whose drop
+/// zeroizes all secret bytes (both ML-DSA-87 providers and SLH-DSA-SHA2-256s). Not `Clone` and not
+/// `Serialize`: never copied, logged, or persisted to disk.
+struct CachedPqKey {
+    signing_key: leaf_crypto::SigningKey,
+    verifying_key: Vec<u8>,
+    pq_id: [u8; 33],
+    #[cfg(test)]
+    live_counter: Arc<AtomicUsize>,
+}
+
+impl ZeroizeOnDrop for CachedPqKey {}
+
+impl fmt::Debug for CachedPqKey {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CachedPqKey({:?})", self.signing_key)
+    }
+}
+
+#[cfg(test)]
+impl Drop for CachedPqKey {
+    fn drop(&mut self) {
+        self.live_counter.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Process-only cache of expanded signing keys for ONE kept signing key slot.
+///
+/// Owned by the keystore's entry for that key, so unloading, replacing, locking, or closing the
+/// keystore drops and zeroizes every cached [`leaf_crypto::SigningKey`] alongside its seed.
+/// Not `Clone` and not `Serialize`: never persisted to disk and never logged.
+pub(crate) struct ExpandedSigningCache {
+    signer_id: [u8; 33],
+    classical: OnceLock<leaf_crypto::SigningKey>,
+    slhdsa: OnceLock<CachedPqKey>,
+    mldsa87_rustcrypto: OnceLock<CachedPqKey>,
+    mldsa87_fastpq: OnceLock<CachedPqKey>,
+    #[cfg(test)]
+    live_pq_keys: Arc<AtomicUsize>,
+    #[cfg(test)]
+    pq_derivations: AtomicUsize,
+}
+
+impl ZeroizeOnDrop for ExpandedSigningCache {}
+
+impl fmt::Debug for ExpandedSigningCache {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ExpandedSigningCache(redacted)")
+    }
+}
+
+impl ExpandedSigningCache {
+    #[cfg(not(test))]
+    pub(crate) fn new(public: &PublicKey) -> Self {
+        Self {
+            signer_id: public.id().to_stored(),
+            classical: OnceLock::new(),
+            slhdsa: OnceLock::new(),
+            mldsa87_rustcrypto: OnceLock::new(),
+            mldsa87_fastpq: OnceLock::new(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_live_counter(
+        public: &PublicKey,
+        live_pq_keys: Arc<AtomicUsize>,
+    ) -> Self {
+        Self {
+            signer_id: public.id().to_stored(),
+            classical: OnceLock::new(),
+            slhdsa: OnceLock::new(),
+            mldsa87_rustcrypto: OnceLock::new(),
+            mldsa87_fastpq: OnceLock::new(),
+            live_pq_keys,
+            pq_derivations: AtomicUsize::new(0),
+        }
+    }
+
+    fn classical(&self, seed: &[u8; 32]) -> &leaf_crypto::SigningKey {
+        self.classical
+            .get_or_init(|| leaf_crypto::SigningKey::ed25519_from_seed(seed))
+    }
+
+    fn pq_slot(&self, key: PqCacheKey) -> &OnceLock<CachedPqKey> {
+        match key {
+            PqCacheKey::SlhDsa => &self.slhdsa,
+            PqCacheKey::MlDsa87(MlDsa87ProviderId::RustCrypto) => &self.mldsa87_rustcrypto,
+            PqCacheKey::MlDsa87(MlDsa87ProviderId::FastPq) => &self.mldsa87_fastpq,
+        }
+    }
+
+    fn post_quantum(
+        &self,
+        seed: &[u8; 32],
+        dual: DualSuite,
+        mldsa87: Option<MlDsa87ProviderId>,
+    ) -> &CachedPqKey {
+        let key = PqCacheKey::resolve(dual, mldsa87);
+        self.pq_slot(key).get_or_init(|| {
+            let provider = match key {
+                PqCacheKey::SlhDsa => None,
+                PqCacheKey::MlDsa87(provider) => Some(provider),
+            };
+            let signing_key = post_quantum_signing_key(seed, dual, provider);
+            let verifying_key = signing_key.verifying_key().to_bytes();
+            let pq_id = post_quantum_key_id(dual, &verifying_key).to_stored();
+            #[cfg(test)]
+            {
+                self.pq_derivations.fetch_add(1, Ordering::SeqCst);
+                self.live_pq_keys.fetch_add(1, Ordering::SeqCst);
+            }
+            CachedPqKey {
+                signing_key,
+                verifying_key,
+                pq_id,
+                #[cfg(test)]
+                live_counter: Arc::clone(&self.live_pq_keys),
+            }
+        })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pq_derivation_count(&self) -> usize {
+        self.pq_derivations.load(Ordering::SeqCst)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn has_pq_cached(&self, key: PqCacheKey) -> bool {
+        self.pq_slot(key).get().is_some()
+    }
+}
+
+/// The pinned keys of the signing key made from `seed`, whose classical key is `public`,
+/// reusing and populating `cache` for both post-quantum parts.
+pub(crate) fn signer_keys_cached(
+    seed: &[u8; 32],
+    public: &PublicKey,
+    cache: &ExpandedSigningCache,
+    mldsa87: Option<MlDsa87ProviderId>,
+) -> SignerKeys {
+    let hash_based = cache
+        .post_quantum(seed, DualSuite::Ed25519SlhDsa, mldsa87)
+        .verifying_key
+        .clone();
+    let lattice = cache
+        .post_quantum(seed, DualSuite::Ed25519MlDsa87, mldsa87)
+        .verifying_key
+        .clone();
+    SignerKeys {
+        classical: *public,
+        hash_based: Some(hash_based),
+        lattice: Some(lattice),
+    }
+}
+
+/// The pinned keys of the signing key made from `seed` for ONE dual suite alone, reusing and
+/// populating only that suite's slot in `cache` (for `Ed25519MlDsa87`, no `SLH-DSA` keypair is
+/// computed).
+pub(crate) fn signer_keys_for_cached(
+    seed: &[u8; 32],
+    public: &PublicKey,
+    cache: &ExpandedSigningCache,
+    dual: DualSuite,
+    mldsa87: Option<MlDsa87ProviderId>,
+) -> SignerKeys {
+    let pq = cache
+        .post_quantum(seed, dual, mldsa87)
+        .verifying_key
+        .clone();
+    match dual {
+        DualSuite::Ed25519SlhDsa => SignerKeys {
+            classical: *public,
+            hash_based: Some(pq),
+            lattice: None,
+        },
+        DualSuite::Ed25519MlDsa87 => SignerKeys {
+            classical: *public,
+            hash_based: None,
+            lattice: Some(pq),
+        },
+    }
+}
+
+fn sign_dual_parts(
+    dual: DualSuite,
+    signer: &[u8; 33],
+    classical: &leaf_crypto::SigningKey,
+    pq_id: &[u8; 33],
+    post_quantum: &leaf_crypto::SigningKey,
+    subject: &[u8; 32],
+    rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+) -> Option<Signature> {
+    let keys = [(&signer[..], classical), (&pq_id[..], post_quantum)];
+    let record = leaf_crypto::sign(
+        dual.leaf_suite(),
+        crate::RECORD_PURPOSE,
+        crate::RECORD_EPOCH,
+        signer,
+        subject,
+        &keys,
+        rng,
+    )
+    .ok()?;
+    Some(Signature::of_format(
+        SIGNATURE_FORMAT_DUAL,
+        record.to_bytes(),
+    ))
+}
+
+/// Signs in format 2 under `dual` reusing `cache` for the classical and expanded post-quantum
+/// signing keys and precomputed `pq_id`. Every random byte (each part's hedge) comes fresh from
+/// `rng`, the caller's; `None` when it fails.
+pub(crate) fn sign_dual_cached(
+    seed: &[u8; 32],
+    cache: &ExpandedSigningCache,
+    dual: DualSuite,
+    purpose: Purpose,
+    message: &[u8],
+    mldsa87: Option<MlDsa87ProviderId>,
+    rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+) -> Option<Signature> {
+    let classical = cache.classical(seed);
+    let post_quantum = cache.post_quantum(seed, dual, mldsa87);
+    let subject = signed_bytes_dual(purpose, message);
+    sign_dual_parts(
+        dual,
+        &cache.signer_id,
+        classical,
+        &post_quantum.pq_id,
+        &post_quantum.signing_key,
+        &subject,
+        rng,
+    )
+}
+
 /// The pinned keys of the signing key made from `seed`, whose classical key is `public`,
 /// optionally overriding the ML-DSA-87 provider without touching global state.
+#[cfg(test)]
 pub(crate) fn signer_keys_of_with(
     seed: &[u8; 32],
     public: &PublicKey,
@@ -346,9 +617,10 @@ pub(crate) fn signer_keys_of(seed: &[u8; 32], public: &PublicKey) -> SignerKeys 
     signer_keys_of_with(seed, public, None)
 }
 
-/// Signs in format 2 under `dual` with the key made from `seed`, whose classical key is `public`,
-/// optionally overriding the ML-DSA-87 provider without touching global state. Every random byte
-/// (each part's hedge) comes from `rng`, the caller's; `None` when it fails.
+/// Signs in format 2 under `dual` with fresh uncached derivation from `seed`, whose classical key
+/// is `public`, optionally overriding the ML-DSA-87 provider without touching global state. Every
+/// random byte (each part's hedge) comes from `rng`, the caller's; `None` when it fails.
+#[cfg(test)]
 pub(crate) fn sign_dual_with(
     seed: &[u8; 32],
     public: &PublicKey,
@@ -362,19 +634,16 @@ pub(crate) fn sign_dual_with(
     let post_quantum = post_quantum_signing_key(seed, dual, mldsa87);
     let pq_id = post_quantum_key_id(dual, &post_quantum.verifying_key().to_bytes()).to_stored();
     let signer = public.id().to_stored();
-    let keys = [(&signer[..], &classical), (&pq_id[..], &post_quantum)];
     let subject = signed_bytes_dual(purpose, message);
-    let record = leaf_crypto::sign(
-        dual.leaf_suite(),
-        crate::RECORD_PURPOSE,
-        crate::RECORD_EPOCH,
+    sign_dual_parts(
+        dual,
         &signer,
+        &classical,
+        &pq_id,
+        &post_quantum,
         &subject,
-        &keys,
         rng,
     )
-    .ok()?;
-    Some(Signature::of_format(SIGNATURE_FORMAT_DUAL, record.to_bytes()))
 }
 
 /// Signs in format 2 under `dual` with the key made from `seed`, whose classical key is `public`.

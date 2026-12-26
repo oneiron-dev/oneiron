@@ -52,6 +52,8 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 
 /// The purpose of a known value's fingerprint, keyed by the index key.
 pub const PURPOSE_KNOWN_VALUE: Purpose = Purpose::new("secret.known_value");
@@ -225,11 +227,21 @@ impl fmt::Debug for PurposeSigner {
     }
 }
 
+/// One signing key kept in memory: its 32-byte seed, classical public key, and process-only
+/// expanded signing key cache. Owned by [`Keystore::keys`], so removing, replacing, locking, or
+/// dropping the keystore drops and zeroizes every cached expanded key alongside the seed.
+/// Never persisted by [`Keystore::encode`].
+pub(crate) struct KeptSigningKey {
+    pub(crate) seed: Secret32,
+    pub(crate) public: PublicKey,
+    pub(crate) expanded: crate::signing::ExpandedSigningCache,
+}
+
 /// The machine's keystore: private keys, outside the Store (step 2, 4.3). Private key bytes never
 /// leave this type.
 pub struct Keystore {
-    /// Each signing key as its seed, with its public key.
-    keys: BTreeMap<KeyHandle, (Secret32, PublicKey)>,
+    /// Each signing key as its seed, public key, and process-only expanded key cache.
+    keys: BTreeMap<KeyHandle, KeptSigningKey>,
     /// Process-only signing keys (recovery kit and unlocked local owners). No save writes them.
     held_only: BTreeSet<KeyHandle>,
     /// Distinguish local owners so locking one cannot drop a held recovery key.
@@ -254,6 +266,8 @@ pub struct Keystore {
     /// Per-keystore ML-DSA-87 provider selection (process-local; never serialized to disk).
     /// When `Some(p)`, ML-DSA-87 keygen and signing use `p` directly without reading global state.
     mldsa87_provider: Option<crate::signing::MlDsa87ProviderId>,
+    #[cfg(test)]
+    live_cached_pq_keys: Arc<AtomicUsize>,
     unsaved: bool,
     /// Dropped last so every other field is gone before `Disk._lock` unlocks and closes.
     disk: Option<Disk>,
@@ -304,6 +318,8 @@ impl Keystore {
             witness: None,
             presence: Arc::new(PresenceGate::platform()),
             mldsa87_provider: None,
+            #[cfg(test)]
+            live_cached_pq_keys: Arc::new(AtomicUsize::new(0)),
             unsaved: false,
             disk: None,
         }
@@ -553,12 +569,27 @@ impl Keystore {
         self.save()
     }
 
+    pub(crate) fn kept_key(&self, seed: Secret32, public: PublicKey) -> KeptSigningKey {
+        KeptSigningKey {
+            seed,
+            public,
+            #[cfg(not(test))]
+            expanded: crate::signing::ExpandedSigningCache::new(&public),
+            #[cfg(test)]
+            expanded: crate::signing::ExpandedSigningCache::with_live_counter(
+                &public,
+                Arc::clone(&self.live_cached_pq_keys),
+            ),
+        }
+    }
+
     /// A new signing key, kept in memory; the caller saves.
     fn make_signing_key(&mut self) -> KeyHandle {
         let seed = Secret32::fresh();
         let public = public_of(&seed.0);
         let handle = KeyHandle(public.id());
-        self.keys.insert(handle, (seed, public));
+        let kept = self.kept_key(seed, public);
+        self.keys.insert(handle, kept);
         self.unsaved = true;
         handle
     }
@@ -589,7 +620,8 @@ impl Keystore {
             let key = Secret32(*Id::of_secret(purpose, &[seed]).as_bytes());
             let public = public_of(&key.0);
             let handle = KeyHandle(public.id());
-            self.keys.insert(handle, (key, public));
+            let kept = self.kept_key(key, public);
+            self.keys.insert(handle, kept);
             self.held_only.insert(handle);
             handle
         };
@@ -608,7 +640,7 @@ impl Keystore {
 
     /// The public key of a kept key.
     pub fn public(&self, handle: &KeyHandle) -> Option<PublicKey> {
-        self.keys.get(handle).map(|(_, public)| *public)
+        self.keys.get(handle).map(|entry| entry.public)
     }
 
     /// Finds a kept signing key (excluding ephemeral recovery-kit keys) whose public half
@@ -617,23 +649,23 @@ impl Keystore {
         self.keys
             .iter()
             .filter(|(handle, _)| !self.held_only.contains(handle))
-            .find(|(_, (_, public))| matches(public))
+            .find(|(_, entry)| matches(&entry.public))
             .map(|(handle, _)| *handle)
     }
 
     /// Signs `message` for `purpose` with a kept key. `None` when the key is not kept here.
     pub fn sign(&self, handle: &KeyHandle, purpose: Purpose, message: &[u8]) -> Option<Signature> {
-        let (seed, public) = self.keys.get(handle)?;
-        Some(sign_with(&seed.0, public, purpose, message))
+        let entry = self.keys.get(handle)?;
+        Some(sign_with(&entry.seed.0, &entry.public, purpose, message))
     }
 
     /// A kept signing key lent out to sign under `purpose` alone ([`PurposeSigner`]). `None` when the key is not kept
     /// here.
     pub fn signer_for(&self, handle: &KeyHandle, purpose: Purpose) -> Option<PurposeSigner> {
-        let (seed, public) = self.keys.get(handle)?;
+        let entry = self.keys.get(handle)?;
         Some(PurposeSigner {
-            seed: seed.copy(),
-            public: *public,
+            seed: entry.seed.copy(),
+            public: entry.public,
             purpose,
         })
     }
@@ -641,12 +673,54 @@ impl Keystore {
     /// The pinned keys of every part of a kept signing key (format 2): its classical key and the public keys of the
     /// post-quantum keys made from its kept seed (`signing`). `None` when the key is not kept here.
     pub fn signer_keys(&self, handle: &KeyHandle) -> Option<crate::SignerKeys> {
-        let (seed, public) = self.keys.get(handle)?;
-        Some(crate::signing::signer_keys_of_with(
-            &seed.0,
-            public,
+        let entry = self.keys.get(handle)?;
+        Some(crate::signing::signer_keys_cached(
+            &entry.seed.0,
+            &entry.public,
+            &entry.expanded,
             self.mldsa87_provider,
         ))
+    }
+
+    /// The pinned keys of a kept signing key for ONE dual suite alone (format 2): its classical key
+    /// and ONLY that suite's post-quantum public key (`signing`). For [`crate::DualSuite::Ed25519MlDsa87`],
+    /// derives and caches only the lattice key without computing an unused `SLH-DSA` keypair.
+    /// `None` when the key is not kept here.
+    pub fn signer_keys_for(
+        &self,
+        handle: &KeyHandle,
+        dual: crate::DualSuite,
+    ) -> Option<crate::SignerKeys> {
+        let entry = self.keys.get(handle)?;
+        Some(crate::signing::signer_keys_for_cached(
+            &entry.seed.0,
+            &entry.public,
+            &entry.expanded,
+            dual,
+            self.mldsa87_provider,
+        ))
+    }
+
+    /// The pinned keys a kept signing key needs for `use_of` alone: its classical key and, when the
+    /// rule of `use_of` writes a dual record, ONLY that dual suite's post-quantum public key (so
+    /// [`crate::SignatureUse::Receipt`] derives only `ML-DSA-87` and never computes `SLH-DSA`).
+    /// `None` when the key is not kept here.
+    pub fn signer_keys_for_use(
+        &self,
+        handle: &KeyHandle,
+        use_of: crate::SignatureUse,
+    ) -> Option<crate::SignerKeys> {
+        let entry = self.keys.get(handle)?;
+        Some(match crate::rule_of(use_of).written {
+            Some(dual) => crate::signing::signer_keys_for_cached(
+                &entry.seed.0,
+                &entry.public,
+                &entry.expanded,
+                dual,
+                self.mldsa87_provider,
+            ),
+            None => crate::SignerKeys::classical_only(entry.public),
+        })
     }
 
     /// Signs `message` for `purpose` with a kept key, in the format the rule of `use_of` writes: format 2 under its
@@ -688,18 +762,18 @@ impl Keystore {
         message: &[u8],
         rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
     ) -> Option<Signature> {
-        let (seed, public) = self.keys.get(handle)?;
+        let entry = self.keys.get(handle)?;
         match crate::rule_of(use_of).written {
-            Some(dual) => crate::signing::sign_dual_with(
-                &seed.0,
-                public,
+            Some(dual) => crate::signing::sign_dual_cached(
+                &entry.seed.0,
+                &entry.expanded,
                 dual,
                 purpose,
                 message,
                 self.mldsa87_provider,
                 rng,
             ),
-            None => Some(sign_with(&seed.0, public, purpose, message)),
+            None => Some(sign_with(&entry.seed.0, &entry.public, purpose, message)),
         }
     }
 
@@ -1502,13 +1576,13 @@ impl Keystore {
         let mut w = Writer::with_capacity(size);
         w.u8(CONTENTS_VERSION);
         w.count(self.keys.len() - self.held_only.len());
-        for (h, (seed, _)) in self
+        for (h, entry) in self
             .keys
             .iter()
             .filter(|(h, _)| !self.held_only.contains(h))
         {
             w.id(&h.0);
-            w.bytes32(&seed.0);
+            w.bytes32(&entry.seed.0);
         }
         w.count(self.file_keys.len());
         for (store, k) in &self.file_keys {
@@ -1570,7 +1644,8 @@ impl Keystore {
             let h = KeyHandle(r.id()?);
             let seed = Secret32(r.bytes32()?);
             let public = public_of(&seed.0);
-            self.keys.insert(h, (seed, public));
+            let kept = self.kept_key(seed, public);
+            self.keys.insert(h, kept);
         }
         for _ in 0..r.u32()? {
             let store = r.id()?;
@@ -1803,6 +1878,38 @@ impl FileKey {
     /// another key, or are of an unknown format.
     pub fn open(&self, piece: u64, sealed: &[u8]) -> Option<Vec<u8>> {
         open_with(&self.key, PURPOSE_FILE_PIECE, &piece.to_le_bytes(), sealed)
+    }
+}
+
+#[cfg(test)]
+impl Keystore {
+    pub(crate) fn test_insert_seed(&mut self, seed: [u8; 32]) -> KeyHandle {
+        let seed = Secret32(seed);
+        let public = public_of(&seed.0);
+        let handle = KeyHandle(public.id());
+        let kept = self.kept_key(seed, public);
+        self.keys.insert(handle, kept);
+        handle
+    }
+
+    pub(crate) fn test_live_cached_pq_keys(&self) -> Arc<AtomicUsize> {
+        Arc::clone(&self.live_cached_pq_keys)
+    }
+
+    pub(crate) fn test_pq_derivations(&self, handle: &KeyHandle) -> Option<usize> {
+        self.keys
+            .get(handle)
+            .map(|entry| entry.expanded.pq_derivation_count())
+    }
+
+    pub(crate) fn test_has_pq_cached(
+        &self,
+        handle: &KeyHandle,
+        key: crate::signing::PqCacheKey,
+    ) -> bool {
+        self.keys
+            .get(handle)
+            .is_some_and(|entry| entry.expanded.has_pq_cached(key))
     }
 }
 
