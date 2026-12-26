@@ -25,9 +25,6 @@ const PACK_WORK: Name = Name::new("gate.pack_work");
 pub(crate) const CALL_PREFIX: &[u8] = b"pack work";
 
 pub(super) fn run_queued(gate: &mut Gate, pass: &mut Pass<'_>) {
-    if gate.may_act_now(pass.times, None).is_err() {
-        return;
-    }
     for (work, place, row) in core_run::pack_work_queued(&gate.store.snapshot()) {
         match one(gate, pass, work, place, &row) {
             Ok(true) if !pass.stopped => {}
@@ -64,21 +61,84 @@ fn one(
         )?);
         return Ok(true);
     }
-    let removed = core_pack::catalogue::read_row(&view, &row.pack)?
-        .is_none_or(|(_, r)| r.state == core_pack::catalogue::PackState::Removed);
-    let available_here = !removed
-        && !row.erased()
-        && gate.verbs.get(&row.kind).is_some()
-        && gate.tables.work.contains_key(&row.kind);
+    let owned_here = run.executor().is_some_and(|e| e.machine == here.machine);
+    let mut latest = run.latest().map(|t| t.id);
+    let last_try = latest.and_then(|id| core_run::read_try(&view, id));
+    let earlier_boot = last_try
+        .as_ref()
+        .and_then(|tr| tr.holder())
+        .is_some_and(|by| by.boot != gate.boot);
+    let removed = match core_pack::catalogue::read_row(&view, &row.pack)? {
+        Some((_, pack)) => pack.state == core_pack::catalogue::PackState::Removed,
+        // Absence here is not evidence of removal for another executor or a fenced worker.
+        None => owned_here && (!earlier_boot || gate.reconnected()),
+    };
+    // Need MQ-N2: work an erase of a row it was about marked (`PackWorkRow::erased`) is ended before its entry runs.
+    if removed || row.erased() {
+        if !pass.take() {
+            return Ok(false);
+        }
+        let batch = core_run::pack_work_ended(&view, &here, work)?;
+        drop(view);
+        let step: &[u8] = if removed {
+            b"pack removed"
+        } else {
+            b"about an erased row"
+        };
+        pass.landed(land(
+            gate,
+            CoreCommit::new(gate, PACK_WORK, &subject(step)).batch(batch),
+            pass.times,
+        )?);
+        return Ok(true);
+    }
+    // Off, no body here, or a version that no longer declares the kind: the work waits.
+    if gate.verbs.get(&row.kind).is_none() || !gate.tables.work.contains_key(&row.kind) {
+        return Ok(true);
+    }
     let home = super::due::run_home(gate, &view);
+    let executor_only = match gate.may_act_now(pass.times, None) {
+        Ok(()) => false,
+        Err(r) => {
+            if !owned_here
+                || earlier_boot
+                || !here.copy.joined
+                || !gate.folded.machine.is_in(&here.machine)
+                || core_run::executor_state(&run, here.now) != core_run::ExecutorState::Held
+            {
+                return Ok(true);
+            }
+            let local = match home {
+                // Only Run's lack of a Home lane is immaterial to a peer's own live try.
+                // Gate's reconnect refusal shares its word, so compare the full Run verdict.
+                core_run::Home::NotThisMachine => {
+                    core_run::may_act_here(&view, &here, home, None, pass.times.authority, None)
+                        == Err(r)
+                }
+                // RN-9: a ready try with no holder has never belonged to a boot. Home can
+                // claim it for the first time if no other executor can take this kind over.
+                core_run::Home::ThisMachine => {
+                    !run.kind().may_be_taken_again
+                        && last_try.as_ref().is_some_and(|tr| {
+                            tr.state() == TryState::Ready && tr.holder().is_none() && !tr.started()
+                        })
+                        && gate.reconnect_state().reason
+                            == Some(crate::ReconnectBlockReason::RestartFenced)
+                }
+            };
+            if !local {
+                return Ok(true);
+            }
+            true
+        }
+    };
     let lease_ms = super::lease_ms(gate)?;
     // RN-13: only the executor's machine makes and runs tries of the work.
     // When another machine is the executor and its lease has expired past this machine's handover
     // wait (`take_over_wait`: 0 for the home machine, `run.take_over_wait_ms` for peers), take
     // the work over under `fence + 1` so multi-step runs continue from their last finished step.
-    if run.executor().is_none_or(|e| e.machine != here.machine) {
-        if !available_here
-            || !here.copy.joined
+    if !owned_here {
+        if !here.copy.joined
             || !run.kind().may_be_taken_again
             || run.outcome().is_some()
             || !run.named().contains(&here.machine)
@@ -128,29 +188,6 @@ fn one(
         )?);
         return one(gate, pass, work, place, row);
     }
-    // Need MQ-N2: work an erase of a row it was about marked (`PackWorkRow::erased`) is ended before its entry runs.
-    if removed || row.erased() {
-        if !pass.take() {
-            return Ok(false);
-        }
-        let batch = core_run::pack_work_ended(&view, &here, work)?;
-        drop(view);
-        let step: &[u8] = if removed {
-            b"pack removed"
-        } else {
-            b"about an erased row"
-        };
-        pass.landed(land(
-            gate,
-            CoreCommit::new(gate, PACK_WORK, &subject(step)).batch(batch),
-            pass.times,
-        )?);
-        return Ok(true);
-    }
-    // Off, no body here, or a version that no longer declares the kind: the work waits.
-    if gate.verbs.get(&row.kind).is_none() || !gate.tables.work.contains_key(&row.kind) {
-        return Ok(true);
-    }
     if row.not_before.is_some_and(|at| pass.now() < at) {
         return Ok(true);
     }
@@ -193,10 +230,7 @@ fn one(
         )?);
         return one(gate, pass, work, place, row);
     }
-    let mut latest = run.latest().map(|t| t.id);
-    let closed = latest
-        .and_then(|id| core_run::read_try(&view, id))
-        .is_some_and(|tr| tr.state() == TryState::Closed);
+    let closed = last_try.is_some_and(|tr| tr.state() == TryState::Closed);
     let next = match closed.then(|| core_run::next_try(&view, &here, work, core_run::Asker::Core)) {
         // Run gives the core no next try: the kind may not be taken again, or not after this cause. A person asks.
         Some(Err(r)) if r.word == core_run::words::NEEDS_A_PERSON => return Ok(true),
@@ -261,7 +295,11 @@ fn one(
     if by != holder {
         return Ok(true);
     }
-    gate.may_act_now(pass.times, Some(at))?;
+    if executor_only {
+        core_run::fence_check(&gate.store.snapshot(), &here, at)?;
+    } else {
+        gate.may_act_now(pass.times, Some(at))?;
+    }
     let reads_place = gate
         .verbs
         .get(&row.kind)

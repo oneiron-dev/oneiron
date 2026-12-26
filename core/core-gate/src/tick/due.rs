@@ -270,9 +270,6 @@ pub(super) fn run_due(gate: &mut Gate, pass: &mut Pass<'_>) {
     follow_switches(gate, pass, &jobs);
     let items = core_schedule::due(&gate.store.snapshot(), pass.now(), &this_copy(gate));
     say_no_home_in_force(gate, pass, &jobs);
-    if gate.may_act_now(pass.times, None).is_err() {
-        return;
-    }
     for item in &items {
         let Some(job) = jobs.get(&item.key.job).cloned() else { continue };
         // A firing before this one may have disarmed this row (a settled ask disarms its other waits).
@@ -383,9 +380,10 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     // The one answer (card T13), handed to Run as a value: Run reads no home of its own.
     let home = run_home(gate, &view);
     let home_only = job.runs_on == core_decls::schedule::RunsOn::HomeMachine;
-    if home_only && home != core_run::Home::ThisMachine {
-        // Another machine's home and a home that Replica's hand-over holds back are states, not
-        // faults; that no home is in force at all is said once a tick, by `run_due`.
+    if home_only
+        && (home != core_run::Home::ThisMachine || gate.may_act_now(pass.times, None).is_err())
+    {
+        // Another Home, a hand-over or a reconnect fence means wait, not a failed firing.
         return;
     }
     if let Err(r) = core_run::may_claim_here(&view, item, job, here.machine, here.copy, &gate.folded.machine, home) {
@@ -478,7 +476,12 @@ fn fire_one(gate: &mut Gate, pass: &mut Pass<'_>, item: &DueItem, job: &JobDecl)
     };
     drop(view);
     let at = TryRef { try_id: claim.try_id, fence };
-    if let Err(r) = gate.may_act_now(pass.times, Some(at)) {
+    let allowed = if home_only {
+        gate.may_act_now(pass.times, Some(at))
+    } else {
+        core_run::fence_check(&gate.store.snapshot(), &here, at)
+    };
+    if let Err(r) = allowed {
         return pass.refuse(r);
     }
     // The firing, then commit D.

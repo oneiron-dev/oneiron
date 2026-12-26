@@ -1393,3 +1393,305 @@ fn stood_down_open_try_closes_cleanly_before_earlier_boot_and_lapsed_recovery() 
     assert_eq!(tr.state(), TryState::Closed);
     assert_eq!(tr.closed_as(), Some(&core_run::ClosedAs::StoodDown));
 }
+
+// The tick laboratory's two-machine case: the same pack on Home and a paired copy
+// whose store can be reopened between the start and the end of a try.
+const TICK_PACK: Name = Name::new("ticktrial");
+const LOCAL_JOB: Name = Name::new("ticktrial.local");
+const HOME_JOB: Name = Name::new("ticktrial.home");
+const STEP: Name = Name::new("ticktrial.step");
+
+fn tick_pack() -> core_pack_api::Declaration {
+    use core_decls::schedule::LapseAfter;
+    use core_pack_api::{
+        BodyForm, Callers, Declaration, EffectDecl, Undo, VerbDecl, Version, WorkDecl,
+    };
+
+    let mut d = Declaration::new(TICK_PACK, Version::new(1, 0, 0));
+    d.body = BodyForm::Compiled;
+    let form = Name::new("ticktrial.bytes");
+    let keep = Name::new("ticktrial.keep");
+    d.effects.push(EffectDecl {
+        name: keep.clone(),
+        guarded: false,
+    });
+    d.verbs = vec![
+        VerbDecl::read(LOCAL_JOB, form.clone(), form.clone()),
+        VerbDecl::read(HOME_JOB, form.clone(), form.clone()),
+        VerbDecl {
+            callers: Callers::CoreOnly,
+            ..VerbDecl::write(
+                STEP,
+                form.clone(),
+                form,
+                core_checkin::classes::STANDING_GRANT_WORK,
+                Undo::Unstated,
+                &[keep],
+            )
+        },
+    ];
+    d.grant_asked.powers.extend([LOCAL_JOB, HOME_JOB, STEP]);
+    d.jobs = vec![
+        JobDecl::new(LOCAL_JOB, When::Deadline),
+        JobDecl::new(HOME_JOB, When::Deadline)
+            .on_the_home_machine()
+            .may_be_taken_again()
+            .lapse_after(LapseAfter::Fixed { ms: 5 }),
+    ];
+    d.work.push(WorkDecl::new(STEP).may_be_taken_again(&[]));
+    d
+}
+
+struct TickBody;
+
+impl core_pack_api::CompiledBody for TickBody {
+    fn pin(&self) -> core_pack_api::Pin {
+        tick_pack().pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        _cx: &core_pack_api::ActContext,
+        _view: &dyn View,
+        input: &[u8],
+        _core: &dyn core_pack_api::CoreCalls,
+    ) -> Result<core_pack_api::Answer, Refusal> {
+        if *name == STEP {
+            core_pack_api::WorkTry::read(input)?;
+        }
+        Ok(core_pack_api::Answer::default())
+    }
+
+    fn hook(
+        &self,
+        _hook: &Name,
+        _cx: &core_pack_api::ActContext,
+        _view: &dyn View,
+        _point: &core_pack_api::HookPoint,
+    ) -> Result<Vec<core_pack_api::HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+fn open_tick_peer(dir: &tempfile::TempDir, at: u64) -> Gate {
+    OpenArgs::new(
+        StoreAt::Folder(dir.path().join("peer")),
+        core_secret::Keystore::open(&dir.path().join("keys")).unwrap(),
+        times(at),
+    )
+    .start(Start::Joining)
+    .compiled(vec![tick_pack()])
+    .bodies(vec![Arc::new(TickBody)])
+    .open()
+    .unwrap()
+}
+
+fn paired_tick_peer(dir: &tempfile::TempDir) -> Gate {
+    use crate::core_body::part_b::machine::{
+        REDEEM, ResidenceArgs, SET_RESIDENCE, SHOW_LINK, ShowLinkArgs,
+    };
+    use crate::{CallAnswer, CallReq};
+
+    let mut home = OpenArgs::new(
+        StoreAt::InMemory,
+        core_secret::Keystore::in_memory(),
+        times(1),
+    )
+    .start(Start::OwnersKey)
+    .first_person("Ada")
+    .compiled(vec![tick_pack()])
+    .bodies(vec![Arc::new(TickBody)])
+    .open()
+    .unwrap();
+    let owner = |g: &mut Gate, verb: Name, args: Vec<u8>, at| {
+        let call = CallId(id(verb.as_str()));
+        let req = CallReq {
+            call,
+            verb,
+            input: core_pack_api::ActInput {
+                args,
+                ..Default::default()
+            }
+            .encode(),
+            presented: g.present_signing_key(call, times(at)).unwrap(),
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        };
+        match g.call(req, times(at)) {
+            CallAnswer::Done { output, .. } => output,
+            answer => panic!("{answer:?}"),
+        }
+    };
+    owner(
+        &mut home,
+        core_pack::verbs::INSTALL,
+        tick_pack().encode(),
+        2,
+    );
+    home.tick(times(3), TickBudget::default());
+    let mut peer = open_tick_peer(dir, 4);
+    let link = ShowLinkArgs {
+        reach: Reach::Vault,
+        answer: Some(core_machine::pairing::LinkAnswer {
+            owner: home.first_person().unwrap(),
+            class: core_machine::MachineClass::Yours,
+        }),
+        temporary: None,
+    };
+    let offer = owner(
+        &mut home,
+        SHOW_LINK,
+        postcard::to_allocvec(&link).unwrap(),
+        5,
+    );
+    let answer = peer
+        .answer_pairing(&postcard::from_bytes(&offer).unwrap(), times(6))
+        .unwrap();
+    owner(
+        &mut home,
+        REDEEM,
+        postcard::to_allocvec(&answer).unwrap(),
+        7,
+    );
+    let copy = ResidenceArgs {
+        machine: MachineId(peer.machine),
+        level: core_machine::ResidenceLevel::FullCopy,
+    };
+    owner(
+        &mut home,
+        SET_RESIDENCE,
+        postcard::to_allocvec(&copy).unwrap(),
+        8,
+    );
+    crate::receive::exchange_until_quiet(&mut home, &mut peer, times(9), 10);
+    peer.tick(times(10), TickBudget::default());
+    assert!(peer.verbs.get(&STEP).is_some());
+    assert!(peer.copy.joined);
+    assert_eq!(
+        peer.folded.machine.effective_home(),
+        Some(MachineId(home.machine))
+    );
+    assert!(peer.may_act_now(times(10), None).is_err());
+    peer
+}
+
+fn deadline(g: &mut Gate, job: Name, at: u64) -> DueKey {
+    let key = DueKey::new(job, Some(id(&format!("deadline {at}"))));
+    let arming = Arming {
+        now: Moment(15),
+        place: place(),
+        this_copy: own(g),
+        armed_by: None,
+    };
+    let batch = core_schedule::arm(
+        &g.store.snapshot(),
+        g.tables.jobs.get(&key.job).unwrap(),
+        key.subject,
+        Some(Trigger::At(Moment(at))),
+        &InForce::new(),
+        &arming,
+    )
+    .unwrap();
+    write(g, batch, 15);
+    key
+}
+
+#[test]
+fn p02_tick_every_machine_job_and_lapse_run_on_paired_non_home_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut peer = paired_tick_peer(&dir);
+    let expired = deadline(&mut peer, HOME_JOB, 20);
+    let waiting = deadline(&mut peer, HOME_JOB, 29);
+    let local = deadline(&mut peer, LOCAL_JOB, 30);
+    let report = peer.tick(times(30), TickBudget::default());
+    let view = peer.store.snapshot();
+    let work = |key, at| core_run::read_work(&view, core_run::work_of_occurrence(key, Moment(at)));
+    assert_eq!(
+        work(&local, 30).unwrap().outcome(),
+        Some(&core_run::WorkOutcome::Done),
+        "{:?}",
+        report.refused
+    );
+    assert_eq!(report.refused.len(), 1, "{:?}", report.refused);
+    assert_eq!(
+        report.refused[0].word,
+        core_schedule::words::PAST_ITS_WINDOW
+    );
+    assert!(view.get(&expired.row_key()).is_none());
+    assert!(work(&expired, 20).is_none());
+    assert!(view.get(&waiting.row_key()).is_some());
+    assert!(work(&waiting, 29).is_none());
+}
+
+fn queue_step(g: &mut Gate, key: &str, at: u64) -> core_run::WorkId {
+    let here = due::run_here(g, Moment(at));
+    let new = core_run::NewPackWork {
+        pack: &TICK_PACK,
+        kind: &STEP,
+        may_be_taken_again: true,
+        tried_again_on: &[],
+        key: key.as_bytes(),
+        bytes: &[],
+        place: place(),
+        started_under: core_run::StartedUnder {
+            act: id(key),
+            grant: None,
+        },
+        asker: None,
+        started_by: None,
+    };
+    let work = core_run::pack_work_id(new.pack, new.kind, new.key);
+    let batch = core_run::enqueue_pack_work(&g.store.snapshot(), &here, new, 60).unwrap();
+    write(g, batch, at);
+    work
+}
+
+#[test]
+fn p02_tick_pack_work_left_behind_and_peer_owned_run_on_non_home_while_fenced_restart_stays_blocked()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let mut peer = paired_tick_peer(&dir);
+    let over = queue_step(&mut peer, "over", 20);
+    let here = due::run_here(&peer, Moment(21));
+    let batch = core_run::cancel(&peer.store.snapshot(), &here, over).unwrap();
+    write(&mut peer, batch, 21);
+    assert!(core_run::pack_work_left_behind(&peer.store.snapshot(), over).is_some());
+    let local = queue_step(&mut peer, "local", 22);
+    let report = peer.tick(times(23), TickBudget::default());
+    quiet(&report);
+    assert!(core_run::read_pack_work(&peer.store.snapshot(), over).is_none());
+    let run = core_run::read_work(&peer.store.snapshot(), local).unwrap();
+    assert_eq!(run.outcome(), Some(&core_run::WorkOutcome::Done));
+    assert!(
+        report
+            .receipts
+            .iter()
+            .any(|r| r.verb == STEP && r.machine == peer.machine)
+    );
+
+    let interrupted = queue_step(&mut peer, "interrupted", 24);
+    run_steps(
+        &mut peer,
+        times(25),
+        TickBudget::default(),
+        CORE_JOBS,
+        Some(b"work started"),
+    );
+    let ready = queue_step(&mut peer, "not started", 26);
+    let before = core_run::open_try_of(&peer.store.snapshot(), interrupted).unwrap();
+    assert_eq!(before.state(), TryState::Running);
+    drop(peer);
+    let mut peer = open_tick_peer(&dir, 27);
+    assert_eq!(peer.reconnect_state().phase, crate::ReconnectPhase::Fenced);
+    assert_ne!(before.holder().unwrap().boot, peer.boot);
+    for at in [28, 1_000_000] {
+        let report = peer.tick(times(at), TickBudget::default());
+        assert!(!report.receipts.iter().any(|r| r.verb == STEP));
+        let view = peer.store.snapshot();
+        assert_eq!(core_run::open_try_of(&view, interrupted).unwrap(), before);
+        let pending = core_run::open_try_of(&view, ready).unwrap();
+        assert_eq!(pending.state(), TryState::Ready);
+        assert_eq!(pending.number(), 1);
+    }
+}
