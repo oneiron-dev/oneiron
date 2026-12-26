@@ -284,7 +284,20 @@ impl LaunchCeiling {
             unreadable: self.mode_unreadable,
         };
         let defaults = shipped_role_defaults();
-        let mut mode = facts.mode_in_force(&mode_rows, &defaults, &frozen_actor, &frozen_chain);
+        let guarded = facts.act.guarded(frozen_actor.kind);
+        let frozen_off =
+            if !guarded.is_empty() || matches!(basis, core_checkin::GoBasis::GuardOff(_)) {
+                self.guards_off_at(&power.place, &frozen_chain)
+            } else {
+                BTreeSet::new()
+            };
+        let mut mode = facts.mode_in_force_with_guards_off(
+            &mode_rows,
+            &defaults,
+            &frozen_actor,
+            &frozen_chain,
+            &frozen_off,
+        );
         if self.agent_reach == AgentReach::Proposes {
             mode.mode = Mode::AlwaysAsk;
         }
@@ -310,8 +323,7 @@ impl LaunchCeiling {
                 }
             }
             core_checkin::GoBasis::GuardOff(effects) => {
-                let off = self.guards_off_at(&power.place, &frozen_chain);
-                if effects.iter().any(|g| !off.contains(g)) {
+                if effects.iter().any(|g| !frozen_off.contains(g)) {
                     return Err(narrowed());
                 }
             }
@@ -335,11 +347,9 @@ impl LaunchCeiling {
                 }
             }
         }
-        let guarded = facts.act.guarded(frozen_actor.kind);
         if !guarded.is_empty() && !frozen_actor.is_owner {
-            let off = self.guards_off_at(&power.place, &frozen_chain);
             for g in guarded {
-                if !off.contains(&g) && !facts.granted.contains(&g) {
+                if !frozen_off.contains(&g) && !facts.granted.contains(&g) {
                     return Err(narrowed());
                 }
             }

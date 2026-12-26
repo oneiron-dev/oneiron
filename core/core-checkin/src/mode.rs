@@ -281,6 +281,16 @@ pub enum Start {
     ReversibleWork,
 }
 
+/// The mode, loosening rows, and floor flag composed with [`GuardedEffect::WorldWideningByAgent`]
+/// excluded from the non-Owner guard floor (preserving every other guard, default, vault row,
+/// narrowing row, class loosening row, and unreadable-row rule).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WithoutWidening {
+    pub mode: Mode,
+    pub bypassed_by: Vec<ModeRowId>,
+    pub floor: bool,
+}
+
 /// The mode in force for one act by one actor, and why.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModeInForce {
@@ -293,6 +303,12 @@ pub struct ModeInForce {
     pub floor: bool,
     /// True when an unreadable row made it AlwaysAsk.
     pub unreadable: bool,
+    /// Present when [`GuardedEffect::WorldWideningByAgent`] participated in the non-Owner floor
+    /// during composition: carries the mode, loosening rows, and floor flag composed without that
+    /// single guard, so [`crate::decide::decide_with_guards`] can lift ONLY the widening floor
+    /// without losing the act's composed mode or rows.
+    #[serde(default)]
+    pub without_widening: Option<WithoutWidening>,
 }
 
 /// The ONE composition (ARCH-0082 `#composing-title`): the role's default; explicit rows from
@@ -306,7 +322,22 @@ pub struct ModeInForce {
 ///
 /// The power is judged before this (CK-7) and is not read here.
 pub fn mode_in_force(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain) -> ModeInForce {
-    compose(rows, defaults, act, actor, chain, NoCell::OwnReversibleWork)
+    compose_with_off(rows, defaults, act, actor, chain, NoCell::OwnReversibleWork, &BTreeSet::new())
+}
+
+/// [`mode_in_force`] with the guard switches in `off` taken into account: when `off` contains
+/// [`GuardedEffect::WorldWideningByAgent`], only that guard is excluded from the non-Owner floor
+/// while every other guard, default, vault row, narrowing row, class loosening row, and unreadable
+/// row still holds.
+pub fn mode_in_force_with_guards_off(
+    rows: &ModeRows,
+    defaults: &RoleDefaults,
+    act: &Act,
+    actor: &Actor,
+    chain: &ParentChain,
+    off: &BTreeSet<GuardedEffect>,
+) -> ModeInForce {
+    compose_with_off(rows, defaults, act, actor, chain, NoCell::OwnReversibleWork, off)
 }
 
 /// [`mode_in_force`] where only a row or a cell of the role table lets an act go, and whoever has neither starts at
@@ -315,7 +346,19 @@ pub fn mode_in_force(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor:
 /// would answer the ask of another ([`crate::ladder::may_answer`]). Nor does it speak for an act that reaches an
 /// effect a pack declares guarded: Check-in knows the core's guarded effects alone (checkin-14), so the Gate says.
 pub fn mode_in_force_by_row_or_role(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain) -> ModeInForce {
-    compose(rows, defaults, act, actor, chain, NoCell::Nothing)
+    compose_with_off(rows, defaults, act, actor, chain, NoCell::Nothing, &BTreeSet::new())
+}
+
+/// [`mode_in_force_by_row_or_role`] with the guard switches in `off` taken into account.
+pub fn mode_in_force_by_row_or_role_with_guards_off(
+    rows: &ModeRows,
+    defaults: &RoleDefaults,
+    act: &Act,
+    actor: &Actor,
+    chain: &ParentChain,
+    off: &BTreeSet<GuardedEffect>,
+) -> ModeInForce {
+    compose_with_off(rows, defaults, act, actor, chain, NoCell::Nothing, off)
 }
 
 /// [`mode_in_force`] for an act a pack does under its own standing Grant: a firing of its own job, or its entry
@@ -326,7 +369,19 @@ pub fn mode_in_force_by_row_or_role(rows: &ModeRows, defaults: &RoleDefaults, ac
 /// place, every narrowing row narrows it, and the floor of a guarded effect stands above it. Every other act of
 /// the pack starts at "no default", which is AlwaysAsk.
 pub fn mode_in_force_under_standing_grant(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain) -> ModeInForce {
-    compose(rows, defaults, act, actor, chain, NoCell::StandingGrant)
+    compose_with_off(rows, defaults, act, actor, chain, NoCell::StandingGrant, &BTreeSet::new())
+}
+
+/// [`mode_in_force_under_standing_grant`] with the guard switches in `off` taken into account.
+pub fn mode_in_force_under_standing_grant_with_guards_off(
+    rows: &ModeRows,
+    defaults: &RoleDefaults,
+    act: &Act,
+    actor: &Actor,
+    chain: &ParentChain,
+    off: &BTreeSet<GuardedEffect>,
+) -> ModeInForce {
+    compose_with_off(rows, defaults, act, actor, chain, NoCell::StandingGrant, off)
 }
 
 /// The work a pack's standing Grant covers with no ask: the class reversible work, or the class of an entry only
@@ -356,7 +411,69 @@ enum NoCell {
     Nothing,
 }
 
-fn compose(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, chain: &ParentChain, no_cell: NoCell) -> ModeInForce {
+fn apply_floor_and_loosening(
+    active_guarded: &BTreeSet<GuardedEffect>,
+    actor_is_owner: bool,
+    base_mode: Mode,
+    own_narrowing: Option<Mode>,
+    loosening: &[&ModeRow],
+    unreadable: bool,
+) -> (Mode, Vec<ModeRowId>, bool) {
+    let mut mode = base_mode;
+    let mut floor = false;
+    let mut bypassed_by = Vec::new();
+    if !active_guarded.is_empty() && !actor_is_owner {
+        // Every active guarded effect the act reaches must be covered by an Owner's row about it.
+        let covering: Option<Vec<&ModeRow>> = active_guarded
+            .iter()
+            .map(|g| {
+                let name = g.name();
+                let rows: Vec<&ModeRow> = loosening
+                    .iter()
+                    .copied()
+                    .filter(|r| r.about == Subject::Effect(name.clone()))
+                    .collect();
+                (!rows.is_empty()).then_some(rows)
+            })
+            .collect::<Option<Vec<Vec<&ModeRow>>>>()
+            .map(|v| v.into_iter().flatten().collect());
+        match covering {
+            Some(rows) => {
+                let loose = strictest(rows.iter().map(|r| r.mode)).unwrap_or(Mode::AlwaysAsk);
+                mode = own_narrowing.map_or(loose, |n| stricter(loose, n));
+                bypassed_by = rows.iter().map(|r| r.id).collect();
+            }
+            None => {
+                mode = Mode::AlwaysAsk;
+                floor = true;
+            }
+        }
+    } else {
+        let class_rows: Vec<&ModeRow> = loosening
+            .iter()
+            .copied()
+            .filter(|r| matches!(r.about, Subject::Class(_)))
+            .collect();
+        if let Some(loose) = strictest(class_rows.iter().map(|r| r.mode)) {
+            mode = own_narrowing.map_or(loose, |n| stricter(loose, n));
+            bypassed_by = class_rows.iter().map(|r| r.id).collect();
+        }
+    }
+    if unreadable {
+        mode = Mode::AlwaysAsk;
+    }
+    (mode, bypassed_by, floor)
+}
+
+fn compose_with_off(
+    rows: &ModeRows,
+    defaults: &RoleDefaults,
+    act: &Act,
+    actor: &Actor,
+    chain: &ParentChain,
+    no_cell: NoCell,
+    off: &BTreeSet<GuardedEffect>,
+) -> ModeInForce {
     let applying: Vec<&ModeRow> = rows.rows.iter().filter(|r| r.applies(act, actor, chain)).collect();
 
     let vault_rows: Vec<&ModeRow> = applying
@@ -388,51 +505,52 @@ fn compose(rows: &ModeRows, defaults: &RoleDefaults, act: &Act, actor: &Actor, c
         narrowing.iter().filter(|r| matches!(r.author, Author::Itself(_) | Author::Parent(_))).map(|r| r.mode),
     );
     let all_narrowing: Option<Mode> = strictest(narrowing.iter().map(|r| r.mode));
-    let mut mode = all_narrowing.map_or(start_mode, |n| stricter(start_mode, n));
+    let base_mode = all_narrowing.map_or(start_mode, |n| stricter(start_mode, n));
 
     let loosening: Vec<&ModeRow> = applying
         .iter()
         .copied()
         .filter(|r| matches!(r.author, Author::OwnerLoosening(_)) && r.at != Reach::Vault)
         .collect();
-    let guarded = act.guarded(actor.kind);
-    let mut floor = false;
-    let mut bypassed_by = Vec::new();
-    if !guarded.is_empty() && !actor.is_owner {
-        // Every guarded effect the act reaches must be covered by an Owner's row about it.
-        let covering: Option<Vec<&ModeRow>> = guarded
-            .iter()
-            .map(|g| {
-                let name = g.name();
-                let rows: Vec<&ModeRow> = loosening.iter().copied().filter(|r| r.about == Subject::Effect(name.clone())).collect();
-                (!rows.is_empty()).then_some(rows)
-            })
-            .collect::<Option<Vec<Vec<&ModeRow>>>>()
-            .map(|v| v.into_iter().flatten().collect());
-        match covering {
-            Some(rows) => {
-                let loose = strictest(rows.iter().map(|r| r.mode)).unwrap_or(Mode::AlwaysAsk);
-                mode = own_narrowing.map_or(loose, |n| stricter(loose, n));
-                bypassed_by = rows.iter().map(|r| r.id).collect();
-            }
-            None => {
-                mode = Mode::AlwaysAsk;
-                floor = true;
-            }
-        }
-    } else {
-        let class_rows: Vec<&ModeRow> = loosening.iter().copied().filter(|r| matches!(r.about, Subject::Class(_))).collect();
-        if let Some(loose) = strictest(class_rows.iter().map(|r| r.mode)) {
-            mode = own_narrowing.map_or(loose, |n| stricter(loose, n));
-            bypassed_by = class_rows.iter().map(|r| r.id).collect();
-        }
+    let mut active_guarded = act.guarded(actor.kind);
+    if off.contains(&GuardedEffect::WorldWideningByAgent) {
+        active_guarded.remove(&GuardedEffect::WorldWideningByAgent);
     }
-
     let unreadable = rows.unreadable > 0;
-    if unreadable {
-        mode = Mode::AlwaysAsk;
+    let (mode, bypassed_by, floor) = apply_floor_and_loosening(
+        &active_guarded,
+        actor.is_owner,
+        base_mode,
+        own_narrowing,
+        &loosening,
+        unreadable,
+    );
+    let without_widening =
+        if !actor.is_owner && active_guarded.contains(&GuardedEffect::WorldWideningByAgent) {
+            let mut reduced = active_guarded;
+            reduced.remove(&GuardedEffect::WorldWideningByAgent);
+            let (mode, bypassed_by, floor) = apply_floor_and_loosening(
+                &reduced,
+                actor.is_owner,
+                base_mode,
+                own_narrowing,
+                &loosening,
+                unreadable,
+            );
+            Some(WithoutWidening { mode, bypassed_by, floor })
+        } else {
+            None
+        };
+
+    ModeInForce {
+        mode,
+        start,
+        narrowed_by: narrowing.iter().map(|r| r.id).collect(),
+        bypassed_by,
+        floor,
+        unreadable,
+        without_widening,
     }
-    ModeInForce { mode, start, narrowed_by: narrowing.iter().map(|r| r.id).collect(), bypassed_by, floor, unreadable }
 }
 
 /// Rung 0 of the ladder: a standing row that covers this exact act ("Stop asking writes a rung 0

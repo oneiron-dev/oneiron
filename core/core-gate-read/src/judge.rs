@@ -33,12 +33,15 @@ use crate::types::{CallId, CallReq, HeldId, Origin, ReadState, Times};
 use crate::view::{BodyOf, NarrowedView, Reader};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
+use core_checkin::mode::{
+    mode_in_force_by_row_or_role_with_guards_off,
+    mode_in_force_under_standing_grant_with_guards_off, mode_in_force_with_guards_off,
+};
 use core_checkin::port::{DecisionModel, TypedAnswer, sureness, sureness_question};
 use core_checkin::{
     Act, AskPlan, Candidate, DecideIn, Decision, GoBasis, GuardedEffect, Guards, Ladder,
     LadderValues, Mode, ModeInForce, ModeRows, OwnerOwnAct, RoleDefaults, RungWaits, act_classes,
-    guards_off_in, ladder_with_waits, mode_in_force, mode_in_force_by_row_or_role,
-    mode_in_force_under_standing_grant, read_mode_rows, shipped_role_defaults, standing_row,
+    guards_off_in, ladder_with_waits, read_mode_rows, shipped_role_defaults, standing_row,
 };
 use core_decls::grant::powers;
 use core_decls::grant::{Holder, HolderKind};
@@ -2457,14 +2460,29 @@ impl WaitFacts {
         actor: &core_checkin::Actor,
         chain: &ParentChain,
     ) -> ModeInForce {
+        self.mode_in_force_with_guards_off(rows, defaults, actor, chain, &BTreeSet::new())
+    }
+
+    /// [`Self::mode_in_force`] with the guard switches in `off` taken into account so that
+    /// switching off `checkin.guard.world_widening_by_agent` lifts only the widening floor during
+    /// composition (used consistently by [`reads_a_model`], [`does_it_wait_paying`], and
+    /// `run_cut`'s ceiling).
+    pub fn mode_in_force_with_guards_off(
+        &self,
+        rows: &ModeRows,
+        defaults: &RoleDefaults,
+        actor: &core_checkin::Actor,
+        chain: &ParentChain,
+        off: &BTreeSet<GuardedEffect>,
+    ) -> ModeInForce {
         let compose = if self.standing_grant {
-            mode_in_force_under_standing_grant
+            mode_in_force_under_standing_grant_with_guards_off
         } else if self.persons_default {
-            mode_in_force
+            mode_in_force_with_guards_off
         } else {
-            mode_in_force_by_row_or_role
+            mode_in_force_by_row_or_role_with_guards_off
         };
-        compose(rows, defaults, &self.act, actor, chain)
+        compose(rows, defaults, &self.act, actor, chain, off)
     }
 }
 
@@ -3276,18 +3294,18 @@ fn int_in_force(read: &ReadState, key: &Name, chain: &ParentChain) -> Result<Opt
         .as_int())
 }
 
-/// The guards as they stand for this act (card T10: each guard is a risky Setting, on by default). `off`: the
-/// switches that read "off" in force along the power's chain. `granted`: the guards that a standing Grant of an
-/// Owner's names (by the switch's key, `core_grant::judge::setting_key_power`) for EVERY holder the act runs under
-/// who is no Owner; an Owner on the way names nothing and takes nothing away. An act that reaches no guarded effect
-/// reads no switch.
-fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards {
-    let guarded = facts.act.guarded(facts.actor.kind);
+/// The guards whose switch reads "off" along `chain` among `guarded`. Reads no Setting when
+/// `guarded` is empty.
+fn guards_off_for_guarded(
+    read: &ReadState,
+    chain: &ParentChain,
+    guarded: &BTreeSet<GuardedEffect>,
+) -> BTreeSet<GuardedEffect> {
     if guarded.is_empty() {
-        return Guards::default();
+        return BTreeSet::new();
     }
     let at = ReadAt {
-        chain: power.chain.clone(),
+        chain: chain.clone(),
         person: None,
         machine: None,
         item: None,
@@ -3302,6 +3320,23 @@ fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards
                 .map(|f| (key, f.value))
         })
         .collect();
+    guards_off_in(&switches)
+}
+
+/// The guards as they stand for this act (card T10: each guard is a risky Setting, on by default). `off`: the
+/// switches that read "off" in force along the power's chain. `granted`: the guards that a standing Grant of an
+/// Owner's names (by the switch's key, `core_grant::judge::setting_key_power`) for EVERY holder the act runs under
+/// who is no Owner; an Owner on the way names nothing and takes nothing away. An act that reaches no guarded effect
+/// reads no switch.
+fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards {
+    if facts.act.reads_only {
+        return Guards::default();
+    }
+    let guarded = facts.act.guarded(facts.actor.kind);
+    if guarded.is_empty() {
+        return Guards::default();
+    }
+    let off = guards_off_for_guarded(read, &power.chain, &guarded);
     let (grant, people, now) = (
         &read.folded.grant,
         &read.folded.people,
@@ -3335,7 +3370,7 @@ fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards
         });
     }
     Guards {
-        off: guards_off_in(&switches),
+        off,
         granted: granted
             .unwrap_or_default()
             .union(&facts.granted)
@@ -3344,15 +3379,17 @@ fn guards_in_force(read: &ReadState, facts: &WaitFacts, power: &Power) -> Guards
     }
 }
 
-/// The mode in force for this act, composed along the chain: the one composition [`reads_a_model`] and
-/// [`does_it_wait_paying`] both read.
+/// The mode in force for this act, composed along the chain with `guards_off` taken into account:
+/// the one composition [`reads_a_model`] and [`does_it_wait_paying`] both read.
 fn mode_composed(
     rows: &ModeRows,
     defaults: &RoleDefaults,
     facts: &WaitFacts,
     power: &Power,
+    guards_off: &BTreeSet<GuardedEffect>,
 ) -> ModeInForce {
-    let mut mode = facts.mode_in_force(rows, defaults, &facts.actor, &power.chain);
+    let mut mode =
+        facts.mode_in_force_with_guards_off(rows, defaults, &facts.actor, &power.chain, guards_off);
     // GR-8: "Where the answer is no, the agent's reach on that machine is 'propose': its writes wait, and a holder taps" (ARCH-0093 1.6).
     // TRIAL[gate-g3-17]: Check-in takes no value for GR-8; an agent whose machine is not named for it is handed the mode AlwaysAsk.
     if power.agent == AgentReach::Proposes && !facts.act.reads_only {
@@ -3369,18 +3406,23 @@ fn reads_a_model_under(mode: &ModeInForce, facts: &WaitFacts) -> bool {
 /// unsure". A value, so that the judgement holds no port: the Gate's door asks its sure-model port when this says
 /// yes, and hands the answer to [`does_it_wait_paying`]. Under "never ask" and "always ask" the port is not called.
 pub fn reads_a_model(read: &ReadState, facts: &WaitFacts, power: &Power) -> bool {
-    let proposal_wait = !facts.act.reads_only
-        && (facts.run_proposal
-            || proposal_grant::is_proposal_basis(&read.folded.grant, power)
-            || power.is_setting_proposal());
-    let mode = proposal_grant::mode_for(
-        mode_composed(
-            &read_mode_rows(&read.snapshot),
-            &shipped_role_defaults(),
-            facts,
-            power,
-        ),
-        proposal_wait,
+    if facts.act.reads_only {
+        return false;
+    }
+    let proposal_wait = facts.run_proposal
+        || proposal_grant::is_proposal_basis(&read.folded.grant, power)
+        || power.is_setting_proposal();
+    if proposal_wait {
+        return false;
+    }
+    let guarded = facts.act.guarded(facts.actor.kind);
+    let off = guards_off_for_guarded(read, &power.chain, &guarded);
+    let mode = mode_composed(
+        &read_mode_rows(&read.snapshot),
+        &shipped_role_defaults(),
+        facts,
+        power,
+        &off,
     );
     reads_a_model_under(&mode, facts)
 }
@@ -3419,8 +3461,11 @@ pub fn does_it_wait_paying(
         && (proposal_grant::is_proposal_basis(&read.folded.grant, power)
             || power.is_setting_proposal());
     let proposal_wait = !facts.act.reads_only && (facts.run_proposal || proposal_basis);
-    let mode =
-        proposal_grant::mode_for(mode_composed(&rows, &defaults, facts, power), proposal_wait);
+    let guards = guards_in_force(read, facts, power);
+    let mode = proposal_grant::mode_for(
+        mode_composed(&rows, &defaults, facts, power, &guards.off),
+        proposal_wait,
+    );
     // Under "never ask" and "always ask" Check-in reads no answer: one handed in all the same is dropped here.
     let model = model.filter(|_| reads_a_model_under(&mode, facts));
     let standing = (!proposal_wait)
@@ -3452,8 +3497,7 @@ pub fn does_it_wait_paying(
         live_owners: owners(&read.folded.grant, &read.folded.people).len(),
         veto_window_ms: veto,
     };
-    let decision =
-        proposal_grant::proposal_wait(&input, &guards_in_force(read, facts, power), proposal_wait);
+    let decision = proposal_grant::proposal_wait(&input, &guards, proposal_wait);
     let plan = match (decision, pays) {
         (Decision::Refuse(r), _) => return Err(r),
         (Decision::Go(basis), None) => return Ok(Waits::Go(basis)),
@@ -4799,6 +4843,7 @@ mod tests {
         let mut d = core_pack::declaration_part();
         d.kinds.extend(core_memory::kinds());
         d.kinds.extend(core_setting::kinds());
+        d.kinds.extend(core_checkin::kinds());
         d.keys.push(
             KeyDecl::new(
                 KEY_ROLE_TABLE,
@@ -4973,15 +5018,24 @@ mod tests {
         settings: &[(Name, core_setting::SettingPlace, Value)],
         source_not_held: bool,
     ) -> Vault {
-        vault_built(settings, source_not_held, None)
+        vault_built_with_rows(settings, source_not_held, None, &[])
     }
 
-    /// [`vault_placed`]; `came_with`: a Grant that came with the install of `notes`, and whether that content hash
-    /// was then brought into force. The catalogue rows of the two packs are as their installs leave them.
     fn vault_built(
         settings: &[(Name, core_setting::SettingPlace, Value)],
         source_not_held: bool,
         came_with: Option<(GrantId, bool)>,
+    ) -> Vault {
+        vault_built_with_rows(settings, source_not_held, came_with, &[])
+    }
+
+    /// [`vault_placed`]; `came_with`: a Grant that came with the install of `notes`, and whether that content hash
+    /// was then brought into force. The catalogue rows of the two packs are as their installs leave them.
+    fn vault_built_with_rows(
+        settings: &[(Name, core_setting::SettingPlace, Value)],
+        source_not_held: bool,
+        came_with: Option<(GrantId, bool)>,
+        mode_rows: &[core_checkin::ModeRow],
     ) -> Vault {
         let tables = put_together(&core_declaration(), &[notes(), mail()])
             .expect("the test build puts together");
@@ -5009,6 +5063,16 @@ mod tests {
                     value.clone(),
                 )
                 .expect("the Setting is set"),
+            );
+        }
+        for row in mode_rows {
+            apply(
+                core_checkin::write_row(
+                    &store.snapshot(),
+                    &core_checkin::RowChange::Put(row.clone()),
+                    world("a"),
+                )
+                .expect("the mode row is written"),
             );
         }
         for decl in [notes(), mail()] {
@@ -5799,6 +5863,138 @@ mod tests {
             matches!(waits(&off, "cy"), Waits::Ask { .. }),
             "the Owner's switch speaks for the Owner's own act only"
         );
+    }
+
+    #[test]
+    fn t10_widening_off_reads_model_and_honors_vault_row() {
+        use core_checkin::{Author, ModeRow, Subject, Whom, mode_row_id};
+        use core_decls::grant::roles;
+
+        let key = GuardedEffect::WorldWideningByAgent
+            .switch_key()
+            .expect("world widening has a switch");
+        let reached: BTreeSet<Name> = [core_checkin::effects::WORLD_WIDENING]
+            .into_iter()
+            .collect();
+        let mut p = People::new(&["ann"], &["bot"]);
+        let bot = p.holder("bot");
+        p.fold(
+            "ann",
+            act_kinds::GIVE,
+            payload(&Give {
+                holder: bot,
+                role: Some(roles::DEPUTY),
+                powers: [n("notes.write")].into_iter().collect(),
+                reach: Reach::Vault,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            }),
+        )
+        .expect("Owner gives bot Deputy role with notes.write");
+
+        let sure = TypedAnswer::Label {
+            label: core_checkin::port::labels::GO,
+            chance_permille: 990,
+        };
+        let unsure = TypedAnswer::Label {
+            label: core_checkin::port::labels::GO,
+            chance_permille: 500,
+        };
+        let facts_for = |read: &ReadState, class: Name, undo: core_checkin::Undo| {
+            let req = request(&p, "bot", "notes.write", ActInput::default());
+            let j = judged(read, &req).expect("bot holds the power");
+            assert_eq!(j.power.agent, AgentReach::Acts);
+            let mut facts = wait_facts_reaching(
+                read, j.call, &j.verb, &req.input, &j.actor, &j.power, &reached, None,
+            );
+            assert_eq!(facts.actor.role, Some(roles::DEPUTY));
+            assert_eq!(facts.actor.kind, PersonKind::Agent);
+            assert!(!facts.actor.is_owner);
+            facts.act.class = class;
+            facts.act.undo = undo;
+            (j.power, facts)
+        };
+
+        // Guard ON (default): Deputy MEMBER_ADD + WORLD_WIDENING does NOT query the model and asks Affected.
+        let v_on = vault();
+        let read_on = read_state(&v_on, &p, MachinePart::default(), true);
+        let (power_on, add_on) =
+            facts_for(&read_on, classes::MEMBER_ADD, core_checkin::Undo::Undoable);
+        assert!(!reads_a_model(&read_on, &add_on, &power_on));
+        assert!(matches!(
+            does_it_wait(&read_on, &add_on, &power_on, Some(&sure)).expect("decides"),
+            Waits::Ask { plan, .. } if plan.to == core_checkin::AskTo::Affected && plan.mode == Mode::AlwaysAsk
+        ));
+
+        // Guard OFF, no mode rows:
+        // - Deputy MEMBER_ADD + WORLD_WIDENING reads the model: Sure -> Go(ModelSure), Unsure/None -> Ask(Ladder, AskWhenUnsure).
+        // - Deputy WIDEN_OTHERS_GRANT + WORLD_WIDENING keeps role default AskWhenUnsure (ModelUse::Never) -> Ask(Ladder, AskWhenUnsure).
+        let v_off = vault_with(&[(key.clone(), Value::Bool(false))], false);
+        let read_off = read_state(&v_off, &p, MachinePart::default(), true);
+        let (power_off, add_off) =
+            facts_for(&read_off, classes::MEMBER_ADD, core_checkin::Undo::Undoable);
+        assert!(
+            reads_a_model(&read_off, &add_off, &power_off),
+            "widening off exposes MEMBER_ADD's AskWhenUnsure so the Gate calls the sure-model port"
+        );
+        assert_eq!(
+            does_it_wait(&read_off, &add_off, &power_off, Some(&sure)).expect("decides"),
+            Waits::Go(GoBasis::ModelSure)
+        );
+        for answer in [None, Some(&unsure)] {
+            assert!(matches!(
+                does_it_wait(&read_off, &add_off, &power_off, answer).expect("decides"),
+                Waits::Ask { plan, .. } if plan.to == core_checkin::AskTo::Ladder && plan.mode == Mode::AskWhenUnsure
+            ));
+        }
+        let (power_widen, widen_off) = facts_for(
+            &read_off,
+            classes::WIDEN_OTHERS_GRANT,
+            core_checkin::Undo::OneWay,
+        );
+        assert!(matches!(
+            does_it_wait(&read_off, &widen_off, &power_widen, Some(&sure)).expect("decides"),
+            Waits::Ask { plan, .. } if plan.to == core_checkin::AskTo::Ladder && plan.mode == Mode::AskWhenUnsure
+        ));
+
+        // Guard OFF + PolicyHolder vault row setting WIDEN_OTHERS_GRANT to NeverAsk: goes on NeverAskByRow.
+        let about = Subject::Class(classes::WIDEN_OTHERS_GRANT);
+        let author = Author::PolicyHolder(p.person("ann"));
+        let vault_row = ModeRow {
+            id: mode_row_id(&about, &Reach::Vault, &Whom::Role(roles::DEPUTY), &author),
+            about,
+            at: Reach::Vault,
+            whom: Whom::Role(roles::DEPUTY),
+            mode: Mode::NeverAsk,
+            author,
+        };
+        let v_row = vault_built_with_rows(
+            &[(key, core_setting::SettingPlace::Vault, Value::Bool(false))],
+            false,
+            None,
+            &[vault_row.clone()],
+        );
+        let read_row = read_state(&v_row, &p, MachinePart::default(), true);
+        let (power_row, widen_row) = facts_for(
+            &read_row,
+            classes::WIDEN_OTHERS_GRANT,
+            core_checkin::Undo::OneWay,
+        );
+        assert!(!reads_a_model(&read_row, &widen_row, &power_row));
+        assert_eq!(
+            does_it_wait(&read_row, &widen_row, &power_row, None).expect("decides"),
+            Waits::Go(GoBasis::NeverAskByRow(vec![vault_row.id]))
+        );
+
+        // GR-8 (AgentReach::Proposes) still forces AlwaysAsk and suppresses model reads even with widening off.
+        let mut proposes_power = power_row;
+        proposes_power.agent = AgentReach::Proposes;
+        assert!(!reads_a_model(&read_row, &widen_row, &proposes_power));
+        assert!(matches!(
+            does_it_wait(&read_row, &widen_row, &proposes_power, Some(&sure)).expect("decides"),
+            Waits::Ask { plan, .. } if plan.to == core_checkin::AskTo::Ladder && plan.mode == Mode::AlwaysAsk
+        ));
     }
 
     /// A door (the owner's ruling of 1 Dec 2026, card T10: "a risky Setting is changed by the Owner, or under a Grant

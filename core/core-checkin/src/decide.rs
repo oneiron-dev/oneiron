@@ -31,7 +31,9 @@ pub enum GoBasis {
     /// exists (ARCH-0082 `#owner-own-acts`).
     OwnerOwnAct(OwnerOwnAct),
     /// The Owner switched these guards off (each a risky Setting, [`crate::act::GuardedEffect::switch_key`]):
-    /// his own act on them goes (card T10), as does any agent's widening with its guard off (F30).
+    /// his own act on them goes, with a receipt (card T10). For non-Owners, switching off
+    /// [`GuardedEffect::WorldWideningByAgent`] lifts only that guard floor and lets the act's
+    /// composed mode decide (F30).
     GuardOff(Vec<GuardedEffect>),
     /// A Grant of the Owner's names these guards for the actor: another actor's act on them goes with
     /// no ask (card T10).
@@ -300,21 +302,31 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
         return Decision::Go(GoBasis::GuardGranted(guarded.into_iter().collect()));
     }
 
-    let mut mode = input.mode.mode;
-    // Composition applied the floor before the Gate read the switch. Do not lift
-    // a separate ask from an explicit mode, a narrowing row or an unreadable row.
-    let widening_only = widening_off && guarded.is_empty();
-    if widening_only
-        && input.mode.floor
-        && input.mode.narrowed_by.is_empty()
-        && !matches!(input.mode.start, Start::VaultRow(_))
-        && !input.mode.unreadable
-    {
-        mode = Mode::NeverAsk;
+    // F30: when the widening switch is off for a non-Owner (including when widening was also
+    // granted while another guarded effect remains ungranted), drop only the widening guard and
+    // use the mode composed without its floor, preserving defaults, vault rows, narrowing rows,
+    // class loosening rows, unreadable rows, and any other active guarded effect.
+    let lift_widening = !actor.is_owner
+        && guards.off.contains(&widening)
+        && act.guarded(actor.kind).contains(&widening);
+    if lift_widening {
+        guarded.remove(&widening);
+    }
+    let (mut mode, bypassed_by) = if lift_widening {
+        if let Some(without) = &input.mode.without_widening {
+            (without.mode, without.bypassed_by.as_slice())
+        } else {
+            (input.mode.mode, input.mode.bypassed_by.as_slice())
+        }
+    } else {
+        (input.mode.mode, input.mode.bypassed_by.as_slice())
+    };
+    if input.mode.unreadable {
+        mode = Mode::AlwaysAsk;
     }
     // The floor, held here as well as in the composition: a mode handed in that did not pass
     // `mode_in_force` cannot loosen a guarded act.
-    if !guarded.is_empty() && !actor.is_owner && input.mode.bypassed_by.is_empty() {
+    if !guarded.is_empty() && !actor.is_owner && bypassed_by.is_empty() {
         mode = Mode::AlwaysAsk;
     }
     let model_use = input.class.map_or(ModelUse::UnsureTest, |c| c.model);
@@ -324,7 +336,7 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
             proof: ProofWanted { answer: Some(proofs_of(input.class, !guarded.is_empty())), quorum: None, window_ms: window },
             silence,
             mode,
-            bypassed_by: input.mode.bypassed_by.clone(),
+            bypassed_by: bypassed_by.to_vec(),
         })
     };
     // A delay window is part of the proof: no mode lets the act go before it ends. Under an Owner's
@@ -332,18 +344,17 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
     // TRIAL[checkin-11]: the page does not say whether a loosened erase or vault delete still asks the ladder inside the window; built: NeverAsk waits out the window only, any other mode asks and waits.
     if let Some(ms) = window {
         if mode == Mode::NeverAsk {
-            return window_only(ms, mode, input.mode.bypassed_by.clone());
+            return window_only(ms, mode, bypassed_by.to_vec());
         }
         return plan(Mode::AlwaysAsk, Silence::Hold);
     }
     match mode {
-        Mode::NeverAsk if widening_only => Decision::Go(GoBasis::GuardOff(vec![widening])),
         // The reason is named: a loosening row of the Owner's the act went under, else the rows at the vault that
         // took the default's place, else the default itself.
         Mode::NeverAsk => Decision::Go(match &input.mode.start {
-            Start::StandingGrant if input.mode.bypassed_by.is_empty() => GoBasis::StandingGrant,
-            Start::VaultRow(rows) if input.mode.bypassed_by.is_empty() => GoBasis::NeverAskByRow(rows.clone()),
-            _ => GoBasis::NeverAsk { bypassed_by: input.mode.bypassed_by.clone() },
+            Start::StandingGrant if bypassed_by.is_empty() => GoBasis::StandingGrant,
+            Start::VaultRow(rows) if bypassed_by.is_empty() => GoBasis::NeverAskByRow(rows.clone()),
+            _ => GoBasis::NeverAsk { bypassed_by: bypassed_by.to_vec() },
         }),
         Mode::AskWhenUnsure | Mode::AlwaysAsk => {
             if let Some(row) = input.standing {
@@ -354,7 +365,7 @@ pub fn decide_with_guards(input: &DecideIn<'_>, guards: &Guards) -> Decision {
             }
             let model_counts = match model_use {
                 ModelUse::UnsureTest => true,
-                ModelUse::OnlyAfterOwnerRow => !input.mode.bypassed_by.is_empty(),
+                ModelUse::OnlyAfterOwnerRow => !bypassed_by.is_empty(),
                 // "sampled audit after the fact" is for reversible work, NeverAsk by default; a row
                 // that makes it AskWhenUnsure gets no go from the model.
                 ModelUse::SampledAuditAfter | ModelUse::Never => false,
@@ -494,6 +505,7 @@ mod proposal_tests {
             bypassed_by: Vec::new(),
             floor: false,
             unreadable: false,
+            without_widening: None,
         };
 
         // Reads remain reads.

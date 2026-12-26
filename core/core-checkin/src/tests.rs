@@ -102,7 +102,15 @@ fn live() -> AnswererNow {
     AnswererNow { may_answer: true, live_holders: BTreeSet::new() }
 }
 fn mode_in(mode: Mode) -> ModeInForce {
-    ModeInForce { mode, start: Start::RoleDefault, narrowed_by: Vec::new(), bypassed_by: Vec::new(), floor: false, unreadable: false }
+    ModeInForce {
+        mode,
+        start: Start::RoleDefault,
+        narrowed_by: Vec::new(),
+        bypassed_by: Vec::new(),
+        floor: false,
+        unreadable: false,
+        without_widening: None,
+    }
 }
 fn decide_for(act: &Act, actor: &Actor, power: &Verdict, mode: &ModeInForce, model: Option<port::Sureness>, owners: usize) -> Decision {
     // The design's rule (card T10): every guard on, none granted.
@@ -502,43 +510,496 @@ fn owner_can_switch_world_widening_guard_off_and_back_on() {
     let mut both = a.clone();
     both.reaches.insert(effects::OWNERSHIP_TRANSFER);
     let defaults = shipped_role_defaults();
-    let rows = ModeRows::default();
+    let empty_rows = ModeRows::default();
+    let about = Subject::Class(classes::WIDEN_OTHERS_GRANT);
+    let author = Author::PolicyHolder(owner.person);
+    let vault_never = ModeRow {
+        id: mode_row_id(&about, &Reach::Vault, &Whom::Role(roles::DEPUTY), &author),
+        about,
+        at: Reach::Vault,
+        whom: Whom::Role(roles::DEPUTY),
+        mode: Mode::NeverAsk,
+        author,
+    };
+    let with_vault_row = ModeRows { rows: vec![vault_never.clone()], unreadable: 0 };
     let chain = chain_of("p1", None);
     for on in [false, true] {
         let write = set_as(
-            &vault.view(), &keys, &key, SettingPlace::Vault, Value::Bool(on),
-            ChangeSigner::Owner, None,
+            &vault.view(),
+            &keys,
+            &key,
+            SettingPlace::Vault,
+            Value::Bool(on),
+            ChangeSigner::Owner,
+            None,
         );
         vault.apply(write.unwrap()).unwrap();
         let value = value_in_force(&vault.view(), &keys, &key, &ReadAt::vault()).unwrap();
         let off = guards_off_in(&BTreeMap::from([(key.clone(), value.value)]));
         let guards = Guards { off, ..Guards::default() };
-        if !on {
-            // An independent ask, unlike the widening floor, still holds.
-            let ask = mode_in(Mode::AlwaysAsk);
-            assert!(matches!(
-                decide_under(&a, &agent, &yes(), &ask, None, 1, &guards),
-                Decision::Ask(p) if p.to == AskTo::Ladder
-            ));
-        }
-        for (who, other_ask) in [(&owner, AskTo::OwnProof(owner.person)), (&agent, AskTo::Ladder)] {
-            let mode = mode_in_force(&rows, &defaults, &a, who, &chain);
-            let decision = decide_under(&a, who, &yes(), &mode, None, 1, &guards);
-            if on {
-                assert!(matches!(decision, Decision::Ask(p) if p.to == AskTo::Affected));
-            } else {
+
+        let owner_mode = mode_in_force(&empty_rows, &defaults, &a, &owner, &chain);
+        let owner_mode_off = mode::mode_in_force_with_guards_off(
+            &empty_rows, &defaults, &a, &owner, &chain, &guards.off,
+        );
+        let agent_mode = mode_in_force(&empty_rows, &defaults, &a, &agent, &chain);
+        let agent_mode_off = mode::mode_in_force_with_guards_off(
+            &empty_rows, &defaults, &a, &agent, &chain, &guards.off,
+        );
+        let agent_vault_mode = mode_in_force(&with_vault_row, &defaults, &a, &agent, &chain);
+        let agent_vault_mode_off = mode::mode_in_force_with_guards_off(
+            &with_vault_row,
+            &defaults,
+            &a,
+            &agent,
+            &chain,
+            &guards.off,
+        );
+
+        if on {
+            for (who, m) in [
+                (&owner, &owner_mode),
+                (&owner, &owner_mode_off),
+                (&agent, &agent_mode),
+                (&agent, &agent_mode_off),
+                (&agent, &agent_vault_mode),
+                (&agent, &agent_vault_mode_off),
+            ] {
+                assert!(matches!(
+                    decide_under(&a, who, &yes(), m, Some(port::Sureness::Sure), 1, &guards),
+                    Decision::Ask(p) if p.to == AskTo::Affected && p.mode == Mode::AlwaysAsk
+                ));
+            }
+        } else {
+            // Owner keeps GuardOff when the switch is off.
+            for m in [&owner_mode, &owner_mode_off] {
                 assert_eq!(
-                    decision,
+                    decide_under(&a, &owner, &yes(), m, None, 1, &guards),
                     Decision::Go(GoBasis::GuardOff(vec![GuardedEffect::WorldWideningByAgent]))
                 );
-                let loose = mode_in(Mode::NeverAsk);
+            }
+            // Deputy without a vault row keeps WIDEN_OTHERS_GRANT role default (AskWhenUnsure,
+            // ModelUse::Never): asks AskTo::Ladder (not AskTo::Affected, not GuardOff).
+            for m in [&agent_mode, &agent_mode_off] {
                 assert!(matches!(
-                    decide_under(&both, who, &yes(), &loose, None, 1, &guards),
-                    Decision::Ask(p) if p.to == other_ask && p.mode == Mode::AlwaysAsk
+                    decide_under(&a, &agent, &yes(), m, Some(port::Sureness::Sure), 1, &guards),
+                    Decision::Ask(p) if p.to == AskTo::Ladder && p.mode == Mode::AskWhenUnsure
                 ));
+            }
+            // Deputy WITH a vault NeverAsk row goes on NeverAskByRow once widening is switched off.
+            for m in [&agent_vault_mode, &agent_vault_mode_off] {
+                assert_eq!(
+                    decide_under(&a, &agent, &yes(), m, None, 1, &guards),
+                    Decision::Go(GoBasis::NeverAskByRow(vec![vault_never.id]))
+                );
+            }
+            // A second active guard still asks (OwnProof for Owner, Ladder AlwaysAsk for Deputy).
+            for (who, other_ask, rows) in [
+                (&owner, AskTo::OwnProof(owner.person), &empty_rows),
+                (&agent, AskTo::Ladder, &with_vault_row),
+            ] {
+                let m = mode_in_force(rows, &defaults, &both, who, &chain);
+                let m_off = mode::mode_in_force_with_guards_off(
+                    rows, &defaults, &both, who, &chain, &guards.off,
+                );
+                for mode in [&m, &m_off] {
+                    assert!(matches!(
+                        decide_under(
+                            &both,
+                            who,
+                            &yes(),
+                            mode,
+                            Some(port::Sureness::Sure),
+                            1,
+                            &guards,
+                        ),
+                        Decision::Ask(p) if p.to == other_ask && p.mode == Mode::AlwaysAsk
+                    ));
+                }
             }
         }
     }
+}
+
+#[test]
+fn widening_off_keeps_member_add_model_check_for_deputy() {
+    let guards = Guards {
+        off: [GuardedEffect::WorldWideningByAgent].into_iter().collect(),
+        granted: BTreeSet::new(),
+    };
+    let deputy = actor("dep", PersonKind::Agent, roles::DEPUTY);
+    let a = act(classes::MEMBER_ADD, &[effects::WORLD_WIDENING], Undo::Undoable);
+    let defaults = shipped_role_defaults();
+    let rows = ModeRows::default();
+    let chain = chain_of("p1", None);
+
+    let plain = mode_in_force(&rows, &defaults, &a, &deputy, &chain);
+    let off_aware = mode::mode_in_force_with_guards_off(
+        &rows, &defaults, &a, &deputy, &chain, &guards.off,
+    );
+    assert_eq!((off_aware.mode, off_aware.floor), (Mode::AskWhenUnsure, false));
+
+    for m in [&plain, &off_aware] {
+        assert_eq!(
+            decide_under(&a, &deputy, &yes(), m, Some(port::Sureness::Sure), 1, &guards),
+            Decision::Go(GoBasis::ModelSure)
+        );
+        for unsure in [None, Some(port::Sureness::Unsure)] {
+            assert!(matches!(
+                decide_under(&a, &deputy, &yes(), m, unsure, 1, &guards),
+                Decision::Ask(p)
+                    if p.to == AskTo::Ladder
+                        && p.mode == Mode::AskWhenUnsure
+                        && p.silence == Silence::GoAheadWithUndo
+            ));
+        }
+    }
+    // With the guard on, even a sure model asks the affected people.
+    assert!(matches!(
+        decide_under(
+            &a,
+            &deputy,
+            &yes(),
+            &plain,
+            Some(port::Sureness::Sure),
+            1,
+            &Guards::default(),
+        ),
+        Decision::Ask(p) if p.to == AskTo::Affected && p.mode == Mode::AlwaysAsk
+    ));
+}
+
+#[test]
+fn widening_off_keeps_always_ask_for_outbound_send_member_remove_and_no_role() {
+    let guards = Guards {
+        off: [GuardedEffect::WorldWideningByAgent].into_iter().collect(),
+        granted: BTreeSet::new(),
+    };
+    let defaults = shipped_role_defaults();
+    let rows = ModeRows::default();
+    let chain = chain_of("p1", None);
+
+    let outbound = act(classes::OUTBOUND_SEND, &[effects::WORLD_WIDENING], Undo::OneWayOnceSent);
+    for (name, role) in [
+        ("admin-ag", roles::ADMIN),
+        ("member-ag", roles::MEMBER),
+        ("delegate-ag", roles::DELEGATE),
+    ] {
+        let who = actor(name, PersonKind::Agent, role);
+        let plain = mode_in_force(&rows, &defaults, &outbound, &who, &chain);
+        let off_aware = mode::mode_in_force_with_guards_off(
+            &rows, &defaults, &outbound, &who, &chain, &guards.off,
+        );
+        assert_eq!(
+            (off_aware.mode, off_aware.start.clone()),
+            (Mode::AlwaysAsk, Start::RoleDefault)
+        );
+        for m in [&plain, &off_aware] {
+            assert!(matches!(
+                decide_under(&outbound, &who, &yes(), m, Some(port::Sureness::Sure), 1, &guards),
+                Decision::Ask(p)
+                    if p.to == AskTo::Ladder
+                        && p.mode == Mode::AlwaysAsk
+                        && p.silence == Silence::Hold
+            ));
+        }
+    }
+
+    let remove = act(classes::MEMBER_REMOVE, &[effects::WORLD_WIDENING], Undo::Undoable);
+    let deputy = actor("dep", PersonKind::Agent, roles::DEPUTY);
+    let plain_rm = mode_in_force(&rows, &defaults, &remove, &deputy, &chain);
+    let off_rm = mode::mode_in_force_with_guards_off(
+        &rows, &defaults, &remove, &deputy, &chain, &guards.off,
+    );
+    assert_eq!((off_rm.mode, off_rm.start.clone()), (Mode::AlwaysAsk, Start::RoleDefault));
+    for m in [&plain_rm, &off_rm] {
+        assert!(matches!(
+            decide_under(&remove, &deputy, &yes(), m, Some(port::Sureness::Sure), 1, &guards),
+            Decision::Ask(p)
+                if p.to == AskTo::Ladder
+                    && p.mode == Mode::AlwaysAsk
+                    && p.silence == Silence::Hold
+        ));
+    }
+
+    let billing = act(classes::BILLING, &[effects::WORLD_WIDENING], Undo::OneWay);
+    let no_role = Actor {
+        person: person("no-role"),
+        kind: PersonKind::Agent,
+        role: None,
+        is_owner: false,
+    };
+    let plain_bill = mode_in_force(&rows, &defaults, &billing, &no_role, &chain);
+    let off_bill = mode::mode_in_force_with_guards_off(
+        &rows, &defaults, &billing, &no_role, &chain, &guards.off,
+    );
+    assert_eq!((off_bill.mode, off_bill.start.clone()), (Mode::AlwaysAsk, Start::NoDefault));
+    for m in [&plain_bill, &off_bill] {
+        assert!(matches!(
+            decide_under(&billing, &no_role, &yes(), m, Some(port::Sureness::Sure), 1, &guards),
+            Decision::Ask(p)
+                if p.to == AskTo::Ladder
+                    && p.mode == Mode::AlwaysAsk
+                    && p.silence == Silence::Hold
+        ));
+    }
+
+    // Unreadable mode rows still fail closed even when the role default would be NeverAsk.
+    let admin = actor("admin-ag", PersonKind::Agent, roles::ADMIN);
+    let add = act(classes::MEMBER_ADD, &[effects::WORLD_WIDENING], Undo::Undoable);
+    let unreadable = ModeRows { rows: Vec::new(), unreadable: 1 };
+    let plain_unr = mode_in_force(&unreadable, &defaults, &add, &admin, &chain);
+    let off_unr = mode::mode_in_force_with_guards_off(
+        &unreadable, &defaults, &add, &admin, &chain, &guards.off,
+    );
+    for m in [&plain_unr, &off_unr] {
+        assert!(matches!(
+            decide_under(&add, &admin, &yes(), m, Some(port::Sureness::Sure), 1, &guards),
+            Decision::Ask(p) if p.to == AskTo::Ladder && p.mode == Mode::AlwaysAsk
+        ));
+    }
+}
+
+#[test]
+fn widening_off_honors_vault_never_ask_row_for_widen_others_grant() {
+    let guards = Guards {
+        off: [GuardedEffect::WorldWideningByAgent].into_iter().collect(),
+        granted: BTreeSet::new(),
+    };
+    let owner1 = person("owner1");
+    let deputy = actor("dep", PersonKind::Agent, roles::DEPUTY);
+    let a = act(classes::WIDEN_OTHERS_GRANT, &[effects::WORLD_WIDENING], Undo::OneWay);
+    let defaults = shipped_role_defaults();
+    let chain = chain_of("p1", None);
+
+    let about = Subject::Class(classes::WIDEN_OTHERS_GRANT);
+    let vault_row = ModeRow {
+        id: mode_row_id(
+            &about,
+            &Reach::Vault,
+            &Whom::Role(roles::DEPUTY),
+            &Author::PolicyHolder(owner1),
+        ),
+        about: about.clone(),
+        at: Reach::Vault,
+        whom: Whom::Role(roles::DEPUTY),
+        mode: Mode::NeverAsk,
+        author: Author::PolicyHolder(owner1),
+    };
+    let rows = ModeRows { rows: vec![vault_row.clone()], unreadable: 0 };
+    let plain = mode_in_force(&rows, &defaults, &a, &deputy, &chain);
+    let off_aware = mode::mode_in_force_with_guards_off(
+        &rows, &defaults, &a, &deputy, &chain, &guards.off,
+    );
+    assert_eq!(
+        (off_aware.mode, off_aware.floor, off_aware.start.clone()),
+        (Mode::NeverAsk, false, Start::VaultRow(vec![vault_row.id]))
+    );
+    for m in [&plain, &off_aware] {
+        assert_eq!(
+            decide_under(&a, &deputy, &yes(), m, None, 1, &guards),
+            Decision::Go(GoBasis::NeverAskByRow(vec![vault_row.id]))
+        );
+    }
+
+    // A narrowing row at the project still holds over the vault NeverAsk row.
+    let narrow_at = Reach::At(project_place("p1"));
+    let narrow_row = ModeRow {
+        id: mode_row_id(
+            &about,
+            &narrow_at,
+            &Whom::Role(roles::DEPUTY),
+            &Author::PolicyHolder(owner1),
+        ),
+        about: about.clone(),
+        at: narrow_at.clone(),
+        whom: Whom::Role(roles::DEPUTY),
+        mode: Mode::AlwaysAsk,
+        author: Author::PolicyHolder(owner1),
+    };
+    let narrowed = ModeRows { rows: vec![vault_row.clone(), narrow_row], unreadable: 0 };
+    let plain_n = mode_in_force(&narrowed, &defaults, &a, &deputy, &chain);
+    let off_n = mode::mode_in_force_with_guards_off(
+        &narrowed, &defaults, &a, &deputy, &chain, &guards.off,
+    );
+    for m in [&plain_n, &off_n] {
+        assert!(matches!(
+            decide_under(&a, &deputy, &yes(), m, Some(port::Sureness::Sure), 1, &guards),
+            Decision::Ask(p)
+                if p.to == AskTo::Ladder
+                    && p.mode == Mode::AlwaysAsk
+                    && p.silence == Silence::Hold
+        ));
+    }
+
+    // An Owner class loosening row (AskWhenUnsure with a sure model) is preserved when widening is off.
+    let member = actor("member-ag", PersonKind::Agent, roles::MEMBER);
+    let send = act(classes::OUTBOUND_SEND, &[effects::WORLD_WIDENING], Undo::OneWayOnceSent);
+    let send_about = Subject::Class(classes::OUTBOUND_SEND);
+    let class_loosen = ModeRow {
+        id: mode_row_id(
+            &send_about,
+            &narrow_at,
+            &Whom::Role(roles::MEMBER),
+            &Author::OwnerLoosening(owner1),
+        ),
+        about: send_about,
+        at: narrow_at,
+        whom: Whom::Role(roles::MEMBER),
+        mode: Mode::AskWhenUnsure,
+        author: Author::OwnerLoosening(owner1),
+    };
+    let loosened = ModeRows { rows: vec![class_loosen.clone()], unreadable: 0 };
+    let plain_l = mode_in_force(&loosened, &defaults, &send, &member, &chain);
+    let off_l = mode::mode_in_force_with_guards_off(
+        &loosened, &defaults, &send, &member, &chain, &guards.off,
+    );
+    assert_eq!(
+        (off_l.mode, off_l.bypassed_by.clone()),
+        (Mode::AskWhenUnsure, vec![class_loosen.id])
+    );
+    for m in [&plain_l, &off_l] {
+        assert_eq!(
+            decide_under(&send, &member, &yes(), m, Some(port::Sureness::Sure), 1, &guards),
+            Decision::Go(GoBasis::ModelSure)
+        );
+        assert!(matches!(
+            decide_under(&send, &member, &yes(), m, None, 1, &guards),
+            Decision::Ask(p)
+                if p.to == AskTo::Ladder
+                    && p.mode == Mode::AskWhenUnsure
+                    && p.bypassed_by == vec![class_loosen.id]
+        ));
+    }
+}
+
+#[test]
+fn widening_off_keeps_other_guard_and_veto_window() {
+    let widening_off = Guards {
+        off: [GuardedEffect::WorldWideningByAgent].into_iter().collect(),
+        granted: BTreeSet::new(),
+    };
+    let owner1 = person("owner1");
+    let owner = actor("ai-owner", PersonKind::Agent, roles::OWNER);
+    let deputy = actor("dep", PersonKind::Agent, roles::DEPUTY);
+    let defaults = shipped_role_defaults();
+    let chain = chain_of("p1", None);
+
+    // Another active guard (Erase) still holds even with a vault NeverAsk row and widening off.
+    let about = Subject::Class(classes::ERASE);
+    let vault_never = ModeRow {
+        id: mode_row_id(
+            &about,
+            &Reach::Vault,
+            &Whom::Role(roles::DEPUTY),
+            &Author::PolicyHolder(owner1),
+        ),
+        about,
+        at: Reach::Vault,
+        whom: Whom::Role(roles::DEPUTY),
+        mode: Mode::NeverAsk,
+        author: Author::PolicyHolder(owner1),
+    };
+    let erase_and_widen =
+        act(classes::ERASE, &[effects::WORLD_WIDENING, effects::ERASE], Undo::OneWay);
+    let vault_rows = ModeRows { rows: vec![vault_never], unreadable: 0 };
+    let plain = mode_in_force(&vault_rows, &defaults, &erase_and_widen, &deputy, &chain);
+    let off_aware = mode::mode_in_force_with_guards_off(
+        &vault_rows,
+        &defaults,
+        &erase_and_widen,
+        &deputy,
+        &chain,
+        &widening_off.off,
+    );
+    assert_eq!((off_aware.mode, off_aware.floor), (Mode::AlwaysAsk, true));
+    for m in [&plain, &off_aware] {
+        assert!(matches!(
+            decide_under(
+                &erase_and_widen,
+                &deputy,
+                &yes(),
+                m,
+                Some(port::Sureness::Sure),
+                2,
+                &widening_off,
+            ),
+            Decision::Ask(p)
+                if p.to == AskTo::Ladder
+                    && p.mode == Mode::AlwaysAsk
+                    && p.proof.window_ms == Some(7 * DAY_MS as u64)
+        ));
+    }
+
+    // With an Owner loosening row covering Erase (and widening off), one Owner lets it go under
+    // that row, while two Owners still hold the veto window.
+    let erase_about = Subject::Effect(effects::ERASE);
+    let erase_at = Reach::At(project_place("p1"));
+    let erase_row = ModeRow {
+        id: mode_row_id(
+            &erase_about,
+            &erase_at,
+            &Whom::Role(roles::DEPUTY),
+            &Author::OwnerLoosening(owner1),
+        ),
+        about: erase_about,
+        at: erase_at,
+        whom: Whom::Role(roles::DEPUTY),
+        mode: Mode::NeverAsk,
+        author: Author::OwnerLoosening(owner1),
+    };
+    let loosened = ModeRows { rows: vec![erase_row.clone()], unreadable: 0 };
+    let plain_l = mode_in_force(&loosened, &defaults, &erase_and_widen, &deputy, &chain);
+    let off_l = mode::mode_in_force_with_guards_off(
+        &loosened,
+        &defaults,
+        &erase_and_widen,
+        &deputy,
+        &chain,
+        &widening_off.off,
+    );
+    for m in [&plain_l, &off_l] {
+        assert_eq!(
+            decide_under(&erase_and_widen, &deputy, &yes(), m, None, 1, &widening_off),
+            Decision::Go(GoBasis::NeverAsk { bypassed_by: vec![erase_row.id] })
+        );
+        assert!(matches!(
+            decide_under(&erase_and_widen, &deputy, &yes(), m, None, 2, &widening_off),
+            Decision::Ask(p)
+                if p.to == AskTo::OtherOwners
+                    && p.proof.answer.is_none()
+                    && p.proof.window_ms == Some(7 * DAY_MS as u64)
+                    && p.bypassed_by == vec![erase_row.id]
+        ));
+    }
+
+    // Owner acts keep existing GuardOff / OwnProof / two-Owner veto-window behavior unchanged.
+    let both_off = Guards {
+        off: [GuardedEffect::WorldWideningByAgent, GuardedEffect::Erase].into_iter().collect(),
+        granted: BTreeSet::new(),
+    };
+    let owner_mode =
+        mode_in_force(&ModeRows::default(), &defaults, &erase_and_widen, &owner, &chain);
+    assert!(matches!(
+        decide_under(&erase_and_widen, &owner, &yes(), &owner_mode, None, 2, &widening_off),
+        Decision::Ask(p)
+            if p.to == AskTo::OwnProof(owner.person)
+                && p.proof.window_ms == Some(7 * DAY_MS as u64)
+    ));
+    assert!(matches!(
+        decide_under(&erase_and_widen, &owner, &yes(), &owner_mode, None, 2, &both_off),
+        Decision::Ask(p)
+            if p.to == AskTo::OtherOwners
+                && p.proof.answer.is_none()
+                && p.proof.window_ms == Some(7 * DAY_MS as u64)
+    ));
+    assert_eq!(
+        decide_under(&erase_and_widen, &owner, &yes(), &owner_mode, None, 1, &both_off),
+        Decision::Go(GoBasis::GuardOff(vec![
+            GuardedEffect::Erase,
+            GuardedEffect::WorldWideningByAgent,
+        ]))
+    );
 }
 
 #[test]
