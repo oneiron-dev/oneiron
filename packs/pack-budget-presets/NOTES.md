@@ -22,13 +22,19 @@ rules each sentence rests on are proved on the bench over the real store (`src/t
 | 7 | money leaving: an act is refused only by the cap; no verb declares money or changes a count | NOT PASSED | G54 | `no_verb_declares_money_and_no_key_is_risky_or_refuses_work` (the second half only) |
 | 8 | after a line is closed and its rows erased, no row of `budget.told` names it | NOT PASSED | G54, BUDGET-N5 | none |
 
-The doors that stand today, in `tests/budget/main.rs`: `installed_with_no_step_by_hand_and_the_owner_tells_nothing_by_hand`
-(the install takes the Grant that names `budget.tell` alone; the Owner's call of the entry is refused by the Gate,
-`gate.no_such_verb`, before and after a reopen) and
-`a_member_and_a_holder_of_the_power_in_another_place_mark_no_level_as_told` (a member, and a person who holds the very
-power `budget.tell` in another place, at home and elsewhere: the same word, and no row of `budget.told` is stored). The
-doors "close, reopen and tick" and "an erase leaves nothing" need a mark in a real vault: they wait for G54 with the
-sentences.
+The text and the table above are of 2 Dec 2026, before the host moment fired (19 Dec). What the tests cover today:
+- `src/tests.rs`: the declaration (only the core calls `budget.tell`, and it is the one power the pack asks), the words,
+  the ladder as properties, and the body on the bench over the real store.
+- `tests/budget_hit_from_line.rs`: the installed pack in a real vault. What a line spends writes the marks at 50, 80 and
+  95 and gives `plan` and `land` once each, over a close, a reopen and ticks; a refused act writes no mark; under a
+  raised cap `plan` is told anew.
+- `tests/quoted_amount.rs` and `tests/seat_provider_limits_keep_the_owners_word.rs`: the policy of the signed limits.
+- `tests/seat_signed_limits_enter_the_vault.rs`: the signed limits through the Gate and on a bench.
+
+The pack's two door tests of `budget.tell` called by hand were retired as redundant on 23 Dec 2026, and the empty test
+target they left is gone. That only the core calls the entry is held in `src/tests.rs`; the refusal is the Gate's own
+(`gate.no_such_verb`), seen at the home host's door in `hosts/home/tests/seat_gpu_at_the_door.rs`. The door "an erase
+leaves nothing" has no test in this pack (sentence 8, BUDGET-N5).
 
 ## Old lines
 
