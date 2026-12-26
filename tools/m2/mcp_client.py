@@ -4,10 +4,10 @@
 JSON-RPC message a line, as a harness does. It holds nothing but what it is given: the command, the place, the ids to
 look for. One JSON object on standard output: {"ok": true, ...what it read} or {"ok": false, "why": the first answer
 that was not the expected one}. Exit 0 or 1.
-  side a: initialize; tools/list; notes.create, read back by notes.brief.view; the Owner's note read; notes.find finds
+  side a: initialize; tools/list; help; notes.create, read back by notes.brief.view; the Owner's note read; notes.find finds
           the note; talk.turn.post in the room, read back by talk.read.room; grant.give_role of admin to itself, which
           the Gate refuses. Every done call's receipt names the person (--person) as its actor.
-  side b: initialize; tools/list; the note written on A read by notes.brief.view (waited for, the path carries it).
+  side b: initialize; tools/list; help; the note written on A read by notes.brief.view (waited for, the path carries it).
 """
 import argparse
 import json
@@ -16,9 +16,17 @@ import subprocess
 import sys
 import time
 
-# The list holds the verbs the person's Grant can call (row hole-seat-tools): grant_give_role, outside a member's Grant,
-# is not in it, and is still called by its name below for the Gate to refuse.
+# Each M2 client names the tools it needs. With --tools these are listed directly; otherwise help lists the verbs.
 NEEDED = ["notes_create", "notes_brief_view", "notes_find", "talk_turn_post", "talk_read_room"]
+
+
+def verb_name(tool):
+    """Undo the scoped spelling for M2's verbs. Core names like memory.read_document_at keep their own underscores."""
+    if "." in tool:
+        return tool
+    if tool.startswith(("grant_", "memory_", "pack_")):
+        return tool.replace("_", ".", 1)
+    return tool.replace("_", ".")
 
 
 class Red(Exception):
@@ -35,10 +43,14 @@ def whole(s, r, what):
     parsed; a reply in parts is followed by reply_more and its parts joined before the parse. `s` is the Session."""
     if r.get("structuredContent") is not None:
         return r["structuredContent"]
+    return json.loads(whole_text(s, r, what))
+
+
+def whole_text(s, r, what):
+    """Join the parts before reading either a verb's JSON or help's plain text."""
     text = r["content"][0]["text"]
-    m = PART.match(text)
-    if not m:
-        return json.loads(text)
+    if not PART.match(text):
+        return text
     bodies = []
     while True:
         line, nl, body = text.partition("\n")
@@ -47,7 +59,7 @@ def whole(s, r, what):
             raise Red(f"{what}: part {len(bodies) + 1} of the reply does not start with the line naming the bytes left: {line[:200]!r}")
         bodies.append(body)
         if m.group(2) == "none":
-            return json.loads("".join(bodies))
+            return "".join(bodies)
         if len(bodies) > 10000:
             raise Red(f"{what}: more than 10,000 parts: the cursor does not read on")
         a = s.send("tools/call", {"name": "reply_more", "arguments": {"cursor": m.group(2)}})
@@ -74,6 +86,7 @@ class Session:
         self.p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         self.next_id = 0
         self.secs = secs
+        self.tools = set()
 
     def send(self, method, params=None, notify=False):
         msg = {"jsonrpc": "2.0", "method": method}
@@ -97,12 +110,19 @@ class Session:
     def call(self, tool, args, place, view=None):
         """One tools/call. `view` ("whole" or "model") names the view of this one reply in the call itself, beside its
         args, so it reaches the server over any transport (ssh hands no variable on); None leaves the session's own."""
-        arguments = {"args": args}
+        name = tool
+        if "call" not in self.tools:
+            arguments = {"args": args}
+        elif tool in self.tools:
+            arguments = dict(args or {})
+        else:
+            name = "call"
+            arguments = {"verb": verb_name(tool), "args": args}
         if place is not None:
             arguments["place"] = place
         if view is not None:
             arguments["view"] = view
-        a = self.send("tools/call", {"name": tool, "arguments": arguments})
+        a = self.send("tools/call", {"name": name, "arguments": arguments})
         if "error" in a:
             raise Red(f"tools/call {tool} was answered with a protocol error: {json.dumps(a['error'])[:300]}")
         return a["result"]
@@ -127,7 +147,7 @@ class Session:
             self.p.kill()
 
 
-def opened(s, side):
+def opened(s, side, *, member=False):
     a = s.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "m2-step2", "version": "1"}})
     r = a.get("result") or {}
     if r.get("protocolVersion") != "2025-06-18" or "tools" not in (r.get("capabilities") or {}):
@@ -136,11 +156,27 @@ def opened(s, side):
     a = s.send("tools/list")
     if "error" in a:
         raise Red(f"tools/list on {side} was refused: {a['error'].get('message', '')[:300]}")
-    names = [t["name"] for t in a["result"]["tools"]]
-    missing = [n for n in NEEDED if n not in names]
-    if missing:
-        raise Red(f"tools/list on {side} names {len(names)} tools and not {', '.join(missing)}")
-    return {"server": r.get("serverInfo"), "tools": len(names)}
+    tools = a["result"]["tools"]
+    s.tools = {t["name"] for t in tools}
+    if "call" in s.tools:
+        if s.tools - {"start_map"} != {"call", "help", "reply_more"} or len(s.tools) != len(tools):
+            raise Red(f"tools/list on {side} expected call, help, reply_more and optional start_map, got {sorted(s.tools)}")
+        reply = s.call("help", {}, None)
+        if reply.get("isError"):
+            raise Red(f"help on {side} was refused: {reply['content'][0]['text'][:300]}")
+        # In call mode help prints one granted verb per line. Server tools such as reply_more stay in tools/list.
+        granted = set(whole_text(s, reply, f"help on {side}").splitlines())
+        needed = {verb_name(n) for n in NEEDED if n not in s.tools}
+        missing = sorted(needed - granted)
+        if missing:
+            raise Red(f"help on {side} does not list {', '.join(missing)}")
+        if member and "grant.give_role" in granted:
+            raise Red(f"help on {side} lists grant.give_role for a member")
+    else:
+        missing = [n for n in NEEDED if n not in s.tools]
+        if missing:
+            raise Red(f"tools/list on {side} names {len(tools)} tools and not {', '.join(missing)}")
+    return {"server": r.get("serverInfo"), "tools": len(tools)}
 
 
 def waited(secs, what, fn):
@@ -157,7 +193,7 @@ def waited(secs, what, fn):
 
 
 def side_a(s, o):
-    seen = opened(s, "A")
+    seen = opened(s, "A", member=True)
     place = json.loads(o.place)
     note_args = json.loads(o.note_args)
     made = s.done("notes_create", note_args, place, o.person)
@@ -190,7 +226,7 @@ def side_a(s, o):
 
 
 def side_b(s, o):
-    seen = opened(s, "B")
+    seen = opened(s, "B", member=True)
     place = json.loads(o.place)
 
     def read():

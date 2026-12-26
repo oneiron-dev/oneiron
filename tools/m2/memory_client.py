@@ -128,7 +128,7 @@ def main():
     command = o.command[1:] if o.command[:1] == ["--"] else o.command
     s = Session(whole_view(command), o.secs)
     try:
-        got = mcp_client.opened(s, o.do)
+        got = mcp_client.opened(s, o.do, member=True)
         lead = Lead(s, o)
         if o.do == "result":
             got["note"] = lead.create("result", "Result: the second read", o.second_text)

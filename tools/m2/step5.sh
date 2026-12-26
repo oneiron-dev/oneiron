@@ -7,10 +7,11 @@
 # The Owner makes the vault on A and joins B (tools/m1/lib.sh), registers the three kinds (notes.kind.register: plan,
 # decision, result), draws the company's own place and makes a lead as step 1 makes a builder, an agent whose role member
 # reaches that place and no further. Then an MCP client (tools/m2/memory_client.py) that holds only the lead's key folder,
-# the door's path and the company's place starts `<program> --as <folder> mcp --place <place>` on A and, as the lead:
-# writes the plan, one decision (about the plan) and one result (what was measured, the numbers, where the artefact is: a
-# path and a commit, the file stays where it is); revises the plan in place (memory.edit_document: the note's text is one
-# document of the core, which keeps every version); lists the company's notes by kind and of all kinds, the newest first;
+# the door's path and the company's place starts `<program> --as <folder> mcp --place <place>` on A. The client checks
+# the lead's verbs in help and uses call for each one. As the lead it writes the plan, one decision (about the plan) and
+# one result (what was measured, the numbers, where the artefact is: a path and a commit, the file stays where it is);
+# revises the plan in place (memory.edit_document: the note's text is one document of the core, which keeps every version);
+# lists the company's notes by kind and of all kinds, the newest first;
 # reads the plan back: the revised text, and its first version at the pin the decision keeps (memory.read_document_at).
 # On B, holding no id, it reads the same lists and the same plan with its first version, and writes a second result, which
 # A then lists. Both hosts are stopped and started, and all of it is read back on A and on B. One line: "step 5 green:

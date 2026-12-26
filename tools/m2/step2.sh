@@ -7,10 +7,10 @@
 # lead as step 1 makes a builder (an agent with the role member, named for both machines, with a key of its own enrolled
 # and copied to B); he makes a room and adds the lead to it. Then an MCP client (tools/m2/mcp_client.py) that holds only
 # the lead's key folder and the door's path starts `<program> --as <folder> mcp` (`env -i`, ONEIRON_DOOR) on A and speaks
-# MCP to it: initialize; tools/list (the door's verbs); notes.create, read back; the Owner's note read; notes.find finds
-# the note; a turn posted in the room and the room read back; grant.give_role of admin to itself, outside its grant,
-# which comes back as the tool's error in the Gate's words. Every done call's receipt names the lead. Then the same on B,
-# through ssh: initialize, tools/list, and the note written through MCP on A read through MCP on B. One line: "step 2
+# MCP to it: initialize; tools/list (call, help, reply_more); help lists the lead's verbs. Through call: notes.create,
+# read back; the Owner's note read; notes.find finds the note; a turn posted in the room and the room read back;
+# grant.give_role of admin to itself, absent from help, comes back refused in the Gate's words. Every done call's receipt
+# names the lead. On B via ssh: initialize, tools/list, help, and the note from A read through call. One line: "step 2
 # green: ..." or "step 2 red: <the first answer not expected>"; lines "passed: ..." come before it. --keep leaves both
 # hosts' folders. Exit 0 green, 1 red, 2 usage.
 set -uo pipefail
