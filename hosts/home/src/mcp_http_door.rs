@@ -47,6 +47,37 @@ impl RunningAcceptor {
     }
 }
 
+enum ListenState {
+    /// Not yet settled (never reconciled, or last bind/setup failed transiently).
+    Unsettled,
+    /// Settled without a listener (disabled/empty, syntactically invalid, or stopped).
+    SettledInactive { configured: String },
+    /// Bound and accepting on a validated loopback socket.
+    Bound {
+        configured: String,
+        bound: String,
+        acceptor: RunningAcceptor,
+    },
+}
+
+impl ListenState {
+    fn configured(&self) -> Option<&str> {
+        match self {
+            Self::Unsettled => None,
+            Self::SettledInactive { configured } | Self::Bound { configured, .. } => {
+                Some(configured.as_str())
+            }
+        }
+    }
+
+    fn bound(&self) -> Option<&str> {
+        match self {
+            Self::Bound { bound, .. } => Some(bound.as_str()),
+            Self::Unsettled | Self::SettledInactive { .. } => None,
+        }
+    }
+}
+
 struct Manager {
     owner_door: PathBuf,
     seat_door: PathBuf,
@@ -55,9 +86,7 @@ struct Manager {
     addr_file: PathBuf,
     forms: Arc<Forms>,
     replies_pool: RepliesPool,
-    configured: Option<String>,
-    bound: Option<String>,
-    acceptor: Option<RunningAcceptor>,
+    state: ListenState,
     conn_stop: Arc<AtomicBool>,
     workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
 }
@@ -83,19 +112,20 @@ pub fn start(
         addr_file,
         forms,
         replies_pool: Arc::new(Mutex::new(BTreeMap::new())),
-        configured: None,
-        bound: None,
-        acceptor: None,
+        state: ListenState::Unsettled,
         conn_stop: Arc::new(AtomicBool::new(false)),
         workers: Arc::new(Mutex::new(Vec::new())),
     })
 }
 
 impl Manager {
-    fn stop_acceptor(&mut self) {
-        if let Some(acceptor) = self.acceptor.take() {
+    fn reset_state(&mut self) {
+        if let ListenState::Bound { acceptor, .. } =
+            std::mem::replace(&mut self.state, ListenState::Unsettled)
+        {
             acceptor.stop();
         }
+        self.remove_addr_file();
     }
 
     fn write_addr_file(&self, bound: &str) {
@@ -165,30 +195,35 @@ impl Manager {
 
 impl McpHttpController for Manager {
     fn initialized(&self) -> bool {
-        self.configured.is_some()
+        self.state.configured().is_some()
     }
 
     fn bound(&self) -> Option<&str> {
-        self.bound.as_deref()
+        self.state.bound()
     }
 
     fn reconcile(&mut self, configured: &str) {
-        if self.configured.as_deref() == Some(configured) {
+        if self.state.configured() == Some(configured) {
             return;
         }
-        self.stop_acceptor();
-        self.bound = None;
-        self.remove_addr_file();
-        self.configured = Some(configured.to_owned());
+        self.reset_state();
 
         let parsed = match LoopbackListen::parse(configured) {
             Ok(Some(addr)) => addr.addr(),
-            Ok(None) => return,
+            Ok(None) => {
+                self.state = ListenState::SettledInactive {
+                    configured: configured.to_owned(),
+                };
+                return;
+            }
             Err(refusal) => {
                 eprintln!(
                     "host.mcp_http: refused MCP HTTP address {configured:?}: {}",
                     refusal.why
                 );
+                self.state = ListenState::SettledInactive {
+                    configured: configured.to_owned(),
+                };
                 return;
             }
         };
@@ -223,15 +258,27 @@ impl McpHttpController for Manager {
             return;
         }
         let acceptor = self.spawn_acceptor(listener, actual);
-        self.acceptor = Some(acceptor);
         let bound = actual.to_string();
         self.write_addr_file(&bound);
-        self.bound = Some(bound);
+        self.state = ListenState::Bound {
+            configured: configured.to_owned(),
+            bound,
+            acceptor,
+        };
     }
 
     fn stop_accepting(&mut self) {
-        self.stop_acceptor();
-        self.bound = None;
+        self.state = match std::mem::replace(&mut self.state, ListenState::Unsettled) {
+            ListenState::Bound {
+                configured,
+                acceptor,
+                ..
+            } => {
+                acceptor.stop();
+                ListenState::SettledInactive { configured }
+            }
+            other => other,
+        };
         self.remove_addr_file();
     }
 
@@ -356,4 +403,75 @@ fn now_unix_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reconcile_retries_same_address_after_transient_bind_failure() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owner_door = dir.path().join("owner.door");
+        let mut manager = start(&owner_door, None, Arc::new(Forms::default()));
+
+        // Fresh manager is unset and not yet initialized.
+        assert!(!manager.initialized());
+        assert!(manager.bound().is_none());
+
+        // Hold an ephemeral loopback port to cause a transient bind failure on startup.
+        let blocker = TcpListener::bind("127.0.0.1:0").expect("bind blocker");
+        let addr = blocker.local_addr().expect("blocker addr").to_string();
+
+        manager.reconcile(&addr);
+        assert!(manager.bound().is_none());
+        assert!(!manager.initialized());
+        assert!(!mcp_http_door_in(dir.path()).exists());
+
+        // Once the port frees, reconciling the same address retries and binds cleanly.
+        drop(blocker);
+        manager.reconcile(&addr);
+        assert_eq!(manager.bound(), Some(addr.as_str()));
+        assert!(manager.initialized());
+        assert_eq!(
+            fs::read_to_string(mcp_http_door_in(dir.path()))
+                .expect("addr file")
+                .trim(),
+            addr
+        );
+
+        // Reconciling the unchanged bound address keeps it bound.
+        manager.reconcile(&addr);
+        assert_eq!(manager.bound(), Some(addr.as_str()));
+        assert!(manager.initialized());
+
+        // Explicitly disabled and invalid syntax settings settle without binding.
+        manager.reconcile("");
+        assert!(manager.initialized());
+        assert!(manager.bound().is_none());
+        assert!(!mcp_http_door_in(dir.path()).exists());
+
+        manager.reconcile("0.0.0.0:1");
+        assert!(manager.initialized());
+        assert!(manager.bound().is_none());
+
+        // Switching from a settled setting to a transiently busy valid address leaves the manager
+        // unsettled so a retry binds once the port frees.
+        let blocker2 = TcpListener::bind("127.0.0.1:0").expect("bind second blocker");
+        let addr2 = blocker2
+            .local_addr()
+            .expect("second blocker addr")
+            .to_string();
+
+        manager.reconcile(&addr2);
+        assert!(manager.bound().is_none());
+        assert!(!manager.initialized());
+
+        drop(blocker2);
+        manager.reconcile(&addr2);
+        assert_eq!(manager.bound(), Some(addr2.as_str()));
+        assert!(manager.initialized());
+
+        manager.shutdown();
+    }
 }

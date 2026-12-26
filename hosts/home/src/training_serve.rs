@@ -13,7 +13,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use host_node::child::native::{
     INPUT_ENCODING_TEXT_JSON, NativeLaunchSpec, NativePins, NativeSupervisor,
 };
-use host_node::child::{CHILD_ENDED, ChildBudget};
+use host_node::child::{CHILD_ENDED, CHILD_OUT_OF_BUDGET, ChildBudget};
 use host_node::local_models::{self, PoolSettings, VerifiedRuntime, WorkerChannel, WorkerLauncher};
 use pack_local_inference::exl3_frame::{IncomingFrame, SCHEMA_VERSION, decode_payload};
 use pack_model_training::forms::{EvaluatorAsk, EvaluatorHeard, EvaluatorModel};
@@ -23,12 +23,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// The most bytes of one frame, as for the workers of `model.slot`.
 const FRAME_MOST: u32 = 16 << 20;
 /// How long a worker that has answered may take to say it ends.
 const ENDS_WITHIN: Duration = Duration::from_secs(2);
+const BUDGET_SETTING: Name = Name::new("local.on");
 
 /// Fills the port on a host that is told of a local runtime, as it is for its local models: by its environment or on
 /// its command line. On any other the port stays empty, and a test there ends without a score.
@@ -112,7 +113,7 @@ impl DeviceEvaluator {
                 memory_bytes: self.settings.memory_bytes,
                 processes: 32,
                 descriptors: 128,
-                setting: Name::new("local.on"),
+                setting: BUDGET_SETTING,
             },
             pages: self.settings.pages,
             input_encoding: INPUT_ENCODING_TEXT_JSON.into(),
@@ -151,6 +152,7 @@ impl LocalPort for DeviceEvaluator {
 }
 
 /// Why a talk goes no further.
+#[derive(Debug)]
 enum Stop {
     /// The worker refused what it was asked, and a frame of its own says why.
     Refused,
@@ -166,6 +168,17 @@ impl From<Refusal> for Stop {
 
 fn gone(why: String) -> Refusal {
     Refusal::new(CHILD_ENDED, why)
+}
+
+fn remaining_budget(deadline: Instant, op: &str, within: Duration) -> Result<Duration, Refusal> {
+    let now = Instant::now();
+    if now >= deadline {
+        return Err(Refusal::new(
+            CHILD_OUT_OF_BUDGET,
+            format!("{BUDGET_SETTING}: {op} exceeded {} ms", within.as_millis()),
+        ));
+    }
+    Ok(deadline.saturating_duration_since(now))
 }
 
 /// One frame of the host's. Its keys, and those of every body below, stand in the order of the recorded exchanges.
@@ -341,8 +354,10 @@ impl Talk {
             "drain" => "drained",
             _ => op,
         };
+        let deadline = Instant::now() + within;
         loop {
-            let said = self.channel.recv_frame(within)?;
+            let remaining = remaining_budget(deadline, op, within)?;
+            let said = self.channel.recv_frame(remaining)?;
             let answer = decode_payload(&said)
                 .filter(|answer| answer.request_id == self.asked)
                 .filter(|answer| self.epoch.is_none() || answer.epoch == self.epoch);
@@ -370,5 +385,194 @@ impl Talk {
             let _ = self.channel.reap();
         }
         self.frames
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+    use std::sync::Mutex;
+    use std::thread;
+
+    struct StepFrame {
+        op: &'static str,
+        delay: Duration,
+        enforce_timeout: bool,
+    }
+
+    struct ScriptedChannel {
+        steps: VecDeque<StepFrame>,
+        timeouts: Arc<Mutex<Vec<Duration>>>,
+        epoch: &'static str,
+        request_id: u64,
+    }
+
+    impl WorkerChannel for ScriptedChannel {
+        fn send_frame(&mut self, _payload: &[u8]) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn send_frame_with_region(
+            &mut self,
+            _payload: &[u8],
+            _region_bytes: &[u8],
+        ) -> Result<(), Refusal> {
+            Ok(())
+        }
+
+        fn recv_frame(&mut self, timeout: Duration) -> Result<Vec<u8>, Refusal> {
+            self.timeouts.lock().unwrap().push(timeout);
+            let Some(step) = self.steps.pop_front() else {
+                return Err(Refusal::new(CHILD_ENDED, "no more scripted frames"));
+            };
+            if step.enforce_timeout && timeout < step.delay {
+                thread::sleep(timeout);
+                return Err(Refusal::new(
+                    CHILD_OUT_OF_BUDGET,
+                    format!("mock recv_frame exceeded {} ms", timeout.as_millis()),
+                ));
+            }
+            if !step.delay.is_zero() {
+                thread::sleep(step.delay);
+            }
+            let payload = json!({
+                "v": SCHEMA_VERSION,
+                "op": step.op,
+                "request_id": self.request_id,
+                "epoch": self.epoch,
+                "body": {},
+            });
+            Ok(serde_json::to_vec(&payload).expect("encode scripted frame"))
+        }
+
+        fn is_alive(&self) -> bool {
+            true
+        }
+
+        fn process_id(&self) -> u32 {
+            1
+        }
+
+        fn guest_id(&self) -> Option<u32> {
+            None
+        }
+
+        fn reap(self: Box<Self>) -> Result<(), Refusal> {
+            Ok(())
+        }
+    }
+
+    fn new_talk(steps: Vec<StepFrame>) -> (Talk, Arc<Mutex<Vec<Duration>>>) {
+        let timeouts = Arc::new(Mutex::new(Vec::new()));
+        let channel = ScriptedChannel {
+            steps: steps.into(),
+            timeouts: Arc::clone(&timeouts),
+            epoch: "epoch-1",
+            request_id: 1,
+        };
+        let talk = Talk {
+            channel: Box::new(channel),
+            step: Duration::from_secs(1),
+            epoch: Some("epoch-1".into()),
+            asked: 0,
+            frames: Vec::new(),
+        };
+        (talk, timeouts)
+    }
+
+    #[test]
+    fn ask_deducts_elapsed_budget_across_intermediate_frames() {
+        // 1. Elapsed wall time on an intermediate frame is deducted from the remaining budget
+        //    passed to the next `recv_frame` call rather than resetting it to `within`.
+        let generous = Duration::from_secs(5);
+        let pause = Duration::from_millis(20);
+        let (mut talk, timeouts) = new_talk(vec![
+            StepFrame {
+                op: "accepted",
+                delay: pause,
+                enforce_timeout: true,
+            },
+            StepFrame {
+                op: "final",
+                delay: Duration::ZERO,
+                enforce_timeout: true,
+            },
+        ]);
+        let final_frame = talk
+            .ask("eval.run", json!({}), None, generous)
+            .expect("completes within generous budget");
+        assert_eq!(final_frame.op, "final");
+        let seen = timeouts.lock().unwrap().clone();
+        assert_eq!(seen.len(), 2);
+        assert!(seen[0] <= generous);
+        assert!(
+            seen[0].saturating_sub(seen[1]) >= Duration::from_millis(15),
+            "expected remaining budget to deduct elapsed time, got {seen:?}"
+        );
+
+        // 2. Repeated intermediate `accepted`/`admitted` frames exhaust the single `within`
+        //    deadline instead of resetting it on each frame.
+        let within = Duration::from_millis(60);
+        let per_frame = Duration::from_millis(20);
+        let mut steps: Vec<StepFrame> = (0..8)
+            .map(|i| StepFrame {
+                op: if i % 2 == 0 { "accepted" } else { "admitted" },
+                delay: per_frame,
+                enforce_timeout: true,
+            })
+            .collect();
+        steps.push(StepFrame {
+            op: "final",
+            delay: Duration::ZERO,
+            enforce_timeout: true,
+        });
+        let (mut talk, timeouts) = new_talk(steps);
+        let err = match talk.ask("eval.run", json!({}), None, within) {
+            Ok(frame) => panic!(
+                "expected deadline exhaustion across intermediate frames, got {}",
+                frame.op
+            ),
+            Err(Stop::Refused) => panic!("expected timeout refusal, got Stop::Refused"),
+            Err(Stop::Gone(refusal)) => refusal,
+        };
+        assert_eq!(err.word, CHILD_OUT_OF_BUDGET);
+        let seen = timeouts.lock().unwrap().clone();
+        assert!(!seen.is_empty());
+        assert!(seen[0] <= within);
+        assert!(
+            seen.windows(2).all(|pair| pair[1] < pair[0]),
+            "expected strictly decreasing remaining budgets, got {seen:?}"
+        );
+
+        // 3. Once the deadline has already elapsed at the top of the loop, `ask` returns a timeout
+        //    refusal immediately without calling `recv_frame` again.
+        let short_within = Duration::from_millis(20);
+        let (mut talk, timeouts) = new_talk(vec![
+            StepFrame {
+                op: "accepted",
+                delay: Duration::from_millis(35),
+                enforce_timeout: false,
+            },
+            StepFrame {
+                op: "final",
+                delay: Duration::ZERO,
+                enforce_timeout: true,
+            },
+        ]);
+        let err = match talk.ask("eval.run", json!({}), None, short_within) {
+            Ok(frame) => panic!(
+                "expected immediate timeout once deadline elapsed, got {}",
+                frame.op
+            ),
+            Err(Stop::Refused) => panic!("expected timeout refusal, got Stop::Refused"),
+            Err(Stop::Gone(refusal)) => refusal,
+        };
+        assert_eq!(err.word, CHILD_OUT_OF_BUDGET);
+        assert_eq!(
+            timeouts.lock().unwrap().len(),
+            1,
+            "must not invoke recv_frame again after deadline has elapsed"
+        );
     }
 }
