@@ -582,7 +582,7 @@ fn verify_lead_turn(
             ),
         ));
     }
-    if complete && turn.end != End::Complete {
+    if complete && super::kept::answer_end(call, room, turn_id, turn.end) != End::Complete {
         return Err(refuse(
             words::SHAPE_REFUSED,
             format!("turn {} is not complete", turn_id.to_hex()),

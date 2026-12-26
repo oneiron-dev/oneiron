@@ -34,14 +34,19 @@ fn limits_of(entry: &Value) -> Option<[u64; 3]> {
     (fields.len() == 3).then_some([gap, positive("per_hour")?, deadline])
 }
 
-fn due_token(wake: Option<Id>, turn: Option<Id>) -> Option<String> {
+fn due_token(wake: Option<Id>, turn: Option<Id>, watch_ids: &[Id]) -> Option<String> {
     const DUE: Purpose = Purpose::new("talk.wake.due");
-    wake.or(turn)?;
     let wake = wake.map(|id| id.to_stored());
     let turn = turn.map(|id| id.to_stored());
     let note = wake.as_ref().map_or(&[][..], |bytes| bytes.as_slice());
     let answer = turn.as_ref().map_or(&[][..], |bytes| bytes.as_slice());
-    Some(Id::of(DUE, &[note, answer]).to_hex())
+    if watch_ids.is_empty() {
+        wake.or(turn)?;
+        return Some(Id::of(DUE, &[note, answer]).to_hex());
+    }
+    // Due lists hits in rule order, then by subject. Bind that same list to the claim.
+    let hits: Vec<u8> = watch_ids.iter().flat_map(Id::to_stored).collect();
+    Some(Id::of(DUE, &[note, answer, &hits]).to_hex())
 }
 
 pub(in crate::body) enum Control {
@@ -200,9 +205,10 @@ pub(in crate::body) fn evaluate_wake(
     // A watch rule's hits due for this lead, each checked again now; none while paused.
     let watched = super::watch::due(call, args, paused);
     let due = due.or_else(|| watched.reason());
+    let watch_ids = watched.ids();
     let clock = match &mut control {
         Control::Resumed { clock, .. } => {
-            clock.due_token = due_token(wake_due, newest);
+            clock.due_token = due_token(wake_due, newest, &watch_ids);
             Some(clock.clone())
         }
         Control::Paused(clock) => clock.clone(),
@@ -214,7 +220,7 @@ pub(in crate::body) fn evaluate_wake(
         rows: rows + watched.rows,
         takes: mark.takes,
         clock,
-        watch_ids: watched.ids(),
+        watch_ids,
         entry: (!paused).then_some(wake_entry).flatten(),
     };
     Ok(WakeEval {

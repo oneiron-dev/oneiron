@@ -2,6 +2,8 @@ mod a_host_ended_turn;
 mod a_packs_job_end;
 mod another_pack_seats_a_program;
 mod house_room_access;
+#[path = "../laboratory/mod.rs"]
+mod laboratory;
 mod lane_stored_read_makes_wake_due;
 mod lead_wake_marks;
 mod m3_one_take_for_a_placed_wake;

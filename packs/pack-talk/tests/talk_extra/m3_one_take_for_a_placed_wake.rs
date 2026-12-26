@@ -1,11 +1,9 @@
 //! A world whose wakes the Owner has placed (`talk.wake.placement`) is woken by one carrier through the guarded read and
 //! take: one claim wins and holds the place's slot until it is finished, within the Owner's gap and starts an hour.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use super::laboratory::*;
+use super::lane_stored_read_makes_wake_due::watch_only_wake;
 use core_gate::types::CallAnswer;
-use laboratory::*;
 use pack_talk::forms::*;
 use pack_talk::placed::*;
 use pack_talk::{keys, kinds, verbs, words};
@@ -227,4 +225,44 @@ fn place_limits_survive_a_new_client() {
     p.shut_at(start + 3_599_000);
     p.lab.vault.machine.at(start + 3_600_000);
     assert_eq!(p.won("three").line.takes, 3);
+}
+
+#[test]
+fn watch_only_due_wake_emits_guarded_due_token_and_allows_claim() {
+    let (lab, lead, carrier) = watch_only_wake();
+    let mut p = Placed { lab, lead, carrier };
+    p.place("one");
+    let read = p.read();
+    assert_eq!(read.line.line, "due now: the watch inbox came due");
+    assert_eq!(read.line.watch_ids.len(), 1);
+    assert!(read.line.clock.as_ref().unwrap().due_token.is_some());
+
+    let claim = p.claim(&read, "watch");
+    let won: GuardedWake = decode(&done(p.claimed(claim), &verbs::WAKE_TAKE).0);
+    assert!(won.line.taken);
+    assert_eq!(won.active, Some(win("watch")));
+    assert_eq!(won.line.watch_ids, read.line.watch_ids);
+    assert!(p.read().line.watch_ids.is_empty());
+}
+
+#[test]
+fn guarded_wake_finish_accepts_lead_turn_completed_by_continuation() {
+    let mut p = Placed::open(2);
+    p.turn();
+    p.won("one");
+    let lead = Some(p.lead.key);
+    let first = half(p.lab.to(&[]), "begun");
+    let turn = p.lab.post_with(lead, verbs::TURN_POST, &first).turn;
+    let outcome = ended(p.lab.vault.now(), Some(turn), None);
+    assert_eq!(word(p.finish("one", outcome.clone())), words::SHAPE_REFUSED);
+
+    let more = TurnPlacing {
+        continues: Some(turn),
+        ..placing(p.lab.room.id, None)
+    };
+    assert_eq!(p.lab.post(lead, more, "finished").turn, turn);
+    let answer = p.finish("one", outcome.clone());
+    let finished: GuardedWake = decode(&done(answer, &verbs::WAKE_TAKE).0);
+    assert_eq!(finished.active, None);
+    assert_eq!(finished.last_complete.unwrap().outcome, outcome);
 }

@@ -805,3 +805,21 @@ fn the_refusal_of_a_file_kept_elsewhere_names_the_copy_and_the_word_elsewhere() 
         assert!(refused.why.contains(way), "{way} in: {}", refused.why);
     }
 }
+
+#[test]
+fn post_input_json_serialize_rejects_out_of_range_and_out_of_order_files() {
+    let mut lab = lab();
+    let here = lab.room.place;
+    let file = keep(&mut lab, here, None, None, PICTURE);
+    let mut input = post(
+        &mut lab,
+        json!([{"file": file}, {"text": "between"}, {"file": file}]),
+    );
+    let valid = serde_json::to_value(&input).unwrap();
+    assert_eq!(of_json::<PostInput>(valid).files, input.files);
+
+    input.files.swap(0, 1);
+    assert!(serde_json::to_value(&input).is_err());
+    input.files[1].after = 2;
+    assert!(serde_json::to_value(&input).is_err());
+}

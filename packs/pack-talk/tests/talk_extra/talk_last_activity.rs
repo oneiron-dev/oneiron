@@ -47,3 +47,41 @@ fn a_turn_the_caller_is_not_shown_never_gives_its_moment_and_a_room_it_cannot_re
         );
     }
 }
+
+#[test]
+fn newest_turn_at_includes_visible_private_thread_turns_in_by_place_index() {
+    let mut lab = Lab::open();
+    let home = lab.room.place;
+    let room = lab.make_room(inside(home, "trunk"));
+    lab.enter(room);
+    let [member, other] = ["member", "other"].map(|label| {
+        let person = lab.vault.let_in(label, Some(home));
+        lab.join(person);
+        person
+    });
+    let anchor = lab.post(None, lab.to(&[]), "trunk").turn;
+    let trunk = lab.read_turn(None, anchor).turn.unwrap().row.at;
+    assert!(!lab.rows(&pack_talk::kinds::ROOM_INDEX).is_empty());
+
+    lab.vault.machine.later(1_000);
+    let at = inside(home, "private");
+    lab.private_thread(at, member);
+    let reply = TurnPlacing {
+        thread: Some(anchor),
+        ..placing(room.id, Some(anchor))
+    };
+    let post = turn(reply, "private reply");
+    let answer = lab.call_at(at, Some(member.key), verbs::TURN_POST, &post);
+    let (_, receipt) = done(answer, &verbs::TURN_POST);
+    assert!(receipt.at > trunk);
+    assert!(
+        receipt
+            .changed
+            .iter()
+            .any(|key| key.table == pack_talk::kinds::ROOM_BY_PLACE)
+    );
+
+    assert_eq!(last(&mut lab, member, at, &[room]), [Some(receipt.at)]);
+    assert_eq!(last(&mut lab, other, at, &[room]), [None]);
+    assert_eq!(last(&mut lab, member, room.place, &[room]), [Some(trunk)]);
+}

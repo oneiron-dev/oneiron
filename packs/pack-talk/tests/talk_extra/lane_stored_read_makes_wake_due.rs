@@ -1,14 +1,11 @@
 //! A watch rule of the Owner's Setting `talk.watch.rules` makes a lead's wake due by the samples its one reader makes of
 //! a note's count (`talk.watch.sample`): once for each episode or civil slot, and never by a bare call.
 
-#[path = "../laboratory/mod.rs"]
-mod laboratory;
-
+use super::laboratory::entity_writer::{Entity, EntityWriter};
+use super::laboratory::*;
 use core_gate::types::CallAnswer;
 use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::rows::memory::TABLE_ENTITY;
-use laboratory::entity_writer::{Entity, EntityWriter};
-use laboratory::*;
 use pack_talk::forms::*;
 use pack_talk::{keys, kinds, powers, verbs, words};
 use serde_json::{Value, json};
@@ -98,6 +95,17 @@ impl Lane {
         let read = self.read();
         read.line == "nothing due" && read.watch_ids.is_empty()
     }
+}
+
+/// A resumed clock with one sampled hit and no timer or room turn.
+pub(super) fn watch_only_wake() -> (Lab, LetIn, LetIn) {
+    let mut lane = Lane::open();
+    lane.lab.enrol(60, 2);
+    lane.note("", "resumed", "wake-pause", 0);
+    let rule = lane.rule("inbox", 3, json!({}));
+    lane.lab.set(keys::WATCH_RULES, json!([rule]));
+    lane.count("inbox", "waiting", 5);
+    (lane.lab, lane.lead, lane.carrier)
 }
 
 #[test]

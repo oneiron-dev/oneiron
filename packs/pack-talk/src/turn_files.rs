@@ -118,6 +118,11 @@ impl Serialize for PostInput {
             }
             parts.extend(post.parts.get(before).map(PartOut::Words));
         }
+        if files.peek().is_some() {
+            return Err(serde::ser::Error::custom(
+                "expected files in the order of the texts they stand between",
+            ));
+        }
         let mut input = to.serialize_struct("PostInput", 4 + usize::from(*host_ended))?;
         input.serialize_field("placing", &post.placing)?;
         input.serialize_field("parts", &parts)?;

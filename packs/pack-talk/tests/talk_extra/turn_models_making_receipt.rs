@@ -287,3 +287,24 @@ fn private_thread_turn_models_returns_making_models_at_thread_place() {
         "member who cannot see trunk anchor must not get turn models for that anchor"
     );
 }
+
+#[test]
+fn turn_models_without_thread_returns_only_main_line_not_off_head_fork() {
+    let mut lab = Lab::open();
+    let room = lab.room.id;
+    let root = lab.post(None, lab.to(&[]), "root").turn;
+    let head = lab.post(None, lab.to(&[]), "main line").turn;
+    let fork = lab.post(None, placing(room, Some(root)), "fork");
+    assert!(!fork.head_moved);
+    assert_eq!(fork.head, Some(head));
+
+    let args = ReadTurnModelsArgs {
+        room,
+        thread: None,
+        after: None,
+    };
+    let page: TurnModels = lab.done(None, verbs::READ_TURN_MODELS, &args);
+    let turns: Vec<_> = page.turns.iter().map(|t| t.turn).collect();
+    assert_eq!(turns, [root, head]);
+    assert_eq!(page.next_after, None);
+}

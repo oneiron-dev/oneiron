@@ -46,6 +46,7 @@ pub(super) use self::house_access::prefix_upper_bound;
 /// The index of a room's turns by time (row hole-room-read-flat): a read of a room costs what it returns.
 #[path = "room_index.rs"]
 mod room_index;
+pub(super) use self::room_index::answer_end;
 pub(crate) use self::room_index::{
     AnsweringTurn, IndexedAsk, IndexedJobEnd, IndexedRoom, asks_by_index,
 };
@@ -1787,14 +1788,14 @@ fn answer_read(
             done(&SpanRead { turns, turn_files }, Batch::new())
         }
         ReadAsk::TurnModels(args) => {
-            let thread_shown = args
-                .thread
-                .is_none_or(|anchor| thread_anchor_shown(args.room, anchor));
-            let list: Vec<&StandingTurn> = by_time
-                .iter()
-                .copied()
-                .filter(|t| thread_shown && t.row.thread == args.thread)
-                .collect();
+            let list = match args.thread {
+                Some(anchor) if thread_anchor_shown(args.room, anchor) => by_time
+                    .into_iter()
+                    .filter(|t| t.row.thread == Some(anchor))
+                    .collect(),
+                Some(_) => Vec::new(),
+                None => main_line(read)?,
+            };
             let cut = crate::room_pages::cut_page_after(&list, |t| t.id, args.after, rows)
                 .map_err(page_refused)?;
             let turns = list[cut.start..cut.end]
@@ -1816,25 +1817,45 @@ fn answer_read(
     Ok(answer)
 }
 
+fn shape(read: &Read) -> Result<crate::conversation_shape::ConversationShape, Refusal> {
+    use crate::conversation_shape::{ConversationShape, SessionPlacement, ShapeRecord};
+
+    ConversationShape::new(read.standing.turns.iter().map(|t| ShapeRecord {
+        id: t.id,
+        parent: t.row.follows,
+        thread: t.row.thread.is_some(),
+        live: true,
+        placement: Some(SessionPlacement::Ordinary {
+            session: t.row.session,
+        }),
+        at: t.row.at.0,
+    }))
+    .map_err(|r| refuse(words::SHAPE_REFUSED, r.reason().into()))
+}
+
+fn shown_path<'a>(read: &'a Read, ids: &[Id]) -> Vec<&'a StandingTurn> {
+    ids.iter()
+        .filter_map(|id| read.shown.get(id))
+        .map(|&i| &read.standing.turns[i])
+        .collect()
+}
+
+fn main_line(read: &Read) -> Result<Vec<&StandingTurn>, Refusal> {
+    let Some(head) = read.standing.head_shown() else {
+        return Ok(Vec::new());
+    };
+    let line = shape(read)?
+        .main_line_to(head)
+        .map_err(|r| refuse(words::SHAPE_REFUSED, r.reason().into()))?;
+    Ok(shown_path(read, &line.path))
+}
+
 /// `talk.read.span`: the turns after `after` through `through`. On the trunk it is the MAIN LINE (each turn the
 /// one the next follows: the window of a model call and a fold read the log through it); in a thread it is the
 /// exact reply chain, under every rule of `conversation_shape::branch_span` (a span that leaves a worker
 /// sub-session is refused `SpanExitsWorker`).
 fn span<'a>(read: &'a Read, args: &ReadSpanArgs) -> Result<Vec<&'a StandingTurn>, Refusal> {
-    let shape =
-        crate::conversation_shape::ConversationShape::new(read.standing.turns.iter().map(|t| {
-            crate::conversation_shape::ShapeRecord {
-                id: t.id,
-                parent: t.row.follows,
-                thread: t.row.thread.is_some(),
-                live: true,
-                placement: Some(crate::conversation_shape::SessionPlacement::Ordinary {
-                    session: t.row.session,
-                }),
-                at: t.row.at.0,
-            }
-        }))
-        .map_err(|r| refuse(words::SHAPE_REFUSED, r.reason().into()))?;
+    let shape = shape(read)?;
     let path = shape
         .chain_to_root(args.through)
         .map_err(|r| refuse(words::SHAPE_REFUSED, r.reason().into()))?;
@@ -1886,11 +1907,7 @@ fn span<'a>(read: &'a Read, args: &ReadSpanArgs) -> Result<Vec<&'a StandingTurn>
             .branch_span(args.after, args.through, args.session, args.include_forks)
             .map_err(|r| refuse(words::SHAPE_REFUSED, r.reason().into()))?
     };
-    Ok(ids
-        .iter()
-        .filter(|id| !read.standing.unseen.contains(id))
-        .filter_map(|id| read.standing.turns.iter().find(|t| t.id == *id))
-        .collect())
+    Ok(shown_path(read, &ids))
 }
 
 /// `talk.read.asks`: the reader's open asks in every room its view gives at the act's place. An ask is a turn that

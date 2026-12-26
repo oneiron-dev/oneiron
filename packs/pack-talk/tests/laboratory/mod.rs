@@ -328,6 +328,20 @@ impl Lab {
         Room { id, place }
     }
 
+    /// A thread of the current room at its own place, read in full by `member`.
+    pub fn private_thread(&mut self, place: Place, member: LetIn) {
+        use core_gate::core_body::part_a::scope::{ADD_TO_THREAD, START_THREAD, ThreadAdd};
+
+        let room = self.room.id;
+        let thread = decode(&self.owner_placed(START_THREAD, place, &room));
+        let add = ThreadAdd {
+            thread,
+            who: member.person.0,
+            history: History::Full,
+        };
+        self.owner_placed(ADD_TO_THREAD, place, &add);
+    }
+
     /// Goes on in `room`; gives the room it leaves.
     pub fn enter(&mut self, room: Room) -> Room {
         std::mem::replace(&mut self.room, room)
