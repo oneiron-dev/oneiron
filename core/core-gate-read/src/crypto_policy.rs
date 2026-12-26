@@ -343,6 +343,7 @@ pub enum BatchSuiteOverrideVerdict {
     Unauthorized {
         requested: Option<DualSuite>,
         fallback: DualSuite,
+        policy_revision: u64,
         refusal: core_base::register::Refusal,
     },
     /// Caller had authority, but the requested value is not a valid selectable batch dual suite
@@ -375,12 +376,15 @@ impl BatchSuiteOverrideVerdict {
             Self::Allowed { suite, policy_revision, .. } => {
                 BatchPolicyEpoch::with_suites(*policy_revision, vec![*suite])
             }
-            Self::Unauthorized { fallback, .. } => {
-                BatchPolicyEpoch::with_suites(1, vec![*fallback])
+            Self::Unauthorized {
+                fallback,
+                policy_revision,
+                ..
             }
-            Self::InvalidValue { fallback, policy_revision } => {
-                BatchPolicyEpoch::with_suites(*policy_revision, vec![*fallback])
-            }
+            | Self::InvalidValue {
+                fallback,
+                policy_revision,
+            } => BatchPolicyEpoch::with_suites(*policy_revision, vec![*fallback]),
         }
     }
 }
@@ -412,6 +416,7 @@ pub fn judge_batch_suite_override(
         Err(refusal) => BatchSuiteOverrideVerdict::Unauthorized {
             requested: requested.as_text().and_then(DualSuite::parse),
             fallback: SEED_BATCH_DUAL_SUITE,
+            policy_revision,
             refusal,
         },
         Ok(may_change) => match requested.as_text().and_then(DualSuite::parse) {
@@ -788,16 +793,25 @@ mod tests {
         for caller in [&non_owner, &wrong_grant_caller] {
             let denied = judge_batch_suite_override(&ml_val, SetBy::Risky, caller, 2);
             match &denied {
-                BatchSuiteOverrideVerdict::Unauthorized { requested, fallback, refusal } => {
+                BatchSuiteOverrideVerdict::Unauthorized {
+                    requested,
+                    fallback,
+                    policy_revision,
+                    refusal,
+                } => {
                     assert_eq!(*requested, Some(DualSuite::Ed25519MlDsa87));
                     assert_eq!(*fallback, DualSuite::Ed25519SlhDsa);
+                    assert_eq!(*policy_revision, 2);
                     assert_eq!(refusal.word, core_setting::words::RISKY_NEEDS_OWNER);
                 }
                 other => panic!("expected Unauthorized, got {other:?}"),
             }
             assert!(!denied.is_authorized());
             assert_eq!(denied.effective_suite(), DualSuite::Ed25519SlhDsa);
-            assert!(!denied.policy_epoch().allows(2, DualSuite::Ed25519MlDsa87));
+            let epoch = denied.policy_epoch();
+            assert_eq!(epoch.revision, 2);
+            assert!(epoch.allows(2, DualSuite::Ed25519SlhDsa));
+            assert!(!epoch.allows(2, DualSuite::Ed25519MlDsa87));
         }
 
         // 5. Unknown suite value even by Owner yields InvalidValue and never fabricates an override.
@@ -873,5 +887,69 @@ mod tests {
         assert!(unreceipted.is_intentionally_unreceipted() && !unreceipted.is_pending());
         assert!(!unreceipted.is_refused());
         assert!(refused.is_refused());
+    }
+
+    #[test]
+    fn p18_hold_unauthorized_override_preserves_policy_revision_without_clobbering_rev1() {
+        let non_owner = Caller {
+            is_owner: false,
+            owner_grants: &[],
+        };
+        let grant_id = Id::of(
+            core_base::fingerprint::Purpose::new("test.gate_read.p18_hold_policy"),
+            &[b"wrong-key-grant"],
+        );
+        let wrong_grant = [core_setting::OwnerGrant {
+            grant: grant_id,
+            keys: vec![KEY_CRYPTO_POLICY],
+        }];
+        let wrong_grant_caller = Caller {
+            is_owner: false,
+            owner_grants: &wrong_grant,
+        };
+        let ml_val = Value::Text(BATCH_SUITE_ED25519_MLDSA87.into());
+
+        for caller in [&non_owner, &wrong_grant_caller] {
+            let verdict = judge_batch_suite_override(&ml_val, SetBy::Risky, caller, 4);
+            match &verdict {
+                BatchSuiteOverrideVerdict::Unauthorized {
+                    requested,
+                    fallback,
+                    policy_revision,
+                    refusal,
+                } => {
+                    assert_eq!(*requested, Some(DualSuite::Ed25519MlDsa87));
+                    assert_eq!(*fallback, DualSuite::Ed25519SlhDsa);
+                    assert_eq!(*policy_revision, 4);
+                    assert_eq!(refusal.word, core_setting::words::RISKY_NEEDS_OWNER);
+                }
+                other => panic!("expected Unauthorized, got {other:?}"),
+            }
+            let epoch = verdict.policy_epoch();
+            assert_eq!(epoch.revision, 4);
+            assert!(epoch.allows(4, DualSuite::Ed25519SlhDsa));
+            assert!(!epoch.allows(4, DualSuite::Ed25519MlDsa87));
+
+            // Inserting rev 4's unauthorized fallback epoch MUST NOT clobber revision 1.
+            let history_distinct_rev1 =
+                BatchPolicyHistory::from_epochs([BatchPolicyEpoch::with_suites(
+                    1,
+                    vec![DualSuite::Ed25519MlDsa87],
+                )])
+                .with_epoch(epoch.clone());
+            assert!(
+                history_distinct_rev1.allows(1, DualSuite::Ed25519MlDsa87),
+                "revision 1 must stay intact and not be clobbered"
+            );
+            assert!(!history_distinct_rev1.allows(1, DualSuite::Ed25519SlhDsa));
+            assert!(history_distinct_rev1.allows(4, DualSuite::Ed25519SlhDsa));
+            assert!(!history_distinct_rev1.allows(4, DualSuite::Ed25519MlDsa87));
+
+            let history_seed_rev1 = BatchPolicyHistory::seed_only(1).with_epoch(epoch);
+            assert!(history_seed_rev1.allows(1, DualSuite::Ed25519SlhDsa));
+            assert!(!history_seed_rev1.allows(1, DualSuite::Ed25519MlDsa87));
+            assert!(history_seed_rev1.allows(4, DualSuite::Ed25519SlhDsa));
+            assert!(!history_seed_rev1.allows(4, DualSuite::Ed25519MlDsa87));
+        }
     }
 }

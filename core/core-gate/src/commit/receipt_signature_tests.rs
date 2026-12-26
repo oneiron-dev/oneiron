@@ -1174,8 +1174,9 @@ fn replay_across_key_rotation_mixed_history_wire_dispatch_and_policy_suite_overr
         rev1.policy_epoch(),
         rev2.policy_epoch(),
         rev3.policy_epoch(),
-        // Unauthorized override at rev 4 never authorizes ML-DSA-87.
-        BatchPolicyEpoch::seed_default(4),
+        // Unauthorized override at rev 4 preserves revision 4 without clobbering rev 1
+        // and never authorizes ML-DSA-87.
+        rev4_unauth.policy_epoch(),
     ]);
 
     // Trusted pin directory across key rotation:
@@ -1186,6 +1187,7 @@ fn replay_across_key_rotation_mixed_history_wire_dispatch_and_policy_suite_overr
 
     // 1. Legacy classical-only v1 fixture: byte-for-byte parity with `core_rows::form::encode`.
     let r_legacy = receipt(1, &pins_term1.classical);
+    let legacy_lines = Some(commitments_digest(&[]));
     let legacy_sig = ReceiptSignature {
         receipt: r_legacy.id,
         signer: pins_term1.classical,
@@ -1193,10 +1195,10 @@ fn replay_across_key_rotation_mixed_history_wire_dispatch_and_policy_suite_overr
             .sign(
                 &key_term1,
                 PURPOSE_RECEIPT_SIGNATURE,
-                &head_bytes(&r_legacy),
+                &signed_bytes(&r_legacy, legacy_lines),
             )
             .expect("legacy sign"),
-        lines: None,
+        lines: legacy_lines,
         place_commitments: Vec::new(),
     };
     let legacy_form_bytes = core_rows::form::encode(&legacy_sig).expect("form encode");
@@ -1232,6 +1234,7 @@ fn replay_across_key_rotation_mixed_history_wire_dispatch_and_policy_suite_overr
     // 3. Direct v1 SLH-DSA negative fixture MUST stay refused through strict wire-v1 dispatch,
     //    even though rev 1 batch policy IS Ed25519 + SLH-DSA!
     let r_bad_v1_slh = receipt(3, &pins_term1.classical);
+    let bad_v1_slh_lines = Some(commitments_digest(&[]));
     let bad_v1_slh = ReceiptSignature {
         receipt: r_bad_v1_slh.id,
         signer: pins_term1.classical,
@@ -1240,10 +1243,10 @@ fn replay_across_key_rotation_mixed_history_wire_dispatch_and_policy_suite_overr
                 &key_term1,
                 SignatureUse::Root,
                 PURPOSE_RECEIPT_SIGNATURE,
-                &head_bytes(&r_bad_v1_slh),
+                &signed_bytes(&r_bad_v1_slh, bad_v1_slh_lines),
             )
             .expect("slh sig"),
-        lines: None,
+        lines: bad_v1_slh_lines,
         place_commitments: Vec::new(),
     };
     let bad_v1_slh_bytes =
@@ -1340,6 +1343,38 @@ fn replay_across_key_rotation_mixed_history_wire_dispatch_and_policy_suite_overr
         ),
         Err(BatchVerifyError::PolicyEpochNotAllowed)
     );
+    // Valid fallback SLH-DSA batch under rev 4 verifies cleanly through rev4_unauth.policy_epoch().
+    let r_rev4_fallback = receipt(60, &pins_term2.classical);
+    let b_rev4_fallback = build_and_sign_receipt_batch(
+        BatchMetadata {
+            vault,
+            machine: machine2,
+            term_or_cut: 2,
+            batch_seq: 20,
+            suite: rev4_unauth.effective_suite(),
+            policy_revision: 4,
+        },
+        &[BatchLeafInput {
+            logical_write_id: r_rev4_fallback.id.0,
+            receipt: &r_rev4_fallback,
+            payload_commitment: payload_commitment(b"rev4-fallback"),
+            travelling_lines: &[],
+        }],
+        &ks,
+        &key_term2,
+        Some(&pins_term2),
+    )
+    .expect("rev 4 fallback SLH-DSA batch");
+    let rev4_attr = verify_batch_inclusion_with_directory(
+        &r_rev4_fallback,
+        &b_rev4_fallback.signed_batch,
+        &b_rev4_fallback.full_inclusion_proof(0).unwrap(),
+        &dir,
+        &BatchVerifyContext::full_sight(&history, &[]),
+    )
+    .expect("valid fallback SLH-DSA batch at rev 4 must verify");
+    assert_eq!(rev4_attr.suite, DualSuite::Ed25519SlhDsa);
+    assert_eq!(rev4_attr.policy_revision, 4);
 
     // 7. Out-of-window key-rotation replay attacks MUST be refused:
     //    retired key_term1 signing a Term 2 batch, and new key_term2 backdating a Term 1 batch.
@@ -1560,5 +1595,367 @@ fn replay_across_key_rotation_mixed_history_wire_dispatch_and_policy_suite_overr
         MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingRequiredSuitePin(
             DualSuite::Ed25519SlhDsa
         ))
+    );
+}
+
+#[test]
+fn p18_hold_v1_none_lines_refused_and_never_fabricates_dual_verified() {
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+    let pinned = ks.signer_keys(&key).expect("pinned keys");
+    let mut dir = TrustedPinDirectory::default();
+    dir.insert_machine_key(pinned.clone(), 1, None);
+    let history = BatchPolicyHistory::seed_only(1);
+
+    let r = receipt(101, &pinned.classical);
+    let other_receipt = receipt(102, &pinned.classical);
+    let tampered_lines = vec![test_line(r.id, r.place, b"tampered-line")];
+    let unauthorized_openings = vec![AuthorizedPlaceOpening {
+        place: r.place,
+        opening: PlaceOpening {
+            receipt: other_receipt.id,
+            salt: [0x55; 32],
+        },
+    }];
+
+    // 1. Direct v1 Ed25519 + ML-DSA-87 receipt with `lines: None` (empty or non-empty
+    //    `place_commitments`): head signature verifies under `verify_receipt`, yet stored proof
+    //    verification MUST refuse and NEVER fabricate `DirectV1Dual { all_places_here: true }`.
+    let dual_head_sig = ks
+        .sign_for_use(
+            &key,
+            SignatureUse::Receipt,
+            PURPOSE_RECEIPT_SIGNATURE,
+            &head_bytes(&r),
+        )
+        .expect("dual head sign");
+    for commitments in [
+        Vec::new(),
+        vec![Id::of(
+            Purpose::new("test.gate.p18_hold"),
+            &[b"bogus-commitment"],
+        )],
+    ] {
+        let dual_none = ReceiptSignature {
+            receipt: r.id,
+            signer: pinned.classical,
+            signature: dual_head_sig.clone(),
+            lines: None,
+            place_commitments: commitments,
+        };
+        assert_eq!(
+            verify_receipt(&r, &dual_none, &pinned),
+            SignatureVerdict::Dual(DualSuite::Ed25519MlDsa87),
+            "head signature itself is valid so refusal proves `lines: None` rejection"
+        );
+        let stored = encode_stored_receipt_proof(&StoredReceiptProof::DirectV1(dual_none))
+            .expect("encode v1");
+
+        let clean_ctx = BatchVerifyContext::full_sight(&history, &[]);
+        let v_clean = verify_stored_receipt_proof_bytes(&r, &stored, &dir, &clean_ctx);
+        assert_eq!(v_clean, MixedReceiptVerdict::Refused);
+        assert!(!v_clean.is_dual_verified());
+
+        let deny_all = |_: &Place| false;
+        let hostile_ctx = BatchVerifyContext {
+            expected_vault: None,
+            expected_payload_commitment: None,
+            expected_term_or_cut: None,
+            policy_history: &history,
+            held_travelling_lines: &tampered_lines,
+            opening_authorized: &deny_all,
+            required_places: &[r.place],
+            v1_place_openings: &unauthorized_openings,
+        };
+        let v_hostile = verify_stored_receipt_proof_bytes(&r, &stored, &dir, &hostile_ctx);
+        assert_eq!(v_hostile, MixedReceiptVerdict::Refused);
+        assert!(!v_hostile.is_dual_verified());
+        assert_eq!(
+            judge_receipt_history_entry(
+                &r,
+                ReceiptProofState::StoredBytes(&stored),
+                &dir,
+                &hostile_ctx
+            ),
+            MixedReceiptVerdict::Refused
+        );
+
+        // Even when the directory only holds a classical pin (missing ML-DSA-87), `lines: None`
+        // MUST be Refused rather than PendingUnproved(MissingRequiredSuitePin).
+        let mut classical_only_dir = TrustedPinDirectory::default();
+        classical_only_dir.insert_machine_key(
+            SignerKeys::classical_only(pinned.classical),
+            1,
+            None,
+        );
+        assert_eq!(
+            verify_stored_receipt_proof_bytes(&r, &stored, &classical_only_dir, &clean_ctx),
+            MixedReceiptVerdict::Refused
+        );
+    }
+
+    // 2. Legacy classical-only direct v1 receipt with `lines: None` MUST also be refused.
+    let legacy_none = ReceiptSignature {
+        receipt: r.id,
+        signer: pinned.classical,
+        signature: ks
+            .sign(&key, PURPOSE_RECEIPT_SIGNATURE, &head_bytes(&r))
+            .expect("legacy head sign"),
+        lines: None,
+        place_commitments: Vec::new(),
+    };
+    assert_eq!(
+        verify_receipt(&r, &legacy_none, &pinned),
+        SignatureVerdict::LegacyClassicalOnly
+    );
+    let legacy_stored = encode_stored_receipt_proof(&StoredReceiptProof::DirectV1(legacy_none))
+        .expect("encode legacy");
+    let clean_ctx = BatchVerifyContext::full_sight(&history, &[]);
+    let v_legacy = verify_stored_receipt_proof_bytes(&r, &legacy_stored, &dir, &clean_ctx);
+    assert_eq!(v_legacy, MixedReceiptVerdict::Refused);
+    assert!(!v_legacy.is_dual_verified());
+
+    let deny_all = |_: &Place| false;
+    let hostile_ctx = BatchVerifyContext {
+        expected_vault: None,
+        expected_payload_commitment: None,
+        expected_term_or_cut: None,
+        policy_history: &history,
+        held_travelling_lines: &tampered_lines,
+        opening_authorized: &deny_all,
+        required_places: &[r.place],
+        v1_place_openings: &unauthorized_openings,
+    };
+    assert_eq!(
+        judge_receipt_history_entry(
+            &r,
+            ReceiptProofState::StoredBytes(&legacy_stored),
+            &dir,
+            &hostile_ctx,
+        ),
+        MixedReceiptVerdict::Refused
+    );
+
+    // 3. Control: a properly line-committed direct v1 Ed25519 + ML-DSA-87 receipt verifies cleanly.
+    let valid_lines = vec![test_line(r.id, r.place, b"valid-line")];
+    let (valid_sig, raw_openings) = sign_receipt(&r, &valid_lines, &ks, &key).expect("sign v1");
+    let valid_openings: Vec<AuthorizedPlaceOpening> = raw_openings
+        .into_iter()
+        .map(|(place, opening)| AuthorizedPlaceOpening { place, opening })
+        .collect();
+    let valid_stored =
+        encode_stored_receipt_proof(&StoredReceiptProof::DirectV1(valid_sig)).expect("encode");
+    let valid_ctx = BatchVerifyContext {
+        v1_place_openings: &valid_openings,
+        ..BatchVerifyContext::full_sight(&history, &valid_lines)
+    };
+    let v_valid = verify_stored_receipt_proof_bytes(&r, &valid_stored, &dir, &valid_ctx);
+    assert_eq!(
+        v_valid,
+        MixedReceiptVerdict::DirectV1Dual {
+            suite: DualSuite::Ed25519MlDsa87,
+            all_places_here: true,
+        }
+    );
+    assert!(v_valid.is_dual_verified());
+}
+
+#[test]
+fn p18_hold_tampered_signer_returns_signer_mismatch_and_refused_through_directory() {
+    let mut ks = Keystore::in_memory();
+    let (real_key, forged_key, unpinned_key) = (ks.generate(), ks.generate(), ks.generate());
+    let real_pins = ks.signer_keys(&real_key).expect("real pins");
+    let forged_pins = ks.signer_keys(&forged_key).expect("forged pins");
+    let unpinned_pins = ks.signer_keys(&unpinned_key).expect("unpinned pins");
+    let real_machine = core_machine::MachineId::of_key(&real_pins.classical).0;
+    let vault = test_vault(b"p18-hold-tampered-signer");
+    let history = BatchPolicyHistory::seed_only(1);
+
+    let mut dir_with_real = TrustedPinDirectory::default();
+    dir_with_real.insert_machine_key(real_pins.clone(), 1, None);
+    let empty_dir = TrustedPinDirectory::default();
+    let mut dir_mismatched_machine_record = TrustedPinDirectory::default();
+    dir_mismatched_machine_record.insert(PinnedKeyRecord {
+        machine: real_machine,
+        keys: forged_pins.clone(),
+        from_term: 1,
+        until_term: None,
+    });
+
+    // 1. Tampered `batch.signer` on a v2 group-commit batch.
+    let r_v2 = receipt(201, &real_pins.classical);
+    let v2_lines = vec![test_line(r_v2.id, r_v2.place, b"v2-signer-test")];
+    let v2_bundle = build_and_sign_receipt_batch(
+        BatchMetadata {
+            vault,
+            machine: real_machine,
+            term_or_cut: 1,
+            batch_seq: 1,
+            suite: DualSuite::Ed25519SlhDsa,
+            policy_revision: 1,
+        },
+        &[BatchLeafInput {
+            logical_write_id: r_v2.id.0,
+            receipt: &r_v2,
+            payload_commitment: payload_commitment(b"v2-signer"),
+            travelling_lines: &v2_lines,
+        }],
+        &ks,
+        &real_key,
+        Some(&real_pins),
+    )
+    .expect("build valid v2 batch");
+    let proof_v2 = v2_bundle.full_inclusion_proof(0).expect("proof");
+    let ctx_v2 = BatchVerifyContext::full_sight(&history, &v2_lines);
+
+    let mut tampered_v2_batch = v2_bundle.signed_batch.clone();
+    tampered_v2_batch.signer = forged_pins.classical;
+    let tampered_v2_bytes =
+        encode_stored_receipt_proof(&StoredReceiptProof::GroupBatchV2(ReceiptBatchProofRecord {
+            version: RECEIPT_BATCH_FORMAT_V2,
+            batch: tampered_v2_batch.clone(),
+            proof: proof_v2.clone(),
+        }))
+        .expect("encode tampered v2");
+
+    for dir in [&dir_with_real, &empty_dir] {
+        assert_eq!(
+            verify_batch_inclusion_with_directory(
+                &r_v2,
+                &tampered_v2_batch,
+                &proof_v2,
+                dir,
+                &ctx_v2
+            ),
+            Err(BatchVerifyError::SignerMismatch)
+        );
+        assert_eq!(
+            verify_stored_receipt_proof_bytes(&r_v2, &tampered_v2_bytes, dir, &ctx_v2),
+            MixedReceiptVerdict::Refused
+        );
+        assert_eq!(
+            judge_receipt_history_entry(
+                &r_v2,
+                ReceiptProofState::StoredBytes(&tampered_v2_bytes),
+                dir,
+                &ctx_v2,
+            ),
+            MixedReceiptVerdict::Refused
+        );
+        assert_eq!(
+            judge_receipt_history_entry(
+                &r_v2,
+                ReceiptProofState::DetachedV2 {
+                    batch: Some(&tampered_v2_batch),
+                    proof: Some(&proof_v2),
+                },
+                dir,
+                &ctx_v2,
+            ),
+            MixedReceiptVerdict::Refused
+        );
+    }
+
+    // Directory holding a record for `real_machine` with a mismatched classical key MUST report
+    // SignerMismatch / Refused, not MissingTrustedPin.
+    let valid_v2_bytes = encode_stored_receipt_proof(&StoredReceiptProof::GroupBatchV2(
+        v2_bundle.project_proof_record(0, |_| true).expect("record"),
+    ))
+    .expect("encode valid v2");
+    assert_eq!(
+        verify_batch_inclusion_with_directory(
+            &r_v2,
+            &v2_bundle.signed_batch,
+            &proof_v2,
+            &dir_mismatched_machine_record,
+            &ctx_v2,
+        ),
+        Err(BatchVerifyError::SignerMismatch)
+    );
+    assert_eq!(
+        verify_stored_receipt_proof_bytes(
+            &r_v2,
+            &valid_v2_bytes,
+            &dir_mismatched_machine_record,
+            &ctx_v2,
+        ),
+        MixedReceiptVerdict::Refused
+    );
+
+    // 2. Tampered `signed.signer` on a direct v1 receipt.
+    let r_v1 = receipt(202, &real_pins.classical);
+    let v1_lines = vec![test_line(r_v1.id, r_v1.place, b"v1-signer-test")];
+    let (v1_sig, raw_v1_openings) = sign_receipt(&r_v1, &v1_lines, &ks, &real_key).expect("v1");
+    let v1_openings: Vec<AuthorizedPlaceOpening> = raw_v1_openings
+        .into_iter()
+        .map(|(place, opening)| AuthorizedPlaceOpening { place, opening })
+        .collect();
+    let ctx_v1 = BatchVerifyContext {
+        v1_place_openings: &v1_openings,
+        ..BatchVerifyContext::full_sight(&history, &v1_lines)
+    };
+    let mut tampered_v1_sig = v1_sig.clone();
+    tampered_v1_sig.signer = forged_pins.classical;
+    let tampered_v1_bytes =
+        encode_stored_receipt_proof(&StoredReceiptProof::DirectV1(tampered_v1_sig))
+            .expect("encode tampered v1");
+    let valid_v1_bytes =
+        encode_stored_receipt_proof(&StoredReceiptProof::DirectV1(v1_sig)).expect("encode v1");
+
+    for dir in [&dir_with_real, &empty_dir] {
+        assert_eq!(
+            verify_stored_receipt_proof_bytes(&r_v1, &tampered_v1_bytes, dir, &ctx_v1),
+            MixedReceiptVerdict::Refused
+        );
+        assert_eq!(
+            judge_receipt_history_entry(
+                &r_v1,
+                ReceiptProofState::StoredBytes(&tampered_v1_bytes),
+                dir,
+                &ctx_v1,
+            ),
+            MixedReceiptVerdict::Refused
+        );
+    }
+    assert_eq!(
+        verify_stored_receipt_proof_bytes(
+            &r_v1,
+            &valid_v1_bytes,
+            &dir_mismatched_machine_record,
+            &ctx_v1,
+        ),
+        MixedReceiptVerdict::Refused
+    );
+
+    // 3. Control: genuinely unpinned machine (whose signer key DOES derive `receipt.machine`)
+    //    still truthfully yields MissingTrustedPin for both v2 and v1.
+    let r_v1_unpinned = receipt(203, &unpinned_pins.classical);
+    let (v1_unpinned_sig, _) =
+        sign_receipt(&r_v1_unpinned, &[], &ks, &unpinned_key).expect("v1 unpinned");
+    let v1_unpinned_bytes =
+        encode_stored_receipt_proof(&StoredReceiptProof::DirectV1(v1_unpinned_sig))
+            .expect("encode v1 unpinned");
+    assert_eq!(
+        verify_stored_receipt_proof_bytes(
+            &r_v1_unpinned,
+            &v1_unpinned_bytes,
+            &dir_with_real,
+            &BatchVerifyContext::full_sight(&history, &[]),
+        ),
+        MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingTrustedPin)
+    );
+    assert_eq!(
+        verify_batch_inclusion_with_directory(
+            &r_v2,
+            &v2_bundle.signed_batch,
+            &proof_v2,
+            &empty_dir,
+            &ctx_v2,
+        ),
+        Err(BatchVerifyError::MissingTrustedPin)
+    );
+    assert_eq!(
+        verify_stored_receipt_proof_bytes(&r_v2, &valid_v2_bytes, &empty_dir, &ctx_v2),
+        MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingTrustedPin)
     );
 }

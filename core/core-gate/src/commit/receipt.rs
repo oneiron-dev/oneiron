@@ -976,6 +976,8 @@ pub enum PinLookup<'a> {
     Matched(&'a SignerKeys),
     /// Signer is known for this machine, but not active at the batch's `term_or_cut`.
     OutOfTermWindow,
+    /// Signer key does not match the machine or a trusted pin recorded for this machine.
+    SignerMismatch,
     /// No trusted pin stands for this machine/signer.
     NotPinned,
 }
@@ -1012,19 +1014,50 @@ impl TrustedPinDirectory {
 
     /// Resolves a trusted pin for `(machine, signer, term_or_cut)` during v2 batch verification.
     pub fn lookup(&self, machine: &Id, signer: &PublicKey, term_or_cut: u64) -> PinLookup<'_> {
+        if core_machine::MachineId::of_key(signer).0 != *machine {
+            return PinLookup::SignerMismatch;
+        }
+        let mut saw_machine = false;
         let mut saw_signer_for_machine = false;
         for record in &self.records {
-            if record.machine == *machine && record.keys.classical == *signer {
-                saw_signer_for_machine = true;
-                let after_start = term_or_cut >= record.from_term;
-                let before_end = record.until_term.is_none_or(|until| term_or_cut <= until);
-                if after_start && before_end {
-                    return PinLookup::Matched(&record.keys);
+            if record.machine == *machine {
+                saw_machine = true;
+                if record.keys.classical == *signer {
+                    saw_signer_for_machine = true;
+                    let after_start = term_or_cut >= record.from_term;
+                    let before_end = record.until_term.is_none_or(|until| term_or_cut <= until);
+                    if after_start && before_end {
+                        return PinLookup::Matched(&record.keys);
+                    }
                 }
             }
         }
         if saw_signer_for_machine {
             PinLookup::OutOfTermWindow
+        } else if saw_machine {
+            PinLookup::SignerMismatch
+        } else {
+            PinLookup::NotPinned
+        }
+    }
+
+    /// Resolves a trusted pin status for a direct v1 receipt (which carries no `term_or_cut`),
+    /// distinguishing a signer/machine mismatch from a genuinely missing pin.
+    fn lookup_v1_status(&self, machine: &Id, signer: &PublicKey) -> PinLookup<'_> {
+        if core_machine::MachineId::of_key(signer).0 != *machine {
+            return PinLookup::SignerMismatch;
+        }
+        let mut saw_machine = false;
+        for record in &self.records {
+            if record.machine == *machine {
+                saw_machine = true;
+                if record.keys.classical == *signer {
+                    return PinLookup::Matched(&record.keys);
+                }
+            }
+        }
+        if saw_machine {
+            PinLookup::SignerMismatch
         } else {
             PinLookup::NotPinned
         }
@@ -1032,10 +1065,10 @@ impl TrustedPinDirectory {
 
     /// Resolves a trusted pin for a direct v1 receipt (which carries no `term_or_cut`).
     pub fn lookup_v1(&self, machine: &Id, signer: &PublicKey) -> Option<&SignerKeys> {
-        self.records
-            .iter()
-            .find(|record| record.machine == *machine && record.keys.classical == *signer)
-            .map(|record| &record.keys)
+        match self.lookup_v1_status(machine, signer) {
+            PinLookup::Matched(keys) => Some(keys),
+            _ => None,
+        }
     }
 }
 
@@ -1809,11 +1842,10 @@ pub fn verify_batch_inclusion(
                     PinLookup::Matched(keys)
                 } else {
                     // Explicit non-matching pin presented for this signer/machine.
-                    PinLookup::NotPinned
+                    PinLookup::SignerMismatch
                 }
             }
         },
-        pinned.is_some(),
         ctx,
     )
 }
@@ -1847,7 +1879,6 @@ pub fn verify_batch_inclusion_with_directory(
         batch,
         proof,
         |machine, signer, term| pins.lookup(machine, signer, term),
-        false,
         ctx,
     )
 }
@@ -1883,7 +1914,6 @@ fn verify_batch_inclusion_core<'a>(
     batch: &SignedReceiptBatch,
     proof: &ReceiptInclusionProof,
     lookup_pin: impl FnOnce(&Id, &PublicKey, u64) -> PinLookup<'a>,
-    single_pin_provided: bool,
     ctx: &BatchVerifyContext<'_>,
 ) -> Result<VerifiedBatchAttribution, BatchVerifyError> {
     // 1. Strict version checks.
@@ -1978,12 +2008,13 @@ fn verify_batch_inclusion_core<'a>(
     }
 
     // 8. Trusted signer pin resolution (never trusts an unpinned key from the wire).
+    if core_machine::MachineId::of_key(&batch.signer).0 != head.machine {
+        return Err(BatchVerifyError::SignerMismatch);
+    }
     let pinned = match lookup_pin(&head.machine, &batch.signer, head.term_or_cut) {
         PinLookup::Matched(keys) => keys,
         PinLookup::OutOfTermWindow => return Err(BatchVerifyError::TermOutOfKeyWindow),
-        PinLookup::NotPinned if single_pin_provided => {
-            return Err(BatchVerifyError::SignerMismatch);
-        }
+        PinLookup::SignerMismatch => return Err(BatchVerifyError::SignerMismatch),
         PinLookup::NotPinned => return Err(BatchVerifyError::MissingTrustedPin),
     };
     if pinned.classical != batch.signer
@@ -2107,9 +2138,6 @@ fn verify_v1_openings(
     signed: &ReceiptSignature,
     ctx: &BatchVerifyContext<'_>,
 ) -> Option<bool> {
-    if signed.lines.is_none() {
-        return Some(true);
-    }
     if signed.lines != Some(commitments_digest(&signed.place_commitments)) {
         return None;
     }
@@ -2169,11 +2197,21 @@ pub fn verify_stored_receipt_proof_bytes(
     };
     match decoded {
         StoredReceiptProof::DirectV1(signed) => {
-            if signed.receipt != receipt.id {
+            if signed.receipt != receipt.id
+                || core_machine::MachineId::of_key(&signed.signer).0 != receipt.machine
+            {
                 return MixedReceiptVerdict::Refused;
             }
-            let Some(pinned) = pins.lookup_v1(&receipt.machine, &signed.signer) else {
-                return MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingTrustedPin);
+            let pinned = match pins.lookup_v1_status(&receipt.machine, &signed.signer) {
+                PinLookup::Matched(keys) => keys,
+                PinLookup::SignerMismatch | PinLookup::OutOfTermWindow => {
+                    return MixedReceiptVerdict::Refused;
+                }
+                PinLookup::NotPinned => {
+                    return MixedReceiptVerdict::PendingUnproved(
+                        PendingProofReason::MissingTrustedPin,
+                    );
+                }
             };
             match verify_receipt(receipt, &signed, pinned) {
                 SignatureVerdict::LegacyClassicalOnly => {
@@ -2198,6 +2236,7 @@ pub fn verify_stored_receipt_proof_bytes(
                     let names_lattice =
                         signed.parts_named() == [SignaturePart::Classical, SignaturePart::Lattice];
                     if names_lattice
+                        && signed.lines == Some(commitments_digest(&signed.place_commitments))
                         && !pinned.has_pin_for(core_secret::DualSuite::Ed25519MlDsa87)
                         && core_secret::classical_part_verifies(
                             &pinned.classical,

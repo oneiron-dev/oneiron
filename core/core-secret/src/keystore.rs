@@ -788,11 +788,13 @@ impl Keystore {
         purpose: Purpose,
         message: &[u8],
     ) -> Result<Signature, crate::signing::DualSignUnavailable> {
-        let mut draw = |bytes: &mut [u8]| {
-            crate::envelope::fill_random(bytes);
-            Ok(())
-        };
-        self.sign_dual_suite_from(handle, suite, purpose, message, &mut draw)
+        self.sign_dual_suite_with(
+            handle,
+            suite,
+            purpose,
+            message,
+            &mut crate::envelope::hedge::os_source(),
+        )
     }
 
     /// [`Self::sign_dual_suite`] using the host randomness draw `draw` for hedged post-quantum
@@ -806,11 +808,27 @@ impl Keystore {
         message: &[u8],
         draw: &mut crate::Draw<'_>,
     ) -> Result<Signature, crate::signing::DualSignUnavailable> {
+        self.sign_dual_suite_with(
+            handle,
+            suite,
+            purpose,
+            message,
+            &mut crate::envelope::DrawRng(draw),
+        )
+    }
+
+    fn sign_dual_suite_with(
+        &self,
+        handle: &KeyHandle,
+        suite: crate::DualSuite,
+        purpose: Purpose,
+        message: &[u8],
+        rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
+    ) -> Result<Signature, crate::signing::DualSignUnavailable> {
         let entry = self
             .keys
             .get(handle)
             .ok_or(crate::signing::DualSignUnavailable::KeyNotKept)?;
-        let mut rng = crate::envelope::DrawRng(draw);
         crate::signing::sign_dual_cached(
             &entry.seed.0,
             &entry.expanded,
@@ -818,7 +836,7 @@ impl Keystore {
             purpose,
             message,
             self.mldsa87_provider,
-            &mut rng,
+            rng,
         )
         .ok_or(crate::signing::DualSignUnavailable::DrawFailed)
     }
@@ -835,11 +853,14 @@ impl Keystore {
         purpose: Purpose,
         message: &[u8],
     ) -> Result<Signature, crate::signing::DualSignUnavailable> {
-        let mut draw = |bytes: &mut [u8]| {
-            crate::envelope::fill_random(bytes);
-            Ok(())
-        };
-        self.sign_batch_root_from(handle, suite, pinned, purpose, message, &mut draw)
+        self.sign_batch_root_with(
+            handle,
+            suite,
+            pinned,
+            purpose,
+            message,
+            &mut crate::envelope::hedge::os_source(),
+        )
     }
 
     /// [`Self::sign_batch_root`] drawing all hedge randomness from `draw`.
@@ -851,6 +872,25 @@ impl Keystore {
         purpose: Purpose,
         message: &[u8],
         draw: &mut crate::Draw<'_>,
+    ) -> Result<Signature, crate::signing::DualSignUnavailable> {
+        self.sign_batch_root_with(
+            handle,
+            suite,
+            pinned,
+            purpose,
+            message,
+            &mut crate::envelope::DrawRng(draw),
+        )
+    }
+
+    fn sign_batch_root_with(
+        &self,
+        handle: &KeyHandle,
+        suite: crate::DualSuite,
+        pinned: Option<&crate::SignerKeys>,
+        purpose: Purpose,
+        message: &[u8],
+        rng: &mut (impl rand_core::TryCryptoRng + ?Sized),
     ) -> Result<Signature, crate::signing::DualSignUnavailable> {
         use crate::signing::DualSignUnavailable;
         let entry = self
@@ -871,7 +911,6 @@ impl Keystore {
         if pinned.post_quantum_bytes(suite) != Some(expected_pq) {
             return Err(DualSignUnavailable::SignerMismatch);
         }
-        let mut rng = crate::envelope::DrawRng(draw);
         crate::signing::sign_dual_cached(
             &entry.seed.0,
             &entry.expanded,
@@ -879,7 +918,7 @@ impl Keystore {
             purpose,
             message,
             self.mldsa87_provider,
-            &mut rng,
+            rng,
         )
         .ok_or(DualSignUnavailable::DrawFailed)
     }
@@ -2085,5 +2124,95 @@ mod tests {
         assert_eq!(err.word, words::KEYSTORE_IO);
         let still = Keystore::read(dir.path()).expect("original keystore untouched");
         assert_eq!(still.public(&handle), Some(public));
+    }
+
+    #[test]
+    fn p18_hold_dual_suite_and_batch_root_surface_draw_failed_and_use_fallible_rng() {
+        use crate::signing::{DualEvidenceVerdict, DualSignUnavailable, verify_dual_evidence};
+
+        struct FailingRng;
+        impl rand_core::TryRng for FailingRng {
+            type Error = leaf_crypto::Error;
+            fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+                Err(leaf_crypto::Error::Rng)
+            }
+            fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+                Err(leaf_crypto::Error::Rng)
+            }
+            fn try_fill_bytes(&mut self, _dst: &mut [u8]) -> Result<(), Self::Error> {
+                Err(leaf_crypto::Error::Rng)
+            }
+        }
+        impl rand_core::TryCryptoRng for FailingRng {}
+
+        let mut ks = Keystore::in_memory();
+        let handle = ks.generate();
+        let pinned = ks.signer_keys(&handle).expect("pinned keys");
+        let purpose = Purpose::new("test.secret.p18_hold_rng");
+        let message = b"p18-hold-batch-root";
+
+        for suite in [
+            crate::DualSuite::Ed25519SlhDsa,
+            crate::DualSuite::Ed25519MlDsa87,
+        ] {
+            let dual_sig = ks
+                .sign_dual_suite(&handle, suite, purpose, message)
+                .expect("sign_dual_suite succeeds under OS RNG");
+            assert_eq!(
+                verify_dual_evidence(&pinned, suite, purpose, message, &dual_sig),
+                DualEvidenceVerdict::Verified(suite)
+            );
+
+            let batch_sig = ks
+                .sign_batch_root(&handle, suite, Some(&pinned), purpose, message)
+                .expect("sign_batch_root succeeds under OS RNG");
+            assert_eq!(
+                verify_dual_evidence(&pinned, suite, purpose, message, &batch_sig),
+                DualEvidenceVerdict::Verified(suite)
+            );
+
+            let before = ks
+                .cached_signing_stats(&handle)
+                .expect("stats")
+                .total_dual_signs();
+            let mut fail_draw = |_bytes: &mut [u8]| Err(leaf_crypto::Error::Rng);
+            assert_eq!(
+                ks.sign_dual_suite_from(&handle, suite, purpose, message, &mut fail_draw),
+                Err(DualSignUnavailable::DrawFailed)
+            );
+            assert_eq!(
+                ks.sign_batch_root_from(
+                    &handle,
+                    suite,
+                    Some(&pinned),
+                    purpose,
+                    message,
+                    &mut fail_draw,
+                ),
+                Err(DualSignUnavailable::DrawFailed)
+            );
+            assert_eq!(
+                ks.sign_dual_suite_with(&handle, suite, purpose, message, &mut FailingRng),
+                Err(DualSignUnavailable::DrawFailed)
+            );
+            assert_eq!(
+                ks.sign_batch_root_with(
+                    &handle,
+                    suite,
+                    Some(&pinned),
+                    purpose,
+                    message,
+                    &mut FailingRng,
+                ),
+                Err(DualSignUnavailable::DrawFailed)
+            );
+            assert_eq!(
+                ks.cached_signing_stats(&handle)
+                    .expect("stats")
+                    .total_dual_signs(),
+                before,
+                "failed draws must not increment dual-sign counts"
+            );
+        }
     }
 }
