@@ -16,7 +16,7 @@ mod offered;
 pub(crate) use board_view::Rode;
 pub use offered::{LocalTool, LocalToolSource};
 
-use super::run::{WIRE_TEACHING, shown_cause, source_of};
+use super::run::{ShownCause, WIRE_TEACHING, shown_cause, source_of};
 use super::talk::ResolvedBranch;
 use super::encode;
 use crate::forms::*;
@@ -167,6 +167,108 @@ fn instructions(core: &dyn CoreCalls, child: &ChildStart) -> Result<(String, Row
     Ok((seen.fields.instructions, RowKey::by_id(TABLE_ENTITY, seen.version_id)))
 }
 
+/// What the step is about, before any board or memories are read. The opening try keeps only
+/// the journal and its sources. A full build uses the very same prompt and choices it hashed.
+pub(super) struct Prepared {
+    pub request: RequestMade,
+    pub context: Option<ContextMade>,
+    pub cause: ShownCause,
+    system_prompt: String,
+    prefix_rows: Vec<RowKey>,
+    opener: Option<String>,
+    bind: Bind,
+    specs: Vec<ToolSpec>,
+    ambient: bool,
+}
+
+/// Compute the journal without rendering the log or querying ambient state. A row arriving
+/// between the opening and sending tries changes what is sent, never whether the step sends.
+pub(super) fn digest_only(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    tools: Option<&dyn LocalToolSource>,
+    run: &SeatRun,
+    kept: &[KeptStep],
+) -> Result<Prepared, Name> {
+    let source = source_of(run).ok_or(words::NO_SOURCE)?;
+    // Part 5, read first: with no new turn shown there is no window.
+    let cause = shown_cause(cx, view, core, &source).ok_or(words::CAUSE_NOT_SHOWN)?;
+    // Part 1, the stable prefix: a child's definition's instructions by `agentdef.get` LEAD it, then this pack's
+    // teaching of the wire, the language Setting and the opener's grammar. NEEDS[agent-definitions]: an agent's own run names no
+    // definition in `dispatch.seat.run` (its `agent` is a person id), and agent-definitions publishes no read from
+    // an agent to its definition; the soul is in no published field. NEEDS[persona.kit.compile]: persona publishes
+    // no kit compile yet (its names give `persona.standing.compile`). NEEDS[board grammar]: context-board publishes
+    // no read of its grammar.
+    // Lead with the recorded instructions once, as in `assemble_fork`, not a second definition.
+    let context = fork::recorded(cx, core, tools, run)?;
+    let declared = context.as_ref().map_or("", |context| context.declared());
+    let teaching = format!("{WIRE_TEACHING} Write the program in {}.", language(cx));
+    let mut system_prompt = model_request::system_prompt(&teaching, WAKE_GRAMMAR, "", declared);
+    let mut prefix_rows = Vec::new();
+    if let Some(context) = &context {
+        system_prompt = model_request::led_by_instructions(context.rendered(), system_prompt);
+        prefix_rows = context.versions();
+    } else if let Some(child) = &run.child {
+        let (text, version) = instructions(core, child)?;
+        system_prompt = model_request::led_by_instructions(&text, system_prompt);
+        prefix_rows.push(version);
+    }
+    let opener = wake_line(run);
+    let kept_closed: Vec<_> = kept
+        .iter()
+        .filter_map(|step| step.closed.as_ref().map(|closed| (step.step, closed)))
+        .collect();
+    let about = if cause.talk.is_some() {
+        encode(&(
+            &cause.primary,
+            &cause.sources,
+            &cause.text,
+            &system_prompt,
+            &opener,
+            &kept_closed,
+        ))
+    } else {
+        encode(&(&source, &cause.text, &system_prompt, &opener, &kept_closed))
+    };
+    let bind = match &context {
+        Some(context) => context.bind(),
+        None => Bind::Role(outside::MODEL_ROLE.to_owned()),
+    };
+    let made = context.as_ref().map(|context| context.made(&system_prompt));
+    let specs = context.as_ref().map(|context| context.specs()).unwrap_or_default();
+    // With a recorded context the request is about its choices too: what the opened part keeps of them is what the
+    // sending try sends, or nothing is sent. With none the digest is of the bytes it always was.
+    let digest = match &made {
+        Some(made) => Id::of(REQUEST_DIGEST, &[&about, &encode(&(&bind, &specs, made))]),
+        None => Id::of(REQUEST_DIGEST, &[&about]),
+    };
+    let (earlier, action) = if kept_closed.iter().any(|(_, closed)| closed.replied.is_some()) {
+        (EarlierLines::RetainedLog, RequestAction::Continue)
+    } else {
+        (EarlierLines::Cold, RequestAction::First)
+    };
+    // No board rides at open. Only a full build can say whether one actually rode.
+    let request = RequestMade {
+        digest,
+        earlier,
+        board_rode: false,
+        action,
+    };
+    let ambient = context.as_ref().is_none_or(|context| model_request::has_ambient(context.kind()));
+    Ok(Prepared {
+        request,
+        context: made,
+        cause,
+        system_prompt,
+        prefix_rows,
+        opener,
+        bind,
+        specs,
+        ambient,
+    })
+}
+
 /// The window of the next model call of `run`, from the rows the act's view gives. Err with the pack's word: the
 /// view shows no text of the row the step is written from (the new turn), or no version of a child's definition,
 /// and no model is called. `tools`: what a host installed beside the body, offered to a run whose context chose it.
@@ -181,67 +283,44 @@ pub fn build(
     kept: &[KeptStep],
     opened: Option<Moment>,
 ) -> Result<Built, Name> {
-    let source = source_of(run).ok_or(words::NO_SOURCE)?;
-    // Part 5, read first: with no new turn shown there is no window.
-    let cause = shown_cause(cx, view, core, &source).ok_or(words::CAUSE_NOT_SHOWN)?;
-    let task = cause.text;
-    let cause_primary = cause.primary;
-    let cause_sources = cause.sources;
-    let talk_branch = cause.talk;
+    let Prepared {
+        mut request,
+        context,
+        cause,
+        system_prompt,
+        prefix_rows,
+        opener,
+        bind,
+        specs,
+        ambient,
+    } = digest_only(cx, view, core, tools, run, kept)?;
     let mut parts = Vec::new();
-    // Part 1, the stable prefix: a child's definition's instructions by `agentdef.get` LEAD it, then this pack's
-    // teaching of the wire, the language Setting and the opener's grammar. NEEDS[agent-definitions]: an agent's own run names no
-    // definition in `dispatch.seat.run` (its `agent` is a person id), and agent-definitions publishes no read from
-    // an agent to its definition; the soul is in no published field. NEEDS[persona.kit.compile]: persona publishes
-    // no kit compile yet (its names give `persona.standing.compile`). NEEDS[board grammar]: context-board publishes
-    // no read of its grammar.
-    // A child with a recorded context (`fork`) has THAT context's instructions, which the assembler puts before the
-    // teaching (`assemble_fork`): its definition is not read beside it, and leads nothing here.
-    let context = fork::recorded(cx, core, tools, run)?;
-    let declared = context.as_ref().map_or("", |context| context.declared());
-    let teaching = format!("{WIRE_TEACHING} Write the program in {}.", language(cx));
-    let mut system_prompt = model_request::system_prompt(&teaching, WAKE_GRAMMAR, "", declared);
-    let mut prefix_rows = Vec::new();
-    if let Some(context) = &context {
-        prefix_rows = context.versions();
-    } else if let Some(child) = &run.child {
-        let (text, version) = instructions(core, child)?;
-        system_prompt = model_request::led_by_instructions(&text, system_prompt);
-        prefix_rows.push(version);
-    }
     parts.push(WindowPart { part: WindowPartName::Prefix, rows: prefix_rows });
     // Part 2, the epoch: NEEDS[C1]: `fold.window` folds talk's turns, and talk stores none before C1.
     // Part 5, the new turn. NEEDS[C1] (the marked place): when the keeper stores talk's turns and the fold join lands,
     // talk's log along HEAD (part 3) comes before the board and the new turn moves after it. Today the log is the
     // run's own steps, which ANSWER the new turn, so they follow it (old `engine_executor/repl/request.rs`'s order).
-    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: cause_sources.clone() });
+    parts.push(WindowPart { part: WindowPartName::NewTurn, rows: cause.sources.clone() });
     // Part 3 today, the run's own steps.
     let (past_steps, log_rows) = log(run, kept);
     if !log_rows.is_empty() {
         parts.push(WindowPart { part: WindowPartName::Log, rows: log_rows });
     }
-    // A context whose kind is given no ambient part is not read one either: no pin and no memory is asked for.
-    let ambient = context.as_ref().is_none_or(|context| model_request::has_ambient(context.kind()));
-    // Part 4, state only. List the board's rows after the steps, just as in the request.
-    let bind = match &context {
-        Some(context) => context.bind(),
-        None => Bind::Role(outside::MODEL_ROLE.to_owned()),
-    };
+    // Part 4, state only, and part 6, MEMORIES. Ask for neither if the context excludes them.
     let board = if ambient {
-        board_view::peek(core, run, kept, &cause_primary, &bind, opened)
+        board_view::peek(core, run, kept, &cause.primary, &bind, opened)
     } else {
         Default::default()
     };
-    let board_rode = board.rode();
-    if board_rode {
+    request.board_rode = board.rode();
+    if request.board_rode {
         parts.push(WindowPart {
             part: WindowPartName::Board,
             rows: board.rows,
         });
     }
-    // Part 6, MEMORIES.
     let (memory_note, memory_rows) = if ambient {
-        memories(cx, core, &task, &cause_sources)
+        memories(cx, core, &cause.text, &cause.sources)
     } else {
         Default::default()
     };
@@ -249,18 +328,12 @@ pub fn build(
         parts.push(WindowPart { part: WindowPartName::Memories, rows: memory_rows });
     }
     // Part 7, the opener.
-    let opener = wake_line(run);
     if opener.is_some() && past_steps.is_empty() {
         parts.push(WindowPart { part: WindowPartName::Opener, rows: Vec::new() });
     }
-    // The journal's digest covers what the step is ABOUT: the row it is written from with its words, the prefix, the
-    // opener and the kept steps. The parts a query reads (the board's state, MEMORIES) are not in it: a row that
-    // arrives between the opening try and the sending try changes what is sent, never whether the step sends. The
-    // sending try sends what it reads then. It is made below, from the system text as it was assembled.
-    let kept_closed: Vec<(u64, &StepClosed)> = kept.iter().filter_map(|step| step.closed.as_ref().map(|closed| (step.step, closed))).collect();
-    let request = RequestParts {
+    let assembled = model_request::assemble_request(RequestParts {
         system_prompt,
-        task: &task,
+        task: &cause.text,
         self_brief: None,
         past_steps,
         trailing_fold_tail: Vec::new(),
@@ -270,29 +343,8 @@ pub fn build(
         continuation: None,
         turn_interrupts: None,
         wire: WIRE_TEACHING,
-        wake_line: opener.clone(),
-    };
-    let assembled = match &context {
-        Some(context) => request.assemble_fork(context.kind(), context.rendered()),
-        None => model_request::assemble_request(request),
-    };
-    let system = system_of(&assembled);
-    let about = if talk_branch.is_some() {
-        encode(&(&cause_primary, &cause_sources, &task, &system, &opener, &kept_closed))
-    } else {
-        encode(&(&source, &task, &system, &opener, &kept_closed))
-    };
-    let made = context.as_ref().map(|context| context.made(&system));
-    let specs = context.as_ref().map(|context| context.specs());
-    let specs = specs.unwrap_or_default();
-    // With a recorded context the request is about its choices too: what the opened part keeps of them is what the
-    // sending try sends, or nothing is sent. With none the digest is of the bytes it always was.
-    let digest = match &made {
-        Some(made) => Id::of(REQUEST_DIGEST, &[&about, &encode(&(&bind, &specs, made))]),
-        None => Id::of(REQUEST_DIGEST, &[&about]),
-    };
-    let earlier = if kept.iter().any(|step| step.closed.as_ref().is_some_and(|closed| closed.replied.is_some())) { EarlierLines::RetainedLog } else { EarlierLines::Cold };
-    let action = if earlier == EarlierLines::Cold { RequestAction::First } else { RequestAction::Continue };
+        wake_line: opener,
+    });
     // `assemble_request` puts the board after the steps and bindings brief, before MEMORIES and
     // the turn instruction. Keep that order so changing the board preserves the cached prefix.
     let mut messages: Vec<Message> = assembled
@@ -327,24 +379,15 @@ pub fn build(
         nobody_waits: false,
         voice: None,
     };
-    let request = RequestMade { digest, earlier, board_rode, action };
     // NEEDS[C2]: the left-out counts come with the core's leave judge.
     let window = Window { messages, parts, left_out: Vec::new() };
     Ok(Built {
         call,
         made: request,
-        context: made,
+        context,
         window,
-        sources: cause_sources,
+        sources: cause.sources,
         board: board.record,
-        talk: talk_branch,
+        talk: cause.talk,
     })
-}
-
-/// The system text of a request, as it is sent.
-fn system_of(assembled: &model_request::AssembledRequest) -> String {
-    let messages = assembled.messages.iter();
-    let system = messages.filter(|message| message.role == model_request::Role::System);
-    let parts = system.flat_map(|message| message.parts.iter());
-    parts.map(String::as_str).collect()
 }

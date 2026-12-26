@@ -132,3 +132,40 @@ fn the_words_of_a_pinned_note_are_in_the_window_of_the_next_call() {
     l.drive(&mut run);
     assert_eq!(board(&l.sent()[0].messages), window);
 }
+
+/// The opening try journals the step without a preview. The sending try must see even a
+/// memory that arrived after the step opened, both on a cold start and with a retained log.
+#[test]
+fn model_step_peeks_board_and_asks_recall_once_with_identical_digest_and_request() {
+    let mut l = Loop::open(goes_on);
+    let cause = l.message("wakes", ASKS);
+    let mut run = woken_by(&cause);
+    let note = "The quarterly close is on Friday";
+    let pin = PinArgs {
+        row: l.message("pinned", note),
+        reason: String::new(),
+    };
+    let _: Pinned = l.v.owner(PIN_PUT, &pin, home());
+
+    let update = "the invoices of account 7731 are also in the red folder";
+    for (step, memory) in [KNOWN, update].into_iter().enumerate() {
+        let open = l.watched_try(&mut run);
+        assert_eq!((open.peeks, open.asks), (0, 0), "open step {step}");
+        assert!(open.requests.is_empty());
+
+        l.message(&format!("memory-{step}"), memory);
+        let (opened, digest, full) = l.full_request(&run);
+        let send = l.watched_try(&mut run);
+        assert_eq!((send.peeks, send.asks), (1, 1), "send step {step}");
+        assert_eq!(opened.to_stored(), digest.to_stored(), "step {step}");
+        assert_eq!(send.requests, [bytes(&full)], "step {step}");
+
+        let sent = l.sent();
+        assert_eq!(sent.len(), step + 1);
+        let messages = &sent[step].messages;
+        assert_eq!(bytes(messages), bytes(&full.messages));
+        let words = said(messages);
+        assert!(words.iter().any(|(_, text)| text.contains(note)));
+        assert!(words.iter().any(|(_, text)| text.contains(memory)));
+    }
+}

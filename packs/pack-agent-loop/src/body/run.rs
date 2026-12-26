@@ -3,9 +3,9 @@
 //!
 //! The order of a step (old `engine_executor/repl.rs`, `repl/turn.rs`, `driver.rs`): read the run's kept steps; a
 //! step that ended the run answers as it ended (a closed step is not run again, LOOP-I3); a job's wake at or past its
-//! wrap time ends landed. With no step open, the try reads the text of the row the step is written from, builds what
-//! the model reads and commits the step's opened part (the request's digest and the try that sends it): the journal
-//! of the request, in an act of its own. The next try sends the one request and commits the closed part with the
+//! wrap time ends landed. With no step open, the try reads the row the step is written from and commits the step's
+//! opened part (the request's digest and the try that sends it): the journal of the request, in an act of its own.
+//! The next try builds and sends the full request and commits the closed part with the
 //! reply. ONE RULE: A REQUEST THAT MAY HAVE LEFT IS NEVER SENT AGAIN BY THE LOOP (old `models/media/calls.rs`, FIX
 //! 2245): only a word of model-routing's that says nothing left parks; every other end closes the step.
 //! The program and the speech do not go out: their acts must be the AGENT's own, carried with a proved caller (G34,
@@ -248,8 +248,7 @@ struct Try<'a> {
 }
 
 impl Try<'_> {
-    /// The window of the next model call: the one builder, for the try that opens a step and the try that sends it.
-    /// `opened`: when the turn was, for the try that sends it.
+    /// The full window for the try that sends the request. `opened`: when the turn began.
     fn window(&self, kept: &[KeptStep], opened: Option<Moment>) -> Result<Built, Name> {
         let Try { cx, view, core, .. } = self;
         window::build(cx, *view, *core, self.tools, &self.run, kept, opened)
@@ -362,16 +361,22 @@ impl Try<'_> {
 
     /// A try with no step open commits the next step's opened part, sends nothing, and answers: go on.
     fn open(&self, step: u64, kept: &[KeptStep]) -> Result<Answer, Refusal> {
-        let (request, context, sources) = match self.window(kept, None) {
-            Ok(Built { made, context, sources, .. }) => (made, context, sources),
+        let Try { cx, view, core, .. } = self;
+        let prepared = match window::digest_only(cx, *view, *core, self.tools, &self.run, kept) {
+            Ok(prepared) => prepared,
             Err(word) => return Ok(ended(SeatEnd::Failed { word })),
         };
-        let opened = StepOpened { frame: None, fold_epoch: None, request, calls_at: self.run.landed + 1 };
-        let part = match context {
+        let opened = StepOpened {
+            frame: None,
+            fold_epoch: None,
+            request: prepared.request,
+            calls_at: self.run.landed + 1,
+        };
+        let part = match prepared.context {
             Some(context) => StepPart::OpenedInContext { opened, context },
             None => StepPart::Opened(opened),
         };
-        let batch = self.put(step, Half::Opened, part, &sources)?;
+        let batch = self.put(step, Half::Opened, part, &prepared.cause.sources)?;
         let left = self.run.left.clone().unwrap_or_default();
         Ok(Answer { batch, ..ended(SeatEnd::Parked { after_ms: 0, left }).ending_in(words::STEP_OPENED) })
     }

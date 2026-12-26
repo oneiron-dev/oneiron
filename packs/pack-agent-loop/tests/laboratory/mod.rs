@@ -2,6 +2,8 @@
 //! that answers what the test says and keeps every request it was sent.
 #![allow(dead_code)]
 
+mod requests;
+
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -26,7 +28,7 @@ use pack_model_routing::forms::{
     Provider, RowsChanged, Season, SlotAnswer, SlotDescribed, SlotRequest, Terminal, names as slot,
 };
 use pack_model_routing::{port, verbs as routing};
-use proofs_host::{Build, Vault, decode};
+use proofs_host::{Build, Steered, Steps, Vault, decode};
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -263,6 +265,7 @@ impl CompiledBody for Resolving {
 
 pub struct Loop {
     pub v: Vault,
+    steps: Steps,
     sent: Arc<Mutex<Vec<SlotRequest>>>,
 }
 
@@ -300,6 +303,8 @@ impl Loop {
             kept.lock().unwrap().push(request);
             answers(reply)
         };
+        let steps = Steps::default();
+        let seat = Steered::new(pack_agent_loop::body(), steps.clone());
         let mut build = Build::default()
             .with_pack(
                 pack_model_routing::declaration(),
@@ -307,7 +312,7 @@ impl Loop {
             )
             .with_pack(wire(), Stand(wire(), model))
             .with_pack(dispatch(), Stand(dispatch(), hand_on))
-            .with_pack(pack_agent_loop::declaration(), pack_agent_loop::body())
+            .with_pack(pack_agent_loop::declaration(), seat)
             .with_pack(
                 pack_recall_ranking::declaration(),
                 pack_recall_ranking::body(),
@@ -337,7 +342,7 @@ impl Loop {
             v.install(pack);
         }
         bind_the_house(&mut v, paid);
-        Loop { v, sent }
+        Loop { v, steps, sent }
     }
 
     /// Every request the model was sent, in order.
@@ -365,17 +370,22 @@ impl Loop {
         self.v.owner(verbs::WINDOW, &WindowAsked { run }, home())
     }
 
+    fn try_once(&mut self, run: &mut SeatRun) -> SeatEnd {
+        let ended: SeatEnded = self.v.owner(TRY, run, home());
+        run.landed += 1;
+        if let SeatEnd::Parked { left, .. } = &ended.end {
+            run.left = Some(left.clone());
+        }
+        ended.end
+    }
+
     /// The tries of a run as the dispatcher hands them, until one ends or waits; the run becomes what the next one
     /// would be handed.
     pub fn drive(&mut self, run: &mut SeatRun) -> SeatEnd {
         for _ in 0..8 {
-            let ended: SeatEnded = self.v.owner(TRY, run, home());
-            run.landed += 1;
-            if let SeatEnd::Parked { left, .. } = &ended.end {
-                run.left = Some(left.clone());
-            }
-            if !matches!(ended.end, SeatEnd::Parked { after_ms: 0, .. }) {
-                return ended.end;
+            let end = self.try_once(run);
+            if !matches!(end, SeatEnd::Parked { after_ms: 0, .. }) {
+                return end;
             }
         }
         panic!("the run neither ended nor waited after eight tries")
