@@ -122,6 +122,28 @@ pub fn near_copies<K: Copy>(
     threshold_per_mille: u32,
     hash: impl Fn(&[u8]) -> u64,
 ) -> Result<(u64, Vec<NearCopyFlag<K>>), CutAuditRefusal> {
+    let (comparisons, flags, _) = near_copies_bounded(
+        members,
+        compared,
+        shingle_size,
+        threshold_per_mille,
+        usize::MAX,
+        hash,
+    )?;
+    Ok((comparisons, flags))
+}
+
+/// Like [`near_copies`], retaining at most the first `keep_max` flagged pairs in memory (in the
+/// same audit order) while still counting every flagged pair. Gives
+/// `(comparisons, kept_flags, total_flagged)`.
+pub fn near_copies_bounded<K: Copy>(
+    members: &[(K, Vec<String>)],
+    compared: &[(K, Vec<String>)],
+    shingle_size: usize,
+    threshold_per_mille: u32,
+    keep_max: usize,
+    hash: impl Fn(&[u8]) -> u64,
+) -> Result<(u64, Vec<NearCopyFlag<K>>, u64), CutAuditRefusal> {
     if shingle_size == 0 || shingle_size > SHINGLE_SIZE_MAX {
         return Err(CutAuditRefusal::ShingleSizeOutOfRange {
             given: shingle_size,
@@ -152,7 +174,13 @@ pub fn near_copies<K: Copy>(
         }
     }
     let mut flags = Vec::new();
+    let mut total_flagged = 0u64;
     for (member, member_set) in &left {
+        if threshold_per_mille == 0 && flags.len() >= keep_max {
+            // Every pair is flagged at threshold 0; once the prefix is full, count directly.
+            total_flagged = total_flagged.saturating_add(right.len() as u64);
+            continue;
+        }
         let mut shared: BTreeMap<usize, u64> = BTreeMap::new();
         if threshold_per_mille == 0 {
             // Every pair is flagged, one that shares nothing too.
@@ -167,16 +195,23 @@ pub fn near_copies<K: Copy>(
             let union = member_set.len() as u64 + other_set.len() as u64 - intersection;
             // `intersection / union >= threshold / 1000`, in whole numbers: no rounding.
             if intersection * 1000 >= u64::from(threshold_per_mille) * union {
-                flags.push(NearCopyFlag {
-                    member_case: *member,
-                    other_case: *other,
-                    intersection,
-                    union,
-                });
+                total_flagged = total_flagged.saturating_add(1);
+                if flags.len() < keep_max {
+                    if flags.len() == flags.capacity() {
+                        let next = flags.capacity().max(4).saturating_mul(2).min(keep_max);
+                        flags.reserve_exact(next - flags.len());
+                    }
+                    flags.push(NearCopyFlag {
+                        member_case: *member,
+                        other_case: *other,
+                        intersection,
+                        union,
+                    });
+                }
             }
         }
     }
-    Ok((comparisons, flags))
+    Ok((comparisons, flags, total_flagged))
 }
 
 #[cfg(test)]
@@ -205,6 +240,86 @@ mod tests {
             near_copies(&members, &compared, SHINGLE_SIZE, THRESHOLD_PER_MILLE, fnv).unwrap();
         assert_eq!((comparisons, flags.len()), (1_002 * 1_001, 1));
         assert_eq!(flags[0].other_case, 1_000);
+    }
+
+    #[test]
+    fn bounded_audit_retains_prefix_and_exact_total_without_materializing_all() {
+        let shared = "alpha beta gamma delta epsilon zeta eta theta";
+        let members: Vec<(usize, Vec<String>)> = (0..20)
+            .map(|n| {
+                let text = if n % 3 == 0 {
+                    format!("unique member text number {n} only here")
+                } else {
+                    shared.to_owned()
+                };
+                (n, vec![text])
+            })
+            .collect();
+        let compared: Vec<(usize, Vec<String>)> = (0..25)
+            .map(|n| {
+                let text = if n % 4 == 0 {
+                    format!("unique compared text number {n} elsewhere")
+                } else {
+                    shared.to_owned()
+                };
+                (100 + n, vec![text])
+            })
+            .collect();
+        let (full_comparisons, full_flags) =
+            near_copies(&members, &compared, SHINGLE_SIZE, THRESHOLD_PER_MILLE, fnv).unwrap();
+        assert!(full_flags.len() > 20);
+        for keep_max in [0usize, 7, full_flags.len(), full_flags.len() + 50] {
+            let (comparisons, kept, total) = near_copies_bounded(
+                &members,
+                &compared,
+                SHINGLE_SIZE,
+                THRESHOLD_PER_MILLE,
+                keep_max,
+                fnv,
+            )
+            .unwrap();
+            assert_eq!(comparisons, full_comparisons);
+            assert_eq!(total, full_flags.len() as u64);
+            let expected_len = full_flags.len().min(keep_max);
+            assert_eq!(kept, full_flags[..expected_len]);
+            assert!(kept.capacity() <= keep_max);
+        }
+
+        // More flagged pairs than FLAGS_KEPT_MAX (4,096): keeps only the bounded prefix in memory.
+        let many_members: Vec<(u32, Vec<String>)> =
+            (0..100).map(|n| (n, vec![shared.to_owned()])).collect();
+        let many_compared: Vec<(u32, Vec<String>)> =
+            (0..100).map(|n| (n, vec![shared.to_owned()])).collect();
+        for threshold in [THRESHOLD_PER_MILLE, 0] {
+            let (comparisons, kept, total) = near_copies_bounded(
+                &many_members,
+                &many_compared,
+                SHINGLE_SIZE,
+                threshold,
+                16,
+                fnv,
+            )
+            .unwrap();
+            assert_eq!((comparisons, total, kept.len()), (10_000, 10_000, 16));
+            assert!(kept.capacity() <= 16);
+            for (idx, flag) in kept.iter().enumerate() {
+                assert_eq!((flag.member_case, flag.other_case), (0, idx as u32));
+                assert_eq!(flag.intersection, flag.union);
+                assert!(flag.union > 0);
+            }
+            let (zero_comparisons, zero_kept, zero_total) = near_copies_bounded(
+                &many_members,
+                &many_compared,
+                SHINGLE_SIZE,
+                threshold,
+                0,
+                fnv,
+            )
+            .unwrap();
+            assert_eq!((zero_comparisons, zero_total), (10_000, 10_000));
+            assert!(zero_kept.is_empty());
+            assert_eq!(zero_kept.capacity(), 0);
+        }
     }
 
     fn texts() -> impl Strategy<Value = Vec<String>> {

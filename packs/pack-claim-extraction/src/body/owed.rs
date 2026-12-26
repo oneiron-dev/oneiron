@@ -3,6 +3,7 @@
 //! is not final (CHOICE[EXTR-3]): the state is read against the floor in force, so a lower floor makes a skipped
 //! span owed again at once, and a raised one skips it while it stays listed.
 
+use super::reads::ScreenReading;
 use super::{
     ExtractBody, done, encode, imported, owed_kind, recheck_at_kind, turn_of_kind, write_context,
 };
@@ -96,12 +97,21 @@ fn owed_row(row: &Row) -> Option<OwedRow> {
     row.read_in_form::<OwedRow>().ok()
 }
 
-/// An imported turn is owed whatever its score: the screen weighs live talk, and no part of an import is dropped for
-/// its speaker or for the code in it.
+/// The feature that marks an owed row whose text bypassed the screen (past a scratch budget):
+/// such a span passed unscored and stays owed whatever the floor in force.
+pub const UNSCORED_FEATURE: &str = "unscored";
+
+/// An imported turn or an unscored over-budget span is owed whatever its score: the screen weighs
+/// live talk within its scratch budget, so neither is dropped below a positive floor.
 pub(crate) fn state_of(row: &OwedRow, floor: u16) -> OwedState {
     if row.read.as_ref() == Some(&row.source.version) {
         OwedState::Read
-    } else if row.score >= floor || row.features.iter().any(|(name, _)| name == imported::FEATURE) {
+    } else if row.score >= floor
+        || row
+            .features
+            .iter()
+            .any(|(name, _)| name == imported::FEATURE || name == UNSCORED_FEATURE)
+    {
         OwedState::Owed
     } else {
         OwedState::Skipped
@@ -273,11 +283,25 @@ impl ExtractBody {
         if standing.is_some_and(|o| o.source.version == version && o.scored_from == scored_from) {
             return Ok(None);
         }
-        // A turn's score is its best piece's: one message worth reading makes the turn worth reading. Its
-        // features are that piece's axes, then the sieve's flags over every piece.
-        let best = texts.iter().map(|t| self.score(cx, &t.text, t.speaker, &BTreeSet::new()).1).max_by_key(|s| s.score);
-        let (score, mut features) = best.map(|s| (s.score, s.features)).unwrap_or_default();
+        // A turn's score is its best scored piece's: one worth reading makes the turn worth
+        // reading. Its features are that piece's axes, then the sieve's flags over every piece.
+        // If any piece bypassed screening past scratch limits, mark it unscored so a positive
+        // floor never turns it into Skipped.
+        let readings: Vec<ScreenReading> =
+            texts.iter().map(|t| self.score(cx, &t.text, t.speaker, &BTreeSet::new())).collect();
+        let unscored = readings.iter().any(ScreenReading::is_unscored);
+        let best = readings
+            .into_iter()
+            .filter_map(|reading| match reading {
+                ScreenReading::Scored { score, features, .. } => Some((score, features)),
+                ScreenReading::Unscored { .. } => None,
+            })
+            .max_by_key(|(score, _)| *score);
+        let (score, mut features) = best.unwrap_or_default();
         features.extend(Self::sieve_flags(rules, &texts));
+        if unscored {
+            features.push((UNSCORED_FEATURE.to_string(), 1));
+        }
         if texts.iter().any(|t| t.imported.is_some()) {
             features.push((imported::FEATURE.to_string(), 1));
         }

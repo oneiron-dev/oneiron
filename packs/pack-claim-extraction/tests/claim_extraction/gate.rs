@@ -278,3 +278,125 @@ fn a_note_the_owner_writes_as_a_tools_output_is_not_his_own_words() {
     let why = pack_claim_extraction::forms::UnreadWhy::SpeakerNotAdmitted;
     assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![why], "{found:?}");
 }
+
+/// BUG-027: an over-budget text passed unscored must clear positive floors in `extract.screen`
+/// and stay `Owed` in `extract.owed.page`, while normal scored-below-floor spans stay `Skipped`.
+#[test]
+fn unscored_over_budget_span_is_not_treated_as_zero_below_floor() {
+    use pack_claim_extraction::forms::{ScreenAsked, Screened, Speaker};
+
+    let mut vault = vault();
+    let set_floor = |vault: &mut Vault, floor: i64| {
+        done(
+            vault.set(None, keys::SCREEN_FLOOR, SettingValue::Int(floor)),
+            &core_pack_api::base::register::Name::new("setting.set"),
+        );
+    };
+    set_floor(&mut vault, 500);
+
+    // Exceeds PREFILTER_SCRATCH_MAX_TOKEN_BYTES (4096) so prefilter_turn returns an unscored pass.
+    let over_budget = "x".repeat(4097);
+    let unscored_screen: Screened = vault.owner(
+        verbs::SCREEN,
+        &ScreenAsked {
+            text: over_budget.clone(),
+            speaker: Speaker::Person,
+            known: Vec::new(),
+        },
+        home(),
+    );
+    assert!(
+        unscored_screen.clears_floor,
+        "unscored over-budget text must clear a positive floor: {unscored_screen:?}"
+    );
+    assert!(
+        unscored_screen.features.is_empty(),
+        "unscored pass keeps empty screen features: {unscored_screen:?}"
+    );
+
+    let low_screen: Screened = vault.owner(
+        verbs::SCREEN,
+        &ScreenAsked {
+            text: "ok".into(),
+            speaker: Speaker::Tool,
+            known: Vec::new(),
+        },
+        home(),
+    );
+    assert!(!low_screen.clears_floor, "normal low-scoring text stays below floor: {low_screen:?}");
+    assert_eq!(low_screen.features.len(), 5);
+
+    let over_key = note(&mut vault, &over_budget);
+    let low_key = note(&mut vault, "ok");
+    vault.ticks(4);
+
+    for floor in [500, 1000] {
+        set_floor(&mut vault, floor);
+        let listed = page(&mut vault, home());
+        let over_span = listed
+            .spans
+            .iter()
+            .find(|s| s.source.key == over_key)
+            .expect("over-budget note is listed");
+        let low_span = listed
+            .spans
+            .iter()
+            .find(|s| s.source.key == low_key)
+            .expect("low-scoring note is listed");
+        assert_eq!(
+            over_span.state,
+            OwedState::Owed,
+            "unscored over-budget span must stay Owed at floor {floor}: {over_span:?}"
+        );
+        assert_eq!(
+            low_span.state,
+            OwedState::Skipped,
+            "normal low-scoring span must stay Skipped at floor {floor}: {low_span:?}"
+        );
+
+        let owed_only: OwedPage = vault.owner(
+            verbs::OWED_PAGE,
+            &OwedPageAsked { state: Some(OwedState::Owed), after: None, limit: 0 },
+            home(),
+        );
+        assert!(owed_only.spans.iter().any(|s| s.source.key == over_key));
+        assert!(owed_only.spans.iter().all(|s| s.source.key != low_key));
+
+        let skipped_only: OwedPage = vault.owner(
+            verbs::OWED_PAGE,
+            &OwedPageAsked { state: Some(OwedState::Skipped), after: None, limit: 0 },
+            home(),
+        );
+        assert!(skipped_only.spans.iter().any(|s| s.source.key == low_key));
+        assert!(skipped_only.spans.iter().all(|s| s.source.key != over_key));
+    }
+
+    // Marking the unscored span read transitions it to Read, and reopening returns it to Owed.
+    let over_version = page(&mut vault, home())
+        .spans
+        .into_iter()
+        .find(|s| s.source.key == over_key)
+        .expect("over-budget note is listed")
+        .source
+        .version;
+    let named = SpansNamed {
+        spans: vec![SourceAt { key: over_key.clone(), version: over_version }],
+    };
+    let marked: SpansChanged = vault.owner(verbs::OWED_DONE, &named, home());
+    assert_eq!(marked.changed, 1);
+    let after_done = page(&mut vault, home())
+        .spans
+        .into_iter()
+        .find(|s| s.source.key == over_key)
+        .expect("over-budget note is listed");
+    assert_eq!(after_done.state, OwedState::Read);
+
+    let reopened: SpansChanged = vault.owner(verbs::OWED_REOPEN, &named, home());
+    assert_eq!(reopened.changed, 1);
+    let after_reopen = page(&mut vault, home())
+        .spans
+        .into_iter()
+        .find(|s| s.source.key == over_key)
+        .expect("over-budget note is listed");
+    assert_eq!(after_reopen.state, OwedState::Owed);
+}

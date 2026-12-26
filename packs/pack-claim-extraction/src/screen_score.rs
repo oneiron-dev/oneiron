@@ -216,6 +216,12 @@ impl PrefilterVerdict {
         Self { pass: true, score: 0.0, features: BTreeMap::new(), estimated_tokens: 0 }
     }
 
+    /// True when scoring was bypassed (e.g. past scratch budget) and the turn passed unscored.
+    #[must_use]
+    pub fn is_unscored_pass(&self) -> bool {
+        self.pass && self.features.is_empty()
+    }
+
     /// This verdict in the receipt family's `decision` vocabulary — the ONE
     /// spelling, so a renderer and a receipt can never disagree about what a
     /// ruling was called.

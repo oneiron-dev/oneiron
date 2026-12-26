@@ -77,8 +77,16 @@ pub(crate) fn cases_of(call: &Call, cohort: Id) -> Result<Vec<CaseRow>, Refusal>
 /// The family a source already has for this thing: its own, from its first cut, else the family of a row it was
 /// written from (old `eval_set.rs`, `record_case_in_txn`: a case's family is inherited, and lineage that spans
 /// families is refused). Read through the view the Gate gave this act, wherever the earlier cut was made.
-fn family_of_source(call: &Call, thing: &RowKey, source: &RowKey) -> Result<Option<Id>, Refusal> {
+fn family_of_source(
+    call: &Call,
+    thing: &RowKey,
+    source: &RowKey,
+    in_batch: &std::collections::BTreeMap<RowKey, Id>,
+) -> Result<Option<Id>, Refusal> {
     let recorded = |of: &RowKey| {
+        if let Some(family) = in_batch.get(of).copied() {
+            return Ok(Some(family));
+        }
         call.view
             .get(&rows::source_key(thing, of))
             .map(|row| stored::<SourceRow>(&row, "a source's row").map(|row| row.family))
@@ -151,12 +159,19 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
     let memory = call.core.memory();
     let from_the_thing = [args.thing.clone()];
     let mut batch = Batch::new();
-    let (mut sources, mut cut) = (Vec::new(), std::collections::BTreeSet::new());
+    let (mut sources, mut cut) = (Vec::new(), std::collections::BTreeMap::new());
     let mut marked = std::collections::BTreeSet::new();
     for case in &args.cases {
-        // The family is the SOURCE's: the one it has, or the one of the row it was written from. A caller's other
+        // A source named twice is one case: it enters the list at its first naming.
+        // Deduplicate before staging a family mark so a dropped duplicate entry never leaves an
+        // unused family row behind.
+        if cut.contains_key(&case.source) {
+            continue;
+        }
+        // The family is the SOURCE's: the one it has, or the one of the row it was written from
+        // (checking both pre-act rows and sources already accepted in this batch). A caller's other
         // id for it is refused, so no source is cut into development and held-out under two ids.
-        if family_of_source(call, &args.thing, &case.source)?
+        if family_of_source(call, &args.thing, &case.source, &cut)?
             .is_some_and(|family| family != case.family)
         {
             return Err(Refusal::new(
@@ -207,10 +222,7 @@ pub(crate) fn author(call: &Call, args: AuthorArgs) -> Result<Answer, Refusal> {
             }
             None => {}
         }
-        // A source named twice is one case: it enters the list at its first naming.
-        if !cut.insert(case.source.clone()) {
-            continue;
-        }
+        cut.insert(case.source.clone(), case.family);
         sources.push(case.source.clone());
         let of_the_source = draft(
             rows::source_key(&args.thing, &case.source),
@@ -343,11 +355,12 @@ fn near_copy_audit(
                 .expect("eight bytes"),
         )
     };
-    let (comparisons, flagged) = crate::case_cut_audit::near_copies(
+    let (comparisons, flagged, total_flagged) = crate::case_cut_audit::near_copies_bounded(
         &member_texts,
         &other_texts,
         shingle_size as usize,
         threshold as u32,
+        FLAGS_KEPT_MAX,
         hash,
     )
     .map_err(|refusal| {
@@ -370,7 +383,7 @@ fn near_copy_audit(
             others[n - members.len()].clone()
         }
     };
-    for flag in flagged.iter().take(FLAGS_KEPT_MAX) {
+    for flag in &flagged {
         let (member, other) = (source_at(flag.member_case), source_at(flag.other_case));
         let row = FlagRow {
             member: member.clone(),
@@ -396,7 +409,7 @@ fn near_copy_audit(
     Ok((
         CutAudit {
             comparisons,
-            flagged: flagged.len() as u32,
+            flagged: u32::try_from(total_flagged).unwrap_or(u32::MAX),
             gaps,
             shingle_size: shingle_size as u32,
             threshold_per_mille: threshold as u32,

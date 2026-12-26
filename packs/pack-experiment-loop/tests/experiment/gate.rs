@@ -99,3 +99,108 @@ fn a_cohort_that_reached_its_servings_is_not_served_as_held_out_again_and_a_cand
     let retire = refused(bed.vault.owner_answer(verbs::CASES_RETIRE, &CohortRef { cohort: reference }, home()));
     assert_eq!(retire.word.as_str(), "experiment.cohort_not_in_state", "the reference cohort does not retire: {retire}");
 }
+
+/// BUG-038: two draft entries for the same fresh source carrying different new families must
+/// deduplicate before staging a family mark, leaving the unused second family free rather than
+/// blocked by `FAMILY_ALREADY_CUT`.
+#[test]
+fn duplicate_fresh_source_with_second_family_does_not_mark_unused_family() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::Name;
+    use core_pack_api::rows::memory::{RecordId, record_key};
+
+    let mut bed = bed();
+    let fam = |tag: &[u8]| Id::of(Purpose::new("experiment.bug038.family"), &[tag]);
+    let s1 = note(&mut bed.vault, "first fresh source text", home());
+    let f1 = fam(b"first");
+    let f2 = fam(b"unused-second");
+
+    let first: CohortState = bed.vault.owner(
+        verbs::CASES_AUTHOR,
+        &AuthorArgs {
+            thing: bed.thing.clone(),
+            purpose: CasePurpose::Development,
+            cases: vec![
+                CaseDraft {
+                    source: s1.clone(),
+                    family: f1,
+                    label: None,
+                },
+                CaseDraft {
+                    source: s1.clone(),
+                    family: f2,
+                    label: None,
+                },
+            ],
+        },
+        home(),
+    );
+    assert_eq!(first.cases, 1);
+    let shown = bed.cohort_shown(first.cohort);
+    assert_eq!(shown.cases.len(), 1);
+    assert_eq!((&shown.cases[0].source, shown.cases[0].family), (&s1, f1));
+    assert_eq!(
+        bed.rows_in(&kinds::FAMILY),
+        1,
+        "only the accepted first family should be marked"
+    );
+
+    // The unused second family remains free to cut in a later cohort.
+    let s2 = note(&mut bed.vault, "second fresh source text", home());
+    let second: CohortState = bed.vault.owner(
+        verbs::CASES_AUTHOR,
+        &AuthorArgs {
+            thing: bed.thing.clone(),
+            purpose: CasePurpose::Development,
+            cases: vec![CaseDraft {
+                source: s2.clone(),
+                family: f2,
+                label: None,
+            }],
+        },
+        home(),
+    );
+    assert_eq!(second.cases, 1);
+    let second_shown = bed.cohort_shown(second.cohort);
+    assert_eq!(second_shown.cases.len(), 1);
+    assert_eq!(
+        (&second_shown.cases[0].source, second_shown.cases[0].family),
+        (&s2, f2)
+    );
+    assert_eq!(bed.rows_in(&kinds::FAMILY), 2);
+
+    // A source derived from a fresh source accepted earlier in the same batch inherits its family.
+    let parent = note(&mut bed.vault, "parent fresh source", home());
+    let derived_id: Id = bed.vault.owner(
+        Name::new("bench.derive"),
+        &(parent.clone(), "derived child source".to_owned()),
+        home(),
+    );
+    let child = record_key(RecordId(derived_id));
+    let conflict = refused(bed.vault.owner_answer(
+        verbs::CASES_AUTHOR,
+        &AuthorArgs {
+            thing: bed.thing.clone(),
+            purpose: CasePurpose::Development,
+            cases: vec![
+                CaseDraft {
+                    source: parent,
+                    family: fam(b"parent-fam"),
+                    label: None,
+                },
+                CaseDraft {
+                    source: child,
+                    family: fam(b"child-other-fam"),
+                    label: None,
+                },
+            ],
+        },
+        home(),
+    ));
+    assert_eq!(
+        conflict.word,
+        pack_experiment_loop::words::SOURCE_HAS_ANOTHER_FAMILY,
+        "{conflict}"
+    );
+    assert_eq!(bed.rows_in(&kinds::FAMILY), 2);
+}

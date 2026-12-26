@@ -38,6 +38,38 @@ pub(super) const fn role_of(speaker: Speaker) -> SpeakerRole {
     }
 }
 
+/// The screen's reading of one text: either a scored five-axis reading or an unscored pass when
+/// scratch limits prevented screening. Keeping them distinct prevents comparing an unscored pass
+/// against the floor as score `0`.
+pub(super) enum ScreenReading {
+    Scored {
+        score: u16,
+        features: Vec<(String, u16)>,
+        clears_floor: bool,
+        estimated_tokens: u64,
+    },
+    Unscored {
+        estimated_tokens: u64,
+    },
+}
+
+impl ScreenReading {
+    pub(super) const fn is_unscored(&self) -> bool {
+        matches!(self, Self::Unscored { .. })
+    }
+
+    pub(super) fn into_screened(self) -> Screened {
+        match self {
+            Self::Scored { score, features, clears_floor, estimated_tokens } => {
+                Screened { score, features, clears_floor, estimated_tokens }
+            }
+            Self::Unscored { estimated_tokens } => {
+                Screened { score: 0, features: Vec::new(), clears_floor: true, estimated_tokens }
+            }
+        }
+    }
+}
+
 impl ExtractBody {
     /// The screen's weights from `extract.screen.w` (per mille by axis). A map that does not give five valid
     /// weights reads as the default (the key's strictest is its default).
@@ -65,18 +97,36 @@ impl ExtractBody {
     }
 
     /// One text's score. The novelty axis reads a window of the turns before it; a text scored alone has none.
-    pub(super) fn score(&self, cx: &ActContext, text: &str, speaker: Speaker, known: &BTreeSet<String>) -> (u16, Screened) {
+    pub(super) fn score(
+        &self,
+        cx: &ActContext,
+        text: &str,
+        speaker: Speaker,
+        known: &BTreeSet<String>,
+    ) -> ScreenReading {
         let (config, window) = (self.screen_config(cx), NoveltyWindow::new());
         let verdict = prefilter_turn(&config, text, role_of(speaker), known, &window);
+        if verdict.is_unscored_pass() {
+            return ScreenReading::Unscored { estimated_tokens: verdict.estimated_tokens };
+        }
         let score = per_mille(verdict.score);
         let floor = self.floor(cx);
-        let features = verdict.features.iter().map(|(name, v)| (name.to_string(), per_mille(*v))).collect();
-        (score, Screened { score, features, clears_floor: score >= floor, estimated_tokens: verdict.estimated_tokens })
+        let features = verdict
+            .features
+            .iter()
+            .map(|(name, v)| (name.to_string(), per_mille(*v)))
+            .collect();
+        ScreenReading::Scored {
+            score,
+            features,
+            clears_floor: score >= floor,
+            estimated_tokens: verdict.estimated_tokens,
+        }
     }
 
     pub(super) fn screen(&self, cx: &ActContext, asked: ScreenAsked) -> Result<Answer, Refusal> {
         let known: BTreeSet<String> = asked.known.into_iter().collect();
-        Ok(done(&self.score(cx, &asked.text, asked.speaker, &known).1))
+        Ok(done(&self.score(cx, &asked.text, asked.speaker, &known).into_screened()))
     }
 
     pub(super) fn phrase_read(&self, cx: &ActContext, asked: PhraseAsked) -> Result<Answer, Refusal> {
