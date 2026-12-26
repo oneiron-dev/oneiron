@@ -169,10 +169,11 @@ pub struct CarriedGive {
 /// One row of the catalogue.
 // CHOICE[C64]: names and purposes are declared by packs and checked when a build is put together; the live list of installed packs is Pack's.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(remote = "Self")]
 pub struct CatalogueRow {
     pub choice: PinChoice,
-    /// Another machine's choice made without knowing of this one, kept until an act that saw both
-    /// picks one (C76).
+    /// The first concurrent choice, if any. A split always has `apart`, even when more
+    /// choices stand apart in `extra_apart` (C76).
     pub apart: Option<PinChoice>,
     /// The canonical bytes of every declaration this row has pinned, by hash. A pin's hash is the
     /// hash of its bytes. They stay for as long as rows of their kinds may remain (PK-1).
@@ -205,6 +206,73 @@ pub struct CatalogueRow {
     /// port before it).
     #[serde(default)]
     pub fills_since: BTreeMap<Name, FillsSince>,
+    /// Further maximal choices, in the same descending (version, hash) order as `choice`
+    /// and `apart`. Written last in the extended positional form.
+    #[serde(default)]
+    pub extra_apart: Vec<PinChoice>,
+}
+
+// Postcard reads by position, even inside a verb answer. Its Option tags for `apart`
+// are exactly the first two variant tags below. Keep both layouts byte-for-byte; only
+// the third tag promises a trailing vector. A cut there is not a complete old row.
+#[derive(Serialize, Deserialize)]
+enum CatalogueTail<Choice, Fields, Extra> {
+    Single(Fields),
+    Pair(Choice, Fields),
+    Many(Choice, Fields, Extra),
+}
+
+impl Serialize for CatalogueRow {
+    fn serialize<S: serde::Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        if to.is_human_readable() {
+            return Self::serialize(self, to);
+        }
+        let fields = (
+            &self.held,
+            self.state,
+            self.verdict,
+            &self.upgrade,
+            &self.gives,
+            &self.came_with,
+            &self.in_force,
+            &self.fills_since,
+        );
+        let tail = match (&self.apart, self.extra_apart.is_empty()) {
+            (None, true) => CatalogueTail::Single(fields),
+            (Some(other), true) => CatalogueTail::Pair(other, fields),
+            (Some(other), false) => CatalogueTail::Many(other, fields, &self.extra_apart),
+            (None, false) => return Err(serde::ser::Error::custom("extra choices without apart")),
+        };
+        (&self.choice, tail).serialize(to)
+    }
+}
+
+impl<'de> Deserialize<'de> for CatalogueRow {
+    fn deserialize<D: serde::Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        if from.is_human_readable() {
+            return Self::deserialize(from);
+        }
+        let (choice, tail) = Deserialize::deserialize(from)?;
+        let (apart, fields, extra_apart) = match tail {
+            CatalogueTail::Single(fields) => (None, fields, Vec::new()),
+            CatalogueTail::Pair(other, fields) => (Some(other), fields, Vec::new()),
+            CatalogueTail::Many(other, fields, extra) => (Some(other), fields, extra),
+        };
+        let (held, state, verdict, upgrade, gives, came_with, in_force, fills_since) = fields;
+        Ok(Self {
+            choice,
+            apart,
+            held,
+            state,
+            verdict,
+            upgrade,
+            gives,
+            came_with,
+            in_force,
+            fills_since,
+            extra_apart,
+        })
+    }
 }
 
 /// When a pack began to fill a port in its present stay in force ([`CatalogueRow::fills_since`]).
@@ -245,15 +313,20 @@ impl CatalogueRow {
     pub fn name(&self) -> &Name {
         &self.choice.pin.name
     }
-    /// The pin in force: this row's choice, or, while another machine's choice stands apart, the
-    /// one both saw; none when they saw none in common (C76).
+    fn choices(&self) -> impl Iterator<Item = &PinChoice> {
+        std::iter::once(&self.choice)
+            .chain(&self.apart)
+            .chain(&self.extra_apart)
+    }
+    /// While split, only the latest pin seen by every branch stays in force (C76).
     pub fn pin_in_force(&self) -> Option<Pin> {
         match &self.apart {
             None => Some(self.choice.pin.clone()),
-            Some(other) => match meet(&self.choice, other) {
+            Some(other) if self.extra_apart.is_empty() => match meet(&self.choice, other) {
                 PinsMeet::Same(c) | PinsMeet::Ours(c) | PinsMeet::Theirs(c) => Some(c.pin),
                 PinsMeet::Apart { in_force } => in_force,
             },
+            Some(other) => common_pin(&self.choice, other, &self.extra_apart),
         }
     }
     /// The hashes that were in force on this row, the last first ([`CatalogueRow::in_force`]); while the row is active
@@ -312,10 +385,16 @@ pub fn meet(ours: &PinChoice, theirs: &PinChoice) -> PinsMeet {
     if theirs.saw.contains(&ours.pin) {
         return PinsMeet::Theirs(theirs.clone());
     }
-    // The pin both saw: of those in common, the latest by version, then by hash, the same on
-    // every machine.
-    let in_force = ours.saw.intersection(&theirs.saw).max_by(|a, b| (a.version, a.hash).cmp(&(b.version, b.hash))).cloned();
-    PinsMeet::Apart { in_force }
+    PinsMeet::Apart { in_force: common_pin(ours, theirs, &[]) }
+}
+
+/// Of the pins every branch saw, the latest by version, then by hash, on every machine.
+fn common_pin(a: &PinChoice, b: &PinChoice, others: &[PinChoice]) -> Option<Pin> {
+    a.saw
+        .intersection(&b.saw)
+        .filter(|pin| others.iter().all(|c| c.saw.contains(*pin)))
+        .max_by_key(|pin| (pin.version, pin.hash))
+        .cloned()
 }
 
 /// The choice an act that saw both makes: `chosen` is one of the two pins, and the result has seen
@@ -777,8 +856,7 @@ pub fn row_key(pack: &Name) -> RowKey {
 /// A catalogue row from its stored body, whole or not at all. The body is positional (`Row::read`) and carries every
 /// field, each collection with its own length, so the body ends exactly where its last field does: a body cut anywhere
 /// runs out before its last field and a body with bytes appended leaves them over; both are unreadable, never read as
-/// another row. No vault holds a catalogue row of an earlier form, so none is read.
-// TRIAL[seam-T16]: the three defaulted fields are skipped when empty once the catalogue row is written in the named form (`Draft::in_form`).
+/// another row. The tag of `CatalogueTail` distinguishes the original and extended layouts.
 pub fn read_body(body: &[u8]) -> Option<CatalogueRow> {
     match postcard::take_from_bytes::<CatalogueRow>(body) {
         Ok((row, [])) => Some(row),
@@ -879,7 +957,19 @@ fn owing_test_run(batch: Batch, decl: &Declaration) -> Batch {
 
 fn new_row(decl: &Declaration, choice: PinChoice, mut held: BTreeMap<ContentHash, Vec<u8>>, state: PackState) -> CatalogueRow {
     held.insert(choice.pin.hash, decl.encode());
-    CatalogueRow { choice, apart: None, held, state, verdict: None, upgrade: None, gives: BTreeMap::new(), came_with: BTreeMap::new(), in_force: Vec::new(), fills_since: BTreeMap::new() }
+    CatalogueRow {
+        choice,
+        apart: None,
+        held,
+        state,
+        verdict: None,
+        upgrade: None,
+        gives: BTreeMap::new(),
+        came_with: BTreeMap::new(),
+        in_force: Vec::new(),
+        fills_since: BTreeMap::new(),
+        extra_apart: Vec::new(),
+    }
 }
 
 /// `batch`, with the catalogue row it writes for `pack` changed by `change`. A batch that writes no such row is as it was.
@@ -1466,7 +1556,7 @@ pub fn live_held(view: &dyn View, row: &CatalogueRow) -> Result<BTreeSet<Content
 pub(crate) fn release_upgrade_bytes(row: &mut CatalogueRow, up: &UpgradeCandidate, live: &BTreeSet<ContentHash>) {
     row.gives.remove(&up.pin.hash);
     let chosen = |c: &PinChoice| c.pin.hash == up.pin.hash || c.saw.iter().any(|p| p.hash == up.pin.hash);
-    if !live.contains(&up.pin.hash) && !chosen(&row.choice) && !row.apart.as_ref().is_some_and(chosen) {
+    if !live.contains(&up.pin.hash) && !row.choices().any(chosen) {
         row.drop_declaration(&up.pin.hash);
     }
 }
@@ -1734,7 +1824,7 @@ fn project_auto_landed_inner(
     };
     let projected = CatalogueRow {
         choice: saved_body.choice,
-        apart: None,
+        apart: saved_body.apart,
         held,
         state: curr_body.state,
         verdict,
@@ -1743,6 +1833,7 @@ fn project_auto_landed_inner(
         came_with,
         in_force: saved_body.in_force,
         fills_since,
+        extra_apart: saved_body.extra_apart,
     };
     let body = postcard::to_allocvec(&projected).ok()?;
     let row = Row::new(current.kind.clone(), current.place, current.stamp, body)
@@ -1762,6 +1853,7 @@ pub fn apply_proved_to_auto_landed(
 ) -> Option<CatalogueRow> {
     if local.name() != arriving.name()
         || local.name() != previous_proved.name()
+        || local.apart.is_some()
         || arriving.apart.is_some()
         || arriving.choice.pin != previous_proved.choice.pin
     {
@@ -1838,6 +1930,7 @@ pub fn apply_proved_to_auto_landed(
         came_with,
         in_force,
         fills_since,
+        extra_apart: Vec::new(),
     })
 }
 
@@ -1854,11 +1947,7 @@ pub enum CatalogueMerge {
 }
 
 fn catalogue_choices(row: &CatalogueRow) -> Vec<PinChoice> {
-    let mut out = vec![row.choice.clone()];
-    if let Some(apart) = &row.apart {
-        out.push(apart.clone());
-    }
-    out
+    row.choices().cloned().collect()
 }
 
 fn later_catalogue(
@@ -1868,12 +1957,12 @@ fn later_catalogue(
     b_body: &CatalogueRow,
 ) -> Ordering {
     let key = |row: &Row, body: &CatalogueRow| {
-        let saw_total =
-            body.choice.saw.len() + body.apart.as_ref().map_or(0, |apart| apart.saw.len());
+        let saw_total = body.choices().map(|c| c.saw.len()).sum::<usize>();
         (
             row.stamp.when,
             row.stamp.machine,
             body.apart.is_some(),
+            body.extra_apart.len(),
             saw_total,
             body.held.len(),
             body.choice.pin.version,
@@ -1885,31 +1974,13 @@ fn later_catalogue(
 }
 
 fn build_merged_catalogue_row(
-    primary_row: &Row,
-    primary_body: &CatalogueRow,
-    other_row: &Row,
-    other_body: &CatalogueRow,
-    choice: PinChoice,
-    apart: Option<PinChoice>,
+    (primary_row, primary_body): (&Row, &CatalogueRow),
+    (other_row, other_body): (&Row, &CatalogueRow),
+    mut survivors: Vec<PinChoice>,
     stamp_row: &Row,
 ) -> Option<Row> {
     let mut held = other_body.held.clone();
     held.extend(primary_body.held.iter().map(|(h, b)| (*h, b.clone())));
-    let in_force_pin = match &apart {
-        None => Some(choice.pin.clone()),
-        Some(other_pin) => match meet(&choice, other_pin) {
-            PinsMeet::Same(c) | PinsMeet::Ours(c) | PinsMeet::Theirs(c) => Some(c.pin),
-            PinsMeet::Apart { in_force } => in_force,
-        },
-    };
-    let verdict = match &in_force_pin {
-        Some(pin) => primary_body
-            .verdict
-            .filter(|v| v.hash == pin.hash)
-            .or_else(|| other_body.verdict.filter(|v| v.hash == pin.hash))
-            .or(primary_body.verdict),
-        None => primary_body.verdict,
-    };
     let gives = if primary_body.state == S::Removed {
         BTreeMap::new()
     } else {
@@ -1931,6 +2002,16 @@ fn build_merged_catalogue_row(
             in_force.retain(|h| *h != hash);
             in_force.push(hash);
         }
+    }
+    if survivors.len() > 2 {
+        // Concurrent installs have no relative chronology. Order just those hashes by pin,
+        // not by which pair met first; leave the earlier history in its original order.
+        let rank: BTreeMap<_, _> = survivors
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (c.pin.hash, i))
+            .collect();
+        in_force.sort_by_key(|h| rank.get(h).copied());
     }
     let fills_since = if primary_body.state == S::Removed {
         BTreeMap::new()
@@ -1957,18 +2038,30 @@ fn build_merged_catalogue_row(
             .map(|(port, (when, machine))| (port, FillsSince::At { when, machine }))
             .collect()
     };
-    let merged = CatalogueRow {
+    // The pool is in ascending pin order. Store all survivors, greatest first.
+    let choice = survivors.pop()?;
+    let apart = survivors.pop();
+    survivors.reverse();
+    let mut merged = CatalogueRow {
         choice,
         apart,
         held,
         state: primary_body.state,
-        verdict,
+        verdict: primary_body.verdict,
         upgrade: primary_body.upgrade.clone(),
         gives,
         came_with,
         in_force,
         fills_since,
+        extra_apart: survivors,
     };
+    if let Some(pin) = merged.pin_in_force() {
+        merged.verdict = primary_body
+            .verdict
+            .filter(|v| v.hash == pin.hash)
+            .or_else(|| other_body.verdict.filter(|v| v.hash == pin.hash))
+            .or(primary_body.verdict);
+    }
     let body = postcard::to_allocvec(&merged).ok()?;
     let readers = core_rows::readers::Readers::meet_fields(
         primary_row.readers.as_ref(),
@@ -1981,11 +2074,11 @@ fn build_merged_catalogue_row(
 }
 
 /// Commutative, idempotent, absorptive C76 merge of two Owner-proved catalogue rows:
-/// - pools all pin choices (`choice` and any `apart`) from both rows, closes `saw` transitively,
-///   and keeps only causally maximal (undominated) choices;
+/// - pools all choices from both rows, closes `saw` transitively, and keeps every causally
+///   maximal (undominated) choice;
 /// - drops `apart` only when a single choice causally saw every other branch;
-/// - enters or preserves split-pin (`apart: Some(...)`) whenever two concurrent branches remain,
-///   so `pin_in_force()` keeps the common ancestor (or `None`) and never activates an unseen branch.
+/// - while two or more concurrent branches remain, `pin_in_force()` keeps their common
+///   ancestor (or `None`) and never activates an unseen branch.
 pub fn merge_catalogue_rows(local_row: &Row, arriving_row: &Row) -> Option<CatalogueMerge> {
     if local_row == arriving_row {
         return Some(CatalogueMerge::KeepLocal);
@@ -2015,7 +2108,7 @@ pub fn merge_catalogue_rows(local_row: &Row, arriving_row: &Row) -> Option<Catal
             });
     }
 
-    // Close `saw` transitively over the pooled choices (at most 4 entries).
+    // Close `saw` transitively over the pooled choices.
     loop {
         let snapshot: Vec<PinChoice> = by_pin.values().cloned().collect();
         let mut grew = false;
@@ -2037,7 +2130,7 @@ pub fn merge_catalogue_rows(local_row: &Row, arriving_row: &Row) -> Option<Catal
     }
 
     let pooled: Vec<PinChoice> = by_pin.into_values().collect();
-    let mut survivors: Vec<PinChoice> = pooled
+    let survivors: Vec<PinChoice> = pooled
         .iter()
         .filter(|candidate| {
             !pooled.iter().any(|other| {
@@ -2048,10 +2141,6 @@ pub fn merge_catalogue_rows(local_row: &Row, arriving_row: &Row) -> Option<Catal
         })
         .cloned()
         .collect();
-    if survivors.is_empty() {
-        return None;
-    }
-    survivors.sort_by(|a, b| (b.pin.version, b.pin.hash).cmp(&(a.pin.version, a.pin.hash)));
 
     let arriving_later =
         later_catalogue(local_row, &local, arriving_row, &arriving) == Ordering::Less;
@@ -2061,8 +2150,9 @@ pub fn merge_catalogue_rows(local_row: &Row, arriving_row: &Row) -> Option<Catal
         (local_row, &local, arriving_row, &arriving)
     };
 
-    let merged_row = if survivors.len() == 1 {
-        let sole = survivors.pop().unwrap();
+    let mut primary = (later_row, later_body);
+    let mut other = (earlier_row, earlier_body);
+    if let [sole] = survivors.as_slice() {
         let local_dominates = local.apart.is_none()
             && local.choice.pin == sole.pin
             && (arriving.apart.is_some() || arriving.choice.pin != sole.pin);
@@ -2073,58 +2163,23 @@ pub fn merge_catalogue_rows(local_row: &Row, arriving_row: &Row) -> Option<Catal
             if local.choice.saw == sole.saw {
                 return Some(CatalogueMerge::KeepLocal);
             }
-            build_merged_catalogue_row(
-                local_row,
-                &local,
-                arriving_row,
-                &arriving,
-                sole,
-                None,
-                later_row,
-            )?
+            primary = (local_row, &local);
+            other = (arriving_row, &arriving);
         } else if arriving_dominates {
             if arriving.choice.saw == sole.saw {
                 return Some(CatalogueMerge::TakeArriving);
             }
-            build_merged_catalogue_row(
-                arriving_row,
-                &arriving,
-                local_row,
-                &local,
-                sole,
-                None,
-                later_row,
-            )?
-        } else if later_body.apart.is_none() && later_body.choice == sole {
+            primary = (arriving_row, &arriving);
+            other = (local_row, &local);
+        } else if later_body.apart.is_none() && later_body.choice == *sole {
             return Some(if arriving_later {
                 CatalogueMerge::TakeArriving
             } else {
                 CatalogueMerge::KeepLocal
             });
-        } else {
-            build_merged_catalogue_row(
-                later_row,
-                later_body,
-                earlier_row,
-                earlier_body,
-                sole,
-                None,
-                later_row,
-            )?
         }
-    } else {
-        let choice = survivors[0].clone();
-        let apart = Some(survivors[1].clone());
-        build_merged_catalogue_row(
-            later_row,
-            later_body,
-            earlier_row,
-            earlier_body,
-            choice,
-            apart,
-            later_row,
-        )?
-    };
+    }
+    let merged_row = build_merged_catalogue_row(primary, other, survivors, later_row)?;
 
     if merged_row == *local_row {
         Some(CatalogueMerge::KeepLocal)

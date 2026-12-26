@@ -958,6 +958,7 @@ fn synth_catalogue_row(
         came_with: Default::default(),
         in_force,
         fills_since: Default::default(),
+        extra_apart: Vec::new(),
     };
     let who = Id::of(Purpose::new("test.pack.merge"), &[&[machine_byte]]);
     let stamp = Stamp {
@@ -972,6 +973,108 @@ fn synth_catalogue_row(
         stamp,
         postcard::to_allocvec(&body).unwrap(),
     )
+}
+
+proptest! {
+    #[test]
+    fn three_way_concurrent_catalogue_merge_preserves_all_maximal_branches(
+        times in prop::array::uniform3(1u64..100),
+    ) {
+        let [a, b, c, d] = [1, 2, 3, 4].map(|v| mail(Version::new(v, 0, 0)));
+        let [ca, cb, cc] = [&a, &b, &c].map(|decl| PinChoice::first(decl.pin()));
+        let ra = synth_catalogue_row(ca.clone(), None, &[&a], PackState::Active, times[0], 1);
+        let rb = synth_catalogue_row(cb.clone(), None, &[&b], PackState::Active, times[1], 2);
+        let rc = synth_catalogue_row(cc.clone(), None, &[&c], PackState::Active, times[2], 3);
+
+        let abc = apply_merge_result(&apply_merge_result(&ra, &rb), &rc);
+        let split = read_body(&abc.body).unwrap();
+        prop_assert_eq!(super::catalogue_choices(&split), vec![cc, cb, ca]);
+        prop_assert_eq!(split.pin_in_force(), None);
+        for (x, y, z) in [(&ra, &rb, &rc), (&ra, &rc, &rb), (&rb, &rc, &ra)] {
+            let xy = apply_merge_result(x, y);
+            prop_assert_eq!(&apply_merge_result(y, x), &xy);
+            prop_assert_eq!(&apply_merge_result(&xy, z), &abc);
+            prop_assert_eq!(&apply_merge_result(z, &xy), &abc);
+            prop_assert_eq!(&apply_merge_result(&abc, z), &abc);
+        }
+
+        let choice = PinChoice { pin: d.pin(), saw: BTreeSet::from([a.pin(), b.pin(), c.pin()]) };
+        let resolved = synth_catalogue_row(
+            choice.clone(), None, &[&a, &b, &c, &d], PackState::Active, 100, 4,
+        );
+        let joined = apply_merge_result(&abc, &resolved);
+        let body = read_body(&joined.body).unwrap();
+        prop_assert_eq!(super::catalogue_choices(&body), vec![choice]);
+        prop_assert!(body.apart.is_none());
+        prop_assert_eq!(body.pin_in_force(), Some(d.pin()));
+    }
+}
+
+#[test]
+fn original_catalogue_layouts_round_trip_and_an_extended_row_must_be_complete() {
+    let [a, b, c] = [1, 2, 3].map(|v| mail(Version::new(v, 0, 0)));
+    let [ca, cb, cc] = [&a, &b, &c].map(|decl| PinChoice::first(decl.pin()));
+    let single = synth_catalogue_row(ca, None, &[&a], PackState::Active, 1, 1);
+    let pair = synth_catalogue_row(cc, Some(cb), &[&b, &c], PackState::Active, 2, 2);
+    for row in [&single, &pair] {
+        let body = read_body(&row.body).unwrap();
+        let original = postcard::to_allocvec(&(
+            &body.choice,
+            &body.apart,
+            &body.held,
+            body.state,
+            body.verdict,
+            &body.upgrade,
+            &body.gives,
+            &body.came_with,
+            &body.in_force,
+            &body.fills_since,
+        ))
+        .unwrap();
+        assert!(body.extra_apart.is_empty());
+        assert_eq!(row.body, original);
+        assert_eq!(read_body(&original), Some(body));
+    }
+    let extended = apply_merge_result(&pair, &single);
+    let body = read_body(&extended.body).unwrap();
+    let tail = postcard::to_allocvec(&body.extra_apart).unwrap();
+    let cut = extended.body.len() - tail.len();
+    assert_eq!(read_body(&extended.body[..cut]), None);
+}
+
+#[test]
+fn a_pick_of_two_branches_keeps_the_third_and_only_their_common_pin_in_force() {
+    let [base, fork, a, b, c] = [1, 2, 3, 4, 5].map(|v| mail(Version::new(v, 0, 0)));
+    let root = PinChoice::first(base.pin());
+    let shared = root.then(fork.pin());
+    let ca = root.then(a.pin());
+    let cb = shared.then(b.pin());
+    let cc = shared.then(c.pin());
+    let single = synth_catalogue_row(ca.clone(), None, &[&base, &a], PackState::Active, 1, 1);
+    let pair = synth_catalogue_row(
+        cc.clone(),
+        Some(cb.clone()),
+        &[&base, &fork, &b, &c],
+        PackState::Active,
+        2,
+        2,
+    );
+    let split = apply_merge_result(&pair, &single);
+    let body = read_body(&split.body).unwrap();
+    assert_eq!(body.pin_in_force(), Some(base.pin()));
+    let picked = pick(&c.pin(), &cb, &cc).unwrap();
+    let partial = synth_catalogue_row(
+        picked.clone(),
+        None,
+        &[&base, &fork, &b, &c],
+        PackState::Active,
+        3,
+        3,
+    );
+    let joined = apply_merge_result(&partial, &split);
+    let body = read_body(&joined.body).unwrap();
+    assert_eq!(super::catalogue_choices(&body), vec![picked, ca]);
+    assert_eq!(body.pin_in_force(), Some(base.pin()));
 }
 
 proptest! {

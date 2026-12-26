@@ -626,6 +626,7 @@ fn two_installs_that_did_not_see_each_other_keep_the_pin_both_saw() {
         came_with: Default::default(),
         in_force: Default::default(),
         fills_since: Default::default(),
+        extra_apart: Vec::new(),
     };
     assert_eq!(row.pin_in_force(), Some(v(1)));
     assert_eq!(here(&row, &[BodyHere { name: n("mail"), version: m2.version, hash: m2.content_hash() }]), Here::PassedOn);
@@ -650,6 +651,7 @@ fn pk_7_a_catalogue_row_is_proved_by_the_install_act_that_names_its_hash() {
         came_with: Default::default(),
         in_force: Default::default(),
         fills_since: Default::default(),
+        extra_apart: Vec::new(),
     };
     check_proof(&row, &InstallAct { pin: d.pin() }).expect("proved by the act that names its pin");
     refused_with(check_proof(&row, &InstallAct { pin: other.pin() }), words::NOT_PROVED);
