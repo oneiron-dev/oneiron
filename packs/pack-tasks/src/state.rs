@@ -70,7 +70,8 @@ pub fn given_back_tries(reports: &[ReportSeen]) -> BTreeSet<Id> {
 /// Of the results of one task, the one that closes it: "done" from a try whose Accepted counts, written by that
 /// try's holder; or a result the owner wrote with no try (a close as failed, a watcher's result); never one a later
 /// Assigned set aside (`set_aside`). A try that FAILED leaves the promise standing, so its result closes nothing.
-/// Of those no later than the first cancellation, the newest stands; the others are kept.
+/// The newest eligible result stands. A task's first cancellation cuts off later results. An ask's
+/// closing answer is written with its settlement, which stands even if an earlier withdrawal arrives.
 pub fn closing_result<'a>(standing: &Standing, results: &'a [ResultSeen], set_aside: &BTreeSet<Id>) -> Option<&'a ResultSeen> {
     let closes = |result: &&ResultSeen| match result.attempt {
         Some(attempt) => result.outcome == Outcome::Done && standing.tries.iter().any(|holder| holder.attempt == attempt && holder.by == result.by),
@@ -78,7 +79,7 @@ pub fn closing_result<'a>(standing: &Standing, results: &'a [ResultSeen], set_as
     };
     results
         .iter()
-        .filter(|result| standing.cancelled_at.is_none_or(|at| result.at <= at))
+        .filter(|result| standing.is_ask || standing.cancelled_at.is_none_or(|at| result.at <= at))
         .filter(|result| !set_aside.contains(&result.id))
         .filter(closes)
         .max_by_key(|result| (result.at, result.id))
@@ -88,7 +89,7 @@ pub fn closing_result<'a>(standing: &Standing, results: &'a [ResultSeen], set_as
 /// did not see it, and over a fork; it does not undo a result that landed before it.
 pub fn state_of(role: Role, standing: &Standing, results: &[ResultSeen], reports: &[ReportSeen], set_aside: &BTreeSet<Id>, settled: bool) -> TaskState {
     if role == Role::Ask {
-        // An ask settles once; a withdrawal after the settlement changes nothing.
+        // An ask settles once; a withdrawal cannot undo its settlement.
         return if settled { TaskState::Settled } else if standing.cancelled { TaskState::Withdrawn } else { TaskState::Asked };
     }
     let ended = |result: &ResultSeen| if result.outcome == Outcome::Done { TaskState::Done } else { TaskState::Failed };
@@ -123,4 +124,84 @@ pub fn state_of(role: Role, standing: &Standing, results: &[ResultSeen], reports
 /// reader cannot see, which counts as not done. A task that waits on nothing is ready.
 pub fn ready(waits_on: &[Option<TaskState>]) -> bool {
     waits_on.iter().all(|state| matches!(state, Some(TaskState::Done | TaskState::Settled)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Moment, TaskState};
+    use crate::forms::{
+        AskArgs, AskOption, AskSpec, Asked, CreateArgs, Created, Decide, DefaultBranch, NoteArgs,
+        QuestionAnswer, QuestionsArgs, QuestionsSeen, Settled, SteerArgs, TaskRef, TaskSeen,
+    };
+    use crate::{body, declaration, verbs};
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::rows::store::{Change, Stamp};
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id, stamp};
+    use proofs_host::{Build, Vault, log_place};
+
+    #[test]
+    fn settled_ask_keeps_closing_answer_when_earlier_withdrawal_meets_it() {
+        let mut vault = Vault::open(Build::default().with_pack(declaration(), body()));
+        vault.install(&declaration());
+        let place = log_place();
+        let owner = Holder::person(vault.owner_person());
+        let steering = Holder::person(id("steering"));
+        let spec = AskSpec {
+            what: "Which route?".into(),
+            options: ["east", "west"]
+                .map(|id| AskOption { id: id.into(), then: format!("go {id}") })
+                .into(),
+            rec: None,
+            who: vec![steering.id],
+            need: 0,
+            decide: Some(Decide::First),
+            until: None,
+            default: DefaultBranch::Hold,
+            consult: false,
+            about: None,
+        };
+        let Asked { ask, .. } = vault.owner(verbs::ASK, &AskArgs { task: None, spec }, place);
+        let Created { task, .. } = vault.owner(verbs::CREATE, &CreateArgs::line("go"), place);
+        let text = "take the ferry";
+        let answer = SteerArgs::Answer { ask, text: text.into() };
+        let close = SteerArgs::Close { task, reason: text.into() };
+
+        // Both writers read the same open rows. Deliver the earlier cancellations last.
+        let rows = Rows(vault.stored_rows().into_iter().collect());
+        {
+            let (_store, mut writer) = vault.machine.closed_store_with_writer();
+            let body = body();
+            let cx = call_of_a_person(place, 7, Default::default());
+            let mut peer = BodyAlone::new(&body, cx, rows, []);
+            for (label, actor, at, verb, args) in [
+                ("answer", steering, 7, verbs::STEER, encode(&answer)),
+                ("close", steering, 7, verbs::STEER, encode(&close)),
+                ("withdraw", owner, 5, verbs::ASK_WITHDRAW, encode(&TaskRef { task: ask })),
+                ("cancel", owner, 5, verbs::CANCEL, encode(&NoteArgs::new(task, ""))),
+            ] {
+                let stamp = Stamp { who: actor.id, when: Moment(at), ..stamp(label) };
+                peer.cx.actor = actor;
+                peer.cx.for_whom = actor;
+                peer.cx.at = stamp.when;
+                peer.cx.act = stamp.basis;
+                let batch = peer.call(&verb, args).unwrap().batch;
+                writer.apply(Change::from_batch(batch, &stamp)).unwrap();
+            }
+        }
+        vault.reopen();
+        let got: TaskSeen = vault.owner(verbs::GET, &TaskRef { task: ask }, place);
+        assert_eq!(got.state, TaskState::Settled);
+        assert_eq!(got.ask.unwrap().settlement, Some(Settled::InWords));
+        assert_eq!(got.result.unwrap().text, text);
+        let all = QuestionsArgs { asker: None, open_only: false };
+        let listed: QuestionsSeen = vault.owner(verbs::QUESTIONS, &all, place);
+        let question = listed.questions.iter().find(|q| q.ask == ask).unwrap();
+        assert_eq!(question.state, TaskState::Settled);
+        let expected = QuestionAnswer { text: text.into(), by: steering.id, at: Moment(7) };
+        assert_eq!(question.answer.as_ref(), Some(&expected));
+
+        let got: TaskSeen = vault.owner(verbs::GET, &TaskRef { task }, place);
+        assert_eq!(got.state, TaskState::Cancelled);
+        assert!(got.result.is_none());
+    }
 }

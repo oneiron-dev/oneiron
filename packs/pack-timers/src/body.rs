@@ -138,6 +138,11 @@ struct Timer {
     plan: Plan,
 }
 
+enum ReadMode {
+    Single,
+    List,
+}
+
 impl Act<'_> {
     fn arm(&self, args: ArmArgs) -> Result<Answer, Refusal> {
         let nobody = || {
@@ -258,7 +263,7 @@ impl Act<'_> {
                 state,
                 next_due,
                 ..
-            } = self.seen(timer)?;
+            } = self.seen(timer, ReadMode::Single)?;
             let set = TimerSet {
                 timer,
                 state,
@@ -300,14 +305,14 @@ impl Act<'_> {
 
     fn read(&self, args: TimerRef) -> Result<Answer, Refusal> {
         let timer = self.own(args.timer)?;
-        Ok(answer(&self.seen(timer)?, Batch::new()))
+        Ok(answer(&self.seen(timer, ReadMode::Single)?, Batch::new()))
     }
 
     fn list(&self) -> Result<Answer, Refusal> {
         let here = self.standing(|place| place.is_inside(&self.cx.place));
         let shown = here.into_iter().filter_map(|timer| self.timer(timer));
         let mut timers = shown
-            .map(|timer| self.seen(timer))
+            .map(|timer| self.seen(timer, ReadMode::List))
             .collect::<Result<Vec<_>, _>>()?;
         timers.sort_by_key(|timer| (timer.next_due.is_none(), timer.next_due, timer.timer));
         Ok(answer(&TimerList { timers }, Batch::new()))
@@ -624,7 +629,7 @@ impl Act<'_> {
             .collect()
     }
 
-    fn seen(&self, timer: Timer) -> Result<TimerSeen, Refusal> {
+    fn seen(&self, timer: Timer, mode: ReadMode) -> Result<TimerSeen, Refusal> {
         let occurrences = self.occurrences(timer.id);
         let to_come = |o: &&Occurrence| o.fired.is_none() && o.plan == timer.plan.act;
         let last = |o: &Occurrence| {
@@ -635,13 +640,18 @@ impl Act<'_> {
             })
         };
         let watch = if let Some(spec) = timer.plan.watch {
-            let row = self.watch_row(timer.id)?;
+            let (value, last_answer) = match (self.watch_row(timer.id), mode) {
+                (Ok(row), _) => (row.value, row.last_answer),
+                // The plan still identifies the watch for disarming. Only its state is unknown.
+                (Err(e), ReadMode::List) if e.word == words::INPUT_UNREADABLE => (None, None),
+                (Err(e), _) => return Err(e),
+            };
             Some(WatchSeen {
                 program: spec.program,
                 language: spec.language,
                 imports: spec.imports,
-                value: row.value,
-                last_answer: row.last_answer,
+                value,
+                last_answer,
             })
         } else {
             None
@@ -869,5 +879,99 @@ fn parse_watch_output(output: &[u8]) -> WatchOutcome {
         other => WatchOutcome::Failed {
             error: format!("watch answer action must be 'wake' or 'nothing', got {other:?}"),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::forms::WatchLanguage;
+    use core_pack_api::rows::store::{Change, Op};
+    use proofs_host::{Build, Steered, Steps, Vault, log_place, refused};
+
+    #[test]
+    fn timers_list_survives_one_missing_or_corrupt_watch_row_while_fire_watch_refuses() {
+        let steps = Steps::default();
+        let code = Steered::new(pack_code_mode::body(), steps.clone());
+        let build = Build::default()
+            .with_pack(
+                pack_agent_dispatch::declaration(),
+                pack_agent_dispatch::body(),
+            )
+            .with_pack(pack_code_mode::declaration(), code)
+            .with_pack(declaration(), TimersBody::new());
+        let mut vault = Vault::open(build);
+        vault.install(&pack_agent_dispatch::declaration());
+        vault.install(&pack_code_mode::declaration());
+        vault.install(&declaration());
+        vault.never_ask_for_reversible_work();
+        let place = log_place();
+        let key = vault.keep_record("return { action: 'nothing' };", place);
+        let program = WatchProgram::Record {
+            record: Id::from_stored(&key.key).unwrap(),
+        };
+        let due = Moment(vault.now() + 10_000);
+        let watch = |words: &str, at| ArmWatchArgs {
+            words: words.into(),
+            when: Trigger::At(at),
+            program,
+            imports: vec![],
+            language: WatchLanguage::JavaScript,
+            value: Some("carried".into()),
+        };
+        let args = ArmArgs {
+            words: "plain".into(),
+            when: Trigger::At(Moment(due.0 + 20_000)),
+        };
+        let plain: TimerSet = vault.owner(verbs::ARM, &args, place);
+        let good = watch("healthy", Moment(due.0 + 10_000));
+        let healthy: TimerSet = vault.owner(verbs::ARM_WATCH, &good, place);
+        let broken: TimerSet = vault.owner(verbs::ARM_WATCH, &watch("broken", due), place);
+        let timer = broken.timer;
+        let pending = occurrence_key(timer, due);
+        vault.close();
+        let before = {
+            let (store, mut writer) = vault.machine.closed_store_with_writer();
+            let op = Op::Delete {
+                key: watch_key(timer),
+            };
+            writer
+                .apply(Change {
+                    expects: vec![],
+                    ops: vec![op],
+                })
+                .unwrap();
+            store.snapshot().get(&pending).unwrap()
+        };
+        vault.reopen();
+
+        let list: TimerList = vault.owner(verbs::LIST, &(), place);
+        let [bad, good, alarm] = list.timers.as_slice() else {
+            panic!("all three timer ids should remain discoverable");
+        };
+        assert_eq!(alarm.timer, plain.timer);
+        assert!(alarm.watch.is_none());
+        assert_eq!(good.timer, healthy.timer);
+        assert_eq!(
+            good.watch.as_ref().unwrap().value.as_deref(),
+            Some("carried")
+        );
+        assert_eq!(bad.timer, timer);
+        let watch = bad.watch.as_ref().unwrap();
+        assert_eq!(watch.program, program);
+        assert!(watch.value.is_none() && watch.last_answer.is_none());
+        let read = vault.owner_answer(verbs::READ, &TimerRef { timer }, place);
+        assert_eq!(refused(read).word, words::INPUT_UNREADABLE);
+
+        // Only the damaged watch is due. It must stop before calling the program.
+        steps.next(pack_code_mode::verbs::EXECUTE, |_| panic!("program ran"));
+        vault.machine.at(due.0);
+        let (_, refusals) = vault.ticks_and_refusals(1);
+        assert_eq!(refusals.len(), 1, "{refusals:?}");
+        assert_eq!(refusals[0].word, words::INPUT_UNREADABLE);
+        vault.close();
+        let view = vault.machine.closed_store().snapshot();
+        assert!(view.get(&watch_key(timer)).is_none());
+        assert_eq!(view.get(&pending), Some(before));
     }
 }

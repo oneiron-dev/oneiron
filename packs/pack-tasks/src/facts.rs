@@ -116,6 +116,8 @@ pub struct Standing {
     /// owner's Assigned stands; an assignee a reassign replaced before it met the accept). Such a try counts (a
     /// result it gets is kept), is never the open try and is not the try a next one follows.
     pub overruled: BTreeSet<Id>,
+    /// An ask's cancellation is a withdrawal, not a cutoff for its closing answer.
+    pub is_ask: bool,
     pub cancelled: bool,
     /// The moment of the earliest Cancelled fact: a result that landed before it stands.
     pub cancelled_at: Option<Moment>,
@@ -158,6 +160,7 @@ pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, given_back: &BTreeS
     let owners: BTreeSet<Id> = facts.iter().filter_map(|seen| matches!(&seen.fact, Fact::Owner { owner } if *owner == seen.written_by).then_some(seen.written_by)).collect();
     let (Some(owner), 1) = (owners.first().copied(), owners.len()) else { return standing };
     standing.owner = Some(owner);
+    standing.is_ask = rules.is_ask;
     let manages = |who: Id| who == owner || Some(who) == rules.lead;
     for seen in facts {
         match &seen.fact {
