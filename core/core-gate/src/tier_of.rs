@@ -601,7 +601,7 @@ mod tests {
 
         // `tell()` must not skip when a second copy at the same pair is requested or dropped.
         let mut add_copy = TwoFiles {
-            second: vec![p],
+            second: vec![p, p],
             told: Vec::new(),
         };
         assert_eq!(
@@ -611,7 +611,7 @@ mod tests {
         assert_eq!(add_copy.told, [vec![p, p]]);
 
         let mut drop_copy = TwoFiles {
-            second: vec![p, p],
+            second: vec![p],
             told: Vec::new(),
         };
         assert_eq!(
@@ -621,7 +621,7 @@ mod tests {
         assert_eq!(drop_copy.told, [vec![p]]);
 
         let mut diff_counts = TwoFiles {
-            second: vec![p, p, q],
+            second: vec![p, q, q],
             told: Vec::new(),
         };
         assert_eq!(
