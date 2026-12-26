@@ -1,6 +1,7 @@
 //! A try its holder pauses is set aside with where its work stands, and nobody takes the task until that very pause
 //! is resumed; a legacy question is closed and answered in one act; and older bytes and vaults read on.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_pack_api::Version;

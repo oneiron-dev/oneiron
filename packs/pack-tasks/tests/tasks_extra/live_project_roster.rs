@@ -1,5 +1,6 @@
 //! A Grant permits calls at the project. Only its current seats qualify someone for work.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_pack_api::rows::scope::Place;
