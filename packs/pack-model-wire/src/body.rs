@@ -328,8 +328,18 @@ impl WireBody {
                 stream,
             )
             .map(|turn| turn.request),
-            // An embedding call and a rerank call are several requests: `serve_embed`, `serve_rerank`.
-            Wire::Embed | Wire::Rerank => Err(Failure {
+            // Named sends hold exactly one request, not one per input part.
+            Wire::Embed => {
+                let (_, documents) = embed_documents(request)?;
+                let [document]: [_; 1] = documents.try_into().map_err(|_| {
+                    crate::wire_common::fail(
+                        FailureClass::InvalidRequest,
+                        "multiple embed requests",
+                    )
+                })?;
+                Ok(document.request)
+            }
+            Wire::Rerank => Err(Failure {
                 detail: "several requests".into(),
                 ..Failure::of(FailureClass::Unsupported)
             }),
@@ -575,21 +585,24 @@ impl WireBody {
         host: &str,
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let shape =
-            embed::EmbedShape::of_codec(&request.route.codec).unwrap_or(embed::EmbedShape::OpenAi);
-        let documents = match shape.documents(request, &request.model) {
-            Ok(documents) => documents,
+        let (shape, documents) = match embed_documents(request) {
+            Ok(batch) => batch,
             Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
         };
         let (mut vectors, mut tokens) = (Vec::new(), None::<u64>);
+        let split = documents.len() > 1;
         for document in documents {
-            let base = request.route.base_path.trim_end_matches('/');
-            let built = WireRequest {
-                path: format!("{base}{}", document.request.path),
-                ..document.request
-            };
+            let built = Self::under_base(&request.route, document.request);
             let far = match self.send(request, host, built, core) {
                 Ok(far) => far,
+                // Inline replies can advance one document at a time. A hold would
+                // replay the first answer for every document. Refuse before commit.
+                Err(Ok(answer)) if split && answer.waits_on.is_some() => {
+                    return Err(self.refusal(
+                        words::ANSWER_NOT_AT_HAND,
+                        "one awaited send cannot cover multiple embed requests",
+                    ));
+                }
                 Err(answer) => return answer,
             };
             if !(200..300).contains(&far.status) {
@@ -610,20 +623,8 @@ impl WireBody {
                 tokens = Some(tokens.unwrap_or(0).saturating_add(more));
             }
         }
-        if let Err(failure) = media::one_width(
-            &vectors,
-            request.params.get("dimensions").map(String::as_str),
-        ) {
-            return Ok(answered(&SlotAnswer::Failed(failure)));
-        }
-        let parts = vectors
-            .into_iter()
-            .map(|values| crate::forms::Part::Vector { values })
-            .collect();
-        Ok(answered(&SlotAnswer::Served {
-            parts,
-            terminal: counted(tokens),
-        }))
+        let dimensions = request.params.get("dimensions").map(String::as_str);
+        Ok(answered(&embedded(vectors, tokens, dimensions)))
     }
 
     /// A rerank call (PORT of `generate` of the old `crates/oneiron-server/src/models/rerank.rs`): the whole call is
@@ -1077,6 +1078,28 @@ fn hosted(codec: &str) -> HostedWire {
         "cartesia.speech" => HostedWire::Cartesia,
         "elevenlabs.speech" => HostedWire::ElevenLabs,
         _ => HostedWire::OpenAi,
+    }
+}
+
+fn embed_documents(
+    request: &SlotRequest,
+) -> WireResult<(embed::EmbedShape, Vec<embed::EmbedDocument>)> {
+    let shape = embed::EmbedShape::of_codec(&request.route.codec)
+        .ok_or_else(|| crate::wire_common::fail(FailureClass::Unsupported, "codec"))?;
+    Ok((shape, shape.documents(request, &request.model)?))
+}
+
+/// The same vector and usage contract for a fixed host and a named endpoint.
+fn embedded(vectors: Vec<Vec<f32>>, tokens: Option<u64>, dimensions: Option<&str>) -> SlotAnswer {
+    if let Err(failure) = media::one_width(&vectors, dimensions) {
+        return SlotAnswer::Failed(failure);
+    }
+    SlotAnswer::Served {
+        parts: vectors
+            .into_iter()
+            .map(|values| Part::Vector { values })
+            .collect(),
+        terminal: counted(tokens),
     }
 }
 

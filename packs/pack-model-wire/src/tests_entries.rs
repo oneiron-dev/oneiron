@@ -311,6 +311,72 @@ fn every_messages_frame_fits_a_row_of_the_messages_table() {
     a_host_off_the_table_is_refused(wire, request);
 }
 
+#[test]
+fn wire_embed_fixed_host_single_request_awaits_and_returns_vectors() {
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode};
+    use requests::hosts::{COHERE, OPENAI};
+
+    let wire = Wire::Embed;
+    let filler = body(wire);
+    let held = core_pack_api::HeldAct(id("embed"));
+    let openai = json!({
+        "data": [{"index":1,"embedding":[2.0]}, {"index":0,"embedding":[1.0]}],
+        "usage":{"prompt_tokens":9}
+    });
+    let cohere = json!({
+        "embeddings":{"float":[[1.0],[2.0]]},
+        "meta":{"billed_units":{"input_tokens":9}}
+    });
+    for (codec, host, reply) in [
+        ("openai.embed", OPENAI, openai),
+        ("cohere.embed", COHERE, cohere),
+    ] {
+        let request = slot(CallKind::Embed, codec, host, "/v1", vec![words(), words()]);
+        let cx = call_of_a_person(Place::whole_world(id("home")), 1, Default::default());
+        let answers = [PortAnswer::Held(held), far(200, reply)];
+        let core = BodyAlone::new(&filler, cx, Rows::default(), answers);
+        let serve = || core.call(&wire.serve(), encode(&request)).unwrap();
+        assert_eq!(serve().waits_on, Some(held));
+        let SlotAnswer::Served { parts, terminal } = proofs_host::decode(&serve().output) else {
+            panic!("{codec} did not return its vectors");
+        };
+        assert_eq!(
+            parts,
+            [
+                Part::Vector { values: vec![1.0] },
+                Part::Vector { values: vec![2.0] }
+            ]
+        );
+        assert_eq!(terminal.usage.unwrap().input.total, 9);
+        let calls = core.ports.take();
+        assert_eq!(calls[0].1, calls[1].1, "resume the same request");
+    }
+}
+
+#[test]
+fn one_hold_cannot_answer_several_embedding_requests() {
+    use crate::forms::ImageContent;
+
+    let wire = Wire::Embed;
+    let image = Part::Image {
+        media_type: "image/png".into(),
+        image: ImageContent::Base64 {
+            data: "AQID".into(),
+        },
+    };
+    let request = slot(
+        CallKind::Embed,
+        "cohere.embed",
+        requests::hosts::COHERE,
+        "/v2",
+        vec![words(), image],
+    );
+    let core = Scripted::answering(vec![PortAnswer::Held(core_pack_api::HeldAct(id("held")))]);
+    let refusal = try_call(wire, wire.serve(), &request, &[], &core).unwrap_err();
+    assert_eq!(refusal.word, wire.name(crate::words::ANSWER_NOT_AT_HAND));
+    assert_eq!(core.sent.borrow().len(), 1);
+}
+
 /// A provider row has ONE base path for all its codecs: a Cohere row that serves the embedding at `/v1` builds
 /// `/v1/embed`, one at `/v2` builds `/v2/embed`; both are rows.
 #[test]

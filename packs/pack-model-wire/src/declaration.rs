@@ -1,7 +1,7 @@
 //! The declarations of the wires, item by item: one for each protocol. Data only.
 
 use crate::forms::names as form;
-use crate::requests::{SERVERS, awaits_answer, generation_path, has_class, requests};
+use crate::requests::{SERVERS, awaits_answer, has_class, requests, servers_path};
 use crate::{Wire, keys, kinds, ports, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::{
@@ -68,8 +68,8 @@ pub fn declaration(wire: Wire) -> Declaration {
     if leaves && has_class(wire, RequestClass::Read) {
         serve = serve.calling(wire.provider_port(), operation(wire, ports::OP_READ));
     }
-    // A generation to a server the Owner names in `<pack>.servers` leaves by its own awaited send.
-    if leaves && generation_path(wire).is_some() {
+    // A request to a server the Owner names in `<pack>.servers` leaves by its own awaited send.
+    if leaves && servers_path(wire).is_some() {
         serve = serve.calling(wire.provider_port(), operation(wire, OP_NAMED_SEND));
     }
     // `describe` answers what this wire serves from its own declaration: it reads nothing outside.
@@ -132,7 +132,7 @@ pub fn operation(wire: Wire, last: &str) -> Name {
     wire.name(&format!("provider.{last}"))
 }
 
-/// The last segment of the operation that sends a generation to a server the Owner names in
+/// The last segment of the operation that sends a request to a server the Owner names in
 /// `<pack>.servers`.
 const OP_NAMED_SEND: &str = "named_send";
 
@@ -159,8 +159,8 @@ fn provider_port(wire: Wire) -> PortDecl {
     if has_class(wire, RequestClass::Destructive) {
         port = port.with(op(ports::OP_DELETE, Reach::EffectOutside));
     }
-    // The send of a generation to a server the Owner names: awaited, not declared safe to repeat.
-    if generation_path(wire).is_some() {
+    // The send to a server the Owner names: awaited, not declared safe to repeat.
+    if servers_path(wire).is_some() {
         port = port.with(op(OP_NAMED_SEND, Reach::EffectOutside).awaited());
     }
     port
@@ -324,7 +324,7 @@ fn declared_keys(wire: Wire) -> Vec<KeyDecl> {
         | Wire::ImageGemini
         | Wire::ImageOpenrouter => Vec::new(),
     };
-    declared.extend(generation_path(wire).map(|_| servers_key(wire)));
+    declared.extend(servers_path(wire).map(|_| servers_key(wire)));
     declared
 }
 

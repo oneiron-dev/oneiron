@@ -35,6 +35,45 @@ fn a_wire_offers_an_operation_for_each_class_of_its_requests_and_no_other() {
 }
 
 #[test]
+fn wire_embed_declares_risky_servers_setting_and_awaits_answer() {
+    use core_pack_api::decls::setting::{PlaceKind, SetBy, Value};
+
+    let wire = Wire::Embed;
+    let d = declaration(wire);
+    let key = d
+        .keys
+        .iter()
+        .find(|k| k.name.as_str() == "wire_embed.servers")
+        .unwrap();
+    assert_eq!(key.set_by, SetBy::Risky);
+    assert_eq!(key.places, [PlaceKind::Vault]);
+    assert_eq!(key.default, Value::Map(Default::default()));
+    for path in ["/embeddings", "/embed"] {
+        assert!(d.requests.shapes.iter().any(|row| {
+            row.setting_naming_the_host() == Some(key.name.as_str())
+                && row.method == "POST"
+                && row.path == path
+                && row.class == RequestClass::Send
+        }));
+    }
+    let serve = d.verbs.iter().find(|v| v.name == wire.serve()).unwrap();
+    let port = d
+        .ports_offered
+        .iter()
+        .find(|p| p.name == wire.provider_port())
+        .unwrap();
+    for op in ["provider.send", "provider.named_send"] {
+        let name = wire.name(op);
+        assert!(
+            port.operations
+                .iter()
+                .any(|op| op.name == name && op.is_awaited_send())
+        );
+        assert!(serve.ports.iter().any(|call| call.operation == name));
+    }
+}
+
+#[test]
 fn the_hosted_speech_wire_alone_declares_the_cloner_and_only_its_delete_entry_names_the_delete_operation() {
     for wire in Wire::ALL {
         let d = declaration(wire);

@@ -1,14 +1,14 @@
-//! One generation at a named endpoint. The server map is a Setting in force; authority
+//! One request at a named endpoint. The server map is a Setting in force; authority
 //! to change it was checked at write time. Only the chosen entry goes into the frame.
 
-use super::{WireBody, answered, bounded, failed, send_refused};
+use super::{WireBody, answered, bounded, embedded, failed, send_refused};
 use crate::forms::{
     Failure, FailureClass, Message, Part, Route, SlotAnswer, SlotRequest, StreamEvent, Terminal,
     WireReply, WireResult,
 };
-use crate::requests::{SERVERS, generation_path};
+use crate::requests::{SERVERS, generation_path, servers_path};
 use crate::wire_common::{EventData, EventRecord, fail};
-use crate::{Wire, chat, messages, responses, words};
+use crate::{Wire, chat, embed, messages, responses, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::outside::named::{
@@ -23,7 +23,7 @@ mod tests;
 /// The held act already chose and sent its request. Even its deadline and the map may
 /// have changed by now. Return the kept answer, never a new attempt.
 pub(super) fn resume(wire: Wire, core: &dyn CoreCalls) -> Option<Answer> {
-    generation_path(wire)?;
+    servers_path(wire)?;
     Some(match core.named_outcome()? {
         Outcome::Finished(done) => Answer {
             output: done.answer,
@@ -35,7 +35,7 @@ pub(super) fn resume(wire: Wire, core: &dyn CoreCalls) -> Option<Answer> {
 }
 
 pub(super) fn entry<'a>(wire: Wire, cx: &'a ActContext, provider: &str) -> Option<&'a Value> {
-    generation_path(wire)?;
+    servers_path(wire)?;
     cx.settings
         .get(&wire.name(SERVERS))?
         .as_map()?
@@ -113,7 +113,10 @@ impl WireBody {
         let refused = || fail(FailureClass::RouteRefused, "named route");
         let endpoint = Endpoint::parse(entry).map_err(|_| refused())?;
         let route = &request.route;
-        if route.provider.trim().is_empty() || !matches_route(&endpoint, route) {
+        if route.provider.trim().is_empty()
+            || !matches_route(&endpoint, route)
+            || (self.wire == Wire::Embed && endpoint.transport == Transport::Sse)
+        {
             return Err(refused());
         }
         if overrides(request) {
@@ -165,19 +168,63 @@ impl WireBody {
 struct Reply {
     wire: Wire,
     far: FarAnswer,
-    stream: Option<Stream>,
+    mode: ReplyMode,
+}
+
+enum ReplyMode {
+    Whole,
+    Stream(Stream),
+    Embed {
+        shape: embed::EmbedShape,
+        count: usize,
+        dimensions: Option<String>,
+    },
+}
+
+// The reader gets the sent frame, not the slot request. Recover the expected
+// count from that request, never from the number of rows in the reply.
+fn embed_mode(frame: &Frame) -> Option<ReplyMode> {
+    let body: Json = serde_json::from_slice(&frame.request.body).ok()?;
+    let path = &frame.request.path;
+    let (shape, inputs) = if path.ends_with(embed::COHERE_PATH) {
+        (
+            embed::EmbedShape::Cohere,
+            body.get("texts").or_else(|| body.get("images"))?,
+        )
+    } else if path.ends_with(embed::OPENAI_PATH) {
+        // Infinity and Jina use the same indexed reply and usage as OpenAI.
+        (
+            embed::EmbedShape::OpenAi,
+            body.get("input").or_else(|| body.get("messages"))?,
+        )
+    } else {
+        return None;
+    };
+    let count = inputs.as_array()?.len();
+    (count > 0).then(|| ReplyMode::Embed {
+        shape,
+        count,
+        dimensions: body.get("dimensions").map(Json::to_string),
+    })
 }
 
 pub(super) fn reader(wire: Wire, frame: &Frame) -> Option<Box<dyn Reader>> {
-    generation_path(wire)?;
+    servers_path(wire)?;
     if frame.key != wire.name(SERVERS) {
         return None;
     }
-    let stream = (frame.transport == Transport::Sse).then(|| Stream::new(wire));
+    let mode = match frame.transport {
+        Transport::Sse => {
+            generation_path(wire)?;
+            ReplyMode::Stream(Stream::new(wire))
+        }
+        Transport::Json if wire == Wire::Embed => embed_mode(frame)?,
+        Transport::Json => ReplyMode::Whole,
+    };
     Some(Box::new(Reply {
         wire,
         far: FarAnswer::default(),
-        stream,
+        mode,
     }))
 }
 
@@ -185,14 +232,14 @@ impl Reader for Reply {
     fn head(&mut self, status: u16, headers: &[(String, String)]) -> Result<Vec<Piece>, Refusal> {
         self.far.status = status;
         self.far.headers = headers.to_vec();
-        if !(200..300).contains(&status) {
-            self.stream = None;
+        if !(200..300).contains(&status) && matches!(self.mode, ReplyMode::Stream(_)) {
+            self.mode = ReplyMode::Whole;
         }
         Ok(Vec::new())
     }
 
     fn body(&mut self, chunk: &[u8]) -> Result<Vec<Piece>, Refusal> {
-        if let Some(stream) = &mut self.stream {
+        if let ReplyMode::Stream(stream) = &mut self.mode {
             return Ok(stream.push(chunk));
         }
         self.far.body.extend_from_slice(chunk);
@@ -200,18 +247,18 @@ impl Reader for Reply {
     }
 
     fn end(self: Box<Self>) -> Result<(Vec<Piece>, Finished), Refusal> {
-        if let Some(stream) = self.stream {
+        if let ReplyMode::Stream(stream) = self.mode {
             return Ok(stream.end());
         }
         let json = serde_json::from_slice(&self.far.body).unwrap_or(Json::Null);
-        let answer = whole(self.wire, &self.far, &json);
+        let answer = whole(self.wire, &self.far, &json, self.mode);
         Ok((Vec::new(), finished(answer, price(&json))))
     }
 }
 
 const REFUSAL_BYTES: usize = crate::declaration::defaults::CHAT_REFUSAL_MESSAGE_MAX_BYTES as usize;
 
-fn whole(wire: Wire, far: &FarAnswer, json: &Json) -> SlotAnswer {
+fn whole(wire: Wire, far: &FarAnswer, json: &Json, mode: ReplyMode) -> SlotAnswer {
     if !(200..300).contains(&far.status) {
         let reply = WireReply {
             status: far.status,
@@ -224,11 +271,22 @@ fn whole(wire: Wire, far: &FarAnswer, json: &Json) -> SlotAnswer {
         };
         return SlotAnswer::Failed(bounded(failure));
     }
+    if let ReplyMode::Embed {
+        shape,
+        count,
+        dimensions,
+    } = mode
+    {
+        return match shape.vectors(json, count) {
+            Some(vectors) => embedded(vectors, shape.tokens(json), dimensions.as_deref()),
+            None => failed(FailureClass::Empty, "vectors"),
+        };
+    }
     let served = match wire {
         Wire::Chat => chat::parse_response(json, REFUSAL_BYTES),
         Wire::Messages => messages::parse_response(json),
         Wire::Responses => responses::parse_output(json),
-        _ => unreachable!("only generation wires have a named reader"),
+        _ => unreachable!("only generation wires parse whole generation replies"),
     };
     match served {
         Ok((parts, terminal)) => SlotAnswer::Served { parts, terminal },
@@ -303,7 +361,7 @@ impl Stream {
             Wire::Chat => Codec::Chat(Chat::default()),
             Wire::Messages => Codec::Messages(messages::MessagesStream::new()),
             Wire::Responses => Codec::Responses(Responses::default()),
-            _ => unreachable!("only generation wires have a named reader"),
+            _ => unreachable!("only generation wires have a named stream"),
         };
         Self {
             data: EventData::new(),

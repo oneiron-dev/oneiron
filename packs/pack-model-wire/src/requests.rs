@@ -78,17 +78,27 @@ pub fn requests(wire: Wire) -> RequestTable {
         path: path.to_string(),
         class: *class,
     });
-    // A generation to a server the Owner's own map `<pack>.servers` names, at its codec's own path.
-    let servers = generation_path(wire).map(|path| {
+    // The Gate matches the suffix under the named endpoint's base exactly. Cohere's
+    // embedding codec posts to /embed rather than the other three codecs' /embeddings.
+    let cohere = (wire == Wire::Embed).then_some(crate::embed::COHERE_PATH);
+    let servers = servers_path(wire).into_iter().chain(cohere).map(|path| {
         RequestShape::at_the_host_a_setting_names(&wire.name(SERVERS), "POST", path, Send)
     });
     RequestTable { shapes: fixed.chain(servers).collect() }
 }
 
-/// The last segment of the risky Setting `<pack>.servers` of a wire with a [`generation_path`]:
+/// The last segment of the risky Setting `<pack>.servers` of a wire with a [`servers_path`]:
 /// the Owner's own servers, a map, empty by default (no such server). The Gate puts a text alone
 /// in as a row's host, so the row at the host this Setting names covers nothing while it is a map.
 pub const SERVERS: &str = "servers";
+
+/// The primary request path of a wire that can use the Owner's map of servers.
+pub fn servers_path(wire: Wire) -> Option<&'static str> {
+    match wire {
+        Wire::Embed => Some(crate::embed::OPENAI_PATH),
+        _ => generation_path(wire),
+    }
+}
 
 /// The path a wire's codec builds a generation at, below the route's base path (the codec's own
 /// `PATH`), for the three wires whose generation a server the Owner names may serve: Chat,
@@ -108,10 +118,8 @@ pub fn has_class(wire: Wire, class: RequestClass) -> bool {
     requests(wire).shapes.iter().any(|shape| shape.class == class)
 }
 
-/// Whether the send of a wire is an awaited send (MW-1): the act that sends waits, and runs again with the far side's
-/// answer. The chat wire first (MW-1 run 3): one request for one generation. The others still meet MW-1's refusal: a
-/// call of several requests (embed, rerank) waits on the core's run again of a partly answered act, and the hosted
-/// speech wire's send is also the cloner's make, whose end is told after the commit.
+/// An awaited send keeps the act waiting and runs it again with the far side's answer.
+/// One hold covers one HTTP request, which can be a whole batch of texts for Embed.
 pub fn awaits_answer(wire: Wire) -> bool {
-    wire == Wire::Chat
+    matches!(wire, Wire::Chat | Wire::Embed)
 }

@@ -238,6 +238,134 @@ fn rejected(wire: Wire, cx: &ActContext, request: &SlotRequest) {
 }
 
 #[test]
+fn wire_embed_named_server_sends_parses_vectors_and_rejects_unlisted_host() {
+    let wire = Wire::Embed;
+    let (cx, mut request) = setup(wire, Transport::Json);
+    request.kind = CallKind::Embed;
+    request.params.clear();
+    request.messages.push(request.messages[0].clone());
+    let mut wrong = request.clone();
+    wrong.route.host = Some("elsewhere.example".into());
+    rejected(wire, &cx, &wrong);
+    wrong = request.clone();
+    wrong.route.provider = "absent".into();
+    rejected(wire, &cx, &wrong);
+
+    let filler = body(wire);
+    for codec in codecs(wire) {
+        request.route.codec = (*codec).into();
+        let mut core = Script::default();
+        let waiting = serve(wire, &cx, &request, &core);
+        assert_eq!(waiting.waits_on, Some(HeldAct(id("send"))));
+        let [(call, frame)]: [_; 1] = core.sent.take().try_into().unwrap();
+        assert_eq!(call.operation, wire.name("provider.named_send"));
+        assert_eq!(frame.key, wire.name("servers"));
+        assert_eq!(frame.request.host, "quill.example:9443");
+        let (path, reply) = if *codec == "cohere.embed" {
+            (
+                "/infer/v1/embed",
+                json!({
+                    "embeddings":{"float":[[0.5], [1.0]]},
+                    "meta":{"billed_units":{"input_tokens":4}}
+                }),
+            )
+        } else {
+            (
+                "/infer/v1/embeddings",
+                json!({
+                    "data":[{"index":1,"embedding":[1.0]}, {"index":0,"embedding":[0.5]}],
+                    "usage":{"total_tokens":4}
+                }),
+            )
+        };
+        assert_eq!(frame.request.path, path);
+        let mut reader = filler.named_reader(&frame).unwrap();
+        reader.head(200, &[]).unwrap();
+        reader.body(reply.to_string().as_bytes()).unwrap();
+        let (pieces, done) = reader.end().unwrap();
+        assert!(pieces.is_empty());
+        assert_eq!(done.reported.usage.unwrap().input_tokens, 4);
+        core.outcome = Some(Outcome::Finished(done));
+        let mut resumed = cx.clone();
+        resumed.settings.clear();
+        let output = serve(wire, &resumed, &request, &core).output;
+        let SlotAnswer::Served { parts, terminal } = proofs_host::decode(&output) else {
+            panic!("{codec} did not return its vectors");
+        };
+        assert_eq!(
+            parts,
+            [
+                Part::Vector { values: vec![0.5] },
+                Part::Vector { values: vec![1.0] }
+            ]
+        );
+        assert_eq!(terminal.usage.unwrap().input.total, 4);
+        assert!(core.sent.borrow().is_empty());
+    }
+}
+
+#[test]
+fn a_named_embedding_requires_one_json_request() {
+    let wire = Wire::Embed;
+    let (cx, mut request) = setup(wire, Transport::Json);
+    request.kind = CallKind::Embed;
+    request.route.codec = "infinity.embed".into();
+    request.params.clear();
+    let (sse, _) = setup(wire, Transport::Sse);
+    rejected(wire, &sse, &request);
+    request.messages[0].parts.push(Part::Audio {
+        media_type: "audio/wav".into(),
+        data: "AQID".into(),
+    });
+    let core = Script::default();
+    let output = serve(wire, &cx, &request, &core).output;
+    let SlotAnswer::Failed(failure) = proofs_host::decode(&output) else {
+        panic!("one named frame cannot carry two requests");
+    };
+    assert_eq!(failure.class, FailureClass::InvalidRequest);
+    assert!(core.sent.borrow().is_empty());
+}
+
+#[test]
+fn named_embeddings_require_success_and_a_complete_finite_batch_of_the_requested_width() {
+    let wire = Wire::Embed;
+    let (cx, mut request) = setup(wire, Transport::Json);
+    request.kind = CallKind::Embed;
+    request.params = BTreeMap::from([("dimensions".into(), "1".into())]);
+    request.messages.push(request.messages[0].clone());
+    let core = Script::default();
+    serve(wire, &cx, &request, &core);
+    let (_, mut frame) = core.sent.take().pop().unwrap();
+    let filler = body(wire);
+    let batch = |second: Json| {
+        json!({"data":[
+            {"index":0,"embedding":[1]}, {"index":1,"embedding":second}
+        ]})
+    };
+    for (status, reply) in [
+        (401, batch(json!([1]))),
+        (200, json!({"data":[{"index":0,"embedding":[1]}]})),
+        (200, batch(json!([]))),
+        (200, batch(json!([1e100]))),
+        (200, batch(json!([2, 3]))),
+        (
+            200,
+            json!({"data":[{"index":0,"embedding":[1,2]},{"index":1,"embedding":[2,3]}]}),
+        ),
+    ] {
+        let mut reader = filler.named_reader(&frame).unwrap();
+        reader.head(status, &[]).unwrap();
+        reader.body(reply.to_string().as_bytes()).unwrap();
+        assert!(matches!(
+            answer(&reader.end().unwrap().1),
+            SlotAnswer::Failed(_)
+        ));
+    }
+    frame.transport = Transport::Sse;
+    assert!(filler.named_reader(&frame).is_none());
+}
+
+#[test]
 fn no_send_with_wrong_pins_missing_capability_or_raw_overrides() {
     for wire in WIRES {
         let (cx, request) = setup(wire, Transport::Sse);

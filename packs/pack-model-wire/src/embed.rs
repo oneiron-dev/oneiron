@@ -272,7 +272,14 @@ impl EmbedShape {
     /// index twice or past the end, an empty or unreadable vector).
     pub fn vectors(self, reply: &Value, count: usize) -> Option<Vec<Vec<f32>>> {
         let read = |row: &Value| -> Option<Vec<f32>> {
-            let vector = row.as_array()?.iter().map(|value| value.as_f64().map(|value| value as f32)).collect::<Option<Vec<f32>>>()?;
+            let vector = row
+                .as_array()?
+                .iter()
+                .map(|value| {
+                    let value = value.as_f64()? as f32;
+                    value.is_finite().then_some(value)
+                })
+                .collect::<Option<Vec<f32>>>()?;
             (!vector.is_empty()).then_some(vector)
         };
         match self {
