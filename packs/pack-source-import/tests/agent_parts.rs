@@ -283,6 +283,23 @@ fn codex_turn() -> Vec<Value> {
     ]
 }
 
+#[test]
+fn codex_reasoning_echo_sweep_does_not_stop_at_previously_cleared_event() {
+    let thought = |text: &str| json!({"type": "reasoning", "summary": [{"text": text}]});
+    let rows = [
+        item(1, thought("First")),
+        event(2, json!({"type": "agent_reasoning", "text": "Second"})),
+        event(3, json!({"type": "agent_reasoning", "text": "First"})),
+        item(4, thought("Second")),
+    ];
+    let messages = read("codex", &file("rollout"), &rows);
+    let thoughts: Vec<_> = messages
+        .iter()
+        .map(|message| message["parts"][0]["text"].as_str().expect("thought"))
+        .collect();
+    assert_eq!(thoughts, ["First", "Second"]);
+}
+
 /// A spawned thread's rollout begins with a copy of its parent's: the copy has the parent's ids,
 /// and what the thread itself was asked is the delegating agent's.
 #[test]

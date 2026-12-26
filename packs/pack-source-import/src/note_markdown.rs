@@ -361,10 +361,12 @@ fn span_links(text: &str, links: &mut Vec<Link>, read_ahead: &mut usize) {
     // not seen beyond an opening run has no match.
     let mut runs: HashMap<usize, usize> = HashMap::new();
     let mut runs_seen = false;
+    let mut escaped = None;
     let mut at = 0;
     while at < bytes.len() {
         // A backslash makes the punctuation after it plain text.
         if bytes[at] == b'\\' && bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation) {
+            escaped = Some(at + 1);
             at += 2;
             continue;
         }
@@ -419,7 +421,7 @@ fn span_links(text: &str, links: &mut Vec<Link>, read_ahead: &mut usize) {
                             .unwrap_or_default()
                             .trim()
                             .to_owned(),
-                        embed: at > 0 && bytes[at - 1] == b'!',
+                        embed: at > 0 && bytes[at - 1] == b'!' && escaped != Some(at - 1),
                     });
                     at = end + 2;
                     continue;
@@ -444,6 +446,13 @@ mod tests {
             .into_iter()
             .map(|link| link.target)
             .collect()
+    }
+
+    #[test]
+    fn escaped_bang_before_wikilink_is_not_an_embed() {
+        let links = wikilinks(r"\![[page]] ![[page]] \\![[page]]");
+        let embeds: Vec<_> = links.iter().map(|link| link.embed).collect();
+        assert_eq!(embeds, [false, true, true]);
     }
 
     /// Sol review 1 (#1, #3, #6, #8) and its re-checks (#1, #3, #13-#16):

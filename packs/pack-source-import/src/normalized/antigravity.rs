@@ -1,6 +1,7 @@
 //! Antigravity CLI's full step log (`transcript_full.jsonl`) as sourced evidence: one message for
 //! each step, its parts in the log's order. The text is handed in; no CLI runs and no session is
-//! followed. Not called by the body yet: the import's integration registers it.
+//! followed. For `Format::AntigravityLog`, `body/adapters.rs` reads the turns and `body/run.rs`
+//! routes the full messages to Talk's keeper through `body/session.rs`.
 //!
 //! A line is one step: `{step_index, source, type, status, created_at, content, thinking,
 //! tool_calls, …}`. The client names the conversation ([`HistoryFile::stem`]), since the file is

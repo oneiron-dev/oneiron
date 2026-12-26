@@ -65,15 +65,15 @@ pub(crate) struct Gathered {
     pub left_out: Vec<(String, u32, LeftOutWhy)>,
     /// False when the source could not be read to its end.
     pub complete: bool,
-    /// A dry run of a filler's source alone: the items its list named that a run would read (their own ids).
-    pub unread: Vec<String>,
+    /// A filler's dry run: the source's id and listing position for each item a run would read.
+    pub unread: Vec<(String, u32)>,
     /// The own ids of the items whose SOURCE names their readers (a conversation's own sharing, the `readers` a
     /// filler hands with an item): carried with the items, and decided by the run.
     pub names_readers: BTreeSet<String>,
     /// What a history's decoder saw and did not keep, summed over its conversations: the run's answer says it.
     pub not_landed: NotLanded,
-    /// The tool calls found in a history, by the own id of the item whose turns made them: the turn's place among
-    /// the item's turns and the tool's name as the source states it. The run lands each as an inert row.
+    /// Tool calls found in a history, by item id: the turn's position and the tool's name.
+    /// The run lands each as an inert row only when `import.tools.land` is on.
     pub found_calls: BTreeMap<String, Vec<(u32, String)>>,
     /// An archive whose items are read from several of its entries (a Slack export): by an item's own id, the
     /// entries its words were read from. Empty where an item is the entry of its own name (a text folder).
@@ -457,10 +457,10 @@ fn note_title(text: &str) -> Option<String> {
 }
 
 /// A history: one document of turns for each thread of each conversation, keyed by the source's id of the thread.
-/// Tool calls, tool results and what else the decoder counts in its skips are not landed.
-// CHOICE[tools-not-landed]: tool calls and results of an imported history are counted by the decoder, not landed.
-// NAMES[talk]: a thread would be posted through `talk`'s verb with the stated speaker and time; `talk` has no names
-// yet, so a thread is one `import.document` whose original bytes are its turns.
+/// Named tool calls go into `found_calls`. With `import.tools.land` enabled, the run lands
+/// them as inert `FOUND_CALL` rows naming the turn and tool.
+// CHOICE[tools-not-landed]: arguments, results and other skips are counted but not landed here.
+// NAMES[talk]: the run routes rich session parts to Talk's keeper separately from these turns.
 fn history(
     format: Format,
     bytes: &[u8],

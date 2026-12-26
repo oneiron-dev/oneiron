@@ -52,6 +52,18 @@ fn an_entry_is_read_under_its_bound_and_its_reader_s_magic() {
     );
 }
 
+#[test]
+fn json_magic_accepts_leading_whitespace_past_512_bytes_within_bound() {
+    let spaces = " \t\r\n".repeat(300);
+    let json = format!("\u{feff}{spaces}[1]{}", " ".repeat(512));
+    let bytes = zip_of(&[("list.json", json.as_bytes())], &[]);
+    let mut checked = check_archive(Cursor::new(bytes), WIDE).expect("checked");
+    let read = checked
+        .read_entry(0, EntryReader::Json, json.len() as u64)
+        .expect("array within the bound");
+    assert_eq!(read, json.as_bytes());
+}
+
 /// The place of each central directory entry in `bytes`.
 fn central_entries(bytes: &[u8]) -> Vec<usize> {
     bytes.windows(4).enumerate().filter(|(_, window)| *window == b"PK\x01\x02").map(|(at, _)| at).collect()

@@ -1,7 +1,8 @@
 //! The session logs of Claude Code, Codex, Cursor and GitHub Copilot, whole: one message for each
 //! row that says, thinks, calls, returns or announces something, its parts in the row's own order.
-//! The text is handed in; no agent runs and no tool is called. Not called by the body yet: the
-//! import's integration registers it.
+//! The text is handed in; no agent runs and no tool is called. For Talk's keeper, `body/session.rs`
+//! calls `session.rs`, which dispatches to these harness readers through `HistoryFile`, not
+//! through `AgentLogSource` as a top-level adapter.
 //!
 //! A log is parsed once. Its rows go to the harness's text reader, which says what was spoken, by
 //! whom and under which id (Claude Code's queue, Codex's second view of a message, the ids of rows

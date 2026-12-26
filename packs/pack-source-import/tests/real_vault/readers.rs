@@ -17,8 +17,7 @@ fn desk() -> Place {
 }
 
 /// A document lands at the place of the source and the upload it comes from: a file handed in at a narrower place
-/// is no upload of a wider source, and a run called at a wider place lands nothing there. (Its lineage to its
-/// source waits for the core: the pack's need SI-ENTITY-FROM-OWN-ROW.)
+/// is no upload of a wider source, and a run called at a wider place lands nothing there.
 #[test]
 fn a_document_lands_at_the_place_of_its_source_and_a_file_handed_in_at_a_narrower_place_never_becomes_a_row_of_a_wider_one() {
     let mut vault = installed();

@@ -127,8 +127,9 @@ pub struct SourceStated {
     pub state: SourceState,
 }
 
-/// `import.run`: one run of one source. A shipped adapter reads `upload` (and the run takes the upload); a filler
-/// is asked for its list and its items and `upload` stays `None`.
+/// `import.run`: one run of one source. A shipped adapter consumes `upload` when everything
+/// lands. If material stays unlanded, the run keeps eligible uploads ([`Ran::upload_kept`]).
+/// A filler is asked for its list and items, and `upload` stays `None`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Run {
     pub source: Id,
@@ -443,9 +444,10 @@ pub struct VersionsSeen {
     pub versions: Vec<VersionSeen>,
 }
 
-/// What `import.archive.check` answers for an archive that passed: how many entries may be read and how many the
-/// check skipped. A refusal ends in `import.unsafe_archive`, `import.not_an_archive` or
-/// `import.archive_entries_over`.
+/// What `import.archive.check` answers: the number of readable and skipped entries.
+/// Refusals include `import.unsafe_archive`, `import.not_an_archive`, `import.archive_entries_over`
+/// and `import.export_unreadable`, as well as upload access refusals such as `import.no_such_upload`
+/// and `import.not_the_importers`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveChecked {
     pub entries: u32,

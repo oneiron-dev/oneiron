@@ -45,7 +45,7 @@ const ZIP_EMPTY_ARCHIVE: &[u8; 4] = b"PK\x05\x06";
 /// A central directory entry's least length: no archive holds more entries
 /// than its bytes hold at this length.
 const CENTRAL_ENTRY_LEN: u64 = 46;
-/// How much of an entry the magic check reads before the rest streams.
+/// How much of an entry the magic check reads at a time.
 const MAGIC_PREFIX_LEN: u64 = 512;
 /// The most of an entry's name a skip or a refusal repeats.
 const NAME_LABEL_MAX: usize = 512;
@@ -145,18 +145,22 @@ impl EntryReader {
         }
     }
 
-    /// Whether `prefix`, an entry's first bytes (all of it when `whole`),
-    /// starts as this reader's input.
-    fn admits(self, prefix: &[u8], whole: bool) -> bool {
+    /// Check the bytes added since `start`. Only JSON can need another chunk:
+    /// `None` means we have seen only the optional BOM and whitespace so far.
+    fn admits(self, prefix: &[u8], start: usize) -> Option<bool> {
         match self {
             Self::Json => {
-                let text = prefix.strip_prefix(UTF8_BOM).unwrap_or(prefix);
+                let text = if start == 0 {
+                    prefix.strip_prefix(UTF8_BOM).unwrap_or(prefix)
+                } else {
+                    &prefix[start..]
+                };
                 text.iter()
                     .find(|byte| !matches!(byte, b' ' | b'\t' | b'\n' | b'\r'))
-                    .is_some_and(|first| matches!(first, b'{' | b'['))
+                    .map(|first| matches!(first, b'{' | b'['))
             }
-            Self::Mbox => (whole && prefix.is_empty()) || prefix.starts_with(b"From "),
-            Self::Text => true,
+            Self::Mbox => Some(prefix.is_empty() || prefix.starts_with(b"From ")),
+            Self::Text => Some(true),
         }
     }
 }
@@ -294,18 +298,25 @@ impl<R: Read + Seek> CheckedArchive<R> {
             return Err(ArchiveRefusal::PastBound { name, bound });
         }
         let mut file = self.archive.by_index(entry.index).map_err(unreadable)?;
-        let wanted = MAGIC_PREFIX_LEN.min(bound.saturating_add(1));
+        let limit = bound.saturating_add(1);
         let mut prefix = Vec::new();
-        file.by_ref()
-            .take(wanted)
-            .read_to_end(&mut prefix)
-            .map_err(unreadable)?;
-        let held = u64::try_from(prefix.len()).unwrap_or(u64::MAX);
-        if held > bound {
-            return Err(ArchiveRefusal::PastBound { name, bound });
-        }
-        if !reader.admits(&prefix, held < wanted) {
-            return Err(ArchiveRefusal::WrongMagic { name, reader });
+        let mut held = 0_u64;
+        loop {
+            let start = prefix.len();
+            let wanted = held.saturating_add(MAGIC_PREFIX_LEN).min(limit);
+            file.by_ref()
+                .take(wanted - held)
+                .read_to_end(&mut prefix)
+                .map_err(unreadable)?;
+            held = u64::try_from(prefix.len()).unwrap_or(u64::MAX);
+            if held > bound {
+                return Err(ArchiveRefusal::PastBound { name, bound });
+            }
+            match reader.admits(&prefix, start) {
+                Some(true) => break,
+                None if held == wanted && held < limit => continue,
+                _ => return Err(ArchiveRefusal::WrongMagic { name, reader }),
+            }
         }
         Ok(CheckedRead {
             prefix: Cursor::new(prefix),

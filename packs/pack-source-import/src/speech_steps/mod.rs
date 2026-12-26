@@ -53,8 +53,8 @@ impl fmt::Display for AudioError {
 
 impl std::error::Error for AudioError {}
 
-/// The three numbers of `import.speech.pack_ms`: the padding around speech and the pack's target length, in
-/// milliseconds. The old code's constants are the default.
+/// Speech packing bounds in milliseconds. By default, `pad_ms` adds 250 ms around speech,
+/// and packs target a length from `min_ms` (90,000 ms) to `max_ms` (120,000 ms).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PackBounds {
     pub pad_ms: u64,

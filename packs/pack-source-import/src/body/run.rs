@@ -203,7 +203,7 @@ fn from_filler(
                 continue;
             }
             if !reads {
-                gathered.unread.push(item.id);
+                gathered.unread.push((item.id, this));
                 continue;
             }
             let read: ItemRead = match ask(
@@ -673,12 +673,12 @@ fn first_given(source: Id, gathered: &Gathered) -> BTreeMap<Id, u32> {
         .items
         .iter()
         .map(|given| (&given.own_id, given.ordinal));
-    for (own_id, ordinal) in landed.chain(
-        gathered
-            .left_out
-            .iter()
-            .map(|(own_id, ordinal, _)| (own_id, *ordinal)),
-    ) {
+    let listed = gathered.unread.iter().map(|(id, at)| (id, *at));
+    let left = gathered
+        .left_out
+        .iter()
+        .map(|(own_id, ordinal, _)| (own_id, *ordinal));
+    for (own_id, ordinal) in landed.chain(listed).chain(left) {
         let at = first.entry(item_id(source, own_id)).or_insert(ordinal);
         *at = (*at).min(ordinal);
     }
@@ -724,10 +724,9 @@ pub(crate) fn plan(act: &Act, args: Run) -> Result<Answer, Refusal> {
     let listed = gathered
         .unread
         .iter()
-        .map(|own_id| (item_id(args.source, own_id), 0, None));
+        .map(|(own_id, ordinal)| (item_id(args.source, own_id), *ordinal, None));
     for (item, ordinal, hash) in hashed.chain(listed) {
-        // The filler already left out duplicate listings. Only shipped items need comparing here.
-        if hash.is_some() && first.get(&item) != Some(&ordinal) {
+        if first.get(&item) != Some(&ordinal) {
             left_out.push(LeftOut {
                 item,
                 ordinal,
@@ -1544,6 +1543,66 @@ mod tests {
                 text: Cow::Owned(format!("turn {n}")),
             })
             .collect()
+    }
+
+    #[test]
+    fn dry_run_duplicate_listed_item_reports_actual_source_ordinal() {
+        use crate::forms::ItemListed;
+        use proofs_host::models::BodyAlone;
+
+        let place = Place::whole_world(id("world"));
+        let cx = call_of_a_person(place, 10, SettingsInForce::new());
+        let source = id("source");
+        let filler = SourceRow {
+            adapter: Adapter::Filler(Name::new("stand-in-filler")),
+            standing: true,
+            state: SourceState::Attached,
+            by: cx.actor.id,
+            names_its_readers: false,
+        };
+        let mut rows = Rows::default();
+        put_form(&mut rows, source_key(source), kinds::SOURCE, place, &filler);
+        let list = PortAnswer::Answered(encode(&Listed {
+            items: ["chart", "tide", "tide"]
+                .map(|id| ItemListed {
+                    id: id.into(),
+                    hash: [0; 32],
+                })
+                .into(),
+            next: None,
+            complete: true,
+        }));
+        let body = crate::body();
+        let core = BodyAlone::new(&body, cx, rows, [list.clone(), list]);
+        let act = Act {
+            decl: &declaration(),
+            cx: &core.cx,
+            view: &core.rows,
+            core: &core,
+            place,
+        };
+        let args = Run {
+            source,
+            upload: None,
+            file_stem: None,
+            lose_unlanded: false,
+        };
+        // The dry run must distinguish the unread first listing from the later one it leaves out.
+        let (gathered, _, _) = sourced(&act, &filler, &args, &BTreeMap::new(), false)
+            .expect("listed")
+            .expect("not held");
+        let item = item_id(source, "tide");
+        assert_eq!(first_given(source, &gathered)[&item], 1);
+        let answer = plan(&act, args).expect("planned");
+        let planned: Planned = postcard::from_bytes(&answer.output).expect("plan decodes");
+        assert_eq!(
+            planned.left_out,
+            [LeftOut {
+                item,
+                ordinal: 2,
+                why: LeftOutWhy::Twice,
+            }]
+        );
     }
 
     #[test]

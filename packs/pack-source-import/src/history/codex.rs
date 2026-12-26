@@ -696,8 +696,10 @@ fn is_event(row: &Row<'_>) -> bool {
 /// output item the rollout holds are given back, to go on that item. A thought's
 /// say what its item says, and are logged right before or after it.
 fn twins(rows: &mut [Row<'_>]) -> Twins {
-    for at in 0..rows.len() {
-        let texts = thought_texts(&rows[at]);
+    // Both items bordering an event group must see the whole group before any echo is removed.
+    let mut echoes = Vec::new();
+    for (at, row) in rows.iter().enumerate() {
+        let texts = thought_texts(row);
         if texts.is_empty() {
             continue;
         }
@@ -706,12 +708,12 @@ fn twins(rows: &mut [Row<'_>]) -> Twins {
             str_field(event, "type").is_some_and(|kind| THOUGHTS.contains(&kind))
                 && str_field(event, "text").is_some_and(|text| texts.contains(text.trim()))
         };
-        let (before, after) = rows.split_at_mut(at);
-        let before = before.iter_mut().rev().take_while(|row| is_event(row));
-        let after = after.iter_mut().skip(1).take_while(|row| is_event(row));
-        for row in before.chain(after).filter(|row| repeats(row)) {
-            row.value.take();
-        }
+        let before = (0..at).rev().take_while(|&i| is_event(&rows[i]));
+        let after = (at + 1..rows.len()).take_while(|&i| is_event(&rows[i]));
+        echoes.extend(before.chain(after).filter(|&i| repeats(&rows[i])));
+    }
+    for i in echoes {
+        rows[i].value.take();
     }
     let answers = |row: &Row<'_>| {
         let item = record(row);
