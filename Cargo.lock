@@ -9198,7 +9198,6 @@ version = "0.0.1"
 dependencies = [
  "aes",
  "aho-corasick",
- "allocator-api2",
  "base64ct",
  "bit-set 0.8.0",
  "bitflags 2.13.2",
@@ -9239,6 +9238,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "once_cell",
+ "oxc_codegen",
  "oxc_data_structures",
  "percent-encoding",
  "phf 0.13.1",

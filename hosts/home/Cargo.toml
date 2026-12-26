@@ -4,6 +4,7 @@ description = "The program oneiron: the base host with the packs of M1 linked. L
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+autotests = false
 
 [package.metadata.order]
 layer = "host"
@@ -156,3 +157,60 @@ proofs-host = { workspace = true }
 proofs-outside-service = { workspace = true }
 proptest = { workspace = true }
 tempfile = { workspace = true }
+
+# Step 2 of one-test-program-runs-every-host-home-test (autotests = false): keep `all`,
+# the files in `tests/own_process.txt`, and the three frozen `tools/m2/` booked-check files
+# as standalone test targets; every other `tests/<stem>.rs` compiles only as a module of `all`.
+[[test]]
+name = "all"
+path = "tests/all/main.rs"
+
+# Standalone targets required by `tests/own_process.txt`.
+[[test]]
+name = "lane_revert_on_head"
+path = "tests/lane_revert_on_head.rs"
+
+[[test]]
+name = "lane_stamp_at_the_merge"
+path = "tests/lane_stamp_at_the_merge.rs"
+
+[[test]]
+name = "lane_stamp_new_pack"
+path = "tests/lane_stamp_new_pack.rs"
+
+[[test]]
+name = "lane_stamp_non_pin_paths"
+path = "tests/lane_stamp_non_pin_paths.rs"
+
+[[test]]
+name = "native_pair"
+path = "tests/native_pair.rs"
+
+[[test]]
+name = "seat_meter_wire"
+path = "tests/seat_meter_wire.rs"
+
+[[test]]
+name = "start_judgment"
+path = "tests/start_judgment.rs"
+
+[[test]]
+name = "train_data_by_pin_and_checkpoints"
+path = "tests/train_data_by_pin_and_checkpoints.rs"
+
+[[test]]
+name = "train_named_numbers_and_seeds"
+path = "tests/train_named_numbers_and_seeds.rs"
+
+# Kept as standalone targets for frozen `tools/m2/` booked checks (also compiled as modules of `all`).
+[[test]]
+name = "m2_batch_pins"
+path = "tests/m2_batch_pins.rs"
+
+[[test]]
+name = "m2_batch_talk_asks"
+path = "tests/m2_batch_talk_asks.rs"
+
+[[test]]
+name = "m2_read_cursors"
+path = "tests/m2_read_cursors.rs"
