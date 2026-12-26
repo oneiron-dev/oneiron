@@ -22,7 +22,7 @@ use host_node::door;
 use host_node::forms::Forms;
 use proofs_host::between::Between;
 use proofs_host::mcp::page;
-use proofs_host::program::{Home, Seat as LabSeat, note, task, with, world};
+use proofs_host::program::{Home, Seat as LabSeat, note, task, wait_within, with, world};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::io::{self, BufRead, BufReader, Read, Write};
@@ -1017,8 +1017,7 @@ fn one_post_one_reply() {
     );
     assert_eq!(found_pipelined.as_array().unwrap().len(), 0);
 
-    // 11. Lost reply is never interpreted as permission to retry: drop client socket before
-    //     reading reply, verify write ran at most once.
+    // 11. Lose the reply without losing the request: verify the write ran exactly once.
     let lost_mark = spy.asked().len();
     let lost_body = current_msg(
         9,
@@ -1036,8 +1035,12 @@ fn one_post_one_reply() {
         );
         stream.write_all(wire.as_bytes()).unwrap();
         stream.flush().unwrap();
-        let _ = stream.shutdown(Shutdown::Read);
+        stream.shutdown(Shutdown::Read).unwrap();
+        wait_within(CLIENT_TIMEOUT, "lost-reply notes.create dispatch", || {
+            (verb_calls(&spy.asked()[lost_mark..], "notes.create") > 0).then_some(())
+        });
     }
+    // The server handles one stream at a time, so the ping waits for the write to finish.
     let (ping, _) = server.send_raw(
         "GET",
         "/.well-known/oauth-protected-resource",
@@ -1045,17 +1048,19 @@ fn one_post_one_reply() {
         "",
     );
     assert_eq!(ping.status, 200);
-    assert!(
-        verb_calls(&spy.asked()[lost_mark..], "notes.create") <= 1,
+    assert_eq!(
+        verb_calls(&spy.asked()[lost_mark..], "notes.create"),
+        1,
         "lost reply must never trigger a retry"
     );
     let created_lost = home.owner(
         "notes.find",
         json!({"words": "unique-lost-reply-marker", "kind": null, "count": null}),
     );
-    assert!(
-        created_lost.as_array().unwrap().len() <= 1,
-        "write must never be retried after lost reply: {created_lost}"
+    assert_eq!(
+        created_lost.as_array().unwrap().len(),
+        1,
+        "expected one note after lost reply: {created_lost}"
     );
 
     // Stop cleanly and verify `replies.door_start()` was never activated across all HTTP requests

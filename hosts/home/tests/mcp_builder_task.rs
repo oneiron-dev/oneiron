@@ -1417,6 +1417,20 @@ fn ticket_until_verified_return() {
         lab.scope.set_ready(false);
         lab.serve_pass();
         lab.place_pass();
+        let seen = lab.owner_read_order(order_id);
+        let gpu_forms::OrderState::Open { blocked, .. } = &seen.state.state else {
+            panic!("expected an open order, got {:?}", seen.state.state);
+        };
+        assert!(
+            blocked.iter().any(|b| {
+                b.word == gpu_words::MACHINE_NOT_READY && b.machine == Some(lab.machine_id)
+            }),
+            "expected the unready machine to block placement: {blocked:?}"
+        );
+        assert!(
+            seen.placements.is_empty(),
+            "placed while scope was not ready"
+        );
         let stalled = lead.ask(&july(11, "tasks/get", json!({"taskId": task_id}), true));
         assert_working_no_result(&stalled, "stalled");
         assert_eq!(stalled["result"]["pollIntervalMs"], 2_500, "{stalled}");

@@ -43,7 +43,7 @@ use core_pack_api::{
 use host_node::door;
 use host_node::outside::peaks::{Sampler, card_tool_wait_in_force};
 use proofs_host::cards::{card_tool, cgroups_of};
-use proofs_host::program::{Home, output};
+use proofs_host::program::{Home, output, wait_within};
 use proofs_host::{Build, Vault, done, refused, while_none_opens};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -815,10 +815,14 @@ fn a_supplied_door_answers_a_proved_call_that_comes_behind_its_stop() {
         "call": name, "as": proof[0],
     });
 
+    // The host unpublishes ws-door before draining supplied listeners and answers stop last.
+    let published = door::ws_door_in(&home.machine.keys());
+    assert!(published.is_file());
     let owners = home.door.clone();
     let stop = std::thread::spawn(move || door::ask_waiting(&owners, "stop", &json!({}), PROMPTLY));
-    // Long enough for the door to have taken the stop.
-    std::thread::sleep(Duration::from_millis(50));
+    wait_within(PROMPTLY, "stop to remove ws-door", || {
+        (!published.try_exists().unwrap()).then_some(())
+    });
     let read = door::ask_waiting(&home.seats, "call", &call, PROMPTLY)
         .expect("the door that gave the challenge takes its call");
     assert_eq!(output(read)["value"], "Absent");

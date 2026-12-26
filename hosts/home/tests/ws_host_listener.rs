@@ -13,7 +13,7 @@ use core_pack_api::base::hex;
 use host_node::door::{self, OwnKey, RawAnswer, ws_client};
 use proofs_host::program::{Home, PATIENCE, Seat, wait_for, word};
 use serde_json::{Value, json};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::net::UnixStream;
 use std::process::Stdio;
@@ -25,6 +25,58 @@ fn free_loopback_addr() -> String {
     let addr = listener.local_addr().expect("local addr").to_string();
     drop(listener);
     addr
+}
+
+// The Setting succeeds even when the listener cannot bind. Only a fresh bind error for
+// this exact address can explain a missing ws-door. Decode the OS code, not its wording.
+fn bind_collision(home: &Home, addr: &str, mark: usize) -> bool {
+    if door::ws_door_in(&home.machine.keys()).try_exists().unwrap() {
+        return false;
+    }
+    let log = home.said_lines("host.ws: ");
+    let [error] = &log[mark..] else {
+        panic!("missing ws-door for {addr}: {:?}", &log[mark..]);
+    };
+    let prefix = format!("host.ws: failed to bind WebSocket door at {addr}: ");
+    let code = error
+        .strip_prefix(&prefix)
+        .and_then(|s| s.strip_suffix(')'))
+        .and_then(|s| s.rsplit_once("(os error "))
+        .and_then(|(_, code)| code.parse().ok());
+    assert!(
+        code.is_some_and(|n| io::Error::from_raw_os_error(n).kind() == io::ErrorKind::AddrInUse),
+        "{error}"
+    );
+    true
+}
+
+fn rebind_explicit(home: &mut Home, restart: bool) -> String {
+    for _ in 0..5 {
+        let mark = home.said_lines("host.ws: ").len();
+        let addr = free_loopback_addr();
+        home.set_machine("machine.ws_listen", json!({"Text": addr}));
+        if bind_collision(home, &addr, mark) {
+            continue;
+        }
+        if restart {
+            assert_eq!(home.ws_door(), addr);
+            home.stop();
+            assert!(
+                !door::ws_door_in(&home.machine.keys()).exists(),
+                "ws-door file removed when host stops"
+            );
+            let closed = TcpStream::connect(&addr).is_err();
+            home.open();
+            // A restart starts a new log. If another listener took the port while stopped,
+            // repeat the whole persistence check, not just a live bind on the new host.
+            if bind_collision(home, &addr, 0) {
+                continue;
+            }
+            assert!(closed, "persisted port closed while host is stopped");
+        }
+        return addr;
+    }
+    panic!("explicit WebSocket port taken on all five attempts");
 }
 
 fn give_vault_powers(home: &Home, seat: &Seat, powers: &[&str]) {
@@ -251,8 +303,7 @@ fn live_setting_change_rebinds_without_restart_and_persists_across_restart() {
     assert_eq!(home.ws_door(), initial_addr);
 
     // 1. Live rebind to an explicit TCP address with NO host restart.
-    let explicit_1 = free_loopback_addr();
-    home.set_machine("machine.ws_listen", json!({"Text": explicit_1}));
+    let explicit_1 = rebind_explicit(&mut home, false);
     assert_eq!(home.ws_door(), explicit_1);
     assert_eq!(
         home.ask("status", json!({}))["result"]["ws_door"],
@@ -305,30 +356,18 @@ fn live_setting_change_rebinds_without_restart_and_persists_across_restart() {
     // 3. A failed bind (occupied port) logs without stopping the host or its Unix doors.
     let occupied = TcpListener::bind("127.0.0.1:0").expect("occupy port");
     let occupied_addr = occupied.local_addr().expect("occupied addr").to_string();
+    let mark = home.said_lines("host.ws: ").len();
     home.set_machine("machine.ws_listen", json!({"Text": occupied_addr}));
+    assert!(bind_collision(&home, &occupied_addr, mark));
     assert!(!unix_ws.exists(), "old Unix WS socket cleaned up on rebind");
     assert!(!door::ws_door_in(&home.machine.keys()).exists());
     let status_after_fail = home.ask("status", json!({}))["result"].clone();
     assert!(status_after_fail["ws_door"].is_null());
     assert_eq!(home.by(&mia, "people.read_own", Value::Null), mia.id);
-    drop(occupied);
 
     // 4. Rebind to an explicit persisted TCP address, restart the host, and verify persistence.
-    let persisted = free_loopback_addr();
-    home.set_machine("machine.ws_listen", json!({"Text": persisted}));
-    assert_eq!(home.ws_door(), persisted);
-
-    home.stop();
-    assert!(
-        !door::ws_door_in(&home.machine.keys()).exists(),
-        "ws-door file removed when host stops"
-    );
-    assert!(
-        TcpStream::connect(&persisted).is_err(),
-        "persisted port closed while host is stopped"
-    );
-
-    home.open();
+    let persisted = rebind_explicit(&mut home, true);
+    drop(occupied);
     let restarted_status = home.ask("status", json!({}))["result"].clone();
     assert_eq!(restarted_status["ws_door"], json!(persisted));
     assert_eq!(home.ws_door(), persisted);
