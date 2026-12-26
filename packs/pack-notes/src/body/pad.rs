@@ -50,7 +50,7 @@ impl Act<'_> {
         if self.sealed(note.id) {
             return Err(Refusal::new(words::SEALED, "the pad is sealed: its run ended"));
         }
-        let text = self.memory().read_document(self.view, EntityId(note.id)).unwrap_or_default();
+        let text = self.text_of(note.id)?;
         Ok((note, run, text))
     }
 
@@ -104,18 +104,20 @@ pub fn line(act: &Act, args: PadLineArgs) -> Result<Answer, Refusal> {
 pub(crate) fn with_line_marked(text: &str, line: u32, mark: Option<PadMark>, pin: bool) -> Result<Option<String>, PadRefusal> {
     let mut marked = String::with_capacity(text.len() + 8);
     let mut seen = 0u32;
-    let mut found = false;
-    for stored in text.lines().filter(|stored| !stored.trim().is_empty()) {
-        if seen == line {
-            marked.push_str(&format_pad_line(parse_pad_line(stored).text, mark, pin)?);
-            found = true;
-        } else {
-            marked.push_str(stored);
-            marked.push('\n');
+    let mut lines = text.split_inclusive('\n');
+    while let Some(stored) = lines.next() {
+        if !stored.trim().is_empty() {
+            if seen == line {
+                let parsed = parse_pad_line(stored);
+                marked.push_str(&format_pad_line(parsed.text, mark, pin)?);
+                marked.extend(lines);
+                return Ok(Some(marked));
+            }
+            seen += 1;
         }
-        seen += 1;
+        marked.push_str(stored);
     }
-    Ok(found.then_some(marked))
+    Ok(None)
 }
 
 /// `notes.pad.mark`: the mark and the pin of one line as they stand after the call; its text stays.

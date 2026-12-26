@@ -2,8 +2,9 @@
 //! A brief drawn for its reader (NOTE-I5, NOTE-I6): each citation is resolved at the moment of
 //! reading. A citation whose claim or claim's document the reader may not see is shown hidden, and
 //! a hidden one reveals neither the claim's state nor whether its evidence moved (FIX 1609, FIX
-//! 18270). A seen one is stale when its claim is no longer active or its source document moved
-//! since the citation was made, and drifted when its anchor no longer maps onto the text.
+//! 18270). A visible citation is stale if a cited claim is no longer active or its row's current
+//! version differs from the version recorded when cited. The citation has drifted if its anchor
+//! no longer maps onto the text.
 //! The view that decides what the reader sees, the anchor's mapping and the renderer are the
 //! core's and `document-editing`'s: their answers are the arguments here.
 
@@ -14,7 +15,8 @@ pub struct CitedClaimNow {
     pub active: bool,
     /// How sure the least sure cited claim is, as read now ([`lowest_sureness`]); none where it cannot be read.
     pub confidence: Option<f32>,
-    /// The claim's source document is at another version than when the citation was made.
+    /// A cited claim row has changed version since it was cited. No separate source document
+    /// version is compared.
     pub source_moved: bool,
     /// The citation's anchor still maps onto a span of the text.
     pub anchor_mapped: bool,

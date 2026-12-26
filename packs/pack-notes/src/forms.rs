@@ -617,8 +617,11 @@ pub enum ReadMode {
     SealedPad,
 }
 
-/// One note for a review: its text in ordered parts, each at most `notes.note.max_bytes` in force (one part where no cap is set). Of a sealed pad a
-/// scratch line is blank and `keep` names the byte range of each keep line in the whole text.
+/// One note for a review: its text in ordered parts, or one part when no cap is set.
+/// The per-part limit is `notes.note.max_bytes` with a floor of 4 bytes (`PART_MIN_BYTES`),
+/// so even a four-byte UTF-8 character fits and splitting always makes progress.
+/// In a sealed pad, scratch lines are blank and `keep` gives the byte range of each keep line
+/// in the whole text.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NoteForReview {
     pub note: Id,

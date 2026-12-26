@@ -47,6 +47,59 @@ fn an_archived_note_is_out_of_the_lists_and_the_search_and_back_after_notes_rest
     assert_eq!(n.listed(None), [id]);
 }
 
+#[test]
+fn named_origin_replay_reports_standing_note_bytes_not_retry_input_bytes() {
+    let mut n = Notes::open();
+    let mut landing = CreateArgs {
+        origin: Some(b"transcript".to_vec()),
+        ..note("handoff", "Shift", TEXT)
+    };
+    let note = n.write(None, &landing);
+    let edit = EditArgs {
+        note,
+        text: "café at noon".into(),
+    };
+    let standing: Edited = n.call(None, verbs::EDIT, &edit);
+
+    landing.text = "retry".into();
+    let replay: Created = n.call(None, verbs::CREATE, &landing);
+    assert_eq!((replay.note, replay.pin), (note, standing.pin));
+    assert_eq!(replay.bytes, edit.text.len() as u64);
+}
+
+#[test]
+fn own_pad_refuses_when_document_read_is_unavailable_while_allowing_empty_pad() {
+    use core_pack_api::rows::memory::{EntityId, document_op_key};
+    use core_pack_api::rows::readers::Readers;
+
+    let mut n = Notes::open();
+    let writer = Some(n.member("Bea"));
+    let opened: PadState = n.call(writer, verbs::PAD_OPEN, &PadOpenArgs { run: id("run") });
+    let pad = opened.pad;
+    let line = PadLineArgs {
+        pad,
+        text: TEXT.into(),
+        mark: None,
+        pin: false,
+    };
+    let written: PadState = n.call(writer, verbs::PAD_LINE, &line);
+    assert_eq!(written.lines, 1);
+
+    // Withhold just the document's latest edit, not the pad's own row.
+    let pin = n.view(writer, pad).note.pin.unwrap();
+    let edit = document_op_key(EntityId(pad), pin);
+    n.v.hold_rows(&[edit], Readers::named([]));
+    assert!(n.listed(writer).contains(&pad));
+    assert_eq!(n.no(writer, verbs::PAD_LINE, &line), words::NO_SUCH_NOTE);
+    let mark = PadMarkArgs {
+        pad,
+        line: 0,
+        mark: Some(Mark::Keep),
+        pin: false,
+    };
+    assert_eq!(n.no(writer, verbs::PAD_MARK, &mark), words::NO_SUCH_NOTE);
+}
+
 /// A pad's lines are marked in place, shown on the board with the newest whole, and handed to a review once it is
 /// sealed without its scratch. A locked pad is its writer's alone, on the board and off it.
 #[test]

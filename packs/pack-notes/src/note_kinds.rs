@@ -146,7 +146,11 @@ pub enum KindRefusal {
 }
 
 fn retention_days_agree(retention: Retention, days: Option<u32>) -> bool {
-    (retention == Retention::ArchiveAfterDays) == days.is_some_and(|days| days > 0)
+    matches!(
+        (retention, days),
+        (Retention::ArchiveAfterDays, Some(1..))
+            | (Retention::Durable | Retention::SessionSealed, None)
+    )
 }
 
 /// The check a kind meets before it is registered by `pack`.
@@ -260,6 +264,16 @@ mod tests {
         assert_eq!(kind_defaults("handoff", Some(brief)), shipped_kind_defaults("handoff"));
         assert_eq!(kind_defaults("notes/none", None), None);
         assert_eq!(unregistered_kind_defaults().extraction, Extraction::Disabled);
+    }
+
+    #[test]
+    fn kind_registration_rejects_zero_days_for_durable_and_session_sealed() {
+        for retention in [Retention::Durable, Retention::SessionSealed] {
+            let zero = defaults(Extraction::Allowed, Level::Vault, retention, Some(0));
+            let mismatch = Err(KindRefusal::RetentionDaysMismatch);
+            assert_eq!(check_kind_registration("notes", "notes/x", &zero), mismatch);
+            assert_eq!(check_person_registration("notes/x", &zero), mismatch);
+        }
     }
 
     #[test]

@@ -200,6 +200,16 @@ fn an_older_versions_row_of_a_review_is_no_read_of_an_archived_note_and_a_record
     assert!(!reads.read_since(id(12), Moment(0)), "a note no record names");
 }
 
+#[test]
+fn with_line_marked_preserves_blank_lines_and_untouched_terminators() {
+    let text = "\n[keep] first\r\n \t\r\n[-] second\n\n[-] last";
+    let marked = with_line_marked(text, 1, Some(PadMark::Scratch), true).unwrap();
+    assert_eq!(
+        marked,
+        Some(text.replace("[-] second", "[pin scratch] second"))
+    );
+}
+
 fn overrides() -> impl Strategy<Value = NoteOverrides> {
     (proptest::option::of(0usize..4), proptest::option::of(0usize..4), proptest::option::of(0usize..3), proptest::option::of(1u32..5000)).prop_map(|(e, l, r, days)| NoteOverrides {
         extraction: e.map(|i| EXTRACTIONS[i].1),
@@ -279,7 +289,11 @@ proptest! {
             archive_after_days: days,
             seal: Seal::Writer,
         };
-        let agree = (defaults.retention == Retention::ArchiveAfterDays) == days.is_some_and(|days| days > 0);
+        let agree = matches!(
+            (defaults.retention, days),
+            (Retention::ArchiveAfterDays, Some(1..))
+                | (Retention::Durable | Retention::SessionSealed, None)
+        );
         let under_pack = format!("planner/{tag}");
         prop_assert_eq!(check_kind_registration("planner", &under_pack, &defaults).is_ok(), agree);
         prop_assert_eq!(check_person_registration(&under_pack, &defaults).is_ok(), agree);

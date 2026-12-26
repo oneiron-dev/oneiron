@@ -206,7 +206,10 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
         for stored_as in &ROW_KINDS {
             let EntityId(stands) = entity_id(stored_as, &origin);
             if let Ok(note) = act.note_whoever_wrote_it(stands) {
-                let pin = act.memory().read_at(act.view, DocumentId::head(EntityId(note.id)), None).and_then(|read| read.version.pin());
+                let head = DocumentId::head(EntityId(note.id));
+                let read = act.memory().read_at(act.view, head, None).ok_or_else(no_such_note)?;
+                let bytes = read.text.len() as u64;
+                let pin = read.version.pin();
                 return wrote(&Created { note: note.id, bytes, pin }, Batch::new());
             }
             act.not_archived(stands)?;
