@@ -43,8 +43,9 @@ pub(crate) fn run_step(tried: &WorkTry, core: &dyn CoreCalls) -> Result<Answer, 
         }),
         left: seat_left,
     };
-    let ended = match seat::run_seat(core, work.seat, &request)? {
+    let ended = match seat::run_seat(core, work.seat, &request) {
         SeatHandover::Ended(ended) => ended,
+        SeatHandover::Undecodable(err) => return Err(err),
         SeatHandover::Refused(refusal) => {
             return Ok(Answer {
                 next: NextMove::GiveUp { word: refusal.word },

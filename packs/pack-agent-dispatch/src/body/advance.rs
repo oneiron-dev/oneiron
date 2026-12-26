@@ -1086,7 +1086,7 @@ fn run_advance_task(
     let source = RowKey::by_id(TABLE_ENTITY, parsed.task);
 
     // Reconcile any already-committed reservation and Gate fill outcome before minting a new send.
-    let prior_fill = seat::prior_seat_outcome(core, outside::LOOP_PACK)?;
+    let prior_fill = seat::prior_seat_outcome(core, outside::LOOP_PACK);
     let existing = read_run_cursor(view, run_id)?;
     let resumed_reservation = if let Some(cur) = &existing {
         match &cur.phase {
@@ -1149,7 +1149,7 @@ fn run_advance_task(
                             Err(held) => Ok(Answer::waiting_on(held)),
                         };
                     }
-                    Some(SeatHandover::Unrecoverable) => {
+                    Some(SeatHandover::Undecodable(_) | SeatHandover::Unrecoverable) => {
                         return match call_cursor_move(
                             core,
                             &CursorMove::SettleUnknown {
@@ -1363,7 +1363,7 @@ fn run_advance_task(
     };
 
     // Single shared private hand-over to `dispatch.seat.run`.
-    match seat::run_seat(core, outside::LOOP_PACK, &seat_request)? {
+    match seat::run_seat(core, outside::LOOP_PACK, &seat_request) {
         SeatHandover::Held(held) => Ok(Answer::waiting_on(held)),
         SeatHandover::Ended(ended) => {
             if let Err(err) = validate_seat_ended(&ended) {
@@ -1423,7 +1423,7 @@ fn run_advance_task(
                 Err(held) => Ok(Answer::waiting_on(held)),
             }
         }
-        SeatHandover::Unrecoverable => {
+        SeatHandover::Undecodable(_) | SeatHandover::Unrecoverable => {
             match call_cursor_move(
                 core,
                 &CursorMove::SettleUnknown {
@@ -1469,7 +1469,7 @@ fn run_advance_room(
     }
 
     // Reconcile any already-committed reservation and Gate fill outcome before minting a new send.
-    let prior_fill = seat::prior_seat_outcome(core, outside::LOOP_PACK)?;
+    let prior_fill = seat::prior_seat_outcome(core, outside::LOOP_PACK);
     let existing = read_room_run_cursor(view, run_id)?;
     let resumed_reservation = if let Some(cur) = &existing {
         match &cur.phase {
@@ -1539,7 +1539,7 @@ fn run_advance_room(
                             Err(held) => Ok(Answer::waiting_on(held)),
                         };
                     }
-                    Some(SeatHandover::Unrecoverable) => {
+                    Some(SeatHandover::Undecodable(_) | SeatHandover::Unrecoverable) => {
                         return match call_cursor_move(
                             core,
                             &CursorMove::SettleRoomUnknown {
@@ -1730,7 +1730,7 @@ fn run_advance_room(
     };
 
     // Single shared private hand-over to `dispatch.seat.run`.
-    match seat::run_seat(core, outside::LOOP_PACK, &seat_request)? {
+    match seat::run_seat(core, outside::LOOP_PACK, &seat_request) {
         SeatHandover::Held(held) => Ok(Answer::waiting_on(held)),
         SeatHandover::Ended(ended) => {
             if let Err(err) = validate_seat_ended(&ended) {
@@ -1790,7 +1790,7 @@ fn run_advance_room(
                 Err(held) => Ok(Answer::waiting_on(held)),
             }
         }
-        SeatHandover::Unrecoverable => {
+        SeatHandover::Undecodable(_) | SeatHandover::Unrecoverable => {
             match call_cursor_move(
                 core,
                 &CursorMove::SettleRoomUnknown {

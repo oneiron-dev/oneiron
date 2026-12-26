@@ -72,3 +72,61 @@ fn kept_bytes_read_and_write_the_same() {
     kept.begins_with::<forms::AskArgsFirst>("KeyedAskArgs", "AskArgsFirst");
     kept.all_were_read();
 }
+
+#[test]
+fn tail_rejects_truncated_present_field_while_keeping_legacy_eof() {
+    use forms::CreateArgs;
+
+    let mut args = CreateArgs::line("a task");
+    let mut legacy = postcard::to_allocvec(&args).unwrap();
+    assert_eq!(postcard::from_bytes::<CreateArgs>(&legacy).unwrap(), args);
+
+    args.caller_key = Some(vec![7, 8]);
+    let full = postcard::to_allocvec(&args).unwrap();
+    for end in legacy.len() + 1..full.len() {
+        assert!(postcard::from_bytes::<CreateArgs>(&full[..end]).is_err());
+    }
+    legacy.push(2); // Neither None nor Some.
+    assert!(postcard::from_bytes::<CreateArgs>(&legacy).is_err());
+}
+
+#[test]
+fn result_row_postcard_round_trips_all_sparse_option_combinations() {
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::rows::form;
+    use forms::{Judged, Outcome, ResultRow};
+
+    let purpose = Purpose::new("tasks.tests.result");
+    let by = Id::of(purpose, &[b"author"]);
+    let judgment = Judged {
+        brief_revision: 3,
+        by: Id::of(purpose, &[b"reviewer"]),
+    };
+    for behind in [None, Some(Id::of(purpose, &[b"ask"]))] {
+        for judged in [None, Some(judgment)] {
+            let row = ResultRow {
+                task: Id::of(purpose, &[b"task"]),
+                attempt: None,
+                outcome: Outcome::Done,
+                text: "finished".into(),
+                by,
+                behind,
+                judged,
+            };
+            let bytes = postcard::to_allocvec(&row).unwrap();
+            let (read, rest) = postcard::take_from_bytes::<ResultRow>(&bytes).unwrap();
+            assert!(rest.is_empty());
+            assert_eq!(read, row);
+
+            let json = serde_json::to_value(&row).unwrap();
+            let stored = form::encode(&row).unwrap();
+            for (key, present) in [("behind", behind.is_some()), ("judged", judged.is_some())] {
+                assert_eq!(json.get(key).is_some(), present);
+                let field = form::field::<serde::de::IgnoredAny>(&stored, key);
+                assert_eq!(field.is_ok(), present);
+            }
+            assert_eq!(serde_json::from_value::<ResultRow>(json).unwrap(), row);
+            assert_eq!(form::decode::<ResultRow>(&stored).unwrap(), row);
+        }
+    }
+}

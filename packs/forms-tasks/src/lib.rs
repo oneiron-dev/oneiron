@@ -11,15 +11,40 @@ use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-/// Reads a field added at the END of a published form. A caller's bytes from before end where the field would begin,
-/// and postcard gives no default for a missing last field: here they read as the field's default. A self-describing
-/// reader stays strict.
+// Stored rows use named MessagePack, which, like Postcard, is not human-readable. Serde has
+// no positional flag; both Postcard readers and writers use the same error type for all flavors.
+fn is_postcard<E>() -> bool {
+    std::any::type_name::<E>() == std::any::type_name::<postcard::Error>()
+}
+
+/// Only bytes ending before the first byte of an added field read as its default.
 fn tail<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(d: D) -> Result<T, D::Error> {
-    if d.is_human_readable() {
-        T::deserialize(d)
-    } else {
-        Ok(T::deserialize(d).unwrap_or_default())
+    use serde::de::{SeqAccess, Visitor};
+    use std::marker::PhantomData;
+
+    if !is_postcard::<D::Error>() {
+        return T::deserialize(d);
     }
+
+    struct Tail<T>(PhantomData<T>);
+    impl<'de, T: Deserialize<'de> + Default> Visitor<'de> for Tail<T> {
+        type Value = T;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a trailing field or end of input")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<T, A::Error> {
+            // Postcard withholds the tuple's size hint if fewer bytes than elements remain.
+            // For a one-element tuple this means zero bytes, even for a multi-byte field.
+            if seq.size_hint().is_none() {
+                return Ok(T::default());
+            }
+            seq.next_element()?
+                .ok_or_else(|| serde::de::Error::missing_field("tail"))
+        }
+    }
+    d.deserialize_tuple(1, Tail(PhantomData))
 }
 
 /// One option of an ask: its stable id and what happens next if it is picked.
@@ -355,10 +380,8 @@ pub struct Created {
     pub task: Id,
     pub state: TaskState,
     /// True when the create named a caller's key whose task stood already: nothing was made, and `task` and `state`
-    /// are the standing task's. (Added at the end after the form's first publication: a caller's copy that ends at
-    /// `state` reads the answer, as postcard leaves trailing bytes unread; a reader of THIS form does not read an
-    /// answer made before it: postcard gives no default for a missing last field; `default` serves a
-    /// self-describing reader only.)
+    /// are the standing task's. Older answers end at `state` and read as `false`; a present byte
+    /// must be a valid flag.
     #[serde(default, deserialize_with = "tail")]
     pub already_stood: bool,
 }
@@ -731,7 +754,7 @@ impl Serialize for ListSeen {
 }
 
 /// A row of `tasks.result`. On a task with a reviewer it is written when the result is accepted, never before.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct ResultRow {
     pub task: Id,
     pub attempt: Option<Id>,
@@ -739,10 +762,35 @@ pub struct ResultRow {
     pub text: String,
     /// Whose result it is: with a try, its holder's, also when a reviewer accepted it (the row's stamp names them).
     pub by: Id,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub behind: Option<Id>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub judged: Option<Judged>,
+}
+
+// Positional readers need both option tags. Named rows must still omit absent fields so
+// that a stored result reads and re-encodes to its original canonical bytes.
+impl Serialize for ResultRow {
+    fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let positional = is_postcard::<S::Error>();
+        let with_behind = positional || self.behind.is_some();
+        let with_judged = positional || self.judged.is_some();
+        let len = 5 + usize::from(with_behind) + usize::from(with_judged);
+        let mut form = to.serialize_struct("ResultRow", len)?;
+        form.serialize_field("task", &self.task)?;
+        form.serialize_field("attempt", &self.attempt)?;
+        form.serialize_field("outcome", &self.outcome)?;
+        form.serialize_field("text", &self.text)?;
+        form.serialize_field("by", &self.by)?;
+        if with_behind {
+            form.serialize_field("behind", &self.behind)?;
+        }
+        if with_judged {
+            form.serialize_field("judged", &self.judged)?;
+        }
+        form.end()
+    }
 }
 
 /// The one row of `tasks.settlement` of an ask.

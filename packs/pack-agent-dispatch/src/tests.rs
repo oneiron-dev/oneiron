@@ -1018,6 +1018,59 @@ mod hold_defect_unit_tests {
     }
 
     #[test]
+    fn undecodable_answered_port_bytes_settle_reservation_as_unknown() {
+        let f = Fixture::new("undecodable-seat");
+        let dispatch = body();
+        let mut trailing = body::encode(&SeatEnded {
+            end: SeatEnd::Ended,
+            undone: Vec::new(),
+            streams: Vec::new(),
+        });
+        trailing.push(0);
+
+        for resumed in [false, true] {
+            let mut view = f.base_view(f.place_p, f.place_p);
+            let core = UnitCore::new(f.agent, f.live_seen());
+            if resumed {
+                f.insert_cursor(&mut view, f.reserved_cursor(f.act1, None));
+                core.set_prior_fill(Some(PortAnswer::Answered(Vec::new())));
+            } else {
+                core.push_cursor_move(InnerCall::Done(body::encode(&CursorMoved::Prepared {
+                    generation: 1,
+                    landed: 0,
+                    left: None,
+                })));
+                core.push_port_answer(PortAnswer::Answered(trailing.clone()));
+            }
+            core.push_cursor_move(InnerCall::Done(body::encode(&CursorMoved::Settled {
+                landed: 0,
+            })));
+
+            let err = dispatch
+                .call(
+                    &verbs::ADVANCE,
+                    &f.cx(f.place_p, f.act1),
+                    &view,
+                    &f.advance_input(0),
+                    &core,
+                )
+                .unwrap_err();
+            assert_eq!(err.word, words::OUTCOME_UNKNOWN);
+            assert_eq!(*core.port_calls.borrow(), usize::from(!resumed));
+            assert_eq!(
+                core.recorded_moves.borrow().last(),
+                Some(&CursorMove::SettleUnknown {
+                    run: f.run_p,
+                    agent: f.agent,
+                    expected_generation: 1,
+                    owner_act: f.act1,
+                    source: RowKey::by_id(TABLE_ENTITY, f.task),
+                })
+            );
+        }
+    }
+
+    #[test]
     fn invalid_seat_ended_propagates_settle_unknown_hold_and_preserves_seat_unreadable() {
         let f = Fixture::new("settle-unknown-hold");
         let dispatch = body();

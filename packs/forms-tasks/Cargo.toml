@@ -15,10 +15,10 @@ doctest = false
 
 [dependencies]
 core-pack-api = { workspace = true }
+postcard = { workspace = true }
 serde = { workspace = true }
 
 # The kept bytes are read as this crate's form and as the publisher's own.
 [dev-dependencies]
-postcard = { workspace = true }
 serde_json = { workspace = true }
 pack-tasks = { path = "../pack-tasks" }
