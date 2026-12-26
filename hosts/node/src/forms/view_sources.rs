@@ -4,6 +4,9 @@
 //!
 //! The questions of a start in an answer of `board.frame.peek` (`pack-context-board`) are shown the same way: what a
 //! read answered in that read's own form, the words of a block and of its program as text.
+//!
+//! So are the reads of a view in an answer of `lens.render` (`pack-lens`): what each read answered the viewer, in the
+//! form of that read's own verb. A read that has no output (refused, or waiting) stays as it is.
 
 use super::{Forms, NotTheForm};
 use core_base::register::Name;
@@ -13,6 +16,7 @@ const VIEW: &str = "codemode.view";
 /// Its input form.
 const VIEW_FORM: &str = "codemode.form.view";
 const PEEK: &str = "board.frame.peek";
+const RENDER: &str = "lens.render";
 
 const SAYS: &str = "The `args` of a Question are the JSON that the verb it names takes when it is \
     called by itself, or the bytes of that verb's input form as a list of numbers.";
@@ -37,6 +41,13 @@ fn slots<'a>(verb: &Name, answer: &'a mut Value) -> impl Iterator<Item = &'a mut
     let answer = (verb.as_str() == PEEK).then_some(answer);
     let slots = answer.and_then(|answer| answer.pointer_mut("/view/start/slots")?.as_array_mut());
     slots.into_iter().flatten()
+}
+
+/// The reads of a view in an answer of `lens.render`; none in any other verb's.
+fn reads<'a>(verb: &Name, answer: &'a mut Value) -> impl Iterator<Item = &'a mut Value> {
+    let answer = (verb.as_str() == RENDER).then_some(answer);
+    let reads = answer.and_then(|answer| answer.get_mut("reads")?.as_array_mut());
+    reads.into_iter().flatten()
 }
 
 fn verb_of(source: &Value) -> Option<Name> {
@@ -73,8 +84,9 @@ impl Forms {
         Ok(())
     }
 
-    /// Shows each source in `answer`, the JSON of an answer of `verb`, and each question of a start: rows as `shown`
-    /// gives their verb's answer, a block's output as text. Bytes that are neither stay the list they are.
+    /// Shows each source in `answer`, the JSON of an answer of `verb`, each question of a start and each read of a
+    /// view: rows as `shown` gives their verb's answer, a block's output as text. Bytes that are neither stay the list
+    /// they are.
     pub(super) fn show_sources(
         &self,
         verb: &Name,
@@ -83,15 +95,15 @@ impl Forms {
     ) {
         for state in sources(verb, answer).filter_map(|source| source.get_mut("state")) {
             if let Some(rows) = state.get_mut("Rows") {
-                let read = verb_of(rows).zip(output_of(rows));
-                if let Some(typed) = read.and_then(|(verb, output)| shown(self, &verb, &output)) {
-                    rows["output"] = typed;
-                }
+                self.show_read(rows, shown);
             } else if let Some(ran) = state.get_mut("Ran")
                 && let Some(Ok(text)) = output_of(ran).map(String::from_utf8)
             {
                 ran["output"] = text.into();
             }
+        }
+        for read in reads(verb, answer) {
+            self.show_read(read, shown);
         }
         for slot in slots(verb, answer) {
             // A question that was not answered has no bytes at all, and stays so.
@@ -106,6 +118,15 @@ impl Forms {
             if let Some(written) = written {
                 slot["output"] = written;
             }
+        }
+    }
+
+    /// Writes the `output` of `read`, the bytes that the verb it names answered, as `shown` gives that verb's answer.
+    /// Bytes that `shown` gives nothing for stay the list they are, and a read with no output stays as it is.
+    fn show_read(&self, read: &mut Value, shown: fn(&Forms, &Name, &[u8]) -> Option<Value>) {
+        let answered = verb_of(read).zip(output_of(read));
+        if let Some(typed) = answered.and_then(|(verb, output)| shown(self, &verb, &output)) {
+            read["output"] = typed;
         }
     }
 }
