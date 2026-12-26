@@ -211,6 +211,11 @@ impl ImportStore {
 /// without hitting `RECOVERY` deadlines under debug builds.
 struct ImportDoor {
     at: PathBuf,
+    imports: Arc<Imports>,
+    acceptor: Option<thread::JoinHandle<()>>,
+}
+
+struct Imports {
     vault: PathBuf,
     person: String,
     store: Mutex<ImportStore>,
@@ -218,28 +223,33 @@ struct ImportDoor {
 }
 
 impl ImportDoor {
-    fn open(at: PathBuf, vault: PathBuf, person: String) -> Arc<Self> {
+    fn open(at: PathBuf, vault: PathBuf, person: String) -> Self {
         let listener = UnixListener::bind(&at).unwrap();
-        let door = Arc::new(Self {
-            at,
+        let imports = Arc::new(Imports {
             vault,
             person,
             store: Mutex::default(),
             over: AtomicBool::new(false),
         });
-        let serving = Arc::clone(&door);
-        thread::spawn(move || {
+        let serving = Arc::clone(&imports);
+        let acceptor = thread::spawn(move || {
             for stream in listener.incoming().map_while(Result::ok) {
                 if serving.over.load(Ordering::SeqCst) {
                     break;
                 }
-                let door = Arc::clone(&serving);
-                thread::spawn(move || door.serve(stream));
+                let imports = Arc::clone(&serving);
+                thread::spawn(move || imports.serve(stream));
             }
         });
-        door
+        Self {
+            at,
+            imports,
+            acceptor: Some(acceptor),
+        }
     }
+}
 
+impl Imports {
     fn serve(&self, mut hook: UnixStream) -> Option<()> {
         let asked = BufReader::new(hook.try_clone().ok()?);
         for line in asked.lines().map_while(Result::ok) {
@@ -269,9 +279,12 @@ impl ImportDoor {
         }
         Some(())
     }
+}
 
+impl ImportDoor {
     fn kept(&self, harness: &str, native: &str) -> KeptSession {
-        self.store
+        self.imports
+            .store
             .lock()
             .unwrap()
             .kept
@@ -283,8 +296,11 @@ impl ImportDoor {
 
 impl Drop for ImportDoor {
     fn drop(&mut self) {
-        self.over.store(true, Ordering::SeqCst);
+        self.imports.over.store(true, Ordering::SeqCst);
         let _ = UnixStream::connect(&self.at);
+        let acceptor = self.acceptor.take().unwrap();
+        acceptor.join().expect("door listener panicked");
+        let _ = fs::remove_file(&self.at);
     }
 }
 
@@ -296,10 +312,11 @@ struct Ran {
 }
 
 struct FarBox {
+    // Drop the door before home removes the socket needed to wake it.
+    door: ImportDoor,
     home: Home,
     seat: Seat,
     room: Value,
-    door: Arc<ImportDoor>,
     far_home: PathBuf,
     vault_cwd: PathBuf,
     carries: String,
@@ -353,10 +370,10 @@ sys.exit(subprocess.run(line, input=event, env=far, cwd={:?}, text=True).returnc
         fs::set_permissions(&ssh_bin, fs::Permissions::from_mode(0o700)).unwrap();
 
         Self {
+            door,
             home,
             seat,
             room,
-            door,
             far_home,
             vault_cwd,
             carries: adapter("EVENT"),
@@ -641,6 +658,14 @@ sys.exit(subprocess.run(line, input=event, env=far, cwd={:?}, text=True).returnc
             }
         }
     }
+}
+
+#[test]
+fn dropping_the_far_box_stops_the_import_listener() {
+    let far = FarBox::new();
+    let imports = Arc::downgrade(&far.door.imports);
+    drop(far);
+    assert!(imports.upgrade().is_none(), "import listener still running");
 }
 
 /// Row 5 (f): a long far log (> 512 KiB) whose turn went on across a second start carries the

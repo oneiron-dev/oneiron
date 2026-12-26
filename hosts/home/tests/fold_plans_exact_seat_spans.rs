@@ -274,7 +274,6 @@ fn tables_holding_bytes(host: &Host, needle: &[u8]) -> Vec<String> {
         for (_, row) in snap.scan(&tname, &[]) {
             if row.body.windows(needle.len()).any(|w| w == needle) {
                 found.push(format!("{} ({})", table, row.kind));
-                break;
             }
         }
     }
@@ -1554,7 +1553,7 @@ fn plan_matches_the_sent_runs_sources() {
         );
     });
 
-    // No second stored copy of the summary words anywhere outside `memory.document`.
+    // Exactly one row holds the summary words, even within `memory.document`.
     let holding = tables_holding_bytes(&host, b"Public cobalt compass calibration discussion");
     assert_eq!(
         holding,

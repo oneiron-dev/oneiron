@@ -214,36 +214,44 @@ fn hook_is_still_waiting(hook: &mut UnixStream) -> bool {
 
 struct ProxyDoor {
     at: PathBuf,
+    proxy: Arc<Proxy>,
+    acceptor: Option<thread::JoinHandle<()>>,
+}
+
+struct Proxy {
     vault_seats: PathBuf,
     state: Mutex<ProxyState>,
     over: AtomicBool,
 }
 
 impl ProxyDoor {
-    fn open(at: PathBuf, home: &Home) -> Arc<ProxyDoor> {
+    fn open(at: PathBuf, home: &Home) -> Self {
         let _ = fs::remove_file(&at);
         let listener = UnixListener::bind(&at).unwrap();
-        let door = Arc::new(ProxyDoor {
-            at,
+        let proxy = Arc::new(Proxy {
             vault_seats: home.seats.clone(),
             state: Mutex::default(),
             over: AtomicBool::new(false),
         });
-        let serving = Arc::clone(&door);
-        thread::spawn(move || {
+        let serving = Arc::clone(&proxy);
+        let acceptor = thread::spawn(move || {
             for stream in listener.incoming().map_while(Result::ok) {
                 if serving.over.load(Ordering::SeqCst) {
                     break;
                 }
-                let door = Arc::clone(&serving);
-                thread::spawn(move || {
-                    let _ = door.serve(stream);
-                });
+                let proxy = Arc::clone(&serving);
+                thread::spawn(move || proxy.serve(stream));
             }
         });
-        door
+        Self {
+            at,
+            proxy,
+            acceptor: Some(acceptor),
+        }
     }
+}
 
+impl Proxy {
     fn serve(&self, mut hook: UnixStream) -> Option<()> {
         let mut lines = BufReader::new(hook.try_clone().ok()?).lines();
         while let Some(Ok(line)) = lines.next() {
@@ -431,7 +439,9 @@ impl ProxyDoor {
         BufReader::new(vault).read_until(b'\n', &mut answer).ok()?;
         (!answer.is_empty()).then(|| text_of(&answer))
     }
+}
 
+impl ProxyDoor {
     fn take_asks(&self) -> Vec<SentImport> {
         self.take_ask_records()
             .into_iter()
@@ -440,15 +450,15 @@ impl ProxyDoor {
     }
 
     fn take_ask_records(&self) -> Vec<RecordedAsk> {
-        std::mem::take(&mut self.state.lock().unwrap().asks)
+        std::mem::take(&mut self.proxy.state.lock().unwrap().asks)
     }
 
     fn take_sent(&self) -> Vec<SentImport> {
-        std::mem::take(&mut self.state.lock().unwrap().sent)
+        std::mem::take(&mut self.proxy.state.lock().unwrap().sent)
     }
 
     fn clear_records(&self) {
-        let mut st = self.state.lock().unwrap();
+        let mut st = self.proxy.state.lock().unwrap();
         st.asks.clear();
         st.sent.clear();
     }
@@ -458,7 +468,7 @@ impl ProxyDoor {
         matcher: LastPieceMatch,
     ) -> mpsc::Receiver<LastPieceOutcome> {
         let (answered_tx, answered_rx) = mpsc::channel();
-        self.state.lock().unwrap().last_piece_plan = Some(LastPiecePlan {
+        self.proxy.state.lock().unwrap().last_piece_plan = Some(LastPiecePlan {
             matcher,
             action: LastPieceAction::CommitBeforeHookGivesUp { answered_tx },
         });
@@ -469,7 +479,7 @@ impl ProxyDoor {
         let (held_tx, held_rx) = mpsc::channel();
         let (release_tx, release_rx) = mpsc::channel();
         let (answered_tx, answered_rx) = mpsc::channel();
-        self.state.lock().unwrap().last_piece_plan = Some(LastPiecePlan {
+        self.proxy.state.lock().unwrap().last_piece_plan = Some(LastPiecePlan {
             matcher,
             action: LastPieceAction::CommitAfterHookGivesUp {
                 held_tx,
@@ -487,7 +497,7 @@ impl ProxyDoor {
     fn arm_hold_for_kill(&self) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
         let (arrived_tx, arrived_rx) = mpsc::channel();
         let (done_tx, done_rx) = mpsc::channel();
-        self.state.lock().unwrap().last_piece_plan = Some(LastPiecePlan {
+        self.proxy.state.lock().unwrap().last_piece_plan = Some(LastPiecePlan {
             matcher: LastPieceMatch::NextLast,
             action: LastPieceAction::HoldForKill {
                 arrived_tx,
@@ -500,7 +510,7 @@ impl ProxyDoor {
     fn arm_on_next_ask(&self, native: &str) -> AskGateHandle {
         let (answered_tx, answered_rx) = mpsc::channel();
         let (reply_release_tx, reply_release_rx) = mpsc::channel();
-        self.state.lock().unwrap().ask_gate = Some(AskGate {
+        self.proxy.state.lock().unwrap().ask_gate = Some(AskGate {
             native: native.to_owned(),
             answered_tx,
             reply_release_rx,
@@ -512,14 +522,17 @@ impl ProxyDoor {
     }
 
     fn set_ask_override(&self, mode: Option<AskOverride>) {
-        self.state.lock().unwrap().ask_override = mode;
+        self.proxy.state.lock().unwrap().ask_override = mode;
     }
 }
 
 impl Drop for ProxyDoor {
     fn drop(&mut self) {
-        self.over.store(true, Ordering::SeqCst);
+        self.proxy.over.store(true, Ordering::SeqCst);
         let _ = UnixStream::connect(&self.at);
+        let acceptor = self.acceptor.take().unwrap();
+        acceptor.join().expect("door listener panicked");
+        let _ = fs::remove_file(&self.at);
     }
 }
 
@@ -530,11 +543,12 @@ struct Ran {
 }
 
 struct FarSeat {
+    // Drop the door before home_dir removes the socket needed to wake it.
+    door: ProxyDoor,
     home_dir: tempfile::TempDir,
     seat: Seat,
     place: Value,
     room: Value,
-    door: Arc<ProxyDoor>,
     words: Vec<String>,
 }
 
@@ -605,11 +619,11 @@ sys.exit(ran.returncode)
         words.push("hook".to_owned());
 
         Self {
+            door,
             home_dir,
             seat,
             place: home.place.clone(),
             room,
-            door,
             words,
         }
     }
@@ -925,6 +939,15 @@ fn run_unanswered_last_piece(
 
 fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
     !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn dropping_the_far_seat_stops_the_proxy_listener() {
+    let home = home_with_import();
+    let far = FarSeat::new(&home, "seat-a", KIT_PIECE);
+    let proxy = Arc::downgrade(&far.door.proxy);
+    drop(far);
+    assert!(proxy.upgrade().is_none(), "proxy listener still running");
 }
 
 #[test]

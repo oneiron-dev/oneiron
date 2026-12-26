@@ -438,7 +438,10 @@ fn a_backlog(d: &Desk) {
         let mut content = start.lines().skip_while(of_the_map);
         assert_eq!(content.next(), Some(HEAD), "{start}");
         let few_left = had + shown.len() + 1 >= all.len();
-        assert!(shown.len() > 9 || few_left, "{start}");
+        assert!(
+            !shown.is_empty() && (shown.len() > 9 || few_left),
+            "{start}"
+        );
         assert_eq!(shown, all[had..had + shown.len()], "{start}");
         let count = |what: &str| start.matches(what).count();
         assert_eq!(count("  | word "), count("leaf end "), "{start}");
