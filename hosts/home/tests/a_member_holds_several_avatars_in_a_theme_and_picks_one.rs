@@ -870,3 +870,456 @@ fn a_held_picture_taints_no_theme_or_avatar_row_and_is_withheld_from_others() {
     }
     home.open();
 }
+
+mod fix_hold {
+    use core_gate::commit::words::{HELD_FLOOR_NARROWS_SHARED_ROW, HELD_FLOOR_NOT_CARRIED};
+    use core_gate::effect::{IntentRow, LookUp, OutsidePort, SendOutcome};
+    use core_pack::{PackState, grant_counts, read_row};
+    use core_pack_api::base::fingerprint::{Id, Purpose};
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+    use core_pack_api::decls::grant::{GrantKind, Reach, pack_holder, powers, roles};
+    use core_pack_api::rows::readers::Readers;
+    use core_pack_api::rows::scope::Place;
+    use core_pack_api::rows::store::{Batch, Draft, KindDecl, ReaderRule, RowKey, Shape, View};
+    use core_pack_api::{
+        ActContext, Answer, BodyForm, CompiledBody, CoreCalls, Declaration, EffectDecl,
+        HookOutcome, HookPoint, InnerCall, Pin, PortCall, PortDecl, PortOperation,
+        Reach as PortReach, RolePreset, Undo, VerbDecl, Version,
+    };
+    use core_people::acts::{BIND_COMPANION, BindCompanionArgs};
+    use pack_artifacts::forms::{Upload, Uploaded};
+    use pack_artifacts::{file_key, verbs as artifacts, version_key};
+    use proofs_host::{Build, LetIn, Vault, decode, frame, refused};
+    use serde::Serialize;
+    use std::sync::Arc;
+
+    const PEOPLE_READ: Name = Name::new("people.read");
+    const TABLE_INTENT: Name = Name::new("gate.intent");
+    const ROSTER: Name = Name::new("placeprobe.roster");
+    const PROBE: Name = Name::new("placeprobe");
+    const PROBE_EFFECT: Name = Name::new("placeprobe.rows");
+    const PROBE_KIND: Name = Name::new("placeprobe.copied");
+    const PROBE_COPY: Name = Name::new("placeprobe.copy_place");
+    const PROBE_WRITE_PLAIN: Name = Name::new("placeprobe.write_plain");
+    const PROBE_SEND: Name = Name::new("placeprobe.send_place");
+    const PROBE_READ_PLACE: Name = Name::new("placeprobe.read_place");
+    const PROBE_NEST_SEND: Name = Name::new("placeprobe.nest_and_send");
+    const PROBE_SEND_ONLY: Name = Name::new("placeprobe.send_only");
+    const PROBE_READ_THEN_SEND: Name = Name::new("placeprobe.call_read_then_send");
+    const PROBE_READ_THEN_NEST_SEND: Name = Name::new("placeprobe.call_read_then_nest_send");
+    const PROBE_PORT: Name = Name::new("placeprobe.exit");
+    const PROBE_OP: Name = Name::new("placeprobe.exit.send");
+    const PROBE_FORM: Name = Name::new("placeprobe.form");
+
+    struct SinkPort;
+
+    impl OutsidePort for SinkPort {
+        fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
+            SendOutcome::Sent { answer: Vec::new() }
+        }
+
+        fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+            LookUp::NotThere
+        }
+    }
+
+    struct Probe(Declaration);
+
+    fn declaration(version: Version) -> Declaration {
+        let mut d = Declaration::new(PROBE, version);
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![
+            KindDecl::new(PROBE_KIND, PROBE_KIND, Shape::Table)
+                .both_stand()
+                .read_by(ReaderRule::AnyoneInThePlace),
+        ];
+        d.effects = vec![EffectDecl {
+            name: PROBE_EFFECT,
+            guarded: false,
+        }];
+        let mut op = PortOperation::new(PROBE_OP, PortReach::EffectOutside, PROBE_FORM, PROBE_FORM);
+        op.look_up = true;
+        op.safe_to_repeat = true;
+        d.ports_offered = vec![PortDecl::new(PROBE_PORT, PROBE_FORM, PROBE_FORM).with(op)];
+        let write = |name| {
+            VerbDecl::write(
+                name,
+                PROBE_FORM,
+                PROBE_FORM,
+                REVERSIBLE_WORK,
+                Undo::OneWay,
+                &[PROBE_EFFECT],
+            )
+        };
+        d.verbs = vec![
+            write(PROBE_COPY),
+            write(PROBE_WRITE_PLAIN),
+            write(PROBE_SEND).calling(PROBE_PORT, PROBE_OP),
+            VerbDecl::read(PROBE_READ_PLACE, PROBE_FORM, PROBE_FORM),
+            write(PROBE_NEST_SEND),
+            write(PROBE_SEND_ONLY).calling(PROBE_PORT, PROBE_OP),
+            write(PROBE_READ_THEN_SEND).calling(PROBE_PORT, PROBE_OP),
+            write(PROBE_READ_THEN_NEST_SEND),
+            VerbDecl::read(ROSTER, PROBE_FORM, PROBE_FORM),
+        ];
+        // Neither artifacts.read nor people.read is implicit in the caller's membership.
+        d.grant_asked.powers = [powers::READ, PROBE_READ_PLACE, PROBE_SEND_ONLY]
+            .into_iter()
+            .collect();
+        d.words.role_presets = vec![RolePreset {
+            role: roles::MEMBER,
+            powers: d.verbs.iter().map(|v| v.name.clone()).collect(),
+        }];
+        d
+    }
+
+    fn encode(value: &impl Serialize) -> Vec<u8> {
+        postcard::to_allocvec(value).unwrap()
+    }
+
+    // The file and version supplied by the caller. The place must come from CoreCalls.
+    type Picture = (Id, u64);
+
+    impl CompiledBody for Probe {
+        fn pin(&self) -> Pin {
+            self.0.pin()
+        }
+
+        fn call(
+            &self,
+            verb: &Name,
+            cx: &ActContext,
+            view: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            let args = decode::<core_pack_api::ActInput>(input).args;
+            let read = |(file, version): Picture| core.artifact_file_place(file, version);
+            let require = |place: Option<Place>| {
+                place.ok_or_else(|| Refusal::new(Name::new("placeprobe.missing"), "no place"))
+            };
+            let send = |bytes: &[u8]| {
+                core.call_port(&PortCall::new(PROBE_PORT, PROBE_OP), bytes, None)
+                    .journalled()
+            };
+            let mut answer = Answer::default();
+            if *verb == ROSTER {
+                let (person, agent): (Id, Id) = decode(&args);
+                answer.output = encode(&(core.person_is_in(person), core.companion_of(agent)));
+            } else if *verb == PROBE_READ_PLACE {
+                answer.output = encode(&read(decode(&args)));
+            } else if *verb == PROBE_COPY || *verb == PROBE_WRITE_PLAIN {
+                let (tag, picture): (String, Picture) = decode(&args);
+                let key = RowKey::new(PROBE_KIND, tag.into_bytes());
+                let _ = view.get(&key);
+                answer.output = if *verb == PROBE_COPY {
+                    encode(&require(read(picture))?)
+                } else {
+                    encode(&true)
+                };
+                answer.batch =
+                    Batch::new().put(Draft::new(key, PROBE_KIND, cx.place, answer.output.clone()));
+            } else if *verb == PROBE_SEND_ONLY {
+                send(&args)?;
+            } else if *verb == PROBE_SEND {
+                answer.output = encode(&require(read(decode(&args)))?);
+                send(&answer.output)?;
+            } else {
+                let (inner, input) = if *verb == PROBE_NEST_SEND {
+                    answer.output = encode(&require(read(decode(&args)))?);
+                    (PROBE_SEND_ONLY, frame(answer.output.clone()))
+                } else {
+                    assert!(*verb == PROBE_READ_THEN_SEND || *verb == PROBE_READ_THEN_NEST_SEND);
+                    (PROBE_READ_PLACE, frame(args))
+                };
+                match core.call_verb(&inner, &input) {
+                    InnerCall::Done(bytes) if inner == PROBE_READ_PLACE => {
+                        answer.output = encode(&require(decode(&bytes))?);
+                        if *verb == PROBE_READ_THEN_NEST_SEND {
+                            match core.call_verb(&PROBE_SEND_ONLY, &frame(answer.output.clone())) {
+                                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
+                                InnerCall::Refused(r) => return Err(r),
+                                InnerCall::Held(h) => answer.waits_on = Some(h),
+                            }
+                        } else {
+                            send(&answer.output)?;
+                        }
+                    }
+                    InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => {}
+                    InnerCall::Refused(r) => return Err(r),
+                    InnerCall::Held(h) => answer.waits_on = Some(h),
+                }
+            }
+            Ok(answer)
+        }
+
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    fn build(d: &Declaration) -> Build {
+        Build::default()
+            .with_pack(pack_artifacts::declaration(), pack_artifacts::body())
+            .with_pack(d.clone(), Probe(d.clone()))
+            .with_outside(PROBE_PORT, Arc::new(SinkPort))
+    }
+
+    fn setup() -> (Vault, Place, LetIn) {
+        let d = declaration(Version::new(0, 1, 0));
+        let mut vault = Vault::open(build(&d));
+        vault.never_ask_for_reversible_work();
+        vault.install(&pack_artifacts::declaration());
+        vault.install(&d);
+        let place = Place::whole_world(Id::of(Purpose::new("avatars.fix_hold"), &[b"lagoon"]));
+        let wren = vault.let_in("wren", Some(place));
+        (vault, place, wren)
+    }
+
+    fn picture(vault: &mut Vault, wren: &LetIn, place: Place, name: &str, held: bool) -> Picture {
+        let upload = Upload {
+            file: None,
+            name: name.to_owned(),
+            media_type: "image/png".into(),
+            bytes: [b"\x89PNG\r\n\x1a\n".as_slice(), name.as_bytes()].concat(),
+            fork_from: None,
+            made_from: None,
+        };
+        let Uploaded { file, version, .. } =
+            vault.done_by(Some(wren.key), artifacts::UPLOAD, &upload, place);
+        if held {
+            vault.hold_rows(
+                &[file_key(file), version_key(file, version)],
+                Readers::named([wren.person.0]),
+            );
+        }
+        (file, version)
+    }
+
+    fn upgrade_and_give(vault: &mut Vault, power: Name) -> proofs_host::GrantId {
+        let v2 = declaration(Version::new(0, 2, 0));
+        vault.build = build(&v2);
+        vault.reopen();
+        vault.accept_upgrade(&v2);
+        vault.tick_after(100);
+        vault.give_of_kind(
+            pack_holder(&PROBE),
+            None,
+            &[power],
+            Reach::Vault,
+            GrantKind::Ordinary,
+        )
+    }
+
+    fn make_inert(vault: &mut Vault, grant: proofs_host::GrantId) {
+        let v1 = declaration(Version::new(0, 1, 0));
+        vault.bind_grant_to_hash(&PROBE, v1.content_hash(), grant);
+        let (_, row) = read_row(&vault.host().gate().store_snapshot(), &PROBE)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row.state, PackState::Active);
+        assert!(!grant_counts(&row, grant.0));
+    }
+
+    #[test]
+    fn a_write_verb_that_reads_a_held_files_place_writes_it_only_under_its_floor() {
+        let (mut vault, place, wren) = setup();
+        vault.give(pack_holder(&PROBE), None, &[artifacts::READ], Reach::Vault);
+        let held = picture(&mut vault, &wren, place, "portrait.png", true);
+        let got: Place = vault.done_by(Some(wren.key), PROBE_COPY, &("copied", held), place);
+        assert_eq!(got, place);
+        let row = vault
+            .host()
+            .gate()
+            .store_snapshot()
+            .get(&RowKey::new(PROBE_KIND, b"copied".to_vec()))
+            .unwrap();
+        assert_eq!(decode::<Place>(&row.body), place);
+        assert_eq!(row.readers, Some(Readers::named([wren.person.0])));
+
+        // A shared row cannot be narrowed by a rewrite.
+        let shared = ("shared", held);
+        let _: bool = vault.done_by(Some(wren.key), PROBE_WRITE_PLAIN, &shared, place);
+        let rewrite = vault.call_as(&wren.key, PROBE_COPY, &shared, place);
+        assert_eq!(refused(rewrite).word, HELD_FLOOR_NARROWS_SHARED_ROW);
+    }
+
+    #[test]
+    fn a_place_read_through_the_helper_is_not_carried_out_of_the_vault() {
+        let (mut vault, place, wren) = setup();
+        vault.give(pack_holder(&PROBE), None, &[artifacts::READ], Reach::Vault);
+        let held = picture(&mut vault, &wren, place, "held.png", true);
+        let standing = picture(&mut vault, &wren, place, "standing.png", false);
+        // Direct send, read inside a write, handing to a nested sender, and relayed read -> nested send.
+        for verb in [
+            PROBE_SEND,
+            PROBE_READ_THEN_SEND,
+            PROBE_NEST_SEND,
+            PROBE_READ_THEN_NEST_SEND,
+        ] {
+            let sent = vault.call_as(&wren.key, verb, &held, place);
+            assert_eq!(refused(sent).word, HELD_FLOOR_NOT_CARRIED);
+        }
+
+        // Both revisions reach a permitted send, even through Origin::Nested::read.
+        for (start, sender) in [(PROBE_SEND, PROBE_SEND), (PROBE_NEST_SEND, PROBE_SEND_ONLY)] {
+            let sent: Place = vault.done_by(Some(wren.key), start, &standing, place);
+            assert_eq!(sent, place);
+            let snap = vault.host().gate().store_snapshot();
+            let intent = snap
+                .scan(&TABLE_INTENT, b"")
+                .into_iter()
+                .filter_map(|(_, row)| row.read_in_form::<IntentRow>().ok())
+                .find(|i| i.verb == sender)
+                .expect("standing picture send");
+            for key in [file_key(standing.0), version_key(standing.0, standing.1)] {
+                let version = snap.get(&key).unwrap().version();
+                assert!(intent.read.contains(&(key, version)));
+            }
+        }
+    }
+
+    #[test]
+    fn a_pack_with_no_artifacts_grant_learns_no_place_and_cannot_tell_held_from_absent() {
+        let (mut vault, place, wren) = setup();
+        let held = picture(&mut vault, &wren, place, "held.png", true);
+        let standing = picture(&mut vault, &wren, place, "standing.png", false);
+        let missing = (Id::of(Purpose::new("avatars.fix_hold"), &[b"absent"]), 1u64);
+        let ask = |vault: &mut Vault| -> [Option<Place>; 3] {
+            [held, standing, missing]
+                .map(|file| vault.done_by(Some(wren.key), PROBE_READ_PLACE, &file, place))
+        };
+        assert_eq!(ask(&mut vault), [None; 3]);
+        let grant = upgrade_and_give(&mut vault, artifacts::READ);
+        assert_eq!(ask(&mut vault), [Some(place), Some(place), None]);
+        make_inert(&mut vault, grant);
+        assert_eq!(ask(&mut vault), [None; 3]);
+    }
+
+    fn companion(vault: &mut Vault, name: &str, behind: &LetIn, place: Place) -> Id {
+        let agent = vault.let_in_agent(name, Some(place)).person;
+        vault.name_agent(agent);
+        let _: () = vault.owner(
+            BIND_COMPANION,
+            &BindCompanionArgs {
+                agent,
+                behind: behind.person,
+            },
+            place,
+        );
+        agent.0
+    }
+
+    #[test]
+    fn a_pack_without_the_mark_or_people_read_learns_no_member_and_no_companion() {
+        let (mut vault, place, wren) = setup();
+        let pip = companion(&mut vault, "pip", &wren, place);
+        let stranger = Id::of(Purpose::new("avatars.fix_hold"), &[b"stranger"]);
+        let ask = |vault: &mut Vault| -> [(bool, Option<Id>); 2] {
+            [(wren.person.0, pip), (stranger, stranger)]
+                .map(|pair| vault.done_by(Some(wren.key), ROSTER, &pair, place))
+        };
+        let hidden = (false, None);
+        assert_eq!(ask(&mut vault), [hidden; 2]);
+        let grant = upgrade_and_give(&mut vault, PEOPLE_READ);
+        assert_eq!(ask(&mut vault), [(true, Some(wren.person.0)), hidden]);
+        make_inert(&mut vault, grant);
+        assert_eq!(ask(&mut vault), [hidden; 2]);
+    }
+
+    #[test]
+    fn is_companion_of_for_whom_is_gated_by_people_read_and_narrowed_to_for_whom() {
+        use pack_themes::forms::{AvatarAddArgs, AvatarRef, Face, RegisterArgs, ThemeRef};
+        use pack_themes::{PACK, verbs, words};
+
+        // Removal asks about the binding without a preceding membership check. Wren is neither
+        // maker nor Admin, so this exercises the narrower question itself on both bindings.
+        let themes = pack_themes::declaration();
+        let mut vault =
+            Vault::open(Build::default().with_pack(themes.clone(), pack_themes::body()));
+        vault.never_ask_for_reversible_work();
+        vault.install(&themes);
+        let place = Place::whole_world(Id::of(Purpose::new("avatars.fix_hold"), &[b"marsh"]));
+        let wren = vault.let_in("wren", Some(place));
+        let finch = vault.let_in("finch", Some(place));
+        let pip = companion(&mut vault, "pip", &wren, place);
+        let twig = companion(&mut vault, "twig", &finch, place);
+        let ThemeRef { theme } = vault.owner(
+            verbs::REGISTER,
+            &RegisterArgs {
+                name: "marsh".into(),
+                look: Default::default(),
+                style: "chalk".into(),
+            },
+            place,
+        );
+        let [own, other] = [pip, twig].map(|who| -> AvatarRef {
+            vault.owner(
+                verbs::AVATAR_ADD,
+                &AvatarAddArgs {
+                    theme,
+                    who: Some(who),
+                    face: Face::Number(7),
+                    label: "cap".into(),
+                },
+                place,
+            )
+        });
+        let grant = vault
+            .standing_grants()
+            .into_iter()
+            .find(|g| g.holder == pack_holder(&PACK) && g.powers.contains(&PEOPLE_READ))
+            .unwrap();
+        let stale = declaration(Version::new(0, 1, 0)).content_hash();
+        vault.bind_grant_to_hash(&PACK, stale, grant.id);
+        let remove = |vault: &mut Vault, avatar: &AvatarRef| {
+            vault.call_as(&wren.key, verbs::AVATAR_REMOVE, avatar, place)
+        };
+        for avatar in [&own, &other] {
+            assert_eq!(refused(remove(&mut vault, avatar)).word, words::NOT_YOURS);
+        }
+        vault.give(pack_holder(&PACK), None, &[PEOPLE_READ], Reach::Vault);
+        assert_eq!(refused(remove(&mut vault, &other)).word, words::NOT_YOURS);
+        let removed: AvatarRef = vault.done_by(Some(wren.key), verbs::AVATAR_REMOVE, &own, place);
+        assert_eq!(removed, own);
+    }
+}
+
+#[test]
+fn avatar_writes_still_require_a_readable_picture_reference() {
+    let home = Home::with(&PACKS);
+    home.never_ask();
+    let [wren] = members(&home, ["wren"]);
+    let theme = register(&home, &home.place, "harbour", json!({}));
+    let (file, version) = upload(
+        &home,
+        &wren,
+        &home.place,
+        "cap.png",
+        b"\x89PNG\r\n\x1a\nchalk cap",
+    );
+    let face = json!({"file": file, "version": version});
+    let avatar = add_avatar(&home, &wren, &theme, wren.id.clone(), face.clone(), "cap");
+    home.owner_at(&home.place, "memory.erase", artifact(&file));
+    let add = home.call_as(
+        &wren,
+        &home.place,
+        "themes.avatar.add",
+        json!({"theme": theme, "who": wren.id, "face": face, "label": "cap"}),
+    );
+    assert_eq!(word(&add), "themes.no_such_picture");
+    let pick = home.call_as(
+        &wren,
+        &home.place,
+        "themes.avatar.pick",
+        json!({"theme": theme, "who": wren.id, "avatar": avatar}),
+    );
+    assert_eq!(word(&pick), "themes.no_such_avatar");
+}

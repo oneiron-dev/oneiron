@@ -185,6 +185,7 @@ impl Handed {
             sources: self.sources.as_ref().map_or(Sources::Unproved, shown),
             read_bytes: self.read_bytes,
             floor: None,
+            held_from_helper: false,
         }
     }
 }

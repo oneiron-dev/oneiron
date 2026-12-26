@@ -178,9 +178,12 @@ pub(crate) struct PortFacts<'g> {
     /// Pricing Setting snapshot in force when the body runs, persisted on a paid read so crash/retry
     /// recovery prices the original purchase identically even if Settings change before retry.
     pub pricing: Option<(Name, core_decls::setting::Value)>,
-    /// Read-only file readability probe using each file pack's declared `Declaration::file_kinds`,
-    /// its narrowed view, and the Gate's own `judge::judge_power` for its declared read verb at the
-    /// file's place (`CoreCalls::artifact_file_place`).
+    /// Whether the calling pack holds a live `people.read` Grant at this act's judged place
+    /// (including `packs_grants_count` and pause checks), gating `person_is_in`, `companion_of`,
+    /// and `is_companion_of_for_whom`.
+    pub pack_holds_people_read: Box<dyn Fn() -> bool + 'g>,
+    /// The declared file pack's reader rules and read power, for the act's holders and this
+    /// pack. Every admitted read is served into the act's own view.
     pub artifact_file_place: Box<dyn Fn(core_base::fingerprint::Id, u64) -> Option<Place> + 'g>,
 }
 
@@ -288,6 +291,8 @@ pub(crate) struct GateCalls<'g> {
     header: Box<PortFacts<'g>>,
     /// None means the body did not opt in. A matched empty header is still a precondition.
     exact_grants: Cell<Option<Result<super::ExactGrants, Refusal>>>,
+    /// A blind write precondition, checked only after this body has finished.
+    pub(super) picture: std::cell::OnceCell<(Id, u64, Refusal)>,
     /// The number of the next read outside of this body.
     reads: Cell<u16>,
     /// The refusal the act is stopped with, whatever its body does with it: the first call of a port operation the
@@ -422,6 +427,7 @@ impl<'g> GateCalls<'g> {
             bound: RefCell::new(Default::default()),
             header,
             exact_grants: Cell::new(None),
+            picture: std::cell::OnceCell::new(),
             reads: Cell::new(0),
             stopped: RefCell::new(None),
             read_inside: RefCell::new(Vec::new()),
@@ -969,6 +975,7 @@ impl<'g> GateCalls<'g> {
                         sources: core_scope::reader::Sources::Proved(Vec::new()),
                         read_bytes: false,
                         floor: None,
+                        held_from_helper: false,
                     },
                 )
             }
@@ -999,6 +1006,17 @@ impl<'g> GateCalls<'g> {
         fills: Option<PortCall>,
         bound: Option<(RowKey, core_base::fingerprint::Id)>,
     ) -> Result<Origin, Refusal> {
+        // An inner write can commit before the outer floor is checked. Its origin carries keys
+        // and versions, not readers, so it cannot carry a held picture from the helper.
+        if self.header.memory.act_view().held_from_helper()
+            || self
+                .read_inside
+                .borrow()
+                .iter()
+                .any(|inner| inner.held_from_helper)
+        {
+            return Err(crate::commit::held_floor_not_carried("start an inner act"));
+        }
         // The logical depth of a fill: it travels in the origin, also of a held fill, so a chain of fills that is held
         // at each hop (one go, one more fill) ends at the same bound as one stack of calls.
         // How deep the calling act stands: its own depth when it is a fill, else what it carries as a verb called
@@ -1815,6 +1833,10 @@ impl CoreCalls for GateCalls<'_> {
     calls_grants::slot_person_is_in!();
 
     calls_grants::slot_companion_of!();
+
+    calls_grants::slot_is_companion_of_for_whom!();
+
+    calls_grants::slot_expect_picture_file!();
 
     calls_grants::slot_artifact_file_place!();
 

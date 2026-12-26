@@ -241,6 +241,7 @@ fn lookup(
         named: Default::default(),
         paid: Default::default(),
         floor: view.served_floor(),
+        held_from_helper: false,
         run_facts: Vec::new(),
         searched: view.was_searched(),
         partial: false,

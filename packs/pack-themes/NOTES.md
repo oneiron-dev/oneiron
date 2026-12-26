@@ -24,11 +24,14 @@ the line that links the pack (`hosts/home/src/linked.rs`).
 - **One Face everywhere.** `Face` and `FaceSeen` live in `core-decls::people` and are re-exported by `core-people`,
   `core-gate-bodies` and `pack-themes::forms`. A bare number is never read as anything but `Face::Number`.
 - **Picture file reads use the Gate's own rule.** `CoreCalls::artifact_file_place` checks `artifacts.file` and
-  `artifacts.version` (non-archived, bound bytes) through `artifacts`'s narrowed view and asks `judge::judge_power_under`
-  for `artifacts.read` at the file's place (including `packs_grants_count` and pause checks). Readers shown `FaceSeen::File`
-  pass its `place` to `artifacts.read`. On writes (`themes.avatar.add`, `themes.avatar.pick`) the probe does not add the
-  picture rows to the act's served floor, so a held picture never taints the written row. In `themes.paint`, `from` is
-  first checked with `artifact_file_place` and then read via nested `artifacts.read` before any model call is made.
+  `artifacts.version` (non-archived, bound bytes) through `artifacts`'s narrowed view and asks the Gate's full judge
+  for `artifacts.read` at the file's place for BOTH the act's holders AND the calling pack (`themes`, via `grant_asked`
+  and `packs_grants_count`, plus pause checks and run cuts), recording the read directly into the act's view on every
+  verb. `themes.avatar.add` and `themes.avatar.pick` instead submit a blind `expect_picture_file` requirement
+  for the supplied reference. The Gate checks the same readers, powers, version and bytes after the body returns,
+  pinning the rows like `people.set_own_face`. No file status or place goes to the writing body. `themes.read` and
+  `themes.worn` resolve readability anew for their reader. Readers pass `FaceSeen::File`'s place to `artifacts.read`.
+  In `themes.paint`, `from` is first checked with `artifact_file_place` and then read via nested `artifacts.read` before any model call is made.
 - **Nested model and artifact calls run as the caller.** `themes.paint`, `themes.can_paint`, `themes.draft`, and
   `themes.can_draft` invoke `model.offers`, `model.bind`, `model.image`, `model.generate`, `artifacts.read`, and
   `artifacts.upload` via `CoreCalls::call_verb` inside one act. Each inner act runs under `[caller, pack_holder("themes")]`,
@@ -42,8 +45,10 @@ the line that links the pack (`hosts/home/src/linked.rs`).
   `Wire::ImageOpenrouter`) enforce inline `b64_json` / `inlineData` and return `ImageContent::Base64`; `Wire::ImageComfyui`
   currently returns `FailureClass::Unsupported`. If any filler returns `ImageContent::Url`, `extract_painted_image`
   refuses with `themes.paint_unreadable` without fetching anything, leaving no file and no avatar.
-- **Who may act on avatars.** `CoreCalls::companion_of` and `CoreCalls::person_is_in` read People's folded roster without
-  requiring `people.read`, so an explicit Grant carrying `themes.avatar.*` works on its own.
+- **Who may act on avatars.** `CoreCalls::person_is_in` and the narrower `CoreCalls::is_companion_of_for_whom` stand
+  behind the calling pack's own live `people.read` Grant (declared in `grant_asked`, enforced under `packs_grants_count`
+  and pause checks), so an explicit caller Grant carrying `themes.avatar.*` still works on its own while ungated packs
+  learn nothing of the vault's roster or companions.
 - **Deterministic "last added".** Each `AvatarRow` carries a monotonic `seq` within `(theme, place)` (kept monotonic by
   marking removed avatars `on: false` with cleared face and label), so two avatars added in the same millisecond keep
   their exact order.

@@ -53,25 +53,40 @@ macro_rules! methods {
         let _ = (view, row, version);
         false
     }
-    /// True when `person` is an active person of the vault (`Standing::In`) as the Gate read the
-    /// roster for this act. Read-only fact; exposes no name, kind, key, or standing history.
+    /// Whether `person` is active. Without a live `people.read` Grant of the calling pack at
+    /// this act's place, returns false alike for a member and a stranger.
     fn person_is_in(&self, person: Id) -> bool {
         let _ = person;
         false
     }
-    /// The person behind an agent bound as a companion (`PeoplePart::companion_of`), only while
-    /// both are active in the vault. `None` for any non-companion, inactive person, or by default.
+    /// The person behind a bound companion while both are active. None unless the calling pack
+    /// holds a live `people.read` Grant at this act's place.
     fn companion_of(&self, agent: Id) -> Option<Id> {
         let _ = agent;
         None
     }
-    /// The place where a standing, non-archived file version with bound bytes stands (for any
-    /// active pack declaring `Declaration::file_kinds`), ONLY when every reader of this act is
-    /// shown that file and version through that pack's narrowed view AND the Gate's own judge
-    /// admits that pack's declared read verb at that place for this act's holders (including
-    /// `packs_grants_count`, pause checks, and active run cuts). `None` for absent, erased,
-    /// archived, withheld, or unreadable files, or when no file pack is active. On a write verb,
-    /// does not taint the act's served floor with a held file's readers.
+    /// Same gate as `companion_of`, but tells only whether the binding is to this act's person.
+    fn is_companion_of_for_whom(&self, agent: Id) -> bool {
+        let _ = agent;
+        false
+    }
+    /// Require one picture reference on a local write marked `ChecksPictureReference`. Success
+    /// means only that the requirement was registered. After the body returns, the Gate checks
+    /// the reference under the same readers and file read Grants as `artifact_file_place`
+    /// or refuses the write with `missing`. The body receives neither a place nor a status.
+    fn expect_picture_file(
+        &self,
+        _file: Id,
+        _version: u64,
+        missing: Refusal,
+    ) -> Result<(), Refusal> {
+        Err(missing)
+    }
+    /// The place of a standing, non-archived file version with bound bytes. Every reader must
+    /// be shown both rows by the declaring pack's rules. Both the act's holders and the calling
+    /// pack must pass the judge for the declared read verb at that place (`packs_grants_count`,
+    /// pause and run cuts included). None alike for absent or undisclosed files. Admitted reads
+    /// join this act's view on every verb, including writes.
     fn artifact_file_place(&self, file: Id, version: u64) -> Option<Place> {
         let _ = (file, version);
         None

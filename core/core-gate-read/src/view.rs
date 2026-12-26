@@ -175,6 +175,8 @@ pub struct NarrowedView {
     /// The caller first, then each of the audience. Never empty.
     readers: Vec<Reader>,
     served: RefCell<BTreeMap<RowKey, ServedRow>>,
+    /// Whether a cross-pack helper has already given this act a held row.
+    held_from_helper: std::cell::Cell<bool>,
     /// A row served again at another version than its first (its own inner act changed it): each such reading,
     /// judged beside the first ([`NarrowedView::sources`]).
     served_again: RefCell<Vec<ServedRow>>,
@@ -489,6 +491,7 @@ impl NarrowedView {
             body,
             readers,
             served: RefCell::new(BTreeMap::new()),
+            held_from_helper: std::cell::Cell::new(false),
             made: RefCell::default(),
             writer: None,
             kept_from: None,
@@ -696,13 +699,17 @@ impl NarrowedView {
 
     /// True when no run-sight filter is active or the active filter admits `(key, row)`.
     pub fn run_sight_admits_row(&self, key: &RowKey, row: &Row) -> bool {
+        self.run_sight_admits_row_as(&self.body, key, row)
+    }
+
+    fn run_sight_admits_row_as(&self, body: &BodyOf, key: &RowKey, row: &Row) -> bool {
         self.inputs.admits(key, row)
             && self.run_sight.as_deref().is_none_or(|state| {
                 let base = self.base.borrow();
                 let excl = self.effective_case_exclusion(&base);
                 state
                     .sight
-                    .admits_row(&base, &self.tables, &self.body, key, row, excl.as_deref())
+                    .admits_row(&base, &self.tables, body, key, row, excl.as_deref())
             })
     }
 
@@ -892,6 +899,30 @@ impl NarrowedView {
         (out.into_values().collect(), proved)
     }
 
+    /// A Gate helper may use another pack's reader rules, but still serves into *this* view.
+    /// A denied request must leave no trace by which the body could tell it from an absent row.
+    pub fn get_as_pack_if(
+        &self,
+        pack: &Name,
+        key: &RowKey,
+        admits: impl FnOnce(&Row) -> bool,
+    ) -> Option<Row> {
+        let row = self.base.borrow().get(key)?;
+        if !self.gives_as(&BodyOf::Pack(pack.clone()), key, &row, None) || !admits(&row) {
+            return None;
+        }
+        self.record(key, &row);
+        if row.readers.is_some() {
+            self.held_from_helper.set(true);
+        }
+        Some(self.handed(key, row))
+    }
+
+    /// A nested request can carry read revisions but not a held picture's readers.
+    pub fn held_from_helper(&self) -> bool {
+        self.held_from_helper.get()
+    }
+
     /// A row a door of this view gives the body from the whole store (an archived row of the pack's own kind) is
     /// recorded as served, its readers field with it (the served floor, D4): the floor sees every row the body was given.
     pub(crate) fn record_given(&self, key: &RowKey, row: &Row) {
@@ -1044,20 +1075,43 @@ impl NarrowedView {
             .then_some(&heard.writer_reader)
     }
 
+    fn own_pack_or<'a>(&'a self, fallback: &'a Name) -> &'a Name {
+        match &self.body {
+            BodyOf::Pack(own) => own,
+            BodyOf::Core => fallback,
+        }
+    }
+
     fn gives_with_heard(
         &self,
         key: &RowKey,
         row: &Row,
         extra: Option<&crate::types::HeardRow>,
     ) -> bool {
-        if !self.run_sight_admits_row(key, row) {
+        self.gives_as(&self.body, key, row, extra)
+    }
+
+    fn gives_as(
+        &self,
+        body: &BodyOf,
+        key: &RowKey,
+        row: &Row,
+        extra: Option<&crate::types::HeardRow>,
+    ) -> bool {
+        if !self.run_sight_admits_row_as(body, key, row) {
             return false;
         }
-        match &self.body {
+        match body {
             BodyOf::Core => true,
             // The row's own readers field (the served floor, D9's first step) beside every arm below: the narrower holds.
-            BodyOf::Pack(pack) if !self.field_admits_with_heard(pack, key, row, extra) => false,
+            // Own-job access to held rows belongs only to the act's own pack, never to a borrowed pack's reader rules.
+            BodyOf::Pack(pack)
+                if !self.field_admits_with_heard(self.own_pack_or(pack), key, row, extra) =>
+            {
+                false
+            }
             BodyOf::Pack(pack) => {
+                let own = self.own_pack_or(pack);
                 if key.table.is_under(&MEMORY) {
                     // A pack's own Grant on the way of a person's act is asked the holders lists against that caller
                     // (see `packs` and `held_for`): it keeps the caller's name, it skips no term.
@@ -1065,7 +1119,7 @@ impl NarrowedView {
                         && self.readers.iter().enumerate().all(|(at, r)| {
                             self.memory_admits_with_heard(
                                 r,
-                                self.held_for(at, pack, key, row),
+                                self.held_for(at, own, key, row),
                                 key,
                                 row,
                                 extra,
@@ -3274,5 +3328,45 @@ mod tests {
             below.get(&key).is_none() && below.scan(&TABLE_TURN, &[]).is_empty(),
             "a reader below its band is given nothing"
         );
+    }
+
+    #[test]
+    fn get_as_pack_if_denies_another_packs_own_job_on_held_rows() {
+        let mut v = vault();
+        let key = put(&mut v, owner(), world("a"), level::PRIVATE, "secret", "held")
+            .expect("note lands");
+        let readers = core_rows::readers::Readers::named([id("ada")]);
+        let mut row = v.store.snapshot().get(&key).expect("standing note");
+        row.readers = Some(readers.clone());
+        v.write
+            .apply(Change {
+                expects: Vec::new(),
+                ops: vec![core_rows::store::Op::Put {
+                    key: key.clone(),
+                    row,
+                }],
+            })
+            .expect("held readers stamped");
+
+        let other_job = NarrowedView::new(
+            &read(&v),
+            BodyOf::Pack(Name::new("other")),
+            person("other-pack", &[world("a")], level::PRIVATE),
+            Vec::new(),
+        )
+        .with_packs_on_the_way(&[true]);
+        assert!(other_job.get_as_pack_if(&NOTES, &key, |_| true).is_none());
+        assert!(other_job.served().is_empty());
+        assert!(!other_job.held_from_helper());
+
+        let ada = NarrowedView::new(
+            &read(&v),
+            BodyOf::Pack(Name::new("other")),
+            person("ada", &[world("a")], level::PRIVATE),
+            Vec::new(),
+        );
+        assert!(ada.get_as_pack_if(&NOTES, &key, |_| true).is_some());
+        assert_eq!(ada.served_floor(), Some(readers));
+        assert!(ada.held_from_helper());
     }
 }

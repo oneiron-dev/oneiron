@@ -971,6 +971,48 @@ impl Vault {
         self.done_or_confirmed(answer, &setting_verbs::CLEAR);
     }
 
+    /// Narrow existing rows to named readers in the closed store; leave the vault open again.
+    pub fn hold_rows(&mut self, keys: &[RowKey], readers: core_pack_api::rows::readers::Readers) {
+        use core_pack_api::rows::store::{Change, Op, View};
+        self.close();
+        {
+            let (store, mut writer) = self.machine.closed_store_with_writer();
+            let snap = store.snapshot();
+            let ops = keys
+                .iter()
+                .map(|key| {
+                    let mut row = snap.get(key).expect("standing row to hold");
+                    row.readers = Some(readers.clone());
+                    Op::Put { key: key.clone(), row }
+                })
+                .collect();
+            writer.apply(Change { expects: Vec::new(), ops }).expect("hold rows");
+        }
+        self.reopen();
+    }
+
+    /// Give a standing pack Grant the provenance of an install of `hash` (Card T13).
+    pub fn bind_grant_to_hash(
+        &mut self,
+        pack: &Name,
+        hash: core_pack::ContentHash,
+        grant: GrantId,
+    ) {
+        use core_pack_api::rows::store::{Batch, Change, Draft, Expected};
+        self.close();
+        {
+            let (store, mut writer) = self.machine.closed_store_with_writer();
+            let (row, _) = core_pack::read_row(&store.snapshot(), pack).unwrap().unwrap();
+            let key = core_pack::row_key(pack);
+            let put = Batch::new()
+                .expect(key.clone(), Expected::Version(row.version()))
+                .put(Draft::new(key, core_pack::KIND_CATALOGUE, row.place, row.body.clone()));
+            let batch = core_pack::grant_came_with(put, pack, hash, grant.0);
+            writer.apply(Change::from_batch(batch, &row.stamp)).expect("bind Grant to hash");
+        }
+        self.reopen();
+    }
+
     /// Every row as stored, and the vault open again.
     pub fn rows_and_reopen(&mut self) -> Vec<(RowKey, Row)> {
         let rows = self.stored_rows();

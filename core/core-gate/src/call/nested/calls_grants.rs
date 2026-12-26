@@ -106,7 +106,7 @@ pub(super) use slot_version_made_by_owner_access;
 macro_rules! slot_person_is_in {
     () => {
         fn person_is_in(&self, person: core_base::fingerprint::Id) -> bool {
-            if self.stopped.borrow().is_some() {
+            if self.stopped.borrow().is_some() || !(self.header.pack_holds_people_read)() {
                 return false;
             }
             let Ok(gate) = self.gate.try_borrow() else {
@@ -124,7 +124,7 @@ macro_rules! slot_companion_of {
             &self,
             agent: core_base::fingerprint::Id,
         ) -> Option<core_base::fingerprint::Id> {
-            if self.stopped.borrow().is_some() {
+            if self.stopped.borrow().is_some() || !(self.header.pack_holds_people_read)() {
                 return None;
             }
             let gate = self.gate.try_borrow().ok()?;
@@ -136,6 +136,40 @@ macro_rules! slot_companion_of {
     };
 }
 pub(super) use slot_companion_of;
+
+macro_rules! slot_is_companion_of_for_whom {
+    () => {
+        fn is_companion_of_for_whom(&self, agent: core_base::fingerprint::Id) -> bool {
+            self.header
+                .act
+                .for_whom
+                .person_id()
+                .is_some_and(|whom| self.companion_of(agent) == Some(whom))
+        }
+    };
+}
+pub(super) use slot_is_companion_of_for_whom;
+
+macro_rules! slot_expect_picture_file {
+    () => {
+        fn expect_picture_file(
+            &self,
+            file: Id,
+            version: u64,
+            missing: Refusal,
+        ) -> Result<(), Refusal> {
+            if let Some(refusal) = self.stopped.borrow().clone() {
+                return Err(refusal);
+            }
+            if let Err((_, _, missing)) = self.picture.set((file, version, missing)) {
+                self.stopped.replace(Some(missing.clone()));
+                return Err(missing);
+            }
+            Ok(())
+        }
+    };
+}
+pub(super) use slot_expect_picture_file;
 
 macro_rules! slot_artifact_file_place {
     () => {

@@ -371,6 +371,7 @@ fn run_nested_inner(
         sources: out.sources.clone(),
         read_bytes: out.read_bytes,
         floor: out.floor.clone(),
+        held_from_helper: out.held_from_helper,
     });
     let output = session_evidence::reconstruct_reply(gate, read, f, &judged, out.output);
     CallAnswer::Done {

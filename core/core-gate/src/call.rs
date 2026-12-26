@@ -876,6 +876,8 @@ pub(crate) struct InnerRead {
     /// handed up to. Absent for an answer kept or handed from an earlier act: an act served a held row keeps and hands
     /// no answer until the carriers are stamped ([`commit::words::HELD_FLOOR_NOT_CARRIED`]).
     pub(crate) floor: Option<core_rows::readers::Readers>,
+    /// Whether this inner act (or one inside it) served a held row through a cross-pack helper.
+    pub(crate) held_from_helper: bool,
 }
 
 impl InnerRead {
@@ -1012,6 +1014,7 @@ pub(crate) fn run_nested(
                         .unwrap_or(core_scope::reader::Sources::Proved(Vec::new())),
                     read_bytes: false,
                     floor: None,
+                    held_from_helper: false,
                 });
             }
             (turned.answer, turned.not_at_hand)
@@ -1079,6 +1082,7 @@ fn admit_nested(
                         .unwrap_or(core_scope::reader::Sources::Proved(Vec::new())),
                     read_bytes: false,
                     floor: None,
+                    held_from_helper: false,
                 });
             }
             Err(Box::new(NestedOutcome {
@@ -1373,6 +1377,7 @@ pub(crate) fn kept_fill_now_with(
             sources,
             read_bytes: false,
             floor: None,
+            held_from_helper: false,
         },
     ))
 }
@@ -3018,6 +3023,7 @@ fn finish_to_the_end(
         sources: out.sources.clone(),
         read_bytes: out.read_bytes,
         floor: out.floor.clone(),
+        held_from_helper: out.held_from_helper,
     });
     let answer = feed_and_write(gate, f, judged, out, notes, times);
     if matches!(answer, CallAnswer::Done { .. }) {
@@ -3475,6 +3481,8 @@ pub(crate) struct BodyOut {
     /// The served floor (decision D4): the meet of the readers fields of every row the body's view served, at the
     /// serve, and of every inner act's floor. Absent when nothing held was served.
     floor: Option<core_rows::readers::Readers>,
+    /// Whether this act or an inner act served a held row through a cross-pack helper.
+    held_from_helper: bool,
     /// Write-side producer observations collected from `CoreCalls::note_run_fact` during this run.
     run_facts: Vec<core_pack_api::run_evidence::ProducerFact>,
     /// True when the body performed a Memory word/vector search (`memory.search`, `notes.find`, etc.).
@@ -3734,6 +3742,7 @@ fn open_held_step(
         named: Default::default(),
         paid: Default::default(),
         floor: None,
+        held_from_helper: false,
         run_facts: Vec::new(),
         searched: false,
         partial: false,
@@ -3798,6 +3807,7 @@ fn versions_beside_step(read: &ReadState, judged: &Judged, f: &Flight) -> Result
         named: Default::default(),
         paid: Default::default(),
         floor: None,
+        held_from_helper: false,
         run_facts: Vec::new(),
         searched: false,
         partial: false,
@@ -3901,6 +3911,7 @@ fn settle_versions_step(
         named: Default::default(),
         paid: Default::default(),
         floor: None,
+        held_from_helper: false,
         run_facts: Vec::new(),
         searched: false,
         partial: false,
@@ -4264,6 +4275,7 @@ fn run_body_with_input(
                 named: Default::default(),
                 paid: Default::default(),
                 floor: view.served_floor(),
+                held_from_helper: false,
                 run_facts: Vec::new(),
                 searched: *verb == crate::core_body::part_a::memory::SEARCH,
                 partial: view.reads_were_cut(),
@@ -4314,9 +4326,7 @@ fn run_body_with_input(
             {
                 audience.extend(carried.iter().copied());
             }
-            let artifact_reads: std::cell::RefCell<Vec<CheckedArtifactFile>> =
-                std::cell::RefCell::new(Vec::new());
-            let record_artifact_reads = !judged.verb.is_write();
+            let people_read = std::cell::OnceCell::new();
             let ports = Box::new(nested::PortFacts {
                 act: f.header(judged.input.place, judged.under()),
                 clock_enrolled: wake_clock_enrolled(cx.place, &cx.settings),
@@ -4358,20 +4368,19 @@ fn run_body_with_input(
                     }) => cx.settings.get(key).map(|v| (key.clone(), v.clone())),
                     _ => None,
                 },
+                pack_holds_people_read: Box::new(|| {
+                    *people_read.get_or_init(|| pack_holds_people_read(&read, judged))
+                }),
                 artifact_file_place: Box::new(|file, version| {
-                    let checked = readable_artifact_file_for_pack(
+                    readable_artifact_file_for_pack(
                         &read,
                         judged,
                         f,
                         active_cut.as_ref(),
+                        &view,
                         file,
                         version,
-                    )?;
-                    let place = checked.place;
-                    if record_artifact_reads {
-                        artifact_reads.borrow_mut().push(checked);
-                    }
-                    Some(place)
+                    )
                 }),
             });
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
@@ -4486,7 +4495,8 @@ fn run_body_with_input(
             let paid_read = calls.made_a_paid_read();
             let run_facts = calls.take_run_facts();
             let program_answer = calls.take_program_answer();
-            let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
+            let picture = calls.picture.take();
+            let (outside, mut bound, inside, staged, read_bytes) = calls.finish()?;
             let exact_grants = exact_grants?;
             // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
             // end would keep where the bridge's later step reads them.
@@ -4507,14 +4517,25 @@ fn run_body_with_input(
                     "a step that was handed a forward's answer writes no row, enqueues no work and answers nothing: the bridge keeps nothing of a carried answer",
                 ));
             }
-            let extra_artifacts = artifact_reads.into_inner();
+            if let Some(expected) = picture {
+                bound = check_picture_reference(
+                    &read,
+                    judged,
+                    f,
+                    active_cut.as_ref(),
+                    &answer,
+                    &outside,
+                    &inside,
+                    bound,
+                    expected,
+                )?;
+            }
             let own_floor = view.served_floor();
             let floor = crate::types::served_floor(
                 [],
                 inside
                     .iter()
                     .map(|inner| inner.floor.as_ref())
-                    .chain(extra_artifacts.iter().map(|checked| checked.floor.as_ref()))
                     .chain([own_floor.as_ref()]),
             );
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
@@ -4589,6 +4610,8 @@ fn run_body_with_input(
                 }
                 return Ok(Ran::WaitsOn(held, random, awaited, program_answer));
             }
+            let held_from_helper =
+                view.held_from_helper() || inside.iter().any(|inner| inner.held_from_helper);
             let read_inside = inside
                 .iter()
                 .flat_map(|inner| inner.served.iter().cloned())
@@ -4601,12 +4624,9 @@ fn run_body_with_input(
                 outside,
                 bound,
                 gate_ops: Vec::new(),
-                shown: extend_artifact_shown(view.shown(), &extra_artifacts),
-                sources: join_artifact_sources(
-                    InnerRead::joined(view.sources(), &inside),
-                    &extra_artifacts,
-                ),
-                served: extend_artifact_served(view.served(), &extra_artifacts),
+                shown: view.shown(),
+                sources: InnerRead::joined(view.sources(), &inside),
+                served: view.served(),
                 weighed: view.weighed(),
                 read_inside,
                 asked: answer.asked,
@@ -4628,6 +4648,7 @@ fn run_body_with_input(
                     cost: answer.cost,
                 },
                 floor,
+                held_from_helper,
                 run_facts,
                 searched: view.was_searched(),
                 partial: view.reads_were_cut(),
@@ -4683,102 +4704,96 @@ fn waiting_outer_view(
     Some(run_cut::apply_sight(view, active_cut))
 }
 
-struct CheckedArtifactFile {
-    place: core_rows::scope::Place,
-    served: Vec<crate::types::ServedRow>,
-    shown: Vec<core_scope::audience::Shown>,
-    sources: core_scope::reader::Sources,
-    floor: Option<core_rows::readers::Readers>,
+/// Roster questions use the pack's own standing `people.read` Grant, never `memory.read` or the caller's.
+fn pack_holds_people_read(read: &ReadState, judged: &Judged) -> bool {
+    let Some(row) = read.verbs.get(&crate::core_body::part_b::people::READ) else {
+        return false;
+    };
+    judge::judge_power_under(
+        read,
+        &row.entry.decl,
+        &crate::core_body::part_b::people::READ,
+        core_decls::grant::Reach::At(judged.input.place),
+        &ProvedActor::Pack(judged.owner.clone()),
+        None,
+        &judged.input.place,
+    )
+    .is_ok()
 }
 
-fn extend_artifact_shown(
-    mut shown: Vec<core_scope::audience::Shown>,
-    extra: &[CheckedArtifactFile],
-) -> Vec<core_scope::audience::Shown> {
-    for checked in extra {
-        shown.extend(checked.shown.iter().cloned());
+/// Blind precondition for `CoreCalls::expect_picture_file`: checks the reference after the body
+/// returns, under the same readers and file read Grants as `artifact_file_place`, and pins both
+/// row revisions without serving them into the act's view.
+#[allow(clippy::too_many_arguments)]
+fn check_picture_reference(
+    read: &ReadState,
+    judged: &Judged,
+    f: &Flight,
+    active_cut: Option<&run_cut::ActiveCut>,
+    answer: &core_pack_api::Answer,
+    outside: &[crate::effect::OutsideRequest],
+    inside: &[InnerRead],
+    mut bound: Batch,
+    (file, version, missing): (Id, u64, Refusal),
+) -> Result<Batch, Refusal> {
+    if !judged.verb.is_write()
+        || !f
+            .row
+            .entry
+            .marks
+            .contains(&core_pack_api::VerbMark::ChecksPictureReference)
+        || answer.batch.is_empty()
+        || !outside.is_empty()
+        || !inside.is_empty()
+        || answer.waits_on.is_some()
+        || !answer.work.is_empty()
+        || !answer.arms.is_empty()
+        || !matches!(answer.next, core_pack_api::NextMove::Done)
+    {
+        return Err(missing);
     }
-    shown
-}
-
-fn extend_artifact_served(
-    mut served: Vec<crate::types::ServedRow>,
-    extra: &[CheckedArtifactFile],
-) -> Vec<crate::types::ServedRow> {
-    for checked in extra {
-        served.extend(checked.served.iter().cloned());
+    let check = run_cut::apply_sight(judged.view(read), active_cut);
+    readable_artifact_file_for_pack(read, judged, f, active_cut, &check, file, version)
+        .ok_or(missing)?;
+    for row in check.served() {
+        bound = bound.expect(row.key, Expected::Version(row.version));
     }
-    served
+    Ok(bound)
 }
 
-fn join_artifact_sources(
-    base: core_scope::reader::Sources,
-    extra: &[CheckedArtifactFile],
-) -> core_scope::reader::Sources {
-    extra
-        .iter()
-        .fold(base, |all, checked| match (all, &checked.sources) {
-            (
-                core_scope::reader::Sources::Proved(mut a),
-                core_scope::reader::Sources::Proved(b),
-            ) => {
-                a.extend(b.iter().cloned());
-                core_scope::reader::Sources::Proved(a)
-            }
-            _ => core_scope::reader::Sources::Unproved,
-        })
-}
-
-/// Checks whether `(file, version)` is a standing, non-archived file version with bound large bytes
-/// of any pack declaring `Declaration::file_kinds`, shown to every reader of this act through that
-/// pack's narrowed view AND admitted by the Gate's own judge (`judge::judge_power`, including
-/// `packs_grants_count`, pause checks, and active run cuts) for that pack's declared read verb at
-/// the file's place.
+/// Admit the file before serving it. From that point on even a negative status (archived,
+/// missing bytes) depends on the rows served. Record them before inspecting the version.
 fn readable_artifact_file_for_pack(
     read: &ReadState,
     judged: &Judged,
     f: &Flight,
     active_cut: Option<&run_cut::ActiveCut>,
-    file: core_base::fingerprint::Id,
+    view: &crate::view::NarrowedView,
+    file: Id,
     version: u64,
-) -> Option<CheckedArtifactFile> {
+) -> Option<Place> {
     if version == 0 {
         return None;
     }
     let file_key = RowKey::by_id(core_rows::memory::TABLE_ENTITY, file);
     read.tables.file_kinds.values().find_map(|(pack, kept)| {
-        if read.verbs.get(&kept.read_verb).is_none() {
-            return None;
-        }
+        let file_row = view.get_as_pack_if(pack, &file_key, |row| {
+            row.kind == kept.kind
+                && may_read_file_for(read, judged, f, active_cut, &kept.read_verb, row.place)
+        })?;
         let version_kind = read.tables.kinds.get(&kept.version_kind)?;
         let version_key =
             core_pack_api::file_version_key(version_kind.table.clone(), file, version);
-        let pack_view = run_cut::apply_sight(judged.pack_view(read, pack.clone()), active_cut);
-        let file_row = pack_view
-            .get(&file_key)
-            .filter(|row| row.kind == kept.kind)?;
-        let version_row = pack_view
-            .get(&version_key)
-            .filter(|row| row.kind == kept.version_kind)?;
-        if !crate::core_body::part_b::people::file_version_stands(
+        let version_row =
+            view.get_as_pack_if(pack, &version_key, |row| row.kind == kept.version_kind)?;
+        crate::core_body::part_b::people::file_version_stands(
             kept,
             &version_key,
             &version_row,
             version,
-            &|k| read.snapshot.blobs_of_row(k),
-        ) {
-            return None;
-        }
-        if !may_read_file_for(read, judged, f, active_cut, &kept.read_verb, file_row.place) {
-            return None;
-        }
-        Some(CheckedArtifactFile {
-            place: file_row.place,
-            served: pack_view.served(),
-            shown: pack_view.shown(),
-            sources: pack_view.sources(),
-            floor: pack_view.served_floor(),
-        })
+            &|k| view.whole().blobs_of_row(k),
+        )
+        .then_some(file_row.place)
     })
 }
 
@@ -4816,13 +4831,32 @@ fn may_read_file_for(
     let Some(row) = read.verbs.get(read_verb) else {
         return false;
     };
-    let Ok(power) = judge::judge_power(
-        read,
-        &row.entry.decl,
-        &judged.actor,
-        Some(judged.for_whom),
-        &place,
-    ) else {
+    // Core face operations act for the original holders. A pack helper, like a nested call,
+    // must additionally meet this pack's own Grant, including its active catalogue hash.
+    let carried;
+    let actor = if judged.owner == core_pack::CORE {
+        &judged.actor
+    } else {
+        if matches!(judged.actor, ProvedActor::Invitee { .. }) {
+            return false;
+        }
+        let pack = judge::pack_holder(&judged.owner);
+        let mut chain = judged.power.holders.clone();
+        if !chain.contains(&pack) {
+            chain.push(pack);
+        }
+        let proof = judged.actor.carries();
+        carried = ProvedActor::Carried {
+            outer: f.call,
+            first: judged.actor.holder(),
+            chain,
+            owner_grade: proof.owner_grade,
+            sign_in_alone: proof.sign_in_alone,
+        };
+        &carried
+    };
+    let Ok(power) = judge::judge_power(read, &row.entry.decl, actor, Some(judged.for_whom), &place)
+    else {
         return false;
     };
     active_cut

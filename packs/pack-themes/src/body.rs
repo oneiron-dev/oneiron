@@ -534,10 +534,9 @@ impl Act<'_> {
     /// (`who: None`), to a registered or stock theme.
     fn avatar_add(&self, args: AvatarAddArgs) -> Result<Answer, Refusal> {
         let theme = self.validate_avatar_add(args.theme, args.who, &args.label)?;
-        if let Face::File { file, version } = args.face
-            && self.core.artifact_file_place(file, version).is_none()
-        {
-            return Err(no_such_picture());
+        if let Face::File { file, version } = args.face {
+            self.core
+                .expect_picture_file(file, version, no_such_picture())?;
         }
         let (avatar, batch) = self.put_avatar_row(&theme, args.who, args.face, args.label)?;
         Ok(answer(&AvatarRef { avatar }, batch))
@@ -918,13 +917,25 @@ impl Act<'_> {
         }
         if let Some(picked) = args.avatar {
             let places = containing(&self.cx.place);
-            let mut cast = CastCache::load(self, false);
-            let avatars = cast.avatars_for(self, args.theme, theme.place, &places);
-            let stands = avatars
-                .iter()
-                .any(|avatar| avatar.avatar == picked && avatar.who == Some(args.who));
-            if !stands {
-                return Err(no_such_avatar());
+            let key = avatar_key(Some(args.who), args.theme, picked);
+            let avatar = self
+                .view
+                .get(&key)
+                .filter(|row| match theme.place {
+                    Some(at) => row.place == at,
+                    None => places.contains(&row.place),
+                })
+                .and_then(|row| row.read_in_form::<AvatarRow>().ok())
+                .filter(|row| {
+                    row.on
+                        && row.theme == args.theme
+                        && row.avatar == picked
+                        && row.who == Some(args.who)
+                })
+                .ok_or_else(no_such_avatar)?;
+            if let Face::File { file, version } = avatar.face {
+                self.core
+                    .expect_picture_file(file, version, no_such_avatar())?;
             }
         }
         let key = pick_key(args.who, &self.cx.place, args.theme);
@@ -1005,12 +1016,10 @@ impl Act<'_> {
     }
 
     /// True when this act acts for `target` itself (including via a Grant carrying `for_whom`), or
-    /// for the person behind a bound companion agent `target`.
+    /// for the person behind a bound companion agent `target` (using the narrower yes/no helper so
+    /// the pack never learns who stands behind another person's agent).
     fn acts_for_person(&self, target: Id) -> bool {
-        self.cx
-            .for_whom
-            .person_id()
-            .is_some_and(|whom| whom == target || self.core.companion_of(target) == Some(whom))
+        self.cx.for_whom.person_id() == Some(target) || self.core.is_companion_of_for_whom(target)
     }
 
     /// True when this act is the theme's maker, an Admin of its place, or the Owner.

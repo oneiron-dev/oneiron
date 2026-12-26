@@ -1443,6 +1443,7 @@ fn piece_ack_out(next: u64, bound: Batch) -> BodyOut {
         named: Default::default(),
         paid: Default::default(),
         floor: None,
+        held_from_helper: false,
         run_facts: Vec::new(),
         searched: false,
         partial: false,
