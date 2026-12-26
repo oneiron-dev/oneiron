@@ -32,8 +32,16 @@ pub mod names {
     pub const HEAR_OUTPUT: Name = Name::new("resolve.form.hear_output");
 }
 
-/// The key of a mention's link: table `resolve.link`, the turn's key bytes, then `/<message>/<start>` in decimal.
+/// The turn's key followed by `/<message>/<start>/<end>` in decimal.
 pub fn link_key(mention: &MentionAt) -> RowKey {
+    let mut key = mention.turn.key.clone();
+    let span = format!("/{}/{}/{}", mention.message, mention.start, mention.end);
+    key.extend_from_slice(span.as_bytes());
+    RowKey::new(crate::kinds::LINK, key)
+}
+
+/// Older vaults stored only the start of a span. The link itself still carries both offsets.
+pub(crate) fn legacy_link_key(mention: &MentionAt) -> RowKey {
     let mut key = mention.turn.key.clone();
     key.extend_from_slice(format!("/{}/{}", mention.message, mention.start).as_bytes());
     RowKey::new(crate::kinds::LINK, key)
@@ -138,8 +146,9 @@ pub struct HearOutput {
 /// The stored form of a `resolve.provisional` row: what a mention named, in its words. It is written from the
 /// observation that first named it and goes with an erase of that observation's turn; a turn that still says the
 /// name then makes it anew from its own observation, under the same id. ONE row for one name: its id is made from
-/// the place, the kind, the name in its normal form and, for a role phrase, its possessor, and its key begins with
-/// it. Not read by another pack: `Binding::Provisional` names its id.
+/// the place, the kind, the name in its normal form and, for a role phrase, its possessor or, if
+/// there is none, the observation. Its key begins with that id. Not read by another pack:
+/// `Binding::Provisional` names its id.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Provisional {
     pub id: Id,
@@ -168,6 +177,18 @@ pub fn provisional_id(place: &Place, kind: &str, name: &str, possessor: Option<&
     let place = postcard::to_allocvec(place).expect("plain data");
     let possessor = possessor.map(|entity| entity.0.to_stored().to_vec()).unwrap_or_default();
     Id::of(PROVISIONAL_ID, &[&place, kind.as_bytes(), crate::rungs::normal_form(name).as_bytes(), &possessor])
+}
+
+/// With no possessor to share a role across turns, a manual answer belongs to this observation.
+pub(crate) fn authorless_role_id(name_id: Id, observation: &RowKey) -> Id {
+    Id::of(
+        PROVISIONAL_ID,
+        &[
+            &name_id.to_stored(),
+            observation.table.as_str().as_bytes(),
+            &observation.key,
+        ],
+    )
 }
 
 /// The key of a provisional row: table `resolve.provisional`, its id, then the key bytes of the observation it is

@@ -309,7 +309,10 @@ impl ResolveBody {
                 .unwrap_or(1)
                 .max(1),
         };
-        let unsure = links_where(view, &cx.place, |link| link.state != LinkState::Settled && !matches!(link.binding, Binding::Known(_))).len().min(most);
+        let unsure = super::links_where_up_to(view, &cx.place, most, |link| {
+            link.state != LinkState::Settled && !matches!(link.binding, Binding::Known(_))
+        })
+        .len();
         done(&RecheckOutput { read: unsure as u32, ..RecheckOutput::default() }, Batch::new())
     }
 }

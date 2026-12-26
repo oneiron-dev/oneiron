@@ -46,6 +46,105 @@ fn a_link_key_hangs_on_the_turns_stored_id_in_parts_and_one_name_of_a_kind_and_a
 }
 
 #[test]
+fn a_legacy_link_is_read_only_for_its_exact_span() {
+    use crate::forms::{Need, NeedArgs, NeedOutput};
+    use crate::{kinds, verbs};
+    use core_pack_api::rows::store::Draft;
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, stamp};
+
+    let home = Place::whole_world(entity(7).0);
+    let old = link(Binding::Candidates(vec![]), Rung::Minted, LinkState::Suggested);
+    let mut key = old.mention.turn.key.clone();
+    key.extend_from_slice(b"/0/3");
+    let draft = Draft::in_form(RowKey::new(kinds::LINK, key), kinds::LINK, home, &old).unwrap();
+    let rows = Rows([draft.stamped(&stamp("legacy"))].into());
+    let body = crate::body();
+    let cx = call_of_a_person(home, 2, Default::default());
+    let core = BodyAlone::new(&body, cx, rows, []);
+    let need = |mention| {
+        let args = NeedArgs {
+            mention,
+            leaves_vault: false,
+        };
+        let answer = core.call(&verbs::NEED, encode(&args)).unwrap();
+        proofs_host::decode::<NeedOutput>(&answer.output).need
+    };
+    assert_eq!(need(old.mention.clone()), Need::Proceed { candidates: vec![] });
+    assert_eq!(need(MentionAt { end: 9, ..old.mention }), Need::NoLink);
+}
+
+#[test]
+fn recheck_stops_reading_at_the_last_requested_unsure_link() {
+    use crate::forms::RecheckOutput;
+    use crate::{keys, kinds, verbs};
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::store::{Draft, View};
+    use core_pack_api::{ActInput, CompiledBody};
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, stamp};
+    use std::cell::Cell;
+
+    struct Counted<'a> {
+        rows: &'a Rows,
+        read: Cell<usize>,
+    }
+
+    impl View for Counted<'_> {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.rows.get(key)
+        }
+
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.rows.scan(table, prefix)
+        }
+
+        fn seq(&self) -> u64 {
+            self.rows.seq()
+        }
+
+        fn scan_range(
+            &self,
+            table: &Name,
+            from: &[u8],
+            to: Option<&[u8]>,
+            limit: usize,
+        ) -> Vec<(Vec<u8>, Row)> {
+            let page = self.rows.scan_range(table, from, to, limit);
+            self.read.set(self.read.get() + page.len());
+            page
+        }
+    }
+
+    let home = Place::whole_world(entity(7).0);
+    let mut rows = Rows::default();
+    for message in 0..4 {
+        let mut item = link(Binding::Candidates(vec![]), Rung::Minted, LinkState::Unsure);
+        item.mention.message = message;
+        if message == 0 {
+            item.state = LinkState::Settled;
+        }
+        let draft = Draft::in_form(link_key(&item.mention), kinds::LINK, home, &item).unwrap();
+        let (key, row) = draft.stamped(&stamp("link"));
+        rows.0.insert(key, row);
+    }
+
+    let body = crate::body();
+    let cx = call_of_a_person(home, 2, Default::default());
+    let mut core = BodyAlone::new(&body, cx, rows, []);
+    let all = core.call(&verbs::RECHECK, vec![]).unwrap();
+    assert_eq!(proofs_host::decode::<RecheckOutput>(&all.output).read, 3);
+
+    core.cx.settings.insert(keys::RECHECK_TURNS_PER_RUN, Value::Int(2));
+    let counted = Counted {
+        rows: &core.rows,
+        read: Cell::new(0),
+    };
+    let input = ActInput::default().encode();
+    let answer = body.call(&verbs::RECHECK, &core.cx, &counted, &input, &core).unwrap();
+    assert_eq!(proofs_host::decode::<RecheckOutput>(&answer.output).read, 2);
+    assert_eq!(counted.read.get(), 3, "one settled and two unsure, not the fourth");
+}
+
+#[test]
 fn a_link_is_served_with_no_entity_the_reader_is_not_shown_and_then_never_as_settled() {
     let lookup = link(Binding::Candidates(vec![entity(1), entity(2)]), Rung::ExactKey, LinkState::Unsure);
     let settled = rungs::settled(&lookup, &Choice::Entity(entity(1)), None, false, Moment(2)).unwrap();

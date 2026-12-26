@@ -129,6 +129,38 @@ fn names(link: &Link, entity: EntityId) -> bool {
 }
 
 #[test]
+fn spans_with_the_same_start_keep_independent_links() {
+    use pack_entity_resolution::forms::link_key;
+
+    let mut vault = vault();
+    let ann = person(&mut vault, "Ann", home());
+    let ann_li = person(&mut vault, "Ann Li", home());
+    let said = turn(&mut vault, "Ann Li called");
+    let spans = observe(&mut vault, &said, &[(0, 3), (0, 6)]);
+    vault.tick_after(1_000);
+
+    assert_ne!(link_key(&spans[0]), link_key(&spans[1]));
+    assert_eq!(need_of(&mut vault, &spans[0]), Need::Settled(ann));
+    assert_eq!(need_of(&mut vault, &spans[1]), Need::Settled(ann_li));
+}
+
+#[test]
+fn someone_new_keeps_authorless_roles_separate_across_observations() {
+    let mut vault = vault();
+    let first = turn(&mut vault, "my manager called");
+    let second = turn(&mut vault, "my manager wrote");
+    let called = observe(&mut vault, &first, &[(0, 10)]);
+    let wrote = observe(&mut vault, &second, &[(0, 10)]);
+    vault.tick_after(1_000);
+
+    let caller = someone_new(&mut vault, &called[0]);
+    let writer = someone_new(&mut vault, &wrote[0]);
+    assert_ne!(caller, writer);
+    assert_eq!(need_of(&mut vault, &called[0]), Need::Settled(caller));
+    assert_eq!(need_of(&mut vault, &wrote[0]), Need::Settled(writer));
+}
+
+#[test]
 fn a_link_with_no_candidate_left_takes_someone_new_or_an_entity_of_its_kind_and_a_known_link_is_taken_back() {
     let mut vault = vault();
     // A role phrase of a turn with no author: the lookup stores no candidate and makes no row.

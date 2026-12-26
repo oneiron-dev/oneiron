@@ -3,7 +3,10 @@
 //! antecedent's link, and `Linker::link` with its rungs).
 
 use super::{ROWS_CEILING, ResolveBody, SEARCH_CEILING, done, link_of, shows, writer};
-use crate::forms::{Binding, HearOutput, Link, LinkState, MentionAt, Provisional, Rung, link_key, provisional_id, provisional_key};
+use crate::forms::{
+    Binding, HearOutput, Link, LinkState, MentionAt, Provisional, Rung, provisional_id,
+    provisional_key,
+};
 use crate::rungs::{self, Decided, Decision, Inherit, Lookup, Stored, same_name};
 use crate::tag_forms::{ContextLink, Freshness, Mention, Observation, ReadArgs, ReadOutput};
 use crate::{TAG_READ, kinds};
@@ -152,9 +155,10 @@ impl ResolveBody {
             let existing: Vec<(Option<Link>, Option<Link>)> = mentions
                 .iter()
                 .map(|mention| {
-                    let stored = link_of(view, mention).map(|(_, link)| link);
+                    let (key, entry) = super::link_entry(view, mention);
+                    let stored = entry.map(|(_, link)| link);
                     let narrow = cx.is_own_act_of(&crate::PACK)
-                        && !self.source_withheld(view, core, mention);
+                        && !self.source_withheld(view, core, &key);
                     let old = stored.clone().map(|link| {
                         if narrow {
                             rungs::served(link, |entity| shows(view, core, entity))
@@ -228,8 +232,10 @@ impl ResolveBody {
 
     /// Whether a source the mention's stored link names stands and is withheld from this act (sealed, a higher
     /// band): its entity is then not gone, and the link is left as it is.
-    fn source_withheld(&self, view: &dyn View, core: &dyn CoreCalls, mention: &MentionAt) -> bool {
-        core.memory().sources_seen(view, &link_key(mention)).is_some_and(|seen| seen.withheld > 0)
+    fn source_withheld(&self, view: &dyn View, core: &dyn CoreCalls, key: &RowKey) -> bool {
+        core.memory()
+            .sources_seen(view, key)
+            .is_some_and(|seen| seen.withheld > 0)
     }
 
     /// The decision for every mention of an observation, IN ITS ORDER. With `mint` (the entry that hears) a name
@@ -361,8 +367,7 @@ impl ResolveBody {
     pub(super) fn put_link(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, link: &Link, place: Place) -> Result<Batch, Refusal> {
         let mut sources = vec![link.observation.clone()];
         sources.extend(rungs::entities(&link.binding).iter().map(super::entity_key).filter(|key| view.get(key).is_some()));
-        let key = link_key(&link.mention);
-        let _over = view.get(&key);
+        let (key, _) = super::link_entry(view, &link.mention);
         let draft = Draft::in_form(key, kinds::LINK, place, link).map_err(|_| Refusal::new(crate::words::INPUT_UNREADABLE, "the link does not encode"))?;
         core.memory().put_table_row(view, self.kind(&kinds::LINK), &writer(cx, core), draft, &sources)
     }
@@ -392,10 +397,14 @@ impl ResolveBody {
         let said = &observation.mentions[position(observation, &link.mention)?];
         let kind = labels.get(&said.label)?;
         let name = mention_text(&texts, said.message, said.start, said.end)?;
-        let possessor = author_of(view, core, turn);
-        let possessor = possessor.filter(|_| self.role_words.role_word(name).is_some());
+        let role = self.role_words.role_word(name).is_some();
+        let possessor = author_of(view, core, turn).filter(|_| role);
+        let mut id = provisional_id(&place, kind, name, possessor.as_ref());
+        if role && possessor.is_none() {
+            id = crate::forms::authorless_role_id(id, &link.observation);
+        }
         Some(Provisional {
-            id: provisional_id(&place, kind, name, possessor.as_ref()),
+            id,
             kind: kind.clone(),
             label: said.label.clone(),
             name: name.into(),

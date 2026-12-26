@@ -1,7 +1,5 @@
-//! A name nobody confirmed holds no work INSIDE the vault: only an act that LEAVES the vault
-//! (`NeedArgs::leaves_vault`) waits for a person's answer. Each test asks both of the same mention:
-//! the work inside goes ahead and changes no link, and the act that leaves is held until the name
-//! is settled.
+//! `resolve.need` wire compatibility: the default for an omitted `leaves_vault` flag, valid
+//! and invalid flag encodings in postcard and JSON, and the published `Need` variant numbers.
 
 use super::{home, person, stored_links, vault};
 use core_pack_api::ActInput;

@@ -120,11 +120,11 @@ pub(crate) fn entity_key(entity: &EntityId) -> RowKey {
     RowKey::by_id(TABLE_ENTITY, entity.0)
 }
 
-/// A link as this act's view gives it, with its row.
+/// A link as this act's view gives it, with its row. Only a missing full key permits a
+/// fallback to the old layout. In either layout the stored span must match exactly,
+/// including its end.
 fn link_of(view: &dyn View, mention: &MentionAt) -> Option<(Row, Link)> {
-    let row = view.get(&link_key(mention))?;
-    let link = row.read_in_form::<Link>().ok()?;
-    (link.mention == *mention).then_some((row, link))
+    link_entry(view, mention).1
 }
 
 /// Whether this act's view shows an entity. Every door asks it before it answers one: an entity that is erased, or
@@ -133,22 +133,59 @@ fn shows(view: &dyn View, core: &dyn CoreCalls, entity: &EntityId) -> bool {
     core.memory().read_row(view, &entity_key(entity)).is_some()
 }
 
+/// Use the same key for the read, its sources and any replacement. Updating an existing legacy
+/// link in place keeps it from appearing twice in scans. New spans always use the full key.
+fn link_entry(view: &dyn View, mention: &MentionAt) -> (RowKey, Option<(Row, Link)>) {
+    let decode = |row: Row| {
+        let link = row.read_in_form::<Link>().ok()?;
+        (link.mention == *mention).then_some((row, link))
+    };
+    let key = link_key(mention);
+    if let Some(row) = view.get(&key) {
+        return (key, decode(row));
+    }
+    let legacy = crate::forms::legacy_link_key(mention);
+    match view.get(&legacy).and_then(decode) {
+        Some(found) => (legacy, Some(found)),
+        None => (key, None),
+    }
+}
+
 /// The links this act's view gives inside `place` that `keep` keeps, in key order (a row of this pack's own table
 /// is cut to the act's place here). The table is read in pages, each from the key after the last one read, so no
 /// number of links refuses an act; only the kept links are held.
 fn links_where(view: &dyn View, place: &Place, keep: impl Fn(&Link) -> bool) -> Vec<(Row, Link)> {
+    links_where_up_to(view, place, usize::MAX, keep)
+}
+
+/// Ask for at most the number still needed, since every row in the next page might match.
+fn links_where_up_to(
+    view: &dyn View,
+    place: &Place,
+    limit: usize,
+    keep: impl Fn(&Link) -> bool,
+) -> Vec<(Row, Link)> {
     let (mut kept, mut from) = (Vec::new(), Vec::new());
-    loop {
-        let page = view.scan_range(&kinds::LINK, &from, None, ROWS_CEILING);
-        let Some((last, _)) = page.last() else { return kept };
+    while kept.len() < limit {
+        let size = ROWS_CEILING.min(limit - kept.len());
+        let page = view.scan_range(&kinds::LINK, &from, None, size);
+        let Some((last, _)) = page.last() else { break };
         // The smallest key after the last one read.
         from = [last.as_slice(), &[0]].concat();
-        let full = page.len() == ROWS_CEILING;
-        kept.extend(page.into_iter().filter(|(_, row)| row.kind == kinds::LINK && row.place.is_inside(place)).filter_map(|(_, row)| row.read_in_form::<Link>().ok().filter(&keep).map(|link| (row, link))));
+        let full = page.len() == size;
+        kept.extend(
+            page.into_iter()
+                .filter(|(_, row)| row.kind == kinds::LINK && row.place.is_inside(place))
+                .filter_map(|(_, row)| {
+                    let link = row.read_in_form::<Link>().ok().filter(&keep)?;
+                    Some((row, link))
+                }),
+        );
         if !full {
-            return kept;
+            break;
         }
     }
+    kept
 }
 
 /// The entity each provisional row inside `place` was CONFIRMED as, by the stored links that still say so: a link a
