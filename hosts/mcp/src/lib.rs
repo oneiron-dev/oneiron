@@ -146,6 +146,49 @@ const TOOLS_WORD: &str = "--tools";
 /// session in a new process and fires no start hook (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn).
 const GOES_ON_WORD: &str = "--goes-on";
 
+#[derive(Default)]
+struct McpFlags<'a> {
+    at_initialize: bool,
+    tools: Option<&'a str>,
+    place: Option<&'a str>,
+    goes_on: Option<&'a str>,
+    door: Option<&'a str>,
+    budget: Option<&'a str>,
+    view: Option<View>,
+}
+
+#[derive(Debug)]
+enum McpFlagError {
+    Full,
+    Usage,
+}
+
+/// A flag that takes a value consumes the next word even if it looks like a switch.
+fn parse_mcp_flags<'a>(rest: &[&'a str]) -> Result<McpFlags<'a>, McpFlagError> {
+    let mut flags = McpFlags::default();
+    let mut words = rest.iter().copied();
+    while let Some(flag) = words.next() {
+        if flag == "--full" {
+            return Err(McpFlagError::Full);
+        }
+        if flag == START_WORD {
+            flags.at_initialize = true;
+            continue;
+        }
+        let value = words.next().ok_or(McpFlagError::Usage)?;
+        match flag {
+            TOOLS_WORD if flags.tools.is_none() => flags.tools = Some(value),
+            "--place" => flags.place = Some(value),
+            GOES_ON_WORD => flags.goes_on = Some(value),
+            "--door" => flags.door = Some(value),
+            "--reply-budget" => flags.budget = Some(value),
+            "--reply-view" => flags.view = Some(View::named(value).ok_or(McpFlagError::Usage)?),
+            _ => return Err(McpFlagError::Usage),
+        }
+    }
+    Ok(flags)
+}
+
 /// `<program> [--as <folder>] mcp [--tools <verbs/packs>] [--start-at-door]
 /// [--goes-on <session>] [--place <json>] [--door <path>]
 /// [--reply-budget <bytes>] [--reply-view model|whole]`, when the command line is that; `None` for any
@@ -161,50 +204,35 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
         ["--as", folder, "mcp", rest @ ..] => (Some(*folder), rest),
         _ => return None,
     };
-    let from_env = std::env::var(AS_VAR).ok().filter(|f| !f.trim().is_empty());
-    let folder = folder.map(str::to_string).or(from_env);
-    let mut place = std::env::var(PLACE_VAR)
-        .ok()
-        .filter(|p| !p.trim().is_empty());
-    let mut at = door::found_door();
-    let mut budget = std::env::var(BUDGET_VAR)
-        .ok()
-        .filter(|b| !b.trim().is_empty());
-    let mut view = std::env::var(REPLY_VIEW_VAR)
-        .ok()
-        .and_then(|word| View::named(&word));
-    let at_initialize = rest.contains(&START_WORD);
-    if rest.contains(&"--full") {
-        eprintln!(
-            "usage: mcp is compact by default; --full is not supported. Use --tools <verbs/packs> \
-             for up to {MAX_EXPOSED_TOOLS} granted verbs, e.g. --tools notes,tasks"
-        );
-        return Some(ExitCode::from(2));
-    }
-    let mut tools = None;
-    let mut goes_on = None;
-    let rest: Vec<&str> = rest.iter().copied().filter(|w| *w != START_WORD).collect();
-    for pair in rest.chunks(2) {
-        match pair {
-            [TOOLS_WORD, names] if tools.is_none() => tools = Some(*names),
-            ["--place", text] => place = Some((*text).to_string()),
-            [GOES_ON_WORD, session] => goes_on = Some((*session).to_string()),
-            ["--door", path] => at = Some(PathBuf::from(path)),
-            ["--reply-budget", bytes] => budget = Some((*bytes).to_string()),
-            ["--reply-view", word] if View::named(word).is_some() => view = View::named(word),
-            _ => {
-                eprintln!(
-                    "usage: [--as <key folder>] mcp [{TOOLS_WORD} <verbs/packs>] [{START_WORD}] \
-                     [{GOES_ON_WORD} <session>] [--place <json>] [--door <path>] \
-                     [--reply-budget <bytes>] [--reply-view model|whole] (the door \
-                     is {} unless --door names it. The budget is {BUDGET_VAR}, else \
-                     {DEFAULT_BUDGET}. 0 turns it off. The view is {REPLY_VIEW_VAR}, else model)",
-                    door::DOOR_VAR,
-                );
-                return Some(ExitCode::from(2));
-            }
+    let flags = match parse_mcp_flags(rest) {
+        Ok(flags) => flags,
+        Err(McpFlagError::Full) => {
+            eprintln!(
+                "usage: mcp is compact by default; --full is not supported. Use --tools \
+                 <verbs/packs> for up to {MAX_EXPOSED_TOOLS} granted verbs, e.g. --tools notes,tasks"
+            );
+            return Some(ExitCode::from(2));
         }
-    }
+        Err(McpFlagError::Usage) => {
+            eprintln!(
+                "usage: [--as <key folder>] mcp [{TOOLS_WORD} <verbs/packs>] [{START_WORD}] \
+                 [{GOES_ON_WORD} <session>] [--place <json>] [--door <path>] \
+                 [--reply-budget <bytes>] [--reply-view model|whole] (the door \
+                 is {} unless --door names it. The budget is {BUDGET_VAR}, else \
+                 {DEFAULT_BUDGET}. 0 turns it off. The view is {REPLY_VIEW_VAR}, else model)",
+                door::DOOR_VAR,
+            );
+            return Some(ExitCode::from(2));
+        }
+    };
+    let env = |key: &str| std::env::var(key).ok().filter(|s| !s.trim().is_empty());
+    let folder = folder.map(str::to_owned).or_else(|| env(AS_VAR));
+    let place = flags.place.map(str::to_owned).or_else(|| env(PLACE_VAR));
+    let at = flags.door.map(PathBuf::from).or_else(door::found_door);
+    let budget = flags.budget.map(str::to_owned).or_else(|| env(BUDGET_VAR));
+    let view = flags
+        .view
+        .or_else(|| env(REPLY_VIEW_VAR).as_deref().and_then(View::named));
     let budget = match budget.map(|b| b.trim().parse::<usize>()) {
         None => DEFAULT_BUDGET,
         Some(Ok(bytes)) => bytes,
@@ -219,8 +247,8 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
         eprintln!("the place is no JSON: {e}");
         return Some(ExitCode::from(2));
     }
-    let mut replies = Replies::new(budget).giving_start(at_initialize);
-    if let Some(names) = tools {
+    let mut replies = Replies::new(budget).giving_start(flags.at_initialize);
+    if let Some(names) = flags.tools {
         replies = replies.with_exposed_tools(names.split(','));
         if let Err(why) = replies.validate_exposed_tools() {
             eprintln!("{why}");
@@ -255,7 +283,7 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     ends_on_signal();
     beats(server.folder.clone());
     let stdin = io::stdin();
-    replies.goes_on = goes_on;
+    replies.goes_on = flags.goes_on.map(str::to_owned);
     replies.view = view.unwrap_or_default();
     let served = server.serve_within(&replies, stdin.lock(), io::stdout().lock());
     end_door_start();
@@ -2037,8 +2065,8 @@ fn kind(value: &Value) -> &'static str {
     }
 }
 
-/// What makes a JSON value no JSON-RPC request, naming the field: a value that is no object, an id that is no text
-/// or number, a method that is no text, params that are neither an object nor a list.
+/// A JSON-RPC request is an object with `jsonrpc` set to `"2.0"`. Name the first field of the
+/// wrong kind: the version, id, method or params.
 fn request_shape(value: &Value) -> Result<(), String> {
     let Some(fields) = value.as_object() else {
         return Err(format!(
@@ -2047,6 +2075,9 @@ fn request_shape(value: &Value) -> Result<(), String> {
             head(&value.to_string())
         ));
     };
+    if fields.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        return Err("the field jsonrpc must be the string \"2.0\"".into());
+    }
     match fields.get("id") {
         None | Some(Value::Null | Value::String(_) | Value::Number(_)) => {}
         Some(other) => {
@@ -2694,6 +2725,23 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cli_parser_treats_switch_spellings_as_operands_after_value_flags() {
+        let flags = parse_mcp_flags(&["--door", "--full"]).unwrap();
+        assert_eq!(flags.door, Some("--full"));
+
+        let flags = parse_mcp_flags(&["--door", "--start-at-door"]).unwrap();
+        assert_eq!(flags.door, Some("--start-at-door"));
+        assert!(!flags.at_initialize);
+
+        let flags = parse_mcp_flags(&["--start-at-door", "--door", "--full"]).unwrap();
+        assert!(flags.at_initialize);
+        assert_eq!(flags.door, Some("--full"));
+
+        let full = parse_mcp_flags(&["--full"]);
+        assert!(matches!(full, Err(McpFlagError::Full)));
+    }
+
     // An inherited seat would let the hook open signing as another seat.
     #[test]
     fn a_server_with_no_key_folder_starts_its_hook_without_an_inherited_as() {
@@ -3339,6 +3387,27 @@ mod tests {
         call(r#"{"name":"grant_give_role","arguments":{"args":null}}"#);
         assert_eq!(told.recv().unwrap()["params"]["args"], Value::Null);
         let _ = std::fs::remove_file(&at);
+    }
+
+    #[test]
+    fn legacy_stdio_rejects_missing_or_wrong_jsonrpc_version() {
+        let s = server();
+        let answer = |line: &str| {
+            let reply = s.answer(line).expect("a ping with an id gets a reply");
+            serde_json::from_str::<Value>(&reply).unwrap()
+        };
+        for line in [
+            r#"{"id":1,"method":"ping"}"#,
+            r#"{"jsonrpc":"1.0","id":1,"method":"ping"}"#,
+            r#"{"jsonrpc":2,"id":1,"method":"ping"}"#,
+        ] {
+            let reply = answer(line);
+            assert_eq!(reply["error"]["code"], -32600, "{line}");
+            let message = reply["error"]["message"].as_str().unwrap();
+            assert!(message.contains("jsonrpc") && message.contains("2.0"));
+        }
+        let reply = answer(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#);
+        assert_eq!(reply["result"], json!({}));
     }
 
     /// Row hole-mcp-shapes (M2-37): no JSON is -32700; JSON that is no request is -32600 naming what is wrong; params of

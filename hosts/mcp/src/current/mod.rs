@@ -13,10 +13,12 @@
 //! version, never trusted) and the W3C trace parent (optional). The trace parent is accepted and goes nowhere: no
 //! baggage is read, nothing of the envelope grants anything, and nothing of it is echoed.
 //!
-//! The methods come in two groups, each naming its methods and what it adds to the capabilities: [`queries`]
-//! (`server/discover`, `tools/list`) and [`invoke`] (`tools/call`, its raw call read by [`arguments`]). Discovery and
-//! the check of a request's method read the groups alone. Every success carries its discriminator,
-//! `resultType: "complete"`; every protocol error is one of this revision's codes ([`Refusal`]).
+//! Discovery and dispatch use four groups: [`queries`] (`server/discover`, `tools/list`), [`invoke`]
+//! (`tools/call`, its raw call read by [`arguments`]), [`tasks`] (`tasks/get`, `tasks/update`, `tasks/cancel`)
+//! and [`events`] (`events/list`, `events/poll`). Each group declares its methods and capabilities. Every success
+//! carries a `resultType` discriminator. Dispatch defaults it to `"complete"` and preserves `"input_required"`
+//! when [`form`] emits it.
+//! Every protocol error uses one of this revision's codes ([`Refusal`]).
 
 mod arguments;
 mod builder;
@@ -61,7 +63,7 @@ struct Group {
     answer: fn(&Server, &Replies, &Request) -> Result<Value, Refusal>,
 }
 
-/// The three groups. What `server/discover` gives and which methods a request may name are read off them alone.
+/// The groups that supply the methods for dispatch and the capabilities for `server/discover`.
 const GROUPS: [Group; 4] = [queries::GROUP, invoke::GROUP, tasks::GROUP, events::GROUP];
 
 /// A request whose frame and envelope were checked: its id, its method, its params as read, and the line it came on
@@ -438,7 +440,7 @@ fn capabilities() -> Value {
     Value::Object(all)
 }
 
-/// What both groups add to the capabilities: tools, whose list does not change while the server runs.
+/// The tools capability shared by [`queries`] and [`invoke`]: the list does not change while the server runs.
 fn tools(capabilities: &mut Map<String, Value>) {
     capabilities.insert("tools".into(), json!({"listChanged": false}));
 }

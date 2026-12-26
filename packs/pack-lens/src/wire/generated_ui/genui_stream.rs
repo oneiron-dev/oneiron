@@ -347,7 +347,13 @@ impl GeneratedUiStream {
             Ok(head) if head.segment.is_some() => head,
             _ => {
                 // The free text is held to a ceiling in code: lines that are no segment never grow without end.
-                if self.text.len().saturating_add(line.len()) >= STREAM_TEXT_CEILING_BYTES {
+                let separator = usize::from(!self.text.is_empty());
+                let next_len = self
+                    .text
+                    .len()
+                    .saturating_add(separator)
+                    .saturating_add(line.len());
+                if next_len > STREAM_TEXT_CEILING_BYTES {
                     return Err(Error::InvalidConfig(format!(
                         "generated-ui stream free text must be at most {STREAM_TEXT_CEILING_BYTES} bytes"
                     )));
@@ -559,6 +565,29 @@ mod tests {
         let refused = stream.push_json(&line).expect_err("free text at the ceiling");
         assert_eq!(refused, Error::InvalidConfig(format!("generated-ui stream free text must be at most {STREAM_TEXT_CEILING_BYTES} bytes")));
         assert!(matches!(stream.outcome(), GeneratedUiStreamOutcome::Text(text) if text.len() < STREAM_TEXT_CEILING_BYTES), "a refused line is not kept");
+    }
+
+    #[test]
+    fn free_text_ceiling_is_inclusive_and_counts_emitted_newlines() {
+        use GeneratedUiStreamOutcome::Text;
+
+        let limit = STREAM_TEXT_CEILING_BYTES;
+        let line = "x".repeat(limit + 1);
+        let mut single = GeneratedUiStream::new();
+        assert!(single.push_json(&line).is_err());
+        assert_eq!(single.outcome(), Text(String::new()));
+        single.push_json(&line[..limit]).unwrap();
+        assert!(matches!(single.outcome(), Text(text) if text.len() == limit));
+
+        let mut pair = GeneratedUiStream::new();
+        pair.push_json("a").unwrap();
+        assert!(pair.push_json(&line[..limit - 1]).is_err());
+        assert_eq!(pair.outcome(), Text("a".into()));
+        pair.push_json(&line[..limit - 2]).unwrap();
+        assert!(matches!(
+            pair.outcome(),
+            Text(text) if text.len() == limit && text.starts_with("a\n")
+        ));
     }
 
     #[test]

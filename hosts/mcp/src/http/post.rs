@@ -1,10 +1,10 @@
 //! Narrow loopback HTTP/1.1 single-POST MCP server (`mcp-loopback-post-at-one-address`):
 //! serves host-supplied loopback TCP listeners only (no automatic bind), reads per-request
-//! `talk.lead.defaults` (`mcp.http_*`) header/body/deadline limits before any vault or token
-//! lookup (absent = no cap / no time limit; Owner's positive numbers enforced; never falls back to
-//! hardcoded numbers), validates strict HTTP/1.1 framing, delegates every request through
-//! `mcp-http-protected-resource` (`routes` + `access`), closes after one response, and never
-//! dispatches a pipelined second request or retries a lost reply.
+//! `talk.lead.defaults` (`mcp.http_*`) limits before any vault or token lookup. Unset header and
+//! body byte limits mean no cap. When `mcp.http_io_ms` is unset, the server uses
+//! [`DEFAULT_HTTP_IO_TIMEOUT`] (5 seconds). It validates strict HTTP/1.1 framing, delegates every
+//! request through `mcp-http-protected-resource` (`routes` + `access`), closes after one response,
+//! and never dispatches a pipelined second request or retries a lost reply.
 
 use super::access::{Access, Configured, Denied, Resource, trim_ows};
 use super::routes::{
@@ -30,9 +30,9 @@ const READ_CHUNK_BYTES: usize = 8_192;
 /// dropped promptly instead of remaining open unboundedly.
 pub const DEFAULT_HTTP_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Per-request HTTP ingress limits read from the trusted host's `talk.lead.defaults` (`mcp` group)
-/// Setting snapshot before reading each request. Each member starts unset (`None` = no cap / no
-/// time limit); an Owner's positive `Int` is enforced. Never falls back to hardcoded defaults.
+/// Per-request HTTP ingress limits from the trusted host's `talk.lead.defaults` (`mcp` group).
+/// The server enforces the Owner's positive values. Unset header or body byte limits mean no cap;
+/// an unset `mcp.http_io_ms` means [`DEFAULT_HTTP_IO_TIMEOUT`] (5 seconds) when serving.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
     header_bytes: Option<usize>,
@@ -41,7 +41,7 @@ pub struct Limits {
 }
 
 impl Limits {
-    /// Unbounded limits (every member unset: no cap, no time limit).
+    /// No byte caps or explicit timeout. The server still applies [`DEFAULT_HTTP_IO_TIMEOUT`].
     pub fn unbounded() -> Self {
         Self::default()
     }
@@ -49,8 +49,8 @@ impl Limits {
     /// Parse optional `http_header_bytes`, `http_body_bytes`, and `http_io_ms` from a
     /// `talk.lead.defaults` Setting snapshot (either the `setting.read` output object carrying
     /// `"value"` or the raw `Setting::Map` JSON value `{"Map": {"mcp": {"Map": ...}}}`).
-    /// Absent (or `"Absent"`) members produce `None` (no cap / no time limit); invalid or
-    /// non-positive present values or a missing `mcp` group fail closed.
+    /// Absent (or `"Absent"`) members produce `None`; invalid or non-positive present values
+    /// or a missing `mcp` group fail closed.
     pub fn from_lead_defaults(snapshot: &Value) -> io::Result<Self> {
         let root = if let Some(inner) = snapshot.get("value") {
             if let Some(key) = snapshot.get("key")

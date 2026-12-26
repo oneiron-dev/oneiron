@@ -832,7 +832,7 @@ mod tests {
     }
 
     #[test]
-    fn a_patch_path_writes_its_bare_string_and_a_long_one_is_refused_at_decode() {
+    fn a_patch_path_writes_its_bare_string_and_a_long_one_round_trips_at_decode() {
         let patch = GeneratedUiStatePatch::Replace { path: "/$state/picked".into(), value: number(13.0) };
         let wire = serde_json::to_value(&patch).unwrap();
         assert_eq!(wire, json!({ "op": "replace", "path": "/$state/picked", "value": { "type": "number", "value": 13.0 } }));

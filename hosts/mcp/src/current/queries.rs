@@ -201,7 +201,7 @@ fn nonnegative_integer(value: &Value) -> bool {
     value.is_u64()
         || value
             .as_f64()
-            .is_some_and(|v| v.is_finite() && v >= 0.0 && v.fract() == 0.0 && v <= u64::MAX as f64)
+            .is_some_and(|v| v.is_finite() && v >= 0.0 && v.fract() == 0.0)
 }
 
 /// Whether `text` is an RFC 3986 URI (`scheme ":" hier-part [ "?" query ] [ "#" fragment ]`).
@@ -496,6 +496,20 @@ mod tests {
     }
 
     #[test]
+    fn nonnegative_integer_accepts_large_finite_json_schema_bounds() {
+        let mut tool = json!({
+            "name": "large_bounds",
+            "inputSchema": {"type": "object"},
+            "outputSchema": {"type": "array", "minItems": 1e30}
+        });
+        assert_eq!(tool_fault(&tool), None);
+        for bad in [json!(-1), json!(-1.0), json!(1.5), json!("1"), json!(true)] {
+            tool["outputSchema"]["minItems"] = bad;
+            assert!(tool_fault(&tool).is_some(), "{tool}");
+        }
+    }
+
+    #[test]
     fn rfc3986_uri_authority_port_and_integer_valued_floats() {
         for bad_uri in [
             "https://example.com:bad/vocab",
@@ -606,7 +620,7 @@ mod tests {
         );
         assert_eq!(tool_fault(&float_tool), None);
 
-        for bad_num in ["-1", "-1.0", "1.5", "1e30", r#""1""#, "true"] {
+        for bad_num in ["-1", "-1.0", "1.5", r#""1""#, "true"] {
             let tool: Value = serde_json::from_str(&format!(
                 r#"{{"name":"bad_n","inputSchema":{{"type":"object","properties":{{"a":{{"type":"string","contentMediaType":"application/json","contentSchema":{{"type":"array","minItems":{bad_num}}}}}}}}}}}"#
             ))
