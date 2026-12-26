@@ -17,12 +17,14 @@ Memory writes. Nothing is deleted.
 
 A claim a person stated is never closed by a round: its replacement waits as proposed.
 
-What answers today: `consolidate.settle`, `consolidate.revert`, `consolidate.conflict.settle` and `consolidate.demote` are
-declared and answer `consolidate.not_built`. The round reads its sources and plans each candidate, and then waits for
-Memory's write of several derived items in one act; a revert waits for a move that takes a replacement back and keeps
-the first author. `consolidate.archive` checks every fence and then answers `consolidate.not_built` too: no read
-lets it prove that nothing waits on the claim. Such a call changes nothing, so it may be made again later. The reads,
-the restore and the upkeep answer now.
+`consolidate.demote` takes a claim at its seen version. Claims without a weight, confidence or stale
+field use the withdrawal lever. A conflict without an explicit answer stays open. The archive checks
+pending replacements and open conflicts even outside your view. A revert of a replacement restores
+the original head and its author.
+
+Predicate lists are comma-separated text, empty by default: `consolidate.single_valued_predicates`
+allows automatic replacement, `consolidate.normalized_text_predicates` folds text for comparison,
+and `consolidate.access_restricting_predicates` protects heads against lifting a restriction.
 
 Settings that no verb reads yet (a change of one has no effect until its reader lands): `consolidate.cohort.floor`
 (likeness needs the claims' vectors), `consolidate.stance.oppose` (a verdict), `consolidate.observed.min_observations`

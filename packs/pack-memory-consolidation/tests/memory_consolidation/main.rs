@@ -177,8 +177,7 @@ fn installed_and_used_with_no_step_by_hand() {
     let tea = claim(&mut vault, ana, "Tea", Source::UserStated, &[], "tea-1", home());
     let found: CohortsFound = vault.owner(verbs::COHORTS, &CohortsAsked { subject: RowKey::new(core_pack_api::rows::memory::TABLE_ENTITY, ana.0.to_stored().to_vec()) }, home());
     assert_eq!(found.cohorts.iter().map(|c| c.claims.clone()).collect::<Vec<_>>(), vec![vec![tea]]);
-    // The round reads its sources and plans; its write is declared and answers the word for "not built here yet":
-    // nothing is written in its place. One place for the whole call: a candidate of another place refuses the round.
+    // One place for the whole call: a candidate of another place refuses the round.
     let said = record(&mut vault, "said", "Ana ordered tea.", level::PRIVATE);
     let version = vault.stored_rows().into_iter().find(|(key, _)| key == &said).map(|(_, row)| row.version()).expect("stored");
     vault.reopen();
@@ -217,10 +216,26 @@ fn installed_and_used_with_no_step_by_hand() {
     cites_too_much.evidence = vec![cites_too_much.evidence[0].clone(); pack_memory_consolidation::body::CITATIONS_PER_CANDIDATE_AT_MOST + 1];
     let over = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: vec![cites_too_much] }, home()));
     assert!(over.word == words::OVER_CEILING && over.why.contains("1024"), "{over:?}");
-    let refusal = refused(vault.owner_answer(verbs::SETTLE, &SettleAsked { candidates: vec![candidate(home())] }, home()));
-    assert_eq!(refusal.word, words::NOT_BUILT, "{refusal:?}");
-    assert!(refusal.why.contains("1 items for 1 candidates"), "the round was planned up to its items: {}", refusal.why);
-    assert_eq!(memory_rows(&mut vault), before, "no row of Memory or of the pack was written, rewritten or deleted by the round");
+    assert_eq!(memory_rows(&mut vault), before, "the two refusals wrote nothing");
+    let ask = SettleAsked { candidates: vec![candidate(home())] };
+    let (bytes, receipt) = done(vault.owner_answer(verbs::SETTLE, &ask, home()), &verbs::SETTLE);
+    let settled: Settled = decode(&bytes);
+    assert_eq!(receipt.word, Some(words::CONFLICT_OPEN));
+    let ItemOutcome::ConflictOpen { marker } = &settled.items[0].outcome else {
+        panic!("{settled:?}");
+    };
+    let rows = vault.rows_and_reopen();
+    let side = core_memory::lineage_key(marker);
+    let (_, lineage) = rows.iter().find(|(key, _)| key == &side).unwrap();
+    let sources = lineage.read::<core_memory::Lineage>().unwrap();
+    assert_eq!(sources.written_from.len(), 2);
+    assert!(sources.sources.contains_key(&said));
+    let round = settled.round.unwrap();
+    assert!(rows.iter().any(|(key, row)| key == &round && row.stamp.basis == lineage.stamp.basis));
+    let after = memory_rows(&mut vault);
+    let retry: Settled = vault.owner(verbs::SETTLE, &ask, home());
+    assert!(retry.round.is_none());
+    assert_eq!(memory_rows(&mut vault), after, "a retry wrote no duplicate members or marker");
 }
 
 fn changes_of(vault: &mut Vault, key: &Name) -> usize {
@@ -306,10 +321,8 @@ fn archived_then_restored(vault: &mut Vault, agent: &LetIn, claim: &RowKey) -> u
 }
 
 /// Sentence 8 (lines 1 to 3 of the reading): a restore at T with the quiet time Q makes the claim quiet again at
-/// exactly T+Q, for the page and for the archive alike (one deadline). There every fence of the pack passes, and
-/// the archive is still refused, by the word for "not built", and archives nothing: the body sees the replacements
-/// its caller is shown, not every one that waits, so it cannot prove that nothing waits; Memory's archive that
-/// refuses while a replacement waits (need MC-3) turns this refusal into the archive.
+/// exactly T+Q, for the page and for the archive alike (one deadline). The checked
+/// archive then writes the mark and the claim leaves the page.
 #[test]
 fn a_restored_claim_is_quiet_again_at_restore_plus_quiet_not_twice_that_and_an_archive_past_every_fence_is_refused_until_mc3() {
     let mut vault = vault();
@@ -331,10 +344,11 @@ fn a_restored_claim_is_quiet_again_at_restore_plus_quiet_not_twice_that_and_an_a
     vault.tick_after(60_000);
     assert!(vault.now() >= until && vault.now() < until + quiet_ms());
     assert_eq!(page(&mut vault, true).into_iter().map(|row| row.claim).collect::<Vec<_>>(), vec![generated.clone()], "at T+Q the page offers it");
-    assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_BUILT, "at T+Q every fence of the pack passes: the archive waits for MC-3");
+    agent_does(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() });
+    let mark = core_memory::archive_key_of(&generated);
+    assert!(vault.rows_and_reopen().iter().any(|(key, _)| *key == mark));
     vault.tick_after(DAY);
-    assert_eq!(agent_is_refused(&mut vault, &agent, verbs::ARCHIVE, &ClaimNamed { claim: generated.clone() }), words::NOT_BUILT, "after T+Q the same");
-    assert!(page(&mut vault, false).iter().any(|row| row.claim == generated), "nothing was archived");
+    assert!(!page(&mut vault, false).iter().any(|row| row.claim == generated));
 }
 
 /// An agent of the vault under the policy a vault ships with: let in as a member at `home()`, given the pack's

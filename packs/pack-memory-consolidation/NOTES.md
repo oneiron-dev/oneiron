@@ -1,5 +1,14 @@
 # pack-memory-consolidation: notes of the first build and its first mend run (pack `consolidate`)
 
+## F36 update
+
+The entries below record the earlier build. Settlement now calls `memory.derive_batch` under
+`memory.write`; the round and its source lineage are part of that same commit. `memory.revert_claim`
+undoes a replacement's close without restating the first author's words. `memory.archive_claim_checked`
+checks the whole claim table and pending replacement calls, not just the local view. Predicate lists
+(single-valued, normalized text, access restricting) default to empty. A conflict needs an explicit
+answer; no model verdict is invented. See `tests/memory_consolidation/settle.rs`.
+
 ## The three numbers (on the builders' machine, shared with other builders)
 - Lines of Rust: 3,216 of code (`src/` without its test modules) and 2,355 of tests (1,266 in the test modules of
   `src/`, 1,089 in the one test binary `tests/memory_consolidation/`: `main.rs`, `settle.rs`, `markers.rs`). The first mend run of Sun 6 Dec added 4 lines of

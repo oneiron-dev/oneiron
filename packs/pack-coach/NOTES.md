@@ -75,7 +75,8 @@ by `memory.read_by_kind` and `memory.read_document`, a seal's record by `memory.
 `memory.put_entity` and `memory.edit_document`, which write the wake's `coach.note`; `// NEED[CORE-WRITES-PACK-ROWS]`.
 TODAY IT OPENS THIRTY VERBS to an agent, at every place the Grant reaches, not this pack's note alone: Memory's
 `memory.put_record`, `memory.put_entity` of any kind, `memory.edit_document`, `memory.state_claim`,
-`memory.supersede_claim`, `memory.withdraw_claim`, `memory.put_edge`, `memory.set_edge_weight`; Scope's twelve roster
+`memory.supersede_claim`, `memory.withdraw_claim`, `memory.derive_batch`, `memory.revert_claim`,
+`memory.archive_claim_checked`, `memory.put_edge`, `memory.set_edge_weight`; Scope's twelve roster
 moves on rooms and threads, `scope.archive_room` and `scope.restore_room` with them; Project's `project.propose`,
 `project.dismiss`, `project.revise`, `project.rename`, `project.set_symbol`, `project.set_face`,
 `project.archive`, `project.restore`; Schedule's

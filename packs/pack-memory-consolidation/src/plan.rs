@@ -187,7 +187,31 @@ pub fn plan_round(candidates: &[PlanCandidate], heads: &[PlanHead], rules: &Plan
     for head in head_of.values() {
         heads_by_identity.entry(identity_of(head.subject, &head.predicate, head.place)).or_default().push(head);
     }
-    let live: Vec<(ConflictIdentity, Vec<u8>)> = groups.iter().flat_map(|((identity, value), group)| group.iter().map(move |_| (identity.clone(), value.clone()))).collect();
+    // A retry may meet several heads (the very members of its marker), or a
+    // proposal beside the original. Do not mint those members a second time.
+    let mut credited = BTreeMap::new();
+    for h in heads {
+        let identity = identity_of(h.subject, &h.predicate, h.place);
+        if !h.vetted || heads_by_identity.get(&identity).is_some_and(|v| v.len() > 1) {
+            let value = value_key(&h.predicate, &h.value);
+            for source in &h.counted {
+                credited.insert((identity.clone(), value.clone(), source), h.claim);
+            }
+        }
+    }
+    groups.retain(|(identity, value), group| {
+        group.retain(|i| {
+            let key = (identity.clone(), value.clone(), &candidates[*i].source);
+            let Some(&head) = credited.get(&key) else { return true };
+            outcomes[*i] = Some(Planned::CountedBefore { head });
+            false
+        });
+        !group.is_empty()
+    });
+    let live: Vec<(ConflictIdentity, Vec<u8>)> = groups.iter()
+        .flat_map(|((identity, value), group)| {
+            group.iter().map(move |_| (identity.clone(), value.clone()))
+        }).collect();
     let priors: Vec<PriorHead> = head_of.values().map(|h| PriorHead { claim: h.claim, identity: identity_of(h.subject, &h.predicate, h.place), value: value_key(&h.predicate, &h.value), consolidatable: true }).collect();
     let contested: BTreeMap<ConflictIdentity, crate::lanes::ConflictSet> = detect_conflicts(&live, &priors)?.into_iter().map(|set| (set.identity.clone(), set)).collect();
 

@@ -4,7 +4,7 @@
 use crate::declaration::declaration;
 use crate::forms::*;
 use crate::paging::page_in_windows;
-use crate::plan::{PlanCandidate, PlanHead, PlanRules, Planned, SourceRead, plan_round, quote_at_span};
+use crate::plan::{PlanCandidate, PlanHead, PlanRules, SourceRead, plan_round, quote_at_span};
 use crate::strength::{ArchiveCandidate, ArchivePolicy, StrengthScales, StrengthWeights, archive_fence, offered_to_archive, signals_from_evidence, strength_score};
 use crate::trust::{TurnRole, source_meet, turn_trust_class};
 use crate::{PACK, cohort, evidence, keys, kinds, lanes, verbs, words};
@@ -18,6 +18,9 @@ use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Decla
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::collections::{BTreeMap, BTreeSet};
+
+#[path = "settlement.rs"]
+mod settlement;
 
 /// The purpose of a cohort by exact key, of the cursor's key and of a marker's origin.
 const EXACT_COHORT: Purpose = Purpose::new("consolidate.cohort.exact");
@@ -177,7 +180,11 @@ impl ConsolidateBody {
         if seen.len() > CLAIMS_OF_ONE_READ_AT_MOST {
             return Err(Refusal::new(words::OVER_CEILING, format!("at most {CLAIMS_OF_ONE_READ_AT_MOST} claims about one subject in one call")));
         }
-        Ok(seen.into_iter().filter_map(|s| s.row.read::<ClaimBody>().map(|claim| (s.key, s.row, claim))).collect())
+        seen.into_iter().map(|s| {
+            let body = s.row.read::<ClaimBody>()
+                .ok_or_else(|| Refusal::new(words::NOT_SHOWN, "unreadable claim"))?;
+            Ok((s.key, s.row, body))
+        }).collect()
     }
 
     /// True when the act's view gives every source the row at `key` names, as it stands NOW (an archived source, or
@@ -214,8 +221,7 @@ impl ConsolidateBody {
     }
 
     /// `consolidate.settle`: reads every pinned source through the caller's view, finds each quote at its span, reads
-    /// the heads the candidates touch and plans the round on values. The hand-over of the planned items is Memory's
-    /// write of several derived items, which the core does not offer yet.
+    /// the heads the candidates touch and sends the plan to Memory in one nested call.
     fn settle(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: SettleAsked) -> Result<Answer, Refusal> {
         if asked.candidates.len() > lanes::CANDIDATES_AT_MOST {
             return Err(Refusal::new(words::OVER_CEILING, format!("at most {} candidates in one round", lanes::CANDIDATES_AT_MOST)));
@@ -248,6 +254,8 @@ impl ConsolidateBody {
             planned.push(PlanCandidate { subject, predicate: candidate.predicate.clone(), value: candidate.value.clone(), place: candidate.place, source: candidate.source.key.clone(), evidence, read, age_ms });
         }
         let mut heads = Vec::new();
+        let mut pins = BTreeMap::new();
+        let restricted = self.predicates(cx, &keys::ACCESS_RESTRICTING_PREDICATES)?;
         for subject in subjects {
             for (key, row, claim) in self.claims_about(cx, view, core, subject)? {
                 // A head takes part as vetted (believed, approved) or as unvetted: a generated claim still proposed,
@@ -255,32 +263,35 @@ impl ConsolidateBody {
                 let vetted = is_head(&row, &claim);
                 let unvetted = !row.kind.is_under(&PACK) && claim.belief == BeliefState::Believed && claim.approval == ApprovalState::Proposed && matches!(claim.source, Source::Generated | Source::Inferred);
                 let Some((_, id)) = claim_of_key(&key).filter(|_| vetted || unvetted) else { continue };
-                let counted = if vetted { core.memory().sources_of(view, &key).map(|s| s.shown.into_iter().collect()).unwrap_or_default() } else { BTreeSet::new() };
-                // CHOICE[CONS-RESTRICTS]: no kind or Setting says yet which claims restrict someone's access (need
-                // G99: a claim's stake declared with its kind); until then a claim of critical standing is not known
-                // here, so no head is marked, and the plan's rule is held by its own tests.
-                heads.push(PlanHead { claim: id, subject, predicate: claim.predicate.as_str().to_string(), value: claim.value, place: row.place, source: claim.source, stated_by_person: claim.writer.class == WriterClass::Human && claim.source == Source::UserStated, counted, restricts_access: false, vetted });
+                let counted = core.memory().sources_of(view, &key)
+                    .map(|s| s.shown.into_iter().collect()).unwrap_or_default();
+                pins.insert(id, (key, row.version()));
+                heads.push(PlanHead {
+                    claim: id,
+                    subject,
+                    restricts_access: restricted.contains(claim.predicate.as_str()),
+                    predicate: claim.predicate.as_str().to_string(),
+                    value: claim.value,
+                    place: row.place,
+                    source: claim.source,
+                    stated_by_person: claim.writer.class == WriterClass::Human
+                        && claim.source == Source::UserStated,
+                    counted,
+                    vetted,
+                });
             }
         }
         let rules = PlanRules {
             min_sources: self.int(cx, &keys::MIN_SOURCES)?.min(u64::from(u32::MAX)) as u32,
             soak_ms: self.int(cx, &keys::SOAK_MS)?,
-            // The predicate rules are not a Setting yet: with none named, no head is replaced with no verdict.
-            single_valued: BTreeSet::new(),
-            // Nor which predicate folds its text (MC-2): with none named, every value compares by its exact bytes,
-            // the old rule for a predicate with no rule.
-            normalized_text: BTreeSet::new(),
+            single_valued: self.predicates(cx, &keys::SINGLE_VALUED_PREDICATES)?,
+            normalized_text: self.predicates(cx, &keys::NORMALIZED_TEXT_PREDICATES)?,
             may_lift_restriction: self.value(cx, &keys::MAY_LIFT_RESTRICTION).as_bool().ok_or_else(|| unreadable(keys::MAY_LIFT_RESTRICTION.as_str()))?,
             fanout_clean: self.int(cx, &keys::FANOUT_CLEAN)?.min(u64::from(u32::MAX)) as u32,
             fanout_tainted: self.int(cx, &keys::FANOUT_TAINTED)?.min(u64::from(u32::MAX)) as u32,
         };
         let plan = plan_round(&planned, &heads, &rules).map_err(|e| Refusal::new(words::OVER_CEILING, format!("the round was not planned: {e:?}")))?;
-        // NEED[G49]: the hand-over. `plan.items` is the list of derived items (claim, evidence, replace, propose,
-        // marker) that Memory's write of several derived items takes in ONE act, each landed or refused alone, with
-        // one record and the round's row bound to its sources. The core names no such call today, and nothing else
-        // stands in its place here: no item is written.
-        let refused: Vec<(usize, &RefusedWhy)> = plan.outcomes.iter().enumerate().filter_map(|(i, outcome)| if let Planned::Refused(why) = outcome { Some((i, why)) } else { None }).collect();
-        Err(Refusal::new(words::NOT_BUILT, format!("the round is planned ({} items for {} candidates; refused by name: {refused:?}) and not written: Memory's write of several derived items is not offered yet; nothing was changed", plan.items.len(), plan.outcomes.len())))
+        self.execute(cx, view, core, asked, plan, pins)
     }
 
     /// What reading a candidate's pinned source and text row through the caller's view gives, and the source's age.
@@ -288,6 +299,9 @@ impl ConsolidateBody {
         let shown = |key: &RowKey| core.memory().read_row(view, key).filter(|row| row.place.is_inside(&cx.place));
         let Some(source) = shown(&candidate.source.key) else { return (SourceRead::NotShown, 0) };
         let age_ms = cx.at.0.saturating_sub(source.stamp.when.0);
+        if source.place != candidate.place {
+            return (SourceRead::NotOnePlace, age_ms);
+        }
         if source.version() != candidate.source.version {
             return (SourceRead::Moved, age_ms);
         }
@@ -350,9 +364,15 @@ impl ConsolidateBody {
     /// every source (a row over sources its writer cannot name would be read by people who may not read them).
     /// Memory's refusal of the row is the caller's to tell: it is never swallowed.
     fn strength_put(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row, claim: &ClaimBody, quiet_until: Option<u64>) -> Result<Option<Batch>, Refusal> {
-        let sources = core.memory().sources_of(view, key).unwrap_or_default();
+        let mut sources = core.memory().sources_of(view, key).unwrap_or_default();
         if sources.not_shown > 0 {
             return Ok(None);
+        }
+        // A replaced head is history, not corroboration. Its pre-close mark
+        // travels through the claim itself. Naming its post-close row too
+        // would give Memory two readings of one key and an unproved lineage.
+        if let Some(old) = claim.supersedes {
+            sources.shown.retain(|k| claim_of_key(k) != Some((claim.subject, old)));
         }
         let seen: Vec<Row> = sources.shown.iter().filter_map(|source| core.memory().read_row(view, source)).collect();
         let kept: Option<StrengthRow> = view.get(&strength_key(key)).and_then(|row| row.read_in_form().ok());
@@ -612,8 +632,7 @@ impl ConsolidateBody {
     }
 
     /// `consolidate.conflict.page`: the open markers about one subject that the caller may read, each with its
-    /// members. A marker one of whose members the caller is not shown is not answered. No answer is appended yet
-    /// (the settlement waits for the core), so every marker's answer is none.
+    /// members. A marker with a settled answer is closed and leaves this page.
     fn conflict_page(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: ConflictPageAsked) -> Result<Answer, Refusal> {
         let subject = EntityId(Id::from_stored(&asked.subject.key).filter(|_| asked.subject.table == TABLE_ENTITY).ok_or_else(|| Refusal::new(words::NOT_SHOWN, "the subject is an entity's key"))?);
         let limit = if asked.limit == 0 { PAGE } else { (asked.limit as usize).min(PAGE_AT_MOST) };
@@ -688,21 +707,41 @@ impl ConsolidateBody {
 
     /// `consolidate.archive`: Memory's archive, only for the caller's own generated claim that is live, approved,
     /// with nothing pending, and quiet (old `dreamer_consolidation/strength.rs`, lines 367 to 371). Nothing is deleted.
-    /// The body reads through its caller's view: a replacement or a marker that waits where the caller is not shown
-    /// it is not there for the body, and the old fence asked the store. So it archives only where it can prove that
-    /// nothing waits, and through no view of any caller can it: past every fence it answers the word for "not
-    /// built" and archives nothing, until Memory's archive refuses by itself, judged on every row and in the same
-    /// move, while a replacement of the claim is proposed or held or a conflict names it (need MC-3). No nested
-    /// archive is started, so none can be held and applied after a replacement arrives.
+    /// A run cut can narrow even a core verb's scan. Such a run cannot establish absence.
     fn archive(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, asked: ClaimNamed) -> Result<Answer, Refusal> {
+        if core.agent_run().is_some() {
+            return Err(Refusal::new(words::NOT_ARCHIVABLE, "archive needs an uncut store"));
+        }
+        let verb = Name::new("memory.archive_claim_checked");
+        let frame = memorys_frame(cx, &asked.claim);
+        let done = || read_only(&ArchiveDone {
+            claim: asked.claim.clone(), state: ArchiveState::Archived,
+        });
+        // On resumption the claim may be invisible precisely because this act archived it.
+        if let Some(outcome) = core.inner_outcome(&verb, &frame) {
+            return match outcome {
+                InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(done()),
+                InnerCall::Refused(r) => Err(r),
+                InnerCall::Held(id) => Ok(Answer::waiting_on(id)),
+            };
+        }
         let (row, claim) = self.claim_shown(cx, view, core, &asked.claim)?;
         let (subject, id) = claim_of_key(&asked.claim).expect("a claim's key was read");
         let others = self.claims_about(cx, view, core, subject)?;
         // Pending, as far as the caller is shown: a replacement of it that waits as proposed, or an open marker
         // written from it.
-        let proposed = others.iter().any(|(_, _, other)| other.supersedes == Some(id) && other.approval == ApprovalState::Proposed);
-        let in_marker = others.iter().any(|(key, other, _)| other.kind == kinds::CONFLICT_OPEN && core.memory().sources_of(view, key).is_some_and(|s| s.shown.contains(&asked.claim) || s.not_shown > 0));
-        let strength: Option<StrengthRow> = view.get(&strength_key(&asked.claim)).and_then(|row| row.read_in_form().ok());
+        let proposed = others.iter().any(|(_, _, other)| {
+            other.supersedes == Some(id) && other.approval == ApprovalState::Proposed
+        });
+        let in_marker = others.iter().any(|(key, other, c)| {
+            other.kind == kinds::CONFLICT_OPEN && c.belief == BeliefState::Believed
+                && core.memory().sources_of(view, key).is_none_or(|s| {
+                    s.shown.contains(&asked.claim) || s.not_shown > 0
+                })
+        });
+        let strength: Option<StrengthRow> = view.get(&strength_key(&asked.claim))
+            .map(|row| row.read_in_form()).transpose()
+            .map_err(|_| Refusal::new(words::NOT_ARCHIVABLE, "unreadable strength"))?;
         let policy = self.archive_policy(cx)?;
         let last_activity = strength.as_ref().map_or(row.stamp.when.0, |s| s.last_activity.max(row.stamp.when.0));
         let quiet = cx.at.0 >= quiet_from(last_activity, strength.as_ref().and_then(|s| s.quiet_until), policy.quiet_ms);
@@ -721,9 +760,7 @@ impl ConsolidateBody {
         if let Some(fence) = archive_fence(&candidate, cx.at.0, &policy).or((!quiet || restored_since).then_some(crate::strength::ArchiveFence::NotQuiet)) {
             return Err(Refusal::new(words::NOT_ARCHIVABLE, format!("the archive is only for the caller's own generated claim that is live, approved, with nothing pending and quiet for {}: {fence:?}", keys::ARCHIVE_QUIET_MS)));
         }
-        // NEED[MC-3]: Memory's archive of a claim, refused by Memory itself while a replacement of that claim is
-        // proposed or held or a conflict names it, judged on every row and not on the caller's view, in the same move.
-        Err(Refusal::new(words::NOT_BUILT, "every fence of this pack passes and nothing was archived: the body sees only what its caller is shown, so it cannot prove that no replacement or conflict waits; the archive waits for Memory's archive that refuses while one waits (need MC-3)"))
+        Ok(self.memorys_verb(cx, core, &verb, &asked.claim)?.unwrap_or_else(done))
     }
 
     /// `consolidate.restore`: Memory's restore, and a mark of the moment, which the next run of the upkeep folds
@@ -801,12 +838,11 @@ impl CompiledBody for ConsolidateBody {
             n if *n == verbs::UPKEEP || *n == verbs::UPKEEP_HEARD => self.upkeep(cx, view, core),
             n if *n == verbs::CONFLICT_PAGE => self.conflict_page(cx, view, core, self.args(n, cx, input)?),
             n if *n == verbs::HEALTH => self.health(cx, view, core),
-            // NEED[G130]: a revert takes a replacement back and keeps the first author; no move of Memory does.
-            n if *n == verbs::REVERT => Err(Refusal::new(words::NOT_BUILT, "a revert waits for Memory's move that takes a replacement back and keeps the first author; nothing was changed")),
-            // A marker's answer and the demotion wait for Memory's write of several derived items (NEED[G49]: an
-            // answer that keeps one member closes the other; a demotion weakens or withdraws a claim of another
-            // kind) and, for a verdict, for the typed decision (need G9).
-            n if self.declaration.verbs.iter().any(|v| &v.name == n) => Err(Refusal::new(words::NOT_BUILT, format!("{n} is declared and its body waits for Memory's write of several derived items; nothing was changed"))),
+            n if *n == verbs::REVERT => self.revert(cx, view, core, self.args(n, cx, input)?),
+            n if *n == verbs::CONFLICT_SETTLE => {
+                self.resolve(cx, view, core, self.args(n, cx, input)?)
+            }
+            n if *n == verbs::DEMOTE => self.demote(cx, view, core, self.args(n, cx, input)?),
             _ => Err(Refusal::new(words::NO_SUCH_ENTRY, format!("{name} is not a verb or a job of this pack"))),
         }
     }

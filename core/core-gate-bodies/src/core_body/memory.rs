@@ -36,6 +36,13 @@ pub const EDIT_DOCUMENT: Name = Name::new("memory.edit_document");
 pub const STATE_CLAIM: Name = Name::new("memory.state_claim");
 pub const SUPERSEDE_CLAIM: Name = Name::new("memory.supersede_claim");
 pub const WITHDRAW_CLAIM: Name = Name::new("memory.withdraw_claim");
+pub const DERIVE_BATCH: Name = Name::new("memory.derive_batch");
+pub const REVERT_CLAIM: Name = Name::new("memory.revert_claim");
+pub const ARCHIVE_CLAIM_CHECKED: Name = Name::new("memory.archive_claim_checked");
+
+#[path = "memory_settlement.rs"]
+mod settlement;
+
 pub const PUT_EDGE: Name = Name::new("memory.put_edge");
 pub const SET_EDGE_WEIGHT: Name = Name::new("memory.set_edge_weight");
 pub const READ_ROW: Name = Name::new("memory.read_row");
@@ -129,6 +136,9 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
             decl: withdraw_claim_decl(),
             run: withdraw_claim,
         },
+        settlement::derive_verb(),
+        settlement::revert_verb(),
+        settlement::archive_verb(),
         CoreVerb {
             decl: put_edge_decl(),
             run: put_edge,
@@ -3241,6 +3251,7 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<StateClaimInput>(F_NEW_CLAIM);
     w.form::<SupersedeClaimInput>(F_NEWER_CLAIM);
     w.form::<ClaimRef>(F_CLAIM_REF);
+    settlement::forms(w);
     w.form::<PutEdgeInput>(F_NEW_EDGE);
     w.form::<SetEdgeWeightInput>(F_EDGE_WEIGHT);
     w.form::<RowKey>(F_ROW_KEY);

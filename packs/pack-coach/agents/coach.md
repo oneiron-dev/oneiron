@@ -18,7 +18,8 @@ watch: you fix the agent, never the task.
   `attribution.reliability`, `attribution.outcomes`, `feedback.arrived.list`, `model.offers`.
 - `memory.write` OPENS MORE THAN YOUR NOTE TODAY, at every place your Grant reaches: Memory's `memory.put_record`,
   `memory.put_entity` of any kind, `memory.edit_document`, `memory.state_claim`, `memory.supersede_claim`,
-  `memory.withdraw_claim`, `memory.put_edge` and `memory.set_edge_weight` (every Record, Claim, Entity and Edge);
+  `memory.withdraw_claim`, `memory.derive_batch`, `memory.revert_claim`, `memory.archive_claim_checked`,
+  `memory.put_edge` and `memory.set_edge_weight` (every Record, Claim, Entity and Edge);
   Scope's `scope.make_room`, `scope.link_room_project`, `scope.add_to_room`, `scope.set_room_role`,
   `scope.remove_from_room`, `scope.leave_room`, `scope.archive_room`, `scope.restore_room`, `scope.start_thread`,
   `scope.add_to_thread`, `scope.remove_from_thread`, `scope.leave_thread`; Project's `project.propose`,

@@ -86,10 +86,7 @@ pub fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::CONFLICT_SETTLE, form::CONFLICT_SETTLE_ASKED, form::CONFLICT_SETTLED, undone_by(verbs::REVERT)),
         write(verbs::DEMOTE, form::DEMOTE_ASKED, form::DEMOTED, undone_by(verbs::REVERT)),
         write(verbs::ARCHIVE, form::CLAIM_NAMED, form::ARCHIVE_DONE, undone_by(verbs::RESTORE)),
-        // A restore names NO undo until MC-3 (line 3 of the third reading): Memory's archive checks no pending
-        // replacement, so naming it would let a restore be taken back while a replacement waits and hide the head;
-        // this pack's own archive refuses every caller until MC-3. Unstated holds on silence.
-        write(verbs::RESTORE, form::CLAIM_NAMED, form::ARCHIVE_DONE, Undo::Unstated),
+        write(verbs::RESTORE, form::CLAIM_NAMED, form::ARCHIVE_DONE, undone_by(verbs::ARCHIVE)),
         VerbDecl::read(verbs::STRENGTH_PAGE, form::STRENGTH_PAGE_ASKED, form::STRENGTH_PAGE),
         VerbDecl::read(verbs::HEALTH, form::NOTHING, form::HEALTH),
         // The job's verb: its rows are counted again from the claims by the next run, so no verb takes it back.
@@ -108,10 +105,17 @@ pub fn declared_keys() -> Vec<KeyDecl> {
     let smaller = |name: Name, default: i64, strictest: i64| KeyDecl::new(name, Value::Int(default), Value::Int(strictest), CompareRule::SmallerIsStricter).at(&vault);
     let larger = |name: Name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&vault);
     let plain = |name: Name, default: i64| KeyDecl::new(name, Value::Int(default), Value::Int(default), CompareRule::NotComparable).at(&vault);
+    let predicates = |name| {
+        let empty = Value::Text(String::new());
+        KeyDecl::new(name, empty.clone(), empty, CompareRule::NotComparable).at(&vault)
+    };
     let weights = Value::Map(defaults::STRENGTH_W.iter().map(|(k, v)| ((*k).to_string(), Value::Int(*v))).collect());
     let hourly = Trigger::Every { period_ms: defaults::UPKEEP_EVERY_MS, first: None }.to_value();
     vec![
         plain(keys::COHORT_FLOOR, defaults::COHORT_FLOOR),
+        predicates(keys::SINGLE_VALUED_PREDICATES),
+        predicates(keys::NORMALIZED_TEXT_PREDICATES),
+        predicates(keys::ACCESS_RESTRICTING_PREDICATES),
         larger(keys::MIN_SOURCES, defaults::MIN_SOURCES),
         larger(keys::SOAK_MS, defaults::SOAK_MS),
         KeyDecl::new(keys::STRENGTH_W, weights.clone(), weights, CompareRule::NotComparable).at(&vault),
@@ -140,8 +144,8 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.jobs = vec![JobDecl::new(JOB_UPKEEP, When::Setting(keys::UPKEEP_EVERY)).on_the_home_machine().may_be_taken_again(), JobDecl::hearing(verbs::UPKEEP_HEARD).under_power(verbs::UPKEEP_HEARD)];
-    // Claims, Memory's kind. A claim's evidence edges are its sources, written in the batch that writes the claim (no
-    // move of Memory adds a source to a standing claim), so hearing the claim hears its edges; `memory.edge` is an
+    // Claims, Memory's kind. A claim's evidence edges are its sources, written in the batch that writes the claim (an
+    // evidence move changes the stamp too), so hearing the claim hears its edges; `memory.edge` is an
     // entity's relationship, which the upkeep does not count.
     d.hears = vec![TABLE_CLAIM];
     let reads = [verbs::COHORTS, verbs::CONFLICT_PAGE, verbs::STRENGTH_PAGE, verbs::HEALTH];
@@ -156,10 +160,9 @@ pub fn declaration() -> Declaration {
             RolePreset { role: roles::MEMBER, powers: reads.iter().cloned().chain([verbs::REVERT]).collect() },
         ],
     };
-    // The job runs under the pack's own Grant: its own power and the read that gives its scope sight. A call the
-    // body makes runs with the pack among its holders, so the Grant also names Memory's archive, the power of the
-    // two verbs of Memory that `consolidate.archive` and `consolidate.restore` call.
-    d.grant_asked = GrantAsked { powers: [JOB_UPKEEP, verbs::UPKEEP_HEARD, powers::READ, powers::ARCHIVE].into_iter().collect() };
+    // Both the pack and the caller must hold the powers of the nested Memory verbs.
+    let powers = [JOB_UPKEEP, verbs::UPKEEP_HEARD, powers::READ, powers::WORK, powers::ARCHIVE];
+    d.grant_asked = GrantAsked { powers: powers.into_iter().collect() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d
 }

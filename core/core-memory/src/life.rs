@@ -11,6 +11,7 @@ pub use core_rows::memory::{ApprovalState, BeliefState};
 pub enum BeliefMove {
     Replace,
     Withdraw,
+    Revert,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +98,7 @@ pub static BELIEF_LIFE: Life<BeliefState, BeliefMove> = Life {
     of: "Memory, step 3 1.5 (whether a claim is believed)",
     rows: &[
         LifeRow { from: BS::Believed, by: BM::Replace, to: BS::Replaced, keeps: &["ME-1", "ME-2"] },
+        LifeRow { from: BS::Replaced, by: BM::Revert, to: BS::Believed, keeps: &["ME-1", "ME-2"] },
         LifeRow { from: BS::Believed, by: BM::Withdraw, to: BS::Withdrawn, keeps: &["ME-1"] },
     ],
 };

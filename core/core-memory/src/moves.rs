@@ -931,6 +931,7 @@ fn claim_batch(
     cx: &WriteContext,
     new: NewClaim,
     supersedes: Option<ClaimId>,
+    propose_only: bool,
     subject_must_exist: bool,
     admits: AdmitsImport<'_>,
     hold_outside: bool,
@@ -966,6 +967,9 @@ fn claim_batch(
             cx.writer.class,
         )
     {
+        how = ApprovalMove::HoldForApproval;
+    }
+    if propose_only {
         how = ApprovalMove::HoldForApproval;
     }
     let approval = APPROVAL_LIFE.only(ApprovalState::Written, how)?;
@@ -1033,6 +1037,7 @@ pub(crate) fn claim_batch_for_new_subject(
         cx,
         new,
         None,
+        false,
         false,
         admits,
         hold_outside,
@@ -1104,6 +1109,7 @@ pub(crate) fn state_claim_admitted(
         cx,
         new,
         None,
+        false,
         about_entity,
         admits,
         hold_outside,
@@ -1127,7 +1133,7 @@ fn close_claim(
 ) -> Batch {
     body.belief = to;
     body.replaced_by = by;
-    body.believed.until = Some(at);
+    body.believed.until = (to != BeliefState::Believed).then_some(at);
     let lineage = lineage_carried(view, &key);
     reindex_in_place(
         view,
@@ -1190,6 +1196,7 @@ pub fn supersede_claim_holding_outside(
         cx,
         new,
         Some(old),
+        false,
         true,
         &admits_none,
         hold_outside,
@@ -1208,6 +1215,158 @@ pub fn supersede_claim_holding_outside(
         ));
     }
     Ok((id, batch.and(ix.finish())))
+}
+
+/// A suggestion, not a replacement. In particular even a human caller cannot approve
+/// it through this move. Acceptance still has to pass `may_replace`.
+pub fn propose_claim(
+    view: &dyn View,
+    kind: &KindDecl,
+    cx: &WriteContext,
+    old: ClaimId,
+    new: NewClaim,
+) -> Result<(ClaimId, Batch), Refusal> {
+    let key = claim_key(new.subject, old);
+    let (row, head) = claim_row(view, &key).ok_or_else(no_such_row)?;
+    if presence(view, &key) != Some(PS::Shown)
+        || head.belief != BeliefState::Believed
+        || head.approval != ApprovalState::Approved
+        || head.predicate != new.predicate
+        || row.kind != kind.name
+        || row.place != new.place
+    {
+        return Err(not_shown());
+    }
+    let mut ix = Upkeep::new(view);
+    let (id, _, batch) = claim_batch(
+        view,
+        &mut ix,
+        kind,
+        cx,
+        new,
+        Some(old),
+        true,
+        true,
+        &admits_none,
+        true,
+        &BTreeSet::new(),
+    )?;
+    Ok((
+        id,
+        batch
+            .expect(key, Expected::Version(row.version()))
+            .and(ix.finish()),
+    ))
+}
+
+/// Add evidence, never changing the statement or claiming its authorship. Reindex
+/// with the new floor and stamp; do not lose a source (or a seal) on a later write.
+pub fn support_claim(
+    view: &dyn View,
+    cx: &WriteContext,
+    key: &RowKey,
+    from: &[RowKey],
+) -> Result<Batch, Refusal> {
+    states_beliefs(cx.writer.class)?;
+    let (row, head) = claim_row(view, key).ok_or_else(no_such_row)?;
+    if presence(view, key) != Some(PS::Shown)
+        || head.belief != BeliefState::Believed
+        || head.approval != ApprovalState::Approved
+        || from.is_empty()
+    {
+        return Err(not_shown());
+    }
+    let mut lineage = lineage_for(view, from)?;
+    if lineage.sources.contains_key(key) {
+        return Err(not_shown());
+    }
+    lineage.join(lineage_carried(view, key));
+    if lineage.sealed.is_some()
+        || lineage
+            .sources
+            .values()
+            .any(|s| *s == crate::SourceMark::Unknown)
+    {
+        return Err(not_shown());
+    }
+    let side = lineage_key(key);
+    let expected = view
+        .get(&side)
+        .map_or(Expected::Absent, |r| Expected::Version(r.version()));
+    let mut ix = Upkeep::new(view);
+    reindex_in_place(
+        view,
+        &mut ix,
+        &written_doc(
+            key,
+            row.place,
+            cx.at,
+            head.level,
+            Some(claim_text(head.predicate.as_str(), &head.value)),
+            &lineage,
+        ),
+    );
+    let batch = Batch::new()
+        .expect(key.clone(), Expected::Version(row.version()))
+        .expect(side, expected)
+        .put(crate::stored::draft(
+            key.clone(),
+            row.kind,
+            row.place,
+            &head,
+        ));
+    Ok(with_lineage(batch, key, row.place, &lineage).and(ix.finish()))
+}
+
+/// Undo precisely the close of the reciprocal pair. Both rows keep their words,
+/// author and lineage; the new stamps record who took the replacement back.
+pub fn revert_claim(
+    view: &dyn View,
+    cx: &WriteContext,
+    subject: EntityId,
+    prior: ClaimId,
+    replacement: ClaimId,
+    owner: bool,
+) -> Result<Batch, Refusal> {
+    let old = claim_key(subject, prior);
+    let new = claim_key(subject, replacement);
+    let (a, first) = claim_row(view, &old).ok_or_else(no_such_row)?;
+    let (b, last) = claim_row(view, &new).ok_or_else(no_such_row)?;
+    if (!owner && cx.writer.id != last.writer.id)
+        || a.place != b.place
+        || a.kind != b.kind
+        || first.predicate != last.predicate
+        || first.replaced_by != Some(replacement)
+        || last.supersedes != Some(prior)
+        || first.approval != ApprovalState::Approved
+        || last.approval != ApprovalState::Approved
+        || presence(view, &old) != Some(PS::Shown)
+        || presence(view, &new) != Some(PS::Shown)
+    {
+        return Err(not_shown());
+    }
+    may_replace(last.writer.class, last.source, cx.writer.class)?;
+    let back = BELIEF_LIFE.go(first.belief, BeliefMove::Revert, BeliefState::Believed)?;
+    let gone = BELIEF_LIFE.go(last.belief, BeliefMove::Withdraw, BeliefState::Withdrawn)?;
+    let mut ix = Upkeep::new(view);
+    let restore = close_claim(view, &mut ix, old, a, first, back, None, cx.at);
+    let withdraw = close_claim(view, &mut ix, new, b, last, gone, None, cx.at);
+    Ok(restore.and(withdraw).and(ix.finish()))
+}
+
+/// Read earlier items of a multi-claim write with the stamp of the same act.
+/// Their lineage is visible too, so a marker inherits all of its members' sources.
+pub fn claims_in_batch<'a>(
+    view: &'a dyn View,
+    batch: &'a Batch,
+    stamp: &'a core_rows::store::Stamp,
+) -> impl View + 'a {
+    crate::word_band::BatchView {
+        view,
+        batch,
+        stamp,
+        use_draft_wb_stamp: false,
+    }
 }
 
 /// Withdraws a believed claim: it is closed; nothing is deleted.

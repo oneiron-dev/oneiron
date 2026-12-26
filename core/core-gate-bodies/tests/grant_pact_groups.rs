@@ -5,7 +5,8 @@ use std::collections::BTreeSet;
 // The landed names must stay in this relative order. New slices can add names between them.
 const LANDED: &str = "
     memory.put_record memory.put_entity memory.edit_document memory.state_claim
-    memory.supersede_claim memory.withdraw_claim memory.read_row memory.read_by_kind
+    memory.supersede_claim memory.withdraw_claim memory.derive_batch memory.revert_claim
+    memory.archive_claim_checked memory.read_row memory.read_by_kind
     memory.read_by_place memory.read_by_time memory.read_document memory.read_document_at
     memory.search memory.archive memory.restore memory.delete memory.delete_own memory.erase
     memory.delete_picked memory.erase_picked memory.redact memory.read_erase memory.owner_access

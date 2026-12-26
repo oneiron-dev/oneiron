@@ -45,7 +45,6 @@ pub mod kinds {
     use core_pack_api::base::register::Name;
     /// One round: the verb that made it, the id of Memory's record of that write, and for each item the cohort, the
     /// head it supported or replaced, the verdict and its basis. No claim text. Read by the readers of its sources.
-    /// No row of it is written before Memory's write of several derived items stands (need G49).
     pub const ROUND: Name = Name::new("consolidate.round");
     pub const TABLE_ROUND: Name = Name::new("consolidate.round");
     /// A marker at the place of its members: the claims that disagree on one question. A claim in Memory's claim
@@ -110,6 +109,12 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// Thousandths: the likeness two claims need to share a cohort. It shapes a proposal only.
     pub const COHORT_FLOOR: Name = Name::new("consolidate.cohort.floor");
+    pub const SINGLE_VALUED_PREDICATES: Name =
+        Name::new("consolidate.single_valued_predicates");
+    pub const NORMALIZED_TEXT_PREDICATES: Name =
+        Name::new("consolidate.normalized_text_predicates");
+    pub const ACCESS_RESTRICTING_PREDICATES: Name =
+        Name::new("consolidate.access_restricting_predicates");
     /// A candidate with fewer distinct sources is held and named; its span stays owed.
     pub const MIN_SOURCES: Name = Name::new("consolidate.min_sources");
     /// A candidate younger than this many milliseconds is held and named.
