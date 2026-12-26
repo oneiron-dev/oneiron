@@ -970,6 +970,20 @@ impl BodyForm {
 // The declaration
 // ---------------------------------------------------------------------------------------------
 
+/// The pack's own kinds and policy keys for Memory's checked settlement moves.
+/// These are bound at registration, never chosen by a call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SettlementDecl {
+    pub round: Name,
+    pub conflict_open: Name,
+    pub conflict_resolved: Name,
+    pub strength: Name,
+    pub restored: Name,
+    pub access_restricting_predicates: Name,
+    pub conflict_may_lift_restriction: Name,
+    pub archive_quiet_ms: Name,
+}
+
 /// Everything a pack may declare, and nothing else (DESIGN.md 4.2; step 2, 5.2). A field that is
 /// not here cannot be declared. In particular there is no field that takes a verb out of a guarded
 /// effect or out of a receipt (DESIGN.md 4.4, A34), and no field that grants.
@@ -1093,6 +1107,9 @@ pub struct Declaration {
     /// rows as this pack's own body would be shown them in that act, and judges the read's power as for a call of it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub file_kinds: Vec<crate::FileKindDecl>,
+    /// Only a pack declaring these bindings may ask Memory to settle claims.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settlement: Option<SettlementDecl>,
     /// The carries this pack declares as a BRIDGE (need G34, [`crate::CarryDecl`]): the entry whose run forwards
     /// calls of the person who started it, and the verbs it may forward. The install shows the Owner one line per
     /// carry and refuses a target that is direct-only, missing, another bridge's entry, or a write under
@@ -1233,6 +1250,7 @@ impl Declaration {
             kind_marks: Vec::new(),
             cited: Vec::new(),
             file_kinds: Vec::new(),
+            settlement: None,
             carries: Vec::new(),
             room_bindings: Vec::new(),
             bound_verbs: Vec::new(),

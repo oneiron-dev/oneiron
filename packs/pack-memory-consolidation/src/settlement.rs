@@ -64,6 +64,26 @@ struct Round {
 
 type Heads = BTreeMap<ClaimId, (RowKey, Id)>;
 
+// Translate both fresh answers and errors read back from a journal. Older
+// journals already carry the pack's words; unrelated refusals pass through.
+fn pack_word(word: Name) -> Name {
+    match word.as_str() {
+        "memory.not_shown" => words::NOT_SHOWN,
+        "memory.source_moved" => words::SOURCE_MOVED,
+        "memory.changed_since" => words::CHANGED_SINCE,
+        "memory.not_one_place" => words::NOT_ONE_PLACE,
+        "memory.input_unreadable" => words::INPUT_UNREADABLE,
+        "memory.not_archivable" => words::NOT_ARCHIVABLE,
+        "memory.setting_unreadable" => words::SETTING_UNREADABLE,
+        _ => word,
+    }
+}
+
+pub(super) fn pack_refusal(mut refusal: Refusal) -> Refusal {
+    refusal.word = pack_word(refusal.word);
+    refusal
+}
+
 fn changed() -> Refusal {
     Refusal::new(words::CHANGED_SINCE, "the claim or the round has changed")
 }
@@ -223,6 +243,7 @@ fn settled(cx: &ActContext, mut items: Vec<ItemSettled>, report: Round) -> Resul
     }
     let mut round = None;
     for (indices, result) in report.items {
+        let result = result.map_err(|(bad, word)| (bad, pack_word(word)));
         if result.is_ok() {
             round = Some(RowKey::by_id(kinds::ROUND, cx.act));
         }
@@ -344,7 +365,7 @@ impl ConsolidateBody {
         }
         let report = match call(cx, core, &DERIVE, &request) {
             InnerCall::Held(id) => return Ok(Answer::waiting_on(id)),
-            InnerCall::Refused(r) => return Err(r),
+            InnerCall::Refused(r) => return Err(pack_refusal(r)),
             InnerCall::Done(bytes) => decode(&bytes)?,
             InnerCall::DoneNotAtHand(_) => journal(cx, view)?.ok_or_else(changed)?,
         };
@@ -363,7 +384,7 @@ impl ConsolidateBody {
         }
         match call(cx, core, &REVERT, &asked) {
             InnerCall::Held(id) => Ok(Answer::waiting_on(id)),
-            InnerCall::Refused(r) => Err(r),
+            InnerCall::Refused(r) => Err(pack_refusal(r)),
             InnerCall::Done(bytes) => {
                 let result: Reverted = decode(&bytes)?;
                 let answer = read_only(&result);
@@ -456,7 +477,7 @@ fn one(
     };
     let report = match call(cx, core, &DERIVE, &request) {
         InnerCall::Held(id) => return Ok(Answer::waiting_on(id)),
-        InnerCall::Refused(r) => return Err(r),
+        InnerCall::Refused(r) => return Err(pack_refusal(r)),
         InnerCall::Done(bytes) => decode(&bytes)?,
         InnerCall::DoneNotAtHand(_) => journal(cx, view)?.ok_or_else(changed)?,
     };
@@ -480,7 +501,7 @@ fn single_answer(cx: &ActContext, report: Round, target: &RowKey) -> Result<Answ
                 round: Some(round),
             }))
         }
-        Err((_, word)) => Err(Refusal::new(word, "Memory refused the change")),
+        Err((_, word)) => Err(Refusal::new(pack_word(word), "Memory refused the change")),
         _ => Err(changed()),
     }
 }

@@ -10,8 +10,8 @@
 pub mod kinds;
 pub use kinds::{
     BirthTerm, CORE_PREFIXES, DocumentForm, FromOwnArchive, Indexed, KEY_PART, KeeperPort,
-    KindDecl, OverLive, ReaderRule, Shape, Travel, WrittenApart, core_only_table, key_in_parts,
-    subject_of_key,
+    KindDecl, OverLive, ReaderRule, SettlementBookkeeping, Shape, Travel, WrittenApart,
+    core_only_table, key_in_parts, subject_of_key,
 };
 
 use core_base::fingerprint::{Id, Purpose};

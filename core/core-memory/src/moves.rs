@@ -1133,6 +1133,8 @@ pub fn state_settlement_bookkeeping(
     cx: &WriteContext,
     new: NewClaim,
 ) -> Result<(ClaimId, Batch), Refusal> {
+    use core_rows::store::SettlementBookkeeping::{ConflictOpen, ConflictResolved};
+
     states_beliefs(cx.writer.class)?;
     let source = match cx.writer.class {
         WriterClass::Outside => Source::ToolOutput,
@@ -1145,21 +1147,15 @@ pub fn state_settlement_bookkeeping(
     {
         return Err(not_shown());
     }
-    let open = Name::new("consolidate.conflict.open");
-    let marker = kind.name == open;
-    if marker {
-        if !new.value.is_empty() || new.written_from.len() < 2 {
-            return Err(not_shown());
+    let marker = match (&kind.settlement_bookkeeping, new.written_from.as_slice()) {
+        (Some(ConflictOpen), members) if new.value.is_empty() && members.len() >= 2 => true,
+        (Some(ConflictResolved { open_kind }), [from])
+            if !new.value.is_empty() && view.get(from).is_some_and(|r| &r.kind == open_kind) =>
+        {
+            false
         }
-    } else if kind.name != Name::new("consolidate.conflict.resolved")
-        || new.value.is_empty()
-        || new.written_from.len() != 1
-        || !view
-            .get(&new.written_from[0])
-            .is_some_and(|r| r.kind == open)
-    {
-        return Err(not_shown());
-    }
+        _ => return Err(not_shown()),
+    };
     let mut ix = Upkeep::new(view);
     let (id, _, batch) = claim_batch(
         view,

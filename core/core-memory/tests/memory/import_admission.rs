@@ -32,10 +32,14 @@ fn settlement_bookkeeping_approves_outside_tool_output_and_guards_shape() {
     use super::body_moves::word;
     use core_memory::moves::state_settlement_bookkeeping;
     use core_rows::memory::TABLE_CLAIM;
+    use core_rows::store::SettlementBookkeeping;
 
-    let kind = |name| KindDecl::new(name, TABLE_CLAIM, Shape::Claim);
-    let open = kind(Name::new("consolidate.conflict.open"));
-    let resolved = kind(Name::new("consolidate.conflict.resolved"));
+    let mut open = KindDecl::new(Name::new("test.open"), TABLE_CLAIM, Shape::Claim);
+    open.settlement_bookkeeping = Some(SettlementBookkeeping::ConflictOpen);
+    let mut resolved = KindDecl::new(Name::new("test.resolved"), TABLE_CLAIM, Shape::Claim);
+    resolved.settlement_bookkeeping = Some(SettlementBookkeeping::ConflictResolved {
+        open_kind: open.name.clone(),
+    });
     let fact = fact_kind();
     let mut v = Vault::new();
     let (subject, entity) = put(&mut v, "subject");

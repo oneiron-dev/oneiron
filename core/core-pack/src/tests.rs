@@ -351,6 +351,83 @@ fn a_kind_of_file_is_made_of_kinds_and_a_read_its_pack_declares_and_is_said_once
 // ---------------------------------------------------------------------------------------------
 
 #[test]
+fn settlement_decl_validates_ownership_and_rejects_foreign_or_undeclared() {
+    use core_rows::memory::TABLE_CLAIM;
+    use core_rows::store::SettlementBookkeeping::{ConflictOpen, ConflictResolved};
+
+    let core = core();
+    let mut own = Declaration::new(n("test_settlement"), Version::new(1, 0, 0));
+    let binding = SettlementDecl {
+        round: n("test_settlement.round"),
+        conflict_open: n("test_settlement.open"),
+        conflict_resolved: n("test_settlement.answer"),
+        strength: n("test_settlement.strength"),
+        restored: n("test_settlement.restored"),
+        access_restricting_predicates: n("test_settlement.protected"),
+        conflict_may_lift_restriction: n("test_settlement.lift"),
+        archive_quiet_ms: n("test_settlement.quiet"),
+    };
+    let table = |name: &Name| KindDecl::new(name.clone(), name.clone(), Shape::Table);
+    let claim = |name: &Name, role| KindDecl {
+        settlement_bookkeeping: Some(role),
+        ..KindDecl::new(name.clone(), TABLE_CLAIM, Shape::Claim)
+    };
+    let answer = ConflictResolved {
+        open_kind: binding.conflict_open.clone(),
+    };
+    own.kinds = vec![
+        claim(&binding.conflict_open, ConflictOpen),
+        claim(&binding.conflict_resolved, answer),
+        table(&binding.round),
+        table(&binding.strength),
+        table(&binding.restored),
+    ];
+    let key = |name: &Name, value: Value| {
+        KeyDecl::new(name.clone(), value.clone(), value, CompareRule::NotComparable)
+    };
+    own.keys = vec![
+        key(&binding.access_restricting_predicates, Value::Text(String::new())),
+        key(&binding.conflict_may_lift_restriction, Value::Bool(false)),
+        key(&binding.archive_quiet_ms, Value::Int(1)),
+    ];
+    own.settlement = Some(binding.clone());
+    let tables = put_together(&core, std::slice::from_ref(&own)).unwrap();
+    assert_eq!(tables.settlements.get(&own.name), Some(&binding));
+
+    let rejected = |bad| refused_with(put_together(&core, &[bad]), words::UNKNOWN_REFERENCE);
+    // Even real kinds and keys in the same build are not the planner's to bind.
+    for round in [KIND_CATALOGUE, n("test_settlement.missing")] {
+        let mut bad = own.clone();
+        bad.settlement.as_mut().unwrap().round = round;
+        rejected(bad);
+    }
+    for key in [n("setting.test_cadence"), n("test_settlement.missing")] {
+        let mut bad = own.clone();
+        bad.settlement.as_mut().unwrap().archive_quiet_ms = key;
+        rejected(bad);
+    }
+    let mut bad = own.clone();
+    bad.settlement.as_mut().unwrap().strength = binding.conflict_open.clone();
+    rejected(bad);
+    let mut bad = own.clone();
+    bad.kinds[1].settlement_bookkeeping = None;
+    rejected(bad);
+    // Another valid open marker is not the one this answer closes.
+    let mut bad = own.clone();
+    let other = n("test_settlement.other");
+    bad.kinds.push(claim(&other, ConflictOpen));
+    bad.settlement.as_mut().unwrap().conflict_open = other;
+    rejected(bad);
+
+    own.settlement = None;
+    let mut bad = own.clone();
+    bad.kinds[0].shape = Shape::Table;
+    rejected(bad);
+    own.kinds[0].settlement_bookkeeping = None;
+    rejected(own);
+}
+
+#[test]
 fn a_build_is_the_same_in_any_order_and_gives_each_notion_its_part() {
     let m = mail(Version::new(1, 0, 0));
     let a = put_together(&core(), &[m.clone(), notes()]).expect("a build");

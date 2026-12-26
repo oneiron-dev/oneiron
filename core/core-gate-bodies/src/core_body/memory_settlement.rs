@@ -2,24 +2,19 @@
 //! positive reads still go through the caller's write judge. A negative check
 //! (nothing waits) must never run on the planner's filtered list of claims.
 use super::*;
+use core_memory::words::{
+    CHANGED_SINCE as CHANGED, INPUT_UNREADABLE as BAD, NOT_ARCHIVABLE as BUSY,
+    NOT_ONE_PLACE as APART, NOT_SHOWN, SETTING_UNREADABLE, SOURCE_MOVED as MOVED,
+};
 use core_memory::{
     ApprovalState, BeliefState, ClaimBody, PresenceState, SourceMark, WriteContext, WriterClass,
     moves, shapes::KIND_CLAIM,
 };
+use core_pack_api::SettlementDecl;
 use core_rows::memory::{TABLE_CLAIM, claim_of_key};
 use core_rows::store::{Batch, Draft, Stamp, Want};
 use std::collections::BTreeSet;
 
-const PACK: Name = Name::new("consolidate");
-const ROUND: Name = Name::new("consolidate.round");
-const OPEN: Name = Name::new("consolidate.conflict.open");
-const RESOLVED: Name = Name::new("consolidate.conflict.resolved");
-const NOT_SHOWN: Name = Name::new("consolidate.not_shown");
-const MOVED: Name = Name::new("consolidate.source_moved");
-const CHANGED: Name = Name::new("consolidate.changed_since");
-const APART: Name = Name::new("consolidate.not_one_place");
-const BAD: Name = Name::new("consolidate.input_unreadable");
-const BUSY: Name = Name::new("consolidate.not_archivable");
 const F_DERIVE: Name = Name::new("memory.derived_items");
 const F_ROUND: Name = Name::new("memory.derived_round");
 const F_REVERT: Name = Name::new("memory.revert_asked");
@@ -83,15 +78,6 @@ fn refuse(word: Name) -> Refusal {
     )
 }
 
-// The caller cannot supply a kind, a writer, a draft, a lineage or an undo
-// target. Only the installed planner may submit its typed plan and round id.
-fn planner(facts: &CoreFacts<'_>) -> Result<(), Refusal> {
-    if facts.called_by != Some(&PACK) || facts.tables.kinds.owner_of(&ROUND) != Some(&PACK) {
-        return Err(refuse(super::super::words::ROW_OF_A_PACKS_KIND));
-    }
-    Ok(())
-}
-
 fn bookkeeping_source(class: WriterClass) -> Source {
     match class {
         WriterClass::Outside => Source::ToolOutput,
@@ -103,6 +89,7 @@ struct Lane<'a, 'f> {
     cx: &'a ActContext,
     view: &'a dyn View,
     facts: &'a CoreFacts<'f>,
+    settlement: &'f SettlementDecl,
     writer: WriteContext,
     stamp: Stamp,
 }
@@ -113,7 +100,11 @@ impl<'a, 'f> Lane<'a, 'f> {
         view: &'a dyn View,
         facts: &'a CoreFacts<'f>,
     ) -> Result<Self, Refusal> {
-        planner(facts)?;
+        // Only the calling pack's validated declaration can select kinds and policy keys.
+        let settlement = facts
+            .called_by
+            .and_then(|caller| facts.tables.settlements.get(caller))
+            .ok_or_else(|| refuse(super::super::words::ROW_OF_A_PACKS_KIND))?;
         let writer = write_context(cx, facts)?;
         let stamp = Stamp {
             who: writer.writer.id,
@@ -125,6 +116,7 @@ impl<'a, 'f> Lane<'a, 'f> {
             cx,
             view,
             facts,
+            settlement,
             writer,
             stamp,
         })
@@ -191,6 +183,22 @@ impl<'a, 'f> Lane<'a, 'f> {
         Ok((body, id))
     }
 
+    // An unreadable row or a lost default can yield a substitute value. That
+    // is not evidence that closing or archiving a claim is permitted.
+    fn policy(&self, key: &Name) -> Result<core_decls::setting::Value, Refusal> {
+        let setting = core_setting::value_in_force(
+            self.view,
+            &self.facts.tables.keys,
+            key,
+            &core_setting::ReadAt::vault(),
+        )
+        .map_err(|_| refuse(SETTING_UNREADABLE))?;
+        match setting.source {
+            core_setting::Source::Default | core_setting::Source::Row(_) => Ok(setting.value),
+            _ => Err(refuse(SETTING_UNREADABLE)),
+        }
+    }
+
     // A held decision may outlive the Setting the planner read. The same
     // restriction guards replacement, conflict settlement and demotion.
     fn may_close(&self, claim: &ClaimBody, resolving: bool) -> Result<(), Refusal> {
@@ -201,23 +209,15 @@ impl<'a, 'f> Lane<'a, 'f> {
         {
             return Err(refuse(CHANGED));
         }
-        let setting = |key| {
-            core_setting::value_in_force(
-                self.view,
-                &self.facts.tables.keys,
-                &key,
-                &core_setting::ReadAt::vault(),
-            )
-        };
-        let unreadable = || refuse(Name::new("consolidate.setting_unreadable"));
-        let protected = setting(Name::new("consolidate.access_restricting_predicates"))?;
-        let names = protected.value.as_text().ok_or_else(unreadable)?;
+        let unreadable = || refuse(SETTING_UNREADABLE);
+        let protected = self.policy(&self.settlement.access_restricting_predicates)?;
+        let names = protected.as_text().ok_or_else(unreadable)?;
         if names
             .split(',')
             .any(|s| s.trim() == claim.predicate.as_str())
         {
-            let lift = setting(Name::new("consolidate.conflict.may_lift_restriction"))?;
-            if !lift.value.as_bool().ok_or_else(unreadable)? {
+            let lift = self.policy(&self.settlement.conflict_may_lift_restriction)?;
+            if !lift.as_bool().ok_or_else(unreadable)? {
                 return Err(refuse(CHANGED));
             }
         }
@@ -466,9 +466,10 @@ impl Lane<'_, '_> {
         if members.len() < 2 {
             return Err(refuse(BAD));
         }
+        let open = &self.settlement.conflict_open;
         let marker = NewClaim {
             subject,
-            predicate: OPEN,
+            predicate: open.clone(),
             value: String::new(),
             holds: Window::ALWAYS,
             source: bookkeeping_source(self.writer.writer.class),
@@ -478,8 +479,8 @@ impl Lane<'_, '_> {
             written_from: members,
             origin: origin(self.cx, index, 0),
         };
-        not_a_packs_claim_kind(self.cx, self.facts, &OPEN, &DERIVE_BATCH)?;
-        let kind = kind_decl(self.facts, &OPEN)?;
+        not_a_packs_claim_kind(self.cx, self.facts, open, &DERIVE_BATCH)?;
+        let kind = kind_decl(self.facts, open)?;
         let over = moves::claims_in_batch(view, &batch, &self.stamp);
         let (id, put) = moves::state_settlement_bookkeeping(&over, kind, &self.writer, marker)?;
         drop(over);
@@ -535,7 +536,7 @@ impl Lane<'_, '_> {
         keep: Option<RowKey>,
         value: String,
     ) -> Result<Step, Refusal> {
-        let (open, id) = self.head(&marker, &OPEN)?;
+        let (open, id) = self.head(&marker, &self.settlement.conflict_open)?;
         let members = core_memory::lineage_of(self.view, &marker.key)
             .ok_or_else(|| refuse(NOT_SHOWN))?
             .written_from;
@@ -558,9 +559,10 @@ impl Lane<'_, '_> {
         }
         let from = vec![marker.key.clone()];
         self.lineage(&from)?;
+        let answer_kind = &self.settlement.conflict_resolved;
         let resolved = NewClaim {
             subject: open.subject,
-            predicate: RESOLVED,
+            predicate: answer_kind.clone(),
             value,
             holds: Window::ALWAYS,
             source: bookkeeping_source(self.writer.writer.class),
@@ -570,8 +572,8 @@ impl Lane<'_, '_> {
             written_from: from.clone(),
             origin: origin(self.cx, 0, 0),
         };
-        not_a_packs_claim_kind(self.cx, self.facts, &RESOLVED, &DERIVE_BATCH)?;
-        let kind = kind_decl(self.facts, &RESOLVED)?;
+        not_a_packs_claim_kind(self.cx, self.facts, answer_kind, &DERIVE_BATCH)?;
+        let kind = kind_decl(self.facts, answer_kind)?;
         let (answer, mut batch) =
             moves::state_settlement_bookkeeping(view, kind, &self.writer, resolved)?;
         let key = claim_key(open.subject, answer);
@@ -678,7 +680,8 @@ fn derive(
 ) -> Result<CoreAnswer, Refusal> {
     let lane = Lane::new(cx, view, facts)?;
     let request: Derive = args(&derive_verb().decl, cx, input)?;
-    let key = RowKey::by_id(ROUND, request.round);
+    let round = kind_decl(facts, &lane.settlement.round)?;
+    let key = RowKey::by_id(round.table.clone(), request.round);
     if view.get(&key).is_some() {
         return Err(refuse(CHANGED));
     }
@@ -722,14 +725,15 @@ fn derive(
                 );
             }
         }
-        let draft = Draft::in_form(key, ROUND, cx.place, &report).map_err(|_| refuse(BAD))?;
+        let draft =
+            Draft::in_form(key, round.name.clone(), cx.place, &report).map_err(|_| refuse(BAD))?;
         let over = moves::claims_in_batch(view, &batch, &lane.stamp);
         let from: Vec<_> = bindings.into_iter().collect();
         let put = core_memory::put_table_row(
             &over,
             core_memory::SideRows(&over),
             &|key| over.get(key).is_some(),
-            kind_decl(facts, &ROUND)?,
+            round,
             &lane.writer,
             draft,
             &from,
@@ -768,7 +772,8 @@ fn held_replacement(view: &dyn View, key: &RowKey) -> Result<bool, Refusal> {
     Ok(false)
 }
 
-fn nothing_waits(view: &dyn View, key: &RowKey, id: ClaimId) -> Result<(), Refusal> {
+fn nothing_waits(lane: &Lane<'_, '_>, key: &RowKey, id: ClaimId) -> Result<(), Refusal> {
+    let view = lane.view;
     for (k, row) in view.scan(&TABLE_CLAIM, &[]) {
         let other = RowKey::new(TABLE_CLAIM, k);
         if core_memory::presence(view, &other).is_some_and(|s| s.is_erase()) {
@@ -781,7 +786,7 @@ fn nothing_waits(view: &dyn View, key: &RowKey, id: ClaimId) -> Result<(), Refus
         if body.supersedes == Some(id) && body.approval == ApprovalState::Proposed {
             return Err(refuse(BUSY));
         }
-        if row.kind == OPEN && body.approval != ApprovalState::Rejected {
+        if row.kind == lane.settlement.conflict_open && body.approval != ApprovalState::Rejected {
             let lineage = core_memory::lineage_of(view, &other).ok_or_else(|| refuse(BUSY))?;
             if lineage.written_from.contains(key) {
                 return Err(refuse(BUSY));
@@ -806,21 +811,18 @@ fn still_quiet(lane: &Lane<'_, '_>, key: &RowKey, row: &Row) -> Result<(), Refus
         quiet_until: Option<u64>,
         generated: bool,
     }
-    let policy = core_setting::value_in_force(
-        lane.view,
-        &lane.facts.tables.keys,
-        &Name::new("consolidate.archive.quiet_ms"),
-        &core_setting::ReadAt::vault(),
-    )?;
-    let quiet = policy
-        .value
+    let quiet = lane
+        .policy(&lane.settlement.archive_quiet_ms)?
         .as_int()
         .and_then(|n| u64::try_from(n).ok())
-        .ok_or_else(|| refuse(BUSY))?
+        .ok_or_else(|| refuse(SETTING_UNREADABLE))?
         .max(1);
-    let side = |table, suffix: &[u8]| RowKey::new(table, [key.key.as_slice(), suffix].concat());
-    let restored = side(Name::new("consolidate.restored"), b"/restored");
-    let strength = side(Name::new("consolidate.strength"), b"/strength");
+    let side = |kind: &Name, suffix: &[u8]| -> Result<RowKey, Refusal> {
+        let table = kind_decl(lane.facts, kind)?.table.clone();
+        Ok(RowKey::new(table, [key.key.as_slice(), suffix].concat()))
+    };
+    let restored = side(&lane.settlement.restored, b"/restored")?;
+    let strength = side(&lane.settlement.strength, b"/strength")?;
     let mut until = row.stamp.when.0.saturating_add(quiet);
     if let Some(r) = lane.view.get(&strength) {
         let s: Strength = r.read_in_form().map_err(|_| refuse(BUSY))?;
@@ -854,7 +856,7 @@ fn archive_checked(
     lane.lineage(std::slice::from_ref(&key))
         .map_err(|_| refuse(BUSY))?;
     still_quiet(&lane, &key, &row)?;
-    nothing_waits(view, &key, id)?;
+    nothing_waits(&lane, &key, id)?;
     let batch = core_memory::archive(view, &lane.writer, &key)?.expect(
         key.clone(),
         core_rows::store::Expected::Version(row.version()),
@@ -864,13 +866,13 @@ fn archive_checked(
 
 impl Lane<'_, '_> {
     fn journal(&self, key: &RowKey) -> Result<Round, Refusal> {
-        if key.table != ROUND {
+        let kind = kind_decl(self.facts, &self.settlement.round)?;
+        if key.table != kind.table {
             return Err(refuse(NOT_SHOWN));
         }
         let row = self.shown(key)?;
         let scope = callers_value(self.view, self.cx, key);
-        let kind = kind_decl(self.facts, &ROUND)?;
-        if row.kind != ROUND
+        if row.kind != kind.name
             || row.place != self.cx.place
             || !core_memory::plain_row_shown_to(self.view, kind, key, &row, [&scope])
             || (row.stamp.who != self.cx.actor.id && !self.facts.grant_basis.is_direct_owner())
@@ -886,6 +888,7 @@ impl Lane<'_, '_> {
     }
 
     fn dependent(
+        &self,
         view: &dyn View,
         key: &RowKey,
         ignore: Option<&RowKey>,
@@ -899,7 +902,7 @@ impl Lane<'_, '_> {
                 if other.belief == BeliefState::Believed
                     && other.approval != ApprovalState::Rejected
                 {
-                    return Ok(Some(if row.kind == RESOLVED {
+                    return Ok(Some(if row.kind == self.settlement.conflict_resolved {
                         Stayed::ResolvedAnswerNamesIt
                     } else {
                         Stayed::LaterClaimRestsOnIt
@@ -942,14 +945,14 @@ impl Lane<'_, '_> {
         losers: &[RowKey],
     ) -> Result<Batch, Refusal> {
         let (row, claim, id) = self.checked_claim(answer, &REVERT_CLAIM)?;
-        if row.kind != RESOLVED
+        if row.kind != self.settlement.conflict_resolved
             || row.stamp.basis != record
             || claim.belief != BeliefState::Believed
             || !matches!(
                 claim.approval,
                 ApprovalState::Approved | ApprovalState::Proposed
             )
-            || Self::dependent(view, answer, None)?.is_some()
+            || self.dependent(view, answer, None)?.is_some()
         {
             return Err(refuse(CHANGED));
         }
@@ -983,7 +986,7 @@ impl Lane<'_, '_> {
             {
                 return Ok(Err(Stayed::LaterClaimRestsOnIt));
             }
-            if let Some(why) = Self::dependent(view, member, Some(marker))? {
+            if let Some(why) = self.dependent(view, member, Some(marker))? {
                 return Ok(Err(why));
             }
             members.push((claim, id));
@@ -1030,13 +1033,13 @@ impl Lane<'_, '_> {
         };
         let (row, c, id) = self.checked_claim(key, &REVERT_CLAIM)?;
         if row.stamp.basis != record || c.belief != BeliefState::Believed {
-            return Ok(Err(if row.kind == OPEN {
+            return Ok(Err(if row.kind == self.settlement.conflict_open {
                 Stayed::ResolvedAnswerNamesIt
             } else {
                 Stayed::LaterClaimRestsOnIt
             }));
         }
-        if let Some(why) = Self::dependent(view, key, None)? {
+        if let Some(why) = self.dependent(view, key, None)? {
             return Ok(Err(why));
         }
         if let Landed::Marker(_, made) = change {

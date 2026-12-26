@@ -257,6 +257,7 @@ pub fn validate(decl: &Declaration) -> Result<(), Refusal> {
         }
         seen.once("citation of the kind", kind)?;
     }
+    check_settlement(decl)?;
     check_file_kinds(decl, &mut seen)?;
     check_hearing(decl)?;
     // The encryption switch, join line C8: a sealed format's purpose is the pack's own, one the pack declares among
@@ -472,6 +473,62 @@ fn check_job_call(decl: &Declaration, job: &core_decls::schedule::JobDecl) -> Re
             },
             ArgSource::Agent(name) if !decl.agents.iter().any(|a| &a.name == name) => return bad(format!("its call names the agent {name}, which the pack does not bring")),
             _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Resolve only against this declaration. The builder registers these kinds and keys
+/// under `decl.name`; a name elsewhere in the build is not enough.
+fn check_settlement(decl: &Declaration) -> Result<(), Refusal> {
+    use core_rows::store::SettlementBookkeeping::{ConflictOpen, ConflictResolved};
+    use core_rows::store::Shape;
+
+    let kind = |name: &Name| decl.kinds.iter().find(|k| &k.name == name);
+    let marker = |name: &Name| kind(name).and_then(|k| k.settlement_bookkeeping.as_ref());
+    let missing = |name: &Name, role: &str| {
+        Refusal::new(
+            words::UNKNOWN_REFERENCE,
+            format!("the pack {} does not declare {name} as {role} for settlement", decl.name),
+        )
+    };
+    // A marker must be sound even when the pack does not bind settlement verbs.
+    for k in &decl.kinds {
+        let Some(role) = &k.settlement_bookkeeping else {
+            continue;
+        };
+        if k.shape != Shape::Claim {
+            return Err(missing(&k.name, "a claim"));
+        }
+        if let ConflictResolved { open_kind } = role
+            && marker(open_kind) != Some(&ConflictOpen)
+        {
+            return Err(missing(open_kind, "an open conflict"));
+        }
+    }
+    let Some(s) = &decl.settlement else {
+        return Ok(());
+    };
+    for name in [&s.round, &s.strength, &s.restored] {
+        if !kind(name).is_some_and(|k| k.shape == Shape::Table) {
+            return Err(missing(name, "a plain table"));
+        }
+    }
+    if marker(&s.conflict_open) != Some(&ConflictOpen) {
+        return Err(missing(&s.conflict_open, "an open conflict"));
+    }
+    if !matches!(marker(&s.conflict_resolved), Some(ConflictResolved { open_kind })
+        if open_kind == &s.conflict_open)
+    {
+        return Err(missing(&s.conflict_resolved, "an answer to the open conflict"));
+    }
+    for name in [
+        &s.access_restricting_predicates,
+        &s.conflict_may_lift_restriction,
+        &s.archive_quiet_ms,
+    ] {
+        if !decl.keys.iter().any(|key| &key.name == name) {
+            return Err(missing(name, "a setting key"));
         }
     }
     Ok(())

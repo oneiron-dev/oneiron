@@ -726,7 +726,7 @@ impl ConsolidateBody {
         if let Some(outcome) = core.inner_outcome(&verb, &frame) {
             return match outcome {
                 InnerCall::Done(_) | InnerCall::DoneNotAtHand(_) => Ok(done()),
-                InnerCall::Refused(r) => Err(r),
+                InnerCall::Refused(r) => Err(settlement::pack_refusal(r)),
                 InnerCall::Held(id) => Ok(Answer::waiting_on(id)),
             };
         }
@@ -765,7 +765,10 @@ impl ConsolidateBody {
         if let Some(fence) = archive_fence(&candidate, cx.at.0, &policy).or((!quiet || restored_since).then_some(crate::strength::ArchiveFence::NotQuiet)) {
             return Err(Refusal::new(words::NOT_ARCHIVABLE, format!("the archive is only for the caller's own generated claim that is live, approved, with nothing pending and quiet for {}: {fence:?}", keys::ARCHIVE_QUIET_MS)));
         }
-        Ok(self.memorys_verb(cx, core, &verb, &asked.claim)?.unwrap_or_else(done))
+        Ok(self
+            .memorys_verb(cx, core, &verb, &asked.claim)
+            .map_err(settlement::pack_refusal)?
+            .unwrap_or_else(done))
     }
 
     /// `consolidate.restore`: Memory's restore, and a mark of the moment, which the next run of the upkeep folds

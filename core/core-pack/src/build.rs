@@ -8,7 +8,7 @@
 
 use crate::declaration::{
     ActPowerDecl, Callers, Declaration, EffectDecl, HookAt, HookDecl, NameTable, NameTables,
-    NameUsed, Pin, PortDecl, VerbDecl, VerbPattern,
+    NameUsed, Pin, PortDecl, SettlementDecl, VerbDecl, VerbPattern,
 };
 use crate::validate::{is_reserved, own_prefixes, validate};
 use crate::{CORE, CORE_PREFIXES, words};
@@ -95,6 +95,8 @@ pub struct Tables {
     pub carries: BTreeMap<Name, (Name, core_pack_api::CarryDecl)>,
     /// The declared room-binding kinds of the packs in force, keyed by binding kind.
     pub room_bindings: BTreeMap<Name, crate::room_binding::RoomBindingEntry>,
+    /// Memory settlement bindings by the pack that owns the kinds and policy keys.
+    pub settlements: BTreeMap<Name, SettlementDecl>,
     /// The role presets of the packs that went in (`RolePreset`), by role. Only a verb of the declaring pack's OWN
     /// that reaches no guarded effect is here: a power of the core, of another pack or of a guarded effect is held
     /// by a Grant, never by a preset. A pack of the build is in these tables whatever its state in a vault: the
@@ -476,6 +478,7 @@ struct TablesBuilder {
     work: BTreeMap<Name, (Name, core_pack_api::WorkDecl)>,
     carries: BTreeMap<Name, (Name, core_pack_api::CarryDecl)>,
     room_bindings: BTreeMap<Name, crate::room_binding::RoomBindingEntry>,
+    settlements: BTreeMap<Name, SettlementDecl>,
     /// Cross-pack room-binding references from `bound_verbs`: `(owner, verb, binding_kind)`.
     bound_refs: Vec<(Name, Name, Name)>,
     /// References kept until the end, when every declaration is in: (pack, sort, name).
@@ -559,6 +562,7 @@ impl TablesBuilder {
             work: BTreeMap::new(),
             carries: BTreeMap::new(),
             room_bindings: BTreeMap::new(),
+            settlements: BTreeMap::new(),
             bound_refs: Vec::new(),
             references: Vec::new(),
             may_wait: Vec::new(),
@@ -597,6 +601,10 @@ impl TablesBuilder {
             work: t.work.iter().filter(|(_, (owner, _))| owner != without).map(|(n, w)| (n.clone(), w.clone())).collect(),
             carries: t.carries.iter().filter(|(_, (owner, _))| owner != without).map(|(n, c)| (n.clone(), c.clone())).collect(),
             room_bindings: t.room_bindings.iter().filter(|(_, e)| &e.owner != without).map(|(k, e)| (k.clone(), e.clone())).collect(),
+            settlements: t.settlements.iter()
+                .filter(|(owner, _)| *owner != without)
+                .map(|(owner, binding)| (owner.clone(), binding.clone()))
+                .collect(),
             bound_refs: Vec::new(),
             references: Vec::new(),
             may_wait: Vec::new(),
@@ -852,6 +860,9 @@ impl TablesBuilder {
         for file in &decl.file_kinds {
             self.file_kinds.insert(file.kind.clone(), (owner.clone(), file.clone()));
         }
+        if let Some(settlement) = &decl.settlement {
+            self.settlements.insert(owner.clone(), settlement.clone());
+        }
         for (kind, entry) in room_bindings {
             self.room_bindings.insert(kind, entry);
         }
@@ -1068,6 +1079,7 @@ impl TablesBuilder {
             work: self.work,
             carries: self.carries,
             room_bindings: self.room_bindings,
+            settlements: self.settlements,
             role_presets,
             waiting,
             core_powers_without_verb,

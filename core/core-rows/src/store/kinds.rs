@@ -190,6 +190,13 @@ pub fn core_only_table(table: &Name) -> Option<&'static Name> {
     CORE_PREFIXES.iter().find(|notion| **notion != crate::memory::MEMORY && table.is_under(notion))
 }
 
+/// A settlement claim either groups conflicting claims or answers one open conflict.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SettlementBookkeeping {
+    ConflictOpen,
+    ConflictResolved { open_kind: Name },
+}
+
 /// The declaration of one kind of row.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KindDecl {
@@ -260,6 +267,9 @@ pub struct KindDecl {
     /// written before the field keep their bytes.
     #[serde(default, skip_serializing_if = "WrittenApart::is_default")]
     pub written_apart: WrittenApart,
+    /// The role of this claim kind in settlement. Ordinary kinds keep their original bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settlement_bookkeeping: Option<SettlementBookkeeping>,
 }
 
 /// Need G50: the port whose ONE filler writes a kind of the core's, and the one operation it may do there
@@ -295,6 +305,7 @@ impl KindDecl {
             frozen_versions: false,
             keeper_port: None,
             written_apart: WrittenApart::LaterStands,
+            settlement_bookkeeping: None,
         }
     }
     /// This kind with its documents declared of `layout` (need G48).

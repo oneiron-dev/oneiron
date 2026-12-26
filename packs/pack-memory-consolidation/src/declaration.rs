@@ -10,8 +10,11 @@ use core_pack_api::decls::grant::{powers, roles};
 use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_CLAIM};
-use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::rows::store::{Indexed, KindDecl, ReaderRule, SettlementBookkeeping, Shape};
+use core_pack_api::{
+    BodyForm, Callers, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, SettlementDecl,
+    Undo, VerbDecl, Version, Words,
+};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 3, 0);
@@ -50,7 +53,8 @@ pub const COUNTED_HERE: &str = "counted by the home machine's job from the claim
 /// reads a marker, and an erase of a member takes it. A strength row and a round are read by the readers of their
 /// sources and go with an erase of any of them (their lineage names the claim and every source counted).
 pub fn declared_kinds() -> Vec<KindDecl> {
-    let marker = |name: Name| KindDecl {
+    let marker = |name: Name, role| KindDecl {
+        settlement_bookkeeping: Some(role),
         erased_with: vec![KIND_LINEAGE, KIND_ARCHIVE_MARK],
         indexed: Indexed { graph: true, ..Indexed::default() },
         ..KindDecl::new(name, TABLE_CLAIM, Shape::Claim)
@@ -58,8 +62,14 @@ pub fn declared_kinds() -> Vec<KindDecl> {
     let derived = |name: Name, table: Name| KindDecl { erased_with: vec![KIND_LINEAGE], ..KindDecl::new(name, table, Shape::Table) }.read_by(ReaderRule::ReadersOfSources);
     vec![
         derived(kinds::ROUND, kinds::TABLE_ROUND),
-        marker(kinds::CONFLICT_OPEN),
-        marker(kinds::CONFLICT_RESOLVED).both_stand(),
+        marker(kinds::CONFLICT_OPEN, SettlementBookkeeping::ConflictOpen),
+        marker(
+            kinds::CONFLICT_RESOLVED,
+            SettlementBookkeeping::ConflictResolved {
+                open_kind: kinds::CONFLICT_OPEN,
+            },
+        )
+        .both_stand(),
         derived(kinds::STRENGTH, kinds::TABLE_STRENGTH).stays_on_one_machine(COUNTED_HERE),
         // The cursor holds a moment and two totals, and while one pass takes more than one run the stored key of the
         // last claim it counted (an id, no word): no source, no reader rule (it is given to this pack's body alone and
@@ -143,6 +153,16 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_BELIEF, guarded: false }, EffectDecl { name: EFFECT_STRENGTH_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    d.settlement = Some(SettlementDecl {
+        round: kinds::ROUND,
+        conflict_open: kinds::CONFLICT_OPEN,
+        conflict_resolved: kinds::CONFLICT_RESOLVED,
+        strength: kinds::STRENGTH,
+        restored: kinds::RESTORED,
+        access_restricting_predicates: keys::ACCESS_RESTRICTING_PREDICATES,
+        conflict_may_lift_restriction: keys::MAY_LIFT_RESTRICTION,
+        archive_quiet_ms: keys::ARCHIVE_QUIET_MS,
+    });
     d.jobs = vec![JobDecl::new(JOB_UPKEEP, When::Setting(keys::UPKEEP_EVERY)).on_the_home_machine().may_be_taken_again(), JobDecl::hearing(verbs::UPKEEP_HEARD).under_power(verbs::UPKEEP_HEARD)];
     // Claims, Memory's kind. A claim's evidence edges are its sources, written in the batch that writes the claim (an
     // evidence move changes the stamp too), so hearing the claim hears its edges; `memory.edge` is an

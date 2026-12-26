@@ -18,6 +18,18 @@ pub const ROW_EXISTS: Name = Name::new("memory.row_exists");
 pub const NO_SUCH_ROW: Name = Name::new("memory.no_such_row");
 /// The row is not shown (archived, deleted, erased or sealed), so this move cannot be made on it.
 pub const NOT_SHOWN: Name = Name::new("memory.not_shown");
+/// A source of a settlement item has moved since it was pinned.
+pub const SOURCE_MOVED: Name = Name::new("memory.source_moved");
+/// The head or round is no longer in the state required by the move.
+pub const CHANGED_SINCE: Name = Name::new("memory.changed_since");
+/// The claims or sources of a settlement item do not fit the act's place.
+pub const NOT_ONE_PLACE: Name = Name::new("memory.not_one_place");
+/// A settlement plan or item cannot be read.
+pub const INPUT_UNREADABLE: Name = Name::new("memory.input_unreadable");
+/// The checked archive cannot establish that the claim is quiet and nothing waits on it.
+pub const NOT_ARCHIVABLE: Name = Name::new("memory.not_archivable");
+/// A policy setting needed for settlement cannot be read.
+pub const SETTING_UNREADABLE: Name = Name::new("memory.setting_unreadable");
 /// A deleted row is not made again by something that arrives later (ME-4; RP-3).
 pub const ROW_DELETED: Name = Name::new("memory.row_deleted");
 /// An erased row is never made again, by an arrival or by a backup (ME-4, ME-9).
@@ -94,6 +106,12 @@ pub fn words() -> Vec<Name> {
         ROW_EXISTS,
         NO_SUCH_ROW,
         NOT_SHOWN,
+        SOURCE_MOVED,
+        CHANGED_SINCE,
+        NOT_ONE_PLACE,
+        INPUT_UNREADABLE,
+        NOT_ARCHIVABLE,
+        SETTING_UNREADABLE,
         ROW_DELETED,
         ROW_ERASED,
         SOURCE_NOT_MEMORY,

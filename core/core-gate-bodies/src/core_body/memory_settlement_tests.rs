@@ -3,7 +3,11 @@ use crate::core_body::part_a::testing::{Bench, KIND_NOTE, core_declaration, outp
 use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::{Declaration, Version};
 use core_people::PersonKind;
-use core_rows::store::{KindDecl, Shape};
+use core_rows::store::{KindDecl, SettlementBookkeeping, Shape};
+
+const PACK: Name = Name::new("test_settlement");
+const OPEN: Name = Name::new("test_settlement.open");
+const RESOLVED: Name = Name::new("test_settlement.answer");
 
 fn pin(view: &dyn View, key: RowKey) -> At {
     let version = view.get(&key).unwrap().version();
@@ -14,25 +18,54 @@ fn body(view: &dyn View, key: &RowKey) -> ClaimBody {
     view.get(key).unwrap().read().unwrap()
 }
 
-// The part A bench with the planner's three kinds and the policy consulted on withdrawal.
+// The part A bench with a planner whose tables have names distinct from their kinds.
 fn bench() -> Bench {
     let core = core_declaration();
     let mut pack = Declaration::new(PACK, Version::new(0, 1, 0));
+    let settlement = SettlementDecl {
+        round: Name::new("test_settlement.round"),
+        conflict_open: OPEN,
+        conflict_resolved: RESOLVED,
+        strength: Name::new("test_settlement.strength"),
+        restored: Name::new("test_settlement.restored"),
+        access_restricting_predicates: Name::new("test_settlement.protected"),
+        conflict_may_lift_restriction: Name::new("test_settlement.lift"),
+        archive_quiet_ms: Name::new("test_settlement.quiet"),
+    };
+    let table = |name: &Name, table| KindDecl::new(name.clone(), Name::new(table), Shape::Table);
+    let mut open = KindDecl::new(OPEN, TABLE_CLAIM, Shape::Claim);
+    open.settlement_bookkeeping = Some(SettlementBookkeeping::ConflictOpen);
+    let mut resolved = KindDecl::new(RESOLVED, TABLE_CLAIM, Shape::Claim);
+    resolved.settlement_bookkeeping =
+        Some(SettlementBookkeeping::ConflictResolved { open_kind: OPEN });
     pack.kinds.extend([
-        KindDecl::new(ROUND, ROUND, Shape::Table),
-        KindDecl::new(OPEN, TABLE_CLAIM, Shape::Claim),
-        KindDecl::new(RESOLVED, TABLE_CLAIM, Shape::Claim),
+        table(&settlement.round, "test_settlement.rounds"),
+        table(&settlement.strength, "test_settlement.strengths"),
+        table(&settlement.restored, "test_settlement.restores"),
+        open,
+        resolved,
     ]);
-    let empty = Value::Text(String::new());
-    pack.keys.push(
+    let key = |name: &Name, value: Value| {
         KeyDecl::new(
-            Name::new("consolidate.access_restricting_predicates"),
-            empty.clone(),
-            empty,
+            name.clone(),
+            value.clone(),
+            value,
             CompareRule::NotComparable,
         )
-        .at(&[PlaceKind::Vault]),
-    );
+        .at(&[PlaceKind::Vault])
+    };
+    pack.keys.extend([
+        key(
+            &settlement.access_restricting_predicates,
+            Value::Text(String::new()),
+        ),
+        key(
+            &settlement.conflict_may_lift_restriction,
+            Value::Bool(false),
+        ),
+        key(&settlement.archive_quiet_ms, Value::Int(1)),
+    ]);
+    pack.settlement = Some(settlement);
     let mut b = Bench::of(&core);
     b.tables = core_pack::put_together(&core, &[pack]).unwrap();
     let defaults = core_setting::keys_new_in_build(&b.view(), &b.tables.keys).unwrap();
