@@ -43,6 +43,11 @@ impl Desk {
         let home = Home::with_env(packs, &[("ONEIRON_REPLY_VIEW", "whole")]);
         home.never_ask();
         home.plans();
+        // No start here is to lose its ranking, however loaded the machine of the test is. A vault without a board is
+        // given no row of one.
+        if packs.contains(&"board") {
+            home.set("board.start.rank_ms", json!({"Int": 60_000}));
+        }
         let seat = home.owner_key("owner");
         let room = home.room(&[]);
         Desk { home, seat, room }
