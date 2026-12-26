@@ -73,12 +73,13 @@ the core's power against the core's own declaration of its verbs) AND THE OTHER 
 carries `// NAMES[<pack>]` or `// NEED[<id>]`; it checks by step, not by clause): `memory.read` (the job's last note
 by `memory.read_by_kind` and `memory.read_document`, a seal's record by `memory.read_row`), `memory.write` (for
 `memory.put_entity` and `memory.edit_document`, which write the wake's `coach.note`; `// NEED[CORE-WRITES-PACK-ROWS]`.
-TODAY IT OPENS TWENTY-SIX VERBS to an agent, at every place the Grant reaches, not this pack's note alone: Memory's
+TODAY IT OPENS TWENTY-EIGHT VERBS to an agent, at every place the Grant reaches, not this pack's note alone: Memory's
 `memory.put_record`, `memory.put_entity` of any kind, `memory.edit_document`, `memory.state_claim`,
 `memory.supersede_claim`, `memory.withdraw_claim`, `memory.put_edge`, `memory.set_edge_weight`; Scope's twelve roster
 moves on rooms and threads, `scope.archive_room` and `scope.restore_room` with them; Project's `project.propose`,
-`project.dismiss`, `project.revise`, `project.rename`; Schedule's `schedule.disarm` (`schedule.arm`, the twenty-seventh
-under it, the core refuses to every agent); Replica's `replica.settle_versions`.
+`project.dismiss`, `project.revise`, `project.rename`, `project.archive`, `project.restore`; Schedule's
+`schedule.disarm` (`schedule.arm`, the twenty-ninth under it, the core refuses to every agent); Replica's
+`replica.settle_versions`.
 The core's writer admission for a kind will narrow it; until
 then only the definition holds the Coach to its note, and the unit test
 `the_definition_names_every_verb_memory_write_opens_today` holds the definition to the core's list), `tasks.get`, `heal.observe`, `heal.repair.link`, `skills.fork`, `skills.from_talk`,
