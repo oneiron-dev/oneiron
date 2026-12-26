@@ -10,8 +10,8 @@ use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
 use core_pack_api::{
-    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, VerbMark,
-    Version, Words,
+    BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, RolePreset, Undo, VerbDecl, Version,
+    Words,
 };
 
 pub const VERSION: Version = Version::new(0, 4, 0);
@@ -54,10 +54,6 @@ pub fn declaration() -> Declaration {
     ];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
-    d.verb_marks = vec![
-        (verbs::AVATAR_ADD, VerbMark::ChecksPictureReference),
-        (verbs::AVATAR_PICK, VerbMark::ChecksPictureReference),
-    ];
     d.words = Words {
         purposes: purposes::ALL.map(|of| Name::new(of.as_str())).to_vec(),
         error_words: words::ALL.to_vec(),

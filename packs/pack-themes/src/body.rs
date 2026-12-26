@@ -534,10 +534,6 @@ impl Act<'_> {
     /// (`who: None`), to a registered or stock theme.
     fn avatar_add(&self, args: AvatarAddArgs) -> Result<Answer, Refusal> {
         let theme = self.validate_avatar_add(args.theme, args.who, &args.label)?;
-        if let Face::File { file, version } = args.face {
-            self.core
-                .expect_picture_file(file, version, no_such_picture())?;
-        }
         let (avatar, batch) = self.put_avatar_row(&theme, args.who, args.face, args.label)?;
         Ok(answer(&AvatarRef { avatar }, batch))
     }
@@ -918,8 +914,7 @@ impl Act<'_> {
         if let Some(picked) = args.avatar {
             let places = containing(&self.cx.place);
             let key = avatar_key(Some(args.who), args.theme, picked);
-            let avatar = self
-                .view
+            self.view
                 .get(&key)
                 .filter(|row| match theme.place {
                     Some(at) => row.place == at,
@@ -933,10 +928,6 @@ impl Act<'_> {
                         && row.who == Some(args.who)
                 })
                 .ok_or_else(no_such_avatar)?;
-            if let Face::File { file, version } = avatar.face {
-                self.core
-                    .expect_picture_file(file, version, no_such_avatar())?;
-            }
         }
         let key = pick_key(args.who, &self.cx.place, args.theme);
         let expected = self

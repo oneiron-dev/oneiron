@@ -27,11 +27,12 @@ the line that links the pack (`hosts/home/src/linked.rs`).
   `artifacts.version` (non-archived, bound bytes) through `artifacts`'s narrowed view and asks the Gate's full judge
   for `artifacts.read` at the file's place for BOTH the act's holders AND the calling pack (`themes`, via `grant_asked`
   and `packs_grants_count`, plus pause checks and run cuts), recording the read directly into the act's view on every
-  verb. `themes.avatar.add` and `themes.avatar.pick` instead submit a blind `expect_picture_file` requirement
-  for the supplied reference. The Gate checks the same readers, powers, version and bytes after the body returns,
-  pinning the rows like `people.set_own_face`. No file status or place goes to the writing body. `themes.read` and
-  `themes.worn` resolve readability anew for their reader. Readers pass `FaceSeen::File`'s place to `artifacts.read`.
-  In `themes.paint`, `from` is first checked with `artifact_file_place` and then read via nested `artifacts.read` before any model call is made.
+  verb. `themes.avatar.add` and `themes.avatar.pick` store the supplied `(file, version)` reference without reading or
+  pinning the picture rows, so writes never probe picture existence or readability and never taint `themes.avatar` or
+  `themes.pick` rows. `themes.read` and `themes.worn` resolve readability anew for each reader via
+  `artifact_file_place`, filtering out absent, archived, erased, or unreadable pictures without leaking file id or
+  status. Readers pass `FaceSeen::File`'s place to `artifacts.read`. In `themes.paint`, `from` is first checked with
+  `artifact_file_place` and then read via nested `artifacts.read` before any model call is made.
 - **Nested model and artifact calls run as the caller.** `themes.paint`, `themes.can_paint`, `themes.draft`, and
   `themes.can_draft` invoke `model.offers`, `model.bind`, `model.image`, `model.generate`, `artifacts.read`, and
   `artifacts.upload` via `CoreCalls::call_verb` inside one act. Each inner act runs under `[caller, pack_holder("themes")]`,

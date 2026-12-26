@@ -22,9 +22,6 @@ pub enum VerbMark {
     /// It runs an armer's pinned program for a firing of a `runs_armers_program` job
     /// (`CoreCalls::run_armers_program`). Must also be listed in `Declaration::runs_caller_program`.
     RunsArmersProgram,
-    /// A local write may require a picture reference to be valid without receiving its place or
-    /// status. The Gate checks the reference after the body returns, under the declared read power.
-    ChecksPictureReference,
 }
 
 /// What a pack says of a kind of its own ([`crate::Declaration::kind_marks`]).

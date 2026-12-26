@@ -291,8 +291,6 @@ pub(crate) struct GateCalls<'g> {
     header: Box<PortFacts<'g>>,
     /// None means the body did not opt in. A matched empty header is still a precondition.
     exact_grants: Cell<Option<Result<super::ExactGrants, Refusal>>>,
-    /// A blind write precondition, checked only after this body has finished.
-    pub(super) picture: std::cell::OnceCell<(Id, u64, Refusal)>,
     /// The number of the next read outside of this body.
     reads: Cell<u16>,
     /// The refusal the act is stopped with, whatever its body does with it: the first call of a port operation the
@@ -427,7 +425,6 @@ impl<'g> GateCalls<'g> {
             bound: RefCell::new(Default::default()),
             header,
             exact_grants: Cell::new(None),
-            picture: std::cell::OnceCell::new(),
             reads: Cell::new(0),
             stopped: RefCell::new(None),
             read_inside: RefCell::new(Vec::new()),
@@ -1835,8 +1832,6 @@ impl CoreCalls for GateCalls<'_> {
     calls_grants::slot_companion_of!();
 
     calls_grants::slot_is_companion_of_for_whom!();
-
-    calls_grants::slot_expect_picture_file!();
 
     calls_grants::slot_artifact_file_place!();
 

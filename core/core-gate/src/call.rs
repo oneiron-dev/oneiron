@@ -4495,8 +4495,7 @@ fn run_body_with_input(
             let paid_read = calls.made_a_paid_read();
             let run_facts = calls.take_run_facts();
             let program_answer = calls.take_program_answer();
-            let picture = calls.picture.take();
-            let (outside, mut bound, inside, staged, read_bytes) = calls.finish()?;
+            let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
             let exact_grants = exact_grants?;
             // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
             // end would keep where the bridge's later step reads them.
@@ -4516,19 +4515,6 @@ fn run_body_with_input(
                     core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
                     "a step that was handed a forward's answer writes no row, enqueues no work and answers nothing: the bridge keeps nothing of a carried answer",
                 ));
-            }
-            if let Some(expected) = picture {
-                bound = check_picture_reference(
-                    &read,
-                    judged,
-                    f,
-                    active_cut.as_ref(),
-                    &answer,
-                    &outside,
-                    &inside,
-                    bound,
-                    expected,
-                )?;
             }
             let own_floor = view.served_floor();
             let floor = crate::types::served_floor(
@@ -4719,46 +4705,6 @@ fn pack_holds_people_read(read: &ReadState, judged: &Judged) -> bool {
         &judged.input.place,
     )
     .is_ok()
-}
-
-/// Blind precondition for `CoreCalls::expect_picture_file`: checks the reference after the body
-/// returns, under the same readers and file read Grants as `artifact_file_place`, and pins both
-/// row revisions without serving them into the act's view.
-#[allow(clippy::too_many_arguments)]
-fn check_picture_reference(
-    read: &ReadState,
-    judged: &Judged,
-    f: &Flight,
-    active_cut: Option<&run_cut::ActiveCut>,
-    answer: &core_pack_api::Answer,
-    outside: &[crate::effect::OutsideRequest],
-    inside: &[InnerRead],
-    mut bound: Batch,
-    (file, version, missing): (Id, u64, Refusal),
-) -> Result<Batch, Refusal> {
-    if !judged.verb.is_write()
-        || !f
-            .row
-            .entry
-            .marks
-            .contains(&core_pack_api::VerbMark::ChecksPictureReference)
-        || answer.batch.is_empty()
-        || !outside.is_empty()
-        || !inside.is_empty()
-        || answer.waits_on.is_some()
-        || !answer.work.is_empty()
-        || !answer.arms.is_empty()
-        || !matches!(answer.next, core_pack_api::NextMove::Done)
-    {
-        return Err(missing);
-    }
-    let check = run_cut::apply_sight(judged.view(read), active_cut);
-    readable_artifact_file_for_pack(read, judged, f, active_cut, &check, file, version)
-        .ok_or(missing)?;
-    for row in check.served() {
-        bound = bound.expect(row.key, Expected::Version(row.version));
-    }
-    Ok(bound)
 }
 
 /// Admit the file before serving it. From that point on even a negative status (archived,

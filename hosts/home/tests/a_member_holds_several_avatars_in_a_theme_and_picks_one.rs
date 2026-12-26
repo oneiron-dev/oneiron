@@ -2,7 +2,7 @@
 //! the program `oneiron` with the packs `themes` and `artifacts` installed. Every name, label and
 //! picture byte here is made up.
 
-use core_pack_api::base::fingerprint::Id;
+use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::memory::TABLE_ENTITY;
 use core_pack_api::rows::readers::Readers;
@@ -1293,33 +1293,217 @@ mod fix_hold {
 }
 
 #[test]
-fn avatar_writes_still_require_a_readable_picture_reference() {
-    let home = Home::with(&PACKS);
+fn avatar_writes_store_picture_references_without_probing_and_reads_filter_unreadable() {
+    let mut home = Home::with(&PACKS);
     home.never_ask();
-    let [wren] = members(&home, ["wren"]);
-    let theme = register(&home, &home.place, "harbour", json!({}));
-    let (file, version) = upload(
+    let [wren, finch] = members(&home, ["wren", "finch"]);
+    let theme = register(&home, &home.place, "harbour", json!({"ink": "foam"}));
+    home.owner("themes.place.wear", of(&theme));
+
+    // (a) An erased picture.
+    let (erased_file, erased_ver) = upload(
+        &home,
+        &finch,
+        &home.place,
+        "erased.png",
+        b"\x89PNG\r\n\x1a\nerased cap",
+    );
+    home.owner_at(&home.place, "memory.erase", artifact(&erased_file));
+
+    // (b) A nonexistent/fabricated (file, version).
+    let missing_file = json!(Id::of(
+        Purpose::new("avatars.option_a1"),
+        &[b"nonexistent-picture"]
+    ));
+    let missing_ver = 1u64;
+
+    // (c) A held picture narrowed to wren alone (unreadable to finch).
+    let (held_file, held_ver) = upload(
         &home,
         &wren,
         &home.place,
-        "cap.png",
-        b"\x89PNG\r\n\x1a\nchalk cap",
+        "held.png",
+        b"\x89PNG\r\n\x1a\nwren held portrait",
     );
-    let face = json!({"file": file, "version": version});
-    let avatar = add_avatar(&home, &wren, &theme, wren.id.clone(), face.clone(), "cap");
-    home.owner_at(&home.place, "memory.erase", artifact(&file));
-    let add = home.call_as(
-        &wren,
+    let wren_id: Id = read(&wren.id);
+    let held_file_id: Id = read(&held_file);
+    let held_file_key = RowKey::by_id(TABLE_ENTITY, held_file_id);
+    let held_ver_key = RowKey::new(
+        Name::new("artifacts.version"),
+        [
+            held_file_id.to_stored().as_slice(),
+            b"/v/",
+            &held_ver.to_be_bytes(),
+        ]
+        .concat(),
+    );
+    home.stop();
+    {
+        let (store, mut writer) = home.machine.closed_store_with_writer();
+        let snap = store.snapshot();
+        let held = Some(Readers::named([wren_id]));
+        let ops: Vec<Op> = [held_file_key, held_ver_key]
+            .into_iter()
+            .map(|key| {
+                let row = snap.get(&key).expect("uploaded artifact row stands");
+                Op::Put {
+                    key,
+                    row: Row {
+                        readers: held.clone(),
+                        ..row
+                    },
+                }
+            })
+            .collect();
+        writer
+            .apply(Change {
+                expects: Vec::new(),
+                ops,
+            })
+            .expect("held readers stamped on artifact rows");
+    }
+    home.open();
+
+    // Finch cannot read wren's held picture via artifacts.read.
+    let finch_held_read = home.call_as(
+        &finch,
         &home.place,
-        "themes.avatar.add",
-        json!({"theme": theme, "who": wren.id, "face": face, "label": "cap"}),
+        "artifacts.read",
+        json!({
+            "artifact": artifact(&held_file),
+            "version": held_ver,
+            "from": 0,
+            "len": null,
+        }),
     );
-    assert_eq!(word(&add), "themes.no_such_picture");
-    let pick = home.call_as(
-        &wren,
-        &home.place,
-        "themes.avatar.pick",
-        json!({"theme": theme, "who": wren.id, "avatar": avatar}),
+    assert_eq!(word(&finch_held_read), "artifacts.no_such_artifact");
+
+    // Adding and picking avatars for (a) erased, (b) nonexistent, and (c) held-unreadable pictures
+    // all succeed with identical normal {avatar} and {theme, who, avatar} responses (no oracle).
+    let cases = [
+        ("erased", &erased_file, erased_ver),
+        ("missing", &missing_file, missing_ver),
+        ("held", &held_file, held_ver),
+    ];
+    let mut added = Vec::new();
+    for (label, file, version) in cases {
+        let add_out = output(home.call_as(
+            &finch,
+            &home.place,
+            "themes.avatar.add",
+            json!({
+                "theme": theme,
+                "who": finch.id,
+                "face": {"file": file, "version": version},
+                "label": label,
+            }),
+        ));
+        assert_eq!(
+            add_out.as_object().expect("{avatar} object").len(),
+            1,
+            "{label}: unexpected fields in add output: {add_out}"
+        );
+        let avatar = add_out["avatar"].clone();
+        assert!(avatar.is_string(), "{label}: avatar id string: {add_out}");
+
+        let pick_out = output(home.call_as(
+            &finch,
+            &home.place,
+            "themes.avatar.pick",
+            json!({"theme": theme, "who": finch.id, "avatar": avatar}),
+        ));
+        assert_eq!(
+            pick_out,
+            json!({"theme": theme, "who": finch.id, "avatar": avatar}),
+            "{label}: pick output must be normal {{theme, who, avatar}}"
+        );
+        added.push((label, avatar));
+    }
+
+    // With no readable avatar yet, finch's themes.read and themes.worn filter all three out
+    // (falling back to none) and leak neither file ids nor status.
+    let finch_read_none = home.by(&finch, "themes.read", of(&theme));
+    assert_eq!(finch_read_none["avatars"].as_array().unwrap().len(), 0);
+    let finch_worn_none = home.by(&finch, "themes.worn", json!({}));
+    assert!(face_for(&finch_worn_none, &finch.id).is_none());
+    for payload in [finch_read_none.to_string(), finch_worn_none.to_string()] {
+        for hidden in [&erased_file, &missing_file, &held_file] {
+            assert!(
+                !payload.contains(text(hidden)),
+                "leaked file id in {payload}"
+            );
+        }
+        for (_, av) in &added {
+            assert!(!payload.contains(text(av)), "leaked avatar id in {payload}");
+        }
+    }
+
+    // Wren (who holds the held picture) sees only the held avatar; erased and missing are filtered.
+    let wren_read = home.by(&wren, "themes.read", of(&theme));
+    let wren_avatars = wren_read["avatars"].as_array().unwrap();
+    assert_eq!(wren_avatars.len(), 1);
+    assert_eq!(wren_avatars[0]["avatar"], added[2].1);
+    assert_eq!(wren_avatars[0]["face"]["file"], held_file);
+    for hidden in [&erased_file, &missing_file] {
+        assert!(!wren_read.to_string().contains(text(hidden)));
+    }
+
+    // Add a readable fallback avatar and pick each unreadable avatar again: finch's themes.read
+    // and themes.worn always fall back to the readable avatar and leak no hidden file ids.
+    let fallback = add_avatar(
+        &home,
+        &finch,
+        &theme,
+        finch.id.clone(),
+        json!(11),
+        "plain-fallback",
     );
-    assert_eq!(word(&pick), "themes.no_such_avatar");
+    for (label, unreadable_avatar) in &added {
+        let pick_out = output(home.call_as(
+            &finch,
+            &home.place,
+            "themes.avatar.pick",
+            json!({"theme": theme, "who": finch.id, "avatar": unreadable_avatar}),
+        ));
+        assert_eq!(
+            pick_out,
+            json!({"theme": theme, "who": finch.id, "avatar": unreadable_avatar}),
+            "{label}: re-pick must succeed normally"
+        );
+        let finch_read = home.by(&finch, "themes.read", of(&theme));
+        assert_eq!(finch_read["avatars"].as_array().unwrap().len(), 1);
+        assert_eq!(finch_read["avatars"][0]["avatar"], fallback);
+        let finch_worn = home.by(&finch, "themes.worn", json!({}));
+        let shown_face = face_for(&finch_worn, &finch.id).expect("fallback avatar shows");
+        assert_eq!(shown_face["avatar"], fallback);
+        assert_eq!(shown_face["face"], json!(11));
+        for payload in [finch_read.to_string(), finch_worn.to_string()] {
+            for hidden in [&erased_file, &missing_file, &held_file] {
+                assert!(
+                    !payload.contains(text(hidden)),
+                    "{label}: leaked file id in {payload}"
+                );
+            }
+        }
+    }
+
+    // Every themes.avatar and themes.pick row in the store remains untainted (readers == None).
+    home.stop();
+    {
+        let store = home.machine.closed_store();
+        let snap = store.snapshot();
+        let mut avatar_count = 0usize;
+        for (_, row) in snap.scan(&Name::new("themes.avatar"), b"") {
+            avatar_count += 1;
+            assert_eq!(row.readers, None, "themes.avatar row must stay untainted");
+        }
+        assert_eq!(avatar_count, 4, "all four avatar rows stored");
+        let mut pick_count = 0usize;
+        for (_, row) in snap.scan(&Name::new("themes.pick"), b"") {
+            pick_count += 1;
+            assert_eq!(row.readers, None, "themes.pick row must stay untainted");
+        }
+        assert_eq!(pick_count, 1, "pick row stored");
+    }
+    home.open();
 }

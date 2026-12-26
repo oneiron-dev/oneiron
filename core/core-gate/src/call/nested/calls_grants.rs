@@ -150,27 +150,6 @@ macro_rules! slot_is_companion_of_for_whom {
 }
 pub(super) use slot_is_companion_of_for_whom;
 
-macro_rules! slot_expect_picture_file {
-    () => {
-        fn expect_picture_file(
-            &self,
-            file: Id,
-            version: u64,
-            missing: Refusal,
-        ) -> Result<(), Refusal> {
-            if let Some(refusal) = self.stopped.borrow().clone() {
-                return Err(refusal);
-            }
-            if let Err((_, _, missing)) = self.picture.set((file, version, missing)) {
-                self.stopped.replace(Some(missing.clone()));
-                return Err(missing);
-            }
-            Ok(())
-        }
-    };
-}
-pub(super) use slot_expect_picture_file;
-
 macro_rules! slot_artifact_file_place {
     () => {
         fn artifact_file_place(
