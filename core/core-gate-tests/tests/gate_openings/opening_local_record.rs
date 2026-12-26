@@ -1,6 +1,7 @@
 //! The one row this machine keeps for an ask of an opening: of two requests that race on one snapshot one is kept, the
 //! next waits its time after a no, and a row that cannot be read lets nothing through.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::AskId;

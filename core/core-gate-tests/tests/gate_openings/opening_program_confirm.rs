@@ -1,6 +1,7 @@
 //! A caller program of the one Owner's reaches a verb that is his alone: the write waits for his own key, one write at
 //! a time, and runs once. Nobody else's program opens such a wait, and not where there is a second Owner.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::words::*;

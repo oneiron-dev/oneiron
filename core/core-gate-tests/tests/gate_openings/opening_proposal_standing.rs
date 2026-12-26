@@ -1,6 +1,7 @@
 //! Everybody who is in may ask the Owner for an opening, in their own name, with no Grant: the ask stands on the person
 //! alone. That standing is no power for anything else.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::words::{OPENING_CALLER_INELIGIBLE, OPENING_KEY_INVALID, OPENING_REQUEST_WAITS};

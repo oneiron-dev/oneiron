@@ -3,6 +3,7 @@
 //! optional/masked branches run without asking; unrelated body refusals keep their own error words;
 //! and once granted, a call proceeds to ordinary Check-in waits.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::roles;

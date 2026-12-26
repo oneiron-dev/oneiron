@@ -3,6 +3,7 @@
 //! (never unregistered spellings, never exposing another holder's Grants to a non-Owner, and gone
 //! when the Grant is taken back).
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_decls::grant::{GrantId, Holder, owner_open_key, powers};

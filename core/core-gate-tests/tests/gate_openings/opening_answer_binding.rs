@@ -1,6 +1,7 @@
 //! What the Owner is shown of an ask for an opening is safe to show, and his yes is bound to exactly that ask: the
 //! name of the answer's call changes with every part of it.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::{AskId, ProofKind};

@@ -2,6 +2,7 @@
 //! The ask waits for an Owner alone, his answer is one of the calls the ask offers, and the act then runs once, as the
 //! person who asked.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 use core_base::register::Name;
 use core_checkin::keys::OPENING_REASK_MS;
