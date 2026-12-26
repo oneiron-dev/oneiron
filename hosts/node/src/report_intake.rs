@@ -7,7 +7,7 @@
 
 use core_base::fingerprint::{Id, Purpose};
 use core_gate::Gate;
-use core_gate::types::{CallAnswer, CallId, CallReq, Times};
+use core_gate::types::{CallAnswer, CallId, CallReq, Clock, Times};
 use core_pack_api::ActInput;
 use core_rows::conversation::{
     ConversationId, MessageBody, TABLE_MESSAGE, TABLE_TURN, TurnBody, TurnId,
@@ -18,7 +18,7 @@ use core_rows::store::{RowKey, View};
 use pack_gpu_jobs::forms::{ReportIntake, ResultRecord};
 use pack_gpu_jobs::{kinds as gpu_kinds, verbs as gpu_verbs};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::os::unix::fs::OpenOptionsExt;
@@ -189,10 +189,6 @@ fn unread_key(order: Id) -> RowKey {
     gpu_part(gpu_kinds::RESULT_UNREAD, order, &[])
 }
 
-pub(crate) fn journal_path(data_dir: &Path) -> PathBuf {
-    data_dir.join(JOURNAL_FILE)
-}
-
 fn progress_for(view: &dyn View, order: Id, report: Id) -> Option<StoredProgress> {
     let row = view.get(&progress_key(order, report))?;
     row.read_in_form::<StoredProgress>().ok()
@@ -206,13 +202,6 @@ fn should_prune_superseded(progress: &StoredProgress, entry_lead: Id) -> bool {
     progress.intake_act().is_none()
         && progress.successor.is_some()
         && progress.effective_lead(entry_lead) != entry_lead
-}
-
-fn load_journal(path: &Path) -> Journal {
-    let Ok(bytes) = fs::read(path) else {
-        return Journal::default();
-    };
-    serde_json::from_slice(&bytes).unwrap_or_default()
 }
 
 fn save_journal(path: &Path, journal: &Journal) -> std::io::Result<()> {
@@ -363,15 +352,70 @@ fn find_completed_opening(
     best.map(|(_, opening, receipt)| (opening, receipt))
 }
 
-/// Discovers newly completed kit openings, persists their intake decision durably BEFORE calling
-/// `gpu.report.intake`, and replays any pending intake calls as `Holder::machine(<home>)`.
-pub(crate) fn reconcile(gate: &mut Gate, now: Times, path: &Path) {
-    let mut journal = load_journal(path);
-    let mut dirty = false;
+/// The host holds the keys directory lock for the lifetime of this journal. Only
+/// its pending entries need another look between commits.
+pub(super) struct State {
+    path: PathBuf,
+    journal: Journal,
+    pending: BTreeSet<String>,
+    last_discovery_seq: Option<u64>,
+    dirty: bool,
+}
 
-    // 1. Discover newly completed kit openings for unread reports not yet intaked.
-    {
-        let snapshot = gate.store_snapshot();
+impl State {
+    pub(super) fn load(keys: &Path) -> Option<Self> {
+        let path = keys.join(JOURNAL_FILE);
+        #[cfg(test)]
+        tests::READS.set(tests::READS.get() + 1);
+        let journal = match fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Journal::default(),
+            // Don't cache an empty journal on a transient read failure.
+            Err(_) => return None,
+        };
+        let pending = journal
+            .entries
+            .iter()
+            .filter(|(_, entry)| entry.intake_act.is_none())
+            .map(|(key, _)| key.clone())
+            .collect();
+        Some(Self {
+            path,
+            journal,
+            pending,
+            last_discovery_seq: None,
+            dirty: false,
+        })
+    }
+
+    pub(super) fn reconcile(&mut self, gate: &mut Gate, clock: &dyn Clock) {
+        let seq = gate.seq();
+        if self.last_discovery_seq != Some(seq) {
+            self.discover_openings(&gate.store_snapshot());
+            // A retry can itself commit. Remember only the snapshot we scanned.
+            self.last_discovery_seq = Some(seq);
+        }
+
+        // Persist the evidence BEFORE any protected call, even after a failed write.
+        if self.flush().is_err() || self.pending.is_empty() {
+            return;
+        }
+        // A key or a new moment can unblock a pending intake without a commit.
+        self.retry_pending(gate, clock.now());
+        let _ = self.flush();
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.dirty {
+            save_journal(&self.path, &self.journal)?;
+            self.dirty = false;
+        }
+        Ok(())
+    }
+
+    fn discover_openings(&mut self, snapshot: &dyn View) {
+        #[cfg(test)]
+        tests::SCANS.set(tests::SCANS.get() + 1);
         for (_, row) in snapshot.scan(&gpu_kinds::RESULT, &[]) {
             let Ok(record) = row.read_in_form::<ResultRecord>() else {
                 continue;
@@ -383,9 +427,7 @@ pub(crate) fn reconcile(gate: &mut Gate, now: Times, path: &Path) {
             if !unread {
                 continue;
             }
-            let progress = snapshot
-                .get(&progress_key(record.order, record.report))
-                .and_then(|r| r.read_in_form::<StoredProgress>().ok());
+            let progress = progress_for(snapshot, record.order, record.report);
             if progress
                 .as_ref()
                 .and_then(StoredProgress::intake_act)
@@ -397,13 +439,13 @@ pub(crate) fn reconcile(gate: &mut Gate, now: Times, path: &Path) {
                 .as_ref()
                 .map_or(record.target.lead, |p| p.effective_lead(record.target.lead));
             let key_hex = record.report.to_hex();
-            if let Some(existing) = journal.entries.get(&key_hex)
+            if let Some(existing) = self.journal.entries.get(&key_hex)
                 && existing.lead == current_lead
             {
                 continue;
             }
             let Some((opening, receipt)) = find_completed_opening(
-                &snapshot,
+                snapshot,
                 record.target.place,
                 record.target.room,
                 current_lead,
@@ -412,7 +454,8 @@ pub(crate) fn reconcile(gate: &mut Gate, now: Times, path: &Path) {
             ) else {
                 continue;
             };
-            journal.entries.insert(
+            self.pending.insert(key_hex.clone());
+            self.journal.entries.insert(
                 key_hex,
                 PendingIntake {
                     report: record.report,
@@ -424,60 +467,53 @@ pub(crate) fn reconcile(gate: &mut Gate, now: Times, path: &Path) {
                     intake_act: None,
                 },
             );
-            dirty = true;
+            self.dirty = true;
         }
     }
 
-    // Persist the intake decision BEFORE issuing the protected call so crash recovery replays it.
-    if dirty && save_journal(path, &journal).is_err() {
-        return;
+    fn retry_pending(&mut self, gate: &mut Gate, now: Times) {
+        self.pending.retain(|key| {
+            let entry = self.journal.entries.get_mut(key).expect("pending intake");
+            let progress = progress_for(&gate.store_snapshot(), entry.order, entry.report);
+            if progress
+                .as_ref()
+                .is_some_and(|p| should_prune_superseded(p, entry.lead))
+            {
+                self.journal.entries.remove(key);
+            } else {
+                let Some(act) = progress
+                    .and_then(|p| p.intake_act())
+                    .or_else(|| entry.submit(gate, now))
+                else {
+                    return true;
+                };
+                entry.intake_act = Some(act);
+            }
+            self.dirty = true;
+            false
+        });
     }
+}
 
-    // 2. Replay pending intake calls (including entries loaded from disk after restart).
-    let mut updated = false;
-    let keys: Vec<String> = journal
-        .entries
-        .iter()
-        .filter(|(_, e)| e.intake_act.is_none())
-        .map(|(k, _)| k.clone())
-        .collect();
-    for key_hex in keys {
-        let Some(entry) = journal.entries.get(&key_hex).cloned() else {
-            continue;
-        };
-        let snapshot = gate.store_snapshot();
-        if let Some(progress) = progress_for(&snapshot, entry.order, entry.report) {
-            if let Some(act) = progress.intake_act() {
-                if let Some(slot) = journal.entries.get_mut(&key_hex) {
-                    slot.intake_act = Some(act);
-                    updated = true;
-                }
-                continue;
-            }
-            if should_prune_superseded(&progress, entry.lead) {
-                journal.entries.remove(&key_hex);
-                updated = true;
-                continue;
-            }
-        }
+impl PendingIntake {
+    fn submit(&self, gate: &mut Gate, now: Times) -> Option<Id> {
         let req = ReportIntake {
-            report: entry.report,
-            lead: entry.lead,
-            opening: entry.opening,
-            receipt: entry.receipt,
+            report: self.report,
+            lead: self.lead,
+            opening: self.opening,
+            receipt: self.receipt,
         };
-        let Ok(args) = postcard::to_allocvec(&req) else {
-            continue;
-        };
+        let args = postcard::to_allocvec(&req).ok()?;
         let call_id = CallId::of(&[
             b"home.report.intake",
-            entry.report.as_bytes(),
-            entry.lead.as_bytes(),
-            entry.opening.as_bytes(),
+            self.report.as_bytes(),
+            self.lead.as_bytes(),
+            self.opening.as_bytes(),
         ]);
-        let Some(presented) = gate.present_machine_key(call_id, now) else {
-            continue;
-        };
+        let presented = gate.present_machine_key(call_id, now);
+        #[cfg(test)]
+        let presented = presented.filter(|_| !tests::WITHHOLD_KEY.get());
+        let presented = presented?;
         let input = ActInput {
             args,
             ..ActInput::default()
@@ -490,23 +526,13 @@ pub(crate) fn reconcile(gate: &mut Gate, now: Times, path: &Path) {
                 input,
                 presented,
                 for_whom: None,
-                place: entry.place,
+                place: self.place,
             },
             now,
         ) {
-            CallAnswer::Done { output, .. } => {
-                if let Ok(act) = postcard::from_bytes::<Id>(&output)
-                    && let Some(slot) = journal.entries.get_mut(&key_hex)
-                {
-                    slot.intake_act = Some(act);
-                    updated = true;
-                }
-            }
-            CallAnswer::Refused { .. } | CallAnswer::Held { .. } => {}
+            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).ok(),
+            CallAnswer::Refused { .. } | CallAnswer::Held { .. } => None,
         }
-    }
-    if updated {
-        let _ = save_journal(path, &journal);
     }
 }
 
@@ -514,6 +540,185 @@ pub(crate) fn reconcile(gate: &mut Gate, now: Times, path: &Path) {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static READS: Cell<usize> = const { Cell::new(0) };
+        pub(super) static SCANS: Cell<usize> = const { Cell::new(0) };
+        pub(super) static WITHHOLD_KEY: Cell<bool> = const { Cell::new(false) };
+    }
+
+    #[test]
+    fn idle_ticks_skip_discovery_fs_reads_while_held_intake_still_clears_without_commits() {
+        use core_pack_api::Answer;
+        use core_rows::store::{Batch, Draft, Expected};
+        use pack_gpu_jobs::forms::{Finish, OrderState, ReturnPath};
+        use pack_talk::forms::{End, PartArgs, PostArgs, Posted, TurnPlacing};
+        use proofs_host::{Build, Reach, Steered, Steps, Vault, decode, done, openings};
+
+        let steps = Steps::default();
+        let gpu = Steered::new(pack_gpu_jobs::body(), steps.clone());
+        let build = Build::default()
+            .with_pack(pack_talk::declaration(), pack_talk::body())
+            .with_pack(pack_gpu_jobs::declaration(), gpu);
+        let mut vault = Vault::open(build);
+        vault.install(&pack_talk::declaration());
+        vault.install(&pack_gpu_jobs::declaration());
+        vault.never_ask_for_reversible_work();
+        let machine = vault.this_machine();
+        vault.give(machine, None, &[gpu_verbs::REPORT_INTAKE], Reach::Vault);
+        let place = Place::whole_world(tid(1));
+        let room = vault.make_room(place, &[]);
+        let lead = vault.owner_person().0;
+        vault.ticks(8);
+        vault.close();
+
+        // Reopen the laboratory vault with the instrumented host of this unit test.
+        let lab = vault.machine.opening();
+        let path = lab.keys.join(JOURNAL_FILE);
+        let journal = || -> Journal { serde_json::from_slice(&fs::read(&path).unwrap()).unwrap() };
+        let mut host = crate::Host::open(crate::Opening {
+            compiled: vault.build.compiled,
+            bodies: vault.build.bodies,
+            clock: lab.clock,
+            ..crate::Opening::on_this_machine(lab.data, lab.keys)
+        })
+        .unwrap();
+        let tick = |host: &mut crate::Host| host.tick(Default::default());
+        tick(&mut host);
+        assert_eq!((READS.get(), SCANS.get()), (1, 1));
+        let idle = host.gate.seq();
+        for _ in 0..5 {
+            tick(&mut host);
+            assert_eq!(host.gate.seq(), idle);
+        }
+        assert_eq!((READS.get(), SCANS.get()), (1, 1));
+
+        // Stand in for the GPU work, not the host: publish through the Gate, post a
+        // completed opening and require a machine-authenticated intake commit.
+        let mut head = None;
+        for (order, report, held) in [(tid(2), tid(3), false), (tid(4), tid(5), true)] {
+            let record = ResultRecord {
+                handle: tid(6),
+                order,
+                target: ReturnPath {
+                    place,
+                    lead,
+                    carrier: tid(7),
+                    room,
+                    request: tid(8),
+                    task: tid(9),
+                    dispatch: tid(10),
+                    attempt: None,
+                    grant: tid(11),
+                },
+                state: OrderState::Done,
+                verdict: "pass".into(),
+                costs: vec![],
+                outputs: vec![],
+                report,
+            };
+            let finish = Finish {
+                order,
+                last: None,
+                verdict: record.verdict.clone(),
+            };
+            steps.next(gpu_verbs::RESULT_FINISH, move |_| {
+                let key = gpu_part(gpu_kinds::RESULT, order, &[]);
+                let row = Draft::in_form(key.clone(), gpu_kinds::RESULT, place, &record).unwrap();
+                Ok(Answer {
+                    batch: Batch::new().expect(key, Expected::Absent).put(row),
+                    output: postcard::to_allocvec(&record).unwrap(),
+                    ..Answer::default()
+                })
+            });
+            let before = host.gate.seq();
+            let publish = host.call_with_this_machines_key(
+                CallId::of(&[order.as_bytes()]),
+                gpu_verbs::RESULT_FINISH,
+                openings::plain(&finish).encode(),
+                place,
+            );
+            done(publish.unwrap(), &gpu_verbs::RESULT_FINISH);
+            assert!(host.gate.seq() > before);
+
+            let post = PostArgs {
+                placing: TurnPlacing {
+                    room,
+                    thread: None,
+                    head,
+                    answers: None,
+                    addressed: vec![],
+                    once_for: None,
+                    continues: None,
+                    regenerates: None,
+                    started_session: None,
+                },
+                parts: vec![PartArgs {
+                    text: format!(
+                        "{}: 1 lines (report {})",
+                        crate::hook::OPENED,
+                        report.to_hex()
+                    ),
+                    quote: None,
+                }],
+                end: End::Complete,
+                level: None,
+            };
+            let post_call = host.call_with_this_machines_key(
+                CallId::of(&[report.as_bytes()]),
+                pack_talk::verbs::TURN_POST,
+                openings::at(place, &post).encode(),
+                place,
+            );
+            let (output, receipt) = done(post_call.unwrap(), &pack_talk::verbs::TURN_POST);
+            let posted: Posted = decode(&output);
+            head = posted.head;
+            steps.next(gpu_verbs::REPORT_INTAKE, move |call| {
+                assert_eq!(call.cx.actor, machine);
+                let act = call.cx.act;
+                let progress = StoredProgress {
+                    successor: None,
+                    stage: StoredStage::Received(StoredIntake {
+                        act,
+                        lead,
+                        opening: posted.turn,
+                        receipt: receipt.id.0,
+                    }),
+                };
+                let key = progress_key(order, report);
+                let row = Draft::in_form(key.clone(), gpu_kinds::REPORT_PROGRESS, place, &progress)
+                    .unwrap();
+                Ok(Answer {
+                    batch: Batch::new().expect(key, Expected::Absent).put(row),
+                    output: postcard::to_allocvec(&act).unwrap(),
+                    ..Answer::default()
+                })
+            });
+
+            WITHHOLD_KEY.set(held);
+            let scans = SCANS.get();
+            tick(&mut host);
+            assert_eq!(SCANS.get(), scans + 1);
+            let key = report.to_hex();
+            if held {
+                // Let the Gate finish bookkeeping for the post, then hold the
+                // machine proof back for a whole tick with no commits.
+                tick(&mut host);
+                let seq = host.gate.seq();
+                let scans = SCANS.get();
+                tick(&mut host);
+                assert_eq!(host.gate.seq(), seq);
+                assert_eq!(journal().entries[&key].intake_act, None);
+                WITHHOLD_KEY.set(false);
+                tick(&mut host);
+                assert_eq!(SCANS.get(), scans);
+            }
+            let act = intake_act_for(&host.gate.store_snapshot(), order, report).unwrap();
+            assert_eq!(journal().entries[&key].intake_act, Some(act));
+            assert_eq!(READS.get(), 1);
+        }
+    }
 
     fn tid(seed: u64) -> Id {
         Id::of(Purpose::new("test.report_intake"), &[&seed.to_be_bytes()])

@@ -456,6 +456,7 @@ pub struct Host {
     /// The forms the door reads a verb's arguments and output through, walked once at open.
     forms: Arc<forms::Forms>,
     vault_ids: vault_ids::VaultIds,
+    report_intake: Option<report_intake::State>,
     carriage: Carriage,
     /// The machines the loop offers this machine's units to (the stand-in beside `meet_paired`).
     met: BTreeSet<MachineId>,
@@ -760,6 +761,7 @@ impl Host {
             gate,
             native,
             vault_ids,
+            report_intake: None,
             asked: challenges::Challenges::left_in(&keys, clock.clone()),
             clock,
             path,
@@ -1108,13 +1110,12 @@ impl Host {
     }
 
     pub(crate) fn reconcile_report_intake(&mut self) {
-        let dir = self
-            .came_in
-            .file
-            .parent()
-            .unwrap_or_else(|| std::path::Path::new("."));
-        let path = report_intake::journal_path(dir);
-        report_intake::reconcile(&mut self.gate, self.clock.now(), &path);
+        if self.report_intake.is_none() {
+            self.report_intake = report_intake::State::load(&self.keys_dir);
+        }
+        if let Some(state) = &mut self.report_intake {
+            state.reconcile(&mut self.gate, self.clock.as_ref());
+        }
         self.vault_ids.refresh(&self.gate);
     }
 
