@@ -12,10 +12,10 @@
 //! ([`host_node::code_mode_help`]). The text of a reply of the two is the run's own (row
 //! mcp-execute-reply-is-the-programs-text): a finished run's output and nothing else, the state, error
 //! and run id of any other; the structured copy keeps every field, and a board update stands in it
-//! alone. Without Code Mode, or
-//! with `--full`, the list holds all the verbs that person's Grant can call:
-//! the Gate says of each listed verb whether the caller's Grant gives its power (`granted`), and the Owner's key
-//! lists them all. A verb in force whose body is not here (its pack stands under another declaration than the program
+//! alone. Without Code Mode, `help` lists or searches granted verbs and `call` takes a dotted verb
+//! and its args. `--tools` replaces either compact list with at most [`MAX_EXPOSED_TOOLS`] granted
+//! verbs named explicitly or by pack. Only the Gate's `granted` mark includes a verb in that list.
+//! A verb with no body here (its pack stands under another declaration than the program
 //! links, and waits on the Owner's `pack.accept_upgrade`) is listed too, its description starting with one sentence
 //! that says so; its call is refused by the Gate, `gate.not_available_here` (row hole-verbs-listed-when-passed-on).
 //! Nothing is refused here for it: a call of a verb that is not listed, by its name, goes to the
@@ -135,13 +135,17 @@ pub const MORE_TOOL: &str = "reply_more";
 /// harness with no start hook and no wrapper (row m3-hooked-seat-gets-one-start).
 pub const START_WORD: &str = "--start-at-door";
 
-const FULL_WORD: &str = "--full";
+/// Limit both the selectors in `--tools` and the granted verbs they expand to.
+pub const MAX_EXPOSED_TOOLS: usize = 64;
+
+const TOOLS_WORD: &str = "--tools";
 
 /// The word of the command line, after `mcp`, that names the session this server goes on with: its harness resumes that
 /// session in a new process and fires no start hook (row a-session-that-goes-on-in-a-new-process-keeps-its-one-turn).
 const GOES_ON_WORD: &str = "--goes-on";
 
-/// `<program> [--as <folder>] mcp [--full] [--start-at-door] [--goes-on <session>] [--place <json>] [--door <path>]
+/// `<program> [--as <folder>] mcp [--tools <verbs/packs>] [--start-at-door]
+/// [--goes-on <session>] [--place <json>] [--door <path>]
 /// [--reply-budget <bytes>] [--reply-view model|whole]`, when the command line is that; `None` for any
 /// other command line, which is the host program's. The key folder is `--as`, else `ONEIRON_AS` (as the hooks read
 /// it); with neither, each call is proved by this machine's key, on the Owner's side of the door, as `call` is. The
@@ -168,15 +172,19 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
         .ok()
         .and_then(|word| View::named(&word));
     let at_initialize = rest.contains(&START_WORD);
-    let full = rest.contains(&FULL_WORD);
+    if rest.contains(&"--full") {
+        eprintln!(
+            "usage: mcp is compact by default; --full is not supported. Use --tools <verbs/packs> \
+             for up to {MAX_EXPOSED_TOOLS} granted verbs, e.g. --tools notes,tasks"
+        );
+        return Some(ExitCode::from(2));
+    }
+    let mut tools = None;
     let mut goes_on = None;
-    let rest: Vec<&str> = rest
-        .iter()
-        .copied()
-        .filter(|w| !matches!(*w, START_WORD | FULL_WORD))
-        .collect();
+    let rest: Vec<&str> = rest.iter().copied().filter(|w| *w != START_WORD).collect();
     for pair in rest.chunks(2) {
         match pair {
+            [TOOLS_WORD, names] if tools.is_none() => tools = Some(*names),
             ["--place", text] => place = Some((*text).to_string()),
             [GOES_ON_WORD, session] => goes_on = Some((*session).to_string()),
             ["--door", path] => at = Some(PathBuf::from(path)),
@@ -184,7 +192,7 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
             ["--reply-view", word] if View::named(word).is_some() => view = View::named(word),
             _ => {
                 eprintln!(
-                    "usage: [--as <key folder>] mcp [{FULL_WORD}] [{START_WORD}] \
+                    "usage: [--as <key folder>] mcp [{TOOLS_WORD} <verbs/packs>] [{START_WORD}] \
                      [{GOES_ON_WORD} <session>] [--place <json>] [--door <path>] \
                      [--reply-budget <bytes>] [--reply-view model|whole] (the door \
                      is {} unless --door names it. The budget is {BUDGET_VAR}, else \
@@ -208,6 +216,14 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     {
         eprintln!("the place is no JSON: {e}");
         return Some(ExitCode::from(2));
+    }
+    let mut replies = Replies::new(budget).giving_start(at_initialize);
+    if let Some(names) = tools {
+        replies = replies.with_exposed_tools(names.split(','));
+        if let Err(why) = replies.validate_exposed_tools() {
+            eprintln!("{why}");
+            return Some(ExitCode::from(2));
+        }
     }
     let Some(at) = at else {
         eprintln!(
@@ -237,8 +253,6 @@ pub fn command(args: &[String], walks: impl FnOnce() -> Vec<WalkForms>) -> Optio
     ends_on_signal();
     beats(server.folder.clone());
     let stdin = io::stdin();
-    let mut replies = Replies::new(budget).giving_start(at_initialize);
-    replies.full = full;
     replies.goes_on = goes_on;
     replies.view = view.unwrap_or_default();
     let served = server.serve_within(&replies, stdin.lock(), io::stdout().lock());
@@ -410,7 +424,7 @@ pub struct Replies {
     stamp: String,
     state: Arc<RepliesState>,
     at_initialize: bool,
-    full: bool,
+    exposed_tools: Arc<[String]>,
     /// The session this server was told to go on with ([`GOES_ON_WORD`]).
     goes_on: Option<String>,
     /// The view of a reply whose call names none.
@@ -507,7 +521,7 @@ impl Replies {
                 start: Mutex::new(DoorStart::Off),
             }),
             at_initialize: false,
-            full: false,
+            exposed_tools: Arc::default(),
             goes_on: None,
             view: View::default(),
         }
@@ -521,7 +535,7 @@ impl Replies {
             stamp: self.stamp.clone(),
             state: Arc::clone(&self.state),
             at_initialize: self.at_initialize,
-            full: self.full,
+            exposed_tools: Arc::clone(&self.exposed_tools),
             goes_on: self.goes_on.clone(),
             view: self.view,
         }
@@ -564,10 +578,34 @@ impl Replies {
         self
     }
 
-    /// Expose the full verb catalogue instead of the short Code Mode projection.
-    pub fn with_full(mut self, full: bool) -> Replies {
-        self.full = full;
+    /// Request individual tools for dotted verb names or whole packs (one name per item).
+    /// An empty selection restores the compact list. `tools/list` rejects an invalid selection
+    /// or more than [`MAX_EXPOSED_TOOLS`] selectors or granted matches; grants can change.
+    pub fn with_exposed_tools(mut self, tools: impl IntoIterator<Item = impl AsRef<str>>) -> Self {
+        self.exposed_tools = tools
+            .into_iter()
+            .take(MAX_EXPOSED_TOOLS + 1)
+            .map(|name| name.as_ref().trim().to_owned())
+            .collect();
         self
+    }
+
+    fn has_exposed_tools(&self) -> bool {
+        !self.exposed_tools.is_empty()
+    }
+
+    fn validate_exposed_tools(&self) -> Result<(), String> {
+        if self.exposed_tools.len() > MAX_EXPOSED_TOOLS {
+            return Err(format!("--tools takes at most {MAX_EXPOSED_TOOLS} names"));
+        }
+        for name in self.exposed_tools.iter() {
+            if name.starts_with("--") || host_node::forms::form_name(name).is_none() {
+                return Err(format!(
+                    "--tools expects comma-separated verb or pack names, not {name:?}"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// The session the door's own start names: this process's.
@@ -1161,7 +1199,7 @@ impl Server {
                 let mut result = initialized(
                     init.protocol_version.as_deref(),
                     replies.budget,
-                    self.setup(replies.full),
+                    self.setup(replies),
                     start.as_deref(),
                 );
                 if in_http_dispatch() {
@@ -1508,7 +1546,7 @@ impl Server {
             .arg(replies.door_session())
             .env(door::DOOR_VAR, &self.door)
             .env(REPLY_VIEW_VAR, replies.view.word())
-            .env(MCP_FULL_VAR, replies.full.to_string())
+            .env(MCP_FULL_VAR, replies.has_exposed_tools().to_string())
             .env_remove(SESSION_VAR);
         match self.local_folder() {
             Some(folder) => run.env(AS_VAR, folder),
@@ -1596,7 +1634,7 @@ impl Server {
     /// seat, mode and installation, and the server's own tools.
     fn catalogue(&self, replies: &Replies) -> Result<Vec<Value>, Failed> {
         let verbs = self.verbs()?;
-        let mut tools = projection::tools(&verbs, &self.forms, replies.full);
+        let mut tools = projection::tools(&verbs, &self.forms, replies)?;
         tools.insert(MORE_TOOL.to_string(), more_tool(replies.budget));
         // Listed while the key folder holds a whole map to print: a start that showed every call leaves none.
         if self
@@ -1613,34 +1651,45 @@ impl Server {
             .map(|(result, _)| result)
     }
 
+    fn verb_arguments(&self, call: &CallParams) -> Result<CallArguments, Failed> {
+        let Some(raw) = call
+            .arguments
+            .as_deref()
+            .filter(|raw| raw.get().trim() != "null")
+        else {
+            return Ok(CallArguments::default());
+        };
+        let raw_args = strip_untrusted_as(arguments_text(raw.get()));
+        let text = projection::arguments(self, &call.name, raw_args)?;
+        parse_call_arguments(&call.name, text)
+    }
+
     fn call_tool_with_meta(
         &self,
         replies: &Replies,
         call: &CallParams,
     ) -> Result<(Value, Option<CallMeta>), Failed> {
-        let mut listed = None;
         let target = projection::target(&call.name).unwrap_or(&call.name);
-        let verb = if target.contains('.') {
-            target.to_owned()
+        let listed = if target.contains('.') {
+            None
         } else {
-            // Look among every verb in force, granted or not: the Gate judges the call.
-            let verbs = self.verbs()?;
-            let names = names_of(&verbs);
-            listed = Some(verbs);
-            names.get(&call.name).cloned().ok_or_else(|| {
-                (
-                    -32602,
-                    format!("no tool {} among the verbs in force at the door", call.name),
-                )
-            })?
+            Some(self.verbs()?)
         };
-        let mut arguments: CallArguments = match call.arguments.as_deref() {
-            Some(raw) if raw.get().trim() != "null" => {
-                let raw_args = strip_untrusted_as(arguments_text(raw.get()));
-                let text = projection::arguments(self, &call.name, raw_args)?;
-                parse_call_arguments(&call.name, text)?
+        let (verb, mut arguments) = match listed.as_deref() {
+            None => (target.to_owned(), self.verb_arguments(call)?),
+            Some(list) if target == projection::CALL_TOOL => {
+                projection::dispatch(list, replies, call)?
             }
-            _ => CallArguments::default(),
+            Some(list) => {
+                // Look among every verb in force, granted or not: the Gate judges the call.
+                let verb = names_of(list).remove(target).ok_or_else(|| {
+                    (
+                        -32602,
+                        format!("no tool {target} among the verbs in force at the door"),
+                    )
+                })?;
+                (verb, self.verb_arguments(call)?)
+            }
         };
         // Row hole-mcp-no-args-empty-object: a verb whose input form takes nothing takes its args left out, null or {}
         // alike; the door is told none, which every form without fields reads (its bytes are none). Args left out are told

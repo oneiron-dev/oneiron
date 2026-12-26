@@ -1,8 +1,9 @@
 //! The Gate lists every verb in force, including those this caller cannot use. Decide
 //! whether Code Mode is installed before looking at grants. Never infer it from a call.
 use super::{
-    CALL_SAYS, CallParams, Failed, Forms, Replies, Server, VIEW_FIELD, View, arguments_text,
-    granted, input_schema, not_here_says, refused_result, tools_of,
+    CALL_SAYS, CallArguments, CallParams, Failed, Forms, MAX_EXPOSED_TOOLS, Replies, Server,
+    VIEW_FIELD, View, arguments_text, input_schema, not_here_says, refused_result,
+    strip_untrusted_as, tools_of,
 };
 use host_node::code_mode_guide;
 use host_node::code_mode_help::{self, Asked, Granted, Help};
@@ -15,18 +16,28 @@ const PAIR: [(&str, &str); 2] = [
     ("resume", "codemode.resume"),
 ];
 
-/// The server's own tool beside a short `execute`: the guide to its programs, the seat's granted verbs, and the
-/// fields of one.
+/// The server's own tools for discovering verbs and, without Code Mode, calling one.
 pub(super) const HELP_TOOL: &str = code_mode_guide::HELP_TOOL;
+pub(super) const CALL_TOOL: &str = "call";
+const CODE_MODE_OFF: &str = "Code Mode is off. Use call(verb, args) with a dotted verb name.";
+const CODE_MODE_HELP: &str = "Read this first: how to write a program for execute, and the verbs \
+    your Grant gives it. With no field, the guide and then all the verbs, as at the start.";
 
-/// Whether the seat may run programs. Its instructions then hold the guide, in either list.
-fn may_run(seat: &Granted) -> bool {
-    seat.holds("codemode.execute")
+enum Surface {
+    CodeMode,
+    Call,
+    Scoped,
 }
 
-/// Whether the list holds [`HELP_TOOL`]: the short one of a seat that may run programs.
-fn offers_help(seat: &Granted, full: bool) -> bool {
-    !full && may_run(seat)
+/// Listing and invoking server tools must agree, even when a pack or grant changes.
+fn surface(list: &[Value], replies: &Replies) -> Surface {
+    if replies.has_exposed_tools() {
+        Surface::Scoped
+    } else if installed(list) {
+        Surface::CodeMode
+    } else {
+        Surface::Call
+    }
 }
 
 pub(super) fn target(tool: &str) -> Option<&'static str> {
@@ -43,35 +54,125 @@ fn installed(list: &[Value]) -> bool {
     })
 }
 
-pub(super) fn tools(list: &[Value], forms: &Forms, full: bool) -> BTreeMap<String, Value> {
-    if !installed(list) {
-        return tools_of(&granted(list), forms);
-    }
-    let visible = list.iter().filter(|v| v["granted"] == true);
-    if full {
-        return tools_of(&visible.cloned().collect::<Vec<_>>(), forms);
-    }
-    let mut tools: BTreeMap<_, _> = PAIR
-        .into_iter()
-        .filter_map(|(tool, name)| {
-            let verb = visible.clone().find(|v| v["name"] == name)?;
-            Some((tool.to_owned(), pair_tool(tool, verb, forms)))
-        })
+/// Only a positive grant can expose a verb. A pack selector matches a whole first segment;
+/// a dotted selector names exactly one verb.
+fn scoped_tools(
+    list: &[Value],
+    forms: &Forms,
+    replies: &Replies,
+) -> Result<BTreeMap<String, Value>, Failed> {
+    replies
+        .validate_exposed_tools()
+        .map_err(|why| (-32602, why))?;
+    let selected = |name: &str| {
+        let pack = name.split_once('.').map(|(pack, _)| pack);
+        replies
+            .exposed_tools
+            .iter()
+            .any(|item| item == name || Some(item.as_str()) == pack)
+    };
+    let verbs: Vec<_> = list
+        .iter()
+        .filter(|v| v["granted"] == true && v["name"].as_str().is_some_and(selected))
+        .take(MAX_EXPOSED_TOOLS + 1)
+        .cloned()
         .collect();
-    if offers_help(&Granted::of(list), full) {
-        tools.insert(HELP_TOOL.to_owned(), help_tool());
+    if verbs.len() > MAX_EXPOSED_TOOLS {
+        return Err((
+            -32602,
+            format!(
+                "--tools matches more than {MAX_EXPOSED_TOOLS} granted verbs; narrow the selection"
+            ),
+        ));
     }
-    tools
+    Ok(tools_of(&verbs, forms))
 }
 
-fn help_tool() -> Value {
+pub(super) fn tools(
+    list: &[Value],
+    forms: &Forms,
+    replies: &Replies,
+) -> Result<BTreeMap<String, Value>, Failed> {
+    match surface(list, replies) {
+        Surface::Scoped => scoped_tools(list, forms, replies),
+        Surface::Call => Ok(BTreeMap::from([
+            (CALL_TOOL.to_owned(), call_tool()),
+            (HELP_TOOL.to_owned(), help_tool(CODE_MODE_OFF)),
+        ])),
+        Surface::CodeMode => {
+            let mut tools = BTreeMap::new();
+            for (tool, name) in PAIR {
+                if let Some(verb) = list
+                    .iter()
+                    .find(|v| v["name"] == name && v["granted"] == true)
+                {
+                    tools.insert(tool.to_owned(), pair_tool(tool, verb, forms));
+                }
+            }
+            if tools.contains_key("execute") {
+                tools.insert(HELP_TOOL.to_owned(), help_tool(CODE_MODE_HELP));
+            }
+            Ok(tools)
+        }
+    }
+}
+
+fn call_tool() -> Value {
+    json!({
+        "name": CALL_TOOL,
+        "description": "Call one verb with your grants. Use help to find verbs and their inputs.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "verb": {"type": "string", "description": "a dotted verb name, e.g. notes.find",
+                         "pattern": r"^[a-z0-9_-]+(\.[a-z0-9_-]+)+$"},
+                "args": {"type": "object", "description": "the verb's input fields"},
+                "place": {"type": "object", "description": "the place (default: the server's)"},
+                "call": {"type": "string", "description": CALL_SAYS},
+                VIEW_FIELD: View::schema(),
+            },
+            "required": ["verb"],
+        },
+        "annotations": {"readOnlyHint": false},
+        "_meta": {"server": true},
+    })
+}
+
+/// Resolve only the envelope. The original args, place, call name and view follow the same
+/// path as a direct call; the Gate, not this listing, decides whether to admit it.
+pub(super) fn dispatch(
+    list: &[Value],
+    replies: &Replies,
+    call: &CallParams,
+) -> Result<(String, CallArguments), Failed> {
+    if !matches!(surface(list, replies), Surface::Call) {
+        return Err((-32602, "no tool call in this projection".into()));
+    }
+    let raw = call.arguments.as_deref().map_or("{}", |raw| raw.get());
+    let text = strip_untrusted_as(arguments_text(raw));
+    let bad = |e: serde_json::Error| (-32602, format!("the arguments of call do not read: {e}"));
+    let fields: Value = serde_json::from_str(&text).map_err(bad)?;
+    let verb = fields["verb"]
+        .as_str()
+        .filter(|name| name.contains('.') && host_node::forms::form_name(name).is_some())
+        .ok_or_else(|| {
+            (
+                -32602,
+                "call requires a dotted verb name in verb".to_owned(),
+            )
+        })?;
+    if fields.get("args").is_some_and(|args| !args.is_object()) {
+        return Err((-32602, "call expects args to be an object".into()));
+    }
+    Ok((verb.to_owned(), serde_json::from_str(&text).map_err(bad)?))
+}
+
+fn help_tool(intro: &str) -> Value {
     json!({
         "name": HELP_TOOL,
-        "description": "Read this first: how to write a program for execute, and the verbs your \
-            Grant gives it. With no field, the guide and then all the verbs, as at the start. With \
-            path, one verb (notes.find): its fields and how to call it; or a branch (notes): the \
-            verbs under it. With search, the verbs whose names hold those words. The server's own \
-            tool: it reads and changes nothing.",
+        "description": format!("{intro} With path, one verb (notes.find): its fields and how to \
+            call it; or a branch (notes): the verbs under it. With search, the verbs whose names \
+            hold those words. The server's own tool: it reads and changes nothing."),
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -434,45 +535,76 @@ fn asked(call: &CallParams) -> Result<Asked, String> {
     Asked::read(&own_fields(fields.unwrap_or_default()))
 }
 
-/// The end of the instructions and what `help` says when asked nothing, one text so that the two cannot
-/// drift: the guide for a seat that may run programs, then the seat's verbs. The guide names the tools of
-/// the short list, so the full list says after it what its own are.
-fn guided_view<D: Fn() -> Option<Value>>(help: &Help<'_, D>, full: bool) -> String {
-    if !may_run(&help.seat) {
-        return help.view();
+/// The Code Mode guide and its `await` examples do not apply to the dispatcher.
+fn call_help(list: &[Value], forms: &Forms, asked: Asked) -> Result<String, String> {
+    let mut names = BTreeSet::new();
+    for verb in list.iter().filter(|v| v["granted"] == true) {
+        let Some(name) = verb["name"].as_str() else {
+            continue;
+        };
+        let matches = match &asked {
+            Asked::Default => true,
+            Asked::Search(words) => words.split_whitespace().all(|word| name.contains(word)),
+            Asked::Path(path) if path == name => {
+                let schema = input_schema(verb, forms).ok_or_else(|| {
+                    format!("help.refused: input schema for {name} is not available")
+                })?;
+                return Ok(format!(
+                    "{CODE_MODE_OFF}\n{}{name} input: {schema}",
+                    not_here_says(verb)
+                ));
+            }
+            Asked::Path(path) => name
+                .strip_prefix(path)
+                .is_some_and(|rest| rest.starts_with('.')),
+        };
+        if matches {
+            names.insert(name);
+        }
     }
-    if !full {
-        return help.guided();
+    if names.is_empty()
+        && let Asked::Path(path) = asked
+    {
+        return Err(format!("help.refused: no granted verb or branch {path:?}"));
     }
-    code_mode_guide::lines().join("\n")
-        + "\nHere each verb is a tool of its own, and there is no tool `help`: run a program with \
-           `codemode_execute`, its fields in `args` and each verb it calls in `imports`. The tool \
-           list gives the fields of each verb.\n\n"
-        + &help.view()
+    let names = names.into_iter().collect::<Vec<_>>().join("\n");
+    Ok(format!("{CODE_MODE_OFF}\nGranted verbs:\n{names}"))
 }
 
 impl Server {
     /// Read as the seat and at the same place as tools/list. An unavailable setting
     /// can cost the seat detail, never a grant or a tool schema.
-    pub(super) fn setup(&self, full: bool) -> String {
+    pub(super) fn setup(&self, replies: &Replies) -> String {
         let Ok(list) = self.verbs() else {
             return "The vault's door. Could not read the granted verbs; try tools/list.".into();
         };
-        if !installed(&list) {
-            return super::ordinary_tools() + &super::lead_instructions();
-        }
         let help = self.help_of(&list);
-        let mut setup = if full {
-            super::ordinary_tools()
-        } else {
-            "The vault's door. Code Mode tools take their input fields directly, with optional \
-             place, call and view. Calls use your key and remain subject to the Gate."
-                .into()
+        let mut setup = match surface(&list, replies) {
+            Surface::Scoped => super::ordinary_tools(),
+            Surface::Call => format!(
+                "The vault's door. {CODE_MODE_OFF} Use help to list or search your granted verbs."
+            ),
+            Surface::CodeMode => {
+                "The vault's door. Code Mode tools take their input fields directly, with optional \
+                place, call and view. Calls use your key and remain subject to the Gate."
+                    .into()
+            }
         };
         if help.seat.holds("talk.turn.post") && help.seat.holds("notes.create") {
             setup += &super::lead_instructions();
         }
-        setup + "\n\n" + &guided_view(&help, full)
+        if help.seat.holds("codemode.execute") {
+            setup += "\n\n";
+            if replies.has_exposed_tools() {
+                setup += &code_mode_guide::lines().join("\n");
+                setup += "\nHere only the requested verbs are listed, with no tool `help`. \
+                    Call `codemode_execute` directly with its fields in `args` and each verb it \
+                    calls in `imports`.";
+            } else {
+                setup += &help.guided();
+            }
+        }
+        setup
     }
 
     /// What `help` says of the verbs in `list`, by this server's forms and the setting as the seat reads it.
@@ -491,13 +623,19 @@ impl Server {
     /// The server's own tool [`HELP_TOOL`]: a view of the seat's verbs as the Gate gives them now.
     /// Where the list holds no such tool, the name is as any other.
     pub(super) fn help(&self, replies: &Replies, call: &CallParams) -> Result<Value, Failed> {
-        let full = replies.full;
         let list = self.verbs()?;
-        let help = self.help_of(&list);
-        if !offers_help(&help.seat, full) {
-            return self.call_tool(replies, call);
-        }
-        Ok(match asked(call).and_then(|asked| help.said(asked)) {
+        let answer = match surface(&list, replies) {
+            Surface::Call => asked(call).and_then(|asked| call_help(&list, &self.forms, asked)),
+            Surface::CodeMode => {
+                let help = self.help_of(&list);
+                if !help.seat.holds("codemode.execute") {
+                    return self.call_tool(replies, call);
+                }
+                asked(call).and_then(|asked| help.said(asked))
+            }
+            Surface::Scoped => return self.call_tool(replies, call),
+        };
+        Ok(match answer {
             Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),
             Err(why) => refused_result(
                 &why,

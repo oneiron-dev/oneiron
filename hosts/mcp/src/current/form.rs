@@ -430,7 +430,7 @@ fn inspect_form(
             .as_str()
             .is_some_and(|name| name.starts_with("codemode."))
     });
-    if codemode && !replies.full {
+    if codemode && !replies.has_exposed_tools() {
         return None;
     }
     let resolved = if call_name.contains('.') {

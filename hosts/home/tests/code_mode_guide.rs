@@ -203,7 +203,7 @@ fn a_full_door_gives_the_guide_in_its_setup_and_no_help_read_in_its_start() {
         start.lines().any(|line| line == code_mode_guide::READ),
         "{start}"
     );
-    let (own, start) = given(&["--full", "--start-at-door"]);
+    let (own, start) = given(&["--tools", "notes", "--start-at-door"]);
     assert!(
         own.contains(&guide()) && !start.contains(code_mode_guide::READ),
         "{start}"
@@ -212,6 +212,6 @@ fn a_full_door_gives_the_guide_in_its_setup_and_no_help_read_in_its_start() {
     // No program may run there, so no guide is given.
     let idle = home.seat("idle");
     home.give(idle.holder(), &["memory.read"]);
-    let (own, _) = setup(&mut home.mcp(&idle, &["--full"]));
+    let (own, _) = setup(&mut home.mcp(&idle, &["--tools", "memory.read"]));
     assert!(!own.contains(&guide()), "{own}");
 }

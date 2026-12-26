@@ -533,7 +533,11 @@ fn one_post_one_reply() {
             "notes.read",
             &alice,
             &home.place,
-            Replies::new(8_000).giving_start(true).with_full(true),
+            Replies::new(8_000).giving_start(true).with_exposed_tools([
+                "notes.find",
+                "notes.create",
+                "tasks.create",
+            ]),
         ),
     );
     seats.insert(

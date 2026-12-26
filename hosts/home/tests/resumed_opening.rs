@@ -106,7 +106,7 @@ impl Desk {
         env.extend_from_slice(extra_env);
         let mut mcp = self
             .home
-            .mcp_with_env(&self.seat, &env, &["--reply-budget", "0", "--full"]);
+            .mcp_with_env(&self.seat, &env, &["--reply-budget", "0"]);
         let init = mcp.result(
             "initialize",
             json!({

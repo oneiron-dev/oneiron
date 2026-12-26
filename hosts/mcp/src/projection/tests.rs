@@ -571,8 +571,16 @@ fn help_is_listed_beside_a_short_execute_alone() {
         Value::Null,
     );
     let short = Replies::new(0);
-    let mut full = Replies::new(0);
-    full.full = true;
+    let scoped = Replies::new(0).with_exposed_tools(["codemode.execute", "notes"]);
+    let neither = Door::new(
+        verbs_with(|v| {
+            if v["name"].as_str().unwrap().starts_with("codemode.") {
+                v["granted"] = json!(false);
+            }
+            true
+        }),
+        Value::Null,
+    );
     for speak in BOTH {
         let tools = listed(&door.server(), &short, speak);
         assert_eq!(names(&tools), ["execute", "help", "reply_more", "resume"]);
@@ -594,14 +602,41 @@ fn help_is_listed_beside_a_short_execute_alone() {
             takes.get("required").is_none(),
             "both are optional: {takes}"
         );
-        for (door, replies, first) in [
-            (&door, &full, "codemode_execute"),
-            (&without_code_mode, &short, "memory_search"),
-            (&resume_alone, &short, "reply_more"),
+        let server = without_code_mode.server();
+        let tools = listed(&server, &short, speak);
+        assert_eq!(names(&tools), ["call", "help", "reply_more"]);
+        let schema = &tools[0]["inputSchema"];
+        assert_eq!(schema["required"], json!(["verb"]));
+        assert_eq!(schema["properties"]["verb"]["type"], "string");
+        assert_eq!(schema["properties"]["args"]["type"], "object");
+        for key in ["place", "call", "view"] {
+            assert!(schema["properties"][key].is_object());
+        }
+        let (failed, all) = text(&call(&server, speak, "help", json!({})));
+        assert!(!failed && all.contains("Code Mode is off") && all.contains("call(verb, args)"));
+        assert!(all.contains("notes.find") && all.contains("memory.search"));
+        assert!(!all.contains("notes.archive"));
+        let (failed, found) = text(&call(&server, speak, "help", json!({"search":"NOTES"})));
+        assert!(!failed && found.contains("notes.find") && !found.contains("memory.search"));
+        assert!(!found.contains("notes.archive"));
+
+        for (door, replies, expected) in [
+            (
+                &door,
+                &scoped,
+                &[
+                    "codemode_execute",
+                    "notes_create",
+                    "notes_find",
+                    "reply_more",
+                ][..],
+            ),
+            (&resume_alone, &short, &["reply_more", "resume"]),
+            (&neither, &short, &["reply_more"]),
         ] {
             let server = door.server();
             let tools = listed(&server, replies, speak);
-            assert_eq!(names(&tools)[0], first);
+            assert_eq!(names(&tools), expected);
             assert!(!names(&tools).contains(&"help"), "{:?}", names(&tools));
             // What is not listed is no tool, in the words of any other name.
             let asked = |name| {
@@ -613,6 +648,68 @@ fn help_is_listed_beside_a_short_execute_alone() {
             let word = help["message"].as_str().unwrap();
             assert_eq!(word.replace("help", "helper"), other["message"]);
         }
+    }
+}
+
+#[test]
+fn call_and_direct_tools_use_the_same_seat_at_the_gate() {
+    let home = proofs_host::seats::Served::opening_bare(|_| {});
+    home.never_ask();
+    let seat = home.seat("reader");
+    home.give(seat.holder(), &["memory.read"]);
+    let server = Server {
+        door: home.seats.clone(),
+        key: Some(seat.key()),
+        folder: None,
+        place: Some(home.place.to_string()),
+        forms: Forms::walked(&[]),
+    };
+    let query = json!({"words":"quince", "tables":["memory.record"], "limit":1});
+    for speak in BOTH {
+        for (tool, arguments) in [
+            ("call", json!({"verb":"memory.search", "args":query})),
+            ("memory_search", json!({"args":query})),
+        ] {
+            let reply = call(&server, speak, tool, arguments);
+            let copy = &reply["result"]["structuredContent"];
+            assert_eq!(copy["answer"], "done", "{reply}");
+            assert!(copy["output"].is_array(), "{reply}");
+        }
+        for (tool, arguments) in [
+            ("call", json!({"verb":"scope.make_room"})),
+            ("scope_make_room", json!({})),
+        ] {
+            let reply = call(&server, speak, tool, arguments);
+            let result = &reply["result"];
+            assert_eq!(result["isError"], true, "{reply}");
+            assert_eq!(
+                proofs_host::program::word(&result["structuredContent"]),
+                "grant.missing_power"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_scope_is_limited_before_and_after_expanding_packs() {
+    use super::MAX_EXPOSED_TOOLS;
+    let verbs: Vec<_> = (0..=MAX_EXPOSED_TOOLS)
+        .map(|i| json!({"name": format!("notes.read{i}"), "granted": true}))
+        .collect();
+    let selectors = verbs
+        .iter()
+        .take(MAX_EXPOSED_TOOLS)
+        .map(|v| v["name"].as_str().unwrap());
+    let exact = Replies::new(0).with_exposed_tools(selectors.clone());
+    let excess = Replies::new(0).with_exposed_tools(selectors.chain(["other"]));
+    let pack = Replies::new(0).with_exposed_tools(["notes"]);
+    let door = Door::new(Value::Array(verbs), Value::Null);
+    let server = door.server();
+    let tools = listed(&server, &exact.shared(), legacy);
+    assert_eq!(tools.len(), MAX_EXPOSED_TOOLS + 1); // plus reply_more
+    for scope in [&excess, &pack] {
+        let reply = said(&server, scope, &legacy("tools/list", json!({})));
+        assert_eq!(reply["error"]["code"], -32602, "{reply}");
     }
 }
 

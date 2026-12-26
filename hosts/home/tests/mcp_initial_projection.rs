@@ -15,7 +15,10 @@ fn mcp_initial_projection() {
     );
     let mut mcp = home.mcp(&seat, &[]);
     assert_eq!(mcp.tools(), ["reply_more"]);
-    let verbs = home.mcp(&seat, &["--full"]).tools();
+    let rejected = home.run_as(&seat, ["mcp", "--full"]);
+    assert_eq!(rejected.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&rejected.stderr).contains("--tools"));
+    let verbs = home.mcp(&seat, &["--tools", "notes"]).tools();
     assert!(verbs.is_sorted() && verbs.contains(&"notes_find".to_string()));
     assert!(!verbs.contains(&"notes_archive".to_string()));
 
