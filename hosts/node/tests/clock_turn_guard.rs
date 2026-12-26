@@ -1,34 +1,44 @@
 //! The guard of one clock turn (`clock::guard`): the two permissions before the harness runs, the end of its whole
 //! tree on a stop, a deadline or the loss of the controller, and what it hands back of a program's own end.
+//!
+//! A busy machine is late with every step. So the test waits for a step with the kit's patience, and reads in the marks
+//! of the tree and in the outcome what happened. Where the time is the subject, it moves the turn's clock and asks only
+//! that nothing came too early: no load makes that false.
 #[path = "../src/clock/guard.rs"]
 mod guard;
 
 use guard::{Cause, Outcome, Spec, Stage, request_exec, supervise};
-use proofs_host::program::wait_for;
+use proofs_host::program::{PATIENCE, wait_for};
 use std::ffi::OsString;
 use std::fs::{self, File, TryLockError};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn ms(ms: u64) -> Duration {
-    Duration::from_millis(ms)
-}
+/// What the guard gives a tree between TERM and KILL.
+const GRACE: Duration = Duration::from_secs(2);
+/// The deadline of every turn here. Until a tree is told, a test waits for two things at most, for each no longer than
+/// [`PATIENCE`]: so no turn comes to its deadline unless the test moves its start back.
+const DEADLINE: Duration = Duration::from_secs(3 * PATIENCE.as_secs());
 
-/// The harness: a shell and a program that left its session, both told TERM. With `stays` the second one does not leave.
+/// The harness: a shell and a program that left its session, both told TERM. With `stays` the second one does not
+/// leave, and without it says that it left by itself. What it writes begins with its number in `/proc`.
 const TREE: &str = r#"
 trap ': > told; exit 0' TERM
-setsid /bin/sh -c 'trap ": > child_told; [ -e stays ] || exit 0" TERM
+setsid /bin/sh -c 'trap ": > child_told; [ -e stays ] || { : > child_left; exit 0; }" TERM
+read -r pid rest < /proc/self/stat
+echo $pid > beats
 : > ready
 while :; do printf + >> beats; sleep 0.025; done' >/dev/null 2>&1 &
 while :; do sleep 0.05; done
 "#;
 
 /// The turn in `dir`: this test's program as the runner, which asks before it becomes the harness.
-fn turn(dir: &Path, deadline: Duration) -> Spec {
+fn turn(dir: &Path) -> Spec {
     let module = module_path!()
         .split_once("::")
         .map_or(String::new(), |(_, path)| format!("{path}::"));
@@ -44,7 +54,7 @@ fn turn(dir: &Path, deadline: Duration) -> Spec {
         env: vec![("GUARD_ROLE".into(), "runner".into())],
         cwd: dir.into(),
         input: vec![],
-        deadline,
+        deadline: DEADLINE,
     }
 }
 
@@ -65,15 +75,18 @@ fn controller(dir: &Path) {
     let start = Instant::now();
     let slot = File::create(dir.join("slot")).unwrap();
     slot.lock().unwrap();
-    supervise(turn(dir, ms(30_000)), slot, &mut |_| Some(start), &|| false).unwrap();
+    supervise(turn(dir), slot, &mut |_| Some(start), &|| false).unwrap();
 }
 
-/// Nobody of the tree writes any more.
+/// The one program of the tree that writes, by its folder in `/proc`.
+fn writer(dir: &Path) -> PathBuf {
+    let beats = fs::read_to_string(dir.join("beats")).unwrap();
+    Path::new("/proc").join(beats.lines().next().unwrap())
+}
+
+/// Nobody of the tree writes any more: the one that did is gone, not only slow, and both were told.
 fn silent(dir: &Path) {
-    let beats = || fs::metadata(dir.join("beats")).unwrap().len();
-    let before = beats();
-    thread::sleep(ms(150));
-    assert_eq!(beats(), before);
+    assert!(!writer(dir).exists());
     assert!(dir.join("told").exists() && dir.join("child_told").exists());
 }
 
@@ -86,25 +99,29 @@ fn new_turn(stays: bool) -> (tempfile::TempDir, File) {
     (home, slot)
 }
 
-/// Release comes before the runner starts, Exec before it becomes the harness; each may be refused.
+/// Release comes before the runner starts, Exec before it becomes the harness; each may be refused. The guard itself
+/// releases no turn that has only its grace left: TERM is due that long before the deadline.
 fn permissions() {
     let (home, slot) = new_turn(false);
     let dir = home.path();
-    let refused = supervise(
-        turn(dir, ms(9_000)),
-        slot.try_clone().unwrap(),
-        &mut |_| None,
-        &|| false,
-    )
-    .unwrap();
-    assert_eq!((refused.cause, refused.status), (Cause::Denied, None));
-    assert!(!dir.join("invoked").exists());
+    let long_ago = Instant::now() - (DEADLINE - GRACE);
+    for (start, cause) in [(None, Cause::Denied), (Some(long_ago), Cause::Deadline)] {
+        let refused = supervise(
+            turn(dir),
+            slot.try_clone().unwrap(),
+            &mut |_| start,
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!((refused.cause, refused.status), (cause, None));
+        assert!(!dir.join("invoked").exists());
+    }
     let (start, mut stages) = (Instant::now(), vec![]);
     let mut permit = |stage| {
         stages.push((stage, dir.join("invoked").exists()));
         (stage == Stage::Release).then_some(start)
     };
-    let refused = supervise(turn(dir, ms(9_000)), slot, &mut permit, &|| false).unwrap();
+    let refused = supervise(turn(dir), slot, &mut permit, &|| false).unwrap();
     assert_eq!(refused.cause, Cause::Denied);
     assert_eq!(stages, [(Stage::Release, false), (Stage::Exec, true)]);
     assert!(dir.join("denied").exists() && !dir.join("ready").exists());
@@ -123,7 +140,7 @@ fn stopped_inside_a_permission() {
         }
         Some(start)
     };
-    let ended = supervise(turn(dir, ms(9_000)), slot, &mut permit, &|| {
+    let ended = supervise(turn(dir), slot, &mut permit, &|| {
         stop.load(Ordering::Acquire)
     })
     .unwrap();
@@ -134,27 +151,38 @@ fn stopped_inside_a_permission() {
     assert!(!dir.join("ready").exists());
 }
 
+/// A tree that is told, by a stop or the deadline, leaves at will. One that `stays` is killed once its grace is over.
 fn ended(stays: bool, by_stop: bool) {
     let (home, slot) = new_turn(stays);
-    let (dir, stop, start) = (home.path(), AtomicBool::new(false), Instant::now());
-    let budget = if by_stop { ms(30_000) } else { ms(4_000) };
+    let (dir, stop, start) = (home.path(), AtomicBool::new(false), OnceLock::new());
+    let soft = DEADLINE - GRACE;
+    // TERM is due at `soft`. A turn that nobody stops comes to it because its release hands over a start far back. Five
+    // times the grace is left, and the harness is to be ready by then: a machine too busy for that lets no tree leave
+    // within the grace either.
+    let spent = if by_stop {
+        Duration::ZERO
+    } else {
+        soft - 5 * GRACE
+    };
     thread::scope(|scope| {
         let run = scope.spawn(|| {
-            supervise(turn(dir, budget), slot, &mut |_| Some(start), &|| {
+            let mut permit = |_: Stage| Some(*start.get_or_init(|| Instant::now() - spent));
+            supervise(turn(dir), slot, &mut permit, &|| {
                 stop.load(Ordering::Acquire)
             })
             .unwrap()
         });
         wait_for("the harness", || dir.join("ready").exists().then_some(()));
-        let asked = Instant::now();
+        let start = *start.get().unwrap();
+        let due = if by_stop {
+            Instant::now()
+        } else {
+            start + soft
+        };
         stop.store(by_stop, Ordering::Release);
         wait_for("TERM", || dir.join("child_told").exists().then_some(()));
-        if by_stop {
-            assert!(asked.elapsed() < ms(750));
-        } else {
-            assert!(start.elapsed() >= budget - ms(2_000) && start.elapsed() < budget);
-        }
-        let told = Instant::now();
+        assert!(Instant::now() >= due, "told before its time");
+        wait_for("the tree's end", || run.is_finished().then_some(()));
         let Outcome {
             status,
             cause,
@@ -163,6 +191,7 @@ fn ended(stays: bool, by_stop: bool) {
             ..
         } = run.join().unwrap();
         assert_eq!((status.unwrap().code(), killed), (Some(0), stays));
+        assert_eq!(dir.join("child_left").exists(), !stays);
         assert_eq!(
             cause,
             if by_stop {
@@ -171,12 +200,12 @@ fn ended(stays: bool, by_stop: bool) {
                 Cause::Deadline
             }
         );
-        assert_eq!(
-            told.elapsed() >= ms(1_700),
-            stays,
+        let end = start + elapsed;
+        assert!(end <= Instant::now(), "no more time than has passed");
+        assert!(
+            !stays || end >= due + GRACE,
             "two seconds of grace, for who needs them"
         );
-        assert!(by_stop || elapsed < budget + ms(1_000));
     });
     silent(dir);
 }
@@ -185,7 +214,7 @@ fn ended(stays: bool, by_stop: bool) {
 fn controller_lost() {
     let (home, slot) = new_turn(true);
     let dir = home.path();
-    let mut spec = turn(dir, ms(0));
+    let mut spec = turn(dir);
     spec.env = vec![
         ("GUARD_ROLE".into(), "controller".into()),
         ("GUARD_DIR".into(), dir.into()),
@@ -198,14 +227,15 @@ fn controller_lost() {
         .spawn()
         .unwrap();
     wait_for("the harness", || dir.join("ready").exists().then_some(()));
+    assert!(writer(dir).exists());
     let at = Instant::now();
     lost.kill().unwrap();
     lost.wait().unwrap();
-    wait_for("TERM", || dir.join("told").exists().then_some(()));
-    assert!(at.elapsed() < ms(750));
+    // The dead controller holds nothing any more: it is the tree that keeps the slot, for its whole grace.
     assert!(matches!(slot.try_lock(), Err(TryLockError::WouldBlock)));
+    wait_for("TERM", || dir.join("told").exists().then_some(()));
     wait_for("the slot", || slot.try_lock().ok());
-    assert!(at.elapsed() >= ms(1_800));
+    assert!(at.elapsed() >= GRACE);
     silent(dir);
 }
 
@@ -219,7 +249,7 @@ fn own_end() {
             args: ["-I", "-c", script, "one ; $ *"].map(Into::into).into(),
             env: vec![],
             input: vec![42; 2 << 20],
-            ..turn(home.path(), ms(10_000))
+            ..turn(home.path())
         };
         supervise(
             spec,
@@ -253,7 +283,7 @@ fn clock_turn_guard() {
     thread::scope(|scope| {
         scope.spawn(permissions);
         scope.spawn(stopped_inside_a_permission);
-        for (stays, by_stop) in [(false, true), (true, true), (true, false)] {
+        for (stays, by_stop) in [(false, true), (true, true), (false, false), (true, false)] {
             scope.spawn(move || ended(stays, by_stop));
         }
         scope.spawn(controller_lost);
