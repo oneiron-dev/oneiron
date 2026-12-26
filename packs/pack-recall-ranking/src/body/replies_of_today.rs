@@ -29,7 +29,7 @@ use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowK
 use core_pack_api::{
     ActContext, BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall, SettingsInForce,
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 pub(super) const NOW: u64 = 1_797_984_000_000;
@@ -107,6 +107,8 @@ pub(super) struct Vault {
     pub(super) embeds: bool,
     /// The time of the act each read takes, in microseconds.
     a_read_takes: u64,
+    /// Rows returned across pages, counting repeated reads of the same row.
+    page_rows: Cell<usize>,
     /// Each read and the row it named; a read that names several is there once for each.
     asked: RefCell<Vec<(String, Option<String>)>>,
 }
@@ -128,6 +130,7 @@ impl Vault {
             documents: BTreeMap::new(),
             embeds: false,
             a_read_takes: 0,
+            page_rows: Cell::new(0),
             asked: RefCell::new(Vec::new()),
         }
     }
@@ -400,7 +403,9 @@ impl MemoryCalls for Vault {
         let mut rows = self.selected(table, filter);
         rows.retain(|seen| seen.key.key.starts_with(prefix));
         rows.retain(|seen| after.is_none_or(|after| *seen.key.key > *after));
-        first(rows, limit)
+        let page = first(rows, limit);
+        self.page_rows.set(self.page_rows.get() + page.len());
+        page
     }
     fn read_by_clocks(
         &self,
@@ -508,6 +513,45 @@ impl CoreCalls for Vault {
     fn act_spent_micros(&self) -> Result<u64, Refusal> {
         Ok(self.a_read_takes * self.asked.borrow().len() as u64)
     }
+}
+
+#[test]
+fn a_walk_charges_each_place_for_the_claims_it_reads_even_where_they_overlap() {
+    use super::walk::Walk;
+    use core_pack_api::rows::scope::Axis;
+
+    let mut vault = Vault::small();
+    let project = Place {
+        project: Axis::One(id(b"a project")),
+        ..place()
+    };
+    // Both claims of e1 stand in the project and hence in the world too.
+    for name in ["c1", "c2"] {
+        let key = vault.key(name);
+        vault.core.given.get_mut(&key).expect("a claim").place = project;
+    }
+    let filters = [project, place()].map(|inside| Filter {
+        inside: Some(inside),
+        ..Filter::default()
+    });
+    let walk = Walk {
+        links: 0,
+        inside: &[],
+        filters: filters.into(),
+        wants: &|_, _| true,
+        limit: 4,
+        read_at_most: 4,
+        deadline: None,
+    };
+    let mut why = Vec::new();
+    let seed = [vault.key("e1")];
+    let found = walk.rows_from(&vault, &NoRows, &seed, &mut BTreeMap::new(), &mut why);
+    assert_eq!(vault.page_rows.get(), walk.read_at_most - 1, "one entity");
+    assert_eq!(found.len(), 2, "the repeated claim counts as one find");
+    assert!(why.contains(&Why::ReadCeiling {
+        read: Read::Walk,
+        at_most: 4,
+    }));
 }
 
 /// What every effort is asked with, by words, by a vector, by both and by neither.

@@ -121,12 +121,17 @@ pub fn linear_log_blend<I: Copy + Ord>(inputs: &[BlendInput<I>], weights: BlendW
         .iter()
         .enumerate()
         .map(|(index, input)| {
+            if input.access_factor <= 0.0 {
+                return (input.id, 0.0);
+            }
             let log_score = f64::from(weights.relevance) * input.relevance
                 + f64::from(weights.recency) * recency[index]
                 + f64::from(weights.salience) * salience[index]
                 + f64::from(weights.confidence) * confidence[index]
                 + f64::from(weights.gravity) * gravity[index];
-            (input.id, log_score.exp() * f64::from(input.access_factor))
+            let wide = log_score.exp() * f64::from(input.access_factor);
+            // Reject NaN before sorting. Positive overflow still narrows to the ceiling.
+            (input.id, if wide.is_nan() { 0.0 } else { wide })
         })
         .collect();
     narrow_scores_desc(scores)
@@ -142,7 +147,7 @@ fn narrow_scores_desc<I: Copy + Ord>(mut scores: Vec<(I, f64)>) -> Vec<(I, f32)>
         let capped = (wide as f32).min(BLEND_SCORE_CEILING);
         let score = match previous {
             Some((previous_wide, previous_score)) if wide == previous_wide => previous_score,
-            Some((_, previous_score)) => capped.min(previous_score.next_down()),
+            Some((_, previous_score)) => capped.min(previous_score.next_down().max(0.0)),
             None => capped,
         };
         previous = Some((wide, score));
@@ -195,6 +200,22 @@ mod tests {
         let ranked = linear_log_blend(&inputs, BlendWeights::seed());
         assert_eq!(ranked.iter().map(|(id, _)| *id).collect::<Vec<u16>>(), vec![7, 1, 3], "relevance, not the id, orders tied modulators");
         assert!(ranked[0].1 > ranked[1].1 && ranked[1].1 > ranked[2].1);
+    }
+
+    #[test]
+    fn an_overflowing_blend_cannot_revive_an_expired_claim() {
+        let hits = vec![(1, 2.0), (2, 2.0), (3, 1.0)];
+        let mut inputs = candidates_from_ranked_lists(&[hits], &[], LENGTH);
+        inputs[0].access_factor = 0.0;
+        inputs[2].relevance = f64::NAN;
+        let weights = BlendWeights {
+            relevance: 2_000.0,
+            ..BlendWeights::seed()
+        };
+        let ranked = linear_log_blend(&inputs, weights);
+        assert_eq!(ranked[0], (2, BLEND_SCORE_CEILING), "only the live hit");
+        assert_eq!(ranked[1], (1, 0.0), "no access");
+        assert_eq!(ranked[2].1, 0.0, "an invalid score cannot reach the ceiling");
     }
 
     #[test]

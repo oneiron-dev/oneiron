@@ -1039,8 +1039,35 @@ fn is_critical(_row: &Served) -> bool {
 /// `oneiron-base/src/tokenizer.rs`): critical rows are offered first, then the rest, each in order; a row past what
 /// is left goes to `cut` and a later, shorter row may still fit (`budget_cut::select_critical_first`). The kept
 /// rows keep their order. It also returns the cut rows each longer than the whole budget on its own.
-pub(super) fn cut_to_reader_budget(served: &mut Vec<Served>, tokens: u64, critical: &dyn Fn(&Served) -> bool) -> (Vec<Cut>, BTreeSet<RowKey>) {
-    cut_by_cost(served, (tokens, &mut { tokens }), critical, |row, _| Some(tokens_of(row)))
+/// Once late, count bytes instead, as for an already chosen span. A row that fails this
+/// conservative bound may still fit on the next step.
+fn cut_to_reader_budget_until(
+    served: &mut Vec<Served>,
+    room: (u64, &mut u64),
+    critical: &dyn Fn(&Served) -> bool,
+    late: &dyn Fn() -> bool,
+) -> (Vec<Cut>, BTreeSet<RowKey>) {
+    let mut past_deadline = false;
+    cut_by_cost(served, room, critical, |row, left| {
+        if left == 0 {
+            return row.text.is_empty().then_some(0);
+        }
+        past_deadline = past_deadline || late();
+        if past_deadline {
+            let bytes = row.text.len() as u64;
+            return (bytes <= left).then_some(bytes);
+        }
+        Some(tokens_of(row))
+    })
+}
+
+#[cfg(test)]
+pub(super) fn cut_to_reader_budget(
+    served: &mut Vec<Served>,
+    tokens: u64,
+    critical: &dyn Fn(&Served) -> bool,
+) -> (Vec<Cut>, BTreeSet<RowKey>) {
+    cut_to_reader_budget_until(served, (tokens, &mut { tokens }), critical, &|| false)
 }
 
 /// The tokens of a row's words as they stand in it.
@@ -1074,7 +1101,7 @@ pub(super) fn serve_in_budget(
     let mut passages = HashMap::new();
     let (cut, past_budget) = match (longest, tokens) {
         (0, 0) => (Vec::new(), BTreeSet::new()),
-        (0, _) => cut_to_reader_budget(served, tokens, &is_critical),
+        (0, _) => cut_to_reader_budget_until(served, (tokens, left), &is_critical, late),
         _ => {
             let room = (tokens, left);
             cut_with_passages(served, room, longest, question, &parts, late, &mut passages)
@@ -1099,8 +1126,8 @@ pub(super) fn said_of(texts: Vec<ServedText>, spread_stretches: Option<u32>) -> 
     says.then_some(ServedAs { texts, spread_stretches })
 }
 
-/// The cut of [`cut_to_reader_budget`] (`tokens` 0: no budget) where a row whose words are longer than `longest`, or than
-/// the whole budget, is served as the passage of them that bears on the question, put in `passages` by the row's key. A
+/// As in [`cut_to_reader_budget_until`] (`tokens` 0: no budget), but a row longer than `longest`
+/// or the whole budget is served as a passage bearing on the question, in `passages` by key. A
 /// passage is made only for a row that is then served: one that finds no room for it now is cut with no look at its
 /// words, and the next step offers it again. So the only row longer than the whole budget is one of which not one word
 /// fits it, and that one is offered whole; or one of `parts`, which is never made shorter than what was said of it.

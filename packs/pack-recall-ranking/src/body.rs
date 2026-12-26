@@ -295,8 +295,8 @@ fn weights_of(map: &BTreeMap<String, Value>) -> BlendWeights {
 fn floors_of(map: &BTreeMap<String, Value>) -> Result<NoMatchFloors, String> {
     let mut floors = NoMatchFloors::default();
     let mut unread = Vec::new();
-    // `default` is no space, so it has no kinds.
-    let is_space = |space: &str| !space.is_empty() && space != DEFAULT_ENTRY;
+    // `default` is not a hex space id, so it has no kinds.
+    let is_space = |space: &str| !space.is_empty() && space.bytes().all(|b| b.is_ascii_hexdigit());
     let is_kind = |kind: &str| !kind.is_empty() && !kind.contains('/');
     for (entry, value) in map {
         match (entry.split_once('/'), floors_in_hundredths(value)) {

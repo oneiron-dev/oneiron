@@ -581,6 +581,25 @@ impl Sought {
     }
 }
 
+/// Put the first hits back in the row's UTF-16 coordinates when lowercasing grew it.
+/// Keep the search itself on the whole lowercased string (case can depend on context).
+fn original_positions(text: &str, terms: &mut [Stands]) {
+    let mut hits: Vec<_> = terms.iter_mut().filter(|term| term.times > 0).collect();
+    hits.sort_unstable_by_key(|term| term.first);
+    let mut hits = hits.into_iter().peekable();
+    let (mut original, mut lower) = (0, 0);
+    for letter in text.chars() {
+        lower += letter.to_lowercase().map(char::len_utf16).sum::<usize>();
+        while let Some(hit) = hits.next_if(|hit| hit.first < lower) {
+            hit.first = original;
+        }
+        if hits.peek().is_none() {
+            break;
+        }
+        original += letter.len_utf16();
+    }
+}
+
 /// What a row holds of what is sought.
 struct Held {
     characters: usize,
@@ -605,6 +624,9 @@ impl Held {
         let trigrams = terms.split_off(of_terms + of_pairs + of_names);
         let names = terms.split_off(of_terms + of_pairs);
         let pairs = terms.split_off(of_terms);
+        if read.len() != characters {
+            original_positions(text, &mut terms);
+        }
         let count = |of: &[Stands], end: usize| {
             let held = of.iter().filter(|one| one.times > 0 && one.first < end);
             held.count() as f64
@@ -664,6 +686,20 @@ mod tests {
         };
         let why = check(&unknown).expect_err("no such block");
         assert!(why.contains("no block is shipped"), "{why}");
+    }
+
+    #[test]
+    fn a_part_starts_at_the_original_term_after_lowercase_expands() {
+        let step = step();
+        let mut terms = Terms::of(&step).expect("a shipped step");
+        terms.part[0] = 3;
+        terms.part_before[0] = 0;
+        for (text, word) in [("İ cat dog", "cat"), ("İİİ🦆dog", "dog")] {
+            let sought = terms.sought(word);
+            let held = Held::of(text, &sought);
+            let part = terms.part_of(text, &held, &[1.0], sought.cjk);
+            assert_eq!(part.and_then(|span| span.of(text)), Some(word), "{text}");
+        }
     }
 
     /// Letters of one to four bytes, of one unit and of two, with and without case, one that grows in lower case, and the

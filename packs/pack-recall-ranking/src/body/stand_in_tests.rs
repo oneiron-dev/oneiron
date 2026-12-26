@@ -484,6 +484,33 @@ fn a_message_whose_turn_stands_outside_the_places_asked_is_served_as_itself() {
     }
 }
 
+#[test]
+fn whole_rows_stop_counting_tokens_when_the_deadline_arrives() {
+    let words = "a heron by the river";
+    let core = Records::handing(BTreeMap::new(), rows_of("heron", 4, words));
+    let mut rows = ask(&cx(), &NoRows, &core, &light("heron"), None)
+        .expect("answered")
+        .rows;
+    let cost = tiktoken_rs::o200k_base_singleton().count_ordinary(words) as u64;
+    let tokens = 2 * cost;
+    let mut left = tokens;
+    let checks = Cell::new(0);
+    let late = || checks.replace(checks.get() + 1) > 0;
+    let room = (tokens, &mut left);
+    let (cut, longer, _) = super::ask::serve_in_budget(
+        &mut rows,
+        room,
+        0,
+        "heron",
+        Default::default(),
+        &late,
+    );
+    // A second row fits in tokens but not in bytes. None is known to exceed the whole budget.
+    assert_eq!((checks.get(), rows.len(), left), (2, 1, cost));
+    assert_eq!(cut.len(), 3);
+    assert!(longer.is_empty());
+}
+
 /// The cut to the reader's budget offers critical rows first: with room for one row, the critical one is kept
 /// though an ordinary row ranks above it; a later, shorter row still fits what is left.
 #[test]

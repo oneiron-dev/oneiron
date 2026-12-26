@@ -51,6 +51,27 @@ fn served<'n>(reply: &Reply, rows: &[&'n str]) -> Vec<&'n str> {
     rows.iter().copied().filter(is_served).collect()
 }
 
+#[test]
+fn only_hex_spaces_can_name_floors_beside_the_default() {
+    let entry = |key: &str| (key.to_owned(), floor_pair(FLOOR_WEAK, FLOOR_STRONG));
+    let valid = [
+        entry("default"),
+        entry("5f"),
+        entry("5f/memory.claim"),
+        entry(&"aB".repeat(32)),
+        entry(&id(EMBEDDER).to_hex()),
+    ];
+    let floors = super::floors_of(&valid.into()).expect("hex spaces and the default");
+    assert!(floors.pair.is_some() && floors.keys_space("5f"));
+    assert_eq!(floors.by_space.len(), 3);
+
+    let invalid = [entry("xyz"), entry("xyz/memory.claim")];
+    let why = super::floors_of(&invalid.into()).expect_err("not hex");
+    for key in ["xyz", "xyz/memory.claim"] {
+        assert!(why.contains(&format!("{key:?}")), "{why}");
+    }
+}
+
 /// The pack ships with no floors: a question its words answer is answered however its vector scores lie, and so is one
 /// that only low scores answer, with nothing withheld. A malformed question abstains all the same: that is no floor.
 #[test]

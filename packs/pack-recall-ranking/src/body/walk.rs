@@ -60,8 +60,8 @@ impl Walk<'_> {
     /// The rows about the entities the walk reached, each with its entity's weight, heaviest first: the entity's own
     /// row and the claims about it (the seeds' entities are reached too, over no link). A seed row is no find of the
     /// walk that started from it. A claim the status gate keeps out goes to `gated`, as in every read. The rows it
-    /// reads end at `read_at_most`; stopped there still short of `limit`, it names that ceiling in `why`. Past the
-    /// deadline the rows of no further entity are read.
+    /// reads end at `read_at_most`; stopped there short of `limit`, it names that ceiling in `why`.
+    /// Past the deadline no further entity or page of claims is read.
     pub(super) fn rows_from(
         &self,
         core: &dyn CoreCalls,
@@ -74,31 +74,36 @@ impl Walk<'_> {
         let entities: Vec<Id> = seeds.iter().filter_map(entity_of).collect();
         let started: BTreeSet<&RowKey> = seeds.iter().collect();
         let mut left = self.read_at_most;
+        let many_places = self.filters.len() > 1;
         let mut found = Vec::new();
         for (entity, weight) in memory.graph_walk_inside(view, self.inside, &entities, self.links) {
-            if is_late(core, self.deadline, 0) {
+            if left == 0 || is_late(core, self.deadline, 0) {
                 break;
             }
             let key = RowKey::by_id(TABLE_ENTITY, entity);
             let own = memory.read_row(view, &key).map(|row| Seen { key, row });
             let about = entity.to_stored();
             let mut claims: Vec<Seen> = Vec::new();
-            for filter in &self.filters {
-                claims.extend(memory.read_rows_after(
-                    view,
-                    &TABLE_CLAIM,
-                    filter,
-                    &about,
-                    None,
-                    left,
-                ));
+            // Across places, reserve the entity's own read before sharing the rest. A single
+            // page keeps its original limit, charging the entity at the end of the page.
+            if many_places {
+                left -= 1;
             }
-            if self.filters.len() > 1 {
-                // A claim inside two of the places was read for both.
+            for filter in &self.filters {
+                if left == 0 || is_late(core, self.deadline, 0) {
+                    break;
+                }
+                let page = memory.read_rows_after(view, &TABLE_CLAIM, filter, &about, None, left);
+                left -= page.len();
+                claims.extend(page);
+            }
+            if many_places {
+                // A claim inside two places costs two reads but is a single find.
                 claims.sort_by(|a, b| a.key.cmp(&b.key));
                 claims.dedup_by(|a, b| a.key == b.key);
+            } else {
+                left = left.saturating_sub(1);
             }
-            left = left.saturating_sub(1 + claims.len());
             for seen in own.into_iter().chain(claims) {
                 if !started.contains(&seen.key)
                     && (self.wants)(&seen.key, &seen.row)
