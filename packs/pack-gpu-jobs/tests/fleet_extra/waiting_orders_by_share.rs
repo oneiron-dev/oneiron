@@ -1,6 +1,7 @@
 //! Which waiting order gets a card next, by what its lane has used of its allowance, which orders run on one card
 //! together, and what the read of a waiting order says of both.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::core_body::part_a::setting::{READ, ValueInForce};

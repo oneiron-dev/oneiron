@@ -2,6 +2,7 @@
 //! spell, and so does the queue that starts nothing, though the orders in it come and go. Both are read on
 //! `gpu.order.read` with the selector `wait`.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_pack_api::base::fingerprint::Id;

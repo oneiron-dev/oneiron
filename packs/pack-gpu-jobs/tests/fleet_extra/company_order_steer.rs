@@ -1,6 +1,7 @@
 //! `gpu.order.steer`: a lead holds, frees and ranks the orders of their own company that still wait, and the orders of
 //! the companies the Owner enrolled are woven on each card by the weight each company has there.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_grant::Reach;

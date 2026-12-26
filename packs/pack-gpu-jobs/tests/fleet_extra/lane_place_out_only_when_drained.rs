@@ -1,6 +1,7 @@
 //! `gpu.machine.admission`: what a lane may start on a machine now, and what still stands on it. A machine leaves
 //! when it drains, its scope said so under the present Setting, and nothing it ran, owes or rents is open.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::core_body::part_b::machine::{self, MachineArgs, MachineSeen, ShowLinkArgs};

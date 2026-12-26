@@ -1,5 +1,6 @@
 //! What a machine tells of its disks and its load, published at home, and shown to each reader in their own place.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_grant::Reach;

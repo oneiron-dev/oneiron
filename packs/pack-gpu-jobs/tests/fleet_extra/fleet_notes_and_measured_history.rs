@@ -1,6 +1,7 @@
 //! Notes on runs, and the measured history of them, across two paired machines: what a note may not touch and whose
 //! name it carries, and what a page of the history tells, and to whom.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_pack_api::base::fingerprint::Id;
