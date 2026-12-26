@@ -6,6 +6,4 @@ mod named_http;
 mod program_commands;
 mod raw_door_answer;
 mod rental_claim;
-mod the_door_shows_a_views_read_answers_in_their_own_forms;
-mod the_outside_door_proves_its_machine_and_seals_what_is_said;
 mod update_swap_door;

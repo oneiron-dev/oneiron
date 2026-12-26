@@ -24,7 +24,7 @@ fn profile(h: &House, name: &str, more: Value) -> PathBuf {
 
 /// The `n`-th attempt ran whole for `reason`: one take, one harness as the lead in its folder, one turn kept.
 fn ran(h: &House, n: usize, reason: &str, nonce: &str) {
-    let end = h.end(n);
+    let end = h.taken_end(n);
     let (won, start) = (&h.events("won")[n - 1], &h.trace("start")[n - 1]);
     let session = start["session"].as_str().unwrap();
     assert_eq!(
@@ -71,8 +71,19 @@ fn plan(h: &House, mode: &str) -> String {
 }
 
 fn quiet(h: &House, n: usize) {
+    let intents = h.events("intent").len();
+    if n == 0 {
+        assert_eq!(intents, 0);
+    }
     sleep(A_BEAT);
-    assert_eq!((h.events("intent").len(), h.trace("start").len()), (n, n));
+    assert_eq!(
+        (
+            h.events("intent").len(),
+            h.events("won").len(),
+            h.trace("start").len(),
+        ),
+        (intents, n, n)
+    );
     assert_eq!(h.wake()["takes"], n);
 }
 
@@ -196,7 +207,7 @@ fn limits_and_deadline() {
                 "told {after} ms after the start"
             );
         }
-        let end = h.end(n);
+        let end = h.taken_end(n);
         assert_eq!(
             end["outcome"],
             if by_pause { "stopped" } else { "deadline" }
@@ -244,14 +255,18 @@ fn sigkill_restart_closes_stale_opening() {
     let clock = wait_for("a clock", || {
         let clock = Clock::start(&h, &path);
         sleep(Duration::from_millis(300));
-        (!h.events("end").is_empty()).then_some(clock)
+        h.events("end")
+            .iter()
+            .any(|e| e["outcome"] != "no-take")
+            .then_some(clock)
     });
+    let first = h.taken_end(1);
     assert_eq!(
-        (&h.end(1)["outcome"], &h.end(1)["session"]),
+        (&first["outcome"], &first["session"]),
         (&json!("unknown"), &json!(session))
     );
     h.timer(1, &[]);
-    let end = h.end(2);
+    let end = h.taken_end(2);
     assert_eq!(end["outcome"], "complete");
     clock.stop("-TERM");
     let [stale] = opened(&h, session).try_into().unwrap();
