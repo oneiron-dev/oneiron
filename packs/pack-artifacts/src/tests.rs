@@ -257,6 +257,59 @@ mod pages {
     }
 
     #[test]
+    fn p20_archiving_the_anchor_revision_hides_its_pick_until_restored() {
+        let mut v = vault();
+        let agent = v.let_in_agent("recipient", Some(desk())).person.0;
+        let first = page(&mut v);
+        let file = first.manifest.file;
+        let edit = edit(Some(&first), &[("a", "first")]);
+        let second: Revised = v.owner(verbs::REVISE, &edit, desk());
+        assert_eq!(first.manifest.display_hash, second.manifest.display_hash);
+        let comment = CommentAsked {
+            artifact: file_key(file),
+            on: CommentOn::Quote {
+                version: 2,
+                block_id: "a".into(),
+                span: TextSpan { start: 0, end: 5 },
+            },
+            text: "new thread".into(),
+        };
+        let thread = v.owner::<_, Commented>(verbs::COMMENT, &comment, desk()).thread;
+        let mut decision = PickAsked {
+            basis: view(&mut v, file).basis,
+            thread,
+            expected: None,
+            decision: "keep".into(),
+        };
+        let pick: ReviewPick = v.owner(verbs::REVIEW_PICK, &decision, desk());
+        let named = FileVersion { file, version: 2 };
+        let _: FileVersion = v.owner(verbs::VERSION_ARCHIVE, &named, desk());
+        v.reopen();
+        let previous = view(&mut v, file);
+        assert_eq!(previous.basis.version, 1);
+        assert!(previous.carry.anchors.is_empty());
+        assert!(previous.picks.is_empty(), "a pick cannot precede its anchor");
+        decision.basis = previous.basis;
+        assert_eq!(
+            refused(v.owner_answer(verbs::REVIEW_PICK, &decision, desk())).word,
+            words::NO_SUCH_THREAD
+        );
+        let settle = Settle {
+            basis: previous.basis,
+            picks: vec![pick.id],
+            recipients: vec![agent],
+        };
+        let input = feedback(&settle, &[agent]);
+        let answer = v.owner_frame(verbs::REVIEW_BATCH_SETTLE, input, desk());
+        assert_eq!(refused(answer).word, words::STALE_REVIEW);
+        let _: FileVersion = v.owner(verbs::VERSION_RESTORE, &named, desk());
+        let restored = view(&mut v, file);
+        assert_eq!(restored.carry.anchors.len(), 1);
+        assert_eq!(restored.picks[0].pick, pick);
+        assert!(!restored.picks[0].settled);
+    }
+
+    #[test]
     fn p20_desk_wip_external_clean_pin_survives_and_repoint_preserves_data() {
         let mut v = vault();
         v.never_ask_for(core_pack_api::decls::checkin::classes::OUTBOUND_SEND);

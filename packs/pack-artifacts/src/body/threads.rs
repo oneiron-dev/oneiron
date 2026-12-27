@@ -415,11 +415,21 @@ impl Act<'_> {
         Ok(page)
     }
 
+    // As in carry_report, an earlier head cannot see a later quote, even
+    // when archiving a revision left both page hashes unchanged.
+    fn has_anchor(&self, page: &RevisionManifest, thread: Id) -> Result<bool, Refusal> {
+        let Some(row) = self.view.get(&anchor_key(page.file, thread)) else {
+            return Ok(false);
+        };
+        let quote: AnchoredQuote = row.read_in_form().map_err(unreadable)?;
+        Ok(quote.original_revision <= page.version)
+    }
+
     pub(super) fn review_pick(&self, asked: PickAsked) -> Result<Answer, Refusal> {
         let page = self.checked_head(asked.basis)?;
-        self.view
-            .get(&anchor_key(page.file, asked.thread))
-            .ok_or_else(no_thread)?;
+        if !self.has_anchor(&page, asked.thread)? {
+            return Err(no_thread());
+        }
         if asked.decision.trim().is_empty() {
             return Err(refuse(words::FORM_REFUSED, "a decision cannot be empty"));
         }
@@ -496,7 +506,7 @@ impl Act<'_> {
         let mut picks = Vec::new();
         for (_, row) in self.view.scan(&kinds::REVIEW_PICK, &prefix.key) {
             let pick: ReviewPick = row.read_in_form().map_err(unreadable)?;
-            if visible(&pick, page, allow_typo) {
+            if visible(&pick, page, allow_typo) && self.has_anchor(page, pick.thread)? {
                 picks.push(PickSeen {
                     needs_reconfirmation: pick.display_hash != page.display_hash,
                     settled: settled.contains(&pick.id),
