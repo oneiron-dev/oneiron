@@ -49,6 +49,98 @@ struct ForwardCutFrame {
 
 thread_local! {
     static FORWARD_CUT_FRAMES: RefCell<Vec<ForwardCutFrame>> = const { RefCell::new(Vec::new()) };
+    static ACTIVE_CALL_CONTRIBUTORS: RefCell<Vec<ContributorLedger>> =
+        const { RefCell::new(Vec::new()) };
+}
+
+/// RAII scope pushing one executing `GateCalls`'s accumulated [`ContributorLedger`] onto the active
+/// call stack so nested calls and `open_cut` inherit turn, context, and tool authors automatically.
+pub(crate) struct ContributorCallScope {
+    depth: usize,
+}
+
+impl ContributorCallScope {
+    pub(crate) fn enter(initial: ContributorLedger) -> Self {
+        ACTIVE_CALL_CONTRIBUTORS.with_borrow_mut(|stack| {
+            stack.push(initial);
+            Self { depth: stack.len() }
+        })
+    }
+}
+
+impl Drop for ContributorCallScope {
+    fn drop(&mut self) {
+        ACTIVE_CALL_CONTRIBUTORS.with_borrow_mut(|stack| {
+            stack.truncate(self.depth.saturating_sub(1));
+        });
+    }
+}
+
+/// Records an admissible contributor onto the innermost active call scope (if any).
+pub(crate) fn record_active_contributor(
+    person: Id,
+    kind: core_checkin::ContributorKind,
+    source: Option<Id>,
+    admissible: bool,
+) {
+    ACTIVE_CALL_CONTRIBUTORS.with_borrow_mut(|stack| {
+        if let Some(top) = stack.last_mut() {
+            top.record_admissible(person, kind, source, admissible);
+        }
+    });
+}
+
+/// Merges `ledger` into the innermost active call scope (if any).
+pub(crate) fn merge_into_active_contributors(ledger: &ContributorLedger) {
+    ACTIVE_CALL_CONTRIBUTORS.with_borrow_mut(|stack| {
+        if let Some(top) = stack.last_mut() {
+            top.merge_from(ledger);
+        }
+    });
+}
+
+/// Snapshot of accumulated contributors across the innermost active call scope.
+pub(crate) fn active_contributors_snapshot() -> ContributorLedger {
+    ACTIVE_CALL_CONTRIBUTORS.with_borrow(|stack| stack.last().cloned().unwrap_or_default())
+}
+
+fn is_internal_engine_table(table: &Name) -> bool {
+    const INTERNAL_PREFIXES: &[&str] = &[
+        "gate", "setting", "grant", "people", "scope", "pack", "checkin", "schedule", "run",
+        "machine", "replica", "line", "secret", "vault", "project",
+    ];
+    core_rows::store::core_only_table(table).is_some()
+        || INTERNAL_PREFIXES
+            .iter()
+            .any(|p| table.is_under(&Name::new(p)))
+}
+
+/// Collects admissible turn, context, and tool authors from served rows into `ledger`.
+pub(crate) fn collect_row_contributors(
+    read: &ReadState,
+    rows: &[(RowKey, Id)],
+    ledger: &mut ContributorLedger,
+) {
+    for (key, version) in rows {
+        if is_internal_engine_table(&key.table) {
+            continue;
+        }
+        let Some(row) = read.snapshot.get(key) else {
+            continue;
+        };
+        let author = core_rows::memory::writer_held(key, &row)
+            .map(|w| w.id)
+            .unwrap_or(row.stamp.who);
+        let admissible = read.folded.people.is_in(&core_people::PersonId(author));
+        let kind = if core_rows::conversation::KEPT_TABLES.contains(&key.table) {
+            core_checkin::ContributorKind::TurnAuthor
+        } else if core_memory::shapes::is_content_table(&key.table) {
+            core_checkin::ContributorKind::ContextAuthor
+        } else {
+            core_checkin::ContributorKind::ToolAuthor
+        };
+        ledger.record_admissible(author, kind, Some(*version), admissible);
+    }
 }
 
 /// Scoped provenance tracker for one forwarded act (`nested::GateCalls::inner_act`).
@@ -807,10 +899,35 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
         collect_record_actors(prev, &mut ancestor_actors);
         contributors.merge_from(&prev.contributors);
     }
+    contributors.merge_from(&active_contributors_snapshot());
+    if let Some(spawn) = args.spawn.as_ref() {
+        if spawn.asker.kind == HolderKind::Person {
+            let asker_p = core_people::PersonId(spawn.asker.id);
+            let is_human =
+                read.folded.people.kind(&asker_p) == Some(core_people::PersonKind::Human);
+            contributors.record_admissible(
+                spawn.asker.id,
+                if is_human {
+                    core_checkin::ContributorKind::Human
+                } else {
+                    core_checkin::ContributorKind::TurnAuthor
+                },
+                Some(args.opening_act),
+                read.folded.people.is_in(&asker_p),
+            );
+        }
+        if let Some(prompt_row) = read.snapshot.get(&spawn.prompt) {
+            collect_row_contributors(
+                read,
+                &[(spawn.prompt.clone(), prompt_row.version())],
+                &mut contributors,
+            );
+        }
+    }
     if starter.kind == HolderKind::Person {
         ancestor_actors.insert(starter.id);
-        let is_human = read.folded.people.kind(&core_people::PersonId(starter.id))
-            == Some(core_people::PersonKind::Human);
+        let starter_p = core_people::PersonId(starter.id);
+        let is_human = read.folded.people.kind(&starter_p) == Some(core_people::PersonKind::Human);
         contributors.record_admissible(
             starter.id,
             if is_human {
@@ -818,6 +935,14 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
             } else {
                 core_checkin::ContributorKind::TurnAuthor
             },
+            Some(args.opening_act),
+            read.folded.people.is_in(&starter_p),
+        );
+    }
+    if read.folded.people.is_in(&core_people::PersonId(agent)) {
+        contributors.record_admissible(
+            agent,
+            core_checkin::ContributorKind::TurnAuthor,
             Some(args.opening_act),
             true,
         );
@@ -3147,113 +3272,294 @@ mod tests {
 
     #[test]
     fn p10_contributors_propagate_through_nested_calls_and_reset_only_on_clean_rehydrate() {
+        use crate::call::nested::{GateCalls, PortFacts};
+        use crate::core_body::part_a::scope::RELEASE;
+        use crate::judge::{self, FirstProof, Waits};
+        use crate::types::{ActHeader, HeldId};
+        use core_checkin::port::Sureness;
         use core_checkin::{
-            Act, Actor, ContributorBasis, ContributorKind, ContributorSubject, DecideIn, Decision,
-            GoBasis, Guards, Mode, ModeInForce, Silence, Start, Undo, act_classes, classes,
-            decide_with_contributors,
+            Act, Actor, AskTo, Author, ContributorBasis, ContributorKind, ContributorSubject,
+            DecideIn, Decision, GoBasis, Guards, Mode, ModeInForce, ModeRow, Silence, Start,
+            Subject, Undo, Whom, act_classes, classes, decide_with_contributors, mode_row_id,
+            mode_row_key,
         };
+        use core_decls::grant::powers;
+        use core_decls::setting::Value;
         use core_grant::{Allowed, Verdict};
-        use core_people::{PersonId, PersonKind};
+        use core_rows::store::{Change, Stamp};
+        use core_setting::SettingPlace;
 
-        let world = Place::whole_world(tid("p10-world"));
-        let runner_p = PersonId(tid("trusted-runner"));
-        let guest_p = PersonId(tid("guest-author"));
-        let ctx_p = PersonId(tid("context-author"));
-        let tool_p = PersonId(tid("tool-author"));
+        let mut fixture = Fixture::open();
+        let world = vault_place();
+        let owner_p = fixture.owner_person;
+        let runner_p = fixture.admit(PersonKind::Agent, "trusted-runner");
+        let guest_p = fixture.admit(PersonKind::Human, "guest-author");
+        let ctx_p = fixture.admit(PersonKind::Human, "context-author");
+        let tool_p = fixture.admit(PersonKind::Human, "tool-author");
         let inadmissible_p = PersonId(tid("inadmissible-spam"));
 
-        let mut decl = Declaration::new(PACK, core_pack_api::Version::new(1, 0, 0));
-        decl.verbs.push(VerbDecl::read(
-            VERB_RUNNER,
-            Name::new("test.in"),
-            Name::new("test.out"),
-        ));
+        // Grant trusted runner explicit SHARE_OWN + WORK powers and write a real Owner ModeRow
+        // setting runner's own mode on OUTBOUND_SEND to NeverAsk so base Check-in says Go.
+        fixture.give_explicit(runner_p, powers::SHARE_OWN);
+        fixture.give_explicit(runner_p, powers::WORK);
 
-        let make_rec = |run_tag: &str, parent: Option<Id>| RunCutRecord {
-            binding: tid(&format!("binding-{run_tag}")),
-            work: tid(&format!("work-{run_tag}")),
-            opening_act: tid(&format!("act-{run_tag}")),
-            run_id: tid(&format!("run-{run_tag}")),
-            parent,
-            agent: runner_p.0,
-            starter: Holder::person(runner_p),
-            pack: PACK,
-            pin: decl.pin(),
-            work_kind: VERB_RUNNER,
-            session: None,
-            launch_place: world,
-            cut: RunCut::default(),
-            powers: None,
-            seat: None,
-            spawn: None,
-            inputs: InputsOnly::default(),
-            ceilings: Vec::new(),
-            opening_request: tid(&format!("req-{run_tag}")),
-            opening_seq: 1,
-            opened_at: Moment(10),
-            case_sources: None,
-            ancestor_actors: BTreeSet::new(),
-            contributors: ContributorLedger::default(),
+        let runner_never_row = ModeRow {
+            id: mode_row_id(
+                &Subject::Class(classes::OUTBOUND_SEND),
+                &Reach::Vault,
+                &Whom::Person(runner_p),
+                &Author::PolicyHolder(owner_p),
+            ),
+            about: Subject::Class(classes::OUTBOUND_SEND),
+            at: Reach::Vault,
+            whom: Whom::Person(runner_p),
+            mode: Mode::NeverAsk,
+            author: Author::PolicyHolder(owner_p),
         };
+        let apply_as = |fixture: &mut Fixture, who: Id, batch: Batch| {
+            fixture.seq += 10;
+            let stamp = Stamp {
+                who,
+                when: Moment(fixture.seq),
+                basis: tid(&format!("p10-apply-{}", fixture.seq)),
+                machine: fixture.gate.machine,
+            };
+            fixture
+                .gate
+                .writer
+                .handle
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("apply batch");
+        };
+        apply_as(
+            &mut fixture,
+            owner_p.0,
+            Batch::new().put(Draft::of(
+                mode_row_key(runner_never_row.id),
+                core_checkin::KIND_MODE_ROW,
+                world,
+                &runner_never_row,
+            )),
+        );
 
-        // 1. Collect admissible human, turn, context, and tool authors (ignore inadmissible).
-        let mut root = make_rec("root", None);
-        root.record_contributor(runner_p.0, ContributorKind::Human, Some(tid("h1")), true);
-        root.record_contributor(
-            guest_p.0,
-            ContributorKind::TurnAuthor,
-            Some(tid("t1")),
-            true,
+        // 1. Open a REAL root RunCutRecord through `open_cut`, persist it, and verify it records
+        //    admissible starter + agent.
+        let read_root = fixture.read_state();
+        let root_work = WorkId(tid("p10-root-work"));
+        let root_act = tid("p10-root-act");
+        let root_batch = open_cut(
+            &read_root,
+            OpenCutArgs {
+                work: root_work,
+                opening_act: root_act,
+                opening_request: tid("p10-root-req"),
+                pack: &PACK,
+                work_kind: &VERB_SHIPPED,
+                launch_place: world,
+                starter: Holder::person(owner_p),
+                agent: runner_p.0,
+                session: None,
+                cut: RunCut::default(),
+                powers: None,
+                seat: None,
+                run_id_override: None,
+                spawn: None,
+                preserve_child_agent: false,
+                parent: None,
+                prior: None,
+                hold_ceiling: None,
+            },
+        )
+        .expect("real open_cut succeeds for root");
+        apply_as(&mut fixture, owner_p.0, root_batch);
+
+        let root_ref = RunCutRef {
+            work: root_work.0,
+            opening_act: root_act,
+            binding: binding_id(root_work, root_act),
+        };
+        let root_rec = read_verified_record(&fixture.gate.store.snapshot(), &root_ref)
+            .expect("root RunCutRecord verifies");
+        assert!(root_rec.contributor_ids().contains(&owner_p.0));
+        assert!(root_rec.contributor_ids().contains(&runner_p.0));
+
+        // 2. Drive a REAL `GateCalls` attached to `root_ref`:
+        //    - `record_contributor` records admissible turn, context, and tool authors (ignoring inadmissible).
+        //    - `contributor_ledger()` returns the complete accumulated ledger.
+        //    - Calling real `open_cut` for a nested child while `GateCalls` is active inherits all
+        //      accumulated contributors automatically; `propagate_contributors_to` also propagates into `leaf`.
+        let active_root = ActiveCut {
+            record: Arc::new(root_rec.clone()),
+            replica_complete: true,
+        };
+        let read_for_child = fixture.read_state();
+        let child_work = WorkId(tid("p10-child-work"));
+        let child_act = tid("p10-child-act");
+        let holders = [Holder::person(runner_p)];
+        let dummy_view = NarrowedView::new(
+            &read_for_child,
+            crate::view::BodyOf::Pack(PACK),
+            crate::view::Reader::Everything {
+                reader: owner_p.0,
+                at: Moment(fixture.seq),
+            },
+            Vec::new(),
         );
-        root.record_contributor(
-            ctx_p.0,
-            ContributorKind::ContextAuthor,
-            Some(tid("c1")),
-            true,
-        );
-        root.record_contributor(
-            tool_p.0,
-            ContributorKind::ToolAuthor,
-            Some(tid("tool1")),
-            true,
-        );
-        root.record_contributor(
-            inadmissible_p.0,
-            ContributorKind::TurnAuthor,
-            Some(tid("bad")),
-            false,
-        );
-        let root_ids = root.contributor_ids();
-        assert!(root_ids.contains(&runner_p.0));
-        assert!(root_ids.contains(&guest_p.0));
-        assert!(root_ids.contains(&ctx_p.0));
-        assert!(root_ids.contains(&tool_p.0));
+        let port_facts = Box::new(PortFacts {
+            act: ActHeader {
+                call: CallId(root_act),
+                verb: VERB_SHIPPED,
+                actor: Holder::person(runner_p),
+                for_whom: Holder::person(runner_p),
+                origin: Origin::Host,
+                place: world,
+                under: Vec::new(),
+                proved: None,
+            },
+            clock_enrolled: false,
+            declared: Vec::new(),
+            route: None,
+            shown: Box::new(Vec::new),
+            read: Box::new(Vec::new),
+            gives: Box::new(|_| false),
+            own_work: false,
+            on_the_way: OnTheWay {
+                asked: holders.to_vec(),
+                power: powers::WORK,
+                reach: Reach::Vault,
+            },
+            audience: Vec::new(),
+            memory: dummy_view.memory_admitting(crate::memory_door::ImportFacts {
+                machine: fixture.gate.machine,
+                owners: vec![owner_p.0],
+                judged: powers::WORK,
+                by_a_body: false,
+            }),
+            owners: Box::new(move || vec![owner_p.0]),
+            cover: None,
+            hold: None,
+            pricing: None,
+            pack_holds_people_read: Box::new(|| false),
+            artifact_file_place: Box::new(|_, _| None),
+        });
+        let mut leaf = root_rec.clone();
+        let (child_batch, calls_ledger) = {
+            let mut calls = GateCalls::new(
+                &mut fixture.gate,
+                PACK,
+                CallId(root_act),
+                tid("p10-outer-req"),
+                &holders,
+                false,
+                FirstProof {
+                    owner_grade: false,
+                    sign_in_alone: false,
+                },
+                None,
+                world,
+                at(fixture.seq),
+                None::<(HeldId, Refusal)>,
+                None,
+                port_facts,
+            );
+            calls.with_run_cut(Some(root_ref), None, None);
+            calls.record_contributor(
+                guest_p.0,
+                ContributorKind::TurnAuthor,
+                Some(tid("turn-1")),
+                true,
+            );
+            calls.record_contributor(
+                ctx_p.0,
+                ContributorKind::ContextAuthor,
+                Some(tid("ctx-1")),
+                true,
+            );
+            calls.record_contributor(
+                tool_p.0,
+                ContributorKind::ToolAuthor,
+                Some(tid("tool-1")),
+                true,
+            );
+            calls.record_contributor(
+                inadmissible_p.0,
+                ContributorKind::TurnAuthor,
+                Some(tid("spam-1")),
+                false,
+            );
+            let ledger = calls.contributor_ledger();
+            calls.propagate_contributors_to(&mut leaf);
+
+            // Real child `open_cut` invoked while `GateCalls` is live inherits all contributors!
+            let child_batch = open_cut(
+                &read_for_child,
+                OpenCutArgs {
+                    work: child_work,
+                    opening_act: child_act,
+                    opening_request: tid("p10-child-req"),
+                    pack: &PACK,
+                    work_kind: &VERB_SHIPPED,
+                    launch_place: world,
+                    starter: Holder::person(runner_p),
+                    agent: runner_p.0,
+                    session: None,
+                    cut: RunCut::default(),
+                    powers: None,
+                    seat: None,
+                    run_id_override: None,
+                    spawn: None,
+                    preserve_child_agent: false,
+                    parent: Some(&active_root),
+                    prior: None,
+                    hold_ceiling: None,
+                },
+            )
+            .expect("real nested child open_cut succeeds");
+            (child_batch, ledger)
+        };
+        apply_as(&mut fixture, runner_p.0, child_batch);
+
+        let child_ref = RunCutRef {
+            work: child_work.0,
+            opening_act: child_act,
+            binding: binding_id(child_work, child_act),
+        };
+        let mut child_rec = read_verified_record(&fixture.gate.store.snapshot(), &child_ref)
+            .expect("child RunCutRecord verifies");
+
+        for id_check in [owner_p.0, runner_p.0, guest_p.0, ctx_p.0, tool_p.0] {
+            assert!(
+                calls_ledger.person_ids().contains(&id_check),
+                "GateCalls::contributor_ledger must include {id_check}"
+            );
+            assert!(
+                child_rec.contributor_ids().contains(&id_check),
+                "real child open_cut must inherit {id_check} from parent + live GateCalls"
+            );
+            assert!(
+                leaf.contributor_ids().contains(&id_check),
+                "GateCalls::propagate_contributors_to must copy {id_check}"
+            );
+        }
         assert!(
-            !root_ids.contains(&inadmissible_p.0),
-            "inadmissible authors must not enter RunCutRecord contributors"
+            !child_rec.contributor_ids().contains(&inadmissible_p.0),
+            "inadmissible authors must never enter RunCutRecord contributors"
         );
+        let propagated_ids = child_rec.contributor_ids();
 
-        // 2. Propagate through nested child calls (root -> nested -> leaf).
-        let mut nested = make_rec("nested", Some(root.run_id));
-        root.propagate_contributors_to(&mut nested);
-        let mut leaf = make_rec("leaf", Some(nested.run_id));
-        nested.propagate_contributors_to(&mut leaf);
-        assert_eq!(leaf.contributor_ids(), root_ids);
-
-        // 3. Fork rename MUST NOT clear accumulated contributors.
-        leaf.rename_fork("renamed-clean-looking-fork");
+        // 3. Fork rename and dirty rehydrate MUST NOT clear accumulated contributors.
+        child_rec.rename_fork("renamed-clean-looking-fork");
         assert_eq!(
-            leaf.contributors.fork_label.as_deref(),
+            child_rec.contributors.fork_label.as_deref(),
             Some("renamed-clean-looking-fork")
         );
         assert_eq!(
-            leaf.contributor_ids(),
-            root_ids,
+            child_rec.contributor_ids(),
+            propagated_ids,
             "fork rename must never clear accumulated contributors"
         );
-        assert_eq!(leaf.contributors.checkpoint_epoch, 0);
+        assert_eq!(child_rec.contributors.checkpoint_epoch, 0);
 
-        // 4. Dirty rehydrate (carrying turns, context, or tool outputs) MUST NOT clear contributors.
         for dirty in [
             CleanCheckpoint {
                 checkpoint_id: tid("dirty-turn"),
@@ -3275,43 +3581,278 @@ mod tests {
             },
         ] {
             assert!(
-                !leaf.rehydrate_if_clean(&dirty),
+                !child_rec.rehydrate_if_clean(&dirty),
                 "dirty rehydrate must refuse to reset contributors"
             );
-            assert_eq!(leaf.contributor_ids(), root_ids);
-            assert_eq!(leaf.contributors.checkpoint_epoch, 0);
+            assert_eq!(child_rec.contributor_ids(), propagated_ids);
+            assert_eq!(child_rec.contributors.checkpoint_epoch, 0);
         }
 
-        // 5. Evaluate Check-in contributor basis on the guest-steered nested run cut:
-        //    trusted runner's own mode is NeverAsk, guest contributor requires AlwaysAsk / rate / spend.
-        let all_classes = act_classes();
-        let class = all_classes
-            .iter()
-            .find(|c| c.class == classes::OUTBOUND_SEND);
-        let external_act = Act {
-            held_act: tid("held-send"),
-            effect: tid("effect-send"),
-            class: classes::OUTBOUND_SEND,
-            reaches: BTreeSet::new(),
-            undo: Undo::OneWayOnceSent,
-            reach: Reach::Vault,
+        // 4. Derive ContributorSubjects LIVE from `child_rec.contributors` (NO hardcoded
+        //    `guest_ask_subjects`!) and drive REAL `judge::does_it_wait_with_contributors` &
+        //    `judge::judge_call_with_contributors` against `scope.release` (`OUTBOUND_SEND`).
+        let release_verb = fixture
+            .gate
+            .verbs
+            .get(&RELEASE)
+            .expect("scope.release verb")
+            .entry
+            .decl
+            .clone();
+        let release_input_bytes = ActInput {
+            place: Some(world),
+            args: Vec::new(),
+            ..ActInput::default()
+        }
+        .encode();
+        let runner_req = CallReq {
+            call: CallId(tid("p10-runner-release")),
+            verb: RELEASE,
+            input: release_input_bytes.clone(),
+            presented: Presented::OneMachine,
+            for_whom: None,
             place: world,
-            reads_only: false,
-            own_data: None,
-            owner_own: None,
-            statutory_request: false,
         };
-        let trusted_runner = Actor {
+        let nested_origin = Origin::Nested {
+            outer: CallId(root_act),
+            chain: vec![Holder::person(runner_p)],
+            fills: None,
+            in_fill: 0,
+            audience: Vec::new(),
+            bound: Vec::new(),
+            read: Vec::new(),
+            carried: None,
+            ordinal: 1,
+        };
+
+        let read_seed = fixture.read_state();
+        let challenge = fixture.gate.challenge_for(runner_req.call, read_seed.times);
+        let proved_runner = judge::prove_actor(&read_seed, &runner_req, &nested_origin, &challenge)
+            .expect("runner proves");
+        let parsed_in = judge::read_input(&release_verb, &runner_req).expect("input parses");
+        let runner_power = judge::judge_power_of_call_at(
+            &read_seed,
+            &release_verb,
+            &proved_runner,
+            &nested_origin,
+            None,
+            &parsed_in,
+        )
+        .expect("runner has SHARE_OWN");
+        let runner_facts = judge::wait_facts_reaching(
+            &read_seed,
+            runner_req.call,
+            &release_verb,
+            &release_input_bytes,
+            &proved_runner,
+            &runner_power,
+            &BTreeSet::new(),
+            None,
+        );
+
+        let live_pairs: Vec<(PersonId, ContributorKind)> = child_rec
+            .contributors
+            .contributors
+            .iter()
+            .map(|c| (PersonId(c.person), c.kind))
+            .collect();
+        let live_subjects =
+            judge::contributor_subjects_for(&read_seed, &runner_facts, &runner_power, &live_pairs);
+        assert!(
+            live_subjects
+                .iter()
+                .any(|s| s.person == guest_p && s.mode == Mode::AlwaysAsk),
+            "live contributor_subjects_for must derive AlwaysAsk for guest on OUTBOUND_SEND"
+        );
+        assert!(
+            live_subjects
+                .iter()
+                .any(|s| s.person == owner_p && s.mode == Mode::NeverAsk),
+            "live contributor_subjects_for must derive NeverAsk for Owner on OUTBOUND_SEND"
+        );
+
+        // (a) Seed default (`contributors`): guest contributor steering trusted runner triggers Ask
+        //     through REAL `judge_call_with_contributors`!
+        let (judged_seed, ev_seed) = judge::judge_call_with_contributors(
+            &read_seed,
+            &runner_req,
+            &nested_origin,
+            &challenge,
+            None,
+            None,
+            &[],
+            &live_subjects,
+        )
+        .expect("judge_call_with_contributors succeeds");
+        match &judged_seed.wait {
+            Waits::Ask { plan, .. } => {
+                assert_eq!(plan.mode, Mode::AlwaysAsk);
+                assert_eq!(plan.silence, Silence::Hold);
+            }
+            other => {
+                panic!("guest-steered seed default must trigger contributor Ask, got {other:?}")
+            }
+        }
+        assert_eq!(ev_seed.effective_basis, ContributorBasis::Contributors);
+        assert!(!ev_seed.basis_override_authorized);
+        assert!(ev_seed.triggered_by_ask);
+        assert!(ev_seed.triggering_contributors.contains(&guest_p));
+        assert!(ev_seed.evaluated_subjects.contains(&guest_p));
+
+        // (b) Unauthorized `scope.contributor_basis = "acting_only"` stamped by non-Owner `guest_p`
+        //     MUST fail closed to `Contributors` inside `does_it_wait_with_contributors` (derived
+        //     strictly from `ReadState`, never a caller boolean!).
+        let unauth_basis_batch = core_setting::set(
+            &fixture.gate.store.snapshot(),
+            &fixture.gate.tables.keys,
+            &core_scope::KEY_CONTRIBUTOR_BASIS,
+            SettingPlace::Vault,
+            Value::Text("acting_only".into()),
+        )
+        .expect("build acting_only setting row");
+        apply_as(&mut fixture, guest_p.0, unauth_basis_batch);
+        let read_unauth = fixture.read_state();
+        let (wait_unauth, ev_unauth) = judge::does_it_wait_with_contributors(
+            &read_unauth,
+            &runner_facts,
+            &runner_power,
+            None,
+            None,
+            &live_subjects,
+        )
+        .expect("does_it_wait_with_contributors succeeds");
+        assert!(
+            matches!(wait_unauth, Waits::Ask { .. }),
+            "unauthorized non-Owner acting_only must fail closed to Contributors and still Ask"
+        );
+        assert_eq!(ev_unauth.requested_basis, ContributorBasis::ActingOnly);
+        assert_eq!(ev_unauth.effective_basis, ContributorBasis::Contributors);
+        assert!(!ev_unauth.basis_override_authorized);
+
+        // (c) Authorized Owner-stamped `scope.contributor_basis = "acting_only"` succeeds with
+        //     truthful evidence, while STILL enforcing `rate_exceeded` and `spend_exceeded` on
+        //     the acting caller (`runner_p`)!
+        let auth_basis_batch = core_setting::set(
+            &fixture.gate.store.snapshot(),
+            &fixture.gate.tables.keys,
+            &core_scope::KEY_CONTRIBUTOR_BASIS,
+            SettingPlace::Vault,
+            Value::Text("acting_only".into()),
+        )
+        .expect("build Owner acting_only setting row");
+        apply_as(&mut fixture, owner_p.0, auth_basis_batch);
+        let read_auth = fixture.read_state();
+        let (wait_auth, ev_override) = judge::does_it_wait_with_contributors(
+            &read_auth,
+            &runner_facts,
+            &runner_power,
+            None,
+            None,
+            &live_subjects,
+        )
+        .expect("authorized Owner acting_only succeeds");
+        assert!(
+            matches!(wait_auth, Waits::Go(GoBasis::NeverAskByRow(_))),
+            "authorized Owner acting_only lets trusted runner Go, got {wait_auth:?}"
+        );
+        assert_eq!(ev_override.effective_basis, ContributorBasis::ActingOnly);
+        assert!(ev_override.basis_override_authorized);
+        assert!(ev_override.recorded_contributors.contains(&guest_p));
+        assert_eq!(ev_override.evaluated_subjects, vec![runner_p]);
+        assert!(ev_override.triggering_contributors.is_empty());
+
+        // Under authorized `ActingOnly`: non-acting guest rate/spend is ignored, while acting caller
+        // (`runner_p`) `rate_exceeded` and `spend_exceeded` STILL promote to AlwaysAsk / Hold!
+        let mut guest_rate_only = live_subjects.clone();
+        for s in &mut guest_rate_only {
+            if s.person == guest_p {
+                s.rate_exceeded = true;
+                s.spend_exceeded = true;
+            }
+        }
+        let (wait_guest_rs, ev_guest_rs) = judge::does_it_wait_with_contributors(
+            &read_auth,
+            &runner_facts,
+            &runner_power,
+            None,
+            None,
+            &guest_rate_only,
+        )
+        .expect("ActingOnly ignores non-acting contributor rate/spend");
+        assert!(matches!(wait_guest_rs, Waits::Go(_)));
+        assert!(ev_guest_rs.triggering_contributors.is_empty());
+
+        let mut actor_rate_subjects = live_subjects.clone();
+        for s in &mut actor_rate_subjects {
+            if s.person == runner_p {
+                s.rate_exceeded = true;
+            }
+        }
+        let (wait_actor_rate, ev_actor_rate) = judge::does_it_wait_with_contributors(
+            &read_auth,
+            &runner_facts,
+            &runner_power,
+            None,
+            None,
+            &actor_rate_subjects,
+        )
+        .expect("ActingOnly still checks acting caller rate_exceeded");
+        match wait_actor_rate {
+            Waits::Ask { plan, .. } => {
+                assert_eq!(plan.mode, Mode::AlwaysAsk);
+                assert_eq!(plan.silence, Silence::Hold);
+            }
+            other => {
+                panic!("ActingOnly must promote acting caller rate_exceeded to Ask, got {other:?}")
+            }
+        }
+        assert!(ev_actor_rate.triggered_by_rate);
+        assert!(ev_actor_rate.basis_override_authorized);
+        assert_eq!(ev_actor_rate.triggering_contributors, vec![runner_p]);
+
+        let mut actor_spend_subjects = live_subjects.clone();
+        for s in &mut actor_spend_subjects {
+            if s.person == runner_p {
+                s.spend_exceeded = true;
+            }
+        }
+        let (wait_actor_spend, ev_actor_spend) = judge::does_it_wait_with_contributors(
+            &read_auth,
+            &runner_facts,
+            &runner_power,
+            None,
+            None,
+            &actor_spend_subjects,
+        )
+        .expect("ActingOnly still checks acting caller spend_exceeded");
+        match wait_actor_spend {
+            Waits::Ask { plan, .. } => {
+                assert_eq!(plan.mode, Mode::AlwaysAsk);
+                assert_eq!(plan.silence, Silence::Hold);
+            }
+            other => {
+                panic!("ActingOnly must promote acting caller spend_exceeded to Ask, got {other:?}")
+            }
+        }
+        assert!(ev_actor_spend.triggered_by_spend);
+        assert_eq!(ev_actor_spend.triggering_contributors, vec![runner_p]);
+
+        // 5. Check-in decision semantics directly verified:
+        //    (a) `ModelUse::Never` (`WIDEN_OTHERS_GRANT`) and `ModelUse::SampledAuditAfter`
+        //        (`REVERSIBLE_WORK`) prevent `Some(Sureness::Sure)` from suppressing a
+        //        contributor's `Mode::AskWhenUnsure`, while `ModelUse::UnsureTest` (`OUTBOUND_SEND`) allows it.
+        let all_classes = act_classes();
+        let power_yes = Verdict::Yes(Allowed {
+            under: Vec::new(),
+            line_maxima: BTreeMap::new(),
+        });
+        let trusted_runner_actor = Actor {
             person: runner_p,
             kind: PersonKind::Agent,
             role: None,
             is_owner: false,
         };
-        let power_yes = Verdict::Yes(Allowed {
-            under: Vec::new(),
-            line_maxima: BTreeMap::new(),
-        });
-        let runner_never_ask = ModeInForce {
+        let never_mode = ModeInForce {
             mode: Mode::NeverAsk,
             start: Start::NoDefault,
             narrowed_by: Vec::new(),
@@ -3320,134 +3861,159 @@ mod tests {
             unreadable: false,
             without_widening: None,
         };
-        let decide_in = DecideIn {
-            act: &external_act,
-            actor: &trusted_runner,
-            power: &power_yes,
-            mode: &runner_never_ask,
-            class,
-            standing: None,
-            model: None,
-            live_owners: 1,
-            veto_window_ms: 0,
-        };
+        let guest_unsure_subject = vec![ContributorSubject {
+            person: guest_p,
+            kind: ContributorKind::TurnAuthor,
+            mode: Mode::AskWhenUnsure,
+            rate_exceeded: false,
+            spend_exceeded: false,
+        }];
         let guards = Guards::default();
 
-        // (a) Seed default (`contributors`): guest contributor steering trusted runner triggers Ask
-        //     for external ask, rate, and spend with truthful evidence.
-        let guest_ask_subjects = vec![
-            ContributorSubject {
-                person: runner_p,
-                kind: ContributorKind::Human,
-                mode: Mode::NeverAsk,
-                rate_exceeded: false,
-                spend_exceeded: false,
-            },
-            ContributorSubject {
-                person: guest_p,
-                kind: ContributorKind::TurnAuthor,
-                mode: Mode::AlwaysAsk,
-                rate_exceeded: false,
-                spend_exceeded: false,
-            },
-        ];
-        let (dec_ask, ev_ask) = decide_with_contributors(
-            &decide_in,
-            &guards,
-            ContributorBasis::Contributors,
-            false,
-            &guest_ask_subjects,
-        );
-        match dec_ask {
-            Decision::Ask(plan) => {
-                assert_eq!(plan.mode, Mode::AlwaysAsk);
-                assert_eq!(plan.silence, Silence::Hold);
-            }
-            other => {
-                panic!("guest-steered seed default must trigger contributor Ask, got {other:?}")
+        for (cls_name, expect_ask) in [
+            (classes::WIDEN_OTHERS_GRANT, true), // ModelUse::Never
+            (classes::REVERSIBLE_WORK, true),    // ModelUse::SampledAuditAfter
+            (classes::OUTBOUND_SEND, false),     // ModelUse::UnsureTest
+        ] {
+            let class = all_classes.iter().find(|c| c.class == cls_name);
+            let act = Act {
+                held_act: tid(cls_name.as_str()),
+                effect: tid(&format!("eff-{}", cls_name.as_str())),
+                class: cls_name.clone(),
+                reaches: BTreeSet::new(),
+                undo: Undo::Undoable,
+                reach: Reach::Vault,
+                place: world,
+                reads_only: false,
+                own_data: None,
+                owner_own: None,
+                statutory_request: false,
+            };
+            let din = DecideIn {
+                act: &act,
+                actor: &trusted_runner_actor,
+                power: &power_yes,
+                mode: &never_mode,
+                class,
+                standing: None,
+                model: Some(Sureness::Sure),
+                live_owners: 1,
+                veto_window_ms: 0,
+            };
+            let (dec, ev) = decide_with_contributors(
+                &din,
+                &guards,
+                ContributorBasis::Contributors,
+                false,
+                &guest_unsure_subject,
+            );
+            if expect_ask {
+                assert!(
+                    matches!(dec, Decision::Ask(ref p) if p.mode == Mode::AskWhenUnsure),
+                    "{cls_name}: Sure model MUST NOT suppress contributor AskWhenUnsure, got {dec:?}"
+                );
+                assert!(ev.triggered_by_ask);
+            } else {
+                assert!(
+                    matches!(dec, Decision::Go(_)),
+                    "{cls_name}: ModelUse::UnsureTest allows Sure model, got {dec:?}"
+                );
+                assert!(!ev.triggered_by_ask);
             }
         }
-        assert_eq!(ev_ask.effective_basis, ContributorBasis::Contributors);
-        assert!(!ev_ask.basis_override_authorized);
-        assert!(ev_ask.triggered_by_ask);
-        assert_eq!(ev_ask.triggering_contributors, vec![guest_p]);
-        assert!(ev_ask.evaluated_subjects.contains(&guest_p));
 
-        // Rate and spend limits also trigger against contributors on the run cut.
-        let guest_rate_spend = vec![ContributorSubject {
-            person: guest_p,
-            kind: ContributorKind::ToolAuthor,
-            mode: Mode::NeverAsk,
-            rate_exceeded: true,
-            spend_exceeded: true,
-        }];
-        let (dec_rs, ev_rs) = decide_with_contributors(
-            &decide_in,
+        //    (b) Window-only `Decision::Ask` (`plan.mode == Mode::NeverAsk`, `plan.proof.answer == None`)
+        //        upgrades to `plan.mode == Mode::AskWhenUnsure`, `plan.to == AskTo::Ladder`,
+        //        `plan.proof.answer.is_some()`, and `Silence::Hold` when triggered by a contributor!
+        let erase_class = all_classes.iter().find(|c| c.class == classes::ERASE);
+        let erase_act = Act {
+            held_act: tid("held-erase"),
+            effect: tid("eff-erase"),
+            class: classes::ERASE,
+            reaches: BTreeSet::new(),
+            undo: Undo::OneWay,
+            reach: Reach::Vault,
+            place: world,
+            reads_only: false,
+            own_data: None,
+            owner_own: None,
+            statutory_request: false,
+        };
+        let window_only_in = DecideIn {
+            act: &erase_act,
+            actor: &trusted_runner_actor,
+            power: &power_yes,
+            mode: &never_mode,
+            class: erase_class,
+            standing: None,
+            model: None,
+            live_owners: 2,
+            veto_window_ms: 5_000,
+        };
+        // Verify base alone produces a window-only Ask with Mode::NeverAsk and proof.answer == None.
+        let base_window = core_checkin::decide_with_guards(&window_only_in, &guards);
+        assert!(matches!(
+            base_window,
+            Decision::Ask(ref p) if p.mode == Mode::NeverAsk && p.proof.answer.is_none()
+        ));
+        let (dec_upgraded, ev_upgraded) = decide_with_contributors(
+            &window_only_in,
             &guards,
             ContributorBasis::Contributors,
             false,
-            &guest_rate_spend,
+            &guest_unsure_subject,
         );
-        assert!(matches!(dec_rs, Decision::Ask(_)));
-        assert!(ev_rs.triggered_by_rate && ev_rs.triggered_by_spend);
-        assert_eq!(ev_rs.triggering_contributors, vec![guest_p]);
+        match dec_upgraded {
+            Decision::Ask(plan) => {
+                assert_eq!(plan.mode, Mode::AskWhenUnsure);
+                assert_eq!(plan.to, AskTo::Ladder);
+                assert!(plan.proof.answer.is_some());
+                assert_eq!(plan.proof.window_ms, Some(5_000));
+                assert_eq!(plan.silence, Silence::Hold);
+            }
+            other => panic!("window-only Ask must upgrade to AskWhenUnsure, got {other:?}"),
+        }
+        assert!(ev_upgraded.triggered_by_ask);
 
-        // (b) Unauthorized `acting_only` attempt fails closed to `contributors` and still asks.
-        let (dec_unauth, ev_unauth) = decide_with_contributors(
-            &decide_in,
-            &guards,
-            ContributorBasis::ActingOnly,
-            false,
-            &guest_ask_subjects,
-        );
-        assert!(matches!(dec_unauth, Decision::Ask(_)));
-        assert_eq!(ev_unauth.effective_basis, ContributorBasis::Contributors);
-        assert_eq!(ev_unauth.requested_basis, ContributorBasis::ActingOnly);
-        assert!(!ev_unauth.basis_override_authorized);
+        // 6. Genuinely clean rehydrate DOES reset contributors and produces a clean thread
+        //    even back under `scope.contributor_basis = "contributors"`.
+        let reset_basis_batch = core_setting::set(
+            &fixture.gate.store.snapshot(),
+            &fixture.gate.tables.keys,
+            &core_scope::KEY_CONTRIBUTOR_BASIS,
+            SettingPlace::Vault,
+            Value::Text("contributors".into()),
+        )
+        .expect("restore contributors basis");
+        apply_as(&mut fixture, owner_p.0, reset_basis_batch);
 
-        // (c) Authorized `acting_only` override proceeds with truthful evidence of recorded contributors.
-        let (dec_override, ev_override) = decide_with_contributors(
-            &decide_in,
-            &guards,
-            ContributorBasis::ActingOnly,
-            true,
-            &guest_ask_subjects,
-        );
-        assert!(matches!(
-            dec_override,
-            Decision::Go(GoBasis::NeverAsk { .. })
-        ));
-        assert_eq!(ev_override.effective_basis, ContributorBasis::ActingOnly);
-        assert!(ev_override.basis_override_authorized);
-        assert!(ev_override.recorded_contributors.contains(&guest_p));
-        assert_eq!(ev_override.evaluated_subjects, vec![runner_p]);
-        assert!(ev_override.triggering_contributors.is_empty());
+        assert!(child_rec.rehydrate_if_clean(&CleanCheckpoint::genuinely_clean(tid("clean-cp-1"))));
+        assert!(child_rec.contributor_ids().is_empty());
+        assert_eq!(child_rec.contributors.checkpoint_epoch, 1);
 
-        // 6. Genuinely clean rehydrate DOES reset contributors and produces a clean thread.
-        assert!(leaf.rehydrate_if_clean(&CleanCheckpoint::genuinely_clean(tid("clean-cp-1"))));
-        assert!(leaf.contributor_ids().is_empty());
-        assert_eq!(leaf.contributors.checkpoint_epoch, 1);
-
-        let clean_subjects: Vec<ContributorSubject> = leaf
+        let read_clean = fixture.read_state();
+        let clean_pairs: Vec<(PersonId, ContributorKind)> = child_rec
             .contributors
             .contributors
             .iter()
-            .map(|c| ContributorSubject {
-                person: PersonId(c.person),
-                kind: c.kind,
-                mode: Mode::NeverAsk,
-                rate_exceeded: false,
-                spend_exceeded: false,
-            })
+            .map(|c| (PersonId(c.person), c.kind))
             .collect();
-        let (dec_clean, ev_clean) = decide_with_contributors(
-            &decide_in,
-            &guards,
-            ContributorBasis::Contributors,
-            false,
-            &clean_subjects,
+        let clean_subjects = judge::contributor_subjects_for(
+            &read_clean,
+            &runner_facts,
+            &runner_power,
+            &clean_pairs,
         );
-        assert!(matches!(dec_clean, Decision::Go(GoBasis::NeverAsk { .. })));
+        let (wait_clean, ev_clean) = judge::does_it_wait_with_contributors(
+            &read_clean,
+            &runner_facts,
+            &runner_power,
+            None,
+            None,
+            &clean_subjects,
+        )
+        .expect("clean thread succeeds under contributors basis");
+        assert!(matches!(wait_clean, Waits::Go(GoBasis::NeverAskByRow(_))));
         assert_eq!(ev_clean.effective_basis, ContributorBasis::Contributors);
         assert!(!ev_clean.basis_override_authorized);
         assert!(ev_clean.recorded_contributors.is_empty());

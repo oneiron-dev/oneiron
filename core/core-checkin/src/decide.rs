@@ -502,6 +502,31 @@ pub struct ContributorEvaluation {
 ///   contributors and override provenance.
 /// - Unauthorized `ActingOnly` (`basis_override_authorized == false`): fails closed to
 ///   `ContributorBasis::Contributors`.
+/// Whether `Some(Sureness::Sure)` from the model may satisfy `Mode::AskWhenUnsure` under
+/// `input.class`'s [`ModelUse`] rule (matching [`decide_with_guards`] exactly).
+fn model_may_satisfy_unsure(input: &DecideIn<'_>, guards: &Guards) -> bool {
+    let widening = GuardedEffect::WorldWideningByAgent;
+    let lift_widening = !input.actor.is_owner
+        && guards.off.contains(&widening)
+        && input.act.guarded(input.actor.kind).contains(&widening);
+    let bypassed_by = if lift_widening {
+        input
+            .mode
+            .without_widening
+            .as_ref()
+            .map_or(input.mode.bypassed_by.as_slice(), |w| w.bypassed_by.as_slice())
+    } else {
+        input.mode.bypassed_by.as_slice()
+    };
+    let model_use = input.class.map_or(ModelUse::UnsureTest, |c| c.model);
+    let model_counts = match model_use {
+        ModelUse::UnsureTest => true,
+        ModelUse::OnlyAfterOwnerRow => !bypassed_by.is_empty(),
+        ModelUse::SampledAuditAfter | ModelUse::Never => false,
+    };
+    model_counts && input.model == Some(Sureness::Sure)
+}
+
 pub fn decide_with_contributors(
     input: &DecideIn<'_>,
     guards: &Guards,
@@ -536,26 +561,16 @@ pub fn decide_with_contributors(
         );
     }
 
-    if effective_basis == ContributorBasis::ActingOnly {
-        return (
-            base,
-            ContributorEvaluation {
-                effective_basis,
-                requested_basis,
-                basis_override_authorized: true,
-                recorded_contributors,
-                evaluated_subjects: vec![input.actor.person],
-                triggering_contributors: Vec::new(),
-                triggered_by_ask: false,
-                triggered_by_rate: false,
-                triggered_by_spend: false,
-            },
-        );
-    }
+    let evaluated_subjects: Vec<PersonId> = match effective_basis {
+        ContributorBasis::ActingOnly => vec![input.actor.person],
+        ContributorBasis::Contributors => {
+            let mut evaluated_set = recorded_set;
+            evaluated_set.insert(input.actor.person);
+            evaluated_set.into_iter().collect()
+        }
+    };
 
-    let mut evaluated_set = recorded_set;
-    evaluated_set.insert(input.actor.person);
-    let evaluated_subjects: Vec<PersonId> = evaluated_set.into_iter().collect();
+    let model_satisfies_unsure = model_may_satisfy_unsure(input, guards);
 
     let mut triggering_set = BTreeSet::new();
     let mut triggered_by_ask = false;
@@ -564,13 +579,20 @@ pub fn decide_with_contributors(
     let mut requires_always_ask = false;
 
     for subject in contributors {
-        let ask_trigger = match subject.mode {
-            Mode::AlwaysAsk => {
-                requires_always_ask = true;
-                true
+        if effective_basis == ContributorBasis::ActingOnly && subject.person != input.actor.person {
+            continue;
+        }
+        let ask_trigger = if effective_basis == ContributorBasis::ActingOnly {
+            false
+        } else {
+            match subject.mode {
+                Mode::AlwaysAsk => {
+                    requires_always_ask = true;
+                    true
+                }
+                Mode::AskWhenUnsure => !model_satisfies_unsure,
+                Mode::NeverAsk => false,
             }
-            Mode::AskWhenUnsure => input.model != Some(Sureness::Sure),
-            Mode::NeverAsk => false,
         };
         if ask_trigger {
             triggered_by_ask = true;
@@ -623,8 +645,14 @@ pub fn decide_with_contributors(
                     plan.mode = Mode::AlwaysAsk;
                     plan.silence = Silence::Hold;
                     plan.bypassed_by.clear();
-                } else if target_silence == Silence::Hold {
-                    plan.silence = Silence::Hold;
+                } else {
+                    if plan.mode == Mode::NeverAsk {
+                        plan.mode = Mode::AskWhenUnsure;
+                        plan.bypassed_by.clear();
+                    }
+                    if target_silence == Silence::Hold {
+                        plan.silence = Silence::Hold;
+                    }
                 }
                 if plan.proof.answer.is_none() {
                     plan.to = AskTo::Ladder;
@@ -640,7 +668,7 @@ pub fn decide_with_contributors(
         ContributorEvaluation {
             effective_basis,
             requested_basis,
-            basis_override_authorized: false,
+            basis_override_authorized: effective_basis == ContributorBasis::ActingOnly,
             recorded_contributors,
             evaluated_subjects,
             triggering_contributors,

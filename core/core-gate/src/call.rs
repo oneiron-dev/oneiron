@@ -800,6 +800,8 @@ pub(crate) struct FromOuter {
     pub(crate) scope: Option<session::RunScope>,
     /// Active run-cut reference propagated down nested calls and checked before repeat.
     pub(crate) run_cut: Option<run_cut::RunCutRef>,
+    /// Admissible contributors accumulated on enclosing calls and propagated into nested calls.
+    pub(crate) contributors: run_cut::ContributorLedger,
     /// Frozen narrowed-run / run-proposal binding restored from `FrozenOrigin::RunBound` on
     /// resume or `run_again` and propagated in-memory to nested calls of that single approval.
     pub(crate) frozen_run_bound: Option<run_proposal::RunBoundMeta>,
@@ -1099,12 +1101,16 @@ fn admit_nested(
 fn run_nested_boxed(
     gate: &mut Gate,
     call: CallId,
-    prepared: Box<nested::PreparedNested>,
+    mut prepared: Box<nested::PreparedNested>,
     times: Times,
 ) -> Box<NestedOutcome> {
     if gate.nested >= nested::MAX_NESTED {
         return nested_too_deep(&prepared.req.verb);
     }
+    prepared
+        .from_outer
+        .contributors
+        .merge_from(&run_cut::active_contributors_snapshot());
     gate.nested += 1;
     gate.read_inside = None;
     let mut out = match admit_nested(gate, call, prepared, times) {
@@ -2069,12 +2075,21 @@ pub(crate) fn judge_flight_or_shortfall(
         }
     }
     // An inner act's view (a fill's, and a verb's that a body called) is narrowed by the outer audience too: its people are kept in the act's origin, and their readers are made again here, on today's state.
-    let outer_audience = match &f.origin {
+    let mut outer_audience = match &f.origin {
         Origin::Nested { audience, .. } => {
             judge::readers_of(read, audience, &power.role_table, &gate.public_places)
         }
         _ => Vec::new(),
     };
+    if nested::view_read::in_view_read()
+        && judge::disclosure_profile_in_force(read)
+            == core_scope::disclosure::DisclosureProfile::OwnerPresentTierB
+        && outer_audience
+            .iter()
+            .any(|r| matches!(r, crate::view::Reader::Everything { .. }))
+    {
+        outer_audience.retain(|r| matches!(r, crate::view::Reader::Everything { .. }));
+    }
     let readers = power
         .holders
         .iter()
@@ -2168,15 +2183,53 @@ pub(crate) fn judge_flight_or_shortfall(
             facts.run_proposal = run_proposal::is_forced_proposal(active, f, &judged);
             facts.never_answers = run_proposal::never_answers(read, active);
         }
-        // The door asks the port, and only when the mode composed reads its answer ("ask when unsure"); the
-        // judgement takes the answer as a value.
-        let model = gate
-            .ports
-            .sure_model
-            .as_deref()
-            .filter(|_| judge::reads_a_model(read, &facts, &judged.power));
+        let mut contrib_ledger = f.from_outer.contributors.clone();
+        if let Some(active) = &active_cut {
+            contrib_ledger.merge_from(&active.record.contributors);
+        }
+        contrib_ledger.merge_from(&run_cut::active_contributors_snapshot());
+        if let Some(heard) = &f.heard {
+            for h in &heard.rows {
+                let p = core_people::PersonId(h.writer);
+                contrib_ledger.record_admissible(
+                    h.writer,
+                    core_checkin::ContributorKind::TurnAuthor,
+                    Some(h.basis),
+                    read.folded.people.is_in(&p),
+                );
+            }
+        }
+        if let Origin::Nested {
+            read: served_rows, ..
+        } = &f.origin
+        {
+            run_cut::collect_row_contributors(read, served_rows, &mut contrib_ledger);
+        }
+        let contrib_pairs: Vec<(core_people::PersonId, core_checkin::ContributorKind)> =
+            contrib_ledger
+                .contributors
+                .iter()
+                .map(|c| (core_people::PersonId(c.person), c.kind))
+                .collect();
+        let contributors =
+            judge::contributor_subjects_for(read, &facts, &judged.power, &contrib_pairs);
+        // The door asks the port, and only when the mode composed (or a contributor's
+        // `AskWhenUnsure`) reads its answer; the judgement takes the answer as a value.
+        let wants_model = judge::reads_a_model(read, &facts, &judged.power)
+            || (!facts.act.reads_only
+                && contributors
+                    .iter()
+                    .any(|c| c.mode == core_checkin::Mode::AskWhenUnsure));
+        let model = gate.ports.sure_model.as_deref().filter(|_| wants_model);
         let answer = model.map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
-        let wait = judge::does_it_wait_paying(read, &facts, &judged.power, answer.as_ref(), None)?;
+        let (wait, _contrib_eval) = judge::does_it_wait_with_contributors(
+            read,
+            &facts,
+            &judged.power,
+            answer.as_ref(),
+            None,
+            &contributors,
+        )?;
         // Ruling R1: the Owner's yes to an act further out on this chain covers this act for the same request.
         let covered = matches!(wait, Waits::Ask { .. })
             && f.from_outer
@@ -4496,6 +4549,14 @@ fn run_body_with_input(
                     plain_carry,
                     agent_run,
                 )
+                .with_contributors(&f.from_outer.contributors)
+                .record_call_context_contributors(
+                    &read,
+                    f.actor.holder(),
+                    f.call.0,
+                    f.heard.as_ref().map(|h| h.rows.as_slice()),
+                    &f.origin,
+                )
                 .with_frozen_run_bound(
                     f.from_outer
                         .frozen_run_bound
@@ -5439,7 +5500,13 @@ fn write(
         .collect();
     // TRIAL[gate-g3-13]: the audience's rows are known only now; Scope's rule and the route are judged over what the view served.
     // SC26: bound over what the view proved; a served row or a source that cannot be found is shown to nobody, the Owner included.
-    if let Err(r) = judged.audience.bind_sources(&out.sources, times.authority) {
+    let disclosure_profile =
+        crate::tables::disclosure_profile_in_force(&gate.store.snapshot(), &gate.tables.keys);
+    if let Err(r) =
+        judged
+            .audience
+            .bind_sources_with_profile(&out.sources, times.authority, disclosure_profile)
+    {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     // PK21: a hook after the verb refuses nothing and changes nothing of the result.

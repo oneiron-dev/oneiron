@@ -2199,6 +2199,12 @@ fn destination_roster(view: &dyn View, place: &Place) -> Roster {
     destination_roster_with_people(view, place, None)
 }
 
+/// Live destination roster (private thread or room, including implicit house agents and excluding
+/// removed people) at `place` on `read`.
+pub fn destination_roster_for_read(read: &ReadState, place: &Place) -> Roster {
+    destination_roster_with_people(&read.snapshot, place, Some(&read.folded.people))
+}
+
 fn destination_roster_with_people(
     view: &dyn View,
     place: &Place,
@@ -2327,25 +2333,170 @@ impl Audience {
             .collect()
     }
 
+    fn active_reader_ids(&self, at: Moment) -> BTreeSet<Id> {
+        self.destination
+            .members
+            .iter()
+            .filter(|m| m.window.contains(at))
+            .map(|m| m.who)
+            .chain(self.contacts.iter().copied())
+            .collect()
+    }
+
+    fn clamp_for_shown(
+        &self,
+        shown: &[Shown],
+        at: Moment,
+        profile: core_scope::disclosure::DisclosureProfile,
+    ) -> core_scope::disclosure::Clamp {
+        use core_scope::disclosure::{Clamp, PresentReader, ReaderClass};
+        let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
+        let worlds_scope = ScopeValue {
+            reader: self.destination.of,
+            at,
+            sights: worlds
+                .iter()
+                .map(|w| Sight {
+                    place: Place::whole_world(*w),
+                    window: Window::ALWAYS,
+                    floor: level::SEALED,
+                })
+                .collect(),
+        };
+        let present: Vec<PresentReader> = self
+            .active_reader_ids(at)
+            .into_iter()
+            .map(|reader_id| {
+                let found = self.readers.iter().find(|r| r.id() == reader_id);
+                let is_owner = matches!(found, Some(Reader::Everything { .. }));
+                let scope = found
+                    .map(|r| r.value_over(&worlds))
+                    .unwrap_or_else(|| ScopeValue::nothing(reader_id, at));
+                PresentReader {
+                    scope,
+                    class: ReaderClass::Present,
+                    is_owner,
+                }
+            })
+            .collect();
+        Clamp::for_present_readers(&worlds_scope, &present, profile)
+    }
+
+    fn bind_rows_with_profile(
+        &self,
+        shown: &[Shown],
+        at: Moment,
+        profile: core_scope::disclosure::DisclosureProfile,
+    ) -> Result<AudienceBound, Refusal> {
+        use core_scope::disclosure::{DisclosureProfile, DisclosureSurface, Tier};
+        let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
+        let clamp = self.clamp_for_shown(shown, at, profile);
+        let checks: Vec<(Tier, Place, Moment, u8)> = shown
+            .iter()
+            .map(|row| {
+                let tier = if row.level >= level::RESTRICTED {
+                    Tier::A
+                } else {
+                    Tier::B
+                };
+                (tier, row.place, row.written, row.level)
+            })
+            .collect();
+        match profile {
+            DisclosureProfile::MeetAllReaders => {
+                let values: Vec<ScopeValue> =
+                    self.readers.iter().map(|r| r.value_over(&worlds)).collect();
+                let bound = judge_audience(shown, &self.destination, &self.contacts, &values, at)
+                    .map_err(Refusal::from)?;
+                if !checks.is_empty()
+                    && !clamp
+                        .admits_derived(DisclosureSurface::DerivedResult, &checks)
+                        .admitted
+                {
+                    return Err(Refusal::new(
+                        core_scope::words::AUDIENCE_WIDER,
+                        format!(
+                            "audience {} refused by central disclosure clamp under {}",
+                            self.destination.of,
+                            profile.as_str()
+                        ),
+                    ));
+                }
+                Ok(bound)
+            }
+            DisclosureProfile::OwnerPresentTierB => {
+                if !checks.is_empty()
+                    && !clamp
+                        .admits_derived(DisclosureSurface::DerivedResult, &checks)
+                        .admitted
+                {
+                    return Err(Refusal::new(
+                        core_scope::words::AUDIENCE_WIDER,
+                        format!(
+                            "audience {} refused by central disclosure clamp under {}",
+                            self.destination.of,
+                            profile.as_str()
+                        ),
+                    ));
+                }
+                let readers: Vec<Id> = self.active_reader_ids(at).into_iter().collect();
+                let rows: BTreeSet<Id> = shown.iter().map(|r| r.row).collect();
+                Ok(AudienceBound {
+                    destination: self.destination.of,
+                    at,
+                    readers,
+                    rows: rows.into_iter().collect(),
+                })
+            }
+        }
+    }
+
     /// After the body: the route check (every row and source may travel), then Scope's audience
-    /// rule over what the view served (R5: from what the view served, not from a list the body
-    /// hands in). The answer is bound to the write that lands with it (A18).
-    pub fn bind(&self, shown: &[Shown], at: Moment) -> Result<AudienceBound, Refusal> {
+    /// rule and central disclosure clamp under `profile` over what the view served (R5, A18).
+    pub fn bind_with_profile(
+        &self,
+        shown: &[Shown],
+        at: Moment,
+        profile: core_scope::disclosure::DisclosureProfile,
+    ) -> Result<AudienceBound, Refusal> {
         if let Some(route) = &self.route {
             route.check_all(shown)?;
         }
-        let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
-        let values: Vec<ScopeValue> = self.readers.iter().map(|r| r.value_over(&worlds)).collect();
-        judge_audience(shown, &self.destination, &self.contacts, &values, at).map_err(Refusal::from)
+        self.bind_rows_with_profile(shown, at, profile)
     }
 
-    /// [`Self::bind`] over what the view proved of its sources (`NarrowedView::sources`). An answer with an unproved
-    /// source is bound for nobody, before any band or place is compared: the Owner's scope does not admit it either.
-    pub fn bind_sources(&self, sources: &Sources, at: Moment) -> Result<AudienceBound, Refusal> {
+    /// [`Self::bind_with_profile`] reading live `scope.disclosure_profile` from `read`.
+    pub fn bind_with_read(
+        &self,
+        read: &ReadState,
+        shown: &[Shown],
+        at: Moment,
+    ) -> Result<AudienceBound, Refusal> {
+        self.bind_with_profile(shown, at, disclosure_profile_in_force(read))
+    }
+
+    /// After the body: the route check (every row and source may travel), then Scope's audience
+    /// rule and central disclosure clamp under the governed seed default (`MeetAllReaders`) over
+    /// what the view served (R5, A18).
+    pub fn bind(&self, shown: &[Shown], at: Moment) -> Result<AudienceBound, Refusal> {
+        self.bind_with_profile(
+            shown,
+            at,
+            core_scope::disclosure::DisclosureProfile::MeetAllReaders,
+        )
+    }
+
+    /// [`Self::bind_with_profile`] over what the view proved of its sources (`NarrowedView::sources`).
+    pub fn bind_sources_with_profile(
+        &self,
+        sources: &Sources,
+        at: Moment,
+        profile: core_scope::disclosure::DisclosureProfile,
+    ) -> Result<AudienceBound, Refusal> {
         match sources {
             Sources::Proved(sources) => {
-                let shown: Vec<Shown> = sources.iter().map(|source| source.shown.clone()).collect();
-                self.bind(&shown, at)
+                let shown: Vec<Shown> = sources.iter().map(|source| source.shown).collect();
+                self.bind_with_profile(&shown, at, profile)
             }
             Sources::Unproved => Err(Refusal::new(
                 words::SOURCE_UNPROVED,
@@ -2354,18 +2505,37 @@ impl Audience {
         }
     }
 
+    /// [`Self::bind_sources_with_profile`] reading live `scope.disclosure_profile` from `read`.
+    pub fn bind_sources_with_read(
+        &self,
+        read: &ReadState,
+        sources: &Sources,
+        at: Moment,
+    ) -> Result<AudienceBound, Refusal> {
+        self.bind_sources_with_profile(sources, at, disclosure_profile_in_force(read))
+    }
+
+    /// [`Self::bind`] over what the view proved of its sources (`NarrowedView::sources`). An answer with an unproved
+    /// source is bound for nobody, before any band or place is compared: the Owner's scope does not admit it either.
+    pub fn bind_sources(&self, sources: &Sources, at: Moment) -> Result<AudienceBound, Refusal> {
+        self.bind_sources_with_profile(
+            sources,
+            at,
+            core_scope::disclosure::DisclosureProfile::MeetAllReaders,
+        )
+    }
+
     /// After a model call whose route carried a Gate-projected subset of what the view served:
     /// requires both `served` and `carried` to be proved, a route bound on this audience, and
     /// `carried` to be a nonempty exact subset of `served` (same id, place, written moment, band
-    /// and address). [`Route::check_all`] admits `carried`, while Scope's audience rule judges
-    /// every row in `served` (not just carried survivors), returning that full [`AudienceBound`]
-    /// with rows sorted and distinct (R5, A18). The Gate supplies both sets; packs cannot assert
-    /// them.
-    pub fn bind_model(
+    /// and address). [`Route::check_all`] admits `carried`, while Scope's audience rule and the
+    /// central disclosure clamp under `profile` judge every row in `served` (R5, A18).
+    pub fn bind_model_with_profile(
         &self,
         served: &Sources,
         carried: &Sources,
         at: Moment,
+        profile: core_scope::disclosure::DisclosureProfile,
     ) -> Result<AudienceBound, Refusal> {
         let (Sources::Proved(served), Sources::Proved(carried)) = (served, carried) else {
             return refuse(
@@ -2394,16 +2564,33 @@ impl Audience {
         let carried_shown: Vec<Shown> = carried.iter().map(|source| source.shown).collect();
         route.check_all(&carried_shown)?;
         let served_shown: Vec<Shown> = served.iter().map(|source| source.shown).collect();
-        let worlds: BTreeSet<Id> = served_shown.iter().map(|s| s.place.world).collect();
-        let values: Vec<ScopeValue> = self.readers.iter().map(|r| r.value_over(&worlds)).collect();
-        judge_audience(
-            &served_shown,
-            &self.destination,
-            &self.contacts,
-            &values,
+        self.bind_rows_with_profile(&served_shown, at, profile)
+    }
+
+    /// [`Self::bind_model_with_profile`] reading live `scope.disclosure_profile` from `read`.
+    pub fn bind_model_with_read(
+        &self,
+        read: &ReadState,
+        served: &Sources,
+        carried: &Sources,
+        at: Moment,
+    ) -> Result<AudienceBound, Refusal> {
+        self.bind_model_with_profile(served, carried, at, disclosure_profile_in_force(read))
+    }
+
+    /// [`Self::bind_model_with_profile`] under the governed seed default (`MeetAllReaders`).
+    pub fn bind_model(
+        &self,
+        served: &Sources,
+        carried: &Sources,
+        at: Moment,
+    ) -> Result<AudienceBound, Refusal> {
+        self.bind_model_with_profile(
+            served,
+            carried,
             at,
+            core_scope::disclosure::DisclosureProfile::MeetAllReaders,
         )
-        .map_err(Refusal::from)
     }
 }
 
@@ -4427,6 +4614,23 @@ pub(crate) fn judge_call(
     route: Option<&Route>,
     public: &[Place],
 ) -> Result<Judged, Refusal> {
+    judge_call_with_contributors(read, req, origin, challenge, model, route, public, &[])
+        .map(|(judged, _)| judged)
+}
+
+/// Runs (a) to (i) in order for one call with accumulated contributor subjects from the active
+/// call/run-cut context, returning both [`Judged`] and truthful [`core_checkin::ContributorEvaluation`].
+#[allow(clippy::too_many_arguments)]
+pub fn judge_call_with_contributors(
+    read: &ReadState,
+    req: &CallReq,
+    origin: &Origin,
+    challenge: &Challenge,
+    model: Option<&dyn DecisionModel>,
+    route: Option<&Route>,
+    public: &[Place],
+    contributors: &[core_checkin::ContributorSubject],
+) -> Result<(Judged, core_checkin::ContributorEvaluation), Refusal> {
     let Some(row) = read.verbs.get(&req.verb) else {
         return refuse(
             crate::words::NO_SUCH_VERB,
@@ -4462,10 +4666,13 @@ pub(crate) fn judge_call(
     // The payer of the pending hold is judged before the wait, so that the payer's own answer is asked first; an act
     // that waits holds nothing yet, and its money is judged again when it is resumed.
     let pays = payer_to_ask_for(read, &verb, &input, &actor, &power)?;
+    let wants_model = reads_a_model(read, &facts, &power)
+        || (!facts.act.reads_only && contributors.iter().any(|c| c.mode == Mode::AskWhenUnsure));
     let answer = model
-        .filter(|_| reads_a_model(read, &facts, &power))
+        .filter(|_| wants_model)
         .map(|m| m.answer(&sureness_question(&facts.act, &facts.actor)));
-    let wait = does_it_wait_paying(read, &facts, &power, answer.as_ref(), pays)?;
+    let (wait, eval) =
+        does_it_wait_with_contributors(read, &facts, &power, answer.as_ref(), pays, contributors)?;
     let money = match (&wait, pays) {
         (Waits::Ask { plan, .. }, Some(payer))
             if plan.to == core_checkin::AskTo::Ladder
@@ -4492,7 +4699,7 @@ pub(crate) fn judge_call(
         seq: read.snapshot.seq(),
     };
     judged.project_fork_choice(read, |view| view)?;
-    Ok(judged)
+    Ok((judged, eval))
 }
 
 /// The short judgement again, on a newer read state, just before the commit (GA-2: "The power is
@@ -4792,12 +4999,23 @@ pub fn wake_stranger_mode_in_force(
             &core_scope::KEY_WAKE_STRANGER_MODE,
             circle_place,
         ))
-        && let Some(vrow) = row.read::<core_setting::ValueRow>()
-        && vrow.standing == core_setting::SlotStanding::Settled
-        && let core_setting::RowValue::Set(val) = vrow.value
-        && let Some(mode) = parse_val(&val)
     {
-        return mode;
+        let Some(vrow) = row.read::<core_setting::ValueRow>() else {
+            return WakeStrangerMode::Hold;
+        };
+        match (vrow.standing, &vrow.value) {
+            (core_setting::SlotStanding::Settled, core_setting::RowValue::Set(Value::Absent))
+            | (core_setting::SlotStanding::Empty, _) => {
+                // Cleanly cleared/empty Circle slot: fall through to Vault/Project lookup.
+            }
+            (core_setting::SlotStanding::Settled, core_setting::RowValue::Set(val)) => {
+                return parse_val(val).unwrap_or(WakeStrangerMode::Hold);
+            }
+            _ => {
+                // Conflicted, pending, held, or unreadable Circle slot fails closed immediately.
+                return WakeStrangerMode::Hold;
+            }
+        }
     }
     let chain = parent_chain_of(read, area).unwrap_or_else(|_| ParentChain::alone(*area));
     let at = ReadAt {
@@ -4821,7 +5039,168 @@ pub fn wake_stranger_mode_in_force(
     parse_val(&in_force.value).unwrap_or(WakeStrangerMode::Hold)
 }
 
+/// Verifies from `read` whether `scope.contributor_basis = "acting_only"` is settled AND written
+/// under Owner authority or an explicit Owner Grant naming `scope.contributor_basis`.
+/// Never trusts a caller-supplied boolean; fails closed to `false`.
+pub fn contributor_basis_override_authorized(read: &ReadState) -> bool {
+    let Ok(in_force) = value_in_force(
+        &read.snapshot,
+        &read.tables.keys,
+        &core_scope::KEY_CONTRIBUTOR_BASIS,
+        &ReadAt::vault(),
+    ) else {
+        return false;
+    };
+    if in_force.standing != core_setting::SlotStanding::Settled {
+        return false;
+    }
+    if in_force
+        .value
+        .as_text()
+        .and_then(core_checkin::ContributorBasis::parse)
+        != Some(core_checkin::ContributorBasis::ActingOnly)
+    {
+        return false;
+    }
+    let key = core_setting::value_row_key(
+        &core_scope::KEY_CONTRIBUTOR_BASIS,
+        &core_setting::SettingPlace::Vault,
+    );
+    let Some(row) = read.snapshot.get(&key) else {
+        return false;
+    };
+    let Some(vrow) = row.read::<core_setting::ValueRow>() else {
+        return false;
+    };
+    if vrow.standing != core_setting::SlotStanding::Settled {
+        return false;
+    }
+    let core_setting::RowValue::Set(ref val) = vrow.value else {
+        return false;
+    };
+    if val
+        .as_text()
+        .and_then(core_checkin::ContributorBasis::parse)
+        != Some(core_checkin::ContributorBasis::ActingOnly)
+    {
+        return false;
+    }
+    let writer = PersonId(row.stamp.who);
+    let (grant, people) = (&read.folded.grant, &read.folded.people);
+    if is_owner(writer, grant, people) {
+        return true;
+    }
+    let holder = Holder::person(writer);
+    let owner_grants: Vec<core_setting::OwnerGrant> = core_grant::judge::owner_grants_naming_keys(
+        &holder,
+        &Reach::Vault,
+        grant,
+        people,
+        &ParentChain::default(),
+        read.times.authority,
+    )
+    .into_iter()
+    .map(|(id, keys)| core_setting::OwnerGrant { grant: id.0, keys })
+    .collect();
+    core_setting::may_change(
+        &core_scope::KEY_CONTRIBUTOR_BASIS,
+        core_decls::setting::SetBy::Risky,
+        &core_setting::Caller {
+            is_owner: false,
+            owner_grants: &owner_grants,
+        },
+    )
+    .is_ok()
+}
+
+/// Resolves live [`core_checkin::ContributorSubject`] entries from accumulated `(PersonId, ContributorKind)`
+/// pairs against `read`, evaluating each admissible contributor's real Check-in mode at `power.place`.
+pub fn contributor_subjects_for(
+    read: &ReadState,
+    facts: &WaitFacts,
+    power: &Power,
+    contributors: &[(PersonId, core_checkin::ContributorKind)],
+) -> Vec<core_checkin::ContributorSubject> {
+    if contributors.is_empty() {
+        return Vec::new();
+    }
+    let rows = read_mode_rows(&read.snapshot);
+    let defaults = shipped_role_defaults();
+    let guards = guards_in_force(read, facts, power);
+    let mut out = Vec::with_capacity(contributors.len());
+    for &(person_id, kind) in contributors {
+        if !read.folded.people.is_in(&person_id) {
+            continue;
+        }
+        let mode = if person_id == facts.actor.person {
+            // The acting caller's own mode, standing rows, and guards are evaluated in `base`.
+            Mode::NeverAsk
+        } else {
+            let contrib_is_owner = is_owner(person_id, &read.folded.grant, &read.folded.people);
+            let contrib_kind = read
+                .folded
+                .people
+                .kind(&person_id)
+                .unwrap_or(PersonKind::Human);
+            let holder = Holder::person(person_id);
+            let contrib_role = if contrib_is_owner {
+                Some(core_grant::roles::OWNER)
+            } else {
+                match judge(
+                    &holder,
+                    &power.power,
+                    &power.reach,
+                    &read.folded.grant,
+                    &power.role_table,
+                    &read.folded.people,
+                    &power.chain,
+                    read.times.authority,
+                ) {
+                    Verdict::Yes(a) => not_paused(read, &a, &power.chain)
+                        .ok()
+                        .and_then(|()| role_under(read, &a, &holder)),
+                    Verdict::No(_) => None,
+                }
+            };
+            let contrib_actor = core_checkin::Actor {
+                person: person_id,
+                kind: contrib_kind,
+                role: contrib_role,
+                is_owner: contrib_is_owner,
+            };
+            let composed = mode_in_force_with_guards_off(
+                &rows,
+                &defaults,
+                &facts.act,
+                &contrib_actor,
+                &power.chain,
+                &guards.off,
+            );
+            if contrib_is_owner
+                && matches!(composed.start, core_checkin::Start::NoDefault)
+                && composed.narrowed_by.is_empty()
+                && !composed.unreadable
+            {
+                Mode::NeverAsk
+            } else {
+                composed.mode
+            }
+        };
+        out.push(core_checkin::ContributorSubject {
+            person: person_id,
+            kind,
+            mode,
+            rate_exceeded: false,
+            spend_exceeded: false,
+        });
+    }
+    out
+}
+
 /// Contributor-aware Check-in judgement governed by `scope.contributor_basis`.
+///
+/// Derives `basis_override_authorized` strictly from `read` (verifying `scope.contributor_basis`
+/// Setting standing and author authorization on `read.snapshot`), never trusting a caller boolean.
 #[allow(clippy::too_many_arguments)]
 pub fn does_it_wait_with_contributors(
     read: &ReadState,
@@ -4830,7 +5209,6 @@ pub fn does_it_wait_with_contributors(
     model: Option<&TypedAnswer>,
     pays: Option<PersonId>,
     contributors: &[core_checkin::ContributorSubject],
-    basis_override_authorized: bool,
 ) -> Result<(Waits, core_checkin::ContributorEvaluation), Refusal> {
     let rows = read_mode_rows(&read.snapshot);
     let defaults = shipped_role_defaults();
@@ -4843,7 +5221,9 @@ pub fn does_it_wait_with_contributors(
         mode_composed(&rows, &defaults, facts, power, &guards.off),
         proposal_wait,
     );
-    let model = model.filter(|_| reads_a_model_under(&mode, facts));
+    let wants_model = reads_a_model_under(&mode, facts)
+        || (!facts.act.reads_only && contributors.iter().any(|c| c.mode == Mode::AskWhenUnsure));
+    let model = model.filter(|_| wants_model);
     let standing = (!proposal_wait)
         .then(|| standing_row(&rows, &facts.act, &facts.actor, &power.chain))
         .flatten();
@@ -4871,6 +5251,7 @@ pub fn does_it_wait_with_contributors(
         veto_window_ms: veto,
     };
     let requested_basis = contributor_basis_in_force(read);
+    let basis_override_authorized = contributor_basis_override_authorized(read);
     let (mut decision, eval) = core_checkin::decide_with_contributors(
         &input,
         &guards,
@@ -4891,12 +5272,13 @@ pub fn does_it_wait_with_contributors(
     Ok((Waits::Ask { plan, ladder }, eval))
 }
 
-/// Computes a deterministic revocation epoch for `destination_place` covering BOTH live membership
-/// rosters (rooms, threads, circle definitions) and live Grant fold state.
+/// Computes a deterministic revocation epoch for `destination_place` covering live membership
+/// rosters (rooms, threads, circle definitions), live Grant fold + pause state, and live
+/// `scope.disclosure_profile`.
 ///
-/// Any membership change (room/thread/circle add or remove) or Grant revocation / narrowing / lapse
-/// changes this epoch so stale projected audiences fail closed with `scope.audience_revoked` before
-/// the next delivery or stream read.
+/// Any membership change (room/thread/circle add or remove), Grant revocation / narrowing / lapse /
+/// pause, or `scope.disclosure_profile` change alters this epoch so stale projected audiences fail
+/// closed with `scope.audience_revoked` before the next delivery or stream read.
 pub fn audience_epoch(
     read: &ReadState,
     destination_place: &Place,
@@ -4938,6 +5320,9 @@ pub fn audience_epoch(
     let mut circle_ids: Vec<_> = read.folded.grant.circles().map(|c| c.id).collect();
     circle_ids.sort_by_key(|c| c.0);
     let mut grant_bytes = Vec::new();
+    let live_profile = disclosure_profile_in_force(read);
+    grant_bytes.extend_from_slice(live_profile.as_str().as_bytes());
+    grant_bytes.push(0u8);
     for circle_id in &circle_ids {
         membership_bytes.extend_from_slice(&circle_id.0.to_stored());
         for subj in &subjects {
@@ -4958,30 +5343,46 @@ pub fn audience_epoch(
     );
     let membership_rev = u64::from_le_bytes(m_hash.to_stored()[1..9].try_into().unwrap_or([0; 8]));
 
-    let mut grant_entries: Vec<(Id, u8, u8, usize)> = read
-        .folded
-        .grant
-        .all()
-        .map(|(g, state)| {
-            let tag = match state {
-                core_grant::GrantState::None => 0u8,
-                core_grant::GrantState::Standing => 1u8,
-                core_grant::GrantState::Ended => 2u8,
-            };
-            let lapsed = u8::from(core_grant::lapse_due(
-                &read.folded.grant,
-                &g.id,
-                read.times.authority,
-            ));
-            (g.id.0, tag, lapsed, g.powers.len())
-        })
-        .collect();
+    let dest_chain = parent_chain_of(read, destination_place)
+        .unwrap_or_else(|_| ParentChain::alone(*destination_place));
+    let mut grant_entries: Vec<(Id, u8, u8, u8, usize)> =
+        read.folded
+            .grant
+            .all()
+            .map(|(g, state)| {
+                let tag = match state {
+                    core_grant::GrantState::None => 0u8,
+                    core_grant::GrantState::Standing => 1u8,
+                    core_grant::GrantState::Ended => 2u8,
+                };
+                let lapsed = u8::from(core_grant::lapse_due(
+                    &read.folded.grant,
+                    &g.id,
+                    read.times.authority,
+                ));
+                let paused = if state == core_grant::GrantState::Standing {
+                    let grant_chain = match g.reach {
+                        Reach::At(place) => parent_chain_of(read, &place)
+                            .unwrap_or_else(|_| ParentChain::alone(place)),
+                        Reach::Vault => dest_chain.clone(),
+                    };
+                    u8::from(match pause_after(read, &grant_chain) {
+                        Ok(val) => grant_chain_not_paused(read, g, &val).is_err(),
+                        Err(_) => true,
+                    })
+                } else {
+                    0u8
+                };
+                (g.id.0, tag, lapsed, paused, g.powers.len())
+            })
+            .collect();
     grant_entries.sort();
-    grant_bytes.reserve(grant_entries.len() * 43);
-    for (gid, tag, lapsed, plen) in grant_entries {
+    grant_bytes.reserve(grant_entries.len() * 44);
+    for (gid, tag, lapsed, paused, plen) in grant_entries {
         grant_bytes.extend_from_slice(&gid.to_stored());
         grant_bytes.push(tag);
         grant_bytes.push(lapsed);
+        grant_bytes.push(paused);
         grant_bytes.extend_from_slice(&(plen as u64).to_le_bytes());
     }
     let g_hash = Id::of(PURPOSE_EFFECT, &[b"p10.audience_epoch.grant", &grant_bytes]);
@@ -5015,9 +5416,144 @@ pub fn project_audience(
     )
 }
 
+fn live_clamp_for_destination(
+    read: &ReadState,
+    live_destination: &Roster,
+    contacts: &[Id],
+    role_table: &Value,
+    public: &[Place],
+    worlds: &BTreeSet<Id>,
+    profile: core_scope::disclosure::DisclosureProfile,
+) -> core_scope::disclosure::Clamp {
+    use core_scope::disclosure::{Clamp, PresentReader, ReaderClass};
+    let named: Vec<Named> = live_destination
+        .members
+        .iter()
+        .filter(|m| m.window.contains(read.times.authority))
+        .map(|m| Named::Person(m.who))
+        .chain(contacts.iter().copied().map(Named::Contact))
+        .collect();
+    let readers = readers_of(read, &named, role_table, public);
+    let present: Vec<PresentReader> = named
+        .iter()
+        .zip(readers.iter())
+        .map(|(n, r)| {
+            let member_is_owner = match n {
+                Named::Person(who) => {
+                    is_owner(PersonId(*who), &read.folded.grant, &read.folded.people)
+                }
+                Named::Contact(_) => false,
+            };
+            PresentReader {
+                scope: r.value_over(worlds),
+                class: ReaderClass::Present,
+                is_owner: member_is_owner,
+            }
+        })
+        .collect();
+    let worlds_scope = ScopeValue {
+        reader: live_destination.of,
+        at: read.times.authority,
+        sights: worlds
+            .iter()
+            .map(|w| Sight {
+                place: Place::whole_world(*w),
+                window: Window::ALWAYS,
+                floor: level::SEALED,
+            })
+            .collect(),
+    };
+    Clamp::for_present_readers(&worlds_scope, &present, profile)
+}
+
+/// Revalidates `projected` against the current `ReadState` and judges row admission through the
+/// unified central [`core_scope::disclosure::Clamp`] on `DisclosureSurface::StreamRevalidation`.
+///
+/// Checks destination, epoch (covering membership, Grants, Grant pause, and `scope.disclosure_profile`),
+/// live profile, and live readers FIRST (`scope.audience_revoked` without leaking private circle
+/// labels), then evaluates row admission respecting `live_profile`:
+/// - Under `MeetAllReaders`: every row must be admitted by all present readers.
+/// - Under `OwnerPresentTierB`: Tier B rows admitted by a present Owner succeed with
+///   `presence_notice == true` even when non-Owner readers cannot read them, while Tier A rows and
+///   Owner-absent Tier B rows are refused with `scope.audience_wider`.
+#[allow(clippy::too_many_arguments)]
+pub fn revalidate_projected_audience_with_clamp(
+    read: &ReadState,
+    projected: &core_scope::audience::ProjectedAudience,
+    destination_place: &Place,
+    contacts: &[Id],
+    role_table: &Value,
+    public: &[Place],
+    shown: &[Shown],
+    caller_clamp: Option<&core_scope::disclosure::Clamp>,
+    tier: core_scope::disclosure::Tier,
+) -> Result<(AudienceBound, core_scope::disclosure::DisclosureVerdict), Refusal> {
+    let live_epoch = audience_epoch(read, destination_place);
+    let live_profile = disclosure_profile_in_force(read);
+    let live_destination = destination_roster_with_people(
+        &read.snapshot,
+        destination_place,
+        Some(&read.folded.people),
+    );
+    let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
+    let live_clamp = live_clamp_for_destination(
+        read,
+        &live_destination,
+        contacts,
+        role_table,
+        public,
+        &worlds,
+        live_profile,
+    );
+    let tiered_rows: Vec<(core_scope::disclosure::Tier, Shown)> =
+        shown.iter().copied().map(|r| (tier, r)).collect();
+    let (bound, mut verdict) = projected.validate_for_delivery_clamped(
+        live_epoch,
+        live_profile,
+        &live_destination,
+        contacts,
+        &tiered_rows,
+        &live_clamp,
+        read.times.authority,
+    )?;
+    if let Some(clamp) = caller_clamp {
+        if clamp.profile() != live_profile {
+            return Err(Refusal::new(
+                core_scope::words::AUDIENCE_REVOKED,
+                format!(
+                    "caller disclosure clamp for {} does not match live profile: revalidate",
+                    projected.destination
+                ),
+            ));
+        }
+        if !shown.is_empty() {
+            let checks: Vec<(core_scope::disclosure::Tier, Place, Moment, u8)> = shown
+                .iter()
+                .map(|r| (tier, r.place, r.written, r.level))
+                .collect();
+            let caller_verdict = clamp.admits_derived(
+                core_scope::disclosure::DisclosureSurface::StreamRevalidation,
+                &checks,
+            );
+            if !caller_verdict.admitted {
+                return Err(Refusal::new(
+                    core_scope::words::AUDIENCE_WIDER,
+                    format!(
+                        "stream delivery for {} refused under {} caller disclosure clamp",
+                        projected.destination,
+                        live_profile.as_str()
+                    ),
+                ));
+            }
+            verdict.presence_notice |= caller_verdict.presence_notice;
+        }
+    }
+    Ok((bound, verdict))
+}
+
 /// Revalidates `projected` against the current `ReadState` before delivery or stream read.
-/// Immediately fails with `scope.audience_revoked` on any membership or Grant revocation without
-/// leaking private circle labels.
+/// Immediately fails with `scope.audience_revoked` on any destination mismatch, membership change,
+/// Grant revocation/pause, or `scope.disclosure_profile` change without leaking private labels.
 pub fn revalidate_projected_audience(
     read: &ReadState,
     projected: &core_scope::audience::ProjectedAudience,
@@ -5028,29 +5564,45 @@ pub fn revalidate_projected_audience(
     shown: &[Shown],
 ) -> Result<AudienceBound, Refusal> {
     let live_epoch = audience_epoch(read, destination_place);
+    let live_profile = disclosure_profile_in_force(read);
     let live_destination = destination_roster_with_people(
         &read.snapshot,
         destination_place,
         Some(&read.folded.people),
     );
-    let named: Vec<Named> = live_destination
-        .members
-        .iter()
-        .filter(|m| m.window.contains(read.times.authority))
-        .map(|m| Named::Person(m.who))
-        .chain(contacts.iter().copied().map(Named::Contact))
-        .collect();
-    let readers = readers_of(read, &named, role_table, public);
     let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
-    let live_values: Vec<ScopeValue> = readers.iter().map(|r| r.value_over(&worlds)).collect();
-    projected.validate_for_delivery(
-        live_epoch,
+    let live_clamp = live_clamp_for_destination(
+        read,
         &live_destination,
         contacts,
-        &live_values,
-        shown,
-        read.times.authority,
-    )
+        role_table,
+        public,
+        &worlds,
+        live_profile,
+    );
+    let tiered_rows: Vec<(core_scope::disclosure::Tier, Shown)> = shown
+        .iter()
+        .copied()
+        .map(|r| {
+            let tier = if r.level >= level::RESTRICTED {
+                core_scope::disclosure::Tier::A
+            } else {
+                core_scope::disclosure::Tier::B
+            };
+            (tier, r)
+        })
+        .collect();
+    projected
+        .validate_for_delivery_clamped(
+            live_epoch,
+            live_profile,
+            &live_destination,
+            contacts,
+            &tiered_rows,
+            &live_clamp,
+            read.times.authority,
+        )
+        .map(|(bound, _)| bound)
 }
 
 /// Evaluates effective powers and scope strictly from Grants, Settings, and Scopes while keeping
@@ -7994,7 +8546,19 @@ mod tests {
         };
         use core_store::{Change, Stamp, Store, WriteHandle};
 
-        let core = core_declaration();
+        let mut core = core_declaration();
+        core.keys.extend(core_grant::access::setting_keys());
+        core.kinds.extend(core_grant::kinds());
+        core.keys.push(
+            KeyDecl::new(
+                core_scope::KEY_DISCLOSURE_PROFILE,
+                Value::Text("meet_all_readers".into()),
+                Value::Text("meet_all_readers".into()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        );
         let tables = std::sync::Arc::new(put_together(&core, &[]).expect("core tables build"));
         let verbs = std::sync::Arc::new(VerbTable::default());
         let (store, mut writer) = Store::open_in_memory();
@@ -8002,7 +8566,7 @@ mod tests {
 
         let mut p = People::new(
             &["owner", "alice", "resident_no_grant", "visitor_granted"],
-            &[],
+            &["agent_reader"],
         );
         let owner_p = p.person("owner");
         let alice_p = p.person("alice");
@@ -8285,6 +8849,252 @@ mod tests {
         assert!(
             !visitor_access.effective_scope.sights.is_empty(),
             "labeled visitor with explicit Grant retains full granted scope"
+        );
+
+        // 5. Tightening `scope.disclosure_profile` from `owner_present_tier_b` back to
+        //    `meet_all_readers`, pausing an agent reader's Grant, OR passing a mismatched
+        //    `destination_place` ALL immediately invalidate the projected audience with
+        //    `scope.audience_revoked` and zero private label leaks.
+        apply(&mut writer, core_setting::first_commit(&tables.keys));
+        apply(
+            &mut writer,
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_scope::KEY_DISCLOSURE_PROFILE,
+                core_setting::SettingPlace::Vault,
+                Value::Text("owner_present_tier_b".into()),
+            )
+            .expect("set owner_present_tier_b"),
+        );
+        apply(
+            &mut writer,
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
+                core_setting::SettingPlace::Vault,
+                Value::Int(20),
+            )
+            .expect("set pause_after"),
+        );
+        let agent_p = p.person("agent_reader");
+        let g_agent = p.give(
+            Holder::person(agent_p),
+            &[powers::READ],
+            Reach::At(room_place),
+        );
+        apply(
+            &mut writer,
+            Batch::new().put(core_grant::access::last_use_row(g_agent, Moment(50), &w)),
+        );
+        // Room with owner + agent_reader (room-only Grant) + resident_no_grant (room-only sight):
+        // neither non-Owner can read `owner_home`, so owner_present_tier_b vs meet_all_readers is strict.
+        let room_v3 = room_v2
+            .add(&owner_actor, agent_p.0, History::Full, None, Moment(50))
+            .unwrap()
+            .roster
+            .add(&owner_actor, resident_p.0, History::Full, None, Moment(51))
+            .unwrap()
+            .roster;
+        apply(
+            &mut writer,
+            Batch::new().put(Draft::new(
+                RowKey::by_id(core_scope::TABLE_ROOM, room_id),
+                core_scope::KIND_ROOM_ROSTER,
+                room_place,
+                room_v3.to_bytes(),
+            )),
+        );
+        let read_opt_in = make_read(&p.people, &p.grants, store.snapshot(), 55);
+        let proj_opt_in = project_audience(
+            &read_opt_in,
+            &room_place,
+            &[],
+            DisclosureProfile::OwnerPresentTierB,
+        );
+        let owner_home = Place {
+            facet: Axis::One(id("owner-private-facet")),
+            ..w
+        };
+        let tier_b_row = Shown {
+            row: id("owner-tier-b-row"),
+            place: owner_home,
+            written: Moment(20),
+            level: level::PRIVATE,
+        };
+        let tier_a_row = Shown {
+            row: id("owner-tier-a-row"),
+            place: owner_home,
+            written: Moment(20),
+            level: level::RESTRICTED,
+        };
+        // Under owner_present_tier_b with Owner present: Tier B succeeds with presence_notice == true,
+        // while Tier A is refused.
+        let (_, tier_b_verdict) = revalidate_projected_audience_with_clamp(
+            &read_opt_in,
+            &proj_opt_in,
+            &room_place,
+            &[],
+            &rt,
+            &[],
+            &[tier_b_row],
+            None,
+            core_scope::disclosure::Tier::B,
+        )
+        .expect("owner_present_tier_b must admit Tier B row readable by present Owner");
+        assert!(tier_b_verdict.admitted && tier_b_verdict.presence_notice);
+
+        let err_tier_a = revalidate_projected_audience_with_clamp(
+            &read_opt_in,
+            &proj_opt_in,
+            &room_place,
+            &[],
+            &rt,
+            &[],
+            &[tier_a_row],
+            None,
+            core_scope::disclosure::Tier::A,
+        )
+        .expect_err("owner_present_tier_b must STILL refuse Tier A row");
+        assert_eq!(err_tier_a.word, core_scope::words::AUDIENCE_WIDER);
+
+        // (a) Mismatched destination_place fails immediately with `scope.audience_revoked`.
+        let other_room_place = Place {
+            relationship: Axis::One(id("p10-other-room")),
+            ..w
+        };
+        let err_dest = revalidate_projected_audience(
+            &read_opt_in,
+            &proj_opt_in,
+            &other_room_place,
+            &[],
+            &rt,
+            &[],
+            &[row_shown],
+        )
+        .expect_err("mismatched destination_place must fail with scope.audience_revoked");
+        assert_eq!(err_dest.word, core_scope::words::AUDIENCE_REVOKED);
+        assert!(!err_dest.why.contains(private_label));
+
+        // (b) Pausing agent_reader's Grant (recording clock advances past last_use + 20) immediately
+        //     invalidates `proj_opt_in` with `scope.audience_revoked`.
+        let read_paused = make_read(&p.people, &p.grants, store.snapshot(), 80);
+        let err_paused = revalidate_projected_audience_with_clamp(
+            &read_paused,
+            &proj_opt_in,
+            &room_place,
+            &[],
+            &rt,
+            &[],
+            &[tier_b_row],
+            None,
+            core_scope::disclosure::Tier::B,
+        )
+        .expect_err("pausing a reader's Grant must immediately invalidate projected audience");
+        assert_eq!(err_paused.word, core_scope::words::AUDIENCE_REVOKED);
+        assert!(!err_paused.why.contains(private_label));
+
+        // (c) Tightening `scope.disclosure_profile` back to `meet_all_readers` immediately
+        //     invalidates `proj_opt_in` with `scope.audience_revoked`, and revalidated `meet_all_readers`
+        //     refuses the Owner-only Tier B row.
+        apply(
+            &mut writer,
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &core_scope::KEY_DISCLOSURE_PROFILE,
+                core_setting::SettingPlace::Vault,
+                Value::Text("meet_all_readers".into()),
+            )
+            .expect("tighten back to meet_all_readers"),
+        );
+        let read_tightened = make_read(&p.people, &p.grants, store.snapshot(), 56);
+        let err_tight = revalidate_projected_audience_with_clamp(
+            &read_tightened,
+            &proj_opt_in,
+            &room_place,
+            &[],
+            &rt,
+            &[],
+            &[tier_b_row],
+            None,
+            core_scope::disclosure::Tier::B,
+        )
+        .expect_err("tightening disclosure_profile must invalidate stale projected audience");
+        assert_eq!(err_tight.word, core_scope::words::AUDIENCE_REVOKED);
+        assert!(!err_tight.why.contains(private_label));
+
+        let proj_tight = project_audience(
+            &read_tightened,
+            &room_place,
+            &[],
+            DisclosureProfile::MeetAllReaders,
+        );
+        let err_tight_tier_b = revalidate_projected_audience_with_clamp(
+            &read_tightened,
+            &proj_tight,
+            &room_place,
+            &[],
+            &rt,
+            &[],
+            &[tier_b_row],
+            None,
+            core_scope::disclosure::Tier::B,
+        )
+        .expect_err("revalidated meet_all_readers must refuse Owner-only Tier B row");
+        assert_eq!(err_tight_tier_b.word, core_scope::words::AUDIENCE_WIDER);
+
+        // 6. Audience::bind_with_read honors live `scope.disclosure_profile` through central Clamp.
+        let non_owner_guest = p.person("resident_no_grant");
+        let aud = Audience {
+            destination: Roster {
+                of: room_id,
+                members: vec![
+                    Member {
+                        who: owner_p.0,
+                        window: Window::ALWAYS,
+                        role: None,
+                    },
+                    Member {
+                        who: non_owner_guest.0,
+                        window: Window::ALWAYS,
+                        role: None,
+                    },
+                ],
+            },
+            contacts: Vec::new(),
+            readers: vec![
+                Reader::Everything {
+                    reader: owner_p.0,
+                    at: Moment(55),
+                },
+                Reader::Value(ScopeValue {
+                    reader: non_owner_guest.0,
+                    at: Moment(55),
+                    sights: vec![Sight {
+                        place: room_place,
+                        window: Window::ALWAYS,
+                        floor: level::PRIVATE,
+                    }],
+                }),
+            ],
+            route: None,
+        };
+        assert!(
+            aud.bind_with_read(&read_tightened, &[tier_b_row], Moment(55))
+                .is_err(),
+            "Audience::bind_with_read under meet_all_readers must refuse non-shared Tier B row"
+        );
+        assert!(
+            aud.bind_with_read(&read_opt_in, &[tier_b_row], Moment(55))
+                .is_ok(),
+            "Audience::bind_with_read under owner_present_tier_b admits Tier B row with present Owner"
+        );
+        assert!(
+            aud.bind_with_read(&read_opt_in, &[tier_a_row], Moment(55))
+                .is_err(),
+            "Audience::bind_with_read under owner_present_tier_b STILL refuses Tier A row"
         );
     }
 }

@@ -373,6 +373,8 @@ pub(crate) struct GateCalls<'g> {
     program_answer_made: RefCell<Option<(CallId, super::waiting::Handed)>>,
     /// Marks the live execution span of a pack body for forwarded run-cut provenance.
     _cut_body_scope: super::run_cut::PackBodyScope,
+    /// Active call-stack scope carrying this body's accumulated contributors into nested calls and `open_cut`.
+    _contributor_scope: super::run_cut::ContributorCallScope,
 }
 
 pub(super) struct PreparedNested {
@@ -453,7 +455,7 @@ impl<'g> GateCalls<'g> {
             waiting_outer_view: RefCell::new(None),
             scope: None,
             run_cut: None,
-            contributors: RefCell::new(super::run_cut::ContributorLedger::default()),
+            contributors: RefCell::new(super::run_cut::active_contributors_snapshot()),
             frozen_run_bound: None,
             plain_carry_work: None,
             agent_run: None,
@@ -466,6 +468,9 @@ impl<'g> GateCalls<'g> {
             program_answer_handed: None,
             program_answer_made: RefCell::new(None),
             _cut_body_scope: super::run_cut::PackBodyScope::enter(outer),
+            _contributor_scope: super::run_cut::ContributorCallScope::enter(
+                super::run_cut::active_contributors_snapshot(),
+            ),
         })
     }
 
@@ -573,6 +578,67 @@ impl<'g> GateCalls<'g> {
                 super::run_cut::read_verified_record(&gate.store.snapshot(), &cut_ref)
         {
             self.contributors.borrow_mut().merge_from(&rec.contributors);
+            super::run_cut::merge_into_active_contributors(&rec.contributors);
+        }
+        self
+    }
+
+    /// Merges propagated contributors from an enclosing call into this call context and its active scope.
+    pub(crate) fn with_contributors(
+        &mut self,
+        ledger: &super::run_cut::ContributorLedger,
+    ) -> &mut Self {
+        if !ledger.is_empty() {
+            self.contributors.borrow_mut().merge_from(ledger);
+            super::run_cut::merge_into_active_contributors(ledger);
+        }
+        self
+    }
+
+    /// Records the acting person, any heard-row writers, and any served nested-origin row authors
+    /// onto this call context via [`Self::record_contributor`].
+    pub(crate) fn record_call_context_contributors(
+        &mut self,
+        read: &crate::types::ReadState,
+        actor: Holder,
+        call_id: Id,
+        heard_rows: Option<&[core_gate_read::types::HeardRow]>,
+        origin: &Origin,
+    ) -> &mut Self {
+        if actor.kind == core_decls::grant::HolderKind::Person {
+            let person = core_people::PersonId(actor.id);
+            let is_human = read.folded.people.kind(&person) == Some(core_people::PersonKind::Human);
+            self.record_contributor(
+                person.0,
+                if is_human {
+                    core_checkin::ContributorKind::Human
+                } else {
+                    core_checkin::ContributorKind::TurnAuthor
+                },
+                Some(call_id),
+                read.folded.people.is_in(&person),
+            );
+        }
+        if let Some(rows) = heard_rows {
+            for h in rows {
+                let p = core_people::PersonId(h.writer);
+                self.record_contributor(
+                    h.writer,
+                    core_checkin::ContributorKind::TurnAuthor,
+                    Some(h.basis),
+                    read.folded.people.is_in(&p),
+                );
+            }
+        }
+        if let Origin::Nested {
+            read: served_rows, ..
+        } = origin
+        {
+            let mut tmp = super::run_cut::ContributorLedger::default();
+            super::run_cut::collect_row_contributors(read, served_rows, &mut tmp);
+            for c in tmp.contributors {
+                self.record_contributor(c.person, c.kind, c.source, true);
+            }
         }
         self
     }
@@ -588,11 +654,13 @@ impl<'g> GateCalls<'g> {
         self.contributors
             .borrow_mut()
             .record_admissible(person, kind, source, admissible);
+        super::run_cut::record_active_contributor(person, kind, source, admissible);
     }
 
     /// Propagates accumulated contributors from this nested call context into a child `RunCutRecord`.
     pub(crate) fn propagate_contributors_to(&self, child: &mut super::run_cut::RunCutRecord) {
-        child.contributors.merge_from(&self.contributors.borrow());
+        let ledger = self.contributor_ledger();
+        child.contributors.merge_from(&ledger);
     }
 
     /// Returns a snapshot of the accumulated contributor ledger for this call context.
@@ -1092,6 +1160,16 @@ impl<'g> GateCalls<'g> {
         };
         let bound = above.into_iter().chain(bound).collect();
         let read = self.read_so_far(gate);
+        if !read.is_empty() {
+            let read_state = gate.read_state(self.times);
+            let mut row_ledger = super::run_cut::ContributorLedger::default();
+            super::run_cut::collect_row_contributors(&read_state, &read, &mut row_ledger);
+            for c in row_ledger.contributors {
+                self.record_contributor(c.person, c.kind, c.source, true);
+            }
+        }
+        let ledger = self.contributor_ledger();
+        super::run_cut::merge_into_active_contributors(&ledger);
         // Need G34: the forward mark travels down to every act under a forward (DESIGN-READING line 1).
         let carried = match &self.header.act.origin {
             Origin::Nested { carried, .. } => carried.clone(),
@@ -1142,6 +1220,7 @@ impl<'g> GateCalls<'g> {
         };
         let from_outer = super::FromOuter {
             run_cut: self.run_cut,
+            contributors: self.contributor_ledger(),
             frozen_run_bound: self.frozen_run_bound.clone(),
             plain_carry_work: self.plain_carry_work,
             ..Default::default()

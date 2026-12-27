@@ -6,10 +6,11 @@
 //! The Store keeps the stamp; the Gate hands the values in. A [`Placement`] is where a row was WRITTEN; what a read is
 //! bounded by is a [`crate::ScopeValue`], another type, so the two are never mistaken (SC15).
 
-use crate::disclosure::{Clamp, DisclosureProfile, DisclosureSurface, Tier};
+use crate::disclosure::{Clamp, DisclosureProfile, DisclosureSurface, PresentReader, Tier};
 use crate::{Moment, Place, ScopeValue, ScopeValueRules, level, words};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
+use core_rows::store::RowKey;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -92,7 +93,7 @@ pub fn resolve_verb_output_placement(
 /// requires explicit authorized `scope.release`.
 pub fn may_auto_echo_to_room(
     output_placement: Placement,
-    source_placements: &[Placement],
+    source_placements: &[(Placement, Moment)],
     room_place: Place,
     room_readers: &[ScopeValue],
     at: Moment,
@@ -105,22 +106,27 @@ pub fn may_auto_echo_to_room(
     }
     if !source_placements
         .iter()
-        .all(|s| s.place.is_inside(&room_place))
+        .all(|(s, _)| s.place.is_inside(&room_place))
     {
         return false;
     }
-    let admitted_by_all = |pl: Placement| {
+    let admitted_by_all = |pl: Placement, moment: Moment| {
         room_readers
             .iter()
-            .all(|r| r.admits(&pl.place, at, pl.band))
+            .all(|r| r.admits(&pl.place, moment, pl.band))
     };
-    admitted_by_all(output_placement) && source_placements.iter().copied().all(admitted_by_all)
+    admitted_by_all(output_placement, at)
+        && source_placements
+            .iter()
+            .copied()
+            .all(|(pl, written)| admitted_by_all(pl, written))
 }
 
-/// One proved source dependency carried into a derivative (source row/act id, content/version hash,
-/// stamped placement, and written moment).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+/// One proved source dependency carried into a derivative (stored row key, source row/act id,
+/// content/version hash, stamped placement, and written moment).
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct SourceDependency {
+    pub source_key: RowKey,
     pub source_id: Id,
     pub content_hash: Id,
     pub placement: Placement,
@@ -139,7 +145,7 @@ pub struct DerivativeSpec {
 
 impl DerivativeSpec {
     fn canonical_sources(sources: &[SourceDependency]) -> Vec<SourceDependency> {
-        let unique: BTreeSet<SourceDependency> = sources.iter().copied().collect();
+        let unique: BTreeSet<SourceDependency> = sources.iter().cloned().collect();
         unique.into_iter().collect()
     }
 
@@ -183,9 +189,9 @@ impl DerivativeSpec {
     ) -> Self {
         let mut combined = BTreeSet::new();
         for parent in parents {
-            combined.extend(parent.sources.iter().copied());
+            combined.extend(parent.sources.iter().cloned());
         }
-        combined.extend(additional.iter().copied());
+        combined.extend(additional.iter().cloned());
         Self::bind(derivative_id, content_hash, combined.into_iter().collect(), sink)
     }
 
@@ -223,6 +229,33 @@ impl DerivativeSpec {
     }
 }
 
+/// Gate-verified release authority of the caller.
+///
+/// Ordinary `Role` membership and caller-supplied booleans can never construct an authorized variant.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseAuthority {
+    /// Caller lacks Gate-verified release authority (ordinary `Role` membership or no Grant).
+    None,
+    /// Caller holds an explicit non-Role Gate-verified Grant (`GrantBasis::Explicit` or `GrantBasis::Once`).
+    Explicit,
+    /// Caller is a Gate-verified vault Owner (`is_owner` / `GrantBasis::Owner`).
+    Owner,
+}
+
+/// Durable release record written to [`crate::TABLE_RELEASE`] when `scope.release` executes
+/// (`preview == false`), binding the released derivative to its store-verified sources and sink.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseRecord {
+    pub derivative_id: Id,
+    pub content_hash: Id,
+    pub bound_digest: Id,
+    pub sink: Place,
+    pub target_band: u8,
+    pub sources: Vec<SourceDependency>,
+    pub disclosure_profile: DisclosureProfile,
+    pub presence_notice: bool,
+}
+
 /// Outcome of judging a `scope.release(sources, derivative, sink)` call (preview or execute).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseDecision {
@@ -240,13 +273,15 @@ pub struct ReleaseDecision {
 
 /// Centrally judges `scope.release(sources, derivative, sink)` in preview or execute mode.
 ///
-/// 1. Verifies derivative provenance and cryptographic source/sink binding (`scope.release_unbound_derivative`).
+/// 1. Verifies derivative provenance and cryptographic source/sink binding against store-verified
+///    `sources` (`scope.release_unbound_derivative`).
 /// 2. Verifies caller can read every declared source (`scope.release_unauthorized`).
-/// 3. Evaluates disclosure clamp over present sink readers under `profile`:
-///    - If every source is already admitted by the disclosure clamp at `sink`, release is permitted.
-///    - Otherwise (e.g., personal source released into a mixed sink), release requires explicit
-///      `consent_granted && caller_authorized_to_release` AND rejects sealed sources (`level::SEALED`)
-///      leaving without Owner authority.
+/// 3. Evaluates the unified disclosure clamp over ALL present sink readers (including present
+///    Owners and private-thread readers) under `profile`:
+///    - `level::SEALED` sources are strictly Owner-only (`ReleaseAuthority::Owner`), even if an
+///      Owner is present at the sink or the caller holds an explicit non-Owner Grant.
+///    - Cross-boundary or clamp-refused sources require Gate-verified `ReleaseAuthority::Owner` or
+///      `ReleaseAuthority::Explicit` (never ordinary `Role` membership or self-asserted consent).
 /// 4. In `preview == true` sets `published = false`, and in `preview == false` sets `published = true`.
 #[allow(clippy::too_many_arguments)]
 pub fn judge_release(
@@ -255,15 +290,13 @@ pub fn judge_release(
     sink: Place,
     preview: bool,
     caller_scope: &ScopeValue,
-    owner_scope: Option<&ScopeValue>,
-    sink_readers: &[ScopeValue],
+    present_readers: &[PresentReader],
     profile: DisclosureProfile,
-    caller_authorized_to_release: bool,
-    consent_granted: bool,
+    authority: ReleaseAuthority,
 ) -> Result<ReleaseDecision, Refusal> {
     derivative.verify_binding(sources, sink)?;
 
-    // Caller must be able to read every declared source.
+    // Caller must be able to read every store-verified source.
     for src in sources {
         if !caller_scope.admits(&src.placement.place, src.written, src.placement.band) {
             return Err(Refusal::new(
@@ -273,7 +306,17 @@ pub fn judge_release(
         }
     }
 
-    let clamp = Clamp::with_profile(caller_scope, owner_scope, sink_readers, profile);
+    // Sealed sources are strictly Owner-only (even explicit non-Owner Grants cannot release them).
+    if sources.iter().any(|s| s.placement.band >= level::SEALED)
+        && authority != ReleaseAuthority::Owner
+    {
+        return Err(Refusal::new(
+            words::RELEASE_UNAUTHORIZED,
+            "sealed source derivative cannot be released without Owner authority",
+        ));
+    }
+
+    let clamp = Clamp::for_present_readers(caller_scope, present_readers, profile);
     let source_checks: Vec<(Tier, Place, Moment, u8)> = sources
         .iter()
         .map(|s| {
@@ -289,20 +332,11 @@ pub fn judge_release(
 
     let has_cross_boundary_source = sources.iter().any(|s| s.placement.place != sink);
 
-    if !clamped.admitted || has_cross_boundary_source {
-        if !caller_authorized_to_release || !consent_granted {
-            return Err(Refusal::new(
-                words::RELEASE_UNAUTHORIZED,
-                "release of personal or non-admitted source derivative into sink requires explicit authorization and consent",
-            ));
-        }
-        // Sealed sources cannot be released without an Owner present/authorizing.
-        if sources.iter().any(|s| s.placement.band >= level::SEALED) && owner_scope.is_none() {
-            return Err(Refusal::new(
-                words::RELEASE_UNAUTHORIZED,
-                "sealed source derivative cannot be released without Owner authorization",
-            ));
-        }
+    if (!clamped.admitted || has_cross_boundary_source) && authority == ReleaseAuthority::None {
+        return Err(Refusal::new(
+            words::RELEASE_UNAUTHORIZED,
+            "release of personal or non-admitted source derivative into sink requires Gate-verified Owner or explicit release authority",
+        ));
     }
 
     let target_band = if has_cross_boundary_source {
@@ -350,5 +384,98 @@ mod tests {
             let refused = nowhere.then_some(words::PLACEMENT_UNPROVED);
             prop_assert_eq!(born.err().map(|r| r.word), refused);
         }
+    }
+
+    #[test]
+    fn p10_auto_echo_refuses_pre_join_source_for_from_now_member() {
+        use crate::log::History;
+        use crate::roles::RoomRoles;
+        use crate::room::RoomRoster;
+        use crate::test_values::{human, id};
+        use crate::Axis;
+
+        let world = Place::whole_world(id("echo-world"));
+        let room_place = Place {
+            relationship: Axis::One(id("echo-room")),
+            ..world
+        };
+        let owner = human(id("owner"));
+        let newcomer_id = id("newcomer");
+        let t_join = Moment(20);
+        let at = Moment(30);
+
+        let room = RoomRoster::make(
+            id("echo-room"),
+            room_place,
+            RoomRoles::shipped(),
+            &owner,
+            Moment(1),
+        )
+        .unwrap()
+        .roster
+        .add(&owner, newcomer_id, History::FromNow, None, t_join)
+        .unwrap()
+        .roster;
+
+        let owner_scope = ScopeValue {
+            reader: owner.who,
+            at,
+            sights: room.sights_of(&owner.who),
+        };
+        let newcomer_scope = ScopeValue {
+            reader: newcomer_id,
+            at,
+            sights: room.sights_of(&newcomer_id),
+        };
+        let readers = [owner_scope, newcomer_scope];
+
+        let room_output = Placement {
+            place: room_place,
+            band: level::UNSTAMPED,
+        };
+        let pre_join_source = (
+            Placement {
+                place: room_place,
+                band: level::UNSTAMPED,
+            },
+            Moment(10), // strictly before t_join (20)
+        );
+        let at_join_source = (
+            Placement {
+                place: room_place,
+                band: level::UNSTAMPED,
+            },
+            t_join, // equal to t_join (20)
+        );
+        let post_join_source = (
+            Placement {
+                place: room_place,
+                band: level::UNSTAMPED,
+            },
+            Moment(25), // after t_join (20)
+        );
+
+        assert!(
+            !may_auto_echo_to_room(room_output, &[pre_join_source], room_place, &readers, at),
+            "pre-join source written before History::FromNow member's t_join must NOT auto-echo at at >= t_join"
+        );
+        assert!(
+            !may_auto_echo_to_room(
+                room_output,
+                &[post_join_source, pre_join_source],
+                room_place,
+                &readers,
+                at,
+            ),
+            "mixed sources containing any pre-join source must NOT auto-echo"
+        );
+        assert!(
+            may_auto_echo_to_room(room_output, &[at_join_source], room_place, &readers, at),
+            "source written at t_join must be admitted for auto-echo"
+        );
+        assert!(
+            may_auto_echo_to_room(room_output, &[post_join_source], room_place, &readers, at),
+            "source written after t_join must be admitted for auto-echo"
+        );
     }
 }

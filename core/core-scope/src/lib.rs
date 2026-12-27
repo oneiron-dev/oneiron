@@ -636,6 +636,10 @@ pub const KIND_ROOM_ROSTER: Name = Name::new("scope.room_roster");
 pub const KIND_THREAD_AUDIENCE: Name = Name::new("scope.thread_audience");
 /// One row per contact given a scope ([`contact::ContactScope`]), keyed by the contact's id.
 pub const TABLE_CONTACT: Name = Name::new("scope.contact");
+/// One row per published release derivative bound by `scope.release`, keyed by `derivative_id`.
+pub const TABLE_RELEASE: Name = Name::new("scope.release");
+/// The kind of a published release row in [`TABLE_RELEASE`].
+pub const KIND_RELEASE: Name = Name::new("scope.release");
 pub use house_agents::{KIND_HOUSE_AGENTS, TABLE_HOUSE_AGENTS};
 
 /// One kind of row Scope keeps, as the Gate declares it to the Store. Scope cannot name the Store's
@@ -679,6 +683,7 @@ pub fn body_kinds() -> Vec<ScopeKind> {
         kind(KIND_ROOM_ROSTER, TABLE_ROOM),
         kind(KIND_THREAD_AUDIENCE, TABLE_THREAD),
         kind(Name::new("scope.contact_scope"), TABLE_CONTACT),
+        kind(KIND_RELEASE, TABLE_RELEASE),
     ]
 }
 

@@ -2263,7 +2263,7 @@ pub(crate) mod tests {
     use core_pack::{Verdict, words as pack_words};
     use core_decls::schedule::When;
     use core_rows::scope::{Moment, Place};
-    use core_rows::store::{Batch, Change, Stamp};
+    use core_rows::store::{Batch, Change, Draft, Stamp};
     use core_store::{Store, WriteHandle};
 
     const P: Purpose = Purpose::new("test.gate.tables");
@@ -2860,7 +2860,7 @@ pub(crate) mod tests {
     fn p10_disclosure_profile_meets_all_present_readers_with_ordered_risky_bounds_and_tier_b_opt_in() {
         use core_decls::setting::{SetBy, ValueBound};
         use core_rows::scope::{Axis, ScopeValue, Sight, Window, level};
-        use core_scope::audience::{AudienceEpoch, ProjectedAudience, Shown};
+        use core_scope::audience::Shown;
         use core_scope::disclosure::{
             Clamp, DisclosureProfile, DisclosureSurface, Presence, PresentReader, ReaderClass, Tier,
         };
@@ -3199,13 +3199,99 @@ pub(crate) mod tests {
         );
         assert!(!viewer_fam_a.admitted);
 
-        // Stream revalidation enforces the exact same clamp alongside epoch validation.
-        let room_id = Id::of(P, &[b"stream-room"]);
-        let owner_actor = core_scope::Actor {
-            who: owner_id,
-            kind: core_scope::ActorKind::Human,
-        };
-        let room = RoomRoster::make(room_id, shared_place, RoomRoles::shipped(), &owner_actor, Moment(1))
+        // 6. Drive `enforce_stream_revalidation` DIRECTLY on a real ReadState:
+        //    - Under `owner_present_tier_b` with Owner + Family + Work + Agent present:
+        //      Tier B row in `family_place` (readable by Owner, not Work) succeeds with
+        //      `presence_notice == true`, while Tier A row is REFUSED and Owner-absent Tier B is REFUSED.
+        //    - Tightening `scope.disclosure_profile` back to `meet_all_readers`, pausing an agent's
+        //      Grant, or passing a mismatched `destination_place` immediately fails with
+        //      `scope.audience_revoked` and zero private circle label leaks.
+        {
+            use core_decls::grant::{GrantKind, Holder, Reach, powers};
+            use core_gate_read::folded::Folded;
+            use core_gate_read::types::{ReadState, Times};
+            use core_people::{PeoplePart, PersonId, PersonKind};
+            use core_rows::replica::CopyState;
+
+            let owner_p = PersonId(owner_id);
+            let family_p = PersonId(family_id);
+            let work_p = PersonId(work_id);
+            let agent_p = PersonId(agent_id);
+
+            let mut people = PeoplePart::default();
+            for hp in [owner_p, family_p, work_p] {
+                people.admit(hp, PersonKind::Human);
+            }
+            people.admit(agent_p, PersonKind::Agent);
+            let (_, first_grant_batch) = core_grant::rows::first_commit(
+                owner_p,
+                Vec::new(),
+                [0; 32],
+                &whole,
+                Id::of(P, &[b"stream-rcpt"]),
+                &people,
+            )
+            .expect("first grants");
+            apply(&mut w, first_grant_batch);
+            let g_agent = core_grant::Grant::new(
+                core_grant::GrantId(Id::of(P, &[b"stream-agent-grant"])),
+                Holder::person(agent_p),
+                None,
+                [powers::READ].into_iter().collect(),
+                Reach::At(shared_place),
+                core_grant::Giver::Person(owner_p),
+                None,
+                GrantKind::Ordinary,
+            );
+            let g_family = core_grant::Grant::new(
+                core_grant::GrantId(Id::of(P, &[b"stream-family-grant"])),
+                Holder::person(family_p),
+                None,
+                [powers::READ].into_iter().collect(),
+                Reach::At(family_place),
+                core_grant::Giver::Person(owner_p),
+                None,
+                GrantKind::Ordinary,
+            );
+            let g_work = core_grant::Grant::new(
+                core_grant::GrantId(Id::of(P, &[b"stream-work-grant"])),
+                Holder::person(work_p),
+                None,
+                [powers::READ].into_iter().collect(),
+                Reach::At(work_place),
+                core_grant::Giver::Person(owner_p),
+                None,
+                GrantKind::Ordinary,
+            );
+            let mut extra_batch = Batch::new();
+            for extra in [g_agent.clone(), g_family, g_work] {
+                let key = RowKey::by_id(core_grant::rows::TABLE_GRANT, extra.id.0);
+                let row = core_grant::rows::GrantRow::Vault {
+                    grant: extra,
+                    state: core_grant::GrantState::Standing,
+                };
+                extra_batch = extra_batch.put(Draft::of(
+                    key,
+                    core_grant::rows::KIND_GRANT,
+                    whole,
+                    &row,
+                ));
+            }
+            apply(&mut w, extra_batch);
+            let (grant_part, _) = core_grant::rows::part_from_rows(&store.snapshot());
+
+            let room_id = Id::of(P, &[b"stream-room"]);
+            let owner_actor = core_scope::Actor {
+                who: owner_id,
+                kind: core_scope::ActorKind::Human,
+            };
+            let room = RoomRoster::make(
+                room_id,
+                shared_place,
+                RoomRoles::shipped(),
+                &owner_actor,
+                Moment(1),
+            )
             .unwrap()
             .roster
             .add(&owner_actor, family_id, History::Full, None, Moment(2))
@@ -3213,46 +3299,754 @@ pub(crate) mod tests {
             .roster
             .add(&owner_actor, work_id, History::Full, None, Moment(3))
             .unwrap()
+            .roster
+            .add(&owner_actor, agent_id, History::Full, None, Moment(4))
+            .unwrap()
             .roster;
-        let projected = ProjectedAudience::project(
-            &room.roster(),
-            &[],
-            Moment(10),
-            AudienceEpoch {
-                membership_rev: 1,
-                grant_rev: 1,
-            },
-            live_opt_in,
-        );
-        let shared_shown = Shown {
-            row: Id::of(P, &[b"shared-row"]),
-            place: shared_place,
-            written: Moment(10),
-            level: level::PRIVATE,
-        };
-        projected
-            .validate_for_delivery(
-                AudienceEpoch {
-                    membership_rev: 1,
-                    grant_rev: 1,
-                },
-                &room.roster(),
+            apply(
+                &mut w,
+                Batch::new()
+                    .put(Draft::new(
+                        RowKey::by_id(core_scope::TABLE_ROOM, room_id),
+                        core_scope::KIND_ROOM_ROSTER,
+                        shared_place,
+                        room.to_bytes(),
+                    ))
+                    .put(core_grant::access::last_use_row(
+                        g_agent.id,
+                        Moment(50),
+                        &whole,
+                    )),
+            );
+            apply(
+                &mut w,
+                core_setting::set(
+                    &store.snapshot(),
+                    &tables.keys,
+                    &core_decls::grant::keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS,
+                    SettingPlace::Vault,
+                    Value::Int(20),
+                )
+                .expect("set pause_after"),
+            );
+
+            let make_read = |snap: core_store::Snapshot, rec_ms: u64| {
+                let mut folded = Folded::empty();
+                folded.people = people.clone().into();
+                folded.grant = grant_part.clone().into();
+                folded.refresh_role_table(&snap, &tables.keys);
+                folded.store_seq = snap.seq();
+                ReadState {
+                    snapshot: snap,
+                    folded,
+                    tables: std::sync::Arc::new(tables.clone()),
+                    verbs: std::sync::Arc::new(core_gate_read::verbs::VerbTable::default()),
+                    copy: CopyState {
+                        storage: Id::of(P, &[b"stream-copy"]),
+                        joined: true,
+                    },
+                    machine: Id::of(P, &[b"stream-mach"]),
+                    times: Times {
+                        recording: Moment(rec_ms),
+                        authority: Moment(55),
+                    },
+                }
+            };
+            let rt = core_grant::default_role_table();
+            let read_opt_in = make_read(store.snapshot(), 55);
+            let projected_opt_in = core_gate_read::judge::project_audience(
+                &read_opt_in,
+                &shared_place,
                 &[],
-                &[owner_scope, family_scope, work_scope],
-                &[shared_shown],
-                Moment(10),
+                live_opt_in,
+            );
+            let fam_shown_b = Shown {
+                row: Id::of(P, &[b"fam-tier-b-row"]),
+                place: family_place,
+                written: Moment(10),
+                level: level::PRIVATE,
+            };
+            let fam_shown_a = Shown {
+                row: Id::of(P, &[b"fam-tier-a-row"]),
+                place: family_place,
+                written: Moment(10),
+                level: level::RESTRICTED,
+            };
+            let shared_shown = Shown {
+                row: Id::of(P, &[b"shared-row"]),
+                place: shared_place,
+                written: Moment(10),
+                level: level::PRIVATE,
+            };
+
+            // (a) `enforce_stream_revalidation` under `owner_present_tier_b`:
+            //     Tier B row in `family_place` (unreadable by Work) SUCCEEDS with `presence_notice == true`.
+            let (bound_b, verdict_b) =
+                crate::call::nested::view_read::enforce_stream_revalidation(
+                    &read_opt_in,
+                    &projected_opt_in,
+                    &shared_place,
+                    &[],
+                    &rt,
+                    &[],
+                    &[fam_shown_b],
+                    &opt_in_clamp,
+                    Tier::B,
+                )
+                .expect(
+                    "owner_present_tier_b stream revalidation must admit Owner-readable Tier B",
+                );
+            assert_eq!(bound_b.destination, room_id);
+            assert!(verdict_b.admitted && verdict_b.presence_notice);
+
+            // Tier A row in `family_place` is STILL refused.
+            let err_a = crate::call::nested::view_read::enforce_stream_revalidation(
+                &read_opt_in,
+                &projected_opt_in,
+                &shared_place,
+                &[],
+                &rt,
+                &[],
+                &[fam_shown_a],
+                &opt_in_clamp,
+                Tier::A,
             )
-            .expect("stream delivery validates with live epoch");
-        let stream_tier_b = opt_in_clamp.admits_derived(
-            DisclosureSurface::StreamRevalidation,
-            &[(Tier::B, family_place, Moment(10), level::PRIVATE)],
-        );
-        let stream_tier_a = opt_in_clamp.admits_derived(
-            DisclosureSurface::StreamRevalidation,
-            &[(Tier::A, family_place, Moment(10), level::PRIVATE)],
-        );
-        assert!(stream_tier_b.admitted && stream_tier_b.presence_notice);
-        assert!(!stream_tier_a.admitted);
+            .expect_err("owner_present_tier_b stream revalidation must STILL refuse Tier A row");
+            assert_eq!(err_a.word, core_scope::words::AUDIENCE_WIDER);
+
+            // (b) Mismatched `destination_place` fails immediately with `scope.audience_revoked`.
+            let other_place = Place {
+                relationship: Axis::One(Id::of(P, &[b"other-stream-room"])),
+                ..whole
+            };
+            let err_dest = crate::call::nested::view_read::enforce_stream_revalidation(
+                &read_opt_in,
+                &projected_opt_in,
+                &other_place,
+                &[],
+                &rt,
+                &[],
+                &[shared_shown],
+                &opt_in_clamp,
+                Tier::B,
+            )
+            .expect_err("mismatched destination_place must fail with scope.audience_revoked");
+            assert_eq!(err_dest.word, core_scope::words::AUDIENCE_REVOKED);
+
+            // (c) Pausing the agent reader's Grant fails immediately with `scope.audience_revoked`.
+            let read_paused = make_read(store.snapshot(), 80);
+            let err_paused = crate::call::nested::view_read::enforce_stream_revalidation(
+                &read_paused,
+                &projected_opt_in,
+                &shared_place,
+                &[],
+                &rt,
+                &[],
+                &[fam_shown_b],
+                &opt_in_clamp,
+                Tier::B,
+            )
+            .expect_err(
+                "pausing a reader's Grant must fail stream revalidation with audience_revoked",
+            );
+            assert_eq!(err_paused.word, core_scope::words::AUDIENCE_REVOKED);
+
+            // (d) Tightening `scope.disclosure_profile` back to `meet_all_readers` immediately
+            //     invalidates `projected_opt_in` (`scope.audience_revoked`), and a fresh
+            //     `meet_all_readers` projection refuses `fam_shown_b` (`scope.audience_wider`).
+            apply(
+                &mut w,
+                core_setting::set(
+                    &store.snapshot(),
+                    &tables.keys,
+                    &keys::DISCLOSURE_PROFILE,
+                    SettingPlace::Vault,
+                    Value::Text("meet_all_readers".into()),
+                )
+                .expect("tighten back to meet_all_readers"),
+            );
+            let read_tight = make_read(store.snapshot(), 56);
+            let err_tight_stale = crate::call::nested::view_read::enforce_stream_revalidation(
+                &read_tight,
+                &projected_opt_in,
+                &shared_place,
+                &[],
+                &rt,
+                &[],
+                &[fam_shown_b],
+                &opt_in_clamp,
+                Tier::B,
+            )
+            .expect_err("tightening disclosure_profile must invalidate stale projection");
+            assert_eq!(err_tight_stale.word, core_scope::words::AUDIENCE_REVOKED);
+
+            let projected_tight = core_gate_read::judge::project_audience(
+                &read_tight,
+                &shared_place,
+                &[],
+                DisclosureProfile::MeetAllReaders,
+            );
+            let err_tight_fam = crate::call::nested::view_read::enforce_stream_revalidation(
+                &read_tight,
+                &projected_tight,
+                &shared_place,
+                &[],
+                &rt,
+                &[],
+                &[fam_shown_b],
+                &default_clamp,
+                Tier::B,
+            )
+            .expect_err("meet_all_readers stream revalidation must refuse non-shared Tier B row");
+            assert_eq!(err_tight_fam.word, core_scope::words::AUDIENCE_WIDER);
+
+            // Shared row still validates cleanly under `meet_all_readers`.
+            let (_, shared_verdict) = crate::call::nested::view_read::enforce_stream_revalidation(
+                &read_tight,
+                &projected_tight,
+                &shared_place,
+                &[],
+                &rt,
+                &[],
+                &[shared_shown],
+                &default_clamp,
+                Tier::B,
+            )
+            .expect("shared row validates cleanly under meet_all_readers");
+            assert!(shared_verdict.admitted && !shared_verdict.presence_notice);
+
+            // (e) Owner-absent room under `owner_present_tier_b` STILL refuses non-shared Tier B!
+            apply(
+                &mut w,
+                core_setting::set(
+                    &store.snapshot(),
+                    &tables.keys,
+                    &keys::DISCLOSURE_PROFILE,
+                    SettingPlace::Vault,
+                    Value::Text("owner_present_tier_b".into()),
+                )
+                .expect("re-enable owner_present_tier_b"),
+            );
+            let no_owner_room_id = Id::of(P, &[b"no-owner-stream-room"]);
+            let no_owner_place = Place {
+                relationship: Axis::One(no_owner_room_id),
+                ..whole
+            };
+            let family_actor = core_scope::Actor {
+                who: family_id,
+                kind: core_scope::ActorKind::Human,
+            };
+            let no_owner_room = RoomRoster::make(
+                no_owner_room_id,
+                no_owner_place,
+                RoomRoles::shipped(),
+                &family_actor,
+                Moment(1),
+            )
+            .unwrap()
+            .roster
+            .add(&family_actor, work_id, History::Full, None, Moment(2))
+            .unwrap()
+            .roster;
+            apply(
+                &mut w,
+                Batch::new().put(Draft::new(
+                    RowKey::by_id(core_scope::TABLE_ROOM, no_owner_room_id),
+                    core_scope::KIND_ROOM_ROSTER,
+                    no_owner_place,
+                    no_owner_room.to_bytes(),
+                )),
+            );
+            let read_no_owner = make_read(store.snapshot(), 57);
+            let proj_no_owner = core_gate_read::judge::project_audience(
+                &read_no_owner,
+                &no_owner_place,
+                &[],
+                DisclosureProfile::OwnerPresentTierB,
+            );
+            let no_owner_clamp = Clamp::for_present_readers(
+                &agent_scope,
+                &[
+                    PresentReader {
+                        scope: family_scope.clone(),
+                        class: ReaderClass::Present,
+                        is_owner: false,
+                    },
+                    PresentReader {
+                        scope: work_scope.clone(),
+                        class: ReaderClass::Present,
+                        is_owner: false,
+                    },
+                ],
+                DisclosureProfile::OwnerPresentTierB,
+            );
+            let err_no_owner = crate::call::nested::view_read::enforce_stream_revalidation(
+                &read_no_owner,
+                &proj_no_owner,
+                &no_owner_place,
+                &[],
+                &rt,
+                &[],
+                &[fam_shown_b],
+                &no_owner_clamp,
+                Tier::B,
+            )
+            .expect_err(
+                "Owner-absent room must refuse non-shared Tier B under owner_present_tier_b",
+            );
+            assert_eq!(err_no_owner.word, core_scope::words::AUDIENCE_WIDER);
+        }
+
+        // 7. Drive a REAL live viewer read (`Gate::call` -> `CoreCalls::read_as_viewer` ->
+        //    `view_read::read` -> `enforce_viewer_read_disclosure`) end-to-end!
+        {
+            use crate::Gate;
+            use crate::core_body::part_a::scope::{
+                ADD_TO_ROOM, LEAVE_ROOM, MAKE_ROOM, Nothing, RoomAdd,
+            };
+            use crate::core_body::part_b::people::{
+                ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited,
+            };
+            use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+            use crate::tick::TickBudget;
+            use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
+            use core_memory::shapes::{KIND_RECORD, TABLE_RECORD};
+            use core_pack_api::{
+                ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
+                HookOutcome, HookPoint, Pin, ShownTo, VerbDecl, Version,
+            };
+            use core_people::{PersonKind, Presented};
+            use core_rows::memory::{RecordBody, Source, Writer, WriterClass};
+            use core_secret::Keystore;
+            use std::sync::Arc;
+
+            const VPACK: Name = Name::new("p10viewer");
+            const VOUTER: Name = Name::new("p10viewer.outer");
+            const VINNER: Name = Name::new("p10viewer.inner");
+            const VFORM: Name = Name::new("p10viewer.form");
+            const VNOT_VIS: Name = Name::new("p10viewer.not_visible");
+
+            let mut vdecl = Declaration::new(VPACK, Version::new(1, 0, 0));
+            vdecl.body = BodyForm::Compiled;
+            let mut outer_decl = VerbDecl::read(VOUTER, VFORM, VFORM);
+            outer_decl.shows_to = ShownTo::Input {
+                people: true,
+                contacts: false,
+            };
+            vdecl.verbs = vec![outer_decl, VerbDecl::read(VINNER, VFORM, VFORM)];
+            vdecl.runs_caller_program = vec![VOUTER];
+            vdecl.words.error_words = vec![VNOT_VIS];
+
+            struct LiveViewerBody {
+                pin: Pin,
+            }
+            impl CompiledBody for LiveViewerBody {
+                fn pin(&self) -> Pin {
+                    self.pin.clone()
+                }
+                fn call(
+                    &self,
+                    name: &Name,
+                    _cx: &ActContext,
+                    view: &dyn View,
+                    input: &[u8],
+                    core: &dyn CoreCalls,
+                ) -> Result<Answer, Refusal> {
+                    if *name == VOUTER {
+                        let frame: ActInput = postcard::from_bytes(input)
+                            .map_err(|_| Refusal::new(VNOT_VIS, "bad outer frame"))?;
+                        let inner_frame = ActInput {
+                            args: frame.args,
+                            ..ActInput::default()
+                        };
+                        let vr = core.read_as_viewer(&VINNER, &inner_frame.encode())?;
+                        Ok(Answer {
+                            output: vr.output,
+                            ..Answer::default()
+                        })
+                    } else if *name == VINNER {
+                        let frame: ActInput = postcard::from_bytes(input)
+                            .map_err(|_| Refusal::new(VNOT_VIS, "bad frame"))?;
+                        let key: RowKey = postcard::from_bytes(&frame.args)
+                            .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
+                        let row = view
+                            .get(&key)
+                            .ok_or_else(|| Refusal::new(VNOT_VIS, "row not visible"))?;
+                        Ok(Answer {
+                            output: row.body,
+                            ..Answer::default()
+                        })
+                    } else {
+                        Err(Refusal::new(VNOT_VIS, "unknown verb"))
+                    }
+                }
+                fn hook(
+                    &self,
+                    _: &Name,
+                    _: &ActContext,
+                    _: &dyn View,
+                    _: &HookPoint,
+                ) -> Result<Vec<HookOutcome>, Refusal> {
+                    Ok(Vec::new())
+                }
+            }
+
+            let dir = tempfile::tempdir().expect("tempdir");
+            let mut gate = Gate::open(OpenArgs {
+                store: StoreAt::Folder(dir.path().join("vault")),
+                keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
+                compiled: vec![vdecl.clone()],
+                bodies: vec![Arc::new(LiveViewerBody { pin: vdecl.pin() })],
+                ports: Ports::default(),
+                start: Start::OwnersKey,
+                first_person: "Owner".into(),
+                times: Times {
+                    recording: Moment(1_000),
+                    authority: Moment(1_000),
+                },
+            })
+            .expect("gate opens");
+            let owner_key = gate.signing_key.expect("owner key");
+            let owner_person = gate.folded.owners()[0];
+            let mut seq = 2_000u64;
+
+            let call_owner = |gate: &mut Gate,
+                              seq: &mut u64,
+                              verb: Name,
+                              place: Place,
+                              input_frame: ActInput|
+             -> CallAnswer {
+                *seq += 10;
+                let t = Times {
+                    recording: Moment(*seq),
+                    authority: Moment(*seq),
+                };
+                let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
+                let msg = gate.challenge_for(cid, t).message();
+                let req = CallReq {
+                    call: cid,
+                    verb,
+                    input: input_frame.encode(),
+                    presented: Presented::Key {
+                        key: gate.keystore.public(&owner_key).expect("pub"),
+                        signature: gate
+                            .keystore
+                            .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                            .expect("sig"),
+                    },
+                    for_whom: None,
+                    place,
+                };
+                gate.call(req, t)
+            };
+
+            // Install viewer pack.
+            let inst = call_owner(
+                &mut gate,
+                &mut seq,
+                core_pack::verbs::INSTALL,
+                vault_place(),
+                ActInput {
+                    args: vdecl.encode(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
+            seq += 10;
+            let _ = gate.tick(
+                Times {
+                    recording: Moment(seq),
+                    authority: Moment(seq),
+                },
+                TickBudget::default(),
+            );
+
+            // Admit a non-Owner guest and add them to a mixed room at `live_room_place`.
+            let inv_out = match call_owner(
+                &mut gate,
+                &mut seq,
+                INVITE,
+                vault_place(),
+                ActInput {
+                    args: postcard::to_allocvec(&InviteArgs {
+                        kind: PersonKind::Human,
+                        label: "guest".into(),
+                        lasts: 60_000,
+                        by_link: false,
+                        asks_account: false,
+                    })
+                    .unwrap(),
+                    ..ActInput::default()
+                },
+            ) {
+                CallAnswer::Done { output, .. } => output,
+                other => panic!("invite failed: {other:?}"),
+            };
+            let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
+            let acc = call_owner(
+                &mut gate,
+                &mut seq,
+                ACCEPT,
+                vault_place(),
+                ActInput {
+                    args: postcard::to_allocvec(&InvitationArgs {
+                        invitation: invited.invitation,
+                    })
+                    .unwrap(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
+
+            let live_whole = vault_place();
+            let live_room_place = Place {
+                relationship: Axis::One(Id::of(P, &[b"live-viewer-room"])),
+                ..live_whole
+            };
+            let live_family_place = Place {
+                facet: Axis::One(Id::of(P, &[b"live-viewer-family"])),
+                ..live_whole
+            };
+            let mk_out = match call_owner(
+                &mut gate,
+                &mut seq,
+                MAKE_ROOM,
+                live_whole,
+                ActInput {
+                    place: Some(live_room_place),
+                    args: postcard::to_allocvec(&Nothing).unwrap(),
+                    ..ActInput::default()
+                },
+            ) {
+                CallAnswer::Done { output, .. } => output,
+                other => panic!("make_room failed: {other:?}"),
+            };
+            let live_room_id: Id = postcard::from_bytes(&mk_out).expect("room id");
+            let add_ans = call_owner(
+                &mut gate,
+                &mut seq,
+                ADD_TO_ROOM,
+                live_whole,
+                ActInput {
+                    place: Some(live_room_place),
+                    args: postcard::to_allocvec(&RoomAdd {
+                        room: live_room_id,
+                        who: invited.person.0,
+                        history: History::Full,
+                        role: None,
+                    })
+                    .unwrap(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(matches!(add_ans, CallAnswer::Done { .. }), "add_to_room: {add_ans:?}");
+
+            // Seed three real stored rows: shared room Tier B, family-only Tier B, family-only Tier A.
+            let write_live_rec = |gate: &mut Gate, tag: &str, place: Place, band: u8| -> RowKey {
+                let rk = RowKey::by_id(TABLE_RECORD, Id::of(P, &[tag.as_bytes()]));
+                let body = postcard::to_allocvec(&RecordBody {
+                    text: tag.to_string(),
+                    fields: BTreeMap::new(),
+                    writer: Writer {
+                        id: owner_person.0,
+                        class: WriterClass::Human,
+                    },
+                    source: Source::UserStated,
+                    level: band,
+                    occurred: None,
+                })
+                .unwrap();
+                let stamp = Stamp {
+                    who: owner_person.0,
+                    when: Moment(2_050),
+                    basis: Id::of(P, &[b"live-rec", tag.as_bytes()]),
+                    machine: gate.machine,
+                };
+                let committed = gate
+                    .writer
+                    .handle
+                    .apply(Change::from_batch(
+                        Batch::new().put(Draft::new(rk.clone(), KIND_RECORD, place, body)),
+                        &stamp,
+                    ))
+                    .expect("write live record");
+                let snap = gate.store.snapshot();
+                let t = Times {
+                    recording: Moment(2_050),
+                    authority: Moment(2_050),
+                };
+                gate.folded = gate
+                    .with_mldsa87(|| {
+                        crate::open::fold_at_open(
+                            &snap,
+                            &crate::folded::FoldContext {
+                                tables: &gate.tables,
+                                times: t,
+                                machine: gate.machine,
+                                copy: &gate.copy,
+                            },
+                        )
+                    })
+                    .expect("refold after live record");
+                gate.folded.store_seq = committed.seq;
+                rk
+            };
+            let rk_shared =
+                write_live_rec(&mut gate, "live-shared-b", live_room_place, level::PRIVATE);
+            let rk_fam_b =
+                write_live_rec(&mut gate, "live-family-b", live_family_place, level::PRIVATE);
+            let rk_fam_a =
+                write_live_rec(&mut gate, "live-family-a", live_family_place, level::RESTRICTED);
+
+            let mixed_room_audience = vec![
+                core_pack_api::Audience::Person(owner_person.0),
+                core_pack_api::Audience::Person(invited.person.0),
+            ];
+            let guest_only_audience = vec![core_pack_api::Audience::Person(invited.person.0)];
+
+            // (a) Under default `meet_all_readers`: admits shared row, refuses family Tier B.
+            let vr_shared = call_owner(
+                &mut gate,
+                &mut seq,
+                VOUTER,
+                live_room_place,
+                ActInput {
+                    args: postcard::to_allocvec(&rk_shared).unwrap(),
+                    audience: mixed_room_audience.clone(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(
+                matches!(vr_shared, CallAnswer::Done { .. }),
+                "live viewer read under meet_all_readers must admit shared row, got {vr_shared:?}"
+            );
+            let vr_fam_b_default = call_owner(
+                &mut gate,
+                &mut seq,
+                VOUTER,
+                live_room_place,
+                ActInput {
+                    args: postcard::to_allocvec(&rk_fam_b).unwrap(),
+                    audience: mixed_room_audience.clone(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(
+                matches!(vr_fam_b_default, CallAnswer::Refused { .. }),
+                "meet_all_readers must refuse family Tier B row, got {vr_fam_b_default:?}"
+            );
+
+            // (b) Flip `scope.disclosure_profile` live to `owner_present_tier_b`:
+            //     live viewer read now ADMITS family Tier B (Owner present in room),
+            //     while STILL REFUSING family Tier A (`scope.audience_wider`)!
+            let opt_in_set = core_setting::set(
+                &gate.store.snapshot(),
+                &gate.tables.keys,
+                &keys::DISCLOSURE_PROFILE,
+                SettingPlace::Vault,
+                Value::Text("owner_present_tier_b".into()),
+            )
+            .expect("set live owner_present_tier_b");
+            let opt_committed = gate
+                .writer
+                .handle
+                .apply(Change::from_batch(
+                    opt_in_set,
+                    &Stamp {
+                        who: owner_person.0,
+                        when: Moment(seq + 5),
+                        basis: Id::of(P, &[b"set-opt-in"]),
+                        machine: gate.machine,
+                    },
+                ))
+                .expect("apply live owner_present_tier_b");
+            let snap = gate.store.snapshot();
+            let t = Times {
+                recording: Moment(seq + 5),
+                authority: Moment(seq + 5),
+            };
+            gate.folded = gate
+                .with_mldsa87(|| {
+                    crate::open::fold_at_open(
+                        &snap,
+                        &crate::folded::FoldContext {
+                            tables: &gate.tables,
+                            times: t,
+                            machine: gate.machine,
+                            copy: &gate.copy,
+                        },
+                    )
+                })
+                .expect("refold after live disclosure profile");
+            gate.folded.store_seq = opt_committed.seq;
+
+            let vr_fam_b_opt = call_owner(
+                &mut gate,
+                &mut seq,
+                VOUTER,
+                live_room_place,
+                ActInput {
+                    args: postcard::to_allocvec(&rk_fam_b).unwrap(),
+                    audience: mixed_room_audience.clone(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(
+                matches!(vr_fam_b_opt, CallAnswer::Done { .. }),
+                "owner_present_tier_b must admit Tier B with Owner present, got {vr_fam_b_opt:?}"
+            );
+            let vr_fam_a_opt = call_owner(
+                &mut gate,
+                &mut seq,
+                VOUTER,
+                live_room_place,
+                ActInput {
+                    args: postcard::to_allocvec(&rk_fam_a).unwrap(),
+                    audience: mixed_room_audience,
+                    ..ActInput::default()
+                },
+            );
+            assert!(
+                matches!(
+                    vr_fam_a_opt,
+                    CallAnswer::Refused { ref refusal, .. }
+                        if refusal.word == core_scope::words::AUDIENCE_WIDER
+                ),
+                "owner_present_tier_b must refuse Tier A with audience_wider, got {vr_fam_a_opt:?}"
+            );
+            // Owner leaves `live_room_place` so only Guest remains present: now even under
+            // `owner_present_tier_b`, live viewer read must refuse family Tier B (`Owner` absent).
+            let leave_ans = call_owner(
+                &mut gate,
+                &mut seq,
+                LEAVE_ROOM,
+                live_whole,
+                ActInput {
+                    place: Some(live_room_place),
+                    args: postcard::to_allocvec(&live_room_id).unwrap(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(
+                matches!(leave_ans, CallAnswer::Done { .. }),
+                "leave_room failed: {leave_ans:?}"
+            );
+            let vr_fam_b_no_owner = call_owner(
+                &mut gate,
+                &mut seq,
+                VOUTER,
+                live_room_place,
+                ActInput {
+                    args: postcard::to_allocvec(&rk_fam_b).unwrap(),
+                    audience: guest_only_audience,
+                    ..ActInput::default()
+                },
+            );
+            assert!(
+                matches!(vr_fam_b_no_owner, CallAnswer::Refused { .. }),
+                "owner_present_tier_b must refuse Tier B when Owner absent: {vr_fam_b_no_owner:?}"
+            );
+        }
     }
 
     #[test]
@@ -3561,6 +4355,149 @@ pub(crate) mod tests {
                 notified: true,
             }
         );
+
+        // 3. Conflicted, corrupt/unreadable, or invalid-value Circle slots for
+        //    `scope.wake_stranger_mode` MUST fail closed to `WakeStrangerMode::Hold` immediately
+        //    (NEVER falling through to Vault/Project "route" or "notify"!).
+        for vault_val in ["route", "notify"] {
+            apply(
+                &mut w,
+                core_setting::set(
+                    &store.snapshot(),
+                    &tables.keys,
+                    &keys::WAKE_STRANGER_MODE,
+                    SettingPlace::Vault,
+                    Value::Text(vault_val.into()),
+                )
+                .expect("set vault wake_stranger_mode"),
+            );
+            let circle_key =
+                core_setting::value_row_key(&keys::WAKE_STRANGER_MODE, &circle_slot);
+
+            // (a) Conflicted Circle slot (`SlotStanding::Conflict`) fails closed to Hold.
+            let conflicted_row = core_setting::ValueRow {
+                key: keys::WAKE_STRANGER_MODE,
+                place: circle_slot.clone(),
+                value: core_setting::RowValue::Set(Value::Text("notify".into())),
+                standing: core_setting::SlotStanding::Conflict,
+            };
+            apply(
+                &mut w,
+                Batch::new().put(Draft::of(
+                    circle_key.clone(),
+                    core_setting::KIND_VALUE,
+                    whole,
+                    &conflicted_row,
+                )),
+            );
+            let read_conflict = make_read(store.snapshot());
+            assert_eq!(
+                core_gate_read::judge::wake_stranger_mode_in_force(
+                    &read_conflict,
+                    &area_a,
+                    Some(&circle_slot),
+                ),
+                WakeStrangerMode::Hold,
+                "conflicted Circle slot must fail closed to Hold even when Vault is {vault_val}"
+            );
+            let (_, dec_conflict) = dispatch_open_point(
+                &read_conflict,
+                &registry,
+                OpenPoint::WakeAdmit,
+                area_a,
+                Some(stranger_p.0),
+                None,
+                true,
+                &raw_memberships,
+                Some(&circle_slot),
+                &BTreeMap::new(),
+            );
+            assert_eq!(
+                dec_conflict,
+                OpenPointDecision::WakeAdmit {
+                    mode: WakeStrangerMode::Hold,
+                    admitted: false,
+                    routed: false,
+                    notified: false,
+                }
+            );
+
+            // (b) Corrupt/unreadable raw-bytes Circle slot fails closed to Hold.
+            apply(
+                &mut w,
+                Batch::new().put(Draft::new(
+                    circle_key.clone(),
+                    core_setting::KIND_VALUE,
+                    whole,
+                    vec![0xff, 0xfe, 0xfd, 0x01],
+                )),
+            );
+            let read_corrupt = make_read(store.snapshot());
+            assert_eq!(
+                core_gate_read::judge::wake_stranger_mode_in_force(
+                    &read_corrupt,
+                    &area_a,
+                    Some(&circle_slot),
+                ),
+                WakeStrangerMode::Hold,
+                "corrupt Circle slot must fail closed to Hold even when Vault is {vault_val}"
+            );
+
+            // (c) Invalid-value Settled Circle slot fails closed to Hold.
+            let invalid_row = core_setting::ValueRow {
+                key: keys::WAKE_STRANGER_MODE,
+                place: circle_slot.clone(),
+                value: core_setting::RowValue::Set(Value::Text("auto_admit_bogus".into())),
+                standing: core_setting::SlotStanding::Settled,
+            };
+            apply(
+                &mut w,
+                Batch::new().put(Draft::of(
+                    circle_key.clone(),
+                    core_setting::KIND_VALUE,
+                    whole,
+                    &invalid_row,
+                )),
+            );
+            let read_invalid = make_read(store.snapshot());
+            assert_eq!(
+                core_gate_read::judge::wake_stranger_mode_in_force(
+                    &read_invalid,
+                    &area_a,
+                    Some(&circle_slot),
+                ),
+                WakeStrangerMode::Hold,
+                "invalid Circle slot value must fail closed to Hold even when Vault is {vault_val}"
+            );
+
+            // (d) Cleanly cleared/empty Circle slot DOES fall through to Vault.
+            let empty_row = core_setting::ValueRow {
+                key: keys::WAKE_STRANGER_MODE,
+                place: circle_slot.clone(),
+                value: core_setting::RowValue::Set(Value::Absent),
+                standing: core_setting::SlotStanding::Settled,
+            };
+            apply(
+                &mut w,
+                Batch::new().put(Draft::of(
+                    circle_key,
+                    core_setting::KIND_VALUE,
+                    whole,
+                    &empty_row,
+                )),
+            );
+            let read_cleared = make_read(store.snapshot());
+            let expected_vault = WakeStrangerMode::parse(vault_val).unwrap();
+            assert_eq!(
+                core_gate_read::judge::wake_stranger_mode_in_force(
+                    &read_cleared,
+                    &area_a,
+                    Some(&circle_slot),
+                ),
+                expected_vault,
+                "cleanly cleared Circle slot must fall through to Vault {vault_val}"
+            );
+        }
 
         // Pack-supplied `wake.stranger_mode` alias resolves through OpenPointRegistry when core key absent.
         let mut alias_only = BTreeMap::new();

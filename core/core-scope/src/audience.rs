@@ -13,7 +13,7 @@
 // CHOICE[C11]: who may read a derived row is Memory's; Scope is handed the rows and their sources and only compares.
 // TRIAL[scope-6]: a reader added "from now" is refused older rows of the same place; the accepted page lets one who knew something tell a newcomer (ARCH-0006a #agent-room-history).
 
-use crate::disclosure::{Clamp, DisclosureProfile};
+use crate::disclosure::{Clamp, DisclosureProfile, DisclosureSurface, DisclosureVerdict, Tier};
 use crate::{Moment, Place, Roster, ScopeValue, ScopeValueRules, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -237,26 +237,44 @@ impl ProjectedAudience {
         }
     }
 
-    /// Validates this projected audience before delivery or stream read.
+    /// Verifies destination, epoch, disclosure profile, and live-reader freshness before delivery
+    /// or stream read.
     ///
     /// Fails closed with [`words::AUDIENCE_REVOKED`] (naming only ids and epochs, never private
-    /// circle labels) if membership or Grant revocation advanced `current_epoch`, or if any
-    /// previously projected reader is no longer active on `live_destination`.
-    pub fn validate_for_delivery(
+    /// circle labels) if the destination does not match, membership/Grant/pause/profile revocation
+    /// advanced `current_epoch`, `live_profile != self.disclosure_profile`, or live readers differ.
+    pub fn check_freshness(
         &self,
         current_epoch: AudienceEpoch,
+        live_profile: DisclosureProfile,
         live_destination: &Roster,
         live_contacts: &[Id],
-        live_values: &[ScopeValue],
-        rows: &[Shown],
         at: Moment,
-    ) -> Result<AudienceBound, Refusal> {
+    ) -> Result<BTreeSet<Id>, Refusal> {
+        if self.destination != live_destination.of {
+            return Err(Refusal::new(
+                words::AUDIENCE_REVOKED,
+                format!(
+                    "projected audience destination {} does not match live destination {}: revalidate",
+                    self.destination, live_destination.of
+                ),
+            ));
+        }
         if current_epoch != self.epoch {
             return Err(Refusal::new(
                 words::AUDIENCE_REVOKED,
                 format!(
                     "projected audience for {} is stale ({:?} != {:?}): revalidate before delivery",
                     self.destination, self.epoch, current_epoch
+                ),
+            ));
+        }
+        if self.disclosure_profile != live_profile {
+            return Err(Refusal::new(
+                words::AUDIENCE_REVOKED,
+                format!(
+                    "projected audience disclosure profile for {} is stale: revalidate before delivery",
+                    self.destination
                 ),
             ));
         }
@@ -270,7 +288,107 @@ impl ProjectedAudience {
                 ),
             ));
         }
+        Ok(live_readers)
+    }
+
+    /// Validates this projected audience before delivery or stream read.
+    ///
+    /// Fails closed with [`words::AUDIENCE_REVOKED`] (naming only ids and epochs, never private
+    /// circle labels) on destination mismatch, stale epoch, or live-reader change.
+    pub fn validate_for_delivery(
+        &self,
+        current_epoch: AudienceEpoch,
+        live_destination: &Roster,
+        live_contacts: &[Id],
+        live_values: &[ScopeValue],
+        rows: &[Shown],
+        at: Moment,
+    ) -> Result<AudienceBound, Refusal> {
+        self.check_freshness(
+            current_epoch,
+            self.disclosure_profile,
+            live_destination,
+            live_contacts,
+            at,
+        )?;
         judge_audience(rows, live_destination, live_contacts, live_values, at).map_err(Refusal::from)
+    }
+
+    /// Validates freshness FIRST (destination, epoch, disclosure profile, and live readers), then
+    /// judges row admission through the unified central [`Clamp`] on
+    /// [`DisclosureSurface::StreamRevalidation`] respecting `live_profile`:
+    /// - Under [`DisclosureProfile::MeetAllReaders`]: every row must be admitted by all present readers.
+    /// - Under [`DisclosureProfile::OwnerPresentTierB`]: Tier B rows admitted by a present Owner
+    ///   succeed with `presence_notice == true`, while Tier A rows and Owner-absent Tier B rows
+    ///   are refused with [`words::AUDIENCE_WIDER`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn validate_for_delivery_clamped(
+        &self,
+        current_epoch: AudienceEpoch,
+        live_profile: DisclosureProfile,
+        live_destination: &Roster,
+        live_contacts: &[Id],
+        rows: &[(Tier, Shown)],
+        clamp: &Clamp,
+        at: Moment,
+    ) -> Result<(AudienceBound, DisclosureVerdict), Refusal> {
+        let live_readers = self.check_freshness(
+            current_epoch,
+            live_profile,
+            live_destination,
+            live_contacts,
+            at,
+        )?;
+        if clamp.profile() != live_profile {
+            return Err(Refusal::new(
+                words::AUDIENCE_REVOKED,
+                format!(
+                    "disclosure clamp profile for {} does not match live profile: revalidate",
+                    self.destination
+                ),
+            ));
+        }
+        if rows.is_empty() {
+            return Ok((
+                AudienceBound {
+                    destination: live_destination.of,
+                    at,
+                    readers: live_readers.into_iter().collect(),
+                    rows: Vec::new(),
+                },
+                DisclosureVerdict {
+                    admitted: true,
+                    presence_notice: false,
+                    profile: live_profile,
+                    surface: DisclosureSurface::StreamRevalidation,
+                },
+            ));
+        }
+        let checks: Vec<(Tier, Place, Moment, u8)> = rows
+            .iter()
+            .map(|(tier, row)| (*tier, row.place, row.written, row.level))
+            .collect();
+        let verdict = clamp.admits_derived(DisclosureSurface::StreamRevalidation, &checks);
+        if !verdict.admitted {
+            return Err(Refusal::new(
+                words::AUDIENCE_WIDER,
+                format!(
+                    "stream delivery for {} refused under {} disclosure clamp",
+                    self.destination,
+                    live_profile.as_str()
+                ),
+            ));
+        }
+        let row_ids: BTreeSet<Id> = rows.iter().map(|(_, r)| r.row).collect();
+        Ok((
+            AudienceBound {
+                destination: live_destination.of,
+                at,
+                readers: live_readers.into_iter().collect(),
+                rows: row_ids.into_iter().collect(),
+            },
+            verdict,
+        ))
     }
 
     /// Revalidates and builds a fresh projection from the live roster at `current_epoch`.

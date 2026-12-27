@@ -66,7 +66,14 @@ pub(super) fn refuses(calls: &GateCalls<'_>, verb: &Name) -> Option<Refusal> {
 
 pub(super) fn read(calls: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Result<ViewRead, Refusal> {
     let caller = calls.program_caller(verb)?;
-    let (input, at) = calls.placed(verb, &at_the_judged_place(calls, verb, input))?;
+    let placed_input = at_the_judged_place(calls, verb, input);
+    let frame_audience: Vec<core_pack_api::Audience> =
+        postcard::from_bytes::<ActInput>(&placed_input)
+            .map(|frame| frame.audience)
+            .unwrap_or_default();
+    let (input, at) = calls.placed(verb, &placed_input)?;
+    let read_place = at.unwrap_or(calls.place);
+    let profile = calls.disclosure_profile_in_force();
     let before = calls.read_inside.borrow().len();
     let answer = {
         let _reading = Reading::enter();
@@ -74,7 +81,10 @@ pub(super) fn read(calls: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Result<V
     };
     match answer {
         InnerCall::Done(output) => {
-            let links = links(calls, &calls.read_inside.borrow()[before..], &output);
+            let served_guard = calls.read_inside.borrow();
+            let served = &served_guard[before..];
+            enforce_served_viewer_read(calls, verb, &read_place, &frame_audience, served, profile)?;
+            let links = links(calls, served, &output);
             Ok(ViewRead { output, links })
         }
         InnerCall::Refused(refusal) => Err(refusal),
@@ -84,6 +94,162 @@ pub(super) fn read(calls: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Result<V
             format!("a view only reads: {verb} ended without an answer"),
         )),
     }
+}
+
+fn viewer_row_level(view: &dyn View, key: &RowKey, row: &Row) -> u8 {
+    use core_rows::scope::level;
+    match core_memory::word_band::mark_state(view, key) {
+        core_memory::word_band::MarkState::Redacted
+        | core_memory::word_band::MarkState::Unproved => return level::SEALED,
+        core_memory::word_band::MarkState::None
+        | core_memory::word_band::MarkState::ManualDelete => {}
+    }
+    let t = &key.table;
+    if core_memory::shapes::is_content_table(t)
+        || core_memory::keys::row_of_side_key(key).is_some()
+        || t.is_under(&core_memory::index::INDEX_PREFIX)
+    {
+        return core_memory::shapes::level_of(view, key, row)
+            .filter(|&b| core_memory::word_band::is_valid_band(b))
+            .unwrap_or(level::SEALED);
+    }
+    if let Some(band) = core_rows::conversation::stamped_level(t, &row.body) {
+        return if core_memory::word_band::is_valid_band(band) {
+            band
+        } else {
+            level::SEALED
+        };
+    }
+    if *t == core_scope::TABLE_RELEASE {
+        return row
+            .read::<core_scope::placement::ReleaseRecord>()
+            .map(|r| r.target_band)
+            .filter(|&b| core_memory::word_band::is_valid_band(b))
+            .unwrap_or(level::SEALED);
+    }
+    match core_memory::word_band::plain_band_of(view, key, row) {
+        core_memory::word_band::PlainBand::Stamped(b)
+            if core_memory::word_band::is_valid_band(b) =>
+        {
+            b
+        }
+        core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
+        _ => level::SEALED,
+    }
+}
+
+/// Enforces live `scope.disclosure_profile` and the central [`core_scope::disclosure::Clamp`]
+/// (`DisclosureSurface::ViewerRead`) on every row served by a real viewer read before returning
+/// any bytes or links.
+fn enforce_served_viewer_read(
+    calls: &GateCalls<'_>,
+    verb: &Name,
+    read_place: &core_rows::scope::Place,
+    frame_audience: &[core_pack_api::Audience],
+    served: &[InnerRead],
+    profile: core_scope::disclosure::DisclosureProfile,
+) -> Result<(), Refusal> {
+    use core_rows::scope::{ScopeValue, level};
+    use core_scope::disclosure::{Clamp, PresentReader, ReaderClass, Tier};
+
+    let served_keys: BTreeSet<&RowKey> = served.iter().flat_map(|r| r.served.iter()).collect();
+    if served_keys.is_empty() {
+        return Ok(());
+    }
+    let Ok(gate) = calls.gate.try_borrow() else {
+        return Err(Refusal::new(
+            core_scope::words::AUDIENCE_WIDER,
+            "viewer read disclosure clamp could not borrow live Gate state",
+        ));
+    };
+    let read = gate.read_state(calls.times);
+    let mut rows_checked: Vec<(&RowKey, Row, Tier, u8)> = Vec::with_capacity(served_keys.len());
+    let mut worlds: BTreeSet<core_base::fingerprint::Id> = BTreeSet::new();
+    worlds.insert(read_place.world);
+    for key in served_keys {
+        let Some(row) = read.snapshot.get(key) else {
+            return Err(Refusal::new(
+                core_scope::words::AUDIENCE_WIDER,
+                format!(
+                    "viewer read served row {} missing from live snapshot",
+                    key.table
+                ),
+            ));
+        };
+        let row_level = viewer_row_level(&read.snapshot, key, &row);
+        let tier = if row_level >= level::RESTRICTED {
+            Tier::A
+        } else {
+            Tier::B
+        };
+        worlds.insert(row.place.world);
+        rows_checked.push((key, row, tier, row_level));
+    }
+
+    let role_table = read.folded.role_value();
+    let holders = calls.caller_program.unwrap_or(&calls.chain);
+    let holder_scopes: Vec<ScopeValue> = holders
+        .iter()
+        .map(|h| judge::scope_of(&read, h, role_table).value_over(&worlds))
+        .collect();
+    let caller_scope = match holder_scopes.split_first() {
+        Some((first, rest)) => core_scope::reader::met_into_one(first, rest),
+        None => ScopeValue::nothing(calls.outer.0, calls.times.authority),
+    };
+
+    let mut named_set: BTreeSet<core_pack_api::Audience> = BTreeSet::new();
+    named_set.extend(calls.header.audience.iter().copied());
+    named_set.extend(frame_audience.iter().copied());
+    let verb_shows_audience = gate
+        .tables
+        .verbs
+        .get(verb)
+        .is_some_and(|entry| entry.decl.shows_to != core_pack_api::ShownTo::Caller);
+    if verb_shows_audience {
+        let roster = judge::destination_roster_for_read(&read, read_place);
+        for m in roster.members {
+            if m.window.contains(calls.times.authority) {
+                named_set.insert(core_pack_api::Audience::Person(m.who));
+            }
+        }
+    }
+
+    let named: Vec<core_pack_api::Audience> = named_set.into_iter().collect();
+    let readers = judge::readers_of(&read, &named, role_table, &gate.public_places);
+    let present: Vec<PresentReader> = named
+        .iter()
+        .zip(readers.iter())
+        .map(|(n, r)| {
+            let is_owner = match n {
+                core_pack_api::Audience::Person(who) => {
+                    core_grant::is_owner(PersonId(*who), &read.folded.grant, &read.folded.people)
+                }
+                core_pack_api::Audience::Contact(_) => false,
+            };
+            PresentReader {
+                scope: r.value_over(&worlds),
+                class: ReaderClass::Present,
+                is_owner,
+            }
+        })
+        .collect();
+
+    let clamp = Clamp::for_present_readers(&caller_scope, &present, profile);
+    for (key, row, tier, row_level) in rows_checked {
+        let verdict =
+            enforce_viewer_read_disclosure(&clamp, tier, &row.place, row.stamp.when, row_level);
+        if !verdict.admitted {
+            return Err(Refusal::new(
+                core_scope::words::AUDIENCE_WIDER,
+                format!(
+                    "viewer read refused row {} under {} disclosure profile",
+                    key.table,
+                    profile.as_str()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The frame as it came; or, for a verb that reads its place there and is named none, with the place this act was
@@ -218,7 +384,7 @@ pub(crate) fn enforce_stream_revalidation(
     ),
     Refusal,
 > {
-    let bound = core_gate_read::judge::revalidate_projected_audience(
+    core_gate_read::judge::revalidate_projected_audience_with_clamp(
         read,
         projected,
         destination_place,
@@ -226,19 +392,7 @@ pub(crate) fn enforce_stream_revalidation(
         role_table,
         public,
         shown,
-    )?;
-    let checks: Vec<(
-        core_scope::disclosure::Tier,
-        core_rows::scope::Place,
-        core_rows::scope::Moment,
-        u8,
-    )> = shown
-        .iter()
-        .map(|row| (tier, row.place, row.written, row.level))
-        .collect();
-    let verdict = clamp.admits_derived(
-        core_scope::disclosure::DisclosureSurface::StreamRevalidation,
-        &checks,
-    );
-    Ok((bound, verdict))
+        Some(clamp),
+        tier,
+    )
 }
