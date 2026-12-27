@@ -31,7 +31,7 @@ fn record_key(effect: Id) -> RowKey {
     key(b'n', effect)
 }
 
-pub(super) fn exists(view: &dyn View, effect: Id) -> bool {
+pub(crate) fn exists(view: &dyn View, effect: Id) -> bool {
     view.get(&record_key(effect)).is_some()
 }
 

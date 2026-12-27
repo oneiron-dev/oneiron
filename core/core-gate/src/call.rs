@@ -6030,23 +6030,21 @@ fn write(
         ) {
             Ok(mut b) => {
                 if crate::effect::is_proposal_batch(&b) {
-                    if let Some(pre_hold) = f.hold
-                        && core_line::read_hold(&read.snapshot, &pre_hold)
-                            .is_some_and(|h| h.state == core_line::HoldState::Held)
+                    if gate.metered.is_none()
+                        && let Some(pre_hold) = f.hold
                         && !crate::effect::batch_touches_hold(&b, &pre_hold)
                     {
                         let here = ThisMachine {
                             machine: MachineId(gate.machine),
                             machines: &read.folded.machine,
                         };
-                        if let Ok(give_back) = core_line::give_back(
+                        b = b.and(crate::effect::settle_proposal_hold(
                             &read.snapshot,
                             &here,
+                            &f.call,
                             &pre_hold,
-                            NotHappened::RefusedBeforeSent,
-                        ) {
-                            b = b.and(give_back);
-                        }
+                            facts.paid_charge,
+                        ));
                     }
                     batch = batch.and(b);
                 } else {

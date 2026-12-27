@@ -80,6 +80,7 @@ pub(crate) use paid::{
 };
 pub(crate) use read::{OfItsAct, read_outside_of_act};
 pub(crate) use step::named::PrepareError;
+pub(crate) use rows::settle_proposal_hold;
 pub(crate) use step::{end_unconfirmed, proved_unsent, this_machine, verified_limits};
 
 /// One effect outside a body asks for, through an operation of a declared port whose reach is an effect outside
@@ -1178,6 +1179,7 @@ pub(crate) fn journal_with(
             reissued: None,
             bound_call: None,
             ask_round: 0,
+            last_try_verified_not_there: false,
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.

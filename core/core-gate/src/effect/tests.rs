@@ -3666,6 +3666,976 @@ fn p03_idempotent_send_retries_on_unverified_not_there_while_non_idempotent_asks
     }
 }
 
+#[test]
+fn p03_parked_unsent_intent_after_sender_handoff_frees_slot_and_hold_instead_of_stale_review() {
+    let script = Script::new();
+    let mut g = policy_gate(&script);
+    let me = g.machine;
+    let phone = id("phone-parked-epoch-2");
+    profile(&mut g, me, crate::open::MadeWith::OwnersKey);
+
+    let port = g.ports.outside.remove(&SMTP).expect("smtp port installed");
+    let work_origin = Origin::Work {
+        pack: MAIL,
+        work: id("parked-handoff-work"),
+    };
+    let hold = hold_for(&mut g, "parked-unsent");
+    journal_act(
+        &mut g,
+        &header("parked-unsent", MAIL_SEND, work_origin.clone()),
+        &[request(b"parked unsent body")],
+        Some(hold),
+        &JournalFacts::default(),
+        100,
+    );
+    let k = key("parked-unsent", 0);
+    let slot_id = intent(&g, k).reservation.unwrap().obligation.id;
+
+    // Park the unsent intent via `not_here` (tries == 0, work == None).
+    let r1 = tick(&mut g, 200);
+    assert_eq!(r1.not_here, vec![k]);
+    let parked = intent(&g, k);
+    assert!(parked.not_here_reported);
+    assert_eq!(parked.not_here_since, Some(Moment(200)));
+    assert_eq!(parked.tries, 0);
+    assert!(core_run::read_work(&g.store.snapshot(), k.work()).is_none());
+
+    // Configure a short max parked age and hand sender authority off to epoch 2.
+    let age_set = setting(
+        &g,
+        person("owner"),
+        EFFECT_NOT_HERE_MAX_AGE_MS,
+        Value::Int(50),
+    )
+    .unwrap();
+    commit_rows(&mut g, age_set, 220);
+    let bump2 = setting(&g, person("owner"), ACCOUNT_SENDERS, sender_map(phone, 2)).unwrap();
+    commit_rows(&mut g, bump2, 230);
+
+    // Restore port and advance time past `max_parked_age` (age = 60 > 50).
+    g.ports.outside.insert(SMTP, port);
+    let r2 = tick(&mut g, 260);
+    assert!(
+        r2.refused
+            .iter()
+            .any(|r| r.word == words::SENDER_EPOCH_STALE),
+        "expected SENDER_EPOCH_STALE, got {:?}",
+        r2.refused
+    );
+    assert!(
+        !r2.refused
+            .iter()
+            .any(|r| r.word == words::STALE_NOT_HERE_REVIEW),
+        "stale_review must not run after sender handoff: {:?}",
+        r2.refused
+    );
+    assert_eq!(asks(&g), 0);
+
+    let closed = intent(&g, k);
+    assert_eq!(closed.state, IntentState::Closed);
+    assert!(!closed.not_here_reported);
+    assert_eq!(closed.not_here_since, None);
+    assert!(matches!(
+        closed.outcome,
+        Some(IntentOutcome::Failed {
+            word,
+            before_send: true,
+            ..
+        }) if word == words::SENDER_EPOCH_STALE
+    ));
+    assert_eq!(hold_state(&g, &hold), HoldState::GivenBack);
+    balances(&g, hold, &script, (0, 0, 0));
+    assert!(
+        g.store
+            .snapshot()
+            .get(&RowKey::by_id(crate::kinds::OBLIGATION, slot_id))
+            .is_none(),
+        "unsent OBLIGATION slot must be freed for the new sender"
+    );
+
+    // New sender (epoch 3) can cleanly reserve the same obligation slot and dispatch.
+    let bump3 = setting(&g, person("owner"), ACCOUNT_SENDERS, sender_map(me, 3)).unwrap();
+    commit_rows(&mut g, bump3, 280);
+    let hold2 = hold_for(&mut g, "parked-new-sender");
+    journal_act(
+        &mut g,
+        &header("parked-new-sender", MAIL_SEND, work_origin),
+        &[request(b"parked unsent body")],
+        Some(hold2),
+        &JournalFacts::default(),
+        290,
+    );
+    assert_eq!(
+        intent(&g, key("parked-new-sender", 0))
+            .reservation
+            .unwrap()
+            .obligation
+            .id,
+        slot_id
+    );
+    let r3 = tick(&mut g, 300);
+    assert!(r3.refused.is_empty(), "{:?}", r3.refused);
+    assert_eq!(hold_state(&g, &hold2), HoldState::Spent);
+    balances(&g, hold2, &script, (0, 500, 1));
+}
+
+#[test]
+fn p03_verified_not_there_retry_handoff_while_ready_or_claimed_gives_back_hold() {
+    let phone = id("phone-retry-epoch-2");
+
+    // 1. Both TryState::Ready and TryState::Claimed on try 2, comparing verified-absent retry
+    //    (`VerifiedNotThere` / `SEND_NOT_THERE`) vs unverified idempotent retry (`CannotTell`).
+    for (verified, claim_try2) in [(true, false), (true, true), (false, false), (false, true)] {
+        let script = if verified {
+            Script::new()
+                .on_send(vec![SendOutcome::Unknown])
+                .on_look_up(vec![verified_miss()])
+        } else {
+            Script::new()
+                .on_send(vec![SendOutcome::Unknown])
+                .on_look_up(vec![LookUp::CannotTell])
+        };
+        let mut g = policy_gate(&script);
+        let me = g.machine;
+        profile(&mut g, me, crate::open::MadeWith::OwnersKey);
+        let hold = hold_for(&mut g, "act");
+        let req = if verified {
+            verifiable_request(b"verified-retry")
+        } else {
+            OutsideRequest {
+                safe_to_repeat: Some(true),
+                ..verifiable_request(b"unverified-idempotent-retry")
+            }
+        };
+        journal_act(
+            &mut g,
+            &header("act", MAIL_SEND, Origin::Host),
+            &[req],
+            Some(hold),
+            &JournalFacts::default(),
+            100,
+        );
+        let k = key("act", 0);
+
+        // Try 1 runs, ends Unknown, look_up returns to IntentWritten (stops because sent_now).
+        tick(&mut g, 200);
+        let mid = intent(&g, k);
+        assert_eq!(mid.state, IntentState::IntentWritten);
+        assert_eq!(mid.tries, 1);
+        assert_eq!(mid.last_try_verified_not_there, verified);
+        assert_eq!(script.sends(), 1);
+        assert_eq!(hold_state(&g, &hold), HoldState::Held);
+
+        // Queue try 2 as Ready (and optionally Claimed by this gate's worker) before handoff.
+        let here = core_run::Here {
+            machine: MachineId(g.machine),
+            copy: g.copy,
+            now: Moment(210),
+        };
+        let (try2, next_batch) = core_run::next_try(
+            &g.store.snapshot(),
+            &here,
+            k.work(),
+            core_run::Asker::Person(id("ada")),
+        )
+        .expect("next_try creates Ready try 2");
+        commit_rows(&mut g, next_batch, 210);
+        assert_eq!(
+            core_run::read_try(&g.store.snapshot(), try2)
+                .unwrap()
+                .state(),
+            TryState::Ready
+        );
+        if claim_try2 {
+            let worker = core_run::Holder::worker(
+                MachineId(g.machine),
+                Id::of(rows::PURPOSE_SENDER, &[b"gate.effect"]),
+                g.boot,
+            );
+            let hold_row = core_line::read_hold(&g.store.snapshot(), &hold);
+            let claim_batch = core_run::claim_under_grant(
+                &g.store.snapshot(),
+                &here,
+                try2,
+                worker,
+                SEND_LEASE_MS,
+                true,
+                hold_row.as_ref(),
+            )
+            .expect("claim try 2");
+            commit_rows(&mut g, claim_batch, 215);
+            assert_eq!(
+                core_run::read_try(&g.store.snapshot(), try2)
+                    .unwrap()
+                    .state(),
+                TryState::Claimed
+            );
+        }
+
+        // Hand off sender authority to epoch 2 before try 2 starts.
+        let bump2 = setting(&g, person("owner"), ACCOUNT_SENDERS, sender_map(phone, 2)).unwrap();
+        commit_rows(&mut g, bump2, 220);
+
+        let r = tick(&mut g, 250);
+        assert!(
+            r.refused.iter().any(|r| r.word == words::SENDER_EPOCH_STALE),
+            "verified={verified} claim={claim_try2}: expected SENDER_EPOCH_STALE, got {:?}",
+            r.refused
+        );
+        let done = intent(&g, k);
+        assert_eq!(done.state, IntentState::Closed);
+        assert!(!done.last_try_verified_not_there);
+        if verified {
+            assert!(
+                matches!(
+                    &done.outcome,
+                    Some(IntentOutcome::Failed {
+                        word,
+                        before_send: true,
+                        ..
+                    }) if *word == words::SENDER_EPOCH_STALE
+                ),
+                "verified={verified} claim={claim_try2}: got {:?}",
+                done.outcome
+            );
+            assert_eq!(hold_state(&g, &hold), HoldState::GivenBack);
+            balances(&g, hold, &script, (0, 0, 1));
+        } else {
+            assert_eq!(done.outcome, Some(IntentOutcome::NotConfirmed));
+            assert_eq!(hold_state(&g, &hold), HoldState::Held);
+            balances(&g, hold, &script, (500, 0, 1));
+        }
+    }
+
+    // 2. Also prove `settle_unknown(VerifiedRetry)` sets `last_try_verified_not_there = true`, so
+    //    a sender handoff while try 2 is Ready returns the Line hold cleanly.
+    let script = Script::new()
+        .on_send(vec![SendOutcome::Unknown])
+        .on_look_up(vec![LookUp::CannotTell, verified_miss()]);
+    let (mut g, hold, ask1) = unknown_send(&script, false);
+    let me = g.machine;
+    profile(&mut g, me, crate::open::MadeWith::OwnersKey);
+    let k = key("act", 0);
+    let ans = answer_send(&g, ask1, UnknownSendSettlement::VerifiedRetry).unwrap();
+    commit_rows(&mut g, ans, 300);
+    route_settled(&mut g, ask1.ask, times(301))
+        .unwrap()
+        .unwrap();
+    let after_settle = intent(&g, k);
+    assert_eq!(after_settle.state, IntentState::IntentWritten);
+    assert!(after_settle.last_try_verified_not_there);
+
+    let here = core_run::Here {
+        machine: MachineId(g.machine),
+        copy: g.copy,
+        now: Moment(310),
+    };
+    let (try2, next_batch) = core_run::next_try_after_unknown(
+        &g.store.snapshot(),
+        &here,
+        k.work(),
+        core_run::AfterUnknown::PersonAnswered {
+            ask: ask1.ask.0,
+            owner: owner().0,
+        },
+        SEND_LEASE_MS,
+    )
+    .expect("next_try_after_unknown creates Ready try 2");
+    commit_rows(&mut g, next_batch, 310);
+    assert_eq!(
+        core_run::read_try(&g.store.snapshot(), try2)
+            .unwrap()
+            .state(),
+        TryState::Ready
+    );
+    let bump2 = setting(&g, person("owner"), ACCOUNT_SENDERS, sender_map(phone, 2)).unwrap();
+    commit_rows(&mut g, bump2, 320);
+    let r = tick(&mut g, 350);
+    assert!(r.refused.iter().any(|r| r.word == words::SENDER_EPOCH_STALE));
+    assert_eq!(hold_state(&g, &hold), HoldState::GivenBack);
+    balances(&g, hold, &script, (0, 0, 1));
+}
+
+#[test]
+fn p03_settle_unknown_recovers_ask_on_sender_epoch_stale_and_envelope_changed() {
+    use crate::core_body::part_b::checkin::{ANSWER, AnswerArgs, AnswerWithUnknownSendArgs};
+
+    let answer_with = |g: &Gate, ask: AskRef, decision: UnknownSendSettlement, at: u64| {
+        let reply = match decision {
+            UnknownSendSettlement::LeaveUnresolved => Reply::Deny,
+            _ => Reply::ApproveOnce,
+        };
+        let args = AnswerWithUnknownSendArgs {
+            answer: AnswerArgs {
+                ask: ask.ask,
+                reply,
+                proof: ProofKind::ConfirmByHand,
+                effect: ask.effect,
+            },
+            grant_target: None,
+            decision,
+        };
+        run_body(g, person("owner"), ANSWER, &input_of(&args), at).unwrap()
+    };
+
+    // (a) Sender epoch handoff refuses VerifiedRetry and RiskyReissue with SENDER_EPOCH_STALE
+    //     AND recovers row.ask + WORK_SETTLED so the Owner can settle on the next ask via
+    //     ConfirmedArrived or LeaveUnresolved.
+    let phone = id("phone-settle-epoch-2");
+    for (initial, follow_up, expect_sent) in [
+        (
+            UnknownSendSettlement::VerifiedRetry,
+            UnknownSendSettlement::ConfirmedArrived {
+                attestation: owner(),
+            },
+            true,
+        ),
+        (
+            UnknownSendSettlement::RiskyReissue {
+                acknowledged: true,
+                new_obligation: id("reissue-after-handoff"),
+            },
+            UnknownSendSettlement::LeaveUnresolved,
+            false,
+        ),
+    ] {
+        let script = Script::new()
+            .on_send(vec![SendOutcome::Unknown])
+            .on_look_up(vec![LookUp::CannotTell, LookUp::CannotTell]);
+        let (mut g, hold, ask1) = unknown_send(&script, false);
+        let me = g.machine;
+        profile(&mut g, me, crate::open::MadeWith::OwnersKey);
+        let k = key("act", 0);
+
+        let bump2 = setting(&g, person("owner"), ACCOUNT_SENDERS, sender_map(phone, 2)).unwrap();
+        commit_rows(&mut g, bump2, 250);
+
+        let ans1 = answer_send(&g, ask1, initial).unwrap();
+        commit_rows(&mut g, ans1, 300);
+        let err = route_settled(&mut g, ask1.ask, times(301))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.word, words::SENDER_EPOCH_STALE);
+
+        let recovered = intent(&g, k);
+        assert_eq!(recovered.state, IntentState::Unknown);
+        assert!(recovered.ask.is_none());
+        assert_eq!(recovered.ask_round, 1);
+        assert!(
+            g.store
+                .snapshot()
+                .markers(&core_checkin::WORK_SETTLED)
+                .into_iter()
+                .all(|m| m.key != ask1.ask.0.to_stored()),
+            "WORK_SETTLED must be cleared on SENDER_EPOCH_STALE recovery"
+        );
+        balances(&g, hold, &script, (500, 0, 1));
+
+        tick(&mut g, 350);
+        let ask2 = intent(&g, k).ask.expect("fresh ask opened on next tick");
+        assert_ne!(ask2.ask, ask1.ask);
+        let ans2 = answer_with(&g, ask2, follow_up, 360);
+        commit_rows(&mut g, ans2, 360);
+        route_settled(&mut g, ask2.ask, times(361))
+            .unwrap()
+            .unwrap();
+        if expect_sent {
+            assert!(matches!(
+                intent(&g, k).outcome,
+                Some(IntentOutcome::Sent { .. })
+            ));
+            balances(&g, hold, &script, (0, 500, 1));
+        } else {
+            assert_eq!(intent(&g, k).outcome, Some(IntentOutcome::NotConfirmed));
+            balances(&g, hold, &script, (500, 0, 1));
+        }
+    }
+
+    // (b) Third-party edit to a bound outgoing row refuses RiskyReissue with ENVELOPE_CHANGED
+    //     AND recovers row.ask + WORK_SETTLED so the Owner can open a fresh ask and settle via
+    //     LeaveUnresolved or ConfirmedArrived.
+    let outgoing_table = Name::new("mail.outgoing");
+    for (idx, follow_up) in [
+        UnknownSendSettlement::LeaveUnresolved,
+        UnknownSendSettlement::ConfirmedArrived {
+            attestation: owner(),
+        },
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let script = Script::new().on_look_up(vec![LookUp::CannotTell, LookUp::CannotTell]);
+        let mut g = policy_gate(&script);
+        let call_name = if idx == 0 {
+            "bound-recover-leave"
+        } else {
+            "bound-recover-arrived"
+        };
+        let rk = RowKey::by_id(outgoing_table.clone(), id(call_name));
+        commit_rows(
+            &mut g,
+            Batch::new().put(Draft::of(
+                rk.clone(),
+                outgoing_table.clone(),
+                place(),
+                &b"draft".to_vec(),
+            )),
+            50,
+        );
+        let rev0 = g.store.snapshot().get(&rk).unwrap().version();
+        let hold = hold_for(&mut g, call_name);
+        let mut send = verifiable_request(b"bound body");
+        send.bound = Some(core_pack_api::BoundEnvelope {
+            row: rk.clone(),
+            revision: rev0,
+            recipients: Vec::new(),
+            account: id("mailbox"),
+            attachments: Vec::new(),
+        });
+        journal_act(
+            &mut g,
+            &header(call_name, MAIL_SEND, Origin::Host),
+            &[send],
+            Some(hold),
+            &JournalFacts::default(),
+            100,
+        );
+        let k = key(call_name, 0);
+        crash_after_start(&mut g, k, 150);
+        tick(&mut g, 200);
+        let ask1 = intent(&g, k).ask.expect("initial ask opened");
+
+        // Third-party edit tampers with the bound outgoing row before reissue.
+        commit_rows(
+            &mut g,
+            Batch::new().put(Draft::of(
+                rk,
+                outgoing_table.clone(),
+                place(),
+                &b"third-party-edit".to_vec(),
+            )),
+            250,
+        );
+        let ans1 = answer_send(
+            &g,
+            ask1,
+            UnknownSendSettlement::RiskyReissue {
+                acknowledged: true,
+                new_obligation: id(&format!("fresh-bound-{idx}")),
+            },
+        )
+        .unwrap();
+        commit_rows(&mut g, ans1, 300);
+        let err = route_settled(&mut g, ask1.ask, times(301))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.word, words::ENVELOPE_CHANGED);
+
+        let recovered = intent(&g, k);
+        assert_eq!(recovered.state, IntentState::Unknown);
+        assert!(recovered.ask.is_none());
+        assert!(recovered.reissued.is_none());
+        assert_eq!(recovered.ask_round, 1);
+        assert!(
+            g.store
+                .snapshot()
+                .markers(&core_checkin::WORK_SETTLED)
+                .into_iter()
+                .all(|m| m.key != ask1.ask.0.to_stored()),
+            "WORK_SETTLED must be cleared on ENVELOPE_CHANGED recovery"
+        );
+        balances(&g, hold, &script, (500, 0, 0));
+
+        tick(&mut g, 350);
+        let ask2 = intent(&g, k).ask.expect("fresh ask opened on next tick");
+        assert_ne!(ask2.ask, ask1.ask);
+        let ans2 = answer_with(&g, ask2, follow_up, 360);
+        commit_rows(&mut g, ans2, 360);
+        route_settled(&mut g, ask2.ask, times(361))
+            .unwrap()
+            .unwrap();
+        if idx == 0 {
+            assert_eq!(intent(&g, k).outcome, Some(IntentOutcome::NotConfirmed));
+            balances(&g, hold, &script, (500, 0, 0));
+        } else {
+            assert!(matches!(
+                intent(&g, k).outcome,
+                Some(IntentOutcome::Sent { .. })
+            ));
+            balances(&g, hold, &script, (0, 500, 0));
+        }
+    }
+}
+
+#[test]
+fn p03_proposal_hold_settles_paid_read_and_skips_metered_hold_without_desync() {
+    use crate::core_body::part_a::setting::{SET, SlotValue};
+    use crate::meter::{
+        End as MeterEnd, Mode as MeterMode, Quote as MeterQuote, Stage as MeterStage,
+    };
+    use crate::types::{CallAnswer, CallReq};
+    use core_decls::secret::{RequestClass, RequestShape};
+    use core_line::IssuerRequest;
+    use core_pack_api::{
+        ActContext, ActInput, Answer, CompiledBody, CoreCalls, Cost, FarAnswer, HookOutcome,
+        HookPoint, MoneyOut, PayerLine, Pin, PortCall, PortOperation, Quote, Reach, Undo,
+    };
+
+    let phone = id("sender-phone-proposal");
+
+    // (a1) Direct journal_with path: act made a paid read outside (may_have_paid == true,
+    //      paid_charge == Some(7)), then its outbound send becomes a PROPOSAL on a non-sender
+    //      machine -> hold is settled at 7 (never given back/refunded).
+    let direct_script = Script::new().on_send(vec![SendOutcome::Sent {
+        answer: FarAnswer {
+            status: 200,
+            body: b"paid-lookup".to_vec(),
+            ..Default::default()
+        }
+        .encode(),
+    }]);
+    let mut g = policy_gate(&direct_script);
+    let mut tables = (*g.tables).clone();
+    tables.requests.entry(MAIL).or_default().shapes.push(RequestShape {
+        host: "smtp.example".into(),
+        method: "POST".into(),
+        path: "/search".into(),
+        class: RequestClass::Pay,
+    });
+    g.tables = Arc::new(tables);
+    let me = g.machine;
+    profile(&mut g, me, crate::open::MadeWith::OwnersKey);
+    let direct_hold = hold_for(&mut g, "direct-paid-proposal");
+    let direct_line = core_line::read_hold(&g.store.snapshot(), &direct_hold)
+        .unwrap()
+        .line;
+    let direct_header = header("direct-paid-proposal", MAIL_SEND, Origin::Host);
+    let search_req = RequestFrame {
+        host: "smtp.example".into(),
+        method: "POST".into(),
+        path: "/search".into(),
+        body: b"query".to_vec(),
+        ..RequestFrame::default()
+    }
+    .encode();
+    let paid_read = read_outside_of_act(
+        &mut g,
+        &direct_header,
+        OfItsAct {
+            hold: Some(direct_hold),
+            ..OfItsAct::default()
+        },
+        &PortCall::new(SMTP, Name::new("mail.smtp.search")),
+        0,
+        &search_req,
+        false,
+        times(90),
+    )
+    .expect("paid read succeeds");
+    assert!(paid_read.paid);
+    assert!(may_have_paid(&g.store.snapshot(), &direct_header.call));
+    // Hand sender authority off to epoch 2 after the paid read committed.
+    let bump = setting(&g, person("owner"), ACCOUNT_SENDERS, sender_map(phone, 2)).unwrap();
+    commit_rows(&mut g, bump, 95);
+    journal_act(
+        &mut g,
+        &direct_header,
+        &[request(b"direct outbound proposal")],
+        Some(direct_hold),
+        &JournalFacts {
+            paid_charge: Some(7),
+            ..JournalFacts::default()
+        },
+        100,
+    );
+    let direct_snap = g.store.snapshot();
+    assert_eq!(direct_snap.scan(&crate::kinds::PROPOSAL, &[]).len(), 1);
+    assert!(direct_snap.scan(&crate::kinds::TABLE_INTENT, &[]).is_empty());
+    let settled_hold = core_line::read_hold_row(&direct_snap, &direct_hold).unwrap();
+    assert_eq!(settled_hold.stage, core_line::HoldStage::Spent);
+    assert_eq!(settled_hold.charged, 7);
+    assert_eq!(settled_hold.reported, Some(7));
+    let direct_count = core_line::read_line_count(&direct_snap, &direct_line).unwrap();
+    assert_eq!((direct_count.held, direct_count.spent), (0, 7));
+    assert_eq!(direct_script.sends(), 1);
+
+    // (a2) & (b) Full Gate::call + Gate::call_metered paths on a non-sender machine.
+    const PAID_READ_AND_SEND: Name = Name::new("mail.paid_read_and_send");
+    const METERED_SEND: Name = Name::new("mail.metered_send");
+    const SMTP_SEARCH: Name = Name::new("mail.smtp.search");
+    const SMTP_SEND: Name = Name::new("mail.smtp.send");
+    const SENT: Name = Name::new("mail.message_sent");
+    const USD: Name = Name::new("usd");
+
+    let mut decl = Declaration::new(MAIL, Version::new(1, 0, 0));
+    decl.body = BodyForm::Compiled;
+    decl.effects = vec![EffectDecl {
+        name: SENT,
+        guarded: false,
+    }];
+    let mut mixed = VerbDecl::write(
+        PAID_READ_AND_SEND,
+        Name::new("mail.message"),
+        Name::new("mail.sent"),
+        classes::OUTBOUND_SEND,
+        Undo::OneWay,
+        &[SENT],
+    )
+    .calling(SMTP, SMTP_SEARCH)
+    .calling(SMTP, SMTP_SEND);
+    mixed.losses = vec![core_decls::setting::Loss::MoneyLeaving];
+    mixed.money = Some(MoneyOut {
+        quote: Quote::Input { unit: USD },
+        payer: PayerLine::Input,
+    });
+    let mut metered = VerbDecl::write(
+        METERED_SEND,
+        Name::new("mail.message"),
+        Name::new("mail.sent"),
+        classes::OUTBOUND_SEND,
+        Undo::OneWay,
+        &[SENT],
+    )
+    .calling(SMTP, SMTP_SEND);
+    metered.losses = vec![core_decls::setting::Loss::MoneyLeaving];
+    metered.money = Some(MoneyOut {
+        quote: Quote::Input { unit: USD },
+        payer: PayerLine::Input,
+    });
+    decl.verbs = vec![mixed, metered];
+    let op_search = PortOperation::new(
+        SMTP_SEARCH,
+        Reach::ReadOutside,
+        Name::new("mail.message"),
+        Name::new("mail.sent"),
+    );
+    let op_send = PortOperation::new(
+        SMTP_SEND,
+        Reach::EffectOutside,
+        Name::new("mail.message"),
+        Name::new("mail.sent"),
+    );
+    decl.ports_offered = vec![
+        PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent"))
+            .with(op_search)
+            .with(op_send),
+    ];
+    decl.requests.shapes = vec![
+        RequestShape {
+            host: "smtp.example".into(),
+            method: "POST".into(),
+            path: "/search".into(),
+            class: RequestClass::Pay,
+        },
+        RequestShape {
+            host: "smtp.example".into(),
+            method: "POST".into(),
+            path: "/send".into(),
+            class: RequestClass::Send,
+        },
+    ];
+
+    struct ProposalBody {
+        pin: Pin,
+        stale_once: std::sync::atomic::AtomicBool,
+    }
+    impl CompiledBody for ProposalBody {
+        fn pin(&self) -> Pin {
+            self.pin.clone()
+        }
+        fn call(
+            &self,
+            name: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            let mut cost = None;
+            let mut batch = Batch::new();
+            if *name == PAID_READ_AND_SEND {
+                let search = RequestFrame {
+                    host: "smtp.example".into(),
+                    method: "POST".into(),
+                    path: "/search".into(),
+                    body: b"lookup".to_vec(),
+                    ..RequestFrame::default()
+                };
+                let bytes = core
+                    .call_port(&PortCall::new(SMTP, SMTP_SEARCH), &search.encode(), None)
+                    .answered()?;
+                assert_eq!(FarAnswer::read(&bytes).unwrap().status, 200);
+                cost = Some(Cost::actual(USD, 13));
+                if self
+                    .stale_once
+                    .swap(false, std::sync::atomic::Ordering::SeqCst)
+                {
+                    let never = RowKey::by_id(Name::new("mail.absent"), id("never"));
+                    batch = batch.expect(never, Expected::Present);
+                }
+            }
+            let req = RequestFrame {
+                host: "smtp.example".into(),
+                method: "POST".into(),
+                path: "/send".into(),
+                body: b"proposal send".to_vec(),
+                ..RequestFrame::default()
+            };
+            let _ = core
+                .call_port(&PortCall::new(SMTP, SMTP_SEND), &req.encode(), None)
+                .journalled()?;
+            Ok(Answer {
+                output: b"proposed".to_vec(),
+                batch,
+                cost,
+                ..Answer::default()
+            })
+        }
+        fn hook(
+            &self,
+            _hook: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _point: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    let call_script = Script::new().on_send(vec![SendOutcome::Sent {
+        answer: FarAnswer {
+            status: 200,
+            body: b"search-ok".to_vec(),
+            ..Default::default()
+        }
+        .encode(),
+    }]);
+    let mut cg = open_p03_pack_gate(
+        decl.clone(),
+        Arc::new(ProposalBody {
+            pin: decl.pin(),
+            stale_once: std::sync::atomic::AtomicBool::new(true),
+        }),
+        &call_script,
+    );
+    let ann = cg.first_person().expect("first person");
+    let vplace = crate::open::vault_place();
+    let here = ThisMachine {
+        machine: MachineId(cg.machine),
+        machines: &cg.folded.machine,
+    };
+    let (call_line, line_batch) = core_line::open_line(
+        &cg.store.snapshot(),
+        &here,
+        &LineSpec {
+            payer: ann.0,
+            unit: Unit::new(UnitClass::Cash, USD),
+            place: vplace,
+            issuer: None,
+        },
+        id("call-proposal-mixed-line"),
+    )
+    .expect("line opens");
+    let actor = Holder::machine(cg.machine);
+    commit::commit_at(
+        &mut cg,
+        CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"open-mixed-line"]),
+                verb: Name::new("test.open_line"),
+                actor,
+                for_whom: actor,
+                place: vplace,
+                under: Vec::new(),
+                origin: Origin::Host,
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            batch: line_batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        },
+        times(1_200),
+    )
+    .expect("line commits");
+
+    // (a2) Full Gate::call with a paid read (cost = 13): first attempt runs the paid read while
+    //      cg is epoch-1 sender and hits a stale commit conflict (hold stays Held with PaidRead).
+    let mixed_input = ActInput {
+        payer: Some(call_line.0),
+        amount: Some(500),
+        args: postcard::to_allocvec(&()).unwrap(),
+        ..ActInput::default()
+    }
+    .encode();
+    let first_attempt = call_as_owner(
+        &mut cg,
+        "call-paid-read-proposal",
+        PAID_READ_AND_SEND,
+        mixed_input.clone(),
+        1_230,
+    );
+    assert!(
+        matches!(
+            first_attempt,
+            CallAnswer::Refused { ref refusal, .. } if refusal.word == crate::words::STALE
+        ),
+        "expected stale refusal on first attempt after paid read, got {first_attempt:?}"
+    );
+    assert_eq!(call_script.sends(), 1);
+
+    // Reassign Ann's account sender to another machine so cg is now a non-sender machine.
+    let desc = Value::Map(
+        [
+            ("machine".into(), Value::Text(phone.to_hex())),
+            ("epoch".into(), Value::Int(2)),
+        ]
+        .into(),
+    );
+    let senders_val = Value::Map([(ann.0.to_hex(), desc)].into());
+    let set_args = SlotValue {
+        key: ACCOUNT_SENDERS,
+        place: core_setting::SettingPlace::Vault,
+        value: senders_val,
+    };
+    assert!(matches!(
+        call_as_owner(&mut cg, "set-sender-mixed", SET, input_of(&set_args), 1_250),
+        CallAnswer::Done { .. }
+    ));
+
+    // Replaying the act reuses the cached paid-read answer and turns the outbound send into a
+    // PROPOSAL on the non-sender machine, settling the hold at 13 instead of refunding it.
+    let mixed_ans = call_as_owner(
+        &mut cg,
+        "call-paid-read-proposal",
+        PAID_READ_AND_SEND,
+        mixed_input,
+        1_300,
+    );
+    assert!(
+        matches!(mixed_ans, CallAnswer::Done { .. }),
+        "expected Done proposal commit, got {mixed_ans:?}"
+    );
+    let snap = cg.store.snapshot();
+    let mixed_call = CallId::of(&[b"call-paid-read-proposal"]);
+    assert!(
+        snap.get(&RowKey::by_id(crate::kinds::PROPOSAL, mixed_call.0))
+            .is_some()
+    );
+    assert!(snap.scan(&crate::kinds::TABLE_INTENT, &[]).is_empty());
+    let mixed_hold = HeldFor::Act(mixed_call.0).hold_id();
+    let mixed_hold_row = core_line::read_hold_row(&snap, &mixed_hold).unwrap();
+    assert_eq!(mixed_hold_row.stage, core_line::HoldStage::Spent);
+    assert_eq!(mixed_hold_row.charged, 13);
+    assert_eq!(mixed_hold_row.reported, Some(13));
+    let count_after_mixed = core_line::read_line_count(&snap, &call_line).unwrap();
+    assert_eq!((count_after_mixed.held, count_after_mixed.spent), (0, 13));
+    assert_eq!(call_script.sends(), 1);
+
+    // (b) Metered hold (`reserve_metered` + `call_metered`) becoming a PROPOSAL must NOT run
+    //     raw `core_line::give_back`, keeping Line hold and `Meter` strictly synchronized.
+    let metered_call = CallId::of(&[b"call-metered-proposal"]);
+    let metered_input = ActInput {
+        payer: Some(call_line.0),
+        amount: Some(200),
+        args: postcard::to_allocvec(&()).unwrap(),
+        ..ActInput::default()
+    }
+    .encode();
+    let metered_req = CallReq {
+        call: metered_call,
+        verb: METERED_SEND,
+        input: metered_input,
+        place: vplace,
+        presented: cg
+            .present_signing_key(metered_call, times(1_400))
+            .expect("owner key signs"),
+        for_whom: None,
+    };
+    let metered_quote = MeterQuote {
+        request: IssuerRequest {
+            issuer: MachineId(cg.machine),
+            generation: 1,
+            hold: HoldRequest {
+                line: call_line,
+                amount: 200,
+                unit: Unit::new(UnitClass::Cash, USD),
+                held_for: HeldFor::Act(metered_call.0),
+            },
+        },
+        effect: id("metered-proposal-effect"),
+        client: MachineId(cg.machine),
+        person: ann.0,
+        provider: "mail".into(),
+        account: "shared".into(),
+        parents: Vec::new(),
+        mode: MeterMode::Measured,
+        quantum_ms: 1_000,
+        units: 1,
+        restrictions: Vec::new(),
+    };
+    let admission = cg
+        .reserve_metered(&metered_req, &metered_quote, times(1_400))
+        .expect("metered reservation succeeds");
+    assert!(crate::meter::metered_hold(
+        &cg.store.snapshot(),
+        &admission.lease.hold
+    ));
+    let metered_ans = cg.call_metered(metered_req, &metered_quote, &admission, times(1_400));
+    assert!(
+        matches!(metered_ans, CallAnswer::Done { .. }),
+        "expected Done proposal commit for metered call, got {metered_ans:?}"
+    );
+
+    let snap2 = cg.store.snapshot();
+    assert!(
+        snap2
+            .get(&RowKey::by_id(crate::kinds::PROPOSAL, metered_call.0))
+            .is_some()
+    );
+    assert!(snap2.scan(&crate::kinds::TABLE_INTENT, &[]).is_empty());
+    assert_eq!(
+        core_line::read_hold(&snap2, &admission.lease.hold)
+            .unwrap()
+            .state,
+        HoldState::Held,
+        "metered hold must stay Held rather than being desynchronized by raw give_back"
+    );
+    let reading = cg
+        .read_metered(metered_quote.effect, times(1_410))
+        .expect("Meter and Line stay synchronized with no conflict")
+        .expect("Meter row exists");
+    assert_eq!(reading.stage, MeterStage::Held);
+    assert_eq!(reading.hold.stage, core_line::HoldStage::Held);
+
+    // Host can now cleanly finish the meter as NotSent with no conflict, releasing the Line hold.
+    cg.finish_metered(
+        &admission.lease,
+        &MeterEnd::NotSent {
+            evidence: id("metered-proposal-unsent"),
+        },
+        times(1_420),
+    )
+    .expect("finish_metered closes synchronized metered hold cleanly");
+    let finished = cg
+        .read_metered(metered_quote.effect, times(1_430))
+        .expect("read after finish")
+        .expect("Meter row remains readable");
+    assert_eq!(finished.stage, MeterStage::Returned);
+    assert_eq!(
+        core_line::read_hold(&cg.store.snapshot(), &admission.lease.hold)
+            .unwrap()
+            .state,
+        HoldState::GivenBack
+    );
+    let final_count = core_line::read_line_count(&cg.store.snapshot(), &call_line).unwrap();
+    assert_eq!((final_count.held, final_count.spent), (0, 13));
+    assert_eq!(call_script.sends(), 1);
+}
+
 // Card T12 and the pack contract's answer form: what the far side's status says of an effect.
 mod doors;
 mod far_answer;

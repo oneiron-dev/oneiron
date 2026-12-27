@@ -872,6 +872,7 @@ mod tests {
             reissued: None,
             bound_call: None,
             ask_round: 0,
+            last_try_verified_not_there: false,
         }
     }
 

@@ -245,12 +245,14 @@ pub(super) fn reserve(
         let key = RowKey::by_id(PROPOSAL, call.0);
         let draft = Draft::of(key.clone(), PROPOSAL, first.place, &manifest);
         let mut proposal = Batch::new().expect(key, Expected::Absent).put(draft);
-        if let Some(hold) = first.hold
-            && core_line::read_hold(view, &hold)
-                .is_some_and(|h| h.state == core_line::HoldState::Held)
-            && let Some(give_back) = give_back_proposal_hold(view, &local, &hold)
-        {
-            proposal = proposal.and(give_back);
+        if let Some(hold) = first.hold {
+            proposal = proposal.and(give_back_proposal_hold(
+                view,
+                &local,
+                &call,
+                &hold,
+                manifest.paid_charge,
+            ));
         }
         return Ok(proposal);
     }
@@ -302,13 +304,49 @@ pub(super) fn reserve(
     )))
 }
 
+/// Settles or returns the pre-reserved Line hold of an act whose outbound send became a `PROPOSAL`:
+/// - Never touches a metered hold (`meter::metered_hold`), keeping Line and `Meter` synchronized.
+/// - Never touches a hold that is not currently `HoldState::Held`.
+/// - If the act already made a paid read outside (`may_have_paid`), settles at `paid_charge`
+///   instead of refunding already-spent funds (LN-5 / WEB-N2).
+/// - Otherwise (unmetered, zero paid reads, `Held`), gives the hold back as `RefusedBeforeSent`.
+pub(crate) fn settle_proposal_hold(
+    view: &dyn View,
+    here: &core_line::ThisMachine<'_>,
+    call: &CallId,
+    hold: &HoldId,
+    paid_charge: Option<u64>,
+) -> core_rows::store::Batch {
+    if crate::meter::metered_hold(view, hold) {
+        return core_rows::store::Batch::new();
+    }
+    if core_line::read_hold(view, hold).is_none_or(|h| h.state != core_line::HoldState::Held) {
+        return core_rows::store::Batch::new();
+    }
+    if super::may_have_paid(view, call) {
+        return core_line::settle(view, here, hold, paid_charge).unwrap_or_default();
+    }
+    core_line::give_back(
+        view,
+        here,
+        hold,
+        core_line::NotHappened::RefusedBeforeSent,
+    )
+    .unwrap_or_default()
+}
+
 fn give_back_proposal_hold(
     view: &dyn View,
     local: &super::LocalSender,
+    call: &CallId,
     hold: &HoldId,
-) -> Option<core_rows::store::Batch> {
+    paid_charge: Option<u64>,
+) -> core_rows::store::Batch {
+    if crate::meter::metered_hold(view, hold) {
+        return core_rows::store::Batch::new();
+    }
     let machine_rows = view.scan(&core_machine::rows::TABLE_MACHINE, &[]);
-    let me = local.machine.or_else(|| {
+    let Some(me) = local.machine.or_else(|| {
         if machine_rows.is_empty() && local.home {
             let hold_row = core_line::read_hold_row(view, hold)?;
             let count = core_line::read_count(view, &hold_row.line, hold_row.generation)?;
@@ -316,7 +354,9 @@ fn give_back_proposal_hold(
         } else {
             None
         }
-    })?;
+    }) else {
+        return core_rows::store::Batch::new();
+    };
     let machines = if machine_rows.is_empty() {
         core_machine::MachinePart::one_machine(me)
     } else {
@@ -332,7 +372,7 @@ fn give_back_proposal_hold(
         machine: core_machine::MachineId(me),
         machines: &machines,
     };
-    core_line::give_back(view, &here, hold, core_line::NotHappened::RefusedBeforeSent).ok()
+    settle_proposal_hold(view, &here, call, hold, paid_charge)
 }
 
 fn incomplete() -> Refusal {
@@ -685,6 +725,10 @@ pub struct IntentRow {
     /// Number of refused unknown-send ask rounds cleared for recovery so each new ask gets a fresh AskId.
     #[serde(default, skip_serializing_if = "is_zero_u32")]
     pub ask_round: u32,
+    /// True after the previous try was verified absent (`SEND_NOT_THERE` / `VerifiedNotThere`)
+    /// until the next try starts sending or the intent leaves `IntentWritten`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub last_try_verified_not_there: bool,
 }
 
 fn is_zero_u32(v: &u32) -> bool {

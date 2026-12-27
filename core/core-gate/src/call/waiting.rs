@@ -713,23 +713,21 @@ fn keep_under(
         ) {
             Ok(mut batch) if crate::effect::is_proposal_batch(&batch) => {
                 metered_awaited = false;
-                if let Some(pre_hold) = f.hold
-                    && core_line::read_hold(view, &pre_hold)
-                        .is_some_and(|h| h.state == core_line::HoldState::Held)
+                if gate.metered.is_none()
+                    && let Some(pre_hold) = f.hold
                     && !crate::effect::batch_touches_hold(&batch, &pre_hold)
                 {
                     let here = core_line::ThisMachine {
                         machine: core_machine::MachineId(gate.machine),
                         machines: &read.folded.machine,
                     };
-                    if let Ok(give_back) = core_line::give_back(
+                    batch = batch.and(crate::effect::settle_proposal_hold(
                         view,
                         &here,
+                        &f.call,
                         &pre_hold,
-                        core_line::NotHappened::RefusedBeforeSent,
-                    ) {
-                        batch = batch.and(give_back);
-                    }
+                        awaited.facts.paid_charge,
+                    ));
                 }
                 (batch, true)
             }
