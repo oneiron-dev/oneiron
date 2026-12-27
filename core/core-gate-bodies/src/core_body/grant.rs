@@ -216,8 +216,18 @@ pub(super) fn reviewed<T: serde::de::DeserializeOwned>(
         return Ok(None);
     };
     let f = facts.folded;
+    let person = person_of(cx)?;
     if review != LockoutReview::for_action(kind.clone())
-        || !core_grant::is_owner(person_of(cx)?, &f.grant, &f.people)
+        || !core_grant::is_owner(person, &f.grant, &f.people)
+        || core_grant::judge::suppressed_at(
+            &f.grant,
+            Holder::person(person),
+            kind,
+            &Reach::Vault,
+            &core_scope::ParentChain::default(),
+            facts.times.authority,
+            None,
+        )
         || facts.called_by.is_some()
     {
         return Err(Refusal::new(
@@ -239,11 +249,21 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
     let limit = kind == act_kinds::LIMIT;
     if limit || kind == act_kinds::TAKE_BACK {
         use core_checkin::act::LockoutReview;
+        let person = person_of(cx)?;
         let acknowledged = if limit {
             LockoutReview::signed_with::<ChangeSet>(&kind, &payload)
         } else {
             LockoutReview::signed_with::<TakeBack>(&kind, &payload)
-        } && core_grant::is_owner(person_of(cx)?, &grant, &f.people);
+        } && core_grant::is_owner(person, &grant, &f.people)
+            && !core_grant::judge::suppressed_at(
+                &grant,
+                Holder::person(person),
+                &kind,
+                &Reach::Vault,
+                &core_scope::ParentChain::default(),
+                facts.times.authority,
+                None,
+            );
         let mut policy = grant.policy().clone();
         policy.last_owner_lockout = f.lockout_guard(&facts.tables.keys, limit) && !acknowledged;
         grant.resolve_policy(policy);
@@ -309,7 +329,10 @@ fn give_v2(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let g: GiveV2 = args(&GIVE_V2, input)?;
+    let mut g: GiveV2 = args(&GIVE_V2, input)?;
+    if let core_grant::GrantTarget::Direct(holder) = g.target {
+        g.kind = resolve_direct_kind(cx, view, facts, g.kind, &holder)?;
+    }
     grant_act(
         cx,
         view,
@@ -489,18 +512,29 @@ fn cap_default_kind(kind: GrantKind, cap: Option<Moment>, left_to_the_vault: boo
     }
 }
 
+fn resolve_direct_kind(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    kind: GrantKind,
+    holder: &Holder,
+) -> Result<GrantKind, Refusal> {
+    let left_to_the_vault = is_left_to_vault(kind);
+    let at = crate::core_body::part_a::setting::read_at(view, cx, facts)?;
+    let in_force = |key| core_setting::value_in_force(view, &facts.tables.keys, key, &at).map(|v| v.value).unwrap_or(Value::Absent);
+    let (person, delegate) = (in_force(&core_decls::grant::keys::PERSON_ACCESS_ENDS_AFTER_MS), in_force(&core_decls::grant::keys::DELEGATE_ENDS_AFTER_MS));
+    let kind = core_grant::access::end_at_give(kind, holder, &person, &delegate, cx.at);
+    let giver = cx.actor.person_id().map(PersonId).filter(|p| !core_grant::is_owner(*p, &facts.folded.grant, &facts.folded.people));
+    let cap = giver.and_then(|p| facts.folded.grant.standing_of(&Holder::person(p)).iter().filter_map(|g| g.kind.ends()).filter(|end| *end > cx.at).min());
+    Ok(cap_default_kind(kind, cap, left_to_the_vault))
+}
+
 pub(super) fn kind_at_give(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, g: &Give) -> Result<GrantKind, Refusal> {
     let left_to_the_vault = is_left_to_vault(g.kind);
     if let Some(kind) = g.widens.and_then(|old| widened_kind(facts, old, g, left_to_the_vault)) {
         return Ok(kind);
     }
-    let at = crate::core_body::part_a::setting::read_at(view, cx, facts)?;
-    let in_force = |key| core_setting::value_in_force(view, &facts.tables.keys, key, &at).map(|v| v.value).unwrap_or(Value::Absent);
-    let (person, delegate) = (in_force(&core_decls::grant::keys::PERSON_ACCESS_ENDS_AFTER_MS), in_force(&core_decls::grant::keys::DELEGATE_ENDS_AFTER_MS));
-    let kind = core_grant::access::end_at_give(g.kind, &g.holder, &person, &delegate, cx.at);
-    let giver = cx.actor.person_id().map(PersonId).filter(|p| !core_grant::is_owner(*p, &facts.folded.grant, &facts.folded.people));
-    let cap = giver.and_then(|p| facts.folded.grant.standing_of(&Holder::person(p)).iter().filter_map(|g| g.kind.ends()).filter(|end| *end > cx.at).min());
-    Ok(cap_default_kind(kind, cap, left_to_the_vault))
+    resolve_direct_kind(cx, view, facts, g.kind, &g.holder)
 }
 
 /// An Owner of the vault: the Owner role at the whole vault. Only an Owner makes an Owner (Grant's
@@ -660,6 +694,7 @@ mod tests {
             authored_under: root,
             parents: BTreeSet::new(),
             change_set_id: id("edit"),
+            kind: GrantKind::Ordinary,
         };
         let has_work = |bed: &Bed| {
             bed.folded
@@ -862,6 +897,990 @@ mod tests {
         assert_eq!(show(&bed, "cat", elsewhere), never_given, "out of reach equals never given");
         assert_ne!(show(&bed, "cat", hidden), never_given, "at the Grant's own place it is shown");
         assert_ne!(show(&bed, "ann", elsewhere), owner_before, "the Owner's Grant reaches it from anywhere");
+    }
+
+    struct RootedVault {
+        store: core_store::Store,
+        write: core_store::WriteHandle,
+        folded: core_gate_read::folded::Folded,
+        tables: std::sync::Arc<core_pack::Tables>,
+        ks: core_secret::Keystore,
+        seq: BTreeMap<core_secret::PublicKey, u64>,
+        vault: core_vault::VaultId,
+        owner_a: PersonId,
+        owner_a_key: core_secret::KeyHandle,
+        owner_a_pub: core_secret::PublicKey,
+        owner_a_grant: GrantId,
+        at: u64,
+    }
+
+    impl RootedVault {
+        fn new() -> Self {
+            use core_vault::part::RootedBy;
+            use core_vault::start::first_act_body;
+            let mut decl = declaration();
+            decl.keys = core_grant::access::setting_keys();
+            decl.keys.push(
+                core_decls::setting::KeyDecl::new(
+                    core_grant::KEY_ROLE_TABLE,
+                    core_grant::default_role_table(),
+                    Value::Map(BTreeMap::new()),
+                    core_decls::setting::CompareRule::NotComparable,
+                )
+                .at(&[core_decls::setting::PlaceKind::Vault])
+                .risky(),
+            );
+            for owner_open in ["machine.owner_open.set_name", "machine.owner_open.set_residence"] {
+                decl.keys.push(
+                    core_decls::setting::KeyDecl::new(
+                        Name::new(owner_open),
+                        Value::Bool(false),
+                        Value::Bool(false),
+                        core_decls::setting::CompareRule::FalseIsStricter,
+                    )
+                    .at(&[core_decls::setting::PlaceKind::Vault])
+                    .risky(),
+                );
+            }
+            let tables = std::sync::Arc::new(core_pack::put_together(&decl, &[]).unwrap());
+            let (store, mut write) = core_store::Store::open_in_memory();
+            let owner_a = person("owner-a");
+            let stamp = core_rows::store::Stamp {
+                who: id("who"),
+                when: Moment(1),
+                basis: id("basis"),
+                machine: id("copy"),
+            };
+            let init = core_people::person::first_person(
+                owner_a,
+                core_people::PersonKind::Human,
+                "owner-a",
+                place(),
+            )
+            .and(core_setting::first_commit(&tables.keys));
+            write
+                .apply(core_rows::store::Change::from_batch(init, &stamp))
+                .unwrap();
+
+            let mut ks = core_secret::Keystore::in_memory();
+            let mut seq: BTreeMap<core_secret::PublicKey, u64> = BTreeMap::new();
+            let owner_a_key = ks.generate();
+            let owner_a_pub = ks.public(&owner_a_key).unwrap();
+            let recovery = ks.generate();
+            let recovery_pub = ks.public(&recovery).unwrap();
+            let kit = ks.generate();
+            let kit_pub = ks.public(&kit).unwrap();
+            let machine_key = ks.generate();
+
+            let first_act = core_vault::SignedAct::sign(
+                first_act_body(owner_a_pub, [3; 32], RootedBy::OwnerKey, Moment(1)),
+                &ks,
+                &owner_a_key,
+            )
+            .unwrap();
+            seq.insert(owner_a_pub, 1);
+            let vault = core_vault::vault_id_of(&first_act);
+            let rows = core_people::person::part_from_rows(&store.snapshot());
+            let admit = core_people::person::rooting_admissions(&rows).remove(0);
+            let enrol = core_people::keys::enrol_key(
+                &rows,
+                owner_a,
+                owner_a_pub,
+                core_people::acts::KeyClass::Device,
+                None,
+            )
+            .unwrap();
+            let possession = ks
+                .sign(
+                    &recovery,
+                    core_people::acts::PURPOSE_KEY_POSSESSION,
+                    &core_people::acts::possession_message(
+                        Some(vault),
+                        owner_a,
+                        recovery_pub,
+                        core_people::acts::KeyClass::RecoveryRoot,
+                    ),
+                )
+                .unwrap();
+            let root_set = core_people::keys::set_recovery_root_keys(
+                &rows,
+                owner_a,
+                recovery_pub,
+                Some(kit_pub),
+                Some(possession),
+            )
+            .unwrap();
+            let profile = core_machine::pairing::first_machine_draft(
+                &ks,
+                &machine_key,
+                vault,
+                owner_a,
+                core_machine::MachineClass::Yours,
+            )
+            .unwrap();
+            let first_grants_bytes = core_grant::fold::payload(&core_grant::fold::FirstGrants {
+                first_person: owner_a,
+                defaults: vec![],
+                build_table: [9; 32],
+            });
+            let drafts = vec![
+                (admit.kind, admit.payload),
+                (act_kinds::FIRST_GRANTS, first_grants_bytes),
+                (enrol.kind, enrol.payload),
+                (root_set.kind, root_set.payload),
+                (profile.kind, profile.payload),
+            ];
+            let mut acts = vec![first_act];
+            for (kind, payload) in drafts {
+                let parent = acts.last().unwrap().id();
+                let n = seq.entry(owner_a_pub).or_insert(0);
+                *n += 1;
+                let body = core_vault::ActBody {
+                    vault: Some(vault),
+                    kind,
+                    payload,
+                    signer: owner_a_pub,
+                    seq: *n,
+                    parents: vec![parent],
+                    at: Moment(10 + *n),
+                    actor: None,
+                };
+                acts.push(core_vault::SignedAct::sign(body, &ks, &owner_a_key).unwrap());
+            }
+            let owner_a_grant = GrantId::of(&[&acts[2].id().0.to_stored(), b"owner"]);
+
+            let mut rv = Self {
+                store,
+                write,
+                folded: core_gate_read::folded::Folded::empty(),
+                tables,
+                ks,
+                seq,
+                vault,
+                owner_a,
+                owner_a_key,
+                owner_a_pub,
+                owner_a_grant,
+                at: 100,
+            };
+            let read = rv.read();
+            rv.folded = core_gate_read::folded::Folded::from_rows(
+                &read.snapshot,
+                &core_gate_read::folded::FoldContext::of(&read),
+            )
+            .unwrap();
+            for act in &acts {
+                assert_eq!(rv.take(act), core_gate_read::fold::FoldOutcome::Counted);
+            }
+            rv
+        }
+
+        fn read(&self) -> core_gate_read::types::ReadState {
+            core_gate_read::types::ReadState {
+                snapshot: self.store.snapshot(),
+                folded: self.folded.clone(),
+                tables: self.tables.clone(),
+                verbs: std::sync::Arc::new(core_gate_read::verbs::VerbTable::default()),
+                copy: core_rows::replica::CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                machine: id("copy"),
+                times: core_gate_read::types::Times {
+                    recording: Moment(self.at),
+                    authority: Moment(self.at),
+                },
+            }
+        }
+
+        fn sign(
+            &mut self,
+            key: &core_secret::KeyHandle,
+            kind: Name,
+            payload: Vec<u8>,
+            mut parents: Vec<core_vault::ActId>,
+            at: u64,
+        ) -> core_vault::SignedAct {
+            let pub_k = self.ks.public(key).unwrap();
+            let n = self.seq.entry(pub_k).or_insert(0);
+            *n += 1;
+            parents.sort();
+            let body = core_vault::ActBody {
+                vault: Some(self.vault),
+                kind,
+                payload,
+                signer: pub_k,
+                seq: *n,
+                parents,
+                at: Moment(at),
+                actor: None,
+            };
+            core_vault::SignedAct::sign(body, &self.ks, key).unwrap()
+        }
+
+        fn next(
+            &mut self,
+            key: &core_secret::KeyHandle,
+            kind: Name,
+            payload: Vec<u8>,
+        ) -> core_vault::SignedAct {
+            self.at += 1;
+            let heads = core_vault::log::heads(&self.store.snapshot());
+            let at = self.at;
+            self.sign(key, kind, payload, heads, at)
+        }
+
+        fn take(&mut self, act: &core_vault::SignedAct) -> core_gate_read::fold::FoldOutcome {
+            let steps =
+                core_gate_read::fold::fold_run(&self.read(), std::slice::from_ref(act)).unwrap();
+            let outcome = steps[0].outcome;
+            let next = steps[0].next.clone();
+            let batch = steps.into_iter().fold(Batch::new(), |b, s| b.and(s.batch));
+            let stamp = core_rows::store::Stamp {
+                who: id("who"),
+                when: Moment(self.at),
+                basis: id("basis"),
+                machine: id("copy"),
+            };
+            let done = self
+                .write
+                .apply(core_rows::store::Change::from_batch(batch, &stamp))
+                .unwrap();
+            self.folded = next;
+            self.folded.store_seq = done.seq;
+            outcome
+        }
+
+        fn admit_with_key(&mut self, who: PersonId) -> (core_secret::KeyHandle, core_secret::PublicKey) {
+            let admitted = core_people::acts::Admitted {
+                person: who,
+                kind: core_people::PersonKind::Human,
+                invitation: None,
+                rooting: false,
+                first: false,
+            };
+            let act = self.next(
+                &self.owner_a_key.clone(),
+                core_people::acts::KIND_PERSON_ADMITTED,
+                postcard::to_allocvec(&admitted).unwrap(),
+            );
+            assert_eq!(self.take(&act), core_gate_read::fold::FoldOutcome::Counted);
+            self.enrol_device_key(who)
+        }
+
+        fn enrol_device_key(&mut self, who: PersonId) -> (core_secret::KeyHandle, core_secret::PublicKey) {
+            let k = self.ks.generate();
+            let pk = self.ks.public(&k).unwrap();
+            let possession = self
+                .ks
+                .sign(
+                    &k,
+                    core_people::acts::PURPOSE_KEY_POSSESSION,
+                    &core_people::acts::possession_message(
+                        Some(self.vault),
+                        who,
+                        pk,
+                        core_people::acts::KeyClass::Device,
+                    ),
+                )
+                .unwrap();
+            let enrol = core_people::acts::KeyEnrolment {
+                person: who,
+                key: pk,
+                class: core_people::acts::KeyClass::Device,
+                possession: Some(possession),
+            };
+            let act = self.next(
+                &self.owner_a_key.clone(),
+                core_people::acts::KIND_KEY_ENROLLED,
+                postcard::to_allocvec(&enrol).unwrap(),
+            );
+            assert_eq!(self.take(&act), core_gate_read::fold::FoldOutcome::Counted);
+            (k, pk)
+        }
+
+        fn make_second_owner(
+            &mut self,
+            who: PersonId,
+        ) -> (core_secret::KeyHandle, core_secret::PublicKey, GrantId) {
+            let (first_k, _) = self.admit_with_key(who);
+            let owner_give = Give {
+                holder: Holder::person(who),
+                role: Some(core_decls::grant::roles::OWNER),
+                powers: BTreeSet::new(),
+                reach: Reach::Vault,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            };
+            let give_act = self.next(
+                &self.owner_a_key.clone(),
+                act_kinds::GIVE,
+                core_grant::fold::payload(&owner_give),
+            );
+            assert_eq!(self.take(&give_act), core_gate_read::fold::FoldOutcome::Counted);
+            let owner_grant = GrantId::of(&[&give_act.id().0.to_stored()]);
+
+            let root = self.ks.generate();
+            let root_pub = self.ks.public(&root).unwrap();
+            let kit = self.ks.generate();
+            let kit_pub = self.ks.public(&kit).unwrap();
+            let possession = self
+                .ks
+                .sign(
+                    &root,
+                    core_people::acts::PURPOSE_KEY_POSSESSION,
+                    &core_people::acts::possession_message(
+                        Some(self.vault),
+                        who,
+                        root_pub,
+                        core_people::acts::KeyClass::RecoveryRoot,
+                    ),
+                )
+                .unwrap();
+            let rset = core_people::acts::RecoveryRootSet {
+                person: who,
+                root: root_pub,
+                possession: Some(possession),
+                anchor: kit_pub,
+            };
+            let rset_act = self.next(
+                &first_k,
+                core_people::acts::KIND_RECOVERY_ROOT_SET,
+                postcard::to_allocvec(&rset).unwrap(),
+            );
+            assert_eq!(self.take(&rset_act), core_gate_read::fold::FoldOutcome::Counted);
+
+            let owner_k = self.ks.generate();
+            let owner_pub = self.ks.public(&owner_k).unwrap();
+            let k_pos = self
+                .ks
+                .sign(
+                    &owner_k,
+                    core_people::acts::PURPOSE_KEY_POSSESSION,
+                    &core_people::acts::possession_message(
+                        Some(self.vault),
+                        who,
+                        owner_pub,
+                        core_people::acts::KeyClass::Device,
+                    ),
+                )
+                .unwrap();
+            let enrol = core_people::acts::KeyEnrolment {
+                person: who,
+                key: owner_pub,
+                class: core_people::acts::KeyClass::Device,
+                possession: Some(k_pos),
+            };
+            self.at += 1;
+            let n = self.seq.entry(root_pub).or_insert(0);
+            *n += 1;
+            let mut parents = core_vault::log::heads(&self.store.snapshot());
+            parents.sort();
+            let mut body = core_vault::ActBody {
+                vault: Some(self.vault),
+                kind: core_people::acts::KIND_KEY_ENROLLED,
+                payload: postcard::to_allocvec(&enrol).unwrap(),
+                signer: root_pub,
+                seq: *n,
+                parents,
+                at: Moment(self.at),
+                actor: None,
+            };
+            let second = self
+                .ks
+                .sign(
+                    &kit,
+                    core_people::acts::PURPOSE_KIT_SECOND,
+                    &core_people::acts::kit_message(&body, &body.payload),
+                )
+                .unwrap();
+            core_people::acts::kit_add_second(&mut body, &second);
+            let kit_act = core_vault::SignedAct::sign(body, &self.ks, &root).unwrap();
+            assert_eq!(self.take(&kit_act), core_gate_read::fold::FoldOutcome::Counted);
+            assert!(
+                self.folded
+                    .people
+                    .key_record(&owner_pub)
+                    .is_some_and(|r| r.owner_grade)
+            );
+            (owner_k, owner_pub, owner_grant)
+        }
+
+        fn preflight_setting_set(
+            &self,
+            actor: PersonId,
+            signer_pub: core_secret::PublicKey,
+            key: Name,
+            value: Value,
+        ) -> Result<CoreAnswer, Refusal> {
+            let v = crate::core_body::part_a::setting::verbs()
+                .into_iter()
+                .find(|v| v.decl.name == crate::core_body::part_a::setting::SET)
+                .unwrap();
+            let snapshot = self.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snapshot, row);
+            let facts = CoreFacts {
+                folded: &self.folded,
+                tables: &self.tables,
+                machine: id("copy"),
+                copy: core_rows::replica::CopyState {
+                    storage: id("copy"),
+                    joined: true,
+                },
+                times: core_gate_read::types::Times {
+                    recording: Moment(self.at),
+                    authority: Moment(self.at),
+                },
+                signer: Some(signer_pub),
+                large_bytes_of: &|_| Vec::new(),
+                called_by: None,
+                parent_fields: &[],
+                children_in_vault: &|_, _| Vec::new(),
+                live_held_of: &live_held_of,
+                grant_basis: core_decls::grant::GrantBasis::None,
+                heard_rows: None,
+            };
+            let mut settings = BTreeMap::new();
+            settings.insert(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table());
+            let cx = ActContext {
+                actor: Holder::person(actor),
+                for_whom: Holder::person(actor),
+                place: place(),
+                settings,
+                at: Moment(self.at),
+                act: id("setting-preflight"),
+                scope: core_rows::scope::ScopeValue::nothing(actor.into(), Moment(self.at)),
+            };
+            let arg = core_decls::setting::SlotValue {
+                key,
+                place: core_setting::SettingPlace::Vault,
+                value,
+            };
+            let input = core_pack_api::ActInput {
+                place: (v.decl.place == core_pack_api::PlaceFrom::Input).then_some(cx.place),
+                args: postcard::to_allocvec(&arg).unwrap(),
+                ..core_pack_api::ActInput::default()
+            }
+            .encode();
+            (v.run)(&cx, &snapshot, &input, &facts)
+        }
+    }
+
+    #[test]
+    fn p08_owner_basis_limit_blocks_owner_take_back_role_change_and_risky_setting() {
+        use core_decls::grant::keys::*;
+        use core_decls::grant::roles;
+        use core_gate_read::fold::FoldOutcome;
+        use core_grant::access::fallback_value;
+        use core_grant::act_power::{RolePowerChange, act_power_name};
+        use core_grant::{Fallback, Limit, LimitKind};
+        use core_setting::{SettingActPayload, SettingPlace, SlotId, SlotWrite};
+        use core_vault::log;
+
+        let setup = || {
+            let mut rv = RootedVault::new();
+            let owner_b = person("owner-b");
+            let (kb, kb_pub, owner_b_grant) = rv.make_second_owner(owner_b);
+            let carol = person("carol");
+            let _ = rv.admit_with_key(carol);
+            // Owner B gives Carol a Grant (so Owner B is its giver).
+            let cg = Give::new(
+                Holder::person(carol),
+                None,
+                [powers::READ].into(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            );
+            let cg_act = rv.next(&kb, act_kinds::GIVE, core_grant::fold::payload(&cg));
+            assert_eq!(rv.take(&cg_act), FoldOutcome::Counted);
+            let carol_grant = GrantId::of(&[&cg_act.id().0.to_stored()]);
+
+            // Owner A grants an existing role power on MEMBER so we can test both member:true and member:false.
+            let p_existing = act_power_name("machine.set_name").unwrap();
+            let p_new = act_power_name("machine.set_residence").unwrap();
+            let rpc_seed =
+                RolePowerChange::give(roles::MEMBER, p_existing.clone(), Reach::Vault, vec![])
+                    .unwrap();
+            let seed_act = rv.next(
+                &rv.owner_a_key.clone(),
+                act_kinds::ROLE_POWER_CHANGE,
+                core_grant::fold::payload(&rpc_seed),
+            );
+            assert_eq!(rv.take(&seed_act), FoldOutcome::Counted);
+
+            // Owner A places an Owner-basis Deny Limit on Owner B.
+            let limit_set = ChangeSet {
+                authored_under: Some(rv.owner_a_grant),
+                change_set_id: id("owner-b-limit"),
+                change: Change::Block(Limit {
+                    subject: Holder::person(owner_b),
+                    reach: Reach::Vault,
+                    kind: LimitKind::Deny,
+                    expires: None,
+                }),
+            };
+            let limit_act = rv.next(
+                &rv.owner_a_key.clone(),
+                limit_set.kind(),
+                core_grant::fold::payload(&limit_set),
+            );
+            assert_eq!(rv.take(&limit_act), FoldOutcome::Counted);
+            let limit_id = limit_act.id().0;
+            (rv, owner_b, kb, kb_pub, owner_b_grant, carol_grant, p_existing, p_new, limit_id)
+        };
+
+        let (mut rv, owner_b, kb, kb_pub, owner_b_grant, carol_grant, p_existing, p_new, limit_id) =
+            setup();
+
+        // 1. Owner B remains counted in `owners()` / `is_owner` while unavailable, preserving last-Owner protection.
+        assert!(core_grant::is_owner(owner_b, &rv.folded.grant, &rv.folded.people));
+        let all_owners = core_grant::owners(&rv.folded.grant, &rv.folded.people);
+        assert!(all_owners.contains(&rv.owner_a) && all_owners.contains(&owner_b));
+        assert_eq!(
+            core_grant::judge::available_owners(&rv.folded.grant, &rv.folded.people, Moment(rv.at)),
+            vec![rv.owner_a]
+        );
+        // Owner A cannot take back Owner A's own Grant without lockout review while Owner B is suppressed.
+        let last_tb = rv.next(
+            &rv.owner_a_key.clone(),
+            act_kinds::TAKE_BACK,
+            core_grant::fold::payload(&TakeBack { grant: rv.owner_a_grant }),
+        );
+        assert_eq!(rv.take(&last_tb), FoldOutcome::Refused);
+        assert_eq!(
+            log::verdict(&rv.store.snapshot(), &last_tb.id()),
+            Some(core_vault::log::Verdict::CountsForNothing(core_grant::words::LAST_OWNER))
+        );
+
+        // 2. Owner B's signed take_back of Owner A's Grant and Carol's Grant are both blocked.
+        let tb_a = rv.next(
+            &kb,
+            act_kinds::TAKE_BACK,
+            core_grant::fold::payload(&TakeBack { grant: rv.owner_a_grant }),
+        );
+        assert_eq!(rv.take(&tb_a), FoldOutcome::Refused);
+        assert_eq!(
+            log::verdict(&rv.store.snapshot(), &tb_a.id()),
+            Some(core_vault::log::Verdict::CountsForNothing(core_grant::words::OWNER_ONLY))
+        );
+        assert_eq!(
+            rv.folded.grant.grant(&rv.owner_a_grant).map(|(_, s)| s),
+            Some(GrantState::Standing)
+        );
+
+        let tb_carol = rv.next(
+            &kb,
+            act_kinds::TAKE_BACK,
+            core_grant::fold::payload(&TakeBack { grant: carol_grant }),
+        );
+        assert_eq!(rv.take(&tb_carol), FoldOutcome::Refused);
+        assert_eq!(
+            log::verdict(&rv.store.snapshot(), &tb_carol.id()),
+            Some(core_vault::log::Verdict::CountsForNothing(
+                core_grant::words::NOT_YOURS_TO_TAKE_BACK
+            ))
+        );
+        assert_eq!(rv.folded.grant.grant(&carol_grant).map(|(_, s)| s), Some(GrantState::Standing));
+
+        // 3. Owner B's role_power_change (member: true and member: false) are both blocked.
+        for rpc in [
+            RolePowerChange::give(roles::MEMBER, p_new.clone(), Reach::Vault, vec![]).unwrap(),
+            RolePowerChange::take(roles::MEMBER, p_existing.clone(), Reach::Vault, vec![]).unwrap(),
+        ] {
+            let act = rv.next(
+                &kb,
+                act_kinds::ROLE_POWER_CHANGE,
+                core_grant::fold::payload(&rpc),
+            );
+            assert_eq!(rv.take(&act), FoldOutcome::Refused);
+            assert_eq!(
+                log::verdict(&rv.store.snapshot(), &act.id()),
+                Some(core_vault::log::Verdict::CountsForNothing(
+                    core_grant::words::GIVER_LACKS_POWER
+                ))
+            );
+        }
+
+        // 4. Owner B's risky Setting edits are blocked in BOTH preflight and fold
+        // (preflight refuses; signed fold demotes risky writes to non-effective Proposals,
+        // leaving values in force unchanged, and refuses mark moves outright).
+        let risky_edits = [
+            (LAST_OWNER_LOCKOUT, Value::Bool(false)),
+            (MAX_HOPS, Value::Int(4)),
+            (CIRCLE_FALLBACK, fallback_value(Fallback::default())),
+        ];
+        for (key, value) in &risky_edits {
+            let before = core_setting::value_in_force(
+                &rv.store.snapshot(),
+                &rv.tables.keys,
+                key,
+                &core_setting::ReadAt::vault(),
+            )
+            .unwrap()
+            .value;
+            assert!(
+                rv.preflight_setting_set(owner_b, kb_pub, key.clone(), value.clone())
+                    .is_err(),
+                "preflight must block limited Owner B on {key}"
+            );
+            let slot = SlotId {
+                key: key.clone(),
+                place: SettingPlace::Vault,
+            };
+            let payload = SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    key.clone(),
+                    SettingPlace::Vault,
+                    value,
+                    rv.folded.setting.heads(&slot),
+                )],
+            };
+            let act = rv.next(&kb, core_setting::ACT_SET, payload.encode());
+            let _ = rv.take(&act);
+            let rev = rv.folded.setting.slot_revision(&slot, &rv.tables.keys).unwrap();
+            assert_eq!(
+                rev.standing,
+                core_decls::setting::SlotStanding::Pending,
+                "fold must demote limited Owner B's risky write on {key} to a Proposal"
+            );
+            assert_eq!(
+                rev.value, None,
+                "limited Owner B's risky write on {key} must not settle a value"
+            );
+            let after = core_setting::value_in_force(
+                &rv.store.snapshot(),
+                &rv.tables.keys,
+                key,
+                &core_setting::ReadAt::vault(),
+            )
+            .unwrap()
+            .value;
+            assert_eq!(after, before, "value in force on {key} must not change");
+        }
+        let mark_move = core_setting::MarkMove {
+            key: MAX_HOPS,
+            to: core_decls::setting::SetBy::Normal,
+        };
+        let mark_act = rv.next(&kb, core_setting::ACT_MOVE_MARK, mark_move.encode());
+        assert_eq!(rv.take(&mark_act), FoldOutcome::Refused);
+
+        // 5. While STILL under the Limit, Owner B's self-renunciation of Owner B's OWN Grant is permitted.
+        {
+            let (mut rv_self, _, kb_self, _, owner_b_grant_self, _, _, _, _) = setup();
+            let self_tb = rv_self.next(
+                &kb_self,
+                act_kinds::TAKE_BACK,
+                core_grant::fold::payload(&TakeBack { grant: owner_b_grant_self }),
+            );
+            assert_eq!(rv_self.take(&self_tb), FoldOutcome::Counted);
+            assert_eq!(
+                rv_self.folded.grant.grant(&owner_b_grant_self).map(|(_, s)| s),
+                Some(GrantState::Ended)
+            );
+            assert_eq!(
+                rv_self.folded.grant.grant(&rv_self.owner_a_grant).map(|(_, s)| s),
+                Some(GrantState::Standing)
+            );
+        }
+
+        // 6. Once Owner A releases the Limit, Owner B's authority is fully restored.
+        let release = ChangeSet {
+            authored_under: Some(rv.owner_a_grant),
+            change_set_id: id("release-owner-b"),
+            change: Change::ReleaseLimit(limit_id),
+        };
+        let rel_act = rv.next(
+            &rv.owner_a_key.clone(),
+            release.kind(),
+            core_grant::fold::payload(&release),
+        );
+        assert_eq!(rv.take(&rel_act), FoldOutcome::Counted);
+
+        let draft = rv
+            .preflight_setting_set(owner_b, kb_pub, MAX_HOPS, Value::Int(4))
+            .expect("preflight succeeds after Limit release");
+        assert_eq!(draft.acts.len(), 1);
+        let set_act = rv.next(&kb, draft.acts[0].kind.clone(), draft.acts[0].payload.clone());
+        assert_eq!(rv.take(&set_act), FoldOutcome::Counted);
+        assert_eq!(
+            core_setting::value_in_force(
+                &rv.store.snapshot(),
+                &rv.tables.keys,
+                &MAX_HOPS,
+                &core_setting::ReadAt::vault(),
+            )
+            .unwrap()
+            .value,
+            Value::Int(4)
+        );
+
+        let rpc_give =
+            RolePowerChange::give(roles::MEMBER, p_new, Reach::Vault, vec![]).unwrap();
+        let rpc_give_act = rv.next(
+            &kb,
+            act_kinds::ROLE_POWER_CHANGE,
+            core_grant::fold::payload(&rpc_give),
+        );
+        assert_eq!(rv.take(&rpc_give_act), FoldOutcome::Counted);
+        let rpc_take =
+            RolePowerChange::take(roles::MEMBER, p_existing, Reach::Vault, vec![]).unwrap();
+        let rpc_take_act = rv.next(
+            &kb,
+            act_kinds::ROLE_POWER_CHANGE,
+            core_grant::fold::payload(&rpc_take),
+        );
+        assert_eq!(rv.take(&rpc_take_act), FoldOutcome::Counted);
+
+        let tb_carol_ok = rv.next(
+            &kb,
+            act_kinds::TAKE_BACK,
+            core_grant::fold::payload(&TakeBack { grant: carol_grant }),
+        );
+        assert_eq!(rv.take(&tb_carol_ok), FoldOutcome::Counted);
+        assert_eq!(rv.folded.grant.grant(&carol_grant).map(|(_, s)| s), Some(GrantState::Ended));
+        let _ = owner_b_grant;
+    }
+
+    #[test]
+    fn p08_give_v2_honors_person_access_expiry_giver_cap_and_concurrent_take_back_verdict() {
+        use core_decls::grant::keys::*;
+        use core_decls::setting::ChangeSigner;
+        use core_gate_read::fold::FoldOutcome;
+        use core_grant::{EndCause, GrantTarget, Regime};
+        use core_setting::SettingPlace;
+        use core_vault::log;
+
+        // Part 1: `grant.give_v2` body applies `grant.person_access_ends_after_ms`,
+        // `grant.delegate_ends_after_ms`, and caps to a non-Owner giver's ending Grant.
+        let mut bed = Bed::with_owner("ann");
+        let mut decl = declaration();
+        decl.keys = core_grant::access::setting_keys();
+        bed.tables = core_pack::put_together(&decl, &[]).unwrap();
+        bed.apply(core_setting::first_commit(&bed.tables.keys));
+        let (ann, bob, cat, dan) = (person("ann"), person("bob"), person("cat"), person("dan"));
+        for p in [bob, cat, dan] {
+            bed.folded.people.admit(p, core_people::PersonKind::Human);
+        }
+        let set_key = |bed: &mut Bed, key: &Name, val: Value| {
+            let batch = core_setting::set_as(
+                &bed.store.snapshot(),
+                &bed.tables.keys,
+                key,
+                SettingPlace::Vault,
+                val,
+                ChangeSigner::Owner,
+                None,
+            )
+            .unwrap();
+            bed.apply(batch);
+        };
+        set_key(&mut bed, &PERSON_ACCESS_ENDS_AFTER_MS, Value::Int(500));
+        set_key(&mut bed, &DELEGATE_ENDS_AFTER_MS, Value::Int(200));
+
+        let root = bed.grant_basis(ann).grant().unwrap();
+        let t_bob = bed.at;
+        let bob_v2 = GiveV2 {
+            target: GrantTarget::Direct(Holder::person(bob)),
+            powers: [powers::GIVE, powers::READ].into(),
+            reach: Reach::Vault,
+            regime: Regime::Independent,
+            authored_under: root,
+            parents: BTreeSet::new(),
+            change_set_id: id("bob-v2"),
+            kind: GrantKind::Ordinary,
+        };
+        let ans = bed.run(&verb("grant.give_v2"), ann, "bob-v2", &bob_v2).unwrap();
+        bed.apply(ans.batch);
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0.into();
+        let bob_grant = bed
+            .folded
+            .grant
+            .standing_of(&Holder::person(bob))
+            .into_iter()
+            .next()
+            .expect("bob grant")
+            .clone();
+        assert_eq!(
+            bob_grant.kind,
+            GrantKind::OrdinaryEnding {
+                end: EndChoice::At(Moment(t_bob + 500))
+            },
+            "Direct GiveV2 must resolve grant.person_access_ends_after_ms"
+        );
+
+        let t_dan = bed.at;
+        let dan_v2 = GiveV2 {
+            target: GrantTarget::Direct(Holder::person(dan)),
+            powers: [powers::READ].into(),
+            reach: Reach::Vault,
+            regime: Regime::Independent,
+            authored_under: root,
+            parents: BTreeSet::new(),
+            change_set_id: id("dan-v2"),
+            kind: GrantKind::DelegateEnding {
+                end: EndChoice::Default,
+            },
+        };
+        let ans_dan = bed.run(&verb("grant.give_v2"), ann, "dan-v2", &dan_v2).unwrap();
+        bed.apply(ans_dan.batch);
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0.into();
+        let dan_grant = bed
+            .folded
+            .grant
+            .standing_of(&Holder::person(dan))
+            .into_iter()
+            .next()
+            .expect("dan grant")
+            .clone();
+        assert_eq!(
+            dan_grant.kind,
+            GrantKind::DelegateEnding {
+                end: EndChoice::At(Moment(t_dan + 200))
+            },
+            "Direct GiveV2 must resolve grant.delegate_ends_after_ms"
+        );
+
+        // Raise vault expiry beyond Bob's own grant end -> Bob's GiveV2 to Cat must be capped at Bob's end.
+        set_key(&mut bed, &PERSON_ACCESS_ENDS_AFTER_MS, Value::Int(2_000));
+        let cat_v2 = GiveV2 {
+            target: GrantTarget::Direct(Holder::person(cat)),
+            powers: [powers::READ].into(),
+            reach: Reach::Vault,
+            regime: Regime::Independent,
+            authored_under: bob_grant.id,
+            parents: BTreeSet::new(),
+            change_set_id: id("cat-v2"),
+            kind: GrantKind::Ordinary,
+        };
+        let ans_cat = bed.run(&verb("grant.give_v2"), bob, "cat-v2", &cat_v2).unwrap();
+        bed.apply(ans_cat.batch);
+        bed.folded.grant = core_grant::rows::part_from_rows(&bed.store.snapshot()).0.into();
+        let cat_grant = bed
+            .folded
+            .grant
+            .standing_of(&Holder::person(cat))
+            .into_iter()
+            .next()
+            .expect("cat grant")
+            .clone();
+        assert_eq!(
+            cat_grant.kind,
+            GrantKind::OrdinaryEnding {
+                end: EndChoice::At(Moment(t_bob + 500))
+            },
+            "non-Owner Direct GiveV2 must be capped to the giver's ending Grant"
+        );
+
+        // Part 2: Rooted fold preserves `give.kind` AND marks a direct `GIVE_V2` reached by a
+        // concurrent take-back as `Verdict::CountsForNothing(core_grant::words::CONCURRENT_TAKE_BACK)`
+        // in both arrival orders.
+        for give_first in [true, false] {
+            let mut rv = RootedVault::new();
+            let bob_p = person("bob-rooted");
+            let cat_p = person("cat-rooted");
+            let (bob_k, _) = rv.admit_with_key(bob_p);
+            let _ = rv.admit_with_key(cat_p);
+
+            let bob_end = Moment(rv.at + 500);
+            let bob_give = GiveV2 {
+                target: GrantTarget::Direct(Holder::person(bob_p)),
+                powers: [powers::GIVE, powers::READ].into(),
+                reach: Reach::Vault,
+                regime: Regime::Independent,
+                authored_under: rv.owner_a_grant,
+                parents: BTreeSet::new(),
+                change_set_id: id("rooted-bob-v2"),
+                kind: GrantKind::OrdinaryEnding {
+                    end: EndChoice::At(bob_end),
+                },
+            };
+            let bob_act = rv.next(
+                &rv.owner_a_key.clone(),
+                act_kinds::GIVE_V2,
+                core_grant::fold::payload(&bob_give),
+            );
+            assert_eq!(rv.take(&bob_act), FoldOutcome::Counted);
+            let bob_gid = GrantId::of(&[&bob_act.id().0.to_stored()]);
+            assert_eq!(
+                rv.folded.grant.grant(&bob_gid).map(|(g, _)| g.kind),
+                Some(GrantKind::OrdinaryEnding {
+                    end: EndChoice::At(bob_end)
+                }),
+                "signed fold must preserve GiveV2.kind"
+            );
+
+            let fork_heads = log::heads(&rv.store.snapshot());
+            let at = rv.at + 10;
+            let cat_give = GiveV2 {
+                target: GrantTarget::Direct(Holder::person(cat_p)),
+                powers: [powers::READ].into(),
+                reach: Reach::Vault,
+                regime: Regime::Independent,
+                authored_under: bob_gid,
+                parents: BTreeSet::new(),
+                change_set_id: id("rooted-cat-v2"),
+                kind: GrantKind::OrdinaryEnding {
+                    end: EndChoice::At(bob_end),
+                },
+            };
+            let gv2_act = rv.sign(
+                &bob_k,
+                act_kinds::GIVE_V2,
+                core_grant::fold::payload(&cat_give),
+                fork_heads.clone(),
+                at,
+            );
+            let tb_act = rv.sign(
+                &rv.owner_a_key.clone(),
+                act_kinds::TAKE_BACK,
+                core_grant::fold::payload(&TakeBack { grant: bob_gid }),
+                fork_heads,
+                at,
+            );
+
+            if give_first {
+                assert_eq!(rv.take(&gv2_act), FoldOutcome::Counted);
+                assert_eq!(rv.take(&tb_act), FoldOutcome::Counted);
+            } else {
+                assert_eq!(rv.take(&tb_act), FoldOutcome::Counted);
+                assert_eq!(rv.take(&gv2_act), FoldOutcome::Refused);
+            }
+
+            assert_eq!(
+                log::verdict(&rv.store.snapshot(), &tb_act.id()),
+                Some(core_vault::log::Verdict::Proved),
+                "give_first={give_first}: take-back must be Proved"
+            );
+            assert_eq!(
+                log::verdict(&rv.store.snapshot(), &gv2_act.id()),
+                Some(core_vault::log::Verdict::CountsForNothing(
+                    core_grant::words::CONCURRENT_TAKE_BACK
+                )),
+                "give_first={give_first}: direct GIVE_V2 reached by concurrent take-back must get CONCURRENT_TAKE_BACK"
+            );
+            let cat_gid = GrantId::of(&[&gv2_act.id().0.to_stored()]);
+            assert_eq!(
+                rv.folded.grant.end_of(&cat_gid).map(|e| e.cause),
+                Some(EndCause::ReachedByEnd),
+                "give_first={give_first}: direct GIVE_V2 grant must record EndCause::ReachedByEnd"
+            );
+            assert!(
+                !core_grant::judge_with(
+                    &Holder::person(cat_p),
+                    &powers::READ,
+                    &Reach::Vault,
+                    &rv.folded.grant,
+                    rv.folded.role_table(),
+                    &rv.folded.people,
+                    &core_scope::ParentChain::default(),
+                    Moment(at + 1),
+                )
+                .is_yes(),
+                "give_first={give_first}: Cat must not hold READ after concurrent take-back"
+            );
+        }
     }
 }
 

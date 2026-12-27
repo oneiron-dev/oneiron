@@ -870,7 +870,8 @@ fn fold_acts(
         // with the word it has when the order meets the end first.
         for (id, judged) in rest.iter_mut() {
             let kind = &act_of(id)?.body.kind;
-            let give = judged.verdict == Verdict::Counted && *kind == grant_kinds::GIVE;
+            let give = judged.verdict == Verdict::Counted
+                && (*kind == grant_kinds::GIVE || *kind == grant_kinds::GIVE_V2);
             // TRIAL[join-grant-of-give]: the id of the Grant a give makes is Grant's rule (the fingerprint of the act's id); until Grant names it (`grant_of_give(&ActId) -> GrantId`) it is written out here.
             if give
                 && f.grant
@@ -1215,6 +1216,15 @@ pub(super) fn owner_at(f: &Folded, act: &SignedAct, person: PersonId) -> bool {
             .any(|g| {
                 core_grant::judge::is_owner_grant(g) && core_grant::stands_for(&f.grant, &g.id, &at)
             })
+        && !core_grant::judge::suppressed_at(
+            &f.grant,
+            Holder::person(person),
+            &act.body.kind,
+            &Reach::Vault,
+            &ParentChain::default(),
+            act.body.at,
+            Some(&at),
+        )
 }
 
 /// Card T24: the signer acts AS AN OWNER for this act: People's one answer proves the person at
@@ -1970,8 +1980,24 @@ fn setting_grant_live(
 ) -> bool {
     let holder = Holder::person(person);
     let at = act_at(f, id, act);
-    let covers = |reach: &Reach| {
+    let covers = |reach: &Reach, key: Option<&Name>| {
         let chain = project_chain_at(view, f, Some(*reach));
+        if key
+            .and_then(core_grant::judge::setting_key_power)
+            .is_some_and(|power| {
+                core_grant::judge::suppressed_at(
+                    &f.grant,
+                    holder,
+                    &power,
+                    reach,
+                    &chain,
+                    act.body.at,
+                    Some(&at),
+                )
+            })
+        {
+            return false;
+        }
         let verdict = core_grant::judge_act(
             &holder,
             &core_setting::ACT_SET,
@@ -1993,11 +2019,14 @@ fn setting_grant_live(
         && let Some(p) = payload
         && !p.writes.is_empty()
     {
-        p.writes
-            .iter()
-            .all(|write| covers(&setting_write_reach(f, cx, ancestors, write, circle_area)))
+        p.writes.iter().all(|write| {
+            covers(
+                &setting_write_reach(f, cx, ancestors, write, circle_area),
+                Some(&write.key),
+            )
+        })
     } else {
-        covers(&Reach::Vault)
+        covers(&Reach::Vault, None)
     }
 }
 
@@ -2085,7 +2114,8 @@ fn fold_setting(
             "a write names as seen an act it was not written after",
         ));
     }
-    let (decider, holder, signer_is_owner) = if let Some(p) = signer_proves(f, act) {
+    let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
+    let (decider, holder, mut signer_is_owner) = if let Some(p) = signer_proves(f, act) {
         (
             Some(Actor::Person(p.person.0)),
             Some(Holder::person(p.person)),
@@ -2104,6 +2134,57 @@ fn fold_setting(
     } else {
         (None, None, false)
     };
+    let circle_area = if [core_setting::ACT_SET, core_setting::ACT_BATCH].contains(&act.body.kind)
+        && let Some(payload) = &payload
+        && payload
+            .writes
+            .iter()
+            .any(|w| matches!(w.place, core_setting::SettingPlace::Circle(_)))
+    {
+        use crate::judge::setting_proposal::{check_circle, setting_context};
+        let area = SettingActPayload::signed_area(&act.body.payload)?;
+        let actor = match &decider {
+            Some(Actor::Person(person)) => Some(*person),
+            _ => None,
+        };
+        let context = setting_context(f, area, actor).among(&ancestors);
+        for write in &payload.writes {
+            if matches!(write.place, core_setting::SettingPlace::Circle(_)) {
+                check_circle(&context, &cx.tables.keys, &write.key, &write.place)?;
+            }
+        }
+        Some(area)
+    } else {
+        None
+    };
+    if signer_is_owner && let (Some(holder), Some(p)) = (holder, &payload) {
+        let at = act_at(f, id, act);
+        if p.writes.iter().any(|w| {
+            let reach = setting_write_reach(f, cx, &ancestors, w, circle_area);
+            let chain = project_chain_at(view, f, Some(reach));
+            core_grant::judge::suppressed_at(
+                &f.grant,
+                holder,
+                &core_setting::ACT_SET,
+                &reach,
+                &chain,
+                act.body.at,
+                Some(&at),
+            ) || core_grant::judge::setting_key_power(&w.key).is_some_and(|power| {
+                core_grant::judge::suppressed_at(
+                    &f.grant,
+                    holder,
+                    &power,
+                    &reach,
+                    &chain,
+                    act.body.at,
+                    Some(&at),
+                )
+            })
+        }) {
+            signer_is_owner = false;
+        }
+    }
     // The Grants of an Owner's the signer held at the act's parents that name a key the act writes: Grant's judgement of
     // the key's name as the power, as the act knew the Grants, and the Grant it stands on is an Owner's give whose own
     // powers name the key (the same reading as the body's, `core_body/setting.rs`).
@@ -2156,30 +2237,6 @@ fn fold_setting(
             }
         }
     }
-    let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
-    let circle_area = if [core_setting::ACT_SET, core_setting::ACT_BATCH].contains(&act.body.kind)
-        && let Some(payload) = &payload
-        && payload
-            .writes
-            .iter()
-            .any(|w| matches!(w.place, core_setting::SettingPlace::Circle(_)))
-    {
-        use crate::judge::setting_proposal::{check_circle, setting_context};
-        let area = SettingActPayload::signed_area(&act.body.payload)?;
-        let actor = match &decider {
-            Some(Actor::Person(person)) => Some(*person),
-            _ => None,
-        };
-        let context = setting_context(f, area, actor).among(&ancestors);
-        for write in &payload.writes {
-            if matches!(write.place, core_setting::SettingPlace::Circle(_)) {
-                check_circle(&context, &cx.tables.keys, &write.key, &write.place)?;
-            }
-        }
-        Some(area)
-    } else {
-        None
-    };
     // For a normal key the act counts by these proofs: the power is live for an Owner, for a signer whose non-proposal
     // standing Grant for `setting.set` at the act's parents covers the required reach of every write in the act
     // (a normal key at `SettingPlace::Project(project)` is judged at that project's reach; every other place and every
@@ -7160,6 +7217,7 @@ mod tests {
             authored_under: root,
             parents: [add].into(),
             change_set_id: id("expansion"),
+            kind: core_grant::GrantKind::Ordinary,
         };
         let act =
             a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE_V2, bytes(&expand));

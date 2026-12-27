@@ -47,6 +47,7 @@ fn clause(env: &mut Env, by: &str, basis: GrantId, circle: &str, power: Name) ->
         },
         parents: BTreeSet::new(),
         change_set_id: tid(circle),
+        kind: GrantKind::Ordinary,
     };
     env.sign(by, act_kinds::GIVE_V2, payload(&grant), 10)
 }
@@ -130,6 +131,7 @@ fn p08_concurrent_add_expansion_permutations_converge_without_silent_widening() 
         authored_under: basis,
         parents: [edit.id().0].into(),
         change_set_id: tid("direct"),
+        kind: GrantKind::Ordinary,
     };
     let give = e.sign("ada", act_kinds::GIVE_V2, payload(&direct), 11);
     e.fold(&give).unwrap();
@@ -300,6 +302,525 @@ fn p08_overlapping_rooms_via_bindings_kept_exception_sponsor_loss_fallback_none_
         )
         .unwrap()
         .is_none()
+    );
+}
+
+#[test]
+fn p08_retroactive_circle_restriction_does_not_suppress_departed_members() {
+    let mut e = Env::new(&["ada", "ben", "cal", "dee"], &[]);
+    let (ben, cal, dee) = (e.holder("ben"), e.holder("cal"), e.holder("dee"));
+    let ada_root = root(&e);
+    let submit_at = |e: &mut Env, by: &str, action: Change, at: u64| -> Id {
+        let set = ChangeSet {
+            authored_under: (by == "ada").then_some(ada_root),
+            change_set_id: Id::of(P, &[&e.seq.to_le_bytes(), &at.to_le_bytes()]),
+            change: action,
+        };
+        let signed = e.sign(by, set.kind(), payload(&set), at);
+        e.fold(&signed).unwrap();
+        signed.id().0
+    };
+    let can_read = |e: &Env, who: Holder, at: u64| {
+        judge(
+            &who,
+            &powers::READ,
+            &Reach::Vault,
+            &e.part,
+            &e.table,
+            &e.people,
+            &ParentChain::default(),
+            Moment(at),
+        )
+        .is_yes()
+    };
+
+    // Give Ben and Carol independent direct READ grants outside any circle.
+    for who in [ben, cal] {
+        let g = Give::new(
+            who,
+            None,
+            [powers::READ].into(),
+            Reach::Vault,
+            GrantKind::Ordinary,
+        );
+        let act = e.sign("ada", act_kinds::GIVE, payload(&g), 5);
+        e.fold(&act).unwrap();
+    }
+    assert!(can_read(&e, ben, 10));
+    assert!(can_read(&e, cal, 10));
+
+    // Ben joins non-restrictive `guests` and leaves cleanly at t=15.
+    let b_leave =
+        BindingId::of(&[
+            &submit_at(&mut e, "ada", Change::Bind(membership(ben, "guests")), 10).to_stored(),
+        ]);
+    submit_at(
+        &mut e,
+        "ben",
+        Change::Leave(EndMembership {
+            binding: b_leave,
+            keep: BTreeSet::new(),
+        }),
+        15,
+    );
+    assert_eq!(
+        e.part.binding_state(b_leave, Moment(16)),
+        Some(BindingState::Ended)
+    );
+
+    // Ben also has a timed binding that expires cleanly at t=25 (before restriction at t=30).
+    let mut expiring = membership(ben, "guests");
+    expiring.expires = Some(Moment(25));
+    expiring.timed_release = false;
+    let b_expire =
+        BindingId::of(&[&submit_at(&mut e, "ada", Change::Bind(expiring), 16).to_stored()]);
+    assert_eq!(
+        e.part.binding_state(b_expire, Moment(24)),
+        Some(BindingState::Active)
+    );
+    assert_eq!(
+        e.part.binding_state(b_expire, Moment(25)),
+        Some(BindingState::Ended)
+    );
+
+    // Dee joins non-restrictive `guests` and is put out before the restriction.
+    let b_dee =
+        BindingId::of(&[
+            &submit_at(&mut e, "ada", Change::Bind(membership(dee, "guests")), 16).to_stored(),
+        ]);
+    let out_act = ActId(tid("dee put out"));
+    let dee_id = e.person("dee");
+    holder_went_out(&mut e.part, dee_id, Some(out_act));
+    assert_eq!(
+        e.part.binding_state(b_dee, Moment(20)),
+        Some(BindingState::Ended)
+    );
+
+    // Carol is still an active member of `guests` when the restriction is added at t=30.
+    let b_cal =
+        BindingId::of(&[
+            &submit_at(&mut e, "ada", Change::Bind(membership(cal, "guests")), 16).to_stored(),
+        ]);
+    assert_eq!(
+        e.part.binding_state(b_cal, Moment(25)),
+        Some(BindingState::Active)
+    );
+
+    // At t=30, Owner adds READ restriction to `guests`.
+    let mut guests = e
+        .part
+        .circles()
+        .find(|c| c.id == starter("guests"))
+        .unwrap()
+        .clone();
+    guests.restrictions.insert(powers::READ);
+    submit_at(&mut e, "ada", Change::Circle(guests), 30);
+
+    // Ben's departed/expired bindings and Dee's put-out binding remain Ended; Ben's direct READ still works.
+    assert_eq!(
+        e.part.binding_state(b_leave, Moment(35)),
+        Some(BindingState::Ended)
+    );
+    assert_eq!(
+        e.part.binding_state(b_expire, Moment(35)),
+        Some(BindingState::Ended)
+    );
+    assert_eq!(
+        e.part.binding_state(b_dee, Moment(35)),
+        Some(BindingState::Ended)
+    );
+    assert!(
+        can_read(&e, ben, 35),
+        "departed member must keep independent direct READ"
+    );
+
+    // Carol was active when the restriction arrived; leaving afterward without Owner release retains restrictions.
+    assert!(!can_read(&e, cal, 35));
+    submit_at(
+        &mut e,
+        "cal",
+        Change::Leave(EndMembership {
+            binding: b_cal,
+            keep: BTreeSet::new(),
+        }),
+        36,
+    );
+    assert_eq!(
+        e.part.binding_state(b_cal, Moment(37)),
+        Some(BindingState::RestrictionsOnly)
+    );
+    assert!(
+        !can_read(&e, cal, 37),
+        "Carol's READ stays suppressed until Owner release"
+    );
+
+    // Owner releases Carol's restrictions -> Ended and direct READ restored.
+    submit_at(&mut e, "ada", Change::ReleaseRestrictions(b_cal), 40);
+    assert_eq!(
+        e.part.binding_state(b_cal, Moment(41)),
+        Some(BindingState::Ended)
+    );
+    assert!(can_read(&e, cal, 41));
+}
+
+#[test]
+fn p08_late_bind_unseen_put_out_ends_only_itself_not_other_valid_bindings() {
+    use core_people::acts::{
+        KIND_PERSON_LET_BACK_IN, KIND_PERSON_PUT_OUT, LetBackIn, PutOut, PutOutHow,
+    };
+    use core_people::{Handed, Power, Rooting};
+
+    let mut e = Env::new(&["ada", "ben"], &[]);
+    let ben_id = e.person("ben");
+    let ben = e.holder("ben");
+    let ada_root = root(&e);
+    let ada_pub = e.ks.public(&e.keys["ada"].1).unwrap();
+    let initial_part = e.part.clone();
+    let people_before_out = e.people.clone();
+    let history_before_out = e.history.clone();
+
+    // B1: signed BEFORE Ben is put out (does not know the put-out act).
+    let b1_set = ChangeSet {
+        authored_under: Some(ada_root),
+        change_set_id: tid("b1"),
+        change: Change::Bind(membership(ben, "guests")),
+    };
+    let b1_act = e.sign("ada", b1_set.kind(), payload(&b1_set), 10);
+    let b1 = BindingId::of(&[&b1_act.id().0.to_stored()]);
+
+    // Put Ben out, then let Ben back in via People's fold so `erased_by(&ben_id)` records `out_act`.
+    let out_act = e.sign(
+        "ada",
+        KIND_PERSON_PUT_OUT,
+        payload(&PutOut {
+            person: ben_id,
+            how: PutOutHow::Remove,
+        }),
+        15,
+    );
+    let handed_out = Handed {
+        power: Power::Holds,
+        signer_is_owner: Some(true),
+        ..Handed::new(Rooting::SelfHosted { root: ada_pub }, Moment(15))
+    };
+    core_people::fold_act(&mut e.people, &out_act, &handed_out).unwrap();
+    assert!(!e.people.is_in(&ben_id));
+    assert!(e.people.erased_by(&ben_id).contains(&out_act.id()));
+
+    let in_act = e.sign(
+        "ada",
+        KIND_PERSON_LET_BACK_IN,
+        payload(&LetBackIn { person: ben_id }),
+        20,
+    );
+    let handed_in = Handed {
+        power: Power::Holds,
+        signer_is_owner: Some(true),
+        let_back_in_opened: true,
+        ..Handed::new(Rooting::SelfHosted { root: ada_pub }, Moment(20))
+    };
+    core_people::fold_act(&mut e.people, &in_act, &handed_in).unwrap();
+    assert!(e.people.is_in(&ben_id));
+    assert!(e.people.erased_by(&ben_id).contains(&out_act.id()));
+
+    // B2: signed AFTER Ben was put out and re-admitted (knows `out_act`).
+    let mut history_after_out = history_before_out.clone();
+    history_after_out.insert(out_act.id());
+    history_after_out.insert(in_act.id());
+    let b2_set = ChangeSet {
+        authored_under: Some(ada_root),
+        change_set_id: tid("b2"),
+        change: Change::Bind(membership(ben, "collaborators")),
+    };
+    let b2_act = e.sign("ada", b2_set.kind(), payload(&b2_set), 25);
+    let b2 = BindingId::of(&[&b2_act.id().0.to_stored()]);
+
+    // Order 1 (normal): B1 -> put-out -> B2
+    let mut p1 = initial_part.clone();
+    fold_act(
+        &mut p1,
+        &b1_act,
+        &people_before_out,
+        &e.table,
+        &ParentChain::default(),
+        &history_before_out,
+    )
+    .unwrap();
+    holder_went_out(&mut p1, ben_id, Some(out_act.id()));
+    fold_act(
+        &mut p1,
+        &b2_act,
+        &e.people,
+        &e.table,
+        &ParentChain::default(),
+        &history_after_out,
+    )
+    .unwrap();
+
+    // Order 2 (late B1 after B2): put-out -> B2 -> late B1
+    let mut p2 = initial_part.clone();
+    holder_went_out(&mut p2, ben_id, Some(out_act.id()));
+    fold_act(
+        &mut p2,
+        &b2_act,
+        &e.people,
+        &e.table,
+        &ParentChain::default(),
+        &history_after_out,
+    )
+    .unwrap();
+    fold_act(
+        &mut p2,
+        &b1_act,
+        &e.people,
+        &e.table,
+        &ParentChain::default(),
+        &history_before_out,
+    )
+    .unwrap();
+
+    // Order 3 (late B1 after put-out, before B2): put-out -> late B1 -> B2
+    let mut p3 = initial_part.clone();
+    holder_went_out(&mut p3, ben_id, Some(out_act.id()));
+    fold_act(
+        &mut p3,
+        &b1_act,
+        &e.people,
+        &e.table,
+        &ParentChain::default(),
+        &history_before_out,
+    )
+    .unwrap();
+    fold_act(
+        &mut p3,
+        &b2_act,
+        &e.people,
+        &e.table,
+        &ParentChain::default(),
+        &history_after_out,
+    )
+    .unwrap();
+
+    for (label, part) in [
+        ("normal", &p1),
+        ("late-b1-after-b2", &p2),
+        ("late-b1-before-b2", &p3),
+    ] {
+        assert_eq!(
+            part.binding_state(b1, Moment(30)),
+            Some(BindingState::Ended),
+            "{label}: B1 must end"
+        );
+        assert_eq!(
+            part.binding_state(b2, Moment(30)),
+            Some(BindingState::Active),
+            "{label}: B2 must remain active"
+        );
+        assert!(
+            judge(
+                &ben,
+                &powers::WORK,
+                &Reach::Vault,
+                part,
+                &e.table,
+                &e.people,
+                &ParentChain::default(),
+                Moment(30),
+            )
+            .is_yes(),
+            "{label}: Ben must still hold collaborators WORK via B2"
+        );
+    }
+    assert_eq!(p1, p2, "late B1 after B2 must converge with normal order");
+    assert_eq!(p1, p3, "late B1 before B2 must converge with normal order");
+}
+
+#[test]
+fn p08_remote_visitor_conditional_clause_passes_judge_under() {
+    let mut e = Env::new(&["ada", "ben"], &[]);
+    let ada_root = root(&e);
+    let ben = e.holder("ben");
+    let visitor = Holder::person(tid("remote visitor"));
+    assert!(!e.people.is_in(&PersonId(visitor.id)));
+
+    // Grant READ to the `stranger` circle via a conditional clause.
+    let c_act = clause(&mut e, "ada", ada_root, "stranger", powers::READ);
+    e.fold(&c_act).unwrap();
+    let clause_id = GrantId::of(&[&c_act.id().0.to_stored()]);
+
+    // Also create a direct non-clause Grant (to Ben) to test non-clause refusal.
+    let direct_act = e.sign(
+        "ada",
+        act_kinds::GIVE,
+        payload(&Give::new(
+            ben,
+            None,
+            [powers::READ].into(),
+            Reach::Vault,
+            GrantKind::Ordinary,
+        )),
+        10,
+    );
+    e.fold(&direct_act).unwrap();
+    let direct_id = GrantId::of(&[&direct_act.id().0.to_stored()]);
+
+    let stranger = Some(starter("stranger"));
+    let table = RoleTable::read(&e.table);
+    let now = Moment(20);
+
+    // Fallback admits both unverified and unclassified remote visitors via `stranger`.
+    e.part.policy.fallback = Fallback {
+        unverified: stranger,
+        unclassified: stranger,
+    };
+    let live = judge(
+        &visitor,
+        &powers::READ,
+        &Reach::Vault,
+        &e.part,
+        &e.table,
+        &e.people,
+        &ParentChain::default(),
+        now,
+    );
+    assert!(
+        live.is_yes(),
+        "live judge must admit remote visitor via fallback"
+    );
+    assert_eq!(
+        live.into_result().unwrap().under[0].basis,
+        crate::judge::Basis::Grant(clause_id)
+    );
+    let under = crate::judge_under(
+        clause_id,
+        &visitor,
+        &powers::READ,
+        &Reach::Vault,
+        &e.part,
+        table.as_ref(),
+        &e.people,
+        &ParentChain::default(),
+        now,
+    );
+    assert!(
+        under.is_yes(),
+        "judge_under must pass for admitted conditional clause"
+    );
+    assert_eq!(
+        under.into_result().unwrap().under[0].basis,
+        crate::judge::Basis::Grant(clause_id)
+    );
+
+    // Even when only `unverified` is set (and `unclassified` is None), unverified visitor passes `judge_under`.
+    e.part.policy.fallback = Fallback {
+        unverified: stranger,
+        unclassified: None,
+    };
+    assert!(
+        crate::judge_unverified(
+            visitor,
+            &powers::READ,
+            &Reach::Vault,
+            &e.part,
+            table.as_ref(),
+            &e.people,
+            &ParentChain::default(),
+            now,
+        )
+        .is_yes()
+    );
+    assert!(
+        crate::judge_under(
+            clause_id,
+            &visitor,
+            &powers::READ,
+            &Reach::Vault,
+            &e.part,
+            table.as_ref(),
+            &e.people,
+            &ParentChain::default(),
+            now,
+        )
+        .is_yes(),
+        "judge_under must consult unverified fallback when !people.is_in"
+    );
+
+    // Non-clause direct Grant must still fail `judge_under` with NOT_STANDING.
+    let err = crate::judge_under(
+        direct_id,
+        &visitor,
+        &powers::READ,
+        &Reach::Vault,
+        &e.part,
+        table.as_ref(),
+        &e.people,
+        &ParentChain::default(),
+        now,
+    )
+    .into_result()
+    .unwrap_err();
+    assert_eq!(err.word, words::NOT_STANDING);
+
+    // A put-out former vault member must also fail `judge_under` with NOT_STANDING (not fallback).
+    let ben_id = e.person("ben");
+    e.people.put_out(&ben_id);
+    let err_out = crate::judge_under(
+        clause_id,
+        &ben,
+        &powers::READ,
+        &Reach::Vault,
+        &e.part,
+        table.as_ref(),
+        &e.people,
+        &ParentChain::default(),
+        now,
+    )
+    .into_result()
+    .unwrap_err();
+    assert_eq!(err_out.word, words::NOT_STANDING);
+
+    // Suppression blocks both live judge and judge_under for the remote visitor.
+    e.part.policy.fallback = Fallback {
+        unverified: stranger,
+        unclassified: stranger,
+    };
+    commit(
+        &mut e,
+        "ada",
+        Change::Block(Limit {
+            subject: visitor,
+            reach: Reach::Vault,
+            kind: LimitKind::Deny,
+            expires: None,
+        }),
+    );
+    assert!(
+        !judge(
+            &visitor,
+            &powers::READ,
+            &Reach::Vault,
+            &e.part,
+            &e.table,
+            &e.people,
+            &ParentChain::default(),
+            now,
+        )
+        .is_yes()
+    );
+    assert!(
+        !crate::judge_under(
+            clause_id,
+            &visitor,
+            &powers::READ,
+            &Reach::Vault,
+            &e.part,
+            table.as_ref(),
+            &e.people,
+            &ParentChain::default(),
+            now,
+        )
+        .is_yes(),
+        "suppressed remote visitor must be blocked in judge_under"
     );
 }
 

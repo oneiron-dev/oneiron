@@ -26,6 +26,8 @@ pub fn starter(slot: &str) -> CircleRef {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct CircleBook {
     pub definitions: BTreeMap<CircleRef, Circle>,
+    #[serde(default)]
+    pub restrictive_since: BTreeMap<CircleRef, Moment>,
     pub clauses: BTreeMap<GrantId, Clause>,
     pub direct: BTreeMap<GrantId, GiveV2>,
     pub bindings: BTreeMap<BindingId, Binding>,
@@ -76,6 +78,7 @@ impl CircleBook {
                         authored_under: root,
                         parents: BTreeSet::new(),
                         change_set_id: root.0,
+                        kind: GrantKind::Ordinary,
                     },
                     giver: Giver::Root,
                     start: None,
@@ -97,7 +100,7 @@ impl CircleBook {
             for acks in b.confirmations.values_mut() {
                 acks.retain(saw);
             }
-            b.state = b.state_at(&self.definitions, Moment(0), None);
+            b.state = b.state_at(&self.definitions, &self.restrictive_since, Moment(0), None);
             saw(&b.add)
         });
         self.limits.retain(|id, l| {
@@ -114,7 +117,14 @@ impl CircleBook {
         {
             let end = by.map_or(b.add, |a| a.0);
             b.ends.insert(end);
-            b.state = b.state_at(&self.definitions, Moment(0), None);
+            if !self
+                .definitions
+                .get(&b.member.circle)
+                .is_some_and(Circle::restrictive)
+            {
+                b.releases.insert(end);
+            }
+            b.state = b.state_at(&self.definitions, &self.restrictive_since, Moment(0), None);
             for delta in self.deltas.values_mut() {
                 delta.via.remove(&b.id);
             }
@@ -159,6 +169,7 @@ impl Binding {
     fn state_at(
         &self,
         circles: &BTreeMap<CircleRef, Circle>,
+        restrictive_since: &BTreeMap<CircleRef, Moment>,
         now: Moment,
         at: Option<AtParents<'_>>,
     ) -> BindingState {
@@ -172,10 +183,17 @@ impl Binding {
         if !expired && !proved && !self.ends.iter().any(|end| reaches(at, end)) {
             return BindingState::Active;
         }
+        let expired_before_restriction = expired
+            && self.member.expires.is_some_and(|exp| {
+                restrictive_since
+                    .get(&self.member.circle)
+                    .is_some_and(|since| exp <= *since)
+            });
         if circles
             .get(&self.member.circle)
             .is_some_and(Circle::restrictive)
             && !(expired && self.member.timed_release)
+            && !expired_before_restriction
             && !self.releases.iter().any(|end| seen(at, end))
         {
             BindingState::RestrictionsOnly
@@ -228,10 +246,12 @@ impl GrantPart {
     }
 
     pub fn binding_state(&self, id: BindingId, now: Moment) -> Option<BindingState> {
-        Some(
-            self.binding(id)?
-                .state_at(&self.circles.definitions, now, None),
-        )
+        Some(self.binding(id)?.state_at(
+            &self.circles.definitions,
+            &self.circles.restrictive_since,
+            now,
+            None,
+        ))
     }
 
     pub fn limits(&self, subject: Holder) -> impl Iterator<Item = &IssuedLimit> {
@@ -331,7 +351,12 @@ impl GrantPart {
                     .is_some_and(|c| {
                         c.restrictions.contains(power)
                             && c.reach.reaches(reach, chain)
-                            && b.state_at(&self.circles.definitions, now, at) != BindingState::Ended
+                            && b.state_at(
+                                &self.circles.definitions,
+                                &self.circles.restrictive_since,
+                                now,
+                                at,
+                            ) != BindingState::Ended
                     })
         })
     }
@@ -347,7 +372,12 @@ impl GrantPart {
         let bindings = self.circles.bindings.values().filter(move |b| {
             b.member.subject == subject
                 && seen(at, &b.add)
-                && b.state_at(&self.circles.definitions, now, at) == BindingState::Active
+                && b.state_at(
+                    &self.circles.definitions,
+                    &self.circles.restrictive_since,
+                    now,
+                    at,
+                ) == BindingState::Active
         });
         let fallback = if !verified {
             self.policy.fallback.unverified
@@ -561,8 +591,26 @@ impl Proof<'_> {
                 releases: BTreeSet::new(),
             },
         );
-        for out in fold::put_outs_unseen(&subject, self.people, self.d) {
-            book.end_subject(subject, Some(out));
+        let unseen_outs = fold::put_outs_unseen(&subject, self.people, self.d);
+        if !unseen_outs.is_empty() {
+            let restrictive = self
+                .auth
+                .circles
+                .definitions
+                .get(&circle)
+                .is_some_and(Circle::restrictive);
+            if let Some(b) = book.bindings.get_mut(&id) {
+                for out in unseen_outs {
+                    b.ends.insert(out.0);
+                    if !restrictive {
+                        b.releases.insert(out.0);
+                    }
+                }
+                b.state = b.state_at(&book.definitions, &book.restrictive_since, Moment(0), None);
+            }
+            for delta in book.deltas.values_mut() {
+                delta.via.remove(&id);
+            }
         }
         preview.impacts.push(Impact::Positive {
             subject,
@@ -603,10 +651,18 @@ impl Proof<'_> {
             .get_mut(&end.binding)
             .ok_or_else(|| denied("binding needs membership authority here"))?;
         b.ends.insert(self.d.seed);
-        if self.owner() || expired && member.timed_release {
+        if self.owner()
+            || expired && member.timed_release
+            || !self
+                .auth
+                .circles
+                .definitions
+                .get(&circle)
+                .is_some_and(Circle::restrictive)
+        {
             b.releases.insert(self.d.seed);
         }
-        b.state = b.state_at(&book.definitions, self.d.at, None);
+        b.state = b.state_at(&book.definitions, &book.restrictive_since, self.d.at, None);
         preview.impacts.push(Impact::Positive {
             subject,
             circle,
@@ -677,13 +733,8 @@ pub(crate) fn give_v2(
     match give.target {
         GrantTarget::Direct(holder) => {
             drop(auth);
-            let ordinary = fold::Give::new(
-                holder,
-                None,
-                give.powers.clone(),
-                give.reach,
-                GrantKind::Ordinary,
-            );
+            let ordinary =
+                fold::Give::new(holder, None, give.powers.clone(), give.reach, give.kind);
             fold::give(part, ordinary, d, people, table, chain)?;
             part.circles.direct.insert(id, give);
         }
@@ -752,6 +803,18 @@ pub(crate) fn revoke(
             d.at,
             true,
         )?;
+    } else if auth.suppressed(
+        Holder::person(by),
+        &powers::TAKE_BACK,
+        &c.give.reach,
+        chain,
+        d.at,
+        None,
+    ) {
+        return Err(refuse(
+            words::NOT_YOURS_TO_TAKE_BACK,
+            "a principal restriction suppresses take-back here",
+        ));
     }
     drop(auth);
     if let Some(c) = part.circles.clauses.get_mut(&id) {
@@ -822,10 +885,21 @@ pub(crate) fn apply(
             if circle.label == OWNERS || circle.id == starter(OWNERS) {
                 return Err(denied("@owners is computed, never a writable roster"));
             }
+            let was_restrictive = book
+                .definitions
+                .get(&circle.id)
+                .is_some_and(Circle::restrictive);
             if let Some(old) = book.definitions.get(&circle.id)
                 && old.reach != circle.reach
             {
                 return Err(denied("circle scope cannot be moved"));
+            }
+            if circle.restrictive() {
+                if !was_restrictive {
+                    book.restrictive_since.insert(circle.id, d.at);
+                }
+            } else {
+                book.restrictive_since.remove(&circle.id);
             }
             book.confirm(circle.id, d);
             book.definitions.insert(circle.id, circle);
@@ -998,7 +1072,17 @@ impl GrantPart {
             .bindings
             .values()
             .filter(|b| b.member.subject == subject && b.member.circle == circle)
-            .map(|b| (b, b.state_at(&self.circles.definitions, now, None)))
+            .map(|b| {
+                (
+                    b,
+                    b.state_at(
+                        &self.circles.definitions,
+                        &self.circles.restrictive_since,
+                        now,
+                        None,
+                    ),
+                )
+            })
             .collect();
         let limits: Vec<_> = self.limits(subject).collect();
         let direct: Vec<_> = self

@@ -342,9 +342,10 @@ impl From<Place> for Reach {
 ///
 /// GR-7: an ordinary Grant has no end date unless the Owner sets `keys::PERSON_ACCESS_ENDS_AFTER_MS` or its
 /// giver writes one (`OrdinaryEnding`, S19-PERSON, the owner's ruling of 2 Dec 2026 on how long access lasts).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum GrantKind {
     /// Stands until it is taken back.
+    #[default]
     Ordinary,
     /// A Delegate's Grant: one hop, never passed on, ending at the end its giver writes, and met
     /// with its parent Grant at each use (ARCH-0093 1.2).
@@ -489,6 +490,8 @@ pub struct GiveV2 {
     pub authored_under: GrantId,
     pub parents: BTreeSet<Id>,
     pub change_set_id: Id,
+    #[serde(default)]
+    pub kind: GrantKind,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

@@ -1657,6 +1657,16 @@ fn may_restrict(
     if grant.holder == who {
         return Ok(());
     }
+    if part.suppressed(who, &powers::TAKE_BACK, &grant.reach, chain, now, None) {
+        return Err(if is_owner_grant(grant) {
+            refuse(words::OWNER_ONLY, "only an Owner takes back an Owner")
+        } else {
+            refuse(
+                words::NOT_YOURS_TO_TAKE_BACK,
+                "only the giver, the holder or a holder of the power over it takes this Grant back",
+            )
+        });
+    }
     let by_owner = owner_grant_of(by, part, people).is_some();
     if is_owner_grant(grant) {
         return if by_owner { Ok(()) } else { Err(refuse(words::OWNER_ONLY, "only an Owner takes back an Owner")) };
@@ -1690,7 +1700,15 @@ fn narrow(
     }
     may_restrict(&known.grant, by, &auth, people, table, chain, d.at)?;
     GRANT_LIFE.go(known.state, GrantMove::Narrow, GrantState::Standing)?;
-    let by_owner = owner_grant_of(by, &auth, people).is_some();
+    let by_owner = owner_grant_of(by, &auth, people).is_some()
+        && !auth.suppressed(
+            Holder::person(by),
+            &powers::TAKE_BACK,
+            &known.grant.reach,
+            chain,
+            d.at,
+            None,
+        );
     for (line, most) in &p.lower_maxima {
         match known.grant.line_maxima.get(line) {
             Some(old) if most > old => {
@@ -1761,6 +1779,15 @@ fn role_power_change(
     let giver = Holder::person(by);
     let mut auth_grants: BTreeSet<GrantId> = BTreeSet::new();
     let parent = if let Some(owner_grant) = owner_grant_of(by, &auth, people) {
+        if auth.suppressed(giver, &powers::ASSIGN_ROLE, &cell.reach, chain, d.at, None)
+            || (p.member
+                && auth.suppressed(giver, &cell.power, &cell.reach, chain, d.at, None))
+        {
+            return Err(refuse(
+                words::GIVER_LACKS_POWER,
+                "a principal restriction suppresses this role power change",
+            ));
+        }
         if p.member {
             auth_grants.insert(owner_grant);
         }
@@ -1965,9 +1992,18 @@ fn take_back(
             return Ok(());
         }
         let by = signer(d)?;
+        let suppressed = auth.suppressed(
+            Holder::person(by),
+            &powers::TAKE_BACK,
+            &Reach::Vault,
+            chain,
+            d.at,
+            None,
+        );
         let by_owner = owner_grant_of(by, &auth, people).is_some();
-        let may = by_owner
-            || legacy_known.grant.giver == Giver::Person(by)
+        let may = !suppressed
+            && (by_owner
+                || legacy_known.grant.giver == Giver::Person(by)
             || holds(
                 &Holder::person(by),
                 &powers::TAKE_BACK,
@@ -1979,7 +2015,7 @@ fn take_back(
                 d.at,
                 false,
             )
-            .is_ok();
+            .is_ok());
         if !may {
             return Err(refuse(
                 words::NOT_YOURS_TO_TAKE_BACK,

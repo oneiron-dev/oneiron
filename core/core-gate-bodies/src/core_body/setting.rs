@@ -34,7 +34,6 @@ use core_pack_api::{ActContext, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
 #[cfg(test)]
 use core_rows::scope::Axis;
-#[cfg(test)]
 use core_scope::ParentChain;
 use core_decls::setting::{
     ChangeSigner, KEY_MODEL_ROLES, SetBy, SlotStanding, Sync, VERB_READ_SLOT, VERB_SEAT_SLOT,
@@ -394,9 +393,58 @@ fn list_each(view: &dyn View, facts: &CoreFacts<'_>, read: impl Fn(&Name) -> Res
     Ok(read_answer(&out))
 }
 
-/// True when the proved actor is an Owner of the vault (Grant's answer with People's).
+/// True when the proved actor is an unsuppressed Owner of the vault (Grant's answer with People's).
 fn actor_is_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
-    cx.actor.as_person().is_some_and(|p| core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people))
+    cx.actor.as_person().is_some_and(|p| {
+        core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people)
+            && !core_grant::judge::suppressed_at(
+                &facts.folded.grant,
+                core_decls::grant::Holder::person(p),
+                &core_setting::ACT_SET,
+                &Reach::Vault,
+                &ParentChain::default(),
+                facts.times.authority,
+                None,
+            )
+    })
+}
+
+fn actor_is_owner_for(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    key: &Name,
+) -> bool {
+    if !actor_is_owner(cx, facts) {
+        return false;
+    }
+    let Some(p) = cx.actor.as_person() else {
+        return false;
+    };
+    let chain = crate::core_body::chain_at(view, &cx.place)
+        .unwrap_or_else(|_| ParentChain::alone(cx.place));
+    let reach = Reach::At(cx.place);
+    let holder = core_decls::grant::Holder::person(p);
+    let suppressed = core_grant::judge::suppressed_at(
+        &facts.folded.grant,
+        holder,
+        &core_setting::ACT_SET,
+        &reach,
+        &chain,
+        facts.times.authority,
+        None,
+    ) || core_grant::judge::setting_key_power(key).is_some_and(|power| {
+        core_grant::judge::suppressed_at(
+            &facts.folded.grant,
+            holder,
+            &power,
+            &reach,
+            &chain,
+            facts.times.authority,
+            None,
+        )
+    });
+    !suppressed
 }
 
 /// The mark in force for a judgement here. In a rooted vault it is the one the Owner's signed moves give (Setting's part
@@ -450,7 +498,7 @@ fn owner_grants_naming(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, 
 /// may change the key. A caller that runs this body without the door has judged the actor and nobody else.
 fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<(MayChange, Batch), Refusal> {
     let mark = mark_now(view, facts, key)?;
-    let is_owner = actor_is_owner(cx, facts);
+    let is_owner = actor_is_owner_for(cx, view, facts, key);
     let owner_grants: Vec<OwnerGrant> = match mark {
         SetBy::Risky if !is_owner => owner_grants_naming(cx, view, facts, key)?,
         _ => Vec::new(),
@@ -512,7 +560,11 @@ fn change(
     // A key whose owning notion supplies a check is told who signs: the Owner, or anyone else whose change counts.
     // In a rooted vault the check is asked of Setting's part of the folded state, on the values the fold of this act
     // will hand it: an act the fold would not count is refused here, before it is drafted and signed.
-    let signer = if actor_is_owner(cx, facts) { ChangeSigner::Owner } else { ChangeSigner::UnderGrant };
+    let signer = if actor_is_owner_for(cx, view, facts, &key) {
+        ChangeSigner::Owner
+    } else {
+        ChangeSigner::UnderGrant
+    };
     let folded = facts.folded.rooted.then_some(&*facts.folded.setting).filter(|_| row.is_none());
     let row_write = match &value {
         Some(v) => core_setting::set_as(view, keys, &key, place, v.clone(), signer, folded)?,
@@ -1360,7 +1412,19 @@ fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
     let a: MarkMove = args(&move_mark_decl(), cx, input)?;
     slot_fits(cx, facts, &SettingPlace::Vault, None)?;
     let keys = &facts.tables.keys;
-    let caller = Caller { is_owner: actor_is_owner(cx, facts), owner_grants: &[] };
+    let is_owner = actor_is_owner(cx, facts)
+        && cx.actor.as_person().is_some_and(|p| {
+            !core_grant::judge::suppressed_at(
+                &facts.folded.grant,
+                core_decls::grant::Holder::person(p),
+                &core_setting::ACT_MOVE_MARK,
+                &Reach::Vault,
+                &ParentChain::default(),
+                facts.times.authority,
+                None,
+            )
+        });
+    let caller = Caller { is_owner, owner_grants: &[] };
     // Setting's rule refuses here on both paths; with no root its batch (the mark's row and the entry in the list) is the move.
     let row_move = core_setting::move_mark(view, keys, &a.key, a.to, &caller)?;
     if !facts.folded.rooted {

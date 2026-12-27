@@ -404,6 +404,19 @@ pub fn governor_live(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn suppressed_at(
+    part: &GrantPart,
+    subject: Holder,
+    power: &Name,
+    reach: &Reach,
+    chain: &ParentChain,
+    now: Moment,
+    at: Option<&ActAt<'_>>,
+) -> bool {
+    part.suppressed(subject, power, reach, chain, now, at.map(AtParents::of_act))
+}
+
 /// One budget and one visited set per positive path. Walking iteratively keeps
 /// even an intentionally large Setting independent of the thread's stack.
 pub(crate) struct Walk {
@@ -779,18 +792,25 @@ pub fn judge_under(
     now: Moment,
 ) -> Verdict {
     let refused = || Verdict::No(Refusal::new(words::MISSING_POWER, format!("the Grant this work was admitted under does not give {power} here now")));
-    if actor.as_person().is_some_and(|p| !people.is_in(&p)) {
-        return Verdict::No(Refusal::new(
+    let not_standing = || {
+        Verdict::No(Refusal::new(
             words::NOT_STANDING,
             "the actor is not in the vault",
-        ));
+        ))
+    };
+    let verified = actor.as_person().is_none_or(|p| people.is_in(&p));
+    if actor
+        .as_person()
+        .is_some_and(|p| !people.is_in(&p) && people.standing(&p).is_some())
+    {
+        return not_standing();
     }
     if part.suppressed(*actor, power, at, chain, now, None) {
         return refused();
     }
     if part.circles.clauses.contains_key(&admitted) {
         if !part
-            .conditional(*actor, true, power, now, None)
+            .conditional(*actor, verified, power, now, None)
             .any(|c| c.id == admitted)
         {
             return refused();
@@ -807,6 +827,9 @@ pub fn judge_under(
             }),
             _ => refused(),
         };
+    }
+    if !verified {
+        return not_standing();
     }
     let Some((g, _)) = part.grant(&admitted) else { return refused() };
     if g.holder != *actor || !part.standing_of(actor).iter().any(|s| s.id == admitted) {
