@@ -202,11 +202,17 @@ fn charter_survives_board_clipping_and_is_not_stamped_by_a_tiny_fit() {
             .unwrap()
             .contains(&format!("{} characters in all", shown.chars().count()))
     );
-    assert!(
-        shown
-            .lines()
+    let has_charter_read = |map: &str| {
+        map.lines()
             .any(|line| line.contains(&charter) && line.contains("memory.read_document_at"))
-    );
+    };
+    if !has_charter_read(&shown) {
+        let head = shown.lines().next().unwrap();
+        assert!(head.ends_with("; read it again: start_map {}"), "{head}");
+        let reply = desk.home.mcp(&desk.seat, &[]).call("start_map", json!({}));
+        let map = text(&reply["content"][0]["text"]);
+        assert!(has_charter_read(map), "{map}");
+    }
     let (again, _) = desk.run("small", "quay");
     assert!(
         again.contains("memory.read_document_at")
