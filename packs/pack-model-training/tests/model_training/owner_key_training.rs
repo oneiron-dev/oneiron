@@ -1,19 +1,8 @@
 //! A run is its starter's and the Owner's: each of the eight verbs on another person's run opens by a key of its own.
 //! And a start or a discard that waits for a yes in the middle goes on by that yes only while it still may.
 
-#[allow(dead_code)]
-#[rustfmt::skip]
-#[path = "model_training/base.rs"]
-mod base;
-#[allow(dead_code)]
-#[rustfmt::skip]
-#[path = "model_training/connector.rs"]
-mod connector;
-#[rustfmt::skip]
-#[path = "model_training/harness.rs"]
-mod harness;
-
-use connector::{Faults, connector};
+use crate::base;
+use crate::connector::{self, Faults, connector};
 use core_gate::core_body::part_b::grant;
 use core_gate::types::CallAnswer;
 use core_pack_api::base::fingerprint::Id;
@@ -26,7 +15,7 @@ use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin,
 };
 use core_vault::log::log_place;
-use harness::home;
+use crate::harness::{self, home};
 use pack_model_training::forms::{self, *};
 use pack_model_training::{TrainBody, body, declaration, gpu as orders, verbs, words};
 use proofs_host::openings::{Openings, at, plain};

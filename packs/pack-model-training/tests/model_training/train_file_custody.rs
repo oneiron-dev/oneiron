@@ -2,25 +2,15 @@
 //! `train.read` shows the files of the attempt that succeeded, and what the compute told of the run. The machine here
 //! and the service outside are stand-ins; a step of the test's changes what one of them tells.
 
-#[allow(dead_code)]
-#[path = "model_training/base.rs"]
-mod base;
-#[allow(dead_code)]
-#[path = "model_training/connector.rs"]
-mod connector;
-#[allow(unused_imports)]
-#[path = "model_training/harness.rs"]
-mod harness;
-#[path = "model_training/trainer_scope.rs"]
-mod trainer_scope;
-
+use crate::base;
+use crate::connector;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::form;
 use core_pack_api::rows::store::{BlobHash, RowKey, Want};
 use core_vault::log::log_place;
-use harness::{Build, Vault, done, home, notes, prepare};
+use crate::harness::{Build, Vault, done, home, notes, prepare};
 use pack_gpu_jobs::declaration::retry_entry;
 use pack_gpu_jobs::forms::{
     AttemptPhase, End, OrderRef, OrderSeen, OrderState, ScopeOutput, ScopeState,
@@ -40,7 +30,7 @@ use pack_model_training::{gpu as jobs, kinds, pure, verbs, words};
 use proofs_host::{Steered, Steps, decode};
 use serde::Serialize;
 use std::collections::VecDeque;
-use trainer_scope::{FINISH, Finish};
+use crate::trainer_scope::{self, FINISH, Finish};
 
 const MODEL: &str = "model.gguf";
 /// The most bytes of one part.

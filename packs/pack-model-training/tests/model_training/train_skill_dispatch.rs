@@ -2,17 +2,13 @@
 //! of the fork is started from scratch at a service: what the service is sent is what the reopened run says it pinned.
 //! And at a lead's place of work, a run whose one order a ticket places is followed to that order by every later act.
 
-#[allow(dead_code)]
-#[path = "model_training/connector.rs"]
-mod connector;
-#[path = "model_training/harness.rs"]
-mod harness;
-#[path = "../../pack-gpu-jobs/tests/laboratory/mod.rs"]
+#[path = "../../../pack-gpu-jobs/tests/laboratory/mod.rs"]
 mod laboratory;
 #[allow(dead_code, unused_imports)]
-#[path = "../../pack-gpu-jobs/tests/laboratory/seats.rs"]
+#[path = "../../../pack-gpu-jobs/tests/laboratory/seats.rs"]
 mod seats;
 
+use crate::connector;
 use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
 use core_gate::core_body::part_b::line::{self, LineArgs, LineSeen};
 use core_gate::types::CallAnswer;
@@ -27,7 +23,7 @@ use core_pack_api::{
     HookPoint, MoneyOut, PayerLine, Pin, Quote,
 };
 use core_vault::log::log_place;
-use harness::{done, home, notes, prepare, refused};
+use crate::harness::{done, home, notes, prepare, refused};
 use laboratory::{bytes, end, frame};
 use pack_gpu_jobs::forms::{JobTicket, OrderState};
 use pack_gpu_jobs::{verbs as jobs, words as ends};

@@ -2,12 +2,7 @@
 //! the Gate with the input order, the repeats and the held-out places the caller names. What a part must hold is
 //! spelt out here by hand, and compared by the hash of its bytes and in the vault's stored large bytes.
 
-#[allow(dead_code)]
-#[path = "model_training/base.rs"]
-mod base;
-#[path = "model_training/harness.rs"]
-mod harness;
-
+use crate::base;
 use core_gate::core_body::part_a::memory::{
     PUT_ENTITY, PUT_RECORD, PutEntityInput, PutRecordInput,
 };
@@ -17,7 +12,7 @@ use core_pack_api::decls::grant::{Holder, Reach, roles};
 use core_pack_api::rows::memory::{RecordBody, RecordId, Source, WriterClass, record_key};
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::{BlobHash, Row, RowKey};
-use harness::{Build, Vault, done, home, note, notes, open, refused};
+use crate::harness::{Build, Vault, done, home, note, notes, open, refused};
 use pack_model_training::forms::{
     Content, FileKind, Holdout, OccurrencePin, Order, PartPin, PrepareArgs, PrepareChoices,
     PrepareChosen, Prepared, Repeats, RunOutcome, RunRef, RunRow, RunSeen, RunState,

@@ -2,11 +2,6 @@
 //! `train.prepare` cut, and what the launch and the take added to it. The receipt is a tail of both its forms: a run's
 //! row written before runs had one reads back as it was written, and a reader of the answer's first form still reads it.
 
-#[path = "model_training/harness.rs"]
-mod harness;
-#[path = "model_training/trainer_scope.rs"]
-mod trainer_scope;
-
 use core_gate::core_body::part_a::setting::SET;
 use core_gate::types::{CallAnswer, CallId, CallReq};
 use core_pack_api::base::fingerprint::Id;
@@ -23,7 +18,7 @@ use core_pack_api::{
 };
 use core_secret::KeyHandle;
 use core_vault::log::log_place;
-use harness::{Build, Vault, done, home, note, notes, prepare, refused};
+use crate::harness::{Build, Vault, done, home, note, notes, prepare, refused};
 use pack_gpu_jobs::forms::{OrderRef, OrderSeen};
 use pack_model_training::forms::{
     Attempt, AttemptEnd, BaseFileIn, BaseManifest, CheckpointPin, Controls, Evidence, FileKind,
@@ -35,7 +30,7 @@ use pack_model_training::{TrainBody, gpu as jobs, keys, kinds, verbs, words};
 use proofs_host::{LetIn, decode};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
-use trainer_scope::{FINISH, Finish};
+use crate::trainer_scope::{self, FINISH, Finish};
 
 /// A Setting that holds words. The pack declares none, so the pack of this test has this one beside its own
 /// ([`declaration`]): what a person typed into a Setting is in force at every act of a run, and must stay out of it.
