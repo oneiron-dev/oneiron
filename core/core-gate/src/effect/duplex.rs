@@ -679,6 +679,7 @@ pub(crate) fn launch(
                 )
                 .map(|_| ());
             }
+            permit.finish(super::ReservationEnd::ProvedBeforeSend);
             let end_rec = DuplexEndRecord::Unavailable {
                 word: refusal.word.clone(),
             };
@@ -743,6 +744,7 @@ fn fallback_to_http(
         preview.restore(gate, key);
     }
     if let Err(r) = access(gate, &row, times) {
+        permit.finish(super::ReservationEnd::ProvedBeforeSend);
         live::drop_live_inbox(gate, key);
         let end_rec = if r.word == words::SEND_PAST_DEADLINE {
             DuplexEndRecord::Cancelled { word: r.word }
@@ -755,18 +757,21 @@ fn fallback_to_http(
     let checked = match recheck_duplex(gate, &snap, &row, plan) {
         Ok((checked, _)) => checked,
         Err(r) => {
+            permit.finish(super::ReservationEnd::ProvedBeforeSend);
             live::drop_live_inbox(gate, key);
             let end_rec = DuplexEndRecord::Unavailable { word: r.word };
             return finish_duplex(gate, row, end_rec, None, false, times).map(Some);
         }
     };
     let Some(port) = gate.ports.outside.get(&row.port).cloned() else {
+        permit.finish(super::ReservationEnd::ProvedBeforeSend);
         live::drop_live_inbox(gate, key);
         let end_rec = DuplexEndRecord::Unavailable {
             word: budget::unavailable().word,
         };
         return finish_duplex(gate, row, end_rec, None, false, times).map(Some);
     };
+    permit.refresh_write_window(gate, Some(times.authority));
     let started = match permit
         .dispatch(|| {
             broker::named::start_checked_frame(
@@ -782,6 +787,7 @@ fn fallback_to_http(
     {
         Ok(started) => started,
         Err(r) => {
+            permit.finish(super::ReservationEnd::ProvedBeforeSend);
             live::drop_live_inbox(gate, key);
             let end_rec = DuplexEndRecord::Unavailable { word: r.word };
             return finish_duplex(gate, row, end_rec, None, false, times).map(Some);
@@ -805,6 +811,7 @@ fn fallback_to_http(
             Ok(None)
         }
         Err(r) => {
+            permit.finish(super::ReservationEnd::StartedUnknown);
             if let Some(rep) = report.as_deref_mut() {
                 rep.refused.push(r);
             }
@@ -822,10 +829,12 @@ pub(crate) fn pump(gate: &mut Gate, times: Times) -> Vec<Result<Receipt, Refusal
         let mut row = match read_intent(&gate.store.snapshot(), &key) {
             Ok(Some(row)) if row.state != IntentState::Closed => row,
             Ok(_) => {
+                pending.permit.finish(super::ReservationEnd::StartedUnknown);
                 abort_pending(gate, &mut pending);
                 continue;
             }
             Err(r) => {
+                pending.permit.finish(super::ReservationEnd::StartedUnknown);
                 abort_pending(gate, &mut pending);
                 receipts.push(Err(r));
                 continue;
@@ -841,6 +850,13 @@ pub(crate) fn pump(gate: &mut Gate, times: Times) -> Vec<Result<Receipt, Refusal
             if sent_any || opened {
                 row.used = pending.used.take();
             }
+            pending
+                .permit
+                .finish(if !sent_any && !matches!(stop, DuplexEndRecord::Unknown) {
+                    super::ReservationEnd::ProvedBeforeSend
+                } else {
+                    super::ReservationEnd::StartedUnknown
+                });
             receipts.push(finish_duplex(gate, row, stop, None, sent_any, times));
             continue;
         }
@@ -1064,7 +1080,7 @@ fn check_live_authority(
     times: Times,
 ) -> Result<(), DuplexEndRecord> {
     let view = gate.store.snapshot();
-    if !pending.permit.valid() {
+    if !pending.permit.authority_valid() {
         return Err(DuplexEndRecord::Unknown);
     }
     if gate.boot != pending.boot
@@ -1108,6 +1124,14 @@ fn check_live_authority(
                 word: duplex::words::CANCELLED,
             }
         });
+    }
+    if pending.permit.call_expired(Some(times.authority)) {
+        return Err(DuplexEndRecord::Cancelled {
+            word: words::SEND_PAST_DEADLINE,
+        });
+    }
+    if pending.permit.cancellation().stopped() {
+        return Err(DuplexEndRecord::Unknown);
     }
     Ok(())
 }
@@ -1412,6 +1436,9 @@ fn step_codec(
                 cursor: None,
             });
         }
+        pending
+            .permit
+            .refresh_write_window(gate, Some(times.authority));
         let queued = pending.permit.dispatch(|| pending.conn.send(msg));
         if let Err(refusal) = queued.and_then(|r| r) {
             return Some(send_failure(pending, refusal));
@@ -1519,6 +1546,11 @@ pub(crate) fn cancel_duplex(
     if let Some(mut pending) = gate.sessions.duplex.remove(&key) {
         let sent_any = pending.sent_any;
         let opened = pending.opened;
+        pending.permit.finish(if sent_any {
+            super::ReservationEnd::StartedUnknown
+        } else {
+            super::ReservationEnd::ProvedBeforeSend
+        });
         abort_pending(gate, &mut pending);
         let Some(mut row) = read_intent(&gate.store.snapshot(), &key)? else {
             return Ok(None);
@@ -1551,6 +1583,9 @@ pub(crate) fn cancel_duplex(
 
     // If this duplex call already fell back to HTTP, cancel that live HTTP fallback job too.
     if let Some(mut fallback) = gate.sessions.named.remove(&key) {
+        if let Some(permit) = &fallback.started.permit {
+            permit.finish(super::ReservationEnd::StartedUnknown);
+        }
         row.used = fallback.started.used.take();
         drop(fallback);
         let end_rec = DuplexEndRecord::Cancelled {

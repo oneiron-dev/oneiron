@@ -791,12 +791,18 @@ fn start(
     }
     let remaining = awaited_remaining_ms(gate, &read.snapshot, row, times);
     let permit = broker::intent_permit(gate, row, times, remaining, None).map_err(|r| (r, None))?;
-    permit
+    match permit
         .dispatch(|| {
             broker::named::start_checked(gate, &gate.store.snapshot(), row, &checked, port.as_ref())
         })
         .and_then(|started| started)
-        .map_err(|r| (r, None))
+    {
+        Ok(started) => Ok(started),
+        Err(r) => {
+            permit.finish(crate::effect::ReservationEnd::ProvedBeforeSend);
+            Err((r, None))
+        }
+    }
 }
 
 pub(super) fn launch(
@@ -1036,14 +1042,28 @@ impl Gate {
         let permit = self
             .send_permit(slot, 1, row.request_digest, epoch, times, None, None)
             .ok()?;
-        permit.check_port(port.as_ref()).ok()?;
-        let mut done = permit
-            .dispatch(|| port.look_up_named(slot, row.request_digest))
-            .ok()??;
-        if !permit.valid() || access(self, row, times).is_err() {
+        if permit.check_port(port.as_ref()).is_err() {
+            permit.finish(crate::effect::ReservationEnd::ProvedBeforeSend);
             return None;
         }
-        done.answer = broker::released(self, None, &done.answer).ok()?;
+        let Some(mut done) = permit
+            .dispatch(|| port.look_up_named(slot, row.request_digest))
+            .ok()
+            .flatten()
+        else {
+            permit.finish(crate::effect::ReservationEnd::StartedUnknown);
+            return None;
+        };
+        if !permit.in_flight_valid() || access(self, row, times).is_err() {
+            permit.finish(crate::effect::ReservationEnd::StartedUnknown);
+            return None;
+        }
+        let Some(released) = broker::released(self, None, &done.answer).ok() else {
+            permit.finish(crate::effect::ReservationEnd::StartedUnknown);
+            return None;
+        };
+        done.answer = released;
+        permit.finish(crate::effect::ReservationEnd::Definitive);
         Some(done)
     }
 
@@ -1082,13 +1102,29 @@ impl Gate {
         for (key, mut pending) in std::mem::take(&mut self.sessions.named) {
             let mut row = match read_intent(&self.store.snapshot(), &key) {
                 Ok(Some(row)) if row.state != IntentState::Closed => row,
-                Ok(_) => continue,
+                Ok(_) => {
+                    if let Some(permit) = &pending.started.permit {
+                        permit.finish(crate::effect::ReservationEnd::StartedUnknown);
+                    }
+                    continue;
+                }
                 Err(r) => {
+                    if let Some(permit) = &pending.started.permit {
+                        permit.finish(crate::effect::ReservationEnd::StartedUnknown);
+                    }
                     receipts.push(Err(r));
                     continue;
                 }
             };
-            if pending.started.permit.as_ref().is_some_and(|p| !p.valid()) {
+            if pending
+                .started
+                .permit
+                .as_ref()
+                .is_some_and(|p| !p.authority_valid())
+            {
+                if let Some(permit) = &pending.started.permit {
+                    permit.finish(crate::effect::ReservationEnd::StartedUnknown);
+                }
                 receipts.push(finish(self, row, Outcome::Unknown, true, t));
                 continue;
             }

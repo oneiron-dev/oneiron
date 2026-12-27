@@ -94,7 +94,7 @@ impl PendingSend {
 
     fn invalid(&self, port: &Port) -> bool {
         match self {
-            Self::Worker(permit) => !permit.valid(),
+            Self::Worker(permit) => !permit.authority_valid() || permit.cancellation().stopped(),
             Self::Receipt(binding, source) => {
                 !Arc::ptr_eq(source, port) || port.beside(binding.slot) == Beside::No
             }
@@ -1352,8 +1352,11 @@ fn send_on_started(
                 return broker::take_receipt(gate, &view, &leaving, port.as_ref()).map(Some);
             }
         };
+        if left {
+            permit.refresh_write_window(gate, Some(times.authority));
+        }
         let sent = permit.dispatch(|| broker::send_beside(gate, &view, &leaving, port.as_ref()))?;
-        if !permit.valid() {
+        if !permit.in_flight_valid() {
             return Err(super::stale_epoch());
         }
         match &sent {
@@ -1543,9 +1546,23 @@ fn lookup_verdict(
                 None,
                 None,
             )?;
-            permit.dispatch(|| {
+            let res = permit.dispatch(|| {
                 broker::look_up(gate, &view, &broker::Leaving::of(row), port.as_ref())
-            })?
+            });
+            match res {
+                Ok(Ok(looked)) => {
+                    permit.finish(super::ReservationEnd::Definitive);
+                    Ok(looked)
+                }
+                Ok(Err(r)) => {
+                    permit.finish(super::ReservationEnd::ProvedBeforeSend);
+                    Err(r)
+                }
+                Err(r) => {
+                    permit.finish(super::ReservationEnd::ProvedBeforeSend);
+                    Err(r)
+                }
+            }
         });
         // What the look-up's own renewal learned (a login the issuer ended, a value it replaced) is settled as
         // after a send: else it waits in memory for the next send, or is lost at a close.

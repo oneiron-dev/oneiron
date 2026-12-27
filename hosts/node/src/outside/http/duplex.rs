@@ -142,9 +142,10 @@ pub(super) fn connect(
                 "pooled duplex socket destination does not match the admitted endpoint".to_string(),
             ));
         }
+        let authority_ok = entry.authority_valid();
         let mut shared = entry.inner();
         let expired = Instant::now() >= entry.lifetime_until;
-        let cancelled = entry.cancelled.load(Ordering::Acquire);
+        let cancelled = !authority_ok || entry.cancelled.load(Ordering::Acquire);
         if matches!(shared.phase, Phase::Dead) && shared.calls.is_empty() && !expired && !cancelled
         {
             // Idle warm socket died before this call attached: remove and fall through to open a
@@ -190,6 +191,7 @@ pub(super) fn connect(
             );
             drop(shared);
             entry.watch(&permit);
+            entry.watch_call(token, &permit);
             entry.wake();
             return Box::new(Handle {
                 permit,
@@ -237,6 +239,7 @@ pub(super) fn connect(
     }
 
     entry.watch(&permit);
+    entry.watch_call(1, &permit);
     let upgrade = permit.clone();
     let worker_pool = Arc::clone(pool);
     let worker_entry = Arc::clone(&entry);
@@ -252,23 +255,22 @@ pub(super) fn connect(
     let spawned = std::thread::Builder::new()
         .name("duplex-socket".to_string())
         .spawn(move || {
-            upgrade.run(|| {
-                run_worker(
-                    worker_pool,
-                    generation,
-                    worker_entry,
-                    wake_rx,
-                    resolver,
-                    server_name,
-                    port_num,
-                    authority,
-                    path,
-                    tls_session,
-                    broker_header,
-                    limit,
-                    call_deadline,
-                )
-            });
+            run_worker(
+                upgrade,
+                worker_pool,
+                generation,
+                worker_entry,
+                wake_rx,
+                resolver,
+                server_name,
+                port_num,
+                authority,
+                path,
+                tls_session,
+                broker_header,
+                limit,
+                call_deadline,
+            );
         });
 
     if let Err(e) = spawned {
@@ -460,6 +462,7 @@ struct SocketEntry {
     lifetime_until: Instant,
     correlated: bool,
     max_active: usize,
+    authority: Mutex<Option<core_gate::effect::AuthorityGuard>>,
     cancelled: Arc<AtomicBool>,
     wake_pending: AtomicBool,
     wake_tx: Mutex<Option<PipeWriter>>,
@@ -475,6 +478,7 @@ impl SocketEntry {
             lifetime_until: parsed.lifetime_until,
             correlated: parsed.correlated,
             max_active: parsed.max_active,
+            authority: Mutex::new(None),
             cancelled: Arc::new(AtomicBool::new(false)),
             wake_pending: AtomicBool::new(false),
             wake_tx: Mutex::new(Some(wake_tx)),
@@ -496,7 +500,37 @@ impl SocketEntry {
         })
     }
 
+    /// Binds socket-wide shutdown strictly to real Gate authority revocation (or to
+    /// the standalone stop handle for direct non-Gate callers).
     fn watch(self: &Arc<Self>, permit: &super::WorkerPermit) {
+        if let Some(auth) = permit.authority() {
+            let mut slot = self
+                .authority
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if slot.as_ref().is_some_and(|cur| cur.same(&auth)) {
+                return;
+            }
+            *slot = Some(auth.clone());
+            drop(slot);
+            let socket = Arc::downgrade(self);
+            let watched = auth.clone();
+            auth.cancellation().register(move || {
+                if let Some(entry) = socket.upgrade() {
+                    let still_bound = entry
+                        .authority
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .as_ref()
+                        .is_some_and(|cur| cur.same(&watched));
+                    if still_bound {
+                        entry.shutdown();
+                        entry.finish_all_cut("send authority revoked");
+                    }
+                }
+            });
+            return;
+        }
         let socket = Arc::downgrade(self);
         permit.stop.register(move || {
             if let Some(entry) = socket.upgrade() {
@@ -504,6 +538,67 @@ impl SocketEntry {
                 entry.finish_all_cut("send authority revoked");
             }
         });
+    }
+
+    /// Binds per-call cancellation/expiry only to that call's slot on a correlated
+    /// socket, while still closing a non-correlated socket if its active call cancels.
+    fn watch_call(self: &Arc<Self>, token: u64, permit: &super::WorkerPermit) {
+        if permit.authority().is_none() {
+            return;
+        }
+        let socket = Arc::downgrade(self);
+        permit.stop.register(move || {
+            if let Some(entry) = socket.upgrade() {
+                entry.cancel_call(token);
+            }
+        });
+    }
+
+    fn cancel_call(&self, token: u64) {
+        let close_socket = {
+            let mut shared = self.inner();
+            let Some(slot) = shared.calls.get_mut(&token) else {
+                return;
+            };
+            if slot.done {
+                return;
+            }
+            if !self.correlated {
+                true
+            } else {
+                slot.done = true;
+                slot.inbox.push_back(DuplexEvent::End(DuplexEnd::Cancelled));
+                shared
+                    .outbound
+                    .retain(|item| item.token != token || item.committed);
+                false
+            }
+        };
+        if close_socket {
+            self.shutdown();
+            self.finish_all_cut("duplex call cancelled");
+        } else {
+            self.wake();
+        }
+    }
+
+    fn authority_valid(&self) -> bool {
+        if self.cancelled.load(Ordering::Acquire) {
+            return false;
+        }
+        let guard = self
+            .authority
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(auth) = guard
+            && !auth.valid()
+        {
+            self.shutdown();
+            self.finish_all_cut("send authority revoked");
+            return false;
+        }
+        !self.cancelled.load(Ordering::Acquire)
     }
 
     fn inner(&self) -> MutexGuard<'_, Shared> {
@@ -676,7 +771,7 @@ impl DuplexConnection for Handle {
     }
 
     fn send(&mut self, message: Message) -> Result<(), Refusal> {
-        if self.finished || !self.permit.live() || self.entry.cancelled.load(Ordering::Acquire) {
+        if self.finished || !self.permit.live() || !self.entry.authority_valid() {
             return Err(Refusal::new(
                 duplex::words::CANCELLED,
                 "the duplex handle is closed or cancelled",
@@ -874,6 +969,7 @@ impl Write for TransportStream {
 
 #[allow(clippy::too_many_arguments)]
 fn run_worker(
+    upgrade: super::WorkerPermit,
     pool: Arc<Pool>,
     generation: u64,
     entry: Arc<SocketEntry>,
@@ -894,83 +990,83 @@ fn run_worker(
         entry: Arc::clone(&entry),
     };
 
-    if entry.cancelled.load(Ordering::Acquire) {
-        entry.finish_all_before_create("cancelled before connect");
-        return;
-    }
+    // Scope the opening call's permit strictly to connect, TLS handshake, and 101
+    // upgrade so the shared worker thread does not hold Call A's permit across idle
+    // periods or later calls on the same pooled socket.
+    let upgraded = upgrade.run(|| -> Result<WsDuplex<TransportStream>, String> {
+        if !entry.authority_valid() {
+            return Err("cancelled before connect".to_string());
+        }
 
-    let addresses = match server_name.parse::<IpAddr>() {
-        Ok(ip) => vec![SocketAddr::new(ip, port)],
-        Err(_) => resolver.addresses(&server_name, port),
-    };
-    if addresses.is_empty() {
-        entry.finish_all_before_create(&format!(
-            "{NAME_NOT_RESOLVED}: the name of the destination {server_name:?} has no address"
-        ));
-        return;
-    }
+        let addresses = match server_name.parse::<IpAddr>() {
+            Ok(ip) => vec![SocketAddr::new(ip, port)],
+            Err(_) => resolver.addresses(&server_name, port),
+        };
+        if addresses.is_empty() {
+            return Err(format!(
+                "{NAME_NOT_RESOLVED}: the name of the destination {server_name:?} has no address"
+            ));
+        }
 
-    let upgrade_deadline = first_call_deadline.min(entry.lifetime_until);
-    let socket = match connect_to(
-        &addresses,
-        upgrade_deadline,
-        &mut wake_rx,
-        &entry.wake_pending,
-        &entry.cancelled,
-    ) {
-        Ok(s) => s,
-        Err(why) => {
+        let upgrade_deadline = first_call_deadline.min(entry.lifetime_until);
+        let socket = connect_to(
+            &addresses,
+            upgrade_deadline,
+            &mut wake_rx,
+            &entry.wake_pending,
+            &entry.cancelled,
+        )?;
+        if !entry.hold_tcp(&socket) {
+            return Err("cancelled during connect".to_string());
+        }
+
+        // The same fenced socket carries TLS handshake records, the upgrade,
+        // control replies and every message, including on a reused connection.
+        let mut transport = TransportStream {
+            socket: Bounded {
+                socket,
+                until: upgrade_deadline,
+                wrote: false,
+            },
+            conn: tls_session,
+        };
+        if let Some(conn) = &mut transport.conn {
+            while conn.is_handshaking() {
+                if entry.cancelled.load(Ordering::Acquire) {
+                    return Err("cancelled during tls handshake".to_string());
+                }
+                if let Err(e) = conn.complete_io(&mut transport.socket) {
+                    return Err(no_session(&server_name, &e));
+                }
+            }
+        }
+
+        let header_ref = broker_header
+            .as_ref()
+            .map(|(name, value)| (name.as_str(), value.as_slice()));
+        let ws = WsDuplex::upgrade(
+            transport,
+            &authority,
+            &path,
+            header_ref,
+            limit,
+            Arc::clone(&entry.cancelled),
+            upgrade_deadline,
+        );
+        // Wipe the broker login header immediately after the 101 upgrade completes or fails.
+        drop(broker_header);
+        ws.map_err(|e| format!("websocket upgrade failed ({e:?})"))
+    });
+    drop(upgrade);
+
+    let mut ws = match upgraded {
+        Some(Ok(ws)) => ws,
+        Some(Err(why)) => {
             entry.finish_all_before_create(&why);
             return;
         }
-    };
-    if !entry.hold_tcp(&socket) {
-        entry.finish_all_before_create("cancelled during connect");
-        return;
-    }
-
-    // The same fenced socket carries TLS handshake records, the upgrade,
-    // control replies and every message, including on a reused connection.
-    let mut transport = TransportStream {
-        socket: Bounded {
-            socket,
-            until: upgrade_deadline,
-            wrote: false,
-        },
-        conn: tls_session,
-    };
-    if let Some(conn) = &mut transport.conn {
-        while conn.is_handshaking() {
-            if entry.cancelled.load(Ordering::Acquire) {
-                entry.finish_all_before_create("cancelled during tls handshake");
-                return;
-            }
-            if let Err(e) = conn.complete_io(&mut transport.socket) {
-                entry.finish_all_before_create(&no_session(&server_name, &e));
-                return;
-            }
-        }
-    }
-
-    let header_ref = broker_header
-        .as_ref()
-        .map(|(name, value)| (name.as_str(), value.as_slice()));
-    let ws = WsDuplex::upgrade(
-        transport,
-        &authority,
-        &path,
-        header_ref,
-        limit,
-        Arc::clone(&entry.cancelled),
-        upgrade_deadline,
-    );
-    // Wipe the broker login header immediately after the 101 upgrade completes or fails.
-    drop(broker_header);
-
-    let mut ws = match ws {
-        Ok(ws) => ws,
-        Err(e) => {
-            entry.finish_all_before_create(&format!("websocket upgrade failed ({e:?})"));
+        None => {
+            entry.finish_all_before_create("send authority revoked before upgrade");
             return;
         }
     };
@@ -988,7 +1084,7 @@ fn run_worker(
 
     // Single-reader + outbound-write pump loop.
     loop {
-        if entry.cancelled.load(Ordering::Acquire) {
+        if !entry.authority_valid() {
             return;
         }
         let now = Instant::now();
@@ -1048,10 +1144,17 @@ fn run_worker(
             if !entry.should_send_outbound(token, committed) {
                 continue;
             }
+            if !entry.authority_valid() {
+                return;
+            }
             let Some(write_res) = permit.run(|| match &msg {
                 Message::Text(text) => ws.write_text(text),
                 Message::Binary(bytes) => ws.write_binary(bytes),
             }) else {
+                if entry.correlated && entry.authority_valid() {
+                    entry.cancel_call(token);
+                    continue;
+                }
                 entry.finish_all_cut("revoked before frame write");
                 return;
             };
@@ -1078,6 +1181,9 @@ fn run_worker(
                 Ok(PollReady::WakeOnly) => continue,
                 Ok(PollReady::Timeout) => continue,
                 Ok(PollReady::Socket) => {
+                    if !entry.authority_valid() {
+                        return;
+                    }
                     if let Some(stream) = ws.stream_mut() {
                         match stream.pump_tls_ready() {
                             Ok(TlsReady::NeedMore) => continue,
@@ -1097,6 +1203,11 @@ fn run_worker(
         }
 
         // Read one WebSocket message or yield on an inter-message Ping/Pong control frame.
+        // Control replies (such as Pong) run outside any single call's permit as long as
+        // socket-level authority still stands.
+        if !entry.authority_valid() {
+            return;
+        }
         match ws.read_step() {
             Ok(ReadStep::Control) => continue,
             Ok(ReadStep::Message(ws_msg)) => {
@@ -1700,6 +1811,7 @@ mod tests {
             lifetime_until: Instant::now() + Duration::from_secs(60),
             correlated: false,
             max_active: 1,
+            authority: Mutex::new(None),
             cancelled: Arc::new(AtomicBool::new(false)),
             wake_pending: AtomicBool::new(false),
             wake_tx: Mutex::new(None),
@@ -1738,5 +1850,798 @@ mod tests {
             &wire(&endpoint, "/api/one"),
         );
         assert_eq!(right.poll(), vec![DuplexEvent::Open { reused: true }]);
+    }
+
+    #[test]
+    fn p04_pooled_duplex_second_call_and_idle_pong_survive_first_call_permit_expiry() {
+        use core_base::register::Name;
+        use core_gate::effect::{IntentKey, LookUp, OutsidePort, SendOutcome};
+        use core_gate::host::named::{Facts, Issued, Issuer, IssuerFacts, Verified};
+        use core_gate::open::{OpenArgs, Start, StoreAt};
+        use core_gate::tick::TickBudget;
+        use core_gate::{
+            AuthorityInvalidation, AuthoritySnapshot, CallAnswer, CallId, CallReq, Gate,
+            HomeLinkState, Ports, ReadState, Times, meter,
+        };
+        use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId, LineSpec, Unit, UnitClass};
+        use core_machine::MachineId;
+        use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+        use core_pack_api::decls::secret::{RequestClass, RequestShape};
+        use core_pack_api::decls::setting::{SettingPlace, SlotValue};
+        use core_pack_api::outside::duplex::{
+            self, CleanEvent, Fallback, Frame as DuplexFrame, Message, Outcome as DuplexOutcome,
+            Session, StepInput, StepOutput, StepStatus, Terminal,
+        };
+        use core_pack_api::outside::named::{
+            Endpoint, Finished, Frame as NamedFrame, Piece, Quote, Reader, Reported,
+        };
+        use core_pack_api::outside::socket::SocketTerms;
+        use core_pack_api::{
+            ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
+            EffectDecl, HookOutcome, HookPoint, InnerCall, Pin, PortAnswer, PortCall, PortDecl,
+            PortOperation, Reach, RequestFrame, Undo, VerbDecl, Version,
+        };
+        use core_rows::scope::{Moment, Place};
+        use core_rows::store::{KindDecl, Shape, View};
+        use core_secret::Keystore;
+        use core_setting::{CompareRule, KeyDecl, PlaceKind, Value};
+        use serde::{Deserialize, Serialize};
+        use std::net::TcpListener;
+        use std::sync::atomic::AtomicUsize;
+        use std::sync::{OnceLock, mpsc};
+        use tungstenite::Message as WsMsg;
+
+        const PACK: Name = Name::new("p04pool");
+        const BUDGET: Name = Name::new("budget");
+        const LIMITS: Name = Name::new("budget.limits");
+        const READ_LIMITS: Name = Name::new("budget.limits.read");
+        const CALL_ONE: Name = Name::new("p04pool.one");
+        const FLOW: Name = Name::new("p04pool.flow");
+        const WIRE_PORT: Name = Name::new("p04pool.wire");
+        const WIRE_SEND: Name = Name::new("p04pool.wire.send");
+        const SERVERS: Name = Name::new("p04pool.servers");
+        const CODEC: Name = Name::new("p04pool.codec");
+        const FORM: Name = Name::new("p04pool.form");
+        const UNIT: Name = Name::new("p04pool.credits");
+        const ENTRY_NAME: &str = "primary";
+        const SUFFIX_PATH: &str = "/ws";
+
+        fn at(ms: u64) -> Times {
+            Times {
+                authority: Moment(ms),
+                recording: Moment(ms),
+            }
+        }
+        fn log_place() -> Place {
+            core_vault::log::log_place()
+        }
+        fn enc<T: Serialize>(v: &T) -> Vec<u8> {
+            postcard::to_allocvec(v).expect("encode")
+        }
+
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        struct OneArgs {
+            tag: String,
+            predecessor: Option<Id>,
+            until: Option<u64>,
+        }
+
+        #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+        struct OneRes {
+            act: Id,
+            outcome: DuplexOutcome,
+        }
+
+        #[derive(Clone, Debug, Serialize, Deserialize)]
+        struct CodecState {
+            tag: String,
+            reused: bool,
+        }
+
+        fn budget_decl() -> Declaration {
+            let mut d = Declaration::new(BUDGET, Version::new(1, 0, 0));
+            d.body = BodyForm::Compiled;
+            d.kinds = vec![KindDecl::new(LIMITS, LIMITS, Shape::Table)];
+            d.verbs = vec![VerbDecl::read(READ_LIMITS, FORM, FORM)];
+            d.grant_asked.powers.insert(READ_LIMITS);
+            d
+        }
+
+        fn pool_decl() -> Declaration {
+            let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
+            d.body = BodyForm::Compiled;
+            let effect = Name::new("p04pool.work");
+            d.effects = vec![EffectDecl {
+                name: effect.clone(),
+                guarded: false,
+            }];
+            d.keys = vec![
+                KeyDecl::new(
+                    SERVERS,
+                    Value::Map(BTreeMap::new()),
+                    Value::Map(BTreeMap::new()),
+                    CompareRule::NotComparable,
+                )
+                .at(&[PlaceKind::Vault])
+                .risky(),
+            ];
+            d.ports_offered =
+                vec![PortDecl::new(WIRE_PORT, FORM, FORM).with(
+                    PortOperation::new(WIRE_SEND, Reach::EffectOutside, FORM, FORM).awaited(),
+                )];
+            d.requests.shapes = vec![RequestShape::at_the_host_a_setting_names(
+                &SERVERS,
+                "POST",
+                SUFFIX_PATH,
+                RequestClass::Send,
+            )];
+            let write = |name| {
+                VerbDecl::write(
+                    name,
+                    FORM,
+                    FORM,
+                    REVERSIBLE_WORK,
+                    Undo::OneWay,
+                    &[effect.clone()],
+                )
+            };
+            d.verbs = vec![write(CALL_ONE).calling(WIRE_PORT, WIRE_SEND), write(FLOW)];
+            for v in &d.verbs {
+                d.grant_asked.powers.insert(v.name.clone());
+            }
+            d
+        }
+
+        struct NoopReader;
+        impl Reader for NoopReader {
+            fn head(&mut self, _: u16, _: &[(String, String)]) -> Result<Vec<Piece>, Refusal> {
+                Ok(Vec::new())
+            }
+            fn body(&mut self, _: &[u8]) -> Result<Vec<Piece>, Refusal> {
+                Ok(Vec::new())
+            }
+            fn end(self: Box<Self>) -> Result<(Vec<Piece>, Finished), Refusal> {
+                Ok((
+                    Vec::new(),
+                    Finished {
+                        answer: Vec::new(),
+                        reported: Reported::default(),
+                    },
+                ))
+            }
+        }
+
+        struct AllowIssuer;
+        impl Issuer for AllowIssuer {
+            fn reads(&self) -> Name {
+                READ_LIMITS
+            }
+            fn issue(
+                &self,
+                _: &Verified,
+                facts: &Facts,
+                context: &IssuerFacts,
+            ) -> Result<Issued, Refusal> {
+                Ok(Issued {
+                    scope: context.place,
+                    amount: context.amount,
+                    unit: Unit::new(context.line.class, context.line.unit.clone()),
+                    evidence: enc(&(facts.sent_under, context.amount)),
+                })
+            }
+        }
+
+        struct PoolBody(Name);
+        impl CompiledBody for PoolBody {
+            fn pin(&self) -> Pin {
+                if self.0 == BUDGET {
+                    budget_decl().pin()
+                } else {
+                    pool_decl().pin()
+                }
+            }
+            fn call(
+                &self,
+                name: &Name,
+                cx: &ActContext,
+                _: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                if *name == READ_LIMITS {
+                    return Ok(Answer::default());
+                }
+                if *name == CALL_ONE {
+                    if let Some(outcome) = core.duplex_outcome() {
+                        return Ok(Answer {
+                            output: enc(&OneRes {
+                                act: cx.act,
+                                outcome,
+                            }),
+                            ..Answer::default()
+                        });
+                    }
+                    let frame: ActInput = postcard::from_bytes(input).expect("act input");
+                    let args: OneArgs = postcard::from_bytes(&frame.args).expect("one args");
+                    let entry_val = cx
+                        .settings
+                        .get(&SERVERS)
+                        .and_then(Value::as_map)
+                        .and_then(|m| m.get(ENTRY_NAME))
+                        .ok_or_else(|| Refusal::new(duplex::words::UNAVAILABLE, "no entry"))?;
+                    let ep = Endpoint::parse(entry_val)?;
+                    let named = NamedFrame {
+                        key: SERVERS,
+                        name: ENTRY_NAME.into(),
+                        digest: ep.digest,
+                        transport: ep.transport,
+                        request: RequestFrame {
+                            host: ep.host.clone(),
+                            method: "POST".into(),
+                            path: ep.path(SUFFIX_PATH)?,
+                            ..RequestFrame::default()
+                        },
+                        quote: Quote {
+                            model: "p04-pool".into(),
+                            context_tokens: 1,
+                            max_output_tokens: 1,
+                        },
+                    };
+                    let session = Session {
+                        codec: CODEC,
+                        predecessor: args.predecessor,
+                        fallback: Fallback::None,
+                        max_steps: 8,
+                        max_message_bytes: 4096,
+                        state: enc(&CodecState {
+                            tag: args.tag,
+                            reused: false,
+                        }),
+                    };
+                    let bytes = DuplexFrame::new(named, session)?.encode()?;
+                    let mut call = PortCall::new(WIRE_PORT, WIRE_SEND);
+                    call.until = args.until.map(Moment);
+                    return match core.call_port(&call, &bytes, None) {
+                        PortAnswer::Held(h) => Ok(Answer {
+                            waits_on: Some(h),
+                            ..Answer::default()
+                        }),
+                        PortAnswer::Refused(r) => Err(r),
+                        other => panic!("unexpected port answer: {other:?}"),
+                    };
+                }
+                if *name == FLOW {
+                    let run = |tag: &str, pred: Option<Id>, until: Option<u64>| {
+                        let args = OneArgs {
+                            tag: tag.into(),
+                            predecessor: pred,
+                            until,
+                        };
+                        let inp = ActInput {
+                            args: enc(&args),
+                            ..ActInput::default()
+                        }
+                        .encode();
+                        core.call_verb(&CALL_ONE, &inp)
+                    };
+                    let a: OneRes = match run("call-a", None, None) {
+                        InnerCall::Done(o) => postcard::from_bytes(&o).expect("a"),
+                        InnerCall::Held(h) => {
+                            return Ok(Answer {
+                                waits_on: Some(h),
+                                ..Answer::default()
+                            });
+                        }
+                        InnerCall::Refused(r) => return Err(r),
+                        other => panic!("unexpected a: {other:?}"),
+                    };
+                    let b: OneRes = match run("call-b", Some(a.act), Some(120_000)) {
+                        InnerCall::Done(o) => postcard::from_bytes(&o).expect("b"),
+                        InnerCall::Held(h) => {
+                            return Ok(Answer {
+                                waits_on: Some(h),
+                                ..Answer::default()
+                            });
+                        }
+                        InnerCall::Refused(r) => return Err(r),
+                        other => panic!("unexpected b: {other:?}"),
+                    };
+                    let c: OneRes = match run("call-c", Some(b.act), Some(120_000)) {
+                        InnerCall::Done(o) => postcard::from_bytes(&o).expect("c"),
+                        InnerCall::Held(h) => {
+                            return Ok(Answer {
+                                waits_on: Some(h),
+                                ..Answer::default()
+                            });
+                        }
+                        InnerCall::Refused(r) => return Err(r),
+                        other => panic!("unexpected c: {other:?}"),
+                    };
+                    return Ok(Answer {
+                        output: enc(&(a, b, c)),
+                        ..Answer::default()
+                    });
+                }
+                unreachable!("unexpected verb {name}")
+            }
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+            fn named_reader(&self, _: &NamedFrame) -> Option<Box<dyn Reader>> {
+                Some(Box::new(NoopReader))
+            }
+            fn session_step(&self, input: StepInput<'_>) -> Result<StepOutput, Refusal> {
+                let mut state: CodecState = postcard::from_bytes(input.state).expect("codec state");
+                match input.event {
+                    CleanEvent::Opened { reused, .. } => {
+                        state.reused = reused;
+                        let msg = format!("OPEN|reused={reused}|{}", state.tag);
+                        Ok(StepOutput {
+                            send: vec![Message::Text(msg)],
+                            progress: Vec::new(),
+                            state: enc(&state),
+                            status: StepStatus::Continue,
+                        })
+                    }
+                    CleanEvent::Message(Message::Text(reply)) => {
+                        let answer = format!("reused={}|{reply}", state.reused).into_bytes();
+                        Ok(StepOutput {
+                            send: Vec::new(),
+                            progress: Vec::new(),
+                            state: enc(&state),
+                            status: StepStatus::Terminal(Terminal {
+                                finished: Finished {
+                                    answer,
+                                    reported: Reported::default(),
+                                },
+                                cursor: None,
+                            }),
+                        })
+                    }
+                    other => Err(Refusal::new(
+                        duplex::words::STEP,
+                        format!("unexpected event {other:?}"),
+                    )),
+                }
+            }
+        }
+
+        struct QuotedHttpPort {
+            http: Arc<HttpPort>,
+            line: Arc<OnceLock<LineId>>,
+            connects: Arc<AtomicUsize>,
+        }
+        impl OutsidePort for QuotedHttpPort {
+            fn serialized_egress(&self) -> bool {
+                self.http.serialized_egress()
+            }
+            fn send(&self, act: Id, req: &[u8]) -> SendOutcome {
+                self.http.send(act, req)
+            }
+            fn look_up(&self, act: Id, req: &[u8]) -> LookUp {
+                self.http.look_up(act, req)
+            }
+            fn connect(
+                &self,
+                ep: &Endpoint,
+                generation: u64,
+                sent_under: Id,
+                max_message_bytes: usize,
+                wire_bytes: &[u8],
+            ) -> Result<Box<dyn DuplexConnection>, Refusal> {
+                assert!(
+                    core_gate::effect::SendPermit::current().is_some(),
+                    "HttpPort::connect must run under a real Gate-minted SendPermit"
+                );
+                self.connects.fetch_add(1, Ordering::AcqRel);
+                self.http
+                    .connect(ep, generation, sent_under, max_message_bytes, wire_bytes)
+            }
+            fn close_duplex(&self, generation: u64) {
+                self.http.close_duplex(generation);
+            }
+            fn has_live_work(&self) -> bool {
+                self.http.has_live_work()
+            }
+            fn meters_operation(&self, operation: Option<&Name>) -> bool {
+                operation == Some(&WIRE_SEND)
+            }
+            fn meter_quote(
+                &self,
+                read: &ReadState,
+                call: CallId,
+                person: Id,
+                _: Place,
+                _: Option<&Name>,
+                bytes: &[u8],
+                _: Moment,
+            ) -> Result<meter::Quote, Refusal> {
+                let named = DuplexFrame::read(bytes)
+                    .map(|f| f.named)
+                    .or_else(|_| NamedFrame::read(bytes))?;
+                let line = *self.line.get().expect("line set");
+                let row = core_line::read_line(&read.snapshot, &line).expect("line row");
+                let key = IntentKey { call, number: 0 };
+                Ok(meter::Quote {
+                    request: IssuerRequest {
+                        issuer: row.issuer,
+                        generation: row.generation,
+                        hold: HoldRequest {
+                            line,
+                            amount: 5,
+                            unit: row.unit,
+                            held_for: HeldFor::Act(call.0),
+                        },
+                    },
+                    effect: key.sent_under(),
+                    client: row.issuer,
+                    person,
+                    provider: named.name,
+                    account: "local".into(),
+                    parents: Vec::new(),
+                    mode: meter::Mode::Measured,
+                    quantum_ms: 1,
+                    units: 1,
+                    restrictions: Vec::new(),
+                })
+            }
+        }
+
+        // Loopback WebSocket server driving Call A -> idle Ping/Pong -> Call B -> Call C cut.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ws server");
+        let addr = listener.local_addr().expect("ws addr");
+        let accepts = Arc::new(AtomicUsize::new(0));
+        let (call_a_replied_tx, call_a_replied_rx) = mpsc::channel();
+        let (send_ping_tx, send_ping_rx) = mpsc::channel();
+        let (pong_ok_tx, pong_ok_rx) = mpsc::channel();
+        let (call_b_replied_tx, call_b_replied_rx) = mpsc::channel();
+        let (call_c_received_tx, call_c_received_rx) = mpsc::channel();
+        let (socket_closed_tx, socket_closed_rx) = mpsc::channel();
+        let accepts_srv = Arc::clone(&accepts);
+        let server_thread = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().expect("accept client");
+            accepts_srv.fetch_add(1, Ordering::AcqRel);
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .expect("read timeout");
+            stream
+                .set_write_timeout(Some(Duration::from_secs(5)))
+                .expect("write timeout");
+            let mut ws = tungstenite::accept(stream).expect("ws accept");
+
+            // Phase 1: Call A opens fresh socket.
+            let msg_a = ws.read().expect("read call-a");
+            assert_eq!(msg_a, WsMsg::Text("OPEN|reused=false|call-a".into()));
+            ws.send(WsMsg::Text("REPLY:call-a".into()))
+                .expect("send reply-a");
+            let _ = call_a_replied_tx.send(());
+
+            // Phase 2: Wait until Call A's permit has expired, then send idle Ping and verify Pong.
+            send_ping_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("ping trigger");
+            ws.send(WsMsg::Ping(b"idle-ping-p04".to_vec().into()))
+                .expect("send idle ping");
+            let pong = ws.read().expect("idle pong must arrive on warm socket");
+            assert_eq!(pong, WsMsg::Pong(b"idle-ping-p04".to_vec().into()));
+            let _ = pong_ok_tx.send(());
+
+            // Phase 3: Call B reuses the same warm socket.
+            let msg_b = ws.read().expect("read call-b");
+            assert_eq!(msg_b, WsMsg::Text("OPEN|reused=true|call-b".into()));
+            ws.send(WsMsg::Text("REPLY:call-b".into()))
+                .expect("send reply-b");
+            let _ = call_b_replied_tx.send(());
+
+            // Phase 4: Call C reuses the same warm socket, then waits for real revocation close.
+            let msg_c = ws.read().expect("read call-c");
+            assert_eq!(msg_c, WsMsg::Text("OPEN|reused=true|call-c".into()));
+            let _ = call_c_received_tx.send(());
+            loop {
+                match ws.read() {
+                    Ok(WsMsg::Close(_)) | Err(_) => {
+                        let _ = socket_closed_tx.send(());
+                        break;
+                    }
+                    Ok(_) => {}
+                }
+            }
+        });
+
+        let http = Arc::new(HttpPort::new(Network {
+            deadline: Duration::from_secs(5),
+            largest_answer: 64 * 1024,
+            resolver: Resolver::Fixed(BTreeMap::new()),
+            ..Network::reaching_nothing()
+        }));
+        let line = Arc::new(OnceLock::new());
+        let connects = Arc::new(AtomicUsize::new(0));
+        let mut ports = Ports::default();
+        ports.outside.insert(
+            WIRE_PORT,
+            Arc::new(QuotedHttpPort {
+                http: Arc::clone(&http),
+                line: Arc::clone(&line),
+                connects: Arc::clone(&connects),
+            }),
+        );
+        ports.named_issuer = Some(Arc::new(AllowIssuer));
+
+        let decl = pool_decl();
+        let budget = budget_decl();
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: Keystore::in_memory(),
+            compiled: vec![decl.clone(), budget.clone()],
+            bodies: vec![Arc::new(PoolBody(PACK)), Arc::new(PoolBody(BUDGET))],
+            ports,
+            start: Start::NoRootYet,
+            first_person: "Owner".into(),
+            times: at(1_000),
+        })
+        .expect("gate opens");
+
+        let mut clock = 1_010u64;
+        let mut seq = 0u64;
+        let make_req = |_gate: &Gate, seq: &mut u64, verb: Name, args: Vec<u8>, _ms: u64| {
+            *seq += 1;
+            let call = CallId::of(&[verb.as_str().as_bytes(), &seq.to_be_bytes()]);
+            CallReq {
+                call,
+                verb,
+                input: ActInput {
+                    args,
+                    ..ActInput::default()
+                }
+                .encode(),
+                presented: core_people::Presented::OneMachine,
+                for_whom: None,
+                place: log_place(),
+            }
+        };
+        let apply = |gate: &mut Gate,
+                     clock: &mut u64,
+                     seq: &mut u64,
+                     verb: Name,
+                     args: Vec<u8>|
+         -> Vec<u8> {
+            *clock += 10;
+            let req = make_req(gate, seq, verb, args, *clock);
+            match gate.call(req, at(*clock)) {
+                CallAnswer::Done { output, .. } => output,
+                other => panic!("expected Done, got {other:?}"),
+            }
+        };
+
+        let me = gate.machine();
+        apply(
+            &mut gate,
+            &mut clock,
+            &mut seq,
+            Name::new("pack.install"),
+            decl.encode(),
+        );
+        clock += 10;
+        let _ = gate.tick(at(clock), TickBudget::default());
+        apply(
+            &mut gate,
+            &mut clock,
+            &mut seq,
+            Name::new("pack.install"),
+            budget.encode(),
+        );
+        clock += 10;
+        let _ = gate.tick(at(clock), TickBudget::default());
+
+        let owner = gate.first_person().unwrap().0;
+        let spec = LineSpec {
+            payer: owner,
+            unit: Unit::new(UnitClass::Credit, UNIT),
+            place: log_place(),
+            issuer: Some(MachineId(me)),
+        };
+        let opened: LineId = postcard::from_bytes(&apply(
+            &mut gate,
+            &mut clock,
+            &mut seq,
+            Name::new("line.open"),
+            enc(&spec),
+        ))
+        .expect("line opens");
+        line.set(opened).expect("line set");
+
+        let terms = SocketTerms {
+            rotate_ms: 120_000,
+            lifetime_ms: 240_000,
+            max_active: 1,
+            stream_lanes: false,
+        };
+        let entry = BTreeMap::from([
+            (
+                "url".to_string(),
+                Value::Text(format!("http://127.0.0.1:{}/api", addr.port())),
+            ),
+            ("transport".to_string(), Value::Text("sse".to_string())),
+            ("socket".to_string(), terms.value()),
+        ]);
+        apply(
+            &mut gate,
+            &mut clock,
+            &mut seq,
+            Name::new("setting.set"),
+            enc(&SlotValue {
+                key: SERVERS,
+                place: SettingPlace::Vault,
+                value: Value::Map(BTreeMap::from([(
+                    ENTRY_NAME.to_string(),
+                    Value::Map(entry),
+                )])),
+            }),
+        );
+        apply(
+            &mut gate,
+            &mut clock,
+            &mut seq,
+            Name::new("setting.set"),
+            enc(&SlotValue {
+                key: Name::new("gate.awaited_send_wait_ms"),
+                place: SettingPlace::Vault,
+                value: Value::Int(2_000),
+            }),
+        );
+        // Short lease so Call A's initial permit expires in both real wall-clock and Gate Moment.
+        apply(
+            &mut gate,
+            &mut clock,
+            &mut seq,
+            Name::new("setting.set"),
+            enc(&SlotValue {
+                key: core_run::KEY_LEASE_MS,
+                place: SettingPlace::Machine(me),
+                value: Value::Int(200),
+            }),
+        );
+
+        let snap = AuthoritySnapshot {
+            state: HomeLinkState::Linked,
+            home_term: 1,
+            executor_epoch: 1,
+            contact_generation: 1,
+            account_epoch: 1,
+            expires_at: None,
+        };
+        gate.set_authority_snapshot(snap);
+        gate.recheck_authority(Moment(clock));
+
+        // Launch Call A through the real Gate flow.
+        clock += 10;
+        let flow_req = make_req(&gate, &mut seq, FLOW, Vec::new(), clock);
+        let flow_ans = gate.call(flow_req.clone(), at(clock));
+        assert!(matches!(flow_ans, CallAnswer::Held { .. }), "{flow_ans:?}");
+        let call_a_started = Instant::now();
+        let mut a_replied = false;
+        for _ in 0..500 {
+            clock += 10;
+            let _ = gate.tick(at(clock), TickBudget::default());
+            if !a_replied && call_a_replied_rx.try_recv().is_ok() {
+                a_replied = true;
+            }
+            if a_replied && !http.has_live_work() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            a_replied && !http.has_live_work(),
+            "Call A must finish cleanly"
+        );
+        assert_eq!(
+            connects.load(Ordering::Acquire),
+            1,
+            "socket must be idle between Call A and Call B"
+        );
+
+        // Advance past Call A's initial expiry in both wall-clock and Gate Moment, then recheck.
+        let wait_more = Duration::from_millis(240).saturating_sub(call_a_started.elapsed());
+        if !wait_more.is_zero() {
+            std::thread::sleep(wait_more);
+        }
+        clock += 10_000;
+        gate.recheck_authority(Moment(clock));
+
+        // (a) Idle server Ping must receive Pong without closing the warm pooled socket.
+        send_ping_tx.send(()).expect("trigger idle ping");
+        pong_ok_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("idle Pong must succeed after Call A permit expiry");
+
+        // (b) Call B reuses the warm socket (`reused: true`) with its own valid Gate SendPermit.
+        let mut b_replied = false;
+        for _ in 0..500 {
+            clock += 10;
+            let _ = gate.tick(at(clock), TickBudget::default());
+            if !b_replied && call_b_replied_rx.try_recv().is_ok() {
+                b_replied = true;
+            }
+            if b_replied && !http.has_live_work() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            b_replied && !http.has_live_work(),
+            "Call B must finish cleanly"
+        );
+        assert_eq!(
+            accepts.load(Ordering::Acquire),
+            1,
+            "Call B must reuse warm TCP socket"
+        );
+
+        // (c) Launch Call C on the same warm socket, then revoke real Gate authority.
+        let mut c_received = false;
+        for _ in 0..500 {
+            clock += 10;
+            let _ = gate.tick(at(clock), TickBudget::default());
+            if call_c_received_rx.try_recv().is_ok() {
+                c_received = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(c_received, "Call C must open and send on the warm socket");
+        assert_eq!(
+            accepts.load(Ordering::Acquire),
+            1,
+            "Call C must reuse warm TCP socket"
+        );
+
+        gate.invalidate_authority_snapshot(AuthorityInvalidation::Wake);
+        socket_closed_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("real authority revocation must immediately close the pooled socket");
+        server_thread.join().expect("ws server joined");
+
+        // Pump the revoked Call C while invalidated, then restore a new snapshot
+        // generation so the waiting outer flow can resume and report all three outcomes.
+        clock += 10;
+        let _ = gate.tick(at(clock), TickBudget::default());
+        gate.set_authority_snapshot(AuthoritySnapshot {
+            contact_generation: 2,
+            ..snap
+        });
+        let mut done_out = None;
+        for _ in 0..50 {
+            clock += 10;
+            let _ = gate.tick(at(clock), TickBudget::default());
+            if let CallAnswer::Done { output, .. } = gate.call(flow_req.clone(), at(clock)) {
+                done_out = Some(output);
+                break;
+            }
+        }
+        let (res_a, res_b, res_c): (OneRes, OneRes, OneRes) =
+            postcard::from_bytes(&done_out.expect("flow finishes after revocation"))
+                .expect("flow outcomes");
+        assert_eq!(
+            res_a.outcome,
+            DuplexOutcome::Terminal(Finished {
+                answer: b"reused=false|REPLY:call-a".to_vec(),
+                reported: Reported::default(),
+            })
+        );
+        assert_eq!(
+            res_b.outcome,
+            DuplexOutcome::Terminal(Finished {
+                answer: b"reused=true|REPLY:call-b".to_vec(),
+                reported: Reported::default(),
+            })
+        );
+        assert_eq!(res_c.outcome, DuplexOutcome::Unknown);
     }
 }

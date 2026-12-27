@@ -164,6 +164,13 @@ pub(crate) fn read_outside_of_act(
         leaves_at: is_paid.then_some(times.authority),
     };
     broker::preflight(gate, &view, &leaving)?;
+    let account = super::RequestFrame::read(request)
+        .and_then(|f| f.login.map(|l| l.account))
+        .unwrap_or(header.for_whom.id);
+    let sender = super::account_sender(&view, account)?;
+    if sender.machine.is_some_and(|m| m != gate.machine) {
+        return Err(super::not_sender());
+    }
     // Recorded before it leaves. An act that is run again (after a stale refusal) finds its record and reads again:
     // a read is safe to repeat, and one record says that it left.
     // TRIAL[gate-T12-recording-off]: "with recording switched off there is no such record": no Setting of that name exists yet, so the record is always written.
@@ -193,14 +200,7 @@ pub(crate) fn read_outside_of_act(
     }
     drop(view);
     let view = gate.store.snapshot();
-    let account = super::RequestFrame::read(request)
-        .and_then(|f| f.login.map(|l| l.account))
-        .unwrap_or(header.for_whom.id);
-    let sender = super::account_sender(&view, account)?;
-    if sender.machine.is_some_and(|m| m != gate.machine) {
-        return Err(super::not_sender());
-    }
-    let permit = gate.send_permit(
+    let (permit, mut sent) = match gate.send_permit(
         left.sent_under(),
         1,
         digest,
@@ -208,30 +208,53 @@ pub(crate) fn read_outside_of_act(
         times,
         None,
         None,
-    )?;
-    let mut sent = permit.dispatch(|| {
-        if !recovery {
-            return broker::send(gate, &view, &leaving, port.as_ref());
+    ) {
+        Ok(permit) => {
+            let dispatched = permit.dispatch(|| {
+                if !recovery {
+                    return broker::send(gate, &view, &leaving, port.as_ref());
+                }
+                let found = broker::look_up(gate, &view, &leaving, port.as_ref())?;
+                let outcome = match found.found {
+                    super::LookUp::Sent { answer } => SendOutcome::Sent { answer },
+                    _ => SendOutcome::Unknown,
+                };
+                Ok(broker::Sent {
+                    outcome,
+                    used: found.used,
+                    withheld: found.withheld,
+                })
+            });
+            match dispatched {
+                Ok(sent) => (Some(permit), sent),
+                Err(refusal) => {
+                    permit.finish(if recovery {
+                        super::ReservationEnd::StartedUnknown
+                    } else {
+                        super::ReservationEnd::ProvedBeforeSend
+                    });
+                    (None, Err(refusal))
+                }
+            }
         }
-        let found = broker::look_up(gate, &view, &leaving, port.as_ref())?;
-        let outcome = match found.found {
-            super::LookUp::Sent { answer } => SendOutcome::Sent { answer },
-            _ => SendOutcome::Unknown,
-        };
-        Ok(broker::Sent {
-            outcome,
-            used: found.used,
-            withheld: found.withheld,
-        })
-    })?;
-    if !permit.valid() || (recovery && sent.is_err()) {
+        Err(refusal) => (None, Err(refusal)),
+    };
+    if let Some(permit) = permit {
+        if !permit.in_flight_valid() || (recovery && sent.is_err()) {
+            sent = Ok(broker::Sent {
+                outcome: SendOutcome::Unknown,
+                used: None,
+                withheld: None,
+            });
+        }
+        broker::result(&permit, sent.as_ref());
+    } else if recovery && sent.is_err() {
         sent = Ok(broker::Sent {
             outcome: SendOutcome::Unknown,
             used: None,
             withheld: None,
         });
     }
-    broker::result(&permit, sent.as_ref());
     if is_paid
         && let Ok(ref mut ok) = sent
         && ok.withheld.is_none()

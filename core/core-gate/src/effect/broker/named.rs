@@ -273,7 +273,7 @@ impl Started {
 
     pub fn drain(&mut self, gate: &Gate) -> Vec<Event> {
         let told = self.job.drain();
-        if self.permit.as_ref().is_some_and(|p| !p.valid()) {
+        if self.permit.as_ref().is_some_and(|p| !p.authority_valid()) {
             return vec![Event::End(End::Unknown)];
         }
         told.into_iter()

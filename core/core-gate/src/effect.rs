@@ -188,15 +188,124 @@ mod egress {
         }
     }
 
-    struct Grant {
-        binding: SendBinding,
-        evidence: EgressEvidence,
-        witness: Option<Arc<dyn VaultAuthority + Send + Sync>>,
-        deadline: Instant,
+    struct AuthorityWatch {
         home: Option<core_machine::MachineId>,
         store: core_store::Store,
         revisions: Vec<(RowKey, Option<Id>)>,
+        snapshot_expires: Option<Moment>,
+        snapshot_deadline: Option<Instant>,
+        witness_until: Option<Moment>,
+        witness_deadline: Option<Instant>,
         cancel: Cancellation,
+        grants: Mutex<Vec<Weak<Grant>>>,
+    }
+
+    impl AuthorityWatch {
+        fn attach(&self, grant: &Arc<Grant>) {
+            let mut grants = self.grants.lock().unwrap();
+            grants.retain(|w| {
+                w.upgrade()
+                    .is_some_and(|g| !g.finished.load(Ordering::Acquire))
+            });
+            grants.push(Arc::downgrade(grant));
+            drop(grants);
+            if self.cancel.stopped() {
+                SendPermit(Arc::clone(grant)).revoke();
+            }
+        }
+
+        fn revoke(&self) {
+            self.cancel.stop();
+            let grants = std::mem::take(&mut *self.grants.lock().unwrap());
+            for grant in grants.into_iter().filter_map(|w| w.upgrade()) {
+                if !grant.finished.load(Ordering::Acquire) {
+                    SendPermit(grant).revoke();
+                }
+            }
+        }
+
+        fn valid(&self) -> bool {
+            if self.cancel.stopped() {
+                return false;
+            }
+            let now = Instant::now();
+            if self.snapshot_deadline.is_some_and(|d| now >= d)
+                || self.witness_deadline.is_some_and(|d| now >= d)
+            {
+                self.revoke();
+                return false;
+            }
+            // Also check the live Store, including between a Setting commit and
+            // the host-call notification. Never rely on the admission snapshot.
+            let view = self.store.snapshot();
+            if self
+                .revisions
+                .iter()
+                .any(|(k, v)| view.get(k).map(|r| r.version()) != *v)
+            {
+                self.revoke();
+                return false;
+            }
+            !self.cancel.stopped()
+        }
+
+        fn recheck(&self, gate: &Gate, at: Option<Moment>) -> bool {
+            if self.home != gate.folded.machine.effective_home()
+                || gate
+                    .home_authority
+                    .invalidated
+                    .is_some_and(|reason| reason != crate::AuthorityInvalidation::Open)
+                || gate
+                    .authority_snapshot()
+                    .is_some_and(|s| s.state == crate::HomeLinkState::Away)
+                || at.is_some_and(|at| {
+                    self.snapshot_expires.is_some_and(|end| at >= end)
+                        || self.witness_until.is_some_and(|end| at >= end)
+                })
+                || !self.valid()
+            {
+                self.revoke();
+                return false;
+            }
+            true
+        }
+    }
+
+    /// Process-local handle tracking real Gate authority (independent of any one
+    /// call's deadline or clean end). Used by pooled sockets to stay open across
+    /// idle periods and warm reuse while still closing immediately on real revocation.
+    #[derive(Clone)]
+    pub struct AuthorityGuard(Arc<AuthorityWatch>);
+
+    impl AuthorityGuard {
+        pub fn valid(&self) -> bool {
+            self.0.valid()
+        }
+
+        pub fn cancellation(&self) -> Cancellation {
+            self.0.cancel.clone()
+        }
+
+        pub fn same(&self, other: &Self) -> bool {
+            Arc::ptr_eq(&self.0, &other.0)
+        }
+    }
+
+    struct WriteWindow {
+        expires: Moment,
+        deadline: Instant,
+    }
+
+    struct Grant {
+        authority: Arc<AuthorityWatch>,
+        binding: SendBinding,
+        evidence: EgressEvidence,
+        witness: Option<Arc<dyn VaultAuthority + Send + Sync>>,
+        call_expires: Option<Moment>,
+        call_deadline: Option<Instant>,
+        write_window: Mutex<WriteWindow>,
+        cancel: Cancellation,
+        finished: AtomicBool,
         captured: AtomicBool,
         settlement: Mutex<Vec<Settlement>>,
     }
@@ -258,12 +367,52 @@ mod egress {
             self.0.cancel.clone()
         }
 
+        /// Real Gate authority cancellation: fires on term/home change, invalidation,
+        /// live Store revision change, witness cut/expiry, or `Gate` drop — never on
+        /// one call ending cleanly or hitting its own deadline.
+        pub fn authority_cancellation(&self) -> Cancellation {
+            self.0.authority.cancel.clone()
+        }
+
+        /// True while real Gate authority still stands (independent of per-call
+        /// deadline, clean call end, or initial `policy.lease_ms` / `tr.lease_end()`).
+        pub fn authority_valid(&self) -> bool {
+            self.0.authority.valid()
+        }
+
+        /// Handle to the shared authority watch backing this permit.
+        pub fn authority(&self) -> AuthorityGuard {
+            AuthorityGuard(Arc::clone(&self.0.authority))
+        }
+
+        /// True while an already-dispatched call's authority and call deadline still
+        /// stand (does not cut in-flight response reading on `policy.lease_ms`).
+        pub fn in_flight_valid(&self) -> bool {
+            if !self.authority_valid() || self.0.cancel.stopped() {
+                return false;
+            }
+            if self.0.call_deadline.is_some_and(|d| Instant::now() >= d) {
+                self.cancel_call();
+                return false;
+            }
+            true
+        }
+
+        pub(super) fn call_expired(&self, at: Option<Moment>) -> bool {
+            self.0.call_deadline.is_some_and(|d| Instant::now() >= d)
+                || at.is_some_and(|at| self.0.call_expires.is_some_and(|end| at >= end))
+        }
+
         /// Reserve at dispatch. Only ProvedBeforeSend allows unconditional return.
         pub fn on_result(&self, hook: impl FnOnce(ReservationEnd) + Send + 'static) {
             self.0.settlement.lock().unwrap().push(Box::new(hook));
         }
 
         pub(super) fn finish(&self, end: ReservationEnd) {
+            self.0.finished.store(true, Ordering::Release);
+            if let Some(hooks) = self.0.cancel.0.lock().unwrap().as_mut() {
+                hooks.clear();
+            }
             let hooks = std::mem::take(&mut *self.0.settlement.lock().unwrap());
             for hook in hooks {
                 hook(end);
@@ -275,24 +424,77 @@ mod egress {
             self.finish(ReservationEnd::StartedUnknown);
         }
 
-        pub fn valid(&self) -> bool {
-            if self.0.cancel.stopped() {
-                return false;
-            }
-            // Also check the live Store, including between a Setting commit and
-            // the host-call notification. Never rely on the admission snapshot.
-            let view = self.0.store.snapshot();
-            if Instant::now() >= self.0.deadline
-                || self
-                    .0
-                    .revisions
-                    .iter()
-                    .any(|(k, v)| view.get(k).map(|r| r.version()) != *v)
+        fn cancel_call(&self) {
+            self.0.cancel.stop();
+        }
+
+        /// Refreshes the outbound write lease window while authority stands, never
+        /// extending past `snapshot.expires_at`, `proof.until`, or this call's deadline.
+        pub(super) fn refresh_write_window(&self, gate: &Gate, at: Option<Moment>) {
+            if self.0.finished.load(Ordering::Acquire)
+                || !self.0.authority.recheck(gate, at)
+                || self.0.cancel.stopped()
             {
-                self.revoke();
+                return;
+            }
+            if self.call_expired(at) {
+                self.cancel_call();
+                return;
+            }
+            let now = Instant::now();
+            let policy = crate::switch::policy(gate);
+            let mut ms = policy.lease_ms;
+            if let Some(dl) = self.0.call_deadline {
+                let left = dl.saturating_duration_since(now).as_millis();
+                ms = ms.min(u64::try_from(left).unwrap_or(u64::MAX));
+            }
+            if let Some(dl) = self.0.authority.snapshot_deadline {
+                let left = dl.saturating_duration_since(now).as_millis();
+                ms = ms.min(u64::try_from(left).unwrap_or(u64::MAX));
+            }
+            if let Some(dl) = self.0.authority.witness_deadline {
+                let left = dl.saturating_duration_since(now).as_millis();
+                ms = ms.min(u64::try_from(left).unwrap_or(u64::MAX));
+            }
+            if let Some(at) = at {
+                if let Some(end) = self.0.call_expires {
+                    ms = ms.min(end.0.saturating_sub(at.0));
+                }
+                if let Some(end) = self.0.authority.snapshot_expires {
+                    ms = ms.min(end.0.saturating_sub(at.0));
+                }
+                if let Some(end) = self.0.authority.witness_until {
+                    ms = ms.min(end.0.saturating_sub(at.0));
+                }
+            }
+            if ms == 0 {
+                return;
+            }
+            let mut win = self.0.write_window.lock().unwrap();
+            if let Some(at) = at {
+                let next_expires = Moment(at.0.saturating_add(ms));
+                if next_expires > win.expires {
+                    win.expires = next_expires;
+                }
+            }
+            if let Some(next_deadline) = now.checked_add(Duration::from_millis(ms))
+                && next_deadline > win.deadline
+            {
+                win.deadline = next_deadline;
+            }
+        }
+
+        /// True while new outbound bytes may be emitted under this permit: enforces
+        /// real authority, per-call cancellation/deadline, and the write lease window.
+        pub fn write_valid(&self) -> bool {
+            if !self.in_flight_valid() {
                 return false;
             }
-            !self.0.cancel.stopped()
+            Instant::now() < self.0.write_window.lock().unwrap().deadline
+        }
+
+        pub fn valid(&self) -> bool {
+            self.write_valid()
         }
 
         pub fn dispatch<T>(&self, f: impl FnOnce() -> T) -> Result<T, Refusal> {
@@ -313,26 +515,32 @@ mod egress {
         /// A witnessed cut serializes with it even if the caller was descheduled
         /// after valid(). Local revocation also shuts down the registered socket.
         pub fn present<T>(&self, write: impl FnOnce() -> T) -> Option<T> {
-            if !self.valid() {
+            if !self.write_valid() {
                 return None;
             }
             let EgressEvidence::Witnessed(lease) = self.evidence() else {
                 return Some(write());
             };
             let mut write = Some(write);
+            let mut invoked = false;
             let mut result = None;
             self.0
                 .witness
                 .as_ref()?
                 .present(&lease, &self.binding(), &mut || {
+                    invoked = true;
                     if let Some(write) = write.take()
-                        && self.valid()
+                        && self.write_valid()
                     {
                         result = Some(write());
                     }
                 });
             if result.is_none() {
-                self.revoke();
+                if !invoked || !self.authority_valid() {
+                    self.0.authority.revoke();
+                } else {
+                    self.cancel_call();
+                }
             }
             result
         }
@@ -340,33 +548,51 @@ mod egress {
 
     #[derive(Default)]
     pub(crate) struct SendFence {
+        authorities: Mutex<Vec<Weak<AuthorityWatch>>>,
         live: Mutex<Vec<Weak<Grant>>>,
         pub(super) beside: std::collections::BTreeMap<Id, super::step::PendingSend>,
     }
 
     impl SendFence {
+        fn active_authorities(&self) -> Vec<Arc<AuthorityWatch>> {
+            let mut list = self.authorities.lock().unwrap();
+            list.retain(|a| a.strong_count() > 0);
+            list.iter().filter_map(Weak::upgrade).collect()
+        }
+
         fn active(&self) -> Vec<SendPermit> {
             let mut live = self.live.lock().unwrap();
-            live.retain(|p| p.strong_count() > 0);
+            live.retain(|p| {
+                p.upgrade()
+                    .is_some_and(|g| !g.finished.load(Ordering::Acquire))
+            });
             live.iter()
                 .filter_map(Weak::upgrade)
+                .filter(|g| !g.finished.load(Ordering::Acquire))
                 .map(SendPermit)
                 .collect()
         }
 
         pub(crate) fn revoke(&self) {
+            for auth in self.active_authorities() {
+                auth.revoke();
+            }
             for permit in self.active() {
                 permit.revoke();
             }
         }
 
         pub(crate) fn recheck(&self, gate: &Gate, at: Option<Moment>) {
+            for auth in self.active_authorities() {
+                auth.recheck(gate, at);
+            }
             for p in self.active() {
-                if at.is_some_and(|at| at >= p.binding().expires)
-                    || p.0.home != gate.folded.machine.effective_home()
-                    || !p.valid()
-                {
+                if !p.authority_valid() {
                     p.revoke();
+                } else if p.call_expired(at) {
+                    p.cancel_call();
+                } else {
+                    p.refresh_write_window(gate, at);
                 }
             }
         }
@@ -404,9 +630,11 @@ mod egress {
                 let end = tr.lease_end().ok_or_else(stale_epoch)?;
                 ms = ms.min(end.0.saturating_sub(times.recording.0));
             }
-            if let Some(end) = snapshot.and_then(|s| s.expires_at) {
+            let snapshot_expires = snapshot.and_then(|s| s.expires_at);
+            if let Some(end) = snapshot_expires {
                 ms = ms.min(end.0.saturating_sub(at.0));
             }
+            let witness_until = lease.map(|l| l.until);
             if let Some(proof) = lease {
                 if at < proof.from || snapshot.is_some_and(|s| s.home_term != proof.term) {
                     return Err(stale_epoch());
@@ -424,6 +652,16 @@ mod egress {
             if at >= expires {
                 return Err(stale_epoch());
             }
+            let now = Instant::now();
+            let write_deadline = now
+                .checked_add(Duration::from_millis(ms))
+                .ok_or_else(stale_epoch)?;
+            let call_expires = within_ms.map(|w| Moment(at.0.saturating_add(w)));
+            let call_deadline = within_ms.and_then(|w| now.checked_add(Duration::from_millis(w)));
+            let snapshot_deadline = snapshot_expires
+                .and_then(|end| now.checked_add(Duration::from_millis(end.0.saturating_sub(at.0))));
+            let witness_deadline = witness_until
+                .and_then(|end| now.checked_add(Duration::from_millis(end.0.saturating_sub(at.0))));
             let binding = SendBinding {
                 vault: self
                     .folded
@@ -447,14 +685,51 @@ mod egress {
                 keys.push(value_row_key(&crate::tables::keys::TAKEOVER_MODE, &place));
             }
             let view = self.store.snapshot();
-            let revisions = keys
+            let revisions: Vec<(RowKey, Option<Id>)> = keys
                 .into_iter()
                 .map(|k| {
                     let version = view.get(&k).map(|r| r.version());
                     (k, version)
                 })
                 .collect();
+            let home = self.folded.machine.effective_home();
+            let reused = {
+                let mut authorities = self.send_fence.authorities.lock().unwrap();
+                authorities.retain(|a| a.strong_count() > 0);
+                authorities
+                    .iter()
+                    .rev()
+                    .filter_map(Weak::upgrade)
+                    .find(|w| {
+                        !w.cancel.stopped()
+                            && w.home == home
+                            && w.revisions == revisions
+                            && w.snapshot_expires == snapshot_expires
+                            && w.witness_until == witness_until
+                    })
+            };
+            let authority = match reused {
+                Some(w) if w.valid() => w,
+                _ => {
+                    let w = Arc::new(AuthorityWatch {
+                        home,
+                        store: self.store.clone(),
+                        revisions,
+                        snapshot_expires,
+                        snapshot_deadline,
+                        witness_until,
+                        witness_deadline,
+                        cancel: Cancellation::open(),
+                        grants: Mutex::default(),
+                    });
+                    let mut authorities = self.send_fence.authorities.lock().unwrap();
+                    authorities.retain(|a| a.strong_count() > 0);
+                    authorities.push(Arc::downgrade(&w));
+                    w
+                }
+            };
             let grant = Arc::new(Grant {
+                authority: Arc::clone(&authority),
                 binding,
                 evidence: lease.map_or(
                     EgressEvidence::LocalUnproved {
@@ -464,18 +739,23 @@ mod egress {
                     EgressEvidence::Witnessed,
                 ),
                 witness: self.home_authority.witness.clone(),
-                deadline: Instant::now()
-                    .checked_add(Duration::from_millis(ms))
-                    .ok_or_else(stale_epoch)?,
-                home: self.folded.machine.effective_home(),
-                store: self.store.clone(),
-                revisions,
+                call_expires,
+                call_deadline,
+                write_window: Mutex::new(WriteWindow {
+                    expires,
+                    deadline: write_deadline,
+                }),
                 cancel: Cancellation::open(),
+                finished: AtomicBool::new(false),
                 captured: AtomicBool::new(false),
                 settlement: Mutex::default(),
             });
+            authority.attach(&grant);
             let mut live = self.send_fence.live.lock().unwrap();
-            live.retain(|p| p.strong_count() > 0);
+            live.retain(|p| {
+                p.upgrade()
+                    .is_some_and(|g| !g.finished.load(Ordering::Acquire))
+            });
             live.push(Arc::downgrade(&grant));
             Ok(SendPermit(grant))
         }
@@ -483,7 +763,9 @@ mod egress {
 }
 
 pub(crate) use egress::SendFence;
-pub use egress::{Cancellation, EgressEvidence, ReservationEnd, SendBinding, SendPermit};
+pub use egress::{
+    AuthorityGuard, Cancellation, EgressEvidence, ReservationEnd, SendBinding, SendPermit,
+};
 
 /// What a send through a port ended in.
 #[derive(Clone, Debug, PartialEq, Eq)]

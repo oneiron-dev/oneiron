@@ -267,11 +267,19 @@ pub(super) fn came_back(
     let key = PaidRead::key(&header.call);
     let batch = Batch::new().expect(key.clone(), Expected::Version(seen));
     let (word, batch) = match sent {
-        Err(refusal) => (Some(refusal.word.clone()), batch.delete(key)),
+        Err(refusal) if !recovery => (Some(refusal.word.clone()), batch.delete(key)),
         Ok(Sent {
             outcome: SendOutcome::Failed { .. },
             ..
-        }) => (Some(words::SEND_FAILED), batch.delete(key)),
+        }) if !recovery => (Some(words::SEND_FAILED), batch.delete(key)),
+        Err(_)
+        | Ok(Sent {
+            outcome: SendOutcome::Failed { .. },
+            ..
+        }) => {
+            paid.answer = Some(FirstAnswer::Unresolved);
+            (Some(words::READ_OUTCOME_UNKNOWN), batch.put(paid.draft()))
+        }
         Ok(sent) => {
             let allowed = crate::call::pattern_scan_allows(&gate.read_state(times));
             let may_keep = |answer: &[u8]| {

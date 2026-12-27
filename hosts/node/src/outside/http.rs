@@ -243,7 +243,7 @@ pub(super) struct WorkerPermit {
 impl WorkerPermit {
     pub(super) fn send(&self, port: &dyn OutsidePort, act: Id, request: &[u8]) -> SendOutcome {
         self.run(|| port.send(act, request))
-            .filter(|_| self.live())
+            .filter(|_| self.in_flight_live())
             .unwrap_or(SendOutcome::Unknown)
     }
 
@@ -257,6 +257,14 @@ impl WorkerPermit {
 
     pub(super) fn live(&self) -> bool {
         !self.stop.stopped() && self.grant.as_ref().is_none_or(|p| p.valid())
+    }
+
+    pub(super) fn in_flight_live(&self) -> bool {
+        !self.stop.stopped() && self.grant.as_ref().is_none_or(|p| p.in_flight_valid())
+    }
+
+    pub(super) fn authority(&self) -> Option<core_gate::effect::AuthorityGuard> {
+        self.grant.as_ref().map(|p| p.authority())
     }
 
     pub(super) fn run<T>(&self, f: impl FnOnce() -> T) -> Option<T> {

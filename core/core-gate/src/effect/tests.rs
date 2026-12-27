@@ -4643,3 +4643,1271 @@ mod look_up_own;
 mod made_from_a_row;
 mod paid;
 mod plain_read;
+
+mod p04_hold_lab {
+    use super::*;
+    use crate::effect::duplex::{DuplexConnection, DuplexEvent};
+    use crate::host::named::{
+        Event as NamedEvent, Facts, Issued, Issuer, IssuerFacts, Job, Verified,
+    };
+    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::tick::TickBudget;
+    use crate::{CallAnswer, CallReq, ReadState};
+    use core_line::{IssuerRequest, LineId};
+    use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
+    use core_pack_api::decls::secret::{RequestClass, RequestShape};
+    use core_pack_api::decls::setting::{SettingPlace, SlotValue};
+    use core_pack_api::outside::duplex::{
+        self, CleanEvent, Fallback, Frame as DuplexFrame, Message, Session, StepInput, StepOutput,
+        StepStatus, Terminal,
+    };
+    use core_pack_api::outside::named::{
+        Finished, Frame as NamedFrame, Piece, Quote, Reader, Reported,
+    };
+    use core_pack_api::outside::socket::SocketTerms;
+    use core_pack_api::{
+        ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, InnerCall,
+        Pin, PortAnswer, PortCall, PortOperation, Reach, Undo,
+    };
+    use core_rows::store::{KindDecl, Shape};
+    use core_setting::{CompareRule, KeyDecl, PlaceKind, Value};
+    use serde::{Deserialize, Serialize};
+    use std::collections::BTreeMap;
+    use std::sync::OnceLock;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    pub(super) const PACK: Name = Name::new("p04lab");
+    const BUDGET: Name = Name::new("budget");
+    const LIMITS: Name = Name::new("budget.limits");
+    const READ_LIMITS: Name = Name::new("budget.limits.read");
+    pub(super) const OUTER_ONE: Name = Name::new("p04lab.outer_one");
+    pub(super) const DUPLEX_ONE: Name = Name::new("p04lab.duplex_one");
+    pub(super) const NAMED_ONE: Name = Name::new("p04lab.named_one");
+    const WIRE_PORT: Name = Name::new("p04lab.wire");
+    const WIRE_SEND: Name = Name::new("p04lab.wire.send");
+    const SERVERS: Name = Name::new("p04lab.servers");
+    const CODEC: Name = Name::new("p04lab.codec");
+    const FORM: Name = Name::new("p04lab.form");
+    const UNIT: Name = Name::new("p04lab.credits");
+    const ENTRY_NAME: &str = "primary";
+    const SUFFIX_PATH: &str = "/exchange";
+
+    pub(super) fn at(ms: u64) -> Times {
+        Times {
+            authority: Moment(ms),
+            recording: Moment(ms),
+        }
+    }
+
+    pub(super) fn log_place() -> Place {
+        core_vault::log::log_place()
+    }
+
+    pub(super) fn encode<T: Serialize>(value: &T) -> Vec<u8> {
+        postcard::to_allocvec(value).expect("test value encodes")
+    }
+
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub(super) struct DuplexReqArgs {
+        pub tag: String,
+        pub until: Option<u64>,
+    }
+
+    pub(super) struct ConnRecord {
+        pub generation: u64,
+        pub permit: SendPermit,
+        pub events: Arc<Mutex<VecDeque<DuplexEvent>>>,
+        pub sent: Arc<Mutex<Vec<Message>>>,
+        pub aborted: Arc<AtomicBool>,
+        pub finished: Arc<AtomicBool>,
+    }
+
+    struct ManualConn {
+        events: Arc<Mutex<VecDeque<DuplexEvent>>>,
+        sent: Arc<Mutex<Vec<Message>>>,
+        aborted: Arc<AtomicBool>,
+        finished: Arc<AtomicBool>,
+    }
+
+    impl DuplexConnection for ManualConn {
+        fn poll(&mut self) -> Vec<DuplexEvent> {
+            self.events.lock().unwrap().drain(..).collect()
+        }
+        fn send(&mut self, message: Message) -> Result<(), Refusal> {
+            self.sent.lock().unwrap().push(message);
+            Ok(())
+        }
+        fn finish(&mut self) {
+            self.finished.store(true, Ordering::Release);
+        }
+        fn abort(&mut self) {
+            self.aborted.store(true, Ordering::Release);
+        }
+    }
+
+    pub(super) struct NamedRecord {
+        pub permit: SendPermit,
+        pub events: Arc<Mutex<VecDeque<NamedEvent>>>,
+    }
+
+    struct ManualJob(Arc<Mutex<VecDeque<NamedEvent>>>);
+
+    impl Job for ManualJob {
+        fn drain(&mut self) -> Vec<NamedEvent> {
+            self.0.lock().unwrap().drain(..).collect()
+        }
+    }
+
+    pub(super) struct LabPort {
+        line: Arc<OnceLock<LineId>>,
+        pub connects: Mutex<Vec<ConnRecord>>,
+        pub closed_generations: Mutex<Vec<u64>>,
+        pub named_jobs: Mutex<Vec<NamedRecord>>,
+    }
+
+    impl OutsidePort for LabPort {
+        fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
+            SendOutcome::Unknown
+        }
+        fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+            LookUp::CannotTell
+        }
+        fn start_named(&self, _: &Endpoint, _: Id, _: &[u8]) -> Result<Box<dyn Job>, Refusal> {
+            let permit = SendPermit::current().expect("start_named must carry SendPermit");
+            let events = Arc::new(Mutex::new(VecDeque::new()));
+            self.named_jobs.lock().unwrap().push(NamedRecord {
+                permit,
+                events: Arc::clone(&events),
+            });
+            Ok(Box::new(ManualJob(events)))
+        }
+        fn connect(
+            &self,
+            _: &Endpoint,
+            generation: u64,
+            _: Id,
+            _: usize,
+            _: &[u8],
+        ) -> Result<Box<dyn DuplexConnection>, Refusal> {
+            let permit = SendPermit::current().expect("connect must carry SendPermit");
+            let events = Arc::new(Mutex::new(VecDeque::new()));
+            let sent = Arc::new(Mutex::new(Vec::new()));
+            let aborted = Arc::new(AtomicBool::new(false));
+            let finished = Arc::new(AtomicBool::new(false));
+            self.connects.lock().unwrap().push(ConnRecord {
+                generation,
+                permit,
+                events: Arc::clone(&events),
+                sent: Arc::clone(&sent),
+                aborted: Arc::clone(&aborted),
+                finished: Arc::clone(&finished),
+            });
+            Ok(Box::new(ManualConn {
+                events,
+                sent,
+                aborted,
+                finished,
+            }))
+        }
+        fn close_duplex(&self, generation: u64) {
+            self.closed_generations.lock().unwrap().push(generation);
+        }
+        fn meters_operation(&self, operation: Option<&Name>) -> bool {
+            operation == Some(&WIRE_SEND)
+        }
+        fn meter_quote(
+            &self,
+            read: &ReadState,
+            call: CallId,
+            person: Id,
+            _: Place,
+            _: Option<&Name>,
+            bytes: &[u8],
+            _: Moment,
+        ) -> Result<crate::meter::Quote, Refusal> {
+            let named = DuplexFrame::read(bytes)
+                .map(|f| f.named)
+                .or_else(|_| NamedFrame::read(bytes))?;
+            let line = *self.line.get().expect("credit line set");
+            let row = core_line::read_line(&read.snapshot, &line).expect("line row exists");
+            let key = IntentKey { call, number: 0 };
+            Ok(crate::meter::Quote {
+                request: IssuerRequest {
+                    issuer: row.issuer,
+                    generation: row.generation,
+                    hold: HoldRequest {
+                        line,
+                        amount: 5,
+                        unit: row.unit,
+                        held_for: HeldFor::Act(call.0),
+                    },
+                },
+                effect: key.sent_under(),
+                client: row.issuer,
+                person,
+                provider: named.name,
+                account: "local".into(),
+                parents: Vec::new(),
+                mode: crate::meter::Mode::Measured,
+                quantum_ms: 1,
+                units: 1,
+                restrictions: Vec::new(),
+            })
+        }
+    }
+
+    struct AllowIssuer;
+
+    impl Issuer for AllowIssuer {
+        fn reads(&self) -> Name {
+            READ_LIMITS
+        }
+        fn issue(
+            &self,
+            _: &Verified,
+            facts: &Facts,
+            context: &IssuerFacts,
+        ) -> Result<Issued, Refusal> {
+            Ok(Issued {
+                scope: context.place,
+                amount: context.amount,
+                unit: Unit::new(context.line.class, context.line.unit.clone()),
+                evidence: encode(&(facts.sent_under, context.amount)),
+            })
+        }
+    }
+
+    struct SimpleReader(Vec<u8>);
+
+    impl Reader for SimpleReader {
+        fn head(&mut self, status: u16, _: &[(String, String)]) -> Result<Vec<Piece>, Refusal> {
+            if status != 200 {
+                return Err(Refusal::new(duplex::words::UNAVAILABLE, "non-200 status"));
+            }
+            Ok(Vec::new())
+        }
+        fn body(&mut self, chunk: &[u8]) -> Result<Vec<Piece>, Refusal> {
+            self.0.extend_from_slice(chunk);
+            Ok(Vec::new())
+        }
+        fn end(self: Box<Self>) -> Result<(Vec<Piece>, Finished), Refusal> {
+            Ok((
+                Vec::new(),
+                Finished {
+                    answer: self.0,
+                    reported: Reported::default(),
+                },
+            ))
+        }
+    }
+
+    fn budget_decl() -> Declaration {
+        let mut d = Declaration::new(BUDGET, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![KindDecl::new(LIMITS, LIMITS, Shape::Table)];
+        d.verbs = vec![VerbDecl::read(READ_LIMITS, FORM, FORM)];
+        d.grant_asked.powers.insert(READ_LIMITS);
+        d
+    }
+
+    fn lab_decl() -> Declaration {
+        let mut d = Declaration::new(PACK, Version::new(1, 0, 0));
+        d.body = BodyForm::Compiled;
+        let effect = Name::new("p04lab.work");
+        d.effects = vec![EffectDecl {
+            name: effect.clone(),
+            guarded: false,
+        }];
+        d.keys = vec![
+            KeyDecl::new(
+                SERVERS,
+                Value::Map(BTreeMap::new()),
+                Value::Map(BTreeMap::new()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Vault])
+            .risky(),
+        ];
+        d.ports_offered = vec![
+            PortDecl::new(WIRE_PORT, FORM, FORM)
+                .with(PortOperation::new(WIRE_SEND, Reach::EffectOutside, FORM, FORM).awaited()),
+        ];
+        d.requests.shapes = vec![RequestShape::at_the_host_a_setting_names(
+            &SERVERS,
+            "POST",
+            SUFFIX_PATH,
+            RequestClass::Send,
+        )];
+        let write = |name| {
+            VerbDecl::write(
+                name,
+                FORM,
+                FORM,
+                REVERSIBLE_WORK,
+                Undo::OneWay,
+                &[effect.clone()],
+            )
+        };
+        d.verbs = vec![
+            write(OUTER_ONE),
+            write(DUPLEX_ONE).calling(WIRE_PORT, WIRE_SEND),
+            write(NAMED_ONE).calling(WIRE_PORT, WIRE_SEND),
+        ];
+        for v in &d.verbs {
+            d.grant_asked.powers.insert(v.name.clone());
+        }
+        d
+    }
+
+    fn build_named_frame(cx: &ActContext) -> Result<NamedFrame, Refusal> {
+        let entry_val = cx
+            .settings
+            .get(&SERVERS)
+            .and_then(Value::as_map)
+            .and_then(|m| m.get(ENTRY_NAME))
+            .ok_or_else(|| Refusal::new(duplex::words::UNAVAILABLE, "no server entry"))?;
+        let ep = Endpoint::parse(entry_val)?;
+        Ok(NamedFrame {
+            key: SERVERS,
+            name: ENTRY_NAME.into(),
+            digest: ep.digest,
+            transport: ep.transport,
+            request: RequestFrame {
+                host: ep.host.clone(),
+                method: "POST".into(),
+                path: ep.path(SUFFIX_PATH)?,
+                ..RequestFrame::default()
+            },
+            quote: Quote {
+                model: "p04-v1".into(),
+                context_tokens: 1,
+                max_output_tokens: 1,
+            },
+        })
+    }
+
+    struct LabBody(Name);
+
+    impl CompiledBody for LabBody {
+        fn pin(&self) -> Pin {
+            if self.0 == BUDGET {
+                budget_decl().pin()
+            } else {
+                lab_decl().pin()
+            }
+        }
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            _: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if *name == READ_LIMITS {
+                return Ok(Answer::default());
+            }
+            if *name == OUTER_ONE {
+                return match core.call_verb(&DUPLEX_ONE, input) {
+                    InnerCall::Held(held) => Ok(Answer {
+                        waits_on: Some(held),
+                        ..Answer::default()
+                    }),
+                    InnerCall::Done(output) => Ok(Answer {
+                        output,
+                        ..Answer::default()
+                    }),
+                    other => Err(Refusal::new(
+                        Name::new("p04lab.outer_failed"),
+                        format!("unexpected inner duplex call: {other:?}"),
+                    )),
+                };
+            }
+            if *name == NAMED_ONE {
+                if let Some(outcome) = core.named_outcome() {
+                    return Ok(Answer {
+                        output: encode(&outcome),
+                        ..Answer::default()
+                    });
+                }
+                let frame: ActInput = postcard::from_bytes(input).expect("act input");
+                let until: Option<u64> = postcard::from_bytes(&frame.args).expect("named until");
+                let bytes = build_named_frame(cx)?.encode();
+                let mut call = PortCall::new(WIRE_PORT, WIRE_SEND);
+                call.until = until.map(Moment);
+                return match core.call_port(&call, &bytes, None) {
+                    PortAnswer::Held(held) => Ok(Answer {
+                        waits_on: Some(held),
+                        ..Answer::default()
+                    }),
+                    PortAnswer::Refused(r) => Err(r),
+                    other => panic!("unexpected port answer: {other:?}"),
+                };
+            }
+            if *name == DUPLEX_ONE {
+                if let Some(outcome) = core.duplex_outcome() {
+                    return Ok(Answer {
+                        output: encode(&outcome),
+                        ..Answer::default()
+                    });
+                }
+                let frame: ActInput = postcard::from_bytes(input).expect("act input");
+                let args: DuplexReqArgs = postcard::from_bytes(&frame.args).expect("duplex args");
+                let named = build_named_frame(cx)?;
+                let session = Session {
+                    codec: CODEC,
+                    predecessor: None,
+                    fallback: Fallback::None,
+                    max_steps: 8,
+                    max_message_bytes: 4096,
+                    state: args.tag.into_bytes(),
+                };
+                let bytes = DuplexFrame::new(named, session)?.encode()?;
+                let mut call = PortCall::new(WIRE_PORT, WIRE_SEND);
+                call.until = args.until.map(Moment);
+                return match core.call_port(&call, &bytes, None) {
+                    PortAnswer::Held(held) => Ok(Answer {
+                        waits_on: Some(held),
+                        ..Answer::default()
+                    }),
+                    PortAnswer::Refused(r) => Err(r),
+                    other => panic!("unexpected port answer: {other:?}"),
+                };
+            }
+
+            unreachable!("unexpected verb {name}")
+        }
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+        fn named_reader(&self, _: &NamedFrame) -> Option<Box<dyn Reader>> {
+            Some(Box::new(SimpleReader(Vec::new())))
+        }
+        fn session_step(&self, input: StepInput<'_>) -> Result<StepOutput, Refusal> {
+            match input.event {
+                CleanEvent::Opened { .. } => {
+                    let tag = String::from_utf8_lossy(input.state).into_owned();
+                    Ok(StepOutput {
+                        send: vec![Message::Text(format!("open:{tag}"))],
+                        progress: Vec::new(),
+                        state: input.state.to_vec(),
+                        status: StepStatus::Continue,
+                    })
+                }
+                CleanEvent::Message(Message::Text(reply)) => Ok(StepOutput {
+                    send: Vec::new(),
+                    progress: Vec::new(),
+                    state: input.state.to_vec(),
+                    status: StepStatus::Terminal(Terminal {
+                        finished: Finished {
+                            answer: reply.into_bytes(),
+                            reported: Reported::default(),
+                        },
+                        cursor: None,
+                    }),
+                }),
+                other => Err(Refusal::new(
+                    duplex::words::STEP,
+                    format!("unexpected duplex event {other:?}"),
+                )),
+            }
+        }
+    }
+
+    pub(super) struct Bench {
+        pub gate: Gate,
+        pub port: Arc<LabPort>,
+        pub clock: u64,
+        seq: u64,
+    }
+
+    impl Bench {
+        pub(super) fn new(stream_lanes: bool) -> Self {
+            let line = Arc::new(OnceLock::new());
+            let port = Arc::new(LabPort {
+                line: Arc::clone(&line),
+                connects: Mutex::new(Vec::new()),
+                closed_generations: Mutex::new(Vec::new()),
+                named_jobs: Mutex::new(Vec::new()),
+            });
+            let mut ports = Ports::default();
+            ports.outside.insert(WIRE_PORT, port.clone());
+            ports.named_issuer = Some(Arc::new(AllowIssuer));
+            let decl = lab_decl();
+            let budget = budget_decl();
+            let gate = Gate::open(OpenArgs {
+                store: StoreAt::InMemory,
+                keystore: Keystore::in_memory(),
+                compiled: vec![decl.clone(), budget.clone()],
+                bodies: vec![Arc::new(LabBody(PACK)), Arc::new(LabBody(BUDGET))],
+                ports,
+                start: Start::NoRootYet,
+                first_person: "Owner".into(),
+                times: at(1_000),
+            })
+            .expect("lab gate opens");
+            let mut bench = Self {
+                gate,
+                port,
+                clock: 1_010,
+                seq: 0,
+            };
+            bench.apply(Name::new("pack.install"), decl.encode());
+            bench.tick_at(bench.clock + 10);
+            bench.apply(Name::new("pack.install"), budget.encode());
+            bench.tick_at(bench.clock + 10);
+            let payer = bench.gate.first_person().unwrap().0;
+            let spec = LineSpec {
+                payer,
+                unit: Unit::new(UnitClass::Credit, UNIT),
+                place: log_place(),
+                issuer: Some(MachineId(bench.gate.machine())),
+            };
+            let opened: LineId =
+                postcard::from_bytes(&bench.apply(Name::new("line.open"), encode(&spec)))
+                    .expect("line opens");
+            line.set(opened).expect("line set once");
+            let terms = SocketTerms {
+                rotate_ms: 120_000,
+                lifetime_ms: 240_000,
+                max_active: 2,
+                stream_lanes,
+            };
+            let entry = BTreeMap::from([
+                (
+                    "url".to_string(),
+                    Value::Text("https://p04lab.example:9443/api".to_string()),
+                ),
+                ("transport".to_string(), Value::Text("sse".to_string())),
+                ("socket".to_string(), terms.value()),
+            ]);
+            bench.set_vault(
+                SERVERS,
+                Value::Map(BTreeMap::from([(
+                    ENTRY_NAME.to_string(),
+                    Value::Map(entry),
+                )])),
+            );
+            bench
+        }
+
+        pub(super) fn set_vault(&mut self, key: Name, value: Value) {
+            let slot = SlotValue {
+                key,
+                place: SettingPlace::Vault,
+                value,
+            };
+            self.apply(Name::new("setting.set"), encode(&slot));
+        }
+
+        pub(super) fn req(&mut self, verb: Name, args: Vec<u8>) -> CallReq {
+            self.seq += 1;
+            CallReq {
+                call: CallId::of(&[verb.as_str().as_bytes(), &self.seq.to_be_bytes()]),
+                verb,
+                input: ActInput {
+                    args,
+                    ..ActInput::default()
+                }
+                .encode(),
+                presented: core_people::Presented::OneMachine,
+                for_whom: None,
+                place: log_place(),
+            }
+        }
+
+        pub(super) fn apply(&mut self, verb: Name, args: Vec<u8>) -> Vec<u8> {
+            self.clock += 10;
+            let req = self.req(verb, args);
+            match self.gate.call(req, at(self.clock)) {
+                CallAnswer::Done { output, .. } => output,
+                other => panic!("expected Done, got {other:?}"),
+            }
+        }
+
+        pub(super) fn tick_at(&mut self, ms: u64) {
+            self.clock = ms;
+            let _ = self.gate.tick(at(ms), TickBudget::default());
+        }
+
+        pub(super) fn drive_done(&mut self, req: &CallReq, origin: Origin) -> Vec<u8> {
+            for _ in 0..16 {
+                self.tick_at(self.clock + 10);
+                let ans = crate::call::run_step(
+                    &mut self.gate,
+                    req.clone(),
+                    origin.clone(),
+                    at(self.clock),
+                )
+                .0;
+                if let CallAnswer::Done { output, .. } = ans {
+                    return output;
+                }
+            }
+            panic!("awaited call did not finish");
+        }
+
+        pub(super) fn drive_nested_done(
+            &mut self,
+            req: &CallReq,
+            origin: Origin,
+            of_first: crate::judge::FirstProof,
+            scope: Option<crate::call::RunScope>,
+        ) -> Vec<u8> {
+            for _ in 0..16 {
+                self.tick_at(self.clock + 10);
+                let mut from_outer = crate::call::FromOuter::default();
+                from_outer.scope = scope;
+                let (ans, _, _) = crate::call::run_nested(
+                    &mut self.gate,
+                    req.clone(),
+                    origin.clone(),
+                    of_first,
+                    from_outer,
+                    at(self.clock),
+                );
+                if let CallAnswer::Done { output, .. } = ans {
+                    return output;
+                }
+            }
+            panic!("awaited nested call did not finish");
+        }
+    }
+}
+
+#[test]
+fn p04_correlated_duplex_deadline_releases_lane_without_retiring_sibling() {
+    use crate::call::{FromOuter, RunScope};
+    use crate::effect::duplex::DuplexEvent;
+    use crate::judge::FirstProof;
+    use crate::{AuthoritySnapshot, CallAnswer, HomeLinkState};
+    use core_pack_api::outside::duplex::{Message, Outcome as DuplexOutcome};
+    use core_pack_api::outside::named::{Finished, Reported};
+    use p04_hold_lab::{Bench, DuplexReqArgs, OUTER_ONE, at, encode, log_place};
+    use std::sync::atomic::Ordering;
+
+    let mut b = Bench::new(true);
+    b.set_vault(crate::tables::keys::AWAITED_SEND_WAIT_MS, Value::Int(5_000));
+
+    // Create one live RunScope::Work shared by both concurrent duplex calls.
+    let work_id = core_run::WorkId(id("p04-correlated-work"));
+    let here = core_run::Here {
+        machine: MachineId(b.gate.machine),
+        copy: b.gate.copy,
+        now: Moment(b.clock),
+    };
+    let worker = core_run::Holder::worker(MachineId(b.gate.machine), id("p04-worker"), b.gate.boot);
+    let new_work = core_run::NewWork {
+        work: work_id,
+        kind: WorkKind::new(Name::new("p04lab.run")),
+        place: log_place(),
+        paid: false,
+        named: [MachineId(b.gate.machine)].into_iter().collect(),
+        root: None,
+        started_under: StartedUnder {
+            act: id("p04-correlated-act"),
+            grant: None,
+        },
+        parent: None,
+    };
+    let (try_id, batch) =
+        core_run::enqueue(&b.gate.store.snapshot(), &here, new_work, 500_000).expect("enqueue");
+    commit_rows(&mut b.gate, batch, b.clock);
+    let batch = core_run::claim(
+        &b.gate.store.snapshot(),
+        &here,
+        try_id,
+        worker,
+        500_000,
+        None,
+    )
+    .expect("claim");
+    commit_rows(&mut b.gate, batch, b.clock);
+    let tr = core_run::read_try(&b.gate.store.snapshot(), try_id).expect("try");
+    let Started::Running(batch) = core_run::start(
+        &b.gate.store.snapshot(),
+        &here,
+        tr.reference(),
+        &worker,
+        true,
+        None,
+    )
+    .expect("start") else {
+        panic!("work try must start running");
+    };
+    commit_rows(&mut b.gate, batch, b.clock);
+
+    let snapshot = AuthoritySnapshot {
+        state: HomeLinkState::Linked,
+        home_term: 1,
+        executor_epoch: 1,
+        contact_generation: 1,
+        account_epoch: 1,
+        expires_at: None,
+    };
+    b.gate.set_authority_snapshot(snapshot);
+    b.gate.recheck_authority(Moment(b.clock));
+
+    let owner = b.gate.first_person().unwrap();
+    let scope = Some(RunScope::Work {
+        work: work_id.0,
+        act: id("p04-correlated-act"),
+    });
+    let of_first = FirstProof {
+        owner_grade: true,
+        sign_in_alone: false,
+    };
+    let origin1 = Origin::Nested {
+        outer: CallId(id("p04-root-1")),
+        chain: vec![Holder::person(owner)],
+        fills: None,
+        in_fill: 0,
+        audience: Vec::new(),
+        bound: Vec::new(),
+        read: Vec::new(),
+        carried: None,
+        ordinal: 0,
+    };
+    let origin2 = Origin::Nested {
+        outer: CallId(id("p04-root-2")),
+        chain: vec![Holder::person(owner)],
+        fills: None,
+        in_fill: 0,
+        audience: Vec::new(),
+        bound: Vec::new(),
+        read: Vec::new(),
+        carried: None,
+        ordinal: 1,
+    };
+    let req1 = b.req(
+        OUTER_ONE,
+        encode(&DuplexReqArgs {
+            tag: "short".into(),
+            until: None,
+        }),
+    );
+    let req2 = b.req(
+        OUTER_ONE,
+        encode(&DuplexReqArgs {
+            tag: "long".into(),
+            until: Some(120_000),
+        }),
+    );
+
+    b.clock += 10;
+    let from_outer = || {
+        let mut outer = FromOuter::default();
+        outer.scope = scope;
+        outer
+    };
+    let ans1 = crate::call::run_nested(
+        &mut b.gate,
+        req1.clone(),
+        origin1.clone(),
+        of_first,
+        from_outer(),
+        at(b.clock),
+    )
+    .0;
+    assert!(matches!(ans1, CallAnswer::Held { .. }), "call1: {ans1:?}");
+    let ans2 = crate::call::run_nested(
+        &mut b.gate,
+        req2.clone(),
+        origin2.clone(),
+        of_first,
+        from_outer(),
+        at(b.clock),
+    )
+    .0;
+    assert!(matches!(ans2, CallAnswer::Held { .. }), "call2: {ans2:?}");
+    b.tick_at(b.clock + 10);
+
+    {
+        let conns = b.port.connects.lock().unwrap();
+        assert_eq!(conns.len(), 2, "both concurrent duplex calls must launch");
+        assert_eq!(
+            conns[0].generation, conns[1].generation,
+            "correlated socket must multiplex both concurrent calls on one generation"
+        );
+        conns[0]
+            .events
+            .lock()
+            .unwrap()
+            .push_back(DuplexEvent::Open { reused: false });
+        conns[1]
+            .events
+            .lock()
+            .unwrap()
+            .push_back(DuplexEvent::Open { reused: true });
+    }
+    b.tick_at(b.clock + 10);
+    assert_eq!(b.gate.sessions.duplex.len(), 2);
+
+    // Match the two launched lanes by their opened tag (intent tick order is hash-ordered).
+    let (p1, p2, e2, a1, a2, f2) = {
+        let conns = b.port.connects.lock().unwrap();
+        let find = |tag: &str| {
+            conns
+                .iter()
+                .find(|c| *c.sent.lock().unwrap() == vec![Message::Text(format!("open:{tag}"))])
+                .unwrap_or_else(|| panic!("missing opened lane for {tag}"))
+        };
+        let short_lane = find("short");
+        let long_lane = find("long");
+        (
+            short_lane.permit.clone(),
+            long_lane.permit.clone(),
+            Arc::clone(&long_lane.events),
+            Arc::clone(&short_lane.aborted),
+            Arc::clone(&long_lane.aborted),
+            Arc::clone(&long_lane.finished),
+        )
+    };
+
+    // Advance past Call 1's 5 s deadline while well within Call 2's 120 s deadline.
+    let after_call1 = b.clock + 6_000;
+    b.gate.recheck_authority(Moment(after_call1));
+    assert!(
+        p1.authority_valid(),
+        "per-call deadline must not revoke shared authority"
+    );
+    assert!(
+        p2.valid() && !p2.cancellation().stopped(),
+        "sibling permit must remain live"
+    );
+    b.tick_at(after_call1);
+
+    assert!(
+        a1.load(Ordering::Acquire),
+        "expired Call 1 must abort its lane"
+    );
+    assert!(
+        !a2.load(Ordering::Acquire),
+        "healthy sibling Call 2 must not be aborted"
+    );
+    assert!(
+        b.port.closed_generations.lock().unwrap().is_empty(),
+        "expired Call 1 must ReleaseLane, not RetireSocket"
+    );
+    assert_eq!(
+        b.gate.sessions.duplex.len(),
+        1,
+        "sibling Call 2 must remain active on the same correlated socket"
+    );
+
+    // Deliver Call 2's response on the same socket and verify both outcomes.
+    e2.lock()
+        .unwrap()
+        .push_back(DuplexEvent::Message(Message::Text("sibling-ok".into())));
+    let out1_bytes = b.drive_nested_done(&req1, origin1, of_first, scope);
+    let out2_bytes = b.drive_nested_done(&req2, origin2, of_first, scope);
+    let out1: DuplexOutcome = postcard::from_bytes(&out1_bytes).expect("out1");
+    let out2: DuplexOutcome = postcard::from_bytes(&out2_bytes).expect("out2");
+    assert_eq!(
+        out1,
+        DuplexOutcome::Cancelled {
+            word: words::SEND_PAST_DEADLINE
+        }
+    );
+    assert_eq!(
+        out2,
+        DuplexOutcome::Terminal(Finished {
+            answer: b"sibling-ok".to_vec(),
+            reported: Reported::default(),
+        })
+    );
+    assert!(
+        f2.load(Ordering::Acquire),
+        "healthy sibling Call 2 must finish cleanly on the shared socket"
+    );
+}
+
+#[test]
+fn p04_paid_read_refused_before_send_removes_marker_and_allows_retry() {
+    use crate::core_body::part_a::setting::{SET, SlotValue};
+    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::{
+        AuthorityInvalidation, AuthoritySnapshot, CallAnswer, CallReq, HomeLinkState, TakeoverMode,
+    };
+    use core_decls::secret::{RequestClass, RequestShape};
+    use core_pack_api::{ActInput, PortCall};
+    use core_setting::SettingPlace;
+
+    let ok_answer = framed(b"paid-ok");
+    let script = Script::new().on_send(vec![
+        SendOutcome::Sent {
+            answer: ok_answer.clone(),
+        },
+        SendOutcome::Sent {
+            answer: ok_answer.clone(),
+        },
+        SendOutcome::Sent {
+            answer: ok_answer.clone(),
+        },
+        SendOutcome::Unknown,
+    ]);
+    let mut ports = Ports::default();
+    ports
+        .outside
+        .insert(SMTP, Arc::new(ScriptedPort(script.clone())));
+    let mut g = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), times(10))
+        .compiled(vec![mail_decl(true)])
+        .ports(ports)
+        .start(Start::OwnersKey)
+        .first_person("Owner")
+        .open()
+        .expect("in-memory home opens");
+    Arc::make_mut(&mut g.tables)
+        .requests
+        .entry(MAIL)
+        .or_default()
+        .shapes
+        .push(RequestShape {
+            host: "smtp.example".into(),
+            method: "POST".into(),
+            path: "/search".into(),
+            class: RequestClass::Pay,
+        });
+
+    let owner_set = |g: &mut Gate, key: Name, place: SettingPlace, value: Value, at_ms: u64| {
+        let slot = SlotValue { key, place, value };
+        let args = postcard::to_allocvec(&slot).unwrap();
+        let call = CallId::of(&[&args, &at_ms.to_le_bytes()]);
+        let t = times(at_ms);
+        let presented = g.present_signing_key(call, t).unwrap();
+        let ans = g.call(
+            CallReq {
+                call,
+                presented,
+                verb: SET,
+                input: ActInput {
+                    args,
+                    ..ActInput::default()
+                }
+                .encode(),
+                for_whom: None,
+                place: core_vault::log::log_place(),
+            },
+            t,
+        );
+        assert!(matches!(ans, CallAnswer::Done { .. }), "{ans:?}");
+    };
+
+    let run_paid = |g: &mut Gate, tag: &str, hold: HoldId, at_ms: u64| {
+        let buy = header(tag, MAIL_SEND, Origin::Host);
+        let req = RequestFrame {
+            host: "smtp.example".into(),
+            method: "POST".into(),
+            path: "/search".into(),
+            ..Default::default()
+        }
+        .encode();
+        let act = OfItsAct {
+            hold: Some(hold),
+            act_request: Some(id(tag)),
+            ..Default::default()
+        };
+        let op = PortCall::new(SMTP, Name::new("mail.smtp.search"));
+        read_outside_of_act(g, &buy, act, &op, 0, &req, false, times(at_ms)).map(|r| r.answer)
+    };
+
+    let me = g.machine;
+
+    // (a) Account sender set to another machine (`not_sender`).
+    let hold_a = hold_for(&mut g, "paid-a");
+    owner_set(
+        &mut g,
+        ACCOUNT_SENDERS,
+        SettingPlace::Vault,
+        sender_map(id("other-machine"), 2),
+        20,
+    );
+    let err_a = run_paid(&mut g, "paid-a", hold_a, 21).unwrap_err();
+    assert_eq!(err_a.word, words::NOT_THE_ACCOUNT_SENDER);
+    assert_eq!(script.sends(), 0);
+    assert!(paid_read_of(&g.store.snapshot(), &CallId(id("paid-a"))).is_none());
+    assert!(!may_have_paid(&g.store.snapshot(), &CallId(id("paid-a"))));
+    owner_set(
+        &mut g,
+        ACCOUNT_SENDERS,
+        SettingPlace::Vault,
+        sender_map(me, 3),
+        22,
+    );
+    assert_eq!(run_paid(&mut g, "paid-a", hold_a, 23).unwrap(), ok_answer);
+    assert_eq!(script.sends(), 1);
+
+    // (b) StrictWitness with no current lease (`gate.send_permit` refusal).
+    let hold_b = hold_for(&mut g, "paid-b");
+    owner_set(
+        &mut g,
+        crate::tables::keys::TAKEOVER_MODE,
+        SettingPlace::Machine(me),
+        TakeoverMode::StrictWitness.to_value(),
+        30,
+    );
+    let err_b = run_paid(&mut g, "paid-b", hold_b, 31).unwrap_err();
+    assert_eq!(err_b.word, crate::switch::words::UNPROVED);
+    assert_eq!(script.sends(), 1);
+    assert!(paid_read_of(&g.store.snapshot(), &CallId(id("paid-b"))).is_none());
+    assert!(!may_have_paid(&g.store.snapshot(), &CallId(id("paid-b"))));
+    owner_set(
+        &mut g,
+        crate::tables::keys::TAKEOVER_MODE,
+        SettingPlace::Machine(me),
+        TakeoverMode::PeerOrOwner.to_value(),
+        32,
+    );
+    assert_eq!(run_paid(&mut g, "paid-b", hold_b, 33).unwrap(), ok_answer);
+    assert_eq!(script.sends(), 2);
+
+    // (c) Invalidated authority (`send_permit` / `permit.dispatch` refusal).
+    let hold_c = hold_for(&mut g, "paid-c");
+    let snap = AuthoritySnapshot {
+        state: HomeLinkState::Linked,
+        home_term: 1,
+        executor_epoch: 1,
+        contact_generation: 1,
+        account_epoch: 2,
+        expires_at: None,
+    };
+    g.set_authority_snapshot(snap);
+    g.invalidate_authority_snapshot(AuthorityInvalidation::Wake);
+    let err_c = run_paid(&mut g, "paid-c", hold_c, 40).unwrap_err();
+    assert_eq!(err_c.word, words::SENDER_EPOCH_STALE);
+    assert_eq!(script.sends(), 2);
+    assert!(paid_read_of(&g.store.snapshot(), &CallId(id("paid-c"))).is_none());
+    assert!(!may_have_paid(&g.store.snapshot(), &CallId(id("paid-c"))));
+    g.set_authority_snapshot(AuthoritySnapshot {
+        contact_generation: 2,
+        ..snap
+    });
+    assert_eq!(run_paid(&mut g, "paid-c", hold_c, 41).unwrap(), ok_answer);
+    assert_eq!(script.sends(), 3);
+
+    // Recovery preservation: when a prior send actually may have left (`Unknown`),
+    // a subsequent refusal during recovery MUST NOT delete the `PaidRead` marker row.
+    let hold_d = hold_for(&mut g, "paid-d");
+    let err_d1 = run_paid(&mut g, "paid-d", hold_d, 50).unwrap_err();
+    assert_eq!(err_d1.word, words::READ_OUTCOME_UNKNOWN);
+    assert_eq!(script.sends(), 4);
+    assert!(may_have_paid(&g.store.snapshot(), &CallId(id("paid-d"))));
+    g.invalidate_authority_snapshot(AuthorityInvalidation::Wake);
+    let err_d2 = run_paid(&mut g, "paid-d", hold_d, 51).unwrap_err();
+    assert_eq!(err_d2.word, words::READ_OUTCOME_UNKNOWN);
+    assert!(
+        paid_read_of(&g.store.snapshot(), &CallId(id("paid-d"))).is_some(),
+        "recovery refusal must never delete an existing PaidRead marker"
+    );
+    assert!(may_have_paid(&g.store.snapshot(), &CallId(id("paid-d"))));
+}
+
+#[test]
+fn p04_healthy_named_and_beside_sends_survive_lease_ms_within_call_deadline() {
+    use crate::host::named::{End as NamedEnd, Event as NamedEvent};
+    use crate::{AuthorityInvalidation, AuthoritySnapshot, CallAnswer, HomeLinkState};
+    use core_pack_api::outside::named::{Finished, Outcome as NamedOutcome, Reported};
+    use p04_hold_lab::{Bench, NAMED_ONE, at, encode};
+
+    // (a) Healthy named send whose caller deadline (`row.until`) exceeds `policy.lease_ms`.
+    let mut b = Bench::new(false);
+    let snap = AuthoritySnapshot {
+        state: HomeLinkState::Linked,
+        home_term: 1,
+        executor_epoch: 1,
+        contact_generation: 1,
+        account_epoch: 1,
+        expires_at: None,
+    };
+    b.gate.set_authority_snapshot(snap);
+    b.gate.recheck_authority(Moment(b.clock));
+
+    let named_req = b.req(NAMED_ONE, encode(&Some(200_000u64)));
+    b.clock += 10;
+    assert!(matches!(
+        b.gate.call(named_req.clone(), at(b.clock)),
+        CallAnswer::Held { .. }
+    ));
+    b.tick_at(b.clock + 10);
+    let (named_permit, named_events) = {
+        let jobs = b.port.named_jobs.lock().unwrap();
+        assert_eq!(jobs.len(), 1);
+        (jobs[0].permit.clone(), Arc::clone(&jobs[0].events))
+    };
+
+    // Advance well past default 60 s `policy.lease_ms` while still inside 200 s `row.until`.
+    let after_lease = 120_000u64;
+    b.gate.recheck_authority(Moment(after_lease));
+    assert!(
+        named_permit.authority_valid() && !named_permit.cancellation().stopped(),
+        "healthy named send must not be cancelled when policy.lease_ms elapses inside row.until"
+    );
+    b.tick_at(after_lease);
+    assert_eq!(b.gate.sessions.named.len(), 1);
+
+    {
+        let mut q = named_events.lock().unwrap();
+        q.push_back(NamedEvent::Head {
+            status: 200,
+            headers: Vec::new(),
+        });
+        q.push_back(NamedEvent::Chunk(b"slow-named-answer".to_vec()));
+        q.push_back(NamedEvent::End(NamedEnd::Answered));
+    }
+    let out = b.drive_done(&named_req, Origin::Host);
+    let outcome: NamedOutcome = postcard::from_bytes(&out).expect("named outcome");
+    assert_eq!(
+        outcome,
+        NamedOutcome::Finished(Finished {
+            answer: b"slow-named-answer".to_vec(),
+            reported: Reported::default(),
+        })
+    );
+
+    // Real authority revocation STILL cuts an in-flight named send immediately.
+    let cut_req = b.req(NAMED_ONE, encode(&Some(250_000u64)));
+    b.clock = after_lease + 30;
+    assert!(matches!(
+        b.gate.call(cut_req.clone(), at(b.clock)),
+        CallAnswer::Held { .. }
+    ));
+    b.tick_at(b.clock + 10);
+    let cut_permit = b.port.named_jobs.lock().unwrap()[1].permit.clone();
+    b.gate
+        .invalidate_authority_snapshot(AuthorityInvalidation::Wake);
+    assert!(cut_permit.cancellation().stopped());
+    assert!(!cut_permit.authority_valid());
+    b.tick_at(b.clock + 20);
+    b.gate.set_authority_snapshot(AuthoritySnapshot {
+        contact_generation: 2,
+        ..snap
+    });
+    let cut_out = b.drive_done(&cut_req, Origin::Host);
+    let cut_outcome: NamedOutcome = postcard::from_bytes(&cut_out).expect("cut named outcome");
+    assert_eq!(cut_outcome, NamedOutcome::Unknown);
+
+    // (b) Healthy Beside send whose `tr.lease_end()` elapses while waiting for its answer.
+    #[derive(Default)]
+    struct CapturingBeside {
+        slots: Mutex<std::collections::BTreeMap<Id, (SendPermit, Option<SendOutcome>)>>,
+    }
+    impl OutsidePort for CapturingBeside {
+        fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
+            SendOutcome::Unknown
+        }
+        fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+            LookUp::CannotTell
+        }
+        fn send_beside(&self, act: Id, _: &[u8]) -> Option<SendOutcome> {
+            let mut slots = self.slots.lock().unwrap();
+            if let Some((_, answer)) = slots.get_mut(&act) {
+                return answer.take();
+            }
+            let permit = SendPermit::current().expect("send_beside must carry SendPermit");
+            slots.insert(act, (permit, None));
+            None
+        }
+        fn beside(&self, act: Id) -> Beside {
+            match self.slots.lock().unwrap().get(&act) {
+                None => Beside::No,
+                Some((_, None)) => Beside::Open,
+                Some((_, Some(_))) => Beside::Answered,
+            }
+        }
+    }
+
+    let beside_port = Arc::new(CapturingBeside::default());
+    let mut g = policy_gate(&Script::new());
+    g.set_authority_snapshot(snap);
+    g.recheck_authority(Moment(1_000));
+    g.ports.outside.insert(SMTP, beside_port.clone());
+
+    let slow_key = key("slow-beside", 0);
+    journal_act(
+        &mut g,
+        &header("slow-beside", MAIL_SEND, Origin::Host),
+        &[request(b"slow-beside")],
+        None,
+        &JournalFacts::default(),
+        1_000,
+    );
+    let r1 = tick(&mut g, 1_010);
+    assert_eq!(r1.sends, 1, "{:?}", r1.refused);
+    assert!(r1.waiting.contains(&slow_key));
+    let slow_permit = beside_port
+        .slots
+        .lock()
+        .unwrap()
+        .get(&slow_key.sent_under())
+        .unwrap()
+        .0
+        .clone();
+
+    // Advance past `tr.lease_end()` (and `policy.lease_ms`) with unchanged authority.
+    let past_tr_lease = 1_010 + SEND_LEASE_MS + 10_000;
+    g.recheck_authority(Moment(past_tr_lease));
+    assert!(
+        slow_permit.authority_valid() && !slow_permit.cancellation().stopped(),
+        "Beside send must survive tr.lease_end() while authority stands"
+    );
+    let r2 = tick(&mut g, past_tr_lease);
+    assert!(
+        r2.waiting.contains(&slow_key),
+        "live Beside send must remain waiting past tr.lease_end(): {:?}",
+        r2.refused
+    );
+    assert_eq!(intent(&g, slow_key).state, IntentState::IntentWritten);
+
+    // Far side finally answers: must complete cleanly instead of being cut as Unknown.
+    beside_port
+        .slots
+        .lock()
+        .unwrap()
+        .get_mut(&slow_key.sent_under())
+        .unwrap()
+        .1 = Some(SendOutcome::Sent {
+        answer: framed(b"slow-beside-ok"),
+    });
+    let r3 = tick(&mut g, past_tr_lease + 10);
+    assert!(r3.refused.is_empty(), "{:?}", r3.refused);
+    let done = intent(&g, slow_key);
+    assert_eq!(done.state, IntentState::Closed);
+    assert!(matches!(done.outcome, Some(IntentOutcome::Sent { .. })));
+
+    // Actual authority revocation (term rotation) STILL cuts an in-flight Beside send immediately.
+    let cut_key = key("cut-beside", 0);
+    journal_act(
+        &mut g,
+        &header("cut-beside", MAIL_SEND, Origin::Host),
+        &[request(b"cut-beside")],
+        None,
+        &JournalFacts::default(),
+        past_tr_lease + 20,
+    );
+    let r4 = tick(&mut g, past_tr_lease + 30);
+    assert!(r4.waiting.contains(&cut_key));
+    let cut_beside_permit = beside_port
+        .slots
+        .lock()
+        .unwrap()
+        .get(&cut_key.sent_under())
+        .unwrap()
+        .0
+        .clone();
+    g.set_authority_snapshot(AuthoritySnapshot {
+        home_term: 2,
+        contact_generation: 2,
+        ..snap
+    });
+    assert!(cut_beside_permit.cancellation().stopped());
+    assert!(!cut_beside_permit.authority_valid());
+    let _ = tick(&mut g, past_tr_lease + 40);
+    assert_eq!(intent(&g, cut_key).state, IntentState::Unknown);
+}
+
