@@ -13,6 +13,7 @@ pub use forms_talk::{
     Addressed, AnsweredLink, AskAgain, AskHow, End, Message, OnceFor, OnceScope, PartArgs,
     PostArgs, QuoteArgs, ReadSpanArgs, ReadThreadsArgs, ReadTurnArgs, RelaySource, RoomAfter,
     RoomOrder, ThreadAfter, ThreadLinks, ThreadName, ThreadsRead, Turn, TurnMark, TurnPlacing,
+    ViewAnchor, ViewBlock, ViewPart, ViewRevision,
 };
 use serde::{Deserialize, Serialize};
 
@@ -212,6 +213,37 @@ pub struct StreamAppendArgs {
     pub text: String,
 }
 
+/// Opt into sequenced segments on the first append. The optional frame follows the old
+/// `StreamAppendArgs` bytes. Retrying a frame must repeat both fragments exactly.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamAppendInput {
+    pub stream: Id,
+    pub text: String,
+    #[serde(
+        default,
+        deserialize_with = "read_tail",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub frame: Option<StreamFrame>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamFrame {
+    pub sequence: u32,
+    /// Fragments of one JSON ViewPart. Empty throughout a prose segment.
+    #[serde(default)]
+    pub view_fragment: String,
+    pub end: bool,
+}
+
+/// Only complete, validated segments are shown on a framed stream. A reconnect may repeat
+/// an append or send an empty keep-alive to recover this preview.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamSegment {
+    pub text: String,
+    pub view: Option<ViewPart>,
+}
+
 /// `talk.stream.finish` and `talk.stream.cancel`: answer `StreamEnded`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamEndArgs {
@@ -228,6 +260,21 @@ pub struct StreamSeen {
     /// When the stream is ended as idle if no part follows; the last moment there is while
     /// `talk.stream.idle_after` is not set, for a stream that is not ended as idle.
     pub idle_at: Moment,
+}
+
+/// The `StreamSeen` prefix followed by the validated preview, if the writer uses frames.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StreamProgress {
+    pub stream: Id,
+    pub parts: u32,
+    pub bytes: u64,
+    pub idle_at: Moment,
+    #[serde(
+        default,
+        deserialize_with = "read_tail",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub segments: Vec<StreamSegment>,
 }
 
 /// What the end of a stream answers (`finish`, `cancel`, the deadline's firing): the turn written from its saved
@@ -886,6 +933,60 @@ impl<'de> Deserialize<'de> for RoomPageWithSources {
     }
 }
 
+// TurnFiles is nested in a vector: appending fields inside each element would eat the
+// next turn's bytes. Keep the old vector intact and put presentations after the whole page.
+#[derive(Serialize)]
+struct Parts<'a>(#[serde(serialize_with = "write_parts")] &'a [TurnFiles]);
+
+fn write_parts<S: serde::Serializer>(parts: &[TurnFiles], to: S) -> Result<S::Ok, S::Error> {
+    if to.is_human_readable() {
+        return parts.serialize(to);
+    }
+    let files: Vec<_> = parts.iter().map(|p| (p.turn, &p.parts)).collect();
+    let rich: Vec<_> = parts
+        .iter()
+        .filter(|p| !p.views.is_empty() || !p.comments.is_empty())
+        .map(|p| (p.turn, &p.views, &p.comments))
+        .collect();
+    if rich.is_empty() {
+        files.serialize(to)
+    } else {
+        (files, rich).serialize(to)
+    }
+}
+
+fn read_parts<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Vec<TurnFiles>, D::Error> {
+    use crate::turn_files::{CommentSeen, FilePartSeen, ViewSeen};
+    if from.is_human_readable() {
+        return Vec::deserialize(from);
+    }
+    #[derive(Deserialize)]
+    struct Wire {
+        #[serde(deserialize_with = "read_tail")]
+        files: Vec<(Id, Vec<FilePartSeen>)>,
+        #[serde(deserialize_with = "read_tail")]
+        rich: Vec<(Id, Vec<ViewSeen>, Vec<CommentSeen>)>,
+    }
+    let Wire { files, rich } = Wire::deserialize(from)?;
+    let mut rich = rich.into_iter().peekable();
+    let mut parts = Vec::with_capacity(files.len());
+    for (turn, files) in files {
+        let (_, views, comments) = rich
+            .next_if(|p| p.0 == turn)
+            .unwrap_or_else(|| (turn, Vec::new(), Vec::new()));
+        parts.push(TurnFiles {
+            turn,
+            parts: files,
+            views,
+            comments,
+        });
+    }
+    if rich.next().is_some() {
+        return Err(serde::de::Error::custom("expected views in turn order"));
+    }
+    Ok(parts)
+}
+
 /// What `talk.read.room` answers: the page, and the files of its turns, whole or as headers. With none it is the page
 /// alone, byte for byte; in JSON `turn_files` sits beside `turns`.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -904,7 +1005,7 @@ impl Serialize for RoomPageWithFiles {
         if !to.is_human_readable() {
             // The files are the third tail: the exchanges before them are written whether there are any or not.
             let unasked = (&page.page, &page.word_sources);
-            return (unasked, &page.exchanges, turn_files).serialize(to);
+            return (unasked, &page.exchanges, Parts(turn_files)).serialize(to);
         }
         #[derive(Serialize)]
         struct Text<'a> {
@@ -925,7 +1026,7 @@ impl<'de> Deserialize<'de> for RoomPageWithFiles {
             word_sources: Vec<WordSource>,
             #[serde(deserialize_with = "read_tail")]
             exchanges: Vec<TurnExchange>,
-            #[serde(deserialize_with = "read_tail")]
+            #[serde(deserialize_with = "read_parts")]
             turn_files: Vec<TurnFiles>,
         }
         let answer = if from.is_human_readable() {
@@ -1037,7 +1138,8 @@ pub struct ThreadPage {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "read_tail"
+        serialize_with = "write_parts",
+        deserialize_with = "read_parts"
     )]
     pub turn_files: Vec<TurnFiles>,
 }
@@ -1084,7 +1186,8 @@ pub struct RepliesPage {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "read_tail"
+        serialize_with = "write_parts",
+        deserialize_with = "read_parts"
     )]
     pub turn_files: Vec<TurnFiles>,
 }
@@ -1157,7 +1260,8 @@ pub struct SpanRead {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "read_tail"
+        serialize_with = "write_parts",
+        deserialize_with = "read_parts"
     )]
     pub turn_files: Vec<TurnFiles>,
 }
@@ -1565,7 +1669,7 @@ impl Serialize for RelayTurnRead {
                 return (read, relay).serialize(to);
             }
             // The files are the second tail: the byte that says "no relay" stands before them.
-            return (read, relay, files).serialize(to);
+            return (read, relay, Parts(files)).serialize(to);
         }
         use serde::ser::SerializeStruct;
         let turn = read.turn.map(|turn| AttributedTurn {
@@ -1607,7 +1711,7 @@ impl<'de> Deserialize<'de> for RelayTurnRead {
             read: TurnRead,
             #[serde(deserialize_with = "read_tail")]
             relay: Option<RelayEvidence>,
-            #[serde(deserialize_with = "read_tail")]
+            #[serde(deserialize_with = "read_parts")]
             turn_files: Vec<TurnFiles>,
         }
         let Wire {
@@ -1893,6 +1997,21 @@ impl Serialize for RelayRead {
     }
 }
 
+/// A selection is inert until the caller explicitly presses it. Only a press answers the ask.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ChoiceIntent {
+    Reference,
+    Press,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChoiceSelection {
+    pub turn: Id,
+    pub revision: ViewRevision,
+    pub option: String,
+    pub intent: ChoiceIntent,
+}
+
 /// `talk.relay.press`: settles one eligible room choice card from a bound relay seat.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RelayPressArgs {
@@ -1916,9 +2035,9 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ReactionArgs>(names::REACTION_ARGS);
     w.form::<Reacted>(names::REACTED);
     w.form::<StreamBeginArgs>(names::STREAM_BEGIN_ARGS);
-    w.form::<StreamAppendArgs>(names::STREAM_APPEND_ARGS);
+    w.form::<StreamAppendInput>(names::STREAM_APPEND_ARGS);
     w.form::<StreamEndArgs>(names::STREAM_END_ARGS);
-    w.form::<StreamSeen>(names::STREAM_SEEN);
+    w.form::<StreamProgress>(names::STREAM_SEEN);
     w.form::<core_pack_api::rows::store::RowKey>(names::ARMED);
     w.form::<StreamEnded>(names::STREAM_ENDED);
     w.form::<HeadMoveArgs>(names::HEAD_MOVE_ARGS);

@@ -5,7 +5,10 @@
 //! type are words; a version's never change, so they are read from the version's own row at each read, under the
 //! reader's own view. An erase of the file takes them with the bytes, and no copy of either stays in the turn.
 
-use crate::forms::{End, PartArgs, PostArgs, QuoteArgs, TurnPlacing, read_tail};
+use crate::forms::{
+    ChoiceSelection, End, PartArgs, PostArgs, QuoteArgs, TurnPlacing, ViewAnchor, ViewPart,
+    ViewRevision, read_tail,
+};
 use crate::kept_forms::turn_row_key;
 use crate::kinds;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -66,6 +69,66 @@ pub struct PlacedFile {
     pub elsewhere: bool,
 }
 
+/// Presentation of a text part, not a second part to index. `at` counts only texts.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlacedView {
+    pub at: u32,
+    pub view: ViewPart,
+}
+
+/// The turn and first message identify a part even when two machines continue a turn
+/// at the same order. Block ids are relative to that stable part, not to a page or frame.
+pub fn view_part_id(turn: Id, message: Id) -> Id {
+    Id::of(
+        Purpose::new("talk.turn.view"),
+        &[&turn.to_stored(), &message.to_stored()],
+    )
+}
+
+pub fn block_id(part: Id, index: u32) -> Id {
+    Id::of(
+        Purpose::new("talk.turn.view.block"),
+        &[&part.to_stored(), &index.to_be_bytes()],
+    )
+}
+
+pub fn view_key(room: Id, turn: Id, part: Id) -> RowKey {
+    let key = [
+        turn_row_key(room, turn).key.as_slice(),
+        b"/view/",
+        &part.to_stored(),
+    ]
+    .concat();
+    RowKey::new(kinds::TURN_VIEW, key)
+}
+
+/// No copy of the lowering. All of these messages must be visible together to show the plan.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewRow {
+    pub turn: Id,
+    pub writer: Id,
+    pub messages: Vec<Id>,
+    pub revision: ViewRevision,
+    pub view: ViewPart,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewSeen {
+    pub part: Id,
+    pub blocks: Vec<Id>,
+    pub row: ViewRow,
+    /// Only a typed card has option ids. A component label never supplies them.
+    pub options: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CommentSeen {
+    pub by_message: Id,
+    pub source: ViewAnchor,
+    /// Source author followed by the writer of this reply, from the two visible turns.
+    pub authors: [Id; 2],
+}
+
 /// The input of `talk.turn.post`. In the bytes a post of texts alone is [`PostArgs`] and nothing more, as every caller
 /// writes it; its files, in the order they are shown, follow it. In JSON a file stands among the `parts`, where the
 /// turn shows it: `{"text": ..}`, `{"file": ..}`, `{"file": .., "elsewhere": true}`, `{"text": ..}`.
@@ -77,13 +140,21 @@ pub struct PostInput {
     /// `forms::TurnMark::HostEnded`, the one mark a post can give. In the bytes it follows the files, and there and in
     /// JSON it is written only when it is true.
     pub host_ended: bool,
+    pub views: Vec<PlacedView>,
+    pub comment: Option<ViewAnchor>,
+    pub choice: Option<ChoiceSelection>,
 }
 
 /// One part of a post's JSON as it is written.
 #[derive(Serialize)]
 #[serde(untagged)]
 enum PartOut<'a> {
-    Words(&'a PartArgs),
+    Words {
+        text: &'a str,
+        quote: Option<QuoteArgs>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        view: Option<&'a ViewPart>,
+    },
     File {
         file: &'a FilePart,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -97,11 +168,18 @@ impl Serialize for PostInput {
             post,
             files,
             host_ended,
+            views,
+            comment,
+            choice,
         } = self;
-        if files.is_empty() && !host_ended {
+        let extended = !views.is_empty() || comment.is_some() || choice.is_some();
+        if files.is_empty() && !host_ended && !extended {
             return post.serialize(to);
         }
         if !to.is_human_readable() {
+            if extended {
+                return (post, files, host_ended, views, comment, choice).serialize(to);
+            }
             if *host_ended {
                 return (post, files, host_ended).serialize(to);
             }
@@ -109,6 +187,7 @@ impl Serialize for PostInput {
         }
         let mut parts = Vec::with_capacity(post.parts.len() + files.len());
         let mut files = files.iter().peekable();
+        let mut views = views.iter().peekable();
         for before in 0..=post.parts.len() {
             while let Some(placed) = files.next_if(|placed| placed.after as usize == before) {
                 parts.push(PartOut::File {
@@ -116,20 +195,40 @@ impl Serialize for PostInput {
                     elsewhere: placed.elsewhere,
                 });
             }
-            parts.extend(post.parts.get(before).map(PartOut::Words));
+            if let Some(part) = post.parts.get(before) {
+                let view = views.next_if(|v| v.at as usize == before).map(|v| &v.view);
+                parts.push(PartOut::Words {
+                    text: &part.text,
+                    quote: part.quote,
+                    view,
+                });
+            }
         }
         if files.peek().is_some() {
             return Err(serde::ser::Error::custom(
                 "expected files in the order of the texts they stand between",
             ));
         }
-        let mut input = to.serialize_struct("PostInput", 4 + usize::from(*host_ended))?;
+        if views.peek().is_some() {
+            return Err(serde::ser::Error::custom("expected views in text order"));
+        }
+        let fields = 4
+            + usize::from(*host_ended)
+            + usize::from(comment.is_some())
+            + usize::from(choice.is_some());
+        let mut input = to.serialize_struct("PostInput", fields)?;
         input.serialize_field("placing", &post.placing)?;
         input.serialize_field("parts", &parts)?;
         input.serialize_field("end", &post.end)?;
         input.serialize_field("level", &post.level)?;
         if *host_ended {
             input.serialize_field("host_ended", host_ended)?;
+        }
+        if let Some(comment) = comment {
+            input.serialize_field("comment", comment)?;
+        }
+        if let Some(choice) = choice {
+            input.serialize_field("choice", choice)?;
         }
         input.end()
     }
@@ -145,6 +244,10 @@ struct PostText {
     level: Option<u8>,
     #[serde(default)]
     host_ended: Option<bool>,
+    #[serde(default)]
+    comment: Option<ViewAnchor>,
+    #[serde(default)]
+    choice: Option<ChoiceSelection>,
 }
 
 /// One part of that JSON: a text, with what it quotes, or a file.
@@ -157,6 +260,8 @@ struct PartText {
     #[serde(default)]
     file: Option<FilePart>,
     #[serde(default)]
+    view: Option<ViewPart>,
+    #[serde(default)]
     elsewhere: bool,
 }
 
@@ -164,6 +269,7 @@ impl PostText {
     /// The post with each file taken out from between its texts, as the bytes hold it.
     fn apart<E: Error>(self) -> Result<PostInput, E> {
         let (mut parts, mut files) = (Vec::with_capacity(self.parts.len()), Vec::new());
+        let mut views = Vec::new();
         for part in self.parts {
             match part {
                 PartText {
@@ -171,11 +277,21 @@ impl PostText {
                     quote,
                     file: None,
                     elsewhere: false,
-                } => parts.push(PartArgs { text, quote }),
+                    view,
+                } => {
+                    if let Some(view) = view {
+                        views.push(PlacedView {
+                            at: parts.len() as u32,
+                            view,
+                        });
+                    }
+                    parts.push(PartArgs { text, quote });
+                }
                 PartText {
                     text: None,
                     quote: None,
                     file: Some(part),
+                    view: None,
                     elsewhere,
                 } => files.push(PlacedFile {
                     after: u32::try_from(parts.len()).unwrap_or(u32::MAX),
@@ -204,6 +320,9 @@ impl PostText {
             post,
             files,
             host_ended: self.host_ended.unwrap_or_default(),
+            views,
+            comment: self.comment,
+            choice: self.choice,
         })
     }
 }
@@ -220,11 +339,20 @@ impl<'de> Deserialize<'de> for PostInput {
             files: Vec<PlacedFile>,
             #[serde(deserialize_with = "read_tail")]
             host_ended: bool,
+            #[serde(deserialize_with = "read_tail")]
+            views: Vec<PlacedView>,
+            #[serde(deserialize_with = "read_tail")]
+            comment: Option<ViewAnchor>,
+            #[serde(deserialize_with = "read_tail")]
+            choice: Option<ChoiceSelection>,
         }
         let Wire {
             post,
             files,
             host_ended,
+            views,
+            comment,
+            choice,
         } = Wire::deserialize(from)?;
         let texts = post.parts.len();
         let in_order = files.is_sorted_by_key(|placed| placed.after);
@@ -237,6 +365,9 @@ impl<'de> Deserialize<'de> for PostInput {
             post,
             files,
             host_ended,
+            views,
+            comment,
+            choice,
         })
     }
 }
@@ -260,6 +391,10 @@ pub struct TurnFiles {
     pub turn: Id,
     /// In the order the turn shows them.
     pub parts: Vec<FilePartSeen>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub views: Vec<ViewSeen>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<CommentSeen>,
 }
 
 /// One file part as a read gives it.

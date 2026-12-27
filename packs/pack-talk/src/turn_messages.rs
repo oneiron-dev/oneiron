@@ -3,6 +3,10 @@
 //! that same turn, and it takes a place in the turn no other message holds. A message never moves the head, takes
 //! its turn's session, and names no recipient: its turn addresses them.
 
+use crate::forms::{ChoiceIntent, ChoiceSelection, RelayTurnRead, ViewPart, ViewRevision};
+use crate::turn_files::ViewSeen;
+use core_pack_api::base::Purpose;
+use serde::Serialize;
 use core_pack_api::base::Id;
 use std::collections::BTreeSet;
 use std::fmt;
@@ -71,6 +75,106 @@ pub enum MessageAuthor {
 /// Whether the message is authored by its writer: a system's or a counterparty's words never are.
 pub fn authored_by_writer(author: MessageAuthor) -> bool {
     author == MessageAuthor::Writer
+}
+
+/// Validate the whole plan against its lowering, never just a prefix of a frame. Unknown
+/// components are still valid references: the reader, not the writer, chooses a renderer.
+pub(crate) fn valid_view(text: &str, view: &ViewPart) -> bool {
+    let scalars = text.chars().count();
+    let mut after = 0;
+    view.version != 0
+        && !view.pack.trim().is_empty()
+        && !view.component.trim().is_empty()
+        && !text.trim().is_empty()
+        && !view.blocks.is_empty()
+        && view.blocks.iter().all(|block| {
+            let start = after;
+            after = block.end;
+            start <= block.start && block.start < block.end && block.end as usize <= scalars
+        })
+}
+
+pub(crate) fn revision(part: Id, text: &str, view: &ViewPart) -> ViewRevision {
+    let bytes = postcard::to_allocvec(view).expect("a plain view");
+    ViewRevision {
+        semantic: Id::of(
+            Purpose::new("talk.view.semantic"),
+            &[&part.to_stored(), text.as_bytes()],
+        ),
+        presentation: Id::of(
+            Purpose::new("talk.view.presentation"),
+            &[&part.to_stored(), &bytes],
+        ),
+    }
+}
+
+/// The same ordered transcript for display, export and recall. The lowering is never a
+/// second search hit. A presentation spanning split messages is attached only to the first.
+#[derive(Debug, Serialize)]
+pub struct TranscriptPart<'a> {
+    pub message: Id,
+    pub text: &'a str,
+    pub presentation: Presentation<'a>,
+}
+
+#[derive(Debug, Serialize)]
+pub enum Presentation<'a> {
+    Text,
+    Render(&'a ViewSeen),
+    InstallOrOpen {
+        pack: &'a str,
+        component: &'a str,
+        part: Id,
+    },
+}
+
+impl RelayTurnRead {
+    /// `supports` checks the installed pack, component and version. With no renderer the
+    /// fallback carries no component payload or action, only an inert reference.
+    pub fn transcript(&self, supports: impl Fn(&ViewPart) -> bool) -> Vec<TranscriptPart<'_>> {
+        let Some(turn) = &self.turn else {
+            return Vec::new();
+        };
+        let views = self.turn_files.iter().find(|p| p.turn == turn.turn);
+        turn.messages
+            .iter()
+            .filter_map(|message| {
+                let text = message.text.as_deref()?;
+                let seen = views.and_then(|p| {
+                    p.views
+                        .iter()
+                        .find(|v| v.row.messages.first() == Some(&message.message))
+                });
+                let presentation = match seen {
+                    None => Presentation::Text,
+                    Some(view) if supports(&view.row.view) => Presentation::Render(view),
+                    Some(view) => Presentation::InstallOrOpen {
+                        pack: &view.row.view.pack,
+                        component: &view.row.view.component,
+                        part: view.part,
+                    },
+                };
+                Some(TranscriptPart {
+                    message: message.message,
+                    text,
+                    presentation,
+                })
+            })
+            .collect()
+    }
+}
+
+impl ChoiceSelection {
+    /// Keep the cursor on the option id, not the list position. A surviving anchor in
+    /// an edited card is a reference only; a fresh press must name the new revision.
+    pub fn reanchor(&self, turn: Id, view: &ViewSeen) -> Option<Self> {
+        view.options.contains(&self.option).then(|| Self {
+            turn,
+            revision: view.row.revision,
+            option: self.option.clone(),
+            intent: ChoiceIntent::Reference,
+        })
+    }
 }
 
 #[cfg(test)]

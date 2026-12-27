@@ -6,12 +6,16 @@
 
 use super::kept::{Ask, prefix_upper_bound};
 use super::{Call, done, refuse};
-use crate::forms::{PartArgs, TurnSeen};
-use crate::kept_forms::{conversation_prefix, own_id, turn_of, turn_row_key};
-use crate::turn_files::{
-    FileFacts, FileNamed, FilePart, FilePartSeen, FileRead, FileRow, FileState, PlacedFile,
-    PostInput, ReadFileArgs, TurnFiles, part_id, row_key, rows_prefix,
+use crate::forms::{PartArgs, PostArgs, QuoteArgs, TurnSeen, ViewAnchor};
+use crate::kept_forms::{
+    conversation_prefix, message_of, message_row_key, own_id, turn_of, turn_row_key,
 };
+use crate::turn_files::{
+    CommentSeen, FileFacts, FileNamed, FilePart, FilePartSeen, FileRead, FileRow, FileState,
+    PlacedFile, PostInput, ReadFileArgs, TurnFiles, ViewRow, ViewSeen, block_id, part_id, row_key,
+    rows_prefix, view_key, view_part_id,
+};
+use crate::turn_messages::{revision, valid_view};
 use crate::turn_plan::{PlanRefused, PostPlan, pieces_of};
 use crate::{keys, kinds, words};
 use core_pack_api::Answer;
@@ -25,18 +29,83 @@ use forms_artifacts::{VersionRow, version_key};
 /// A file of a post, and whether the vault keeps it at the act's own place.
 pub(crate) type Looked = (PlacedFile, bool);
 
-/// The ask of `talk.turn.post`. What needs no stored row is judged here: the texts and the files together are the
-/// parts `talk.turn.parts_max` counts, and each file's stated length is held against `talk.turn.file_bytes_max`.
-pub(super) fn post(call: &Call<'_>, input: PostInput) -> Result<Ask, Refusal> {
+/// A comment uses the normal reply and quote links. It stores no excerpt, label or second
+/// copy of its source. The keeper proves range, thread and branch as for every other quote.
+pub(super) fn post(call: &Call<'_>, input: PostInput) -> Result<Answer, Refusal> {
     let PostInput {
-        post,
+        mut post,
         files,
         host_ended,
+        views,
+        comment,
+        choice,
     } = input;
+    let room = post.placing.room;
+    if let Some(anchor) = comment {
+        if choice.is_some() || post.placing.continues.is_some() || host_ended {
+            return Err(bad_view());
+        }
+        let key = view_key(room, anchor.turn, anchor.part);
+        let stored = call.view.get(&key).ok_or_else(bad_view)?;
+        let row: ViewRow = stored.read_in_form().map_err(|_| bad_view())?;
+        let actual = anchor_for(call, room, anchor.turn, &row, anchor.quote);
+        if stored.place != call.cx.place || actual != Some(anchor) {
+            return Err(bad_view());
+        }
+        let first = post.parts.first_mut().ok_or_else(bad_view)?;
+        if first.quote.is_some_and(|q| q != anchor.quote)
+            || post
+                .placing
+                .answers
+                .is_some_and(|m| m != anchor.quote.message)
+            || call
+                .view
+                .get(&super::choice::choice_key(room, anchor.turn))
+                .is_some()
+        {
+            return Err(bad_view());
+        }
+        first.quote = Some(anchor.quote);
+        post.placing.answers = Some(anchor.quote.message);
+    }
+    let mut proof = Batch::new();
+    if let Some(selection) = choice {
+        if !files.is_empty() || !views.is_empty() || host_ended {
+            return Err(bad_view());
+        }
+        proof = super::choice::select(call, &mut post, selection)?;
+    }
+    let ask = post_ask(call, &post, files, host_ended)?;
+    let mut answer = super::kept::keep(
+        &Call {
+            views: &views,
+            ..*call
+        },
+        ask,
+    )?;
+    answer.batch = answer.batch.and(proof);
+    Ok(answer)
+}
+
+fn bad_view() -> Refusal {
+    refuse(
+        words::LINK_REFUSED,
+        "invalid or unavailable view or block reference".into(),
+    )
+}
+
+/// The ask of `talk.turn.post`. What needs no stored row is judged here: the texts and the files together are the
+/// parts `talk.turn.parts_max` counts, and each file's stated length is held against `talk.turn.file_bytes_max`.
+fn post_ask(
+    call: &Call<'_>,
+    post: &PostArgs,
+    files: Vec<PlacedFile>,
+    host_ended: bool,
+) -> Result<Ask, Refusal> {
     let ceilings = call.body.ceilings(call.cx)?;
     let parts = post.parts.len().saturating_add(files.len());
     let largest = files.iter().map(|placed| placed.part.bytes).max();
-    let ask = Ask::post_with_files(call.cx, &post, ceilings, None, files, host_ended)?;
+    let ask = Ask::post_with_files(call.cx, post, ceilings, None, files, host_ended)?;
     let too_many = |key, most, what| {
         Err(super::kept::refused(PlanRefused::TooMany {
             key,
@@ -114,7 +183,7 @@ pub(super) fn rows(
     texts: &[PartArgs],
     files: &[Looked],
 ) -> Result<Vec<Draft>, Refusal> {
-    if files.is_empty() {
+    if files.is_empty() && call.views.is_empty() {
         return Ok(Vec::new());
     }
     let split_at = call.body.int(call.cx, &keys::MESSAGE_SPLIT_AT)?;
@@ -125,6 +194,46 @@ pub(super) fn rows(
         let pieces = pieces_of(part, split_at).len();
         let pieces = u32::try_from(pieces).unwrap_or(u32::MAX);
         begins.push(begins[begins.len() - 1].saturating_add(pieces));
+    }
+    let mut drafts = Vec::new();
+    if !call.views.is_empty() {
+        let writer = match &plan.new_turn {
+            Some(turn) => turn.author,
+            None => {
+                call.view
+                    .get(&turn_row_key(room, plan.turn))
+                    .and_then(|row| turn_of(&row))
+                    .ok_or_else(bad_view)?
+                    .0
+                    .author
+            }
+        };
+        let mut last = None;
+        for placed in call.views {
+            let i = placed.at as usize;
+            let text = &texts.get(i).ok_or_else(bad_view)?.text;
+            if last.is_some_and(|n| n >= i) || !valid_view(text, &placed.view) {
+                return Err(bad_view());
+            }
+            last = Some(i);
+            let start = (begins[i] - begins[0]) as usize;
+            let end = (begins[i + 1] - begins[0]) as usize;
+            let pieces = plan.messages.get(start..end).ok_or_else(bad_view)?;
+            let part = view_part_id(plan.turn, pieces.first().ok_or_else(bad_view)?.id);
+            let row = ViewRow {
+                turn: plan.turn,
+                writer,
+                messages: pieces.iter().map(|m| m.id).collect(),
+                revision: revision(part, text, &placed.view),
+                view: placed.view.clone(),
+            };
+            let key = view_key(room, plan.turn, part);
+            drafts
+                .push(Draft::in_form(key, kinds::TURN_VIEW, place, &row).map_err(|_| bad_view())?);
+        }
+    }
+    if files.is_empty() {
+        return Ok(drafts);
     }
     // A post that goes on with a turn goes on with the count of its files.
     let held = match plan.new_turn {
@@ -143,7 +252,10 @@ pub(super) fn rows(
         let key = row_key(room, plan.turn, part_id(call.cx.act, at));
         draft(key, place, &row)
     };
-    (0u32..).zip(files).map(row).collect()
+    for file in (0u32..).zip(files) {
+        drafts.push(row(file)?);
+    }
+    Ok(drafts)
 }
 
 fn draft(key: RowKey, place: Place, row: &FileRow) -> Result<Draft, Refusal> {
@@ -174,14 +286,24 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
     // One look for the whole page: in a room that never held a file no turn of it is asked.
     let prefix = conversation_prefix(room);
     let end = prefix_upper_bound(&prefix);
-    let any = call
-        .view
-        .scan_range(&kinds::TURN_FILE, &prefix, end.as_deref(), 1);
-    if any.is_empty() {
+    let any = |kind: &core_pack_api::base::register::Name| {
+        !call
+            .view
+            .scan_range(kind, &prefix, end.as_deref(), 1)
+            .is_empty()
+    };
+    let files = any(&kinds::TURN_FILE);
+    let rich = !call.headers_only && any(&kinds::TURN_VIEW);
+    if !files && !rich {
         return Vec::new();
     }
+    let mut sources = None;
     let of = |seen: &TurnSeen| {
-        let mut held = held(call, room, seen.turn);
+        let mut held = if files {
+            held(call, room, seen.turn)
+        } else {
+            Vec::new()
+        };
         held.sort_by_key(|(part, row, _)| (row.order, row.index, *part));
         let parts: Vec<FilePartSeen> = held
             .into_iter()
@@ -194,9 +316,155 @@ pub(super) fn beside(call: &Call<'_>, turns: &[TurnSeen]) -> Vec<TurnFiles> {
             })
             .collect();
         let turn = seen.turn;
-        (!parts.is_empty()).then_some(TurnFiles { turn, parts })
+        let (views, comments) = if rich {
+            let views = shown_views(call, seen);
+            let mut comments = Vec::new();
+            for message in &seen.messages {
+                let Some(quote) = message.row.quote else {
+                    continue;
+                };
+                if seen.row.answers != Some(quote.message) {
+                    continue;
+                }
+                let sources = sources.get_or_insert_with(|| comment_sources(call, room));
+                if let Some(row) = sources.get(&quote.message)
+                    && let Some(source) = anchor_for(call, room, row.turn, row, quote)
+                {
+                    comments.push(CommentSeen {
+                        by_message: message.message,
+                        source,
+                        authors: [row.writer, seen.row.author],
+                    });
+                }
+            }
+            (views, comments)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        (!parts.is_empty() || !views.is_empty() || !comments.is_empty()).then_some(TurnFiles {
+            turn,
+            parts,
+            views,
+            comments,
+        })
     };
     turns.iter().filter_map(of).collect()
+}
+
+/// Join only to the messages this read actually returned, not merely to a visible turn.
+fn shown_views(call: &Call<'_>, seen: &TurnSeen) -> Vec<ViewSeen> {
+    let (room, turn) = (seen.row.room, seen.turn);
+    let mut views = Vec::new();
+    for (at, first) in seen.messages.iter().enumerate() {
+        let part = view_part_id(turn, first.message);
+        let Some(stored) = call.view.get(&view_key(room, turn, part)) else {
+            continue;
+        };
+        let Ok(row) = stored.read_in_form::<ViewRow>() else {
+            continue;
+        };
+        if row.turn != turn
+            || row.writer != seen.row.author
+            || row.messages.first() != Some(&first.message)
+        {
+            continue;
+        }
+        let text: Option<String> = row
+            .messages
+            .iter()
+            .enumerate()
+            .map(|(i, id)| {
+                let piece = seen.messages.get(at + i)?;
+                if piece.message != *id {
+                    return None;
+                }
+                piece.text.as_deref()
+            })
+            .collect();
+        if text.is_none_or(|text| revision(part, &text, &row.view) != row.revision) {
+            continue;
+        }
+        let blocks = (0..row.view.blocks.len())
+            .map(|i| block_id(part, i as u32))
+            .collect();
+        let options = super::choice::shown_options(call, room, turn, row.revision);
+        views.push(ViewSeen {
+            part,
+            blocks,
+            row,
+            options,
+        });
+    }
+    views
+}
+
+/// Old replies already carry a message id and scalar range. Resolve their source only
+/// when showing an actual quote; do not persist a reverse index or a copy of the quote.
+fn comment_sources(
+    call: &Call<'_>,
+    room: Id,
+) -> std::collections::BTreeMap<Id, std::rc::Rc<ViewRow>> {
+    let mut sources = std::collections::BTreeMap::new();
+    for (_, stored) in call
+        .view
+        .scan(&kinds::TURN_VIEW, &conversation_prefix(room))
+    {
+        let Ok(row) = stored.read_in_form::<ViewRow>() else {
+            continue;
+        };
+        let row = std::rc::Rc::new(row);
+        for message in &row.messages {
+            sources.insert(*message, row.clone());
+        }
+    }
+    sources
+}
+
+fn anchor_for(
+    call: &Call<'_>,
+    room: Id,
+    turn: Id,
+    row: &ViewRow,
+    quote: QuoteArgs,
+) -> Option<ViewAnchor> {
+    let source = call.view.get(&turn_row_key(room, turn))?;
+    if row.turn != turn || turn_of(&source)?.0.author != row.writer || quote.start >= quote.end {
+        return None;
+    }
+    let part = view_part_id(turn, *row.messages.first()?);
+    let mut text = String::new();
+    let mut base = None;
+    for &id in &row.messages {
+        let stored = call.view.get(&message_row_key(room, turn, id))?;
+        let (message, piece, _) = message_of(&stored)?;
+        if message.turn != turn {
+            return None;
+        }
+        if id == quote.message {
+            if quote.end as usize > piece.chars().count() {
+                return None;
+            }
+            base = Some(text.chars().count() as u32);
+        }
+        text.push_str(&piece);
+    }
+    if revision(part, &text, &row.view) != row.revision {
+        return None;
+    }
+    let start = base?.checked_add(quote.start)?;
+    let end = base?.checked_add(quote.end)?;
+    let i = row
+        .view
+        .blocks
+        .iter()
+        .position(|b| b.start <= start && end <= b.end)?;
+    Some(ViewAnchor {
+        turn,
+        part,
+        block: block_id(part, i as u32),
+        revision: row.revision,
+        quote,
+    })
 }
 
 /// What this act is given of the file `pin` names, a part of a turn it is shown.

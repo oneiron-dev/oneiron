@@ -96,6 +96,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             kinds::CHOICE_WINNER,
             kinds::REACTION,
             kinds::TURN_FILE,
+            kinds::TURN_VIEW,
         ],
         "a kind is declared with the code that writes it"
     );
@@ -130,9 +131,11 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             keys::THREAD_FRESH_FOR,
             keys::REPLY_STRIPS_PAGE_MAX,
             keys::READ_TURN_MODELS_MAX,
+            keys::CHOICE_OPTIONS_MAX,
+            keys::CHOICE_TEXT_BYTES_MAX,
         ]
         .map(int),
-        [1200, 1_048_576, 604_800, 256, 256].map(|n| Some(Int(n)))
+        [1200, 1_048_576, 604_800, 256, 256, 16, 4096].map(|n| Some(Int(n)))
     );
     // The idle end of a stream and the four ceilings are not set, and not set is the loosest: no limit.
     for name in NOT_SET {
@@ -177,7 +180,7 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             "phone.working_min",
         ]
     );
-    assert_eq!(d.keys.len(), 17, "no key that no code reads");
+    assert_eq!(d.keys.len(), 19, "no key that no code reads");
     // The people of the room see what a post, a job's end, an origin link and EVERY verb that can hand a stream's text to the
     // room write (its begin, an append that flushes, its two ends, the idle firing); every other verb shows to its caller.
     let shown: Vec<_> = d.verbs.iter().filter(|verb| verb.shows_to == core_pack_api::ShownTo::Input { people: true, contacts: true }).map(|verb| verb.name.clone()).collect();
@@ -391,7 +394,7 @@ fn an_int_key_whose_value_does_not_read_falls_back_to_its_declared_default_and_n
     use core_pack_api::decls::setting::Value;
     let d = declaration();
     let ints: Vec<_> = d.keys.iter().filter_map(|key| match key.default { Value::Int(n) => Some((key.name.clone(), n)), _ => None }).collect();
-    assert_eq!(ints.len(), 5);
+    assert_eq!(ints.len(), 7);
     for key in NOT_SET {
         let read =
             |value: Option<Value>| crate::declaration::int_in_force(&d.keys, value.as_ref(), &key);
@@ -438,6 +441,8 @@ fn a_ceiling_set_to_zero_or_below_reads_as_one_and_never_as_its_loosest_value() 
             keys::TURN_ADDRESSED_MAX,
             keys::TURN_PARTS_MAX,
             keys::TURN_FILE_BYTES_MAX,
+            keys::CHOICE_OPTIONS_MAX,
+            keys::CHOICE_TEXT_BYTES_MAX,
             keys::STREAM_PARTS_MAX,
             keys::READ_ROOM_PAGE_MAX,
         ]
@@ -446,7 +451,12 @@ fn a_ceiling_set_to_zero_or_below_reads_as_one_and_never_as_its_loosest_value() 
         let read = |value: Option<Value>| crate::declaration::ceiling_in_force(&d.keys, value.as_ref(), &key);
         assert_eq!([0, -1, i64::MIN].map(|set| read(Some(Value::Int(set)))), [Some(1); 3], "{key}");
         assert_eq!([1, 7].map(|set| read(Some(Value::Int(set)))), [Some(1), Some(7)], "{key}");
-        assert!(read(None) == read(Some(Value::Bool(true))) && read(None).is_some_and(|default| default >= 256), "{key}");
+        assert_eq!(read(None), read(Some(Value::Bool(true))), "{key}");
+        if key == keys::CHOICE_OPTIONS_MAX {
+            assert_eq!(read(None), Some(16));
+        } else {
+            assert!(read(None).is_some_and(|default| default >= 256), "{key}");
+        }
     }
     assert_eq!(crate::declaration::ceiling_in_force(&d.keys, Some(&Value::Int(3)), &core_pack_api::base::register::Name::new("talk.no_such_key")), None, "a key not declared has no count");
 }

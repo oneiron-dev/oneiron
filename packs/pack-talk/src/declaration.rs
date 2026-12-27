@@ -61,6 +61,9 @@ pub fn declaration() -> Declaration {
     );
     d.kinds.push(reaction());
     d.kinds.push(turn_file());
+    d.kinds.push(
+        KindDecl::new(kinds::TURN_VIEW, kinds::TURN_VIEW, Shape::Table).goes_with(&[kinds::TURN]),
+    );
     // A file part's name, media type and bytes are the kept version's own. This pack is given that row where every
     // reader of its act may read the file, and nowhere else: the artifacts pack declares who reads it.
     d.hears = vec![forms_artifacts::kinds::VERSION];
@@ -604,6 +607,20 @@ fn declared_keys() -> Vec<KeyDecl> {
         ceiling(keys::TURN_ADDRESSED_MAX),
         ceiling(keys::TURN_PARTS_MAX).at(&[PlaceKind::Vault, PlaceKind::Project]),
         ceiling(keys::TURN_FILE_BYTES_MAX).at(&[PlaceKind::Vault, PlaceKind::Project]),
+        KeyDecl::new(
+            keys::CHOICE_OPTIONS_MAX,
+            Value::Int(16),
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project]),
+        KeyDecl::new(
+            keys::CHOICE_TEXT_BYTES_MAX,
+            Value::Int(4096),
+            Value::Int(1),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project]),
         ceiling(keys::STREAM_PARTS_MAX),
         ceiling(keys::READ_ROOM_PAGE_MAX),
         KeyDecl::new(

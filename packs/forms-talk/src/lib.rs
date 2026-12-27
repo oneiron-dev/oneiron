@@ -74,6 +74,40 @@ pub struct PartArgs {
     pub quote: Option<QuoteArgs>,
 }
 
+/// An optional presentation of one ordinary text part. Blocks select half-open Unicode scalar
+/// ranges in that text. Their data is opaque to Talk, never markup to evaluate or a command.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewPart {
+    pub version: u32,
+    pub pack: String,
+    pub component: String,
+    pub blocks: Vec<ViewBlock>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewBlock {
+    pub start: u32,
+    pub end: u32,
+    pub data: String,
+}
+
+/// Both the accessible words and their exact presentation must still be the ones selected.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewRevision {
+    pub semantic: Id,
+    pub presentation: Id,
+}
+
+/// A reference to a block in the original turn. The words are always read from the message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ViewAnchor {
+    pub turn: Id,
+    pub part: Id,
+    pub block: Id,
+    pub revision: ViewRevision,
+    pub quote: QuoteArgs,
+}
+
 /// Where a turn is written. The place of the act is the room's place.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TurnPlacing {

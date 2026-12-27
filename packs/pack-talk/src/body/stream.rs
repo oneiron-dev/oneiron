@@ -8,13 +8,15 @@
 use super::kept::{self, Ask};
 use super::{Call, done, refuse};
 use crate::forms::{
-    Addressed, End, PartArgs, QuoteArgs, StreamAppendArgs, StreamBeginArgs, StreamEndArgs,
-    StreamEnded, StreamSeen, TurnPlacing,
+    Addressed, End, PartArgs, QuoteArgs, StreamAppendInput, StreamBeginArgs, StreamEndArgs,
+    StreamEnded, StreamFrame, StreamProgress, StreamSeen, StreamSegment, TurnPlacing, ViewPart,
 };
 use crate::kept_forms::{turn_of, turn_row_key};
 use crate::stream_text::{
     NEVER, flush_cut, idle_at, part_key, stream_id, stream_key, turn_of_stream,
 };
+use crate::turn_files::PlacedView;
+use crate::turn_messages::valid_view;
 use crate::turn_plan::{self, HandOver, PostAsk, RosterMember, StreamRead};
 use crate::{PACK, keys, kinds, receipts, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -46,6 +48,9 @@ pub(crate) struct StreamRow {
     pub turn: Id,
     /// A flush has posted the stream's first messages: the turn stands, and the quote sat on the first of them.
     pub flushed: bool,
+    /// A framed stream preserves segment boundaries. Legacy streams still flush plain text.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub framed: bool,
 }
 
 impl StreamRow {
@@ -62,7 +67,19 @@ impl StreamRow {
             // Begin verified that this was only a replay of the turn's own addressing.
             placing.addressed.clear();
         }
-        StreamRow { stream, writer, placing, quote, parts: 0, bytes: 0, begun_at: at, idle_at, turn, flushed: false }
+        StreamRow {
+            stream,
+            writer,
+            placing,
+            quote,
+            parts: 0,
+            bytes: 0,
+            begun_at: at,
+            idle_at,
+            turn,
+            flushed: false,
+            framed: false,
+        }
     }
 
     /// The post that hands saved text over: by the stream's writer, into the stream's ONE turn. While that turn
@@ -93,6 +110,8 @@ impl StreamRow {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct PartRow {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<StreamFrame>,
 }
 
 fn unreadable(what: &str) -> Refusal {
@@ -187,10 +206,13 @@ pub(crate) fn begin(call: &Call<'_>, args: StreamBeginArgs) -> Result<Answer, Re
 /// part and only moves the deadline (the old keep-alive). The batch expects the stream's row as it was read, so two
 /// appends that read the same count cannot both take one order. A part that brings the saved text past
 /// `talk.message.split_at` is not saved beside the others: the append flushes (`flush`).
-pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, Refusal> {
+pub(crate) fn append(call: &Call<'_>, args: StreamAppendInput) -> Result<Answer, Refusal> {
     let cx = call.cx;
     let key = stream_key(cx.actor.id, args.stream);
     let (stored, mut row) = open_stream(call, &key).ok_or_else(no_such_stream)?;
+    if row.framed || args.frame.is_some() {
+        return append_frame(call, key, stored, row, args);
+    }
     let mut batch = Batch::new().expect(key.clone(), Expected::Version(stored.version()));
     if !args.text.is_empty() {
         // The flush comes first: it leaves the stream one saved part, so a part that flushes is never one too many.
@@ -208,13 +230,137 @@ pub(crate) fn append(call: &Call<'_>, args: StreamAppendArgs) -> Result<Answer, 
         if usize::try_from(row.parts).unwrap_or(usize::MAX) >= most {
             return Err(kept::refused(turn_plan::PlanRefused::TooMany { key: keys::STREAM_PARTS_MAX, most, what: "the parts one stream saves are" }));
         }
-        batch = batch.put(Draft::in_form(part_key(&key, row.parts), kinds::STREAM_PART, stored.place, &PartRow { text: args.text.clone() }).map_err(|_| unreadable("the part's row"))?);
+        let part = PartRow { text: args.text.clone(), frame: None };
+        let draft = Draft::in_form(
+            part_key(&key, row.parts), kinds::STREAM_PART, stored.place, &part,
+        );
+        batch = batch.put(draft.map_err(|_| unreadable("the part's row"))?);
         row.parts = row.parts.saturating_add(1);
         row.bytes = row.bytes.saturating_add(args.text.len() as u64);
     }
     row.idle_at = next_idle_end(call)?;
     batch = batch.put(put(&key, stored.place, &row)?);
     Ok(armed(done(&seen(&row), batch), key, row.idle_at).ending_in(receipts::ARRIVING))
+}
+
+fn bad_frame() -> Refusal {
+    refuse(
+        words::LINK_REFUSED,
+        "conflicting, out-of-order or invalid stream segment".into(),
+    )
+}
+
+/// Only publish a segment once its last frame validates. On error the previous frames
+/// and preview stay intact; a corrected final fragment can still complete the segment.
+#[derive(Default)]
+struct Preview {
+    segments: Vec<StreamSegment>,
+    text: String,
+    view: String,
+    pending: bool,
+}
+
+impl Preview {
+    fn push(&mut self, part: &PartRow, sequence: u32) -> Result<(), Refusal> {
+        let frame = part.frame.as_ref().ok_or_else(bad_frame)?;
+        if frame.sequence != sequence {
+            return Err(bad_frame());
+        }
+        self.text.push_str(&part.text);
+        self.view.push_str(&frame.view_fragment);
+        self.pending = !frame.end;
+        if frame.end {
+            if self.text.is_empty() {
+                return Err(bad_frame());
+            }
+            let view = if self.view.is_empty() {
+                None
+            } else {
+                let plan: ViewPart = serde_json::from_str(&self.view).map_err(|_| bad_frame())?;
+                if !valid_view(&self.text, &plan) {
+                    return Err(bad_frame());
+                }
+                self.view.clear();
+                Some(plan)
+            };
+            self.segments.push(StreamSegment {
+                text: std::mem::take(&mut self.text),
+                view,
+            });
+        }
+        Ok(())
+    }
+}
+
+fn preview(call: &Call<'_>, key: &RowKey, count: u32) -> Result<Preview, Refusal> {
+    let mut preview = Preview::default();
+    for order in 0..count {
+        let part = call
+            .view
+            .get(&part_key(key, order))
+            .and_then(|r| r.read_in_form::<PartRow>().ok())
+            .ok_or_else(no_such_stream)?;
+        preview.push(&part, order)?;
+    }
+    Ok(preview)
+}
+
+fn append_frame(
+    call: &Call<'_>,
+    key: RowKey,
+    stored: Row,
+    mut row: StreamRow,
+    args: StreamAppendInput,
+) -> Result<Answer, Refusal> {
+    if !row.framed && (row.parts != 0 || row.flushed) {
+        return Err(bad_frame());
+    }
+    let mut batch = Batch::new().expect(key.clone(), Expected::Version(stored.version()));
+    let mut shown = preview(call, &key, row.parts)?;
+    let incoming = PartRow {
+        text: args.text,
+        frame: args.frame,
+    };
+    if let Some(frame) = &incoming.frame {
+        let part = part_key(&key, frame.sequence);
+        if frame.sequence < row.parts {
+            let saved = call
+                .view
+                .get(&part)
+                .and_then(|r| r.read_in_form::<PartRow>().ok());
+            if saved.as_ref() != Some(&incoming) {
+                return Err(bad_frame());
+            }
+        } else {
+            let most = call.body.most(call.cx, &keys::STREAM_PARTS_MAX)?;
+            if row.parts as usize >= most {
+                return Err(kept::refused(turn_plan::PlanRefused::TooMany {
+                    key: keys::STREAM_PARTS_MAX,
+                    most,
+                    what: "the parts one stream saves are",
+                }));
+            }
+            shown.push(&incoming, row.parts)?;
+            let draft = Draft::in_form(part.clone(), kinds::STREAM_PART, stored.place, &incoming)
+                .map_err(|_| unreadable("the stream frame"))?;
+            batch = batch.expect(part, Expected::Absent).put(draft);
+            row.framed = true;
+            row.parts = row.parts.checked_add(1).ok_or_else(bad_frame)?;
+            row.bytes = row.bytes.saturating_add(incoming.text.len() as u64);
+        }
+    } else if !incoming.text.is_empty() {
+        return Err(bad_frame());
+    }
+    row.idle_at = next_idle_end(call)?;
+    batch = batch.put(put(&key, stored.place, &row)?);
+    let progress = StreamProgress {
+        stream: row.stream,
+        parts: row.parts,
+        bytes: row.bytes,
+        idle_at: row.idle_at,
+        segments: shown.segments,
+    };
+    Ok(armed(done(&progress, batch), key, row.idle_at).ending_in(receipts::ARRIVING))
 }
 
 /// When a stream that took a part in this act is ended as idle: `talk.stream.idle_after` from now, and never while
@@ -241,7 +387,9 @@ fn flush(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, (posting, ke
     let cx = call.cx;
     let ask = row.hand_over(stored.version(), cx.at, cx.act, posting.to_string(), HandOver::Flush);
     let row = row.after_a_flush(keeping.len(), next_idle_end(call)?);
-    let kept_part = Draft::in_form(part_key(&key, 0), kinds::STREAM_PART, stored.place, &PartRow { text: keeping.to_string() }).map_err(|_| unreadable("the part's row"))?;
+    let part = PartRow { text: keeping.to_string(), frame: None };
+    let kept_part = Draft::in_form(part_key(&key, 0), kinds::STREAM_PART, stored.place, &part)
+        .map_err(|_| unreadable("the part's row"))?;
     dropping.retain(|dropped| *dropped != part_key(&key, 0));
     let flushed = Some(postcard::to_allocvec(&seen(&row)).expect("plain data"));
     let putting = vec![put(&key, stored.place, &row)?, kept_part];
@@ -312,8 +460,34 @@ pub(crate) fn end_idle(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal>
 /// part under. The turn is written at the stream ROW's own place (where `talk.stream.begin` was judged).
 fn end_stream(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, by: HandOver) -> Result<Answer, Refusal> {
     let version = stored.version();
-    let (text, mut dropping) = saved_text(call, &key, &row)?;
-    if text.is_empty() {
+    let mut views = Vec::new();
+    let mut parts = Vec::new();
+    let mut dropping = if row.framed {
+        let shown = preview(call, &key, row.parts)?;
+        if shown.pending && by == HandOver::Finish {
+            return Err(bad_frame());
+        }
+        for segment in shown.segments {
+            if let Some(view) = segment.view {
+                views.push(PlacedView {
+                    at: parts.len() as u32,
+                    view,
+                });
+            }
+            parts.push(PartArgs {
+                text: segment.text,
+                quote: None,
+            });
+        }
+        (0..row.parts).map(|order| part_key(&key, order)).collect()
+    } else {
+        let (text, dropping) = saved_text(call, &key, &row)?;
+        if !text.is_empty() {
+            parts.push(PartArgs { text, quote: None });
+        }
+        dropping
+    };
+    if parts.is_empty() {
         return Ok(ended_with_no_turn(&key, version, dropping));
     }
     // What the keeper answers IN PLACE of the post on a writer or recipient roster failure
@@ -325,10 +499,23 @@ fn end_stream(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, by: Han
         HandOver::Finish | HandOver::Flush => None,
     };
     dropping.push(key.clone());
-    let ask = row.hand_over(version, call.cx.at, call.cx.act, text, by);
-    let stream = kept::StreamRows { place: stored.place, dropping, putting: Vec::new(), disarming: Some(key), arming: None, writer_left, flushed: None };
+    let mut ask = row.hand_over(version, call.cx.at, call.cx.act, String::new(), by);
+    parts[0].quote = ask.parts[0].quote;
+    ask.parts = parts;
+    let stream = kept::StreamRows {
+        place: stored.place,
+        dropping,
+        putting: Vec::new(),
+        disarming: Some(key),
+        arming: None,
+        writer_left,
+        flushed: None,
+    };
     kept::keep(
-        call,
+        &Call {
+            views: &views,
+            ..*call
+        },
         Ask::Post {
             ask: Box::new(ask),
             stream: Some(stream),

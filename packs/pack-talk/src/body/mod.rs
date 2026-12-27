@@ -46,6 +46,10 @@ pub(crate) struct Call<'a> {
     pub view: &'a Served<'a>,
     /// The core's calls: the scoped roster read goes through it (`kept::keep`).
     pub core: &'a dyn CoreCalls,
+    /// The optional plans for the post's texts. Only the keeper that writes those messages
+    /// attaches their views, in the same batch and at the same place.
+    pub views: &'a [crate::turn_files::PlacedView],
+    pub headers_only: bool,
 }
 
 impl TalkBody {
@@ -263,10 +267,12 @@ impl CompiledBody for TalkBody {
             cx,
             view: &served,
             core,
+            views: &[],
+            headers_only: false,
         };
         let is = |verb: &Name| name == verb;
         if is(&verbs::TURN_POST) {
-            kept::keep(&call, turn_files::post(&call, self.args(name, cx, input)?)?)
+            turn_files::post(&call, self.args(name, cx, input)?)
         } else if is(&verbs::TURN_FILE_TAKE_OUT) {
             kept::keep(&call, Ask::TakeOut(self.args(name, cx, input)?))
         } else if is(&verbs::TURN_JOB_END) {
@@ -333,6 +339,10 @@ impl CompiledBody for TalkBody {
                         refused
                     }
                 })?;
+            let call = Call {
+                headers_only: args.limit.is_some(),
+                ..call
+            };
             kept::keep(&call, Ask::Read(ReadAsk::Room(args), rows))
         } else if is(&verbs::READ_THREAD) {
             let args: ReadThreadArgs = self.args(name, cx, input)?;

@@ -823,3 +823,296 @@ fn post_input_json_serialize_rejects_out_of_range_and_out_of_order_files() {
     input.files[1].after = 2;
     assert!(serde_json::to_value(&input).is_err());
 }
+
+#[test]
+fn framed_segments_reconnect_and_fall_back_in_message_order() {
+    use pack_talk::turn_messages::Presentation;
+    let mut lab = Lab::open();
+    let begin = StreamBeginArgs {
+        placing: lab.to(&[]),
+        quote: None,
+    };
+    let StreamSeen { stream, .. } = lab.done(None, verbs::STREAM_BEGIN, &begin);
+    let frame = |sequence, text: &str, fragment: &str, end| StreamAppendInput {
+        stream,
+        text: text.into(),
+        frame: Some(StreamFrame {
+            sequence,
+            view_fragment: fragment.into(),
+            end,
+        }),
+    };
+    let append = |lab: &mut Lab, input: &StreamAppendInput| -> StreamProgress {
+        lab.done(None, verbs::STREAM_APPEND, input)
+    };
+    let plan = |component, data| {
+        json!({
+            "pack": "studio", "component": component, "version": 1,
+            "blocks": [{"start": 0, "end": 5, "data": data}]
+        })
+        .to_string()
+    };
+    let score = plan("score", "staff");
+    let drawing = plan("animated drawing", "<action>press</action>");
+    let start = frame(0, "Before", "", true);
+    let first = append(&mut lab, &start);
+    assert_eq!(append(&mut lab, &start).parts, 1);
+    let half = frame(1, "Sc", &score[..8], false);
+    assert_eq!(append(&mut lab, &half).segments, first.segments);
+    lab.vault.reopen();
+    let replay = append(&mut lab, &half);
+    assert_eq!(replay.parts, 2);
+    assert_eq!(replay.segments, first.segments);
+    let finish = StreamEndArgs { stream };
+    assert_eq!(
+        lab.refused(None, verbs::STREAM_FINISH, &finish),
+        words::LINK_REFUSED
+    );
+    for bad in [
+        frame(1, "other", "", false),
+        frame(2, "ore", "broken", true),
+    ] {
+        assert_eq!(
+            lab.refused(None, verbs::STREAM_APPEND, &bad),
+            words::LINK_REFUSED
+        );
+    }
+    let score_end = frame(2, "ore", &score[8..], true);
+    let complete = append(&mut lab, &score_end);
+    assert_eq!(complete.segments[1].text, "Score");
+    assert_eq!(append(&mut lab, &score_end).segments, complete.segments);
+    append(&mut lab, &frame(3, "Cloud moves", &drawing, true));
+    let last = append(&mut lab, &frame(4, "After", "", true));
+    assert_eq!(last.segments.len(), 4);
+    let ended: StreamEnded = lab.done(None, verbs::STREAM_FINISH, &finish);
+    let posted = ended.posted.unwrap();
+    assert_eq!(posted.messages.len(), 4);
+    assert!(lab.rows(&kinds::STREAM_PART).is_empty());
+    let read = lab.read_turn(None, posted.turn);
+    let rich = read.transcript(|v| v.pack == "studio" && v.version == 1);
+    assert!(matches!(rich[1].presentation, Presentation::Render(_)));
+    assert!(matches!(rich[2].presentation, Presentation::Render(_)));
+    let fallback = read.transcript(|_| false);
+    let words: Vec<_> = fallback.iter().map(|part| part.text).collect();
+    assert_eq!(words, ["Before", "Score", "Cloud moves", "After"]);
+    for part in &fallback[1..3] {
+        assert!(matches!(
+            part.presentation,
+            Presentation::InstallOrOpen { pack: "studio", .. }
+        ));
+    }
+    assert!(!json!(fallback).to_string().contains("<action>"));
+    assert!(lab.rows(&kinds::CHOICE_WINNER).is_empty());
+    assert_eq!(lab.rows(&kinds::MESSAGE).len(), 4);
+    let old: forms_talk::TurnRead = decode(&raw(&read));
+    let old = old.turn.unwrap();
+    let texts: Vec<_> = old
+        .messages
+        .iter()
+        .map(|m| m.text.as_deref().unwrap())
+        .collect();
+    assert_eq!(texts, words);
+}
+
+#[test]
+fn a_block_comment_is_a_scoped_reply_and_keeps_no_copy_when_the_plan_goes() {
+    use core_gate::core_body::part_a::scope::History;
+    let mut lab = Lab::open();
+    let bo = lab.person("Bo");
+    let Room { id: room, place } = lab.room;
+    let parts = json!([
+        {"text":"Prose"},
+        {"text":"🌊 alpha", "view": {
+            "pack":"studio", "component":"score", "version":1,
+            "blocks":[{"start":0,"end":1,"data":"wave"},{"start":2,"end":7,"data":"staff"}]
+        }},
+        {"text":"Motion", "view": {
+            "pack":"studio", "component":"animated drawing", "version":2,
+            "blocks":[{"start":0,"end":6,"data":"frames"}]
+        }},
+        {"text":"After"}
+    ]);
+    let posted = said(&mut lab, None, parts);
+    let read = lab.read_turn(Some(bo.key), posted.turn);
+    let views = &read.turn_files[0].views;
+    assert_eq!(views.len(), 2);
+    let score = &views[0];
+    assert_eq!(score.row.messages, [posted.messages[1]]);
+    let stored = lab.rows(&kinds::TURN_VIEW);
+    let messages = lab.rows(&kinds::MESSAGE);
+    for view in views {
+        let row = &stored[&view_key(room, posted.turn, view.part)];
+        let message =
+            pack_talk::kept_forms::message_row_key(room, posted.turn, view.row.messages[0]);
+        let text = &messages[&message];
+        assert_eq!(
+            (row.place, row.stamp, &row.readers),
+            (text.place, text.stamp, &text.readers)
+        );
+    }
+    let export = json!(read.transcript(|_| true));
+    assert_eq!(export.as_array().unwrap().len(), 4);
+    assert_eq!(export.to_string().matches("staff").count(), 1);
+    let quote = QuoteArgs {
+        message: posted.messages[1],
+        start: 2,
+        end: 7,
+    };
+    let anchor = ViewAnchor {
+        turn: posted.turn,
+        part: score.part,
+        block: score.blocks[1],
+        revision: score.row.revision,
+        quote,
+    };
+    let mut reply = post(&mut lab, json!([{"text":"A comment, not a command"}]));
+    reply.comment = Some(ViewAnchor {
+        block: score.blocks[0],
+        ..anchor
+    });
+    assert_eq!(
+        lab.refused(Some(bo.key), verbs::TURN_POST, &reply),
+        words::LINK_REFUSED
+    );
+    reply.comment = Some(anchor);
+    let comment: Posted = lab.done(Some(bo.key), verbs::TURN_POST, &reply);
+    let read = lab.read_turn(None, comment.turn);
+    let source = &read.turn_files[0].comments[0];
+    assert_eq!(source.source, anchor);
+    assert_eq!(source.authors, [lab.owner, bo.person.0]);
+    let replies: RepliesPage = lab.done(
+        None,
+        verbs::READ_REPLIES,
+        &ReadRepliesArgs {
+            room,
+            turn: posted.turn,
+            after: None,
+            rows: None,
+        },
+    );
+    assert_eq!(replies.replies.len(), 1);
+    assert_eq!(replies.strips[0].text.as_deref(), Some("alpha"));
+    lab.vault.machine.later(1000);
+    let late = lab.vault.let_in("late", Some(place));
+    lab.join_with(late.person.0, History::FromNow);
+    lab.vault.machine.later(1000);
+    // A new reply would show this quote to a reader outside its history window.
+    assert_eq!(
+        lab.refused(Some(bo.key), verbs::TURN_POST, &reply),
+        words::LINK_REFUSED
+    );
+    let hidden = lab.read_turn(Some(late.key), posted.turn);
+    assert!(hidden.turn.is_none() && hidden.turn_files.is_empty());
+    assert!(hidden.transcript(|_| true).is_empty());
+    let narrowed = lab.read_turn(Some(late.key), comment.turn);
+    assert!(narrowed.turn_files.is_empty());
+    assert!(narrowed.turn.is_none() && narrowed.transcript(|_| true).is_empty());
+    lab.vault.erase(&turn_row_key(room, posted.turn), place);
+    assert!(lab.rows(&kinds::TURN_VIEW).is_empty());
+    let erased = lab.read_turn(None, posted.turn);
+    assert!(erased.transcript(|_| true).is_empty());
+    let left = lab.read_turn(None, comment.turn);
+    assert!(left.turn_files.is_empty());
+    assert_eq!(left.turn.unwrap().messages[0].row.quote, None);
+}
+
+#[test]
+fn choice_limits_follow_signed_settings_and_only_an_exact_press_settles() {
+    let mut lab = Lab::open();
+    let lead = lab.lead("lead");
+    let setter = lab.vault.let_in("setter", None);
+    let outside = lab.vault.let_in("without the grant", None);
+    lab.vault
+        .give(Holder::person(setter.person), None, &[SET], Reach::Vault);
+    let room = lab.room.id;
+    let mut card = card_args(room, lab.owner, "Which?");
+    card.rec = None;
+    card.options = (0..17)
+        .map(|n| ChoiceOption {
+            id: format!("pick-{n}"),
+            then: format!("Option {n}"),
+        })
+        .collect();
+    for (key, seed) in [
+        (keys::CHOICE_OPTIONS_MAX, 16),
+        (keys::CHOICE_TEXT_BYTES_MAX, 4096),
+    ] {
+        if key == keys::CHOICE_TEXT_BYTES_MAX {
+            card.what = "q".repeat(4097);
+        }
+        let refused = proofs_host::refused(lab.call(Some(lead.key), verbs::TURN_CHOICE, &card));
+        assert_eq!(refused.word, words::RELAY_BAD_OPTION);
+        assert!(refused.why.contains(key.as_str()) && refused.why.contains(&seed.to_string()));
+        let raise = Setting::Int(seed + 1);
+        let denied = lab
+            .vault
+            .set_signed(Some(outside.key), key.clone(), raise.clone());
+        assert_eq!(word(denied).as_str(), "grant.missing_power");
+        let denied = lab.refused(Some(lead.key), verbs::TURN_CHOICE, &card);
+        assert_eq!(denied, words::RELAY_BAD_OPTION);
+        let granted = lab.vault.set_signed(Some(setter.key), key, raise);
+        lab.vault.done_or_confirmed(granted, &SET);
+    }
+    let posted = lab.post_with_choice(lead, &card);
+    let read = lab.read_turn(None, posted.turn);
+    let fallback = read.transcript(|_| false);
+    assert_eq!(fallback.len(), 1);
+    let view = &read.turn_files[0].views[0];
+    assert_eq!(view.options.len(), 17);
+    for opt in &card.options {
+        assert!(
+            fallback[0]
+                .text
+                .contains(&format!("{}: {}", opt.id, opt.then))
+        );
+    }
+    let pick = ChoiceSelection {
+        turn: posted.turn,
+        revision: view.row.revision,
+        option: "pick-16".into(),
+        intent: ChoiceIntent::Press,
+    };
+    let mut post_ref = post(&mut lab, json!([{"text":"Considering this one"}]));
+    post_ref.choice = pick.reanchor(posted.turn, view);
+    let reference: Posted = lab.done(None, verbs::TURN_POST, &post_ref);
+    let remark = lab.read_turn(None, reference.turn).turn.unwrap();
+    assert_eq!(remark.row.answers, None);
+    assert_eq!(
+        remark.messages[0].row.quote.unwrap().message,
+        posted.messages[0]
+    );
+    let mut press = post(&mut lab, json!([]));
+    for revision in [
+        ViewRevision {
+            semantic: id("old words"),
+            ..pick.revision
+        },
+        ViewRevision {
+            presentation: id("old plan"),
+            ..pick.revision
+        },
+    ] {
+        press.choice = Some(ChoiceSelection {
+            revision,
+            ..pick.clone()
+        });
+        assert_eq!(
+            lab.refused(None, verbs::TURN_POST, &press),
+            words::RELAY_BAD_OPTION
+        );
+    }
+    assert!(lab.rows(&kinds::CHOICE_WINNER).is_empty());
+    press.choice = Some(pick);
+    let settled: Posted = lab.done(None, verbs::TURN_POST, &press);
+    let answer = lab.read_turn(None, settled.turn).turn.unwrap();
+    assert_eq!(answer.row.answers, Some(posted.messages[0]));
+    assert_eq!(
+        answer.messages[0].text.as_deref(),
+        Some("pick-16: Option 16")
+    );
+    assert_eq!(
+        lab.refused(None, verbs::TURN_POST, &press),
+        words::RELAY_CLOSED
+    );
+    assert_eq!(lab.rows(&kinds::CHOICE_WINNER).len(), 1);
+}

@@ -124,6 +124,8 @@ pub mod kinds {
     // CHOICE[turn-file-names]: the row that asked for file parts names their Setting alone. The names of their kind,
     // their two verbs, their refusal's word and their forms, here and in `forms::names`, are its builder's.
     pub const TURN_FILE: Name = Name::new("talk.turn.file");
+    /// Inert presentation of a message, erased with its turn.
+    pub const TURN_VIEW: Name = Name::new("talk.turn.view");
 }
 
 /// Its verbs.
@@ -282,6 +284,8 @@ pub mod keys {
     /// The most bytes a file has that a post puts into its turn; a larger one is refused `talk.too_many`.
     /// Not set by default: no ceiling.
     pub const TURN_FILE_BYTES_MAX: Name = Name::new("talk.turn.file_bytes_max");
+    pub const CHOICE_OPTIONS_MAX: Name = Name::new("talk.choice.options_max");
+    pub const CHOICE_TEXT_BYTES_MAX: Name = Name::new("talk.choice.text_bytes_max");
     /// The most parts one stream saves; a part past it is refused `talk.too_many` (end the stream, go on in a new one).
     /// Not set by default: no ceiling.
     pub const STREAM_PARTS_MAX: Name = Name::new("talk.stream.parts_max");
