@@ -1368,3 +1368,389 @@ fn p02_fix_after_restart_skips_refused_try_and_commits_from_fresh_snapshots() {
         .collect();
     assert_eq!(leaf_ready, [lt_root, lt_child].into_iter().collect());
 }
+
+fn p02_land_batch(g: &mut Gate, tag: &[u8], batch: Batch, ms: u64) {
+    let commit = crate::tick::CoreCommit::new(g, crate::tick::VERB_TICK, tag).batch(batch);
+    crate::tick::land(g, commit, at(ms)).expect("setup commit lands");
+}
+
+fn p02_pair_home_and_leaf(home: &mut Gate, leaf: &mut Gate, ms: u64) {
+    use core_grant::Reach;
+    let link_args = crate::core_body::part_b::machine::ShowLinkArgs {
+        reach: Reach::Vault,
+        answer: None,
+        temporary: None,
+    };
+    let link_call = CallId::of(&[b"p02_clean_pair_link", &ms.to_le_bytes()]);
+    let link_presented = home.present_signing_key(link_call, at(ms)).expect("sign");
+    let crate::CallAnswer::Done { output, .. } = home.call(
+        crate::CallReq {
+            call: link_call,
+            verb: crate::core_body::part_b::machine::SHOW_LINK,
+            presented: link_presented,
+            input: core_pack_api::ActInput {
+                args: postcard::to_allocvec(&link_args).expect("encode"),
+                ..Default::default()
+            }
+            .encode(),
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        },
+        at(ms),
+    ) else {
+        panic!("show_link must succeed");
+    };
+    let answer = leaf
+        .answer_pairing(&postcard::from_bytes(&output).expect("offer"), at(ms + 1))
+        .expect("answer pairing");
+    let redeem_call = CallId::of(&[b"p02_clean_pair_redeem", &ms.to_le_bytes()]);
+    let redeem_presented = home
+        .present_signing_key(redeem_call, at(ms + 2))
+        .expect("sign");
+    assert!(matches!(
+        home.call(
+            crate::CallReq {
+                call: redeem_call,
+                verb: crate::core_body::part_b::machine::REDEEM,
+                presented: redeem_presented,
+                input: core_pack_api::ActInput {
+                    args: postcard::to_allocvec(&answer).expect("encode"),
+                    ..Default::default()
+                }
+                .encode(),
+                for_whom: None,
+                place: core_vault::log::log_place(),
+            },
+            at(ms + 2),
+        ),
+        crate::CallAnswer::Done { .. }
+    ));
+    crate::receive::exchange(home, leaf, at(ms + 3));
+}
+
+fn p02_compare_peer(g: &mut Gate, e: crate::ReconnectExchange, tag: &[u8]) {
+    use core_replica::behind::{StoredBehind, move_copy, peer_copy};
+    use core_replica::{BehindMove, BehindState};
+    let by = match peer_copy(&g.store.snapshot(), e.peer).state {
+        StoredBehind::NotFilled => Some(BehindMove::Fill),
+        StoredBehind::CaughtUp => Some(BehindMove::Change),
+        StoredBehind::Behind => None,
+        other => panic!("unexpected peer copy state: {other:?}"),
+    };
+    if let Some(by) = by {
+        let behind = move_copy(&g.store.snapshot(), e.peer, by, BehindState::Behind, None)
+            .expect("mark behind");
+        p02_land_batch(g, &[tag, b"_behind"].concat(), behind, e.authenticated_at.0);
+    }
+    let cmp = core_replica::exchanged(
+        &g.store.snapshot(),
+        e.peer,
+        e.cut,
+        e.cut,
+        e.authenticated_at,
+    )
+    .expect("exchanged");
+    p02_land_batch(g, &[tag, b"_done"].concat(), cmp, e.authenticated_at.0);
+}
+
+#[test]
+fn p02_clean_paired_home_reopen_without_fence_or_open_tries_allows_home_jobs() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingHomeJobBody {
+        pin: core_pack_api::Pin,
+        job: Name,
+        runs: Arc<AtomicUsize>,
+    }
+    impl CompiledBody for CountingHomeJobBody {
+        fn pin(&self) -> core_pack_api::Pin {
+            self.pin.clone()
+        }
+        fn call(
+            &self,
+            name: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &[u8],
+            _: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if name == &self.job {
+                self.runs.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(Answer::default())
+        }
+        fn hook(
+            &self,
+            _: &Name,
+            _: &ActContext,
+            _: &dyn View,
+            _: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    let pack_name = Name::new("homejob");
+    let job_name = Name::new("homejob.pulse");
+    let form_name = Name::new("homejob.unit");
+    let mut decl = Declaration::new(pack_name, Version::new(1, 0, 0));
+    decl.body = core_pack_api::BodyForm::Compiled;
+    decl.verbs = vec![core_pack_api::VerbDecl::read(
+        job_name.clone(),
+        form_name.clone(),
+        form_name,
+    )];
+    decl.jobs = vec![
+        core_decls::schedule::JobDecl::new(
+            job_name.clone(),
+            core_decls::schedule::When::Every { period_ms: 100 },
+        )
+        .on_the_home_machine()
+        .may_be_taken_again()
+        .under_power(job_name.clone()),
+    ];
+    decl.grant_asked.powers.insert(job_name.clone());
+
+    let runs = Arc::new(AtomicUsize::new(0));
+    let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(CountingHomeJobBody {
+        pin: decl.pin(),
+        job: job_name,
+        runs: runs.clone(),
+    });
+
+    let home_dir = tempfile::tempdir().expect("home tempdir");
+    let leaf_dir = tempfile::tempdir().expect("leaf tempdir");
+    let open_home = |ms: u64, start: Start| {
+        opened(
+            OpenArgs::new(
+                StoreAt::Folder(home_dir.path().join("data")),
+                Keystore::open(&home_dir.path().join("keys")).expect("home keystore"),
+                at(ms),
+            )
+            .compiled(vec![decl.clone()])
+            .bodies(vec![body.clone()])
+            .start(start)
+            .first_person("Owner")
+            .open(),
+        )
+    };
+    let open_leaf = |ms: u64| {
+        opened(
+            OpenArgs::new(
+                StoreAt::Folder(leaf_dir.path().join("data")),
+                Keystore::open(&leaf_dir.path().join("keys")).expect("leaf keystore"),
+                at(ms),
+            )
+            .start(Start::Joining)
+            .first_person("Owner")
+            .open(),
+        )
+    };
+
+    let mut home = open_home(1_000, Start::OwnersKey);
+    let install_call = CallId::of(&[b"p02_clean_homejob_install"]);
+    let install_presented = home
+        .present_signing_key(install_call, at(1_010))
+        .expect("owner signing key");
+    let installed = home.call(
+        crate::CallReq {
+            call: install_call,
+            verb: core_pack::verbs::INSTALL,
+            presented: install_presented,
+            input: core_pack_api::ActInput {
+                args: decl.encode(),
+                ..Default::default()
+            }
+            .encode(),
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        },
+        at(1_010),
+    );
+    assert!(
+        matches!(installed, crate::CallAnswer::Done { .. }),
+        "pack.install must succeed: {installed:?}"
+    );
+    let boot_tick = home.tick(at(1_020), crate::tick::TickBudget::default());
+    assert!(boot_tick.refused.is_empty(), "{:?}", boot_tick.refused);
+
+    let mut leaf = open_leaf(1_030);
+    p02_pair_home_and_leaf(&mut home, &mut leaf, 1_040);
+    assert!(!sole_local_copy(&home));
+    assert!(core_run::open_tries(&home.store.snapshot()).is_empty());
+    let before = runs.load(Ordering::SeqCst);
+
+    // Clean paired Home reopen: no saved reconnect fence and 0 open tries.
+    drop(home);
+    let mut home = open_home(2_000, Start::NoRootYet);
+    assert!(!sole_local_copy(&home));
+    assert!(clean_paired_home_reopen(&home));
+    assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Ready);
+    assert_eq!(home.reconnect_state().reason, None);
+    assert!(home.may_act_now(at(2_000), None).is_ok());
+
+    let report = home.tick(at(2_000), crate::tick::TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(
+        runs.load(Ordering::SeqCst) > before,
+        "local HomeMachine job must run after clean paired Home reopen"
+    );
+
+    // No reconnect progress record was persisted, so a second clean reopen stays Ready.
+    let before_second = runs.load(Ordering::SeqCst);
+    drop(home);
+    let mut home = open_home(3_000, Start::NoRootYet);
+    assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Ready);
+    assert!(home.may_act_now(at(3_000), None).is_ok());
+    let second = home.tick(at(3_000), crate::tick::TickBudget::default());
+    assert!(second.refused.is_empty(), "{:?}", second.refused);
+    assert!(runs.load(Ordering::SeqCst) > before_second);
+
+    // A paired non-Home leaf with 0 open tries and no saved reconnect fence stays Fenced.
+    drop(leaf);
+    let mut leaf = open_leaf(3_100);
+    assert!(!clean_paired_home_reopen(&leaf));
+    assert_eq!(leaf.reconnect_state().phase, crate::ReconnectPhase::Fenced);
+    assert!(leaf.may_act_now(at(3_100), None).is_err());
+}
+
+#[test]
+fn p02_paired_home_reopen_with_saved_fence_or_open_try_stays_fenced() {
+    use core_base::fingerprint::Purpose;
+    use core_run::{NewPackWork, StartedUnder, TryState};
+
+    let open_home = |dir: &tempfile::TempDir, ms: u64, start: Start| {
+        opened(
+            OpenArgs::new(
+                StoreAt::Folder(dir.path().join("data")),
+                Keystore::open(&dir.path().join("keys")).expect("home keystore"),
+                at(ms),
+            )
+            .start(start)
+            .first_person("Owner")
+            .open(),
+        )
+    };
+    let open_leaf = |dir: &tempfile::TempDir, ms: u64| {
+        opened(
+            OpenArgs::new(
+                StoreAt::Folder(dir.path().join("data")),
+                Keystore::open(&dir.path().join("keys")).expect("leaf keystore"),
+                at(ms),
+            )
+            .start(Start::Joining)
+            .first_person("Owner")
+            .open(),
+        )
+    };
+
+    // (a) A paired Home with 0 open tries and a saved reconnect fence stays Fenced on reopen
+    //     and `may_act_now` fails until `reconnect_and_replay` completes.
+    {
+        let home_dir = tempfile::tempdir().expect("home tempdir");
+        let leaf_dir = tempfile::tempdir().expect("leaf tempdir");
+        let mut home = open_home(&home_dir, 1, Start::OwnersKey);
+        let mut leaf = open_leaf(&leaf_dir, 2);
+        p02_pair_home_and_leaf(&mut home, &mut leaf, 3);
+        assert!(!sole_local_copy(&home));
+        assert!(core_run::open_tries(&home.store.snapshot()).is_empty());
+
+        home.rotate_reconnect_fence(crate::ReconnectBlockReason::RestartFenced);
+        drop(home);
+
+        let mut home = open_home(&home_dir, 100, Start::NoRootYet);
+        assert!(core_run::open_tries(&home.store.snapshot()).is_empty());
+        assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Fenced);
+        assert!(home.may_act_now(at(100), None).is_err());
+
+        let exchange = crate::ReconnectExchange {
+            peer: MachineId(leaf.machine),
+            home_term: 1,
+            cut: Id::of(Purpose::new("test.p02_saved_fence"), &[b"cut"]),
+            exchange_id: Id::of(Purpose::new("test.p02_saved_fence"), &[b"exchange"]),
+            authenticated_at: Moment(102),
+            expires_at: Some(Moment(202)),
+        };
+        p02_compare_peer(&mut home, exchange, b"saved_fence_cmp");
+        let report = home
+            .reconnect_and_replay(exchange, vec![], at(102), None, false)
+            .expect("reconnect succeeds");
+        assert_eq!(report.phase, crate::ReconnectPhase::Ready, "{report:?}");
+        assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Ready);
+        assert!(home.may_act_now(at(102), None).is_ok());
+    }
+
+    // (b) A paired Home with no saved reconnect fence and an interrupted open earlier-boot try
+    //     stays Fenced on reopen and `may_act_now` fails until `reconnect_and_replay` completes.
+    {
+        let home_dir = tempfile::tempdir().expect("home tempdir");
+        let leaf_dir = tempfile::tempdir().expect("leaf tempdir");
+        let mut home = open_home(&home_dir, 1, Start::OwnersKey);
+        let mut leaf = open_leaf(&leaf_dir, 2);
+        p02_pair_home_and_leaf(&mut home, &mut leaf, 3);
+        assert!(!sole_local_copy(&home));
+
+        let here = run_here(&home, at(12));
+        let pack = Name::new("notes");
+        let kind = Name::new("notes.index");
+        let new = NewPackWork {
+            pack: &pack,
+            kind: &kind,
+            may_be_taken_again: true,
+            tried_again_on: &[],
+            key: b"p02_open_try",
+            bytes: &[],
+            place: core_vault::log::log_place(),
+            started_under: StartedUnder {
+                act: Id::of(Purpose::new("test.p02_open_try"), &[b"act"]),
+                grant: None,
+            },
+            asker: None,
+            started_by: None,
+        };
+        let work = core_run::pack_work_id(new.pack, new.kind, new.key);
+        let batch =
+            core_run::enqueue_pack_work(&home.store.snapshot(), &here, new, 60).expect("enqueue");
+        p02_land_batch(&mut home, b"p02_open_try_enq", batch, 12);
+        let view = home.store.snapshot();
+        let tr = core_run::open_try_of(&view, work)
+            .expect("open try exists")
+            .id();
+        let holder = crate::tick::due::worker(&home);
+        let batch = core_run::claim_and_start(&view, &here, tr, holder, 60, true, None)
+            .expect("claim and start");
+        p02_land_batch(&mut home, b"p02_open_try_start", batch, 13);
+        drop(home);
+
+        let mut home = open_home(&home_dir, 100, Start::NoRootYet);
+        assert!(!sole_local_copy(&home));
+        assert!(!clean_paired_home_reopen(&home));
+        assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Fenced);
+        assert!(!home.reconnect_state().reclaimed_after_restart);
+        assert!(home.may_act_now(at(100), None).is_err());
+        assert_eq!(
+            core_run::read_try(&home.store.snapshot(), tr)
+                .expect("try still present")
+                .state(),
+            TryState::Running
+        );
+
+        let exchange = crate::ReconnectExchange {
+            peer: MachineId(leaf.machine),
+            home_term: 1,
+            cut: Id::of(Purpose::new("test.p02_open_try"), &[b"cut"]),
+            exchange_id: Id::of(Purpose::new("test.p02_open_try"), &[b"exchange"]),
+            authenticated_at: Moment(102),
+            expires_at: Some(Moment(202)),
+        };
+        p02_compare_peer(&mut home, exchange, b"open_try_cmp");
+        let report = home
+            .reconnect_and_replay(exchange, vec![], at(102), None, false)
+            .expect("reconnect succeeds");
+        assert_eq!(report.phase, crate::ReconnectPhase::Ready, "{report:?}");
+        assert_eq!(report.reclaimed_tries, 1);
+        assert_eq!(home.reconnect_state().phase, crate::ReconnectPhase::Ready);
+        assert!(home.reconnect_state().reclaimed_after_restart);
+        assert!(home.may_act_now(at(102), None).is_ok());
+    }
+}

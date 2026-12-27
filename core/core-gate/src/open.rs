@@ -738,6 +738,8 @@ impl Gate {
             if !saved_reconnect && sole_local_copy(&gate) {
                 after_restart(&mut gate, times)?;
                 gate.finish_local_restart();
+            } else if !saved_reconnect && clean_paired_home_reopen(&gate) {
+                gate.finish_local_restart();
             }
         }
 
@@ -1398,7 +1400,7 @@ pub(crate) fn arm_jobs_here(gate: &mut Gate, times: Times) -> Result<Option<Rece
 
 /// Rooting alone adds no peer. Use the Home in force and every machine in the
 /// fold (even a removed one), not the start requested on this open.
-fn sole_local_copy(gate: &Gate) -> bool {
+pub(crate) fn sole_local_copy(gate: &Gate) -> bool {
     let view = gate.store.snapshot();
     let machines = &gate.folded.machine;
     gate.copy.joined
@@ -1407,6 +1409,18 @@ fn sole_local_copy(gate: &Gate) -> bool {
         && read_local(&view)
             .is_some_and(|row| row.made_with != MadeWith::Joining && row.pairing.is_none())
         && view.scan(&core_replica::TABLE_PEER, &[]).is_empty()
+}
+
+/// Option B clean paired-Home reopen: a joined Home in force with no open
+/// pairing and no open tries may run local Home jobs without reclaiming any
+/// earlier-boot try. Any saved reconnect fence or open try keeps it fenced.
+fn clean_paired_home_reopen(gate: &Gate) -> bool {
+    let view = gate.store.snapshot();
+    gate.copy.joined
+        && crate::tick::due::home_in_force(gate, &view)
+        && read_local(&view)
+            .is_some_and(|row| row.made_with != MadeWith::Joining && row.pairing.is_none())
+        && core_run::open_tries(&view).is_empty()
 }
 
 /// Only a sole local restart or an eligible, reconciled lane may enter. Each
