@@ -11,7 +11,10 @@ use crate::restored_anchor::{PriorAnchor, RestoreRefused, RestoredAnchor, Standi
 use crate::thread_text::{BriefingHead, check_comment_text, thread_briefing, thread_transcript};
 use crate::version_numbering::check_named_version;
 use crate::{keys, kinds, port, purposes, receipts, tables, words};
-use core_pack_api::Answer;
+use super::{file_key, file_of, version_key};
+use crate::verbs;
+use core_pack_api::{Answer, Audience};
+use std::collections::{BTreeMap, BTreeSet};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey};
@@ -168,6 +171,56 @@ impl Act<'_> {
                 let body = ThreadRow { version, anchor: Anchor::Attached, locator, locator_version: version, status: ThreadStatus::Open, task: None, detached_text: None, offers: Vec::new(), priors: Vec::new() };
                 (thread, self.put_thread(&asked.artifact, &artifact, thread, &body, None)?)
             }
+            CommentOn::Quote {
+                version,
+                block_id,
+                span,
+            } => {
+                let file = file_of(&asked.artifact)
+                    .filter(|_| super::is_file(&artifact))
+                    .ok_or_else(no_thread)?;
+                let current = self.page_head(file)?;
+                if version != current.version {
+                    return Err(stale());
+                }
+                let thread = Id::of(purposes::THREAD, &[&self.cx.act.to_stored()]);
+                let quote = crate::block_pairing::capture(&current, thread, &block_id, span)
+                    .ok_or_else(|| refuse(words::FORM_REFUSED, "no such block or scalar span"))?;
+                // Ordinary thread readers still receive a locator into the plain export.
+                let base: u64 = current
+                    .blocks
+                    .iter()
+                    .take_while(|b| b.id != block_id)
+                    .map(|b| b.text.chars().count() as u64 + 1)
+                    .sum();
+                let locator = super::encode(&TextSpan {
+                    start: base + span.start,
+                    end: base + span.end,
+                });
+                let body = ThreadRow {
+                    version,
+                    anchor: Anchor::Attached,
+                    locator,
+                    locator_version: version,
+                    status: ThreadStatus::Open,
+                    task: None,
+                    detached_text: None,
+                    offers: Vec::new(),
+                    priors: Vec::new(),
+                };
+                let batch = self.put_thread(&asked.artifact, &artifact, thread, &body, None)?;
+                let batch = self.derivative(
+                    anchor_key(file, thread),
+                    &quote,
+                    &[
+                        thread_key(&asked.artifact, thread),
+                        version_key(file, version),
+                    ],
+                    batch,
+                    None,
+                )?;
+                (thread, batch.and(self.review_fence(basis(&current))?))
+            }
             CommentOn::Thread(thread) => {
                 self.thread(&asked.artifact, thread)?;
                 (thread, Batch::new())
@@ -263,5 +316,384 @@ impl Act<'_> {
         let answer = ThreadCarried { thread: asked.thread, version: body.version, anchor: body.anchor, moved: body.locator != was.locator, offers: u32::try_from(body.offers.len()).unwrap_or(u32::MAX) };
         let batch = if body == was { Batch::new() } else { self.put_thread(&asked.artifact, &artifact, asked.thread, &body, Some(&row))? };
         Ok(done(&answer, batch).ending_in(if body.anchor == Anchor::Detached { receipts::DETACHED } else { receipts::CARRIED }))
+    }
+}
+
+fn anchor_key(file: Id, thread: Id) -> RowKey {
+    under(
+        kinds::REVIEW_ANCHOR,
+        &file_key(file),
+        &[b"/", &thread.to_stored()],
+    )
+}
+
+fn pick_key(file: Id, reviewer: Id, thread: Id) -> RowKey {
+    under(
+        kinds::REVIEW_PICK,
+        &file_key(file),
+        &[b"/", &reviewer.to_stored(), &thread.to_stored()],
+    )
+}
+
+fn batch_key(file: Id, batch: Id) -> RowKey {
+    under(
+        kinds::REVIEW_BATCH,
+        &file_key(file),
+        &[b"/", &batch.to_stored()],
+    )
+}
+
+fn basis(m: &RevisionManifest) -> ReviewBasis {
+    ReviewBasis {
+        file: m.file,
+        version: m.version,
+        semantic_revision: m.semantic_revision,
+        meaning_hash: m.meaning_hash,
+    }
+}
+
+fn stale() -> Refusal {
+    refuse(
+        words::STALE_REVIEW,
+        "the page or the reviewed decisions changed; read them again",
+    )
+}
+
+fn not_admitted() -> Refusal {
+    refuse(
+        words::REVIEW_REFUSED,
+        "the sender, recipients, audience and Grants must agree",
+    )
+}
+
+fn visible(pick: &ReviewPick, page: &RevisionManifest, allow_typo: bool) -> bool {
+    pick.basis.semantic_revision == page.semantic_revision
+        && pick.basis.meaning_hash == page.meaning_hash
+        && (pick.display_hash == page.display_hash || allow_typo)
+}
+
+impl Act<'_> {
+    pub(super) fn carry_report(&self, target: &RevisionManifest) -> Result<CarryReport, Refusal> {
+        let mut report = CarryReport::default();
+        let mut originals = BTreeMap::<u64, RevisionManifest>::new();
+        for (_, row) in self
+            .view
+            .scan(&kinds::REVIEW_ANCHOR, &target.file.to_stored())
+        {
+            let q: AnchoredQuote = row.read_in_form().map_err(unreadable)?;
+            if q.original_revision > target.version {
+                continue;
+            }
+            if let std::collections::btree_map::Entry::Vacant(e) =
+                originals.entry(q.original_revision)
+            {
+                e.insert(self.manifest(target.file, q.original_revision)?);
+            }
+            let disposition =
+                crate::block_pairing::place_quote(&originals[&q.original_revision], target, &q)
+                    .map_err(|_| refuse(words::OVER_CEILING, "too many blocks to carry"))?;
+            match disposition {
+                CarryDisposition::Placed { stage, .. } => match stage {
+                    CarryStage::Kept => report.kept += 1,
+                    CarryStage::Moved => report.moved += 1,
+                    CarryStage::Replaced => report.replaced += 1,
+                    CarryStage::ExactQuote => report.exact_quote += 1,
+                },
+                CarryDisposition::Ambiguous => report.ambiguous.push(q.thread),
+                CarryDisposition::Detached => report.detached.push(q.thread),
+            }
+            report.anchors.push((q, disposition));
+        }
+        Ok(report)
+    }
+
+    fn checked_head(&self, expected: ReviewBasis) -> Result<RevisionManifest, Refusal> {
+        let page = self.page_head(expected.file)?;
+        if expected != basis(&page) {
+            return Err(stale());
+        }
+        Ok(page)
+    }
+
+    pub(super) fn review_pick(&self, asked: PickAsked) -> Result<Answer, Refusal> {
+        let page = self.checked_head(asked.basis)?;
+        self.view
+            .get(&anchor_key(page.file, asked.thread))
+            .ok_or_else(no_thread)?;
+        if asked.decision.trim().is_empty() {
+            return Err(refuse(words::FORM_REFUSED, "a decision cannot be empty"));
+        }
+        let reviewer = self.cx.actor.id;
+        let key = pick_key(page.file, reviewer, asked.thread);
+        let previous = self.view.get(&key);
+        let prior = previous
+            .as_ref()
+            .map(|r| r.read_in_form::<ReviewPick>())
+            .transpose()
+            .map_err(unreadable)?;
+        let allow = self.defaults()?.allow_typo_reconfirm;
+        let shown = prior.filter(|p| visible(p, &page, allow));
+        if shown.as_ref().map(|p| p.id) != asked.expected {
+            return Err(stale());
+        }
+        let word = if shown.is_some_and(|p| p.display_hash != page.display_hash) {
+            receipts::RECONFIRMED
+        } else {
+            receipts::PICKED
+        };
+        let pick = ReviewPick {
+            id: Id::of(purposes::PICK, &[&self.cx.act.to_stored()]),
+            reviewer,
+            basis: asked.basis,
+            display_hash: page.display_hash,
+            thread: asked.thread,
+            decision: asked.decision,
+        };
+        let batch = self.derivative(
+            key,
+            &pick,
+            &[
+                anchor_key(page.file, asked.thread),
+                version_key(page.file, page.version),
+            ],
+            self.review_fence(asked.basis)?,
+            previous.as_ref(),
+        )?;
+        Ok(done(&pick, batch).ending_in(word))
+    }
+
+    fn batches(&self, file: Id) -> Result<Vec<ReviewBatch>, Refusal> {
+        let actor = self.cx.actor.id;
+        let mut shown = Vec::new();
+        for (_, row) in self.view.scan(&kinds::REVIEW_BATCH, &file.to_stored()) {
+            let frozen: ReviewBatch = row.read_in_form().map_err(unreadable)?;
+            if frozen.sender == actor
+                || (frozen.recipients.contains(&actor)
+                    && self.view.get(&delivery_key(actor, frozen.id)).is_some())
+            {
+                shown.push(frozen);
+            }
+        }
+        Ok(shown)
+    }
+
+    fn picks(
+        &self,
+        page: &RevisionManifest,
+        allow_typo: bool,
+        batches: &[ReviewBatch],
+    ) -> Result<Vec<PickSeen>, Refusal> {
+        let actor = self.cx.actor.id;
+        let settled: BTreeSet<_> = batches
+            .iter()
+            .flat_map(|b| b.picks.iter().map(|p| p.id))
+            .collect();
+        let prefix = under(
+            kinds::REVIEW_PICK,
+            &file_key(page.file),
+            &[b"/", &actor.to_stored()],
+        );
+        let mut picks = Vec::new();
+        for (_, row) in self.view.scan(&kinds::REVIEW_PICK, &prefix.key) {
+            let pick: ReviewPick = row.read_in_form().map_err(unreadable)?;
+            if visible(&pick, page, allow_typo) {
+                picks.push(PickSeen {
+                    needs_reconfirmation: pick.display_hash != page.display_hash,
+                    settled: settled.contains(&pick.id),
+                    pick,
+                });
+            }
+        }
+        Ok(picks)
+    }
+
+    pub(super) fn review_view(&self, asked: ArtifactAsked) -> Result<Answer, Refusal> {
+        let file = file_of(&asked.artifact).ok_or_else(no_thread)?;
+        let page = self.page_head(file)?;
+        let defaults = self.defaults()?;
+        let batches = self.batches(file)?;
+        let picks = self.picks(&page, defaults.allow_typo_reconfirm, &batches)?;
+        let view = ReviewView {
+            basis: basis(&page),
+            defaults,
+            carry: self.carry_report(&page)?,
+            picks,
+            batches,
+        };
+        Ok(done(&view, Batch::new()))
+    }
+}
+
+/// File the durable wake by recipient, then by its id. This is the row
+/// dispatch projects: there is no second, fallible write after settling.
+fn delivery_key(recipient: Id, batch: Id) -> RowKey {
+    let id = delivery_id(recipient, batch);
+    RowKey::new(
+        kinds::REVIEW_DELIVERY,
+        [recipient.to_stored().as_slice(), &id.to_stored()].concat(),
+    )
+}
+
+fn delivery_id(recipient: Id, batch: Id) -> Id {
+    Id::of(
+        purposes::DELIVERY,
+        &[&recipient.to_stored(), &batch.to_stored()],
+    )
+}
+
+impl Act<'_> {
+    fn recipients(&self, intent: &mut [Id], audience: &[Audience]) -> Result<(), Refusal> {
+        let mut named: Vec<_> = audience
+            .iter()
+            .filter_map(|a| match a {
+                Audience::Person(id) => Some(*id),
+                Audience::Contact(_) => None,
+            })
+            .collect();
+        named.sort_unstable();
+        intent.sort_unstable();
+        if intent.is_empty()
+            || named.len() != audience.len()
+            || named.as_slice() != intent
+            || intent.windows(2).any(|w| w[0] == w[1])
+            || !intent
+                .iter()
+                .all(|id| self.core.person_has_own_power(*id, &verbs::REVIEW_VIEW))
+        {
+            return Err(not_admitted());
+        }
+        Ok(())
+    }
+
+    fn push(
+        &self,
+        frozen: &ReviewBatch,
+        mut batch: Batch,
+    ) -> Result<(Vec<ReviewBatchDelivery>, Batch, bool), Refusal> {
+        let mut deliveries = Vec::new();
+        let mut wrote = false;
+        let source = batch_key(frozen.basis.file, frozen.id);
+        for &recipient in &frozen.recipients {
+            let key = delivery_key(recipient, frozen.id);
+            let delivery = ReviewBatchDelivery {
+                contract: "review.batch.deliver".into(),
+                delivery_id: delivery_id(recipient, frozen.id),
+                sender: frozen.sender,
+                recipient,
+                batch: source.clone(),
+            };
+            if let Some(row) = self.view.get(&key) {
+                if row
+                    .read_in_form::<ReviewBatchDelivery>()
+                    .map_err(unreadable)?
+                    != delivery
+                {
+                    return Err(not_admitted());
+                }
+            } else {
+                batch =
+                    self.derivative(key, &delivery, std::slice::from_ref(&source), batch, None)?;
+                wrote = true;
+            }
+            deliveries.push(delivery);
+        }
+        Ok((deliveries, batch, wrote))
+    }
+
+    pub(super) fn deliver(
+        &self,
+        mut asked: Deliver,
+        audience: &[Audience],
+    ) -> Result<Answer, Refusal> {
+        self.recipients(&mut asked.recipients, audience)?;
+        let frozen: ReviewBatch = self
+            .view
+            .get(&batch_key(asked.file, asked.batch))
+            .filter(|r| r.place == self.cx.place)
+            .ok_or_else(not_admitted)?
+            .read_in_form()
+            .map_err(unreadable)?;
+        if frozen.sender != self.cx.actor.id || frozen.recipients != asked.recipients {
+            return Err(not_admitted());
+        }
+        let (deliveries, batch, wrote) = self.push(&frozen, Batch::new())?;
+        let word = if wrote {
+            receipts::DELIVERED
+        } else {
+            receipts::REPLAYED
+        };
+        Ok(done(&deliveries, batch).ending_in(word))
+    }
+
+    pub(super) fn settle(
+        &self,
+        mut asked: Settle,
+        audience: &[Audience],
+    ) -> Result<Answer, Refusal> {
+        self.recipients(&mut asked.recipients, audience)?;
+        let sender = self.cx.actor.id;
+        let file = asked.basis.file;
+        asked.picks.sort_unstable();
+        let id = Id::of(
+            purposes::BATCH,
+            &[
+                &sender.to_stored(),
+                &super::encode(&asked.basis),
+                &super::encode(&asked.picks),
+            ],
+        );
+        let key = batch_key(file, id);
+        // Retry even after later edits or a mode change: never silently push a draft.
+        if let Some(row) = self.view.get(&key).filter(|r| r.place == self.cx.place) {
+            let prior: ReviewBatch = row.read_in_form().map_err(unreadable)?;
+            if prior.recipients != asked.recipients {
+                return Err(not_admitted());
+            }
+            return Ok(done(&prior, Batch::new()).ending_in(receipts::REPLAYED));
+        }
+        let page = self.checked_head(asked.basis)?;
+        let defaults = self.defaults()?;
+        let seen = self.picks(&page, defaults.allow_typo_reconfirm, &self.batches(file)?)?;
+        let mut picks: Vec<_> = seen
+            .into_iter()
+            .filter(|p| !p.needs_reconfirmation && !p.settled)
+            .map(|p| p.pick)
+            .collect();
+        picks.sort_by_key(|p| p.id);
+        if picks.is_empty() || picks.iter().map(|p| p.id).ne(asked.picks) {
+            return Err(stale());
+        }
+        let mut batch = self.review_fence(asked.basis)?;
+        for pick in &picks {
+            let slot = pick_key(file, sender, pick.thread);
+            let row = self.view.get(&slot).ok_or_else(stale)?;
+            batch = batch.expect(slot, Expected::Version(row.version()));
+        }
+        let frozen = ReviewBatch {
+            id,
+            basis: asked.basis,
+            sender,
+            recipients: asked.recipients,
+            picks,
+            mode: defaults.settle_mode,
+        };
+        let batch = self.derivative(
+            key,
+            &frozen,
+            &[version_key(file, page.version)],
+            batch,
+            None,
+        )?;
+        if frozen.mode == SettleMode::Draft {
+            return Ok(done(&frozen, batch).ending_in(receipts::DRAFTED));
+        }
+        if !self
+            .core
+            .person_has_own_power(sender, &verbs::REVIEW_BATCH_DELIVER)
+        {
+            return Err(not_admitted());
+        }
+        let (_, batch, _) = self.push(&frozen, batch)?;
+        Ok(done(&frozen, batch).ending_in(receipts::SETTLED))
     }
 }

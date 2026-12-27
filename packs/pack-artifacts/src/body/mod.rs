@@ -11,7 +11,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{Source, TABLE_ENTITY, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Batch, KindDecl, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, Draft, Expected, KindDecl, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin, PortCall, read_input};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -74,6 +74,50 @@ pub(crate) struct Act<'a> {
 impl Act<'_> {
     pub fn kind(&self, name: &Name) -> &KindDecl {
         self.body.0.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+    }
+
+    /// All page derivatives are source-bound, including a delivery written in
+    /// the very same commit as the frozen batch it points at.
+    fn derivative<T: Serialize>(
+        &self,
+        key: RowKey,
+        value: &T,
+        sources: &[RowKey],
+        batch: Batch,
+        previous: Option<&Row>,
+    ) -> Result<Batch, Refusal> {
+        let kind = self.kind(&key.table);
+        let draft = Draft::in_form(key.clone(), kind.name.clone(), self.cx.place, value)
+            .map_err(|_| refuse(words::UNREADABLE, "cannot encode a page derivative"))?;
+        let written = self.core.memory().put_table_row_in_batch(
+            self.view,
+            kind,
+            &self.writer().0,
+            draft,
+            sources,
+            &batch,
+        )?;
+        let expected = previous.map_or(Expected::Absent, |r| Expected::Version(r.version()));
+        Ok(batch.and(written).expect(key, expected))
+    }
+
+    fn defaults(&self) -> Result<crate::forms::ReviewDefaults, Refusal> {
+        use crate::forms::{ReviewDefaults, SettleMode};
+        let invalid = || refuse(words::FORM_REFUSED, "invalid sharing or review Setting");
+        let setting = |key: &Name| self.cx.settings.get(key).ok_or_else(invalid);
+        let flag = |key: &Name| setting(key)?.as_bool().ok_or_else(invalid);
+        let settle_mode = match setting(&keys::REVIEW_SETTLE_MODE)?.as_text() {
+            Some("live") => SettleMode::Live,
+            Some("draft") => SettleMode::Draft,
+            _ => return Err(invalid()),
+        };
+        Ok(ReviewDefaults {
+            follow_latest_private: flag(&keys::FOLLOW_LATEST_PRIVATE)?,
+            follow_latest_circle: flag(&keys::FOLLOW_LATEST_CIRCLE)?,
+            external_follow_live: flag(&keys::EXTERNAL_FOLLOW_LIVE)?,
+            allow_typo_reconfirm: flag(&keys::REVIEW_ALLOW_TYPO_RECONFIRM)?,
+            settle_mode,
+        })
     }
 
     /// The artifact's row, as this act is shown it and inside the act's place. A row out of reach, a row of this
@@ -151,7 +195,23 @@ impl CompiledBody for ArtifactsBody {
         let frame = read_input(verb, &cx.place, input)?;
         let act = Act { body: self, cx, view, core };
         let args = frame.args.as_slice();
-        if name == &verbs::LIST {
+        if name == &verbs::REVISE {
+            act.revise(decode(args, "the revision")?)
+        } else if name == &verbs::REVISION {
+            act.revision(decode(args, "the revision named")?)
+        } else if name == &verbs::SHARE {
+            act.share(decode(args, "the share")?, &frame.audience)
+        } else if name == &verbs::PAGE_READ {
+            act.page_read(decode(args, "the page asked")?)
+        } else if name == &verbs::REVIEW_VIEW {
+            act.review_view(decode(args, "the page to review")?)
+        } else if name == &verbs::REVIEW_PICK {
+            act.review_pick(decode(args, "the decision")?)
+        } else if name == &verbs::REVIEW_BATCH_SETTLE {
+            act.settle(decode(args, "the delta")?, &frame.audience)
+        } else if name == &verbs::REVIEW_BATCH_DELIVER {
+            act.deliver(decode(args, "the batch to push")?, &frame.audience)
+        } else if name == &verbs::LIST {
             act.list(decode(args, "the list asked")?)
         } else if name == &verbs::VERSIONS {
             act.versions(decode(args, "the artifact asked")?)

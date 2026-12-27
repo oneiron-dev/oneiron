@@ -125,6 +125,8 @@ pub mod words {
 /// Published names of outside verbs, kinds, packs, and error words this pack calls or hears.
 pub mod outside {
     use core_pack_api::base::register::Name;
+    /// Content-free, immutable deliveries heard from the artifacts pack.
+    pub const REVIEW_DELIVERY: Name = Name::new("artifacts.review.batch.deliver");
     pub const AGENTDEF_RESOLVE: Name = Name::new("agentdef.resolve");
     pub const AGENTDEF_GET: Name = Name::new("agentdef.get");
     pub const AGENTDEF_MADE_FROM: Name = Name::new("agentdef.made_from");

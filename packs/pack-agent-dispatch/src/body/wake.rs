@@ -219,6 +219,29 @@ pub(crate) fn run_wake(
         ));
     }
 
+    // Only the producer can originate a review wake. A replay through
+    // dispatch.wake may acknowledge one, never substitute a line or a source.
+    if review_name(&args.cause.kind)
+        || review_name(&args.cause.row.table)
+        || args
+            .from
+            .as_ref()
+            .is_some_and(|key| review_name(&key.table))
+    {
+        let admitted = view
+            .get(&args.cause.row)
+            .and_then(|row| review_wake(cx, core, &args.cause.row.key, &row, args.agent));
+        let wake = admitted
+            .filter(|w| {
+                w.cause == args.cause && args.from.as_ref().is_none_or(|_| args.from == w.from)
+            })
+            .ok_or_else(|| Refusal::new(words::NOT_ALLOWED, "no such admitted review delivery"))?;
+        return Ok(Answer {
+            output: encode(&Woken { wake: wake.wake }),
+            ..Answer::default()
+        });
+    }
+
     let source = if args.cause.kind == outside::TASKS_FACT {
         let parsed = parse_task_fact_cause(&args.cause)?;
         let row = view.get(&args.cause.row).ok_or_else(|| {
@@ -413,5 +436,49 @@ pub(crate) fn run_notify(
         output: encode(&Delivery::Sent),
         batch,
         ..Answer::default()
+    })
+}
+
+fn review_name(name: &Name) -> bool {
+    name.as_str().starts_with("artifacts.review.") || name.as_str() == "review.batch.deliver"
+}
+
+/// The delivery itself is the durable wake, committed by the sender with
+/// the immutable batch. Read only its named fields, never feedback text.
+/// The Gate has narrowed the row by its sources (including the batch).
+pub(super) fn review_wake(
+    cx: &ActContext,
+    core: &dyn CoreCalls,
+    key: &[u8],
+    row: &Row,
+    agent: Id,
+) -> Option<crate::forms::WakeShown> {
+    if row.kind != outside::REVIEW_DELIVERY
+        || !row.place.is_inside(&cx.place)
+        || row.field_in_form::<String>("contract").ok()? != "review.batch.deliver"
+        || row.field_in_form::<Id>("recipient").ok()? != agent
+        || row.field_in_form::<Id>("sender").ok()? != row.stamp.who
+    {
+        return None;
+    }
+    let batch: RowKey = row.field_in_form("batch").ok()?;
+    let delivery_id: Id = row.field_in_form("delivery_id").ok()?;
+    if batch.table.as_str() != "artifacts.review.batch"
+        || key != [agent.to_stored().as_slice(), &delivery_id.to_stored()].concat()
+        || (cx.actor.person_id() != Some(agent)
+            && !core.person_has_own_power(agent, &crate::verbs::INBOX))
+    {
+        return None;
+    }
+    Some(crate::forms::WakeShown {
+        wake: delivery_id,
+        cause: Cause {
+            kind: outside::REVIEW_DELIVERY,
+            row: RowKey::new(outside::REVIEW_DELIVERY, key.to_vec()),
+        },
+        class: MessageClass::FollowUp,
+        from: Some(batch),
+        at: row.stamp.when,
+        place: row.place,
     })
 }

@@ -368,3 +368,20 @@ mod tests {
         assert!(!export_presentation_well_formed("n", &"t".repeat(EXPORT_MEDIA_TYPE_MAX_BYTES + 1), EXPORT_NAME_MAX_BYTES, EXPORT_MEDIA_TYPE_MAX_BYTES));
     }
 }
+
+/// A desk always asks for Preview. A share freezes its choice at creation:
+/// disabling follow-latest privately pins today's head; an external reader
+/// instead follows explicit changes of the clean Published pointer.
+pub fn seeded_policy(
+    scope: crate::forms::ShareScope,
+    settings: &crate::forms::ReviewDefaults,
+    head: u64,
+) -> crate::forms::PointerPolicy {
+    use crate::forms::{PointerPolicy, ShareScope};
+    match scope {
+        ShareScope::External if !settings.external_follow_live => PointerPolicy::Published,
+        ShareScope::Private if !settings.follow_latest_private => PointerPolicy::Pin(head),
+        ShareScope::Circle if !settings.follow_latest_circle => PointerPolicy::Pin(head),
+        _ => PointerPolicy::Preview,
+    }
+}

@@ -39,7 +39,10 @@ use core_pack_api::base::register::Name;
 pub const PACK: Name = Name::new("artifacts");
 
 /// Its kinds of row.
-pub use forms_artifacts::kinds;
+pub mod kinds {
+    pub use forms_artifacts::kinds::*;
+    pub const REVIEW_DELIVERY: super::Name = super::verbs::REVIEW_BATCH_DELIVER;
+}
 
 /// Its tables: each kind above but the file (an Entity of Memory's) lives in a table of the pack's own.
 pub mod tables {
@@ -49,6 +52,14 @@ pub mod tables {
 /// Its verbs. Each is also the power a caller's Grant must name.
 pub mod verbs {
     use core_pack_api::base::register::Name;
+    pub const REVISE: Name = Name::new("artifacts.revise");
+    pub const REVISION: Name = Name::new("artifacts.revision");
+    pub const PAGE_READ: Name = Name::new("artifacts.page.read");
+    pub const REVIEW_VIEW: Name = Name::new("artifacts.review.view");
+    pub const REVIEW_BATCH_SETTLE: Name = Name::new("artifacts.review.batch.settle");
+    pub const REVIEW_BATCH_DELIVER: Name = Name::new("artifacts.review.batch.deliver");
+    pub const REVIEW_PICK: Name = super::kinds::REVIEW_PICK;
+    pub const SHARE: Name = super::kinds::SHARE;
     pub const LIST: Name = Name::new("artifacts.list");
     pub const VERSIONS: Name = Name::new("artifacts.versions");
     pub const READ: Name = Name::new("artifacts.read");
@@ -114,6 +125,12 @@ pub mod fills {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
+    pub const FOLLOW_LATEST_PRIVATE: Name = Name::new("artifacts.share.follow_latest_private");
+    pub const FOLLOW_LATEST_CIRCLE: Name = Name::new("artifacts.share.follow_latest_circle");
+    pub const EXTERNAL_FOLLOW_LIVE: Name = Name::new("artifacts.share.external_follow_live");
+    pub const REVIEW_SETTLE_MODE: Name = Name::new("artifacts.review.settle_mode");
+    pub const REVIEW_ALLOW_TYPO_RECONFIRM: Name =
+        Name::new("artifacts.review.allow_typo_reconfirm");
     /// Which pack fills [`super::port::KIND`] for a kind of row: a map from the kind's name to the pack's name. A
     /// kind with no entry answers `artifacts.no_filler`.
     pub const KIND_FILLERS: Name = Name::new("artifacts.kind.fillers");
@@ -139,6 +156,10 @@ pub const EFFECT_PUBLISHED: Name = Name::new("artifacts.published");
 /// The purposes of the ids this pack makes.
 pub mod purposes {
     use super::Purpose;
+    pub const SHARE: Purpose = Purpose::new("artifacts.share_id");
+    pub const PICK: Purpose = Purpose::new("artifacts.review.pick_id");
+    pub const BATCH: Purpose = Purpose::new("artifacts.review.batch_id");
+    pub const DELIVERY: Purpose = Purpose::new("artifacts.review.delivery_id");
     /// A thread's id, from the act that opened it.
     pub const THREAD: Purpose = Purpose::new("artifacts.thread_id");
     /// A comment's id, from the act that wrote it.
@@ -152,6 +173,16 @@ pub mod purposes {
 /// The words a done act's receipt can end in.
 pub mod receipts {
     use core_pack_api::base::register::Name;
+    pub const REVISED: Name = Name::new("artifacts.revised");
+    pub const UNRESOLVED: Name = Name::new("artifacts.unresolved");
+    pub const SHARED: Name = Name::new("artifacts.shared");
+    pub const PINNED: Name = Name::new("artifacts.pinned");
+    pub const PICKED: Name = Name::new("artifacts.picked");
+    pub const RECONFIRMED: Name = Name::new("artifacts.reconfirmed");
+    pub const SETTLED: Name = Name::new("artifacts.settled");
+    pub const DRAFTED: Name = Name::new("artifacts.drafted");
+    pub const DELIVERED: Name = Name::new("artifacts.delivered");
+    pub const REPLAYED: Name = Name::new("artifacts.replayed");
     pub const UPLOADED: Name = Name::new("artifacts.uploaded");
     pub const EXPORTED: Name = Name::new("artifacts.exported");
     pub const COMMENTED: Name = Name::new("artifacts.commented");
@@ -163,12 +194,36 @@ pub mod receipts {
     pub const REPOINTED: Name = Name::new("artifacts.repointed");
     pub const UNPUBLISHED: Name = Name::new("artifacts.unpublished");
 
-    pub const ALL: &[Name] = &[UPLOADED, EXPORTED, COMMENTED, RESOLVED, ASSIGNED, CARRIED, DETACHED, PUBLISHED, REPOINTED, UNPUBLISHED];
+    pub const ALL: &[Name] = &[
+        UPLOADED,
+        EXPORTED,
+        COMMENTED,
+        RESOLVED,
+        ASSIGNED,
+        CARRIED,
+        DETACHED,
+        PUBLISHED,
+        REPOINTED,
+        UNPUBLISHED,
+        REVISED,
+        UNRESOLVED,
+        SHARED,
+        PINNED,
+        PICKED,
+        RECONFIRMED,
+        SETTLED,
+        DRAFTED,
+        DELIVERED,
+        REPLAYED,
+    ];
 }
 
 /// The words a refusal of this pack can end in.
 pub mod words {
     use core_pack_api::base::register::Name;
+    pub const STALE_REVIEW: Name = Name::new("artifacts.stale_review");
+    pub const REVIEW_REFUSED: Name = Name::new("artifacts.review_refused");
+    pub const NOT_CLEAN: Name = Name::new("artifacts.not_clean");
     /// The arguments do not read as the verb's form.
     pub const UNREADABLE: Name = Name::new("artifacts.unreadable");
     /// The body was called with a name that is not one of its verbs.
@@ -203,7 +258,27 @@ pub mod words {
     /// is not there or not let through to this caller, or the artifact is not there. One answer for all.
     pub const NO_TREE_ENTRY: Name = Name::new("artifacts.no_tree_entry");
 
-    pub const ALL: &[Name] = &[UNREADABLE, NO_SUCH_ENTRY, NO_SUCH_ARTIFACT, NO_SUCH_VERSION, NO_SUCH_THREAD, NO_FILLER, FILLER_UNREADABLE, VERSION_REFUSED, FORM_REFUSED, NOT_PUBLISHED, POINTER_MOVED, BYTES_NOT_HERE, TIER_NOT_BUILT, CARRY_REFUSED, OVER_CEILING, NO_TREE_ENTRY];
+    pub const ALL: &[Name] = &[
+        UNREADABLE,
+        NO_SUCH_ENTRY,
+        NO_SUCH_ARTIFACT,
+        NO_SUCH_VERSION,
+        NO_SUCH_THREAD,
+        NO_FILLER,
+        FILLER_UNREADABLE,
+        VERSION_REFUSED,
+        FORM_REFUSED,
+        NOT_PUBLISHED,
+        POINTER_MOVED,
+        BYTES_NOT_HERE,
+        TIER_NOT_BUILT,
+        CARRY_REFUSED,
+        OVER_CEILING,
+        NO_TREE_ENTRY,
+        STALE_REVIEW,
+        REVIEW_REFUSED,
+        NOT_CLEAN,
+    ];
 }
 
 /// The compiled body a host adds beside [`declaration`].

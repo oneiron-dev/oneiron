@@ -45,6 +45,13 @@ pub(crate) fn run_inbox(
         };
         recorded.push((row.stamp.machine, shown));
     }
+    // The delivery table is keyed by recipient, so a page need not scan
+    // anyone else's feedback. Use the same clock and cursor as cursor wakes.
+    for (key, row) in view.scan(&outside::REVIEW_DELIVERY, &args.agent.to_stored()) {
+        if let Some(shown) = super::wake::review_wake(cx, core, &key, &row, args.agent) {
+            recorded.push((row.stamp.machine, shown));
+        }
+    }
     let size = args.size.unwrap_or(PAGE).clamp(1, PAGE);
     Ok(Answer {
         output: encode(&page(recorded, args.cursor, size as usize)),

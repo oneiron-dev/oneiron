@@ -25,7 +25,7 @@ pub fn declaration() -> Declaration {
         KindDecl::new(kinds::NOTICE, kinds::NOTICE, Shape::Table)
             .read_by(ReaderRule::AnyoneInThePlace),
     ];
-    d.hears = vec![outside::TASKS_FACT];
+    d.hears = vec![outside::TASKS_FACT, outside::REVIEW_DELIVERY];
     d.effects = vec![EffectDecl {
         name: effects::RUN_ROWS,
         guarded: false,

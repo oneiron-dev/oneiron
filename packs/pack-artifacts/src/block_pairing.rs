@@ -11,16 +11,7 @@
 
 use std::collections::HashMap;
 
-/// One block of a version, as the kind reads it: a paragraph, a visible HTML block.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Block {
-    /// The block's address in its version (the locator names it).
-    pub id: String,
-    /// The id the producer wrote into the file, when it wrote one.
-    pub producer_id: Option<String>,
-    /// The block's text.
-    pub text: String,
-}
+pub use forms_artifacts::Block;
 
 /// How a producer's id is trusted: the two doors of the old code.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +159,127 @@ fn pair_by_text(before: &[Block], after: &[Block], index: usize) -> Option<usize
     let mut same = (prefix..after_end).filter(|&at| after[at].text == *text);
     let found = same.next()?;
     same.next().is_none().then_some(found)
+}
+
+use crate::forms::{AnchoredQuote, CarryDisposition, CarryStage, RevisionManifest, TextSpan};
+use core_pack_api::base::fingerprint::Id;
+
+/// Half-open spans count Unicode scalar values. Capture the context now: no
+/// later placement is allowed to become the source of a new quotation.
+pub(crate) fn capture(
+    revision: &RevisionManifest,
+    thread: Id,
+    block_id: &str,
+    span: TextSpan,
+) -> Option<AnchoredQuote> {
+    let block = revision.blocks.iter().find(|b| b.id == block_id)?;
+    if span.start >= span.end || span.end > block.text.chars().count() as u64 {
+        return None;
+    }
+    let mut chars = block.text.chars();
+    let prefix = chars.by_ref().take(span.start as usize).collect();
+    let quote = chars
+        .by_ref()
+        .take((span.end - span.start) as usize)
+        .collect();
+    Some(AnchoredQuote {
+        thread,
+        original_revision: revision.version,
+        producer: revision.producer,
+        block_id: block.id.clone(),
+        producer_id: block.producer_id.clone(),
+        span,
+        prefix,
+        quote,
+        suffix: chars.collect(),
+    })
+}
+
+/// Consider overlapping occurrences too. A repeated quotation needs exactly
+/// one full context match; its old offset alone cannot break the tie.
+fn locate<'a>(
+    quote: &AnchoredQuote,
+    blocks: impl Iterator<Item = &'a Block>,
+    stage: CarryStage,
+) -> CarryDisposition {
+    let mut only = None;
+    let mut contextual = None;
+    let mut multiple = false;
+    for block in blocks {
+        for (start, (byte, _)) in block.text.char_indices().enumerate() {
+            let Some(rest) = block.text[byte..].strip_prefix(&quote.quote) else {
+                continue;
+            };
+            let hit = (block, start as u64);
+            multiple |= only.replace(hit).is_some();
+            if block.text[..byte].ends_with(&quote.prefix)
+                && rest.starts_with(&quote.suffix)
+                && contextual.replace(hit).is_some()
+            {
+                return CarryDisposition::Ambiguous;
+            }
+        }
+    }
+    let Some((block, start)) = (if multiple { contextual } else { only }) else {
+        return if multiple {
+            CarryDisposition::Ambiguous
+        } else {
+            CarryDisposition::Detached
+        };
+    };
+    let span = TextSpan {
+        start,
+        end: start + (quote.span.end - quote.span.start),
+    };
+    let stage = if stage == CarryStage::Kept && span != quote.span {
+        CarryStage::Moved
+    } else {
+        stage
+    };
+    CarryDisposition::Placed {
+        stage,
+        block_id: block.id.clone(),
+        span,
+    }
+}
+
+pub(crate) fn place_quote(
+    original: &RevisionManifest,
+    target: &RevisionManifest,
+    quote: &AnchoredQuote,
+) -> Result<CarryDisposition, PairingRefused> {
+    let before = &original.blocks;
+    let after = &target.blocks;
+    let replaced = target.replacements.iter().find(|hint| {
+        hint.original_revision == quote.original_revision && hint.original_block == quote.block_id
+    });
+    if let Some(hint) = replaced {
+        let named = after.iter().filter(|b| b.id == hint.target_block);
+        return Ok(locate(quote, named, CarryStage::Replaced));
+    }
+    let paired = pair_block(before, after, &quote.block_id, ProducerIds::Strict)?;
+    // A positional pairing isn't proof when ids have been recycled. Trust a
+    // surviving address or a unique producer id, and still require exact words.
+    let trusted = if quote.producer_id.is_some() {
+        paired
+    } else {
+        after.iter().position(|b| b.id == quote.block_id)
+    };
+    if let Some(i) = trusted {
+        let stage = if before
+            .get(i)
+            .is_some_and(|b| b.id == after[i].id && b.id == quote.block_id)
+        {
+            CarryStage::Kept
+        } else {
+            CarryStage::Moved
+        };
+        let here = locate(quote, std::iter::once(&after[i]), stage);
+        if here != CarryDisposition::Detached {
+            return Ok(here);
+        }
+    }
+    Ok(locate(quote, after.iter(), CarryStage::ExactQuote))
 }
 
 #[cfg(test)]

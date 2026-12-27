@@ -31,7 +31,21 @@ pub fn declaration() -> Declaration {
     d.verbs = declared_verbs();
     d.keys = declared_keys();
     d.words = Words {
-        purposes: [crate::purposes::THREAD, crate::purposes::COMMENT, crate::purposes::EXPORT].iter().map(|purpose| core_pack_api::base::register::Name::parse(purpose.as_str()).expect("a purpose under the pack's name")).collect(),
+        purposes: [
+            crate::purposes::SHARE,
+            crate::purposes::PICK,
+            crate::purposes::BATCH,
+            crate::purposes::DELIVERY,
+            crate::purposes::THREAD,
+            crate::purposes::COMMENT,
+            crate::purposes::EXPORT,
+        ]
+        .iter()
+        .map(|purpose| {
+            core_pack_api::base::register::Name::parse(purpose.as_str())
+                .expect("a purpose under the pack's name")
+        })
+        .collect(),
         receipt_words: receipts::ALL.to_vec(),
         error_words: words::ALL.to_vec(),
         role_presets: role_presets(),
@@ -48,10 +62,31 @@ pub fn declaration() -> Declaration {
 fn declared_kinds() -> Vec<KindDecl> {
     let mut file = KindDecl::new(kinds::FILE, TABLE_ENTITY, Shape::Entity { document: None });
     file.indexed.words = true;
-    file.erased_with = vec![kinds::VERSION, kinds::NUMBERING, kinds::THREAD, kinds::COMMENT, kinds::POINTER, kinds::POINTER_TREE, KIND_LINEAGE, KIND_ARCHIVE_MARK];
+    file.erased_with = vec![
+        kinds::MANIFEST,
+        kinds::SHARE,
+        kinds::REVIEW_ANCHOR,
+        kinds::REVIEW_PICK,
+        kinds::REVIEW_BATCH,
+        kinds::REVIEW_DELIVERY,
+        kinds::VERSION,
+        kinds::NUMBERING,
+        kinds::THREAD,
+        kinds::COMMENT,
+        kinds::POINTER,
+        kinds::POINTER_TREE,
+        KIND_LINEAGE,
+        KIND_ARCHIVE_MARK,
+    ];
     let derived = |kind, table| KindDecl::new(kind, table, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![
         file,
+        derived(kinds::MANIFEST, kinds::MANIFEST).both_stand(),
+        derived(kinds::SHARE, kinds::SHARE).both_stand(),
+        derived(kinds::REVIEW_ANCHOR, kinds::REVIEW_ANCHOR).both_stand(),
+        derived(kinds::REVIEW_PICK, kinds::REVIEW_PICK).both_stand(),
+        derived(kinds::REVIEW_BATCH, kinds::REVIEW_BATCH).both_stand(),
+        derived(kinds::REVIEW_DELIVERY, kinds::REVIEW_DELIVERY).both_stand(),
         derived(kinds::VERSION, tables::VERSION).both_stand(),
         derived(kinds::NUMBERING, tables::VERSION),
         derived(kinds::THREAD, tables::THREAD).both_stand(),
@@ -105,7 +140,35 @@ fn declared_verbs() -> Vec<VerbDecl> {
         shows_to: ShownTo::Input { people: true, contacts: false },
         ..VerbDecl::write(name, input, form::POINTED, OUTBOUND_SEND, undo, &[EFFECT_PUBLISHED])
     };
+    let feedback = |verb, input, output| VerbDecl {
+        shows_to: ShownTo::Input {
+            people: true,
+            contacts: false,
+        },
+        ..work(verb, input, output, Undo::Unstated)
+    };
     let mut verbs = vec![
+        work(
+            verbs::REVISE,
+            form::REVISE,
+            form::REVISED,
+            by(verbs::VERSION_ARCHIVE),
+        ),
+        VerbDecl::read(verbs::REVISION, form::FILE_VERSION, form::MANIFEST),
+        VerbDecl::read(verbs::PAGE_READ, form::PAGE_READ, form::BYTES_READ),
+        VerbDecl::read(verbs::REVIEW_VIEW, form::ARTIFACT_ASKED, form::REVIEW_VIEW),
+        VerbDecl {
+            output: form::SHARED,
+            ..send(verbs::SHARE, form::SHARE, Undo::Unstated)
+        },
+        work(
+            verbs::REVIEW_PICK,
+            form::PICK_ASKED,
+            form::REVIEW_PICK,
+            Undo::Unstated,
+        ),
+        feedback(verbs::REVIEW_BATCH_SETTLE, form::SETTLE, form::REVIEW_BATCH),
+        feedback(verbs::REVIEW_BATCH_DELIVER, form::DELIVER, form::DELIVERIES),
         VerbDecl::read(verbs::LIST, form::LIST_ASKED, form::FILES),
         VerbDecl::read(verbs::VERSIONS, form::ARTIFACT_ASKED, form::VERSIONS).calling(port::KIND, port::VERSIONS),
         VerbDecl::read(verbs::READ, form::READ_ASKED, form::BYTES_READ).calling(port::KIND, port::VERSIONS).calling(port::KIND, port::FILE),
@@ -155,10 +218,29 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .absent(AbsentEnd::Loosest, ValueType::Int)
     };
+    let flag = |name, seed| {
+        KeyDecl::new(
+            name,
+            Value::Bool(seed),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .risky()
+    };
     // Which pack fills the port for a kind of row. A plain file is this pack's own. The filler answers `pin` and
     // `file`, so the key decides which bytes a publish sends out: it is risky (the Owner's, or a Grant of his).
     let fillers = Value::Map(BTreeMap::from([(kinds::FILE.as_str().to_owned(), Value::Name(PACK))]));
     vec![
+        flag(keys::FOLLOW_LATEST_PRIVATE, true),
+        flag(keys::FOLLOW_LATEST_CIRCLE, true),
+        flag(keys::EXTERNAL_FOLLOW_LIVE, false),
+        flag(keys::REVIEW_ALLOW_TYPO_RECONFIRM, true),
+        KeyDecl::new(
+            keys::REVIEW_SETTLE_MODE,
+            Value::Text("live".into()),
+            Value::Text("draft".into()),
+            CompareRule::NotComparable,
+        ).risky(),
         KeyDecl::new(keys::KIND_FILLERS, fillers.clone(), fillers, CompareRule::NotComparable).risky(),
         // Where a new pointer starts; a wider start still meets the send's ask.
         KeyDecl::new(keys::PUBLISH_TIER, Value::Text(TIER_PRIVATE.into()), Value::Text(TIER_PRIVATE.into()), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Project]),
@@ -173,8 +255,25 @@ fn declared_keys() -> Vec<KeyDecl> {
 
 /// A member reads, writes and reviews; a guest reads. The publish, the repoint and the unpublish are given by name.
 fn role_presets() -> Vec<RolePreset> {
-    let reads = [verbs::LIST, verbs::VERSIONS, verbs::READ, verbs::UNITS, verbs::THREADS, verbs::THREAD_BRIEF, verbs::SERVE, verbs::TREE_READ, verbs::ADMITS];
+    let reads = [
+        verbs::REVISION,
+        verbs::PAGE_READ,
+        verbs::REVIEW_VIEW,
+        verbs::LIST,
+        verbs::VERSIONS,
+        verbs::READ,
+        verbs::UNITS,
+        verbs::THREADS,
+        verbs::THREAD_BRIEF,
+        verbs::SERVE,
+        verbs::TREE_READ,
+        verbs::ADMITS,
+    ];
     let writes = [
+        verbs::REVISE,
+        verbs::REVIEW_PICK,
+        verbs::REVIEW_BATCH_SETTLE,
+        verbs::REVIEW_BATCH_DELIVER,
         verbs::UPLOAD,
         verbs::COPY,
         verbs::EXPORT,

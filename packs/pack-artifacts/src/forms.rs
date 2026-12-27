@@ -14,14 +14,29 @@ use serde::{Deserialize, Serialize};
 
 /// The forms other packs write or read: the port `artifacts.kind`, and the reads of a published tree.
 pub use forms_artifacts::{
-    Admission, ArtifactAsked, Carried, CarryAsked, EntryRead, FileMade, Pinned, Pointer,
-    PointerNamed, TextSpan, TreeAt, TreeEntry, TreeReadAsked, Unit, VersionAsked, VersionRow,
-    VersionSeen,
+    Admission, AnchoredQuote, ArtifactAsked, Block, Carried, CarryAsked, CarryDisposition,
+    CarryReport, CarryStage, EntryRead, FileMade, Pinned, Pointer, PointerNamed, PointerPolicy,
+    Replacement, ReviewBasis, ReviewBatch, ReviewBatchDelivery, ReviewPick, RevisionManifest,
+    SettleMode, ShareScope, TextSpan, TreeAt, TreeEntry, TreeReadAsked, Unit, VersionAsked,
+    VersionRow, VersionSeen,
 };
 
 /// The names of the forms, as the declaration gives them.
 pub mod names {
     use core_pack_api::base::register::Name;
+    pub const REVISE: Name = Name::new("artifacts.form.revise");
+    pub const REVISED: Name = Name::new("artifacts.form.revised");
+    pub const MANIFEST: Name = Name::new("artifacts.form.manifest");
+    pub const SHARE: Name = Name::new("artifacts.form.share");
+    pub const SHARED: Name = Name::new("artifacts.form.shared");
+    pub const PAGE_READ: Name = Name::new("artifacts.form.page_read");
+    pub const REVIEW_VIEW: Name = Name::new("artifacts.form.review_view");
+    pub const PICK_ASKED: Name = Name::new("artifacts.form.pick_asked");
+    pub const REVIEW_PICK: Name = Name::new("artifacts.form.review_pick");
+    pub const SETTLE: Name = Name::new("artifacts.form.settle");
+    pub const REVIEW_BATCH: Name = Name::new("artifacts.form.review_batch");
+    pub const DELIVER: Name = Name::new("artifacts.form.deliver");
+    pub const DELIVERIES: Name = Name::new("artifacts.form.deliveries");
     pub const ARTIFACT_ASKED: Name = Name::new("artifacts.form.artifact_asked");
     pub const VERSION_ASKED: Name = Name::new("artifacts.form.version_asked");
     pub const VERSIONS: Name = Name::new("artifacts.form.versions");
@@ -159,6 +174,12 @@ pub enum CommentOn {
     NewThread { version: u64, locator: Vec<u8> },
     /// One more comment of this thread.
     Thread(Id),
+    /// A block-relative scalar span in an immutable page revision.
+    Quote {
+        version: u64,
+        block_id: String,
+        span: TextSpan,
+    },
 }
 
 /// `artifacts.comment`.
@@ -341,10 +362,117 @@ pub struct NumberingRow {
     pub high_water: u64,
 }
 
+/// A paired desktop page. The producer supplies the two build digests and the
+/// meaning hash. The pack derives identity, export and display hashes itself.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revise {
+    /// None creates a file; subsequent edits name that file and the observed head.
+    pub previous: Option<FileVersion>,
+    pub name: String,
+    pub blocks: Vec<Block>,
+    pub replacements: Vec<Replacement>,
+    pub code_digest: BlobHash,
+    pub schema_digest: BlobHash,
+    pub meaning_hash: BlobHash,
+    pub clean: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Revised {
+    pub manifest: RevisionManifest,
+    pub carry: CarryReport,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Share {
+    pub file: Id,
+    pub scope: ShareScope,
+    /// None seeds the policy at creation, never on a reader's machine.
+    pub policy: Option<PointerPolicy>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shared {
+    pub file: Id,
+    pub share: Id,
+    pub scope: ShareScope,
+    pub policy: PointerPolicy,
+    pub publisher: Id,
+    pub named: Vec<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageRead {
+    pub file: Id,
+    /// None is the desk, not an external link.
+    pub share: Option<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickAsked {
+    pub basis: ReviewBasis,
+    pub thread: Id,
+    pub expected: Option<Id>,
+    pub decision: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PickSeen {
+    pub pick: ReviewPick,
+    pub needs_reconfirmation: bool,
+    pub settled: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewDefaults {
+    pub follow_latest_private: bool,
+    pub follow_latest_circle: bool,
+    pub external_follow_live: bool,
+    pub settle_mode: SettleMode,
+    pub allow_typo_reconfirm: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewView {
+    pub basis: ReviewBasis,
+    pub defaults: ReviewDefaults,
+    pub carry: CarryReport,
+    pub picks: Vec<PickSeen>,
+    pub batches: Vec<ReviewBatch>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Settle {
+    pub basis: ReviewBasis,
+    /// The exact pending delta the reviewer saw.
+    pub picks: Vec<Id>,
+    pub recipients: Vec<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Deliver {
+    pub file: Id,
+    pub batch: Id,
+    pub recipients: Vec<Id>,
+}
+
 /// Walks every form the declaration names, once each, with the Rust type
 /// its bytes are (the FormWalker seam, `core_pack_api::forms`): an input
 /// is the `args` inside the core's frame, an output the answer's bytes.
 pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
+    w.form::<Revise>(names::REVISE);
+    w.form::<Revised>(names::REVISED);
+    w.form::<RevisionManifest>(names::MANIFEST);
+    w.form::<Share>(names::SHARE);
+    w.form::<Shared>(names::SHARED);
+    w.form::<PageRead>(names::PAGE_READ);
+    w.form::<ReviewView>(names::REVIEW_VIEW);
+    w.form::<PickAsked>(names::PICK_ASKED);
+    w.form::<ReviewPick>(names::REVIEW_PICK);
+    w.form::<Settle>(names::SETTLE);
+    w.form::<ReviewBatch>(names::REVIEW_BATCH);
+    w.form::<Deliver>(names::DELIVER);
+    w.form::<Vec<ReviewBatchDelivery>>(names::DELIVERIES);
     w.form::<ArtifactAsked>(names::ARTIFACT_ASKED);
     w.form::<VersionAsked>(names::VERSION_ASKED);
     w.form::<Vec<VersionSeen>>(names::VERSIONS);

@@ -18,6 +18,11 @@ use serde::{Deserialize, Serialize};
 /// The kinds of row `artifacts` keeps.
 pub mod kinds {
     use core_pack_api::base::register::Name;
+    pub const MANIFEST: Name = Name::new("artifacts.revision.manifest");
+    pub const SHARE: Name = Name::new("artifacts.share");
+    pub const REVIEW_ANCHOR: Name = Name::new("artifacts.review.anchor");
+    pub const REVIEW_PICK: Name = Name::new("artifacts.review.pick");
+    pub const REVIEW_BATCH: Name = Name::new("artifacts.review.batch");
     /// A file with no typed body: an Entity of Memory's with no document; its label is the file's name. Also the
     /// file face of every other kind (an export lands as one).
     pub const FILE: Name = Name::new("artifacts.file");
@@ -212,4 +217,146 @@ pub struct EntryRead {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Admission {
     pub admitted: bool,
+}
+
+/// One block of a version, as the kind reads it: a paragraph, a visible HTML block.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Block {
+    /// The block's address in its version (the locator names it).
+    pub id: String,
+    /// The id the producer wrote into the file, when it wrote one.
+    pub producer_id: Option<String>,
+    /// The block's text.
+    pub text: String,
+}
+
+/// Immutable companion to one file version. Blocks are in export order and keep the
+/// producer's original addresses, not addresses assigned during review.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionManifest {
+    pub file: Id,
+    pub version: u64,
+    pub producer: Id,
+    pub code_digest: BlobHash,
+    pub schema_digest: BlobHash,
+    pub export_digest: BlobHash,
+    pub blocks: Vec<Block>,
+    pub replacements: Vec<Replacement>,
+    pub clean: bool,
+    /// The first revision in this unbroken run of the same meaning.
+    pub semantic_revision: u64,
+    pub meaning_hash: BlobHash,
+    pub display_hash: BlobHash,
+}
+
+/// A producer's explicit replacement of an original block, not a text guess.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Replacement {
+    pub original_revision: u64,
+    pub original_block: String,
+    pub target_block: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointerPolicy {
+    Preview,
+    Published,
+    Pin(u64),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ShareScope {
+    Private,
+    Circle,
+    External,
+}
+
+/// Captured once from a real span of a revision, never from the caller's copy of the words.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnchoredQuote {
+    pub thread: Id,
+    pub original_revision: u64,
+    pub producer: Id,
+    pub block_id: String,
+    pub producer_id: Option<String>,
+    pub span: TextSpan,
+    pub quote: String,
+    pub prefix: String,
+    pub suffix: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CarryStage {
+    Kept,
+    Moved,
+    Replaced,
+    ExactQuote,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CarryDisposition {
+    Placed {
+        stage: CarryStage,
+        block_id: String,
+        span: TextSpan,
+    },
+    Ambiguous,
+    Detached,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CarryReport {
+    pub kept: u64,
+    pub moved: u64,
+    pub replaced: u64,
+    pub exact_quote: u64,
+    pub ambiguous: Vec<Id>,
+    pub detached: Vec<Id>,
+    pub anchors: Vec<(AnchoredQuote, CarryDisposition)>,
+}
+
+/// The exact revision a review decision was made against.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewBasis {
+    pub file: Id,
+    pub version: u64,
+    pub semantic_revision: u64,
+    pub meaning_hash: BlobHash,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewPick {
+    pub id: Id,
+    pub reviewer: Id,
+    pub basis: ReviewBasis,
+    pub display_hash: BlobHash,
+    pub thread: Id,
+    pub decision: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SettleMode {
+    Live,
+    Draft,
+}
+
+/// Frozen delta, including the decisions as they stood, not mutable pick slots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewBatch {
+    pub id: Id,
+    pub basis: ReviewBasis,
+    pub sender: Id,
+    pub recipients: Vec<Id>,
+    pub picks: Vec<ReviewPick>,
+    pub mode: SettleMode,
+}
+
+/// One durable wake per (frozen batch, recipient). Dispatch reads fields by name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewBatchDelivery {
+    pub contract: String,
+    pub delivery_id: Id,
+    pub batch: RowKey,
+    pub sender: Id,
+    pub recipient: Id,
 }

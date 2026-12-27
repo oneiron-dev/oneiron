@@ -147,6 +147,13 @@ impl Act<'_> {
     /// The row of a pointer to `version`: the kind's filler says what is pinned and makes the file; the bytes
     /// pinned are the bytes staged for the pointer's row, or nothing is written.
     fn pin(&self, artifact: &RowKey, row: &Row, version: u64, pointer: Pointer, tier: Tier, publisher: Id, named: Vec<Id>) -> Result<Batch, Refusal> {
+        if pointer == Pointer::Published
+            && let Some(file) = super::file_of(artifact).filter(|_| super::is_file(row))
+            && let Ok(page) = self.manifest(file, version)
+            && !page.clean
+        {
+            return Err(refuse(words::NOT_CLEAN, "Published requires a clean page revision"));
+        }
         let asked = VersionAsked { artifact: artifact.clone(), version };
         let (hash, bytes) = match self.ask(row, port::PIN, &asked)? {
             Pinned::File { hash, bytes } => (hash, bytes),
@@ -287,6 +294,18 @@ impl Act<'_> {
         if !asked.path.is_empty() && (check_artifact_path(&asked.path).is_err() || !export_path_answers(&asked.path, &pointer.name)) {
             return Err(not_published());
         }
+        if asked.pointer == Pointer::Preview
+            && let Some(file) = super::file_of(&asked.artifact)
+            && self.manifest(file, pointer.version).is_ok()
+        {
+            let head = self.page_head(file)?;
+            return self.read(ReadAsked {
+                artifact: asked.artifact,
+                version: Some(head.version),
+                from: asked.from,
+                len: asked.len,
+            });
+        }
         let key = pointer_key(&asked.artifact, asked.pointer);
         let bytes = self.core.read_blob(self.view, &key, &pointer.hash, stretch(pointer.bytes, asked.from, asked.len)?).map_err(not_here)?;
         Ok(done(&BytesRead { version: pointer.version, hash: pointer.hash, total: pointer.bytes, name: pointer.name, media_type: pointer.media_type, bytes }, Batch::new()))
@@ -329,5 +348,100 @@ impl Act<'_> {
     pub(super) fn admits(&self, named: PointerNamed) -> Result<Answer, Refusal> {
         let admitted = self.pointer(&named.artifact, named.pointer).is_some_and(|(pointer, _)| self.lets_through(&pointer));
         Ok(done(&Admission { admitted }, Batch::new()))
+    }
+}
+
+impl Act<'_> {
+    /// SHARE is a separately granted send. A reader cannot request a new
+    /// policy while serving a link, even if they know a newer version number.
+    pub(super) fn share(&self, asked: Share, audience: &[Audience]) -> Result<Answer, Refusal> {
+        let head = self.page_head(asked.file)?;
+        let named = people_of(audience);
+        if (asked.scope == ShareScope::Circle) == named.is_empty() {
+            return Err(refuse(
+                words::FORM_REFUSED,
+                "only a circle names its members",
+            ));
+        }
+        let defaults = self.defaults()?;
+        let policy = asked.policy.unwrap_or_else(|| {
+            crate::serve_check::seeded_policy(asked.scope, &defaults, head.version)
+        });
+        let (version, word) = match policy {
+            PointerPolicy::Pin(version) => {
+                self.version_named(asked.file, Some(version))?;
+                let pinned = self.manifest(asked.file, version)?;
+                if asked.scope == ShareScope::External && !pinned.clean {
+                    return Err(refuse(words::NOT_CLEAN, "an external pin must be clean"));
+                }
+                (version, receipts::PINNED)
+            }
+            _ => (head.version, receipts::SHARED),
+        };
+        let share = Id::of(crate::purposes::SHARE, &[&self.cx.act.to_stored()]);
+        let shared = Shared {
+            file: asked.file,
+            share,
+            policy,
+            named,
+            scope: asked.scope,
+            publisher: self.cx.actor.id,
+        };
+        let source = if matches!(policy, PointerPolicy::Pin(_)) {
+            super::version_key(asked.file, version)
+        } else {
+            super::file_key(asked.file)
+        };
+        let batch = self.derivative(
+            RowKey::by_id(kinds::SHARE, share),
+            &shared,
+            &[source],
+            Batch::new(),
+            None,
+        )?;
+        Ok(done(&shared, batch).ending_in(word))
+    }
+
+    pub(super) fn page_read(&self, asked: PageRead) -> Result<Answer, Refusal> {
+        let artifact = super::file_key(asked.file);
+        let policy = if let Some(id) = asked.share {
+            let shared = self
+                .view
+                .get(&RowKey::by_id(kinds::SHARE, id))
+                .filter(|row| row.place.is_inside(&self.cx.place))
+                .and_then(|row| row.read_in_form::<Shared>().ok())
+                .filter(|s| s.file == asked.file && s.share == id)
+                .ok_or_else(not_published)?;
+            let reader = self.cx.actor.id;
+            if reader != shared.publisher
+                && shared.scope != ShareScope::External
+                && !shared.named.contains(&reader)
+            {
+                return Err(not_published());
+            }
+            shared.policy
+        } else {
+            PointerPolicy::Preview
+        };
+        let version = match policy {
+            PointerPolicy::Preview => self.page_head(asked.file)?.version,
+            PointerPolicy::Published => {
+                let (pointer, _) = self
+                    .pointer(&artifact, Pointer::Published)
+                    .filter(|(p, _)| self.lets_through(p))
+                    .ok_or_else(not_published)?;
+                if !self.manifest(asked.file, pointer.version)?.clean {
+                    return Err(not_published());
+                }
+                pointer.version
+            }
+            PointerPolicy::Pin(version) => version,
+        };
+        self.read(ReadAsked {
+            artifact,
+            version: Some(version),
+            from: 0,
+            len: None,
+        })
     }
 }

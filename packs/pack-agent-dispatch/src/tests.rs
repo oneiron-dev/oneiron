@@ -1457,3 +1457,93 @@ mod room_wake_unit_tests {
         );
     }
 }
+
+/// Consumer side of P20. Dispatch reads the producer's named delivery fields,
+/// not review text or copies of sender intent supplied to dispatch.wake.
+#[test]
+fn p20_dispatch_admits_one_durable_delivery_for_only_its_structured_recipient() {
+    use core_pack_api::rows::store::Draft;
+    use proofs_host::decode;
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id, stamp};
+
+    #[derive(serde::Serialize)]
+    struct DeliveryFields {
+        contract: String,
+        recipient: Id,
+        batch: RowKey,
+        delivery_id: Id,
+        sender: Id,
+    }
+    let here = Place::whole_world(id("desk"));
+    let cx = call_of_a_person(here, 10, Default::default());
+    let agent = cx.actor.id;
+    let kind = crate::outside::REVIEW_DELIVERY;
+    let batch = RowKey::by_id(Name::new("artifacts.review.batch"), id("frozen"));
+    let mut rows = Rows::default();
+    let mut causes = Vec::new();
+    for (label, recipient, contract) in [
+        ("admitted", agent, "review.batch.deliver"),
+        ("other", id("someone else"), "review.batch.deliver"),
+        ("copied", agent, "@person review.batch.deliver"),
+    ] {
+        let delivery_id = id(label);
+        let key = RowKey::new(
+            kind.clone(),
+            [agent.to_stored().as_slice(), &delivery_id.to_stored()].concat(),
+        );
+        let record = DeliveryFields {
+            sender: stamp(label).who,
+            recipient,
+            delivery_id,
+            batch: batch.clone(),
+            contract: contract.into(),
+        };
+        let draft = Draft::in_form(key.clone(), kind.clone(), here, &record).unwrap();
+        let (_, row) = draft.stamped(&stamp(label));
+        rows.0.insert(key.clone(), row);
+        causes.push(Cause {
+            kind: kind.clone(),
+            row: key,
+        });
+    }
+    let dispatch = body();
+    let core = BodyAlone::new(&dispatch, cx, rows, Vec::new());
+    let inbox = |cursor| -> InboxShown {
+        let args = InboxArgs {
+            agent,
+            cursor,
+            size: None,
+        };
+        decode(&core.call(&verbs::INBOX, encode(&args)).unwrap().output)
+    };
+    let wake = |cause| {
+        core.call(
+            &verbs::WAKE,
+            encode(&WakeArgs {
+                agent,
+                cause,
+                line: None,
+                class: None,
+                from: Some(batch.clone()),
+                job: None,
+            }),
+        )
+    };
+    for cause in &causes[1..] {
+        assert_eq!(
+            wake(cause.clone()).unwrap_err().word,
+            crate::words::NOT_ALLOWED
+        );
+    }
+    let page = inbox(vec![]);
+    assert_eq!(page.wakes.len(), 1);
+    assert_eq!(page.wakes[0].from, Some(batch.clone()));
+    assert_eq!(page.wakes[0].cause, causes[0]);
+    assert_eq!(page.wakes[0].wake, id("admitted"));
+    for _ in 0..2 {
+        let replay = wake(causes[0].clone()).unwrap();
+        assert_eq!(decode::<Woken>(&replay.output).wake, page.wakes[0].wake);
+        assert_eq!(replay.batch, core_pack_api::rows::store::Batch::new());
+    }
+    assert!(inbox(page.cursor).wakes.is_empty());
+}

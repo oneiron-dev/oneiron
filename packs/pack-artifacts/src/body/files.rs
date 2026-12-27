@@ -312,3 +312,167 @@ impl Act<'_> {
         Ok(done(&Pinned::File { hash: version.hash, bytes: version.bytes }, Batch::new()))
     }
 }
+
+fn manifest_key(file: Id, version: u64) -> RowKey {
+    super::under(
+        kinds::MANIFEST,
+        &file_key(file),
+        &[b"/v/", &version.to_be_bytes()],
+    )
+}
+
+impl Act<'_> {
+    pub(super) fn manifest(&self, file: Id, version: u64) -> Result<RevisionManifest, Refusal> {
+        self.view
+            .get(&manifest_key(file, version))
+            .and_then(|r| r.read_in_form::<RevisionManifest>().ok())
+            .filter(|m| m.file == file && m.version == version)
+            .ok_or_else(|| refuse(words::NO_SUCH_VERSION, "no such page revision"))
+    }
+
+    pub(super) fn revision(&self, named: FileVersion) -> Result<Answer, Refusal> {
+        self.asked_file(&file_key(named.file))?;
+        self.version_named(named.file, Some(named.version))?;
+        Ok(done(
+            &self.manifest(named.file, named.version)?,
+            Batch::new(),
+        ))
+    }
+
+    /// Edits and reviews stand at the file's own place, on its current head.
+    pub(super) fn page_head(&self, file: Id) -> Result<RevisionManifest, Refusal> {
+        let row = self.artifact(&file_key(file))?;
+        if !is_file(&row) || row.place != self.cx.place {
+            return Err(refuse(words::NO_SUCH_ARTIFACT, "no page at this place"));
+        }
+        let (head, _) = self.version_named(file, None)?;
+        self.manifest(file, head.number)
+    }
+
+    /// Pin both the high-water row and the standing of the reviewed version at commit.
+    pub(super) fn review_fence(&self, basis: ReviewBasis) -> Result<Batch, Refusal> {
+        let mut batch = Batch::new();
+        for key in [
+            numbering_key(basis.file),
+            version_key(basis.file, basis.version),
+        ] {
+            let row = self
+                .view
+                .get(&key)
+                .ok_or_else(|| refuse(words::STALE_REVIEW, "the reviewed version is gone"))?;
+            batch = batch.expect(key, Expected::Version(row.version()));
+        }
+        Ok(batch)
+    }
+
+    fn check_blocks(&self, asked: &Revise) -> Result<(), Refusal> {
+        use std::collections::BTreeSet;
+        if asked.blocks.len() > crate::block_pairing::BLOCKS_CEILING {
+            return Err(refuse(words::OVER_CEILING, "too many page blocks"));
+        }
+        let mut ids = BTreeSet::new();
+        if asked
+            .blocks
+            .iter()
+            .any(|b| b.id.is_empty() || !ids.insert(&b.id))
+        {
+            return Err(refuse(
+                words::FORM_REFUSED,
+                "each block needs a unique address",
+            ));
+        }
+        let mut sources = BTreeSet::new();
+        for hint in &asked.replacements {
+            let Some(prev) = &asked.previous else {
+                return Err(refuse(
+                    words::FORM_REFUSED,
+                    "the first revision replaces nothing",
+                ));
+            };
+            if !ids.contains(&hint.target_block)
+                || !sources.insert((hint.original_revision, &hint.original_block))
+                || hint.original_revision > prev.version
+                || !self
+                    .manifest(prev.file, hint.original_revision)?
+                    .blocks
+                    .iter()
+                    .any(|b| b.id == hint.original_block)
+            {
+                return Err(refuse(
+                    words::FORM_REFUSED,
+                    "a replacement must name one real pair",
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn revise(&self, asked: Revise) -> Result<Answer, Refusal> {
+        let prior = asked
+            .previous
+            .as_ref()
+            .map(|prev| self.page_head(prev.file))
+            .transpose()?;
+        if prior.as_ref().map(|m| m.version) != asked.previous.as_ref().map(|v| v.version) {
+            return Err(refuse(
+                words::VERSION_REFUSED,
+                "the page changed since this edit began",
+            ));
+        }
+        self.check_blocks(&asked)?;
+        let target = match &prior {
+            Some(m) => Target::Standing(m.file),
+            None => Target::New {
+                origin: self.cx.act.to_stored().to_vec(),
+                place: self.cx.place,
+            },
+        };
+        let export = asked
+            .blocks
+            .iter()
+            .map(|b| b.text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        // Name the parent even when the export bytes did not change: build inputs,
+        // block addresses, cleanliness or meaning can differ independently of them.
+        let (up, batch) = self.add_version(
+            target,
+            &asked.name,
+            "text/plain",
+            export.as_bytes(),
+            prior.as_ref().map(|m| m.version),
+            None,
+        )?;
+        let semantic_revision = prior
+            .filter(|m| m.meaning_hash == asked.meaning_hash)
+            .map_or(up.version, |m| m.semantic_revision);
+        let manifest = RevisionManifest {
+            file: up.file,
+            version: up.version,
+            producer: self.cx.actor.id,
+            code_digest: asked.code_digest,
+            schema_digest: asked.schema_digest,
+            export_digest: up.hash,
+            display_hash: BlobHash::of(&encode(&asked.blocks)),
+            blocks: asked.blocks,
+            replacements: asked.replacements,
+            clean: asked.clean,
+            meaning_hash: asked.meaning_hash,
+            semantic_revision,
+        };
+        let carry = self.carry_report(&manifest)?;
+        let word = if carry.ambiguous.is_empty() && carry.detached.is_empty() {
+            receipts::REVISED
+        } else {
+            receipts::UNRESOLVED
+        };
+        let batch = self.derivative(
+            manifest_key(up.file, up.version),
+            &manifest,
+            &[version_key(up.file, up.version)],
+            batch,
+            None,
+        )?;
+        Ok(done(&Revised { manifest, carry }, batch).ending_in(word))
+    }
+}
