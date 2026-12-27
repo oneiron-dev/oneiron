@@ -565,3 +565,259 @@ fn p29_split_volume_lease_and_two_volume_erase_debt_settles_on_restart() {
         None
     );
 }
+
+#[test]
+fn p29_store_remove_build_handles_readonly_guest_dir_without_following_symlinks() {
+    use std::os::unix::fs::symlink;
+
+    let vault = tempfile::tempdir().unwrap();
+    let disk = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
+    let build = disk.path().join("mount");
+    std::fs::create_dir(&build).unwrap();
+
+    let outside_file = outside.path().join("secret.txt");
+    std::fs::write(&outside_file, b"keep-outside-file").unwrap();
+    std::fs::set_permissions(&outside_file, std::fs::Permissions::from_mode(0o400)).unwrap();
+
+    let outside_dir = outside.path().join("protected-dir");
+    std::fs::create_dir(&outside_dir).unwrap();
+    std::fs::write(outside_dir.join("precious"), b"keep-outside-dir").unwrap();
+    std::fs::set_permissions(&outside_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+    let fk = Arc::new(FileKey::generate());
+    let area = lease("ro-builder");
+    let id = area.id();
+    let placement = VolumePlacement::probe(vault.path(), &build).unwrap();
+    let held = WorkspaceJournal::acquire(vault.path(), id).unwrap();
+    let mut slot = MaterializationLeaseV1::new(area.clone(), id, area.machine, placement.clone());
+    let root = slot.root();
+
+    // Direct WorkspaceJournal::remove_build on 0555 and 0000 guest directories + symlinks.
+    for sub in [
+        "run/src/ro_src",
+        "run/src/ro_src/zero",
+        "run/home/ro_home",
+        "run/target/ro_target",
+    ] {
+        std::fs::create_dir_all(root.join(sub)).unwrap();
+        std::fs::write(root.join(sub).join("artifact"), b"guest-data").unwrap();
+    }
+    symlink(&outside_file, root.join("run/src/escape_file")).unwrap();
+    symlink(&outside_dir, root.join("run/home/escape_dir")).unwrap();
+    std::fs::set_permissions(
+        root.join("run/src/ro_src/zero"),
+        std::fs::Permissions::from_mode(0o000),
+    )
+    .unwrap();
+    for sub in ["run/src/ro_src", "run/home/ro_home", "run/target/ro_target"] {
+        std::fs::set_permissions(root.join(sub), std::fs::Permissions::from_mode(0o555)).unwrap();
+    }
+
+    held.remove_build(&placement).unwrap();
+    assert!(!root.exists());
+    assert_eq!(std::fs::read(&outside_file).unwrap(), b"keep-outside-file");
+    assert_eq!(
+        std::fs::metadata(&outside_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o400
+    );
+    assert_eq!(
+        std::fs::metadata(&outside_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o555
+    );
+    assert_eq!(
+        std::fs::read(outside_dir.join("precious")).unwrap(),
+        b"keep-outside-dir"
+    );
+
+    // Erase settlement via Store::open (settle_workspaces) removes 0555 guest trees cleanly.
+    {
+        let (_store, mut w) = JOURNAL.open(vault.path(), &fk);
+        let entry = source(&mut w, "erased", "src/file", b"secret-bytes");
+        let file = MaterializedFile {
+            source: entry.row,
+            hash: entry.hash,
+            mtime_ns: 10,
+        };
+        slot.record([(entry.relative_path, file)].into()).unwrap();
+        slot.state = WorkspaceState::Clean;
+        held.publish(&slot).unwrap();
+        std::fs::create_dir_all(root.join("run/src/ro_erase")).unwrap();
+        std::fs::write(root.join("run/src/ro_erase/item"), b"secret-bytes").unwrap();
+        symlink(&outside_file, root.join("run/src/ro_erase/out")).unwrap();
+        std::fs::set_permissions(
+            root.join("run/src/ro_erase"),
+            std::fs::Permissions::from_mode(0o555),
+        )
+        .unwrap();
+        ops(&mut w, vec![Op::Delete { key: key("erased") }]).unwrap();
+        assert_eq!(named(&w, "erased"), [area.clone()]);
+    }
+    drop(held);
+
+    let (_store, w) = JOURNAL.open(vault.path(), &fk);
+    assert!(named(&w, "erased").is_empty());
+    assert!(!vault.path().join("folders/erase-debt").exists());
+    assert!(!root.exists());
+    assert_eq!(
+        MaterializationLeaseV1::metadata(vault.path(), id).unwrap(),
+        None
+    );
+    assert_eq!(
+        std::fs::metadata(&outside_file)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o400
+    );
+    assert_eq!(
+        std::fs::metadata(&outside_dir)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o555
+    );
+
+    std::fs::set_permissions(&outside_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+#[test]
+fn p29_store_volume_identity_markers_survive_remount_and_reject_swap() {
+    use std::os::unix::fs::MetadataExt;
+
+    let vault = tempfile::tempdir().unwrap();
+    let disk = tempfile::tempdir().unwrap();
+    let build = disk.path().join("mount");
+    std::fs::create_dir(&build).unwrap();
+
+    let placement = VolumePlacement::probe(vault.path(), &build).unwrap();
+    let vault_marker = vault.path().join("workspaces/.volume-id");
+    let build_marker = build.join(".oneiron-volume-id");
+    assert!(vault_marker.is_file());
+    assert!(build_marker.is_file());
+    let marker_bytes = std::fs::read(&build_marker).unwrap();
+
+    // Re-probing returns the same persistent volume IDs.
+    let second = VolumePlacement::probe(vault.path(), &build).unwrap();
+    assert_eq!(second, placement);
+
+    // Simulate remount onto a new directory (different st_ino, same persistent marker).
+    let remount = disk.path().join("remount");
+    std::fs::create_dir(&remount).unwrap();
+    std::fs::write(remount.join(".oneiron-volume-id"), &marker_bytes).unwrap();
+    let old_ino = std::fs::metadata(&build).unwrap().ino();
+    let new_ino = std::fs::metadata(&remount).unwrap().ino();
+    assert_ne!(old_ino, new_ino);
+
+    let saved = disk.path().join("original");
+    std::fs::rename(&build, &saved).unwrap();
+    std::fs::rename(&remount, &build).unwrap();
+    placement.verify(vault.path()).unwrap();
+
+    // Missing build directory fails closed without creating anything.
+    let gone = disk.path().join("gone");
+    std::fs::rename(&build, &gone).unwrap();
+    let err = placement.verify(vault.path()).unwrap_err();
+    assert!(err.to_string().contains("workspace volume changed"));
+    assert!(!build.exists());
+
+    // Fresh empty directory fails closed and verify NEVER creates a marker file.
+    std::fs::create_dir(&build).unwrap();
+    let err = placement.verify(vault.path()).unwrap_err();
+    assert!(err.to_string().contains("workspace volume changed"));
+    assert!(!build_marker.exists());
+
+    // Swapped directory carrying a different volume marker fails closed.
+    let other_vault = tempfile::tempdir().unwrap();
+    let swapped = VolumePlacement::probe(other_vault.path(), &build).unwrap();
+    assert_ne!(swapped.build_volume, placement.build_volume);
+    let err = placement.verify(vault.path()).unwrap_err();
+    assert!(err.to_string().contains("workspace volume changed"));
+
+    // Restoring original build directory succeeds again.
+    std::fs::remove_dir_all(&build).unwrap();
+    std::fs::rename(&saved, &build).unwrap();
+    placement.verify(vault.path()).unwrap();
+
+    // Removing vault marker fails closed without recreating it, then restoring succeeds.
+    let vault_bytes = std::fs::read(&vault_marker).unwrap();
+    std::fs::remove_file(&vault_marker).unwrap();
+    let err = placement.verify(vault.path()).unwrap_err();
+    assert!(err.to_string().contains("workspace volume changed"));
+    assert!(!vault_marker.exists());
+    std::fs::write(&vault_marker, &vault_bytes).unwrap();
+    placement.verify(vault.path()).unwrap();
+}
+
+#[test]
+fn p29_store_open_finishes_interrupted_retire_without_folders_dir() {
+    let vault = tempfile::tempdir().unwrap();
+    let disk = tempfile::tempdir().unwrap();
+    let build = disk.path().join("mount");
+    std::fs::create_dir(&build).unwrap();
+    let fk = Arc::new(FileKey::generate());
+
+    // Initialize the Store with no `folders/` directory.
+    {
+        let (_store, _w) = JOURNAL.open(vault.path(), &fk);
+    }
+    assert!(!vault.path().join("folders").exists());
+
+    let area = lease("interrupted-retire");
+    let id = area.id();
+    let placement = VolumePlacement::probe(vault.path(), &build).unwrap();
+    let held = WorkspaceJournal::acquire(vault.path(), id).unwrap();
+    let mut slot = MaterializationLeaseV1::new(area, id, id, placement);
+    let root = slot.root();
+    std::fs::create_dir_all(root.join("run/src")).unwrap();
+    std::fs::write(root.join("run/src/file"), b"leftover").unwrap();
+    let rescue = held.reservoir();
+    let reserve = rescue.with_extension("reserve");
+    std::fs::write(&rescue, b"rescue-bytes").unwrap();
+    std::fs::write(&reserve, vec![0u8; 64]).unwrap();
+
+    slot.state = WorkspaceState::Clean;
+    held.publish(&slot).unwrap();
+    assert!(held.finish_retired(&slot).is_err());
+
+    // Unpublished Retired state must be rejected by finish_retired.
+    let mut unpublished = slot.clone();
+    unpublished.state = WorkspaceState::Retired;
+    assert!(held.finish_retired(&unpublished).is_err());
+
+    // Simulate crash after publishing Retired and before calling finish().
+    slot.state = WorkspaceState::Retired;
+    held.publish(&slot).unwrap();
+    drop(held);
+
+    assert!(!vault.path().join("folders").exists());
+    assert!(root.exists() && rescue.exists() && reserve.exists());
+    assert_eq!(
+        MaterializationLeaseV1::metadata(vault.path(), id)
+            .unwrap()
+            .unwrap()
+            .state,
+        WorkspaceState::Retired
+    );
+
+    // Reopening Store alone settles the interrupted Retired slot even with no `folders/`.
+    let (_store, _w) = JOURNAL.open(vault.path(), &fk);
+    assert!(!root.exists());
+    assert!(!rescue.exists());
+    assert!(!reserve.exists());
+    assert_eq!(
+        MaterializationLeaseV1::metadata(vault.path(), id).unwrap(),
+        None
+    );
+    assert!(!vault.path().join("folders").exists());
+}

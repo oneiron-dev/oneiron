@@ -192,14 +192,38 @@ impl WriteHandle {
     /// debt that cannot be decoded, refuses the open.
     pub(crate) fn open_folders(&mut self) -> Result<(), Refusal> {
         let Ok(files) = self.folder_files() else { return Ok(()) };
-        if !files.exists(FOLDERS).map_err(|e| io("look for the folder of folders", e))? {
+        let has_folders = files
+            .exists(FOLDERS)
+            .map_err(|e| io("look for the folder of folders", e))?;
+        let has_workspaces = files
+            .exists(WORKSPACES)
+            .map_err(|e| io("look for the folder of workspaces", e))?;
+        if !has_folders && !has_workspaces {
             return Ok(());
         }
-        if let Some(stored) = files.read(&format!("{FOLDERS}/{ERASE_DEBT}")).map_err(|e| io("read the debt of the erases", e))? {
-            self.folder_bytes.erased_owed = core_rows::form::decode(&stored)
-                .map_err(|e| Refusal::new(crate::words::DAMAGED, format!("the debt of the erases cannot be read: {e}")))?;
+        if has_folders {
+            self.load_folders(files.as_ref())?;
         }
-        for name in files.list(FOLDERS).map_err(|e| io("list the folder of folders", e))? {
+        self.reach_folders();
+        Ok(())
+    }
+
+    fn load_folders(&mut self, files: &dyn StoreFiles) -> Result<(), Refusal> {
+        if let Some(stored) = files
+            .read(&format!("{FOLDERS}/{ERASE_DEBT}"))
+            .map_err(|e| io("read the debt of the erases", e))?
+        {
+            self.folder_bytes.erased_owed = core_rows::form::decode(&stored).map_err(|e| {
+                Refusal::new(
+                    crate::words::DAMAGED,
+                    format!("the debt of the erases cannot be read: {e}"),
+                )
+            })?;
+        }
+        for name in files
+            .list(FOLDERS)
+            .map_err(|e| io("list the folder of folders", e))?
+        {
             let (hex, live) = match (name.strip_suffix(".lease"), name.strip_suffix(".owed")) {
                 (Some(hex), _) => (hex, true),
                 (_, Some(hex)) => (hex, false),
@@ -209,8 +233,14 @@ impl WriteHandle {
                 }
                 _ => continue,
             };
-            let stored = files.read(&format!("{FOLDERS}/{name}")).map_err(|e| io("read a folder's manifest", e))?.unwrap_or_default();
-            match core_rows::form::decode::<Laid>(&stored).ok().filter(|laid| laid.lease.id().to_hex() == hex) {
+            let stored = files
+                .read(&format!("{FOLDERS}/{name}"))
+                .map_err(|e| io("read a folder's manifest", e))?
+                .unwrap_or_default();
+            match core_rows::form::decode::<Laid>(&stored)
+                .ok()
+                .filter(|laid| laid.lease.id().to_hex() == hex)
+            {
                 Some(laid) if live => drop(self.folders.insert(laid.lease.id(), laid)),
                 // A live manifest that cannot be read names no lease, but its holder may run: the
                 // tree is owed and not removed.
@@ -221,12 +251,14 @@ impl WriteHandle {
                 laid => drop(self.folder_bytes.owed_trees.insert(hex.to_string(), laid)),
             }
         }
-        for hex in files.list_folders(FOLDERS).map_err(|e| io("list the folder of folders", e))? {
+        for hex in files
+            .list_folders(FOLDERS)
+            .map_err(|e| io("list the folder of folders", e))?
+        {
             if !self.folders.keys().any(|id| id.to_hex() == hex) {
                 self.folder_bytes.owed_trees.entry(hex).or_insert(None);
             }
         }
-        self.reach_folders();
         Ok(())
     }
 
@@ -522,6 +554,22 @@ impl WorkspaceJournal {
         lease.state = WorkspaceState::Retired;
         self.publish(lease)?;
         let _catalog = Self::catalog(&self.directory)?;
+        self.finish(&lease.placement)
+    }
+
+    /// Completes a previously published `Retired` transition after an interruption
+    /// between publishing `Retired` and deleting the workspace files.
+    pub fn finish_retired(&self, lease: &MaterializationLeaseV1) -> disk::Result<()> {
+        if lease.state != WorkspaceState::Retired || lease.slot_id != self.slot || !lease.valid() {
+            return Err(disk::ErrorKind::InvalidInput.into());
+        }
+        let _catalog = Self::catalog(&self.directory)?;
+        let Some(stored) = self.read()? else {
+            return Err(disk::ErrorKind::NotFound.into());
+        };
+        if stored.state != WorkspaceState::Retired || stored.placement != lease.placement {
+            return Err(disk::ErrorKind::InvalidInput.into());
+        }
         self.finish(&lease.placement)
     }
 

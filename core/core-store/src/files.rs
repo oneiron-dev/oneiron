@@ -792,22 +792,95 @@ impl BlobFiles {
     }
 }
 
+const VAULT_VOLUME_MARKER: &str = ".volume-id";
+const BUILD_VOLUME_MARKER: &str = ".oneiron-volume-id";
+
+fn fresh_volume_id() -> core_base::Id {
+    let entropy = FileKey::generate().seal(0, b"workspace-volume-id");
+    core_base::Id::of(core_base::Purpose::new("store.workspace.volume"), &[&entropy])
+}
+
+fn read_marker(path: &Path) -> io::Result<Option<core_base::Id>> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_file() => {}
+        Ok(_) => return Err(io::Error::other("workspace volume changed")),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    }
+    let bytes = fs::read(path)?;
+    core_base::Id::from_stored(&bytes)
+        .map(Some)
+        .ok_or_else(|| io::Error::other("workspace volume changed"))
+}
+
+fn ensure_marker(path: &Path) -> io::Result<core_base::Id> {
+    if let Some(id) = read_marker(path)? {
+        return Ok(id);
+    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| io::Error::other("volume marker has no parent directory"))?;
+    let id = fresh_volume_id();
+    let tmp = dir.join(format!(".{}.tmp", id.to_hex()));
+    let mut file = private_file().write(true).create_new(true).open(&tmp)?;
+    let written = file
+        .write_all(&id.to_stored())
+        .and_then(|()| file.sync_all());
+    drop(file);
+    if let Err(e) = written {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+    match fs::hard_link(&tmp, path) {
+        Ok(()) => {
+            let _ = fs::remove_file(&tmp);
+            File::open(dir)?.sync_all()?;
+            Ok(id)
+        }
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            let _ = fs::remove_file(&tmp);
+            read_marker(path)?.ok_or_else(|| io::Error::other("workspace volume changed"))
+        }
+        Err(_) => {
+            let _ = fs::remove_file(&tmp);
+            match private_file().write(true).create_new(true).open(path) {
+                Ok(mut f) => {
+                    f.write_all(&id.to_stored())?;
+                    f.sync_all()?;
+                    File::open(dir)?.sync_all()?;
+                    Ok(id)
+                }
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+                    read_marker(path)?.ok_or_else(|| io::Error::other("workspace volume changed"))
+                }
+                Err(e) => Err(e),
+            }
+        }
+    }
+}
+
 /// Identity of the two directories a host actually probed. A missing or replaced mount
 /// must never count as evidence that a workspace vanished.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Eq, serde::Serialize, serde::Deserialize)]
 pub struct VolumePlacement {
     pub vault: PathBuf,
     pub build: PathBuf,
-    pub vault_device: u64,
-    pub build_device: u64,
-    vault_inode: u64,
-    build_inode: u64,
+    pub vault_volume: core_base::Id,
+    pub build_volume: core_base::Id,
+    split: bool,
+}
+
+impl PartialEq for VolumePlacement {
+    fn eq(&self, other: &Self) -> bool {
+        self.vault == other.vault
+            && self.build == other.build
+            && self.vault_volume == other.vault_volume
+            && self.build_volume == other.build_volume
+    }
 }
 
 impl VolumePlacement {
-    #[cfg(unix)]
     pub fn probe(vault: &Path, build: &Path) -> io::Result<Self> {
-        use std::os::unix::fs::MetadataExt;
         let vault = vault.canonicalize()?;
         let build = build.canonicalize()?;
         let a = fs::metadata(&vault)?;
@@ -815,18 +888,31 @@ impl VolumePlacement {
         if !a.is_dir() || !b.is_dir() {
             return Err(io::ErrorKind::NotADirectory.into());
         }
+        #[cfg(unix)]
+        let split = {
+            use std::os::unix::fs::MetadataExt;
+            a.dev() != b.dev()
+        };
+        #[cfg(not(unix))]
+        let split = false;
+        let workspaces = vault.join(WORKSPACES);
+        if !workspaces.try_exists()? {
+            make_private_folder(&workspaces)?;
+            File::open(&vault)?.sync_all()?;
+        }
+        let vault_volume = ensure_marker(&workspaces.join(VAULT_VOLUME_MARKER))?;
+        let build_volume = ensure_marker(&build.join(BUILD_VOLUME_MARKER))?;
         Ok(Self {
             vault,
             build,
-            vault_device: a.dev(),
-            build_device: b.dev(),
-            vault_inode: a.ino(),
-            build_inode: b.ino(),
+            vault_volume,
+            build_volume,
+            split,
         })
     }
 
     pub fn split(&self) -> bool {
-        self.vault_device != self.build_device
+        self.split
     }
 
     pub fn slot(&self, id: core_base::Id) -> PathBuf {
@@ -834,11 +920,25 @@ impl VolumePlacement {
     }
 
     pub fn verify(&self, vault: &Path) -> io::Result<()> {
-        #[cfg(unix)]
-        if &Self::probe(vault, &self.build)? == self {
-            return Ok(());
+        let changed = || io::Error::other("workspace volume changed");
+        let vault = vault.canonicalize().map_err(|_| changed())?;
+        let build = self.build.canonicalize().map_err(|_| changed())?;
+        if vault != self.vault || build != self.build {
+            return Err(changed());
         }
-        Err(io::Error::other("workspace volume changed"))
+        let a = fs::metadata(&vault).map_err(|_| changed())?;
+        let b = fs::metadata(&build).map_err(|_| changed())?;
+        if !a.is_dir() || !b.is_dir() {
+            return Err(changed());
+        }
+        let vault_id = read_marker(&vault.join(WORKSPACES).join(VAULT_VOLUME_MARKER))
+            .map_err(|_| changed())?;
+        let build_id = read_marker(&build.join(BUILD_VOLUME_MARKER)).map_err(|_| changed())?;
+        if vault_id == Some(self.vault_volume) && build_id == Some(self.build_volume) {
+            Ok(())
+        } else {
+            Err(changed())
+        }
     }
 }
 
@@ -904,13 +1004,24 @@ impl WorkspaceJournal {
         File::open(&self.directory)?.sync_all()
     }
 
+    /// Removes a workspace tree, restoring owner directory rights through held
+    /// `O_NOFOLLOW` handles if a guest removed write or search permissions.
+    pub fn remove_tree(root: &Path) -> io::Result<()> {
+        let removed = match fs::remove_dir_all(root) {
+            Err(e) if e.kind() == ErrorKind::PermissionDenied => {
+                open_up(root).and_then(|()| fs::remove_dir_all(root))
+            }
+            other => other,
+        };
+        match removed {
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            other => other,
+        }
+    }
+
     pub fn remove_build(&self, placement: &VolumePlacement) -> io::Result<()> {
         placement.verify(self.directory.parent().unwrap())?;
-        let root = placement.slot(self.slot);
-        match fs::remove_dir_all(&root) {
-            Err(e) if e.kind() == ErrorKind::NotFound => (),
-            result => result?,
-        }
+        Self::remove_tree(&placement.slot(self.slot))?;
         File::open(&placement.build)?.sync_all()
     }
 
