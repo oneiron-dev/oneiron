@@ -1474,3 +1474,706 @@ fn signed_seat_slot() {
         core_setting::words::RISKY_NEEDS_OWNER
     );
 }
+
+#[test]
+fn signed_seat_slot_honors_active_limits_before_signing() {
+    use core_base::fingerprint::Purpose;
+    use core_grant::{Change as Edit, ChangeSet, GrantId, Limit, LimitKind};
+
+    const LIMIT_PURPOSE: Purpose = Purpose::new("test.signed_seat_slot_limits");
+
+    let mut env = Env::open();
+    let (proj_a, place_a) = env.start_project("seat-limit-a");
+    let (proj_b, place_b) = env.start_project("seat-limit-b");
+    let slot_a = SettingPlace::Project(proj_a.0);
+    let slot_b = SettingPlace::Project(proj_b.0);
+    let key_power = core_grant::judge::setting_key_power(&KEY_MODEL_ROLES)
+        .expect("setting.key.model.roles parses");
+
+    // Enrol a second Owner with an owner-grade key (via their own recovery kit, matching
+    // `laboratory/owner_keys.rs::owner_device`) so Owner Limits never hit last-owner lockout.
+    let owner2 = {
+        use core_people::acts::{PURPOSE_KIT_SECOND, kit_add_second, kit_message};
+        use core_people::keys::{enrol_key, set_recovery_root_keys};
+        use core_vault::{ActBody, SignedAct};
+
+        let base = env.enrol_local_carrier("Owner2");
+        env.owner_apply_or_approve(
+            grant_verbs::MAKE_OWNER,
+            &Holder::person(base.person),
+            vault_place(),
+        );
+        let who = base.person;
+        let vault = env.gate.folded.vault.vault();
+        let peer = core_machine::MachineId(Id::of(LIMIT_PURPOSE, &[b"peer"]));
+        let receive = |env: &mut Env, act: SignedAct| {
+            let act_id = act.id();
+            let t = env.next_time();
+            env.gate.receive(
+                peer,
+                vec![core_replica::encode(&core_replica::Unit::Act(act))],
+                t,
+            );
+            assert_eq!(
+                core_vault::log::verdict(&env.gate.store.snapshot(), &act_id),
+                Some(core_vault::log::Verdict::Counted),
+                "kit act must fold as Counted"
+            );
+        };
+
+        let mut root_ks = Keystore::in_memory();
+        let root_key = root_ks.generate();
+        let root_pub = root_ks.public(&root_key).expect("root pub");
+        let mut anchor_ks = Keystore::in_memory();
+        let anchor_key = anchor_ks.generate();
+        let anchor_pub = anchor_ks.public(&anchor_key).expect("anchor pub");
+        let root_poss = root_ks
+            .sign(
+                &root_key,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(vault, who, root_pub, KeyClass::RecoveryRoot),
+            )
+            .expect("root possession");
+        let kit = set_recovery_root_keys(
+            &env.gate.folded.people,
+            who,
+            root_pub,
+            Some(anchor_pub),
+            Some(root_poss),
+        )
+        .expect("kit draft");
+        let snap = env.gate.store.snapshot();
+        let mut parents = core_vault::log::heads(&snap);
+        parents.sort();
+        let seq = core_vault::log::signer_seq(&snap, &base.public).map_or(1, |s| s.last + 1);
+        let kit_act = SignedAct::sign(
+            ActBody {
+                vault,
+                kind: kit.kind,
+                payload: kit.payload,
+                signer: base.public,
+                seq,
+                parents,
+                at: env.next_time().recording,
+                actor: None,
+            },
+            &env.gate.keystore,
+            &base.key,
+        )
+        .expect("sign kit");
+        receive(&mut env, kit_act);
+
+        let key = env.gate.keystore.generate();
+        let public = env.gate.keystore.public(&key).expect("owner2 pubkey");
+        let dev_poss = env
+            .gate
+            .keystore
+            .sign(
+                &key,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(vault, who, public, KeyClass::Device),
+            )
+            .expect("owner2 possession");
+        let enrol = enrol_key(
+            &env.gate.folded.people,
+            who,
+            public,
+            KeyClass::Device,
+            Some(dev_poss),
+        )
+        .expect("enrol draft");
+        let snap = env.gate.store.snapshot();
+        let mut parents = core_vault::log::heads(&snap);
+        parents.sort();
+        let mut body = ActBody {
+            vault,
+            kind: enrol.kind,
+            payload: enrol.payload,
+            signer: root_pub,
+            seq: 1,
+            parents,
+            at: env.next_time().recording,
+            actor: None,
+        };
+        let message = kit_message(&body, &body.payload);
+        let second = anchor_ks
+            .sign(&anchor_key, PURPOSE_KIT_SECOND, &message)
+            .expect("anchor second");
+        kit_add_second(&mut body, &second);
+        let enrol_act = SignedAct::sign(body, &root_ks, &root_key).expect("sign enrol");
+        receive(&mut env, enrol_act);
+
+        env.gate.keystore.save().expect("keystore saves");
+        assert!(env.gate.is_owner_person(who.0));
+        assert!(
+            env.gate
+                .folded
+                .people
+                .key_record(&public)
+                .is_some_and(|r| r.owner_grade),
+            "owner2 key must be owner-grade"
+        );
+        LocalCarrier {
+            person: who,
+            key,
+            public,
+        }
+    };
+
+    // Bob: non-Owner carrier with ordinary vault `setting.set` Grant (for normal `model.roles`).
+    let bob = env.enrol_local_carrier("BobLimit");
+    env.give(
+        Holder::person(bob.person),
+        &[
+            powers::READ,
+            VERB_TRAIN_READ,
+            VERB_TRAIN_REPLACE,
+            setting_verbs::SET,
+        ],
+        Reach::Vault,
+    );
+
+    // Carol: non-Owner carrier with vault Owner-Grant naming `setting.key.model.roles` + `setting.set`
+    // (for risky `model.roles`). Also grant `PACK_TRAIN` the key power so carried nested calls pass.
+    let carol = env.enrol_local_carrier("CarolLimit");
+    env.give(
+        Holder::person(carol.person),
+        &[
+            powers::READ,
+            VERB_TRAIN_READ,
+            VERB_TRAIN_REPLACE,
+            setting_verbs::SET,
+            key_power.clone(),
+        ],
+        Reach::Vault,
+    );
+    env.give(
+        core_decls::grant::pack_holder(&PACK_TRAIN),
+        &[key_power.clone()],
+        Reach::Vault,
+    );
+
+    let owner_grant_id = |env: &Env| -> GrantId {
+        env.gate
+            .folded
+            .grant
+            .standing_of(&Holder::person(env.owner))
+            .into_iter()
+            .find(|g| core_grant::judge::is_owner_grant(g))
+            .expect("owner grant")
+            .id
+    };
+
+    let mut issue_seq = 0u64;
+    let mut release_seq = 0u64;
+    let mut issue_limit = |env: &mut Env, subject: Holder, reach: Reach, kind: LimitKind| -> Id {
+        issue_seq += 1;
+        let change_set_id = Id::of(LIMIT_PURPOSE, &[b"limit", &issue_seq.to_le_bytes()]);
+        let set = ChangeSet {
+            change_set_id,
+            authored_under: Some(owner_grant_id(env)),
+            change: Edit::Block(Limit {
+                subject,
+                reach,
+                kind,
+                expires: None,
+            }),
+        };
+        env.owner_apply_or_approve(grant_verbs::BLOCK, &set, vault_place());
+        env.gate
+            .folded
+            .grant
+            .limits(subject)
+            .find(|l| l.change_set_id == change_set_id)
+            .expect("issued limit folded")
+            .id
+    };
+    let mut release_limit = |env: &mut Env, limit: Id| {
+        release_seq += 1;
+        let change_set_id = Id::of(LIMIT_PURPOSE, &[b"release", &release_seq.to_le_bytes()]);
+        let set = ChangeSet {
+            change_set_id,
+            authored_under: Some(owner_grant_id(env)),
+            change: Edit::ReleaseLimit(limit),
+        };
+        env.owner_apply_or_approve(grant_verbs::RELEASE, &set, vault_place());
+    };
+
+    let mut offer_seq = 0u64;
+    let mut next_offer = |prefix: &str| -> String {
+        offer_seq += 1;
+        format!("{prefix}-{offer_seq}")
+    };
+
+    // Helper: direct `setting.seat_slot` call by a LocalCarrier (approving a Held check-in when
+    // expected to succeed on a risky key as Owner).
+    let direct_seat_call = |env: &mut Env,
+                            who: &LocalCarrier,
+                            tag: &str,
+                            slot: SettingPlace,
+                            call_place: Place,
+                            seen: Vec<Id>,
+                            offer: String|
+     -> CallAnswer {
+        env.call_local(
+            who,
+            tag,
+            VERB_SEAT_SLOT,
+            &SeatSlotWrite {
+                place: slot,
+                role: "chat".into(),
+                seen,
+                change: SeatSlotChange::Replace(vec![offer]),
+            },
+            call_place,
+        )
+    };
+    let expect_direct_landed = |env: &mut Env,
+                                who: &LocalCarrier,
+                                tag: &str,
+                                slot: SettingPlace,
+                                call_place: Place,
+                                seen: Vec<Id>,
+                                offer: String| {
+        let heads_before = core_vault::log::heads(&env.gate.store.snapshot());
+        match direct_seat_call(env, who, tag, slot, call_place, seen, offer) {
+            CallAnswer::Done { output, .. } => {
+                let done: SeatSlotDone = postcard::from_bytes(&output).expect("SeatSlotDone");
+                assert!(done.signed);
+            }
+            CallAnswer::Held { held, .. } => {
+                let (row, _) = read_held(&env.gate.store.snapshot(), &held).expect("held row");
+                let yes = checkin_verbs::AnswerArgs {
+                    ask: row.ask,
+                    effect: row.effect,
+                    reply: Reply::ApproveOnce,
+                    proof: CheckinProofKind::HolderKey,
+                };
+                let ans = env.call_local(
+                    who,
+                    "approve seat",
+                    checkin_verbs::ANSWER,
+                    &yes,
+                    vault_place(),
+                );
+                assert!(
+                    matches!(ans, CallAnswer::Done { .. }),
+                    "approve failed: {ans:?}"
+                );
+                let rep = env.tick();
+                assert!(
+                    rep.refused.is_empty(),
+                    "held tick refused: {:?}",
+                    rep.refused
+                );
+            }
+            other => panic!("expected Done or Held for {tag}, got {other:?}"),
+        }
+        assert_ne!(
+            core_vault::log::heads(&env.gate.store.snapshot()),
+            heads_before,
+            "landed direct seat_slot must advance log heads"
+        );
+    };
+
+    // Baseline: Bob writes both projects under normal `model.roles`.
+    let (done_a0, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "baseline normal a",
+        VERB_TRAIN_REPLACE,
+        &TrainReplaceArgs {
+            place: slot_a,
+            role: "chat".into(),
+            offers: vec![next_offer("norm-a")],
+            observed_heads: None,
+        },
+        place_a,
+    ));
+    assert!(done_a0.signed);
+    let (done_b0, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &bob,
+        "baseline normal b",
+        VERB_TRAIN_REPLACE,
+        &TrainReplaceArgs {
+            place: slot_b,
+            role: "chat".into(),
+            offers: vec![next_offer("norm-b")],
+            observed_heads: None,
+        },
+        place_b,
+    ));
+    assert!(done_b0.signed);
+
+    // =========================================================================
+    // 1. Normal `model.roles`: Deny, Restrict(ACT_SET), and Restrict(setting.key.model.roles)
+    //    at `place_a` and `Vault` refuse BEFORE signing (zero new log heads), leave `proj_b`
+    //    writable under `place_a`-scoped Limits, and restore authority cleanly on release.
+    // =========================================================================
+    let limit_kinds: [(&str, LimitKind); 3] = [
+        ("deny", LimitKind::Deny),
+        (
+            "restrict_set",
+            LimitKind::Restrict {
+                removes: [ACT_SET].into(),
+            },
+        ),
+        (
+            "restrict_key",
+            LimitKind::Restrict {
+                removes: [key_power.clone()].into(),
+            },
+        ),
+    ];
+
+    for (reach_label, reach, check_b_open) in [
+        ("project_a", Reach::At(place_a), true),
+        ("vault", Reach::Vault, false),
+    ] {
+        for (kind_label, kind) in &limit_kinds {
+            let lim = issue_limit(&mut env, Holder::person(bob.person), reach, kind.clone());
+            let heads_before = core_vault::log::heads(&env.gate.store.snapshot());
+            let refused = expect_refused(env.call_local(
+                &bob,
+                &format!("normal bob blocked {reach_label} {kind_label}"),
+                VERB_TRAIN_REPLACE,
+                &TrainReplaceArgs {
+                    place: slot_a,
+                    role: "chat".into(),
+                    offers: vec![next_offer("blocked")],
+                    observed_heads: Some(env.gate.folded.setting.heads(&SlotId {
+                        key: KEY_MODEL_ROLES,
+                        place: slot_a,
+                    })),
+                },
+                place_a,
+            ));
+            assert_eq!(
+                refused,
+                core_grant::words::MISSING_POWER,
+                "normal bob {reach_label}/{kind_label} must refuse MISSING_POWER"
+            );
+            assert_eq!(
+                core_vault::log::heads(&env.gate.store.snapshot()),
+                heads_before,
+                "normal bob {reach_label}/{kind_label} must append zero log heads"
+            );
+
+            if check_b_open {
+                let (done_b, _) = expect_done::<SeatSlotDone>(env.call_local(
+                    &bob,
+                    &format!("normal bob unaffected b {kind_label}"),
+                    VERB_TRAIN_REPLACE,
+                    &TrainReplaceArgs {
+                        place: slot_b,
+                        role: "chat".into(),
+                        offers: vec![next_offer("unaffected-b")],
+                        observed_heads: None,
+                    },
+                    place_b,
+                ));
+                assert!(done_b.signed);
+            }
+
+            release_limit(&mut env, lim);
+            let (restored, _) = expect_done::<SeatSlotDone>(env.call_local(
+                &bob,
+                &format!("normal bob restored {reach_label} {kind_label}"),
+                VERB_TRAIN_REPLACE,
+                &TrainReplaceArgs {
+                    place: slot_a,
+                    role: "chat".into(),
+                    offers: vec![next_offer("restored-a")],
+                    observed_heads: None,
+                },
+                place_a,
+            ));
+            assert!(restored.signed);
+        }
+    }
+
+    // Normal `model.roles` direct call by Owner2 under `Restrict { removes: [setting.key.model.roles] }`
+    // reaches `seat::run::verify_folding_authority` and refuses `MISSING_POWER` before signing.
+    let lim_o2_norm = issue_limit(
+        &mut env,
+        Holder::person(owner2.person),
+        Reach::At(place_a),
+        LimitKind::Restrict {
+            removes: [key_power.clone()].into(),
+        },
+    );
+    let heads_before_o2_norm = core_vault::log::heads(&env.gate.store.snapshot());
+    let seen_a = env.gate.folded.setting.heads(&SlotId {
+        key: KEY_MODEL_ROLES,
+        place: slot_a,
+    });
+    assert_eq!(
+        expect_refused(direct_seat_call(
+            &mut env,
+            &owner2,
+            "normal owner2 key-limited a",
+            slot_a,
+            place_a,
+            seen_a,
+            next_offer("o2-norm-blocked"),
+        )),
+        core_grant::words::MISSING_POWER
+    );
+    assert_eq!(
+        core_vault::log::heads(&env.gate.store.snapshot()),
+        heads_before_o2_norm,
+        "suppressed normal owner2 appends zero log heads"
+    );
+    let seen_b = env.gate.folded.setting.heads(&SlotId {
+        key: KEY_MODEL_ROLES,
+        place: slot_b,
+    });
+    expect_direct_landed(
+        &mut env,
+        &owner2,
+        "normal owner2 unaffected b",
+        slot_b,
+        place_b,
+        seen_b,
+        next_offer("o2-norm-b"),
+    );
+    release_limit(&mut env, lim_o2_norm);
+    let seen_a = env.gate.folded.setting.heads(&SlotId {
+        key: KEY_MODEL_ROLES,
+        place: slot_a,
+    });
+    expect_direct_landed(
+        &mut env,
+        &owner2,
+        "normal owner2 restored a",
+        slot_a,
+        place_a,
+        seen_a,
+        next_offer("o2-norm-restored"),
+    );
+
+    // =========================================================================
+    // 2. Risky `model.roles`: move mark to `SetBy::Risky`, then verify Limits
+    //    on both Carol (Risky Owner-Grant holder via nested `train.seat_replace`)
+    //    and Owner2 (direct `setting.seat_slot`) refuse BEFORE signing, preserve
+    //    risky-before-stale ordering, leave `proj_b` writable, and restore on release.
+    // =========================================================================
+    env.owner_apply_or_approve(
+        setting_verbs::MOVE_MARK,
+        &MarkMove {
+            key: KEY_MODEL_ROLES,
+            to: SetBy::Risky,
+        },
+        vault_place(),
+    );
+
+    // Baseline: Carol writes `slot_a` cleanly under her vault Owner-Grant.
+    let (carol_ok, _) = expect_done::<SeatSlotDone>(env.call_local(
+        &carol,
+        "risky carol baseline",
+        VERB_TRAIN_REPLACE,
+        &TrainReplaceArgs {
+            place: slot_a,
+            role: "chat".into(),
+            offers: vec![next_offer("risky-carol-0")],
+            observed_heads: None,
+        },
+        place_a,
+    ));
+    assert!(carol_ok.signed);
+
+    for (reach_label, reach, check_b_open) in [
+        ("project_a", Reach::At(place_a), true),
+        ("vault", Reach::Vault, false),
+    ] {
+        // (a) Per-key Limit `Restrict { removes: [setting.key.model.roles] }` refuses
+        //     `RISKY_NEEDS_OWNER` for both Carol (nested) and Owner2 (direct), even with stale heads.
+        for (who_label, is_carol) in [("carol", true), ("owner2", false)] {
+            let subject = if is_carol {
+                Holder::person(carol.person)
+            } else {
+                Holder::person(owner2.person)
+            };
+            let lim = issue_limit(
+                &mut env,
+                subject,
+                reach,
+                LimitKind::Restrict {
+                    removes: [key_power.clone()].into(),
+                },
+            );
+            let heads_before = core_vault::log::heads(&env.gate.store.snapshot());
+            let fresh_seen = env.gate.folded.setting.heads(&SlotId {
+                key: KEY_MODEL_ROLES,
+                place: slot_a,
+            });
+            for (seen_label, seen) in [("fresh", fresh_seen), ("stale", Vec::new())] {
+                let ans = if is_carol {
+                    env.call_local(
+                        &carol,
+                        &format!("risky carol key-limited {reach_label} {seen_label}"),
+                        VERB_TRAIN_REPLACE,
+                        &TrainReplaceArgs {
+                            place: slot_a,
+                            role: "chat".into(),
+                            offers: vec![next_offer("risky-blocked")],
+                            observed_heads: Some(seen),
+                        },
+                        place_a,
+                    )
+                } else {
+                    direct_seat_call(
+                        &mut env,
+                        &owner2,
+                        &format!("risky owner2 key-limited {reach_label} {seen_label}"),
+                        slot_a,
+                        place_a,
+                        seen,
+                        next_offer("risky-blocked"),
+                    )
+                };
+                assert_eq!(
+                    expect_refused(ans),
+                    core_setting::words::RISKY_NEEDS_OWNER,
+                    "risky {who_label} {reach_label}/{seen_label} must refuse RISKY_NEEDS_OWNER"
+                );
+            }
+            assert_eq!(
+                core_vault::log::heads(&env.gate.store.snapshot()),
+                heads_before,
+                "risky {who_label} {reach_label} key-limit must append zero log heads"
+            );
+
+            if check_b_open {
+                if is_carol {
+                    let (done_b, _) = expect_done::<SeatSlotDone>(env.call_local(
+                        &carol,
+                        "risky carol unaffected b",
+                        VERB_TRAIN_REPLACE,
+                        &TrainReplaceArgs {
+                            place: slot_b,
+                            role: "chat".into(),
+                            offers: vec![next_offer("risky-b")],
+                            observed_heads: None,
+                        },
+                        place_b,
+                    ));
+                    assert!(done_b.signed);
+                } else {
+                    let seen_b = env.gate.folded.setting.heads(&SlotId {
+                        key: KEY_MODEL_ROLES,
+                        place: slot_b,
+                    });
+                    expect_direct_landed(
+                        &mut env,
+                        &owner2,
+                        "risky owner2 unaffected b",
+                        slot_b,
+                        place_b,
+                        seen_b,
+                        next_offer("risky-o2-b"),
+                    );
+                }
+            }
+
+            release_limit(&mut env, lim);
+            if is_carol {
+                let (restored, _) = expect_done::<SeatSlotDone>(env.call_local(
+                    &carol,
+                    &format!("risky carol restored {reach_label}"),
+                    VERB_TRAIN_REPLACE,
+                    &TrainReplaceArgs {
+                        place: slot_a,
+                        role: "chat".into(),
+                        offers: vec![next_offer("risky-carol-restored")],
+                        observed_heads: None,
+                    },
+                    place_a,
+                ));
+                assert!(restored.signed);
+            } else {
+                let seen_a = env.gate.folded.setting.heads(&SlotId {
+                    key: KEY_MODEL_ROLES,
+                    place: slot_a,
+                });
+                expect_direct_landed(
+                    &mut env,
+                    &owner2,
+                    &format!("risky owner2 restored {reach_label}"),
+                    slot_a,
+                    place_a,
+                    seen_a,
+                    next_offer("risky-o2-restored"),
+                );
+            }
+        }
+
+        // (b) `Deny` and `Restrict { removes: [ACT_SET] }` also refuse Carol and Owner2 BEFORE
+        //     signing (zero new log heads), leave `proj_b` writable under `place_a`, and restore.
+        for (kind_label, kind) in [
+            ("deny", LimitKind::Deny),
+            (
+                "restrict_set",
+                LimitKind::Restrict {
+                    removes: [ACT_SET].into(),
+                },
+            ),
+        ] {
+            let lim = issue_limit(&mut env, Holder::person(carol.person), reach, kind.clone());
+            let heads_before = core_vault::log::heads(&env.gate.store.snapshot());
+            let refused = expect_refused(env.call_local(
+                &carol,
+                &format!("risky carol {reach_label} {kind_label}"),
+                VERB_TRAIN_REPLACE,
+                &TrainReplaceArgs {
+                    place: slot_a,
+                    role: "chat".into(),
+                    offers: vec![next_offer("risky-carol-blocked")],
+                    observed_heads: Some(env.gate.folded.setting.heads(&SlotId {
+                        key: KEY_MODEL_ROLES,
+                        place: slot_a,
+                    })),
+                },
+                place_a,
+            ));
+            assert!(
+                refused == core_setting::words::RISKY_NEEDS_OWNER
+                    || refused == core_grant::words::MISSING_POWER,
+                "unexpected refusal word {refused}"
+            );
+            assert_eq!(
+                core_vault::log::heads(&env.gate.store.snapshot()),
+                heads_before,
+                "risky carol {reach_label}/{kind_label} must append zero log heads"
+            );
+            if check_b_open {
+                let (done_b, _) = expect_done::<SeatSlotDone>(env.call_local(
+                    &carol,
+                    &format!("risky carol unaffected b {kind_label}"),
+                    VERB_TRAIN_REPLACE,
+                    &TrainReplaceArgs {
+                        place: slot_b,
+                        role: "chat".into(),
+                        offers: vec![next_offer("risky-carol-b")],
+                        observed_heads: None,
+                    },
+                    place_b,
+                ));
+                assert!(done_b.signed);
+            }
+            release_limit(&mut env, lim);
+            let (restored, _) = expect_done::<SeatSlotDone>(env.call_local(
+                &carol,
+                &format!("risky carol restored {reach_label} {kind_label}"),
+                VERB_TRAIN_REPLACE,
+                &TrainReplaceArgs {
+                    place: slot_a,
+                    role: "chat".into(),
+                    offers: vec![next_offer("risky-carol-restored")],
+                    observed_heads: None,
+                },
+                place_a,
+            ));
+            assert!(restored.signed);
+        }
+    }
+}

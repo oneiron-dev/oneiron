@@ -1193,7 +1193,7 @@ pub(super) fn signer_holds(f: &Folded, act: &SignedAct, power: &Name) -> Power {
 
 /// One act as Grant's judgement meets it in the second pass: its id, its parents, the ancestry, and
 /// every end of a Grant the first pass proved.
-pub(super) fn act_at<'a>(f: &'a Folded, id: ActId, act: &'a SignedAct) -> ActAt<'a> {
+pub(crate) fn act_at<'a>(f: &'a Folded, id: ActId, act: &'a SignedAct) -> ActAt<'a> {
     ActAt {
         act: id,
         parents: &act.body.parents,
@@ -1209,22 +1209,13 @@ pub(super) fn act_at<'a>(f: &'a Folded, id: ActId, act: &'a SignedAct) -> ActAt<
 // TRIAL[join-owner-at]: Grant keeps this question private (`owner_grant_at`); until it gives `is_owner_at(person, part, people, &ActAt)`, the Gate asks `is_owner` and then `stands_for` of the person's Grants of the Owner's role.
 pub(super) fn owner_at(f: &Folded, act: &SignedAct, person: PersonId) -> bool {
     let at = act_at(f, act.id(), act);
-    core_grant::is_owner(person, &f.grant, &f.people)
-        && f.grant
-            .standing_of(&Holder::person(person))
-            .iter()
-            .any(|g| {
-                core_grant::judge::is_owner_grant(g) && core_grant::stands_for(&f.grant, &g.id, &at)
-            })
-        && !core_grant::judge::suppressed_at(
-            &f.grant,
-            Holder::person(person),
-            &act.body.kind,
-            &Reach::Vault,
-            &ParentChain::default(),
-            act.body.at,
-            Some(&at),
-        )
+    crate::setting_authority::holder_is_owner_for_act(
+        f,
+        Holder::person(person),
+        &act.body.kind,
+        act.body.at,
+        Some(&at),
+    )
 }
 
 /// Card T24: the signer acts AS AN OWNER for this act: People's one answer proves the person at
@@ -1943,129 +1934,6 @@ fn fold_grant(
     Ok(())
 }
 
-fn setting_slot_suppression_reach(
-    write: &core_setting::SlotWrite,
-    circle_area: Option<core_rows::scope::Place>,
-) -> Reach {
-    match write.place {
-        core_setting::SettingPlace::Project(project) => Reach::At(core_rows::scope::Place {
-            project: core_rows::scope::Axis::One(project),
-            ..vault_place()
-        }),
-        core_setting::SettingPlace::Circle(_) => circle_area.map_or(Reach::Vault, Reach::At),
-        _ => Reach::Vault,
-    }
-}
-
-fn setting_write_reach(
-    f: &Folded,
-    cx: &FoldContext<'_>,
-    ancestors: &BTreeSet<Id>,
-    write: &core_setting::SlotWrite,
-    circle_area: Option<core_rows::scope::Place>,
-) -> Reach {
-    let mark = f
-        .setting
-        .mark_among(&write.key, ancestors)
-        .or_else(|| cx.tables.keys.get(&write.key).map(|d| d.set_by));
-    if mark == Some(core_decls::setting::SetBy::Risky) {
-        return Reach::Vault;
-    }
-    setting_slot_suppression_reach(write, circle_area)
-}
-
-#[allow(clippy::too_many_arguments)]
-fn setting_write_suppressed(
-    f: &Folded,
-    view: &dyn View,
-    act: &SignedAct,
-    at: &ActAt<'_>,
-    holder: Holder,
-    write: &core_setting::SlotWrite,
-    circle_area: Option<core_rows::scope::Place>,
-) -> bool {
-    let slot_reach = setting_slot_suppression_reach(write, circle_area);
-    let chain = project_chain_at(view, f, Some(slot_reach));
-    let suppressed = |power: &Name| {
-        core_grant::judge::suppressed_at(
-            &f.grant,
-            holder,
-            power,
-            &slot_reach,
-            &chain,
-            act.body.at,
-            Some(at),
-        )
-    };
-    suppressed(&act.body.kind)
-        || suppressed(&core_setting::ACT_SET)
-        || core_grant::judge::setting_key_power(&write.key).is_some_and(|power| suppressed(&power))
-}
-
-#[allow(clippy::too_many_arguments)]
-fn setting_grant_live(
-    f: &Folded,
-    view: &dyn View,
-    cx: &FoldContext<'_>,
-    id: ActId,
-    act: &SignedAct,
-    payload: Option<&core_setting::SettingActPayload>,
-    ancestors: &BTreeSet<Id>,
-    person: PersonId,
-    circle_area: Option<core_rows::scope::Place>,
-) -> bool {
-    let holder = Holder::person(person);
-    let at = act_at(f, id, act);
-    if core_grant::judge::suppressed_at(
-        &f.grant,
-        holder,
-        &act.body.kind,
-        &Reach::Vault,
-        &ParentChain::default(),
-        act.body.at,
-        Some(&at),
-    ) {
-        return false;
-    }
-    let covers = |reach: &Reach| {
-        let chain = project_chain_at(view, f, Some(*reach));
-        let verdict = core_grant::judge_act(
-            &holder,
-            &core_setting::ACT_SET,
-            reach,
-            &f.grant,
-            f.role_table(),
-            &f.people,
-            &chain,
-            act.body.at,
-            &at,
-        );
-        matches!(
-            verdict,
-            core_grant::Verdict::Yes(allowed)
-                if !crate::judge::setting_proposal::grants_cite_proposal(&f.grant, &allowed)
-        )
-    };
-    if act.body.kind == core_setting::ACT_SET
-        && let Some(p) = payload
-        && !p.writes.is_empty()
-    {
-        p.writes.iter().all(|write| {
-            !setting_write_suppressed(f, view, act, &at, holder, write, circle_area)
-                && covers(&setting_write_reach(f, cx, ancestors, write, circle_area))
-        })
-    } else if act.body.kind == core_setting::ACT_BATCH
-        && let Some(p) = payload
-    {
-        !p.writes
-            .iter()
-            .any(|write| setting_write_suppressed(f, view, act, &at, holder, write, circle_area))
-            && covers(&Reach::Vault)
-    } else {
-        covers(&Reach::Vault)
-    }
-}
-
 impl Folded {
     /// Supply exactly the same standing facts to preflight and to the signed fold. A vote
     /// must still have a live signer, including the key which actually signed that vote.
@@ -2194,78 +2062,35 @@ fn fold_setting(
         None
     };
     let at = act_at(f, id, act);
+    let auth = crate::setting_authority::SettingAuthority::for_act(f, view, act, &at);
     if signer_is_owner
         && let (Some(holder), Some(p)) = (holder, &payload)
-        && p.writes
-            .iter()
-            .any(|w| setting_write_suppressed(f, view, act, &at, holder, w, circle_area))
+        && p.writes.iter().any(|w| {
+            auth.slot_write_suppressed(holder, &act.body.kind, &w.key, &w.place, circle_area, false)
+        })
     {
         signer_is_owner = false;
     }
-    // The Grants of an Owner's the signer held at the act's parents that name a key the act writes: Grant's judgement of
-    // the key's name as the power, as the act knew the Grants, and the Grant it stands on is an Owner's give whose own
-    // powers name the key (the same reading as the body's, `core_body/setting.rs`).
-    let mut owner_grants: Vec<OwnerGrant> = Vec::new();
-    if let (Some(holder), false, Some(p)) = (&holder, signer_is_owner, &payload) {
-        let suppressed_keys: BTreeSet<&Name> = p
-            .writes
-            .iter()
-            .filter(|w| setting_write_suppressed(f, view, act, &at, *holder, w, circle_area))
-            .map(|w| &w.key)
-            .collect();
-        let keys: BTreeSet<&Name> = p
-            .writes
-            .iter()
-            .map(|w| &w.key)
-            .filter(|k| !suppressed_keys.contains(*k))
-            .collect();
-        if !keys.is_empty() {
-            // Grant's answer: every Grant an Owner gave the signer that names a key (`setting.key.<key>`), kept when it
-            // stood for this act and names a key the act writes. The time is the act's own moment.
-            for (grant, named) in core_grant::judge::owner_grants_naming_keys(
+    // The Grants of an Owner's the signer held at the act's parents that name a key the act writes,
+    // evaluated through the shared SettingAuthority module (matching live preflight).
+    let owner_grants: Vec<OwnerGrant> =
+        if let (Some(holder), false, Some(p)) = (holder, signer_is_owner, &payload) {
+            auth.owner_grants_for_writes(
                 holder,
+                &act.body.kind,
+                p.writes.iter().map(|w| (&w.key, &w.place)),
+                circle_area,
+                false,
                 &Reach::Vault,
-                &f.grant,
-                &f.people,
-                &ParentChain::default(),
-                act.body.at,
-            ) {
-                let named: Vec<Name> = named.into_iter().filter(|k| keys.contains(k)).collect();
-                if !named.is_empty() && core_grant::stands_for(&f.grant, &grant, &at) {
-                    owner_grants.push(OwnerGrant {
-                        grant: grant.0,
-                        keys: named,
-                    });
-                }
-            }
-            // TRIAL[join-setting-key-power]: the body still gives and reads a Grant whose power is the bare key (`core_body/setting.rs`, `owner_grant_naming`); that reading stays beside Grant's own until the body names `core_grant::setting_key_power`.
-            for key in keys {
-                let verdict = core_grant::judge_act(
-                    holder,
-                    key,
-                    &Reach::Vault,
-                    &f.grant,
-                    f.role_table(),
-                    &f.people,
-                    &ParentChain::default(),
-                    act.body.at,
-                    &at,
-                );
-                let Ok(allowed) = verdict.into_result() else {
-                    continue;
-                };
-                let named = allowed.under.iter().filter_map(|u| u.basis.grant()).filter_map(|g| f.grant.grant(&g)).find(|(g, _)| {
-                    !g.kind.is_proposal() && g.powers.contains(key) && matches!(g.giver, core_grant::Giver::Person(giver) if core_grant::is_owner(giver, &f.grant, &f.people))
-                });
-                if let Some((g, _)) = named {
-                    owner_grants.push(OwnerGrant {
-                        grant: g.id.0,
-                        keys: vec![key.clone()],
-                    });
-                }
-            }
-        }
-    }
+            )
+        } else {
+            Vec::new()
+        };
+    let mark_of = |key: &Name| {
+        f.setting
+            .mark_among(key, &ancestors)
+            .or_else(|| cx.tables.keys.get(key).map(|d| d.set_by))
+    };
     // For a normal key the act counts by these proofs: the power is live for an Owner, for a signer whose non-proposal
     // standing Grant for `setting.set` at the act's parents covers the required reach of every write in the act
     // (a normal key at `SettingPlace::Project(project)` is judged at that project's reach; every other place and every
@@ -2277,13 +2102,17 @@ fn fold_setting(
         && let Some(p) = &payload
         && let [write] = p.writes.as_slice()
         && write.place.row().is_none()
-        && !holder
-            .is_some_and(|h| setting_write_suppressed(f, view, act, &at, h, write, circle_area))
-    {
-        let mark = f
-            .setting
-            .mark_among(&write.key, &ancestors)
-            .or_else(|| cx.tables.keys.get(&write.key).map(|d| d.set_by));
+        && !holder.is_some_and(|h| {
+            auth.slot_write_suppressed(
+                h,
+                &act.body.kind,
+                &write.key,
+                &write.place,
+                circle_area,
+                false,
+            )
+        }) {
+        let mark = mark_of(&write.key);
         if mark != Some(core_decls::setting::SetBy::Risky) {
             let (verb, target_digest) = match &write.value {
                 core_setting::Written::Set(bytes) => (
@@ -2304,7 +2133,8 @@ fn fold_setting(
                     .digest(),
                 ),
             };
-            let target_reach = setting_write_reach(f, cx, &ancestors, write, circle_area);
+            let target_reach =
+                crate::setting_authority::positive_write_reach(mark, &write.place, circle_area);
             once_yes::matching_direct_power_once_yes(
                 &f.once_yes,
                 f,
@@ -2325,16 +2155,16 @@ fn fold_setting(
     let power_live = signer_is_owner
         || setting_once.is_some()
         || signer_person(f, act).is_some_and(|person| {
-            setting_grant_live(
-                f,
-                view,
-                cx,
-                id,
-                act,
-                payload.as_ref(),
-                &ancestors,
-                person,
+            auth.writes_grant_live(
+                Holder::person(person),
+                &act.body.kind,
+                payload
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|p| p.writes.iter().map(|w| (&w.key, &w.place))),
+                mark_of,
                 circle_area,
+                false,
             )
         });
     let proofs = ActProofs {
@@ -3306,7 +3136,7 @@ fn project_rows(view: &dyn View, after: &Folded) -> Batch {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! The fold step on stores in memory, as the Gate's commit would apply its batches. Named
     //! after VA-3, VA-9, VA-10, VA-12, GR-3 and GR-5 where they fit.
 
@@ -3345,7 +3175,7 @@ mod tests {
 
     const P: Purpose = Purpose::new("test.gate_fold");
 
-    fn id(name: &str) -> Id {
+    pub(crate) fn id(name: &str) -> Id {
         Id::of(P, &[name.as_bytes()])
     }
     fn place() -> Place {
@@ -3368,24 +3198,24 @@ mod tests {
             .expect("an empty core declaration"),
         )
     }
-    fn bytes<T: Serialize>(v: &T) -> Vec<u8> {
+    pub(crate) fn bytes<T: Serialize>(v: &T) -> Vec<u8> {
         postcard::to_allocvec(v).expect("a payload encodes")
     }
-    fn first_person() -> PersonId {
+    pub(crate) fn first_person() -> PersonId {
         PersonId::of(&[b"first"])
     }
 
     /// One machine's store, its folded state, and the commits the fold's steps make.
-    struct TestMachine {
+    pub(crate) struct TestMachine {
         store: Store,
         write: WriteHandle,
-        folded: Folded,
+        pub(crate) folded: Folded,
         tables: Arc<Tables>,
     }
 
     impl TestMachine {
         /// The first commit of start C: the first person, and with `grants` the first Owner's Grant.
-        fn new(tables: &Arc<Tables>, grants: bool) -> TestMachine {
+        pub(crate) fn new(tables: &Arc<Tables>, grants: bool) -> TestMachine {
             let (store, mut write) = Store::open_in_memory();
             let first = first_person();
             let rows =
@@ -3436,7 +3266,7 @@ mod tests {
                 },
             }
         }
-        fn view(&self) -> core_store::Snapshot {
+        pub(crate) fn view(&self) -> core_store::Snapshot {
             self.store.snapshot()
         }
         /// The commit door, cut short: the steps' batches in one commit, the markers cleared.
@@ -3455,13 +3285,13 @@ mod tests {
             self.folded = next;
             self.folded.store_seq = done.seq;
         }
-        fn take(&mut self, act: &SignedAct) -> FoldOutcome {
+        pub(crate) fn take(&mut self, act: &SignedAct) -> FoldOutcome {
             let step = fold_one(&self.read(), act).expect("the act folds");
             let outcome = step.outcome;
             self.apply(vec![step], vec![]);
             outcome
         }
-        fn take_all(&mut self, acts: &[SignedAct]) -> Vec<FoldOutcome> {
+        pub(crate) fn take_all(&mut self, acts: &[SignedAct]) -> Vec<FoldOutcome> {
             let steps = fold_run(&self.read(), acts).expect("the acts fold");
             let outcomes = steps.iter().map(|s| s.outcome).collect();
             self.apply(steps, vec![]);
@@ -3478,7 +3308,7 @@ mod tests {
     }
 
     /// The keys of one test and each signer's sequence.
-    struct Signers {
+    pub(crate) struct Signers {
         ks: Keystore,
         seq: BTreeMap<PublicKey, u64>,
     }
@@ -3514,7 +3344,7 @@ mod tests {
             SignedAct::sign(body, &self.ks, key).expect("the keystore signs")
         }
         /// An act after every head of `m`'s log.
-        fn next(
+        pub(crate) fn next(
             &mut self,
             m: &TestMachine,
             key: &KeyHandle,
@@ -3530,21 +3360,21 @@ mod tests {
     /// chain the admission of the first person, the first Grants, the owner key's enrolment, the
     /// recovery root and this machine's profile. The first Grants come before the enrolment so
     /// that People is handed "the first person is an Owner" for it.
-    struct StartA {
-        s: Signers,
-        owner: KeyHandle,
+    pub(crate) struct StartA {
+        pub(crate) s: Signers,
+        pub(crate) owner: KeyHandle,
         owner_pub: PublicKey,
         recovery: KeyHandle,
         /// The kit's second key of the recovery root.
         kit: KeyHandle,
         recovery_pub: PublicKey,
-        vault: VaultId,
-        acts: Vec<SignedAct>,
+        pub(crate) vault: VaultId,
+        pub(crate) acts: Vec<SignedAct>,
         /// The key of the machine that made the vault (the home at first).
         machine: KeyHandle,
     }
 
-    fn start_a(m: &TestMachine) -> StartA {
+    pub(crate) fn start_a(m: &TestMachine) -> StartA {
         let mut s = Signers {
             ks: Keystore::in_memory(),
             seq: BTreeMap::new(),
@@ -3664,7 +3494,7 @@ mod tests {
     /// Owner binds a first key for them (of no owner grade: they were no Owner then) and gives them the Owner's
     /// role, which asks for that key; they set their own recovery root, and their kit enrols the key that is an
     /// Owner's. Gives that key, the give, and the four acts in order.
-    fn made_an_owner_with_an_owner_key(
+    pub(crate) fn made_an_owner_with_an_owner_key(
         a: &mut StartA,
         m: &mut TestMachine,
         person: PersonId,
@@ -4920,7 +4750,7 @@ mod tests {
         );
     }
 
-    fn enrolment(a: &mut StartA, person: PersonId) -> (KeyHandle, PublicKey, Vec<u8>) {
+    pub(crate) fn enrolment(a: &mut StartA, person: PersonId) -> (KeyHandle, PublicKey, Vec<u8>) {
         let (k, k_pub) = a.s.key();
         let possession =
             a.s.ks
@@ -7780,16 +7610,25 @@ mod tests {
             let read = m.read();
             let cx = FoldContext::of(&read);
             let ancestors = ancestors_of_act(&m.folded.values.ancestry, &act);
-            setting_grant_live(
+            let at = act_at(&m.folded, act.id(), &act);
+            crate::setting_authority::SettingAuthority::for_act(
                 &m.folded,
                 &read.snapshot,
-                &cx,
-                act.id(),
                 &act,
-                Some(&payload),
-                &ancestors,
-                who,
+                &at,
+            )
+            .writes_grant_live(
+                Holder::person(who),
+                &act.body.kind,
+                payload.writes.iter().map(|w| (&w.key, &w.place)),
+                |key| {
+                    m.folded
+                        .setting
+                        .mark_among(key, &ancestors)
+                        .or_else(|| cx.tables.keys.get(key).map(|d| d.set_by))
+                },
                 None,
+                false,
             )
         };
 
@@ -8653,16 +8492,25 @@ mod tests {
             let read = m.read();
             let cx = FoldContext::of(&read);
             let ancestors = ancestors_of_act(&m.folded.values.ancestry, &act);
-            let live = setting_grant_live(
+            let at = act_at(&m.folded, act.id(), &act);
+            let live = crate::setting_authority::SettingAuthority::for_act(
                 &m.folded,
                 &read.snapshot,
-                &cx,
-                act.id(),
                 &act,
-                Some(&payload),
-                &ancestors,
-                who,
+                &at,
+            )
+            .writes_grant_live(
+                Holder::person(who),
+                &act.body.kind,
+                payload.writes.iter().map(|w| (&w.key, &w.place)),
+                |key| {
+                    m.folded
+                        .setting
+                        .mark_among(key, &ancestors)
+                        .or_else(|| cx.tables.keys.get(key).map(|d| d.set_by))
+                },
                 None,
+                false,
             );
             assert_eq!(m.take(&act), FoldOutcome::Counted);
             live
@@ -9053,25 +8901,32 @@ mod tests {
             let cx = FoldContext::of(&read);
             let ancestors = ancestors_of_act(&m.folded.values.ancestry, act);
             let at = act_at(&m.folded, act.id(), act);
-            let suppressed = setting_write_suppressed(
+            let auth = crate::setting_authority::SettingAuthority::for_act(
                 &m.folded,
                 &read.snapshot,
                 act,
                 &at,
-                Holder::person(owner2),
-                &payload.writes[0],
-                circle_area,
             );
-            let live = setting_grant_live(
-                &m.folded,
-                &read.snapshot,
-                &cx,
-                act.id(),
-                act,
-                Some(payload),
-                &ancestors,
-                owner2,
+            let suppressed = auth.slot_write_suppressed(
+                Holder::person(owner2),
+                &act.body.kind,
+                &payload.writes[0].key,
+                &payload.writes[0].place,
                 circle_area,
+                false,
+            );
+            let live = auth.writes_grant_live(
+                Holder::person(owner2),
+                &act.body.kind,
+                payload.writes.iter().map(|w| (&w.key, &w.place)),
+                |key| {
+                    m.folded
+                        .setting
+                        .mark_among(key, &ancestors)
+                        .or_else(|| cx.tables.keys.get(key).map(|d| d.set_by))
+                },
+                circle_area,
+                false,
             );
             (suppressed, live)
         };

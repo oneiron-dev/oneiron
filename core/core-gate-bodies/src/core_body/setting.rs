@@ -32,13 +32,12 @@ use core_checkin::classes;
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
-use core_rows::scope::{Axis, Place};
-use core_scope::ParentChain;
 use core_decls::setting::{
     ChangeSigner, KEY_MODEL_ROLES, SetBy, SlotStanding, Sync, VERB_READ_SLOT, VERB_SEAT_SLOT,
     Value,
 };
-use core_grant::{Giver, Reach};
+use core_gate_read::setting_authority::{SetGrantVerdict, SettingAuthority};
+use core_grant::Reach;
 use core_setting::{Actor, Caller, ChangeOf, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotWrite};
 pub use core_setting::MarkMove;
 use core_rows::store::{Batch, Expected, RowKey, View};
@@ -392,114 +391,6 @@ fn list_each(view: &dyn View, facts: &CoreFacts<'_>, read: impl Fn(&Name) -> Res
     Ok(read_answer(&out))
 }
 
-/// True when the proved actor is an unsuppressed Owner of the vault for `act_kind`
-/// (Grant's answer with People's).
-fn actor_is_owner_for_act(cx: &ActContext, facts: &CoreFacts<'_>, act_kind: &Name) -> bool {
-    cx.actor.as_person().is_some_and(|p| {
-        core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people)
-            && !core_grant::judge::suppressed_at(
-                &facts.folded.grant,
-                core_decls::grant::Holder::person(p),
-                act_kind,
-                &Reach::Vault,
-                &ParentChain::default(),
-                facts.times.authority,
-                None,
-            )
-    })
-}
-
-fn slot_suppression_reach(cx: &ActContext, place: &SettingPlace) -> Reach {
-    match place {
-        SettingPlace::Project(project) => Reach::At(Place {
-            project: Axis::One(*project),
-            ..crate::core_body::part_b::vault_place()
-        }),
-        SettingPlace::Circle(_) => Reach::At(cx.place),
-        _ => Reach::Vault,
-    }
-}
-
-fn reach_chain(view: &dyn View, reach: &Reach) -> ParentChain {
-    match reach {
-        Reach::Vault => ParentChain::default(),
-        Reach::At(place) => crate::core_body::chain_at(view, place)
-            .unwrap_or_else(|_| ParentChain::alone(*place)),
-    }
-}
-
-fn suppressed_for_slot(
-    cx: &ActContext,
-    view: &dyn View,
-    facts: &CoreFacts<'_>,
-    holder: core_decls::grant::Holder,
-    key: &Name,
-    place: &SettingPlace,
-) -> bool {
-    let check_at = |reach: &Reach, chain: &ParentChain| {
-        core_grant::judge::suppressed_at(
-            &facts.folded.grant,
-            holder,
-            &core_setting::ACT_SET,
-            reach,
-            chain,
-            facts.times.authority,
-            None,
-        ) || core_grant::judge::setting_key_power(key).is_some_and(|power| {
-            core_grant::judge::suppressed_at(
-                &facts.folded.grant,
-                holder,
-                &power,
-                reach,
-                chain,
-                facts.times.authority,
-                None,
-            )
-        })
-    };
-    let slot_reach = slot_suppression_reach(cx, place);
-    let slot_chain = reach_chain(view, &slot_reach);
-    if check_at(&slot_reach, &slot_chain) {
-        return true;
-    }
-    let cx_reach = Reach::At(cx.place);
-    if cx_reach != slot_reach {
-        let check_cx = match slot_reach {
-            Reach::Vault => true,
-            Reach::At(slot_place) => {
-                cx.place.is_inside(&slot_place)
-                    || matches!(
-                        place,
-                        SettingPlace::Project(project) if cx.place.project == Axis::One(*project)
-                    )
-            }
-        };
-        if check_cx {
-            let cx_chain = reach_chain(view, &cx_reach);
-            if check_at(&cx_reach, &cx_chain) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-fn actor_is_owner_for_slot(
-    cx: &ActContext,
-    view: &dyn View,
-    facts: &CoreFacts<'_>,
-    key: &Name,
-    place: &SettingPlace,
-) -> bool {
-    if !actor_is_owner_for_act(cx, facts, &core_setting::ACT_SET) {
-        return false;
-    }
-    let Some(p) = cx.actor.as_person() else {
-        return false;
-    };
-    !suppressed_for_slot(cx, view, facts, core_decls::grant::Holder::person(p), key, place)
-}
-
 /// The mark in force for a judgement here. In a rooted vault it is the one the Owner's signed moves give (Setting's part
 /// of the fold), so a row of `setting.mark` no move stands behind is nobody's word; with no root the row is the state.
 fn mark_now(view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<SetBy, Refusal> {
@@ -513,39 +404,6 @@ fn mark_now(view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<SetBy,
 fn expect_as_seen(view: &dyn View, key: RowKey, batch: Batch) -> Batch {
     let is = view.get(&key).map_or(Expected::Absent, |row| Expected::Version(row.version()));
     batch.expect(key, is)
-}
-
-/// Every Grant of an Owner's the actor holds here that names a Setting key, each with the keys it names: Grant's own
-/// answer over ALL of the actor's standing Grants an Owner gave (`core_grant::owner_grants_naming_keys`). A Grant names
-/// a key by the power `setting.key.<key>` (`core_grant::setting_key_power`); one that ran out, is narrowed away here or
-/// was taken back names nothing. Setting picks the Grant a change stands on (`core_setting::may_change`).
-// TRIAL[join-setting-key-power]: a Grant whose power is the BARE key is still read beside it, by the first Grant that gives the power (a give of that form is in `core-gate/src/tables/joins_bodies.rs`); this second reading goes, with the second loop of the fold's `fold_setting`, when that give names `setting_key_power(&key)`.
-fn owner_grants_naming(
-    cx: &ActContext,
-    view: &dyn View,
-    facts: &CoreFacts<'_>,
-    key: &Name,
-    place: &SettingPlace,
-) -> Result<Vec<OwnerGrant>, Refusal> {
-    if suppressed_for_slot(cx, view, facts, cx.actor, key, place) {
-        return Ok(Vec::new());
-    }
-    let (grant, people) = (&facts.folded.grant, &facts.folded.people);
-    let (chain, at) = (read_at(view, cx, facts)?.chain, Reach::At(cx.place));
-    let mut named: Vec<OwnerGrant> = core_grant::owner_grants_naming_keys(&cx.actor, &at, grant, people, &chain, facts.times.authority)
-        .into_iter()
-        .map(|(id, keys)| OwnerGrant { grant: id.0, keys })
-        .collect();
-    let bare = core_grant::judge_with(&cx.actor, key, &at, grant, facts.folded.role_table(), people, &chain, facts.times.authority).into_result().ok();
-    named.extend(
-        bare.iter()
-            .flat_map(|allowed| &allowed.under)
-            .filter_map(|u| u.basis.grant())
-            .filter_map(|id| grant.grant(&id))
-            .find(|(g, _)| !g.kind.is_proposal() && g.powers.contains(key) && matches!(g.giver, Giver::Person(p) if core_grant::is_owner(p, grant, people)))
-            .map(|(g, _)| OwnerGrant { grant: g.id.0, keys: vec![key.clone()] }),
-    );
-    Ok(named)
 }
 
 /// Setting's judgement of who may change `key` (`core_setting::may_change`), asked before a set and before a clear. The
@@ -562,13 +420,31 @@ fn may_change(
     cx: &ActContext,
     view: &dyn View,
     facts: &CoreFacts<'_>,
+    act_kind: &Name,
     key: &Name,
     place: &SettingPlace,
+    is_row: bool,
 ) -> Result<(MayChange, Batch), Refusal> {
     let mark = mark_now(view, facts, key)?;
-    let is_owner = actor_is_owner_for_slot(cx, view, facts, key, place);
+    let decl = facts.tables.keys.require(key)?;
+    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let is_owner =
+        auth.holder_is_owner_for_slot(cx.actor, act_kind, key, place, Some(cx.place), true);
+    let grant_reach = if !is_row && facts.folded.rooted && decl.sync == Sync::Vault {
+        Reach::Vault
+    } else {
+        Reach::At(cx.place)
+    };
     let owner_grants: Vec<OwnerGrant> = match mark {
-        SetBy::Risky if !is_owner => owner_grants_naming(cx, view, facts, key, place)?,
+        SetBy::Risky if !is_owner => auth.owner_grants_for_slot(
+            cx.actor,
+            act_kind,
+            key,
+            place,
+            Some(cx.place),
+            true,
+            &grant_reach,
+        ),
         _ => Vec::new(),
     };
     let verdict = core_setting::may_change(key, mark, &Caller { is_owner, owner_grants: &owner_grants })?;
@@ -628,7 +504,15 @@ fn change(
     // A key whose owning notion supplies a check is told who signs: the Owner, or anyone else whose change counts.
     // In a rooted vault the check is asked of Setting's part of the folded state, on the values the fold of this act
     // will hand it: an act the fold would not count is refused here, before it is drafted and signed.
-    let owner = actor_is_owner_for_slot(cx, view, facts, &key, &place);
+    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let owner = auth.holder_is_owner_for_slot(
+        cx.actor,
+        &core_setting::ACT_SET,
+        &key,
+        &place,
+        Some(cx.place),
+        true,
+    );
     let signer = if owner {
         ChangeSigner::Owner
     } else {
@@ -696,7 +580,7 @@ fn change(
                 "this scoped slot needs its signed governance proof",
             ));
         }
-        may_change(cx, view, facts, &key, &place)?
+        may_change(cx, view, facts, &core_setting::ACT_SET, &key, &place, row.is_some())?
     };
     if value.is_some() {
         item_exists(view, &key, &place)?;
@@ -782,57 +666,50 @@ pub(crate) fn install_diff(
     }
     // The install power cannot stand in for the vault-wide power needed by Setting's fold.
     // A proposal is not a standing power to write, even on a normal key.
-    let setting_grant = if actor_is_owner_for_act(cx, facts, &core_setting::ACT_BATCH)
-        && actor_is_owner_for_act(cx, facts, &core_setting::ACT_SET)
-        && decl
-            .overrides()
-            .all(|(k, _)| actor_is_owner_for_slot(cx, view, facts, k, &place))
-    {
+    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let setting_grant = if auth.holder_is_owner_for_act(cx.actor, &core_setting::ACT_BATCH)
+        && auth.holder_is_owner_for_act(cx.actor, &core_setting::ACT_SET)
+        && decl.overrides().all(|(k, _)| {
+            auth.holder_is_owner_for_slot(
+                cx.actor,
+                &core_setting::ACT_BATCH,
+                k,
+                &place,
+                Some(cx.place),
+                true,
+            )
+        }) {
         None
     } else {
-        let grant = &facts.folded.grant;
-        if core_grant::judge::suppressed_at(
-            grant,
-            cx.actor,
-            &core_setting::ACT_BATCH,
-            &Reach::Vault,
-            &ParentChain::default(),
-            facts.times.authority,
-            None,
-        ) || decl
-            .overrides()
-            .any(|(k, _)| suppressed_for_slot(cx, view, facts, cx.actor, k, &place))
+        if auth.act_suppressed(cx.actor, &core_setting::ACT_BATCH)
+            || decl.overrides().any(|(k, _)| {
+                auth.slot_write_suppressed(
+                    cx.actor,
+                    &core_setting::ACT_BATCH,
+                    k,
+                    &place,
+                    Some(cx.place),
+                    true,
+                )
+            })
         {
             return Err(Refusal::new(
                 core_grant::words::MISSING_POWER,
                 "setting batch write is suppressed by an active Limit",
             ));
         }
-        let allowed = core_grant::judge_with(
-            &cx.actor,
-            &SET,
-            &Reach::Vault,
-            grant,
-            facts.folded.role_table(),
-            &facts.folded.people,
-            &read_at(view, cx, facts)?.chain,
-            facts.times.authority,
-        )
-        .into_result()?;
-        if core_gate_read::judge::setting_proposal::grants_cite_proposal(grant, &allowed) {
-            return Err(stale());
+        match auth.set_grant_at(cx.actor, &Reach::Vault) {
+            SetGrantVerdict::Allowed(grant) => grant,
+            SetGrantVerdict::ProposalOnly => return Err(stale()),
+            SetGrantVerdict::Refused(err) => return Err(err),
         }
-        allowed
-            .under
-            .iter()
-            .find_map(|u| u.basis.grant())
-            .map(|id| id.0)
     };
     let keys = &facts.tables.keys;
     decl.overrides()
         .map(|(key, requested)| {
             let target = keys.require(key)?;
-            let under = match may_change(cx, view, facts, key, &place)?.0 {
+            let under =
+                match may_change(cx, view, facts, &core_setting::ACT_BATCH, key, &place, false)?.0 {
                 MayChange::UnderOwnerGrant(id) => Some(id),
                 MayChange::Owner => None,
                 MayChange::Ordinary => setting_grant,
@@ -1022,7 +899,15 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
         let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
         check_seat_place(&a.place)?;
         slot_fits(cx, facts, &a.place, None)?;
-        let _ = may_change(cx, view, facts, &KEY_MODEL_ROLES, &a.place)?;
+        let _ = may_change(
+            cx,
+            view,
+            facts,
+            &core_setting::ACT_SET,
+            &KEY_MODEL_ROLES,
+            &a.place,
+            false,
+        )?;
         let slot = SlotId { key: KEY_MODEL_ROLES, place: a.place };
         let part = live_setting(view, facts);
         let planned = part.plan_seat_slot(
@@ -1342,6 +1227,13 @@ pub struct PreparedSeatSlot {
 }
 
 /// Validates and plans a signed `setting.seat_slot` act against the observed heads of `model.roles`
+/// Decodes the target [`SettingPlace`] of a `setting.seat_slot` call input without running the
+/// full `prepare_seat_slot` stale-heads check.
+pub fn seat_slot_place(cx: &ActContext, input: &[u8]) -> Result<SettingPlace, Refusal> {
+    let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
+    Ok(a.place)
+}
+
 /// at `place`, merging only `role`. Called by `core-gate`'s `call::hands::seat` step.
 pub fn prepare_seat_slot(
     cx: &ActContext,
@@ -1394,7 +1286,15 @@ pub fn prepare_seat_slot(
         a.place,
         next_value.as_ref(),
     )?;
-    let signer = if actor_is_owner_for_slot(cx, view, facts, &key, &a.place) {
+    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let signer = if auth.holder_is_owner_for_slot(
+        cx.actor,
+        &core_setting::ACT_SET,
+        &key,
+        &a.place,
+        Some(cx.place),
+        true,
+    ) {
         ChangeSigner::Owner
     } else {
         ChangeSigner::UnderGrant
@@ -1404,7 +1304,8 @@ pub fn prepare_seat_slot(
         Some(v) => core_setting::set_as(view, keys, &key, a.place, v.clone(), signer, folded)?,
         None => core_setting::clear_as(view, keys, &key, a.place, signer, folded)?,
     };
-    let (verdict, relied_on) = may_change(cx, view, facts, &key, &a.place)?;
+    let (verdict, relied_on) =
+        may_change(cx, view, facts, &core_setting::ACT_SET, &key, &a.place, false)?;
     let relied_on = expect_as_seen(view, core_setting::value_row_key(&key, &a.place), relied_on);
     let under = match verdict {
         MayChange::UnderOwnerGrant(id) => Some(id),
@@ -1470,7 +1371,15 @@ fn seat_slot(
         a.place,
         next_value.as_ref(),
     )?;
-    let signer = if actor_is_owner_for_slot(cx, view, facts, &key, &a.place) {
+    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
+    let signer = if auth.holder_is_owner_for_slot(
+        cx.actor,
+        &core_setting::ACT_SET,
+        &key,
+        &a.place,
+        Some(cx.place),
+        true,
+    ) {
         ChangeSigner::Owner
     } else {
         ChangeSigner::UnderGrant
@@ -1479,7 +1388,8 @@ fn seat_slot(
         Some(v) => core_setting::set_as(view, keys, &key, a.place, v.clone(), signer, None)?,
         None => core_setting::clear_as(view, keys, &key, a.place, signer, None)?,
     };
-    let (verdict, relied_on) = may_change(cx, view, facts, &key, &a.place)?;
+    let (verdict, relied_on) =
+        may_change(cx, view, facts, &core_setting::ACT_SET, &key, &a.place, false)?;
     let under = match verdict {
         MayChange::UnderOwnerGrant(id) => Some(id),
         MayChange::Ordinary | MayChange::Owner => None,
@@ -1502,8 +1412,9 @@ fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
     let a: MarkMove = args(&move_mark_decl(), cx, input)?;
     slot_fits(cx, facts, &SettingPlace::Vault, None)?;
     let keys = &facts.tables.keys;
+    let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
     let caller = Caller {
-        is_owner: actor_is_owner_for_act(cx, facts, &core_setting::ACT_MOVE_MARK),
+        is_owner: auth.holder_is_owner_for_act(cx.actor, &core_setting::ACT_MOVE_MARK),
         owner_grants: &[],
     };
     // Setting's rule refuses here on both paths; with no root its batch (the mark's row and the entry in the list) is the move.
@@ -1529,6 +1440,8 @@ fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 mod tests {
     use super::super::testing::{Bench, KEY_CAP, KEY_LOCAL, id, output, world};
     use super::*;
+    use core_rows::scope::{Axis, Place};
+    use core_scope::ParentChain;
     use core_people::PersonKind;
     use core_rows::store::Want;
     use core_setting::ValueRow;

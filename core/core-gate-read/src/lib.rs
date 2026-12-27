@@ -26,6 +26,7 @@ pub mod model_routes; // scope.model_routes: Gate-proved model route read, targe
 
 pub mod fold; // G4: the fold step
 pub mod folded; // G4: the folded state as one value
+pub mod setting_authority; // shared Setting-authority and Limit-suppression evaluator
 
 #[cfg(test)]
 mod word_tests;

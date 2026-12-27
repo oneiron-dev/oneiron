@@ -12,7 +12,8 @@ use crate::types::{CoreFacts, Origin, ReadState, Times};
 use crate::view::NarrowedView;
 use core_base::register::Refusal;
 use core_decls::grant::{Holder, Reach, powers};
-use core_decls::setting::{KEY_MODEL_ROLES, SeatSlotDone, SetBy};
+use core_decls::setting::{KEY_MODEL_ROLES, SeatSlotDone, SetBy, SettingPlace};
+use core_gate_read::setting_authority::{SetGrantVerdict, SettingAuthority};
 use core_grant::HolderPerson;
 use core_pack_api::ActContext;
 use core_people::{KeyClass, PersonId, ProofKind, Proved};
@@ -70,7 +71,9 @@ pub(super) fn run(
         } => (person, owner_grade),
         SignerMode::Direct(proved) => (proved.person, proved.owner_grade),
     };
-    let (mark, need_owner_grade) = verify_folding_authority(read, person, owner_grade, times)?;
+    let place = setting::seat_slot_place(cx, &f.input)?;
+    let (mark, need_owner_grade) =
+        verify_folding_authority(read, cx, person, owner_grade, place, times)?;
     if let SignerMode::Direct(proved) = mode {
         verify_direct_credential(gate, read, proved, times)?;
     }
@@ -311,8 +314,10 @@ fn verify_direct_credential(
 /// when folding requires an owner-grade key.
 fn verify_folding_authority(
     read: &ReadState,
+    cx: &ActContext,
     person: PersonId,
     owner_grade: bool,
+    place: SettingPlace,
     times: Times,
 ) -> Result<(SetBy, bool), Refusal> {
     if !read.folded.people.is_in(&person) {
@@ -331,49 +336,29 @@ fn verify_folding_authority(
                 .get(&KEY_MODEL_ROLES)
                 .map_or(SetBy::Normal, |d| d.set_by)
         });
-    let is_owner = core_grant::is_owner(person, &read.folded.grant, &read.folded.people);
     let holder = Holder::person(person);
-    let chain = core_scope::ParentChain::default();
+    let auth = SettingAuthority::live(&read.folded, &read.snapshot, times.authority);
+    let is_owner = auth.holder_is_owner_for_slot(
+        holder,
+        &ACT_SET,
+        &KEY_MODEL_ROLES,
+        &place,
+        Some(cx.place),
+        true,
+    );
     if mark == SetBy::Risky {
-        let names_key = core_grant::owner_grants_naming_keys(
-            &holder,
-            &Reach::Vault,
-            &read.folded.grant,
-            &read.folded.people,
-            &chain,
-            times.authority,
-        )
-        .into_iter()
-        .any(|(_, keys)| keys.contains(&KEY_MODEL_ROLES));
-        let bare_key = core_grant::judge_with(
-            &holder,
-            &KEY_MODEL_ROLES,
-            &Reach::Vault,
-            &read.folded.grant,
-            read.folded.role_table(),
-            &read.folded.people,
-            &chain,
-            times.authority,
-        )
-        .into_result()
-        .is_ok_and(|allowed| {
-            allowed
-                .under
-                .iter()
-                .filter_map(|u| u.basis.grant())
-                .filter_map(|g| read.folded.grant.grant(&g))
-                .any(|(g, _)| {
-                    !g.kind.is_proposal()
-                        && g.powers.contains(&KEY_MODEL_ROLES)
-                        && match g.giver {
-                            core_grant::Giver::Person(giver) => {
-                                core_grant::is_owner(giver, &read.folded.grant, &read.folded.people)
-                            }
-                            _ => false,
-                        }
-                })
-        });
-        if names_key || bare_key {
+        if !auth
+            .owner_grants_for_slot(
+                holder,
+                &ACT_SET,
+                &KEY_MODEL_ROLES,
+                &place,
+                Some(cx.place),
+                true,
+                &Reach::Vault,
+            )
+            .is_empty()
+        {
             return Ok((mark, false));
         }
         if is_owner && owner_grade {
@@ -387,35 +372,23 @@ fn verify_folding_authority(
     if is_owner {
         return Ok((mark, false));
     }
-    let verdict = core_grant::judge_with(
-        &holder,
-        &setting::SET,
-        &Reach::Vault,
-        &read.folded.grant,
-        read.folded.role_table(),
-        &read.folded.people,
-        &chain,
-        times.authority,
-    );
-    match verdict {
-        core_grant::Verdict::Yes(allowed)
-            if !allowed.under.is_empty()
-                && allowed.under.iter().all(|u| {
-                    u.basis.grant().is_none_or(|id| {
-                        read.folded
-                            .grant
-                            .grant(&id)
-                            .is_some_and(|(g, _)| !g.kind.is_proposal())
-                    })
-                }) =>
-        {
-            Ok((mark, false))
-        }
-        _ => Err(Refusal::new(
-            core_grant::words::MISSING_POWER,
-            "a signed model.roles change folds under the signer's vault-level setting.set Grant",
-        )),
+    if !auth.slot_write_suppressed(
+        holder,
+        &ACT_SET,
+        &KEY_MODEL_ROLES,
+        &place,
+        Some(cx.place),
+        true,
+    ) && matches!(
+        auth.set_grant_at(holder, &Reach::Vault),
+        SetGrantVerdict::Allowed(_)
+    ) {
+        return Ok((mark, false));
     }
+    Err(Refusal::new(
+        core_grant::words::MISSING_POWER,
+        "a signed model.roles change folds under the signer's vault-level setting.set Grant",
+    ))
 }
 
 /// Finds a live non-recovery signing key kept on this machine that speaks strictly for `person`.
