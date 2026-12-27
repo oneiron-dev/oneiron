@@ -4905,11 +4905,15 @@ mod tests {
         let stopped = ask(&door_for_client, "stop", &json!({})).expect("stop over socket");
         assert!(stopped.get("error").is_none(), "{stopped}");
         let host = server.join().expect("door thread finishes");
+        // Real archival signing can be slow in debug builds. Wall time only guards against stalls.
         assert!(
-            stop_start.elapsed() < Duration::from_secs(2),
-            "orderly close must flush cleanly without stalling"
+            stop_start.elapsed() < Duration::from_secs(30),
+            "orderly close took {:?} (limit: 30s)",
+            stop_start.elapsed()
         );
 
+        // The commit window cannot expire while the clock is still at enqueue time.
+        assert_eq!(host.clock.now(), t1);
         assert_eq!(host.gate.pending_group_writes(), 0, "orderly close flushed queued batch");
         assert_eq!(
             host.gate.pending_archival_batches(),
