@@ -77,6 +77,7 @@ const POLLIN: i16 = 0x1;
 const POLLOUT: i16 = 0x4;
 const POLLERR: i16 = 0x8;
 const POLLHUP: i16 = 0x10;
+const POLLRDHUP: i16 = 0x2000;
 
 const EINTR: i32 = 4;
 const EAGAIN: i32 = 11;
@@ -430,8 +431,8 @@ pub(super) fn child_ended_unreaped(pid: u32) -> bool {
 
 pub(super) fn stream_closed(fd: RawFd) -> bool {
     matches!(
-        poll_once(fd, POLLIN, Duration::ZERO),
-        Ok(revents) if (revents & (POLLHUP | POLLERR)) != 0
+        poll_once(fd, POLLIN | POLLRDHUP, Duration::ZERO),
+        Ok(revents) if (revents & (POLLHUP | POLLERR | POLLRDHUP)) != 0
     )
 }
 

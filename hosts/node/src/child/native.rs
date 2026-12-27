@@ -1890,7 +1890,6 @@ mod tests {
         fn spawn_test_lease() -> (NativeChildLease, UnixStream) {
             let run_dir = platform::create_private_run_dir(Some(&std::env::temp_dir()))
                 .expect("create private run dir");
-            let (near, far) = UnixStream::pair().expect("unix stream pair");
             let child = Command::new("/bin/sleep")
                 .arg("60")
                 .stdin(Stdio::null())
@@ -1899,6 +1898,7 @@ mod tests {
                 .process_group(0)
                 .spawn()
                 .expect("spawn sleep child");
+            let (near, far) = UnixStream::pair().expect("unix stream pair");
             let pid = child.id();
             #[cfg(all(
                 target_os = "linux",
@@ -1976,6 +1976,18 @@ mod tests {
                 "open socket after draining unread bytes must not report closed"
             );
 
+            #[cfg(target_os = "linux")]
+            {
+                far.shutdown(std::net::Shutdown::Write)
+                    .expect("shutdown peer writes");
+                assert!(
+                    platform::stream_closed(near.as_raw_fd()),
+                    "peer write shutdown must be visible before the descriptor closes"
+                );
+            }
+
+            far.shutdown(std::net::Shutdown::Both)
+                .expect("shutdown peer socket");
             drop(far);
             assert!(
                 platform::stream_closed(near.as_raw_fd()),
@@ -1994,6 +2006,9 @@ mod tests {
                 lease.is_alive(),
                 "healthy lease with unread peer bytes must remain alive"
             );
+            // A concurrent fork may still hold a copy of the peer until exec.
+            far.shutdown(std::net::Shutdown::Both)
+                .expect("shutdown peer socket");
             drop(far);
             assert!(
                 !lease.is_alive(),

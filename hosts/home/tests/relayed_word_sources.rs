@@ -3,7 +3,9 @@
 //! it stands in the room and marked relayed. Nothing that only looks like a phone word does.
 
 use core_pack_api::base::hex;
-use pack_talk::forms::{RelayTurnRead, RoomPage, RoomPageWithSources};
+use pack_talk::forms::{
+    RelayTurnRead, RoomPage, RoomPageWithFiles, RoomPageWithSources, WordSource,
+};
 use proofs_host::program::program;
 use serde_json::{Value, json};
 use std::cell::Cell;
@@ -247,10 +249,20 @@ impl Vault {
         let (old, tail) = postcard::take_from_bytes::<RoomPage>(&raw).unwrap();
         let page: RoomPageWithSources = postcard::from_bytes(&raw).expect("a page the form reads");
         assert_eq!(page.page, old);
-        assert_eq!(tail, postcard::to_allocvec(&page.word_sources).unwrap());
-        assert_eq!(json!(page), reply["output"]);
         let text = serde_json::from_value::<RoomPageWithSources>(reply["output"].clone());
         assert_eq!(text.unwrap(), page);
+
+        let full: RoomPageWithFiles =
+            postcard::from_bytes(&raw).expect("a full page the form reads");
+        assert_eq!(full.page, page);
+        let (sources, rest) =
+            postcard::take_from_bytes::<Vec<WordSource>>(tail).expect("word_sources tail");
+        assert_eq!(sources, page.word_sources);
+        if page.exchanges.is_empty() && full.turn_files.is_empty() {
+            assert!(rest.is_empty());
+        }
+        assert_eq!(postcard::to_allocvec(&full).unwrap(), raw);
+        assert_eq!(json!(full), reply["output"]);
         page
     }
 

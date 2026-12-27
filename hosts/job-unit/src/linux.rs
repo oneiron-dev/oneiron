@@ -1325,9 +1325,14 @@ fn run(program: &str, args: &[String]) -> Result<String, Failed> {
         .stderr(Stdio::piped());
     stand_ins(&mut command);
     let line = || told(program, args);
-    let out = command
-        .output()
-        .map_err(|error| Failed::new(&line(), None, &error.to_string()))?;
+    let out = {
+        #[cfg(test)]
+        let _stand_in_exec = tests::STAND_IN_EXEC_LOCK
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        command.output()
+    }
+    .map_err(|error| Failed::new(&line(), None, &error.to_string()))?;
     let stderr = String::from_utf8_lossy(&out.stderr);
     if out.status.success() {
         eprint!("{stderr}");
@@ -1401,6 +1406,29 @@ mod tests {
         pub(super) static STAND_INS: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
     }
 
+    // Even an unrelated fork can inherit a writable script descriptor until exec,
+    // making the script busy (ETXTBSY). Commands may run together, but not during a write.
+    pub(super) static STAND_IN_EXEC_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+    fn write_stand_in(path: &Path, body: &str) {
+        let body = format!("#!/bin/sh\n{LOGGED}\n{body}\n");
+        let _write = STAND_IN_EXEC_LOCK
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        fs::write(path, body).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    fn succeeds(command: &mut Command) -> bool {
+        let _stand_in_exec = STAND_IN_EXEC_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        command.status().unwrap().success()
+    }
+
+    fn command_output(program: &str, args: &[&str]) -> std::process::Output {
+        let _stand_in_exec = STAND_IN_EXEC_LOCK.read().unwrap_or_else(|e| e.into_inner());
+        Command::new(program).args(args).output().unwrap()
+    }
+
     /// What systemd 262 says when it refuses the held service (README.md, "`RestrictAddressFamilies`
     /// on systemd 262").
     const REFUSED: &str =
@@ -1443,7 +1471,7 @@ mod tests {
         missing_monitor
             .env_remove("MONITOR_INVOCATION_ID")
             .env("INVOCATION_ID", own_invocation);
-        assert!(!missing_monitor.status().unwrap().success());
+        assert!(!succeeds(&mut missing_monitor));
         assert_eq!(
             fs::read_dir(dir.path()).unwrap().count(),
             0,
@@ -1458,7 +1486,7 @@ mod tests {
                 .env("MONITOR_SERVICE_RESULT", result)
                 .env("MONITOR_EXIT_CODE", "exited")
                 .env("MONITOR_EXIT_STATUS", "0");
-            assert!(recorder.status().unwrap().success());
+            assert!(succeeds(&mut recorder));
         }
         let text = fs::read_to_string(dir.path().join(format!("{unit}.release"))).unwrap();
         let first = text.lines().next().unwrap();
@@ -1659,9 +1687,7 @@ esac"#;
             ("systemctl", SYSTEMCTL),
         ];
         for (name, script) in programs {
-            let path = folder.path().join(name);
-            fs::write(&path, format!("#!/bin/sh\n{LOGGED}\n{script}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            write_stand_in(&folder.path().join(name), script);
         }
         STAND_INS.set(Some(folder.path().to_path_buf()));
         folder
@@ -2282,10 +2308,7 @@ esac"#;
             .unwrap_or_else(|e| panic!("read {}: {e}", script_path.display()));
 
         // Shell syntax check of the whole card proof script.
-        let bash_check = Command::new("bash")
-            .args(["-n", script_path.to_str().unwrap()])
-            .output()
-            .unwrap();
+        let bash_check = command_output("bash", &["-n", script_path.to_str().unwrap()]);
         assert!(
             bash_check.status.success(),
             "bash -n failed: {}",
@@ -2377,8 +2400,9 @@ assert empty_report["seen"] == [], empty_report
 assert empty_report["reachable"] == [], empty_report
 print("ok")
 "#;
-        let out = Command::new("python3")
-            .args([
+        let out = command_output(
+            "python3",
+            &[
                 "-I",
                 "-B",
                 "-c",
@@ -2386,9 +2410,8 @@ print("ok")
                 prove_file.to_str().unwrap(),
                 talk_file.to_str().unwrap(),
                 tmp.path().to_str().unwrap(),
-            ])
-            .output()
-            .unwrap();
+            ],
+        );
         assert!(
             out.status.success(),
             "python check failed: stdout={} stderr={}",
@@ -2807,18 +2830,7 @@ print("ok")
                 "echo 'nobody:x:65534:65534:nobody:/:/usr/bin/nologin'",
             ),
         ] {
-            let bin = stand_ins.path().join(name);
-            fs::write(
-                &bin,
-                format!(
-                    "#!/bin/sh
-{LOGGED}
-{body}
-"
-                ),
-            )
-            .unwrap();
-            fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).unwrap();
+            write_stand_in(&stand_ins.path().join(name), body);
         }
         STAND_INS.set(Some(stand_ins.path().to_path_buf()));
 
@@ -3398,8 +3410,9 @@ except ValueError:
 print("ok")
 "#;
 
-        let out = Command::new("python3")
-            .args([
+        let out = command_output(
+            "python3",
+            &[
                 "-I",
                 "-B",
                 "-c",
@@ -3408,9 +3421,8 @@ print("ok")
                 talk_file.to_str().unwrap(),
                 tmp.path().to_str().unwrap(),
                 &base_json,
-            ])
-            .output()
-            .unwrap();
+            ],
+        );
         assert!(
             out.status.success(),
             "python view walk check failed: stdout={} stderr={}",
@@ -3512,8 +3524,9 @@ assert not os.path.exists(planted["dir"]), "planted folder must be removed after
 print("ok")
 "#;
 
-        let out = Command::new("python3")
-            .args([
+        let out = command_output(
+            "python3",
+            &[
                 "-I",
                 "-B",
                 "-c",
@@ -3521,9 +3534,8 @@ print("ok")
                 prove_file.to_str().unwrap(),
                 talk_file.to_str().unwrap(),
                 tmp.path().to_str().unwrap(),
-            ])
-            .output()
-            .unwrap();
+            ],
+        );
         assert!(
             out.status.success(),
             "python planted check failed: stdout={} stderr={}",
@@ -3567,9 +3579,7 @@ print("ok")
             ("systemd-run", ""),
             ("systemctl", SYSTEMCTL),
         ] {
-            let path = folder.path().join(name);
-            fs::write(&path, format!("#!/bin/sh\n{LOGGED}\n{script}\n")).unwrap();
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+            write_stand_in(&folder.path().join(name), script);
         }
         STAND_INS.set(Some(folder.path().to_path_buf()));
         folder
@@ -3793,8 +3803,9 @@ assert outside_leak == ["/opt/unnamed-secret"], f"expected unnamed sibling outsi
 print("ok")
 "#;
 
-        let out = Command::new("python3")
-            .args([
+        let out = command_output(
+            "python3",
+            &[
                 "-I",
                 "-B",
                 "-c",
@@ -3803,9 +3814,8 @@ print("ok")
                 talk_file.to_str().unwrap(),
                 walk_tmp.path().to_str().unwrap(),
                 &base_json,
-            ])
-            .output()
-            .unwrap();
+            ],
+        );
         assert!(
             out.status.success(),
             "python owner-readable walk check failed: stdout={} stderr={}",
@@ -4503,17 +4513,17 @@ for label, key_hex, inv in [
 print("ok")
 "#;
 
-        let out = Command::new("python3")
-            .args([
+        let out = command_output(
+            "python3",
+            &[
                 "-I",
                 "-B",
                 "-c",
                 py_check,
                 talk_file.to_str().unwrap(),
                 tmp.path().to_str().unwrap(),
-            ])
-            .output()
-            .unwrap();
+            ],
+        );
         assert!(
             out.status.success(),
             "python host-acts/release proof check failed: stdout={} stderr={}",
