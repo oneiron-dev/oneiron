@@ -125,6 +125,35 @@ pub(super) fn pair_on_disk(dir: &std::path::Path) -> (Owner, Gate, MachineId) {
     (o, a, me(&b))
 }
 
+/// Machine A on disk with a persisted keystore in `keys_dir`, paired with machine B at `reach`.
+pub(super) fn pair_on_disk_with_keys(
+    data_dir: &std::path::Path,
+    keys_dir: &std::path::Path,
+    reach: Reach,
+) -> (Owner, Gate, MachineId) {
+    let ks = core_secret::Keystore::open(keys_dir).expect("keystore opens");
+    let mut a = crate::open::OpenRequest::from(
+        OpenArgs::new(StoreAt::Folder(data_dir.to_path_buf()), ks, t(1))
+            .start(Start::OwnersKey)
+            .first_person("the owner"),
+    )
+    .line_raise_allowed(true)
+    .open()
+        .unwrap_or_else(|r| panic!("machine A opens on disk: {r}"));
+    let first = a
+        .folded
+        .people
+        .first_person()
+        .expect("the first commit wrote the first person");
+    let key = a
+        .signing_key
+        .expect("start A keeps the owner's key on the first machine");
+    let o = Owner { first, key };
+    let mut b = open_joining(false, 10);
+    pair(&mut a, &o, &mut b, reach, 20);
+    (o, a, me(&b))
+}
+
 /// A machine that joins later: `Gate::open` with `Start::Joining`.
 fn open_joining(with_pack: bool, at: u64) -> Gate {
     OpenArgs::new(StoreAt::InMemory, core_secret::Keystore::in_memory(), t(at))

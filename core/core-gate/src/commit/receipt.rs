@@ -2373,8 +2373,9 @@ pub fn sign_archival_slh_dsa_batch(
 
 /// Builds the travelling Store rows for a signed v2 group-commit batch:
 /// - one `gate.receipt_signature` row per leaf at `receipt.place` carrying wire-v2
-///   `StoredReceiptProof::GroupBatchV2` projected ONLY to `receipt.place` (never leaking another
-///   place's opening into `receipt.place`);
+///   `StoredReceiptProof::GroupBatchV2` with ZERO embedded `AuthorizedPlaceOpening` entries
+///   (place openings and their 32-byte salts live exclusively in per-place
+///   `TABLE_RECEIPT_PLACE_OPENING` rows so erasure scrubbing never leaves salts behind);
 /// - one `gate.receipt_place_opening` row per `(place, opening)` at that `place`, keyed by
 ///   `opening_key(&receipt.id, &commitment)` (identical isolation to v1).
 pub(crate) fn batch_signature_rows(
@@ -2388,8 +2389,7 @@ pub(crate) fn batch_signature_rows(
         if receipt.end == ReceiptEnd::Received {
             continue;
         }
-        let Some(record) = bundle.project_proof_record(leaf_index, |place| *place == receipt.place)
-        else {
+        let Some(record) = bundle.project_proof_record(leaf_index, |_| false) else {
             continue;
         };
         let body = encode_stored_receipt_proof(&StoredReceiptProof::GroupBatchV2(record))
@@ -2429,15 +2429,8 @@ pub fn read_stored_receipt_proof_for_places(
     let row = view.get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, id.0))?;
     let mut proof = decode_stored_receipt_proof(&row.body).ok()?;
     if let StoredReceiptProof::GroupBatchV2(ref mut record) = proof {
+        record.proof.authorized_openings.clear();
         let mut by_place: BTreeMap<Place, PlaceOpening> = BTreeMap::new();
-        for entry in record.proof.authorized_openings.drain(..) {
-            if entry.opening.receipt == *id
-                && opening_allowed(&entry.place)
-                && !opening_erased(&entry.place)
-            {
-                by_place.insert(entry.place, entry.opening);
-            }
-        }
         for (_, opening_row) in view.scan(&TABLE_RECEIPT_PLACE_OPENING, &id.0.to_stored()) {
             if let Ok(opening) = opening_row.read_in_form::<PlaceOpening>()
                 && opening.receipt == *id
@@ -2525,8 +2518,10 @@ pub fn verify_view_receipt_proof(
     verify_stored_receipt_proof_bytes(receipt, &bytes, pins, &ctx)
 }
 
-/// Scrubs derived `TABLE_RECEIPT_PLACE_OPENING` rows (and returns the affected `(ReceiptId, Place)`
-/// pairs for in-memory cache scrubbing) whenever rows named by receipt lines are erased.
+/// Scrubs derived `TABLE_RECEIPT_PLACE_OPENING`, `TABLE_RECEIPT_LINE_HERE`, travelling
+/// `TABLE_RECEIPT_LINE`, and any legacy `TABLE_RECEIPT_SIGNATURE` embedded place openings (and
+/// returns the affected `(ReceiptId, Place)` pairs for durable erasure recording) whenever rows
+/// named by receipt lines are erased.
 pub(crate) fn scrub_erased_receipt_openings(
     view: &dyn View,
     erased: &[RowKey],
@@ -2536,22 +2531,50 @@ pub(crate) fn scrub_erased_receipt_openings(
     }
     let erased_set: BTreeSet<&RowKey> = erased.iter().collect();
     let mut affected: BTreeSet<(ReceiptId, Place)> = BTreeSet::new();
-    for table in [&TABLE_RECEIPT_LINE, &TABLE_RECEIPT_LINE_HERE] {
-        for (_, row) in view.scan(table, b"") {
+    let mut batch = core_rows::store::Batch::new();
+    for table in [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE] {
+        for (raw_key, row) in view.scan(&table, b"") {
             if let Some(line) = row.read::<ReceiptLine>()
                 && erased_set.contains(&line.key)
             {
                 affected.insert((line.receipt, row.place));
+                batch = batch.delete(RowKey::new(table.clone(), raw_key));
             }
         }
     }
-    let mut batch = core_rows::store::Batch::new();
+    let mut erased_by_receipt: BTreeMap<ReceiptId, BTreeSet<Place>> = BTreeMap::new();
     for (receipt_id, place) in &affected {
+        erased_by_receipt
+            .entry(*receipt_id)
+            .or_default()
+            .insert(*place);
         for (raw_key, opening_row) in
             view.scan(&TABLE_RECEIPT_PLACE_OPENING, &receipt_id.0.to_stored())
         {
             if opening_row.place == *place {
                 batch = batch.delete(RowKey::new(TABLE_RECEIPT_PLACE_OPENING, raw_key));
+            }
+        }
+    }
+    for (receipt_id, erased_places) in &erased_by_receipt {
+        let sig_key = RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt_id.0);
+        if let Some(sig_row) = view.get(&sig_key)
+            && let Ok(StoredReceiptProof::GroupBatchV2(mut record)) =
+                decode_stored_receipt_proof(&sig_row.body)
+        {
+            let before_len = record.proof.authorized_openings.len();
+            record
+                .proof
+                .authorized_openings
+                .retain(|entry| !erased_places.contains(&entry.place));
+            if record.proof.authorized_openings.len() != before_len
+                && let Ok(reencoded) =
+                    encode_stored_receipt_proof(&StoredReceiptProof::GroupBatchV2(record))
+            {
+                let draft =
+                    core_rows::store::Draft::new(sig_key, sig_row.kind, sig_row.place, reencoded)
+                        .with_readers(sig_row.readers);
+                batch = batch.put(draft);
             }
         }
     }

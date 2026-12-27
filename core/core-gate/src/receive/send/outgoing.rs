@@ -441,10 +441,100 @@ impl Outgoing {
         if !self.admitted || self.abandoned || self.snapshot.fault().is_some() {
             return None;
         }
-        let receipt = crate::commit::read_receipt(&self.snapshot, receipt_id)?;
         let vault = core_vault::log::identity(&self.snapshot)
             .map(|i| i.vault)
             .unwrap_or(core_vault::VaultId(self.source.0));
+        let judge = RowJudge::new(
+            &self.snapshot,
+            &gate.folded.machine,
+            &self.peer,
+            Some(const { &TABLE_CATALOGUE }),
+        );
+        let base_checkpoint = || crate::commit::ReplicaCheckpointDependency {
+            vault,
+            source_machine: self.source,
+            commit_seq: self.snapshot.seq(),
+            term_or_cut: gate.group_commit_term(),
+            batch_seq: None,
+            policy_revision: gate.group_commit_policy_revision(),
+            required_suite: None,
+            archival_sealed: false,
+            archival_batch: None,
+            wants_mark: self.mark,
+        };
+
+        // Enforce peer admission via RowJudge + unit_is_owed on the receipt head row.
+        let receipt_key = crate::commit::receipt_key(receipt_id);
+        let mut receipt: crate::types::Receipt = if let Some(receipt_row) =
+            self.snapshot.get(&receipt_key)
+        {
+            let receipt_unit = judge.unit_for_row(&self.snapshot, &receipt_key, &receipt_row)?;
+            if !unit_is_owed(gate, &self.snapshot, receipt_unit) {
+                return None;
+            }
+            let mut head: crate::types::Receipt = receipt_row.read_in_form().ok()?;
+            head.changed.clear();
+            head
+        } else {
+            let arrival_key = RowKey::by_id(crate::kinds::TABLE_RECEIPT_OF_ARRIVAL, receipt_id.0);
+            let arrival_row = self.snapshot.get(&arrival_key)?;
+            let probe = Row::new(
+                crate::kinds::KIND_RECEIPT,
+                arrival_row.place,
+                arrival_row.stamp,
+                Vec::new(),
+            )
+            .with_readers(arrival_row.readers.clone());
+            let probe_unit = judge.unit_for_row(&self.snapshot, &receipt_key, &probe)?;
+            if !unit_is_owed(gate, &self.snapshot, probe_unit) {
+                return None;
+            }
+            let mut head: crate::types::Receipt = arrival_row.read_in_form().ok()?;
+            head.changed.clear();
+            return Some(crate::commit::ReplicaProofPackage {
+                receipt: head,
+                availability: crate::commit::ReplicaProofAvailability::ArrivalStaysLocal,
+                checkpoint: base_checkpoint(),
+            });
+        };
+
+        if receipt.end == crate::types::ReceiptEnd::Received {
+            return Some(crate::commit::ReplicaProofPackage {
+                receipt,
+                availability: crate::commit::ReplicaProofAvailability::ArrivalStaysLocal,
+                checkpoint: base_checkpoint(),
+            });
+        }
+
+        // Collect strictly peer-authorized, non-erased travelling lines and narrow
+        // `pkg.receipt.changed` from those lines alone (never TABLE_RECEIPT_LINE_HERE,
+        // unauthorized places, or erased rows).
+        let mut travelling_lines: Vec<(core_rows::scope::Place, crate::commit::ReceiptLine)> =
+            Vec::new();
+        for (raw_key, line_row) in self
+            .snapshot
+            .scan(&crate::kinds::TABLE_RECEIPT_LINE, &receipt_id.0.to_stored())
+        {
+            if gate.is_place_erased_for_receipt(receipt_id, &line_row.place) {
+                continue;
+            }
+            let key = RowKey::new(crate::kinds::TABLE_RECEIPT_LINE, raw_key);
+            let Some(unit) = judge.unit_for_row(&self.snapshot, &key, &line_row) else {
+                continue;
+            };
+            if !unit_is_owed(gate, &self.snapshot, unit) {
+                continue;
+            }
+            if let Some(line) = line_row.read::<crate::commit::ReceiptLine>() {
+                travelling_lines.push((line_row.place, line));
+            }
+        }
+        receipt.changed = travelling_lines
+            .iter()
+            .map(|(_, line)| line.key.clone())
+            .collect();
+        receipt.changed.sort();
+        receipt.changed.dedup();
 
         if let Some(compacted_before_seq) = gate.is_proof_explicitly_unavailable(receipt_id) {
             return Some(crate::commit::ReplicaProofPackage {
@@ -455,27 +545,10 @@ impl Outgoing {
                         "proof evidence compacted before seq {compacted_before_seq} under explicit_unavailable retention"
                     ),
                 },
-                checkpoint: crate::commit::ReplicaCheckpointDependency {
-                    vault,
-                    source_machine: self.source,
-                    commit_seq: self.snapshot.seq(),
-                    term_or_cut: gate.group_commit_term(),
-                    batch_seq: None,
-                    policy_revision: gate.group_commit_policy_revision(),
-                    required_suite: None,
-                    archival_sealed: false,
-                    archival_batch: None,
-                    wants_mark: self.mark,
-                },
+                checkpoint: base_checkpoint(),
             });
         }
 
-        let judge = RowJudge::new(
-            &self.snapshot,
-            &gate.folded.machine,
-            &self.peer,
-            Some(const { &TABLE_CATALOGUE }),
-        );
         let mut admitted_openings: std::collections::BTreeMap<
             core_rows::scope::Place,
             crate::commit::PlaceOpening,
@@ -508,48 +581,25 @@ impl Outgoing {
             })
             .collect();
 
-        let mut travelling_lines: Vec<(core_rows::scope::Place, crate::commit::ReceiptLine)> =
-            Vec::new();
-        for (raw_key, line_row) in self
-            .snapshot
-            .scan(&crate::kinds::TABLE_RECEIPT_LINE, &receipt_id.0.to_stored())
-        {
-            if gate.is_place_erased_for_receipt(receipt_id, &line_row.place) {
-                continue;
-            }
-            let key = RowKey::new(crate::kinds::TABLE_RECEIPT_LINE, raw_key);
-            let Some(unit) = judge.unit_for_row(&self.snapshot, &key, &line_row) else {
-                continue;
+        let sig_key = RowKey::by_id(crate::commit::TABLE_RECEIPT_SIGNATURE, receipt_id.0);
+        let Some(sig_row) = self.snapshot.get(&sig_key) else {
+            let availability = if gate.is_receipt_opted_out(receipt_id) {
+                crate::commit::ReplicaProofAvailability::IntentionallyOptedOut
+            } else {
+                crate::commit::ReplicaProofAvailability::PendingAwaitingSeal
             };
-            if !unit_is_owed(gate, &self.snapshot, unit) {
-                continue;
-            }
-            if let Some(line) = line_row.read::<crate::commit::ReceiptLine>() {
-                travelling_lines.push((line_row.place, line));
-            }
-        }
-
-        let Some(sig_row) = self.snapshot.get(&RowKey::by_id(
-            crate::commit::TABLE_RECEIPT_SIGNATURE,
-            receipt_id.0,
-        )) else {
             return Some(crate::commit::ReplicaProofPackage {
                 receipt,
-                availability: crate::commit::ReplicaProofAvailability::IntentionallyOptedOut,
-                checkpoint: crate::commit::ReplicaCheckpointDependency {
-                    vault,
-                    source_machine: self.source,
-                    commit_seq: self.snapshot.seq(),
-                    term_or_cut: gate.group_commit_term(),
-                    batch_seq: None,
-                    policy_revision: gate.group_commit_policy_revision(),
-                    required_suite: None,
-                    archival_sealed: false,
-                    archival_batch: None,
-                    wants_mark: self.mark,
-                },
+                availability,
+                checkpoint: base_checkpoint(),
             });
         };
+
+        // Enforce peer admission on TABLE_RECEIPT_SIGNATURE when present.
+        let sig_unit = judge.unit_for_row(&self.snapshot, &sig_key, &sig_row)?;
+        if !unit_is_owed(gate, &self.snapshot, sig_unit) {
+            return None;
+        }
 
         let mut stored_proof = crate::commit::decode_stored_receipt_proof(&sig_row.body).ok()?;
         let (term_or_cut, batch_seq, policy_revision, required_suite, archival_batch) =
@@ -600,8 +650,9 @@ impl Outgoing {
     }
 
     /// Verifies a received [`crate::commit::ReplicaProofPackage`] against trusted pins, historical
-    /// policy epochs, and the receiving peer's admitted places. Never silently fakes verification on
-    /// opted-out or explicitly compacted-unavailable packages.
+    /// policy epochs, strict checkpoint bindings, off-path `SLH-DSA-SHA2-256s` archival seal, and
+    /// the receiving peer's admitted places. Never silently fakes verification on opted-out,
+    /// arrival-local, pending, or explicitly compacted-unavailable packages.
     pub fn verify_replica_proof_package(
         pkg: &crate::commit::ReplicaProofPackage,
         pins: &crate::commit::TrustedPinDirectory,
@@ -614,6 +665,11 @@ impl Outgoing {
             encode_stored_receipt_proof, verify_batch_inclusion_with_directory,
             verify_stored_receipt_proof_bytes,
         };
+        if pkg.receipt.end == crate::types::ReceiptEnd::Received {
+            return MixedReceiptVerdict::IntentionallyUnreceipted(
+                UnreceiptedReason::ArrivalStaysLocal,
+            );
+        }
         match &pkg.availability {
             ReplicaProofAvailability::ExplicitlyUnavailable { .. } => {
                 MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingBatchHead)
@@ -621,11 +677,40 @@ impl Outgoing {
             ReplicaProofAvailability::IntentionallyOptedOut => {
                 MixedReceiptVerdict::IntentionallyUnreceipted(UnreceiptedReason::ExplicitPolicySkip)
             }
+            ReplicaProofAvailability::ArrivalStaysLocal => {
+                MixedReceiptVerdict::IntentionallyUnreceipted(UnreceiptedReason::ArrivalStaysLocal)
+            }
+            ReplicaProofAvailability::PendingAwaitingSeal => {
+                MixedReceiptVerdict::PendingUnproved(PendingProofReason::AwaitingBatchSeal)
+            }
             ReplicaProofAvailability::Available {
                 stored_proof,
                 authorized_openings,
                 travelling_lines,
             } => {
+                match stored_proof {
+                    StoredReceiptProof::GroupBatchV2(record) => {
+                        let head = &record.batch.head;
+                        if pkg.checkpoint.batch_seq != Some(head.batch_seq)
+                            || pkg.checkpoint.policy_revision != head.policy_revision
+                            || pkg.checkpoint.required_suite != Some(head.suite)
+                            || pkg.checkpoint.term_or_cut != head.term_or_cut
+                        {
+                            return MixedReceiptVerdict::Refused;
+                        }
+                    }
+                    StoredReceiptProof::DirectV1(_) => {
+                        if pkg.checkpoint.archival_sealed
+                            || pkg.checkpoint.archival_batch.is_some()
+                            || pkg
+                                .checkpoint
+                                .required_suite
+                                .is_some_and(|s| s != core_secret::DualSuite::Ed25519MlDsa87)
+                        {
+                            return MixedReceiptVerdict::Refused;
+                        }
+                    }
+                }
                 let ctx = BatchVerifyContext {
                     expected_vault: Some(pkg.checkpoint.vault),
                     expected_payload_commitment: None,
@@ -643,19 +728,38 @@ impl Outgoing {
                 if !primary.is_dual_verified() {
                     return primary;
                 }
-                if let (StoredReceiptProof::GroupBatchV2(record), Some(archival_batch)) =
-                    (stored_proof, &pkg.checkpoint.archival_batch)
-                {
-                    let archival_verdict =
-                        batch_result_to_mixed_verdict(&verify_batch_inclusion_with_directory(
-                            &pkg.receipt,
-                            archival_batch,
-                            &record.proof,
-                            pins,
-                            &ctx,
-                        ));
-                    if !archival_verdict.is_dual_verified() {
-                        return archival_verdict;
+                if let StoredReceiptProof::GroupBatchV2(record) = stored_proof {
+                    let requires_archival_batch = pkg.checkpoint.archival_sealed
+                        && pkg.checkpoint.required_suite
+                            != Some(core_secret::DualSuite::Ed25519SlhDsa);
+                    if requires_archival_batch && pkg.checkpoint.archival_batch.is_none() {
+                        return MixedReceiptVerdict::Refused;
+                    }
+                    if let Some(archival_batch) = &pkg.checkpoint.archival_batch {
+                        let hot_head = &record.batch.head;
+                        let arch_head = &archival_batch.head;
+                        if arch_head.suite != core_secret::DualSuite::Ed25519SlhDsa
+                            || arch_head.batch_seq != hot_head.batch_seq
+                            || arch_head.merkle_root != hot_head.merkle_root
+                            || arch_head.policy_revision != hot_head.policy_revision
+                            || arch_head.count != hot_head.count
+                            || arch_head.vault != hot_head.vault
+                            || arch_head.machine != hot_head.machine
+                            || arch_head.term_or_cut != hot_head.term_or_cut
+                        {
+                            return MixedReceiptVerdict::Refused;
+                        }
+                        let archival_verdict =
+                            batch_result_to_mixed_verdict(&verify_batch_inclusion_with_directory(
+                                &pkg.receipt,
+                                archival_batch,
+                                &record.proof,
+                                pins,
+                                &ctx,
+                            ));
+                        if !archival_verdict.is_dual_verified() {
+                            return archival_verdict;
+                        }
                     }
                 }
                 primary
@@ -668,7 +772,7 @@ impl Outgoing {
 mod tests {
     use crate::Gate;
     use crate::receive::tests::{
-        fixture, id, me, pair_on_disk, put_memo, put_note, t, world, write,
+        fixture, id, me, pair_on_disk, pair_on_disk_with_keys, put_memo, put_note, t, world, write,
     };
     use core_base::register::Name;
     use core_grant::Reach;
@@ -1103,11 +1207,16 @@ mod tests {
 
         let open_disk = |ms: u64| -> Gate {
             let ks = core_secret::Keystore::open(&keys_dir).expect("keystore opens");
-            OpenArgs::new(StoreAt::Folder(data_dir.clone()), ks, at(ms))
-                .start(Start::OwnersKey)
-                .first_person("owner")
-                .open()
-                .expect("disk gate opens")
+            let mut g = crate::open::OpenRequest::from(
+                OpenArgs::new(StoreAt::Folder(data_dir.clone()), ks, at(ms))
+                    .start(Start::OwnersKey)
+                    .first_person("owner"),
+            )
+            .line_raise_allowed(true)
+            .open()
+            .expect("disk gate opens");
+            crate::commit::p19_tests::enroll_machine_pq_pins(&mut g, ms + 1);
+            g
         };
 
         // 1a. Crash BEFORE Store: volatile queued writes are discarded cleanly (ZERO partial roots).
@@ -1227,13 +1336,15 @@ mod tests {
                         "replay after crash-before-ACK must recover committed slot, got {other:?}"
                     ),
                 }
-                assert!(gate.acknowledge_committed_slot(&req.logical_write_id));
             }
             assert_eq!(
                 gate.store.snapshot().seq(),
                 seq_before_replay,
                 "replaying recovered logical IDs must NOT write duplicate commits"
             );
+            for req in [&volatile_req_a, &volatile_req_b] {
+                assert!(gate.acknowledge_committed_slot(&req.logical_write_id));
+            }
             assert!(gate.unacknowledged_committed_slots().is_empty());
             for lid in &committed_after_store_ids {
                 assert!(gate.lookup_recovered_slot(lid).is_some());
@@ -1486,6 +1597,7 @@ mod tests {
         // =====================================================================
         let rep_dir = tempfile::tempdir().unwrap();
         let (_owner, mut rep_gate, peer_id) = pair_on_disk(rep_dir.path());
+        crate::commit::p19_tests::enroll_machine_pq_pins(&mut rep_gate, 100);
         let rep_place = vault_place();
 
         let r1 = make_req(
@@ -1707,6 +1819,7 @@ mod tests {
         .first_person("owner")
         .open()
         .unwrap();
+        crate::commit::p19_tests::enroll_machine_pq_pins(&mut group_gate, 101);
         let mut direct_gate = OpenArgs::new(
             StoreAt::InMemory,
             core_secret::Keystore::in_memory(),
@@ -1716,6 +1829,7 @@ mod tests {
         .first_person("owner")
         .open()
         .unwrap();
+        crate::commit::p19_tests::enroll_machine_pq_pins(&mut direct_gate, 101);
         set_vault_setting(
             &mut direct_gate,
             &keys::DATA_COMMIT_WINDOW_MS,
@@ -1775,5 +1889,851 @@ mod tests {
         assert_eq!(d_sum.p95_queue_delay_ms, 0);
         assert!(g_sum.bytes_per_write > 0.0 && d_sum.bytes_per_write > 0.0);
         let _ = BatchPolicyHistory::default();
+    }
+
+    #[test]
+    fn p19_erasure_scrubs_signature_openings_travelling_lines_and_survives_restart() {
+        use crate::commit::{
+            GroupWriteRequest, MixedReceiptVerdict, PlaceOpening, ReceiptLine,
+            ReplicaProofAvailability, SlotOutcomeStatus, StoredReceiptProof,
+            TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, WriteClass, commit_at,
+            decode_stored_receipt_proof, encode_stored_receipt_proof, read_stored_receipt_proof,
+        };
+        use crate::open::{OpenArgs, StoreAt, vault_place};
+        use crate::types::{ActHeader, CallId, CommitPlan, Origin, ReceiptEnd, Times};
+        use core_base::fingerprint::{Id, Purpose};
+        use core_decls::grant::Holder;
+        use core_rows::scope::Place;
+        use core_rows::store::{Expected, Row, View};
+
+        let p = Purpose::new("test.gate.p19.erasure_scrub");
+        let at = |ms: u64| Times {
+            authority: Moment(ms),
+            recording: Moment(ms),
+        };
+        let disk = tempfile::tempdir().unwrap();
+        let data_dir = disk.path().join("data");
+        let keys_dir = disk.path().join("keys");
+
+        let (_owner, mut gate, peer_id) =
+            pair_on_disk_with_keys(&data_dir, &keys_dir, Reach::Vault);
+        crate::commit::p19_tests::enroll_machine_pq_pins(&mut gate, 100);
+
+        let place_keep = vault_place();
+        let place_erase = Place::whole_world(Id::of(p, &[b"world-erase"]));
+        let key_keep = RowKey::new(core_memory::TABLE_ENTITY, b"erasure-keep-row".to_vec());
+        let key_erase = RowKey::new(core_memory::TABLE_ENTITY, b"erasure-drop-row".to_vec());
+
+        // Write ONE group-commit slot touching BOTH `place_keep` and `place_erase`.
+        let actor = Holder::machine(gate.machine);
+        let multi_batch = Batch::new()
+            .expect(key_keep.clone(), Expected::Absent)
+            .put(Draft::new(
+                key_keep.clone(),
+                core_memory::KIND_CONTACT,
+                place_keep,
+                b"keep-body".to_vec(),
+            ))
+            .expect(key_erase.clone(), Expected::Absent)
+            .put(Draft::new(
+                key_erase.clone(),
+                core_memory::KIND_CONTACT,
+                place_erase,
+                b"erase-body".to_vec(),
+            ));
+        let multi_req = GroupWriteRequest {
+            logical_write_id: Id::of(p, &[b"multi-place-logical"]),
+            request_digest: Id::of(p, &[b"multi-place-req"]),
+            plan: CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[b"p19-erase-multi"]),
+                    verb: Name::new("gate.page_data.put"),
+                    actor,
+                    for_whom: actor,
+                    place: place_keep,
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                batch: multi_batch,
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            write_class: WriteClass::PageData,
+            enqueued_at: at(1000),
+            payload_commitment: None,
+        };
+
+        // Also include a second slot to test legacy embedded-opening scrubbing on TABLE_RECEIPT_SIGNATURE.
+        let key_legacy_erase =
+            RowKey::new(core_memory::TABLE_ENTITY, b"legacy-sig-erase-row".to_vec());
+        let legacy_req = GroupWriteRequest {
+            logical_write_id: Id::of(p, &[b"legacy-logical"]),
+            request_digest: Id::of(p, &[b"legacy-req"]),
+            plan: CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[b"p19-erase-legacy"]),
+                    verb: Name::new("gate.page_data.put"),
+                    actor,
+                    for_whom: actor,
+                    place: place_erase,
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                batch: Batch::new()
+                    .expect(key_legacy_erase.clone(), Expected::Absent)
+                    .put(Draft::new(
+                        key_legacy_erase.clone(),
+                        core_memory::KIND_CONTACT,
+                        place_erase,
+                        b"legacy-erase-body".to_vec(),
+                    )),
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            write_class: WriteClass::PageData,
+            enqueued_at: at(1020),
+            payload_commitment: None,
+        };
+
+        gate.submit_group_write(multi_req).unwrap();
+        gate.submit_group_write(legacy_req).unwrap();
+        let flush = gate
+            .publish_push_release_barrier(at(1250))
+            .expect("multi-place batch flushes with archival seal");
+        let receipt = match &flush.outcomes[0].status {
+            SlotOutcomeStatus::Committed { receipt, .. } => receipt.clone(),
+            other => panic!("expected Committed slot 0, got {other:?}"),
+        };
+        let legacy_receipt = match &flush.outcomes[1].status {
+            SlotOutcomeStatus::Committed { receipt, .. } => receipt.clone(),
+            other => panic!("expected Committed slot 1, got {other:?}"),
+        };
+
+        // 1. TABLE_RECEIPT_SIGNATURE carries ZERO embedded place openings or 32-byte salts.
+        {
+            let view = gate.store.snapshot();
+            let sig_row = view
+                .get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.id.0))
+                .expect("signature row present");
+            let raw_proof = decode_stored_receipt_proof(&sig_row.body).expect("decodes");
+            match raw_proof {
+                StoredReceiptProof::GroupBatchV2(record) => {
+                    assert!(
+                        record.proof.authorized_openings.is_empty(),
+                        "TABLE_RECEIPT_SIGNATURE must carry ZERO embedded authorized_openings"
+                    );
+                }
+                other => panic!("expected GroupBatchV2, got {other:?}"),
+            }
+            let openings: Vec<(Place, PlaceOpening)> = view
+                .scan(&TABLE_RECEIPT_PLACE_OPENING, &receipt.id.0.to_stored())
+                .into_iter()
+                .map(|(_, r)| (r.place, r.read_in_form::<PlaceOpening>().unwrap()))
+                .collect();
+            assert_eq!(openings.len(), 2, "two per-place opening rows exist");
+            for (_, op) in &openings {
+                assert!(
+                    !sig_row.body.windows(32).any(|w| w == op.salt),
+                    "TABLE_RECEIPT_SIGNATURE body must NEVER contain any 32-byte opening salt"
+                );
+            }
+            // Hydrated proof has both openings prior to erasure.
+            let hydrated = read_stored_receipt_proof(&view, &receipt.id).unwrap();
+            if let StoredReceiptProof::GroupBatchV2(rec) = hydrated {
+                assert_eq!(rec.proof.authorized_openings.len(), 2);
+            } else {
+                panic!("expected GroupBatchV2");
+            }
+
+            // Simulate a legacy TABLE_RECEIPT_SIGNATURE row on `legacy_receipt` that still had
+            // an embedded AuthorizedPlaceOpening for `place_erase` inside its body.
+            let legacy_sig_key = RowKey::by_id(TABLE_RECEIPT_SIGNATURE, legacy_receipt.id.0);
+            let legacy_sig_row = view.get(&legacy_sig_key).unwrap();
+            let legacy_hydrated = read_stored_receipt_proof(&view, &legacy_receipt.id).unwrap();
+            let legacy_embedded_bytes = encode_stored_receipt_proof(&legacy_hydrated).unwrap();
+            drop(view);
+            let committed = gate
+                .writer
+                .handle
+                .apply(Change {
+                    expects: Vec::new(),
+                    ops: vec![core_rows::store::Op::Put {
+                        key: legacy_sig_key,
+                        row: Row::new(
+                            legacy_sig_row.kind,
+                            legacy_sig_row.place,
+                            legacy_sig_row.stamp,
+                            legacy_embedded_bytes,
+                        ),
+                    }],
+                })
+                .unwrap();
+            gate.folded.store_seq = committed.seq;
+        }
+
+        // 2. Erase `key_erase` via a real Mark::Erased commit (exercises scrub_erased_receipt_openings)
+        //    and scrub `key_legacy_erase` via `scrub_erased_derivatives`.
+        let erase_mark = core_memory::Mark::Erased {
+            at: Moment(2000),
+            case: key_erase.clone(),
+            stage: core_memory::PresenceState::ErasedCompleteOnMachine,
+            detail: None,
+            kind: Some(core_memory::KIND_CONTACT),
+        };
+        let erase_plan = CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"p19-erase-key-erase"]),
+                verb: Name::new("memory.erase"),
+                actor,
+                for_whom: actor,
+                place: place_erase,
+                origin: Origin::Host,
+                under: Vec::new(),
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            acts: Vec::new(),
+            arrived: Vec::new(),
+            batch: Batch::new()
+                .put(Draft::of(
+                    core_memory::mark_key_of(&key_erase),
+                    core_memory::shapes::KIND_ERASE_MARK,
+                    place_erase,
+                    &erase_mark,
+                ))
+                .delete(key_erase.clone()),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        commit_at(&mut gate, erase_plan, at(2000)).expect("erase commit lands");
+
+        let legacy_scrubbed = gate
+            .scrub_erased_receipt_derivatives(&[key_legacy_erase.clone()], at(2050))
+            .expect("legacy scrub succeeds");
+        assert!(
+            legacy_scrubbed >= 3,
+            "deleted opening, travelling line, and re-encoded legacy sig"
+        );
+
+        // Verify legacy TABLE_RECEIPT_SIGNATURE was scrubbed of its embedded erased opening.
+        {
+            let view = gate.store.snapshot();
+            let lsig = view
+                .get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, legacy_receipt.id.0))
+                .expect("legacy sig row still present");
+            if let StoredReceiptProof::GroupBatchV2(rec) =
+                decode_stored_receipt_proof(&lsig.body).unwrap()
+            {
+                assert!(
+                    rec.proof.authorized_openings.is_empty(),
+                    "legacy embedded erased opening must be scrubbed from TABLE_RECEIPT_SIGNATURE"
+                );
+            } else {
+                panic!("expected GroupBatchV2");
+            }
+            assert!(
+                view.scan(
+                    &crate::kinds::TABLE_RECEIPT_LINE,
+                    &legacy_receipt.id.0.to_stored()
+                )
+                .is_empty(),
+                "travelling TABLE_RECEIPT_LINE for legacy erased row deleted"
+            );
+        }
+
+        // Helper verifying all post-erasure invariants BOTH before and after restart.
+        let verify_erased_state = |g: &Gate, label: &str| {
+            let view = g.store.snapshot();
+            assert!(
+                g.is_place_erased_for_receipt(&receipt.id, &place_erase),
+                "{label}: erased place must be recorded"
+            );
+            assert!(
+                !g.is_place_erased_for_receipt(&receipt.id, &place_keep),
+                "{label}: non-erased place must stay intact"
+            );
+            let opening_places: Vec<Place> = view
+                .scan(&TABLE_RECEIPT_PLACE_OPENING, &receipt.id.0.to_stored())
+                .into_iter()
+                .map(|(_, r)| r.place)
+                .collect();
+            assert_eq!(
+                opening_places,
+                vec![place_keep],
+                "{label}: only non-erased place opening remains"
+            );
+            let travelling_keys: Vec<RowKey> = view
+                .scan(&crate::kinds::TABLE_RECEIPT_LINE, &receipt.id.0.to_stored())
+                .into_iter()
+                .filter_map(|(_, r)| r.read::<ReceiptLine>().map(|l| l.key))
+                .collect();
+            assert_eq!(
+                travelling_keys,
+                vec![key_keep.clone()],
+                "{label}: travelling TABLE_RECEIPT_LINE must delete erased key and retain kept key"
+            );
+            let hydrated =
+                read_stored_receipt_proof(&view, &receipt.id).expect("stored proof still readable");
+            if let StoredReceiptProof::GroupBatchV2(rec) = hydrated {
+                assert_eq!(rec.proof.authorized_openings.len(), 1);
+                assert_eq!(rec.proof.authorized_openings[0].place, place_keep);
+            } else {
+                panic!("{label}: expected GroupBatchV2");
+            }
+            let out = g.outgoing(peer_id, at(2200), None, None).unwrap();
+            let pkg = out
+                .replica_proof_package(g, &receipt.id)
+                .expect("replica proof package projects");
+            assert_eq!(
+                pkg.receipt.changed,
+                vec![key_keep.clone()],
+                "{label}: replica package receipt.changed must omit erased key"
+            );
+            match &pkg.availability {
+                ReplicaProofAvailability::Available {
+                    authorized_openings,
+                    travelling_lines,
+                    ..
+                } => {
+                    assert_eq!(authorized_openings.len(), 1);
+                    assert_eq!(authorized_openings[0].place, place_keep);
+                    assert_eq!(travelling_lines.len(), 1);
+                    assert_eq!(travelling_lines[0].1.key, key_keep);
+                }
+                other => panic!("{label}: expected Available, got {other:?}"),
+            }
+            let pins = g.trusted_pin_directory();
+            let verdict = super::Outgoing::verify_replica_proof_package(
+                &pkg,
+                &pins,
+                g.group_policy_history(),
+                &|_| true,
+            );
+            assert_eq!(
+                verdict,
+                MixedReceiptVerdict::BatchV2Dual {
+                    suite: core_secret::DualSuite::Ed25519MlDsa87,
+                    policy_revision: 1,
+                    all_places_here: false,
+                },
+                "{label}: verify_replica_proof_package must remain valid for remaining non-erased place"
+            );
+        };
+
+        // 3. Verify BEFORE restart.
+        verify_erased_state(&gate, "before-restart");
+        drop(gate);
+
+        // 4. Reopen from disk and verify AFTER restart.
+        let ks_reopened = core_secret::Keystore::open(&keys_dir).expect("reopen keystore");
+        let reopened = crate::open::OpenRequest::from(OpenArgs::new(
+            StoreAt::Folder(data_dir),
+            ks_reopened,
+            at(3000),
+        ))
+        .line_raise_allowed(true)
+        .open()
+        .expect("gate reopens cleanly");
+        verify_erased_state(&reopened, "after-restart");
+    }
+
+    #[test]
+    fn p19_replica_proof_package_enforces_peer_admission_narrows_changed_and_verifies_archival_slh_dsa()
+     {
+        use crate::commit::{
+            FlushReason, GroupWriteRequest, MixedReceiptVerdict, PendingProofReason,
+            ReplicaProofAvailability, SlotOutcomeStatus, StoredReceiptProof,
+            TABLE_RECEIPT_SIGNATURE, UnreceiptedReason, WriteClass, commit_at,
+        };
+        use crate::open::vault_place;
+        use crate::tables::keys;
+        use crate::types::{ActHeader, CallId, CommitPlan, Origin, ReceiptEnd, Times};
+        use core_base::fingerprint::{Id, Purpose};
+        use core_decls::grant::Holder;
+        use core_decls::setting::Value as SettingValue;
+        use core_rows::scope::{Axis, Place};
+        use core_rows::store::{Expected, Op, Row, View};
+        use core_setting::SettingPlace;
+
+        let p = Purpose::new("test.gate.p19.replica_admission_archival");
+        let at = |ms: u64| Times {
+            authority: Moment(ms),
+            recording: Moment(ms),
+        };
+
+        // Peer B is paired ONLY for world("w1"); world("w2") is UNAUTHORIZED for peer B!
+        let mut f = fixture(true, Reach::At(world("w1")));
+        crate::commit::p19_tests::enroll_machine_pq_pins(&mut f.a, 100);
+        let peer_b = me(&f.b);
+        let place_w1 = world("w1");
+        let place_w2 = world("w2");
+        let place_keep = Place {
+            world: place_w1.world,
+            facet: Axis::One(id("facet-keep")),
+            relationship: Axis::Whole,
+            project: Axis::Whole,
+        };
+        let place_erase = Place {
+            world: place_w1.world,
+            facet: Axis::One(id("facet-erase")),
+            relationship: Axis::Whole,
+            project: Axis::Whole,
+        };
+        let actor = Holder::machine(f.a.machine);
+
+        // (a1) Unauthorized receipt.place (`place_w2`): unauthorized peer MUST receive None!
+        let unauth_only_key = RowKey::new(core_memory::TABLE_ENTITY, b"unauth-only-k".to_vec());
+        let unauth_req = GroupWriteRequest {
+            logical_write_id: Id::of(p, &[b"unauth-logical"]),
+            request_digest: Id::of(p, &[b"unauth-req"]),
+            plan: CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[b"p19-unauth-place-call"]),
+                    verb: Name::new("gate.page_data.put"),
+                    actor,
+                    for_whom: actor,
+                    place: place_w2,
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                batch: Batch::new()
+                    .expect(unauth_only_key.clone(), Expected::Absent)
+                    .put(Draft::new(
+                        unauth_only_key,
+                        core_memory::KIND_CONTACT,
+                        place_w2,
+                        b"secret-w2".to_vec(),
+                    )),
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            write_class: WriteClass::PageData,
+            enqueued_at: at(500),
+            payload_commitment: None,
+        };
+        f.a.submit_group_write(unauth_req).unwrap();
+        let unauth_flush = f.a.publish_push_release_barrier(at(600)).unwrap();
+        let unauth_receipt = match &unauth_flush.outcomes[0].status {
+            SlotOutcomeStatus::Committed { receipt, .. } => receipt.clone(),
+            other => panic!("expected Committed, got {other:?}"),
+        };
+        let out_check = f.a.outgoing(peer_b, at(610), None, None).unwrap();
+        assert!(
+            out_check
+                .replica_proof_package(&f.a, &unauth_receipt.id)
+                .is_none(),
+            "unauthorized peer MUST get None for receipt at unauthorized place"
+        );
+
+        // (a2) Admitted receipt.place (`place_w1`) writing across:
+        //      - `key_keep` at `place_keep` (authorized, non-erased)
+        //      - `key_erase` at `place_erase` (authorized, later erased)
+        //      - `key_unauth` at `place_w2` (UNAUTHORIZED for peer B)
+        //      - plus local `TABLE_CALL` row whose line sits in `TABLE_RECEIPT_LINE_HERE`!
+        let key_keep = RowKey::new(core_memory::TABLE_ENTITY, b"mixed-keep-k".to_vec());
+        let key_erase = RowKey::new(core_memory::TABLE_ENTITY, b"mixed-erase-k".to_vec());
+        let key_unauth = RowKey::new(core_memory::TABLE_ENTITY, b"mixed-unauth-k".to_vec());
+        let mixed_req = GroupWriteRequest {
+            logical_write_id: Id::of(p, &[b"mixed-logical"]),
+            request_digest: Id::of(p, &[b"mixed-req"]),
+            plan: CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[b"p19-mixed-narrow-call"]),
+                    verb: Name::new("gate.page_data.put"),
+                    actor,
+                    for_whom: actor,
+                    place: place_w1,
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                batch: Batch::new()
+                    .expect(key_keep.clone(), Expected::Absent)
+                    .put(Draft::new(
+                        key_keep.clone(),
+                        core_memory::KIND_CONTACT,
+                        place_keep,
+                        b"keep".to_vec(),
+                    ))
+                    .expect(key_erase.clone(), Expected::Absent)
+                    .put(Draft::new(
+                        key_erase.clone(),
+                        core_memory::KIND_CONTACT,
+                        place_erase,
+                        b"erase".to_vec(),
+                    ))
+                    .expect(key_unauth.clone(), Expected::Absent)
+                    .put(Draft::new(
+                        key_unauth.clone(),
+                        core_memory::KIND_CONTACT,
+                        place_w2,
+                        b"unauth".to_vec(),
+                    )),
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            write_class: WriteClass::PageData,
+            enqueued_at: at(1000),
+            payload_commitment: None,
+        };
+        f.a.submit_group_write(mixed_req).unwrap();
+        let mixed_flush = f.a.publish_push_release_barrier(at(1100)).unwrap();
+        let mixed_receipt = match &mixed_flush.outcomes[0].status {
+            SlotOutcomeStatus::Committed { receipt, .. } => receipt.clone(),
+            other => panic!("expected Committed, got {other:?}"),
+        };
+        // Confirm TABLE_RECEIPT_LINE_HERE actually holds at least one local line (e.g. gate.call).
+        assert!(
+            !f.a.store
+                .snapshot()
+                .scan(
+                    &crate::kinds::TABLE_RECEIPT_LINE_HERE,
+                    &mixed_receipt.id.0.to_stored()
+                )
+                .is_empty(),
+            "receipt has local TABLE_RECEIPT_LINE_HERE entries that must NEVER leak into pkg.receipt.changed"
+        );
+        // Scrub `key_erase`.
+        f.a.scrub_erased_receipt_derivatives(&[key_erase.clone()], at(1150))
+            .expect("erasure scrub succeeds");
+
+        let out = f.a.outgoing(peer_b, at(1200), None, None).unwrap();
+        let pkg = out
+            .replica_proof_package(&f.a, &mixed_receipt.id)
+            .expect("peer B admitted to place_w1");
+        assert_eq!(
+            pkg.receipt.changed,
+            vec![key_keep.clone()],
+            "pkg.receipt.changed must include ONLY authorized non-erased travelling lines (excluding unauth place, TABLE_RECEIPT_LINE_HERE, and erased rows)"
+        );
+        assert!(!pkg.receipt.changed.contains(&key_unauth));
+        assert!(!pkg.receipt.changed.contains(&key_erase));
+
+        let pins = f.a.trusted_pin_directory();
+        let admit_w1 = |pl: &Place| pl.is_inside(&place_w1);
+        assert_eq!(
+            super::Outgoing::verify_replica_proof_package(
+                &pkg,
+                &pins,
+                f.a.group_policy_history(),
+                &admit_w1,
+            ),
+            MixedReceiptVerdict::BatchV2Dual {
+                suite: core_secret::DualSuite::Ed25519MlDsa87,
+                policy_revision: 1,
+                all_places_here: false,
+            }
+        );
+
+        // (b) Strict archival SLH-DSA & checkpoint verification in verify_replica_proof_package.
+        let hot_batch = match &pkg.availability {
+            ReplicaProofAvailability::Available {
+                stored_proof: StoredReceiptProof::GroupBatchV2(rec),
+                ..
+            } => rec.batch.clone(),
+            other => panic!("expected GroupBatchV2 Available, got {other:?}"),
+        };
+        assert_eq!(hot_batch.head.suite, core_secret::DualSuite::Ed25519MlDsa87);
+
+        // b1. Stuffing a hot Ed25519MlDsa87 batch into checkpoint.archival_batch MUST be Refused!
+        let mut stuffed_hot = pkg.clone();
+        stuffed_hot.checkpoint.archival_sealed = true;
+        stuffed_hot.checkpoint.archival_batch = Some(hot_batch);
+        assert_eq!(
+            super::Outgoing::verify_replica_proof_package(
+                &stuffed_hot,
+                &pins,
+                f.a.group_policy_history(),
+                &admit_w1,
+            ),
+            MixedReceiptVerdict::Refused,
+            "hot Ed25519MlDsa87 batch stuffed into archival_batch MUST be refused"
+        );
+
+        // b2. archival_sealed: true with archival_batch: None MUST be Refused!
+        let mut missing_archival = pkg.clone();
+        missing_archival.checkpoint.archival_sealed = true;
+        missing_archival.checkpoint.archival_batch = None;
+        assert_eq!(
+            super::Outgoing::verify_replica_proof_package(
+                &missing_archival,
+                &pins,
+                f.a.group_policy_history(),
+                &admit_w1,
+            ),
+            MixedReceiptVerdict::Refused,
+            "archival_sealed: true with archival_batch: None MUST be refused"
+        );
+
+        // b3. Mismatched checkpoint.batch_seq MUST be Refused!
+        let mut bad_bseq = pkg.clone();
+        bad_bseq.checkpoint.batch_seq = Some(999);
+        assert_eq!(
+            super::Outgoing::verify_replica_proof_package(
+                &bad_bseq,
+                &pins,
+                f.a.group_policy_history(),
+                &admit_w1,
+            ),
+            MixedReceiptVerdict::Refused
+        );
+
+        // b4. Mismatched checkpoint.policy_revision MUST be Refused!
+        let mut bad_rev = pkg.clone();
+        bad_rev.checkpoint.policy_revision += 1;
+        assert_eq!(
+            super::Outgoing::verify_replica_proof_package(
+                &bad_rev,
+                &pins,
+                f.a.group_policy_history(),
+                &admit_w1,
+            ),
+            MixedReceiptVerdict::Refused
+        );
+
+        // b5. Mismatched checkpoint.required_suite MUST be Refused!
+        let mut bad_suite = pkg.clone();
+        bad_suite.checkpoint.required_suite = Some(core_secret::DualSuite::Ed25519SlhDsa);
+        assert_eq!(
+            super::Outgoing::verify_replica_proof_package(
+                &bad_suite,
+                &pins,
+                f.a.group_policy_history(),
+                &admit_w1,
+            ),
+            MixedReceiptVerdict::Refused
+        );
+
+        // b6. Valid archival SLH-DSA batch from a DIFFERENT batch (batch_seq/merkle_root mismatch) MUST be Refused!
+        let other_archival =
+            f.a.archival_seal_for_batch(1)
+                .cloned()
+                .expect("batch 1 archival seal");
+        assert_ne!(
+            other_archival.head.batch_seq,
+            pkg.checkpoint.batch_seq.unwrap()
+        );
+        let mut wrong_archival = pkg.clone();
+        wrong_archival.checkpoint.archival_batch = Some(other_archival);
+        assert_eq!(
+            super::Outgoing::verify_replica_proof_package(
+                &wrong_archival,
+                &pins,
+                f.a.group_policy_history(),
+                &admit_w1,
+            ),
+            MixedReceiptVerdict::Refused,
+            "archival SLH-DSA batch from a different batch MUST be refused"
+        );
+
+        // (a3) TABLE_RECEIPT_SIGNATURE sitting at an unauthorized place returns None.
+        let sig_key = RowKey::by_id(TABLE_RECEIPT_SIGNATURE, mixed_receipt.id.0);
+        let sig_row = f.a.store.snapshot().get(&sig_key).unwrap();
+        let moved_sig = Row::new(sig_row.kind, place_w2, sig_row.stamp, sig_row.body);
+        let committed =
+            f.a.writer
+                .handle
+                .apply(Change {
+                    expects: Vec::new(),
+                    ops: vec![Op::Put {
+                        key: sig_key.clone(),
+                        row: moved_sig,
+                    }],
+                })
+                .unwrap();
+        f.a.folded.store_seq = committed.seq;
+        let out_moved_sig = f.a.outgoing(peer_b, at(1300), None, None).unwrap();
+        assert!(
+            out_moved_sig
+                .replica_proof_package(&f.a, &mixed_receipt.id)
+                .is_none(),
+            "unauthorized TABLE_RECEIPT_SIGNATURE row MUST return None"
+        );
+
+        // (c1) Missing TABLE_RECEIPT_SIGNATURE while opt_out == false MUST report PendingUnproved(AwaitingBatchSeal),
+        //      NEVER IntentionallyOptedOut / ExplicitPolicySkip!
+        let committed =
+            f.a.writer
+                .handle
+                .apply(Change {
+                    expects: Vec::new(),
+                    ops: vec![Op::Delete { key: sig_key }],
+                })
+                .unwrap();
+        f.a.folded.store_seq = committed.seq;
+        let out_missing_sig = f.a.outgoing(peer_b, at(1400), None, None).unwrap();
+        let pending_pkg = out_missing_sig
+            .replica_proof_package(&f.a, &mixed_receipt.id)
+            .expect("missing non-opt-out signature projects as pending");
+        assert_eq!(
+            pending_pkg.availability,
+            ReplicaProofAvailability::PendingAwaitingSeal,
+            "missing signature while opt_out == false must NOT be misclassified as IntentionallyOptedOut"
+        );
+        assert_eq!(
+            super::Outgoing::verify_replica_proof_package(
+                &pending_pkg,
+                &pins,
+                f.a.group_policy_history(),
+                &admit_w1,
+            ),
+            MixedReceiptVerdict::PendingUnproved(PendingProofReason::AwaitingBatchSeal)
+        );
+
+        // (c2) ReceiptEnd::Received arrival receipt MUST report ArrivalStaysLocal, NEVER ExplicitPolicySkip!
+        let arrival_done = commit_at(
+            &mut f.a,
+            CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[b"p19-arrival-receipt"]),
+                    verb: Name::new("receive.apply"),
+                    actor,
+                    for_whom: actor,
+                    place: place_w1,
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Received,
+                word: None,
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                batch: Batch::new(),
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            at(1500),
+        )
+        .expect("arrival commit lands");
+        let out_arrival = f.a.outgoing(peer_b, at(1510), None, None).unwrap();
+        let arrival_pkg = out_arrival
+            .replica_proof_package(&f.a, &arrival_done.receipt.id)
+            .expect("arrival package projects honestly");
+        assert_eq!(
+            arrival_pkg.availability,
+            ReplicaProofAvailability::ArrivalStaysLocal
+        );
+        assert_eq!(
+            super::Outgoing::verify_replica_proof_package(
+                &arrival_pkg,
+                &pins,
+                f.a.group_policy_history(),
+                &admit_w1,
+            ),
+            MixedReceiptVerdict::IntentionallyUnreceipted(UnreceiptedReason::ArrivalStaysLocal)
+        );
+
+        // (c3) Only a genuinely opted-out receipt (`opt_out == true`) reports IntentionallyOptedOut / ExplicitPolicySkip.
+        let opt_batch = core_setting::set(
+            &f.a.store.snapshot(),
+            &f.a.tables.keys,
+            &keys::RECEIPT_OPT_OUT,
+            SettingPlace::Vault,
+            SettingValue::Bool(true),
+        )
+        .unwrap();
+        commit_at(
+            &mut f.a,
+            CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[b"p19-enable-opt-out"]),
+                    verb: Name::new("setting.set"),
+                    actor,
+                    for_whom: actor,
+                    place: vault_place(),
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                batch: opt_batch,
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            at(1600),
+        )
+        .unwrap();
+        let opt_key = RowKey::new(core_memory::TABLE_ENTITY, b"opted-out-k".to_vec());
+        let opt_req = GroupWriteRequest {
+            logical_write_id: Id::of(p, &[b"opt-out-logical"]),
+            request_digest: Id::of(p, &[b"opt-out-req"]),
+            plan: CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[b"p19-opt-out-call"]),
+                    verb: Name::new("gate.page_data.put"),
+                    actor,
+                    for_whom: actor,
+                    place: place_w1,
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                batch: Batch::new()
+                    .expect(opt_key.clone(), Expected::Absent)
+                    .put(Draft::new(
+                        opt_key,
+                        core_memory::KIND_CONTACT,
+                        place_w1,
+                        b"opt-body".to_vec(),
+                    )),
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            write_class: WriteClass::PageData,
+            enqueued_at: at(1700),
+            payload_commitment: None,
+        };
+        f.a.submit_group_write(opt_req).unwrap();
+        let opt_flush =
+            f.a.flush_group_commit(FlushReason::WindowElapsed, at(1950))
+                .unwrap();
+        let opt_receipt = match &opt_flush.outcomes[0].status {
+            SlotOutcomeStatus::Committed { receipt, .. } => receipt.clone(),
+            other => panic!("expected Committed, got {other:?}"),
+        };
+        let out_opt = f.a.outgoing(peer_b, at(1960), None, None).unwrap();
+        let opt_pkg = out_opt
+            .replica_proof_package(&f.a, &opt_receipt.id)
+            .expect("opted-out package projects");
+        assert_eq!(
+            opt_pkg.availability,
+            ReplicaProofAvailability::IntentionallyOptedOut
+        );
+        assert_eq!(
+            super::Outgoing::verify_replica_proof_package(
+                &opt_pkg,
+                &pins,
+                f.a.group_policy_history(),
+                &admit_w1,
+            ),
+            MixedReceiptVerdict::IntentionallyUnreceipted(UnreceiptedReason::ExplicitPolicySkip)
+        );
     }
 }

@@ -4724,9 +4724,144 @@ mod tests {
         let mut host = Host::open(Opening {
             first_person: "Ann".into(),
             clock: Arc::new(FakeClock(Arc::clone(&clock_ms))),
+            line_raise_allowed: true,
             ..opening
         })
         .unwrap();
+
+        // Enroll this machine's post-quantum pins (ML-DSA-87 + SLH-DSA-SHA2-256s) in the vault's
+        // folded state via the canonical `people.enrol_key` verb so strict folded-pin verification
+        // succeeds for both hot ML-DSA-87 and archival SLH-DSA-SHA2-256s signatures.
+        {
+            let machine = core_machine::MachineId(host.gate.machine());
+            let machine_pub = host
+                .gate
+                .folded
+                .machine
+                .record(&machine)
+                .expect("machine record")
+                .key;
+            let machine_handle = core_secret::KeyHandle(machine_pub.id());
+            let vault = host.gate.folded.vault.vault().expect("rooted vault");
+            let first = host
+                .gate
+                .folded
+                .people
+                .first_person()
+                .expect("first person");
+            let owner_key = host.gate.signing_key.expect("owner key");
+            let owner_pub = host.gate.keystore.public(&owner_key).expect("owner pub");
+            let pinned = core_vault::signer_pinned(&host.gate.keystore, &machine_handle, vault)
+                .expect("machine PQ pins");
+            let pos_msg = core_people::acts::possession_message(
+                Some(vault),
+                first,
+                machine_pub,
+                core_people::acts::KeyClass::Device,
+            );
+            let possession = host
+                .gate
+                .keystore
+                .sign(
+                    &machine_handle,
+                    core_people::acts::PURPOSE_KEY_POSSESSION,
+                    &pos_msg,
+                )
+                .expect("possession sig");
+            let args = core_gate::core_body::part_b::people::EnrolPinnedKeyArgs {
+                person: first,
+                key: machine_pub,
+                class: core_people::acts::KeyClass::Device,
+                possession: Some(possession),
+                pinned,
+            };
+            let enrol_call = CallId::of(&[b"p19-door-enroll-machine-pq-pins"]);
+            let now = host.clock.now();
+            let input = core_pack_api::ActInput {
+                args: postcard::to_allocvec(&args).expect("args encode"),
+                ..Default::default()
+            }
+            .encode();
+            let call_as_owner = |gate: &mut core_gate::Gate,
+                                 call: CallId,
+                                 verb: core_base::register::Name,
+                                 input: Vec<u8>| {
+                let msg = gate.challenge_for(call, now).message();
+                let sig = gate
+                    .keystore
+                    .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                    .expect("caller proof");
+                gate.call(
+                    core_gate::types::CallReq {
+                        call,
+                        verb,
+                        input,
+                        presented: core_people::Presented::Key {
+                            key: owner_pub,
+                            signature: sig,
+                        },
+                        for_whom: None,
+                        place: core_vault::log::log_place(),
+                    },
+                    now,
+                )
+            };
+            let first_ans = call_as_owner(
+                &mut host.gate,
+                enrol_call,
+                core_gate::core_body::part_b::people::ENROL_KEY,
+                input.clone(),
+            );
+            let final_ans = match first_ans {
+                core_gate::types::CallAnswer::Done { .. } => first_ans,
+                core_gate::types::CallAnswer::Held { .. } => {
+                    let asks = core_checkin::open_asks(&host.gate.store.snapshot(), first);
+                    for (idx, ask) in asks.into_iter().enumerate() {
+                        let ans_args = core_gate::core_body::part_b::checkin::AnswerArgs {
+                            ask: ask.id,
+                            reply: core_checkin::Reply::ApproveOnce,
+                            proof: core_checkin::ProofKind::ConfirmByHand,
+                            effect: ask.effect,
+                        };
+                        let ans_input = core_pack_api::ActInput {
+                            args: postcard::to_allocvec(&ans_args).expect("answer args encode"),
+                            ..Default::default()
+                        }
+                        .encode();
+                        let ans_call = CallId::of(&[
+                            b"p19-door-approve-enrol",
+                            &(idx as u64).to_le_bytes(),
+                        ]);
+                        let approved = call_as_owner(
+                            &mut host.gate,
+                            ans_call,
+                            core_gate::core_body::part_b::checkin::ANSWER,
+                            ans_input,
+                        );
+                        assert!(
+                            matches!(approved, core_gate::types::CallAnswer::Done { .. }),
+                            "approving enrol ask must succeed: {approved:?}"
+                        );
+                    }
+                    call_as_owner(
+                        &mut host.gate,
+                        enrol_call,
+                        core_gate::core_body::part_b::people::ENROL_KEY,
+                        input,
+                    )
+                }
+                other => other,
+            };
+            assert!(
+                matches!(final_ans, core_gate::types::CallAnswer::Done { .. }),
+                "machine PQ pin enrolment must succeed: {final_ans:?}"
+            );
+            assert!(
+                host.gate.folded.vault.pins_of(&machine_pub).is_some(),
+                "folded vault must hold enrolled machine PQ pins"
+            );
+        }
+        host.state_keys_once();
 
         let rpc = |host: &mut Host, side: Side, method: &str, params: Value| -> Value {
             let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
@@ -4868,6 +5003,15 @@ mod tests {
         assert_eq!(st["group_signatures"], 1, "{st}");
         assert_eq!(st["archival_signatures"], 1, "{st}");
         assert_eq!(st["last_proof_status"], "group_v2_archival_sealed", "{st}");
+
+        // Drain any background startup/feed-cursor upkeep before queuing step 3's writes so
+        // WriterFence does not flush them during startup tick upkeep before orderly stop arrives.
+        for _ in 0..8 {
+            let turn = host.turn(core_gate::tick::TickBudget::default());
+            if !turn.tick.more && !host.gate.owes_work() && turn.tick.receipts.is_empty() {
+                break;
+            }
+        }
 
         // 3. Orderly close on live `serve_on` door loop flushes queued writes immediately without blocking on timer.
         let t1 = host.clock.now();

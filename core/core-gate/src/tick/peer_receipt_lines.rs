@@ -230,8 +230,9 @@ pub(super) fn compact_behind_the_last(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
-/// Scrubs local receipt-line and place-opening derivatives bound to `erased` rows, keeping
-/// non-erased v2 receipt proofs intact while ensuring erased derivatives never linger locally.
+/// Scrubs receipt-line (`TABLE_RECEIPT_LINE_HERE` and travelling `TABLE_RECEIPT_LINE`),
+/// `TABLE_RECEIPT_PLACE_OPENING`, and legacy embedded `TABLE_RECEIPT_SIGNATURE` derivatives bound
+/// to `erased` rows, keeping non-erased v2 receipt proofs intact while persisting erased places.
 pub(crate) fn scrub_erased_derivatives(
     gate: &mut Gate,
     erased: &[RowKey],
@@ -241,41 +242,7 @@ pub(crate) fn scrub_erased_derivatives(
         return Ok(0);
     }
     let view = gate.store.snapshot();
-    let erased_set: std::collections::BTreeSet<&RowKey> = erased.iter().collect();
-    let mut batch = Batch::new();
-    let mut affected_places: std::collections::BTreeSet<(
-        crate::types::ReceiptId,
-        core_rows::scope::Place,
-    )> = std::collections::BTreeSet::new();
-
-    for (raw_key, row) in view.scan(&TABLE_RECEIPT_LINE_HERE, b"") {
-        if let Some(line) = row.read::<ReceiptLine>()
-            && erased_set.contains(&line.key)
-        {
-            affected_places.insert((line.receipt, row.place));
-            batch = batch.delete(RowKey::new(TABLE_RECEIPT_LINE_HERE, raw_key));
-        }
-    }
-    for (_, row) in view.scan(&crate::kinds::TABLE_RECEIPT_LINE, b"") {
-        if let Some(line) = row.read::<ReceiptLine>()
-            && erased_set.contains(&line.key)
-        {
-            affected_places.insert((line.receipt, row.place));
-        }
-    }
-    for (receipt_id, place) in &affected_places {
-        for (raw_key, opening_row) in view.scan(
-            &crate::commit::TABLE_RECEIPT_PLACE_OPENING,
-            &receipt_id.0.to_stored(),
-        ) {
-            if opening_row.place == *place {
-                batch = batch.delete(RowKey::new(
-                    crate::commit::TABLE_RECEIPT_PLACE_OPENING,
-                    raw_key,
-                ));
-            }
-        }
-    }
+    let (batch, affected_places) = crate::commit::scrub_erased_receipt_openings(&view, erased);
     drop(view);
 
     let scrubbed = batch.wants.len();
@@ -284,8 +251,7 @@ pub(crate) fn scrub_erased_derivatives(
         land(gate, commit, times)?;
     }
     if !affected_places.is_empty() {
-        let pairs: Vec<_> = affected_places.into_iter().collect();
-        gate.record_erased_receipt_places(&pairs);
+        gate.record_erased_receipt_places(&affected_places);
     }
     Ok(scrubbed)
 }
