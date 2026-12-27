@@ -34,10 +34,10 @@ pub(super) fn for_author(act: &Act, note: &Note) -> Option<CarryFields> {
 /// an archived row: there every source is counted, so that a note with sources never reads as a note with none.
 fn sources(act: &Act, note: &Note) -> (Vec<RowKey>, usize) {
     let key = note_key(note.id);
-    if let Some(sources) = act.memory().sources_of(act.view, &key) {
+    if let Some(sources) = act.core.memory().sources_of(act.view, &key) {
         return (sources.shown, sources.not_shown);
     }
-    let counted = act.memory().sources_seen(act.view, &key);
+    let counted = act.core.memory().sources_seen(act.view, &key);
     let all = counted.map_or(0, |seen| seen.shown + seen.withheld + seen.gone);
     (Vec::new(), all)
 }

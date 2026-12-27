@@ -18,7 +18,7 @@ mod writes;
 use crate::declaration::declaration;
 use crate::{jobs as job, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{MemoryCalls, WriteContext, Writer, WriterClass};
+use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{Batch, KindDecl, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, MadeOn, Pin,
@@ -44,13 +44,12 @@ pub(crate) struct Act<'a> {
 }
 
 impl Act<'_> {
-    pub fn memory(&self) -> &dyn MemoryCalls {
-        self.core.memory()
-    }
-
     /// The proved writer of this act, as Memory's content trust reads it; a Memory made for no act: the actor, as outside.
     pub fn writer(&self) -> Writer {
-        self.memory().writer().unwrap_or(Writer { id: self.cx.actor.id, class: WriterClass::Outside })
+        self.core.memory().writer().unwrap_or(Writer {
+            id: self.cx.actor.id,
+            class: WriterClass::Outside,
+        })
     }
 
     pub fn write_context(&self) -> WriteContext {

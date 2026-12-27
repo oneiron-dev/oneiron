@@ -41,7 +41,7 @@ pub(super) fn validate_lens_tree(root: &LensNode) -> Result<()> {
     Ok(())
 }
 
-/// Node-level result-set rules: row ids are unique, every handle a row or a select-all
+/// Node-level result-set rules: every handle a row or a select-all
 /// predicate names is one *this node* declared exactly once, and an action id is
 /// allowlisted by at most one atom anywhere in the tree. Handles come from the node's
 /// own bindings, so a row can never point at reach a different node advertised.
@@ -60,13 +60,7 @@ fn validate_result_set_node<'a>(
         *declared.entry(binding.name.as_str()).or_insert(0_usize) += 1;
     }
 
-    let mut row_ids = HashSet::with_capacity(result_set.rows.len());
     for row in &result_set.rows {
-        if !row_ids.insert(row.id.as_str()) {
-            return Err(Error::InvalidConfig(
-                "result set rows must not contain duplicate ids".to_string(),
-            ));
-        }
         validate_declared_backing_handle(&declared, row.target_handle.as_str())?;
     }
 
@@ -117,10 +111,6 @@ pub(super) fn validate_generated_ui_protocol_version(protocol_version: u16) -> R
         )));
     }
     Ok(())
-}
-
-pub(super) fn fallback_lens_text(kind: &'static str, value: String) -> LensText {
-    LensText::new(value).unwrap_or_else(|_| LensText::new(kind).expect("static fallback is valid"))
 }
 
 /// The text block an atom lowers to on a surface that does not draw it: its

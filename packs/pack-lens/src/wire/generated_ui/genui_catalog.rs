@@ -439,7 +439,6 @@ mod tests {
         assert_eq!(GeneratedUiPrimitive::Media.minimum_catalog_version(), 2);
     }
 
-    /// Reaches `GeneratedUiCatalogVersion::lens_atom_kit` (genui_app_catalog.rs, the other port builder's list).
     #[test]
     fn text_always_renders_and_a_primitive_needs_its_minimum_kit_stamp() {
         let text_only = GeneratedUiSurfaceCapabilities::text_only();

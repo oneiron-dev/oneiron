@@ -162,11 +162,10 @@ fn tokens(pointer: &str) -> Result<Vec<String>> {
     };
     rest.split('/')
         .map(|token| {
-            if token.contains('~')
-                && token
-                    .split('~')
-                    .skip(1)
-                    .any(|after| !after.starts_with('0') && !after.starts_with('1'))
+            if token
+                .split('~')
+                .skip(1)
+                .any(|after| !after.starts_with('0') && !after.starts_with('1'))
             {
                 return Err(invalid(format!("pointer {pointer:?} has a bad '~' escape")));
             }

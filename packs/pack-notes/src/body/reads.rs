@@ -1,12 +1,11 @@
 //! The reads: the view narrows to the reader, so a room's read, an archived read and a source's read are
 //! `notes.list`, `notes.find` and `notes.brief.view` at a place, not doors of their own. A note with no usable
 //! placement matches no selection.
-// PORTED FROM crates/oneiron/src/note/reads.rs, brief_view.rs and memory/diary_read.rs (the cases and the rules).
 
 use super::note::{Note, ROW_KINDS, hangs_on, note_and_part, note_key};
 use super::writes::{CitationRow, ClearedReadsRow, ReviewRow};
 use super::{Act, by_rule, no_such_note, read};
-use crate::brief_citation::{CitedClaimNow, citation_shown, lowest_sureness};
+use crate::brief_citation::{CitedClaimNow, citation_shown};
 use crate::diary_read_reason::diary_read_reason;
 use crate::dreamer_note_text::{DreamerReadMode, dreamer_note_text, note_parts};
 use crate::find_excerpt::{excerpt_among, excerpt_around, excerpt_from_the_start};
@@ -40,7 +39,7 @@ impl Act<'_> {
     /// edit this reader is not shown, has no text to read: the read answers a note that is not there, never an
     /// empty text, and no record is left of it.
     pub(super) fn text_of(&self, note: Id) -> Result<String, Refusal> {
-        self.memory().read_document(self.view, EntityId(note)).ok_or_else(no_such_note)
+        self.core.memory().read_document(self.view, EntityId(note)).ok_or_else(no_such_note)
     }
 
     /// An ARCHIVED note by its id, where this reader is given it: Memory's archived row inside the call's place,
@@ -53,16 +52,23 @@ impl Act<'_> {
     /// read only when asked for by name (`explicit_only`) is nobody's.
     pub(super) fn archived_note_as(&self, id: Id, by_name: bool) -> Option<Note> {
         let key = note_key(id);
-        let row = self.memory().read_archived_row(self.view, &key)?;
+        let row = self.core.memory().read_archived_row(self.view, &key)?;
         self.note_from(&key, row).filter(|note| self.for_this_reader(note, by_name.then(|| note.kind())))
     }
 
     /// A new text must not land under an archived note: a write that would put a note at `id` is refused while
     /// Memory holds an archived row there (the row is not among the rows a plain read gives, so a put would land).
     pub(super) fn not_archived(&self, id: Id) -> Result<(), Refusal> {
-        match self.memory().read_archived_row(self.view, &note_key(id)) {
+        match self.core.memory().read_archived_row(self.view, &note_key(id)) {
             // The refusal names the note: a caller who holds only an origin or a run can take it back.
-            Some(_) => Err(Refusal::new(words::ARCHIVED, format!("the note {} at this origin is archived: take it back with {} before a new text is written under it", super::note::hex_of_id(&id), verbs::RESTORE))),
+            Some(_) => Err(Refusal::new(
+                words::ARCHIVED,
+                format!(
+                    "the note {} at this origin is archived: take it back with {} before a new text is written under it",
+                    id.to_hex(),
+                    verbs::RESTORE
+                ),
+            )),
             None => Ok(()),
         }
     }
@@ -123,12 +129,6 @@ impl RecordedReads {
     }
 }
 
-/// How sure Memory holds one claim, as a body reads it now. Memory's claim row states belief and approval and no
-/// sureness (need NOTE-N10): no value, never a made-up one.
-fn sureness_read_now(_claim: &ClaimBody) -> Option<f32> {
-    None
-}
-
 impl Act<'_> {
     /// The latest recorded read of each note in the rows this act is shown: built with ONE scan of the table.
     pub(super) fn latest_recorded_reads(&self) -> RecordedReads {
@@ -156,7 +156,8 @@ impl Act<'_> {
     /// Row hole-list-by-edit: `seen` with the moment of its newest version (the newest row of its text, never before
     /// its own row's moment) and (row turn-names-plan) who stamped it: one scan of the note's document rows, no fold.
     fn with_edited(&self, mut seen: NoteSeen) -> NoteSeen {
-        if let Some((at, who)) = self.memory().document_edited(self.view, EntityId(seen.note)) {
+        if let Some((at, who)) = self.core.memory().document_edited(self.view, EntityId(seen.note))
+        {
             if at >= seen.edited {
                 (seen.edited, seen.editor) = (at, who);
             }
@@ -167,7 +168,10 @@ impl Act<'_> {
     /// `seen` with the version its text stands at now and that version's one pin: a read of its head, for the
     /// notes an answer gives (after a list's or a search's cut).
     fn with_version(&self, mut seen: NoteSeen) -> NoteSeen {
-        let version = self.memory().read_at(self.view, DocumentId::head(EntityId(seen.note)), None).map(|read| read.version);
+        let version = self.core
+            .memory()
+            .read_at(self.view, DocumentId::head(EntityId(seen.note)), None)
+            .map(|read| read.version);
         seen.pin = version.as_ref().and_then(|version| version.pin());
         seen.version = version;
         seen
@@ -176,7 +180,7 @@ impl Act<'_> {
     /// `seen` as [`Self::with_edited`] and then [`Self::with_version`] give it, by ONE read of its head (q111 of row
     /// m3-notes-reads-flat-in-old-vault: a note a list or a find gives costs one read of its document, not two).
     fn with_edited_and_version(&self, mut seen: NoteSeen) -> NoteSeen {
-        let (version, edited) = self.memory().head_edited(self.view, EntityId(seen.note));
+        let (version, edited) = self.core.memory().head_edited(self.view, EntityId(seen.note));
         if let Some((at, who)) = edited {
             if at >= seen.edited {
                 (seen.edited, seen.editor) = (at, who);
@@ -258,7 +262,7 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
                 inside: Some(Place::whole_world(act.cx.place.world)),
                 written: Window::ALWAYS,
             };
-            let notes = act
+            let notes = act.core
                 .memory()
                 .read_rows(act.view, &TABLE_ENTITY, &filter, 0)
                 .into_iter()
@@ -267,7 +271,11 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
         }
         None => {
             let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
-            let notes = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row));
+            let notes = act.core
+                .memory()
+                .read_rows(act.view, &TABLE_ENTITY, &filter, 0)
+                .into_iter()
+                .filter_map(|seen| act.note_from(&seen.key, seen.row));
             noted(act, &args, notes, order)
         }
     };
@@ -329,7 +337,7 @@ fn listed_by_order(
     let mut seen: Vec<NoteSeen> = Vec::new();
     let mut after: Option<Vec<u8>> = None;
     while count.is_none_or(|limit| seen.len() < limit) {
-        let (rows, next) = act.memory().newest(act.view, &at, after.as_deref(), page)?;
+        let (rows, next) = act.core.memory().newest(act.view, &at, after.as_deref(), page)?;
         let notes = rows.into_iter().filter_map(|row| act.note_from(&row.key, row.row));
         seen.extend(noted(act, args, notes, order));
         match next {
@@ -350,7 +358,7 @@ fn listed_since(act: &Act, args: &ListArgs, since: Moment) -> Option<Vec<NoteSee
         let at = Newest { place: act.cx.place, facet: format!("\u{1}{row_kind}"), edited: true };
         let mut after: Option<Vec<u8>> = None;
         'pages: loop {
-            let (rows, next) = act.memory().newest(act.view, &at, after.as_deref(), 16)?;
+            let (rows, next) = act.core.memory().newest(act.view, &at, after.as_deref(), 16)?;
             for row in rows {
                 let Some(note) = act.note_from(&row.key, row.row) else { continue };
                 // Its moment in the order, whoever reads it: the first older than `since` ends the read.
@@ -401,7 +409,7 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         }
     }
     let mut found = args.count.and_then(|count| found_first(act, &args, count as usize, &held)).unwrap_or_else(|| {
-        let (mut all, _) = found_by_search(act, &args, 0);
+        let mut all = found_by_search(act, &args, 0);
         all.extend(held);
         all
     });
@@ -418,7 +426,7 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
 fn as_given(act: &Act, words: &str, found: NoteFound) -> NoteFound {
     let mut note = act.with_edited(found.note);
     let head = DocumentId::head(EntityId(note.note));
-    let read = act.memory().read_at(act.view, head, None);
+    let read = act.core.memory().read_at(act.view, head, None);
     note.pin = read.as_ref().and_then(|read| read.version.pin());
     let (version, text) = read.map(|read| (read.version, read.text)).unzip();
     note.version = version;
@@ -463,11 +471,14 @@ fn found_note(act: &Act, args: &FindArgs, found: core_pack_api::rows::memory::Fo
 }
 
 /// The notes of every hit of the search that this find keeps (`limit` 0: every hit).
-fn found_by_search(act: &Act, args: &FindArgs, limit: usize) -> (Vec<NoteFound>, Option<f32>) {
+fn found_by_search(act: &Act, args: &FindArgs, limit: usize) -> Vec<NoteFound> {
     let query = Query { words: Some(args.words.clone()), tables: vec![TABLE_ENTITY], limit, ..Query::default() };
-    let hits = act.memory().plain_search(act.view, &query);
-    let lowest = hits.last().map(|found| found.hit.score);
-    (hits.into_iter().filter_map(|found| found_note(act, args, found)).collect(), lowest)
+    act.core
+        .memory()
+        .plain_search(act.view, &query)
+        .into_iter()
+        .filter_map(|found| found_note(act, args, found))
+        .collect()
 }
 
 /// The found notes of a find cut at `count`, `held` among them: the hits are read best first, and the read stops at
@@ -487,7 +498,7 @@ fn found_first(act: &Act, args: &FindArgs, count: usize, held: &[NoteFound]) -> 
     let mut scores: Vec<f32> = held.iter().map(|found| found.score).collect();
     scores.sort_by(|a, b| b.total_cmp(a));
     let mut searched = 0usize;
-    act.memory().search_each(act.view, &query, &mut |hit| {
+    act.core.memory().search_each(act.view, &query, &mut |hit| {
         if scores.get(count - 1).is_some_and(|kth| *kth > hit.hit.score) {
             return false;
         }
@@ -512,9 +523,10 @@ fn held_notes(act: &Act) -> Vec<core_pack_api::rows::memory::Seen> {
     let mut rows = Vec::new();
     let mut after: Option<Vec<u8>> = None;
     loop {
-        let Some((page, next)) = act.memory().newest(act.view, &at, after.as_deref(), 256) else {
+        let Some((page, next)) = act.core.memory().newest(act.view, &at, after.as_deref(), 256)
+        else {
             let held = Filter { kinds: vec![kinds::PRIVATE_NOTE], inside: Some(act.cx.place), written: Window::ALWAYS };
-            return act.memory().read_rows(act.view, &TABLE_ENTITY, &held, 0);
+            return act.core.memory().read_rows(act.view, &TABLE_ENTITY, &held, 0);
         };
         rows.extend(page.into_iter().filter(|seen| seen.row.kind == kinds::PRIVATE_NOTE));
         match next {
@@ -549,10 +561,13 @@ pub fn archived_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
 
 fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refusal> {
     let head = DocumentId::head(EntityId(note.id));
-    let at = act.memory().read_at(act.view, head, None);
+    let at = act.core.memory().read_at(act.view, head, None);
     let text = match (&at, status) {
         (Some(read), _) => read.text.clone(),
-        (None, Some(_)) => act.memory().read_archived_document(act.view, EntityId(note.id)).unwrap_or_default(),
+        (None, Some(_)) => act.core
+            .memory()
+            .read_archived_document(act.view, EntityId(note.id))
+            .unwrap_or_default(),
         (None, None) => act.text_of(note.id)?,
     };
     let citations = act.view.scan(&kinds::CITATION, &hangs_on(kinds::CITATION, note.id, "/cite/").key).into_iter().filter_map(|(key, row)| {
@@ -562,13 +577,16 @@ fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refu
         let span = at.as_ref().and_then(|read| Some((u32::try_from(read.offset(&stored.from)?).ok()?, u32::try_from(read.offset(&stored.to)?).ok()?)));
         // Each cited claim as this reader's view gives it now; one that is withheld hides the citation whole.
         let claims: Option<Vec<(ClaimBody, bool)>> = stored.claims.iter().zip(&stored.cited_at).map(|(claim, cited_at)| {
-            let row = act.memory().read_row(act.view, &claim_key(EntityId(claim.subject), ClaimId(claim.claim)))?;
+            let row = act.core
+                .memory()
+                .read_row(act.view, &claim_key(EntityId(claim.subject), ClaimId(claim.claim)))?;
             let moved = row.version() != *cited_at;
             Some((row.read::<ClaimBody>()?, moved))
         }).collect();
         let now = claims.map(|claims| CitedClaimNow {
             active: claims.iter().all(|(claim, _)| claim.believed_at(act.cx.at)),
-            confidence: lowest_sureness(claims.iter().map(|(claim, _)| sureness_read_now(claim))),
+            // Memory records belief and approval, not claim sureness (NOTE-N10).
+            confidence: None,
             source_moved: claims.iter().any(|(_, moved)| *moved),
             anchor_mapped: span.is_some(),
         });
@@ -731,7 +749,12 @@ pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
 pub fn review_next(act: &Act, args: ReviewNextArgs) -> Result<Answer, Refusal> {
     let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
     let cap = act.setting_int(&keys::NOTE_MAX_BYTES).and_then(|cap| usize::try_from(cap).ok());
-    let mut notes: Vec<Note> = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter().filter_map(|seen| act.note_from(&seen.key, seen.row)).collect();
+    let mut notes: Vec<Note> = act.core
+        .memory()
+        .read_rows(act.view, &TABLE_ENTITY, &filter, 0)
+        .into_iter()
+        .filter_map(|seen| act.note_from(&seen.key, seen.row))
+        .collect();
     notes.sort_by(|a, b| a.row.stamp.when.cmp(&b.row.stamp.when).then_with(|| a.id.cmp(&b.id)));
     let mut next = Vec::new();
     for note in notes {

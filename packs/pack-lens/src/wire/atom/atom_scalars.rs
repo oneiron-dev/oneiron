@@ -224,15 +224,6 @@ mod tests {
         assert_eq!(read.as_str(), long);
     }
 
-    trait ConcatStr {
-        fn concat_str(&self) -> String;
-    }
-    impl ConcatStr for Vec<LensText> {
-        fn concat_str(&self) -> String {
-            self.iter().map(LensText::as_str).collect()
-        }
-    }
-
     proptest! {
         /// FIX 11257: a text of any length is carried whole, in order, each frame within the bound and cut on a
         /// character boundary.
@@ -241,7 +232,8 @@ mod tests {
             let frames = LensText::frames(&value, text_max);
             prop_assert!(!frames.is_empty());
             prop_assert!(frames.iter().all(|frame| frame.as_str().len() <= text_max));
-            prop_assert_eq!(frames.concat_str(), value);
+            let joined: String = frames.iter().map(LensText::as_str).collect();
+            prop_assert_eq!(joined, value);
         }
     }
 

@@ -61,7 +61,7 @@ const MARK_HOST_AND_PATH: &str = "a host and a path or a port";
 const WORD_SHOWN_BYTES: usize = 40;
 
 /// The start of a text, cut at `bytes` on a character's boundary.
-fn cut(text: &str, bytes: usize) -> &str {
+pub(crate) fn cut(text: &str, bytes: usize) -> &str {
     let mut end = text.len().min(bytes);
     while !text.is_char_boundary(end) {
         end -= 1;

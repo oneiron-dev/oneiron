@@ -2,7 +2,6 @@
 //! who is shown a version's row and not its document, and an inner read that is held.
 
 use super::LensBody;
-use super::versions::version_key;
 use crate::forms::{LensFile, LiveAnswer, ReadDecl, ReadRole, RenderArgs, RenderWhat, Slot, VersionArgs};
 use crate::wire::atom::{LensAtom, LensNode, LensText, SectionAtom, LensTextSpan, TextBlockAtom};
 use crate::wire::generated_ui::GeneratedLens;
@@ -12,7 +11,10 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
-use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen, WriteContext};
+use core_pack_api::rows::memory::{
+    EntityBody, EntityId, Filter, Found, MemoryCalls, NewRecord, Query, RecordId, Seen,
+    TABLE_ENTITY, WriteContext,
+};
 use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
 use core_pack_api::rows::store::{Batch, BlobHash, ByteRange, KindDecl, Row, RowKey, Stamp, View};
 use core_pack_api::{ActContext, BoundEnvelope, CoreCalls, HeldAct, InnerCall, PortAnswer, PortCall};
@@ -64,7 +66,14 @@ impl MemoryCalls for StandIn {
         let mut entity = EntityBody::new(kinds::LENS, "lens/view");
         entity.fields = [("slot.pack", PACK.as_str()), ("slot.view", "view")].into_iter().map(|(name, value)| (name.to_string(), value.to_string())).collect();
         let stamp = Stamp { who: id(b"ann"), when: Moment(1), basis: id(b"an act"), machine: id(b"a machine") };
-        (key == &version_key(self.version)).then(|| Row::new(kinds::LENS, place(), stamp, postcard::to_allocvec(&entity).expect("an entity encodes")))
+        (key == &RowKey::by_id(TABLE_ENTITY, self.version)).then(|| {
+            Row::new(
+                kinds::LENS,
+                place(),
+                stamp,
+                postcard::to_allocvec(&entity).expect("an entity encodes"),
+            )
+        })
     }
     fn read_rows(&self, _view: &dyn View, _table: &Name, _filter: &Filter, _limit: usize) -> Vec<Seen> {
         Vec::new()

@@ -1,4 +1,3 @@
-// PORTED FROM crates/oneiron/src/note/tombstone_review.rs @ fc850abbb26
 //! Aging and the monthly proposal (NOTE-I3, FIX 2419): `notes.age` archives a note past its
 //! kind's time and deletes nothing; `notes.tombstone.review` proposes, for a person's yes, the
 //! notes archived by age for `notes.tombstone.propose_after` times their kind's time (default 2),

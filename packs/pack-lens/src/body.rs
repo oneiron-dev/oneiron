@@ -60,7 +60,7 @@ impl LensBody {
     fn most(&self, cx: &ActContext, key: &Name) -> usize {
         match self.value(cx, key) {
             Value::Absent => usize::MAX,
-            _ => self.number(cx, key),
+            value => value.as_int().and_then(|n| usize::try_from(n).ok()).unwrap_or(0),
         }
     }
 

@@ -33,8 +33,8 @@ pub fn check_note_birth(written_by_agent: bool, kind: Option<&KindDefaults>, min
         return Ok(());
     }
     match auto_note_floor(kind, min_chars) {
-        Some(floor) if (chars as u64) < floor => Err(NoteTooShort),
-        _ => Ok(()),
+        Some(_) => Err(NoteTooShort),
+        None => Ok(()),
     }
 }
 

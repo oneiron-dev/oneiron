@@ -225,7 +225,6 @@ impl GeneratedUiCard {
             )));
         }
         validate_required_lens_text("generated-ui card fallbackText", &self.fallback_text)?;
-        self.tree.validate()?;
         validate_generated_ui_interactivity(
             &LensElementRef::collect_tree(self.tree.root()),
             &self.actions,
@@ -380,7 +379,7 @@ mod tests {
             LensAtomId, LensRenderId, SelfUiActionId,
             SelfUiControlId, SelfUiOptionValue, SelfUiStateKey,
         };
-        use serde_json::{Value, json};
+        use serde_json::json;
 
         fn text(value: &str) -> LensText {
             LensText::new(value).expect("lens text")
@@ -480,16 +479,6 @@ mod tests {
                 .collect()
         }
 
-        /// The index of node `id` in a serialized render's `nodes`.
-        fn node_index(wire: &Value, id: &str) -> usize {
-            wire["nodes"]
-                .as_array()
-                .expect("render nodes")
-                .iter()
-                .position(|node| node["id"] == id)
-                .expect("node in render")
-        }
-
         #[test]
         fn quick_filter_action_in_the_manifest_assembles_and_renders() {
             let card = card(
@@ -509,29 +498,6 @@ mod tests {
             );
             let wire = serde_json::to_value(&render).expect("serialize render");
             serde_json::from_value::<GeneratedUiRender>(wire).expect("the decoded render proves it again");
-        }
-    }
-
-    mod card_expressions {
-        //! An app component's props may read the card's `$state` directly or through a `$computed` call of the fixed
-        //! function set. Only a surface that declares the expression tier, with every function the props call, keeps such a
-        //! component; the props it resolves must meet the component's schema, and every key an expression reads is declared.
-        use crate::wire::generated_ui::{
-            SelfUiStateValue,
-        };
-        use serde_json::{Value, json};
-
-        fn token(value: &str) -> SelfUiStateValue {
-            serde_json::from_value(json!({ "type": "token", "value": value })).expect("token state value")
-        }
-
-        fn node<'a>(wire: &'a Value, id: &str) -> &'a Value {
-            wire["nodes"]
-                .as_array()
-                .expect("render nodes")
-                .iter()
-                .find(|node| node["id"] == id)
-                .expect("node in render")
         }
     }
 

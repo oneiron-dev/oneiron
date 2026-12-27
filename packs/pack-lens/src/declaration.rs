@@ -16,7 +16,6 @@ pub const VERSION: Version = Version::new(0, 3, 0);
 /// The text for models that says what the pack is for and describes the atom kit.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     // The check of a tree and the binding are fixed code; code that writes a lens does not run here.

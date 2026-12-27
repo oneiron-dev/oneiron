@@ -20,11 +20,21 @@ fn note_text(act: &Act, artifact: &RowKey, version: Option<u64>) -> Result<(supe
     let id = (artifact.table == TABLE_ENTITY).then(|| Id::from_stored(&artifact.key)).flatten().ok_or_else(super::no_such_note)?;
     // Cut by the person the answer is for, as the board's filler is: never by the calling pack.
     let note = act.note_read_by(id, act.answer_is_for())?;
-    if version.is_some_and(|version| version != 1) {
+    if let Some(version) = version {
+        check_version(version)?;
+    }
+    let text = act.core
+        .memory()
+        .read_document(act.view, EntityId(id))
+        .ok_or_else(super::no_such_note)?;
+    Ok((note, text))
+}
+
+fn check_version(version: u64) -> Result<(), Refusal> {
+    if version != 1 {
         return Err(by_rule("a note has one version here, number 1: its text as it stands"));
     }
-    let text = act.memory().read_document(act.view, EntityId(id)).ok_or_else(super::no_such_note)?;
-    Ok((note, text))
+    Ok(())
 }
 
 fn file_name(title: &str) -> String {
@@ -52,7 +62,7 @@ pub fn units(act: &Act, asked: VersionAsked) -> Result<Answer, Refusal> {
 /// With one version, a carry is from it to itself: the same locator names the same unit.
 pub fn carry(act: &Act, asked: CarryAsked) -> Result<Answer, Refusal> {
     note_text(act, &asked.artifact, Some(asked.from))?;
-    note_text(act, &asked.artifact, Some(asked.to))?;
+    check_version(asked.to)?;
     read(&Carried::Kept)
 }
 

@@ -2,7 +2,8 @@
 //! is the text and whose sources are the rows the fork read. An erase of one of them takes the packet's words. The
 //! packet carries the highest band of those rows (`band_of_rows`); one SEALED row refuses it.
 
-use super::{Call, band_of_rows, output};
+use super::seat_sources::band_of_rows;
+use super::{Call, output};
 use crate::forms::{PacketArgs, PacketPut};
 use crate::{kinds, words};
 use core_pack_api::Answer;

@@ -135,15 +135,6 @@ mod file {
         LensText::new(words).expect("a text")
     }
 
-    /// A value, changed in place: for a file built and then altered in one expression.
-    trait Tap: Sized {
-        fn tap(mut self, change: impl FnOnce(&mut Self)) -> Self {
-            change(&mut self);
-            self
-        }
-    }
-    impl Tap for LensFile {}
-
     fn leaf(id: &str, words: &str, handle: Option<&str>) -> LensNode {
         let mut node = LensNode::with_fallback_text(LensAtomId::new(id).expect("an id"), LensAtom::TextBlock(TextBlockAtom { spans: vec![LensTextSpan::Literal(text(words))] }), text("words"));
         node.bindings = handle.map(|name| LensHandleRef { name: LensHandleName::new(name).expect("a handle"), role: LensHandleRole::EntitySet }).into_iter().collect();
@@ -165,7 +156,9 @@ mod file {
         let long = "word ".repeat(10_000);
         for text_max in [64, 4_096, 16_384, 100_000] {
             let bounds = WireBounds { text_max, ..WireBounds::TODAY };
-            let checked = check(&file(vec![leaf("a", "x", None)], &[]).tap(|one| one.tree = one.tree.replace("\"value\":\"x\"", &format!("\"value\":\"{long}\""))), &bounds, true);
+            let mut one = file(vec![leaf("a", "x", None)], &[]);
+            one.tree = one.tree.replace("\"value\":\"x\"", &format!("\"value\":\"{long}\""));
+            let checked = check(&one, &bounds, true);
             let checked = checked.unwrap_or_else(|refusal| panic!("framed at {text_max}, not refused: {}", refusal.why));
             let LensAtom::TextBlock(block) = &checked.lens.root().children[0].atom else { panic!("a text block") };
             let carried: String = block.spans.iter().map(|span| match span { LensTextSpan::Literal(text) => text.as_str(), LensTextSpan::Interpolation { .. } => "" }).collect();
@@ -228,7 +221,12 @@ mod file {
         let action = |command: String| ActionDecl { command, verb: Name::new("notes.archive"), input: Vec::new() };
         let cases: [fn(&mut LensFile, String); 3] = [|file, token| file.slot.view = token, |file, token| file.reads[0].handle = token, |file, token| file.actions[0].command = token];
         for set in cases {
-            let with = |bytes: usize| file(vec![leaf("a", "words", None)], &["notes"]).tap(|file| file.actions = vec![action("go".into())]).tap(|file| set(file, long(bytes)));
+            let with = |bytes: usize| {
+                let mut file = file(vec![leaf("a", "words", None)], &["notes"]);
+                file.actions = vec![action("go".into())];
+                set(&mut file, long(bytes));
+                file
+            };
             assert!(check(&with(128), &WireBounds::TODAY, true).is_ok());
             let refusal = check(&with(129), &WireBounds::TODAY, true).err().expect("a token of 129 bytes");
             assert_eq!(refusal.word, words::OVER_BOUND);

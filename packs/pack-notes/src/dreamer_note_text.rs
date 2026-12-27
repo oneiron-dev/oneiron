@@ -1,4 +1,3 @@
-// PORTED FROM crates/oneiron/src/dreamer_consolidation/note_text.rs @ fc850abbb26
 //! The text of a note as the Dreamer may read it (FIX 907): one projection serves the review and
 //! the evidence of a summary. A note whose extraction default (its kind's, or its own override)
 //! keeps the Dreamer out is not read; an after-seal note is read only once sealed; a sealed pad is

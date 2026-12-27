@@ -53,7 +53,7 @@ pub fn age(act: &Act) -> Result<Answer, Refusal> {
     let own = act.cx.is_own_act_of(&PACK);
     let mut batch = Batch::new();
     let mut archived = 0u64;
-    for seen in act.memory().read_rows(act.view, &TABLE_ENTITY, &act.job_filter(), 0) {
+    for seen in act.core.memory().read_rows(act.view, &TABLE_ENTITY, &act.job_filter(), 0) {
         let Some(id) = Id::from_stored(&seen.key.key) else { continue };
         let Some(body) = seen.row.read() else { continue };
         let note = Note { id, row: seen.row, body };
@@ -66,7 +66,14 @@ pub fn age(act: &Act) -> Result<Answer, Refusal> {
         if !note_past_its_time(&act.defaults_of(&note), secs(born), secs(act.cx.at)) {
             continue;
         }
-        batch = batch.and(act.memory().archive(act.view, &act.write_context(), &note_key(note.id))?).put(act.aged_draft(&note, &AgedRow { archived_at: act.cx.at, restored_at: None, proposed_at: None, proposed_days: None })?);
+        batch = batch
+            .and(act.core.memory().archive(act.view, &act.write_context(), &note_key(note.id))?)
+            .put(act.aged_draft(&note, &AgedRow {
+                archived_at: act.cx.at,
+                restored_at: None,
+                proposed_at: None,
+                proposed_days: None,
+            })?);
         archived += 1;
     }
     wrote(&archived, batch)
@@ -89,12 +96,18 @@ pub fn tombstone_review(act: &Act) -> Result<Answer, Refusal> {
             continue;
         }
         // The note as it stands archived; one that was restored, deleted or erased is not proposed.
-        let Some(archived) = act.memory().read_archived_row(act.view, &note_key(id)) else { continue };
+        let Some(archived) = act.core.memory().read_archived_row(act.view, &note_key(id)) else {
+            continue;
+        };
         let Some(body) = archived.read() else { continue };
         let note = Note { id, row: archived, body };
         // Linked: another row of this pack's was written from it (a note made from it). What hangs on the note itself is no link.
         let own = [kinds::SEAL, kinds::CITATION, kinds::REVIEW, kinds::AGED];
-        let linked = act.memory().rows_written_from(act.view, &note_key(id)).iter().any(|from| !own.contains(&from.table));
+        let linked = act.core
+            .memory()
+            .rows_written_from(act.view, &note_key(id))
+            .iter()
+            .any(|from| !own.contains(&from.table));
         let read_since_archive = latest_read.read_since(id, aged.archived_at);
         let seen = ArchivedNote { archived_by_age: true, archived_at: secs(aged.archived_at), defaults: act.defaults_of(&note), linked, read_since_archive, asked_in_this_archive: aged.proposed_at.is_some() };
         let Some(days) = tombstone_proposal_days(&seen, secs(act.cx.at), propose_after) else { continue };

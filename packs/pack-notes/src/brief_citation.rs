@@ -1,4 +1,3 @@
-// PORTED FROM crates/oneiron/src/note/brief_view.rs @ fc850abbb26
 //! A brief drawn for its reader (NOTE-I5, NOTE-I6): each citation is resolved at the moment of
 //! reading. A citation whose claim or claim's document the reader may not see is shown hidden, and
 //! a hidden one reveals neither the claim's state nor whether its evidence moved (FIX 1609, FIX

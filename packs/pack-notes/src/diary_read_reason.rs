@@ -1,4 +1,3 @@
-// PORTED FROM crates/oneiron/src/memory/diary_read.rs @ fc850abbb26
 //! The reason a read of another's note may state (NOTE-I4). Nobody owes one, the vault's Owner least of all: a reason
 //! that is given is kept, in one line, on the record of the read where `notes.locked_access_log` leaves one.
 // CHOICE[NOTE-6] a read that is recorded is one the Gate records (`VerbDecl::logged_in`): the body writes nothing.

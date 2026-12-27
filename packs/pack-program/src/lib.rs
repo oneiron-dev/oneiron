@@ -83,16 +83,6 @@ use core_pack_api::{
 };
 
 pub const PACK: Name = Name::new("program");
-/// 0.1.7: a seat's run behind the fence (row program-run-fenced): the receipt names its fence, the word
-/// `program.run_not_fenced`.
-/// 0.1.6: the build and the guard of the merged tree (TEAM3-07): the Setting `program.land.guard`.
-/// 0.1.5: the second reading (M3 piece 7): the verbs `program.second_reading` and `program.reading`, the rows
-/// `program.reading_kept` and `program.finding`, the Setting `program.reading.route`, the hand-in's route, three words and
-/// a Grant of model-routing's four calls.
-/// 0.1.11: the landing takes only a receipt of the task's required test (TEAM4-06): the words
-/// `program.not_the_required_test` and `program.required_test_unread`.
-/// 0.1.10: a landing cut by its host's stop is sent again at the start (row m3-landing-survives-restart): the
-/// operation `program.process.land`, declared safe to repeat; the landing program finds what it published before.
 pub const VERSION: Version = Version::new(0, 14, 0);
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The landing program `program.land` starts in the repository's folder (`sh -c`; its inputs are environment pairs).

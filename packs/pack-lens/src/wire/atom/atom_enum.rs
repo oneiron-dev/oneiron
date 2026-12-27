@@ -12,7 +12,6 @@ use super::{
 use crate::Result;
 use crate::wire::generated_ui::{GeneratedUiComponentAtom, GeneratedUiPrimitive};
 use crate::wire::self_ui::{SelfUiAction, SelfUiControl};
-use crate::wire::validate::fallback_lens_text;
 use crate::wire::wire_limits::serialize_tagged;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -362,28 +361,35 @@ impl LensAtom {
             Self::ResultSet(_) => "result set".to_string(),
             Self::Component(atom) => return atom.fallback_text(),
         };
-        fallback_lens_text(self.kind(), fallback)
+        LensText::new(fallback).expect("LensText accepts any string")
     }
 
     pub fn validate(&self) -> Result<()> {
         match self {
             Self::TextBlock(atom) => atom.validate(),
-            Self::LedgerRow(atom) => atom.validate(),
-            Self::ClaimLine(_) | Self::StatusDot(_) | Self::Seal(_) | Self::MetaLine(_) => Ok(()),
-            Self::DossierSection(atom) | Self::Slip(atom) | Self::Charter(atom) => atom.validate(),
-            Self::ThreadEntry(_) => Ok(()),
-            Self::Sheet(atom) => atom.validate(),
-            Self::Receipt(atom) => atom.validate(),
-            Self::Postmark(_) | Self::PackLine(_) | Self::TwoClocks(_) | Self::Throbber(_) => {
-                Ok(())
-            }
-            Self::AnswerSheet(atom) => atom.validate(),
+            Self::LedgerRow(_)
+            | Self::ClaimLine(_)
+            | Self::StatusDot(_)
+            | Self::Seal(_)
+            | Self::MetaLine(_)
+            | Self::DossierSection(_)
+            | Self::Slip(_)
+            | Self::Charter(_)
+            | Self::ThreadEntry(_)
+            | Self::Sheet(_)
+            | Self::Receipt(_)
+            | Self::Postmark(_)
+            | Self::PackLine(_)
+            | Self::TwoClocks(_)
+            | Self::Throbber(_)
+            | Self::AnswerSheet(_)
+            | Self::AsofScrubber(_)
+            | Self::VoiceLine(_)
+            | Self::InspectorSheet(_)
+            | Self::InspectorRail(_)
+            | Self::InspectorTrail(_) => Ok(()),
             Self::NeighborhoodGraph(atom) => atom.validate(),
-            Self::AsofScrubber(_) | Self::VoiceLine(_) => Ok(()),
             Self::QuickFilter(atom) => atom.validate(),
-            Self::InspectorSheet(atom) | Self::InspectorRail(atom) | Self::InspectorTrail(atom) => {
-                atom.validate()
-            }
             Self::SelfUi(control) => control.validate(),
             Self::Media(atom) => atom.validate(),
             Self::ResultSet(atom) => atom.validate(),

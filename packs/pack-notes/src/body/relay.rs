@@ -56,7 +56,7 @@ pub(super) fn stop(act: &Act, input: &[u8]) -> Result<Answer, Refusal> {
     };
     let draft = Draft::in_form(key(note), kinds::RELAY_EVIDENCE, act.cx.place, &evidence)
         .map_err(|_| denied())?;
-    let linked = act.memory().put_table_row_in_batch(
+    let linked = act.core.memory().put_table_row_in_batch(
         act.view,
         act.kind(&kinds::RELAY_EVIDENCE),
         &act.write_context(),

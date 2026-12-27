@@ -124,7 +124,7 @@ fn a_patch_is_typed_against_the_cards_own_state_and_a_patch_that_does_not_fit_is
     // A card that is not whole has no state to patch yet.
     emit(&mut vault, &turn, &lines[..1]);
     assert_eq!(refused(card_write(&mut vault, verbs::CARD_PATCH, &patch(brisk.clone(), "pace"))).word, pack_lens::words::NO_SUCH);
-    let rest: Vec<CardState> = lines[1..].iter().enumerate().map(|(index, line)| decode(&done(card_write(&mut vault, verbs::CARD_EMIT, &CardEmitArgs { turn: turn.clone(), segment: line.clone(), last: index + 2 == lines.len() }), &verbs::CARD_EMIT).0)).collect();
+    let rest = emit(&mut vault, &turn, &lines[1..]);
     assert_eq!(rest.last().map(|state| state.phase), Some(CardPhase::Active));
     let state_of = |vault: &mut Vault| serde_json::from_str::<serde_json::Value>(&read(vault, &turn, String::new()).render).expect("a render")["$state"].clone();
     assert_eq!(state_of(&mut vault)["pace"]["value"], "easy");

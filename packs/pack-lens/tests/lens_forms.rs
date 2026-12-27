@@ -4,7 +4,6 @@
 //! its output form as JSON.
 
 use core_pack_api::FormNames;
-use host_node::Host;
 use std::collections::BTreeSet;
 
 /// Every form named by the declaration (each verb's input and
@@ -49,36 +48,4 @@ fn every_form_the_declaration_names_is_walked_once() {
         line,
         "0.3.0 ae3e748a299c5d8f0c166fd541e81959e641f20db6a0551a4f3c16dd491386db"
     );
-}
-
-/// Installs `pack-lens` in the vault `host` holds, as the Owner,
-/// and ticks until the install has come into force.
-fn install(host: &mut Host, machine: &proofs_host::Machine) {
-    let declaration = pack_lens::declaration();
-    let frame = core_pack_api::ActInput {
-        args: declaration.encode(),
-        ..core_pack_api::ActInput::default()
-    }
-    .encode();
-    let answer = host
-        .call_with_this_machines_key(
-            core_gate::types::CallId::of(&[b"install lens forms"]),
-            core_pack::verbs::INSTALL,
-            frame,
-            core_vault::log::log_place(),
-        )
-        .expect("this machine keeps the Owner's key");
-    proofs_host::done(answer, &core_pack::verbs::INSTALL);
-    for _ in 0..100 {
-        machine.later(1_000);
-        let report = host.tick(core_gate::tick::TickBudget::default());
-        assert!(report.refused.is_empty(), "{report:?}");
-        let quiet = report.receipts.is_empty()
-            && report.drained == 0
-            && !report.more
-            && !host.gate().owes_work();
-        if quiet {
-            break;
-        }
-    }
 }

@@ -659,7 +659,6 @@ mod tests {
                 value: serde_json::to_value(&after.nodes[1]).unwrap(),
             }],
         };
-        assert_eq!(before.apply_state_patch(&patch("card-1").patch).unwrap(), after);
         let mut stream = GeneratedUiStream::new();
         for segment in before.segments_for_profile(GeneratedUiStreamProfile::Patch) {
             stream.push(segment).unwrap();

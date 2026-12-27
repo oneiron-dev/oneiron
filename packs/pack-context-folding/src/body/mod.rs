@@ -12,7 +12,7 @@ pub(crate) mod window;
 use crate::{declaration, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{KindDecl, RowKey, View};
+use core_pack_api::rows::store::{KindDecl, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
     read_input,
@@ -63,17 +63,6 @@ impl Call<'_> {
             at: self.cx.at,
         }
     }
-}
-
-/// The band a fold's text carries (the owner's rule of 6 Dec 2026: a fold's text is derived text): the HIGHEST band
-/// among the rows its words come from. Memory's records, entities, claims and edges carry their level; a row this act
-/// is not shown, or whose band it cannot read (a row of no table of those four), counts as `level::UNSTAMPED`, the
-/// core's floor. A SEALED row is folded by no one: `fold.span_sealed`, never a text stamped SEALED-derived.
-pub(crate) fn band_of_rows<'a>(
-    call: &Call<'_>,
-    rows: impl IntoIterator<Item = &'a RowKey>,
-) -> Result<u8, Refusal> {
-    seat_sources::band_of_rows(call, rows)
 }
 
 pub(crate) fn unreadable(what: &str) -> Refusal {

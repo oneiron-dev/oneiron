@@ -143,8 +143,8 @@ pub fn fields_of(kind: &str, tags: &[String], about: &[Id], overrides: &NoteOver
     };
     put(field::KIND, kind.to_owned());
     put(field::TAGS, tags.iter().map(|tag| tag.replace(['\n', '\r'], " ")).collect::<Vec<_>>().join("\n"));
-    put(field::ABOUT, about.iter().map(hex_of_id).collect::<Vec<_>>().join("\n"));
-    put(field::RUN, run.as_ref().map(hex_of_id).unwrap_or_default());
+    put(field::ABOUT, about.iter().map(Id::to_hex).collect::<Vec<_>>().join("\n"));
+    put(field::RUN, run.as_ref().map(Id::to_hex).unwrap_or_default());
     put(field::EXTRACTION, overrides.extraction.map(|e| word_of(&EXTRACTIONS, e).to_owned()).unwrap_or_default());
     put(field::LEVEL, overrides.level.map(|l| word_of(&LEVELS, l).to_owned()).unwrap_or_default());
     put(field::RETENTION, overrides.retention.map(|r| word_of(&RETENTIONS, r).to_owned()).unwrap_or_default());
@@ -161,13 +161,8 @@ pub fn fields_of_fork(
     fork_of: Id,
 ) -> BTreeMap<String, String> {
     let mut fields = fields_of(kind, tags, about, overrides, None);
-    fields.insert(field::FORK_OF.to_owned(), hex_of_id(&fork_of));
+    fields.insert(field::FORK_OF.to_owned(), fork_of.to_hex());
     fields
-}
-
-/// An id as a field holds it: the core's hex of its stored form (`Id::to_hex`: the rule's byte, then the hash).
-pub fn hex_of_id(id: &Id) -> String {
-    id.to_hex()
 }
 
 /// An id from the hex a field holds, read by the core's own decoder: a word that is not the lower-case hex of a
@@ -236,7 +231,11 @@ impl Act<'_> {
     /// The same, without the cut to the writer: for `notes.diary.read`, a review's verdict and a landing's own note.
     pub fn note_whoever_wrote_it(&self, id: Id) -> Result<Note, Refusal> {
         let key = note_key(id);
-        self.memory().read_row(self.view, &key).and_then(|row| self.note_from(&key, row)).ok_or_else(no_such_note)
+        self.core
+            .memory()
+            .read_row(self.view, &key)
+            .and_then(|row| self.note_from(&key, row))
+            .ok_or_else(no_such_note)
     }
 
     /// The defaults in force for one note: its kind's (with the Settings at the kind's row), then its own overrides.

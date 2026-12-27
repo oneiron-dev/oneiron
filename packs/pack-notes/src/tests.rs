@@ -2,7 +2,7 @@
 
 use crate::body::hooks::sealed_head;
 use crate::body::note::{
-    EXTRACTIONS, LEVELS, Note, RETENTIONS, SEALS, fields_of, hangs_on, hex_of_id, id_of_hex,
+    EXTRACTIONS, LEVELS, Note, RETENTIONS, SEALS, fields_of, hangs_on, id_of_hex,
     of_word, word_of,
 };
 use crate::body::pad::with_line_marked;
@@ -238,7 +238,7 @@ proptest! {
     /// An id reads back from its hex, and a word that is no id's hex reads as none.
     #[test]
     fn an_id_reads_back_from_the_hex_a_field_holds(of in any::<u64>(), noise in "[g-z]{0,70}") {
-        prop_assert_eq!(id_of_hex(&hex_of_id(&id(of))), Some(id(of)));
+        prop_assert_eq!(id_of_hex(&id(of).to_hex()), Some(id(of)));
         prop_assert_eq!(id_of_hex(&noise), None);
     }
 

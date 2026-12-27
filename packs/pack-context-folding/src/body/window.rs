@@ -119,23 +119,15 @@ fn lineage_covers_span(
             .all(|key| sources.shown.iter().any(|shown| shown == key))
 }
 
-/// Common standing-evidence check for any stub (whole-span or by-kind):
-/// same run/place, exact span keys in order, all shown in the act, complete Talk turn boundaries,
-/// and standing lineage covering every resolved source with zero withheld sources.
+/// For a candidate already filtered by run, place and span order, check the exact shown keys,
+/// complete Talk turn boundaries and standing lineage with zero withheld sources.
 fn stub_evidence_holds(
     call: &Call<'_>,
     args: &WindowArgs,
     vector: &VectorView,
     stub_key: &RowKey,
-    meta: &RowMeta,
     row: &StubRow,
 ) -> bool {
-    if row.run != args.run || !meta.place.is_inside(&call.cx.place) {
-        return false;
-    }
-    if row.record.from > row.record.through {
-        return false;
-    }
     if span_sources(&args.turns, row.record.from, row.record.through)
         .ok()
         .as_ref()
@@ -436,8 +428,8 @@ pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusa
 
     let Ok((standing_whole, whole_covering)) =
         log_coverage::cover_spans(&listed, whole_candidates, |&idx| {
-            let (stub_key, meta, row) = &stubs[idx];
-            if !stub_evidence_holds(call, &args, &vector, stub_key, meta, row) {
+            let (stub_key, _, row) = &stubs[idx];
+            if !stub_evidence_holds(call, &args, &vector, stub_key, row) {
                 return Ok::<_, std::convert::Infallible>(None);
             }
             if let Some(stub_epoch) = &row.epoch {
@@ -495,9 +487,8 @@ pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusa
             .collect();
         let Ok((standing_of_kind, _)) =
             log_coverage::cover_spans(&listed, kind_candidates, |&idx| {
-                let (stub_key, meta, row) = &stubs[idx];
-                if row.epoch.is_some()
-                    || !stub_evidence_holds(call, &args, &vector, stub_key, meta, row)
+                let (stub_key, _, row) = &stubs[idx];
+                if row.epoch.is_some() || !stub_evidence_holds(call, &args, &vector, stub_key, row)
                 {
                     return Ok::<_, std::convert::Infallible>(None);
                 }
@@ -621,10 +612,6 @@ pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusa
         ));
     }
 
-    // Orderings required by the contract:
-    // - legacy `window.stubs`: handle order (already sorted by `fold`);
-    // - `plan.spans`: position then handle order `(from, fold)`;
-    // - `window.unfolded` & `plan.append_events`: insertion point then handle order `(at, fold)`.
     spans.sort_by_key(|span| (span.from, span.fold));
     window.unfolded.sort_by_key(|(fold, at)| (*at, *fold));
     append_events.sort_by_key(|event| (event.at, event.fold));

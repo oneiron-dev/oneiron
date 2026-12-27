@@ -645,9 +645,6 @@ impl ProgramBody {
         core: &dyn CoreCalls,
         work: &str,
     ) -> Result<(Option<crate::hand_ins::AcceptedTask>, Option<Id>, bool), Refusal> {
-        if Self::task_named(work).is_none() {
-            return Ok((None, None, false));
-        }
         let seen = match Self::task_seen(core, work) {
             Ok(Some(seen)) => seen,
             Ok(None) => return Ok((None, None, false)),
@@ -701,7 +698,7 @@ impl ProgramBody {
                 },
             )
         };
-        if nested { Err(refusal) } else { Err(refusal) }
+        Err(refusal)
     }
 
     fn hand_in(
@@ -1200,9 +1197,11 @@ impl ProgramBody {
                     newest.number, landing.head, landing.work
                 ),
             );
-            return if nested { Err(refusal) } else { Err(refusal) };
+            return Err(refusal);
         }
-        if let (Some(test), true, false) = (required, of_test.is_empty(), passing.is_empty()) {
+        if let Some(test) = required
+            && !passing.is_empty()
+        {
             let ran: Vec<String> = passing
                 .iter()
                 .map(|r| {
@@ -1435,7 +1434,7 @@ impl ProgramBody {
             .into_iter()
             .filter(|(_, row)| receipt_of_row(row).is_some_and(|r| r.run.state == State::Running))
             .map(|(key, _)| RowKey::new(RECEIPT_ROW, key));
-        before.chain(receipts).collect::<Vec<_>>().into_iter()
+        before.chain(receipts)
     }
 
     /// The row of the run a told outcome belongs to: the receipt of the act it was sent under (or the run kept before
@@ -1574,7 +1573,7 @@ impl ProgramBody {
         };
         if let (Some(stretch), Some(_)) = (output, &seen.job) {
             let output = job::output(core, &seen, stretch)?;
-            seen.job.iter_mut().for_each(|j| j.output = output.clone());
+            seen.job.as_mut().expect("the job was present").output = output;
         }
         Ok(Answer {
             output: out(&seen),
@@ -1640,7 +1639,7 @@ impl CompiledBody for ProgramBody {
             let Some(task) = Self::task_named(&asked.work) else {
                 return Ok(PowerRequirement::ordinary());
             };
-            if let Some(tp) = crate::hand_ins::task_place_of(view, task)
+            if let Some(tp) = crate::hand_ins::task_place(view, task)
                 && tp != cx.place
             {
                 return Err(Refusal::new(
@@ -1679,7 +1678,7 @@ impl CompiledBody for ProgramBody {
                         ]
                         .contains(&refusal.word) =>
                     {
-                        if crate::hand_ins::is_task_slot_pub(view, cx.place, &asked.work, task) {
+                        if crate::hand_ins::is_task_slot(view, cx.place, &asked.work, task) {
                             return if pick.called_by_a_body() {
                                 Err(Refusal::new(
                                     words::NOT_THE_HOLDER,
@@ -1700,8 +1699,8 @@ impl CompiledBody for ProgramBody {
                     }
                 }
             }
-            if crate::hand_ins::is_task_slot_pub(view, cx.place, &asked.work, task)
-                || crate::hand_ins::task_place_of(view, task).is_some()
+            if crate::hand_ins::is_task_slot(view, cx.place, &asked.work, task)
+                || crate::hand_ins::task_place(view, task).is_some()
             {
                 return if pick.called_by_a_body() {
                     Ok(PowerRequirement::ordinary())
@@ -1754,7 +1753,7 @@ impl CompiledBody for ProgramBody {
                 .filter(|r| required.as_ref().is_none_or(|test| test.is_run_of(&r.run)))
                 .collect();
             if let Some(newest) = of_test.last() {
-                if newest.fence.is_some() || of_test.iter().any(|r| r.fence.is_some()) {
+                if of_test.iter().any(|r| r.fence.is_some()) {
                     return Ok(PowerRequirement::ordinary_bound(bound));
                 }
                 if pick.called_by_a_body() {
@@ -2100,9 +2099,5 @@ mod tests {
             "'A=1' 'B=x y'"
         );
         assert_eq!(shell_pairs(&pairs(&[("Q", "it's")])), "'Q=it'\\''s'");
-    }
-
-    fn printed(lines: &[&str]) -> Vec<String> {
-        lines.iter().map(|line| (*line).to_string()).collect()
     }
 }

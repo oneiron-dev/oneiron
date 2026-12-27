@@ -8,7 +8,7 @@
 
 use super::ledger_rows::{StubEpoch, StubRow, advance_handle_high_water, new_key, run_rows};
 use super::seat_sources::{
-    SlotKind, inspect_vector, memory_sources_for_lineage, validate_turns_keys,
+    SlotKind, band_of_rows, inspect_vector, memory_sources_for_lineage, validate_turns_keys,
 };
 use super::{Call, output, unreadable};
 use crate::declaration::{WRITER_FILE, WRITER_TEXT};
@@ -274,7 +274,7 @@ fn put_note(
     note: String,
     sources: Vec<RowKey>,
 ) -> Result<Batch, Refusal> {
-    super::band_of_rows(call, &sources)?;
+    band_of_rows(call, &sources)?;
     let lineage_sources = memory_sources_for_lineage(call, run, &sources)?;
     let draft = Draft::in_form(
         note_key(ask),
@@ -294,12 +294,7 @@ fn put_note(
 
 /// The answer that owes `order`: the work keyed by the ask's own row, so a run folds again after a fold ended.
 fn owing(answer: Answer, order: &WriteOrder) -> Answer {
-    let key = order
-        .asks
-        .first()
-        .map(|ask| ask.key.clone())
-        .unwrap_or_default();
-    answer.enqueuing(verbs::WRITE, &key, output(order))
+    answer.enqueuing(verbs::WRITE, &order.asks[0].key, output(order))
 }
 
 /// `fold.compact`: records the ask and owes the work `fold.write` over the turns past the standing epoch and before
@@ -317,7 +312,7 @@ pub(crate) fn compact(call: &Call<'_>, args: CompactArgs) -> Result<Answer, Refu
     let earlier: Vec<(String, Vec<RowKey>)> = waiting
         .iter()
         .filter_map(|(key, ask)| note_of(call, key, &ask.asked_on))
-        .filter(|(_, sources)| super::band_of_rows(call, sources).is_ok())
+        .filter(|(_, sources)| band_of_rows(call, sources).is_ok())
         .collect();
     let noted_on = union_of(
         earlier
@@ -756,7 +751,7 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         }
         if turn.table == crate::loop_step::STEP {
             // Never cast `loop.step` to a record: it is not PUBLIC.
-            let Ok(_) = super::band_of_rows(call, [turn]) else {
+            let Ok(_) = band_of_rows(call, [turn]) else {
                 return give_up(words::SPAN_SEALED);
             };
             return give_up(words::ROUTE_NOT_PROVED);
@@ -817,7 +812,7 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
     }
     // The band of what the writer is handed and the epoch carries: the actual maximum across every positional turn
     // and every supplemental Talk turn header read. A SEALED row ends the fold `fold.span_sealed`.
-    let Ok(band) = super::band_of_rows(
+    let Ok(band) = band_of_rows(
         call,
         span.iter()
             .chain(read_supplemental.iter().map(|(key, _)| key)),

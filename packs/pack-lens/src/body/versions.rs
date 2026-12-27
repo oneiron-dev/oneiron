@@ -22,10 +22,6 @@ const FIELD_PACK: &str = "slot.pack";
 const FIELD_VIEW: &str = "slot.view";
 const FIELD_FINGERPRINT: &str = "fingerprint";
 
-pub(super) fn version_key(version: Id) -> RowKey {
-    RowKey::by_id(TABLE_ENTITY, version)
-}
-
 fn of_slot(entity: &EntityBody, slot: &Slot) -> bool {
     entity.fields.get(FIELD_PACK).map(String::as_str) == Some(slot.pack.as_str()) && entity.fields.get(FIELD_VIEW) == Some(&slot.view)
 }
@@ -100,7 +96,10 @@ impl LensBody {
     /// lens, is outside the place of the call, or whose document the reader is not shown.
     pub(super) fn file_of(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, version: Id) -> Option<LensFile> {
         // Through Memory's own read: a version that is archived, deleted or being erased is not there.
-        let row = core.memory().read_row(view, &version_key(version)).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place))?;
+        let row = core
+            .memory()
+            .read_row(view, &RowKey::by_id(TABLE_ENTITY, version))
+            .filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place))?;
         row.read::<EntityBody>()?;
         serde_json::from_str(&core.memory().read_document(view, EntityId(version))?).ok()
     }
@@ -133,7 +132,7 @@ impl LensBody {
     }
 
     pub(super) fn withdraw(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: VersionArgs) -> Result<Answer, Refusal> {
-        let key = version_key(args.version);
+        let key = RowKey::by_id(TABLE_ENTITY, args.version);
         let row = core.memory().read_row(view, &key).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place)).ok_or_else(|| no_such("version"))?;
         // A version that is live for its slot is not withdrawn: the slot is moved first, by the pack that fills
         // `lens.live`. The slot is read from the ROW's own fields: a caller shown the row and not its document
@@ -197,7 +196,11 @@ impl LensBody {
     }
 
     pub(super) fn export(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: ExportArgs) -> Result<Answer, Refusal> {
-        let row = core.memory().read_row(view, &version_key(args.version)).filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place)).ok_or_else(|| no_such("version"))?;
+        let row = core
+            .memory()
+            .read_row(view, &RowKey::by_id(TABLE_ENTITY, args.version))
+            .filter(|row| row.kind == kinds::LENS && row.place.is_inside(&cx.place))
+            .ok_or_else(|| no_such("version"))?;
         let fingerprint = row.read::<EntityBody>().as_ref().and_then(fingerprint_of).ok_or_else(|| no_such("version"))?;
         // A reader whose view is narrowed below the document gets the version's ids and no tree.
         // The prompt travels only when the caller says so; the hash is of the file as it leaves.

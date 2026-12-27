@@ -221,7 +221,6 @@ pub(crate) struct TalkMessageSlot {
     pub text: String,
     pub turn_text: String,
     pub msg_band: u8,
-    pub turn_band: u8,
     /// Inclusive start and end positions in `turns` when this message belongs to a verified
     /// complete Talk turn group; `None` if incomplete/split/out-of-order.
     pub complete_group: Option<(u64, u64)>,
@@ -526,7 +525,6 @@ pub(crate) fn inspect_vector(
                 text: msg.text,
                 turn_text: tbody.text,
                 msg_band,
-                turn_band: tband,
                 complete_group: None,
                 group_band: msg_band.max(tband),
             }));
@@ -555,7 +553,7 @@ pub(crate) fn inspect_vector(
             }
             continue;
         }
-        let band = single_memory_row_band(call.view, key, &row).unwrap_or(level::UNSTAMPED);
+        let band = single_memory_row_band(key, &row).unwrap_or(level::UNSTAMPED);
         slots.push(SlotKind::OtherMemory {
             key: key.clone(),
             version: row.version(),
@@ -573,28 +571,21 @@ pub(crate) fn inspect_vector(
             continue;
         }
         let (start, end) = runs[0];
-        let Some((_, _, tbody, tband)) = turn_bodies.get(&(conv, turn)) else {
-            continue;
-        };
+        let (_, _, tbody, tband) = &turn_bodies[&(conv, turn)];
         let mut group_keys = Vec::with_capacity(end - start + 1);
         let mut group_kept: Vec<&[u8]> = Vec::with_capacity(end - start + 1);
         let mut group_band = *tband;
         let mut orders_ok = true;
         for (offset, idx) in (start..=end).enumerate() {
             let SlotKind::TalkMessage(msg) = &slots[idx] else {
-                orders_ok = false;
-                break;
+                unreachable!("a Talk run contains only message slots");
             };
             if u32::try_from(offset).ok() != Some(msg.order) {
                 orders_ok = false;
                 break;
             }
-            let Some(kept) = msg_kept_by_idx.get(&idx) else {
-                orders_ok = false;
-                break;
-            };
             group_keys.push(msg.key.clone());
-            group_kept.push(kept.as_slice());
+            group_kept.push(&msg_kept_by_idx[&idx]);
             group_band = group_band.max(msg.msg_band);
         }
         if !orders_ok {
@@ -729,7 +720,6 @@ pub(crate) fn memory_sources_for_lineage(
 /// Reads the stamped band of one Memory content row (`Record`, `Entity`, `Claim`, `Edge`, or any
 /// conversation table `memory.conversation`/`session`/`turn`/`message`).
 pub(crate) fn single_memory_row_band(
-    _view: &dyn View,
     key: &RowKey,
     row: &core_pack_api::rows::store::Row,
 ) -> Option<u8> {
@@ -782,10 +772,11 @@ pub(crate) fn resolved_memory_row_band(
         let turn_band = stamped_level(&TABLE_TURN, &trow.body)?;
         return Some(msg_band.max(turn_band));
     }
-    single_memory_row_band(view, key, row)
+    single_memory_row_band(key, row)
 }
 
-/// Computes the highest sensitivity band across `rows`, failing closed on `SEALED`:
+/// A fold carries the highest band of its sources. A `SEALED` row refuses the fold
+/// (`fold.span_sealed`); an unseen row or an unknown table counts as `level::UNSTAMPED`.
 /// - Memory records, entities, claims, edges carry their stamped level;
 /// - Talk conversation/session/turn/message rows use `stamped_level`, and a `memory.message` row
 ///   is maxed with its `memory.turn` header's stamped level (SEALED if unreadable or header absent);
@@ -826,7 +817,7 @@ pub(crate) fn band_of_rows<'a>(
         } else {
             call.view
                 .get(key)
-                .and_then(|row| single_memory_row_band(call.view, key, &row))
+                .and_then(|row| single_memory_row_band(key, &row))
                 .unwrap_or(level::UNSTAMPED)
         };
         band = Some(band.map_or(row_band, |b| b.max(row_band)));

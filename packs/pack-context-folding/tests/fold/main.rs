@@ -4,11 +4,8 @@
 //! The log's turns are notes of the notes pack: `talk` has published no names, so a turn is a row of the test
 //! set-up's kind (waits for the pack talk).
 
-mod default_policy;
 mod gate;
-mod idle;
 mod levels;
 mod owed;
-mod owed_work;
 mod set_up;
 mod writer;

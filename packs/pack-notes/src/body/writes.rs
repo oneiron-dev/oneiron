@@ -1,6 +1,5 @@
 //! The writes on a note: its birth, its seal, its archive, its citations and the Dreamer's review. Each answers
 //! ids, counts and states, never words: the Gate keeps a write's answer.
-// PORTED FROM crates/oneiron/src/note/verbs.rs, birth.rs and saved.rs (the cases; the transaction is the batch).
 
 use super::hooks::SEALED_HEAD;
 use super::jobs::AgedRow;
@@ -12,7 +11,7 @@ use crate::dreamer_note_text::dreamer_note_text;
 use crate::note_edit::changed_span;
 use crate::note_kinds::{Level, NoteOverrides, check_overrides, note_defaults};
 use crate::note_lifecycle::{
-    EditAction, archive_or_restore_allowed, edit_action, seal_allowed, seal_once,
+    EditAction, archive_or_restore_allowed, edit_action, seal_allowed,
 };
 use crate::note_write_floor::check_note_birth;
 use crate::{keys, kinds, verbs, words};
@@ -115,7 +114,12 @@ impl Act<'_> {
     #[allow(clippy::too_many_arguments)]
     pub fn put_note(&self, stored_as: &Name, origin: Vec<u8>, kind: &str, title: String, text: String, tags: &[String], about: &[Id], overrides: &NoteOverrides, run: Option<Id>, source: core_pack_api::rows::memory::Source, written_from: Vec<core_pack_api::rows::store::RowKey>) -> Result<(Id, Batch), Refusal> {
         let new = NewEntity { origin, place: self.cx.place, label: title, fields: fields_of(kind, tags, about, overrides, run), level: level::PRIVATE, document: Some(text), source, written_from };
-        let (EntityId(note), batch) = self.memory().put_entity(self.view, self.kind(stored_as), &self.write_context(), new)?;
+        let (EntityId(note), batch) = self.core.memory().put_entity(
+            self.view,
+            self.kind(stored_as),
+            &self.write_context(),
+            new,
+        )?;
         Ok((note, batch))
     }
 
@@ -148,7 +152,7 @@ impl Act<'_> {
         };
         let kind_decl = self.kind(stored_as);
         let (EntityId(note), batch) =
-            self.memory().put_entity(self.view, kind_decl, &self.write_context(), new)?;
+            self.core.memory().put_entity(self.view, kind_decl, &self.write_context(), new)?;
         Ok((note, batch))
     }
 
@@ -164,7 +168,13 @@ impl Act<'_> {
     /// A row that hangs on a note, written by Memory's move from the note: its readers are the note's.
     pub fn put_on_note<T: Serialize>(&self, kind: Name, note: &Note, part: &str, row: &T) -> Result<Batch, Refusal> {
         let draft = Draft::in_form(hangs_on(kind.clone(), note.id, part), kind.clone(), note.row.place, row).map_err(|_| by_rule("the row does not encode"))?;
-        self.memory().put_table_row(self.view, self.kind(&kind), &self.write_context(), draft, &[note_key(note.id)])
+        self.core.memory().put_table_row(
+            self.view,
+            self.kind(&kind),
+            &self.write_context(),
+            draft,
+            &[note_key(note.id)],
+        )
     }
 }
 
@@ -194,7 +204,10 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     // A note of this pack named as a source is one this reader is given by this pack's own reads: another writer's
     // locked note is no source (FIX 9953). Every other source is Memory's to judge.
     for source in args.written_from.iter().filter(|source| source.table == TABLE_ENTITY) {
-        let is_a_note = act.memory().read_row(act.view, source).is_some_and(|row| ROW_KINDS.contains(&row.kind));
+        let is_a_note = act.core
+            .memory()
+            .read_row(act.view, source)
+            .is_some_and(|row| ROW_KINDS.contains(&row.kind));
         if is_a_note && Id::from_stored(&source.key).is_none_or(|note| act.note(note).is_err()) {
             return Err(no_such_note());
         }
@@ -207,7 +220,10 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
             let EntityId(stands) = entity_id(stored_as, &origin);
             if let Ok(note) = act.note_whoever_wrote_it(stands) {
                 let head = DocumentId::head(EntityId(note.id));
-                let read = act.memory().read_at(act.view, head, None).ok_or_else(no_such_note)?;
+                let read = act.core
+                    .memory()
+                    .read_at(act.view, head, None)
+                    .ok_or_else(no_such_note)?;
                 let bytes = read.text.len() as u64;
                 let pin = read.version.pin();
                 return wrote(&Created { note: note.id, bytes, pin }, Batch::new());
@@ -217,7 +233,10 @@ pub fn create(act: &Act, args: CreateArgs) -> Result<Answer, Refusal> {
     }
     let stored_as = row_kind(in_force.level == Level::WriterOnly);
     let (note, batch) = act.put_note(&stored_as, origin, &args.kind, args.title, args.text, &args.tags, &args.about, &overrides, None, args.source, args.written_from)?;
-    let pin = act.memory().version_written(act.view, &batch, EntityId(note)).and_then(|version| version.pin());
+    let pin = act.core
+        .memory()
+        .version_written(act.view, &batch, EntityId(note))
+        .and_then(|version| version.pin());
     wrote(&Created { note, bytes, pin }, batch)
 }
 
@@ -239,7 +258,7 @@ pub fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
     let bytes = within_the_cap(act, &args.text)?;
     let head = DocumentId::head(EntityId(note.id));
     // A document that is not here whole, or not this reader's to read whole, takes no new whole text.
-    let read = act.memory().read_at(act.view, head, None);
+    let read = act.core.memory().read_at(act.view, head, None);
     let read = read.ok_or_else(no_such_note)?;
     let edited = |version: &Version| Edited {
         note: note.id,
@@ -259,7 +278,7 @@ pub fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
         WriterClass::Agent => Source::Generated,
         _ => Source::ToolOutput,
     };
-    let (version, batch) = act.memory().edit(
+    let (version, batch) = act.core.memory().edit(
         act.view,
         act.kind(&note.row.kind),
         &act.write_context(),
@@ -277,7 +296,7 @@ pub fn edit(act: &Act, args: EditArgs) -> Result<Answer, Refusal> {
 fn fork_approved(act: &Act, note: &Note, new_text: String) -> Result<Answer, Refusal> {
     let bytes = within_the_cap(act, &new_text)?;
     let head = DocumentId::head(EntityId(note.id));
-    let read = act.memory().read_at(act.view, head, None).ok_or_else(no_such_note)?;
+    let read = act.core.memory().read_at(act.view, head, None).ok_or_else(no_such_note)?;
     if read.text == new_text {
         return wrote(&Edited { note: note.id, bytes, pin: read.version.pin() }, Batch::new());
     }
@@ -286,7 +305,7 @@ fn fork_approved(act: &Act, note: &Note, new_text: String) -> Result<Answer, Ref
         WriterClass::Agent => Source::Generated,
         _ => Source::ToolOutput,
     };
-    let written_from = act
+    let written_from = act.core
         .memory()
         .sources_of(act.view, &note_key(note.id))
         .map_or_else(Vec::new, |s| s.shown);
@@ -305,7 +324,7 @@ fn fork_approved(act: &Act, note: &Note, new_text: String) -> Result<Answer, Ref
         source,
         written_from,
     )?;
-    let pin = act
+    let pin = act.core
         .memory()
         .version_written(act.view, &batch, EntityId(fork))
         .and_then(|version| version.pin());
@@ -326,14 +345,16 @@ pub fn seal(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     if act.sealed(note.id) {
         return wrote(&state, Batch::new());
     }
-    let version = act.memory().read_at(act.view, DocumentId::head(EntityId(note.id)), None).map(|read| read.version);
-    let fresh = SealRow {
+    let version = act.core
+        .memory()
+        .read_at(act.view, DocumentId::head(EntityId(note.id)), None)
+        .map(|read| read.version);
+    let row = SealRow {
         version,
         at: act.cx.at,
         approved_by: None,
         superseded_by: None,
     };
-    let row = seal_once(None, fresh);
     wrote(&state, act.put_on_note(kinds::SEAL, &note, "/seal", &row)?)
 }
 
@@ -351,7 +372,7 @@ pub fn approve(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
         .and_then(|s| s.version)
         .or_else(|| {
             let head = DocumentId::head(EntityId(note.id));
-            act.memory().read_at(act.view, head, None).map(|read| read.version)
+            act.core.memory().read_at(act.view, head, None).map(|read| read.version)
         });
     let approved_by = act
         .core
@@ -380,7 +401,7 @@ pub fn approve(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
                     let replaced = SealRow { superseded_by: Some(note.id), ..prev_seal };
                     batch = batch.and(act.put_on_note(kinds::SEAL, &prev, "/seal", &replaced)?);
                 }
-                let arch = act.memory().archive(
+                let arch = act.core.memory().archive(
                     act.view,
                     &act.write_context(),
                     &note_key(prev.id),
@@ -413,14 +434,17 @@ pub fn archive(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
             ),
         ));
     }
-    wrote(&NoteState { note: note.id, status: Status::Archived }, act.memory().archive(act.view, &act.write_context(), &note_key(note.id))?)
+    wrote(
+        &NoteState { note: note.id, status: Status::Archived },
+        act.core.memory().archive(act.view, &act.write_context(), &note_key(note.id))?,
+    )
 }
 
 /// `notes.restore`: the archive mark goes. One answer where no archived note of that id is the caller's to read.
 /// Restoring an approved note requires `notes.approve` at its place; a superseded approved note cannot be restored.
 pub fn restore(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     let key = note_key(args.note);
-    let row = act.memory().read_archived_row(act.view, &key).ok_or_else(no_such_note)?;
+    let row = act.core.memory().read_archived_row(act.view, &key).ok_or_else(no_such_note)?;
     let note = act.note_from(&key, row).ok_or_else(no_such_note)?;
     if act.writer_only(&note) && note.row.stamp.who != act.cx.actor.id {
         return Err(no_such_note());
@@ -441,7 +465,7 @@ pub fn restore(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
             ));
         }
     }
-    let mut batch = act.memory().restore(act.view, &act.write_context(), &key)?;
+    let mut batch = act.core.memory().restore(act.view, &act.write_context(), &key)?;
     // A note the job archived: its time counts from this restore, so the next run does not archive it at once.
     if let Some(aged) = act.view.get(&hangs_on(kinds::AGED, note.id, "/aged")).and_then(|row| row.read_in_form::<AgedRow>().ok()) {
         batch = batch.put(act.aged_draft(&note, &AgedRow { restored_at: Some(act.cx.at), proposed_at: None, proposed_days: None, ..aged })?);
@@ -455,26 +479,32 @@ pub fn cite(act: &Act, args: CiteArgs) -> Result<Answer, Refusal> {
     within(args.claims.len(), "cited claims")?;
     let note = act.note(args.note)?;
     // The core's text door: a read of the document at the version the caller pinned.
-    let read = act.memory().read_at(act.view, DocumentId::head(EntityId(note.id)), Some(&args.version)).ok_or_else(|| by_rule("the note's document gives no read at that version"))?;
+    let read = act.core
+        .memory()
+        .read_at(act.view, DocumentId::head(EntityId(note.id)), Some(&args.version))
+        .ok_or_else(|| by_rule("the note's document gives no read at that version"))?;
     let (Some(from), Some(to)) = (read.offset(&args.from), read.offset(&args.to)) else { return Err(by_rule("a cursor is no place of the note's document at that version")) };
     if from > to || args.claims.is_empty() {
         return Err(by_rule("a citation names a passage from its start to its end, and at least one claim"));
     }
     let mut cited_at = Vec::with_capacity(args.claims.len());
     for claim in &args.claims {
-        let row = act.memory().read_row(act.view, &claim_key(EntityId(claim.subject), ClaimId(claim.claim))).ok_or_else(|| by_rule("a cited claim is not shown at this place"))?;
+        let row = act.core
+            .memory()
+            .read_row(act.view, &claim_key(EntityId(claim.subject), ClaimId(claim.claim)))
+            .ok_or_else(|| by_rule("a cited claim is not shown at this place"))?;
         cited_at.push(row.version());
     }
     let citation = Id::of(CITATION, &[&note.id.to_stored(), &act.cx.act.to_stored()]);
     let row = CitationRow { version: args.version, from: args.from, to: args.to, claims: args.claims, cited_at };
-    let part = format!("/cite/{}", super::note::hex_of_id(&citation));
+    let part = format!("/cite/{}", citation.to_hex());
     wrote(&Cited { note: note.id, citation }, act.put_on_note(kinds::CITATION, &note, &part, &row)?)
 }
 
 /// `notes.uncite`: the citation's row goes.
 pub fn uncite(act: &Act, args: UnciteArgs) -> Result<Answer, Refusal> {
     let note = act.note(args.note)?;
-    let key = hangs_on(kinds::CITATION, note.id, &format!("/cite/{}", super::note::hex_of_id(&args.citation)));
+    let key = hangs_on(kinds::CITATION, note.id, &format!("/cite/{}", args.citation.to_hex()));
     act.view.get(&key).ok_or_else(|| by_rule("the note has no such citation"))?;
     wrote(&NoteNamed { note: note.id }, Batch::new().delete(key))
 }
@@ -527,7 +557,8 @@ pub fn diary_clear_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> 
             .is_some_and(|(read_note, reason, _)| read_note == note.id && reason.is_some());
         if own_row && row.place.is_inside(&act.cx.place) {
             to_delete.push(RowKey::new(kinds::READ_RECORD, key));
-        } else if cleared_keys.insert(key) {
+        } else {
+            cleared_keys.insert(key);
             marked_more = true;
         }
     }

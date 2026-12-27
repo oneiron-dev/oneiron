@@ -145,7 +145,7 @@ pub(crate) fn slot_accepted(view: &dyn View, kept: &Row, work: &str) -> Option<I
     proof_at_stamp(view, kept.place, task, &kept.stamp)
 }
 
-fn is_task_slot(view: &dyn View, place: Place, work: &str, task: Id) -> bool {
+pub(crate) fn is_task_slot(view: &dyn View, place: Place, work: &str, task: Id) -> bool {
     slot_meta(view, task).is_some()
         || view
             .get(&landing_key(work))
@@ -156,13 +156,7 @@ fn is_task_slot(view: &dyn View, place: Place, work: &str, task: Id) -> bool {
 
 // `tasks.get` includes descendants of the call place. Confirm the exact place against the
 // task's entity in this reader's narrowed view, without asking for a list of tasks.
-pub(crate) fn task_place_of(view: &dyn View, task: Id) -> Option<Place> {
-    task_place(view, task)
-}
-pub(crate) fn is_task_slot_pub(view: &dyn View, place: Place, work: &str, task: Id) -> bool {
-    is_task_slot(view, place, work, task)
-}
-fn task_place(view: &dyn View, task: Id) -> Option<Place> {
+pub(crate) fn task_place(view: &dyn View, task: Id) -> Option<Place> {
     view.get(&RowKey::by_id(TABLE_ENTITY, task))
         .filter(|row| row.kind == tasks::TASK)
         .map(|row| row.place)
@@ -219,15 +213,13 @@ fn effective_at(view: &dyn View, cx_at: Moment, work: &str, task: Id) -> Moment 
             .map(|row| Moment(row.stamp.when.0.saturating_add(1)))
     };
     [
-        Some(cx_at),
         past(landing_key(work)),
         past(crate::reading::reading_key(work)),
         past(slot_meta_key(task)),
     ]
     .into_iter()
     .flatten()
-    .max()
-    .unwrap_or(cx_at)
+    .fold(cx_at, Moment::max)
 }
 
 /// THE PROOF of a task's hand-in that passed the claim: its acceptance, appended in the same batch
@@ -643,7 +635,7 @@ pub(crate) fn compare(
             revision,
             // The key's ordinal follows this task's verified prefix, not
             // another task's history, the Gate sequence, or the clock.
-            seq: seen.history.ok_or_else(moved)?.len() as u64 + 1,
+            seq: seen.history.expect("a work snapshot has history").len() as u64 + 1,
         },
     ))
 }

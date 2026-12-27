@@ -14,13 +14,9 @@ use pack_lens::forms::{Action, ActionArgs, ActionDecl, ReadDecl, ReadRole, Rende
 use pack_lens::wire::atom::{LensAtom, LensNode};
 use pack_lens::wire::self_ui::{ButtonControl, SelfUiAction, SelfUiControl};
 use pack_lens::wire::wire_ids::{LensAtomId, SelfUiActionId, SelfUiControlId};
-use pack_lens::{builtin, keys, verbs};
+use pack_lens::{keys, verbs};
 use proofs_test_client::forms::{ArchiveArgs, ListArgs, NoteSeen};
 use proofs_host::{Build, Vault, decode, done, refused};
-
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
-}
 
 /// The rows one read of a rendering answered its viewer.
 fn rows_of(rendered: &Rendered, handle: &str) -> Vec<RowKey> {
@@ -57,7 +53,7 @@ fn one_lens_over_two_read_verbs_rendered_for_two_viewers_shows_each_only_their_o
     assert_eq!((for_owner.withheld, for_ben.withheld), (0, 0));
     // No row id comes from the tree: neither the file's tree nor what is drawn holds a note's id; the reads do.
     for key in at_home.iter().chain([&in_facet]) {
-        let id = hex(&key.key);
+        let id = core_pack_api::base::hex::encode(&key.key);
         for drawn in [&lens.tree, &for_owner.render, &for_ben.render] {
             assert!(!drawn.to_lowercase().contains(&id), "a tree holds no row id");
         }
@@ -67,13 +63,28 @@ fn one_lens_over_two_read_verbs_rendered_for_two_viewers_shows_each_only_their_o
     assert_eq!(refused(vault.call_as(&ben.key, verbs::RENDER, &render_version(version), home())).word, core_grant::words::MISSING_POWER);
 }
 
+fn archive_button() -> LensNode {
+    let button = ButtonControl {
+        id: SelfUiControlId::new("archive-control").expect("an id"),
+        label: text("Archive"),
+        action: SelfUiAction {
+            command: SelfUiActionId::new("archive_note").expect("a command"),
+            args: Vec::new(),
+        },
+    };
+    LensNode::with_fallback_text(
+        LensAtomId::new("archive").expect("an id"),
+        LensAtom::SelfUi(SelfUiControl::Button(button)),
+        text("Archive"),
+    )
+}
+
 #[test]
 fn lens_action_resolve_answers_one_verb_call_for_a_button_and_a_clicker_whose_grant_lacks_that_verb_is_refused_by_the_gate_although_the_card_showed_the_button() {
     let mut vault = vault();
     let row = note(&mut vault, None, home(), "a note to archive");
     let note_id = core_pack_api::base::fingerprint::Id::from_stored(&row.key).expect("a record's key is its stored id");
-    let button = ButtonControl { id: SelfUiControlId::new("archive-control").expect("an id"), label: text("Archive"), action: SelfUiAction { command: SelfUiActionId::new("archive_note").expect("a command"), args: Vec::new() } };
-    let control = LensNode::with_fallback_text(LensAtomId::new("archive").expect("an id"), LensAtom::SelfUi(SelfUiControl::Button(button)), text("Archive"));
+    let control = archive_button();
     let action = ActionDecl { command: "archive_note".into(), verb: proofs_test_client::verbs::ARCHIVE, input: encoded(&ArchiveArgs { note: note_id }) };
     let lens = file("ledger", tree(section("root", "Notes", vec![control])), Vec::new(), vec![action]);
     let version = propose(&mut vault, home(), &lens).version;
@@ -103,10 +114,6 @@ fn lens_action_resolve_answers_one_verb_call_for_a_button_and_a_clicker_whose_gr
     assert_eq!(refused(vault.owner_answer(verbs::ACTION_RESOLVE, &stray, home())).word, pack_lens::words::NO_SUCH);
 }
 
-fn about() -> RenderArgs {
-    RenderArgs { what: RenderWhat::Slot(Slot { pack: pack_lens::PACK, view: builtin::VIEW_ABOUT.into() }), surface: String::new() }
-}
-
 #[test]
 fn a_click_on_a_drawing_that_is_no_longer_the_live_one_is_refused_and_never_resolves_to_the_new_versions_verb() {
     let build = Build::default().with_pack(pack_lens::declaration(), pack_lens::body()).with_pack(live_filler::declaration(), live_filler::LiveFiller);
@@ -114,11 +121,18 @@ fn a_click_on_a_drawing_that_is_no_longer_the_live_one_is_refused_and_never_reso
     vault.install(&pack_lens::declaration());
     vault.install(&live_filler::declaration());
     // Two versions of one slot with the same button; the second binds its command to another verb.
-    let button = || {
-        let control = ButtonControl { id: SelfUiControlId::new("archive-control").expect("an id"), label: text("Archive"), action: SelfUiAction { command: SelfUiActionId::new("archive_note").expect("a command"), args: Vec::new() } };
-        LensNode::with_fallback_text(LensAtomId::new("archive").expect("an id"), LensAtom::SelfUi(SelfUiControl::Button(control)), text("Archive"))
+    let bound_to = |verb: &'static str| {
+        file(
+            "ledger",
+            tree(section("root", "Notes", vec![archive_button()])),
+            Vec::new(),
+            vec![ActionDecl {
+                command: "archive_note".into(),
+                verb: Name::new(verb),
+                input: Vec::new(),
+            }],
+        )
     };
-    let bound_to = |verb: &'static str| file("ledger", tree(section("root", "Notes", vec![button()])), Vec::new(), vec![ActionDecl { command: "archive_note".into(), verb: Name::new(verb), input: Vec::new() }]);
     let slot = bound_to("notes.archive").slot;
     let (first, receipt) = done(crate::set_up::propose_answer(&mut vault, None, home(), &bound_to("notes.archive")), &verbs::PROPOSE);
     let first: pack_lens::forms::Proposed = decode(&first);

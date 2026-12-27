@@ -356,12 +356,10 @@ impl<'de> Deserialize<'de> for CollectionAtom {
         }
 
         let wire = CollectionAtomWire::deserialize(deserializer)?;
-        let atom = Self {
+        Ok(Self {
             title: wire.title,
             rows: wire.rows,
-        };
-        atom.validate().map_err(de::Error::custom)?;
-        Ok(atom)
+        })
     }
 }
 
@@ -548,12 +546,10 @@ impl<'de> Deserialize<'de> for InspectorAtom {
         }
 
         let wire = InspectorAtomWire::deserialize(deserializer)?;
-        let atom = Self {
+        Ok(Self {
             title: wire.title,
             sections: wire.sections,
-        };
-        atom.validate().map_err(de::Error::custom)?;
-        Ok(atom)
+        })
     }
 }
 
@@ -594,39 +590,6 @@ impl TextBlockAtom {
 impl MediaAtom {
     pub(super) fn validate(&self) -> Result<()> {
         validate_required_lens_text("media alt text", &self.alt)
-    }
-}
-
-impl LedgerRowAtom {
-    pub(super) fn validate(&self) -> Result<()> {
-        Ok(())
-    }
-}
-
-impl SectionAtom {
-    pub(super) fn validate(&self) -> Result<()> {
-        Ok(())
-    }
-}
-
-impl CollectionAtom {
-    pub(super) fn validate(&self) -> Result<()> {
-        for row in &self.rows {
-            row.validate()?;
-        }
-        Ok(())
-    }
-}
-
-impl ReceiptAtom {
-    pub(super) fn validate(&self) -> Result<()> {
-        Ok(())
-    }
-}
-
-impl AnswerSheetAtom {
-    pub(super) fn validate(&self) -> Result<()> {
-        Ok(())
     }
 }
 
@@ -674,15 +637,6 @@ impl QuickFilterAtom {
             }
         }
         self.action.validate()
-    }
-}
-
-impl InspectorAtom {
-    pub(super) fn validate(&self) -> Result<()> {
-        for section in &self.sections {
-            section.validate()?;
-        }
-        Ok(())
     }
 }
 

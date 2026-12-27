@@ -187,7 +187,6 @@ pub(crate) fn new_key(table: Name, run: Id, act: Id) -> RowKey {
 pub(crate) struct RowMeta {
     pub version: Id,
     pub stamped_at: Moment,
-    pub place: Place,
 }
 
 fn rows_of_with_meta<T: Serialize + for<'de> Deserialize<'de>>(
@@ -205,7 +204,6 @@ fn rows_of_with_meta<T: Serialize + for<'de> Deserialize<'de>>(
             let meta = RowMeta {
                 version: row.version(),
                 stamped_at: row.stamp.when,
-                place: row.place,
             };
             row.read_in_form::<T>()
                 .ok()
@@ -342,7 +340,7 @@ pub(crate) fn mark(call: &Call<'_>, args: MarkArgs) -> Result<Answer, Refusal> {
     }
     // The mark's note is written from its span: a SEALED turn there refuses it `fold.span_sealed` before the put.
     if ledger.marks.last().is_some_and(|mark| mark.note.is_some()) {
-        super::band_of_rows(call, &sources)?;
+        super::seat_sources::band_of_rows(call, &sources)?;
     }
     let mark = ledger.marks.last().cloned().expect("the mark just made");
     let batch = put_row(
@@ -406,12 +404,7 @@ pub(crate) fn unmark(call: &Call<'_>, args: FoldRef) -> Result<Answer, Refusal> 
 pub(crate) fn stub_put(call: &Call<'_>, args: StubArgs) -> Result<Answer, Refusal> {
     let rows = run_rows(call, args.run);
     let Some((mark_key, pending)) = rows.mark(args.fold) else {
-        return Err(refused(
-            rows.stub(args.fold)
-                .map_or(FoldRefusal::NoSuchFold { fold: args.fold }, |_| {
-                    FoldRefusal::NoSuchFold { fold: args.fold }
-                }),
-        ));
+        return Err(refused(FoldRefusal::NoSuchFold { fold: args.fold }));
     };
     let Some(kind) = pending.mark.kind else {
         return Err(Refusal::new(

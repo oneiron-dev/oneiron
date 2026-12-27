@@ -55,11 +55,11 @@ const SURFACE_CEILING_COMPONENTS: usize = 1024;
 /// its action bar lists lower beside it (the old wire's fix 9892). The render then names the surface's catalogue.
 /// Answers how many atoms were lowered.
 pub(super) fn lower(render: &mut GeneratedUiRender, surface: &GeneratedUiSurfaceCapabilities) -> u32 {
-    let state = render.state.clone();
+    let state = &render.state;
     let lost_actions: BTreeSet<&str> = render
         .nodes
         .iter()
-        .filter(|node| !surface.supports_atom(&node.atom, &state))
+        .filter(|node| !surface.supports_atom(&node.atom, state))
         .filter_map(|node| node.atom.result_set_payload())
         .flat_map(|set| set.action_bar.iter().map(|id| id.as_str()))
         .collect();
@@ -67,7 +67,7 @@ pub(super) fn lower(render: &mut GeneratedUiRender, surface: &GeneratedUiSurface
     let mut lowered = 0;
     for node in &mut render.nodes {
         let strip = stripped.contains(node.id.as_str());
-        if !strip && surface.supports_atom(&node.atom, &state) {
+        if !strip && surface.supports_atom(&node.atom, state) {
             continue;
         }
         if strip || matches!(node.atom, LensAtom::ResultSet(_)) {

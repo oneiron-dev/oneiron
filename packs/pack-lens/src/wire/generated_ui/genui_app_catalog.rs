@@ -19,7 +19,6 @@ use super::genui_expr::validate_prop_expressions;
 use crate::wire::atom::LensText;
 use crate::wire::bounds::{NEWTYPE_PROPS, NEWTYPE_TOKEN, WireBounds};
 use crate::wire::self_ui::SelfUiAction;
-use crate::wire::validate::fallback_lens_text;
 use crate::wire::wire_ids::{GeneratedUiCatalogName, GeneratedUiComponentName};
 use crate::{Error, Result};
 
@@ -297,7 +296,7 @@ impl GeneratedUiComponentAtom {
 
     #[must_use]
     pub(in crate::wire) fn fallback_text(&self) -> LensText {
-        fallback_lens_text("component", self.name.as_str().to_owned())
+        LensText::new(self.name.as_str()).expect("LensText accepts any string")
     }
 }
 

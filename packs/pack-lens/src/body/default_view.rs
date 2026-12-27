@@ -3,6 +3,7 @@
 //! in steps. Every atom that shows a row carries a reference made here from the row as it was read.
 
 use super::LensBody;
+use crate::file::cut;
 use crate::forms::{AtomRef, LensFile, LensRef, Locator, Slot};
 use crate::keys;
 use crate::wire::atom::{CollectionAtom, LedgerCell, LedgerRowAtom, LensAtom, LensNode, LensText, SectionAtom, ThreadEntryAtom};
@@ -13,15 +14,6 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityBody, EntityId, RecordBody, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{Row, RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
-
-/// The first `max` bytes of a text, cut on a character boundary.
-fn cut(text: &str, max: usize) -> &str {
-    let mut end = text.len().min(max);
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
 
 impl LensBody {
     /// Every row of a table that Memory shows this act inside the place of the call, read in steps of

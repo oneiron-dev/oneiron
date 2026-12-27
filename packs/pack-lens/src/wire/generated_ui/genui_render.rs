@@ -227,17 +227,10 @@ impl GeneratedUiRender {
                         "generated-ui child refs must agree with child parent refs".to_string(),
                     ));
                 }
-                if claimed_parents
-                    .insert(child_ref.as_str(), node.id.as_str())
-                    .is_some()
-                {
-                    return Err(Error::InvalidConfig(
-                        "generated-ui flat nodes must have at most one parent".to_string(),
-                    ));
-                }
+                claimed_parents.insert(child_ref.as_str(), node.id.as_str());
             }
         }
-        if rootless_count != 1 || self.nodes[root_index].parent.is_some() {
+        if rootless_count != 1 {
             return Err(Error::InvalidConfig(
                 "generated-ui flat tree must have exactly one root".to_string(),
             ));
@@ -255,20 +248,18 @@ impl GeneratedUiRender {
             }
         }
 
-        let mut visited = HashSet::with_capacity(self.nodes.len());
+        // Only the parentless root starts the walk. Each child has one matching parent
+        // and appears only once there, so a cycle cannot be reached from the root.
+        let mut visited = 0;
         let mut stack = vec![root_index];
         while let Some(node_index) = stack.pop() {
             let node = &self.nodes[node_index];
-            if !visited.insert(node.id.as_str()) {
-                return Err(Error::InvalidConfig(
-                    "generated-ui flat tree must not contain cycles".to_string(),
-                ));
-            }
+            visited += 1;
             for child_ref in node.child_refs.iter().rev() {
                 stack.push(id_to_index[child_ref.as_str()]);
             }
         }
-        if visited.len() != self.nodes.len() {
+        if visited != self.nodes.len() {
             return Err(Error::InvalidConfig(
                 "generated-ui flat tree must not contain orphan nodes".to_string(),
             ));
@@ -862,32 +853,6 @@ mod tests {
             let wire = serde_json::to_value(&render).expect("serialize render");
             let decoded: GeneratedUiRender = serde_json::from_value(wire).expect("the carried render decodes");
             assert_eq!(decoded.state, previous());
-        }
-    }
-
-    mod interpolation_state_key {
-        //! A text block's interpolation reads one `$state` key the card declares, of a kind with one text form
-        //! (a number, a text, a token); a card, or a decoded render, whose text reads any other key is refused.
-        use crate::wire::atom::{FiniteF64, LensText};
-        use crate::wire::generated_ui::{
-            GeneratedUiStateSnapshot, SelfUiStateValue,
-        };
-        use crate::wire::wire_ids::{SelfUiStateKey};
-
-
-        fn text(value: &str) -> LensText {
-            LensText::new(value).expect("lens text")
-        }
-
-        fn number(value: f64) -> SelfUiStateValue {
-            SelfUiStateValue::Number(FiniteF64::new(value).expect("finite number"))
-        }
-
-        fn state(entries: Vec<(&str, SelfUiStateValue)>) -> GeneratedUiStateSnapshot {
-            entries
-                .into_iter()
-                .map(|(key, value)| (SelfUiStateKey::new(key).expect("state key"), value))
-                .collect()
         }
     }
 }

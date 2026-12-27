@@ -69,7 +69,10 @@ pub fn format_pad_line(text: &str, mark: Option<PadMark>, pin: bool) -> Result<S
     if text.is_empty() {
         return Err(PadRefusal::LineEmpty);
     }
-    let head = HEADERS.iter().find(|&&(_, m, p)| m == mark && p == pin).map_or("-", |&(name, _, _)| name);
+    let &(head, _, _) = HEADERS
+        .iter()
+        .find(|&&(_, m, p)| m == mark && p == pin)
+        .expect("HEADERS covers every mark and pin combination");
     Ok(format!("[{head}] {text}\n"))
 }
 

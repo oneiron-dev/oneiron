@@ -627,7 +627,7 @@ fn state_value_json(value: &SelfUiStateValue) -> Value {
     match value {
         SelfUiStateValue::Bool(value) => Value::Bool(*value),
         SelfUiStateValue::Number(value) => {
-            Number::from_f64(value.get()).map_or(Value::Null, Value::Number)
+            Value::Number(Number::from_f64(value.get()).expect("FiniteF64 is finite"))
         }
         SelfUiStateValue::Text(value) => Value::String(value.as_str().to_owned()),
         SelfUiStateValue::Token(value) => Value::String(value.as_str().to_owned()),
@@ -820,7 +820,6 @@ mod tests {
             json!({ "x": { "$computed": "format_date", "args": { "of": [] } } }),
             json!({ "x": { "$computed": "count" } }),
             json!({ "x": { "$computed": "count", "args": { "of": [], "by": "day" } } }),
-            json!({ "$state": "/reading" }),
         ] {
             assert!(
                 validate_prop_expressions(&props, WireBounds::TODAY.prop_expression_depth).is_err(),

@@ -4,7 +4,7 @@
 //! titles (NOTE-I2).
 // PORTED FROM crates/oneiron/src/context_board/scratchpad.rs (one pad for each run, FIX 9748; the lines' rules are `pad_lines`).
 
-use super::note::{Note, PAD_KIND, ROW_KINDS, field, hex_of_id, id_of_hex, note_key, row_kind};
+use super::note::{Note, PAD_KIND, ROW_KINDS, field, id_of_hex, note_key, row_kind};
 use super::{Act, by_rule, no_such_note, read, wrote};
 use crate::forms::{Mark, PadLineArgs, PadMarkArgs, PadOpenArgs, PadRecallArgs, PadRecalled, PadState};
 use crate::note_kinds::{Level, NoteOverrides};
@@ -72,14 +72,14 @@ pub fn open(act: &Act, args: PadOpenArgs) -> Result<Answer, Refusal> {
     // The origin names the pad under either kind of row (the pad's level in force may have moved since it was opened).
     for stored_as in &ROW_KINDS {
         let EntityId(pad) = entity_id(stored_as, &origin);
-        if act.memory().read_row(act.view, &note_key(pad)).is_some() {
-            let text = act.memory().read_document(act.view, EntityId(pad)).unwrap_or_default();
+        if act.core.memory().read_row(act.view, &note_key(pad)).is_some() {
+            let text = act.core.memory().read_document(act.view, EntityId(pad)).unwrap_or_default();
             return wrote(&PadState { pad, lines: line_count(&text) }, Batch::new());
         }
         act.not_archived(pad)?;
     }
     let source = if act.writer().class == WriterClass::Human { Source::UserStated } else { Source::Generated };
-    let title = format!("Scratchpad {}", &hex_of_id(&args.run)[2..10]);
+    let title = format!("Scratchpad {}", &args.run.to_hex()[2..10]);
     let pad_kind = act.kind_in_force(PAD_KIND, &act.cx.place);
     let writer_only = pad_kind.is_none_or(|pad| pad.level == Level::WriterOnly);
     let (pad, batch) = act.put_note(&row_kind(writer_only), origin, PAD_KIND, title, String::new(), &[], &[], &NoteOverrides::default(), Some(args.run), source, Vec::new())?;
@@ -133,7 +133,7 @@ pub fn recall(act: &Act, args: PadRecallArgs) -> Result<Answer, Refusal> {
     if !note.is_pad() {
         return Err(no_such_note());
     }
-    let text = act.memory().read_document(act.view, EntityId(note.id)).unwrap_or_default();
+    let text = act.core.memory().read_document(act.view, EntityId(note.id)).unwrap_or_default();
     let found = pad_recall(&text, &args.query, act.setting_count(&keys::PAD_RECALL_LINES)).map_err(refusal)?;
     let lines: Vec<(u32, String)> = found.lines.iter().map(|line| (line.index as u32, line.text.clone())).collect();
     read(&PadRecalled { more: (found.matched - lines.len()) as u32, lines })
@@ -165,12 +165,12 @@ pub fn board_section(act: &Act, request: SectionRequest) -> Result<Answer, Refus
     }
     let reader = act.answer_is_for();
     let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
-    let pad = act.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter()
+    let pad = act.core.memory().read_rows(act.view, &TABLE_ENTITY, &filter, 0).into_iter()
         .filter_map(|seen| act.note_from(&seen.key, seen.row))
         .filter(|note| note.is_pad() && note.row.stamp.who == reader && !act.sealed(note.id))
         .max_by(|a, b| a.row.stamp.when.cmp(&b.row.stamp.when).then_with(|| a.id.cmp(&b.id)));
     let Some(pad) = pad else { return read(&SectionAnswer::default()) };
-    let text = act.memory().read_document(act.view, EntityId(pad.id)).unwrap_or_default();
+    let text = act.core.memory().read_document(act.view, EntityId(pad.id)).unwrap_or_default();
     let counts = PadBoardCounts { newest_whole: act.setting_count(&keys::PAD_NEWEST_WHOLE), folded_shown: act.setting_count(&keys::PAD_FOLDED_SHOWN), fold_words: act.setting_count(&keys::PAD_FOLD_WORDS) };
     let layout = pad_board_layout(&text, counts);
     let key = note_key(pad.id);
