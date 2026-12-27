@@ -26,3 +26,6 @@ pub mod people;
 pub mod schedule;
 pub mod secret;
 pub mod setting;
+
+#[cfg(test)]
+mod wire_golden;

@@ -296,3 +296,5 @@ pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wire_golden;

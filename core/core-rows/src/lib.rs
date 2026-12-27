@@ -31,3 +31,6 @@ pub mod store;
 pub mod text_diff;
 pub mod time;
 pub mod words;
+
+#[cfg(test)]
+mod wire_golden;

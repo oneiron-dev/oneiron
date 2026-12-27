@@ -45,6 +45,8 @@ mod types;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod wire_golden;
+#[cfg(test)]
 mod tests_second;
 #[cfg(test)]
 mod tests_merged;

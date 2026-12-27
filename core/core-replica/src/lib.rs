@@ -70,6 +70,8 @@ pub mod versions_beside;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
+mod wire_golden;
+#[cfg(test)]
 mod tests_second_pass;
 #[cfg(test)]
 mod tests_third_pass;

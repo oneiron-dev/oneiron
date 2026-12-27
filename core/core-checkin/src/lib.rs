@@ -37,6 +37,8 @@ pub mod sudo;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wire_golden;
 
 pub use act::{
     Act, ActClassDecl, Actor, Contributor, ContributorBasis, ContributorKind, FLOOR_VERSION,
