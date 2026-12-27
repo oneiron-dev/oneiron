@@ -752,7 +752,7 @@ fn made(answers: Line) -> (Made, Value) {
     let room = home.room(&[&lead, &carrier]);
     home.grant_of(&carrier, CARRIER, json!({}));
     home.carries(&room, &lead, &[]);
-    home.wake_limits(1, 60);
+    home.wake_limits_with_deadline(1, 60, 300);
     home.wakes("resumed");
     let team = Team {
         lead,

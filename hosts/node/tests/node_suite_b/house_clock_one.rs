@@ -161,7 +161,7 @@ fn house_clock_one() {
 #[test]
 fn limits_and_deadline() {
     let h = House::new();
-    h.limits(6, 1, 60);
+    h.limits(20, 1, 60);
     h.control("resumed");
     let nonce = plan(&h, "hold");
     h.timer(1, &[]);
@@ -177,7 +177,8 @@ fn limits_and_deadline() {
     fs::write(h.file("finish"), "").unwrap();
     ran(&h, 1, TIMER, &nonce);
     let admitted = h.events("start")[0]["elapsed_ms"].as_u64().unwrap();
-    assert_eq!(refused("gap")["eligible_ms"], admitted + 6_000);
+    assert_eq!(refused("gap")["eligible_ms"], admitted + 20_000);
+    h.limits(1, 1, 60);
     assert_eq!(refused("cap")["bound"], 1);
     for (n, by_pause, deadline) in [(2, true, 60), (3, false, 6)] {
         plan(&h, "tree");
