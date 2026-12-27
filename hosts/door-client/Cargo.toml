@@ -21,7 +21,7 @@ rmpv = { workspace = true }
 rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
+tungstenite = { workspace = true }
 zeroize = { workspace = true }
 zstd = { version = "0.13", default-features = false }
 
