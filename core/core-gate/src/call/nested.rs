@@ -170,6 +170,10 @@ pub(crate) struct PortFacts<'g> {
     pub on_the_way: crate::types::OnTheWay,
     /// The act's audience and what it carried from further out, as ids: an inner act it starts keeps them (`Origin::Nested::audience`).
     pub audience: Vec<core_pack_api::Audience>,
+    /// Deduplicated Gate-proved destination places from enclosing frames (`shows_to != Caller`),
+    /// propagated in-memory so viewer-read disclosure resolves proved Owner presence live without
+    /// altering `Origin::Nested` or `FrozenOrigin`.
+    pub proved_destination_places: Vec<Place>,
     /// The door to Memory over the act's own view (`core_gate_read::memory_door`).
     pub memory: crate::memory_door::ActMemory<'g>,
     /// The Owners who are in, by the state the act was read and judged on (`Folded::owners`), read when the body

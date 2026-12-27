@@ -112,6 +112,7 @@ impl<'g> GateCalls<'g> {
             plain_carry_work: self.plain_carry_work,
             program_opening,
             heard_rows: self.heard_rows.clone(),
+            proved_destination_places: self.header.proved_destination_places.clone(),
             ..Default::default()
         };
         // The logical depth of a fill travels in the origin, also of a held fill, so a chain of
@@ -285,9 +286,12 @@ impl<'g> GateCalls<'g> {
                 gate.told_held.insert(self.outer);
                 InnerCall::Held(HeldAct(held.0))
             }
-            (CallAnswer::Refused { refusal, .. }, ..)
+            (CallAnswer::Refused { refusal, .. }, _, read)
                 if post.forwarded && post.body_began.load(std::sync::atomic::Ordering::Relaxed) =>
             {
+                if view_read::in_view_read() {
+                    self.read_inside.borrow_mut().extend(read);
+                }
                 self.forwarded_body_refused(refusal, gate_cut_refused)
             }
             (
@@ -295,11 +299,18 @@ impl<'g> GateCalls<'g> {
                     refusal,
                     receipt: None,
                 },
-                ..,
+                _,
+                read,
             ) if post.has_slot && refusal.word == crate::words::CALL_ID_REUSED => {
+                if view_read::in_view_read() {
+                    self.read_inside.borrow_mut().extend(read);
+                }
                 InnerCall::Refused(Refusal::new(super::words::FILL_CHANGED, refusal.why))
             }
-            (CallAnswer::Refused { refusal, .. }, ..) => {
+            (CallAnswer::Refused { refusal, .. }, _, read) => {
+                if view_read::in_view_read() {
+                    self.read_inside.borrow_mut().extend(read);
+                }
                 if let Some(captured) = post.capture_dispatch {
                     let (input, ..) = *captured;
                     self.capture_unsaved_choice(gate, verb, input, &refusal);

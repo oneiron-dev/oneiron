@@ -2008,7 +2008,10 @@ fn release(
         ));
     }
 
-    let is_owner = core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people);
+    let is_owner = matches!(
+        facts.grant_basis,
+        core_decls::grant::GrantBasis::Owner { .. }
+    );
     let profile = active_disclosure_profile(view, facts);
 
     // Verify EVERY declared source against the store: never trust caller-fabricated place/written/band.
@@ -2091,15 +2094,13 @@ fn release(
         view, &req.sink, &cx.place, person.0, &cx.scope, cx.at, facts,
     );
 
-    let authority = if is_owner {
-        ReleaseAuthority::Owner
-    } else if matches!(
-        facts.grant_basis,
-        core_decls::grant::GrantBasis::Explicit { .. } | core_decls::grant::GrantBasis::Once { .. }
-    ) {
-        ReleaseAuthority::Explicit
-    } else {
-        ReleaseAuthority::None
+    let authority = match facts.grant_basis {
+        core_decls::grant::GrantBasis::Owner { .. } => ReleaseAuthority::Owner,
+        core_decls::grant::GrantBasis::Explicit { .. }
+        | core_decls::grant::GrantBasis::Once { .. } => ReleaseAuthority::Explicit,
+        core_decls::grant::GrantBasis::Role { .. }
+        | core_decls::grant::GrantBasis::LegacyOpening { .. }
+        | core_decls::grant::GrantBasis::None => ReleaseAuthority::None,
     };
 
     let decision = core_scope::placement::judge_release(
@@ -2188,7 +2189,7 @@ fn rooms_seen(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>) -> Vec<Ro
     out
 }
 
-/// Pure pre-judgement power selector for the 10 Scope act-power verbs, sharing Scope's exact
+/// Pure pre-judgement power selector for the 11 Scope act-power verbs, sharing Scope's exact
 /// argument decoding and room/thread row checks without writing or mutating anything.
 pub fn select_scope_power(
     verb: &Name,
@@ -2198,6 +2199,10 @@ pub fn select_scope_power(
     facts: &CoreFacts<'_>,
 ) -> Result<core_pack_api::PowerRequirement, Refusal> {
     use core_pack_api::PowerRequirement;
+    if *verb == RELEASE {
+        let _: ReleaseInput = args(&release_decl(), cx, input)?;
+        return Ok(PowerRequirement::optional_act_power());
+    }
     if *verb == READ_ROSTER {
         let _: ScopeRosterQuery = args(&read_roster_decl(), cx, input)?;
         return Ok(PowerRequirement::optional_act_power());
@@ -3798,6 +3803,16 @@ mod tests {
         );
         assert_eq!(
             err_thread_clamped.word,
+            core_scope::words::RELEASE_UNAUTHORIZED
+        );
+
+        // Owner actor WITHOUT Gate-proved Owner/Explicit `grant_basis` (e.g. nested pack without
+        // `scope.power.release`) MUST NOT bypass via `core_grant::is_owner`!
+        b.scope = Some(ana_scope.clone());
+        let err_owner_no_basis = call_with_basis(&mut b, ana, world(), &exec_req, GrantBasis::None)
+            .expect_err("Owner actor without GrantBasis::Owner/Explicit must be refused");
+        assert_eq!(
+            err_owner_no_basis.word,
             core_scope::words::RELEASE_UNAUTHORIZED
         );
 

@@ -365,11 +365,6 @@ fn judge_ordinary_verb(
         power.bound_selection.push(pin);
     } else {
         power.grant_basis = direct_owner_basis(read, f, &power.holders);
-        if verb.name == crate::core_body::part_a::scope::RELEASE
-            && matches!(power.grant_basis, GrantBasis::None)
-        {
-            power.grant_basis = explicit_release_basis(read, f, &power, active_cut);
-        }
     }
     JudgePowerOutcome::Power(power)
 }
@@ -623,146 +618,6 @@ fn direct_owner_basis(read: &ReadState, f: &Flight, holders: &[Holder]) -> Grant
         .unwrap_or(GrantBasis::None)
 }
 
-/// Gate-verified explicit release authority for `scope.release` when neither direct-Owner basis
-/// nor a resumed once/waiting basis supplied a [`GrantBasis`].
-///
-/// Checks EVERY holder in `power.holders`:
-/// - Invitees always receive [`GrantBasis::None`].
-/// - Each holder must hold EITHER a live Owner Grant OR a standing, non-proposal, explicit
-///   non-Role (`role.is_none() && powers.contains(&powers::SHARE_OWN)`) Grant validated live via
-///   `core_grant::judge::judge_under` and `judge::not_paused`, respecting any `active_cut` ceiling
-///   grants (`ceiling_grants_for`) and deferred-work admitted Grant restrictions (`Origin::Work` /
-///   `Origin::Job`).
-/// - Inspects each holder's standing grants directly (not just `power.allowed.under`, which may
-///   cite a Role grant such as `roles::MEMBER` even when an explicit `SHARE_OWN` Grant also stands).
-fn explicit_release_basis(
-    read: &ReadState,
-    f: &Flight,
-    power: &Power,
-    active_cut: Option<&run_cut::ActiveCut>,
-) -> GrantBasis {
-    if matches!(f.actor, ProvedActor::Invitee { .. }) || power.holders.is_empty() {
-        return GrantBasis::None;
-    }
-    let share_own = core_decls::grant::powers::SHARE_OWN;
-    let role_table = core_grant::RoleTable::read(&power.role_table);
-    let run_grants = active_cut.and_then(|c| ceiling_grants_for(c, &power.holders));
-
-    // Deferred-work admitted Grant restriction (`Origin::Work` / `Origin::Job` and nested steps).
-    let work_admitted = f
-        .work_of_try()
-        .and_then(|w| core_run::read_work(&read.snapshot, w))
-        .and_then(|w| {
-            w.latest()
-                .and_then(|t| core_run::read_try(&read.snapshot, t.id))
-                .and_then(|t| t.record().grant)
-                .or(w.started_under().grant)
-        })
-        .map(GrantId);
-    let admitted_holder = if let Some(admitted_id) = work_admitted {
-        let Some((g, core_grant::GrantState::Standing)) = read.folded.grant.grant(&admitted_id)
-        else {
-            return GrantBasis::None;
-        };
-        if core_grant::lapse_due(&read.folded.grant, &admitted_id, read.times.authority) {
-            return GrantBasis::None;
-        }
-        Some(g.holder)
-    } else {
-        None
-    };
-
-    let actor_holder = f.actor.holder();
-    let mut actor_explicit: Option<(GrantId, Option<core_people::PersonId>)> = None;
-
-    for holder in &power.holders {
-        let restricted_grant = work_admitted.filter(|_| admitted_holder == Some(*holder));
-        let pack_row = if holder.kind == HolderKind::Pack {
-            let name = if let ProvedActor::Pack(p) = &f.actor
-                && judge::pack_holder(p) == *holder
-            {
-                Some(p.clone())
-            } else {
-                read.tables
-                    .verbs
-                    .iter()
-                    .map(|d| &d.owner)
-                    .find(|owner| judge::pack_holder(owner) == *holder)
-                    .cloned()
-            };
-            match name.and_then(|n| core_pack::read_row(&read.snapshot, &n).ok().flatten()) {
-                Some((_, row)) => Some(row),
-                None => return GrantBasis::None,
-            }
-        } else {
-            None
-        };
-
-        let candidates: Vec<&core_grant::Grant> = read
-            .folded
-            .grant
-            .standing_of(holder)
-            .into_iter()
-            .filter(|g| restricted_grant.is_none_or(|admitted| g.id == admitted))
-            .filter(|g| run_grants.as_ref().is_none_or(|ids| ids.contains(&g.id)))
-            .filter(|g| {
-                pack_row
-                    .as_ref()
-                    .is_none_or(|row| core_pack::grant_counts(row, g.id.0))
-            })
-            .collect();
-
-        let validate = |g: &core_grant::Grant| -> bool {
-            match core_grant::judge::judge_under(
-                g.id,
-                holder,
-                &share_own,
-                &power.reach,
-                &read.folded.grant,
-                role_table.as_ref(),
-                &read.folded.people,
-                &power.chain,
-                read.times.authority,
-            ) {
-                core_grant::Verdict::Yes(allowed) => {
-                    judge::not_paused(read, &allowed, &power.chain).is_ok()
-                }
-                core_grant::Verdict::No(_) => false,
-            }
-        };
-
-        let holder_is_owner = holder
-            .as_person()
-            .is_some_and(|p| core_grant::is_owner(p, &read.folded.grant, &read.folded.people));
-        let has_valid_owner =
-            holder_is_owner && candidates.iter().any(|g| is_owner_grant(g) && validate(g));
-        let explicit = candidates.iter().copied().find(|g| {
-            !g.kind.is_proposal()
-                && g.role.is_none()
-                && g.powers.contains(&share_own)
-                && validate(g)
-        });
-
-        if !has_valid_owner && explicit.is_none() {
-            return GrantBasis::None;
-        }
-        if *holder == actor_holder
-            && let Some(g) = explicit
-        {
-            let giver = match g.giver {
-                core_grant::Giver::Person(p) => Some(p),
-                _ => None,
-            };
-            actor_explicit = Some((g.id, giver));
-        }
-    }
-
-    match actor_explicit {
-        Some((grant, giver)) => GrantBasis::Explicit { grant, giver },
-        None => GrantBasis::None,
-    }
-}
-
 /// Re-evaluates the durable `gate.waiting` outer verb's live act power for a resumed held inner
 /// continuation (such as `train.pin_dispatch` / `train.mark_discarding`).
 fn resumed_waiting_outer_basis(
@@ -843,7 +698,7 @@ fn resumed_waiting_outer_basis(
     Some((basis, (waiting_key, waiting_row.version())))
 }
 
-/// Pure pre-judgement power selector for all 21 core act-power verbs.
+/// Pure pre-judgement power selector for all 22 core act-power verbs.
 fn select_core_power(
     gate: &Gate,
     read: &ReadState,

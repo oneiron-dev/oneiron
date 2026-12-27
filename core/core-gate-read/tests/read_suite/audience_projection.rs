@@ -136,6 +136,7 @@ fn audience_projection() {
             ),
         ],
         route: Some(route.clone()),
+        proved_members: [owner_id, reader_full_id].into_iter().collect(),
     };
 
     // Existing `bind_sources` rejects `served` on the route because withheld rows may not travel.
@@ -193,6 +194,9 @@ fn audience_projection() {
             ),
         ],
         route: Some(route),
+        proved_members: [owner_id, reader_full_id, reader_public_id]
+            .into_iter()
+            .collect(),
     };
 
     assert!(
@@ -259,6 +263,7 @@ fn bind_model_requires_exact_source_subset_not_just_id() {
                 },
             ],
         }),
+        proved_members: [owner_id].into_iter().collect(),
     };
 
     // Exact match including address succeeds.
@@ -387,6 +392,7 @@ fn bind_model_requires_exact_source_subset_not_just_id() {
             vec![full_sight(w, level::PUBLIC)],
         )],
         route: Some(cloud_route(w, level::PUBLIC)),
+        proved_members: [limited_id].into_iter().collect(),
     };
     let err = limited_audience
         .bind_model(&versioned_served, &versioned_carried, at)

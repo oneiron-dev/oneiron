@@ -841,6 +841,9 @@ pub(crate) struct FromOuter {
     /// enclosing hearing entry, propagated one hop to its direct nested calls (`scope.read_roster`
     /// and `dispatch.wake`). `None` for every other act.
     pub(crate) heard_rows: Option<std::sync::Arc<Vec<core_gate_read::types::HeardRow>>>,
+    /// Deduplicated Gate-proved destination places from enclosing frames (`shows_to != Caller`),
+    /// propagated in-memory without altering `Origin::Nested` or `FrozenOrigin`.
+    pub(crate) proved_destination_places: Vec<Place>,
 }
 
 impl FromOuter {
@@ -4133,20 +4136,25 @@ fn run_body_with_input(
         .body_began
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let mut view = run_cut::apply_sight(judged.view(&read), active_cut.as_ref());
-    let holders_len = judged.power.holders.len();
-    let audience_has_owner = judged
-        .readers
-        .get(holders_len..)
-        .into_iter()
-        .flatten()
-        .chain(judged.audience.readers.iter())
-        .any(|r| matches!(r, crate::view::Reader::Everything { .. }));
-    if nested::view_read::in_view_read()
-        && judge::disclosure_profile_in_force(&read)
-            == core_scope::disclosure::DisclosureProfile::OwnerPresentTierB
-        && audience_has_owner
-    {
-        view = view.with_viewer_owner_present_tier_b(holders_len);
+    if nested::view_read::in_view_read() {
+        let outer_audience = match &f.origin {
+            Origin::Nested { audience, .. } => audience.as_slice(),
+            _ => &[],
+        };
+        let disclosure = nested::view_read::build_viewer_disclosure(
+            &read,
+            &gate.public_places,
+            &judged.power.role_table,
+            &judged.power.holders,
+            outer_audience,
+            &f.from_outer.proved_destination_places,
+            &judged.input.place,
+            judged.verb.shows_to != core_pack_api::ShownTo::Caller,
+            &judged.input.audience,
+            judge::disclosure_profile_in_force(&read),
+            judged.actor.holder().id,
+        );
+        view = view.with_viewer_disclosure(disclosure);
     }
     if let Some(heard_rows) = f.effective_heard_rows()
         && !heard_rows.is_empty()
@@ -4488,6 +4496,12 @@ fn run_body_with_input(
             {
                 audience.extend(carried.iter().copied());
             }
+            let mut proved_destination_places = f.from_outer.proved_destination_places.clone();
+            if judged.verb.shows_to != core_pack_api::ShownTo::Caller
+                && !proved_destination_places.contains(&judged.input.place)
+            {
+                proved_destination_places.push(judged.input.place);
+            }
             let people_read = std::cell::OnceCell::new();
             let ports = Box::new(nested::PortFacts {
                 act: f.header(judged.input.place, judged.under()),
@@ -4516,6 +4530,7 @@ fn run_body_with_input(
                 in_outcome,
                 on_the_way,
                 audience,
+                proved_destination_places,
                 memory: view.memory_admitting(crate::memory_door::ImportFacts {
                     machine: read.machine,
                     owners: read.folded.owners().iter().map(|owner| owner.0).collect(),
@@ -4683,6 +4698,31 @@ fn run_body_with_input(
             let run_facts = calls.take_run_facts();
             let program_answer = calls.take_program_answer();
             let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
+            if (exact_grants.is_err() || answer.is_err())
+                && nested::view_read::in_view_read()
+                && matches!(f.origin, Origin::Nested { .. })
+            {
+                let served: Vec<RowKey> = view
+                    .served()
+                    .into_iter()
+                    .map(|s| s.key)
+                    .chain(inside.iter().flat_map(|inner| inner.served.iter().cloned()))
+                    .collect();
+                let sources = InnerRead::joined(view.sources(), &inside);
+                let has_sources = match &sources {
+                    core_scope::reader::Sources::Unproved => true,
+                    core_scope::reader::Sources::Proved(s) => !s.is_empty(),
+                };
+                if !served.is_empty() || has_sources {
+                    gate.read_inside = Some(InnerRead {
+                        served,
+                        sources,
+                        read_bytes,
+                        floor: None,
+                        held_from_helper: false,
+                    });
+                }
+            }
             let exact_grants = exact_grants?;
             // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
             // end would keep where the bridge's later step reads them.

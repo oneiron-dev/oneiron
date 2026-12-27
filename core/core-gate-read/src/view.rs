@@ -163,6 +163,120 @@ pub fn erase_word_seen(
         })
 }
 
+/// Shared live viewer-read disclosure inputs separating Gate-proved destination roster readers
+/// (`proved_audience`) from untrusted / narrowing-only readers (`narrowing_audience`), evaluated
+/// centrally through [`core_scope::disclosure::Clamp`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ViewerDisclosure {
+    pub profile: core_scope::disclosure::DisclosureProfile,
+    /// Actor/pack chain holders, always enforced.
+    pub holders: Vec<Reader>,
+    /// Gate-proved destination roster readers; ONLY live Owners (`Reader::Everything`) here may
+    /// set `PresentReader { is_owner: true }`.
+    pub proved_audience: Vec<Reader>,
+    /// Untrusted `ActInput.audience` / `frame_audience` readers, non-proved members, and contacts;
+    /// ALWAYS receive `PresentReader { is_owner: false }` (narrowing-only, never widening).
+    pub narrowing_audience: Vec<Reader>,
+    pub at: Moment,
+    pub scope_of: Id,
+}
+
+impl ViewerDisclosure {
+    /// True iff `self.proved_audience` contains a Gate-proved live Owner (`Reader::Everything`).
+    pub fn has_proved_owner(&self) -> bool {
+        self.proved_audience
+            .iter()
+            .any(|r| matches!(r, Reader::Everything { .. }))
+    }
+
+    /// True iff `id` belongs to a Gate-proved live Owner in `self.proved_audience`.
+    pub fn is_proved_owner_id(&self, id: Id) -> bool {
+        self.proved_audience
+            .iter()
+            .any(|r| matches!(r, Reader::Everything { .. }) && r.id() == id)
+    }
+
+    /// Builds the central [`core_scope::disclosure::Clamp`] over `worlds`: holders meet into
+    /// `caller_scope`; only `proved_audience` `Reader::Everything` entries set `is_owner: true`;
+    /// every `narrowing_audience` entry always receives `is_owner: false`.
+    pub fn clamp_over(&self, worlds: &BTreeSet<Id>) -> core_scope::disclosure::Clamp {
+        use core_scope::disclosure::{Clamp, PresentReader, ReaderClass};
+        let holder_scopes: Vec<ScopeValue> =
+            self.holders.iter().map(|r| r.value_over(worlds)).collect();
+        let caller_scope = match holder_scopes.split_first() {
+            Some((first, rest)) => core_scope::reader::met_into_one(first, rest),
+            None => ScopeValue::nothing(self.scope_of, self.at),
+        };
+        let mut present =
+            Vec::with_capacity(self.proved_audience.len() + self.narrowing_audience.len());
+        for r in &self.proved_audience {
+            present.push(PresentReader {
+                scope: r.value_over(worlds),
+                class: ReaderClass::Present,
+                is_owner: matches!(r, Reader::Everything { .. }),
+            });
+        }
+        for r in &self.narrowing_audience {
+            present.push(PresentReader {
+                scope: r.value_over(worlds),
+                class: ReaderClass::Present,
+                is_owner: false,
+            });
+        }
+        Clamp::for_present_readers(&caller_scope, &present, self.profile)
+    }
+
+    /// All audience readers (`proved_audience` chained with `narrowing_audience`).
+    pub fn all_audience_readers(&self) -> impl Iterator<Item = &Reader> {
+        self.proved_audience
+            .iter()
+            .chain(self.narrowing_audience.iter())
+    }
+}
+
+/// Fail-closed sensitivity band classification shared by `NarrowedView` and viewer-read
+/// post-enforcement (`view_read.rs`).
+pub fn viewer_row_level(view: &dyn View, key: &RowKey, row: &Row) -> u8 {
+    match core_memory::word_band::mark_state(view, key) {
+        core_memory::word_band::MarkState::Redacted
+        | core_memory::word_band::MarkState::Unproved => return level::SEALED,
+        core_memory::word_band::MarkState::None
+        | core_memory::word_band::MarkState::ManualDelete => {}
+    }
+    let t = &key.table;
+    if core_memory::shapes::is_content_table(t)
+        || core_memory::keys::row_of_side_key(key).is_some()
+        || t.is_under(&core_memory::index::INDEX_PREFIX)
+    {
+        return core_memory::shapes::level_of(view, key, row)
+            .filter(|&b| core_memory::word_band::is_valid_band(b))
+            .unwrap_or(level::SEALED);
+    }
+    if let Some(band) = core_rows::conversation::stamped_level(t, &row.body) {
+        return if core_memory::word_band::is_valid_band(band) {
+            band
+        } else {
+            level::SEALED
+        };
+    }
+    if *t == core_scope::TABLE_RELEASE {
+        return row
+            .read::<core_scope::placement::ReleaseRecord>()
+            .map(|r| r.target_band)
+            .filter(|&b| core_memory::word_band::is_valid_band(b))
+            .unwrap_or(level::SEALED);
+    }
+    match core_memory::word_band::plain_band_of(view, key, row) {
+        core_memory::word_band::PlainBand::Stamped(b)
+            if core_memory::word_band::is_valid_band(b) =>
+        {
+            b
+        }
+        core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
+        _ => level::SEALED,
+    }
+}
+
 /// The view a body reads through. It records every row it gives out; interior mutability, since
 /// `View` reads through `&self`. It is made for one body run and dropped after it.
 pub struct NarrowedView {
@@ -230,10 +344,10 @@ pub struct NarrowedView {
     /// one hop to its direct nested pack calls), each paired with its writer strictly from
     /// `row.stamp.who` and exact revision `row.stamp.basis`.
     heard_rows: BTreeMap<RowKey, crate::types::HeardRow>,
-    /// Opt-in live viewer-read mode under `DisclosureProfile::OwnerPresentTierB` when at least one
-    /// proved Owner (`Reader::Everything`) is present in the audience. `Some(holders_len)` names
-    /// the holder prefix in `self.readers`. OFF (`None`) by default for all acts.
-    viewer_owner_present_tier_b: Option<usize>,
+    /// Unified viewer-read disclosure inputs evaluated through `core_scope::disclosure::Clamp`.
+    /// Boxed so plain runs keep `NarrowedView` small across deep nested calls. OFF (`None`) outside
+    /// viewer reads.
+    viewer_disclosure: Option<Box<ViewerDisclosure>>,
 }
 
 struct RunSightState {
@@ -515,7 +629,7 @@ impl NarrowedView {
             ends: RefCell::new(None),
             cut: std::cell::Cell::new(false),
             heard_rows: BTreeMap::new(),
-            viewer_owner_present_tier_b: None,
+            viewer_disclosure: None,
         }
     }
 
@@ -553,16 +667,17 @@ impl NarrowedView {
         self
     }
 
-    /// Enables live viewer-read `OwnerPresentTierB` narrowing for this view alone (`holders_len`
-    /// is the number of leading holder readers in `self.readers`). OFF by default for all acts.
+    /// Attaches unified [`ViewerDisclosure`] evaluated through `core_scope::disclosure::Clamp`
+    /// for live viewer reads under ALL disclosure profiles. OFF (`None`) outside viewer reads.
     ///
-    /// When enabled and at least one present audience reader is a proved Owner
-    /// (`Reader::Everything`), `field_admits_with_heard` (`row.readers`) STILL evaluates EVERY
-    /// reader (`0..self.readers.len()`), Tier A / `RESTRICTED` / `SEALED` / unproved /
-    /// Tier-A-derived rows evaluate EVERY reader (`0..self.readers.len()`), and only rows proved
-    /// Tier B (`row_is_proved_tier_b`) evaluate holders (`0..holders_len`) plus present Owners.
-    pub fn with_viewer_owner_present_tier_b(mut self, holders_len: usize) -> NarrowedView {
-        self.viewer_owner_present_tier_b = Some(holders_len);
+    /// `field_admits_with_heard` (`row.readers`) ALWAYS evaluates EVERY reader
+    /// (`0..self.readers.len()`). Non-Owner audience readers may be skipped ONLY when a row is
+    /// strictly proved Tier B (`row_is_proved_tier_b`) AND `disclosure.clamp_over(&worlds)`
+    /// admits `ViewerRead` `Tier::B` with `presence_notice == true`, while STILL evaluating EVERY
+    /// holder
+    /// (`0..disclosure.holders.len()`) and every proved Owner reader (`is_proved_owner_id`).
+    pub fn with_viewer_disclosure(mut self, disclosure: ViewerDisclosure) -> NarrowedView {
+        self.viewer_disclosure = Some(Box::new(disclosure));
         self
     }
 
@@ -1135,12 +1250,12 @@ impl NarrowedView {
                 if key.table.is_under(&MEMORY) {
                     // A pack's own Grant on the way of a person's act is asked the holders lists against that caller
                     // (see `packs` and `held_for`): it keeps the caller's name, it skips no term.
-                    let tier_b_holders = self.viewer_tier_b_mode(key, row);
+                    let tier_b_vd = self.viewer_tier_b_disclosure(key, row);
                     !self.readers.is_empty()
                         && self.readers.iter().enumerate().all(|(at, r)| {
-                            if let Some(holders_len) = tier_b_holders
-                                && at >= holders_len
-                                && !matches!(r, Reader::Everything { .. })
+                            if let Some(vd) = tier_b_vd
+                                && at >= vd.holders.len()
+                                && !vd.is_proved_owner_id(r.id())
                             {
                                 return true;
                             }
@@ -1285,19 +1400,71 @@ impl NarrowedView {
             .map(|caller| caller.value_over(&worlds(caller)))
     }
 
-    /// Returns `Some(holders_len)` iff live viewer-read `OwnerPresentTierB` mode is active on
-    /// this view, at least one present audience reader is a proved Owner (`Reader::Everything`),
-    /// and `(key, row)` is strictly proved Tier B (`row_is_proved_tier_b`).
-    fn viewer_tier_b_mode(&self, key: &RowKey, row: &Row) -> Option<usize> {
-        let holders_len = self.viewer_owner_present_tier_b?;
-        let has_present_owner = self
-            .readers
-            .get(holders_len..)
-            .is_some_and(|aud| aud.iter().any(|r| matches!(r, Reader::Everything { .. })));
-        if !has_present_owner {
+    /// Resolves `(target_key, target_place, target_when, target_level)` for a side/index row or
+    /// falls back to `(None, row.place, row.stamp.when, viewer_row_level(snap, key, row))`.
+    fn viewer_tier_b_target(
+        snap: &Snapshot,
+        key: &RowKey,
+        row: &Row,
+    ) -> (Option<RowKey>, Place, Moment, u8) {
+        let t = &key.table;
+        if (*t == core_memory::shapes::TABLE_LINEAGE
+            || *t == core_memory::shapes::TABLE_MARK
+            || *t == core_memory::shapes::TABLE_ARCHIVED)
+            && let Some(about) = core_memory::keys::row_of_side_key(key)
+            && let Some(about_row) = snap.get(&about)
+        {
+            let level = viewer_row_level(snap, &about, &about_row);
+            return (Some(about), about_row.place, about_row.stamp.when, level);
+        }
+        if t.is_under(&INDEX_PREFIX)
+            && INDEX_TABLES.contains(t)
+            && let Some(of) = core_memory::index::entry_of(key, row)
+            && let Some(target_row) = snap.get(&of.row)
+        {
+            let level = viewer_row_level(snap, &of.row, &target_row);
+            return (Some(of.row), target_row.place, target_row.stamp.when, level);
+        }
+        (
+            None,
+            row.place,
+            row.stamp.when,
+            viewer_row_level(snap, key, row),
+        )
+    }
+
+    /// Returns `Some(vd)` iff unified [`ViewerDisclosure`] is attached, `(key, row)` is strictly
+    /// proved Tier B (`row_is_proved_tier_b`), and `vd.clamp_over(&worlds).admits_row(ViewerRead,
+    /// Tier::B, ...)` admits with `presence_notice == true` (requiring `OwnerPresentTierB` and a
+    /// Gate-proved Owner in `proved_audience`).
+    fn viewer_tier_b_disclosure(&self, key: &RowKey, row: &Row) -> Option<&ViewerDisclosure> {
+        let vd = self.viewer_disclosure.as_deref()?;
+        if vd.profile != core_scope::disclosure::DisclosureProfile::OwnerPresentTierB
+            || !vd.has_proved_owner()
+        {
             return None;
         }
-        self.row_is_proved_tier_b(key, row).then_some(holders_len)
+        if !self.row_is_proved_tier_b(key, row) {
+            return None;
+        }
+        let snap = self.base.borrow();
+        let (target_key, target_place, target_when, target_level) =
+            Self::viewer_tier_b_target(&snap, key, row);
+        let mut worlds = BTreeSet::new();
+        worlds.insert(row.place.world);
+        worlds.insert(target_place.world);
+        add_source_worlds(&*snap, key, &mut worlds);
+        if let Some(ref tk) = target_key {
+            add_source_worlds(&*snap, tk, &mut worlds);
+        }
+        let verdict = vd.clamp_over(&worlds).admits_row(
+            core_scope::disclosure::DisclosureSurface::ViewerRead,
+            core_scope::disclosure::Tier::B,
+            &target_place,
+            target_when,
+            target_level,
+        );
+        (verdict.admitted && verdict.presence_notice).then_some(vd)
     }
 
     /// Strict fail-closed check: returns `true` iff `(key, row)` and every transitive lineage or
@@ -1546,11 +1713,11 @@ impl NarrowedView {
     /// called with each reader's own value, never one met into one.
     fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
         let values = self.values_for_row(key, row);
-        if let Some(holders_len) = self.viewer_tier_b_mode(key, row) {
+        if let Some(vd) = self.viewer_tier_b_disclosure(key, row) {
             let mut refs = Vec::with_capacity(values.len());
             let mut packs = Vec::with_capacity(values.len());
             for (at, (reader, value)) in self.readers.iter().zip(&values).enumerate() {
-                if at < holders_len || matches!(reader, Reader::Everything { .. }) {
+                if at < vd.holders.len() || vd.is_proved_owner_id(reader.id()) {
                     refs.push(value);
                     packs.push(self.is_pack(at));
                 }
@@ -2320,7 +2487,7 @@ impl View for NarrowedView {
     fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
         if self.run_sight.is_some()
             || !self.heard_rows.is_empty()
-            || self.viewer_owner_present_tier_b.is_some()
+            || self.viewer_disclosure.is_some()
         {
             return None;
         }
@@ -2357,7 +2524,7 @@ impl View for NarrowedView {
     fn keep(&self, what: &[u8], sum: &[u8]) {
         if self.run_sight.is_some()
             || !self.heard_rows.is_empty()
-            || self.viewer_owner_present_tier_b.is_some()
+            || self.viewer_disclosure.is_some()
         {
             return;
         }
@@ -3676,5 +3843,177 @@ mod tests {
         assert!(ada.get_as_pack_if(&NOTES, &key, |_| true).is_some());
         assert_eq!(ada.served_floor(), Some(readers));
         assert!(ada.held_from_helper());
+    }
+
+    #[test]
+    fn p10_viewer_disclosure_narrowing_audience_owner_never_widens_clamp() {
+        use core_rows::scope::Axis;
+        use core_scope::disclosure::{DisclosureProfile, DisclosureSurface, Presence, Tier};
+
+        let mut v = vault();
+        let whole = world("p10-vd-vault");
+        let room_place = Place {
+            relationship: Axis::One(id("p10-vd-room")),
+            ..whole
+        };
+        let family_place = Place {
+            facet: Axis::One(id("p10-vd-family")),
+            ..whole
+        };
+        let owner_reader = owner();
+        let guest_reader = person("guest", &[room_place], level::PRIVATE);
+        let worlds: BTreeSet<Id> = [whole.world].into_iter().collect();
+
+        // 1. Untrusted Owner in `narrowing_audience` receives `is_owner: false` -> `NoOwner`
+        //    under `OwnerPresentTierB`, never widening Tier B over a non-Owner proved roster.
+        let vd_untrusted = ViewerDisclosure {
+            profile: DisclosureProfile::OwnerPresentTierB,
+            holders: vec![owner_reader.clone()],
+            proved_audience: vec![guest_reader.clone()],
+            narrowing_audience: vec![owner_reader.clone()],
+            at: Moment(100),
+            scope_of: owner_reader.id(),
+        };
+        assert!(!vd_untrusted.has_proved_owner());
+        assert!(!vd_untrusted.is_proved_owner_id(owner_reader.id()));
+        let clamp_untrusted = vd_untrusted.clamp_over(&worlds);
+        assert_eq!(clamp_untrusted.presence, Presence::NoOwner);
+        assert!(!clamp_untrusted.presence_notice());
+        let fam_b_untrusted = clamp_untrusted.admits_row(
+            DisclosureSurface::ViewerRead,
+            Tier::B,
+            &family_place,
+            Moment(50),
+            level::PRIVATE,
+        );
+        assert!(!fam_b_untrusted.admitted && !fam_b_untrusted.presence_notice);
+        let room_b_untrusted = clamp_untrusted.admits_row(
+            DisclosureSurface::ViewerRead,
+            Tier::B,
+            &room_place,
+            Moment(50),
+            level::PRIVATE,
+        );
+        assert!(room_b_untrusted.admitted && !room_b_untrusted.presence_notice);
+
+        // 2. Proved Owner in `proved_audience` yields `OwnerWithOthers` for Tier B under
+        //    `OwnerPresentTierB`, while Tier A / `RESTRICTED` / `SEALED` still meet all readers.
+        let vd_proved = ViewerDisclosure {
+            profile: DisclosureProfile::OwnerPresentTierB,
+            holders: vec![owner_reader.clone()],
+            proved_audience: vec![owner_reader.clone(), guest_reader.clone()],
+            narrowing_audience: Vec::new(),
+            at: Moment(100),
+            scope_of: owner_reader.id(),
+        };
+        assert!(vd_proved.has_proved_owner());
+        assert!(vd_proved.is_proved_owner_id(owner_reader.id()));
+        assert!(!vd_proved.is_proved_owner_id(guest_reader.id()));
+        let clamp_proved = vd_proved.clamp_over(&worlds);
+        assert_eq!(clamp_proved.presence, Presence::OwnerWithOthers);
+        assert!(clamp_proved.presence_notice());
+        let fam_b_proved = clamp_proved.admits_row(
+            DisclosureSurface::ViewerRead,
+            Tier::B,
+            &family_place,
+            Moment(50),
+            level::PRIVATE,
+        );
+        assert!(fam_b_proved.admitted && fam_b_proved.presence_notice);
+        for (tier, band) in [
+            (Tier::A, level::PRIVATE),
+            (Tier::B, level::RESTRICTED),
+            (Tier::B, level::SEALED),
+        ] {
+            let denied = clamp_proved.admits_row(
+                DisclosureSurface::ViewerRead,
+                tier,
+                &family_place,
+                Moment(50),
+                band,
+            );
+            assert!(
+                !denied.admitted && !denied.presence_notice,
+                "tier={tier:?} band={band} must still meet all readers"
+            );
+        }
+
+        // 3. `MeetAllReaders` never grants `presence_notice` and withholds `family_place` Tier B.
+        let vd_meet = ViewerDisclosure {
+            profile: DisclosureProfile::MeetAllReaders,
+            ..vd_proved.clone()
+        };
+        let clamp_meet = vd_meet.clamp_over(&worlds);
+        assert_eq!(clamp_meet.presence, Presence::OwnerWithOthers);
+        assert!(!clamp_meet.presence_notice());
+        let fam_b_meet = clamp_meet.admits_row(
+            DisclosureSurface::ViewerRead,
+            Tier::B,
+            &family_place,
+            Moment(50),
+            level::PRIVATE,
+        );
+        assert!(!fam_b_meet.admitted && !fam_b_meet.presence_notice);
+
+        // 4. Unified `NarrowedView::with_viewer_disclosure` enforces the exact same rule on rows.
+        let rk_fam_b = put(
+            &mut v,
+            owner_reader.clone(),
+            family_place,
+            level::PRIVATE,
+            "fam-b",
+            "fb",
+        )
+        .expect("fam-b lands");
+        let rk_fam_a = put(
+            &mut v,
+            owner_reader.clone(),
+            family_place,
+            level::RESTRICTED,
+            "fam-a",
+            "fa",
+        )
+        .expect("fam-a lands");
+        let rk_room_b = put(
+            &mut v,
+            owner_reader.clone(),
+            room_place,
+            level::PRIVATE,
+            "room-b",
+            "rb",
+        )
+        .expect("room-b lands");
+
+        let view_untrusted = NarrowedView::new(
+            &read(&v),
+            BodyOf::Pack(NOTES),
+            owner_reader.clone(),
+            vec![guest_reader.clone(), owner_reader.clone()],
+        )
+        .with_viewer_disclosure(vd_untrusted);
+        assert!(view_untrusted.get(&rk_fam_b).is_none());
+        assert!(view_untrusted.get(&rk_fam_a).is_none());
+        assert!(view_untrusted.get(&rk_room_b).is_some());
+
+        let view_proved = NarrowedView::new(
+            &read(&v),
+            BodyOf::Pack(NOTES),
+            owner_reader.clone(),
+            vec![owner_reader.clone(), guest_reader.clone()],
+        )
+        .with_viewer_disclosure(vd_proved);
+        assert!(view_proved.get(&rk_fam_b).is_some());
+        assert!(view_proved.get(&rk_fam_a).is_none());
+        assert!(view_proved.get(&rk_room_b).is_some());
+
+        let view_meet = NarrowedView::new(
+            &read(&v),
+            BodyOf::Pack(NOTES),
+            owner_reader.clone(),
+            vec![owner_reader, guest_reader],
+        )
+        .with_viewer_disclosure(vd_meet);
+        assert!(view_meet.get(&rk_fam_b).is_none());
+        assert!(view_meet.get(&rk_room_b).is_some());
     }
 }

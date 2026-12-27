@@ -1,11 +1,11 @@
-//! Catalogue of declared privileged act powers (`x.power.y`) for the 21 core verbs, replacing
+//! Catalogue of declared privileged act powers (`x.power.y`) for the 22 core verbs, replacing
 //! retired live `<first>.owner_open.<rest>` Setting keys.
 
 use core_base::register::Name;
 use core_decls::setting::Loss;
 use core_pack_api::ActPowerDecl;
 
-/// All 21 core verbs with declared privileged act powers (`(verb, shut_loss)`).
+/// All 22 core verbs with declared privileged act powers (`(verb, shut_loss)`).
 /// `None` = open (shipped to `deputy` and `admin` in `core_grant::default_role_table()`).
 /// `Some(loss)` = shut (no shipped role; loss explains why).
 pub const CORE_ACT_POWER_SPECS: &[(&str, Option<Loss>)] = &[
@@ -30,9 +30,10 @@ pub const CORE_ACT_POWER_SPECS: &[(&str, Option<Loss>)] = &[
     ("grant.hosted_guests", Some(Loss::SecretLeaving)),
     ("grant.pact_scoped", Some(Loss::SecretLeaving)),
     ("pack.accept_upgrade", Some(Loss::SecretLeaving)),
+    ("scope.release", Some(Loss::SecretLeaving)),
 ];
 
-/// All 21 core verbs that declare privileged act powers.
+/// All 22 core verbs that declare privileged act powers.
 pub const CORE_OWNER_OPEN_VERBS: &[&str] = &[
     "vault.receipts",
     "memory.owner_access",
@@ -51,6 +52,7 @@ pub const CORE_OWNER_OPEN_VERBS: &[&str] = &[
     "scope.add_to_thread",
     "scope.remove_from_thread",
     "scope.give_contact_scope",
+    "scope.release",
     "grant.hosted_guests",
     "grant.pact_scoped",
     "grant.pact_disconnect",

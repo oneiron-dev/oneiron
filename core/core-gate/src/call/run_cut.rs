@@ -2653,6 +2653,7 @@ mod tests {
                 contacts: Vec::new(),
                 readers: Vec::new(),
                 route: None,
+                proved_members: BTreeSet::new(),
             },
             wait: judge::Waits::Go(GoBasis::NeverAsk {
                 bypassed_by: Vec::new(),
@@ -3430,6 +3431,7 @@ mod tests {
                 reach: Reach::Vault,
             },
             audience: Vec::new(),
+            proved_destination_places: Vec::new(),
             memory: dummy_view.memory_admitting(crate::memory_door::ImportFacts {
                 machine: fixture.gate.machine,
                 owners: vec![owner_p.0],

@@ -628,6 +628,10 @@ pub mod powers {
     pub const GRANT_PACT_DISCONNECT: Name = Name::new("grant.power.pact_disconnect");
     pub const GRANT_PACT_RESIGN: Name = Name::new("grant.power.pact_resign");
 
+    /// Shut core act power for `scope.release` (`Loss::SecretLeaving`); never shipped in default
+    /// roles.
+    pub const SCOPE_RELEASE: Name = Name::new("scope.power.release");
+
     /// All 17 open core act powers shipped in `deputy` and `admin` core role rows.
     pub const CORE_ACT_POWERS: &[Name] = &[
         VAULT_RECEIPTS,

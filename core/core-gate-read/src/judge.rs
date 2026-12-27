@@ -2057,6 +2057,8 @@ pub struct Audience {
     pub contacts: Vec<Id>,
     pub readers: Vec<Reader>,
     pub route: Option<Route>,
+    /// Active members of the Gate-proved destination roster (never untrusted `input.audience`).
+    pub proved_members: BTreeSet<Id>,
 }
 
 /// The rooms by the place their roster stands at (row m3-go-post-finds-its-room-by-key): a room's row is filed under
@@ -2274,11 +2276,18 @@ pub fn audience_and_route(
             contacts: Vec::new(),
             readers: Vec::new(),
             route,
+            proved_members: BTreeSet::new(),
         });
     }
     let now = read.times.authority;
     let mut destination =
         destination_roster_with_people(&read.snapshot, &input.place, Some(&read.folded.people));
+    let proved_members: BTreeSet<Id> = destination
+        .members
+        .iter()
+        .filter(|m| m.window.contains(now))
+        .map(|m| m.who)
+        .collect();
     let mut contacts = Vec::new();
     for named in &input.audience {
         match named {
@@ -2299,6 +2308,7 @@ pub fn audience_and_route(
         contacts,
         readers: Vec::new(),
         route,
+        proved_members,
     };
     audience.readers = readers_of(read, &audience.named(now), role_table, public);
     Ok(audience)
@@ -2368,7 +2378,8 @@ impl Audience {
             .into_iter()
             .map(|reader_id| {
                 let found = self.readers.iter().find(|r| r.id() == reader_id);
-                let is_owner = matches!(found, Some(Reader::Everything { .. }));
+                let is_owner = self.proved_members.contains(&reader_id)
+                    && matches!(found, Some(Reader::Everything { .. }));
                 let scope = found
                     .map(|r| r.value_over(&worlds))
                     .unwrap_or_else(|| ScopeValue::nothing(reader_id, at));
@@ -4878,112 +4889,6 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         )
         .map_err(live_err)?;
         not_paused(read, &allowed, &chain).map_err(live_err)?;
-        if judged.verb.name.as_str() == "scope.release"
-            && let core_decls::grant::GrantBasis::Explicit { grant, .. } = judged.power.grant_basis
-        {
-            let share_own = core_decls::grant::powers::SHARE_OWN;
-            let Some((g, core_grant::GrantState::Standing)) = read.folded.grant.grant(&grant)
-            else {
-                return Err(ended(
-                    "the explicit release Grant no longer stands at the write".into(),
-                ));
-            };
-            if g.role.is_some()
-                || g.kind.is_proposal()
-                || !g.powers.contains(&share_own)
-                || !judged.power.holders.contains(&g.holder)
-            {
-                return Err(ended(
-                    "the explicit release Grant is no longer a standing explicit SHARE_OWN Grant at the write"
-                        .into(),
-                ));
-            }
-            if g.holder.kind == HolderKind::Pack {
-                let pack_ok = pack_named(read, &judged.actor, &g.holder)
-                    .and_then(|name| core_pack::read_row(&read.snapshot, &name).ok().flatten())
-                    .is_some_and(|(_, row)| core_pack::grant_counts(&row, g.id.0));
-                if !pack_ok {
-                    return Err(ended(
-                        "the pack explicit release Grant no longer counts at the write".into(),
-                    ));
-                }
-            }
-            let table = core_grant::RoleTable::read(&role_table);
-            let explicit_allowed = core_grant::judge::judge_under(
-                grant,
-                &g.holder,
-                &share_own,
-                &judged.power.reach,
-                &read.folded.grant,
-                table.as_ref(),
-                people,
-                &chain,
-                read.times.authority,
-            )
-            .into_result()
-            .map_err(live_err)?;
-            not_paused(read, &explicit_allowed, &chain).map_err(live_err)?;
-            for holder in &judged.power.holders {
-                if *holder == g.holder {
-                    continue;
-                }
-                let pack_row = if holder.kind == HolderKind::Pack {
-                    let Some((_, row)) = pack_named(read, &judged.actor, holder)
-                        .and_then(|name| core_pack::read_row(&read.snapshot, &name).ok().flatten())
-                    else {
-                        return Err(ended(
-                            "a pack holder on the release path has no live catalogue row at the write"
-                                .into(),
-                        ));
-                    };
-                    Some(row)
-                } else {
-                    None
-                };
-                let holder_is_owner = holder
-                    .as_person()
-                    .is_some_and(|p| is_owner(p, &read.folded.grant, people));
-                let holder_ok = read
-                    .folded
-                    .grant
-                    .standing_of(holder)
-                    .into_iter()
-                    .filter(|cand| {
-                        pack_row
-                            .as_ref()
-                            .is_none_or(|row| core_pack::grant_counts(row, cand.id.0))
-                    })
-                    .any(|cand| {
-                        let eligible = (holder_is_owner && core_grant::judge::is_owner_grant(cand))
-                            || (!cand.kind.is_proposal()
-                                && cand.role.is_none()
-                                && cand.powers.contains(&share_own));
-                        if !eligible {
-                            return false;
-                        }
-                        match core_grant::judge::judge_under(
-                            cand.id,
-                            holder,
-                            &share_own,
-                            &judged.power.reach,
-                            &read.folded.grant,
-                            table.as_ref(),
-                            people,
-                            &chain,
-                            read.times.authority,
-                        ) {
-                            Verdict::Yes(a) => not_paused(read, &a, &chain).is_ok(),
-                            Verdict::No(_) => false,
-                        }
-                    });
-                if !holder_ok {
-                    return Err(ended(
-                        "a holder on the release path no longer holds live Owner or explicit SHARE_OWN authority at the write"
-                            .into(),
-                    ));
-                }
-            }
-        }
         if let Some(key) = judged
             .verb
             .power
@@ -9196,6 +9101,7 @@ mod tests {
                 }),
             ],
             route: None,
+            proved_members: [owner_p.0, non_owner_guest.0].into_iter().collect(),
         };
         assert!(
             aud.bind_with_read(&read_tightened, &[tier_b_row], Moment(55))
