@@ -1,6 +1,7 @@
 //! A file part of a turn. The turn names a kept file by its pin and holds none of its bytes; who reads the file is
 //! decided by the place it is kept at; and an erase of the file leaves a part that says a file was here.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_gate::core_body::part_a::memory::DELETE;

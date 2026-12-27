@@ -1,6 +1,7 @@
 //! Where an order would run, asked without placing it: the answer beside what the placing loop does with real orders
 //! on the same rows, and beside what its reader may know of.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_grant::{Reach, words::MISSING_POWER};

@@ -2,8 +2,9 @@
 //! stand-in for the machine. A job of a kind the Owner's Setting puts off waits for the daily hours under the order id
 //! it always had, holds nothing meanwhile, and opens once. Its end stops it; its estimate never does.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
-#[path = "laboratory/seats.rs"]
+#[path = "../laboratory/seats.rs"]
 #[allow(dead_code)]
 mod seats;
 

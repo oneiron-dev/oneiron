@@ -1,8 +1,9 @@
 //! What a lead binds beside his ticket holds for a rented box as it holds for a home. A job that needs a storage of
 //! its machine waits for the home that shows it and is never rented for: a box that is not made yet shows none.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
-#[path = "laboratory/seats.rs"]
+#[path = "../laboratory/seats.rs"]
 #[allow(dead_code)]
 mod seats;
 

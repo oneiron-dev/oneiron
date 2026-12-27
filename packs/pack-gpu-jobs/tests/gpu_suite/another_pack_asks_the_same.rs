@@ -16,9 +16,9 @@
 
 #![allow(dead_code)]
 
-#[path = "laboratory/mod.rs"]
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
-#[path = "laboratory/seats.rs"]
+#[path = "../laboratory/seats.rs"]
 mod seats;
 
 use core_gate::Gate;

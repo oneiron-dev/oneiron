@@ -1,8 +1,9 @@
 //! `gpu.order.for_ticket`: the lead reads when their ticket was authorised and which order it became, and nobody else
 //! learns that the ticket is there.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
-#[path = "laboratory/seats.rs"]
+#[path = "../laboratory/seats.rs"]
 mod seats;
 
 use core_grant::Reach;

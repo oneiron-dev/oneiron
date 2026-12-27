@@ -1,6 +1,7 @@
 //! A machine whose measured load is over the Owner's marks, or is not known, is given no new work, and nothing that
 //! runs there is touched.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
 
 use core_grant::{Reach, setting_key_power};

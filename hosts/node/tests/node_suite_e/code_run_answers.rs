@@ -78,7 +78,7 @@ fn said(fence: &dyn InProgramFence, code: &str) -> String {
 #[test]
 fn every_program_says_what_it_always_said() {
     let fence = QuickJs::fence(Arc::default(), Arc::new(|_, _| None));
-    let file = include_str!("../../../components/code-run-quickjs/answers.txt");
+    let file = include_str!("../../../../components/code-run-quickjs/answers.txt");
     let programs: Vec<_> = file
         .split("//// ")
         .skip(1)

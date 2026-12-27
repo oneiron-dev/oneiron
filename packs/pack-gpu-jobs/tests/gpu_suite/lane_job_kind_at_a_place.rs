@@ -2,8 +2,9 @@
 //! lead's ticket and the carrier's redemption. The catalogue, the tasks, the notes, the meter and the Gate are the
 //! real ones. Only the machine's scope is a stand-in.
 
+#[path = "../laboratory/mod.rs"]
 mod laboratory;
-#[path = "laboratory/seats.rs"]
+#[path = "../laboratory/seats.rs"]
 mod seats;
 
 use core_gate::Gate;
