@@ -2371,3 +2371,315 @@ fn silence_counts_only_the_remaining_climbs_up_to_the_first_rung_without_a_wait(
     row.rung = 1;
     assert_eq!(end_of_silence(&row).climbs, 0);
 }
+
+mod replay_properties {
+    use super::*;
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    fn ladder_with_waits(first: u64, second: u64) -> Ladder {
+        let mut ladder = two_rungs();
+        ladder.rungs[0].waits_ms = Some(first);
+        ladder.rungs[1].waits_ms = Some(second);
+        ladder
+    }
+
+    fn window_only(ms: u64) -> AskPlan {
+        AskPlan {
+            to: AskTo::OtherOwners,
+            proof: ProofWanted { answer: None, quorum: None, window_ms: Some(ms) },
+            silence: Silence::Hold,
+            mode: Mode::AlwaysAsk,
+            bypassed_by: Vec::new(),
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            rng_seed: RngSeed::Fixed(0xC11E_2301),
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn distinct_votes_reach_quorum_unless_denied_first(
+            quorum in 1usize..=3, rotation in 0usize..3,
+            deny_at in prop::option::of(0usize..3), repeats in 1u64..4,
+        ) {
+            let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
+            let mut plan = ladder_plan(Mode::AlwaysAsk, Silence::Hold);
+            plan.proof.quorum = Some(quorum as u32);
+            let mut v = Vault::new();
+            let ask = v.open(&plan, &a, &asker("ag"), two_rungs(), 0);
+            let mut pool = ["holder1", "holder2", "owner1"];
+            pool.rotate_left(rotation);
+            let voters = AnswererNow { may_answer: true, live_holders: pool.map(person).into_iter().collect() };
+            let mut approvals = BTreeSet::new();
+            for (i, who) in pool.into_iter().enumerate().take(quorum) {
+                let deny = deny_at == Some(i);
+                let reply = if deny { Reply::Deny } else { Reply::ApproveOnce };
+                let vote = given(ask, who, reply);
+                let owner = who == "owner1";
+                let at = 10 * (i as u64 + 1);
+                let out = answer_for(&v.view(), &vote, &voters, owner, &here(at)).unwrap();
+                v.apply(out.batch).unwrap();
+                if !deny { approvals.insert(person(who)); }
+                if !deny && approvals.len() < quorum {
+                    prop_assert!(out.settlement.is_none());
+                    for retry in 1..=repeats {
+                        let dup = answer_for(&v.view(), &vote, &voters, owner, &here(at + retry)).unwrap();
+                        prop_assert!(dup.settlement.is_none());
+                        v.apply(dup.batch).unwrap();
+                    }
+                    prop_assert_eq!(v.ask(ask).votes.len(), approvals.len());
+                    prop_assert_eq!(v.settled_markers(), 0);
+                    continue;
+                }
+                let settled = out.settlement.unwrap();
+                let (by, proof) = if deny {
+                    (vec![person(who)], ProofKind::ConfirmByHand)
+                } else {
+                    (approvals.iter().copied().collect(), ProofKind::Quorum)
+                };
+                prop_assert_eq!(&settled.by, &by);
+                prop_assert_eq!(settled.proof, Some(proof));
+                prop_assert_eq!(settled.reply, reply);
+                let again = answer_for(&v.view(), &vote, &voters, owner, &here(at + 1)).unwrap();
+                prop_assert!(again.batch.is_empty());
+                prop_assert_eq!(again.settlement, Some(settled));
+                let opposite = given(ask, who, if deny { Reply::ApproveOnce } else { Reply::Deny });
+                prop_assert_eq!(word(answer_for(&v.view(), &opposite, &voters, owner, &here(at + 2))), words::ALREADY_SETTLED);
+                break;
+            }
+            prop_assert_eq!(v.ask(ask).state, AskState::Answered);
+            prop_assert_eq!(v.settled_markers(), 1);
+        }
+
+        #[test]
+        fn objection_and_window_must_both_end_before_settlement(
+            window in 100u64..10_000, ends_early in any::<bool>(), owner_leaves in any::<bool>(),
+        ) {
+            let a = act(classes::ERASE, &[effects::ERASE], Undo::OneWay);
+            let mut v = Vault::new();
+            let owner = person("owner2");
+            let ladder = Ladder {
+                rungs: vec![Rung { kind: RungKind::Owners, people: vec![owner], waits_ms: None }],
+                skipped: Vec::new(),
+            };
+            let ask = v.open(&window_only(window), &a, &asker("dep"), ladder, 0);
+            prop_assert_eq!(word(object(&v.view(), ask, person("dep"), true, &here(1))), words::NOT_AN_OWNER);
+            v.apply(object(&v.view(), ask, owner, true, &here(10)).unwrap()).unwrap();
+            let keep = ObjectionEnd::OwnersNow { live_owners: [owner].into() };
+            v.apply(end_objection(&v.view(), ask, &keep, &here(20)).unwrap()).unwrap();
+            prop_assert_eq!(v.ask(ask).state, AskState::HeldByObjection);
+            let end = if owner_leaves {
+                ObjectionEnd::OwnersNow { live_owners: [person("owner1")].into() }
+            } else {
+                ObjectionEnd::TakenBack { by: owner }
+            };
+            for first in [true, false] {
+                let batch = if first == ends_early {
+                    let at = if ends_early { window / 2 } else { window + 1 };
+                    end_objection(&v.view(), ask, &end, &here(at)).unwrap()
+                } else {
+                    on_due(&v.view(), ask, &here(window)).unwrap()
+                };
+                v.apply(batch).unwrap();
+                if first {
+                    let row = v.ask(ask);
+                    prop_assert_eq!(row.state, if ends_early { AskState::Open } else { AskState::HeldByObjection });
+                    prop_assert_eq!(row.window_passed, !ends_early);
+                    prop_assert!(row.settlement.is_none());
+                    prop_assert_eq!(v.settled_markers(), 0);
+                }
+            }
+            let row = v.ask(ask);
+            prop_assert_eq!(row.state, AskState::WindowPassed);
+            let s = row.settlement.unwrap();
+            prop_assert_eq!((s.reply, s.proof, s.how), (Reply::ApproveOnce, Some(ProofKind::DelayWindow), SettledBy::Window));
+            prop_assert_eq!(v.settled_markers(), 1);
+            prop_assert_eq!(word(object(&v.view(), ask, owner, true, &here(window + 2))), words::NO_WINDOW);
+        }
+
+        #[test]
+        fn give_more_time_only_extends_the_current_rung_monotonically(
+            w0 in 100u64..3_000,
+            w1 in 100u64..3_000,
+            top_delta in 1u64..3_000,
+            deltas in proptest::collection::vec(1u64..3_000, 0..5),
+        ) {
+            let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
+            let l = ladder_with_waits(w0, w1);
+            let mut v = Vault::new();
+            let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), l, 0);
+            prop_assert_eq!(
+                word(give_more_time(&v.view(), ask, person("owner1"), Moment(w0 + 100), &here(10))),
+                words::NOT_ON_RUNG
+            );
+            prop_assert_eq!(v.ask(ask).rung_ends, Some(Moment(w0)));
+            let mut ends = w0;
+            for (i, delta) in deltas.iter().enumerate() {
+                prop_assert_eq!(
+                    word(give_more_time(&v.view(), ask, person("holder1"), Moment(ends), &here(10))),
+                    words::SHORTER_WAIT
+                );
+                prop_assert_eq!(v.ask(ask).rung_ends, Some(Moment(ends)));
+                let until = ends + delta;
+                let by = if i % 2 == 0 { person("holder1") } else { person("holder2") };
+                v.apply(give_more_time(&v.view(), ask, by, Moment(until), &here(10)).unwrap()).unwrap();
+                ends = until;
+                let row = v.ask(ask);
+                prop_assert_eq!((row.state, row.rung, row.rung_ends), (AskState::Open, 0, Some(Moment(ends))));
+            }
+            prop_assert!(on_due(&v.view(), ask, &here(ends - 1)).unwrap().is_empty());
+            v.apply(on_due(&v.view(), ask, &here(ends)).unwrap()).unwrap();
+            let row = v.ask(ask);
+            prop_assert_eq!((row.state, row.rung, row.rung_ends), (AskState::Open, 1, Some(Moment(ends + w1))));
+            prop_assert_eq!(v.settled_markers(), 0);
+            prop_assert_eq!(
+                word(give_more_time(&v.view(), ask, person("holder1"), Moment(ends + w1 + 10), &here(ends + 1))),
+                words::NOT_ON_RUNG
+            );
+            let top_end = ends + w1 + top_delta;
+            v.apply(give_more_time(&v.view(), ask, person("owner1"), Moment(top_end), &here(ends + 2)).unwrap()).unwrap();
+            prop_assert_eq!(v.ask(ask).rung_ends, Some(Moment(top_end)));
+            prop_assert!(on_due(&v.view(), ask, &here(top_end - 1)).unwrap().is_empty());
+            v.apply(on_due(&v.view(), ask, &here(top_end)).unwrap()).unwrap();
+            let row = v.ask(ask);
+            prop_assert_eq!((row.state, row.rung_ends, row.settlement.is_none()), (AskState::Held, None, true));
+            prop_assert_eq!(v.settled_markers(), 0);
+            prop_assert_eq!(
+                word(give_more_time(&v.view(), ask, person("owner1"), Moment(top_end + 1), &here(top_end + 1))),
+                words::NO_WAIT_TO_EXTEND
+            );
+        }
+
+        // C54: exercise both exact ties, not just deadlines strictly between rungs.
+        #[test]
+        fn cutoff_precedes_rung_ends_and_climbs_never_grant(
+            w0 in 100u64..3_000, w1 in 100u64..3_000, slot in 0u8..5,
+        ) {
+            let cutoff = [w0 / 2, w0, w0 + w1 / 2, w0 + w1, w0 + w1 + 1][slot as usize];
+            let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
+            let by = Asker { cutoff: Some(Moment(cutoff)), ..asker("ag") };
+            let mut v = Vault::new();
+            let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &by, ladder_with_waits(w0, w1), 0);
+            for due in [w0, w0 + w1, cutoff] {
+                let at = due.min(cutoff);
+                prop_assert!(on_due(&v.view(), ask, &here(at - 1)).unwrap().is_empty());
+                v.apply(on_due(&v.view(), ask, &here(at)).unwrap()).unwrap();
+                let row = v.ask(ask);
+                prop_assert!(row.settlement.is_none());
+                if at == cutoff {
+                    prop_assert_eq!((row.state, row.closed), (AskState::LetGo, Some(words::LET_GO)));
+                    break;
+                }
+                prop_assert_eq!(v.settled_markers(), 0);
+                if due == w0 {
+                    prop_assert_eq!((row.state, row.rung, row.rung_ends), (AskState::Open, 1, Some(Moment(w0 + w1))));
+                } else {
+                    prop_assert_eq!((row.state, row.rung_ends), (AskState::Held, None));
+                }
+            }
+            prop_assert_eq!(v.settled_markers(), 1);
+            prop_assert!(on_due(&v.view(), ask, &here(cutoff + 1)).unwrap().is_empty());
+            prop_assert_eq!(word(spend(&v.view(), ask, a.held_act, a.effect, &here(cutoff + 2))), words::CLOSED);
+        }
+
+        #[test]
+        fn bind_spend_matrix_across_settlement_kinds(
+            kind in 0u8..7,
+            bind_first in any::<bool>(),
+            wrong_act in any::<bool>(),
+            wrong_effect in any::<bool>(),
+        ) {
+            let a = if kind == 3 {
+                act(classes::DELETE_ITEMS, &[], Undo::Undoable)
+            } else {
+                act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent)
+            };
+            let mut v = Vault::new();
+            let ask = match kind {
+                0 => {
+                    let id = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
+                    v.apply(answer(&v.view(), &given(id, "holder1", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
+                    id
+                }
+                1 => {
+                    let id = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
+                    v.apply(answer(&v.view(), &given(id, "holder1", Reply::Deny), &live(), &here(1)).unwrap().batch).unwrap();
+                    id
+                }
+                2 => {
+                    let plan = window_only(1_000);
+                    let l = Ladder {
+                        rungs: vec![Rung { kind: RungKind::Owners, people: vec![person("owner2")], waits_ms: None }],
+                        skipped: Vec::new(),
+                    };
+                    let id = v.open(&plan, &a, &asker("ag"), l, 0);
+                    v.apply(on_due(&v.view(), id, &here(1_000)).unwrap()).unwrap();
+                    id
+                }
+                3 => {
+                    let plan = ladder_plan(Mode::AskWhenUnsure, Silence::GoAheadWithUndo);
+                    let l = Ladder { rungs: Vec::new(), skipped: Vec::new() };
+                    v.open(&plan, &a, &asker("ag"), l, 0)
+                }
+                4 => {
+                    let l = Ladder { rungs: vec![two_rungs().rungs[0].clone()], skipped: Vec::new() };
+                    let id = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), l, 0);
+                    v.apply(on_due(&v.view(), id, &here(1_000)).unwrap()).unwrap();
+                    id
+                }
+                5 => {
+                    let id = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0);
+                    v.apply(answer(&v.view(), &given(id, "holder1", Reply::ApproveOnce), &live(), &here(1)).unwrap().batch).unwrap();
+                    v.apply(withdraw(&v.view(), id, WithdrawReason::RunCancelled, &here(2)).unwrap()).unwrap();
+                    id
+                }
+                _ => v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("ag"), two_rungs(), 0),
+            };
+            let before_row = v.ask(ask);
+
+            let expected_word: Option<Name> = if kind == 5 {
+                Some(words::CLOSED)
+            } else if wrong_act {
+                Some(words::OTHER_ACT)
+            } else if wrong_effect {
+                Some(words::OTHER_EFFECT)
+            } else if matches!(kind, 0 | 2 | 3) {
+                None
+            } else {
+                Some(words::NOT_A_GO)
+            };
+            let act_arg = if wrong_act { id("held-other") } else { a.held_act };
+            let effect_arg = if wrong_effect { id("effect-other") } else { a.effect };
+            let result = if bind_first {
+                bind(&v.view(), ask, act_arg, effect_arg, &here(1_050))
+            } else {
+                spend(&v.view(), ask, act_arg, effect_arg, &here(1_050))
+            };
+            match expected_word {
+                Some(w) => {
+                    prop_assert_eq!(word(result), w);
+                    prop_assert_eq!(v.ask(ask), before_row);
+                }
+                None => {
+                    v.apply(result.unwrap()).unwrap();
+                    if bind_first {
+                        let row = v.ask(ask);
+                        prop_assert_eq!((row.state, row.bound_to), (AskState::Bound, Some(a.held_act)));
+                        prop_assert_eq!(
+                            word(bind(&v.view(), ask, a.held_act, a.effect, &here(1_051))),
+                            core_base::register::WORD_NO_SUCH_MOVE
+                        );
+                        v.apply(spend(&v.view(), ask, a.held_act, a.effect, &here(1_052)).unwrap()).unwrap();
+                    }
+                    let row = v.ask(ask);
+                    prop_assert_eq!((row.state, row.bound_to), (AskState::Spent, Some(a.held_act)));
+                    prop_assert_eq!(word(spend(&v.view(), ask, a.held_act, a.effect, &here(1_053))), words::ALREADY_SPENT);
+                    prop_assert_eq!(word(bind(&v.view(), ask, a.held_act, a.effect, &here(1_054))), words::ALREADY_SPENT);
+                }
+            }
+        }
+    }
+}

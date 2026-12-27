@@ -199,11 +199,9 @@ proptest! {
     /// and changes nothing. Other entries stay spendable.
     #[test]
     fn first_spender_wins_and_unknown_spend_changes_nothing(
-        count in 2usize..10,
-        victim_raw in 0usize..10,
+        (count, victim_raw) in (2usize..10).prop_flat_map(|count| (Just(count), 0..count)),
         seed in any::<u64>(),
     ) {
-        prop_assume!(victim_raw < count);
         let mut part = OnceYesPart::default();
         for raw in 0..count {
             prop_assert!(record_slot(&mut part, raw as u64).is_ok());

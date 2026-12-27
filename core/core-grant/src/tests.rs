@@ -865,3 +865,364 @@ mod tests_for_another;
 mod tests_give_ends;
 #[path = "tests_pact.rs"]
 mod tests_pact;
+
+mod replay_properties {
+    use super::*;
+    use crate::role_table::powers;
+
+    const PERMS3: [[usize; 3]; 6] = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+
+    #[test]
+    fn independent_take_backs_commute_and_a_known_repeat_writes_nothing() {
+        let mut v = Vault::new(&["alice", "bob", "carol", "dave"]);
+        let bob_g = v.give("alice", "bob", Some(roles::MEMBER), &[]).unwrap();
+        let carol_g = v.give("alice", "carol", Some(roles::ADMIN), &[]).unwrap();
+        let dave_g = v.give("alice", "dave", Some(roles::MEMBER), &[]).unwrap();
+        let base_part = v.part.clone();
+        let base = v.history.clone();
+        let t_bob = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: bob_g }), 20);
+        let t_carol = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: carol_g }), 20);
+        let t_dave = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: dave_g }), 20);
+        let t_bob_dup = v.sign("alice", act_kinds::TAKE_BACK, payload(&TakeBack { grant: bob_g }), 20);
+        let ends = [&t_bob, &t_carol, &t_dave];
+        let targets = [bob_g, carol_g, dave_g];
+        let mut reference: Option<GrantPart> = None;
+        for p in PERMS3 {
+            let mut part = base_part.clone();
+            for act in p.map(|i| ends[i]) {
+                fold_act(&mut part, act, &v.people, &v.table, &no_chain(), &base)
+                    .expect("each independent take-back folds");
+            }
+            match &reference {
+                Some(r) => assert_eq!(&part, r, "every order reaches one state (perm {p:?})"),
+                None => reference = Some(part.clone()),
+            }
+            let check = |who: &str, power: &Name, yes: bool| {
+                let got =
+                    judge(&v.holder(who), power, &Reach::Vault, &part, &v.table, &v.people, &no_chain(), Moment(50));
+                assert_eq!(got.is_yes(), yes, "{who} {power} perm {p:?}");
+                if !yes {
+                    assert_eq!(word_of(got), words::MISSING_POWER, "{who} {power} perm {p:?}");
+                }
+            };
+            for power in [&powers::WORK, &powers::INVITE, &powers::VAULT_DELETE] {
+                check("alice", power, true);
+                check("bob", power, false);
+                check("carol", power, false);
+                check("dave", power, false);
+            }
+            for i in 0..3 {
+                let ended = part.end_of(&targets[i]).expect("taken back");
+                assert_eq!((ended.by, ended.cause), (Some(ends[i].id()), EndCause::TakenBack), "perm {p:?}");
+                assert_eq!(part.grant(&targets[i]).unwrap().1, GrantState::Ended);
+            }
+            assert_eq!(part.grant(&v.owner_grant).unwrap().1, GrantState::Standing);
+            // The duplicate knows of bob's first take-back: it folds and writes nothing.
+            let mut knowing = base.clone();
+            knowing.insert(t_bob.id());
+            let before = part.clone();
+            fold_act(&mut part, &t_bob_dup, &v.people, &v.table, &no_chain(), &knowing)
+                .expect("the knowing duplicate folds");
+            assert_eq!(part, before, "perm {p:?}: the second take-back writes nothing");
+        }
+    }
+
+    // The two lowerings refer to the same base. Neither saw the other.
+    #[test]
+    fn concurrent_narrowings_meet_by_reach_and_line_minimum() {
+        let mut v = Vault::new(&["alice", "bob"]);
+        let line = id("line: narrow");
+        let bob = v.holder("bob");
+        let give = Give {
+            holder: bob,
+            role: None,
+            powers: set(&[powers::WORK, powers::READ, powers::INVITE]),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: [(line, 100)].into(),
+            widens: None,
+        };
+        let act = v.sign("alice", act_kinds::GIVE, payload(&give), 10);
+        v.fold(&act).unwrap();
+        let gid = GrantId::of(&[&act.id().0.to_stored()]);
+        let base_part = v.part.clone();
+        let base = v.history.clone();
+        let (p1, p2) = (project("p1"), project("p2"));
+        let n1 =
+            Narrow { grant: gid, at: Reach::Vault, removes: set(&[powers::WORK]), lower_maxima: [(line, 50)].into() };
+        let n2 =
+            Narrow { grant: gid, at: Reach::At(p1), removes: set(&[powers::READ]), lower_maxima: [(line, 20)].into() };
+        let n3 = Narrow {
+            grant: gid,
+            at: Reach::Vault,
+            removes: set(&[powers::WORK, powers::INVITE]),
+            lower_maxima: BTreeMap::new(),
+        };
+        let a1 = v.sign("alice", act_kinds::NARROW, payload(&n1), 30);
+        let a2 = v.sign("alice", act_kinds::NARROW, payload(&n2), 30);
+        let a3 = v.sign("alice", act_kinds::NARROW, payload(&n3), 30);
+        let acts = [&a1, &a2, &a3];
+        let expected: BTreeSet<_> = [&n1, &n2, &n3].into_iter().map(|n| (n.at, n.removes.clone())).collect();
+        for p in PERMS3 {
+            let mut part = base_part.clone();
+            for act in p.map(|i| acts[i]) {
+                fold_act(&mut part, act, &v.people, &v.table, &no_chain(), &base)
+                    .expect("each concurrent narrowing folds");
+            }
+            let (g, state) = part.grant(&gid).expect("the narrowed Grant");
+            assert_eq!(state, GrantState::Standing);
+            assert_eq!(g.line_maxima.get(&line), Some(&20), "perm {p:?}: the least lowering");
+            assert_eq!(g.narrowings.len(), expected.len());
+            let got: BTreeSet<_> = g.narrowings.iter().map(|n| (n.at, n.removes.clone())).collect();
+            assert_eq!(got, expected, "perm {p:?}: every narrowing kept, none duplicated or lost");
+            let judge_at =
+                |at: &Reach, power: &Name| judge(&bob, power, at, &part, &v.table, &v.people, &no_chain(), Moment(50));
+            assert!(!judge_at(&Reach::Vault, &powers::WORK).is_yes(), "perm {p:?}");
+            assert!(!judge_at(&Reach::At(p1), &powers::WORK).is_yes(), "a Vault narrowing reaches the project");
+            assert!(!judge_at(&Reach::Vault, &powers::INVITE).is_yes(), "perm {p:?}");
+            assert!(judge_at(&Reach::Vault, &powers::READ).is_yes(), "the project narrowing does not reach the Vault");
+            assert!(!judge_at(&Reach::At(p1), &powers::READ).is_yes(), "perm {p:?}");
+            assert!(judge_at(&Reach::At(p2), &powers::READ).is_yes(), "nor a sibling project");
+            match judge_at(&Reach::Vault, &powers::READ) {
+                Verdict::Yes(a) => {
+                    assert_eq!(a.line_maxima.get(&line), Some(&20), "the judged maximum is the least lowering")
+                }
+                Verdict::No(r) => panic!("{r}"),
+            }
+        }
+    }
+
+    #[test]
+    fn lapse_and_judgement_agree_at_the_deadline_and_do_not_revive_on_clock_rollback() {
+        let mut v = Vault::new(&["alice", "bob"]);
+        let bob = v.holder("bob");
+        let cases: Vec<(GrantKind, Name, Option<u64>)> = vec![
+            (GrantKind::Ordinary, powers::READ, None),
+            (GrantKind::OrdinaryEnding { end: EndChoice::At(Moment(100)) }, powers::WORK, Some(100)),
+            (GrantKind::OrdinaryEnding { end: EndChoice::Never }, powers::INVITE, None),
+            (GrantKind::Delegate { ends: Moment(100) }, powers::DELETE_OWN, Some(100)),
+            (GrantKind::Support { ends: Moment(100) }, powers::ARCHIVE, Some(100)),
+            (GrantKind::ComputePermit { ends: Moment(100) }, powers::ERASE, Some(100)),
+        ];
+        let mut gids = Vec::new();
+        for (kind, power, _) in &cases {
+            let act = v.give_act("alice", bob, None, std::slice::from_ref(power), Reach::Vault, *kind);
+            v.fold(&act).unwrap();
+            gids.push(GrantId::of(&[&act.id().0.to_stored()]));
+        }
+        // An end left to the vault is refused at the give: it is written at the give or not at all.
+        let def_act = v.give_act(
+            "alice",
+            bob,
+            None,
+            &[powers::WORK],
+            Reach::Vault,
+            GrantKind::OrdinaryEnding { end: EndChoice::Default },
+        );
+        let def_gid = GrantId::of(&[&def_act.id().0.to_stored()]);
+        let mut part = v.part.clone();
+        let err = fold_act(&mut part, &def_act, &v.people, &v.table, &no_chain(), &v.history).unwrap_err();
+        assert_eq!(err.word, words::END_NOT_ALLOWED);
+        assert!(part.grant(&def_gid).is_none(), "the refused give lands no Grant");
+        for (i, (kind, _, ends)) in cases.iter().enumerate() {
+            assert_eq!(v.part.grant(&gids[i]).unwrap().0.kind.ends(), (*ends).map(Moment), "case {i} {kind:?}");
+        }
+        for now in [0u64, 99, 100, 101, u64::MAX] {
+            for (i, (_, power, ends)) in cases.iter().enumerate() {
+                let due = ends.is_some_and(|e| now >= e);
+                assert_eq!(lapse_due(&v.part, &gids[i], Moment(now)), due, "case {i} now {now}");
+                assert_eq!(
+                    judge(&bob, power, &Reach::Vault, &v.part, &v.table, &v.people, &no_chain(), Moment(now)).is_yes(),
+                    !due,
+                    "case {i} now {now}: the judgement stops at the end, on this machine's clock"
+                );
+            }
+        }
+        for (i, (_, power, ends)) in cases.iter().enumerate() {
+            match *ends {
+                Some(end) => {
+                    let early = v.sign("alice", act_kinds::LAPSE, payload(&Lapse { grant: gids[i] }), end - 1);
+                    let mut part = v.part.clone();
+                    let err = fold_act(&mut part, &early, &v.people, &v.table, &no_chain(), &v.history).unwrap_err();
+                    assert_eq!(err.word, words::LAPSE_EARLY, "case {i}");
+                    assert_eq!(part.grant(&gids[i]).unwrap().1, GrantState::Standing, "an early lapse writes nothing");
+                    let timely = v.sign("alice", act_kinds::LAPSE, payload(&Lapse { grant: gids[i] }), end);
+                    fold_act(&mut part, &timely, &v.people, &v.table, &no_chain(), &v.history).unwrap();
+                    let ended = part.end_of(&gids[i]).expect("lapsed");
+                    assert_eq!((ended.by, ended.cause), (Some(timely.id()), EndCause::RanOut), "case {i}");
+                    assert!(
+                        !judge(&bob, power, &Reach::Vault, &part, &v.table, &v.people, &no_chain(), Moment(0)).is_yes(),
+                        "case {i}: a clock set back does not revive a lapsed Grant"
+                    );
+                    let mut knowing = v.history.clone();
+                    knowing.insert(timely.id());
+                    fold_act(&mut part, &timely, &v.people, &v.table, &no_chain(), &knowing)
+                        .expect("the same entry again");
+                    assert_eq!(
+                        part.grant(&gids[i]).unwrap().1,
+                        GrantState::Ended,
+                        "case {i}: refolding the lapse changes nothing"
+                    );
+                }
+                None => {
+                    let never = v.sign("alice", act_kinds::LAPSE, payload(&Lapse { grant: gids[i] }), u64::MAX);
+                    let mut part = v.part.clone();
+                    let err = fold_act(&mut part, &never, &v.people, &v.table, &no_chain(), &v.history).unwrap_err();
+                    assert_eq!(err.word, words::END_NOT_ALLOWED, "case {i}: an endless Grant never runs out");
+                }
+            }
+        }
+    }
+
+    // All 10^3 length-three traces include every two-step transition followed by every retry.
+    #[test]
+    fn pass_terminal_states_absorb_retries_and_spends_are_unique() {
+        #[derive(Clone, Debug, PartialEq)]
+        enum Model {
+            Live,
+            Bound(Id),
+            Spent(Id),
+            TakenBack,
+            Ended,
+        }
+        let (a1, a2) = (id("act 1"), id("act 2"));
+        let (ma, mb) = (id("machine a"), id("machine b"));
+        let fresh = || {
+            Pass::make(
+                PassId::of(&[b"seq pass"]),
+                Holder::person(PersonId::of(&[b"bob"])),
+                powers::VAULT_DELETE,
+                Reach::Vault,
+                id("effect"),
+                ma,
+                Some(Moment(1_000)),
+                Some(id("fork")),
+            )
+            .expect("a live pass")
+        };
+        let expected = |m: &Model| match m {
+            Model::Live => (PassState::Live, None),
+            Model::Bound(x) => (PassState::Bound, Some(*x)),
+            Model::Spent(x) => (PassState::Spent, Some(*x)),
+            Model::TakenBack => (PassState::TakenBack, None),
+            Model::Ended => (PassState::Ended, None),
+        };
+        // Ops: 0 bind a1, 1 bind a2, 2 bind a1 on the wrong machine, 3 spend a1, 4 spend a2,
+        // 5 spend a1 on the wrong machine, 6 take back, 7 end (fork ended), 8 end (ran out,
+        // timely), 9 end (ran out, early).
+        let step = |m: &Model, op: usize| -> (Model, Option<Name>) {
+            match m {
+                Model::Live => match op {
+                    0 => (Model::Bound(a1), None),
+                    1 => (Model::Bound(a2), None),
+                    2 | 5 => (m.clone(), Some(words::PASS_WRONG_MACHINE)),
+                    3 => (Model::Spent(a1), None),
+                    4 => (Model::Spent(a2), None),
+                    6 => (Model::TakenBack, None),
+                    7 | 8 => (Model::Ended, None),
+                    _ => (m.clone(), Some(words::LAPSE_EARLY)),
+                },
+                Model::Bound(x) => match op {
+                    0 | 1 => (m.clone(), Some(words::PASS_BOUND)),
+                    2 | 5 => (m.clone(), Some(words::PASS_WRONG_MACHINE)),
+                    3 => {
+                        if *x == a1 {
+                            (Model::Spent(a1), None)
+                        } else {
+                            (m.clone(), Some(words::PASS_BOUND_ELSEWHERE))
+                        }
+                    }
+                    4 => {
+                        if *x == a2 {
+                            (Model::Spent(a2), None)
+                        } else {
+                            (m.clone(), Some(words::PASS_BOUND_ELSEWHERE))
+                        }
+                    }
+                    _ => (m.clone(), Some(words::PASS_BOUND)),
+                },
+                Model::Spent(_) | Model::TakenBack | Model::Ended => (m.clone(), Some(words::PASS_NOT_LIVE)),
+            }
+        };
+        let apply = |pass: &Pass, op: usize| -> Result<Pass, Refusal> {
+            match op {
+                0 => pass.bind(a1, ma),
+                1 => pass.bind(a2, ma),
+                2 => pass.bind(a1, mb),
+                3 => pass.spend(a1, ma),
+                4 => pass.spend(a2, ma),
+                5 => pass.spend(a1, mb),
+                6 => pass.take_back(),
+                7 => pass.end(PassEndReason::ForkEnded, Moment(5_000)),
+                8 => pass.end(PassEndReason::RanOut, Moment(2_000)),
+                _ => pass.end(PassEndReason::RanOut, Moment(999)),
+            }
+        };
+        for trace in 0..1000 {
+            let mut pass = fresh();
+            let mut model = Model::Live;
+            let mut spends = 0;
+            let ops = [trace / 100, trace / 10 % 10, trace % 10];
+            for op in ops {
+                let (want_model, want_word) = step(&model, op);
+                match apply(&pass, op) {
+                    Ok(next) => {
+                        assert_eq!(want_word, None, "op {op} after {model:?} in {ops:?}");
+                        if matches!(op, 3 | 4) {
+                            spends += 1;
+                        }
+                        pass = next;
+                    }
+                    Err(r) => {
+                        assert_eq!(want_word, Some(r.word.clone()), "op {op} after {model:?} in {ops:?}");
+                    }
+                }
+                model = want_model;
+                assert_eq!((pass.state, pass.bound_to), expected(&model), "op {op} in {ops:?}");
+                assert!(spends <= 1, "{ops:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn projection_tracks_a_refold_in_both_directions_and_then_writes_nothing() {
+        let mut v = Vault::new(&["alice", "bob", "carol"]);
+        let bob = v.give("alice", "bob", Some(roles::MEMBER), &[]).unwrap();
+        let before_carol = v.part.clone();
+        v.give("alice", "carol", Some(roles::ADMIN), &[]).unwrap();
+        let with_carol = v.part.clone();
+        v.take_back("alice", bob).unwrap();
+        let at = Place::whole_world(world());
+        let (store, mut write) = Store::open_in_memory();
+        // Moving backwards must delete Carol's stale row, not just hide it from judgement.
+        for (i, part) in [&with_carol, &before_carol, &v.part].into_iter().enumerate() {
+            let stamp =
+                Stamp { who: id("gate"), when: Moment(i as u64 + 1), basis: id("receipt"), machine: id("machine a") };
+            let batch = rows::rewrite_rows_with_deletes(&store.snapshot(), part, &at);
+            write.apply(Change::from_batch(batch, &stamp)).unwrap();
+            let view = store.snapshot();
+            let (read, unreadable) = rows::part_from_rows(&view);
+            assert!(unreadable.is_empty());
+            assert_eq!(read.all().collect::<Vec<_>>(), part.all().collect::<Vec<_>>());
+            assert_eq!(owners(&read, &v.people), owners(part, &v.people));
+            assert!(rows::rewrite_rows_with_deletes(&view, part, &at).is_empty());
+            for who in ["alice", "bob", "carol"] {
+                for power in [powers::WORK, powers::INVITE, powers::VAULT_DELETE] {
+                    let verdict = |state: &GrantPart| {
+                        judge(
+                            &v.holder(who),
+                            &power,
+                            &Reach::Vault,
+                            state,
+                            &v.table,
+                            &v.people,
+                            &no_chain(),
+                            Moment(50),
+                        )
+                    };
+                    assert_eq!(verdict(&read), verdict(part), "{who} {power} after projection {i}");
+                }
+            }
+        }
+    }
+}

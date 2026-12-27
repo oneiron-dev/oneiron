@@ -2041,3 +2041,163 @@ fn p07_omitted_subject_on_circle_key_reads_at_person_not_actor() {
     assert_eq!(read_acting.effective.value, Value::Int(40));
     assert_eq!(read_acting.effective.source, Source::Row(agent_at_row));
 }
+
+mod replay_properties {
+    use super::*;
+    use SettingPlace::Vault;
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    fn int(value: i64) -> SlotRead {
+        SlotRead::Value(Value::Int(value))
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            rng_seed: RngSeed::Fixed(0x5347_2301),
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn historical_meet_ignores_unseen_siblings_and_a_later_resolution(
+            branches in prop::collection::vec((1i64..1000, any::<bool>()), 2..7),
+            resolution in 1i64..1000,
+        ) {
+            let keys = table();
+            let mut part = SettingPart::new();
+            let slot = vault_slot(&CAP);
+            let mut history = BTreeSet::new();
+            let mut all = Vec::new();
+            let mut visible = Vec::new();
+            for (i, (n, seen)) in branches.into_iter().enumerate() {
+                let branch = act(&format!("branch-{i}"), vec![SlotWrite::set(CAP, Vault, &Value::Int(n), vec![])]);
+                fold(&mut part, &branch, &owner_proofs(), &keys).unwrap();
+                all.push(branch.id);
+                if seen {
+                    history.insert(branch.id);
+                    visible.push(n);
+                }
+            }
+            all.sort();
+            let end = act("resolve", vec![SlotWrite::set(CAP, Vault, &Value::Int(resolution), all)]);
+            fold(&mut part, &end, &owner_proofs(), &keys).unwrap();
+            prop_assert_eq!(part.heads(&slot), vec![end.id]);
+            prop_assert_eq!(part.read(&slot, &keys, &int(10)), Some((int(resolution), SlotStanding::Settled)));
+            let old = part.read_among(&slot, &keys, &int(10), &history).unwrap();
+            let standing = if history.is_empty() { SlotStanding::Empty } else { SlotStanding::Settled };
+            let expected = int(visible.into_iter().min().unwrap_or(10));
+            prop_assert_eq!(old, (expected, standing, history.into_iter().collect::<Vec<_>>()));
+        }
+
+        #[test]
+        fn incomparable_siblings_replay_to_their_agreement_or_common_ancestor(
+            base in 0u16..1000, left in 0u8..4, right in 0u8..4, order in 0usize..6,
+        ) {
+            let keys = table();
+            let mut part = SettingPart::new();
+            let set_model = |value: &str, seen| SlotWrite::set(MODEL, Vault, &text(value), seen);
+            let original = format!("base-{base}");
+            let choices = ["a", "b", "c", "d"];
+            let a = choices[left as usize];
+            let b = choices[right as usize];
+            let acts = [
+                act("base", vec![set_model(&original, vec![])]),
+                act("left", vec![set_model(a, vec![id("base")])]),
+                act("right", vec![set_model(b, vec![id("base")])]),
+            ];
+            for i in ORDERS[order] {
+                fold(&mut part, &acts[i], &owner_proofs(), &keys).unwrap();
+            }
+            let expected = if a == b { (text(a), SlotStanding::Settled) } else { (text(&original), SlotStanding::Conflict) };
+            let slot = vault_slot(&MODEL);
+            prop_assert_eq!(part.read(&slot, &keys, &SlotRead::NoRow), Some((SlotRead::Value(expected.0), expected.1)));
+            let once = part.clone();
+            for item in acts.iter().rev() {
+                fold(&mut part, item, &owner_proofs(), &keys).unwrap();
+            }
+            prop_assert_eq!(part, once);
+        }
+
+        #[test]
+        fn recount_moves_every_slot_of_a_batch_and_replay_is_not_a_recount(
+            cap in 1i64..1000, wait in 1i64..1000,
+            decisions in prop::collection::vec(any::<bool>(), 1..7),
+        ) {
+            let keys = table();
+            let mut part = SettingPart::new();
+            let pair = |name, c, w, seen: Vec<Id>| act(name, vec![
+                SlotWrite::set(CAP, Vault, &Value::Int(c), seen.clone()),
+                SlotWrite::set(WAIT, Vault, &Value::Int(w), seen),
+            ]);
+            let first = pair("first", 7, 70, vec![]);
+            let next = pair("next", cap, wait, vec![first.id]);
+            fold(&mut part, &first, &owner_proofs(), &keys).unwrap();
+            fold(&mut part, &next, &unproved(), &keys).unwrap();
+            for accept in [false, true].into_iter().chain(decisions) {
+                let (proofs, opposite, standing) = if accept {
+                    (owner_proofs(), unproved(), SlotStanding::Settled)
+                } else {
+                    (unproved(), owner_proofs(), SlotStanding::Pending)
+                };
+                recount(&mut part, &next.id, &proofs, &keys).unwrap();
+                fold(&mut part, &next, &opposite, &keys).unwrap();
+                for (key, old, new) in [(CAP, 7, cap), (WAIT, 70, wait)] {
+                    let slot = vault_slot(&key);
+                    prop_assert_eq!(part.heads(&slot), vec![next.id]);
+                    let read = part.read(&slot, &keys, &SlotRead::NoRow).unwrap();
+                    prop_assert_eq!(read, (int(if accept { new } else { old }), standing));
+                }
+            }
+        }
+
+        #[test]
+        fn projecting_interleaved_sets_and_clears_reaches_a_fixed_point(
+            steps in prop::collection::vec((0usize..2, prop::option::of(0u16..1000)), 2..7),
+        ) {
+            let (store, mut writer, keys) = opened();
+            let mut part = SettingPart::new();
+            let places = [Vault, project("P")];
+            let mut heads = [None, None];
+            let mut values = [None, None];
+            for (i, (p, n)) in steps.into_iter().enumerate() {
+                let seen = heads[p].into_iter().collect();
+                values[p] = n.map(|x| text(&format!("model-{x}")));
+                let write = match &values[p] {
+                    Some(v) => SlotWrite::set(MODEL, places[p], v, seen),
+                    None => SlotWrite::clear(MODEL, places[p], seen),
+                };
+                let change = act(&format!("step-{i}"), vec![write]);
+                fold(&mut part, &change, &owner_proofs(), &keys).unwrap();
+                heads[p] = Some(change.id);
+                apply(&mut writer, projection(&store.snapshot(), &part, &keys), "project");
+                prop_assert!(projection(&store.snapshot(), &part, &keys).is_empty());
+                let actual = read(&store, &keys, &MODEL, &at(&[(0, "P")]));
+                let expected = match &values {
+                    [_, Some(v)] => (v.clone(), Source::Row(places[1])),
+                    [Some(v), None] => (v.clone(), Source::Row(Vault)),
+                    _ => (text("local"), Source::Default),
+                };
+                prop_assert_eq!((actual.value, actual.source), expected);
+            }
+        }
+
+        // An empty clear has no delete to write but still guards the whole batch.
+        #[test]
+        fn concurrent_set_invalidates_a_batch_guarded_by_an_empty_clear(
+            cap in 1i64..1000, wait in 61i64..1000, clear_first in any::<bool>(),
+        ) {
+            let (store, mut writer, keys) = opened();
+            let place = project("P");
+            let view = store.snapshot();
+            let guard = clear(&view, &keys, &CAP, place).unwrap();
+            let update = set(&view, &keys, &WAIT, Vault, Value::Int(wait)).unwrap();
+            let batch = if clear_first { guard.and(update) } else { update.and(guard) };
+            set_now(&store, &mut writer, &keys, &CAP, place, Value::Int(cap));
+            let err = writer.apply(Change::from_batch(batch, &stamp("late"))).unwrap_err();
+            prop_assert_eq!(err.word, core_rows::store::words::STALE);
+            let after = store.snapshot();
+            prop_assert!(after.get(&value_row_key(&WAIT, &Vault)).is_none());
+            prop_assert_eq!(crate::row::read_slot(&after, keys.get(&CAP).unwrap(), &place), (int(cap), SlotStanding::Settled));
+        }
+    }
+}

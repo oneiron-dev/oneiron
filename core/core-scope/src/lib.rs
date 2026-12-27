@@ -928,3 +928,323 @@ mod tests {
         assert_eq!(xy.state_of(&id("by the member")), RoomState::In, "an add needing no promotion stands");
     }
 }
+
+#[cfg(test)]
+mod replay_properties {
+    use crate::ancestry::{inside_along, meet_along};
+    use crate::audience::Shown;
+    use crate::log::History;
+    use crate::reader::{Proved, reader_scope, resumed};
+    use crate::roles::{ADMIN, MEMBER, OWNER, RoomRoles};
+    use crate::room::{RoomRoster, RoomState};
+    use crate::route::{Carry, Route};
+    use crate::test_values::{band, human, id, place, shown, sight};
+    use crate::{Axis, Moment, ParentChain, Place, Relation, ScopeValue, ScopeValueRules, Sight, Window, level, words};
+    use core_base::fingerprint::Id;
+    use core_base::register::Name;
+    use proptest::collection::vec;
+    use proptest::prelude::*;
+    use std::collections::BTreeMap;
+
+    fn axis_inside(a: &Axis, b: &Axis) -> bool {
+        match (*a, *b) {
+            (_, Axis::Whole) => true,
+            (Axis::Whole, Axis::One(_)) => false,
+            (Axis::One(x), Axis::One(y)) => x == y,
+        }
+    }
+
+    fn place_inside(a: &Place, b: &Place) -> bool {
+        a.world == b.world
+            && axis_inside(&a.facet, &b.facet)
+            && axis_inside(&a.relationship, &b.relationship)
+            && axis_inside(&a.project, &b.project)
+    }
+
+    fn axis_meet(a: &Axis, b: &Axis) -> Option<Axis> {
+        match (*a, *b) {
+            (Axis::Whole, x) | (x, Axis::Whole) => Some(x),
+            (Axis::One(x), Axis::One(y)) if x == y => Some(Axis::One(x)),
+            _ => None,
+        }
+    }
+
+    fn place_meet(a: &Place, b: &Place) -> Option<Place> {
+        if a.world != b.world {
+            return None;
+        }
+        Some(Place {
+            world: a.world,
+            facet: axis_meet(&a.facet, &b.facet)?,
+            relationship: axis_meet(&a.relationship, &b.relationship)?,
+            project: axis_meet(&a.project, &b.project)?,
+        })
+    }
+
+    fn relation_of(a: &Place, b: &Place) -> Relation {
+        match (place_inside(a, b), place_inside(b, a)) {
+            (true, true) => Relation::Same,
+            (true, false) => Relation::Inside,
+            (false, true) => Relation::Contains,
+            (false, false) => Relation::Apart,
+        }
+    }
+
+    fn at_project(project: u8, facet: u8) -> Place {
+        Place {
+            project: Axis::One(id(&format!("proj{project}"))),
+            facet: if facet == 0 { Axis::Whole } else { Axis::One(id(&format!("facet{facet}"))) },
+            ..Place::whole_world(id("world"))
+        }
+    }
+
+    fn proj_place() -> impl Strategy<Value = Place> {
+        (0..6u8, 0..2u8).prop_map(|(p, f)| at_project(p, f))
+    }
+
+    proptest::proptest! {
+        #![proptest_config(ProptestConfig {
+            rng_seed: proptest::test_runner::RngSeed::Fixed(0x5343_2301),
+            ..ProptestConfig::default()
+        })]
+
+        #[test]
+        fn place_relation_and_meet_match_the_axis_oracle(a in place(), b in place(), c in place()) {
+            prop_assert_eq!(a.is_inside(&b), place_inside(&a, &b));
+            prop_assert_eq!(b.is_inside(&a), place_inside(&b, &a));
+            prop_assert_eq!(a.relation(&b), relation_of(&a, &b));
+            prop_assert_eq!(b.relation(&a), relation_of(&b, &a));
+            prop_assert_eq!(a.stricter(&b), place_meet(&a, &b));
+            prop_assert_eq!(a.stricter(&b), b.stricter(&a));
+            prop_assert_eq!(a.stricter(&b).and_then(|m| m.stricter(&c)), b.stricter(&c).and_then(|m| a.stricter(&m)));
+            prop_assert_eq!(a.stricter(&a), Some(a));
+            if place_inside(&a, &b) && place_inside(&b, &c) {
+                prop_assert!(a.is_inside(&c), "inside is not transitive");
+            }
+            if let Some(m) = a.stricter(&b) {
+                prop_assert!(place_inside(&m, &a) && place_inside(&m, &b), "the meet is not inside both");
+            }
+            if place_inside(&c, &a) && place_inside(&c, &b) {
+                prop_assert!(a.stricter(&b).is_some_and(|m| place_inside(&c, &m)), "a place inside both is outside their meet");
+            }
+        }
+
+        #[test]
+        fn ancestry_keeps_the_nearest_occurrence_in_any_order(
+            extra in vec((1..=3u32, 1..6u8), 0..5),
+            a in proj_place(),
+            b in proj_place(),
+        ) {
+            let mut entries = vec![(0u32, at_project(0, 0))];
+            entries.extend(extra.into_iter().map(|(d, p)| (d, at_project(p, 0))));
+            let chain = ParentChain { ancestors: entries.clone() };
+            let mut best: BTreeMap<Id, u32> = BTreeMap::new();
+            for (d, p) in &entries {
+                if let Axis::One(project) = p.project {
+                    let seen = best.entry(project).or_insert(*d);
+                    *seen = (*seen).min(*d);
+                }
+            }
+            let mut want_projects: Vec<(u32, Id)> = best.into_iter().map(|(p, d)| (d, p)).collect();
+            want_projects.sort();
+            prop_assert_eq!(chain.projects(), want_projects);
+            let mut sorted = entries.clone();
+            sorted.sort();
+            let mut want_nearest: Vec<Place> = Vec::new();
+            for (_, p) in sorted {
+                if !want_nearest.contains(&p) {
+                    want_nearest.push(p);
+                }
+            }
+            prop_assert_eq!(chain.nearest_first(), want_nearest);
+            let reversed = ParentChain { ancestors: entries.iter().rev().copied().collect() };
+            prop_assert_eq!(reversed.projects(), chain.projects());
+            prop_assert_eq!(reversed.nearest_first(), chain.nearest_first());
+            prop_assert_eq!(inside_along(&a, &b, &reversed), inside_along(&a, &b, &chain));
+            prop_assert_eq!(meet_along(&a, &b, &reversed), meet_along(&a, &b, &chain));
+            prop_assert_eq!(inside_along(&a, &b, &ParentChain::default()), a.is_inside(&b));
+            prop_assert_eq!(meet_along(&a, &b, &ParentChain::default()), a.stricter(&b));
+            prop_assert!(inside_along(&a, &a, &chain), "a place is inside itself along any chain");
+            prop_assert_eq!(meet_along(&a, &b, &chain), meet_along(&b, &a, &chain));
+            if let Some(m) = meet_along(&a, &b, &chain) {
+                prop_assert!(inside_along(&m, &a, &chain) && inside_along(&m, &b, &chain), "the meet along the chain is outside a side");
+            }
+        }
+
+        #[test]
+        fn routes_partition_in_input_order_and_widen_monotonically(
+            carries in vec((place(), band()), 0..4),
+            extra in (place(), band()),
+            rows in vec(shown(), 0..6),
+        ) {
+            let mk = |list: Vec<Carry>| Route { name: Name::new("route.test"), carries: list };
+            let first = mk(carries.iter().map(|(bound, floor)| Carry { bound: *bound, floor: *floor }).collect());
+            let mut wider_carries = first.carries.clone();
+            wider_carries.push(Carry { bound: extra.0, floor: extra.1 });
+            let wider = mk(wider_carries);
+            let travels_on = |route: &Route, row: &Shown| {
+                route.carries.iter().any(|c| row.place.is_inside(&c.bound) && row.level <= c.floor)
+            };
+            let empty = mk(vec![]);
+            prop_assert!(empty.sort(&rows).travels.is_empty(), "an empty route let a row travel");
+            prop_assert_eq!(empty.sort(&rows).withheld, rows.iter().map(|r| r.row).collect::<Vec<_>>());
+            for route in [&first, &wider] {
+                let sorted = route.sort(&rows);
+                prop_assert_eq!(&sorted.travels, &rows.iter().filter(|r| travels_on(route, r)).map(|r| r.row).collect::<Vec<_>>());
+                prop_assert_eq!(&sorted.withheld, &rows.iter().filter(|r| !travels_on(route, r)).map(|r| r.row).collect::<Vec<_>>());
+                prop_assert_eq!(sorted.travels.len() + sorted.withheld.len(), rows.len());
+            }
+            for row in &rows {
+                let inside_any = first.carries.iter().any(|c| row.place.is_inside(&c.bound));
+                let verdict = first.check(&row.place, row.level);
+                if !inside_any {
+                    prop_assert_eq!(verdict.err().map(|r| r.word), Some(words::ROUTE_OUTSIDE));
+                } else if travels_on(&first, row) {
+                    prop_assert!(verdict.is_ok(), "a containing carry holds the row, yet it was refused");
+                } else {
+                    prop_assert_eq!(verdict.err().map(|r| r.word), Some(words::ROUTE_LEVEL));
+                }
+                if first.may_carry(&row.place, row.level) {
+                    prop_assert!(wider.may_carry(&row.place, row.level), "widening a route refused a row it let travel");
+                }
+            }
+        }
+
+        #[test]
+        fn room_moves_preserve_roles_and_history_windows(
+            ops in vec((0..4u8, 0..3u8, any::<bool>(), 0..3u8), 1..=12),
+        ) {
+            let maker_id = id("maker");
+            let maker = human(maker_id);
+            let people: Vec<Id> = std::iter::once(maker_id)
+                .chain((0..3u8).map(|n| id(&format!("p{n}"))))
+                .chain(std::iter::once(id("never")))
+                .collect();
+            let room_id = id("room");
+            let room_place = Place { relationship: Axis::One(id("room-place")), ..Place::whole_world(id("world")) };
+            let mut room = RoomRoster::make(room_id, room_place, RoomRoles::shipped(), &maker, Moment(1)).unwrap().roster;
+            let mut states = vec![RoomState::NotIn; people.len()];
+            states[0] = RoomState::In;
+            let mut model_roles: Vec<Option<Name>> = vec![None; people.len()];
+            model_roles[0] = Some(OWNER.clone());
+            // Keep the add moment separately: a full-history sight starts before its add.
+            let mut model_windows: Vec<Vec<(Moment, Window)>> = vec![Vec::new(); people.len()];
+            model_windows[0].push((Moment(1), Window::ALWAYS));
+            let add_role = |sel_role: u8| match sel_role { 0 => None, 1 => Some(MEMBER.clone()), _ => Some(ADMIN.clone()) };
+            let named_role = |sel_role: u8| match sel_role { 0 => MEMBER.clone(), 1 => ADMIN.clone(), _ => OWNER.clone() };
+            for (step, (kind, sel_target, full, sel_role)) in ops.into_iter().enumerate() {
+                let at = Moment(10 * (step as u64 + 1));
+                let who_idx = 1 + sel_target as usize;
+                let who = people[who_idx];
+                let role_opt = add_role(sel_role);
+                let set_role = named_role(sel_role);
+                let before_len = room.log().len();
+                let before_roster = room.roster();
+                let predicted = match kind {
+                    0 => states[who_idx] != RoomState::In,
+                    _ => states[who_idx] == RoomState::In,
+                };
+                let outcome = match kind {
+                    0 => room.add(&maker, who, if full { History::Full } else { History::FromNow }, role_opt.clone(), at).map(|c| c.roster),
+                    1 => room.remove(&maker, who, at).map(|c| c.roster),
+                    2 => room.leave(&human(who), at).map(|c| c.roster),
+                    _ => room.set_role(&maker, who, set_role.clone(), at).map(|c| c.roster),
+                };
+                prop_assert_eq!(outcome.is_ok(), predicted);
+                match outcome {
+                    Ok(next) => {
+                        room = next;
+                        prop_assert_eq!(room.log().len(), before_len + 1);
+                        match kind {
+                            0 => {
+                                states[who_idx] = RoomState::In;
+                                model_roles[who_idx] = Some(role_opt.clone().unwrap_or_else(|| MEMBER.clone()));
+                                model_windows[who_idx].push((at, Window { from: if full { None } else { Some(at) }, until: None }));
+                            }
+                            1 | 2 => {
+                                states[who_idx] = RoomState::Out;
+                                model_roles[who_idx] = None;
+                                if let Some(open) = model_windows[who_idx].iter_mut().rev().find(|(_, w)| w.until.is_none()) {
+                                    open.1.until = Some(at);
+                                }
+                            }
+                            _ => model_roles[who_idx] = Some(set_role.clone()),
+                        }
+                    }
+                    Err(_) => {
+                        prop_assert_eq!(room.log().len(), before_len);
+                        prop_assert_eq!(room.roster(), before_roster);
+                    }
+                }
+                for (idx, person) in people.iter().enumerate() {
+                    prop_assert_eq!(room.state_of(person), states[idx]);
+                    prop_assert_eq!(room.role_of(person), model_roles[idx].clone());
+                    let mut ordered = model_windows[idx].clone();
+                    ordered.sort_by_key(|(add_at, w)| (w.from, *add_at));
+                    let want_windows: Vec<Window> = ordered.iter().map(|(_, w)| *w).collect();
+                    let got_sights = room.sights_of(person);
+                    prop_assert!(got_sights.iter().all(|s| s.place == room_place && s.floor == level::RESTRICTED));
+                    prop_assert_eq!(got_sights.iter().map(|s| s.window).collect::<Vec<_>>(), want_windows);
+                    if states[idx] == RoomState::Out {
+                        if let Some(until) = model_windows[idx].last().and_then(|(_, w)| w.until) {
+                            let value = ScopeValue { reader: *person, at: Moment(9999), sights: got_sights.clone() };
+                            prop_assert!(!value.admits(&room_place, until, level::PUBLIC), "someone out still sees rows written at their removal");
+                        }
+                    }
+                }
+                let got_members: BTreeMap<Id, (Window, Option<Name>)> =
+                    room.roster().members.iter().map(|m| (m.who, (m.window, m.role.clone()))).collect();
+                let mut want_members: BTreeMap<Id, (Window, Option<Name>)> = BTreeMap::new();
+                for (idx, person) in people.iter().enumerate() {
+                    if states[idx] == RoomState::In {
+                        let current = model_windows[idx].iter().rev().find(|(_, w)| w.until.is_none()).map(|(_, w)| *w).unwrap();
+                        want_members.insert(*person, (current, model_roles[idx].clone()));
+                    }
+                }
+                prop_assert_eq!(room.roster().of, room_id);
+                prop_assert_eq!(got_members, want_members);
+            }
+        }
+
+        #[test]
+        fn proved_sights_are_canonical_and_resumption_requires_the_same_reader(
+            sights_a in vec(sight(), 0..4),
+            sights_b in vec(sight(), 0..4),
+            same_reader in any::<bool>(),
+            row in shown(),
+        ) {
+            let canon = |sights: &[Sight]| reader_scope(id("canon"), Moment(50), Proved::Sights(sights));
+            let value = canon(&sights_a);
+            let mut reversed = sights_a.clone();
+            reversed.reverse();
+            prop_assert_eq!(&canon(&reversed), &value);
+            if let Some(first) = sights_a.first() {
+                let mut doubled = sights_a.clone();
+                doubled.push(*first);
+                prop_assert_eq!(&canon(&doubled), &value);
+            }
+            prop_assert!(value.sights.iter().all(|s| s.floor <= level::RESTRICTED));
+            let raw = ScopeValue {
+                reader: id("canon"),
+                at: Moment(50),
+                sights: sights_a.iter().map(|s| Sight { floor: s.floor.min(level::RESTRICTED), ..*s }).collect(),
+            };
+            prop_assert_eq!(value.admits(&row.place, row.written, row.level), raw.admits(&row.place, row.written, row.level));
+            let saved_who = id("saved");
+            let now_who = if same_reader { saved_who } else { id("now") };
+            let saved = reader_scope(saved_who, Moment(50), Proved::Sights(&sights_a));
+            let now = reader_scope(now_who, Moment(60), Proved::Sights(&sights_b));
+            let lane = resumed(&saved, &now);
+            prop_assert_eq!(lane.reader, now_who);
+            prop_assert_eq!(lane.at, Moment(60));
+            if same_reader {
+                prop_assert_eq!(
+                    lane.admits(&row.place, row.written, row.level),
+                    saved.admits(&row.place, row.written, row.level) && now.admits(&row.place, row.written, row.level)
+                );
+            } else {
+                prop_assert!(lane.sights.is_empty(), "another reader's saved lane resumed as something");
+            }
+        }
+    }
+}

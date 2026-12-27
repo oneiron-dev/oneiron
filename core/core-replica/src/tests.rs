@@ -1053,3 +1053,178 @@ fn a_row_from_a_machine_not_in_the_vault_is_refused() {
     assert_eq!(b.take(&v, mid("c"), &note_unit("c", 10, "n1", "x")).unwrap_err().word, words::SENDER_REMOVED, "the sender is not in the vault");
     assert_eq!(b.take(&v, mid("a"), &note_unit("a", 10, "n1", "x")).unwrap().0, Outcome::Applied, "the same row from a machine in the vault lands");
 }
+
+mod replay_properties {
+    use super::*;
+    use crate::delete_order_tests::{act, delete, mark, mark_unit, put};
+    use crate::versions_beside::{KeyState, join_states, winner_and_beside};
+    use proptest::prelude::*;
+    use proptest::test_runner::RngSeed;
+
+    proptest! {
+        #![proptest_config(ProptestConfig {
+            rng_seed: RngSeed::Fixed(0x5250_2301),
+            ..ProptestConfig::default()
+        })]
+
+        // RP-11: the last successful comparison belongs to one peer, not to the copy as a whole.
+        #[test]
+        fn interleaved_exchanges_keep_separate_comparison_histories(
+            rounds in prop::collection::vec((0usize..2, any::<bool>()), 2..14),
+        ) {
+            let mut c = Copy::new("here", true, false);
+            let peers = [mid("a"), mid("b")];
+            let mut current = [false; 2];
+            let mut last = [None; 2];
+            for peer in peers {
+                c.write(1, move_copy(&c.view(), peer, BehindMove::Fill, BehindState::Behind, None).unwrap());
+            }
+            for (i, (p, equal)) in rounds.into_iter().enumerate() {
+                let at = 2 * i as u64 + 2;
+                if current[p] {
+                    let changed = move_copy(&c.view(), peers[p], BehindMove::Change, BehindState::Behind, None).unwrap();
+                    c.write(at, changed);
+                    prop_assert!(caught_up(&c.view(), peers[p]).is_err());
+                }
+                let theirs = if equal { id("ours") } else { id("different") };
+                let batch = exchanged(&c.view(), peers[p], id("ours"), theirs, Moment(at + 1)).unwrap();
+                c.write(at + 1, batch);
+                current[p] = equal;
+                if equal {
+                    last[p] = Some(Moment(at + 1));
+                }
+                for (j, peer) in peers.iter().enumerate() {
+                    prop_assert_eq!(caught_up(&c.view(), *peer).is_ok(), current[j]);
+                    prop_assert_eq!(peer_copy(&c.view(), *peer).compared_at, last[j]);
+                }
+            }
+        }
+
+        // An acknowledgement prepared before a missed erase must not overwrite BehindErase.
+        #[test]
+        fn late_comparison_cannot_stand_in_for_replacement(at in 2u64..1_000_000, equal in any::<bool>()) {
+            let mut c = Copy::new("here", true, false);
+            let peer = mid("other");
+            c.write(1, move_copy(&c.view(), peer, BehindMove::Fill, BehindState::Behind, None).unwrap());
+            let old = c.view();
+            let theirs = if equal { id("ours") } else { id("different") };
+            let late = exchanged(&old, peer, id("ours"), theirs, Moment(at)).unwrap();
+            c.write(at + 1, move_copy(&old, peer, BehindMove::FallBehindErase, BehindState::BehindErase, None).unwrap());
+            let change = Change::from_batch(late, &c.stamp(at + 2));
+            prop_assert_eq!(c.handle.apply(change).unwrap_err().word, core_rows::store::words::STALE);
+            prop_assert_eq!(peer_copy(&c.view(), peer).state, StoredBehind::BehindErase);
+            prop_assert!(exchanged(&c.view(), peer, id("ours"), id("ours"), Moment(at + 3)).is_err());
+            let replace = move_copy(&c.view(), peer, BehindMove::TakeReplacement, BehindState::Behind, None).unwrap();
+            c.write(at + 4, replace);
+            prop_assert!(caught_up(&c.view(), peer).is_err());
+            c.write(at + 5, exchanged(&c.view(), peer, id("ours"), id("ours"), Moment(at + 5)).unwrap());
+            prop_assert_eq!(peer_copy(&c.view(), peer).compared_at, Some(Moment(at + 5)));
+        }
+
+        #[test]
+        fn repeated_delete_and_rewrite_advances_even_when_the_clock_rewinds(
+            clocks in prop::collection::vec((1u64..32, 1u64..32), 2..7),
+        ) {
+            let mut c = Copy::new("a", true, false);
+            let key = note_key("n1");
+            let mut expected = 1;
+            act(&mut c, expected, put("first"));
+            for (remove, write) in clocks {
+                let batch = delete(&c, &key);
+                act(&mut c, remove, batch);
+                let through = remove.max(expected);
+                let tombstone = DeleteMark { at: Moment(through), by_stamp: true };
+                prop_assert_eq!(mark(&c), Some(tombstone));
+                prop_assert!(c.view().get(&key).is_none());
+                expected = write.max(through + 1);
+                act(&mut c, write, put("back"));
+                let live = c.view().get(&key).unwrap();
+                prop_assert_eq!(live.stamp.when, Moment(expected));
+                prop_assert_eq!(mark(&c), Some(tombstone));
+                prop_assert!(!tombstone.keeps_out(&live.stamp));
+            }
+        }
+
+        // RP-2: the winning stamp is independent of delivery order, even at equal moments.
+        #[test]
+        fn redelivered_notes_keep_the_winner_at_every_prefix(
+            times in prop::array::uniform4(1u64..6),
+            order in prop::collection::vec(0usize..4, 1..10),
+        ) {
+            let v = Vault::of(&["here", "a", "b", "c", "d"]);
+            let mut c = Copy::new("here", true, false);
+            let machines = ["a", "b", "c", "d"];
+            let mut winner = None;
+            for i in order.into_iter().chain(0..4) {
+                let m = machines[i];
+                let unit = note_unit(m, times[i], "n1", m);
+                let candidate = (times[i], id(m), m);
+                let newer = Some(candidate) > winner;
+                winner = winner.max(Some(candidate));
+                let outcome = c.take(&v, mid(m), &unit).unwrap().0;
+                prop_assert_eq!(outcome, if newer { Outcome::Applied } else { Outcome::Unchanged });
+                prop_assert_eq!(c.take(&v, mid(m), &unit).unwrap().0, Outcome::Unchanged);
+                let (at, _, source) = winner.unwrap();
+                prop_assert_eq!(c.view().get(&note_key("n1")), Some(row_by(source, at, NOTE, world("w1"), source)));
+            }
+        }
+
+        #[test]
+        fn joined_mark_rejects_exactly_the_union_of_deleted_times(
+            marks in prop::collection::vec((any::<u64>(), 0u8..5), 2..9),
+            probe in any::<u64>(),
+        ) {
+            let key = mark_key_in(TABLE_DELETE_MARK, &note_key("n1"));
+            let mut rows = marks.iter().map(|&(at, kind)| {
+                let Unit::DeleteMark(unit) = mark_unit("a", at, kind != 0) else { unreachable!() };
+                unit.mark
+            });
+            let mut held = rows.next().unwrap();
+            for arriving in rows {
+                match merge_rows(MergeRule::StrongerMark, &key, &held, &arriving).unwrap() {
+                    Merged::Keep => (),
+                    Merged::Take(row) => held = row,
+                    Merged::SetAside { .. } => unreachable!(),
+                }
+            }
+            let joined: DeleteMark = held.read_in_form().unwrap();
+            let latest = marks.iter().map(|m| m.0).max().unwrap();
+            for t in [probe, latest, latest.saturating_add(1)] {
+                let stamp = row_by("b", t, NOTE, world("w1"), "test").stamp;
+                prop_assert_eq!(joined.keeps_out(&stamp), marks.iter().any(|&(at, kind)| kind == 0 || t <= at));
+            }
+        }
+
+        // Replay an older full copy after settling only the writes the editor had seen.
+        #[test]
+        fn partial_settlement_preserves_only_unobserved_siblings_on_replay(
+            observed in prop::collection::vec(any::<bool>(), 1..8),
+            at in 1u64..1_000_000,
+        ) {
+            let mut before = KeyState::default();
+            let mut edited = KeyState::default();
+            let mut survivors = BTreeSet::new();
+            for (i, seen) in observed.into_iter().enumerate() {
+                let name = format!("peer-{i}");
+                let row = row_by(&name, at, NOTE, world("w1"), &name);
+                let version = VersionId::of_row(&row);
+                before.record(version.machine, version.moment);
+                before.versions.insert(version, row);
+                if seen {
+                    edited.record(version.machine, version.moment);
+                } else {
+                    survivors.insert(version);
+                }
+            }
+            let new = row_by("here", at + 1, NOTE, world("w1"), "resolved");
+            let winner = VersionId::of_row(&new);
+            edited.record(winner.machine, winner.moment);
+            edited.versions.insert(winner, new);
+            let merged = join_states(&edited, &before, |_| true);
+            let (live, beside) = winner_and_beside(&merged);
+            prop_assert_eq!(live.map(|p| p.0), Some(winner));
+            prop_assert_eq!(beside.into_iter().map(|p| p.0).collect::<BTreeSet<_>>(), survivors);
+            prop_assert_eq!(join_states(&merged, &before, |_| true), merged);
+        }
+    }
+}
