@@ -384,27 +384,36 @@ impl Trigger {
     }
 
     /// The Setting value of this trigger, in the form `core_schedule::TriggerRules::from_value` reads (for a key's default).
+    ///
+    /// # Panics
+    /// Panics if a moment or period does not fit a Setting integer. For caller-supplied
+    /// triggers use [`Self::try_to_value`].
     pub fn to_value(&self) -> Value {
+        self.try_to_value().expect("trigger milliseconds must fit in an i64")
+    }
+
+    /// Returns `None` if a moment or period cannot be represented without changing it.
+    pub fn try_to_value(&self) -> Option<Value> {
         let mut map = BTreeMap::new();
-        let int = |m: u64| Value::Int(i64::try_from(m).unwrap_or(i64::MAX));
+        let int = |m: u64| i64::try_from(m).ok().map(Value::Int);
         match self {
             Trigger::At(at) => {
-                map.insert("at_ms".to_string(), int(at.0));
+                map.insert("at_ms".to_string(), int(at.0)?);
             }
             Trigger::Every { period_ms, first } => {
-                map.insert("every_ms".to_string(), int(*period_ms));
+                map.insert("every_ms".to_string(), int(*period_ms)?);
                 if let Some(first) = first {
-                    map.insert("first_at_ms".to_string(), int(first.0));
+                    map.insert("first_at_ms".to_string(), int(first.0)?);
                 }
             }
             Trigger::Civil { hour, minute, zone, days } => {
-                map.insert("hour".to_string(), int(u64::from(*hour)));
-                map.insert("minute".to_string(), int(u64::from(*minute)));
+                map.insert("hour".to_string(), Value::Int(i64::from(*hour)));
+                map.insert("minute".to_string(), Value::Int(i64::from(*minute)));
                 map.insert("zone".to_string(), Value::Text(zone.clone()));
                 map.insert("days".to_string(), Value::List(days.iter().map(|d| Value::Text(d.word().to_string())).collect()));
             }
         }
-        Value::Map(map)
+        Some(Value::Map(map))
     }
 }
 
@@ -415,6 +424,20 @@ mod tests {
 
     const DIGEST: Name = Name::new("notes.digest");
     const POWER: Name = Name::new("notes.digest.run");
+
+    #[test]
+    fn trigger_try_to_value_rejects_u64_above_i64_max_without_saturating() {
+        let max = i64::MAX as u64;
+        let at = Trigger::At(Moment(max)).try_to_value().unwrap();
+        assert_eq!(at.as_map().unwrap()["at_ms"], Value::Int(i64::MAX));
+        for trigger in [
+            Trigger::At(Moment(max + 1)),
+            Trigger::Every { period_ms: max + 1, first: None },
+            Trigger::Every { period_ms: 1, first: Some(Moment(max + 1)) },
+        ] {
+            assert_eq!(trigger.try_to_value(), None);
+        }
+    }
 
     #[test]
     fn t17_a_job_declares_a_power_a_place_and_that_it_is_paid() {

@@ -39,9 +39,32 @@ pub const LOCAL_RUN_ROOT_ENV: &str = "ONEIRON_LOCAL_RUN_ROOT";
 /// Environment variable naming an optional idle unload timeout in seconds (unset = stay loaded).
 pub const LOCAL_IDLE_UNLOAD_ENV: &str = "ONEIRON_LOCAL_IDLE_UNLOAD_SECS";
 
-/// Builds a [`LocalModelsConfig`] from environment variables when present.
-pub fn config_from_env() -> LocalModelsConfig {
+fn parse_models_env(raw: &str) -> (LocalModelsConfig, Vec<String>) {
     let mut cfg = LocalModelsConfig::default();
+    let mut warnings = Vec::new();
+    for (index, item) in raw.split(';').map(str::trim).enumerate() {
+        if item.is_empty() {
+            continue;
+        }
+        match parse_model_spec(item) {
+            Ok(entry) => cfg.models.push(entry),
+            // The parser's CLI error includes the supplied value or pin.
+            Err(_) => warnings.push(format!(
+                "{LOCAL_MODELS_ENV} item {} ignored: expected <name>=<path>[:<sha256>]",
+                index + 1
+            )),
+        }
+    }
+    (cfg, warnings)
+}
+
+/// Builds a [`LocalModelsConfig`] from environment variables when present.
+pub fn from_env() -> LocalModelsConfig {
+    let raw = env::var(LOCAL_MODELS_ENV).unwrap_or_default();
+    let (mut cfg, warnings) = parse_models_env(&raw);
+    for warning in warnings {
+        eprintln!("warning: {warning}");
+    }
     let var = |name: &str| env::var_os(name).filter(|v| !v.is_empty());
     cfg.runtime_executable = var(LOCAL_RUNTIME_ENV).map(PathBuf::from);
     cfg.release_record = var(LOCAL_RELEASE_ENV).map(PathBuf::from);
@@ -54,15 +77,10 @@ pub fn config_from_env() -> LocalModelsConfig {
     {
         cfg.idle_unload_timeout = Some(Duration::from_secs(secs));
     }
-    if let Ok(raw) = env::var(LOCAL_MODELS_ENV) {
-        for item in raw.split(';').map(str::trim).filter(|s| !s.is_empty()) {
-            if let Ok(entry) = parse_model_spec(item) {
-                cfg.models.push(entry);
-            }
-        }
-    }
     cfg
 }
+
+pub use from_env as config_from_env;
 
 /// Applies one `--local-*` CLI flag pair to `config`. Returns `None` for unrelated flags.
 pub fn apply_cli_flag(
@@ -178,6 +196,18 @@ mod tests {
     use std::path::Path;
     use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn local_models_env_parser_reports_invalid_spec_instead_of_silent_drop() {
+        let (cfg, warnings) = parse_models_env("a=one.gguf; malformed ; ; b=two.gguf");
+        assert_eq!(cfg.models.len(), 2);
+        assert_eq!(cfg.models[0].model, "a");
+        assert_eq!(cfg.models[1].model, "b");
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains(LOCAL_MODELS_ENV));
+        assert!(warnings[0].contains("item 2"));
+        assert!(!warnings[0].contains("malformed"));
+    }
 
     struct EmptyView;
     impl View for EmptyView {

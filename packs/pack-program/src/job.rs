@@ -358,7 +358,6 @@ pub(crate) fn output(
         // A character cut by the stretch's end is left to the next stretch.
         if let Err(cut) = std::str::from_utf8(&bytes)
             && cut.error_len().is_none()
-            && cut.valid_up_to() > 0
         {
             bytes.truncate(cut.valid_up_to());
         }
@@ -442,4 +441,53 @@ pub(crate) fn stop(
         output: out(&seen(work, run, Some(&row), Some(&receipt))),
         ..Answer::default()
     })
+}
+
+#[test]
+fn program_output_withholds_incomplete_leading_multibyte_utf8_without_advancing() {
+    use core_pack_api::PortAnswer;
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, id};
+
+    let cx = call_of_a_person(Place::whole_world(id("world")), 1, Default::default());
+    let run = RunRow {
+        asked: RunArgs {
+            work: "read".into(),
+            worktree: String::new(),
+            command: String::new(),
+            expect: String::new(),
+            env: Vec::new(),
+        },
+        who: cx.actor.id,
+        machine: None,
+        state: State::Running,
+        exit: None,
+        millis: 0,
+        last_lines: Vec::new(),
+        last_error_lines: Vec::new(),
+        not_started: None,
+    };
+    let mut running = seen(run.asked.work.clone(), run, None, None);
+    running.receipt = Some(id("job").to_hex());
+    let answers = [
+        PortAnswer::Answered(out(&Some((vec![0xc3u8], 6u64)))),
+        PortAnswer::Answered(out(&Some(("é".as_bytes(), 7u64)))),
+        PortAnswer::Answered(out(&Some((vec![0xffu8], 8u64)))),
+    ];
+    let body = crate::body();
+    let core = BodyAlone::new(&body, cx, Rows::default(), answers);
+    let read = |from, len| {
+        output(&core, &running, Stretch { from, len })
+            .unwrap()
+            .unwrap()
+    };
+
+    let partial = read(5, 1);
+    assert!(partial.text.is_empty());
+    assert_eq!(partial.next, 5);
+    let complete = read(partial.next, 2);
+    assert_eq!(complete.text, "é");
+    assert_eq!(complete.next, 7);
+    let invalid = read(complete.next, 1);
+    assert_eq!(invalid.text, "\u{fffd}");
+    assert_eq!(invalid.next, 8);
 }

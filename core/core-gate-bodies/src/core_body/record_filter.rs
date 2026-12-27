@@ -18,10 +18,8 @@ use core_base::register::Refusal;
 use core_decls::grant::Holder;
 use core_rows::scope::Moment;
 use core_rows::store::View;
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
 use serde::ser::SerializeTuple;
-use serde::{Deserialize, Serialize, Serializer};
-use std::fmt;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 /// The Gate's own upkeep verbs counted and omitted in counted Record mode.
 const VERB_TICK: &str = "gate.tick";
@@ -182,30 +180,24 @@ impl<'de> Deserialize<'de> for ReceiptsCountedPage {
                 upkeep: page.upkeep,
             });
         }
-        struct Bytes;
-        impl<'de> Visitor<'de> for Bytes {
-            type Value = ReceiptsCountedPage;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("the fields of vault.receipts_page")
-            }
-            fn visit_seq<A: SeqAccess<'de>>(
-                self,
-                mut seq: A,
-            ) -> Result<ReceiptsCountedPage, A::Error> {
-                let lacks = |n| de::Error::invalid_length(n, &"the fields of vault.receipts_page");
-                let receipts = seq.next_element()?.ok_or_else(|| lacks(0))?;
-                let next = seq.next_element()?.ok_or_else(|| lacks(1))?;
-                // Legacy `ReceiptsPage` bytes end after `next`; counted pages carry `Option<u64>`.
-                let upkeep: Option<u64> =
-                    seq.next_element::<Option<u64>>().ok().flatten().flatten();
-                Ok(ReceiptsCountedPage {
-                    receipts,
-                    next,
-                    upkeep,
-                })
-            }
-        }
-        d.deserialize_tuple(3, Bytes)
+        // Legacy pages end after `next`, before the option tag, never inside its value.
+        #[derive(Deserialize)]
+        #[serde(expecting = "the fields of vault.receipts_page")]
+        struct Bytes(
+            Vec<ReceiptListed>,
+            Option<ReceiptsCursor>,
+            #[serde(
+                default,
+                deserialize_with = "core_gate_read::opening::read_trailing_option"
+            )]
+            Option<u64>,
+        );
+        let Bytes(receipts, next, upkeep) = Bytes::deserialize(d)?;
+        Ok(ReceiptsCountedPage {
+            receipts,
+            next,
+            upkeep,
+        })
     }
 }
 
@@ -493,6 +485,24 @@ mod tests {
             postcard::from_bytes::<ReceiptsCountedPage>(&counted_bytes).unwrap(),
             counted
         );
+    }
+
+    #[test]
+    fn receipts_counted_page_rejects_malformed_upkeep_while_accepting_legacy_two_field() {
+        let legacy = ReceiptsPage {
+            receipts: Vec::new(),
+            next: None,
+        };
+        let bytes = postcard::to_allocvec(&legacy).unwrap();
+        let decode = |tail: &[u8]| {
+            postcard::from_bytes::<ReceiptsCountedPage>(&[bytes.as_slice(), tail].concat())
+        };
+        assert_eq!(decode(&[]).unwrap().upkeep, None);
+        assert_eq!(decode(&[0]).unwrap().upkeep, None);
+        assert_eq!(decode(&[1, 0]).unwrap().upkeep, Some(0));
+        assert!(decode(&[2]).is_err());
+        assert!(decode(&[1]).is_err());
+        assert!(decode(&[1, 0x80]).is_err());
     }
 
     #[test]

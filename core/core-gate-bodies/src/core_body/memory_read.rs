@@ -15,7 +15,7 @@
 //! whole text.
 
 use core_rows::document::{DocumentId, Version};
-use serde::de::{self, Deserializer, SeqAccess, Visitor};
+use serde::de::{self, Deserializer, Visitor};
 use serde::ser::SerializeTuple;
 use serde::{Deserialize, Serialize, Serializer};
 use std::fmt;
@@ -147,22 +147,21 @@ impl<'de> Deserialize<'de> for DocumentReadForm {
             let slice = Slice { offset: l.offset.map(|n| n.0), count: l.count.map(|n| n.0), tail: l.tail.map(|n| n.0) };
             return Ok(DocumentReadForm { document: l.document, at: l.at, slice });
         }
-        struct Bytes;
-        impl<'de> Visitor<'de> for Bytes {
-            type Value = DocumentReadForm;
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("the fields of memory.document_at")
-            }
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<DocumentReadForm, A::Error> {
-                let lacks = |n| de::Error::invalid_length(n, &"the fields of memory.document_at");
-                let document = seq.next_element()?.ok_or_else(|| lacks(0))?;
-                let at = seq.next_element()?.ok_or_else(|| lacks(1))?;
-                // The old form ends here: its bytes, with nothing after them, are the whole text.
-                let slice: Option<Slice> = seq.next_element::<Option<Slice>>().ok().flatten().flatten();
-                Ok(DocumentReadForm { document, at, slice: slice.unwrap_or_default() })
-            }
-        }
-        d.deserialize_tuple(3, Bytes)
+        // A length-delimited tuple may end after `at`. Postcard instead reports EOF at
+        // the option tag; EOF inside a supplied slice must still fail.
+        #[derive(Deserialize)]
+        #[serde(expecting = "the fields of memory.document_at")]
+        struct Bytes(
+            DocumentId,
+            Option<Version>,
+            #[serde(
+                default,
+                deserialize_with = "core_gate_read::opening::read_trailing_option"
+            )]
+            Option<Slice>,
+        );
+        let Bytes(document, at, slice) = Bytes::deserialize(d)?;
+        Ok(DocumentReadForm { document, at, slice: slice.unwrap_or_default() })
     }
 }
 
@@ -186,6 +185,21 @@ mod tests {
         let sliced_form = DocumentReadForm { document: head(), at: None, slice: Slice { offset: Some(3000), count: Some(3000), tail: None } };
         let back: DocumentReadForm = postcard::from_bytes(&postcard::to_allocvec(&sliced_form).unwrap()).unwrap();
         assert_eq!(back, sliced_form);
+    }
+
+    #[test]
+    fn document_read_form_rejects_malformed_slice_while_accepting_legacy_two_field() {
+        let old = super::super::memory::DocumentAt { document: head(), at: None };
+        let bytes = postcard::to_allocvec(&old).unwrap();
+        let decode = |tail: &[u8]| {
+            postcard::from_bytes::<DocumentReadForm>(&[bytes.as_slice(), tail].concat())
+        };
+        assert_eq!(decode(&[]).unwrap(), DocumentReadForm::from(old));
+        assert!(decode(&[0]).unwrap().slice.whole());
+        assert!(decode(&[2]).is_err());
+        assert!(decode(&[1]).is_err());
+        assert!(decode(&[1, 2]).is_err());
+        assert!(decode(&[1, 0, 0]).is_err());
     }
 
     /// A slice counts characters and never splits one; tail is the last characters.
