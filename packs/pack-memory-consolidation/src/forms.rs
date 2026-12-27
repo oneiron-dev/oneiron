@@ -183,7 +183,8 @@ pub struct CohortSeen {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CohortBy {
-    /// The same normalized value.
+    /// For this subject, claims share the same (predicate root, place) pair. Their values are neither
+    /// normalized nor compared.
     ExactKey,
     /// Likeness at or above `consolidate.cohort.floor`.
     Likeness,

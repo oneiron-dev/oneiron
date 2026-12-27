@@ -99,8 +99,8 @@ pub mod verbs {
 /// Its Setting keys; both NORMAL.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// Milliseconds a whole new text may take to be turned into a small change; 0: it is kept whole as a rewrite
-    /// fork at once.
+    /// 0 keeps the whole text as a rewrite fork immediately. A nonzero value (default 2000) enables the small
+    /// diff, limited to 2048 characters removed and inserted in total. The body measures no elapsed time.
     pub const DIFF_WAIT: Name = Name::new("documents.diff.wait");
     /// Off: one verdict for a whole proposal. On: an accept of a proposal names a verdict for each fork.
     pub const REVIEW_EACH_FORK: Name = Name::new("documents.review.each_fork");

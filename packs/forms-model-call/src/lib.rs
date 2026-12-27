@@ -276,11 +276,11 @@ pub struct CallAsked {
     /// Nobody waits on this work. No rule reads it while the paid path is closed: what happens when the payer's line
     /// does not hold the quote is a key's to say, and that key returns with the paid path.
     pub nobody_waits: bool,
-    /// In a `Speak` call: the voice. `<provider>/<voice>`, where `<provider>` is the name of a provider's row in the
-    /// catalogue and `<voice>` the provider's own name for the voice: the walk asks only offers of that provider,
-    /// and the filler is handed `<voice>` (`SlotRequest::voice`). A voice that names no provider of the catalogue
-    /// is handed on as it is, and the walk stays at the provider of the first offer it asks. None: the provider's
-    /// default voice, and the walk is not kept at one provider.
+    /// In a `Speak` call, `<provider>/<voice>` restricts the walk to the provider before the first `/`.
+    /// The filler gets `<voice>` in `SlotRequest::voice`; an unknown prefix never falls back to another provider.
+    /// Without a `/`, the walk passes the voice unchanged only to the provider of the first bound offer.
+    /// If that provider is unknown or differs from the first able offer's provider, nothing is sent.
+    /// `None` uses the provider's default voice without restricting the walk to one provider.
     pub voice: Option<String>,
 }
 

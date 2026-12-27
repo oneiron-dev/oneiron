@@ -1,4 +1,5 @@
-//! Each of the nine verbs of federation is the Owner's, and opened by a key of its own (`fed.owner_open.*`).
+//! `Openings::hold` checks that each of the nine live federation verbs opens under its own `fed.power.*`
+//! Grant power, not a Setting key.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::decls::checkin::classes;

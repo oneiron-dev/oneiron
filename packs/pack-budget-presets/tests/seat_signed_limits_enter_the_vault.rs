@@ -2,13 +2,8 @@
 //! in the append-only table `budget.limits`, and `budget.limits.read` and `limits_snapshot` give back
 //! what is kept.
 //!
-//! Through the real Gate (`proofs-host`): the Owner's Authority is kept and read back the same after a
-//! reopen; a person who is no Owner tightens and cannot widen; a call another pack's body makes is
-//! refused; each error of the policy is refused with its word and keeps nothing. On a bench (the body
-//! over a real store, with a core that says what the test asks): an act for someone else, a nested
-//! call and a caller who is no person are refused; the exact act again keeps nothing more; the order
-//! kept is the order accepted, whatever the acts' ids; and, as a property, the table is the policy's
-//! own history, added to and never taken from.
+//! Through the real Gate, the Owner's signed Authority survives a reopen and both reads agree.
+//! On the bench, each policy error returns its refusal word and leaves the stored history unchanged.
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};

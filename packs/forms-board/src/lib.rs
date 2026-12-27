@@ -1,4 +1,4 @@
-//! The forms of the port `context.section` (what the board asks a section of, and the section's typed rows), and those
+//! The forms of the port `board.section` (what the board asks a section of, and the section's typed rows), and those
 //! of `board.build` (the frame it answers among them) and `board.fold`. Every other crate that sends or reads one names
 //! this crate: `pack-context-board` is the publisher, and no other crate spells a type of it. Postcard, the fields and
 //! the cases in the order written here.

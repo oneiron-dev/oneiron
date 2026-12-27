@@ -208,7 +208,7 @@ fn power_switch() {
     // Baseline Setting rows and Setting signed-act history: must remain identical across every switch write.
     let settings_baseline = vault.setting_history_snapshot();
 
-    // Baseline check: only Owner holds `fed.power.offer.make` at P and Q.
+    // Baseline at `project_p`: only the Owner holds `fed.power.offer.make`.
     let base_p =
         assert_who_may_matches_judgements(&mut vault, project_p, &[owner, holder_a, holder_b]);
     assert!(base_p.acts[0].roles.is_empty());

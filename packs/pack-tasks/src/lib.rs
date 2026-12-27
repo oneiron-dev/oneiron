@@ -190,7 +190,7 @@ pub mod keys {
     pub const ASK_SECRET_LABEL_QUALIFIER_WORDS: Name = Name::new("tasks.ask.secret_label_qualifier_words");
     /// RISKY. The pack that fills `tasks.tracker`, by its name; empty: tasks live in the vault only.
     pub const TRACKER_FILLER: Name = Name::new("tasks.tracker.filler");
-    /// How many tasks `tasks.list` and `tasks.tree` give when the caller names no number.
+    /// The page size for `tasks.list` when the caller sets `count` to 0.
     pub const LIST_DEFAULT_COUNT: Name = Name::new("tasks.list.default_count");
 }
 

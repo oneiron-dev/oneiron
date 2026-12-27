@@ -71,9 +71,9 @@ pub fn declared_kinds() -> Vec<KindDecl> {
         )
         .both_stand(),
         derived(kinds::STRENGTH, kinds::TABLE_STRENGTH).stays_on_one_machine(COUNTED_HERE),
-        // The cursor holds a moment and two totals, and while one pass takes more than one run the stored key of the
-        // last claim it counted (an id, no word): no source, no reader rule (it is given to this pack's body alone and
-        // no verb answers it to a caller).
+        // When the upkeep cursor holds the last claim's key, a derived write binds that claim as its source.
+        // Without a key or if Memory refuses the derived write, the job writes the cursor without a source.
+        // `consolidate.health` reports the refusal count, first refusal word and markers owed, not the raw row.
         KindDecl::new(kinds::CURSOR, kinds::TABLE_CURSOR, Shape::Table).stays_on_one_machine(COUNTED_HERE),
         // The mark of a restore lives until the next run of the upkeep, which folds it into the strength row or
         // drops it. A moment only, keyed under its claim's key: it goes with the claim's erase or delete.

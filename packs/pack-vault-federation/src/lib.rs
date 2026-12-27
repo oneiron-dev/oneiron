@@ -59,7 +59,9 @@ pub mod purposes {
     pub const GUEST_ACTOR: Purpose = Purpose::new("fed.guest_actor");
 }
 
-/// Its verbs. Each is also the power a caller's Grant must name. No role preset gives one: the Owner holds all.
+/// Each verb names its ordinary power. The nine live verbs also have distinct `fed.power.*` act powers.
+/// The Owner holds all nine. The Admin preset grants `fed.power.read`, `fed.power.offer.withdraw`,
+/// `fed.power.invite.revoke` and `fed.power.link.remove`.
 pub mod verbs {
     use core_pack_api::base::register::Name;
     pub const OFFER_MAKE: Name = Name::new("fed.offer.make");

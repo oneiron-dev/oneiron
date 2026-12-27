@@ -120,7 +120,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::CREATE, form::CREATE_ARGS, form::CREATED, by(verbs::CANCEL)),
         // An assignment is taken back by naming someone else (`tasks.reassign`); a cancel ends the task, it undoes none.
         write(verbs::ASSIGN, form::ASSIGN_ARGS, form::MOVED, by(verbs::REASSIGN)),
-        // CHOICE[S3-Q2]: answer A built: the owner and the project's lead may give a task to someone else.
+        // CHOICE[S3-Q2]: the current reviewer can hand off a waiting review, even if they also own the task.
+        // Otherwise only the task's owner can reassign it; the body cannot identify the project's lead.
         write(verbs::REASSIGN, form::ASSIGN_ARGS, form::MOVED, by(verbs::REASSIGN)),
         write(verbs::ACCEPT, form::TASK_REF, form::MOVED, by(verbs::GIVE_BACK)),
         write(verbs::TAKE, form::TAKE_ARGS, form::MOVED, by(verbs::GIVE_BACK)),

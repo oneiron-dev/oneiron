@@ -14,9 +14,8 @@ use core_pack_api::{
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 5, 0);
 
-/// Today's wait for the small change of a whole new text, in milliseconds (old `WHOLE_TEXT_TIMEOUT_MS`,
-/// `crates/oneiron/src/note/folder_source/reconcile.rs` line 25; `timeout_ms` of
-/// `crates/oneiron/src/entity_doc/verbs.rs` line 83).
+/// A nonzero `documents.diff.wait` (default 2000) enables the small diff; 0 disables it.
+/// The body has no clock. The diff is bounded by 2048 changed characters, not elapsed milliseconds.
 pub const DIFF_WAIT_MS: i64 = 2000;
 
 /// The text for models on how to name a span.

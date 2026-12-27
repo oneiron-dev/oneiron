@@ -7,7 +7,8 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClaimHolder<A> {
     Holder(A),
-    /// The holder's name was erased on this machine: the turn stays claimed and is listed with no holder.
+    /// The holder's name was erased here. The turn stays claimed, so `turns_awaiting_answer` omits it.
+    /// Only an unclaimed turn can appear with `holder: None`.
     NamesNoOne,
 }
 
