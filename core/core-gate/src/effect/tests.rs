@@ -1,5 +1,5 @@
-//! Tests of the outside effect, over `Store::open_in_memory()`, a Gate made by hand and a port a
-//! test scripts. Every test counts the port's sends: none ends with two sends of an act whose verb
+//! Tests of the outside effect with a scripted port, over an in-memory Gate or a Home reopened
+//! from disk. Every test counts the port's sends: none ends with two sends of an act whose verb
 //! is not idempotent.
 
 use super::rows::{KIND_SEND_WORK, read_intent};
@@ -68,6 +68,8 @@ struct Script {
     look_up_answers: Mutex<VecDeque<LookUp>>,
     /// Answer every send with the header the broker placed, as a careless far side would.
     echo_header: bool,
+    /// Dispatch the request but leave the try running when the host stops.
+    in_flight: bool,
 }
 
 impl Script {
@@ -103,6 +105,10 @@ impl Script {
 struct ScriptedPort(Arc<Script>);
 
 impl OutsidePort for ScriptedPort {
+    fn send_beside(&self, act: Id, request: &[u8]) -> Option<SendOutcome> {
+        let answer = self.send(act, request);
+        (!self.0.in_flight).then_some(answer)
+    }
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
         self.0.sends.lock().expect("the script's lock").push((act, request.to_vec()));
         if self.0.echo_header {
@@ -976,6 +982,198 @@ fn open_disk_home(dir: &tempfile::TempDir, script: Option<&Arc<Script>>, at: u64
     .expect("sole home opens")
 }
 
+fn pair_mail_home(home: &mut Gate) -> MachineId {
+    use crate::core_body::part_b::machine;
+    use crate::open::{OpenArgs, Start, StoreAt};
+
+    let mut peer = OpenArgs::new(StoreAt::InMemory, Keystore::in_memory(), times(2))
+        .start(Start::Joining)
+        .first_person("Owner")
+        .open()
+        .unwrap();
+    let mut call = |verb, args: Vec<u8>, at| {
+        let call = CallId::of(&[&args]);
+        let req = crate::CallReq {
+            call,
+            verb,
+            presented: home.present_signing_key(call, times(at)).unwrap(),
+            input: core_pack_api::ActInput {
+                args,
+                ..Default::default()
+            }
+            .encode(),
+            for_whom: None,
+            place: core_vault::log::log_place(),
+        };
+        let crate::CallAnswer::Done { output, .. } = home.call(req, times(at)) else {
+            panic!("pairing call failed");
+        };
+        output
+    };
+    let link = machine::ShowLinkArgs {
+        reach: core_grant::Reach::Vault,
+        answer: None,
+        temporary: None,
+    };
+    let offer = call(machine::SHOW_LINK, postcard::to_allocvec(&link).unwrap(), 3);
+    let answer = peer
+        .answer_pairing(&postcard::from_bytes(&offer).unwrap(), times(4))
+        .unwrap();
+    call(machine::REDEEM, postcard::to_allocvec(&answer).unwrap(), 5);
+    crate::receive::exchange(home, &mut peer, times(6));
+    MachineId(peer.machine)
+}
+
+fn reconnect_mail_home(g: &mut Gate, peer: MachineId) {
+    use core_replica::{BehindMove, BehindState};
+
+    assert_eq!(g.reconnect_state().phase, crate::ReconnectPhase::Fenced);
+    let exchange = crate::ReconnectExchange {
+        peer,
+        home_term: 1,
+        cut: id("mail cut"),
+        exchange_id: id("mail exchange"),
+        authenticated_at: Moment(31),
+        expires_at: Some(Moment(131)),
+    };
+    let fill = core_replica::behind::move_copy(
+        &g.store.snapshot(),
+        peer,
+        BehindMove::Fill,
+        BehindState::Behind,
+        None,
+    )
+    .unwrap();
+    commit_rows(g, fill, 31);
+    let compared = core_replica::exchanged(
+        &g.store.snapshot(),
+        peer,
+        exchange.cut,
+        exchange.cut,
+        exchange.authenticated_at,
+    )
+    .unwrap();
+    commit_rows(g, compared, 31);
+    let report = g
+        .reconnect_and_replay(exchange, vec![], times(31), None, false)
+        .unwrap();
+    assert_eq!(report.phase, crate::ReconnectPhase::Ready, "{report:?}");
+}
+
+fn reopen_started_mail(
+    dir: &tempfile::TempDir,
+    verb: Name,
+    paired: bool,
+    script: &Arc<Script>,
+) -> (Gate, core_run::TryId) {
+    let before = Arc::new(Script {
+        in_flight: true,
+        ..Script::default()
+    });
+    let mut g = open_disk_home(dir, Some(&before), 1);
+    let peer = paired.then(|| pair_mail_home(&mut g));
+    journal_act(
+        &mut g,
+        &header("mail", verb, Origin::Host),
+        &[request(b"in flight")],
+        None,
+        &JournalFacts::default(),
+        10,
+    );
+    let k = key("mail", 0);
+    let started = tick(&mut g, 20);
+    assert_eq!(before.sends_under(k.call.0), 1, "{:?}", started.refused);
+    let first = core_run::open_try_of(&g.store.snapshot(), k.work()).unwrap();
+    assert_eq!(first.state(), TryState::Running);
+    drop(g);
+
+    let mut g = open_disk_home(dir, Some(script), 30);
+    if let Some(peer) = peer {
+        reconnect_mail_home(&mut g, peer);
+    }
+    assert_eq!(g.reconnect_state().phase, crate::ReconnectPhase::Ready);
+    let tr = core_run::read_try(&g.store.snapshot(), first.id()).unwrap();
+    assert_eq!(tr.state(), TryState::Unconfirmed);
+    (g, first.id())
+}
+
+#[test]
+fn p02_sole_home_idempotent_unconfirmed_try_resends_after_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let script = Script::new().on_look_up(vec![LookUp::CannotTell]);
+    let (mut g, first) = reopen_started_mail(&dir, MAIL_SEND_IDEMPOTENT, false, &script);
+    let k = key("mail", 0);
+    assert!(crate::open::sole_local_copy(&g));
+    assert_eq!(intent(&g, k).idempotent_outside, Some(true));
+
+    let report = tick(&mut g, 40);
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert!(report.waiting.is_empty());
+    assert_eq!(script.look_ups(), 1);
+    let view = g.store.snapshot();
+    let old = core_run::read_try(&view, first).unwrap();
+    assert_eq!(old.state(), TryState::Closed);
+    assert_eq!(
+        old.closed_as(),
+        Some(&core_run::ClosedAs::Ended(core_run::EndHow::Failed {
+            cause: words::SEND_OUTCOME_UNKNOWN,
+        }))
+    );
+    let retry = report.receipts.first().unwrap();
+    assert_eq!(retry.end, ReceiptEnd::IntentWritten);
+    assert_eq!(retry.word, Some(words::SEND_OUTCOME_UNKNOWN));
+    let work = core_run::read_work(&view, k.work()).unwrap();
+    let next = core_run::read_try(&view, work.latest().unwrap().id).unwrap();
+    assert_eq!(next.goes_on_from(), Some(first));
+    assert_eq!(script.sends_under(k.call.0), 1);
+    let done = intent(&g, k);
+    assert_eq!(done.tries, 2);
+    assert_eq!(done.state, IntentState::Closed);
+    assert!(matches!(done.outcome, Some(IntentOutcome::Sent { .. })));
+    assert!(done.ask.is_none() && done.again_by.is_none());
+    assert!(tick(&mut g, 50).receipts.is_empty());
+    assert_eq!((script.sends(), script.look_ups(), asks(&g)), (1, 1, 0));
+}
+
+#[test]
+fn p02_paired_home_and_non_idempotent_unconfirmed_tries_still_wait_for_proof() {
+    for (paired, verb, idempotent) in [
+        (false, MAIL_SEND, false),
+        (true, MAIL_SEND_IDEMPOTENT, true),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let script = Script::new().on_look_up(vec![LookUp::CannotTell]);
+        let (mut g, first) = reopen_started_mail(&dir, verb, paired, &script);
+        let k = key("mail", 0);
+        assert_eq!(crate::open::sole_local_copy(&g), !paired);
+        assert_eq!(intent(&g, k).idempotent_outside, Some(idempotent));
+
+        let report = tick(&mut g, 40);
+        assert!(report.refused.is_empty(), "{:?}", report.refused);
+        assert_eq!(report.receipts.len(), 1);
+        assert_eq!(report.receipts[0].end, ReceiptEnd::Held);
+        let row = intent(&g, k);
+        assert_eq!(row.state, IntentState::Unknown);
+        assert_eq!(row.tries, 1);
+        assert!(row.again_by.is_none());
+        let asked = row.ask.expect("one Owner ask");
+        let (ask, _) = core_checkin::read_ask(&g.store.snapshot(), asked.ask).unwrap();
+        assert!(ask.state.is_waiting());
+        assert_eq!(ask.rungs[0].people, g.folded.owners());
+
+        let seq = g.seq();
+        for at in [50, 60, 70] {
+            let later = tick(&mut g, at);
+            assert_eq!(later.waiting, vec![k]);
+            assert!(later.receipts.is_empty());
+            assert_eq!(g.seq(), seq);
+        }
+        let tr = core_run::read_try(&g.store.snapshot(), first).unwrap();
+        assert_eq!(tr.state(), TryState::Unconfirmed);
+        assert_eq!((script.sends(), script.look_ups(), asks(&g)), (0, 1, 1));
+    }
+}
+
 #[test]
 fn p02_fix_reopened_sole_home_idempotent_unknown_retries_without_loop() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -1022,8 +1220,7 @@ fn p02_fix_reopened_sole_home_idempotent_unknown_retries_without_loop() {
     assert_eq!(asks(&g), 0);
     assert!(second.waiting.is_empty());
 
-    // Pre-restart started idempotent send still waits for proof / Owner ask (P02 invariant),
-    // and never oscillates IntentWritten <-> Unknown across ticks.
+    // A sole Home can also retry a send that was still running when it stopped.
     let old_act = "p02_pre_restart_idem";
     journal_act(
         &mut g,
@@ -1084,24 +1281,31 @@ fn p02_fix_reopened_sole_home_idempotent_unknown_retries_without_loop() {
         2_300,
     );
     tick(&mut g, 2_400);
+    assert_eq!(pre_script.look_ups(), 1, "the closed try was already looked up");
     assert_eq!(intent(&g, key(closed_act, 0)).state, IntentState::IntentWritten);
     drop(g);
 
-    let after_script = Script::new().on_look_up(vec![LookUp::CannotTell, LookUp::CannotTell]);
+    let after_script = Script::new().on_look_up(vec![LookUp::CannotTell]);
     let mut g = open_disk_home(&dir, Some(&after_script), 3_000);
     assert!(g.reconnected());
+    assert!(crate::open::sole_local_copy(&g));
     let seq_before_ticks = g.seq();
     let r1 = tick(&mut g, 3_100);
     assert!(g.seq() > seq_before_ticks);
-    assert_eq!(after_script.sends(), 0, "neither pre-restart act may auto-retry");
-    assert_eq!(after_script.look_ups(), 2);
-    assert_eq!(asks(&g), 2, "each unresolved pre-restart act opens one ask");
+    assert!(r1.refused.is_empty(), "{:?}", r1.refused);
+    assert!(r1.waiting.is_empty());
+    assert_eq!(after_script.sends(), 2);
+    assert_eq!(after_script.look_ups(), 1, "only the interrupted try needs a lookup");
+    assert_eq!(asks(&g), 0);
     for k in [key(old_act, 0), key(closed_act, 0)] {
+        assert_eq!(after_script.sends_under(k.call.0), 1);
         let row = intent(&g, k);
-        assert_eq!(row.state, IntentState::Unknown);
-        assert!(row.ask.is_some());
+        assert_eq!(row.state, IntentState::Closed);
+        assert_eq!(row.tries, 2);
+        assert!(row.ask.is_none() && row.again_by.is_none());
+        assert!(matches!(row.outcome, Some(IntentOutcome::Sent { .. })));
     }
-    assert!(r1.receipts.iter().all(|r| r.end == ReceiptEnd::Held));
+    assert_eq!(outcome_receipts(&r1).len(), 2);
 
     let seq_stable = g.seq();
     for at in [3_200, 3_300, 3_400] {
@@ -1109,7 +1313,10 @@ fn p02_fix_reopened_sole_home_idempotent_unknown_retries_without_loop() {
         assert!(later.receipts.is_empty(), "no oscillation commits across ticks");
         assert_eq!(g.seq(), seq_stable);
     }
-    assert_eq!((after_script.sends(), after_script.look_ups(), asks(&g)), (0, 2, 2));
+    assert_eq!(
+        (after_script.sends(), after_script.look_ups(), asks(&g)),
+        (2, 1, 0)
+    );
 }
 
 #[test]

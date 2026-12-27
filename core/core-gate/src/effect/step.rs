@@ -11,7 +11,8 @@
 //!   cleared; with the act's last intent also the hold settled or given back and the bound answer
 //!   spent (GA-1, GA-9, LN-3);
 //! - an unknown outcome: looked up by its id first; found: recorded; not there: back to "intent
-//!   written"; cannot tell: sent again when the verb is idempotent, else one ask to the owner.
+//!   written"; cannot tell: retry an idempotent send (across restarts only on a sole local
+//!   Home), else one ask to the owner.
 //!
 //! At most one send of one intent in one tick.
 
@@ -151,6 +152,11 @@ fn answer_kept(gate: &Gate, verb: &Name) -> bool {
 fn idempotent(gate: &Gate, row: &IntentRow) -> bool {
     row.idempotent_outside
         .unwrap_or_else(|| declared_idempotent(gate, &row.verb))
+}
+
+// Across boots, the repeat contract suffices only when no peer could have taken over.
+fn can_repeat_after_restart(gate: &Gate, row: &IntentRow) -> bool {
+    idempotent(gate, row) && crate::open::sole_local_copy(gate)
 }
 
 fn header_of(row: &IntentRow) -> ActHeader {
@@ -613,6 +619,7 @@ fn written(
             && row.again_by.is_none()
             && !latest_not_there
             && !current_boot_idempotent_retry(gate, &view, &row, &work, retry_proof)
+            && !can_repeat_after_restart(gate, &row)
         {
             GATE_LIFE.go(S::IntentWritten, M::CrashAfterIntent, S::Unknown)?;
             row.state = IntentState::Unknown;
@@ -1308,12 +1315,13 @@ fn look_up(
                 return Ok(Next::Stop);
             }
             // CHOICE[C75]: the pack declares which of its acts may be sent again without repeating their effect.
-            // The previous link may have delivered it. A declaration is not
-            // evidence of non-delivery on reconnect. Ask instead of redriving.
             let missing_work = row.tries > 0 && core_run::read_work(&view, row.work).is_none();
-            let unresolved =
-                missing_work || (gate.reconnected() && !matches!(at, TryAt::Running { .. }));
-            if idempotent(gate, &row) && !unresolved {
+            let can_repeat = if gate.reconnected() && !matches!(at, TryAt::Running { .. }) {
+                can_repeat_after_restart(gate, &row)
+            } else {
+                idempotent(gate, &row)
+            };
+            if !missing_work && can_repeat {
                 // "A verb declared idempotent is sent again", under the same id.
                 GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
                 // TRIAL[gate-g7-2]: RN-4 blocks a next try after an unconfirmed one until a receipt or an Owner's write-off; GA-5 sends an idempotent verb again, so the look-up's "cannot tell" closes the try as Run's "check".
