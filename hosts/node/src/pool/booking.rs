@@ -6,19 +6,23 @@
 //! is only watched, by the next process of this host too, and none is started twice.
 
 use super::{Carrier, row};
+use crate::outside::local_scope::measure::{CapacityReport, Footprint, Supply};
 use crate::outside::pool_worker::{Site, Worker};
 use crate::pool_io::{self, Bytes, Card, Device, Member, PortError, Runtime, Settings};
 use crate::pool_io::{Status, Storage, Turn};
 use core_base::fingerprint::Id;
+use core_base::register::{Name, Refusal};
 use core_gate::Gate;
 use core_gate::types::Times;
 use core_pack_api::decls::grant::Holder;
+use core_rows::scope::{Moment, Place};
 use core_rows::store::{RowKey, View};
 use pack_gpu_jobs::fleet::card::{
     self, Begun, Exit, Facts, Files, How, Missed, Next, Run, Stage, Word,
 };
 use pack_gpu_jobs::fleet::pool;
 use pack_gpu_jobs::forms::StopKind;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use std::mem::discriminant;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -145,7 +149,14 @@ impl Runtime for Port<'_> {
             None => Said::Barred,
         });
         match begun {
-            Some(Begun::Go(job)) => self.desk.worker.start(&self.site, &job),
+            Some(Begun::Go(job)) => {
+                let start = || self.desk.worker.start(&self.site, &job);
+                match core_gate::effect::SendPermit::current() {
+                    Some(permit) => permit.present(start).ok_or(PortError)?,
+                    // Local pump of a card already booked by the vault, never a purchase.
+                    None => start(),
+                }
+            }
             _ => Err(PortError),
         }
     }
@@ -392,4 +403,258 @@ fn bring_home(desk: &Desk, gate: &Gate, next: &Next, run: &Run) -> Option<Files>
         home_bytes: receipt.home,
         left: receipt.retained,
     })
+}
+
+pub const QUEUED: Name = Name::new("program.admit_queued");
+pub const STALE: Name = Name::new("program.admit_stale_facts");
+pub const FUNDING: Name = Name::new("program.paid_funding_required");
+pub const FENCED: Name = Name::new("program.fence_stale_authority");
+pub const WEDGED: Name = Name::new("program.stall_wedged");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Ranking {
+    HomePrepaidWarmFirst,
+    WarmFirst,
+    HeadroomFirst,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StalePolicy {
+    Reprobe,
+    Degraded,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Recovery {
+    InspectCheckpointTerminate,
+    CheckpointOnly,
+    ObserveOnly,
+}
+
+/// The pack's resolved envelope, separate from any placement or retry proposal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Policy {
+    #[serde(rename = "program.funding.max_new_spend")]
+    pub spend: u64,
+    #[serde(rename = "program.admit.min_disk_headroom_bytes")]
+    pub disk: u64,
+    #[serde(rename = "program.admit.min_ram_headroom_bytes")]
+    pub ram: u64,
+    #[serde(rename = "program.admit.stale_report_ms")]
+    pub stale_ms: u64,
+    #[serde(rename = "program.admit.stale_policy")]
+    pub stale: StalePolicy,
+    #[serde(rename = "program.admit.rank_order")]
+    pub rank: Ranking,
+    #[serde(rename = "program.stall.policy")]
+    pub recovery: Recovery,
+    #[serde(rename = "program.stall.zero_progress_ms")]
+    pub zero_ms: u64,
+}
+
+impl Default for Policy {
+    /// Standalone sandbox calls have no vault and cannot authorize new spend.
+    fn default() -> Self {
+        Self {
+            spend: 0,
+            disk: 2 << 30,
+            ram: 1 << 30,
+            stale_ms: 60_000,
+            stale: StalePolicy::Reprobe,
+            rank: Ranking::HomePrepaidWarmFirst,
+            recovery: Recovery::InspectCheckpointTerminate,
+            zero_ms: 300_000,
+        }
+    }
+}
+
+/// A Decision Point can request a specific member of the authorized fleet,
+/// or tighten the gates. It cannot write its own grant or relax a margin.
+#[derive(Clone, Copy, Debug)]
+pub struct Decision {
+    pub limits: Policy,
+    pub concurrency: u32,
+    pub prefer: Option<Id>,
+}
+
+impl Decision {
+    pub(crate) fn validate(&self, allowed: Policy, concurrency: u32) -> Result<(), Refusal> {
+        let p = self.limits;
+        if p.rank != allowed.rank
+            || p.recovery != allowed.recovery
+            || (p.stale != allowed.stale && p.stale != StalePolicy::Reprobe)
+            || p.disk < allowed.disk
+            || p.ram < allowed.ram
+            || p.spend > allowed.spend
+            || p.stale_ms > allowed.stale_ms
+            || p.stale_ms < 1_000
+            || p.zero_ms < allowed.zero_ms
+            || p.zero_ms == 0
+            || self.concurrency == 0
+            || self.concurrency > concurrency
+        {
+            return Err(Refusal::new(
+                QUEUED,
+                "decision outside the scoped admission grant",
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StartKind {
+    Shell,
+    Pack,
+    Test,
+    Scheduled,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compile {
+    pub order: Id,
+    pub kind: StartKind,
+    pub need: Footprint,
+    pub requires: Vec<String>,
+    pub affinity: Option<Id>,
+}
+
+/// A grant is issued by the booking desk, not by the provider reporting free
+/// resources. A second decision (including a retry) uses the same checks.
+pub struct Admission {
+    pub(crate) place: Place,
+    pub(crate) limits: Policy,
+    pub(crate) concurrency: u32,
+    pub(crate) peers: Vec<Id>,
+}
+
+impl Admission {
+    pub fn at(
+        read: &core_gate::types::ReadState,
+        place: Place,
+        peers: Vec<Id>,
+        concurrency: u32,
+    ) -> Result<Self, Refusal> {
+        use core_pack_api::decls::setting::Value;
+        let invalid = || Refusal::new(QUEUED, "unsettled program admission settings");
+        let mut fields = serde_json::to_value(Policy::default()).expect("policy");
+        for (name, value) in fields.as_object_mut().expect("settings") {
+            let key = Name::parse(name).map_err(|_| invalid())?;
+            *value = match core_gate::effective_setting_value(read, &key, place, None) {
+                Some((Value::Int(n), _)) => n.into(),
+                Some((Value::Text(s), _)) => s.into(),
+                _ => return Err(invalid()),
+            };
+        }
+        let limits = serde_json::from_value(fields).map_err(|_| invalid())?;
+        Ok(Self {
+            place,
+            limits,
+            concurrency,
+            peers,
+        })
+    }
+
+    pub fn decision(&self) -> Decision {
+        Decision {
+            limits: self.limits,
+            concurrency: self.concurrency,
+            prefer: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placement {
+    pub report: CapacityReport,
+    pub age_ms: u64,
+    pub degraded: bool,
+    pub limits: Policy,
+    pub concurrency: u32,
+}
+
+impl Placement {
+    fn rank(&self, decision: Decision, affinity: Option<Id>) -> (bool, bool, bool, u64, Id, Id) {
+        let r = &self.report;
+        let paid = matches!(r.supply, Supply::Paid(_));
+        let cold = affinity.is_none() || r.warm != affinity;
+        let less_ram = u64::MAX - (r.quota.ram - r.reserved.ram);
+        let (first, second, last) = match decision.limits.rank {
+            Ranking::HomePrepaidWarmFirst => (paid, cold, less_ram),
+            Ranking::WarmFirst => (cold, paid, less_ram),
+            Ranking::HeadroomFirst => (false, false, less_ram),
+        };
+        (
+            decision.prefer.is_some_and(|peer| peer != r.peer),
+            first,
+            second,
+            last,
+            r.peer,
+            r.slot,
+        )
+    }
+}
+
+pub(crate) fn place_compile(
+    job: &Compile,
+    decision: Decision,
+    now: Moment,
+    offers: Vec<CapacityReport>,
+    funded: impl Fn(&CapacityReport) -> bool,
+) -> Result<Placement, Refusal> {
+    let limits = decision.limits;
+    let mut refusal = Refusal::new(
+        QUEUED,
+        "no compatible compile slot or insufficient headroom",
+    );
+    let need = job.need;
+    if need.tokens == 0 || need.tokens > decision.concurrency {
+        return Err(Refusal::new(QUEUED, "jobserver demand exceeds grant"));
+    }
+    let fitting = offers.into_iter().filter_map(|r| {
+        let fits = |free: u64, held, request, margin| {
+            free.checked_sub(held)?
+                .checked_sub(request)?
+                .checked_sub(margin)
+        };
+        if !job
+            .requires
+            .iter()
+            .all(|tool| r.capabilities.contains(tool))
+            || r.quota
+                .tokens
+                .min(decision.concurrency)
+                .saturating_sub(r.reserved.tokens)
+                < need.tokens
+            || fits(r.quota.ram, r.reserved.ram, need.ram, limits.ram).is_none()
+            || fits(r.quota.disk, r.reserved.disk, need.disk, limits.disk).is_none()
+        {
+            return None;
+        }
+        let age_ms = now.0.checked_sub(r.measured.0);
+        if age_ms.is_none() || (age_ms? > limits.stale_ms && limits.stale == StalePolicy::Reprobe) {
+            refusal = Refusal::new(STALE, format!("reprobe slot {}", r.slot));
+            return None;
+        }
+        if matches!(r.supply, Supply::Paid(_)) && (limits.spend == 0 || !funded(&r)) {
+            refusal = Refusal::new(
+                FUNDING,
+                "no authorized quote and Line reservation for this slot",
+            );
+            return None;
+        }
+        Some(Placement {
+            report: r,
+            age_ms: age_ms?,
+            degraded: age_ms? > limits.stale_ms,
+            limits,
+            concurrency: decision.concurrency,
+        })
+    });
+    fitting
+        .min_by_key(|p| p.rank(decision, job.affinity))
+        .ok_or(refusal)
 }

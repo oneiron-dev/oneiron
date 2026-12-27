@@ -17,7 +17,7 @@
 //!
 //! THE SHELL MODE (row program-run-fenced): `--sh` runs one command line with the system's `sh -c` behind the same
 //! fence, the run's folder its working folder (a worktree: `program.run` of a seat, and the landing's done command on
-//! the merged tree), in the environment pairs given and no other (`PATH` is the system's when no pair names it). Its
+//! the merged tree), with the given pairs and the admitted Cargo/test token counts (`PATH` defaults to the system's). Its
 //! JSON adds the last `<n>` lines (20 by default) of the command's output and of its error output: `"out"`, `"err"`.
 //! With `--plain` it prints those lines themselves, the output's to its output and the error's to its error, and
 //! exits with the command's own exit (128 and the signal for a signal); a refusal is one line `<word>: <why>`, exit 3.
@@ -52,6 +52,8 @@ use crate::child::{
     ChildBudget, ChildPolicy, ChildSpec, Fence, FenceRecord, PROCESS_FENCE, PinnedBuild,
     Supervisor, UnfencedTracking,
 };
+use crate::outside::job_journal::LocalSlot;
+use crate::pool::booking::{Compile, Policy, StartKind, WEDGED};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::{Name, Refusal};
 use core_pack::organ::{FRAME_HEADER, frames};
@@ -2280,6 +2282,41 @@ pub fn fenced_shell_carrying_with_disclaim(
     }
 }
 
+/// The guest waits at its gate until step. Account the whole group before
+/// opening it, and let the supervisor revoke and reap it on a proved wedge.
+fn admitted_step(
+    mut lease: crate::child::ChildLease,
+    supervisor: &Supervisor,
+    grant: Id,
+    run: &Path,
+    job: Compile,
+    message: &[u8],
+) -> Result<Vec<u8>, Refusal> {
+    let group = lease.process_id();
+    let (_, mut slot) = LocalSlot::start(run, job, Policy::default(), || Ok(((), group)))?;
+    let (answer, wedged) = slot.watch(
+        group,
+        || {
+            supervisor.revoke(&grant);
+        },
+        || lease.step(message),
+    );
+    // Reap also closes an unopened gate. On failure ChildLease's Drop kills
+    // and reaps the contained unit before returning the slot.
+    let _ = lease.reap();
+    slot.reaped()?;
+    if wedged {
+        return Err(Refusal::new(
+            WEDGED,
+            format!(
+                "cancelled unit {}; checkpoint dirty workspace",
+                slot.slot.job.order
+            ),
+        ));
+    }
+    answer
+}
+
 #[allow(clippy::too_many_arguments)]
 fn fenced_shell_carrying_inner(
     run: &Path,
@@ -2461,7 +2498,7 @@ fn fenced_shell_carrying_inner(
         grant,
         budget,
     };
-    let mut lease = match supervisor.start(&spec) {
+    let lease = match supervisor.start(&spec) {
         Ok(lease) => lease,
         Err(refusal) => {
             if let Some(reason) = signals.and_then(CliSignalGuard::stopped) {
@@ -2473,10 +2510,17 @@ fn fenced_shell_carrying_inner(
     let guest_pid = lease.guest_id().unwrap_or_else(|| lease.process_id());
     if let Some(reason) = signals.and_then(|s| s.bind(Arc::clone(&supervisor), grant, guest_pid)) {
         let _ = supervisor.revoke(&grant);
-        drop(lease);
         return Err(ShellRunError::Stopped(reason));
     }
     let fence_record = lease.fence_record().clone();
+    let job = Compile::local(
+        StartKind::Shell,
+        line,
+        pairs.iter().filter_map(|pair| pair.split_once('=')),
+    )
+    .map_err(ShellRunError::Refused)?;
+    let jobs = format!("CARGO_BUILD_JOBS={}", job.need.tokens);
+    let tests = format!("RUST_TEST_THREADS={}", job.need.tokens);
     let keep = keep.to_string();
     let disclaimed = fence_record.tracking() == Some(UnfencedTracking::PublicAndResponsible);
     let message = disclaimed
@@ -2485,23 +2529,18 @@ fn fenced_shell_carrying_inner(
         .chain(live.then_some(LIVE_REQUEST_PREFIX))
         .chain([keep.as_str(), line])
         .chain(pairs.iter().copied())
+        .chain([jobs.as_str(), tests.as_str()])
         .collect::<Vec<_>>()
         .join("\0");
-    let answer = match lease.step(message.as_bytes()) {
+    let answer = match admitted_step(lease, &supervisor, grant, run, job, message.as_bytes()) {
         Ok(answer) => answer,
         Err(refusal) => {
-            drop(lease);
             if let Some(reason) = signals.and_then(CliSignalGuard::stopped) {
                 return Err(ShellRunError::Stopped(reason));
             }
             return Err(ShellRunError::Refused(refusal));
         }
     };
-    if let Some(reason) = signals.and_then(CliSignalGuard::stopped) {
-        drop(lease);
-        return Err(ShellRunError::Stopped(reason));
-    }
-    let _ = lease.reap();
     if let Some(reason) = signals.and_then(CliSignalGuard::stopped) {
         return Err(ShellRunError::Stopped(reason));
     }
@@ -2807,7 +2846,7 @@ fn program_main(
         grant,
         budget: budget(),
     };
-    let mut lease = match supervisor.start(&spec) {
+    let lease = match supervisor.start(&spec) {
         Ok(lease) => lease,
         Err(refusal) => {
             if let Some(reason) = signals.stopped() {
@@ -2819,11 +2858,14 @@ fn program_main(
     let guest_pid = lease.guest_id().unwrap_or_else(|| lease.process_id());
     if let Some(reason) = signals.bind(Arc::clone(&supervisor), grant, guest_pid) {
         let _ = supervisor.revoke(&grant);
-        drop(lease);
         return stop_exit_code(reason);
     }
     let fence_record = lease.fence_record().clone();
     let disclaimed = fence_record.tracking() == Some(UnfencedTracking::PublicAndResponsible);
+    let job = match Compile::local(StartKind::Test, &args.join(" "), std::iter::empty()) {
+        Ok(job) => job,
+        Err(reason) => return refused(&reason),
+    };
     let message = disclaimed
         .then_some(DISCLAIMED_REQUEST_PREFIX)
         .into_iter()
@@ -2831,21 +2873,15 @@ fn program_main(
         .chain(args.iter().copied())
         .collect::<Vec<_>>()
         .join("\0");
-    let answer = match lease.step(message.as_bytes()) {
+    let answer = match admitted_step(lease, &supervisor, grant, &run, job, message.as_bytes()) {
         Ok(answer) => answer,
         Err(refusal) => {
-            drop(lease);
             if let Some(reason) = signals.stopped() {
                 return stop_exit_code(reason);
             }
             return refused(&refusal);
         }
     };
-    if let Some(reason) = signals.stopped() {
-        drop(lease);
-        return stop_exit_code(reason);
-    }
-    let _ = lease.reap();
     if let Some(reason) = signals.stopped() {
         return stop_exit_code(reason);
     }
@@ -3764,7 +3800,7 @@ fn spawn_watched(
 
 /// `sandbox-guest <run folder>`: the guest's runner behind the fence. It reads one request from its pipe (a tag, then
 /// the program's name and its arguments, each ended by a zero byte but the last), runs that program of the run's folder
-/// with the folder as its working folder and no environment, and answers the tag and the receipt.
+/// with the folder as its working folder and no inherited environment, and answers the tag and the receipt.
 pub fn guest(run: &str, shell: bool) -> ExitCode {
     let mut request = Vec::new();
     {
@@ -3931,8 +3967,11 @@ fn run_one(run: &Path, words: &[String], watch: &GuestWatch) -> serde_json::Valu
     // Its input is a pipe closed at once: behind the fence there is no `/dev/null` to open.
     let piped = std::process::Stdio::piped;
     let mut cmd = std::process::Command::new(run.join(command));
+    let tokens = Compile::test_width(args).to_string();
     cmd.args(args)
         .env_clear()
+        .env("CARGO_BUILD_JOBS", &tokens)
+        .env("RUST_TEST_THREADS", &tokens)
         .current_dir(run)
         .stdin(piped())
         .stdout(piped())

@@ -5,7 +5,14 @@
 pub mod stage;
 pub mod volume;
 
+use super::local_scope::measure::{CapacityReport, Footprint};
+use super::rented::{Funding, Reservation};
+use crate::pool::booking::{
+    Admission, Compile, Decision, FENCED, Placement, Policy, QUEUED, place_compile,
+};
+use core_base::register::Refusal;
 use core_base::{Id, Purpose};
+use core_gate::effect::{EgressEvidence, SendPermit};
 use core_machine::MachineId;
 use core_pack_api::ContentHash;
 use core_rows::scope::Moment;
@@ -198,6 +205,8 @@ struct Snapshot {
     /// A lease here outlives the `Closed` of its job, until the volume is proved to hold nothing of it.
     #[serde(skip)]
     volumes: BTreeMap<Id, VolumeLease>,
+    #[serde(skip)]
+    compiles: BTreeMap<Id, Slot>,
 }
 
 fn io(_: std::io::Error) -> Error {
@@ -214,7 +223,11 @@ impl Snapshot {
         let (mut snapshot, rest) =
             postcard::take_from_bytes::<Self>(body).map_err(|_| Error::Io)?;
         if !rest.is_empty() {
-            snapshot.volumes = postcard::from_bytes(rest).map_err(|_| Error::Io)?;
+            let (volumes, tail) = postcard::take_from_bytes(rest).map_err(|_| Error::Io)?;
+            snapshot.volumes = volumes;
+            if !tail.is_empty() {
+                snapshot.compiles = postcard::from_bytes(tail).map_err(|_| Error::Io)?;
+            }
         }
         if fs::read(dir.join("owner")).map_err(io)? != snapshot.machine.id().to_stored() {
             return Err(Error::Io);
@@ -224,8 +237,11 @@ impl Snapshot {
 
     fn image(&self) -> Result<Vec<u8>, Error> {
         let mut body = postcard::to_allocvec(self).map_err(|_| Error::Io)?;
-        if !self.volumes.is_empty() {
+        if !self.volumes.is_empty() || !self.compiles.is_empty() {
             body.extend(postcard::to_allocvec(&self.volumes).map_err(|_| Error::Io)?);
+        }
+        if !self.compiles.is_empty() {
+            body.extend(postcard::to_allocvec(&self.compiles).map_err(|_| Error::Io)?);
         }
         Ok(body)
     }
@@ -248,6 +264,10 @@ struct Locked<'a> {
 }
 
 impl Journal {
+    pub fn machine(&self) -> MachineId {
+        self.machine
+    }
+
     pub fn init(dir: &Path, machine: MachineId) -> Result<Self, Error> {
         let journal = Self {
             dir: dir.canonicalize().map_err(io)?,
@@ -268,6 +288,7 @@ impl Journal {
                 machine,
                 jobs: BTreeMap::new(),
                 volumes: BTreeMap::new(),
+                compiles: BTreeMap::new(),
             },
         }
         .sync()?;
@@ -398,7 +419,12 @@ impl Locked<'_> {
     /// The intent, with everything it reserves, is on the disk before the manager hears of the job.
     fn launch(&mut self, req: &Request, manager: &dyn UnitManager) -> Result<Record, Error> {
         let intent = self.publish(req, State::Intent)?;
-        match manager.create(&intent) {
+        let create = || manager.create(&intent);
+        let created = match core_gate::effect::SendPermit::current() {
+            Some(p) => p.present(create).unwrap_or(Err(Error::Barred)),
+            None => create(),
+        };
+        match created {
             Ok(()) => self.publish(req, State::Running),
             Err(Error::Barred) => {
                 self.publish(req, State::Closed)?;
@@ -520,6 +546,10 @@ impl Locked<'_> {
                 facts.free_disk = facts.free_disk.saturating_sub(held.disk_bytes);
             }
         }
+        let reserved = self.snapshot.compile_load(req.machine.id());
+        facts.free_threads = facts.free_threads.saturating_sub(reserved.tokens);
+        facts.free_bytes = facts.free_bytes.saturating_sub(reserved.ram);
+        facts.free_disk = facts.free_disk.saturating_sub(reserved.disk);
         self.charge_scalar(&mut facts);
         if req.threads > facts.free_threads
             || req.memory_bytes > facts.free_bytes
@@ -546,5 +576,425 @@ impl Locked<'_> {
         };
         let free = facts.free_devices.iter().any(|device| device == name);
         (free && fits).then_some(()).ok_or(Error::Capacity)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DispatchFence {
+    Local,
+    Bound {
+        request: Id,
+    },
+    Presented {
+        term: u64,
+        executor: Id,
+        epoch: u64,
+        request: Id,
+        witnessed: bool,
+    },
+}
+
+impl DispatchFence {
+    fn presented(permit: &SendPermit) -> Self {
+        let binding = permit.binding();
+        Self::Presented {
+            term: binding.term,
+            executor: binding.executor,
+            epoch: binding.executor_epoch,
+            request: binding.request,
+            witnessed: matches!(permit.evidence(), EgressEvidence::Witnessed(_)),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slot {
+    pub job: Compile,
+    pub placement: Placement,
+    pub state: State,
+    pub fence: DispatchFence,
+    /// Exposure, not a claim that a lost ACK cost nothing.
+    pub reservation: Option<Reservation>,
+    /// The process group of a local job; an external unit is addressed by
+    /// (order, peer, slot, generation) in the provider journal.
+    group: Option<u32>,
+    pub recovery: Vec<RecoveryStep>,
+    pub(crate) stalled: Option<super::process::Progress>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecoveryStep {
+    Inspect,
+    Checkpoint,
+    Terminate,
+}
+
+impl Snapshot {
+    fn live_slots(&self, peer: Id) -> impl Iterator<Item = &Slot> {
+        self.compiles
+            .values()
+            .filter(move |s| s.state != State::Closed && s.placement.report.peer == peer)
+    }
+
+    fn compile_load(&self, peer: Id) -> Footprint {
+        let mut held = Footprint::default();
+        for slot in self.live_slots(peer) {
+            held.reserve(slot.job.need);
+        }
+        held
+    }
+
+    fn remaining(&self, mut r: CapacityReport) -> Option<CapacityReport> {
+        if self
+            .live_slots(r.peer)
+            .any(|s| s.placement.report.slot == r.slot)
+        {
+            return None;
+        }
+        r.reserved.reserve(self.compile_load(r.peer));
+        if self.machine.id() == r.peer {
+            for job in self.jobs.values().filter(|job| job.live()) {
+                let req = &job.request;
+                let disk = if self.volumes.contains_key(&req.key) {
+                    0
+                } else {
+                    req.disk_bytes
+                };
+                r.reserved.reserve(Footprint {
+                    tokens: req.threads,
+                    ram: req.memory_bytes,
+                    disk,
+                });
+            }
+        }
+        Some(r)
+    }
+}
+
+fn unavailable(error: Error) -> Refusal {
+    Refusal::new(QUEUED, format!("compile journal: {error:?}"))
+}
+
+impl Locked<'_> {
+    fn save_slot(&mut self, slot: &Slot) -> Result<(), Refusal> {
+        self.snapshot.compiles.insert(slot.job.order, slot.clone());
+        self.sync().map_err(unavailable)
+    }
+
+    fn select(
+        &self,
+        job: &Compile,
+        decision: Decision,
+        now: Moment,
+        reports: Vec<CapacityReport>,
+        funding: Option<Reservation>,
+        fence: DispatchFence,
+    ) -> Result<Slot, Refusal> {
+        if self.snapshot.jobs.contains_key(&job.order)
+            || self.snapshot.compiles.contains_key(&job.order)
+        {
+            return Err(Refusal::new(
+                QUEUED,
+                "order already issued; reconcile its unit",
+            ));
+        }
+        let offers = reports
+            .into_iter()
+            .filter_map(|r| self.snapshot.remaining(r))
+            .collect();
+        let placement = place_compile(job, decision, now, offers, |r| {
+            funding.as_ref().is_some_and(|f| f.covers(r))
+        })?;
+        let reservation = funding.filter(|f| f.covers(&placement.report));
+        Ok(Slot {
+            job: job.clone(),
+            placement,
+            state: State::Intent,
+            reservation,
+            fence,
+            group: None,
+            recovery: Vec::new(),
+            stalled: None,
+        })
+    }
+}
+
+/// The transport implements one synchronous release at the final exit. It may
+/// provision only the confirmed reservation in `slot`. No ACK means unknown.
+pub trait Fleet {
+    fn observe(&self) -> Result<(Moment, Vec<CapacityReport>), Refusal>;
+    fn release(&self, slot: &Slot) -> Probe;
+    /// EmptyClean certifies this exact generation cannot start or run again.
+    fn inspect(&self, slot: &Slot) -> Probe;
+}
+
+impl Journal {
+    /// Placement and retry have one entrance. Keep the actual D7 permit, not
+    /// an epoch copied out of it, through the last provider/VM operation.
+    pub fn dispatch(
+        &self,
+        job: &Compile,
+        grant: &Admission,
+        decision: Decision,
+        funding: Option<&Funding<'_>>,
+        fleet: &dyn Fleet,
+        permit: &SendPermit,
+    ) -> Result<Slot, Refusal> {
+        let binding = permit.binding();
+        if !permit.valid() || binding.slot != job.order {
+            return Err(Refusal::new(FENCED, "stale Home or executor permit"));
+        }
+        decision.validate(grant.limits, grant.concurrency)?;
+        if decision.prefer.is_some_and(|p| !grant.peers.contains(&p)) {
+            return Err(Refusal::new(QUEUED, "preferred peer outside grant"));
+        }
+        let mut locked = self.lock().map_err(unavailable)?;
+        if let Some(slot) = locked.snapshot.compiles.get(&job.order) {
+            if slot.job != *job
+                || !matches!(slot.fence, DispatchFence::Bound { request } | DispatchFence::Presented { request, .. } if request == binding.request)
+            {
+                return Err(Refusal::new(QUEUED, "conflicting retry"));
+            }
+            return Ok(slot.clone());
+        }
+        let (now, mut reports) = fleet.observe()?;
+        reports.retain(|r| grant.peers.contains(&r.peer));
+        let payment =
+            funding.and_then(|f| f.reservation(job.order, grant.place, now, decision.limits.spend));
+        let fence = DispatchFence::Bound {
+            request: binding.request,
+        };
+        let mut slot = locked.select(job, decision, now, reports, payment, fence)?;
+        // A crash from here on requires inspection, never another release.
+        // Do not report a presented verdict until inside the D7 closure.
+        locked.save_slot(&slot)?;
+        let result = super::paired_job::present(permit, job.order, || {
+            slot.fence = DispatchFence::presented(permit);
+            fleet.release(&slot)
+        });
+        match result {
+            Ok(probe) => locked.observed(slot, probe),
+            Err(refusal) => {
+                // D7 proved the operation never left. There is no provider unit.
+                locked.snapshot.compiles.remove(&job.order);
+                locked.sync().map_err(unavailable)?;
+                Err(refusal)
+            }
+        }
+    }
+
+    /// A definitive purchase receipt for this quote settles the original
+    /// take. The caller commits the resulting conditional Line batch; a
+    /// duplicate ACK after commit has no writes. Never debit on dispatch.
+    pub fn acknowledge_purchase(
+        &self,
+        funding: &Funding<'_>,
+    ) -> Result<core_rows::store::Batch, Refusal> {
+        let locked = self.lock().map_err(unavailable)?;
+        let reservation = locked
+            .snapshot
+            .compiles
+            .get(&funding.confirmed.order)
+            .filter(|slot| matches!(slot.state, State::Running | State::Closed))
+            .and_then(|slot| slot.reservation.as_ref())
+            .ok_or_else(|| {
+                Refusal::new(
+                    crate::pool::booking::FUNDING,
+                    "no confirmed unit for receipt",
+                )
+            })?;
+        reservation.debit(funding)
+    }
+
+    pub fn reconcile(&self, order: Id, fleet: &dyn Fleet) -> Result<Slot, Refusal> {
+        let mut locked = self.lock().map_err(unavailable)?;
+        let slot = locked
+            .snapshot
+            .compiles
+            .get(&order)
+            .filter(|s| s.group.is_none())
+            .cloned()
+            .ok_or_else(|| Refusal::new(QUEUED, "no external unit for order"))?;
+        if slot.state == State::Closed {
+            return Ok(slot);
+        }
+        let probe = fleet.inspect(&slot);
+        locked.observed(slot, probe)
+    }
+}
+
+impl Locked<'_> {
+    fn observed(&mut self, mut slot: Slot, probe: Probe) -> Result<Slot, Refusal> {
+        let state = match probe {
+            Probe::EmptyClean => State::Closed,
+            Probe::Running => State::Running,
+            Probe::Unknown => State::Uncertain,
+        };
+        if slot.state != state {
+            slot.state = state;
+            self.save_slot(&slot)?;
+        }
+        Ok(slot)
+    }
+}
+
+/// The CLI and process port open the same host-private directory. The lock
+/// spans the observation, durable intent and binding of the child group. An
+/// already admitted runner inherits its lease by PID, never by a guest flag.
+impl Journal {
+    /// Open this user's shared compile journal for scheduled starts too.
+    pub fn local() -> Result<Self, Error> {
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+        #[allow(unsafe_code)]
+        // SAFETY: geteuid takes no arguments.
+        let uid = unsafe { libc::geteuid() };
+        let dir = PathBuf::from(format!("/tmp/oneiron-compile-{uid}"));
+        let made = fs::DirBuilder::new().mode(0o700).create(&dir);
+        if let Err(e) = made
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            return Err(Error::Io);
+        }
+        let meta = dir.symlink_metadata().map_err(io)?;
+        if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+            return Err(Error::Authority);
+        }
+        let machine = MachineId::of(&[&meta.dev().to_le_bytes(), &meta.ino().to_le_bytes()]);
+        if !dir.join("owner").exists()
+            && let Ok(journal) = Self::init(&dir, machine)
+        {
+            return Ok(journal);
+        }
+        Self::open(&dir, machine)
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct LocalSlot {
+    journal: Journal,
+    pub slot: Slot,
+    inherited: bool,
+}
+
+impl LocalSlot {
+    pub(crate) fn start<T>(
+        path: &Path,
+        job: Compile,
+        limits: Policy,
+        start: impl FnOnce() -> Result<(T, u32), Refusal>,
+    ) -> Result<(T, Self), Refusal> {
+        let journal = Journal::local().map_err(unavailable)?;
+        let mut lock = journal.lock().map_err(unavailable)?;
+        let pid = std::process::id();
+        lock.snapshot
+            .compiles
+            .retain(|_, slot| slot.group.is_none_or(|g| !super::process::group_empty(g)));
+        if let Some(parent) =
+            lock.snapshot.compiles.values().find(|s| {
+                s.group == Some(pid) && job.kind == crate::pool::booking::StartKind::Shell
+            })
+        {
+            if job.need.tokens > parent.job.need.tokens {
+                return Err(Refusal::new(
+                    QUEUED,
+                    "nested jobserver demand exceeds parent",
+                ));
+            }
+            let slot = parent.clone();
+            let (value, _) = start()?;
+            drop(lock);
+            return Ok((
+                value,
+                Self {
+                    journal,
+                    slot,
+                    inherited: true,
+                },
+            ));
+        }
+        let peer = journal.machine.id();
+        let generation = u64::from_le_bytes(job.order.to_stored()[1..9].try_into().expect("id"));
+        let report = super::local_scope::measure::Node::proc()
+            .compile_capacity(path, peer, job.order, generation, job.affinity)
+            .ok_or_else(|| Refusal::new(QUEUED, "cannot measure this build volume or host"))?;
+        let decision = Decision {
+            limits,
+            concurrency: report.quota.tokens,
+            prefer: None,
+        };
+        decision.validate(limits, report.quota.tokens)?;
+        let mut slot = lock.select(
+            &job,
+            decision,
+            report.measured,
+            vec![report],
+            None,
+            DispatchFence::Local,
+        )?;
+        let permit = SendPermit::current();
+        if let Some(p) = &permit {
+            slot.fence = DispatchFence::Bound {
+                request: p.binding().request,
+            };
+        }
+        slot.group = Some(pid);
+        lock.save_slot(&slot)?;
+        let started = match permit {
+            None => start(),
+            Some(p) => p
+                .present(|| {
+                    slot.fence = DispatchFence::presented(&p);
+                    start()
+                })
+                .ok_or_else(|| Refusal::new(FENCED, "revoked before process start"))
+                .and_then(|s| s),
+        };
+        let (value, group) = match started {
+            Ok(pair) => pair,
+            Err(e) => {
+                lock.snapshot.compiles.remove(&job.order);
+                lock.sync().map_err(unavailable)?;
+                return Err(e);
+            }
+        };
+        slot.group = Some(group);
+        slot.state = State::Running;
+        lock.save_slot(&slot)?;
+        drop(lock);
+        Ok((
+            value,
+            Self {
+                journal,
+                slot,
+                inherited: false,
+            },
+        ))
+    }
+
+    pub(crate) fn record(&mut self, step: RecoveryStep) -> Result<(), Refusal> {
+        let mut lock = self.journal.lock().map_err(unavailable)?;
+        self.slot.recovery.push(step);
+        if step == RecoveryStep::Terminate {
+            self.slot.state = State::Stopping;
+        }
+        lock.save_slot(&self.slot)
+    }
+
+    /// Only the verified group exit (or the supervisor's reap) gives tokens
+    /// back. Dropping the host handle on an unknown outcome does not.
+    pub(crate) fn reaped(&self) -> Result<(), Refusal> {
+        if self.inherited {
+            return Ok(());
+        }
+        let mut lock = self.journal.lock().map_err(unavailable)?;
+        if lock
+            .snapshot
+            .compiles
+            .remove(&self.slot.job.order)
+            .is_some()
+        {
+            lock.sync().map_err(unavailable)?;
+        }
+        Ok(())
     }
 }

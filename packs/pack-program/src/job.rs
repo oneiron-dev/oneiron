@@ -145,6 +145,25 @@ fn unread(whose: &str) -> Refusal {
     )
 }
 
+/// Only the resolved risky settings at the act's place travel to the process port.
+/// Neither job arguments nor the shell environment can supply this envelope.
+pub(crate) fn process_body(cx: &ActContext, request: &impl serde::Serialize) -> Vec<u8> {
+    use core_pack_api::decls::setting::Value;
+    let mut policy = serde_json::Map::new();
+    for key in crate::admission_keys() {
+        let value = match cx.settings.get(&key.name).unwrap_or(&key.default) {
+            Value::Int(n) => serde_json::json!(n),
+            Value::Text(s) => serde_json::json!(s),
+            _ => serde_json::Value::Null,
+        };
+        policy.insert(key.name.as_str().into(), value);
+    }
+    let mut run = serde_json::to_value(request).expect("process request");
+    run["admission"] = policy.into();
+    run["place"] = serde_json::json!(cx.place);
+    serde_json::to_vec(&run).expect("plain data")
+}
+
 /// What a job's start came to, before its program is asked for.
 pub(crate) enum Start {
     Served(ServedRun),

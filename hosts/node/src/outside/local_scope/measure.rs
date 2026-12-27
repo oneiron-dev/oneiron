@@ -124,6 +124,130 @@ impl Node {
     }
 }
 
+/// Snapshot before the compile journal's own leases. A paid slot names a quote,
+/// not permission to buy it. Generation is the provider's unit/boot generation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Supply {
+    Home,
+    Prepaid,
+    Paid(Id),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct Footprint {
+    /// Includes the jobserver's implicit token, not just its pipe tokens.
+    pub tokens: u32,
+    pub ram: u64,
+    pub disk: u64,
+}
+
+impl Footprint {
+    pub(crate) fn reserve(&mut self, other: Self) {
+        self.tokens = self.tokens.saturating_add(other.tokens);
+        self.ram = self.ram.saturating_add(other.ram);
+        self.disk = self.disk.saturating_add(other.disk);
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CapacityReport {
+    pub measured: Moment,
+    pub peer: Id,
+    pub slot: Id,
+    pub generation: u64,
+    pub supply: Supply,
+    pub quota: Footprint,
+    pub reserved: Footprint,
+    pub load_milli: Option<u32>,
+    pub memory_pressure_permille: Option<u32>,
+    pub capabilities: Vec<String>,
+    pub warm: Option<Id>,
+}
+
+impl Node {
+    pub fn compile_capacity(
+        &self,
+        path: &std::path::Path,
+        peer: Id,
+        slot: Id,
+        generation: u64,
+        warm: Option<Id>,
+    ) -> Option<CapacityReport> {
+        use core_gate::types::Clock;
+        let measured = crate::outside::SystemClock.now().authority;
+        let tokens = std::thread::available_parallelism().ok()?.get() as u32;
+        let stats = rustix::fs::statvfs(path).ok()?;
+        let disk = (stats.f_bavail as u64).saturating_mul(stats.f_frsize as u64);
+        let ram = self.available_ram()?;
+        Some(CapacityReport {
+            measured,
+            peer,
+            slot,
+            generation,
+            supply: Supply::Home,
+            quota: Footprint { tokens, ram, disk },
+            reserved: Footprint::default(),
+            load_milli: self.load_milli(),
+            memory_pressure_permille: self
+                .text("pressure/memory")
+                .as_deref()
+                .and_then(stalled_permille),
+            capabilities: vec![std::env::consts::ARCH.into(), std::env::consts::OS.into()],
+            warm,
+        })
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn available_ram(&self) -> Option<u64> {
+        let available = self.ram_mib()?.1.checked_mul(1 << 20)?;
+        // The kernel may publish host meminfo inside a smaller cgroup.
+        let group = self.text("self/cgroup").unwrap_or_default();
+        let relative = group.lines().find_map(|l| l.strip_prefix("0::/"));
+        let mut free = available;
+        if let Some(path) = relative {
+            for dir in std::path::Path::new(path).ancestors() {
+                let root = std::path::Path::new("/sys/fs/cgroup").join(dir);
+                if let Some(limit) = fs::read_to_string(root.join("memory.max"))
+                    .ok()
+                    .and_then(|s| s.trim().parse::<u64>().ok())
+                {
+                    let used = fs::read_to_string(root.join("memory.current"))
+                        .ok()?
+                        .trim()
+                        .parse()
+                        .ok()?;
+                    free = free.min(limit.saturating_sub(used));
+                }
+            }
+        }
+        Some(free)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn available_ram(&self) -> Option<u64> {
+        let output = Command::new("/usr/bin/vm_stat").output().ok()?;
+        let text = std::str::from_utf8(&output.stdout).ok()?;
+        let pages = |key: &str| {
+            text.lines()
+                .find_map(|l| l.strip_prefix(key))?
+                .trim()
+                .trim_end_matches('.')
+                .parse::<u64>()
+                .ok()
+        };
+        let size = text
+            .lines()
+            .next()?
+            .split("page size of ")
+            .nth(1)?
+            .split_whitespace()
+            .next()?
+            .parse()
+            .ok()?;
+        (pages("Pages free:")? + pages("Pages inactive:")?).checked_mul(size)
+    }
+}
+
 /// The `some` line's five-minute share of one pressure file, in thousandths of one.
 fn stalled_permille(text: &str) -> Option<u32> {
     let line = text.lines().find_map(|line| line.strip_prefix("some "))?;

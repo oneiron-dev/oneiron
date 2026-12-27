@@ -21,6 +21,25 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+/// The last synchronous transport operation, not admission or enqueue. The
+/// caller holds the original permit across any wait, not a second epoch token.
+pub(super) fn present<T>(
+    permit: &core_gate::effect::SendPermit,
+    order: Id,
+    write: impl FnOnce() -> T,
+) -> Result<T, core_base::register::Refusal> {
+    let stale = || {
+        core_base::register::Refusal::new(
+            crate::pool::booking::FENCED,
+            "Home or executor no longer holds the dispatch slot",
+        )
+    };
+    if permit.binding().slot != order {
+        return Err(stale());
+    }
+    permit.present(write).ok_or_else(stale)
+}
+
 pub const PROTOCOL_JOB: &str = "oneiron/job/1";
 pub const PROTOCOL_JOB_STATUS: &str = "oneiron/job-status/1";
 pub const SUBMIT_DOMAIN: &str = "oneiron/job-submit/v1";
@@ -509,7 +528,13 @@ impl Node {
             }),
             Request::Reserve(signed) => self.handle_reserve(auth, caller, signed, now_ms),
             Request::Release { key } => self.handle_release(caller, key),
-            Request::Submit(signed) => self.handle_submit(auth, caller, signed, now_ms),
+            Request::Submit(signed) => {
+                let start = || self.handle_submit(auth, caller, signed, now_ms);
+                match core_gate::effect::SendPermit::current() {
+                    Some(permit) => permit.present(start).ok_or(Error::StaleIssuer)?,
+                    None => start(), // Receiving end of an independently signed peer message.
+                }
+            }
             _ => Err(Error::WrongProtocol),
         }
     }

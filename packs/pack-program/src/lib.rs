@@ -153,6 +153,16 @@ pub mod keys {
     /// Read at the act's place; the receipt names it. Empty by default: the fence alone. RISKY, as the scan: only the
     /// Owner's own act sets it, so a seat's own request for more is refused.
     pub const RUN_ADMIT: Name = Name::new("program.run.admit");
+    pub const FUNDING_MAX_NEW_SPEND: Name = Name::new("program.funding.max_new_spend");
+    pub const ADMIT_MIN_DISK_HEADROOM_BYTES: Name =
+        Name::new("program.admit.min_disk_headroom_bytes");
+    pub const ADMIT_MIN_RAM_HEADROOM_BYTES: Name =
+        Name::new("program.admit.min_ram_headroom_bytes");
+    pub const ADMIT_STALE_REPORT_MS: Name = Name::new("program.admit.stale_report_ms");
+    pub const ADMIT_STALE_POLICY: Name = Name::new("program.admit.stale_policy");
+    pub const ADMIT_RANK_ORDER: Name = Name::new("program.admit.rank_order");
+    pub const STALL_POLICY: Name = Name::new("program.stall.policy");
+    pub const STALL_ZERO_PROGRESS_MS: Name = Name::new("program.stall.zero_progress_ms");
     /// The second route (M3 piece 7): the role in `model.roles` a second reading is dispatched on when the ask names
     /// none. Empty by default: no second route is set. Which model sits on it is set in `model.roles`.
     pub const READING_ROUTE: Name = Name::new("program.reading.route");
@@ -272,7 +282,17 @@ pub mod words {
     pub const NOT_THE_STARTER: Name = Name::new("program.not_the_starter");
     /// A step's inputs changed while it ran: its result is not stored.
     pub const INPUTS_CHANGED: Name = Name::new("program.inputs_changed");
+    pub const ADMIT_QUEUED: Name = Name::new("program.admit_queued");
+    pub const ADMIT_STALE_FACTS: Name = Name::new("program.admit_stale_facts");
+    pub const PAID_FUNDING_REQUIRED: Name = Name::new("program.paid_funding_required");
+    pub const FENCE_STALE_AUTHORITY: Name = Name::new("program.fence_stale_authority");
+    pub const STALL_WEDGED: Name = Name::new("program.stall_wedged");
     pub const ERRORS: &[Name] = &[
+        ADMIT_QUEUED,
+        ADMIT_STALE_FACTS,
+        PAID_FUNDING_REQUIRED,
+        FENCE_STALE_AUTHORITY,
+        STALL_WEDGED,
         INPUT_UNREADABLE,
         NO_SUCH_RUN,
         NO_SUCH_ENTRY,
@@ -294,6 +314,75 @@ pub mod words {
         NOT_THE_STARTER,
         INPUTS_CHANGED,
     ];
+}
+
+fn admission_keys() -> [KeyDecl; 8] {
+    [
+        KeyDecl::new(
+            keys::FUNDING_MAX_NEW_SPEND,
+            Value::Int(0),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project])
+        .risky(),
+        KeyDecl::new(
+            keys::ADMIT_MIN_DISK_HEADROOM_BYTES,
+            Value::Int(2 * 1024 * 1024 * 1024),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project])
+        .risky(),
+        KeyDecl::new(
+            keys::ADMIT_MIN_RAM_HEADROOM_BYTES,
+            Value::Int(1024 * 1024 * 1024),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project])
+        .risky(),
+        KeyDecl::new(
+            keys::ADMIT_STALE_REPORT_MS,
+            Value::Int(60_000),
+            Value::Int(1_000),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project])
+        .risky(),
+        KeyDecl::new(
+            keys::ADMIT_STALE_POLICY,
+            Value::Text("reprobe".into()),
+            Value::Text("reprobe".into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project])
+        .risky(),
+        KeyDecl::new(
+            keys::ADMIT_RANK_ORDER,
+            Value::Text("home_prepaid_warm_first".into()),
+            Value::Text("home_prepaid_warm_first".into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project])
+        .risky(),
+        KeyDecl::new(
+            keys::STALL_POLICY,
+            Value::Text("inspect_checkpoint_terminate".into()),
+            Value::Text("inspect_checkpoint_terminate".into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project])
+        .risky(),
+        KeyDecl::new(
+            keys::STALL_ZERO_PROGRESS_MS,
+            Value::Int(300_000),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project])
+        .risky(),
+    ]
 }
 
 pub fn declaration() -> Declaration {
@@ -349,6 +438,7 @@ pub fn declaration() -> Declaration {
         )
         .at(&[PlaceKind::Vault]),
     ];
+    d.keys.extend(admission_keys());
     d.act_powers = vec![
         ActPowerDecl::open(verbs::HAND_IN),
         ActPowerDecl::shut(verbs::LAND, Loss::SecretLeaving),

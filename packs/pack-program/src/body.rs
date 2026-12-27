@@ -497,7 +497,7 @@ impl ProgramBody {
             host: HOST.into(),
             method: METHOD.into(),
             path: PATH.into(),
-            body: serde_json::to_vec(&request).expect("plain data"),
+            body: job::process_body(cx, &request),
             ..RequestFrame::default()
         };
         core.call_port(&PortCall::new(PORT, PORT_RUN), &frame.encode(), None)
@@ -946,7 +946,7 @@ impl ProgramBody {
             host: HOST.into(),
             method: METHOD.into(),
             path: PATH.into(),
-            body: serde_json::to_vec(&request).expect("plain data"),
+            body: job::process_body(cx, &request),
             ..RequestFrame::default()
         };
         core.call_port(&PortCall::new(PORT, PORT_LAND), &frame.encode(), None)

@@ -372,8 +372,27 @@ impl RentedScope {
 }
 
 impl OutsidePort for RentedScope {
+    fn serialized_egress(&self) -> bool {
+        true
+    }
+
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
-        match wire(act, request).and_then(|r| self.post(&r)) {
+        let send = || wire(act, request).and_then(|r| self.post(&r));
+        // The whole synchronous custody transition, including provider.start,
+        // is serialized with the witness cut. A local pre-assigned session has
+        // only the signed assignment; it cannot create a new paid asset.
+        let sent = match core_gate::effect::SendPermit::current() {
+            Some(p) => match super::paired_job::present(&p, act, send) {
+                Ok(outcome) => outcome,
+                Err(reason) => {
+                    return SendOutcome::Failed {
+                        why: reason.to_string(),
+                    };
+                }
+            },
+            None => send(),
+        };
+        match sent {
             Some(body) => SendOutcome::Sent {
                 answer: answer(body),
             },
@@ -390,6 +409,114 @@ impl OutsidePort for RentedScope {
             },
             None => LookUp::CannotTell,
         }
+    }
+}
+
+/// A confirmed provider offer for *new* spend, including creation of a
+/// machine. Existing signed assignments in RentedScope have an asset already;
+/// Transport::start is not a provision-or-buy operation.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Quote {
+    pub id: Id,
+    pub order: Id,
+    pub peer: Id,
+    pub slot: Id,
+    pub generation: u64,
+    pub until: Moment,
+    pub amount: u64,
+    pub unit: core_line::Unit,
+    pub line: core_line::LineId,
+    pub payer: Id,
+}
+
+/// Supplied by the Line issuer and the confirmation desk, never by a
+/// capacity advertisement. Hold and quote are checked under the booking lock.
+pub struct Funding<'a> {
+    pub confirmed: &'a Quote,
+    pub book: &'a dyn core_rows::store::View,
+    pub issuer: core_line::ThisMachine<'a>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reservation {
+    pub quote: Quote,
+    pub hold: core_line::HoldId,
+    pub take: u32,
+}
+
+impl Funding<'_> {
+    pub(super) fn reservation(
+        &self,
+        order: Id,
+        place: core_rows::scope::Place,
+        now: Moment,
+        max: u64,
+    ) -> Option<Reservation> {
+        use core_line::{HeldFor, HoldStage, read_hold_row, read_line};
+        let q = self.confirmed;
+        let line = read_line(self.book, &q.line)?;
+        let for_act = HeldFor::Act(order);
+        let hold = read_hold_row(self.book, &for_act.hold_id())?;
+        if q.order != order
+            || q.amount == 0
+            || q.amount > max
+            || now >= q.until
+            || line.place != place
+            || line.unit != q.unit
+            || line.payer != q.payer
+            || hold.line != q.line
+            || hold.payer != q.payer
+            || hold.held_for != for_act
+            || hold.stage != HoldStage::Held
+            || hold.amount < q.amount
+            || core_line::check_issuer(self.book, &q.line, hold.generation, &self.issuer).is_err()
+        {
+            return None;
+        }
+        Some(Reservation {
+            quote: q.clone(),
+            hold: hold.hold,
+            take: hold.take,
+        })
+    }
+}
+
+impl Reservation {
+    pub(super) fn covers(&self, report: &super::local_scope::measure::CapacityReport) -> bool {
+        use super::local_scope::measure::Supply;
+        let q = &self.quote;
+        report.supply == Supply::Paid(q.id)
+            && report.peer == q.peer
+            && report.slot == q.slot
+            && report.generation == q.generation
+    }
+
+    /// The issuer commits this batch on the provider's definitive ACK. Never
+    /// give a hold back for a lost ACK. Line's conditional update is idempotent
+    /// even across a crash between its commit and journal reconciliation.
+    pub(super) fn debit(
+        &self,
+        funding: &Funding<'_>,
+    ) -> Result<core_rows::store::Batch, core_base::register::Refusal> {
+        if funding.confirmed != &self.quote
+            || !core_line::read_hold_row(funding.book, &self.hold).is_some_and(|h| {
+                h.take == self.take
+                    && h.line == self.quote.line
+                    && h.amount >= self.quote.amount
+                    && h.held_for.id() == self.quote.order
+            })
+        {
+            return Err(core_base::register::Refusal::new(
+                crate::pool::booking::FUNDING,
+                "different quote or hold take",
+            ));
+        }
+        core_line::settle(
+            funding.book,
+            &funding.issuer,
+            &self.hold,
+            Some(self.quote.amount),
+        )
     }
 }
 

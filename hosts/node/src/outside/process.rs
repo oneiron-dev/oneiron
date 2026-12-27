@@ -6,7 +6,7 @@
 //! FENCE (row program-run-fenced): this program's sandbox runner (`sandbox-run --sh`, [`crate::sandbox_run`]) runs the
 //! line behind `host.fence.linux_landlock_run` with the worktree as the run's folder: it reads the system's folders
 //! and the worktree, writes the worktree alone, makes no socket and sees no process of the host; its environment is
-//! the request's pairs alone. Bubblewrap ([`super::Confine`], row seat-sandbox) is not around it: the fence reaches
+//! the request's pairs and the admitted compile/test token counts. Bubblewrap ([`super::Confine`], row seat-sandbox) is not around it: the fence reaches
 //! less. A machine where the fence is not proved runs nothing (the answer's `refused` names it). A request that does
 //! not ask for the fence (a seat's landing program, the pack's `land.sh`, which runs its done command through the same
 //! runner itself; the git bridge's worktree) is started confined by bubblewrap as before. The Owner's own program runs as the host's user, as he runs his programs. The program leads its own
@@ -27,6 +27,10 @@
 //! of a run, ends the run of that act, its whole group of processes with it, and its answer's `exit` is then null with
 //! no `refused`; the local operation `program.process.digest` reads the inputs of a step (`super::step_inputs`).
 
+use super::job_journal::{LocalSlot, RecoveryStep};
+use super::local_scope::measure::Footprint;
+use crate::pool::booking::{Compile, Policy, QUEUED, Recovery, StartKind, WEDGED};
+use std::time::Duration;
 use super::confine::{BWRAP, Confine};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
@@ -195,6 +199,270 @@ fn wait_unreaped(pid: u32) {
     }
 }
 
+
+pub(super) fn group_empty(group: u32) -> bool {
+    let Ok(pid) = i32::try_from(group) else {
+        return false;
+    };
+    if pid <= 1 {
+        return false;
+    }
+    #[allow(unsafe_code)]
+    // SAFETY: signal 0 probes the group only. EPERM or any uncertainty keeps it booked.
+    let result = unsafe { libc::kill(-pid, 0) };
+    if result == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH) {
+        return false;
+    }
+    // A native supervisor may not itself be a group leader.
+    #[allow(unsafe_code)]
+    // SAFETY: the same existence probe, for the positive supervisor pid.
+    let owner = unsafe { libc::kill(pid, 0) };
+    owner < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
+}
+
+impl Compile {
+    pub(crate) fn test_width(args: &[String]) -> u32 {
+        jobserver_width(&args.join(" "))
+    }
+
+    fn for_pack(asked: &Asked) -> Result<Self, Refusal> {
+        Self::local(
+            StartKind::Pack,
+            &asked.command,
+            asked.env.iter().map(|(k, v)| (k.as_str(), v.as_str())),
+        )
+    }
+
+    pub(crate) fn local<'a>(
+        kind: StartKind,
+        line: &str,
+        env: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> Result<Self, Refusal> {
+        let mut nonce = [0u8; 32];
+        getrandom::getrandom(&mut nonce).map_err(|_| Refusal::new(QUEUED, "no job generation"))?;
+        let mut tokens = jobserver_width(line);
+        let mut ram = 0;
+        let mut disk = 0;
+        for (name, value) in env {
+            let amount = || {
+                value
+                    .parse()
+                    .map_err(|_| Refusal::new(QUEUED, format!("invalid {name}")))
+            };
+            match name {
+                "CARGO_BUILD_JOBS" | "RUST_TEST_THREADS" => {
+                    let requested =
+                        value
+                            .parse::<u32>()
+                            .ok()
+                            .filter(|n| *n != 0)
+                            .ok_or_else(|| {
+                                Refusal::new(QUEUED, format!("unknown jobserver width: {name}"))
+                            })?;
+                    tokens = tokens.max(requested);
+                }
+                "MAKEFLAGS" | "CARGO_MAKEFLAGS" => tokens = tokens.max(jobserver_width(value)),
+                "ONEIRON_BUILD_RAM_BYTES" => ram = amount()?,
+                "ONEIRON_BUILD_DISK_BYTES" => disk = amount()?,
+                _ => {}
+            }
+        }
+        Ok(Self {
+            order: Id::of(core_base::Purpose::new("host.compile.unit"), &[&nonce]),
+            kind,
+            need: Footprint { tokens, ram, disk },
+            requires: Vec::new(),
+            affinity: None,
+        })
+    }
+}
+
+fn jobserver_width(line: &str) -> u32 {
+    let mut words = line.split_ascii_whitespace();
+    let mut width = 1;
+    while let Some(word) = words.next() {
+        let count = match word {
+            "-j" | "--jobs" | "--test-threads" => words.next(),
+            _ => word
+                .strip_prefix("-j")
+                .or_else(|| word.strip_prefix("--jobs="))
+                .or_else(|| word.strip_prefix("--test-threads=")),
+        };
+        if let Some(n) = count.and_then(|s| s.trim_end_matches([';', '&']).parse::<u32>().ok()) {
+            width = width.max(n);
+        }
+    }
+    width
+}
+
+/// Cumulative counters for a *tree*, not elapsed time in the command. A
+/// worker appearing, leaving, unblocking, or exchanging a jobserver token
+/// changes the sample. Incomplete observations break the proof of a wedge.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, Deserialize)]
+pub(crate) struct Progress {
+    pub cpu_ticks: u64,
+    pub io_bytes: u64,
+    pub jobserver_ops: u64,
+    pub workers: u64,
+    pub blocked: u64,
+}
+
+#[cfg(target_os = "linux")]
+fn tree_progress(root: u32) -> Option<Progress> {
+    let mut pending = vec![root];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut total = Progress::default();
+    let mut all_blocked = true;
+    while let Some(pid) = pending.pop() {
+        if !seen.insert(pid) {
+            continue;
+        }
+        let dir = PathBuf::from(format!("/proc/{pid}"));
+        let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
+        let fields: Vec<_> = stat.rsplit_once(") ")?.1.split_ascii_whitespace().collect();
+        let number = |i: usize| fields.get(i)?.parse::<u64>().ok();
+        total.cpu_ticks = total
+            .cpu_ticks
+            .checked_add(number(11)?)?
+            .checked_add(number(12)?)?;
+        total.workers = total.workers.wrapping_add(number(19)? ^ u64::from(pid));
+        let io = std::fs::read_to_string(dir.join("io")).ok()?;
+        let count = |key: &str| {
+            io.lines()
+                .find_map(|s| s.strip_prefix(key))?
+                .trim()
+                .parse::<u64>()
+                .ok()
+        };
+        total.io_bytes = total
+            .io_bytes
+            .checked_add(count("rchar:")?)?
+            .checked_add(count("wchar:")?)?;
+        // Include pipe read/write completions (even a zero-byte wake) as well
+        // as bytes; jobserver tokens need not touch a disk or stdout.
+        total.jobserver_ops = total
+            .jobserver_ops
+            .checked_add(count("syscr:")?)?
+            .checked_add(count("syscw:")?)?;
+        let channel = std::fs::read_to_string(dir.join("wchan")).ok()?;
+        if matches!(*fields.first()?, "T" | "t" | "D")
+            || ["futex", "pipe_read", "pipe_write", "do_wait"]
+                .iter()
+                .any(|w| channel.contains(w))
+        {
+            total.blocked += 1;
+        } else {
+            // A runnable task or a deliberate sleep is not a proved deadlock.
+            all_blocked = false;
+        }
+        for task in std::fs::read_dir(dir.join("task")).ok()? {
+            let children = std::fs::read_to_string(task.ok()?.path().join("children")).ok()?;
+            for child in children.split_ascii_whitespace() {
+                pending.push(child.parse().ok()?);
+            }
+        }
+    }
+    if !all_blocked {
+        total.blocked = 0;
+    }
+    Some(total)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn tree_progress(_: u32) -> Option<Progress> {
+    // No complete tree I/O observation: do not diagnose by time alone.
+    None
+}
+
+#[derive(Default)]
+pub(crate) struct Stall {
+    baseline: Option<(u64, Progress)>,
+    reported: bool,
+}
+
+impl Stall {
+    pub(crate) fn observe(
+        &mut self,
+        now: u64,
+        sample: Option<Progress>,
+        limits: Policy,
+    ) -> Option<Recovery> {
+        let Some(sample) = sample.filter(|s| s.blocked > 0) else {
+            *self = Self::default();
+            return None;
+        };
+        if let Some((since, old)) = self.baseline
+            && old == sample
+            && now >= since
+        {
+            if !self.reported && now - since >= limits.zero_ms {
+                self.reported = true;
+                return Some(limits.recovery);
+            }
+        } else {
+            self.baseline = Some((now, sample));
+            self.reported = false;
+        }
+        None
+    }
+}
+
+impl LocalSlot {
+    /// First preserve the diagnosis and the dirty-work checkpoint intent.
+    /// Workspace::checkpoint scans the bytes after the fence has reaped, not
+    /// while another process can still be writing them.
+    pub(crate) fn recover(
+        &mut self,
+        action: Recovery,
+        sample: Progress,
+        stop: impl FnOnce(),
+    ) -> Result<(), Refusal> {
+        self.slot.stalled = Some(sample);
+        self.record(RecoveryStep::Inspect)?;
+        if action != Recovery::ObserveOnly {
+            self.record(RecoveryStep::Checkpoint)?;
+        }
+        if action == Recovery::InspectCheckpointTerminate {
+            self.record(RecoveryStep::Terminate)?;
+            stop();
+        }
+        Ok(())
+    }
+
+    pub(crate) fn watch<T>(
+        &mut self,
+        pid: u32,
+        stop: impl FnOnce() + Send,
+        wait: impl FnOnce() -> T,
+    ) -> (T, bool) {
+        let limits = self.slot.placement.limits;
+        let interval = Duration::from_millis((limits.zero_ms / 4).max(1));
+        let (done, end) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|scope| {
+            let monitor = scope.spawn(move || {
+                let mut stall = Stall::default();
+                let start = Instant::now();
+                while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+                    end.recv_timeout(interval)
+                {
+                    let now = start.elapsed().as_millis() as u64;
+                    let sample = tree_progress(pid);
+                    if let Some(action) = stall.observe(now, sample, limits) {
+                        return self
+                            .recover(action, sample.expect("observed tree"), stop)
+                            .is_ok()
+                            && action == Recovery::InspectCheckpointTerminate;
+                    }
+                }
+                false
+            });
+            let result = wait();
+            drop(done);
+            (result, monitor.join().expect("progress observer"))
+        })
+    }
+}
+
 /// Runs a program on this machine, as this file says; a program that is not the Owner's own runs confined so.
 #[derive(Clone, Debug, Default)]
 pub struct ProcessPort {
@@ -215,6 +483,44 @@ pub struct ProcessPort {
 }
 
 impl ProcessPort {
+    fn native_run(
+        &self,
+        permit: &super::native_stop::Permit,
+        act: Id,
+        request: &[u8],
+    ) -> SendOutcome {
+        // The native supervisor validates the exact wire and synchronously
+        // drains its unit. Its fenced branch goes through admitted_step.
+        let run = WireRequest::read(request).and_then(|w| {
+            let asked = serde_json::from_slice::<Asked>(&w.payload).ok()?;
+            Some((asked, w.payload))
+        });
+        let Some((asked, payload)) = run.filter(|(a, _)| a.owners || !a.fenced) else {
+            return permit.send(self, act, request);
+        };
+        let Ok(job) = serde_json::from_slice::<JobAsked>(&payload) else {
+            return SendOutcome::Failed {
+                why: QUEUED.to_string(),
+            };
+        };
+        let start = Compile::for_pack(&asked).and_then(|compile| {
+            LocalSlot::start(Path::new(&asked.worktree), compile, job.admission, || {
+                Ok(((), std::process::id()))
+            })
+        });
+        let (_, slot) = match start {
+            Ok(unit) => unit,
+            Err(reason) => {
+                return SendOutcome::Failed {
+                    why: reason.to_string(),
+                };
+            }
+        };
+        let answer = permit.send(self, act, request);
+        let _ = slot.reaped();
+        answer
+    }
+
     /// The port of a vault in these folders: a seat's program reaches neither of them (nor those `hidden` adds);
     /// each path of `kept` (the seats' side of the door) stays reachable.
     pub fn of_vault(data: &str, keys: &str, hidden: &[String], kept: &[&str]) -> ProcessPort {
@@ -391,6 +697,7 @@ pub(super) struct Asked {
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct JobAsked {
+    admission: Policy,
     live: bool,
     stop: Option<Id>,
 }
@@ -514,8 +821,15 @@ impl LocalPort for ProcessPort {
 
 impl OutsidePort for ProcessPort {
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
+        if core_gate::effect::SendPermit::current()
+            .is_some_and(|p| p.binding().slot != act || !p.valid())
+        {
+            return SendOutcome::Failed {
+                why: crate::pool::booking::FENCED.to_string(),
+            };
+        }
         if let Some(permit) = &self.native {
-            return permit.send(self, act, request);
+            return self.native_run(permit, act, request);
         }
         let Some(wire) = WireRequest::read(request) else {
             return SendOutcome::Failed { why: "the port was handed no wire request".to_string() };
@@ -523,7 +837,11 @@ impl OutsidePort for ProcessPort {
         if wire.destination.is_empty() {
             return SendOutcome::Failed { why: "the request names no destination".to_string() };
         }
-        let job: JobAsked = serde_json::from_slice(&wire.payload).unwrap_or_default();
+        let Ok(job) = serde_json::from_slice::<JobAsked>(&wire.payload) else {
+            return SendOutcome::Failed {
+                why: format!("{QUEUED}: invalid program admission settings"),
+            };
+        };
         if let Some(stop) = job.stop {
             self.runs.stop(stop);
             return sent(&serde_json::json!({}));
@@ -568,6 +886,14 @@ impl OutsidePort for ProcessPort {
         if !Path::new(&asked.worktree).is_dir() {
             return SendOutcome::Failed { why: format!("the worktree {} is no folder", asked.worktree) };
         }
+        let compile = match Compile::for_pack(&asked) {
+            Ok(job) => job,
+            Err(reason) => {
+                return SendOutcome::Failed {
+                    why: reason.to_string(),
+                };
+            }
+        };
         let tree = if asked.tree { tree_of(&asked.worktree) } else { None };
         let stamp = act.to_hex();
         let out_path = std::env::temp_dir().join(format!("host-node-program-{stamp}.out"));
@@ -681,16 +1007,38 @@ impl OutsidePort for ProcessPort {
         // The program leads a process group of its own, so that the whole of it can be ended at once.
         command.process_group(0);
         let started = Instant::now();
-        let mut child = match command.spawn() {
-            Ok(child) => child,
-            Err(e) => {
-                let _ = std::fs::remove_file(&out_path);
-                let _ = std::fs::remove_file(&err_path);
-                removed(&fresh);
-                let how = if asked.owners { String::new() } else { format!(" (a seat's program is started confined by {}; is it on this machine?)", BWRAP) };
-                return SendOutcome::Failed { why: format!("the program was not started: {e}{how}") };
-            }
+        let tokens = compile.need.tokens;
+        if !fenced {
+            command.env("CARGO_BUILD_JOBS", tokens.to_string());
+            command.env("RUST_TEST_THREADS", tokens.to_string());
+        }
+        let start = || {
+            let child = command.spawn().map_err(|e| {
+                let how = if asked.owners {
+                    String::new()
+                } else {
+                    format!(
+                        " (a seat's program is started confined by {}; is it on this machine?)",
+                        BWRAP
+                    )
+                };
+                Refusal::new(QUEUED, format!("the program was not started: {e}{how}"))
+            })?;
+            let group = child.id();
+            Ok((child, group))
         };
+        let (mut child, mut slot) =
+            match LocalSlot::start(Path::new(&asked.worktree), compile, job.admission, start) {
+                Ok(unit) => unit,
+                Err(reason) => {
+                    let _ = std::fs::remove_file(&out_path);
+                    let _ = std::fs::remove_file(&err_path);
+                    removed(&fresh);
+                    return SendOutcome::Failed {
+                        why: reason.to_string(),
+                    };
+                }
+            };
         // A program does not outlive its host: a watcher reads a pipe only this host holds the other end of. When the
         // host is gone, however it went, the read ends and the watcher ends the program's whole group.
         // A stop closes that pipe itself.
@@ -707,7 +1055,19 @@ impl OutsidePort for ProcessPort {
         // The runner copies what a kept job prints to its own error output.
         let live = job.live.then(|| if fenced { err_path.clone() } else { out_path.clone() });
         self.runs.started(act, watcher.as_mut().ok().and_then(|w| w.stdin.take()), live);
-        wait_unreaped(child.id());
+        let group = child.id();
+        let wedged = if fenced {
+            // The sandbox supervisor observes and revokes the whole guest.
+            wait_unreaped(group);
+            false
+        } else {
+            slot.watch(
+                group,
+                || super::native_stop::signal_group(group, libc::SIGKILL),
+                || wait_unreaped(group),
+            )
+            .1
+        };
         let ended = self.runs.ended(act);
         if ended.stopped {
             // The program has ended and may have left others of its group behind: a stopped run ends whole.
@@ -730,7 +1090,10 @@ impl OutsidePort for ProcessPort {
                 return SendOutcome::Unknown;
             }
         };
-        let body = if ended.stopped {
+        if group_empty(group) {
+            let _ = slot.reaped();
+        }
+        let mut body = if ended.stopped || wedged {
             // However the program took the signal, it did not end by itself: it has no exit code.
             let out = if !fenced {
                 last_lines(&out_path, asked.keep)
@@ -762,6 +1125,11 @@ impl OutsidePort for ProcessPort {
         };
         let _ = std::fs::remove_file(&out_path);
         let _ = std::fs::remove_file(&err_path);
+        body["compile"] = serde_json::json!(&slot.slot);
+        if wedged {
+            body["err"] =
+                serde_json::json!([format!("{WEDGED}: checkpointed; cancelled group {group}")]);
+        }
         sent(&body)
     }
 
@@ -894,5 +1262,633 @@ mod tests {
         // the tree is read before the program starts: a program that changes a tracked file does not change it
         assert_eq!(body("echo two > a")["tree"], json!({ "commit": head.trim(), "changed": false }));
         assert_eq!(body("true")["tree"], json!({ "commit": head.trim(), "changed": true }));
+    }
+
+    use crate::outside::job_journal::{DispatchFence, Fleet, Journal, Probe, Slot, State};
+    use crate::outside::local_scope::measure::{CapacityReport, Supply};
+    use crate::outside::rented::{Funding, Quote};
+    use crate::pool::booking::{Admission, FENCED, FUNDING, Ranking, STALE, StalePolicy};
+    use core_gate::effect::SendPermit;
+    use core_line::{HeldFor, ThisMachine};
+    use core_machine::{MachineId, MachinePart};
+    use core_pack_api::decls::setting::Value as Setting;
+    use core_rows::scope::Moment;
+    use pack_program::keys;
+    use proofs_host::models::{Rows, id, stamp};
+    use proofs_host::{Build, Machine, Vault, log_place};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // Capture the real grant and the pack's resolved program settings at the
+    // same port invocation. Nothing in the tests can construct a D7 permit.
+    #[derive(Default)]
+    struct Starts(Mutex<Option<(SendPermit, Policy)>>);
+
+    impl OutsidePort for Starts {
+        fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
+            let permit = SendPermit::current().unwrap();
+            assert_eq!(permit.binding().slot, act);
+            let wire = WireRequest::read(request).unwrap();
+            let policy = serde_json::from_slice::<JobAsked>(&wire.payload)
+                .unwrap()
+                .admission;
+            *self.0.lock().unwrap() = Some((permit, policy));
+            sent(&json!({"exit": 0, "millis": 1, "out": [], "err": []}))
+        }
+
+        fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+            LookUp::CannotTell
+        }
+    }
+
+    impl Starts {
+        fn vault(self: &Arc<Self>) -> Vault {
+            let mut vault = Vault::open(
+                Build::default()
+                    .with_pack(pack_program::declaration(), pack_program::body())
+                    .with_outside(pack_program::PORT, self.clone()),
+            );
+            vault.install(&pack_program::declaration());
+            vault
+        }
+
+        fn capture(&self, vault: &mut Vault, work: &str) -> (SendPermit, Admission) {
+            let request = pack_program::forms::RunArgs {
+                work: work.into(),
+                worktree: "/workspace".into(),
+                command: "cargo test -j2".into(),
+                expect: String::new(),
+                env: vec![],
+            };
+            let _: pack_program::forms::StartSeen =
+                vault.owner(pack_program::verbs::RUN, &request, log_place());
+            vault.tick_after(1);
+            let (permit, limits) = self.0.lock().unwrap().take().expect("program.process send");
+            (
+                permit,
+                Admission {
+                    place: log_place(),
+                    limits,
+                    concurrency: 4,
+                    peers: vec![id("local"), id("remote")],
+                },
+            )
+        }
+    }
+
+    fn compile(p: &SendPermit, kind: StartKind) -> Compile {
+        let mut job = Compile::local(
+            kind,
+            "cargo test -j2",
+            [("CARGO_BUILD_JOBS", "3")].into_iter(),
+        )
+        .unwrap();
+        job.order = p.binding().slot;
+        job.need.ram = 1 << 30;
+        job.need.disk = 1 << 30;
+        job.requires.push("rust".into());
+        job.affinity = Some(id("tree"));
+        job
+    }
+
+    fn capacity(supply: Supply) -> CapacityReport {
+        let local = supply == Supply::Home;
+        CapacityReport {
+            measured: Moment(100_000),
+            peer: if local { id("local") } else { id("remote") },
+            slot: if local { id("a") } else { id("b") },
+            generation: 9,
+            supply,
+            quota: Footprint {
+                tokens: 4,
+                ram: 10 << 30,
+                disk: 10 << 30,
+            },
+            reserved: Footprint::default(),
+            load_milli: Some(900),
+            memory_pressure_permille: Some(2),
+            capabilities: vec!["rust".into()],
+            warm: local.then_some(id("tree")),
+        }
+    }
+
+    struct Workers {
+        reports: Vec<CapacityReport>,
+        starts: AtomicUsize,
+        paid: AtomicUsize,
+        state: Probe,
+        revoke_at_release: Option<core_gate::effect::Cancellation>,
+    }
+
+    impl Workers {
+        fn offering(reports: Vec<CapacityReport>) -> Self {
+            Self {
+                reports,
+                starts: AtomicUsize::new(0),
+                paid: AtomicUsize::new(0),
+                state: Probe::Running,
+                revoke_at_release: None,
+            }
+        }
+    }
+
+    impl Fleet for Workers {
+        fn observe(&self) -> Result<(Moment, Vec<CapacityReport>), Refusal> {
+            if let Some(cut) = &self.revoke_at_release {
+                cut.stop();
+            }
+            Ok((Moment(100_000), self.reports.clone()))
+        }
+        fn release(&self, slot: &Slot) -> Probe {
+            self.starts.fetch_add(1, Ordering::SeqCst);
+            if let Supply::Paid(quote) = slot.placement.report.supply {
+                assert_eq!(slot.reservation.as_ref().unwrap().quote.id, quote);
+                self.paid.fetch_add(1, Ordering::SeqCst);
+            }
+            self.state
+        }
+        fn inspect(&self, slot: &Slot) -> Probe {
+            assert_eq!(slot.placement.report.generation, 9);
+            self.state
+        }
+    }
+
+    fn write(book: &mut Rows, batch: core_rows::store::Batch) {
+        for want in batch.wants {
+            let core_rows::store::Want::Put(draft) = want else {
+                panic!("not a Line update")
+            };
+            let (key, value) = draft.stamped(&stamp("Line"));
+            book.0.insert(key, value);
+        }
+    }
+
+    fn reserved(order: Id, here: ThisMachine<'_>) -> (Quote, Rows) {
+        use core_line::{Cap, GrantMaximum, HoldAnswer, HoldRequest, LineSpec, Unit, UnitClass};
+        let mut book = Rows::default();
+        let spec = LineSpec {
+            payer: id("payer"),
+            unit: Unit::new(UnitClass::Cash, Name::new("usd")),
+            place: log_place(),
+            issuer: Some(here.machine),
+        };
+        let (line, opened) = core_line::open_line(&book, &here, &spec, id("opened")).unwrap();
+        write(&mut book, opened);
+        let quote = Quote {
+            id: id("confirmed"),
+            order,
+            peer: id("remote"),
+            slot: id("b"),
+            generation: 9,
+            until: Moment(110_000),
+            amount: 7,
+            unit: spec.unit.clone(),
+            line,
+            payer: spec.payer,
+        };
+        let hold = HoldRequest {
+            line,
+            amount: 7,
+            unit: spec.unit,
+            held_for: HeldFor::Act(order),
+        };
+        let max = GrantMaximum {
+            grant: id("scoped"),
+            line,
+            maximum: 7,
+        };
+        let HoldAnswer::Held { batch, .. } =
+            core_line::hold(&book, &here, &hold, Cap::AtMost(7), Some(&max)).unwrap()
+        else {
+            panic!("hold")
+        };
+        write(&mut book, batch);
+        (quote, book)
+    }
+
+    #[test]
+    fn p30_single_compile_queue_races_shell_and_scheduled_starts_and_queues_mis_sized_with_zero_paid()
+     {
+        let starts = Arc::new(Starts::default());
+        let mut vault = starts.vault();
+        let (shell, grant) = starts.capture(&mut vault, "shell");
+        let (scheduled, _) = starts.capture(&mut vault, "scheduled");
+        let disk = Machine::new();
+        let machine = MachineId(id("local"));
+        let journal = Journal::init(disk.folder(), machine).unwrap();
+        let mut second = capacity(Supply::Home);
+        second.slot = id("second");
+        let mut workers = Workers::offering(vec![capacity(Supply::Home), second]);
+        let barrier = std::sync::Barrier::new(2);
+        let one = |p: &SendPermit, kind| {
+            let concurrent = Journal::open(disk.folder(), machine).unwrap();
+            let job = compile(p, kind);
+            barrier.wait();
+            concurrent.dispatch(&job, &grant, grant.decision(), None, &workers, p)
+        };
+        let (a, b) = std::thread::scope(|s| {
+            let left = s.spawn(|| one(&shell, StartKind::Shell));
+            let right = one(&scheduled, StartKind::Scheduled);
+            (left.join().unwrap(), right)
+        });
+        let (Ok(won), Err(queued)) = (if a.is_ok() { (a, b) } else { (b, a) }) else {
+            panic!("exactly one fits")
+        };
+        assert_eq!(queued.word, QUEUED);
+        assert_eq!(won.job.need.tokens, 3);
+        assert_eq!(workers.starts.load(Ordering::SeqCst), 1);
+        workers.state = Probe::EmptyClean;
+        journal.reconcile(won.job.order, &workers).unwrap();
+        workers.state = Probe::Running;
+        workers.reports.truncate(1);
+        let (p, _) = starts.capture(&mut vault, "heavy");
+        let mut heavy = compile(&p, StartKind::Test);
+        heavy.need.ram = 10 << 30;
+        let dispatch =
+            |fleet: &Workers| journal.dispatch(&heavy, &grant, grant.decision(), None, fleet, &p);
+        assert_eq!(dispatch(&workers).unwrap_err().word, QUEUED);
+        let mut cloud = capacity(Supply::Paid(id("confirmed")));
+        cloud.quota.ram = 32 << 30;
+        workers.reports = vec![cloud];
+        assert_eq!(dispatch(&workers).unwrap_err().word, FUNDING);
+        assert_eq!(workers.paid.load(Ordering::SeqCst), 0);
+
+        vault.put_setting(keys::FUNDING_MAX_NEW_SPEND, Setting::Int(7));
+        let (p, grant) = starts.capture(&mut vault, "funded");
+        heavy.order = p.binding().slot;
+        let machines = MachinePart::one_machine(id("issuer"));
+        let issuer = ThisMachine {
+            machines: &machines,
+            machine: machines.the_one_machine().unwrap(),
+        };
+        let (quote, mut book) = reserved(heavy.order, issuer);
+        let buy =
+            |funding| journal.dispatch(&heavy, &grant, grant.decision(), funding, &workers, &p);
+        assert_eq!(buy(None).unwrap_err().word, FUNDING);
+        let funding = Funding {
+            confirmed: &quote,
+            book: &book,
+            issuer,
+        };
+        let paid = buy(Some(&funding)).unwrap();
+        let charge = paid.reservation.as_ref().unwrap();
+        assert_eq!(charge.quote.amount, 7);
+        assert_eq!(paid.placement.report.peer, quote.peer);
+        assert_eq!(buy(Some(&funding)).unwrap(), paid);
+        assert_eq!(workers.paid.load(Ordering::SeqCst), 1);
+        let batch = journal.acknowledge_purchase(&funding).unwrap();
+        write(&mut book, batch);
+        let duplicate = Funding {
+            confirmed: &quote,
+            book: &book,
+            issuer,
+        };
+        let reopened = Journal::open(disk.folder(), machine).unwrap();
+        let again = reopened.acknowledge_purchase(&duplicate).unwrap();
+        assert!(again.wants.is_empty());
+        let count = core_line::read_line_count(&book, &quote.line).unwrap();
+        assert_eq!((count.held, count.spent), (0, 7));
+    }
+
+    #[test]
+    fn p30_reopen_after_worker_loss_and_dup_ack_prevents_reissue_and_semaphore_leak() {
+        use crate::outside::job_journal::volume::{Pressure, WorkspacePool};
+        use pack_sandbox_runner::keys as sandbox;
+        use proofs_host::program::{Staying, wait_for};
+        let starts = Arc::new(Starts::default());
+        let mut vault = starts.vault();
+        let disk = Machine::new();
+        let machine = MachineId(id("local"));
+        let (p, grant) = starts.capture(&mut vault, "compile");
+        let job = compile(&p, StartKind::Scheduled);
+        let mut workers = Workers::offering(vec![capacity(Supply::Home)]);
+        workers.state = Probe::Unknown;
+        let issue = |j: &Journal, fleet: &Workers| {
+            j.dispatch(&job, &grant, grant.decision(), None, fleet, &p)
+        };
+        let first = Journal::init(disk.folder(), machine).unwrap();
+        assert_eq!(issue(&first, &workers).unwrap().state, State::Uncertain);
+        drop(first);
+        let reopened = Journal::open(disk.folder(), machine).unwrap();
+        assert_eq!(issue(&reopened, &workers).unwrap().state, State::Uncertain);
+        let (p2, next) = starts.capture(&mut vault, "another");
+        let other = compile(&p2, StartKind::Test);
+        let try_next =
+            |fleet: &Workers| reopened.dispatch(&other, &next, next.decision(), None, fleet, &p2);
+        assert_eq!(try_next(&workers).unwrap_err().word, QUEUED);
+        workers.state = Probe::Running;
+        for _ in 0..2 {
+            assert_eq!(
+                reopened.reconcile(job.order, &workers).unwrap().state,
+                State::Running
+            );
+        }
+        assert_eq!(try_next(&workers).unwrap_err().word, QUEUED);
+        workers.state = Probe::EmptyClean;
+        for _ in 0..2 {
+            assert_eq!(
+                reopened.reconcile(job.order, &workers).unwrap().state,
+                State::Closed
+            );
+        }
+        workers.state = Probe::Running;
+        assert_eq!(issue(&reopened, &workers).unwrap().state, State::Closed);
+        assert_eq!(try_next(&workers).unwrap().state, State::Running);
+        assert_eq!(workers.starts.load(Ordering::SeqCst), 2);
+
+        let mut home = Vault::open(Build::default().with_pack(
+            pack_sandbox_runner::declaration(),
+            pack_sandbox_runner::body(),
+        ));
+        home.install(&pack_sandbox_runner::declaration());
+        home.put_setting(
+            sandbox::WORKSPACE_ALLOW_DEGRADED_PLACEMENT,
+            Setting::Bool(true),
+        );
+        home.put_setting(sandbox::WORKSPACE_RESCUE_RESERVE_BYTES, Setting::Int(4096));
+        let build = Machine::new();
+        let root = home.machine.data();
+        let pool = WorkspacePool::open(home.host().gate(), &root, build.folder()).unwrap();
+        let row = home.keep_record(
+            "compile",
+            core_rows::scope::Place::whole_world(id("project")),
+        );
+        let who = core_store::FolderLease {
+            row: row.clone(),
+            machine: machine.id(),
+            attempt: job.order,
+        };
+        let inputs = [("source".to_string(), (row, b"original".as_slice()))].into();
+        let mut work = pool
+            .materialize(who, job.order, id("domain"), &inputs)
+            .unwrap();
+        let workspace = work.report().slot;
+        let src = work.start_build().unwrap().join("src");
+        let fixture = |script| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]).current_dir(&src).process_group(0);
+            let mut child = Staying::started(&mut cmd);
+            let pid = child.hear().as_u64().unwrap() as u32;
+            (child, pid)
+        };
+        let (active, running) = fixture("echo $$; while test ! -e done; do :; done");
+        let wedge = Compile::local(StartKind::Shell, "cargo test", std::iter::empty()).unwrap();
+        let ((frozen, pid), mut unit) = LocalSlot::start(&src, wedge, grant.limits, || {
+            let stopped = fixture("printf dirty > source; echo $$; kill -STOP $$");
+            let pid = stopped.1;
+            Ok((stopped, pid))
+        })
+        .unwrap();
+        #[cfg(target_os = "linux")]
+        let frozen_sample = wait_for("stopped group", || {
+            tree_progress(pid).filter(|s| s.blocked != 0)
+        });
+        #[cfg(not(target_os = "linux"))]
+        let frozen_sample = Progress {
+            blocked: 1,
+            ..Progress::default()
+        };
+        let before = tree_progress(running).unwrap_or_default();
+        let mut busy = Stall::default();
+        let mut stopped = Stall::default();
+        let policy = grant.limits;
+        assert_eq!(busy.observe(0, Some(before), policy), None);
+        assert_eq!(stopped.observe(0, Some(frozen_sample), policy), None);
+        #[cfg(not(target_os = "linux"))]
+        let after = Progress {
+            cpu_ticks: 100,
+            ..before
+        };
+        #[cfg(target_os = "linux")]
+        let after = wait_for("compile consumed CPU", || {
+            tree_progress(running).filter(|s| s.cpu_ticks > before.cpu_ticks)
+        });
+        assert_eq!(busy.observe(2 * policy.zero_ms, Some(after), policy), None);
+        let action = stopped
+            .observe(policy.zero_ms, Some(frozen_sample), policy)
+            .unwrap();
+        unit.recover(action, frozen_sample, || {
+            crate::outside::native_stop::signal_group(pid, libc::SIGKILL)
+        })
+        .unwrap();
+        assert_eq!(
+            unit.slot.recovery,
+            [
+                RecoveryStep::Inspect,
+                RecoveryStep::Checkpoint,
+                RecoveryStep::Terminate
+            ]
+        );
+        assert!(!frozen.ended().status.success());
+        unit.reaped().unwrap();
+        std::fs::write(src.join("done"), b"").unwrap();
+        assert!(active.ended().status.success());
+        work.checkpoint().unwrap();
+        assert_eq!(work.metadata().state, core_store::WorkspaceState::Dirty);
+        drop(work);
+        assert!(
+            pool.build_full()
+                .unwrap()
+                .iter()
+                .any(|p| matches!(p, Pressure::RescueAck(slot, _) if *slot == workspace))
+        );
+        assert_eq!(
+            pool.restore(workspace).unwrap()["source"].as_deref(),
+            Some(b"dirty".as_slice())
+        );
+    }
+
+    #[test]
+    fn p30_stale_home_or_executor_token_blocked_by_d7_fence_before_dispatch_or_purchase() {
+        let starts = Arc::new(Starts::default());
+        let mut vault = starts.vault();
+        vault.put_setting(keys::FUNDING_MAX_NEW_SPEND, Setting::Int(7));
+        let disk = Machine::new();
+        let journal = Journal::init(disk.folder(), MachineId(id("local"))).unwrap();
+        let machines = MachinePart::one_machine(id("issuer"));
+        let issuer = ThisMachine {
+            machines: &machines,
+            machine: machines.the_one_machine().unwrap(),
+        };
+        for supply in [Supply::Prepaid, Supply::Paid(id("confirmed"))] {
+            let mut workers = Workers::offering(vec![capacity(supply)]);
+            for cut in ["home", "executor", "fresh"] {
+                let (p, grant) = starts.capture(&mut vault, cut);
+                let job = compile(&p, StartKind::Scheduled);
+                let (q, book) = reserved(job.order, issuer);
+                let funding = Funding {
+                    confirmed: &q,
+                    book: &book,
+                    issuer,
+                };
+                match cut {
+                    "home" => vault.close(),
+                    "executor" => workers.revoke_at_release = Some(p.cancellation()),
+                    _ => workers.revoke_at_release = None,
+                }
+                let result =
+                    journal.dispatch(&job, &grant, grant.decision(), Some(&funding), &workers, &p);
+                if cut != "fresh" {
+                    assert_eq!(result.unwrap_err().word, FENCED);
+                    assert_eq!(workers.starts.load(Ordering::SeqCst), 0);
+                    assert_eq!(workers.paid.load(Ordering::SeqCst), 0);
+                    assert_eq!(core_line::read_line_count(&book, &q.line).unwrap().spent, 0);
+                    if cut == "home" {
+                        // The revoked permit still owns a Store handle until dropped.
+                        drop(p);
+                        vault.reopen();
+                    }
+                    continue;
+                }
+                let issued = result.unwrap();
+                assert!(
+                    matches!(issued.fence, DispatchFence::Presented { executor, .. } if executor == p.binding().executor)
+                );
+                assert_eq!(workers.starts.load(Ordering::SeqCst), 1);
+                assert_eq!(
+                    workers.paid.load(Ordering::SeqCst),
+                    usize::from(matches!(supply, Supply::Paid(_)))
+                );
+                let ended = Workers {
+                    state: Probe::EmptyClean,
+                    ..Workers::offering(vec![])
+                };
+                journal.reconcile(job.order, &ended).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn p30_policy_choices_exercise_seed_authorized_override_and_unauthorized_attempt() {
+        let starts = Arc::new(Starts::default());
+        let mut vault = starts.vault();
+        let disk = Machine::new();
+        let journal = Journal::init(disk.folder(), MachineId(id("local"))).unwrap();
+        let (seed, grant) = starts.capture(&mut vault, "seed");
+        let job = compile(&seed, StartKind::Pack);
+        let mut remote = capacity(Supply::Prepaid);
+        remote.quota.ram = 20 << 30;
+        let mut workers = Workers::offering(vec![remote.clone(), capacity(Supply::Home)]);
+        let choose = |p: &SendPermit, g: &Admission, w: &Workers| {
+            journal.dispatch(&compile(p, StartKind::Pack), g, g.decision(), None, w, p)
+        };
+        assert_eq!(grant.limits, Policy::default());
+        let first = choose(&seed, &grant, &workers).unwrap();
+        assert_eq!(first.placement.report.peer, id("local"));
+        assert!(!first.placement.degraded && first.reservation.is_none());
+        workers.state = Probe::EmptyClean;
+        journal.reconcile(job.order, &workers).unwrap();
+        workers.state = Probe::Running;
+        workers.reports.truncate(1);
+        workers.reports[0].measured = Moment(1);
+        let (next, _) = starts.capture(&mut vault, "stale");
+        assert_eq!(choose(&next, &grant, &workers).unwrap_err().word, STALE);
+        let overrides = [
+            (keys::ADMIT_STALE_POLICY, Setting::Text("degraded".into())),
+            (keys::ADMIT_STALE_REPORT_MS, Setting::Int(20_000)),
+            (
+                keys::ADMIT_RANK_ORDER,
+                Setting::Text("headroom_first".into()),
+            ),
+            (keys::ADMIT_MIN_DISK_HEADROOM_BYTES, Setting::Int(3 << 30)),
+            (keys::ADMIT_MIN_RAM_HEADROOM_BYTES, Setting::Int(2 << 30)),
+            (keys::FUNDING_MAX_NEW_SPEND, Setting::Int(12)),
+            (keys::STALL_POLICY, Setting::Text("checkpoint_only".into())),
+            (keys::STALL_ZERO_PROGRESS_MS, Setting::Int(70_000)),
+        ];
+        let seat = vault.let_in("worker", Some(log_place()));
+        for (key, value) in &overrides {
+            proofs_host::refused(vault.set(Some(seat.key), key.clone(), value.clone()));
+        }
+        let (_, unchanged) = starts.capture(&mut vault, "refused");
+        assert_eq!(unchanged.limits, grant.limits);
+        for (key, value) in overrides {
+            vault.put_setting(key, value);
+        }
+        let (p, changed) = starts.capture(&mut vault, "changed");
+        workers.reports.push(capacity(Supply::Home));
+        let placed = choose(&p, &changed, &workers).unwrap();
+        assert_eq!(placed.placement.report.peer, remote.peer);
+        assert_eq!(placed.placement.report.slot, remote.slot);
+        assert!(placed.placement.degraded);
+        assert_eq!(placed.placement.age_ms, 99_999);
+        let limits = placed.placement.limits;
+        assert_eq!(
+            limits,
+            Policy {
+                spend: 12,
+                ram: 2 << 30,
+                disk: 3 << 30,
+                stale_ms: 20_000,
+                stale: StalePolicy::Degraded,
+                rank: Ranking::HeadroomFirst,
+                zero_ms: 70_000,
+                recovery: Recovery::CheckpointOnly
+            }
+        );
+        let mut stall = Stall::default();
+        let sample = Some(Progress {
+            blocked: 1,
+            ..Progress::default()
+        });
+        assert_eq!(stall.observe(1, sample, limits), None);
+        assert_eq!(
+            stall.observe(70_001, sample, limits),
+            Some(Recovery::CheckpointOnly)
+        );
+        workers.state = Probe::EmptyClean;
+        journal.reconcile(p.binding().slot, &workers).unwrap();
+        workers.state = Probe::Running;
+        let (retry, now) = starts.capture(&mut vault, "retry");
+        let job = compile(&retry, StartKind::Pack);
+        let attempt = |d| journal.dispatch(&job, &now, d, None, &workers, &retry);
+        for limits in [
+            Policy {
+                spend: 13,
+                ..limits
+            },
+            Policy { ram: 0, ..limits },
+            Policy { disk: 0, ..limits },
+            Policy {
+                stale_ms: 30_000,
+                ..limits
+            },
+            Policy {
+                rank: Ranking::WarmFirst,
+                ..limits
+            },
+            Policy {
+                recovery: Recovery::InspectCheckpointTerminate,
+                ..limits
+            },
+            Policy {
+                zero_ms: 10_000,
+                ..limits
+            },
+        ] {
+            assert_eq!(
+                attempt(crate::pool::booking::Decision {
+                    limits,
+                    ..now.decision()
+                })
+                .unwrap_err()
+                .word,
+                QUEUED
+            );
+        }
+        let mut d = now.decision();
+        d.concurrency += 1;
+        assert_eq!(attempt(d).unwrap_err().word, QUEUED);
+        d.concurrency = 3;
+        d.limits.spend = 0;
+        d.limits.disk += 1 << 30;
+        d.prefer = Some(id("stranger"));
+        assert_eq!(attempt(d).unwrap_err().word, QUEUED);
+        assert_eq!(workers.starts.load(Ordering::SeqCst), 2);
+        d.prefer = Some(id("local"));
+        let actual = attempt(d).unwrap();
+        assert_eq!(actual.placement.report.peer, id("local"));
+        assert_eq!(actual.placement.limits, d.limits);
+        assert_eq!(actual.placement.concurrency, 3);
+        assert!(!actual.placement.degraded && actual.reservation.is_none());
     }
 }
