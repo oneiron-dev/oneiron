@@ -68,10 +68,12 @@ impl StreamRow {
     /// The post that hands saved text over: by the stream's writer, into the stream's ONE turn. While that turn
     /// does not stand (no `continues` at the begin, no flush yet) the post writes it, at the stream's placing. From
     /// then on the post goes on with it: a turn gone on with is neither answered once nor made again a second
-    /// time. Only the first publish checks the saved recipients against the current roster.
+    /// time, and a stream that continues a turn (whether flushed or opened with `continues`,
+    /// including pre-upgrade drafts that still hold `addressed`) clears `addressed` on hand-over.
+    /// Only the first publish of a new turn checks the saved recipients against the current roster.
     /// The quote sits on the first message the stream posts.
     fn hand_over(&self, version: Id, at: Moment, act: Id, text: String, by: HandOver) -> PostAsk {
-        let placing = match self.flushed {
+        let placing = match self.flushed || self.placing.continues.is_some() {
             true => TurnPlacing { continues: Some(self.turn), once_for: None, regenerates: None, addressed: Vec::new(), ..self.placing.clone() },
             false => self.placing.clone(),
         };
@@ -469,5 +471,48 @@ mod tests {
         assert_eq!(deleted, [Some(parts[0].clone()), Some(parts[1].clone()), Some(key.clone())], "the parts and the stream's row are deleted, and nothing is put");
         assert!(answer.batch.expects.iter().any(|expected| expected.key == key && expected.is == Expected::Version(id(9))), "the stream's row is expected as the cancel read it");
         assert!(answer.arms.is_empty() && answer.ends_in.is_none());
+    }
+
+    #[test]
+    fn legacy_continuing_draft_clears_stale_addressed_on_hand_over() {
+        let mut standing = room();
+        let open = posted(
+            &mut standing,
+            &PostAsk {
+                end: End::Incomplete,
+                ..ask(1, 0, 1, placing(None), "begun before")
+            },
+        )
+        .turn;
+        let begun = TurnPlacing {
+            continues: Some(open),
+            ..placing(Some(open))
+        };
+        let mut draft = StreamRow::begun(id(501), id(1), begun, None, Moment(5), Moment(35));
+        assert!(!draft.flushed);
+        assert_eq!(draft.placing.continues, Some(open));
+        // Simulate a pre-upgrade draft row that stored addressed entries alongside `continues`.
+        draft
+            .placing
+            .addressed
+            .push(Addressed::Handle("stale-alias".into()));
+        draft.placing.addressed.push(Addressed::Person(id(99)));
+        let handed = draft.hand_over(
+            id(9),
+            Moment(35),
+            id(10),
+            "continued text".into(),
+            HandOver::Finish,
+        );
+        assert_eq!(handed.placing.continues, Some(open));
+        assert!(handed.placing.addressed.is_empty());
+        assert!(handed.placing.once_for.is_none());
+        assert!(handed.placing.regenerates.is_none());
+        let plan = plan_post(&standing, &handed, LIMITS);
+        assert!(
+            plan.is_ok(),
+            "legacy continuing draft should hand over cleanly: {:?}",
+            plan.err()
+        );
     }
 }
