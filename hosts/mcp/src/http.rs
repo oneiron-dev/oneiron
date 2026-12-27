@@ -1341,7 +1341,7 @@ mod tests {
     #[test]
     fn wire_framing_and_value_encoding_and_param_declarations_enforce_http_rules() {
         use access::Denied;
-        use post::parse_wire_head;
+        use post::{BodyFraming, parse_wire_head};
         use routes::{McpParamHeader, decode_header_value, validate_params_against_schema};
 
         // Strict wire head checks (with explicit body cap and with None = unbounded).
@@ -1361,17 +1361,61 @@ mod tests {
             .unwrap_err(),
             Denied::LengthRequired
         );
+        let (method, target, headers, framing) = parse_wire_head(
+            b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: chunked\r\n\r\n",
+            Some(1024),
+        )
+        .unwrap();
+        assert_eq!((method.as_str(), target.as_str()), ("POST", "/mcp"));
+        assert_eq!(framing, BodyFraming::Chunked);
+        assert!(
+            !headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))
+        );
+        let (_, _, upper_headers, upper_framing) = parse_wire_head(
+            b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: \t CHUNKED \r\n\r\n",
+            Some(1024),
+        )
+        .unwrap();
+        assert_eq!(upper_framing, BodyFraming::Chunked);
+        assert!(
+            !upper_headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))
+        );
+        for unsupported in [
+            b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: gzip, chunked\r\n\r\n"
+                .as_slice(),
+            b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: gzip\r\n\r\n",
+            b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: chunked, chunked\r\n\r\n",
+            b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: deflate\r\n\r\n",
+            b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: \r\n\r\n",
+        ] {
+            assert_eq!(
+                parse_wire_head(unsupported, Some(1024)).unwrap_err(),
+                Denied::NotImplemented
+            );
+        }
         assert_eq!(
             parse_wire_head(
-                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: chunked\r\n\r\n",
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n",
                 Some(1024),
             )
             .unwrap_err(),
-            Denied::NotImplemented
+            Denied::BadRequest
         );
         assert_eq!(
             parse_wire_head(
                 b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n",
+                Some(1024),
+            )
+            .unwrap_err(),
+            Denied::BadRequest
+        );
+        assert_eq!(
+            parse_wire_head(
+                b"POST /mcp HTTP/1.1\r\nHost: 127.0.0.1:9\r\nContent-Length: 2\r\nTransfer-Encoding: gzip\r\n\r\n",
                 Some(1024),
             )
             .unwrap_err(),
@@ -1393,7 +1437,7 @@ mod tests {
             )
             .unwrap()
             .3,
-            2048
+            BodyFraming::Fixed(2048)
         );
         assert_eq!(
             parse_wire_head(
@@ -1739,5 +1783,221 @@ mod tests {
             "every required scope reaches the seat lookup: {}",
             resp.body
         );
+    }
+
+    #[test]
+    fn chunked_body_decoder_enforces_rfc9112_framing_bounds_and_splits() {
+        use access::Denied;
+        use post::{WireOutcome, decode_chunked_body, parse_chunk_size_line};
+
+        let decode_with_step = |leftover: &[u8],
+                                tail: &[u8],
+                                max: Option<usize>,
+                                step: usize|
+         -> Result<Vec<u8>, WireOutcome> {
+            let mut offset = 0usize;
+            decode_chunked_body(leftover, max, |dst| {
+                if offset >= tail.len() {
+                    return Ok(0);
+                }
+                let take = (tail.len() - offset).min(step).min(dst.len());
+                dst[..take].copy_from_slice(&tail[offset..offset + take]);
+                offset += take;
+                Ok(take)
+            })
+        };
+
+        // Empty body (including leading-zero last-chunk and valid chunk extension).
+        for empty in [b"0\r\n\r\n".as_slice(), b"000\r\n\r\n", b"0;end=1\r\n\r\n"] {
+            assert_eq!(decode_with_step(empty, b"", Some(16), 1).unwrap(), b"");
+        }
+
+        // Single-chunk, multi-chunk with extensions, and multi-byte UTF-8 split across chunks.
+        // "caf\u{00e9} \u{4e16}\u{754c}" -> b"caf\xc3\xa9 \xe4\xb8\x96\xe7\x95\x8c"
+        let utf8_wire: Vec<u8> = [
+            b"4;ext=1\r\ncaf\xc3\r\n".as_slice(),
+            b"4;a=\"b\\\"c\";flag\r\n\xa9 \xe4\xb8\r\n",
+            b"4;k = \"v;1\"\r\n\x96\xe7\x95\x8c\r\n",
+            b"0\r\n\r\n",
+        ]
+        .concat();
+        let expected = "café 世界".as_bytes();
+        // Every leftover split boundary + 1-byte streaming reads across every chunk boundary.
+        for split in 0..=utf8_wire.len() {
+            let decoded = decode_with_step(
+                &utf8_wire[..split],
+                &utf8_wire[split..],
+                Some(expected.len()),
+                1,
+            )
+            .unwrap();
+            assert_eq!(decoded, expected, "split={split}");
+        }
+        for step in [2, 3, 7, 64] {
+            let decoded = decode_with_step(b"", &utf8_wire, Some(expected.len()), step).unwrap();
+            assert_eq!(decoded, expected, "step={step}");
+        }
+
+        // Body-size cap enforced BEFORE reading or allocating chunk payload bytes.
+        let mut fill_calls = 0usize;
+        let single_over = decode_chunked_body(b"11\r\n", Some(16), |_| {
+            fill_calls += 1;
+            Ok(0)
+        });
+        assert_eq!(
+            single_over,
+            Err(WireOutcome::Error(Denied::PayloadTooLarge))
+        );
+        assert_eq!(
+            fill_calls, 0,
+            "oversized single chunk must reject before reading payload bytes"
+        );
+
+        let mut fill_calls = 0usize;
+        let cumulative_over = decode_chunked_body(b"a\r\n0123456789\r\n7\r\n", Some(16), |_| {
+            fill_calls += 1;
+            Ok(0)
+        });
+        assert_eq!(
+            cumulative_over,
+            Err(WireOutcome::Error(Denied::PayloadTooLarge))
+        );
+        assert_eq!(
+            fill_calls, 0,
+            "cumulative oversized chunk must reject before reading second chunk payload"
+        );
+
+        // Overflowing checked_add (1 + usize::MAX) rejects immediately even when unbounded.
+        assert_eq!(
+            decode_with_step(b"1\r\na\r\nffffffffffffffff\r\n", b"", None, 1),
+            Err(WireOutcome::Error(Denied::PayloadTooLarge))
+        );
+
+        // Non-empty trailer lines after `0\r\n` MUST return 400 Bad Request.
+        for trailer in [
+            b"0\r\nX-Trailer: 1\r\n\r\n".as_slice(),
+            b"0\r\nX",
+            b"0\r\n\n",
+            b"0\r\n\rX",
+        ] {
+            assert_eq!(
+                decode_with_step(trailer, b"", Some(64), 1),
+                Err(WireOutcome::Error(Denied::BadRequest)),
+                "trailer={trailer:?}"
+            );
+        }
+
+        // Strict chunk-size line syntax checks (RFC 9112 §7.1 / §7.1.1).
+        for bad_line in [
+            b"".as_slice(),
+            b"zz",
+            b"-1",
+            b"+1",
+            b"0x1",
+            b" 1",
+            b"\t1",
+            b"1 ",
+            b"1\t",
+            b"1 ;ext=1",
+            b"1;ext=1 ",
+            b"1;ext ",
+            b"1;a=1 ;b=2",
+            b"1;",
+            b"1;;a=1",
+            b"1;a=",
+            b"1;a=\"unclosed",
+            b"1;a=\"bad\x01\"",
+            b"1;a=\"bad\x7f\"",
+            b"1;a=\"bad\\\x01\"",
+            b"1;a=b=c",
+            b"1;a=\"x\"extra",
+            b"fffffffffffffffff",
+        ] {
+            assert_eq!(
+                parse_chunk_size_line(bad_line),
+                Err(Denied::BadRequest),
+                "bad_line={bad_line:?}"
+            );
+        }
+
+        // Overlong chunk-size line (>128 bytes), bare LF/CR, NUL, bad chunk CRLF, truncated EOF.
+        let overlong_line = format!("{}\r\n", "0".repeat(129));
+        let overlong_unterminated = "a".repeat(200);
+        for bad_wire in [
+            overlong_line.as_bytes(),
+            overlong_unterminated.as_bytes(),
+            b"1\na\r\n0\r\n\r\n",
+            b"1\ra\r\n0\r\n\r\n",
+            b"1\0\r\na\r\n0\r\n\r\n",
+            b"1\r\na\n0\r\n\r\n",
+            b"1\r\na\r0\r\n\r\n",
+            b"1\r\naXX0\r\n\r\n",
+            b"",
+            b"1",
+            b"1\r",
+            b"5\r\nhel",
+            b"5\r\nhello",
+            b"5\r\nhello\r",
+            b"0\r\n",
+            b"0\r\n\r",
+        ] {
+            assert_eq!(
+                decode_with_step(b"", bad_wire, Some(64), 1),
+                Err(WireOutcome::Error(Denied::BadRequest)),
+                "bad_wire={bad_wire:?}"
+            );
+        }
+
+        // Read timeout (408) and server stop (Closed) propagate cleanly across chunk reads.
+        assert_eq!(
+            decode_chunked_body(b"5\r\nhe", Some(64), |_| {
+                Err(WireOutcome::Error(Denied::RequestTimeout))
+            }),
+            Err(WireOutcome::Error(Denied::RequestTimeout))
+        );
+        assert_eq!(
+            decode_chunked_body(b"5\r\nhe", Some(64), |_| Err(WireOutcome::Closed)),
+            Err(WireOutcome::Closed)
+        );
+
+        // Direct `http::handle` (via untouched `routes.rs`) still rejects raw `Transfer-Encoding`.
+        let host = resource();
+        let discover = discover_body();
+        let mut spy = SpyAccess::with_token_and_seat(None, None);
+        let te_only = handle(
+            &host,
+            Request {
+                method: "POST",
+                target: "/mcp",
+                headers: &[
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                    ("Transfer-Encoding", "chunked"),
+                ],
+                body: &discover,
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(te_only.status, 501, "{}", te_only.body);
+        let len = discover.len().to_string();
+        let te_and_cl = handle(
+            &host,
+            Request {
+                method: "POST",
+                target: "/mcp",
+                headers: &[
+                    ("Host", "mcp.example.test"),
+                    ("Content-Type", "application/json"),
+                    ("Transfer-Encoding", "chunked"),
+                    ("Content-Length", &len),
+                ],
+                body: &discover,
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(te_and_cl.status, 400, "{}", te_and_cl.body);
+        assert_eq!((spy.lookups, spy.seat_calls), (0, 0));
     }
 }

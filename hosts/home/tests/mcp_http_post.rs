@@ -1457,9 +1457,9 @@ fn unsigned_stops_before_read() {
     // 4. Incomplete / ambiguous framing & unsupported transfer encodings -> 0 access, 0 vault.
     for (label, raw_wire, expected_status) in [
         (
-            "Transfer-Encoding: chunked rejected 501",
+            "Transfer-Encoding: gzip, chunked rejected 501",
             format!(
-                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"
             ),
             501,
         ),
@@ -2225,4 +2225,437 @@ fn pages_require_fresh_admission() {
     );
     assert_eq!(verb_calls(&spy.asked()[w3_mark..], "notes.create"), 0);
     let _ = bob_grant;
+}
+
+#[test]
+fn chunked_transfer_encoding_and_proxy_framing() {
+    let home = Home::with(&["talk", "notes"]);
+    home.never_ask();
+    let alice = home.seat("alice");
+    home.give(alice.holder(), &["memory.read", "notes.find"]);
+    home.note(
+        "observation",
+        "ChunkedProxyNote",
+        "chunked-café-marker",
+        &[],
+    );
+    let spy = Between::new(&home.seats, |_| None);
+
+    let alice_bearer = "bearer-chunked-proxy-alice-secret";
+    let all_bearers = [alice_bearer];
+    let mut seats = BTreeMap::new();
+    seats.insert(
+        (ISSUER.into(), "alice".into(), "notes.read".into()),
+        make_seat(
+            &spy.door,
+            Forms::walked(&host_home::linked::linked().forms),
+            ISSUER,
+            "alice",
+            "notes.read",
+            &alice,
+            &home.place,
+            Replies::new(8_000),
+        ),
+    );
+    let server = RunningServer::start(
+        home.door.clone(),
+        home.place.clone(),
+        ISSUER,
+        "notes.read",
+        false,
+        seats,
+    );
+    server.add_token(ISSUER, alice_bearer, "alice", "notes.read");
+    let host = server.host_header();
+    let auth = format!("Bearer {alice_bearer}");
+
+    let encode_chunks = |parts: &[&[u8]], ext: &str| -> Vec<u8> {
+        let mut out = Vec::new();
+        for part in parts {
+            assert!(!part.is_empty());
+            out.extend_from_slice(format!("{:x}{ext}\r\n", part.len()).as_bytes());
+            out.extend_from_slice(part);
+            out.extend_from_slice(b"\r\n");
+        }
+        out.extend_from_slice(b"0\r\n\r\n");
+        out
+    };
+
+    let build_chunked_head = |te_value: &str, extra: &str| -> String {
+        format!(
+            "POST /mcp HTTP/1.1\r\n\
+             Host: {host}\r\n\
+             Origin: {ORIGIN_OK}\r\n\
+             Content-Type: application/json\r\n\
+             Accept: application/json, text/event-stream\r\n\
+             Authorization: {auth}\r\n\
+             MCP-Protocol-Version: {REVISION}\r\n\
+             Transfer-Encoding: {te_value}\r\n\
+             {extra}\r\n"
+        )
+    };
+
+    // 1. Valid single-chunk and multi-chunk POST /mcp (including case-insensitive CHUNKED and
+    //    multi-byte UTF-8 split across chunks) -> 200 with full authenticated MCP JSON-RPC dispatch.
+    let list_body = current_msg(1, "tools/list", json!({}));
+    {
+        let mut wire = build_chunked_head("chunked", "Mcp-Method: tools/list\r\n").into_bytes();
+        wire.extend_from_slice(&encode_chunks(&[list_body.as_bytes()], ""));
+        let (resp, eof) = server.send_wire(&wire);
+        assert_eq!(resp.status, 200, "single-chunk tools/list: {}", resp.body);
+        assert!(eof);
+        let body: Value = serde_json::from_str(&resp.body).unwrap();
+        assert_eq!(body["id"], 1);
+        assert!(body["result"]["tools"].is_array(), "{body}");
+        assert_clean_transport_headers(&resp, &spy.asked(), &all_bearers);
+    }
+
+    let find_body = current_msg(
+        2,
+        "tools/call",
+        json!({"name": "notes.find", "arguments": {"args": {"words": "chunked-café-marker", "kind": null, "count": null}}}),
+    );
+    let find_bytes = find_body.as_bytes();
+    // Split right in the middle of the 2-byte UTF-8 sequence for 'é' (0xc3 0xa9).
+    let cafe_pos = find_bytes
+        .windows(2)
+        .position(|w| w == "é".as_bytes())
+        .unwrap()
+        + 1;
+    let multi_chunks = encode_chunks(
+        &[
+            &find_bytes[..17],
+            &find_bytes[17..cafe_pos],
+            &find_bytes[cafe_pos..cafe_pos + 11],
+            &find_bytes[cafe_pos + 11..],
+        ],
+        ";ext=1",
+    );
+    {
+        let mut wire = build_chunked_head(
+            "CHUNKED",
+            "Mcp-Method: tools/call\r\nMcp-Name: notes.find\r\n",
+        )
+        .into_bytes();
+        wire.extend_from_slice(&multi_chunks);
+        let (resp, eof) = server.send_wire(&wire);
+        assert_eq!(resp.status, 200, "multi-chunk CHUNKED find: {}", resp.body);
+        assert!(eof);
+        let body: Value = serde_json::from_str(&resp.body).unwrap();
+        assert_eq!(body["id"], 2);
+        assert_eq!(body["result"]["isError"], false, "{body}");
+        assert!(
+            body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("ChunkedProxyNote"),
+            "{body}"
+        );
+        assert_clean_transport_headers(&resp, &spy.asked(), &all_bearers);
+    }
+
+    // 2. Multi-chunk split across arbitrary 1-byte TCP write boundaries (crossing chunk header,
+    //    hex size, CRLF, payload, and terminator) -> 200.
+    {
+        let mut wire = build_chunked_head(
+            "chunked",
+            "Mcp-Method: tools/call\r\nMcp-Name: notes.find\r\n",
+        )
+        .into_bytes();
+        wire.extend_from_slice(&multi_chunks);
+        let mut stream = server.connect();
+        stream.set_nodelay(true).unwrap();
+        for byte in &wire {
+            stream.write_all(std::slice::from_ref(byte)).unwrap();
+            stream.flush().unwrap();
+            thread::yield_now();
+        }
+        let (resp, eof) = read_http_response_and_eof(&mut stream);
+        assert_eq!(resp.status, 200, "1-byte TCP chunked write: {}", resp.body);
+        assert!(eof);
+        let body: Value = serde_json::from_str(&resp.body).unwrap();
+        assert_eq!(body["id"], 2);
+        assert_eq!(body["result"]["isError"], false, "{body}");
+        assert!(
+            body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("ChunkedProxyNote"),
+            "{body}"
+        );
+        assert_clean_transport_headers(&resp, &spy.asked(), &all_bearers);
+    }
+
+    // Security invariants on chunked requests: Mcp-Session-Id -> 400 and duplicate JSON keys -> 400.
+    {
+        let mut session_wire =
+            build_chunked_head("chunked", "Mcp-Session-Id: sess-1\r\n").into_bytes();
+        session_wire.extend_from_slice(&encode_chunks(&[list_body.as_bytes()], ""));
+        let (resp, eof) = server.send_wire(&session_wire);
+        assert_eq!(resp.status, 400, "chunked + Mcp-Session-Id: {}", resp.body);
+        assert!(eof);
+
+        let dup_keys = concat!(
+            r#"{"jsonrpc":"2.0","id":3,"method":"tools/list","method":"server/discover","#,
+            r#""params":{"_meta":{"io.modelcontextprotocol/protocolVersion":"2026-07-28","#,
+            r#""io.modelcontextprotocol/clientCapabilities":{}}}}"#,
+        );
+        let mut dup_wire = build_chunked_head("chunked", "").into_bytes();
+        dup_wire.extend_from_slice(&encode_chunks(
+            &[&dup_keys.as_bytes()[..32], &dup_keys.as_bytes()[32..]],
+            "",
+        ));
+        let (resp, eof) = server.send_wire(&dup_wire);
+        assert_eq!(
+            resp.status, 400,
+            "chunked duplicate JSON keys: {}",
+            resp.body
+        );
+        assert!(eof);
+    }
+
+    // 4-8. Framing smuggling defenses, unsupported Transfer-Encoding, trailers, malformed chunks,
+    //      non-UTF-8 chunked body, and truncated stream -> 0 access lookups, 0 vault calls.
+    let reject_mark = spy.asked().len();
+    server.books.lock().unwrap().clear_counts();
+    let overlong_chunk_line = format!("{}\r\n", "0".repeat(130));
+    let invalid_utf8_wire = {
+        let mut w = build_chunked_head("chunked", "").into_bytes();
+        w.extend_from_slice(b"2\r\n\xff\xfe\r\n0\r\n\r\n");
+        w
+    };
+    for (label, wire, expected_status) in [
+        // 4. Both Transfer-Encoding: chunked AND Content-Length -> 400.
+        (
+            "TE chunked + CL rejected 400",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nTransfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n{{}}"
+            )
+            .into_bytes(),
+            400,
+        ),
+        (
+            "CL + TE chunked rejected 400",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nContent-Length: 2\r\nTransfer-Encoding: chunked\r\n\r\n{{}}"
+            )
+            .into_bytes(),
+            400,
+        ),
+        (
+            "TE gzip + CL rejected 400",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nTransfer-Encoding: gzip\r\nContent-Length: 2\r\n\r\n{{}}"
+            )
+            .into_bytes(),
+            400,
+        ),
+        // 5. Duplicate Transfer-Encoding headers -> 400.
+        (
+            "duplicate TE chunked rejected 400",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+            )
+            .into_bytes(),
+            400,
+        ),
+        (
+            "duplicate TE gzip + chunked rejected 400",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nTransfer-Encoding: gzip\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n"
+            )
+            .into_bytes(),
+            400,
+        ),
+        // 6. Non-chunked / stacked Transfer-Encoding -> 501.
+        (
+            "stacked TE gzip, chunked rejected 501",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n"
+            )
+            .into_bytes(),
+            501,
+        ),
+        (
+            "TE gzip rejected 501",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nTransfer-Encoding: gzip\r\n\r\n0\r\n\r\n"
+            )
+            .into_bytes(),
+            501,
+        ),
+        (
+            "TE chunked, chunked rejected 501",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nTransfer-Encoding: chunked, chunked\r\n\r\n0\r\n\r\n"
+            )
+            .into_bytes(),
+            501,
+        ),
+        (
+            "TE deflate rejected 501",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nTransfer-Encoding: deflate\r\n\r\n0\r\n\r\n"
+            )
+            .into_bytes(),
+            501,
+        ),
+        (
+            "TE empty rejected 501",
+            format!(
+                "POST /mcp HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nAuthorization: {auth}\r\nTransfer-Encoding: \r\n\r\n0\r\n\r\n"
+            )
+            .into_bytes(),
+            501,
+        ),
+        // 7. Non-empty trailing headers after `0\r\n` -> 400.
+        (
+            "non-empty trailer after 0 chunk rejected 400",
+            format!("{}0\r\nX-Trailer: 1\r\n\r\n", build_chunked_head("chunked", "")).into_bytes(),
+            400,
+        ),
+        // 8. Malformed chunk-size lines, oversized hex, missing CRLF, bare LF, non-UTF-8 -> 400.
+        (
+            "malformed hex chunk size rejected 400",
+            format!("{}zz\r\n{{}}\r\n0\r\n\r\n", build_chunked_head("chunked", "")).into_bytes(),
+            400,
+        ),
+        (
+            "negative chunk size rejected 400",
+            format!("{}-2\r\n{{}}\r\n0\r\n\r\n", build_chunked_head("chunked", "")).into_bytes(),
+            400,
+        ),
+        (
+            "plus-prefixed chunk size rejected 400",
+            format!("{}+2\r\n{{}}\r\n0\r\n\r\n", build_chunked_head("chunked", "")).into_bytes(),
+            400,
+        ),
+        (
+            "0x-prefixed chunk size rejected 400",
+            format!("{}0x2\r\n{{}}\r\n0\r\n\r\n", build_chunked_head("chunked", "")).into_bytes(),
+            400,
+        ),
+        (
+            "leading space chunk size rejected 400",
+            format!("{} 2\r\n{{}}\r\n0\r\n\r\n", build_chunked_head("chunked", "")).into_bytes(),
+            400,
+        ),
+        (
+            "trailing space chunk size rejected 400",
+            format!("{}2 \r\n{{}}\r\n0\r\n\r\n", build_chunked_head("chunked", "")).into_bytes(),
+            400,
+        ),
+        (
+            "oversized hex fffffffffffffffff rejected 400",
+            format!(
+                "{}fffffffffffffffff\r\n",
+                build_chunked_head("chunked", "")
+            )
+            .into_bytes(),
+            400,
+        ),
+        (
+            "overlong chunk size line rejected 400",
+            format!(
+                "{}{overlong_chunk_line}",
+                build_chunked_head("chunked", "")
+            )
+            .into_bytes(),
+            400,
+        ),
+        (
+            "missing CRLF after chunk data rejected 400",
+            format!("{}2\r\n{{}}XX0\r\n\r\n", build_chunked_head("chunked", "")).into_bytes(),
+            400,
+        ),
+        (
+            "bare LF in chunked body rejected 400",
+            format!("{}2\n{{}}\n0\n\n", build_chunked_head("chunked", "")).into_bytes(),
+            400,
+        ),
+        ("non-UTF-8 chunked body rejected 400", invalid_utf8_wire, 400),
+    ] {
+        let (resp, eof) = server.send_wire(&wire);
+        assert_eq!(resp.status, expected_status, "{label}: {}", resp.body);
+        assert!(eof, "{label}");
+        assert_clean_transport_headers(&resp, &spy.asked()[reject_mark..], &all_bearers);
+    }
+
+    // Truncated chunked stream (peer closes write mid-chunk) -> 400, 0 lookups, 0 vault calls.
+    {
+        let mut stream = server.connect();
+        let partial = format!("{}10\r\n{{\"partial\":", build_chunked_head("chunked", ""));
+        stream.write_all(partial.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        stream.shutdown(Shutdown::Write).unwrap();
+        let (resp, eof) = read_http_response_and_eof(&mut stream);
+        assert_eq!(resp.status, 400, "truncated chunked stream: {}", resp.body);
+        assert!(eof);
+        assert_clean_transport_headers(&resp, &spy.asked()[reject_mark..], &all_bearers);
+    }
+    assert!(spy.asked()[reject_mark..].is_empty());
+    assert_eq!(server.books.lock().unwrap().lookups, 0);
+
+    // 3 & 9. Enforce tight live mcp.http_body_bytes=200 and mcp.http_io_ms=200 on chunked bodies.
+    let orig_snapshot = home.owner("setting.read", json!(LEAD_DEFAULTS_KEY));
+    let mut overridden = orig_snapshot["value"].clone();
+    overridden["Map"]["mcp"]["Map"]["http_body_bytes"] = json!({"Int": 200});
+    overridden["Map"]["mcp"]["Map"]["http_io_ms"] = json!({"Int": 200});
+    home.set(LEAD_DEFAULTS_KEY, overridden);
+
+    let lim_mark = spy.asked().len();
+    server.books.lock().unwrap().clear_counts();
+
+    // 3a. Single chunk declaring 201 bytes (0xc9) -> 413 immediately WITHOUT sending chunk data.
+    {
+        let mut stream = server.connect();
+        let head_and_size = format!("{}c9\r\n", build_chunked_head("chunked", ""));
+        stream.write_all(head_and_size.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let (resp, eof) = read_http_response_and_eof(&mut stream);
+        assert_eq!(resp.status, 413, "single oversized chunk: {}", resp.body);
+        assert!(eof);
+        assert_clean_transport_headers(&resp, &spy.asked()[lim_mark..], &all_bearers);
+    }
+
+    // 3b. Cumulative multi-chunk size (150 + 51 = 201 > 200) -> 413 BEFORE sending chunk 2 bytes.
+    {
+        let mut stream = server.connect();
+        let chunk1 = "a".repeat(150);
+        let wire = format!(
+            "{}96\r\n{chunk1}\r\n33\r\n",
+            build_chunked_head("chunked", "")
+        );
+        stream.write_all(wire.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let (resp, eof) = read_http_response_and_eof(&mut stream);
+        assert_eq!(
+            resp.status, 413,
+            "cumulative oversized chunked body: {}",
+            resp.body
+        );
+        assert!(eof);
+        assert_clean_transport_headers(&resp, &spy.asked()[lim_mark..], &all_bearers);
+    }
+
+    // 9. Stalled incomplete chunk body hits mcp.http_io_ms=200 deadline -> 408 well under 2s.
+    {
+        let started = Instant::now();
+        let mut stream = server.connect();
+        let stalled = format!("{}10\r\nhello", build_chunked_head("chunked", ""));
+        stream.write_all(stalled.as_bytes()).unwrap();
+        stream.flush().unwrap();
+        let (resp, eof) = read_http_response_and_eof(&mut stream);
+        let elapsed = started.elapsed();
+        assert_eq!(resp.status, 408, "stalled chunked body: {}", resp.body);
+        assert!(eof);
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "stalled chunked body must honor http_io_ms=200, took {elapsed:?}"
+        );
+        assert_clean_transport_headers(&resp, &spy.asked()[lim_mark..], &all_bearers);
+    }
+
+    assert!(spy.asked()[lim_mark..].is_empty());
+    assert_eq!(server.books.lock().unwrap().lookups, 0);
 }

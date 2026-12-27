@@ -23,6 +23,7 @@ const LEAD_DEFAULTS_KEY: &str = "talk.lead.defaults";
 const ACCEPT_POLL_MS: u64 = 5;
 const STOP_POLL: Duration = Duration::from_millis(20);
 const READ_CHUNK_BYTES: usize = 8_192;
+const MAX_CHUNK_LINE_BYTES: usize = 128;
 
 /// Default read/write I/O bound enforced when `talk.lead.defaults` leaves `mcp.http_io_ms` unset.
 /// Loopback HTTP requests complete in milliseconds, so 5 seconds gives ample headroom for local
@@ -414,6 +415,14 @@ fn invalid_input(msg: impl Into<String>) -> io::Error {
     io::Error::new(ErrorKind::InvalidInput, msg.into())
 }
 
+/// Validated request-body framing returned by [`parse_wire_head`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum BodyFraming {
+    Fixed(usize),
+    Chunked,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub(super) struct OwnedRequest {
     pub(super) method: String,
     pub(super) target: String,
@@ -421,6 +430,7 @@ pub(super) struct OwnedRequest {
     pub(super) body: String,
 }
 
+#[derive(Debug, PartialEq, Eq)]
 pub(super) enum WireOutcome {
     Closed,
     Error(Denied),
@@ -507,41 +517,35 @@ fn read_http_request(
     };
 
     let head = &buf[..head_end];
-    let (method, target, headers, body_len) = match parse_wire_head(head, limits.body_bytes()) {
+    let (method, target, headers, framing) = match parse_wire_head(head, limits.body_bytes()) {
         Ok(parsed) => parsed,
         Err(denied) => return WireOutcome::Error(denied),
     };
 
     let leftover = &buf[head_end..];
-    let take_initial = leftover.len().min(body_len);
-    let mut body_bytes = Vec::with_capacity(body_len.min(READ_CHUNK_BYTES));
-    body_bytes.extend_from_slice(&leftover[..take_initial]);
+    let body_bytes = match framing {
+        BodyFraming::Fixed(body_len) => {
+            let take_initial = leftover.len().min(body_len);
+            let mut body_bytes = Vec::with_capacity(body_len.min(READ_CHUNK_BYTES));
+            body_bytes.extend_from_slice(&leftover[..take_initial]);
 
-    while body_bytes.len() < body_len {
-        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
-            return WireOutcome::Closed;
-        }
-        let timeout = match next_read_timeout(deadline, stop) {
-            Ok(t) => t,
-            Err(denied) => return WireOutcome::Error(denied),
-        };
-        if stream.set_read_timeout(timeout).is_err() {
-            return WireOutcome::Closed;
-        }
-        let want = (body_len - body_bytes.len()).min(chunk.len());
-        match stream.read(&mut chunk[..want]) {
-            Ok(0) => return WireOutcome::Error(Denied::BadRequest),
-            Ok(n) => body_bytes.extend_from_slice(&chunk[..n]),
-            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
-            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
-                if deadline.is_some_and(|d| Instant::now() >= d) {
-                    return WireOutcome::Error(Denied::RequestTimeout);
+            while body_bytes.len() < body_len {
+                let want = (body_len - body_bytes.len()).min(chunk.len());
+                match read_stream_once(stream, &mut chunk[..want], deadline, stop) {
+                    Ok(0) => return WireOutcome::Error(Denied::BadRequest),
+                    Ok(n) => body_bytes.extend_from_slice(&chunk[..n]),
+                    Err(outcome) => return outcome,
                 }
-                continue;
             }
-            Err(_) => return WireOutcome::Closed,
+            body_bytes
         }
-    }
+        BodyFraming::Chunked => match decode_chunked_body(leftover, limits.body_bytes(), |dst| {
+            read_stream_once(stream, dst, deadline, stop)
+        }) {
+            Ok(bytes) => bytes,
+            Err(outcome) => return outcome,
+        },
+    };
 
     let body = match String::from_utf8(body_bytes) {
         Ok(text) => text,
@@ -560,12 +564,259 @@ pub(super) fn find_header_end(buf: &[u8]) -> Option<usize> {
     buf.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
 }
 
+fn read_stream_once(
+    stream: &mut TcpStream,
+    dst: &mut [u8],
+    deadline: Option<Instant>,
+    stop: Option<&AtomicBool>,
+) -> Result<usize, WireOutcome> {
+    loop {
+        if stop.is_some_and(|s| s.load(Ordering::Acquire)) {
+            return Err(WireOutcome::Closed);
+        }
+        let timeout = match next_read_timeout(deadline, stop) {
+            Ok(t) => t,
+            Err(denied) => return Err(WireOutcome::Error(denied)),
+        };
+        if stream.set_read_timeout(timeout).is_err() {
+            return Err(WireOutcome::Closed);
+        }
+        match stream.read(dst) {
+            Ok(n) => return Ok(n),
+            Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+            Err(e) if matches!(e.kind(), ErrorKind::TimedOut | ErrorKind::WouldBlock) => {
+                if deadline.is_some_and(|d| Instant::now() >= d) {
+                    return Err(WireOutcome::Error(Denied::RequestTimeout));
+                }
+                continue;
+            }
+            Err(_) => return Err(WireOutcome::Closed),
+        }
+    }
+}
+
+struct ChunkReader<'a, F> {
+    leftover: &'a [u8],
+    buf: [u8; READ_CHUNK_BYTES],
+    pos: usize,
+    len: usize,
+    fill: F,
+}
+
+impl<'a, F> ChunkReader<'a, F>
+where
+    F: FnMut(&mut [u8]) -> Result<usize, WireOutcome>,
+{
+    fn new(leftover: &'a [u8], fill: F) -> Self {
+        Self {
+            leftover,
+            buf: [0u8; READ_CHUNK_BYTES],
+            pos: 0,
+            len: 0,
+            fill,
+        }
+    }
+
+    fn read_byte(&mut self) -> Result<u8, WireOutcome> {
+        if let Some((&first, rest)) = self.leftover.split_first() {
+            self.leftover = rest;
+            return Ok(first);
+        }
+        if self.pos < self.len {
+            let b = self.buf[self.pos];
+            self.pos += 1;
+            return Ok(b);
+        }
+        let n = (self.fill)(&mut self.buf)?;
+        if n == 0 {
+            return Err(WireOutcome::Error(Denied::BadRequest));
+        }
+        self.pos = 1;
+        self.len = n;
+        Ok(self.buf[0])
+    }
+
+    fn read_crlf(&mut self) -> Result<(), WireOutcome> {
+        if self.read_byte()? != b'\r' {
+            return Err(WireOutcome::Error(Denied::BadRequest));
+        }
+        if self.read_byte()? != b'\n' {
+            return Err(WireOutcome::Error(Denied::BadRequest));
+        }
+        Ok(())
+    }
+
+    fn read_chunk_size_line(
+        &mut self,
+        line_buf: &mut [u8; MAX_CHUNK_LINE_BYTES],
+    ) -> Result<usize, WireOutcome> {
+        let mut line_len = 0usize;
+        loop {
+            let b = self.read_byte()?;
+            if b == b'\r' {
+                if self.read_byte()? != b'\n' {
+                    return Err(WireOutcome::Error(Denied::BadRequest));
+                }
+                return Ok(line_len);
+            }
+            if b == b'\n' || b == 0 || (b < 0x20 && b != b'\t') || b == 0x7f {
+                return Err(WireOutcome::Error(Denied::BadRequest));
+            }
+            if line_len >= line_buf.len() {
+                return Err(WireOutcome::Error(Denied::BadRequest));
+            }
+            line_buf[line_len] = b;
+            line_len += 1;
+        }
+    }
+
+    fn read_exact_into(
+        &mut self,
+        dst: &mut Vec<u8>,
+        mut remaining: usize,
+    ) -> Result<(), WireOutcome> {
+        if !self.leftover.is_empty() && remaining > 0 {
+            let take = self.leftover.len().min(remaining);
+            dst.extend_from_slice(&self.leftover[..take]);
+            self.leftover = &self.leftover[take..];
+            remaining -= take;
+        }
+        if self.pos < self.len && remaining > 0 {
+            let take = (self.len - self.pos).min(remaining);
+            dst.extend_from_slice(&self.buf[self.pos..self.pos + take]);
+            self.pos += take;
+            remaining -= take;
+        }
+        while remaining > 0 {
+            let n = (self.fill)(&mut self.buf)?;
+            if n == 0 {
+                return Err(WireOutcome::Error(Denied::BadRequest));
+            }
+            let take = n.min(remaining);
+            dst.extend_from_slice(&self.buf[..take]);
+            remaining -= take;
+            self.pos = take;
+            self.len = n;
+        }
+        Ok(())
+    }
+}
+
+/// Decode a strict, bounded RFC 9112 §7.1 `Transfer-Encoding: chunked` body from `leftover` plus
+/// additional reads supplied by `fill`. Enforces `max_body_bytes` before reading or allocating any
+/// chunk payload and rejects non-empty trailer sections after the terminating `0` chunk.
+pub(super) fn decode_chunked_body(
+    leftover: &[u8],
+    max_body_bytes: Option<usize>,
+    fill: impl FnMut(&mut [u8]) -> Result<usize, WireOutcome>,
+) -> Result<Vec<u8>, WireOutcome> {
+    let mut reader = ChunkReader::new(leftover, fill);
+    let mut line_buf = [0u8; MAX_CHUNK_LINE_BYTES];
+    let mut body_bytes = Vec::new();
+    loop {
+        let line_len = reader.read_chunk_size_line(&mut line_buf)?;
+        let chunk_size =
+            parse_chunk_size_line(&line_buf[..line_len]).map_err(WireOutcome::Error)?;
+        if chunk_size == 0 {
+            // Require an empty trailer section: the next two bytes MUST be exact `\r\n`.
+            reader.read_crlf()?;
+            return Ok(body_bytes);
+        }
+        let Some(new_total) = body_bytes.len().checked_add(chunk_size) else {
+            return Err(WireOutcome::Error(Denied::PayloadTooLarge));
+        };
+        if max_body_bytes.is_some_and(|max| new_total > max) {
+            return Err(WireOutcome::Error(Denied::PayloadTooLarge));
+        }
+        reader.read_exact_into(&mut body_bytes, chunk_size)?;
+        reader.read_crlf()?;
+    }
+}
+
+/// Strictly parse an RFC 9112 §7.1 chunk-size line (without trailing `\r\n`):
+/// `1*HEXDIG [ chunk-ext ]`, rejecting any leading whitespace or whitespace before `;` or `\r\n`.
+pub(super) fn parse_chunk_size_line(line: &[u8]) -> Result<usize, Denied> {
+    let digits_end = line
+        .iter()
+        .position(|b| !b.is_ascii_hexdigit())
+        .unwrap_or(line.len());
+    if digits_end == 0 {
+        return Err(Denied::BadRequest);
+    }
+    let digits = std::str::from_utf8(&line[..digits_end]).map_err(|_| Denied::BadRequest)?;
+    let size = usize::from_str_radix(digits, 16).map_err(|_| Denied::BadRequest)?;
+    let rest = &line[digits_end..];
+    if !rest.is_empty() && !valid_chunk_extensions(rest) {
+        return Err(Denied::BadRequest);
+    }
+    Ok(size)
+}
+
+fn valid_chunk_extensions(mut rest: &[u8]) -> bool {
+    if !rest.starts_with(b";") {
+        return false;
+    }
+    while !rest.is_empty() {
+        let Some(after_semi) = rest.strip_prefix(b";") else {
+            return false;
+        };
+        let after_bws = skip_ows(after_semi);
+        let Some(after_name) = take_token(after_bws) else {
+            return false;
+        };
+        let after_name_bws = skip_ows(after_name);
+        if let Some(after_eq) = after_name_bws.strip_prefix(b"=") {
+            let val_start = skip_ows(after_eq);
+            let Some(after_val) = take_token(val_start).or_else(|| take_quoted_string(val_start))
+            else {
+                return false;
+            };
+            rest = after_val;
+        } else {
+            rest = after_name;
+        }
+    }
+    true
+}
+
+fn skip_ows(mut bytes: &[u8]) -> &[u8] {
+    while let Some((&b, rest)) = bytes.split_first() {
+        if b == b' ' || b == b'\t' {
+            bytes = rest;
+        } else {
+            break;
+        }
+    }
+    bytes
+}
+
+fn take_token(bytes: &[u8]) -> Option<&[u8]> {
+    let end = bytes
+        .iter()
+        .position(|&b| !is_tchar(b))
+        .unwrap_or(bytes.len());
+    (end > 0).then(|| &bytes[end..])
+}
+
+fn take_quoted_string(bytes: &[u8]) -> Option<&[u8]> {
+    let mut rest = bytes.strip_prefix(b"\"")?;
+    loop {
+        rest = match rest {
+            [b'"', after @ ..] => return Some(after),
+            [b'\\', b, after @ ..] if *b == b'\t' || (*b >= 0x20 && *b != 0x7f) => after,
+            [b'\\', ..] => return None,
+            [b, after @ ..] if *b == b'\t' || (*b >= 0x20 && *b != 0x7f) => after,
+            _ => return None,
+        };
+    }
+}
+
 /// Strictly parse an HTTP/1.1 request head (ending in `\r\n\r\n`) and validate framing headers
 /// before reading any body bytes.
 pub(super) fn parse_wire_head(
     head: &[u8],
     max_body_bytes: Option<usize>,
-) -> Result<(String, String, Vec<(String, String)>, usize), Denied> {
+) -> Result<(String, String, Vec<(String, String)>, BodyFraming), Denied> {
     let raw = head.strip_suffix(b"\r\n\r\n").ok_or(Denied::BadRequest)?;
     if raw.contains(&0) {
         return Err(Denied::BadRequest);
@@ -598,7 +849,8 @@ pub(super) fn parse_wire_head(
 
     let mut headers = Vec::new();
     let mut content_length: Option<usize> = None;
-    let mut has_transfer_encoding = false;
+    let mut transfer_encoding: Option<&str> = None;
+    let mut has_expect = false;
     for line in lines {
         if line.is_empty() || line.contains(['\r', '\n']) {
             return Err(Denied::BadRequest);
@@ -614,7 +866,11 @@ pub(super) fn parse_wire_head(
         }
         let trimmed = trim_ows(value);
         if name.eq_ignore_ascii_case("transfer-encoding") {
-            has_transfer_encoding = true;
+            if transfer_encoding.is_some() {
+                return Err(Denied::BadRequest);
+            }
+            transfer_encoding = Some(trimmed);
+            continue;
         } else if name.eq_ignore_ascii_case("content-length") {
             if content_length.is_some() {
                 return Err(Denied::BadRequest);
@@ -622,21 +878,44 @@ pub(super) fn parse_wire_head(
             let parsed = parse_content_length(trimmed).ok_or(Denied::BadRequest)?;
             content_length = Some(parsed);
         } else if name.eq_ignore_ascii_case("expect") {
-            return Err(Denied::ExpectationFailed);
+            has_expect = true;
         } else if name.eq_ignore_ascii_case("trailer") || name.eq_ignore_ascii_case("upgrade") {
             return Err(Denied::BadRequest);
         }
         headers.push((name.to_string(), trimmed.to_string()));
     }
 
-    if has_transfer_encoding {
-        return Err(if content_length.is_some() {
-            Denied::BadRequest
-        } else {
-            Denied::NotImplemented
-        });
-    }
+    let framing = resolve_body_framing(
+        method,
+        transfer_encoding,
+        content_length,
+        has_expect,
+        max_body_bytes,
+    )?;
 
+    Ok((method.to_string(), target.to_string(), headers, framing))
+}
+
+fn resolve_body_framing(
+    method: &str,
+    transfer_encoding: Option<&str>,
+    content_length: Option<usize>,
+    has_expect: bool,
+    max_body_bytes: Option<usize>,
+) -> Result<BodyFraming, Denied> {
+    if transfer_encoding.is_some() && content_length.is_some() {
+        return Err(Denied::BadRequest);
+    }
+    if has_expect {
+        return Err(Denied::ExpectationFailed);
+    }
+    if let Some(te) = transfer_encoding {
+        return if te.eq_ignore_ascii_case("chunked") {
+            Ok(BodyFraming::Chunked)
+        } else {
+            Err(Denied::NotImplemented)
+        };
+    }
     let body_len = match content_length {
         Some(len) => len,
         None if method == "POST" => return Err(Denied::LengthRequired),
@@ -645,8 +924,7 @@ pub(super) fn parse_wire_head(
     if max_body_bytes.is_some_and(|max| body_len > max) {
         return Err(Denied::PayloadTooLarge);
     }
-
-    Ok((method.to_string(), target.to_string(), headers, body_len))
+    Ok(BodyFraming::Fixed(body_len))
 }
 
 fn is_http_version_syntax(version: &str) -> bool {
