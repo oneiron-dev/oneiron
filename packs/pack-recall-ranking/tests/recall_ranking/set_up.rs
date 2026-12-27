@@ -94,7 +94,8 @@ pub fn ask_answer(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs, pla
     vault.call(who, verbs::ASK, frame, place)
 }
 
-/// A `recall.ask` that is done: the reply, and the word its receipt ends in.
+/// A `recall.ask` at `home()` that is done: decodes and returns [`Reply`] only (discards the receipt; use
+/// [`ask_answer`] to check the receipt word).
 pub fn ask_by(vault: &mut Vault, who: Option<KeyHandle>, args: &AskArgs) -> Reply {
     match ask_answer(vault, who, args, home()) {
         CallAnswer::Done { output, .. } => decode(&output),

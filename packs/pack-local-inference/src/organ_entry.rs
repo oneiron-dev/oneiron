@@ -1,10 +1,11 @@
 // REWRITE of crates/oneiron-server/src/embedder/local/mod.rs and crates/oneiron-server/src/oneironer/mod.rs (the
 // entry of the local models; brief section 3, REWRITE row; the design's part 4)
-//! THE ORGAN'S ENTRIES, as values in and values out: what each verb of the pack decides, compiled in isolation.
-//! NEEDS[G32]: the organ host calls none of them yet (the Gate calls no organ body), so no verb of the pack runs in a
-//! vault. NEEDS[G81]: the want arms the fetch job for its pin. NEEDS[G26]: the fetch's GET and its answer.
-//! NEEDS[G67] and NEEDS[G3]: the files the organ holds by hash. The pin's digest is the core's fingerprint of
-//! [`pin_stored_bytes`], handed in: hashing is one place.
+//! THE ORGAN'S ENTRIES, as values in and values out: what each verb of the pack decides, called by the node organ host
+//! (`hosts/node/src/local_models/organ.rs`, `LocalInferenceBody` via `CompiledBody::call`) for `status`,
+//! `serve_admits` (and text-generation translation/error helpers), `want`, `drop_row`, and `fetch_starts`.
+//! Still pending on the host side: NEEDS[G81]: `want` arming the fetch job for its pin; NEEDS[G26]: the fetch's GET
+//! and its answer; NEEDS[G67] and NEEDS[G3]: the files the organ holds by hash. The pin's digest is the core's
+//! fingerprint of [`pin_stored_bytes`], handed in: hashing is one place.
 
 use crate::forms::slot::{
     CallKind, Failure, FailureClass, Finish, InputUsage, ModelHere, OutputUsage, Part, SlotAnswer,

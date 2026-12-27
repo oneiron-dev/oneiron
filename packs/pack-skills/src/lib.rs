@@ -82,7 +82,8 @@ pub mod port {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
-    /// The size, in tokens, of the one line per skill that `find` and `list` answer.
+    /// The size, in tokens, of the one line per skill that `skills.find` (`SkillFound::line`) and the board section
+    /// (`skills.board_section`) answer (`skills.list` returns `SkillSeen` without an index line).
     pub const INDEX_LINE_TOKENS: Name = Name::new("skills.load.index_line_tokens");
     /// The hook asks a person when a candidate names more needs than the version in use. Off by default.
     pub const ASK_ON_MORE_NEEDS: Name = Name::new("skills.admit.ask_on_more_needs");

@@ -1,8 +1,12 @@
 //! Local inference: how a machine of the vault runs pinned model weights (pack brief `local-inference`).
 //!
-//! The pack's body is an ORGAN, one supervised process on each machine (the owner's ruling of 3 Nov 2026). The organ
-//! host is not joined to the Gate yet (need G32): no verb of this pack is called through the base host today. What is
-//! built is the declaration, the forms other packs read, and the rules of the organ's side as values in, values out.
+//! The pack's body is an ORGAN, one supervised process on each machine (the owner's ruling of 3 Nov 2026). The node
+//! host registers and dispatches this pack's verbs (`local.status`, `local.slot.describe`, `local.slot.serve`,
+//! `local.weights.want`, `local.weights.drop`, and `local.weights.fetch`) through the Gate as a compiled body via
+//! `hosts/node/src/local_models/organ.rs` (`LocalInferenceBody`), linked into the base host in
+//! `hosts/home/src/linked.rs` (without a verified local runtime, serve answers `local.not_ready`; `want` does not yet
+//! arm the fetch job and remote weight fetching is not enabled on the host). This crate holds the declaration, the
+//! forms other packs read, and the organ's pure rules and entries as values in, values out.
 
 pub mod declaration;
 pub mod forms;
@@ -17,7 +21,7 @@ pub mod weights_licence;
 pub mod weights_pin;
 pub mod weights_state;
 
-// The organ's entries, as values (NEEDS[G32]: nothing calls them yet).
+// The organ's entries, as values (called by `hosts/node/src/local_models/organ.rs`).
 pub mod device_talk;
 pub mod organ_entry;
 pub mod settings_read;

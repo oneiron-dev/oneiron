@@ -22,8 +22,8 @@ fn stepped(vault: &mut Vault, handle: Option<Vec<u8>>, s: Step) -> Reply {
 
 /// Each refusal ends in its own word: a handle that does not read, a step that needs one with none, an unknown
 /// effort, an unknown form, a deadline of zero. A form this build does not write is refused and says so; `txt` and
-/// `json` are written. Expand
-/// is no read of the core yet: the reply is degraded and names it.
+/// `json` are written. Expanding a ladder reference (`ladder:summary`; unlike a `table/key` row reference, which opens
+/// the row via Memory) has no core ladder read yet: the reply is degraded and names it.
 #[test]
 fn the_refusals_of_ask_and_step_end_in_their_own_words() {
     let mut vault = opened();

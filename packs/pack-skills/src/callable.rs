@@ -38,8 +38,12 @@ pub enum TierFault {
 }
 
 /// The tier of the callable `start`: foreign when it or any ancestor was taken from outside, so a wrapper written
-/// here does not launder an imported script into the first-party tier. The whole ancestry is walked (FIX 10150);
-/// only an ancestor met twice or a missing one fails it. `ancestor_of` reads one version.
+/// here does not launder an imported script into the first-party tier (FIX 10150). The walk stops immediately with
+/// `Ok(GuestTier::Foreign)` upon reaching an imported version without reading further ancestors, and returns
+/// `Ok(GuestTier::FirstParty)` upon reaching a root with no imported ancestor. Otherwise it fails with
+/// `Err(TierFault::PastCeiling)` if following another parent would exceed [`ANCESTRY_CEILING`],
+/// `Err(TierFault::Cyclic)` on an ancestor met twice, or `Err(TierFault::Missing)` on a missing ancestor.
+/// `ancestor_of` reads one version.
 pub fn callable_tier<K: Ord + Clone>(
     start: &K,
     first: Ancestor<K>,
