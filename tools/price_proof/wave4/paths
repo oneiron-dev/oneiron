@@ -1,0 +1,13 @@
+core/core-checkin/src/silence.rs
+core/core-checkin/src/act.rs
+core/core-checkin/src/ask.rs
+core/core-checkin/src/lib.rs
+core/core-gate-read/src/opening.rs
+core/core-gate-read/src/crypto_policy.rs
+core/core-gate-read/src/model_routes.rs
+core/core-replica/src/life.rs
+core/core-replica/src/behind.rs
+core/core-store/src/engine.rs
+core/core-store/src/door.rs
+core/core-rows/src/scope.rs
+tools/price_proof
