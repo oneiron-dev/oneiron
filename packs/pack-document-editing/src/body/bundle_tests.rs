@@ -82,22 +82,83 @@ pub(super) fn request(entries: Vec<BundleEntryV1>) -> StageBundleV1 {
     }
 }
 
-fn fork(v: &mut Vault, entity: EntityId, text: &str) -> BundleForkAcceptV1 {
+fn rewrite(v: &mut Vault, entity: EntityId, text: &str, proposal: Option<Id>) -> Forked {
     let args = RewriteArgs {
         entity,
         at: None,
         text: text.into(),
-        proposal: None,
+        proposal,
         reason: None,
         sources: Vec::new(),
     };
-    let forked: Forked = v.owner(verbs::REWRITE, &args, place());
+    v.owner(verbs::REWRITE, &args, place())
+}
+
+fn accept(fork: DocumentId) -> BundleForkAcceptV1 {
     BundleForkAcceptV1 {
-        entity,
-        fork: forked.fork,
+        entity: fork.entity,
+        fork,
         how: AcceptHow::Merge,
         at: None,
     }
+}
+
+fn fork(v: &mut Vault, entity: EntityId, text: &str) -> BundleForkAcceptV1 {
+    accept(rewrite(v, entity, text, None).fork)
+}
+
+#[test]
+fn partial_proposal_leaves_both_heads_forks_and_bundle_receipt_untouched() {
+    let mut v = vault();
+    let a = entry(&mut v, "a", "first");
+    let b = entry(&mut v, "b", "middle");
+    let (first, second) = (a.entity, b.entity);
+    let left = rewrite(&mut v, second, "left middle", None);
+    let right = rewrite(&mut v, second, "middle right", Some(left.proposal));
+    let mut args = request(vec![a, b]);
+    args.fork_accepts = vec![fork(&mut v, first, "first!"), accept(right.fork)];
+
+    // HEAD_MOVE includes the immutable request and the receipt-covered root key.
+    let stored = |v: &mut Vault| {
+        v.rows_and_reopen()
+            .into_iter()
+            .filter(|(k, _)| k.table == crate::kinds::HEAD_MOVE || k.table == crate::kinds::FORK)
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let heads = |v: &mut Vault| (read(v, first), read(v, second));
+    let before = (heads(&mut v), stored(&mut v));
+    let why = refused(v.owner_answer(verbs::STAGE_BUNDLE, &args, place()));
+    assert_eq!(why.word, words::VERDICT_FOR_EACH_FORK);
+    assert_eq!((heads(&mut v), stored(&mut v)), before);
+
+    // The same request id is still free. Join in caller order, not scan order.
+    args.fork_accepts.push(accept(left.fork));
+    let (output, receipt) = done(
+        v.owner_answer(verbs::STAGE_BUNDLE, &args, place()),
+        &verbs::STAGE_BUNDLE,
+    );
+    let answer: BundleSettledV1 = decode(&output);
+    assert!(receipt.changed.contains(&answer.receipt_key().unwrap()));
+    assert_eq!(answer.settled_forks.len(), 3);
+    assert_eq!(answer.settled_forks[1].forks[0].fork, right.fork);
+    assert_eq!(read(&mut v, first).text, "first!");
+    assert_eq!(read(&mut v, second).text, "left middle right");
+}
+
+#[test]
+fn bundle_ignores_settled_siblings_and_other_proposals() {
+    let mut v = vault();
+    let page = entry(&mut v, "a", "middle");
+    let entity = page.entity;
+    let left = rewrite(&mut v, entity, "left middle", None);
+    let right = rewrite(&mut v, entity, "middle right", Some(left.proposal));
+    let _other = rewrite(&mut v, entity, "unrelated", None);
+    let _: Settled = v.owner(verbs::REJECT, &ForkRef { fork: left.fork }, place());
+    let mut args = request(vec![page]);
+    args.fork_accepts.push(accept(right.fork));
+    let answer: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &args, place());
+    assert_eq!(answer.settled_forks.len(), 1);
+    assert_eq!(read(&mut v, entity).text, "middle right");
 }
 
 #[test]
