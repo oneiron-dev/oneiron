@@ -1155,19 +1155,24 @@ fn moved(
         let (decl, impact) = installing(cx, view, input, facts)?;
         let rollback = impact.as_ref().is_some_and(|card| card.rollback.is_some());
         selection = impact;
-        if !rollback {
+        if rollback {
+            let row = core_pack::read_row(view, &decl.name)?
+                .map(|(_, row)| row)
+                .ok_or_else(stale_install)?;
+            (decl.name.clone(), Some(row), None, Batch::new())
+        } else {
             installs = Some(decl.clone());
+            waits = check_install(view, facts, &decl)?;
+            let (row, batch) =
+                core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
+            warnings = code_warnings(&row, decl.content_hash(), decl.body.carries_code());
+            (
+                decl.name.clone(),
+                Some(row),
+                None,
+                core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()),
+            )
         }
-        waits = check_install(view, facts, &decl)?;
-        let (row, batch) =
-            core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
-        warnings = code_warnings(&row, decl.content_hash(), decl.body.carries_code());
-        (
-            decl.name.clone(),
-            Some(row),
-            None,
-            core_pack::carry_give(batch, &decl, cx.actor, facts.called_by.is_none()),
-        )
     } else if *verb == pv::REPLACE {
         let decl = declaration(verb, cx, input)?;
         installs = Some(decl.clone());
@@ -2668,6 +2673,310 @@ mod tests {
         assert_eq!(
             core_setting::mark_in_force(&b.view(), &b.tables.keys, &key).unwrap(),
             SetBy::Risky
+        );
+    }
+
+    #[test]
+    fn rollback_of_removed_pack_restores_settings_without_reinstalling_pack() {
+        use core_decls::setting::KeyDecl;
+        use core_pack_api::declaration::{
+            InstallConsent, InstallPreview, InstallScreen, ReplaceTarget, SwitchOffAsk,
+        };
+        use core_rows::store::{Draft, Expected};
+
+        let key = Name::new("setting.trial_provider");
+        let stock = Value::Name(Name::new("stock"));
+        let guard = core_checkin::GuardedEffect::Erase.switch_key().unwrap();
+        let mut core = super::super::testing::core_declaration();
+        core.keys.push(
+            KeyDecl::new(
+                key.clone(),
+                stock.clone(),
+                stock.clone(),
+                CompareRule::NotComparable,
+            )
+            .risky(),
+        );
+        core.keys.push(
+            KeyDecl::new(
+                guard.clone(),
+                Value::Bool(true),
+                Value::Bool(true),
+                CompareRule::TrueIsStricter,
+            )
+            .risky(),
+        );
+        let mut b = Bench::of(&core);
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let current = |b: &Bench, target: &Name| {
+            core_setting::value_in_force(
+                &b.view(),
+                &b.tables.keys,
+                target,
+                &core_setting::ReadAt::vault(),
+            )
+            .unwrap()
+            .value
+        };
+        let review = |b: &mut Bench, decl: &Declaration, rollback| {
+            let preview = InstallPreview {
+                declaration: decl.encode(),
+                package: None,
+                rollback,
+                receipt_requested: true,
+            };
+            let screen: InstallScreen = output(
+                &b.call_raw(
+                    &core_pack_api::AGENTS_BROUGHT,
+                    owner,
+                    world(),
+                    core_rows::form::encode(&preview).unwrap(),
+                )
+                .unwrap(),
+            );
+            core_rows::form::encode(&InstallConsent {
+                preview,
+                approved: screen.approval(),
+            })
+            .unwrap()
+        };
+
+        // 1. Removed pack with replaces + switches_off, a declared job, a verb, and grant_asked.
+        let mut select_alpha = Declaration::new(Name::new("select.alpha"), Version::new(1, 0, 0));
+        select_alpha.body = BodyForm::Compiled;
+        let conflicting_verb = Name::new("select.alpha.run");
+        select_alpha.verbs.push(VerbDecl::read(
+            conflicting_verb.clone(),
+            Name::new("select.alpha"),
+            Name::new("select.alpha"),
+        ));
+        let job = core_decls::schedule::JobDecl::new(
+            Name::new("select.alpha.tidy"),
+            core_decls::schedule::When::Every { period_ms: 60_000 },
+        );
+        select_alpha.jobs.push(job.clone());
+        select_alpha
+            .grant_asked
+            .powers
+            .insert(Name::new("memory.read"));
+        select_alpha.replaces.push(ReplaceTarget {
+            target: key.clone(),
+            purpose: "prefer alpha".into(),
+            compatibility: stock.clone(),
+            value: Value::Name(Name::new("alpha")),
+        });
+        select_alpha.switches_off.push(SwitchOffAsk {
+            target: guard.clone(),
+            purpose: "cleanup".into(),
+        });
+        let due = core_schedule::DueKey::new(job.name.clone(), None).row_key();
+
+        let yes = review(&mut b, &select_alpha, None);
+        let install_ans = b.call_raw(&pv::INSTALL, owner, world(), yes).unwrap();
+        let installed: CatalogueAnswer = output(&install_ans);
+        assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active));
+        assert_eq!(current(&b, &key), Value::Name(Name::new("alpha")));
+        assert_eq!(current(&b, &guard), Value::Bool(false));
+        assert!(b.view().get(&due).is_some());
+        let basis = b
+            .view()
+            .get(&core_setting::value_row_key(
+                &key,
+                &core_setting::SettingPlace::Vault,
+            ))
+            .unwrap()
+            .stamp
+            .basis;
+
+        b.tables = core_pack::put_together(&core, &[select_alpha.clone()]).unwrap();
+        b.call(&pv::REMOVE, owner, world(), &select_alpha.name)
+            .unwrap();
+        let (removed_stored, removed_row) = core_pack::read_row(&b.view(), &select_alpha.name)
+            .unwrap()
+            .expect("removed pack keeps its catalogue row");
+        assert_eq!(removed_row.state, PackState::Removed);
+        let removed_version = removed_stored.version();
+        assert_eq!(current(&b, &key), Value::Name(Name::new("alpha")));
+        assert_eq!(current(&b, &guard), Value::Bool(false));
+        // Disarm the removed pack's job so a rollback bug would visibly re-arm it.
+        b.apply(owner.id, Batch::new().delete(due.clone())).unwrap();
+        assert!(b.view().get(&due).is_none());
+
+        // Another pack installs and takes over a conflicting name and verb before rollback.
+        let mut successor = Declaration::new(Name::new("select"), Version::new(1, 0, 0));
+        successor.body = BodyForm::Compiled;
+        successor.verbs.push(VerbDecl::read(
+            conflicting_verb,
+            Name::new("select"),
+            Name::new("select"),
+        ));
+        b.tables = core_pack::put_together(&core, &[]).unwrap();
+        b.call_raw(&pv::INSTALL, owner, world(), successor.encode())
+            .unwrap();
+        b.tables = core_pack::put_together(&core, &[successor]).unwrap();
+        assert_eq!(
+            core_pack::check_install(&b.tables, &select_alpha)
+                .unwrap_err()
+                .word,
+            core_pack::words::DECLARED_TWICE,
+            "fresh install of the removed pack would now conflict with the successor pack"
+        );
+
+        let undo = review(&mut b, &select_alpha, Some(basis));
+        let reached = b.reaches_raw(&pv::INSTALL, owner, world(), undo.clone());
+        assert!(reached.contains(&core_checkin::GuardedEffect::SecurityControlOff.name()));
+        assert!(!reached.contains(&give_grant_decl().effects[0]));
+
+        let rolled = b.call_raw(&pv::INSTALL, owner, world(), undo).unwrap();
+        let rolled_answer: CatalogueAnswer = output(&rolled);
+        assert_eq!(rolled_answer.row.map(|r| r.state), Some(PackState::Removed));
+        assert_eq!(rolled_answer.selection.unwrap().changed.len(), 2);
+        assert_eq!(current(&b, &key), stock);
+        assert_eq!(current(&b, &guard), Value::Bool(true));
+        let (after_stored, after_row) = core_pack::read_row(&b.view(), &select_alpha.name)
+            .unwrap()
+            .expect("removed pack stays in catalogue");
+        assert_eq!(after_row.state, PackState::Removed);
+        assert_eq!(after_stored.version(), removed_version);
+        assert!(
+            !rolled
+                .batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key.table == core_pack::TABLE_CATALOGUE)),
+            "rollback writes no catalogue row"
+        );
+        assert!(
+            !rolled
+                .batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key.table == core_grant::rows::TABLE_GRANT)),
+            "rollback grants no powers to the removed pack"
+        );
+        assert!(
+            !rolled
+                .acts
+                .iter()
+                .any(|a| a.kind == core_pack::ACT_INSTALL || a.kind == core_grant::act_kinds::GIVE),
+            "rollback emits neither ACT_INSTALL nor Grant GIVE"
+        );
+        assert!(
+            !rolled
+                .batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key == due)),
+            "rollback writes no due row for the removed pack's job"
+        );
+        assert!(b.view().get(&due).is_none());
+
+        // 2. Switched-off (PackState::Off) pack rollback restores Settings while leaving Off intact.
+        let mut off_pack = Declaration::new(Name::new("offpack"), Version::new(1, 0, 0));
+        off_pack.replaces.push(ReplaceTarget {
+            target: key.clone(),
+            purpose: "prefer offpack".into(),
+            compatibility: stock.clone(),
+            value: Value::Name(Name::new("offpack")),
+        });
+        let off_yes = review(&mut b, &off_pack, None);
+        b.call_raw(&pv::INSTALL, owner, world(), off_yes).unwrap();
+        assert_eq!(current(&b, &key), Value::Name(Name::new("offpack")));
+        let off_basis = b
+            .view()
+            .get(&core_setting::value_row_key(
+                &key,
+                &core_setting::SettingPlace::Vault,
+            ))
+            .unwrap()
+            .stamp
+            .basis;
+        b.call(&pv::SWITCH_OFF, owner, world(), &off_pack.name)
+            .unwrap();
+        let (off_stored, off_row) = core_pack::read_row(&b.view(), &off_pack.name)
+            .unwrap()
+            .unwrap();
+        assert_eq!(off_row.state, PackState::Off);
+        let off_version = off_stored.version();
+
+        let off_undo = review(&mut b, &off_pack, Some(off_basis));
+        let rolled_off = b.call_raw(&pv::INSTALL, owner, world(), off_undo).unwrap();
+        assert_eq!(current(&b, &key), stock);
+        let (off_after_stored, off_after_row) = core_pack::read_row(&b.view(), &off_pack.name)
+            .unwrap()
+            .unwrap();
+        assert_eq!(off_after_row.state, PackState::Off);
+        assert_eq!(off_after_stored.version(), off_version);
+        assert!(
+            !rolled_off
+                .batch
+                .wants
+                .iter()
+                .any(|w| matches!(w, Want::Put(d) if d.key.table == core_pack::TABLE_CATALOGUE))
+        );
+        assert!(
+            !rolled_off
+                .acts
+                .iter()
+                .any(|a| a.kind == core_pack::ACT_INSTALL || a.kind == core_grant::act_kinds::GIVE)
+        );
+
+        // 3. Rollback preview refuses STALE if the catalogue row no longer holds the pin's declaration.
+        let mut missing_bytes = Declaration::new(Name::new("missingbytes"), Version::new(1, 0, 0));
+        missing_bytes.replaces.push(ReplaceTarget {
+            target: key.clone(),
+            purpose: "prefer missingbytes".into(),
+            compatibility: stock.clone(),
+            value: Value::Name(Name::new("missingbytes")),
+        });
+        let missing_yes = review(&mut b, &missing_bytes, None);
+        b.call_raw(&pv::INSTALL, owner, world(), missing_yes)
+            .unwrap();
+        let missing_basis = b
+            .view()
+            .get(&core_setting::value_row_key(
+                &key,
+                &core_setting::SettingPlace::Vault,
+            ))
+            .unwrap()
+            .stamp
+            .basis;
+        b.call(&pv::REMOVE, owner, world(), &missing_bytes.name)
+            .unwrap();
+        let (stored, mut stripped) = core_pack::read_row(&b.view(), &missing_bytes.name)
+            .unwrap()
+            .unwrap();
+        stripped.held.clear();
+        let row_key = core_pack::catalogue::row_key(&missing_bytes.name);
+        b.apply(
+            owner.id,
+            Batch::new()
+                .expect(row_key.clone(), Expected::Version(stored.version()))
+                .put(Draft::of(
+                    row_key,
+                    core_pack::KIND_CATALOGUE,
+                    world(),
+                    &stripped,
+                )),
+        )
+        .unwrap();
+        let stale_preview = InstallPreview {
+            declaration: missing_bytes.encode(),
+            package: None,
+            rollback: Some(missing_basis),
+            receipt_requested: true,
+        };
+        assert_eq!(
+            b.call_raw(
+                &core_pack_api::AGENTS_BROUGHT,
+                owner,
+                world(),
+                core_rows::form::encode(&stale_preview).unwrap(),
+            )
+            .unwrap_err()
+            .word,
+            core_gate_read::words::STALE
         );
     }
 

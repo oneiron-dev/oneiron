@@ -115,13 +115,15 @@ pub(crate) fn install_screen(
             "only a person's own act can consent to an install",
         ));
     }
-    core_pack::check_install(facts.tables, decl)?;
+    if preview.rollback.is_none() {
+        core_pack::check_install(facts.tables, decl)?;
+    }
     let pin = decl.pin();
     let installed = core_pack::read_row(view, &decl.name)?;
     if preview.rollback.is_some()
-        && !installed
-            .as_ref()
-            .is_some_and(|(_, row)| row.pin_in_force().as_ref() == Some(&pin))
+        && !installed.as_ref().is_some_and(|(_, row)| {
+            row.pin_in_force().as_ref() == Some(&pin) && row.declaration(&pin.hash).is_ok()
+        })
     {
         return Err(stale_install());
     }

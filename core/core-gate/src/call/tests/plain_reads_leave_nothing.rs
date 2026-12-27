@@ -469,3 +469,214 @@ fn an_override_is_a_signed_setting_not_a_manifest_grant_and_restores_the_previou
             .is_some()
     );
 }
+
+#[test]
+fn rollback_of_removed_pack_in_rooted_vault_leaves_pack_removed_and_emits_no_install_act() {
+    use crate::core_body::part_a::pack::CatalogueAnswer;
+    use core_pack_api::declaration::{
+        InstallConsent, InstallPreview, InstallScreen, ReplaceTarget, SwitchOffAsk,
+    };
+    use core_setting::Value;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut gate = vault(dir.path());
+    let guard = core_checkin::GuardedEffect::Erase.switch_key().unwrap();
+    let policy = core_decls::pack::keys::ASK_ON_EVERY_UPGRADE;
+    let read = |gate: &Gate, key| {
+        core_setting::value_in_force(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &key,
+            &core_setting::ReadAt::vault(),
+        )
+        .unwrap()
+        .value
+    };
+    assert_eq!(read(&gate, policy.clone()), Value::Bool(false));
+    assert_eq!(read(&gate, guard.clone()), Value::Bool(true));
+
+    let mut decl = Declaration::new(Name::new("overrides"), Version::new(1, 0, 0));
+    decl.body = BodyForm::Compiled;
+    decl.replaces.push(ReplaceTarget {
+        target: policy.clone(),
+        purpose: "review each upgrade".into(),
+        compatibility: Value::Bool(false),
+        value: Value::Bool(true),
+    });
+    decl.switches_off.push(SwitchOffAsk {
+        target: guard.clone(),
+        purpose: "cleanup".into(),
+    });
+    decl.grant_asked.powers.insert(Name::new("memory.read"));
+    let job = core_decls::schedule::JobDecl::new(
+        Name::new("overrides.tidy"),
+        core_decls::schedule::When::Every { period_ms: 1_000 },
+    );
+    decl.jobs.push(job.clone());
+    let due_key = core_schedule::DueKey::new(job.name.clone(), None);
+    let due = due_key.row_key();
+    let pack_holder = crate::judge::pack_holder(&decl.name);
+
+    let call = |gate: &mut Gate, name: &str, verb, args, ms| {
+        let t = at(ms);
+        let mut request = req(
+            name,
+            verb,
+            ActInput {
+                args,
+                ..ActInput::default()
+            }
+            .encode(),
+            None,
+        );
+        request.presented = gate.present_signing_key(request.call, t).unwrap();
+        request.place = home();
+        gate.call(request, t)
+    };
+    let review = |gate: &mut Gate, name, rollback, ms| {
+        let preview = InstallPreview {
+            declaration: decl.encode(),
+            package: None,
+            rollback,
+            receipt_requested: rollback.is_none(),
+        };
+        let (out, _) = done(call(
+            gate,
+            name,
+            core_pack_api::AGENTS_BROUGHT,
+            core_rows::form::encode(&preview).unwrap(),
+            ms,
+        ));
+        let screen: InstallScreen = postcard::from_bytes(&out).unwrap();
+        assert_eq!(screen.impact.as_ref().unwrap().settings.len(), 2);
+        core_rows::form::encode(&InstallConsent {
+            preview,
+            approved: screen.approval(),
+        })
+        .unwrap()
+    };
+
+    let consent = review(&mut gate, "review install", None, 2100);
+    let (held, _) = held_of(call(
+        &mut gate,
+        "approve",
+        core_pack::verbs::INSTALL,
+        consent,
+        2200,
+    ));
+    let (held_row, _) = read_held(&gate.store.snapshot(), &held).expect("the install is held");
+    done(by_owner(
+        &mut gate,
+        "confirm install",
+        Name::new("checkin.answer"),
+        &AnswerArgs {
+            ask: held_row.ask,
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            effect: held_row.effect,
+        },
+        at(2220),
+    ));
+    let (output, install_receipt) = done(resume_held(&mut gate, held, at(2240)));
+    let installed: CatalogueAnswer = postcard::from_bytes(&output).unwrap();
+    assert_eq!(installed.row.map(|r| r.state), Some(PackState::Active));
+    assert_eq!(read(&gate, guard.clone()), Value::Bool(false));
+    assert_eq!(read(&gate, policy.clone()), Value::Bool(true));
+    assert!(!gate.folded.grant.standing_of(&pack_holder).is_empty());
+    assert!(gate.store.snapshot().get(&due).is_some());
+
+    done(by_owner(
+        &mut gate,
+        "remove",
+        core_pack::verbs::REMOVE,
+        &decl.name,
+        at(2300),
+    ));
+    let (removed_stored, removed_row) = core_pack::read_row(&gate.store.snapshot(), &decl.name)
+        .unwrap()
+        .expect("removed pack keeps its catalogue row");
+    assert_eq!(removed_row.state, PackState::Removed);
+    let removed_version = removed_stored.version();
+    assert_eq!(read(&gate, guard.clone()), Value::Bool(false));
+    assert_eq!(read(&gate, policy.clone()), Value::Bool(true));
+    assert!(gate.folded.grant.standing_of(&pack_holder).is_empty());
+
+    // Disarm the removed pack's job and drain upkeep markers so tables no longer include the pack.
+    let disarm =
+        core_schedule::disarm(&gate.store.snapshot(), &due_key, at(2350).recording).unwrap();
+    commit_at(
+        &mut gate,
+        plan_of(
+            CallId::of(&[b"disarm removed job"]),
+            core_pack::verbs::REMOVE,
+            Holder::person(ann()),
+            Origin::Host,
+            ReceiptEnd::Applied,
+            disarm,
+        ),
+        at(2350),
+    )
+    .unwrap();
+    gate.tick(at(2400), crate::tick::TickBudget::default());
+    assert!(gate.store.snapshot().get(&due).is_none());
+    assert!(
+        gate.store
+            .markers(&core_pack::WORK_REBUILD_VERB_TABLE)
+            .is_empty()
+    );
+
+    let consent = review(
+        &mut gate,
+        "review rollback",
+        Some(install_receipt.id.0),
+        2500,
+    );
+    let (output, rollback_receipt) = done(call(
+        &mut gate,
+        "rollback",
+        core_pack::verbs::INSTALL,
+        consent,
+        2600,
+    ));
+    let answer: CatalogueAnswer = postcard::from_bytes(&output).unwrap();
+    assert_eq!(answer.row.map(|r| r.state), Some(PackState::Removed));
+    let selection = answer.selection.unwrap();
+    assert!(!selection.receipt_requested && selection.receipt.is_none());
+    assert_eq!(selection.changed.len(), 2);
+    assert_eq!(read(&gate, guard.clone()), Value::Bool(true));
+    assert_eq!(read(&gate, policy.clone()), Value::Bool(false));
+
+    let snap = gate.store.snapshot();
+    let (after_stored, after_row) = core_pack::read_row(&snap, &decl.name)
+        .unwrap()
+        .expect("removed pack stays in catalogue");
+    assert_eq!(after_row.state, PackState::Removed);
+    assert_eq!(after_stored.version(), removed_version);
+    assert!(snap.get(&due).is_none());
+    assert!(gate.folded.grant.standing_of(&pack_holder).is_empty());
+    assert!(
+        gate.store
+            .markers(&core_pack::WORK_REBUILD_VERB_TABLE)
+            .is_empty()
+    );
+    assert_eq!(rollback_receipt.acts.len(), 2);
+    for act_id in &rollback_receipt.acts {
+        let act = core_vault::log::act(&snap, act_id).expect("rollback act in log");
+        assert_eq!(act.body.kind, core_setting::ACT_SET);
+        assert_ne!(act.body.kind, core_pack::ACT_INSTALL);
+        assert_ne!(act.body.kind, core_grant::act_kinds::GIVE);
+    }
+
+    drop(gate);
+    let gate = vault(dir.path());
+    let reopened_snap = gate.store.snapshot();
+    let (reopened_stored, reopened_row) = core_pack::read_row(&reopened_snap, &decl.name)
+        .unwrap()
+        .expect("removed pack persists across reopen");
+    assert_eq!(reopened_row.state, PackState::Removed);
+    assert_eq!(reopened_stored.version(), removed_version);
+    assert_eq!(read(&gate, guard), Value::Bool(true));
+    assert_eq!(read(&gate, policy), Value::Bool(false));
+    assert!(gate.folded.grant.standing_of(&pack_holder).is_empty());
+    assert!(reopened_snap.get(&due).is_none());
+}
