@@ -12,6 +12,13 @@
 //!   answers `Keys`, every live orphan is stopped and confirmed, and orphan seconds are recorded
 //!   once per key against its submit generation.
 
+pub mod cpu;
+pub mod v2;
+#[cfg(test)]
+mod admission_tests;
+#[cfg(test)]
+mod vectors;
+
 use crate::outside::job_journal::Resource;
 use core_base::{Id, Purpose};
 use core_machine::MachineId;
@@ -566,6 +573,19 @@ impl Node {
         signed: &SignedSubmit,
         now_ms: u64,
     ) -> Result<String, Error> {
+        self.validate_signed(auth, caller, signed, now_ms)?;
+        self.offered_device(&signed.submit.resource)
+    }
+
+    // Common identity and signature checks only. The old device path stays
+    // device-only; a bare SignedSubmit cannot authorize CPU work.
+    fn validate_signed(
+        &self,
+        auth: &Authority,
+        caller: ProvedMachine,
+        signed: &SignedSubmit,
+        now_ms: u64,
+    ) -> Result<(), Error> {
         let submit = &signed.submit;
         if submit.issuer != auth.issuer || caller.machine != auth.issuer {
             return Err(Error::StaleIssuer);
@@ -579,8 +599,7 @@ impl Node {
         if submit.machine != self.machine {
             return Err(Error::WrongMachine);
         }
-        check_window(submit, now_ms)?;
-        self.offered_device(&submit.resource)
+        check_window(submit, now_ms)
     }
 
     fn offered_device(&self, resource: &Resource) -> Result<String, Error> {
