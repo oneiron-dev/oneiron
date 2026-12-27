@@ -1,10 +1,7 @@
 //! A search plan is saved and named for an effort at a place, in a real vault through the base host and the Gate: whoever
 //! asks there is answered by it, each reply says which version made it, and one act puts the old way back.
 
-#[path = "recall_ranking/set_up.rs"]
-#[allow(dead_code)]
-mod set_up;
-
+use crate::set_up::*;
 use core_gate::core_body::part_a::setting::{CLEAR, SET, Slot, SlotValue};
 use core_gate::words::NOT_AVAILABLE_HERE;
 use core_pack_api::base::Id;
@@ -23,7 +20,6 @@ use pack_recall_ranking::{EFFECT_RUN_ROWS, body, declaration, keys, kinds, verbs
 use proofs_host::{Build, LetIn, Reach, Vault, decode, done, refused};
 use serde::Serialize;
 use serde_json::json;
-use set_up::*;
 
 const TODAY: u64 = 1_797_984_000_000;
 const DAY: u64 = 86_400_000;

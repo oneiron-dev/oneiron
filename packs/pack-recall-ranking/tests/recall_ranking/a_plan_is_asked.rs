@@ -1,10 +1,7 @@
 //! An ask that hands in its plan as data (`pack_recall_ranking::plan`), in a real vault through the base host and the
-//! Gate: the calls are those of the suite beside this one (`recall_ranking/set_up.rs`).
+//! Gate: the calls are those of the shared harness (`set_up.rs`).
 
-#[path = "recall_ranking/set_up.rs"]
-#[allow(dead_code)]
-mod set_up;
-
+use crate::set_up::*;
 use core_gate::types::CallAnswer;
 use core_pack_api::base::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -25,7 +22,6 @@ use proofs_host::linking_pack::{link, node};
 use proofs_host::models::id;
 use proofs_host::{Build, Steered, Steps, Vault, decode, done, refused};
 use serde_json::{Value, json};
-use set_up::*;
 use std::cell::Cell;
 
 const TODAY: u64 = 1_797_984_000_000;
@@ -225,7 +221,7 @@ fn the_same_question_reaches_as_far_as_the_plan_handed_in_says() {
     );
 
     let mut medium: Value =
-        serde_json::from_str(include_str!("../src/plans/medium.json")).expect("json");
+        serde_json::from_str(include_str!("../../src/plans/medium.json")).expect("json");
     let written = |plan: &Value| {
         let plan = serde_json::from_value(json!({ "Written": plan })).expect("a plan reads");
         AskArgs {
@@ -835,7 +831,7 @@ fn a_block_goes_by_the_values_of_the_plan_that_calls_it() {
     let window = json!({ "from_ms": TODAY - 40 * DAY, "until_ms": null, "clock": "Learned" });
     let newest = json!({ "read": "recall.arm.time", "named": "newest", "window": window });
     let shipped: Value =
-        serde_json::from_str(include_str!("../src/plans/unicode_v3.json")).expect("the plan reads");
+        serde_json::from_str(include_str!("../../src/plans/unicode_v3.json")).expect("the plan reads");
     let with = |changed: &[(&str, &str)]| {
         let mut block = shipped["rounds"][0]["process"]["Block"].clone();
         for signal in ["coverage", "names", "pairs", "ranks", "terms", "trigrams"] {

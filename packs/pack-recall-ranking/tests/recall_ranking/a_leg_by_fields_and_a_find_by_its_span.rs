@@ -1,12 +1,9 @@
 //! A leg of a plan narrows by fields, and an arm or an order says which part of a row it means, in a real vault through
 //! the base host and the Gate. The arm of another pack is the one read of the laboratory's pack of links, which answers
 //! what a test hands it (`proofs_host::Steps`); a program is run by Code Mode with the host's own JavaScript guest. The
-//! calls are those of the suite beside this one (`recall_ranking/set_up.rs`).
+//! calls are those of the shared harness (`set_up.rs`).
 
-#[path = "recall_ranking/set_up.rs"]
-#[allow(dead_code)]
-mod set_up;
-
+use crate::set_up::*;
 use core_gate::core_body::part_a::memory::{
     PUT_EDGE, PUT_ENTITY, PUT_RECORD, PutEdgeInput, PutEntityInput, PutRecordInput,
 };
@@ -35,7 +32,6 @@ use proofs_host::{Build, Reach, Steered, Steps, Vault, decode, done, holds};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use set_up::*;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -787,7 +783,7 @@ fn a_program_makes_the_span_of_the_part_it_means_whatever_the_text() {
         &steps,
         &[(&japanese, None), (&outside, None), (&by_the_weir, found)],
     );
-    let given = include_str!("../PACK.md").split("```").nth(3);
+    let given = include_str!("../../PACK.md").split("```").nth(3);
     let given = given.and_then(|lines| lines.strip_prefix("js"));
     let code = r#"
         const { rows } = JSON.parse(input);

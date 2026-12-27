@@ -2,12 +2,9 @@
 //! versions are asked all of them, and the pack `experiment` writes one verdict. In a real vault through the base host
 //! and the Gate, by the real loop, and Code Mode with the host's own JavaScript guest: no model is asked. The read of
 //! another pack is that of the laboratory's pack of links, which here answers as an arm that finds nothing. The calls
-//! are those of the suite beside this one (`recall_ranking/set_up.rs`).
+//! are those of the shared harness (`set_up.rs`).
 
-#[path = "recall_ranking/set_up.rs"]
-#[allow(dead_code)]
-mod set_up;
-
+use crate::set_up::*;
 use core_gate::core_body::part_a::setting::{SET, SlotValue};
 use core_gate::types::CallAnswer;
 use core_pack_api::Answer;
@@ -32,7 +29,6 @@ use proofs_host::linking_pack::{WALK, link, linking, node};
 use proofs_host::openings::overlaid;
 use proofs_host::{Build, LetIn, Reach, Vault, decode, done, refused};
 use serde_json::{Value, json};
-use set_up::*;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 

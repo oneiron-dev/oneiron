@@ -5,6 +5,9 @@
 //! one that was cut; `writers` an ask for the rows of one class of writers; `vectors` the vectors the vault keeps, beside
 //! the rows served; `set_up` the calls every door makes.
 
+mod a_leg_by_fields_and_a_find_by_its_span;
+mod a_plan_is_asked;
+mod a_plan_is_saved_and_chosen;
 mod calibration;
 mod gate;
 mod inside;
@@ -14,6 +17,7 @@ mod reads;
 mod replaced;
 mod set_up;
 mod step;
+mod two_plans_one_verdict;
 mod vectors;
 mod walk;
 mod writers;
