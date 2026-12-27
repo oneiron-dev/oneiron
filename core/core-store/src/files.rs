@@ -791,3 +791,145 @@ impl BlobFiles {
         self.files.flush_folder(BLOB_FOLDER).map_err(|e| io("flush the folder of large bytes", e))
     }
 }
+
+/// Identity of the two directories a host actually probed. A missing or replaced mount
+/// must never count as evidence that a workspace vanished.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct VolumePlacement {
+    pub vault: PathBuf,
+    pub build: PathBuf,
+    pub vault_device: u64,
+    pub build_device: u64,
+    vault_inode: u64,
+    build_inode: u64,
+}
+
+impl VolumePlacement {
+    #[cfg(unix)]
+    pub fn probe(vault: &Path, build: &Path) -> io::Result<Self> {
+        use std::os::unix::fs::MetadataExt;
+        let vault = vault.canonicalize()?;
+        let build = build.canonicalize()?;
+        let a = fs::metadata(&vault)?;
+        let b = fs::metadata(&build)?;
+        if !a.is_dir() || !b.is_dir() {
+            return Err(io::ErrorKind::NotADirectory.into());
+        }
+        Ok(Self {
+            vault,
+            build,
+            vault_device: a.dev(),
+            build_device: b.dev(),
+            vault_inode: a.ino(),
+            build_inode: b.ino(),
+        })
+    }
+
+    pub fn split(&self) -> bool {
+        self.vault_device != self.build_device
+    }
+
+    pub fn slot(&self, id: core_base::Id) -> PathBuf {
+        self.build.join(format!("oneiron-{}", id.to_hex()))
+    }
+
+    pub fn verify(&self, vault: &Path) -> io::Result<()> {
+        #[cfg(unix)]
+        if &Self::probe(vault, &self.build)? == self {
+            return Ok(());
+        }
+        Err(io::Error::other("workspace volume changed"))
+    }
+}
+
+pub(crate) const WORKSPACES: &str = "workspaces";
+
+/// The host holds the per-slot lock from before reading the journal through the last
+/// checkpoint. Erase never waits on a running holder; it leaves the debt outstanding.
+pub struct WorkspaceJournal {
+    pub(crate) directory: PathBuf,
+    pub(crate) slot: core_base::Id,
+    _held: File,
+}
+
+impl WorkspaceJournal {
+    pub fn acquire(vault: &Path, slot: core_base::Id) -> io::Result<Self> {
+        let directory = vault.canonicalize()?.join(WORKSPACES);
+        if !directory.try_exists()? {
+            make_private_folder(&directory)?;
+            File::open(vault)?.sync_all()?;
+        }
+        let file = directory.join(format!("{}.lock", slot.to_hex()));
+        let held = private_file()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(file)?;
+        held.try_lock().map_err(io::Error::from)?;
+        Ok(Self {
+            directory,
+            slot,
+            _held: held,
+        })
+    }
+
+    pub fn reservoir(&self) -> PathBuf {
+        self.directory
+            .join(format!("{}.rescue", self.slot.to_hex()))
+    }
+
+    pub(crate) fn manifest(&self) -> PathBuf {
+        self.directory.join(format!("{}.v1", self.slot.to_hex()))
+    }
+
+    /// Serialize manifest publication with the Store taking its erase inventory.
+    pub(crate) fn catalog(directory: &Path) -> io::Result<File> {
+        let held = File::open(directory)?;
+        held.lock()?;
+        Ok(held)
+    }
+
+    pub(crate) fn replace(&self, bytes: &[u8]) -> io::Result<()> {
+        let path = self.manifest();
+        let tmp = path.with_extension("tmp");
+        let mut f = private_file()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+        fs::rename(tmp, path)?;
+        File::open(&self.directory)?.sync_all()
+    }
+
+    pub fn remove_build(&self, placement: &VolumePlacement) -> io::Result<()> {
+        placement.verify(self.directory.parent().unwrap())?;
+        let root = placement.slot(self.slot);
+        match fs::remove_dir_all(&root) {
+            Err(e) if e.kind() == ErrorKind::NotFound => (),
+            result => result?,
+        }
+        File::open(&placement.build)?.sync_all()
+    }
+
+    pub(crate) fn finish(&self, placement: &VolumePlacement) -> io::Result<()> {
+        self.remove_build(placement)?;
+        for file in [
+            self.reservoir(),
+            self.reservoir().with_extension("reserve"),
+            self.reservoir().with_extension("next"),
+            self.manifest().with_extension("tmp"),
+        ] {
+            match fs::remove_file(file) {
+                Err(e) if e.kind() == ErrorKind::NotFound => (),
+                result => result?,
+            }
+        }
+        let dir = File::open(&self.directory)?;
+        dir.sync_all()?;
+        fs::remove_file(self.manifest())?;
+        dir.sync_all()
+    }
+}

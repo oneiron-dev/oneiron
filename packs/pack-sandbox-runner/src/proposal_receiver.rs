@@ -8,9 +8,118 @@ use crate::guest_path::{GuestMount, GuestPath, parse_guest_path};
 use crate::proposed_change::ProposedChange;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::{keys, values};
+use core_pack_api::base::register::Name;
+use core_pack_api::decls::setting::Value;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WorkspacePlacement {
+    SplitBuildVolume,
+    VaultBesideStore,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum LayMode {
+    ReflinkElseDelta,
+    Overlay,
+    StreamCopy,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspacePolicy {
+    pub placement: WorkspacePlacement,
+    pub lay_mode: LayMode,
+    pub headroom_min_bytes: u64,
+    pub rescue_reserve_bytes: u64,
+    pub allow_degraded_placement: bool,
+    pub evict_on_failed_rescue: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum PlacementFailure {
+    SharedDevice,
+    ReflinkUnavailable,
+}
+
+/// A plan from effective Settings and measured facts, not a claim that a clone succeeded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct WorkspaceCapabilities {
+    pub split_disk: bool,
+    pub reflink_supported: bool,
+    pub degraded: Option<PlacementFailure>,
+    pub fallback: Option<PlacementFailure>,
+    pub lay_mode: LayMode,
+    pub evict_on_failed_rescue: bool,
+}
+
+impl WorkspacePolicy {
+    /// The host supplies the Gate's machine_setting_in_force. Unknown names and negative
+    /// byte counts are not a request for a weaker placement or a zero reserve.
+    pub fn read(get: impl Fn(&Name) -> Option<Value>) -> Option<Self> {
+        let placement = match get(&keys::WORKSPACE_PLACEMENT)?.as_name()?.as_str() {
+            values::SPLIT_BUILD_VOLUME => WorkspacePlacement::SplitBuildVolume,
+            values::VAULT_BESIDE_STORE => WorkspacePlacement::VaultBesideStore,
+            _ => return None,
+        };
+        let lay_mode = match get(&keys::WORKSPACE_LAY_MODE)?.as_name()?.as_str() {
+            values::REFLINK_ELSE_DELTA => LayMode::ReflinkElseDelta,
+            values::OVERLAY => LayMode::Overlay,
+            values::STREAM_COPY => LayMode::StreamCopy,
+            _ => return None,
+        };
+        let bytes = |key: &Name| u64::try_from(get(key)?.as_int()?).ok();
+        Some(Self {
+            placement,
+            lay_mode,
+            headroom_min_bytes: bytes(&keys::WORKSPACE_HEADROOM_MIN_BYTES)?,
+            rescue_reserve_bytes: bytes(&keys::WORKSPACE_RESCUE_RESERVE_BYTES)?,
+            allow_degraded_placement: get(&keys::WORKSPACE_ALLOW_DEGRADED_PLACEMENT)?.as_bool()?,
+            evict_on_failed_rescue: get(&keys::WORKSPACE_EVICT_ON_FAILED_RESCUE)?.as_bool()?,
+        })
+    }
+
+    pub fn capabilities(
+        self,
+        split_disk: bool,
+        reflink_supported: bool,
+    ) -> Result<WorkspaceCapabilities, PlacementFailure> {
+        if !split_disk && !self.allow_degraded_placement {
+            return Err(PlacementFailure::SharedDevice);
+        }
+        let clone = self.lay_mode == LayMode::ReflinkElseDelta;
+        Ok(WorkspaceCapabilities {
+            split_disk,
+            reflink_supported,
+            degraded: (!split_disk).then_some(PlacementFailure::SharedDevice),
+            fallback: (!reflink_supported).then_some(PlacementFailure::ReflinkUnavailable),
+            lay_mode: if clone && !reflink_supported {
+                LayMode::StreamCopy
+            } else {
+                self.lay_mode
+            },
+            evict_on_failed_rescue: self.evict_on_failed_rescue,
+        })
+    }
+}
+
 /// The snapshot's tree as the guest contract shapes it (files, directories, their bytes). The caller fills it with
 /// the contract's rules; the receiver calls it at the old file's places, in its order.
 pub trait WorkspaceTree {
+    /// Hash and modification time without opening a file.
+    fn metadata(&self, _path: &GuestPath) -> Option<([u8; 32], u64)> {
+        None
+    }
+
+    /// Optional streaming checkpoint. Bytes are provisional until the spool closes.
+    fn stage_chunk(&mut self, _path: &GuestPath, _chunk: &[u8]) -> Result<(), &'static str> {
+        Ok(())
+    }
+
+    /// The change and staged bytes belong to this clone, like the tree itself.
+    fn checkpoint(&mut self, _change: &ProposedChange) -> Result<(), &'static str> {
+        Ok(())
+    }
+
     /// A file is written whole (or opened, with 0 bytes).
     ///
     /// # Errors
@@ -165,7 +274,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             }),
             GuestFrame::WriteOpen { path } => self.open_file(&path),
             GuestFrame::WriteChunk { bytes } => {
-                let Some((_, appended)) = self.open.as_mut() else {
+                let Some((path, appended)) = self.open.as_mut() else {
                     return Err("guest file frame outside a file proposal");
                 };
                 *appended = appended
@@ -173,6 +282,7 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
                         u64::try_from(bytes.len()).map_err(|_| "guest proposal length overflow")?,
                     )
                     .ok_or("guest proposal length overflow")?;
+                self.tree.stage_chunk(path, &bytes)?;
                 Ok(ReceiverStep::AppendToSpool(bytes))
             }
             GuestFrame::WriteClose => {
@@ -238,8 +348,10 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             return Err("no guest file is closing");
         };
         self.tree.replace_file(&path, bytes)?;
-        self.changes
-            .insert(path.as_str().to_owned(), ProposedChange::Write(path));
+        let name = path.as_str().to_owned();
+        let change = ProposedChange::Write(path);
+        self.tree.checkpoint(&change)?;
+        self.changes.insert(name, change);
         Ok(ReceiverStep::Receipt)
     }
 
@@ -269,8 +381,10 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
             return Err("guest delete path refused");
         }
         self.tree.remove_file(&path)?;
-        self.changes
-            .insert(path.as_str().to_owned(), ProposedChange::Delete(path));
+        let name = path.as_str().to_owned();
+        let change = ProposedChange::Delete(path);
+        self.tree.checkpoint(&change)?;
+        self.changes.insert(name, change);
         Ok(ReceiverStep::Receipt)
     }
 
@@ -289,10 +403,10 @@ impl<T: WorkspaceTree + Clone> ProposalReceiver<T> {
         self.tree.rename_file(&from, &to)?;
         self.occupied.insert(from.as_str().to_owned());
         self.occupied.insert(to.as_str().to_owned());
-        self.changes.insert(
-            from.as_str().to_owned(),
-            ProposedChange::Rename { from, to },
-        );
+        let name = from.as_str().to_owned();
+        let change = ProposedChange::Rename { from, to };
+        self.tree.checkpoint(&change)?;
+        self.changes.insert(name, change);
         Ok(ReceiverStep::Receipt)
     }
 

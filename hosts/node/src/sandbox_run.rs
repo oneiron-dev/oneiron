@@ -209,6 +209,86 @@ impl Carriage {
     }
 }
 
+use crate::outside::job_journal::volume::{Workspace, WorkspaceReport};
+
+/// Separate receipt so ordinary shell receipts retain their exact wire form.
+#[derive(Clone, Debug)]
+pub struct WorkspaceReceipt {
+    pub shell: ShellReceipt,
+    pub workspace: WorkspaceReport,
+}
+
+impl WorkspaceReceipt {
+    pub fn json(&self, command: &str) -> serde_json::Value {
+        let mut report = shell_receipt_json(&self.shell, command);
+        report["workspace"] = json!(&self.workspace);
+        report
+    }
+}
+
+impl Carriage {
+    /// The Linux fence already binds a fresh private /tmp before entering each
+    /// guest's mount namespace. Bind only this slot's run directory, not the
+    /// parent containing seeds. Keep toolchains read-only; no shared git writes.
+    pub fn run_workspace(
+        &self,
+        workspace: &mut Workspace,
+        line: &str,
+        pairs: &[&str],
+        keep: usize,
+    ) -> Result<WorkspaceReceipt, Refusal> {
+        let refusal = |e: std::io::Error| {
+            Refusal::new(crate::child::FENCE_NOT_PROVED, format!("workspace: {e}"))
+        };
+        let run = workspace.start_build().map_err(refusal)?;
+        let carry = Self {
+            scratch: Some(run.clone()),
+            tools: self.tools.clone(),
+            ..Self::default()
+        };
+        #[cfg(target_os = "linux")]
+        let mount = Path::new("/tmp");
+        #[cfg(not(target_os = "linux"))]
+        let mount = run.as_path();
+        let env = [
+            ("HOME", "home"),
+            ("XDG_CONFIG_HOME", "config"),
+            ("XDG_CACHE_HOME", "cache"),
+            ("CARGO_HOME", "home/cargo"),
+            ("RUSTUP_HOME", "home/rustup"),
+            ("CARGO_TARGET_DIR", "target"),
+            ("TMPDIR", "scratch"),
+        ]
+        .map(|(name, dir)| format!("{name}={}", mount.join(dir).display()));
+        let pairs: Vec<_> = pairs
+            .iter()
+            .copied()
+            .chain(env.iter().map(String::as_str))
+            .collect();
+        let result = fenced_shell_carrying_inner(
+            &run.join("src"),
+            line,
+            &pairs,
+            keep,
+            &Admitted::default(),
+            &carry,
+            false,
+            None,
+            false,
+            Some(&mount.join("src")),
+        );
+        workspace.checkpoint().map_err(refusal)?;
+        match result {
+            Ok(shell) => Ok(WorkspaceReceipt {
+                shell,
+                workspace: workspace.report().clone(),
+            }),
+            Err(ShellRunError::Refused(reason)) => Err(reason),
+            Err(ShellRunError::Stopped(_)) => unreachable!("no signal guard"),
+        }
+    }
+}
+
 /// The git folder the worktree `run` commits into, read by the host before the fence: (what is read, what is
 /// written, its name for the receipt); none when the run's folder is no git tree or its git folder lies inside it.
 fn git_folder(run: &Path) -> Option<(PathBuf, Vec<PathBuf>, String)> {
@@ -2192,6 +2272,7 @@ pub fn fenced_shell_carrying_with_disclaim(
         disclaim_responsibility,
         None,
         false,
+        None,
     ) {
         Ok(receipt) => Ok(receipt),
         Err(ShellRunError::Refused(refusal)) => Err(refusal),
@@ -2210,6 +2291,7 @@ fn fenced_shell_carrying_inner(
     disclaim_responsibility: bool,
     signals: Option<&CliSignalGuard>,
     live: bool,
+    guest_run: Option<&Path>,
 ) -> Result<ShellReceipt, ShellRunError> {
     if let Some(reason) = signals.and_then(CliSignalGuard::stopped) {
         return Err(ShellRunError::Stopped(reason));
@@ -2220,7 +2302,7 @@ fn fenced_shell_carrying_inner(
             program,
             args: vec![
                 "sandbox-guest".into(),
-                run.display().to_string(),
+                guest_run.unwrap_or(run).display().to_string(),
                 "--sh".into(),
             ],
         },
@@ -2532,6 +2614,7 @@ fn shell_main(shell: &Shell, signals: &CliSignalGuard) -> ExitCode {
         shell.disclaim_responsibility,
         Some(signals),
         shell.live,
+        None,
     ) {
         Err(ShellRunError::Stopped(reason)) => stop_exit_code(reason),
         Err(ShellRunError::Refused(refusal)) if shell.plain => {

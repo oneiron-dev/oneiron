@@ -127,3 +127,78 @@ fn a_guests_input_and_output_stay_in_no_stored_row_after_its_run_with_the_body_s
         assert_eq!(vault.large_bytes_holding(marker), Vec::<String>::new(), "large bytes hold {}", String::from_utf8_lossy(marker));
     }
 }
+
+#[test]
+fn p29_workspace_policy_seed_authorized_override_and_unauthorized() {
+    use pack_sandbox_runner::proposal_receiver::{
+        LayMode, PlacementFailure, WorkspacePlacement, WorkspacePolicy,
+    };
+    use pack_sandbox_runner::values;
+    core_pack::validate(&pack_sandbox_runner::declaration()).unwrap();
+    let mut vault = vault();
+    let policy = |v: &mut proofs_host::Vault| {
+        let gate = v.host().gate();
+        WorkspacePolicy::read(|key| gate.machine_setting_in_force(key)).unwrap()
+    };
+    let seed = policy(&mut vault);
+    assert_eq!(seed.placement, WorkspacePlacement::SplitBuildVolume);
+    assert_eq!(seed.lay_mode, LayMode::ReflinkElseDelta);
+    assert_eq!(seed.headroom_min_bytes, 1 << 30);
+    assert_eq!(seed.rescue_reserve_bytes, 1 << 28);
+    assert_eq!(
+        seed.capabilities(false, true),
+        Err(PlacementFailure::SharedDevice)
+    );
+    let fallback = seed.capabilities(true, false).unwrap();
+    assert_eq!(fallback.lay_mode, LayMode::StreamCopy);
+    assert_eq!(
+        fallback.fallback,
+        Some(PlacementFailure::ReflinkUnavailable)
+    );
+    assert!(!fallback.evict_on_failed_rescue && fallback.split_disk);
+    let member = vault.let_in("builder", Some(home()));
+    vault.give(
+        Holder::person(member.person),
+        None,
+        &[setting_verbs::SET],
+        Reach::Vault,
+    );
+    let risky = [
+        keys::WORKSPACE_ALLOW_DEGRADED_PLACEMENT,
+        keys::WORKSPACE_EVICT_ON_FAILED_RESCUE,
+    ];
+    for key in risky.clone() {
+        let attempt = vault.set(Some(member.key.clone()), key, Value::Bool(true));
+        assert_eq!(
+            proofs_host::refused(attempt).word,
+            core_setting::words::RISKY_NEEDS_OWNER
+        );
+        let same = policy(&mut vault);
+        assert_eq!(
+            same.capabilities(false, true),
+            Err(PlacementFailure::SharedDevice)
+        );
+        assert_eq!(same.capabilities(true, false).unwrap(), fallback);
+    }
+    for (key, value) in [
+        (keys::WORKSPACE_PLACEMENT, name(values::VAULT_BESIDE_STORE)),
+        (keys::WORKSPACE_LAY_MODE, name(values::OVERLAY)),
+        (keys::WORKSPACE_HEADROOM_MIN_BYTES, Value::Int(1024)),
+        (keys::WORKSPACE_RESCUE_RESERVE_BYTES, Value::Int(4096)),
+    ]
+    .into_iter()
+    .chain(risky.map(|k| (k, Value::Bool(true))))
+    {
+        proofs_host::done(vault.set(None, key, value), &setting_verbs::SET);
+    }
+    let owner = policy(&mut vault);
+    assert_eq!(owner.placement, WorkspacePlacement::VaultBesideStore);
+    assert_eq!(
+        (owner.headroom_min_bytes, owner.rescue_reserve_bytes),
+        (1024, 4096)
+    );
+    let evidence = owner.capabilities(false, true).unwrap();
+    assert_eq!(evidence.degraded, Some(PlacementFailure::SharedDevice));
+    assert!(evidence.reflink_supported && evidence.evict_on_failed_rescue && !evidence.split_disk);
+    assert_eq!(evidence.lay_mode, LayMode::Overlay);
+}

@@ -1,7 +1,5 @@
-//! A materialized folder (need G38): plain files laid on this machine's disk for one row, one
-//! machine and one try, from bytes the Store already keeps. Nothing here lays one or ends its
-//! lease: those doors had no caller (NOTES.md, `cut-tests-only`). What is here is the erase's
-//! side, for the folders a build with those doors left on the disk.
+//! Materialized folders: legacy manifests and the versioned journal for split-volume
+//! workspaces. A holder publishes the target under its slot lock before laying bytes.
 //!
 //! THE RULE OF THIS FILE: the holder of a live folder may run, so nothing here walks it, reads
 //! inside it or changes it, not even at an open.
@@ -239,7 +237,13 @@ impl WriteHandle {
     /// or a debt could carry them). Refused when the debt cannot be made durable: the change
     /// then does not land.
     pub(crate) fn owe_erase(&mut self, rows: &BTreeSet<RowKey>) -> Result<(), Refusal> {
-        if rows.is_empty() || !self.folders_may_carry() {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let Ok(files) = self.folder_files() else { return Ok(()) };
+        let (_catalog, slots) = workspace_inventory(files.as_ref())
+            .map_err(|e| io("read the workspace inventory", e))?;
+        if slots.is_empty() && !self.folders_may_carry() {
             return Ok(());
         }
         let mut debt = self.folder_bytes.erased_owed.clone();
@@ -249,6 +253,11 @@ impl WriteHandle {
                 let laid = self.manifests().flat_map(|l| l.entries.iter()).filter(|e| e.row == *row).map(|e| e.hash);
                 let bytes = debt.rows.entry(row.clone()).or_default();
                 bytes.extend(state.try_blobs_of(row)?.into_iter().flatten().chain(laid));
+                for slot in slots.iter().filter(|s| s.holds(row)) {
+                    bytes.extend(slot.lineage.get(row).into_iter().flatten().copied());
+                    debt.revoked.insert(slot.slot_id);
+                    debt.waits_for.entry(row.clone()).or_default().insert(slot.slot_id);
+                }
                 if !bytes.is_empty() && !self.folders.is_empty() {
                     debt.waits_for.entry(row.clone()).or_default().extend(self.folders.keys().copied());
                 }
@@ -287,9 +296,16 @@ impl WriteHandle {
         }
         let unnamed = self.folder_bytes.owed_trees.values().any(Option::is_none);
         let mut debt = self.folder_bytes.erased_owed.clone();
-        debt.revoked.retain(|id| self.folders.contains_key(id));
-        debt.waits_for.retain(|_, ids| {
-            ids.retain(|id| self.folders.contains_key(id));
+        let Ok((_catalog, mut slots)) = workspace_inventory(files.as_ref()) else { return };
+        settle_workspaces(files.as_ref(), &debt, &mut slots);
+        debt.revoked.retain(|id| {
+            self.folders.contains_key(id) || slots.iter().any(|s| {
+                s.slot_id == *id && debt.rows.keys().any(|r| s.holds(r))
+            })
+        });
+        debt.waits_for.retain(|row, ids| {
+            ids.retain(|id| self.folders.contains_key(id)
+                || slots.iter().any(|s| s.slot_id == *id && s.holds(row)));
             !ids.is_empty()
         });
         // A file a stat cannot see is taken as there: the debt fails closed.
@@ -302,6 +318,7 @@ impl WriteHandle {
             .filter(|(row, hashes)| {
                 unnamed
                     || debt.waits_for.contains_key(row)
+                    || slots.iter().any(|s| s.holds(row))
                     || self.manifests().any(|l| l.rows().any(|r| r == row))
                     || hashes.iter().any(|h| erased.contains(h) && on_disk(h))
             })
@@ -329,7 +346,13 @@ impl WriteHandle {
         let holds = |id: Id, l: &Laid| l.rows().any(|r| r == row) || waits.is_some_and(|ids| ids.contains(&id));
         let live = self.folders.iter().map(|(id, l)| (*id, l));
         let owed = self.folder_bytes.owed_trees.values().flatten().map(|l| (l.lease.id(), l));
-        let leases: Vec<FolderLease> = live.chain(owed).filter(|(id, l)| holds(*id, l)).map(|(_, l)| l.lease.clone()).collect();
+        let mut leases: Vec<_> = live.chain(owed)
+            .filter(|(id, l)| holds(*id, l)).map(|(_, l)| l.lease.clone()).collect();
+        if let Ok(files) = self.folder_files() {
+            let (_catalog, slots) = workspace_inventory(files.as_ref())
+                .map_err(|e| io("read the workspace inventory", e))?;
+            leases.extend(slots.into_iter().filter(|s| s.holds(row)).map(|s| s.lease));
+        }
         if leases.is_empty() && self.folder_bytes.erased_owed.rows.contains_key(row) {
             return Err(Refusal::new(
                 folder_words::ERASE_OWED,
@@ -338,4 +361,228 @@ impl WriteHandle {
         }
         Ok(leases)
     }
+}
+
+use crate::files::{VolumePlacement, WORKSPACES, WorkspaceJournal};
+use std::io as disk;
+use std::path::Path;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterializedFile {
+    pub source: RowKey,
+    pub hash: BlobHash,
+    pub mtime_ns: u64,
+}
+
+/// Only a verified, idle tree is disposable. A process death while a guest could
+/// write leaves a Running lease for the host to checkpoint, not a clean tree.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WorkspaceState {
+    Laying,
+    Clean,
+    Running,
+    Dirty,
+    Rescued(BlobHash),
+    Retired,
+}
+
+/// Metadata only. `lease.id()` links this slot to EraseDebt. Lineage outlives
+/// individual paths: warm targets may contain bytes from *earlier* generations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterializationLeaseV1 {
+    pub schema_version: u8,
+    pub lease: FolderLease,
+    pub root_id: Id,
+    pub slot_id: Id,
+    pub trust_domain: Id,
+    pub placement: VolumePlacement,
+    pub tree_digest: BlobHash,
+    pub ledger: BTreeMap<String, MaterializedFile>,
+    pub lineage: BTreeMap<RowKey, BTreeSet<BlobHash>>,
+    pub prior_build_completion_ns: u64,
+    pub state: WorkspaceState,
+}
+
+impl MaterializationLeaseV1 {
+    pub fn new(
+        lease: FolderLease,
+        root_id: Id,
+        trust_domain: Id,
+        placement: VolumePlacement,
+    ) -> Self {
+        Self {
+            schema_version: 1,
+            slot_id: lease.id(),
+            lease,
+            root_id,
+            trust_domain,
+            placement,
+            tree_digest: BlobHash::of(&[]),
+            ledger: BTreeMap::new(),
+            lineage: BTreeMap::new(),
+            prior_build_completion_ns: 0,
+            state: WorkspaceState::Laying,
+        }
+    }
+
+    pub fn root(&self) -> std::path::PathBuf {
+        self.placement.slot(self.slot_id)
+    }
+
+    pub fn record(&mut self, ledger: BTreeMap<String, MaterializedFile>) -> disk::Result<()> {
+        for file in ledger.values() {
+            self.lineage
+                .entry(file.source.clone())
+                .or_default()
+                .insert(file.hash);
+        }
+        let tree: Vec<_> = ledger
+            .iter()
+            .map(|(path, file)| (path, file.hash))
+            .collect();
+        self.tree_digest = BlobHash::of(&postcard::to_allocvec(&tree).map_err(disk::Error::other)?);
+        self.ledger = ledger;
+        Ok(())
+    }
+
+    fn holds(&self, row: &RowKey) -> bool {
+        &self.lease.row == row || self.lineage.contains_key(row)
+    }
+
+    fn valid(&self) -> bool {
+        self.schema_version == 1
+            && self.slot_id == self.lease.id()
+            && self.ledger.values().all(|f| {
+                self.lineage
+                    .get(&f.source)
+                    .is_some_and(|h| h.contains(&f.hash))
+            })
+    }
+
+    fn decode(bytes: &[u8], hex: &str) -> disk::Result<Self> {
+        let item: Self =
+            core_rows::form::decode(bytes).map_err(|_| disk::ErrorKind::InvalidData)?;
+        if !item.valid() || item.slot_id.to_hex() != hex {
+            return Err(disk::ErrorKind::InvalidData.into());
+        }
+        Ok(item)
+    }
+
+    /// A lightweight client needs neither a build mount nor a blob reader.
+    pub fn metadata(vault: &Path, slot: Id) -> disk::Result<Option<Self>> {
+        let hex = slot.to_hex();
+        match std::fs::read(vault.join(WORKSPACES).join(format!("{hex}.v1"))) {
+            Ok(bytes) => Self::decode(&bytes, &hex).map(Some),
+            Err(e) if e.kind() == disk::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    pub fn inventory(vault: &Path) -> disk::Result<Vec<Self>> {
+        let mut leases = Vec::new();
+        let directory = vault.join(WORKSPACES);
+        if !directory.try_exists()? {
+            return Ok(leases);
+        }
+        for entry in std::fs::read_dir(directory)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if let Some(hex) = name.to_str().and_then(|s| s.strip_suffix(".v1")) {
+                leases.push(Self::decode(&std::fs::read(entry.path())?, hex)?);
+            }
+        }
+        leases.sort_by_key(|v| v.slot_id);
+        Ok(leases)
+    }
+}
+
+impl WorkspaceJournal {
+    pub fn read(&self) -> disk::Result<Option<MaterializationLeaseV1>> {
+        MaterializationLeaseV1::metadata(self.directory.parent().unwrap(), self.slot)
+    }
+
+    pub fn erased(&self) -> disk::Result<BTreeMap<RowKey, BTreeSet<BlobHash>>> {
+        let file = self
+            .directory
+            .parent()
+            .unwrap()
+            .join(FOLDERS)
+            .join(ERASE_DEBT);
+        match std::fs::read(file) {
+            Ok(bytes) => core_rows::form::decode::<EraseDebt>(&bytes)
+                .map(|d| d.rows)
+                .map_err(|_| disk::ErrorKind::InvalidData.into()),
+            Err(e) if e.kind() == disk::ErrorKind::NotFound => Ok(BTreeMap::new()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// An idle clean layer or a layer whose loss the host explicitly authorized.
+    pub fn retire(&self, lease: &mut MaterializationLeaseV1) -> disk::Result<()> {
+        lease.state = WorkspaceState::Retired;
+        self.publish(lease)?;
+        let _catalog = Self::catalog(&self.directory)?;
+        self.finish(&lease.placement)
+    }
+
+    pub fn publish(&self, lease: &MaterializationLeaseV1) -> disk::Result<()> {
+        if lease.slot_id != self.slot || !lease.valid() {
+            return Err(disk::ErrorKind::InvalidInput.into());
+        }
+        lease.placement.verify(self.directory.parent().unwrap())?;
+        let _catalog = Self::catalog(&self.directory)?;
+        if let Some(old) = self.read()?
+            && (old.placement != lease.placement
+                || old.root_id != lease.root_id
+                || old.trust_domain != lease.trust_domain)
+        {
+            return Err(disk::Error::other("workspace identity changed"));
+        }
+        if matches!(
+            lease.state,
+            WorkspaceState::Running | WorkspaceState::Laying
+        ) && self.erased()?.keys().any(|row| lease.holds(row))
+        {
+            return Err(disk::Error::other("workspace lease revoked by erase"));
+        }
+        let bytes = core_rows::form::encode(lease).map_err(|_| disk::ErrorKind::InvalidData)?;
+        self.replace(&bytes)
+    }
+}
+
+/// The catalog lock is short lived. A slot lock is only ever tried while it is
+/// held, so neither an erase nor a runner waits on the other to end its lease.
+fn workspace_inventory(
+    files: &dyn StoreFiles,
+) -> disk::Result<(Option<std::fs::File>, Vec<MaterializationLeaseV1>)> {
+    let Some(vault) = files.folder() else {
+        return Ok((None, vec![]));
+    };
+    if !files.exists(WORKSPACES)? {
+        return Ok((None, vec![]));
+    }
+    let held = WorkspaceJournal::catalog(&vault.join(WORKSPACES))?;
+    let leases = MaterializationLeaseV1::inventory(vault)?;
+    Ok((Some(held), leases))
+}
+
+fn settle_workspaces(
+    files: &dyn StoreFiles,
+    debt: &EraseDebt,
+    leases: &mut Vec<MaterializationLeaseV1>,
+) {
+    let Some(vault) = files.folder() else {
+        return;
+    };
+    leases.retain(|lease| {
+        let revoked = debt.rows.keys().any(|r| lease.holds(r));
+        if lease.state != WorkspaceState::Retired
+            && !(revoked && matches!(lease.state, WorkspaceState::Clean | WorkspaceState::Laying))
+        {
+            return true;
+        }
+        WorkspaceJournal::acquire(vault, lease.slot_id)
+            .and_then(|held| held.finish(&lease.placement))
+            .is_err()
+    });
 }

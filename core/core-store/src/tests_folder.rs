@@ -481,3 +481,87 @@ fn g38_erased_listed_large_bytes_bind_only_under_an_acts_staging_and_leave_no_co
             .any(|e| e.hash == b.hash)
     );
 }
+
+#[test]
+fn p29_split_volume_lease_and_two_volume_erase_debt_settles_on_restart() {
+    let vault = tempfile::tempdir().unwrap();
+    let disk = tempfile::tempdir().unwrap();
+    let build = disk.path().join("mount");
+    std::fs::create_dir(&build).unwrap();
+    let fk = Arc::new(FileKey::generate());
+    let area = lease("builder");
+    let id = area.id();
+    let held = WorkspaceJournal::acquire(vault.path(), id).unwrap();
+    let mut slot = MaterializationLeaseV1::new(
+        area.clone(),
+        id,
+        area.machine,
+        VolumePlacement::probe(vault.path(), &build).unwrap(),
+    );
+    let root = slot.root();
+    let debt = vault.path().join("folders/erase-debt");
+    let bytes = b"bytes in both generations";
+    {
+        let (_store, mut w) = JOURNAL.open(vault.path(), &fk);
+        let old = source(&mut w, "erased", "src/old", bytes);
+        let file = MaterializedFile {
+            source: old.row,
+            hash: old.hash,
+            mtime_ns: 50,
+        };
+        slot.record([(old.relative_path, file)].into()).unwrap();
+        held.publish(&slot).unwrap();
+        std::fs::create_dir_all(root.join("src")).unwrap();
+        std::fs::create_dir(root.join("target")).unwrap();
+        std::fs::write(root.join("target/object"), bytes).unwrap();
+        std::fs::write(held.reservoir(), bytes).unwrap();
+        // The erased path is not in this generation. Its compiled descendant remains.
+        let next = source(&mut w, "kept", "current", b"new");
+        let file = MaterializedFile {
+            source: next.row,
+            hash: next.hash,
+            mtime_ns: 60,
+        };
+        slot.record([(next.relative_path, file)].into()).unwrap();
+        slot.state = WorkspaceState::Clean;
+        held.publish(&slot).unwrap();
+        std::fs::write(root.join("src/current"), b"new").unwrap();
+        ops(&mut w, vec![Op::Delete { key: key("erased") }]).unwrap();
+        assert_eq!(named(&w, "erased"), [area.clone()]);
+        assert!(debt.exists() && root.starts_with(&build));
+        assert!(held.reservoir().starts_with(vault.path()));
+    }
+    let saved = disk.path().join("unmounted");
+    std::fs::rename(&build, &saved).unwrap();
+    drop(held);
+    {
+        let (_store, w) = JOURNAL.open(vault.path(), &fk);
+        assert_eq!(named(&w, "erased"), [area.clone()]);
+        assert!(debt.exists());
+        // Neither the blob nor the build mount is available to this reader.
+        let seen = MaterializationLeaseV1::metadata(vault.path(), id)
+            .unwrap()
+            .unwrap();
+        assert_eq!(seen.schema_version, 1);
+        assert_eq!(seen, slot);
+    }
+    std::fs::rename(saved, &build).unwrap();
+    let rescue = WorkspaceJournal::acquire(vault.path(), id)
+        .unwrap()
+        .reservoir();
+    std::fs::remove_file(&rescue).unwrap();
+    std::fs::create_dir(&rescue).unwrap();
+    {
+        let (_store, w) = JOURNAL.open(vault.path(), &fk);
+        assert!(!root.exists() && debt.exists());
+        assert_eq!(named(&w, "erased"), [area]);
+    }
+    std::fs::remove_dir(&rescue).unwrap();
+    let (_store, w) = JOURNAL.open(vault.path(), &fk);
+    assert!(named(&w, "erased").is_empty());
+    assert!(!debt.exists() && !root.exists() && !rescue.exists());
+    assert_eq!(
+        MaterializationLeaseV1::metadata(vault.path(), id).unwrap(),
+        None
+    );
+}

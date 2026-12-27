@@ -20,7 +20,16 @@ fn the_declaration_is_true_its_words_are_the_packs_and_exactly_the_three_keys_of
     assert!(d.words.error_words.iter().all(|word| word.is_under(&PACK)));
     assert!(d.kinds.is_empty(), "no kind: nothing can write a manifest yet (SBX-N1)");
     let risky: Vec<&Name> = d.keys.iter().filter(|key| key.set_by == SetBy::Risky).map(|key| &key.name).collect();
-    assert_eq!(risky, [&keys::FOREIGN_FENCE, &keys::NETWORK, &keys::UNPROVEN_FENCE_PAYMENT_KEYS]);
+    assert_eq!(
+        risky,
+        [
+            &keys::FOREIGN_FENCE,
+            &keys::NETWORK,
+            &keys::UNPROVEN_FENCE_PAYMENT_KEYS,
+            &keys::WORKSPACE_ALLOW_DEGRADED_PLACEMENT,
+            &keys::WORKSPACE_EVICT_ON_FAILED_RESCUE,
+        ]
+    );
     assert_eq!(d.keys.iter().map(|key| key.name.clone()).collect::<Vec<_>>(), keys::ALL.to_vec());
 }
 

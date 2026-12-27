@@ -30,7 +30,7 @@ fn name(value: &str) -> Value {
     Value::Name(Name::parse(value).expect("a value of this pack's keys is a name"))
 }
 
-/// The five keys `sandbox` declares. Ruling (a): the first three are RISKY.
+/// The three risky fence keys of ruling (a) and the two risky workspace overrides.
 fn declared_keys() -> Vec<KeyDecl> {
     vec![
         KeyDecl::new(keys::FOREIGN_FENCE, name(values::MICROVM_ELSE_CONTAINER), name(values::MICROVM), CompareRule::NotComparable)
@@ -51,5 +51,49 @@ fn declared_keys() -> Vec<KeyDecl> {
             CompareRule::TrueIsStricter,
         )
         .at(&[PlaceKind::Vault, PlaceKind::Machine]),
+        KeyDecl::new(
+            keys::WORKSPACE_PLACEMENT,
+            name(values::SPLIT_BUILD_VOLUME),
+            name(values::SPLIT_BUILD_VOLUME),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Machine]),
+        KeyDecl::new(
+            keys::WORKSPACE_LAY_MODE,
+            name(values::REFLINK_ELSE_DELTA),
+            name(values::REFLINK_ELSE_DELTA),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Machine]),
+        KeyDecl::new(
+            keys::WORKSPACE_HEADROOM_MIN_BYTES,
+            Value::Int(1_073_741_824),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Machine]),
+        KeyDecl::new(
+            keys::WORKSPACE_RESCUE_RESERVE_BYTES,
+            Value::Int(268_435_456),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Machine]),
+        KeyDecl::new(
+            keys::WORKSPACE_ALLOW_DEGRADED_PLACEMENT,
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Machine])
+        .risky(),
+        KeyDecl::new(
+            keys::WORKSPACE_EVICT_ON_FAILED_RESCUE,
+            Value::Bool(false),
+            Value::Bool(false),
+            CompareRule::FalseIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Machine])
+        .risky(),
     ]
 }

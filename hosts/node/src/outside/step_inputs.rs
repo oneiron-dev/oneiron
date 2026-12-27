@@ -228,3 +228,319 @@ mod tests {
         }
     }
 }
+
+use crate::outside::job_journal::volume::{DirtyDelta, LayStats, WorkspaceInputs};
+use core_store::{BlobHash, MaterializationLeaseV1, MaterializedFile};
+use pack_sandbox_runner::proposal_receiver::{LayMode, PlacementFailure, WorkspaceCapabilities};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, FileTimes, OpenOptions, Permissions};
+use std::io::Write;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
+use std::time::{Duration, UNIX_EPOCH};
+
+type Ledger = BTreeMap<String, MaterializedFile>;
+
+/// Inputs are file names below the mount, never host paths. Also reject a file
+/// being named as an ancestor of another file, before anything hits the disk.
+fn checked(path: &str) -> io::Result<()> {
+    let full = format!("/mnt/workspace/{path}");
+    pack_sandbox_runner::guest_path::parse_guest_path(&full).map_err(other)?;
+    if path.split('/').count() > DEEPEST {
+        return Err(other("workspace path too deep"));
+    }
+    Ok(())
+}
+
+fn directory(path: &Path) -> io::Result<()> {
+    match path.symlink_metadata() {
+        Ok(m) if m.is_dir() => Ok(()),
+        Ok(_) => Err(other("workspace directory replaced")),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            use std::os::unix::fs::DirBuilderExt;
+            fs::DirBuilder::new().mode(0o700).create(path)?;
+            File::open(path.parent().unwrap())?.sync_all()
+        }
+        Err(e) => Err(e),
+    }
+}
+
+pub(super) fn layout(slot: &Path) -> io::Result<()> {
+    directory(slot)?;
+    for name in [
+        "seed",
+        "run",
+        "run/src",
+        "run/scratch",
+        "run/home",
+        "run/config",
+        "run/cache",
+        "run/target",
+    ] {
+        directory(&slot.join(name))?;
+    }
+    Ok(())
+}
+
+fn stamp(m: &fs::Metadata) -> io::Result<u64> {
+    let time = m
+        .modified()?
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    u64::try_from(time.as_nanos()).map_err(io::Error::other)
+}
+
+/// Called only with the slot exclusively held and its guest stopped. No links,
+/// aliases, devices or unlisted files may hide in an inventory, including .git.
+#[derive(Default)]
+pub(super) struct Inventory {
+    files: BTreeMap<String, (BlobHash, u64)>,
+    directories: BTreeSet<String>,
+}
+
+impl Inventory {
+    fn walk(&mut self, root: &Path, at: &str) -> io::Result<()> {
+        let here = if at.is_empty() {
+            root.to_path_buf()
+        } else {
+            root.join(at)
+        };
+        if !here.symlink_metadata()?.is_dir() {
+            return Err(other("workspace root replaced"));
+        }
+        for entry in fs::read_dir(here)? {
+            let entry = entry?;
+            let name = entry
+                .file_name()
+                .into_string()
+                .map_err(|_| other("non-text workspace path"))?;
+            let path = if at.is_empty() {
+                name
+            } else {
+                format!("{at}/{name}")
+            };
+            checked(&path)?;
+            let m = entry.path().symlink_metadata()?;
+            if m.is_dir() {
+                self.directories.insert(path.clone());
+                self.walk(root, &path)?;
+            } else if m.is_file() && m.nlink() == 1 {
+                let bytes = fs::read(entry.path())?;
+                self.files.insert(path, (BlobHash::of(&bytes), stamp(&m)?));
+            } else {
+                return Err(other("non-private workspace file"));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn scan(slot: &Path) -> io::Result<Self> {
+        let mut seen = Self::default();
+        if !slot.join("run").symlink_metadata()?.is_dir() {
+            return Err(other("workspace run replaced"));
+        }
+        seen.walk(&slot.join("run/src"), "")?;
+        Ok(seen)
+    }
+
+    pub(super) fn matches(&self, ledger: &Ledger) -> bool {
+        self.files.len() == ledger.len()
+            && ledger
+                .iter()
+                .all(|(name, f)| self.files.get(name) == Some(&(f.hash, f.mtime_ns)))
+    }
+
+    pub(super) fn dirty(&self, lease: &MaterializationLeaseV1) -> io::Result<DirtyDelta> {
+        let mut delta = DirtyDelta::new();
+        let src = lease.root().join("run/src");
+        for (path, (hash, _)) in &self.files {
+            if lease.ledger.get(path).is_none_or(|f| f.hash != *hash) {
+                let bytes = fs::read(src.join(path))?;
+                if BlobHash::of(&bytes) != *hash {
+                    return Err(other("workspace changed during checkpoint"));
+                }
+                delta.insert(path.clone(), Some(bytes));
+            }
+        }
+        for name in lease.ledger.keys().filter(|n| !self.files.contains_key(*n)) {
+            delta.insert(name.clone(), None);
+        }
+        Ok(delta)
+    }
+
+    pub(super) fn target(&self, inputs: &WorkspaceInputs<'_>, floor: u64) -> io::Result<Ledger> {
+        let mut ledger = Ledger::new();
+        for (name, (source, bytes)) in inputs {
+            checked(name)?;
+            if Path::new(name)
+                .ancestors()
+                .skip(1)
+                .any(|a| ledger.contains_key(a.to_str().unwrap()))
+            {
+                return Err(other("file is also a directory"));
+            }
+            let hash = BlobHash::of(bytes);
+            let mtime_ns = match self.files.get(name) {
+                Some((old, t)) if *old == hash => *t,
+                Some((_, t)) => floor.max(t.saturating_add(1)),
+                None => floor,
+            };
+            ledger.insert(
+                name.clone(),
+                MaterializedFile {
+                    source: source.clone(),
+                    hash,
+                    mtime_ns,
+                },
+            );
+        }
+        Ok(ledger)
+    }
+}
+
+/// Content addressed objects are private to this slot and outside the guest mount.
+/// Publish them by rename. Even a failed write never exposes a partial object.
+pub(super) fn seed(lease: &MaterializationLeaseV1, inputs: &WorkspaceInputs<'_>) -> io::Result<()> {
+    let seed = lease.root().join("seed");
+    let tmp = seed.join("incoming");
+    for (name, file) in &lease.ledger {
+        let object = seed.join(file.hash.to_hex());
+        if object.try_exists()? && BlobHash::of(&fs::read(&object)?) == file.hash {
+            continue;
+        }
+        if tmp.try_exists()? {
+            fs::remove_file(&tmp)?;
+        }
+        let mut f = File::create_new(&tmp)?;
+        f.write_all(inputs[name].1)?;
+        f.set_permissions(Permissions::from_mode(0o400))?;
+        f.sync_all()?;
+        fs::rename(&tmp, object)?;
+    }
+    File::open(seed)?.sync_all()
+}
+
+fn clone_file(to: &File, from: &File) -> io::Result<()> {
+    #[cfg(target_os = "linux")]
+    return Ok(rustix::fs::ioctl_ficlone(to, from)?);
+    #[cfg(not(target_os = "linux"))]
+    Err(io::ErrorKind::Unsupported.into())
+}
+
+pub(super) fn probe_reflink(slot: &Path) -> io::Result<bool> {
+    let src = slot.join("probe.source");
+    let dst = slot.join("probe.clone");
+    fs::write(&src, b"workspace clone probe")?;
+    let cloned = clone_file(&File::create(&dst)?, &File::open(&src)?);
+    fs::remove_file(src)?;
+    fs::remove_file(dst)?;
+    match cloned {
+        Err(e) if e.kind() == io::ErrorKind::StorageFull => Err(e),
+        result => Ok(result.is_ok()),
+    }
+}
+
+fn copy_file(
+    seed: &Path,
+    to: &Path,
+    file: &MaterializedFile,
+    cap: &mut WorkspaceCapabilities,
+    stats: &mut LayStats,
+) -> io::Result<()> {
+    let mut from = File::open(seed.join(file.hash.to_hex()))?;
+    let mut out = OpenOptions::new().create_new(true).write(true).open(to)?;
+    let cloned = if cap.lay_mode == LayMode::ReflinkElseDelta {
+        match clone_file(&out, &from) {
+            Ok(()) => true,
+            Err(e) if e.kind() == io::ErrorKind::StorageFull => return Err(e),
+            Err(_) => {
+                cap.fallback = Some(PlacementFailure::ReflinkUnavailable);
+                cap.lay_mode = LayMode::StreamCopy;
+                out.set_len(0)?;
+                false
+            }
+        }
+    } else {
+        false
+    };
+    if cloned {
+        stats.files_cloned += 1;
+    } else {
+        stats.bytes_copied += io::copy(&mut from, &mut out)?;
+    }
+    let mtime = UNIX_EPOCH + Duration::from_nanos(file.mtime_ns);
+    out.set_times(FileTimes::new().set_modified(mtime))?;
+    out.sync_all()?;
+    if BlobHash::of(&fs::read(to)?) != file.hash || stamp(&out.metadata()?)? != file.mtime_ns {
+        return Err(other("materialization hash or timestamp mismatch"));
+    }
+    stats.files_written += 1;
+    Ok(())
+}
+
+/// Replay uses the durable ledger, not a comparison of lengths or the old generation.
+/// Overlay is an eager file overlay: stage the sparse upper layer first, then merge
+/// its entries and whiteouts. Stream mode needs room for just one replacement.
+pub(super) fn apply(
+    lease: &MaterializationLeaseV1,
+    seen: &Inventory,
+    cap: &mut WorkspaceCapabilities,
+) -> io::Result<LayStats> {
+    let root = lease.root();
+    let src = root.join("run/src");
+    let seed = root.join("seed");
+    let upper = root.join("upper");
+    if upper.try_exists()? {
+        fs::remove_dir_all(&upper)?;
+    }
+    directory(&upper)?;
+    let mut stats = LayStats::default();
+    let mut writes = Vec::new();
+    let mut dirs = BTreeSet::new();
+    for (name, file) in &lease.ledger {
+        checked(name)?;
+        for parent in Path::new(name).ancestors().skip(1) {
+            dirs.insert(parent);
+        }
+        if seen.files.get(name) == Some(&(file.hash, file.mtime_ns)) {
+            stats.files_preserved += 1;
+        } else {
+            if cap.lay_mode == LayMode::Overlay {
+                let path = upper.join(name);
+                fs::create_dir_all(path.parent().unwrap())?;
+                copy_file(&seed, &path, file, cap, &mut stats)?;
+            }
+            writes.push((name, file));
+        }
+    }
+    for path in seen.files.keys().filter(|n| !lease.ledger.contains_key(*n)) {
+        fs::remove_file(src.join(path))?;
+        stats.files_removed += 1;
+    }
+    for dir in seen.directories.iter().rev() {
+        if !dirs.contains(Path::new(dir)) {
+            fs::remove_dir(src.join(dir))?;
+        }
+    }
+    for dir in &dirs {
+        directory(&src.join(dir))?;
+    }
+    for (name, file) in writes {
+        let tmp = if cap.lay_mode == LayMode::Overlay {
+            upper.join(name)
+        } else {
+            let tmp = upper.join("incoming");
+            copy_file(&seed, &tmp, file, cap, &mut stats)?;
+            tmp
+        };
+        fs::rename(tmp, src.join(name))?;
+    }
+    for dir in dirs.iter().rev() {
+        File::open(src.join(dir))?.sync_all()?;
+    }
+    File::open(&src)?.sync_all()?;
+    fs::remove_dir_all(upper)?;
+    if !Inventory::scan(&root)?.matches(&lease.ledger) {
+        return Err(other("incomplete workspace inventory"));
+    }
+    Ok(stats)
+}

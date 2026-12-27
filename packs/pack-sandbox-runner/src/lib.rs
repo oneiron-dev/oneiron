@@ -61,7 +61,7 @@ pub mod kinds {
     pub const MANIFEST: Name = Name::new("sandbox.manifest");
 }
 
-/// Its Settings. The three RISKY ones are changed only by the Owner or under a Grant of his that names them.
+/// Its Settings. The RISKY ones are changed only by the Owner or under a Grant of his that names them.
 pub mod keys {
     use core_pack_api::base::register::Name;
     /// RISKY. The weakest fence foreign code may get, by name, strictest first: `microvm`, `microvm_else_container`
@@ -81,18 +81,41 @@ pub mod keys {
     /// and responsible-process tracking is added beside the public tracker.
     pub const UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY: Name =
         Name::new("sandbox.unproven_fence.disclaim_responsibility");
-    /// The five, as the declaration lists them.
-    pub const ALL: [Name; 5] = [
+    pub const WORKSPACE_PLACEMENT: Name =
+        Name::new("sandbox.workspace.placement");
+    pub const WORKSPACE_LAY_MODE: Name =
+        Name::new("sandbox.workspace.lay_mode");
+    pub const WORKSPACE_HEADROOM_MIN_BYTES: Name =
+        Name::new("sandbox.workspace.headroom_min_bytes");
+    pub const WORKSPACE_RESCUE_RESERVE_BYTES: Name =
+        Name::new("sandbox.workspace.rescue_reserve_bytes");
+    pub const WORKSPACE_ALLOW_DEGRADED_PLACEMENT: Name =
+        Name::new("sandbox.workspace.allow_degraded_placement");
+    pub const WORKSPACE_EVICT_ON_FAILED_RESCUE: Name =
+        Name::new("sandbox.workspace.evict_on_failed_rescue");
+    /// In declaration order.
+    pub const ALL: [Name; 11] = [
         FOREIGN_FENCE,
         NETWORK,
         UNPROVEN_FENCE_PAYMENT_KEYS,
         UNPROVEN_FENCE,
         UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY,
+        WORKSPACE_PLACEMENT,
+        WORKSPACE_LAY_MODE,
+        WORKSPACE_HEADROOM_MIN_BYTES,
+        WORKSPACE_RESCUE_RESERVE_BYTES,
+        WORKSPACE_ALLOW_DEGRADED_PLACEMENT,
+        WORKSPACE_EVICT_ON_FAILED_RESCUE,
     ];
 }
 
 /// The values of the keys, by name.
 pub mod values {
+    pub const SPLIT_BUILD_VOLUME: &str = "split_build_volume";
+    pub const VAULT_BESIDE_STORE: &str = "vault_beside_store";
+    pub const REFLINK_ELSE_DELTA: &str = "reflink_else_delta";
+    pub const OVERLAY: &str = "overlay";
+    pub const STREAM_COPY: &str = "stream_copy";
     pub const MICROVM: &str = "microvm";
     pub const MICROVM_ELSE_CONTAINER: &str = "microvm_else_container";
     pub const IN_PROGRAM: &str = "in_program";
