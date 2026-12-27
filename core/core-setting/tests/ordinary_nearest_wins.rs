@@ -214,6 +214,39 @@ fn project_loosens_ordinary_numeric_knob_past_shipped_default() {
     assert_eq!(at_c_looser.source, Source::Row(project("C")));
 }
 
+#[test]
+fn ordinary_project_cannot_hide_an_unreadable_ordered_ancestor() {
+    use core_scope::acts::Rosters;
+    use core_setting::{KIND_VALUE, ReadContext, value_row_key};
+
+    for wider in [SettingPlace::Vault, project("P")] {
+        let (store, mut w, table) = opened();
+        let at = at_projects(&[(0, "C"), (1, "P")]);
+        let key = &BUDGET_TOTAL;
+        set_value(&store, &mut w, &table, key, project("C"), Value::Int(8_000));
+        assert_eq!(read(&store, &table, key, &at).value, Value::Int(8_000));
+
+        let broken = Draft {
+            key: value_row_key(key, &wider),
+            kind: KIND_VALUE,
+            place: store_place(&wider),
+            body: vec![0xff],
+            readers: None,
+        };
+        apply(&mut w, Batch::new().put(broken), "unreadable ancestor");
+        let effective = read(&store, &table, key, &at);
+        assert_eq!(effective.source, Source::Unreadable(Some(wider)));
+        assert_eq!(effective.standing, SlotStanding::Unreadable);
+        assert_eq!(effective.value, Value::Int(1_200));
+
+        let scope = Rosters::default();
+        let cx = ReadContext::new(None, Place::whole_world(id("world")), None, &scope);
+        let why = cx.explain(&store.snapshot(), &table, key, &at).unwrap();
+        assert!(why.sources.contains(&effective.source));
+        assert_eq!(why.effective, effective);
+    }
+}
+
 /// Case 2: Vault sets an ordinary `TrueIsStricter` boolean knob to `true`, Project P overrides it
 /// to `false`; P reads `false`, while vault and Project Q read `true`.
 #[test]

@@ -374,7 +374,8 @@ impl ReadContext<'_> {
                 || decl.admits(PlaceKind::Circle)
                 || decl.combination.is_some());
         if !bounded && let Some((first, ..)) = rows.first().cloned() {
-            rows.retain(|r| r.0 == first);
+            // SG-2: wider unreadable bounds still decide an ordered preference.
+            rows.retain(|r| r.0 == first || decl.values_meet() && r.2 == SlotRead::Unreadable);
         }
         let mut sources: Vec<_> = rows
             .iter()
@@ -387,8 +388,9 @@ impl ReadContext<'_> {
             })
             .collect();
         let default = read_default(view, decl);
-        let use_start =
-            rows.is_empty() || bounded && (vault.0 != SlotRead::NoRow || mark == SetBy::Risky);
+        let use_start = rows.is_empty()
+            || bounded && (vault.0 != SlotRead::NoRow || mark == SetBy::Risky)
+            || decl.values_meet() && vault.0 == SlotRead::Unreadable;
         if use_start {
             sources.push(resolve(decl, mark, &[], vault.clone(), default.clone()).source);
         }
@@ -595,6 +597,12 @@ pub(crate) fn resolve(
         });
         let source = decider.map_or(start_source, |(_, place, _, _)| Source::Row(*place));
         return InForce { value, source, standing };
+    }
+
+    // Nearest wins among readable preferences, not over an unreadable bound.
+    // Without a meet, only an unreadable row of the deciding rank counts.
+    if decl.values_meet() && let Some(place) = first_unreadable {
+        return InForce { value: strictest(), source: Source::Unreadable(place), standing: SlotStanding::Unreadable };
     }
 
     // Ordinary key, or a key with no order: the narrowest rank that holds a row decides.
