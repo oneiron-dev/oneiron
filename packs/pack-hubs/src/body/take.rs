@@ -16,6 +16,28 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, HeldAct, PortAnswer, PortCall};
 
+/// A take consumes the package row. Its held origin can still show that the
+/// commit pin moved, even before the next fetch restores the package bytes.
+fn held_pin_changed(view: &dyn View, cx: &ActContext, of: &PackageOfRef) -> Result<bool, Refusal> {
+    let Some(row) = own_row(view, cx, &ref_key(&of.hub, &of.ref_string)) else {
+        return Ok(false);
+    };
+    let followed: RefRow = stored(&row)?;
+    if followed.latest_taken.as_ref() != Some(&of.content_hash) {
+        return Ok(false);
+    }
+    let prefix = origin_prefix(&of.content_hash, &of.hub, &of.ref_string);
+    for (_, row) in own_rows(view, cx, &kinds::ORIGIN, &prefix) {
+        let origin: OriginKept = stored(&row)?;
+        if origin.holder.is_some()
+            && check_pin(&followed.pin, &of.content_hash, &origin.revision).is_err()
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// What a take comes to, before its verb answers.
 pub(super) enum Taking {
     /// The taker's entry waits for an ask: the act waits on it.
@@ -35,14 +57,19 @@ impl HubsBody {
     /// The take itself, for `hubs.take` and for a proposed update that is taken.
     pub(super) fn take_package(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, of: &PackageOfRef) -> Result<Taking, Refusal> {
         let content_hash = of.content_hash.as_str();
-        let (key, row, package) = package_shown(view, cx, of)?;
-        let ref_key = ref_key(&package.hub, &package.ref_string);
         let changed = || {
             Refusal::new(
                 words::UPDATE_CHANGED,
                 "the ref or its resolved bytes changed; fetch and review a fresh diff",
             )
         };
+        let (key, row, package) = match package_shown(view, cx, of) {
+            Err(why) if why.word == words::NO_SUCH_PACKAGE && held_pin_changed(view, cx, of)? => {
+                return Err(changed());
+            }
+            result => result?,
+        };
+        let ref_key = ref_key(&package.hub, &package.ref_string);
         let ref_row = own_row(view, cx, &ref_key).ok_or_else(changed)?;
         let followed: RefRow = stored(&ref_row)?;
         if followed.latest_seen.as_deref() != Some(content_hash)

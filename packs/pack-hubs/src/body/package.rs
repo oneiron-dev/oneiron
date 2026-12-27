@@ -18,7 +18,7 @@ use crate::skill_archive::{PackageBounds, encoded_file_bytes};
 use crate::{PACK, keys, kinds, ports, receipt_words, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Place;
-use core_pack_api::rows::store::{Batch, ByteRange, Row, RowKey, View};
+use core_pack_api::rows::store::{Batch, ByteRange, Expected, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, BoundEnvelope, CoreCalls, HeldAct, PortAnswer, PortCall};
 
 /// The bounds of a package in force for this act: each one the Owner has set, and no other.
@@ -85,6 +85,36 @@ pub(super) fn package_shown(view: &dyn View, cx: &ActContext, of: &PackageOfRef)
 pub(super) fn files_of(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, package: &PackageRow) -> Result<Vec<PackageFile>, Refusal> {
     let bytes = core.read_blob(view, key, &package.blob, ByteRange { from: 0, len: package.bytes_len })?;
     exactly(&bytes).ok_or_else(|| package_invalid("the package's kept bytes do not read as its files"))
+}
+
+/// A new pin can resolve to identical bytes. Refresh the evidence for this source
+/// without losing the holder that a previous take left on the origin.
+fn keep_origin(
+    view: &dyn View,
+    cx: &ActContext,
+    place: Place,
+    fetched: OriginKept,
+) -> Result<Batch, Refusal> {
+    let prefix = origin_prefix(&fetched.content_hash, &fetched.hub, &fetched.ref_string);
+    let existing_origins = own_rows(view, cx, &kinds::ORIGIN, &prefix);
+    let mut previous = None;
+    for (key, row) in existing_origins {
+        let origin: OriginKept = stored(&row)?;
+        if origin.revision == fetched.revision && origin.pin == fetched.pin {
+            return Ok(Batch::new());
+        }
+        previous = Some((key, row, origin));
+    }
+    if let Some((key, row, mut origin)) = previous {
+        origin.pin = fetched.pin;
+        origin.revision = fetched.revision;
+        Ok(Batch::new()
+            .expect(key.clone(), Expected::Version(row.version()))
+            .put(draft(key, kinds::ORIGIN, row.place, &origin)?))
+    } else {
+        let key = key_of_this_act(kinds::ORIGIN, &prefix, cx);
+        Ok(Batch::new().put(draft(key, kinds::ORIGIN, place, &fetched)?))
+    }
 }
 
 /// What a fetch of one followed ref comes to, before its verb answers.
@@ -217,12 +247,17 @@ impl HubsBody {
                 )?)
                 .use_blob(package_key, blob);
         }
-        let origin_prefix = origin_prefix(&content_hash, &hub.hub, &followed.ref_string);
-        let origin_written = own_rows(view, cx, &kinds::ORIGIN, &origin_prefix).is_empty();
-        if origin_written {
-            let origin = OriginKept { content_hash: content_hash.clone(), hub: hub.hub, ref_string: followed.ref_string.clone(), pin: followed.pin.clone(), revision: fetched.revision, holder: None };
-            batch = batch.put(draft(key_of_this_act(kinds::ORIGIN, &origin_prefix, cx), kinds::ORIGIN, ref_row.place, &origin)?);
-        }
+        let origin = OriginKept {
+            content_hash: content_hash.clone(),
+            hub: hub.hub,
+            ref_string: followed.ref_string.clone(),
+            pin: followed.pin.clone(),
+            revision: fetched.revision,
+            holder: None,
+        };
+        let origin_change = keep_origin(view, cx, ref_row.place, origin)?;
+        let origin_written = !origin_change.is_empty();
+        batch = batch.and(origin_change);
         let mut followed = followed;
         if bind_member || followed.latest_seen.as_deref() != Some(content_hash.as_str()) {
             followed.latest_seen = followed.followed().after_seen(&content_hash).map_err(invalid)?.latest_seen;

@@ -263,6 +263,64 @@ fn native_bytes_rename_mode_and_proofs_survive_projection_but_not_lineage_erasur
 }
 
 #[test]
+fn erasing_a_document_leaves_its_bundle_path_free_for_a_new_document() {
+    let mut v = vault();
+    let a = entry(&mut v, "x", "first");
+    let source = super::entity_key(a.entity);
+    let first: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &request(vec![a]), place());
+    assert!(first.receipt_covered);
+    let erased = v.erase(&source, place());
+    assert!(erased.iter().any(|r| r.changed.contains(&source)));
+
+    let mut c = entry(&mut v, "c", "new");
+    c.path_bytes = b"x".to_vec();
+    let mut reuse = request(vec![c]);
+    reuse.request_id = id(b"reuse");
+    let answer: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &reuse, place());
+    assert!(answer.receipt_covered && answer.conflicts.is_none());
+}
+
+#[test]
+fn a_released_path_survives_erasure_of_another_bundle_member_and_undo_respects_reuse() {
+    let mut v = vault();
+    let a = entry(&mut v, "a", "one");
+    let b = entry(&mut v, "b", "two");
+    let source = super::entity_key(a.entity);
+    let mut args = request(vec![a, b]);
+    let first: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &args, place());
+    assert!(first.receipt_covered);
+
+    args.request_id = id(b"rename");
+    args.entries[1].previous_path_bytes = Some(b"b".to_vec());
+    args.entries[1].path_bytes = b"c".to_vec();
+    let renamed: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &args, place());
+    assert!(renamed.receipt_covered);
+    let erased = v.erase(&source, place());
+    assert!(erased.iter().any(|r| r.changed.contains(&source)));
+
+    args.request_id = id(b"return");
+    args.entries.remove(0);
+    args.entries[0].previous_path_bytes = Some(b"c".to_vec());
+    args.entries[0].path_bytes = b"b".to_vec();
+    let back: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &args, place());
+    assert!(back.receipt_covered && back.conflicts.is_none());
+
+    // Only the released path changes; the head of the file we try to undo stays put.
+    let mut other = request(vec![entry(&mut v, "c", "another file")]);
+    other.request_id = id(b"occupy");
+    let occupied: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &other, place());
+    assert!(occupied.receipt_covered);
+    let undo = UndoAcceptArgs {
+        entity: args.entries[0].entity,
+        head_move: back.pin.head_move,
+    };
+    assert_eq!(
+        refused(v.owner_answer(verbs::UNDO_ACCEPT, &undo, place())).word,
+        words::BASE_MOVED
+    );
+}
+
+#[test]
 fn replacing_a_bundle_path_requires_both_setting_authority_and_explicit_opt_in() {
     let mut v = vault();
     let first = request(vec![entry(&mut v, "first", "first")]);

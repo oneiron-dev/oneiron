@@ -8,7 +8,7 @@ use core_pack_api::base::register::Refusal;
 use core_pack_api::document::DocumentId;
 use core_pack_api::layout::DocumentCut;
 use core_pack_api::rows::memory::EntityId;
-use core_pack_api::rows::store::{Batch, BlobHash, RowKey};
+use core_pack_api::rows::store::{Batch, BlobHash, Expected, RowKey};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,11 +26,19 @@ struct Symbol {
     current: Option<Binding>,
 }
 
+struct Standing {
+    key: RowKey,
+    version: Id,
+}
+
 #[derive(Serialize, Deserialize)]
 struct Lease {
     key: Id,
     old: Symbol,
     next: Symbol,
+    // Only the staging batch needs this row. Undo must read the standing entry anew.
+    #[serde(skip)]
+    standing: Option<Standing>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -189,10 +197,13 @@ impl Leases {
         match self.0.entry(id) {
             Entry::Occupied(e) => Ok(e.into_mut()),
             Entry::Vacant(e) => {
-                let row = act.view.get(&key(b"symbol/", id));
-                let old: Symbol = row.map(stored).transpose()?.unwrap_or_default();
+                let (standing, old) = match standing_symbol(act, id)? {
+                    Some((row, symbol)) => (Some(row), symbol),
+                    None => (None, Symbol::default()),
+                };
                 Ok(e.insert(Lease {
                     key: id,
+                    standing,
                     next: old.clone(),
                     old,
                 }))
@@ -201,37 +212,69 @@ impl Leases {
     }
 }
 
-fn put_symbol(act: &Act, id: Id, symbol: &Symbol, fallback: EntityId) -> Result<Batch, Refusal> {
-    let entity = symbol.current.as_ref().map_or(fallback, |b| b.entity);
-    act.put(
-        &kinds::HEAD_MOVE,
-        key(b"symbol/", id),
-        &act.cx.place,
-        entity,
-        symbol,
-    )
+fn symbol_prefix(id: Id) -> Vec<u8> {
+    [b"symbol/", &id.to_stored()[..], b"/"].concat()
+}
+
+fn standing_symbol(act: &Act, id: Id) -> Result<Option<(Standing, Symbol)>, Refusal> {
+    let mut rows = act.view.scan(&kinds::HEAD_MOVE, &symbol_prefix(id));
+    if rows.len() > 1 {
+        return Err(stale());
+    }
+    let (key, row) = if let Some((bytes, row)) = rows.pop() {
+        (RowKey::new(kinds::HEAD_MOVE, bytes), row)
+    } else {
+        let legacy = key(b"symbol/", id);
+        let Some(row) = act.view.get(&legacy) else {
+            return Ok(None);
+        };
+        (legacy, row)
+    };
+    let standing = Standing {
+        key,
+        version: row.version(),
+    };
+    Ok(Some((standing, stored(row)?)))
+}
+
+/// Erasure closes a row key forever. Only a live binding needs a row, keyed by
+/// the act that installed it and derived solely from the bound document.
+fn transition_symbol(
+    act: &Act,
+    id: Id,
+    standing: Option<Standing>,
+    next: &Symbol,
+) -> Result<Batch, Refusal> {
+    let mut batch = Batch::new();
+    if let Some(Standing { key, version }) = standing {
+        batch = batch
+            .expect(key.clone(), Expected::Version(version))
+            .delete(key);
+    }
+    if let Some(binding) = &next.current {
+        let next_key = key(&symbol_prefix(id), act.cx.act);
+        batch = batch.and(act.put(
+            &kinds::HEAD_MOVE,
+            next_key,
+            &act.cx.place,
+            binding.entity,
+            next,
+        )?);
+    }
+    Ok(batch)
 }
 
 impl Generation {
     pub fn restore_symbols(&self, act: &Act) -> Result<Batch, Refusal> {
         let mut batch = Batch::new();
-        let fallback = self
-            .answer
-            .pin
-            .source_placements
-            .first()
-            .ok_or_else(stale)?
-            .0;
         for lease in &self.leases {
-            let row = act
-                .view
-                .get(&key(b"symbol/", lease.key))
-                .ok_or_else(stale)?;
-            let now: Symbol = stored(row)?;
-            if now != lease.next {
-                return Err(stale());
-            }
-            batch = batch.and(put_symbol(act, lease.key, &lease.old, fallback)?);
+            let now = standing_symbol(act, lease.key)?;
+            let standing = match (&lease.next.current, now) {
+                (Some(_), Some((row, symbol))) if symbol == lease.next => Some(row),
+                (None, None) => None,
+                _ => return Err(stale()),
+            };
+            batch = batch.and(transition_symbol(act, lease.key, standing, &lease.old)?);
         }
         Ok(batch)
     }
@@ -243,16 +286,20 @@ pub(super) fn record(
     act: &Act,
     args: &StageBundleV1,
     answer: BundleSettledV1,
-    leases: Leases,
+    mut leases: Leases,
 ) -> Result<Batch, Refusal> {
     let mut sources: BTreeSet<_> = args.entries.iter().map(|e| entity_key(e.entity)).collect();
     let mut batch = Batch::new();
-    let fallback = args.entries[0].entity;
-    for lease in leases.0.values() {
+    for lease in leases.0.values_mut() {
         if let Some(old) = &lease.old.current {
             sources.insert(entity_key(old.entity));
         }
-        batch = batch.and(put_symbol(act, lease.key, &lease.next, fallback)?);
+        batch = batch.and(transition_symbol(
+            act,
+            lease.key,
+            lease.standing.take(),
+            &lease.next,
+        )?);
     }
     let sources: Vec<_> = sources.into_iter().collect();
     let generation = Generation {

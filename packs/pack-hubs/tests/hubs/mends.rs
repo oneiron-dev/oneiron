@@ -3,9 +3,11 @@
 //! carries no login. Each test failed before its mend.
 
 use crate::harness::*;
+use crate::{keeper, market};
 use core_pack_api::base::register::Name;
 use pack_hubs::forms::*;
-use pack_hubs::{verbs};
+use pack_hubs::{kinds, verbs, words};
+use proofs_host::{done, refused};
 
 /// A settlement names exactly what it settles: the proposal and the ref's row as `hubs.updates` showed them. A
 /// proposal that replaced the one shown refuses it, a pin an Admin changed refuses it, and nothing is taken;
@@ -43,4 +45,58 @@ fn a_settlement_of_a_proposal_that_was_replaced_or_whose_refs_pin_changed_is_ref
     assert_eq!(settled.state, UpdateState::Taken);
     assert_eq!(vault.definitions().len(), 2);
     assert_eq!(vault.list().remove(0).refs[0].latest_taken.as_deref(), Some(replaced_hash.as_str()));
+}
+
+#[test]
+fn a_new_commit_with_the_same_bytes_needs_one_fetch_to_refresh_the_held_origin() {
+    let mut vault = Vault::installed();
+    let hub = vault.put_hub(HUB_NAME, market::HOST_A, HubTrust::Community);
+    let a = "a".repeat(40);
+    let b = "b".repeat(40);
+    let mut set = RefSet {
+        hub,
+        ref_string: REF.into(),
+        pin: HubPin::Commit(a.clone()),
+        policy: HubSyncPolicy::PinnedCommit,
+        take_updates: false,
+        kind: keeper::KIND,
+        taker: keeper::PACK,
+    };
+    vault.owner::<_, HubDone>(verbs::REF_SET, &set, home());
+    vault.shelve(REF, &a, skill_files());
+    let hash = vault.fetch(hub, REF).content_hash;
+    let (_, taken) = done(vault.take_from(hub, REF, &hash, home()), &verbs::TAKE);
+
+    set.pin = HubPin::Commit(b.clone());
+    vault.owner::<_, HubDone>(verbs::REF_SET, &set, home());
+    vault.shelve(REF, &b, skill_files());
+    assert_eq!(
+        refused(vault.take_from(hub, REF, &hash, home())).word,
+        words::UPDATE_CHANGED
+    );
+    let fetched = vault.fetch(hub, REF);
+    assert_eq!(fetched.content_hash, hash);
+    assert!(fetched.origin_written);
+    assert_eq!(vault.stored_in(&kinds::ORIGIN), 1);
+
+    // Check the holder before a second take could write it back.
+    let (key, row) = vault
+        .stored_rows()
+        .into_iter()
+        .find(|(key, _)| key.table == kinds::ORIGIN)
+        .unwrap();
+    let origin: OriginKept = row.read_in_form().unwrap();
+    assert!(taken.changed.contains(&key));
+    assert_eq!(origin.pin, set.pin);
+    assert_eq!(origin.revision, b);
+    assert_eq!(
+        origin.holder,
+        Some(OriginHolder {
+            taker: keeper::PACK,
+            version: Some(keeper::version_of(&hash)),
+        })
+    );
+    vault.reopen();
+    done(vault.take_from(hub, REF, &hash, home()), &verbs::TAKE);
+    assert!(!vault.fetch(hub, REF).origin_written);
 }
