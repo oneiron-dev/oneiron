@@ -729,7 +729,7 @@ impl Slot {
     /// are left to the design's rule: a conflict. A key with a meet has no fork (two differing heads meet at the
     /// stricter): none is overruled.
     fn overruled(&self, decl: &KeyDecl) -> BTreeSet<Id> {
-        if decl.rule.has_meet() {
+        if merges_heads(decl) {
             return BTreeSet::new();
         }
         let signed_by = |signer: ChangeSigner| self.acts.iter().filter(move |(_, a)| a.signer == Some(signer));
@@ -775,7 +775,9 @@ impl Slot {
         // the vault, the empty slot, so the read walks on to the value above, which both heads replaced.
         // A circle with conflicting heads must remain visible as a conflict in the
         // projection, not disappear and let another peer appear to win.
-        let apart = if matches!(place, SettingPlace::Vault | SettingPlace::Circle(_)) {
+        let apart = if matches!(place, SettingPlace::Vault | SettingPlace::Circle(_))
+            || matches!(decl.combination, Some(crate::Combination::OrderedNeverMerged))
+        {
             SlotRead::Value(decl.strictest.clone())
         } else {
             empty.clone()
@@ -1057,8 +1059,7 @@ impl<'a> Reading<'a> {
     }
 
     fn merges_heads(&self) -> bool {
-        self.decl.rule.has_meet()
-            && !matches!(self.decl.combination, Some(crate::Combination::OrderedNeverMerged))
+        merges_heads(self.decl)
     }
 
     fn standing(&mut self, heads: &[Id], read: &SlotRead) -> SlotStanding {
@@ -1080,6 +1081,11 @@ impl<'a> Reading<'a> {
             SlotStanding::Settled
         }
     }
+}
+
+fn merges_heads(decl: &KeyDecl) -> bool {
+    decl.rule.has_meet()
+        && !matches!(decl.combination, Some(crate::Combination::OrderedNeverMerged))
 }
 
 fn unreadable_act(why: &str) -> Refusal {

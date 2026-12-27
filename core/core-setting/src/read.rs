@@ -125,8 +125,8 @@ impl<'a> ReadContext<'a> {
 
     fn subject(&self, decl: &KeyDecl, at: &ReadAt) -> Option<Id> {
         match decl.subject {
-            None if !decl.admits(PlaceKind::Circle) => at.person,
-            None | Some(SubjectRole::Acting) => self.actor,
+            None => at.person,
+            Some(SubjectRole::Acting) => self.actor,
             Some(SubjectRole::Audience) => self.audience,
             Some(SubjectRole::Contributor) => self.contributor,
         }
@@ -411,18 +411,23 @@ impl ReadContext<'_> {
             self.redact(effective.source)
         };
         let conflict = (effective.standing == SlotStanding::Conflict && !bounded).then(|| {
-            let target = match self.area.project {
-                Axis::One(project) if decl.admits(PlaceKind::Project) => {
-                    SettingPlace::Project(project)
+            let conflict_rank = rows.first().map(|r| r.0);
+            let for_scope = match (conflict_rank, self.area.project) {
+                (None | Some(5..), Axis::One(project)) if decl.admits(PlaceKind::Project) => {
+                    Some(SettingPlace::Project(project))
                 }
-                _ => SettingPlace::Vault,
+                (None, _) if decl.admits(PlaceKind::Vault) => Some(SettingPlace::Vault),
+                _ => None,
             };
             PreferenceConflict {
                 for_person: at
                     .person
-                    .filter(|_| decl.admits(PlaceKind::Person))
+                    .filter(|_| {
+                        decl.admits(PlaceKind::Person)
+                            && conflict_rank.is_none_or(|rank| rank >= 4)
+                    })
                     .map(SettingPlace::Person),
-                for_scope: decl.admits(target.kind()).then_some(target),
+                for_scope,
             }
         });
         Ok(Explanation {

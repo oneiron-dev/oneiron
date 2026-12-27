@@ -1938,10 +1938,8 @@ fn setting_write_reach(
     cx: &FoldContext<'_>,
     ancestors: &BTreeSet<Id>,
     write: &core_setting::SlotWrite,
+    circle_area: Option<core_rows::scope::Place>,
 ) -> Reach {
-    let core_setting::SettingPlace::Project(project) = write.place else {
-        return Reach::Vault;
-    };
     let mark = f
         .setting
         .mark_among(&write.key, ancestors)
@@ -1949,10 +1947,14 @@ fn setting_write_reach(
     if mark == Some(core_decls::setting::SetBy::Risky) {
         return Reach::Vault;
     }
-    Reach::At(core_rows::scope::Place {
-        project: core_rows::scope::Axis::One(project),
-        ..vault_place()
-    })
+    match write.place {
+        core_setting::SettingPlace::Project(project) => Reach::At(core_rows::scope::Place {
+            project: core_rows::scope::Axis::One(project),
+            ..vault_place()
+        }),
+        core_setting::SettingPlace::Circle(_) => circle_area.map_or(Reach::Vault, Reach::At),
+        _ => Reach::Vault,
+    }
 }
 
 fn setting_grant_live(
@@ -1964,6 +1966,7 @@ fn setting_grant_live(
     payload: Option<&core_setting::SettingActPayload>,
     ancestors: &BTreeSet<Id>,
     person: PersonId,
+    circle_area: Option<core_rows::scope::Place>,
 ) -> bool {
     let holder = Holder::person(person);
     let at = act_at(f, id, act);
@@ -1992,7 +1995,7 @@ fn setting_grant_live(
     {
         p.writes
             .iter()
-            .all(|write| covers(&setting_write_reach(f, cx, ancestors, write)))
+            .all(|write| covers(&setting_write_reach(f, cx, ancestors, write, circle_area)))
     } else {
         covers(&Reach::Vault)
     }
@@ -2154,7 +2157,7 @@ fn fold_setting(
         }
     }
     let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
-    if [core_setting::ACT_SET, core_setting::ACT_BATCH].contains(&act.body.kind)
+    let circle_area = if [core_setting::ACT_SET, core_setting::ACT_BATCH].contains(&act.body.kind)
         && let Some(payload) = &payload
         && payload
             .writes
@@ -2173,7 +2176,10 @@ fn fold_setting(
                 check_circle(&context, &cx.tables.keys, &write.key, &write.place)?;
             }
         }
-    }
+        Some(area)
+    } else {
+        None
+    };
     // For a normal key the act counts by these proofs: the power is live for an Owner, for a signer whose non-proposal
     // standing Grant for `setting.set` at the act's parents covers the required reach of every write in the act
     // (a normal key at `SettingPlace::Project(project)` is judged at that project's reach; every other place and every
@@ -2210,15 +2216,7 @@ fn fold_setting(
                     .digest(),
                 ),
             };
-            let target_reach = match write.place {
-                core_setting::SettingPlace::Project(project) => {
-                    Reach::At(core_rows::scope::Place {
-                        project: core_rows::scope::Axis::One(project),
-                        ..vault_place()
-                    })
-                }
-                _ => Reach::Vault,
-            };
+            let target_reach = setting_write_reach(f, cx, &ancestors, write, circle_area);
             once_yes::matching_direct_power_once_yes(
                 &f.once_yes,
                 f,
@@ -2239,7 +2237,17 @@ fn fold_setting(
     let power_live = signer_is_owner
         || setting_once.is_some()
         || signer_person(f, act).is_some_and(|person| {
-            setting_grant_live(f, view, cx, id, act, payload.as_ref(), &ancestors, person)
+            setting_grant_live(
+                f,
+                view,
+                cx,
+                id,
+                act,
+                payload.as_ref(),
+                &ancestors,
+                person,
+                circle_area,
+            )
         });
     let proofs = ActProofs {
         decider,
@@ -7692,6 +7700,7 @@ mod tests {
                 Some(&payload),
                 &ancestors,
                 who,
+                None,
             )
         };
 
@@ -8107,5 +8116,293 @@ mod tests {
 
         let replayed = opened(&m);
         assert_same(&replayed, &m.folded);
+    }
+
+    #[test]
+    fn p07_circle_edit_with_project_scoped_setting_grant_counts_in_fold() {
+        use crate::judge::setting_proposal::setting_context;
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SlotStanding, Value};
+        use core_rows::scope::Axis;
+        use core_setting::{
+            ACT_SET, CircleRecord, RowValue, SettingActPayload, SettingPlace, SlotWrite, ValueRow,
+        };
+
+        let normal_key = Name::new("probe.p07_circle_normal");
+        let risky_key = Name::new("probe.p07_circle_risky");
+        let core_decl = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
+        let mut probe_decl = Declaration::new(Name::new("probe"), Version::new(1, 0, 0));
+        probe_decl.keys.push(
+            KeyDecl::new(
+                normal_key.clone(),
+                Value::Int(100),
+                Value::Int(0),
+                CompareRule::SmallerIsStricter,
+            )
+            .at(&[PlaceKind::Vault, PlaceKind::Circle]),
+        );
+        probe_decl.keys.push(
+            KeyDecl::new(
+                risky_key.clone(),
+                Value::Int(100),
+                Value::Int(0),
+                CompareRule::SmallerIsStricter,
+            )
+            .at(&[PlaceKind::Vault, PlaceKind::Circle])
+            .risky(),
+        );
+        let t = Arc::new(put_together(&core_decl, &[probe_decl]).expect("tables"));
+        let mut m = TestMachine::new(&t, false);
+        let mut a = start_a(&m);
+        assert!(
+            m.take_all(&a.acts)
+                .iter()
+                .all(|o| *o == FoldOutcome::Counted)
+        );
+
+        let proj_x = id("p07-project-x");
+        let proj_y = id("p07-project-y");
+        let place_x = Place {
+            project: Axis::One(proj_x),
+            ..vault_place()
+        };
+        let place_y = Place {
+            project: Axis::One(proj_y),
+            ..vault_place()
+        };
+
+        let maker = core_scope::Actor {
+            who: first_person().0,
+            kind: core_scope::ActorKind::Human,
+        };
+        let make_circle = |m: &mut TestMachine, a: &mut StartA, when: u64| {
+            let made = core_scope::room::RoomRoster::make_at(
+                place_x,
+                core_scope::roles::RoomRoles::shipped(),
+                &maker,
+                Moment(when),
+            )
+            .expect("room made");
+            let (kind, payload) = made.as_act();
+            let act = a.s.next(m, &a.owner, a.vault, kind, payload);
+            assert_eq!(m.take(&act), FoldOutcome::Counted);
+            CircleRecord::of(a.vault.0, &made.roster, None).place()
+        };
+        let circle_x = make_circle(&mut m, &mut a, 50);
+        let circle_x2 = make_circle(&mut m, &mut a, 51);
+
+        let admit_and_enrol = |m: &mut TestMachine, a: &mut StartA, tag: &[u8], reach: Reach| {
+            let person = PersonId::of(&[tag]);
+            let admit = a.s.next(
+                m,
+                &a.owner,
+                a.vault,
+                KIND_PERSON_ADMITTED,
+                bytes(&Admitted {
+                    person,
+                    kind: PersonKind::Human,
+                    invitation: None,
+                    rooting: false,
+                    first: false,
+                }),
+            );
+            assert_eq!(m.take(&admit), FoldOutcome::Counted);
+            let (key, _pub, body) = enrolment(a, person);
+            let enrol = a.s.next(m, &a.owner, a.vault, KIND_KEY_ENROLLED, body);
+            assert_eq!(m.take(&enrol), FoldOutcome::Counted);
+            let give = Give {
+                holder: Holder::person(person),
+                role: None,
+                powers: [ACT_SET].into(),
+                reach,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            };
+            assert_eq!(
+                m.take(&a.s.next(
+                    m,
+                    &a.owner,
+                    a.vault,
+                    grant_kinds::GIVE,
+                    grant_payload(&give),
+                )),
+                FoldOutcome::Counted
+            );
+            (person, key)
+        };
+
+        let (bob, bob_key) = admit_and_enrol(&mut m, &mut a, b"p07-bob-x", Reach::At(place_x));
+        let (carol, carol_key) =
+            admit_and_enrol(&mut m, &mut a, b"p07-carol-y", Reach::At(place_y));
+
+        let read_row = |m: &TestMachine, key: &Name, slot: &SettingPlace| -> Option<ValueRow> {
+            m.view()
+                .get(&core_setting::value_row_key(key, slot))
+                .and_then(|r| r.read::<ValueRow>())
+        };
+        let sign_circle = |m: &TestMachine,
+                           s: &mut Signers,
+                           vault: VaultId,
+                           signer_key: &KeyHandle,
+                           actor: Id,
+                           area: Place,
+                           key: &Name,
+                           slot: SettingPlace,
+                           value: i64,
+                           seen: Vec<Id>| {
+            let cx = setting_context(&m.folded, area, Some(actor));
+            let payload = SettingActPayload {
+                writes: vec![SlotWrite::set(key.clone(), slot, &Value::Int(value), seen)],
+            }
+            .encode_at(&cx);
+            s.next(m, signer_key, vault, ACT_SET, payload)
+        };
+
+        // 1. Non-Owner Bob with project_x-only setting.set counts live at a circle of project_x.
+        let bob_normal = sign_circle(
+            &m,
+            &mut a.s,
+            a.vault,
+            &bob_key,
+            bob.0,
+            place_x,
+            &normal_key,
+            circle_x,
+            42,
+            vec![],
+        );
+        assert_eq!(m.take(&bob_normal), FoldOutcome::Counted);
+        assert_eq!(
+            read_row(&m, &normal_key, &circle_x),
+            Some(ValueRow {
+                key: normal_key.clone(),
+                place: circle_x,
+                value: RowValue::Set(Value::Int(42)),
+                standing: SlotStanding::Settled,
+            })
+        );
+
+        // 2. Non-Owner Carol with project_y-only setting.set never moves project_x circles.
+        let carol_on_bob = sign_circle(
+            &m,
+            &mut a.s,
+            a.vault,
+            &carol_key,
+            carol.0,
+            place_x,
+            &normal_key,
+            circle_x,
+            7,
+            vec![bob_normal.id().0],
+        );
+        assert_eq!(m.take(&carol_on_bob), FoldOutcome::Counted);
+        assert_eq!(
+            read_row(&m, &normal_key, &circle_x),
+            Some(ValueRow {
+                key: normal_key.clone(),
+                place: circle_x,
+                value: RowValue::Set(Value::Int(42)),
+                standing: SlotStanding::Pending,
+            })
+        );
+        let carol_empty = sign_circle(
+            &m,
+            &mut a.s,
+            a.vault,
+            &carol_key,
+            carol.0,
+            place_x,
+            &normal_key,
+            circle_x2,
+            7,
+            vec![],
+        );
+        assert_eq!(m.take(&carol_empty), FoldOutcome::Counted);
+        assert_eq!(read_row(&m, &normal_key, &circle_x2), None);
+
+        // Forging project_y as the signed area for a project_x circle is still refused.
+        let carol_forged = sign_circle(
+            &m,
+            &mut a.s,
+            a.vault,
+            &carol_key,
+            carol.0,
+            place_y,
+            &normal_key,
+            circle_x2,
+            7,
+            vec![],
+        );
+        assert_eq!(m.take(&carol_forged), FoldOutcome::Refused);
+        assert_eq!(
+            log::verdict(&m.view(), &carol_forged.id()),
+            Some(Verdict::CountsForNothing(
+                core_setting::words::PLACE_NOT_ADMITTED
+            ))
+        );
+
+        // 3. Non-Owner Bob with project_x-only setting.set never moves a SetBy::Risky circle slot.
+        let bob_risky_empty = sign_circle(
+            &m,
+            &mut a.s,
+            a.vault,
+            &bob_key,
+            bob.0,
+            place_x,
+            &risky_key,
+            circle_x,
+            3,
+            vec![],
+        );
+        assert_eq!(m.take(&bob_risky_empty), FoldOutcome::Counted);
+        assert_eq!(read_row(&m, &risky_key, &circle_x), None);
+
+        let owner_risky = sign_circle(
+            &m,
+            &mut a.s,
+            a.vault,
+            &a.owner,
+            first_person().0,
+            place_x,
+            &risky_key,
+            circle_x2,
+            20,
+            vec![],
+        );
+        assert_eq!(m.take(&owner_risky), FoldOutcome::Counted);
+        assert_eq!(
+            read_row(&m, &risky_key, &circle_x2),
+            Some(ValueRow {
+                key: risky_key.clone(),
+                place: circle_x2,
+                value: RowValue::Set(Value::Int(20)),
+                standing: SlotStanding::Settled,
+            })
+        );
+        let bob_risky_over_owner = sign_circle(
+            &m,
+            &mut a.s,
+            a.vault,
+            &bob_key,
+            bob.0,
+            place_x,
+            &risky_key,
+            circle_x2,
+            3,
+            vec![owner_risky.id().0],
+        );
+        assert_eq!(m.take(&bob_risky_over_owner), FoldOutcome::Counted);
+        assert_eq!(
+            read_row(&m, &risky_key, &circle_x2),
+            Some(ValueRow {
+                key: risky_key.clone(),
+                place: circle_x2,
+                value: RowValue::Set(Value::Int(20)),
+                standing: SlotStanding::Pending,
+            })
+        );
+
+        let replayed = refold(&m.read(), 0).expect("refold succeeds");
+        assert_eq!(*replayed.next.setting, *m.folded.setting);
     }
 }

@@ -310,7 +310,11 @@ proptest! {
                     Some(id("vault")), area(label), Some(id("ana")), &scope,
                 );
                 cx.access = CircleAccess { visibility: true, inspect: true };
-                cx.value_in_force(&view, &keys, &CIRCLE_CAP, &at(&[(0, label)])).unwrap()
+                let reader = ReadAt {
+                    person: Some(id("ana")),
+                    ..at(&[(0, label)])
+                };
+                cx.value_in_force(&view, &keys, &CIRCLE_CAP, &reader).unwrap()
             };
             let here = cap("P");
             let there = cap("Q");

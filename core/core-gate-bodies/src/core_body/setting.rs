@@ -1644,6 +1644,173 @@ mod tests {
         let clear = Slot { key: core_machine::KEY_MCP_HTTP_LISTEN, place: slot };
         b.call(&CLEAR, owner, world(), &clear).expect("clear returns to unset");
     }
+
+    #[test]
+    fn p07_omitted_subject_on_circle_key_reads_at_person_not_actor_via_read_at_row() {
+        use super::super::memory::{PUT_ENTITY, PutEntityInput};
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Sync};
+        use core_setting::CircleRecord;
+
+        const PACK_NAME: Name = Name::new("p07pack");
+        const PACK_NOTE: Name = Name::new("p07pack.note");
+        const KEY_ROW_CIRCLE: Name = Name::new("p07pack.row_circle_cap");
+        let core = super::super::testing::core_declaration();
+        let mut pack_decl = core_pack_api::Declaration::new(
+            PACK_NAME,
+            core_pack_api::Version::new(0, 1, 0),
+        );
+        pack_decl.kinds.push(core_rows::store::KindDecl::new(
+            PACK_NOTE,
+            core_rows::memory::TABLE_ENTITY,
+            core_rows::store::Shape::Entity { document: None },
+        ));
+        pack_decl.keys.push(
+            KeyDecl::new(
+                KEY_ROW_CIRCLE,
+                Value::Int(100),
+                Value::Int(0),
+                CompareRule::SmallerIsStricter,
+            )
+            .at(&[
+                PlaceKind::Vault,
+                PlaceKind::Circle,
+                PlaceKind::Person,
+                PlaceKind::Row,
+                PlaceKind::PersonAtRow,
+            ])
+            .rows_of(&[PACK_NOTE])
+            .sync(Sync::Install)
+            .risky(),
+        );
+        let mut b = Bench::of(&core);
+        b.tables = core_pack::put_together(&core, &[pack_decl]).expect("tables put together");
+        let added = core_setting::keys_new_in_build(&b.view(), &b.tables.keys).expect("new keys");
+        b.apply(id("core"), added).expect("new key defaults land");
+
+        let mut ks = core_secret::Keystore::in_memory();
+        let root_h = ks.generate();
+        let chain =
+            core_vault::start::start_a(&ks, &root_h, [9; 32], core_rows::scope::Moment(1))
+                .expect("start A");
+        let mut vault = core_vault::VaultPart::made();
+        core_vault::fold_frame(&mut vault, chain.first()).expect("first frame");
+        let ancestry = core_vault::Ancestry::of(chain.acts());
+        core_vault::fold_act(
+            &mut vault,
+            chain.first(),
+            &core_vault::Handed {
+                ancestry: &ancestry,
+                kit_anchor: None,
+            },
+        )
+        .expect("first act");
+        let vault_id = chain.vault().0;
+        b.folded.vault = vault.into();
+
+        let other = b.person("other", PersonKind::Human);
+        let target = b.person("target", PersonKind::Human);
+        b.owner(other);
+
+        let mut add_circle = |who: core_base::fingerprint::Id, when: u64| {
+            let maker = core_scope::Actor {
+                who,
+                kind: core_scope::ActorKind::Human,
+            };
+            let room = core_scope::room::RoomRoster::make_at(
+                world(),
+                core_scope::roles::RoomRoles::shipped(),
+                &maker,
+                core_rows::scope::Moment(when),
+            )
+            .expect("room made")
+            .roster;
+            let place = CircleRecord::of(vault_id, &room, None).place();
+            b.folded.scope.rooms.insert(room.room(), room);
+            place
+        };
+        let target_circle = add_circle(target.id, 10);
+        let other_circle = add_circle(other.id, 11);
+
+        let note = PutEntityInput {
+            kind: PACK_NOTE,
+            origin: b"p07-note-1".to_vec(),
+            label: "note".into(),
+            fields: std::collections::BTreeMap::new(),
+            level: 0,
+            written_from: Vec::new(),
+        };
+        let note_key: RowKey = output(&b.call(&PUT_ENTITY, other, world(), &note).unwrap());
+
+        let set_slot = |b: &mut Bench, slot: SettingPlace, value: i64| {
+            let batch = core_setting::set(
+                &b.view(),
+                &b.tables.keys,
+                &KEY_ROW_CIRCLE,
+                slot,
+                Value::Int(value),
+            )
+            .expect("set slot");
+            b.apply(other.id, batch).expect("apply set");
+        };
+        set_slot(&mut b, target_circle, 12);
+        set_slot(&mut b, other_circle, 70);
+
+        let read_for = |b: &Bench| -> ValueInForce {
+            let v = verbs()
+                .into_iter()
+                .find(|v| v.decl.name == READ_AT_ROW)
+                .expect("read_at_row verb");
+            let args = RowSlot {
+                key: KEY_ROW_CIRCLE,
+                kind: PACK_NOTE,
+                row: note_key.clone(),
+                person: Some(target.id),
+            };
+            let (frame, mut cx) = b.framed(
+                &v,
+                other,
+                world(),
+                postcard::to_allocvec(&args).expect("args encode"),
+            );
+            cx.for_whom = target;
+            let facts = CoreFacts {
+                grant_basis: b.grant_basis(&other),
+                ..b.facts()
+            };
+            let answer = read_at_row(&cx, &b.view(), &frame, &facts).expect("read_at_row ok");
+            output(&answer)
+        };
+
+        assert_eq!(read_for(&b).value, Value::Int(12));
+
+        set_slot(&mut b, SettingPlace::Person(target.id), 5);
+        set_slot(&mut b, SettingPlace::Person(other.id), 40);
+        let after_person = read_for(&b);
+        assert_eq!(after_person.value, Value::Int(5));
+        assert_eq!(
+            after_person.source,
+            core_setting::Source::Row(SettingPlace::Person(target.id))
+        );
+
+        let read_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == READ)
+            .expect("read verb");
+        let (frame, mut cx) = b.framed(
+            &read_verb,
+            other,
+            world(),
+            postcard::to_allocvec(&KEY_ROW_CIRCLE).expect("key encodes"),
+        );
+        cx.for_whom = target;
+        let facts = CoreFacts {
+            grant_basis: b.grant_basis(&other),
+            ..b.facts()
+        };
+        let read_answer: ValueInForce =
+            output(&read(&cx, &b.view(), &frame, &facts).expect("setting.read ok"));
+        assert_eq!(read_answer.value, Value::Int(5));
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).

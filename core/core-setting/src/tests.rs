@@ -1471,3 +1471,542 @@ fn late_subjects_use_only_the_proved_role_and_round_trip_with_the_combination() 
         assert_eq!(read(proved), Value::Int(1));
     }
 }
+
+#[test]
+fn p07_ordered_never_merged_below_vault_conflicts_and_owner_overrules_grant() {
+    use core_rows::act::FoldRule;
+    use std::collections::BTreeMap;
+
+    let keys = circle_keys(Combination::OrderedNeverMerged);
+    let scope = core_scope::acts::Rosters::default();
+    let cx = ReadContext::new(Some(id("vault")), circle_area("work"), Some(id("owner")), &scope);
+    let reader = circle_reader("work");
+    let proofs = owner_proofs();
+
+    for slot in [project("work"), SettingPlace::Person(id("owner"))] {
+        let (store, mut w) = Store::open_in_memory();
+        apply(&mut w, first_commit(&keys), "first commit");
+        let mut part = SettingPart::new();
+        let handed = SettingHanded {
+            keys: &keys,
+            proofs: &proofs,
+            signer_is_owner: true,
+            owner_grants: &[],
+            ancestors: &BTreeSet::new(),
+            rows: &BTreeMap::new(),
+            rootings_batch: false,
+        };
+        let vault_act = act(
+            "p07-vault-100",
+            vec![SlotWrite::set(CAP, SettingPlace::Vault, &Value::Int(100), vec![])],
+        );
+        let first = act("p07-head-5", vec![SlotWrite::set(CAP, slot, &Value::Int(5), vec![])]);
+        let second = act("p07-head-10", vec![SlotWrite::set(CAP, slot, &Value::Int(10), vec![])]);
+        for a in [vault_act, first, second] {
+            SettingFold
+                .fold_act(&mut part, &parts_of(&a), &handed)
+                .expect("fold holds concurrent act");
+        }
+        apply(&mut w, projection(&store.snapshot(), &part, &keys), "project conflict");
+
+        let row: ValueRow = store
+            .snapshot()
+            .get(&value_row_key(&CAP, &slot))
+            .expect("OrderedNeverMerged conflict below Vault must write a visible Conflict row")
+            .read()
+            .expect("value row decodes");
+        assert_eq!(row.value, RowValue::Set(Value::Int(0)));
+        assert_eq!(row.standing, SlotStanding::Conflict);
+
+        let explained = cx.explain(&store.snapshot(), &keys, &CAP, &reader).unwrap();
+        assert_eq!(explained.effective.value, Value::Int(0));
+        assert_eq!(explained.effective.standing, SlotStanding::Conflict);
+        assert_eq!(explained.effective.source, Source::Conflict);
+    }
+
+    const RULE_NAME: Name = Name::new("test.p07_ordered_rule");
+    fn smaller_is_no_wider(a: &Value, b: &Value) -> bool {
+        matches!((a.as_int(), b.as_int()), (Some(a), Some(b)) if a <= b)
+    }
+    fn allow_all(
+        _: &[Value],
+        _: Option<&Value>,
+        _: ChangeSigner,
+    ) -> Result<(), core_base::register::Refusal> {
+        Ok(())
+    }
+    let rule = SuppliedRule {
+        no_wider: smaller_is_no_wider,
+        check: allow_all,
+        check_signed: None,
+    };
+    let guarded_cap = KeyDecl::new(
+        CAP,
+        Value::Int(100),
+        Value::Int(0),
+        CompareRule::SmallerIsStricter,
+    )
+        .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person])
+        .combination(Combination::OrderedNeverMerged)
+        .supplied_rule(RULE_NAME)
+        .risky();
+    assert!(guarded_cap.rule.has_meet());
+    let guarded_keys =
+        KeyTable::build_with([(CORE, guarded_cap)], [(CORE, RULE_NAME, rule)]).unwrap();
+    let slot = project("work");
+    let owner_act = act("p07-owner-20", vec![SlotWrite::set(CAP, slot, &Value::Int(20), vec![])]);
+    let grant_act = act("p07-grant-10", vec![SlotWrite::set(CAP, slot, &Value::Int(10), vec![])]);
+    let grant_list = [OwnerGrant { grant: id("p07-grant"), keys: vec![CAP] }];
+
+    for order in [
+        [(&owner_act, true), (&grant_act, false)],
+        [(&grant_act, false), (&owner_act, true)],
+    ] {
+        let (store, mut w) = Store::open_in_memory();
+        apply(&mut w, first_commit(&guarded_keys), "first commit");
+        let mut part = SettingPart::new();
+        for (a, is_owner) in order {
+            let handed = SettingHanded {
+                keys: &guarded_keys,
+                proofs: &proofs,
+                signer_is_owner: is_owner,
+                owner_grants: if is_owner { &[] } else { &grant_list },
+                ancestors: &BTreeSet::new(),
+                rows: &BTreeMap::new(),
+                rootings_batch: false,
+            };
+            SettingFold
+                .fold_act(&mut part, &parts_of(a), &handed)
+                .expect("fold holds act");
+        }
+        assert_eq!(
+            part.read(&SlotId { key: CAP, place: slot }, &guarded_keys, &SlotRead::NoRow).unwrap(),
+            (SlotRead::Value(Value::Int(20)), SlotStanding::Settled)
+        );
+        apply(&mut w, projection(&store.snapshot(), &part, &guarded_keys), "project overrule");
+        let explained = cx.explain(&store.snapshot(), &guarded_keys, &CAP, &reader).unwrap();
+        assert_eq!(explained.effective.value, Value::Int(20));
+        assert_eq!(explained.effective.standing, SlotStanding::Settled);
+        assert_eq!(explained.effective.source, Source::Row(slot));
+    }
+
+    fn parts_of(a: &TestAct) -> core_rows::act::ActParts {
+        core_rows::act::ActParts {
+            id: a.id,
+            vault: None,
+            kind: a.kind.clone(),
+            signer: id("key of the owner"),
+            seq: 1,
+            parents: Vec::new(),
+            at: Moment(1),
+            payload: a.payload.clone(),
+        }
+    }
+}
+
+#[test]
+fn p07_preference_conflict_omits_wider_vault_scope_when_circles_disagree() {
+    use core_rows::act::FoldRule;
+    use std::collections::BTreeMap;
+
+    const K_VC: Name = Name::new("test.p07_vc");
+    const K_VPC: Name = Name::new("test.p07_vpc");
+    const K_VPERC: Name = Name::new("test.p07_vperc");
+    const K_VPPM: Name = Name::new("test.p07_vppm");
+
+    let keys = KeyTable::build([
+        (
+            CORE,
+            KeyDecl::new(K_VC, text("local"), text("none"), CompareRule::NotComparable)
+                .at(&[PlaceKind::Vault, PlaceKind::Circle]),
+        ),
+        (
+            CORE,
+            KeyDecl::new(K_VPC, text("local"), text("none"), CompareRule::NotComparable)
+                .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Circle]),
+        ),
+        (
+            CORE,
+            KeyDecl::new(K_VPERC, text("local"), text("none"), CompareRule::NotComparable)
+                .at(&[PlaceKind::Vault, PlaceKind::Person, PlaceKind::Circle]),
+        ),
+        (
+            CORE,
+            KeyDecl::new(K_VPPM, text("local"), text("none"), CompareRule::NotComparable)
+                .at(&[
+                    PlaceKind::Vault,
+                    PlaceKind::Project,
+                    PlaceKind::Person,
+                    PlaceKind::Machine,
+                ]),
+        ),
+    ])
+    .unwrap();
+
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+
+    let person = id("owner");
+    let (work_scope, [_, work_a, work_b]) = circles();
+    let whole = Place::whole_world(id("world"));
+    let maker = core_scope::Actor {
+        who: person,
+        kind: core_scope::ActorKind::Human,
+    };
+    let mut world_scope = core_scope::acts::Rosters::default();
+    let [world_a, world_b] = [10, 11].map(|when| {
+        let room = core_scope::room::RoomRoster::make_at(
+            whole,
+            core_scope::roles::RoomRoles::shipped(),
+            &maker,
+            Moment(when),
+        )
+        .unwrap()
+        .roster;
+        let slot = CircleRecord::of(id("vault"), &room, None).place();
+        world_scope.rooms.insert(room.room(), room);
+        slot
+    });
+
+    // 1. [Vault, Circle] with two disagreeing circles -> for_person: None, for_scope: None (never Vault).
+    set_now(&store, &mut w, &keys, &K_VC, work_a, text("first"));
+    set_now(&store, &mut w, &keys, &K_VC, work_b, text("second"));
+    let work_cx =
+        ReadContext::new(Some(id("vault")), circle_area("work"), Some(person), &work_scope);
+    let vc = work_cx
+        .explain(&store.snapshot(), &keys, &K_VC, &circle_reader("work"))
+        .unwrap();
+    assert_eq!(vc.effective.standing, SlotStanding::Conflict);
+    assert_eq!(
+        vc.conflict,
+        Some(PreferenceConflict {
+            for_person: None,
+            for_scope: None,
+        })
+    );
+
+    // 2. [Vault, Project, Circle] in whole-world area (no single project) -> for_scope: None.
+    set_now(&store, &mut w, &keys, &K_VPC, world_a, text("alpha"));
+    set_now(&store, &mut w, &keys, &K_VPC, world_b, text("beta"));
+    let world_cx = ReadContext::new(Some(id("vault")), whole, Some(person), &world_scope);
+    let world_reader = ReadAt {
+        person: Some(person),
+        ..ReadAt::vault()
+    };
+    let vpc = world_cx
+        .explain(&store.snapshot(), &keys, &K_VPC, &world_reader)
+        .unwrap();
+    assert_eq!(vpc.effective.standing, SlotStanding::Conflict);
+    assert_eq!(
+        vpc.conflict,
+        Some(PreferenceConflict {
+            for_person: None,
+            for_scope: None,
+        })
+    );
+
+    // 3. [Vault, Person, Circle] in whole-world area -> for_person: Some(Person(p)), for_scope: None; setting for_person settles.
+    set_now(&store, &mut w, &keys, &K_VPERC, world_a, text("alpha"));
+    set_now(&store, &mut w, &keys, &K_VPERC, world_b, text("beta"));
+    let vperc = world_cx
+        .explain(&store.snapshot(), &keys, &K_VPERC, &world_reader)
+        .unwrap();
+    assert_eq!(vperc.effective.standing, SlotStanding::Conflict);
+    assert_eq!(
+        vperc.conflict,
+        Some(PreferenceConflict {
+            for_person: Some(SettingPlace::Person(person)),
+            for_scope: None,
+        })
+    );
+    let person_target = vperc.conflict.unwrap().for_person.unwrap();
+    set_now(&store, &mut w, &keys, &K_VPERC, person_target, text("settled"));
+    let settled = world_cx
+        .explain(&store.snapshot(), &keys, &K_VPERC, &world_reader)
+        .unwrap();
+    assert!(settled.conflict.is_none());
+    assert_eq!(settled.effective.standing, SlotStanding::Settled);
+    assert_eq!(settled.effective.value, text("settled"));
+
+    // 4. Conflict at Vault itself still offers Vault (whole world) or Project(p) (project area admitting Project).
+    let (v_store, mut v_w) = Store::open_in_memory();
+    apply(&mut v_w, first_commit(&keys), "first commit");
+    let mut part = SettingPart::new();
+    let proofs = owner_proofs();
+    let handed = SettingHanded {
+        keys: &keys,
+        proofs: &proofs,
+        signer_is_owner: true,
+        owner_grants: &[],
+        ancestors: &BTreeSet::new(),
+        rows: &BTreeMap::new(),
+        rootings_batch: false,
+    };
+    for (k, n1, n2) in [
+        (K_VPC, "v-vpc-1", "v-vpc-2"),
+        (K_VC, "v-vc-1", "v-vc-2"),
+    ] {
+        for (name, val) in [(n1, "v1"), (n2, "v2")] {
+            let a = act(
+                name,
+                vec![SlotWrite::set(k.clone(), SettingPlace::Vault, &text(val), vec![])],
+            );
+            let p = parts(name, a.kind, a.payload);
+            SettingFold.fold_act(&mut part, &p, &handed).unwrap();
+        }
+    }
+    // Also test a conflict at Machine (rank 3 < 4) -> both for_person and for_scope are None.
+    let machine = id("p07-machine");
+    let m_base = act(
+        "m-base",
+        vec![SlotWrite::set(
+            K_VPPM,
+            SettingPlace::Machine(machine),
+            &text("m0"),
+            vec![],
+        )],
+    );
+    SettingFold
+        .fold_act(&mut part, &parts("m-base", m_base.kind, m_base.payload), &handed)
+        .unwrap();
+    for (name, val) in [("m-1", "m1"), ("m-2", "m2")] {
+        let a = act(
+            name,
+            vec![SlotWrite::set(
+                K_VPPM,
+                SettingPlace::Machine(machine),
+                &text(val),
+                vec![id("m-base")],
+            )],
+        );
+        let p = parts(name, a.kind, a.payload);
+        SettingFold.fold_act(&mut part, &p, &handed).unwrap();
+    }
+    apply(&mut v_w, projection(&v_store.snapshot(), &part, &keys), "project vault conflict");
+
+    let empty_scope = core_scope::acts::Rosters::default();
+    let vault_world_cx = ReadContext::new(Some(id("vault")), whole, Some(person), &empty_scope);
+    let vault_proj_cx =
+        ReadContext::new(Some(id("vault")), circle_area("work"), Some(person), &empty_scope);
+
+    let at_world = vault_world_cx
+        .explain(&v_store.snapshot(), &keys, &K_VPC, &world_reader)
+        .unwrap();
+    assert_eq!(at_world.effective.standing, SlotStanding::Conflict);
+    assert_eq!(
+        at_world.conflict,
+        Some(PreferenceConflict {
+            for_person: None,
+            for_scope: Some(SettingPlace::Vault),
+        })
+    );
+
+    let at_project = vault_proj_cx
+        .explain(&v_store.snapshot(), &keys, &K_VPC, &circle_reader("work"))
+        .unwrap();
+    assert_eq!(at_project.effective.standing, SlotStanding::Conflict);
+    assert_eq!(
+        at_project.conflict,
+        Some(PreferenceConflict {
+            for_person: None,
+            for_scope: Some(project("work")),
+        })
+    );
+
+    let vc_at_project = vault_proj_cx
+        .explain(&v_store.snapshot(), &keys, &K_VC, &circle_reader("work"))
+        .unwrap();
+    assert_eq!(vc_at_project.effective.standing, SlotStanding::Conflict);
+    assert_eq!(
+        vc_at_project.conflict,
+        Some(PreferenceConflict {
+            for_person: None,
+            for_scope: Some(SettingPlace::Vault),
+        })
+    );
+
+    let machine_reader = ReadAt {
+        person: Some(person),
+        machine: Some(machine),
+        ..at(&[(0, "work")])
+    };
+    let at_machine = vault_proj_cx
+        .explain(&v_store.snapshot(), &keys, &K_VPPM, &machine_reader)
+        .unwrap();
+    assert_eq!(at_machine.effective.standing, SlotStanding::Conflict);
+    assert_eq!(
+        at_machine.conflict,
+        Some(PreferenceConflict {
+            for_person: None,
+            for_scope: None,
+        })
+    );
+}
+
+#[test]
+fn p07_omitted_subject_on_circle_key_reads_at_person_not_actor() {
+    use core_rows::store::RowKey;
+
+    const K_OMITTED: Name = Name::new("test.p07_subject_omitted");
+    const K_ACTING: Name = Name::new("test.p07_subject_acting");
+    const ROW_KIND: Name = Name::new("test.p07_row_kind");
+
+    let places = [
+        PlaceKind::Vault,
+        PlaceKind::Circle,
+        PlaceKind::Project,
+        PlaceKind::Person,
+        PlaceKind::Row,
+        PlaceKind::PersonAtRow,
+    ];
+    let omitted_decl = KeyDecl::new(
+        K_OMITTED,
+        Value::Int(100),
+        Value::Int(0),
+        CompareRule::SmallerIsStricter,
+    )
+    .at(&places)
+    .rows_of(&[ROW_KIND])
+    .risky();
+    let acting_decl = KeyDecl::new(
+        K_ACTING,
+        Value::Int(100),
+        Value::Int(0),
+        CompareRule::SmallerIsStricter,
+    )
+    .at(&places)
+    .rows_of(&[ROW_KIND])
+    .subject(SubjectRole::Acting)
+    .risky();
+    let keys = KeyTable::build([(CORE, omitted_decl), (CORE, acting_decl)]).unwrap();
+
+    let (store, mut w) = Store::open_in_memory();
+    apply(&mut w, first_commit(&keys), "first commit");
+
+    let area = circle_area("work");
+    let target_person = id("p07-target-person");
+    let agent = id("p07-acting-agent");
+    let mut scope = core_scope::acts::Rosters::default();
+    let mut make_member_circle = |who: Id, when: u64| {
+        let maker = core_scope::Actor {
+            who,
+            kind: core_scope::ActorKind::Human,
+        };
+        let room = core_scope::room::RoomRoster::make_at(
+            area,
+            core_scope::roles::RoomRoles::shipped(),
+            &maker,
+            Moment(when),
+        )
+        .unwrap()
+        .roster;
+        let slot = CircleRecord::of(id("vault"), &room, None).place();
+        scope.rooms.insert(room.room(), room);
+        slot
+    };
+    let target_circle = make_member_circle(target_person, 20);
+    let agent_circle = make_member_circle(agent, 21);
+
+    // 1. Circle values: target_person has 15, acting agent has looser 80.
+    set_now(&store, &mut w, &keys, &K_OMITTED, target_circle, Value::Int(15));
+    set_now(&store, &mut w, &keys, &K_OMITTED, agent_circle, Value::Int(80));
+    set_now(&store, &mut w, &keys, &K_ACTING, target_circle, Value::Int(15));
+    set_now(&store, &mut w, &keys, &K_ACTING, agent_circle, Value::Int(80));
+
+    let at_target = ReadAt {
+        person: Some(target_person),
+        ..at(&[(0, "work")])
+    };
+    let cx_agent = ReadContext::new(Some(id("vault")), area, Some(agent), &scope);
+    let cx_no_actor = ReadContext::new(Some(id("vault")), area, None, &scope);
+
+    assert_eq!(
+        cx_agent.explain(&store.snapshot(), &keys, &K_OMITTED, &at_target).unwrap().effective.value,
+        Value::Int(15)
+    );
+    assert_eq!(
+        cx_agent.value_in_force(&store.snapshot(), &keys, &K_OMITTED, &at_target).unwrap().value,
+        Value::Int(15)
+    );
+    assert_eq!(
+        cx_no_actor
+            .explain(&store.snapshot(), &keys, &K_OMITTED, &at_target)
+            .unwrap()
+            .effective
+            .value,
+        Value::Int(15)
+    );
+    assert_eq!(
+        cx_no_actor.value_in_force(&store.snapshot(), &keys, &K_OMITTED, &at_target).unwrap().value,
+        Value::Int(15)
+    );
+    // Explicit SubjectRole::Acting still reads self.actor's circle / none when actor is None.
+    assert_eq!(
+        cx_agent.explain(&store.snapshot(), &keys, &K_ACTING, &at_target).unwrap().effective.value,
+        Value::Int(80)
+    );
+    assert_eq!(
+        cx_no_actor.value_in_force(&store.snapshot(), &keys, &K_ACTING, &at_target).unwrap().value,
+        Value::Int(100)
+    );
+
+    // 2. Person values: target_person has stricter 5, acting agent has looser 50.
+    set_now(&store, &mut w, &keys, &K_OMITTED, SettingPlace::Person(target_person), Value::Int(5));
+    set_now(&store, &mut w, &keys, &K_OMITTED, SettingPlace::Person(agent), Value::Int(50));
+    set_now(&store, &mut w, &keys, &K_ACTING, SettingPlace::Person(target_person), Value::Int(5));
+    set_now(&store, &mut w, &keys, &K_ACTING, SettingPlace::Person(agent), Value::Int(50));
+
+    let omitted_for_agent = cx_agent
+        .explain(&store.snapshot(), &keys, &K_OMITTED, &at_target)
+        .unwrap();
+    assert_eq!(omitted_for_agent.effective.value, Value::Int(5));
+    assert_eq!(
+        omitted_for_agent.effective.source,
+        Source::Row(SettingPlace::Person(target_person))
+    );
+    assert_eq!(
+        cx_no_actor
+            .value_in_force(&store.snapshot(), &keys, &K_OMITTED, &at_target)
+            .unwrap()
+            .value,
+        Value::Int(5)
+    );
+    let acting_for_agent = cx_agent
+        .explain(&store.snapshot(), &keys, &K_ACTING, &at_target)
+        .unwrap();
+    assert_eq!(acting_for_agent.effective.value, Value::Int(50));
+    assert_eq!(acting_for_agent.effective.source, Source::Row(SettingPlace::Person(agent)));
+
+    // 3. Read-at-row contract: at.person == Some(target_person) and actor == Some(agent) reads target_person.
+    let row_key = RowKey::new(ROW_KIND, b"p07-row-1".to_vec());
+    apply(
+        &mut w,
+        Batch::new().put(Draft::new(row_key.clone(), ROW_KIND, area, b"row".to_vec())),
+        "row",
+    );
+    let snap = store.snapshot();
+    let held = snap.get(&row_key);
+    let rp = row_place(&ROW_KIND, &row_key, held.as_ref(), None).expect("row stands");
+    let target_at_row = rp.slot(keys.require(&K_OMITTED).unwrap(), Some(target_person)).unwrap();
+    let agent_at_row = rp.slot(keys.require(&K_OMITTED).unwrap(), Some(agent)).unwrap();
+    set_now(&store, &mut w, &keys, &K_OMITTED, target_at_row, Value::Int(3));
+    set_now(&store, &mut w, &keys, &K_OMITTED, agent_at_row, Value::Int(40));
+    set_now(&store, &mut w, &keys, &K_ACTING, target_at_row, Value::Int(3));
+    set_now(&store, &mut w, &keys, &K_ACTING, agent_at_row, Value::Int(40));
+
+    let at_row_for_target = ReadAt {
+        row: Some(rp),
+        ..at_target
+    };
+    let read_omitted = cx_agent
+        .explain(&store.snapshot(), &keys, &K_OMITTED, &at_row_for_target)
+        .unwrap();
+    assert_eq!(read_omitted.effective.value, Value::Int(3));
+    assert_eq!(read_omitted.effective.source, Source::Row(target_at_row));
+
+    let read_acting = cx_agent
+        .explain(&store.snapshot(), &keys, &K_ACTING, &at_row_for_target)
+        .unwrap();
+    assert_eq!(read_acting.effective.value, Value::Int(40));
+    assert_eq!(read_acting.effective.source, Source::Row(agent_at_row));
+}
