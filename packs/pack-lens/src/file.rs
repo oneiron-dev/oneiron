@@ -187,13 +187,40 @@ fn unknown_atom(tree: &Value) -> Result<(), Refusal> {
     })
 }
 
+/// Exact lowercase prefix of a standalone semantic theme token leaf (`token:<role>`).
+const THEME_TOKEN_PREFIX: &str = "token:";
+/// Maximum byte length of `<role>` in a standalone `token:<role>` leaf.
+const THEME_TOKEN_ROLE_MAX_BYTES: usize = 64;
+
+/// Whether `text` is an exact, standalone, well-formed theme token leaf (`token:<role>`).
+fn is_theme_token(text: &str) -> bool {
+    let Some(role) = text.strip_prefix(THEME_TOKEN_PREFIX) else {
+        return false;
+    };
+    let bytes = role.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= THEME_TOKEN_ROLE_MAX_BYTES
+        && bytes[0].is_ascii_alphanumeric()
+        && !role.contains("..")
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
+}
+
 /// No string of the tree holds an address, a script or a network call.
 pub(crate) fn address_in_leaf(tree: &Value) -> Result<(), Refusal> {
     let mut stack = vec![tree];
     while let Some(value) = stack.pop() {
         match value {
             Value::String(text) => {
-                if let Some((mark, word)) = address_mark(text) {
+                if is_theme_token(text) {
+                    continue;
+                }
+                let marked = address_mark(text).or_else(|| {
+                    text.starts_with(THEME_TOKEN_PREFIX)
+                        .then(|| (MARK_SCHEME, cut(text, WORD_SHOWN_BYTES).to_string()))
+                });
+                if let Some((mark, word)) = marked {
                     return Err(Refusal::new(words::ADDRESS_IN_LEAF, format!("a leaf of the tree holds `{mark}` in the word `{word}`: an address, a script or a network call is refused while the Setting {} is on", keys::REFUSE_ADDRESSES_IN_LEAVES)));
                 }
             }

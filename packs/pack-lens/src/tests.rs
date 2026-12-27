@@ -121,7 +121,7 @@ mod bounds {
 // The check of a lens file: pure, a file and the bounds in.
 
 mod file {
-    use crate::file::check;
+    use crate::file::{address_in_leaf, check};
     use crate::forms::{LensFile, ReadDecl, ReadRole, Slot};
     use crate::wire::atom::{LensAtom, LensNode, LensText, LensTextSpan, SectionAtom, TextBlockAtom};
     use crate::wire::bounds::WireBounds;
@@ -295,6 +295,54 @@ mod file {
             prop_assert_eq!(one.fingerprint, many.fingerprint);
             let more = check(&file(bound(leaves), &["notes", "other"]), &WireBounds::TODAY, true).map_err(|refusal| TestCaseError::fail(refusal.why))?;
             prop_assert_ne!(one.fingerprint, more.fingerprint);
+        }
+
+        /// Exact standalone `token:<role>` leaves pass under the address guard, while
+        /// malformed roles, over-length roles, non-canonical prefixes, and embedded
+        /// occurrences are refused with `lens.address_in_leaf`.
+        #[test]
+        fn a_standalone_theme_token_passes_and_any_malformed_or_embedded_form_is_refused(
+            first in "[a-zA-Z0-9]",
+            rest in "[a-zA-Z0-9_.-]{0,63}",
+            lead in prop::sample::select(vec!['.', '_', '-']),
+            bad_ch in prop::sample::select(vec![
+                '/', '\\', ':', '@', '?', '#', ' ', '\t', '\n', '\r',
+            ]),
+            bad_prefix in prop::sample::select(vec!["TOKEN", "Token", "toKen"]),
+            prose in "[a-z]{1,8}",
+            extra in "[a-zA-Z0-9]{1,16}",
+        ) {
+            let role = format!("{first}{rest}");
+            let token = format!("token:{role}");
+            let checked = address_in_leaf(&serde_json::json!(token));
+            if role.contains("..") {
+                prop_assert_eq!(
+                    checked.err().map(|r| r.word),
+                    Some(words::ADDRESS_IN_LEAF),
+                    "{:?}",
+                    token
+                );
+            } else {
+                prop_assert!(checked.is_ok(), "{:?}: {:?}", token, checked);
+                let over_len = format!("token:{}{extra}", "a".repeat(64));
+                for bad in [
+                    format!("token:{lead}{rest}"),
+                    format!("token:{first}{bad_ch}{rest}"),
+                    format!("{bad_prefix}:{role}"),
+                    format!("{prose} {token}"),
+                    format!("{token} {prose}"),
+                    over_len,
+                ] {
+                    prop_assert_eq!(
+                        address_in_leaf(&serde_json::json!(bad))
+                            .err()
+                            .map(|r| r.word),
+                        Some(words::ADDRESS_IN_LEAF),
+                        "{:?}",
+                        bad
+                    );
+                }
+            }
         }
     }
 }
@@ -1031,5 +1079,432 @@ mod p25 {
         );
         host.chains.get_mut("island").unwrap()[0].authored_in_vault = false;
         assert!(!host.resolve(&request, &empty, &empty).run_on_open);
+    }
+
+    fn p25_vault_and_turn() -> (
+        proofs_host::Vault,
+        core_pack_api::rows::scope::Place,
+        core_pack_api::rows::store::RowKey,
+    ) {
+        use core_pack_api::base::fingerprint::Id;
+        use core_pack_api::rows::memory::{RecordId, record_key};
+        use core_pack_api::rows::scope::Place;
+        use proofs_host::{Build, Vault};
+        use proofs_test_client::forms::{PutArgs, PutOutput};
+
+        let build = Build::default()
+            .with_pack(crate::declaration(), crate::body())
+            .with_pack(
+                proofs_test_client::declaration(),
+                proofs_test_client::body(),
+            );
+        let mut vault = Vault::open(build);
+        vault.install(&crate::declaration());
+        vault.install(&proofs_test_client::declaration());
+        let place = Place::whole_world(Id::of(crate::PURPOSE_REF, &[b"p25-theme-token"]));
+        let put: PutOutput = vault.done_by(
+            None,
+            proofs_test_client::verbs::PUT,
+            &PutArgs {
+                text: "show sales".into(),
+            },
+            place,
+        );
+        (vault, place, record_key(RecordId(put.note)))
+    }
+
+    fn p25_chart_node(id: &str, label: &str, color: &str) -> crate::wire::atom::LensNode {
+        use crate::wire::atom::{LensNode, LensText};
+        use crate::wire::wire_ids::LensAtomId;
+
+        let atom: LensAtom = serde_json::from_value(json!({
+            "kind": "component",
+            "props": {
+                "catalog": "lens_atom_kit",
+                "name": "Chart",
+                "props": {
+                    "label": label,
+                    "color": color,
+                    "width": 80,
+                    "height": 40,
+                    "values": [1, 2, 3]
+                }
+            }
+        }))
+        .expect("chart component");
+        LensNode::with_fallback_text(
+            LensAtomId::new(id).expect("atom id"),
+            atom,
+            LensText::new("Sales").expect("fallback text"),
+        )
+    }
+
+    fn p25_section(children: Vec<crate::wire::atom::LensNode>) -> crate::wire::atom::LensNode {
+        use crate::wire::atom::{LensNode, LensText, SectionAtom};
+        use crate::wire::wire_ids::LensAtomId;
+
+        let title = LensText::new("Overview").expect("title");
+        let mut root = LensNode::with_fallback_text(
+            LensAtomId::new("root").expect("root id"),
+            LensAtom::DossierSection(SectionAtom {
+                title: title.clone(),
+                lines: Vec::new(),
+            }),
+            title,
+        );
+        root.children = children;
+        root
+    }
+
+    fn p25_render_lines(
+        card_id: &str,
+        children: Vec<crate::wire::atom::LensNode>,
+    ) -> Vec<String> {
+        use crate::wire::atom::{LensText, SectionAtom};
+        use crate::wire::wire_ids::{LensAtomId, LensRenderId};
+
+        let root_id = LensAtomId::new("root").expect("root id");
+        let title = LensText::new("Overview").expect("title");
+        let child_refs = children.iter().map(|child| child.id.clone()).collect();
+        let mut nodes = vec![GeneratedUiNode {
+            id: root_id.clone(),
+            parent: None,
+            atom: LensAtom::DossierSection(SectionAtom {
+                title: title.clone(),
+                lines: Vec::new(),
+            }),
+            fallback_text: title,
+            bindings: Vec::new(),
+            state_bindings: Vec::new(),
+            child_refs,
+        }];
+        for child in children {
+            nodes.push(GeneratedUiNode {
+                id: child.id,
+                parent: Some(root_id.clone()),
+                atom: child.atom,
+                fallback_text: child.fallback_text,
+                bindings: child.bindings,
+                state_bindings: child.state_bindings,
+                child_refs: Vec::new(),
+            });
+        }
+        GeneratedUiRender::new(
+            LensRenderId::new(card_id).expect("card id"),
+            GeneratedUiCatalog::LensAtomKit,
+            GeneratedUiCatalogVersion::lens_atom_kit(),
+            root_id,
+            nodes,
+        )
+        .expect("valid render")
+        .json_lines()
+        .expect("json lines")
+    }
+
+    fn p25_emit_part(
+        vault: &mut proofs_host::Vault,
+        place: core_pack_api::rows::scope::Place,
+        turn: &core_pack_api::rows::store::RowKey,
+        segment: String,
+        last: bool,
+    ) -> core_gate::CallAnswer {
+        use crate::forms::CardEmitArgs;
+        use core_pack_api::ActInput;
+
+        let args = postcard::to_allocvec(&CardEmitArgs {
+            turn: turn.clone(),
+            segment,
+            last,
+        })
+        .expect("plain data");
+        vault.call(
+            None,
+            crate::verbs::CARD_EMIT,
+            ActInput {
+                place: Some(place),
+                args,
+                ..ActInput::default()
+            },
+            place,
+        )
+    }
+
+    #[test]
+    fn p25_token_color_passes_card_emit_and_file_check_under_default_address_guard() {
+        use crate::forms::{
+            CardPhase, CardState, LensFile, Proposed, RenderArgs, RenderWhat, Rendered, Slot,
+        };
+        use crate::wire::atom::{LensNode, LensText};
+        use crate::wire::bounds::WireBounds;
+        use crate::wire::wire_ids::{LensAtomId, LensRenderId};
+        use core_pack_api::ActInput;
+        use proofs_host::{decode, done};
+
+        let (mut vault, place, turn) = p25_vault_and_turn();
+
+        let chart_root = p25_section(vec![p25_chart_node("chart", "Sales", "token:accent")]);
+        let chart_lines = GeneratedUiCard::card(
+            LensRenderId::new("card-chart").expect("card id"),
+            chart_root.clone(),
+        )
+        .expect("chart card")
+        .json_lines()
+        .expect("chart lines");
+        assert!(
+            chart_lines
+                .iter()
+                .any(|line| line.contains("\"color\":\"token:accent\""))
+        );
+        let mut last_state = None;
+        for (idx, line) in chart_lines.iter().enumerate() {
+            let answer = p25_emit_part(
+                &mut vault,
+                place,
+                &turn,
+                line.clone(),
+                idx + 1 == chart_lines.len(),
+            );
+            let state: CardState = decode(&done(answer, &crate::verbs::CARD_EMIT).0);
+            last_state = Some(state);
+        }
+        let state = last_state.expect("at least one part");
+        assert_eq!(state.phase, CardPhase::Active);
+        assert_eq!(state.rows as usize, chart_lines.len());
+
+        let svg = "<svg viewBox='0 0 20 20'><path d='M0 1 L2 3' stroke='token:ink'/></svg>";
+        let drawing =
+            lower_svg_to_drawing(svg, "Sketch", &LensLimits::SEED).expect("valid drawing");
+        assert!(
+            drawing
+                .nodes
+                .iter()
+                .any(|node| node.stroke == Some(Paint::Token("ink".into())))
+        );
+        let drawing_atom: LensAtom = serde_json::from_value(json!({
+            "kind": "component",
+            "props": {
+                "catalog": "lens_atom_kit",
+                "name": "Drawing",
+                "props": {
+                    "label": drawing.label,
+                    "width": 20,
+                    "height": 20,
+                    "color": "token:ink",
+                    "drawing": drawing
+                }
+            }
+        }))
+        .expect("drawing component");
+        let drawing_node = LensNode::with_fallback_text(
+            LensAtomId::new("drawing").expect("atom id"),
+            drawing_atom,
+            LensText::new("Sketch").expect("fallback"),
+        );
+        let stroke_atom: LensAtom = serde_json::from_value(json!({
+            "kind": "component",
+            "props": {
+                "catalog": "app",
+                "name": "VectorNode",
+                "props": {
+                    "stroke": "token:ink",
+                    "fill": "token:surface.muted"
+                }
+            }
+        }))
+        .expect("stroke component");
+        let stroke_node = LensNode::with_fallback_text(
+            LensAtomId::new("stroke-node").expect("atom id"),
+            stroke_atom,
+            LensText::new("Stroke").expect("fallback"),
+        );
+        let drawing_lines = p25_render_lines("card-drawing", vec![drawing_node, stroke_node]);
+        assert!(
+            drawing_lines
+                .iter()
+                .any(|line| line.contains("\"color\":\"token:ink\""))
+        );
+        assert!(
+            drawing_lines
+                .iter()
+                .any(|line| line.contains("\"stroke\":\"token:ink\""))
+        );
+        let mut last_state = None;
+        for (idx, line) in drawing_lines.iter().enumerate() {
+            let answer = p25_emit_part(
+                &mut vault,
+                place,
+                &turn,
+                line.clone(),
+                idx + 1 == drawing_lines.len(),
+            );
+            let state: CardState = decode(&done(answer, &crate::verbs::CARD_EMIT).0);
+            last_state = Some(state);
+        }
+        let state = last_state.expect("at least one part");
+        assert_eq!(state.phase, CardPhase::Active);
+        assert_eq!(state.rows as usize, drawing_lines.len());
+
+        let tree = serde_json::to_string(&GeneratedLens::new(chart_root).expect("lens tree"))
+            .expect("json tree");
+        let lens_file = LensFile {
+            slot: Slot {
+                pack: crate::PACK,
+                view: "chart".into(),
+            },
+            tree,
+            reads: Vec::new(),
+            actions: Vec::new(),
+            intent: "sales chart".into(),
+        };
+        crate::file::check(&lens_file, &WireBounds::TODAY, true)
+            .expect("file::check permits standalone token:<role> under default guard");
+        let propose_args = postcard::to_allocvec(&lens_file).expect("plain data");
+        let proposed: Proposed = decode(
+            &done(
+                vault.call(
+                    None,
+                    crate::verbs::PROPOSE,
+                    ActInput {
+                        place: Some(place),
+                        args: propose_args,
+                        ..ActInput::default()
+                    },
+                    place,
+                ),
+                &crate::verbs::PROPOSE,
+            )
+            .0,
+        );
+        let rendered: Rendered = vault.owner(
+            crate::verbs::RENDER,
+            &RenderArgs {
+                what: RenderWhat::Version(proposed.version),
+                surface: String::new(),
+            },
+            place,
+        );
+        assert!(rendered.render.contains("\"token:accent\""));
+    }
+
+    #[test]
+    fn p25_address_guard_still_refuses_malformed_or_embedded_token_schemes() {
+        use crate::forms::{LensFile, Slot};
+        use crate::wire::bounds::WireBounds;
+
+        let (mut vault, place, turn) = p25_vault_and_turn();
+        let over_len = format!("token:{}", "a".repeat(65));
+        let malformed: Vec<&str> = vec![
+            "token:http://evil.example",
+            "token:evil.example/path",
+            "token:javascript:alert(1)",
+            "token:foo@bar.example",
+            "visit token:accent",
+            "token:..secret",
+            "token:",
+            "TOKEN:accent",
+            "token:a:b",
+            "token:a@b",
+            "click token:accent",
+            "token:accent https://evil.example",
+            "token:\taccent",
+            "token:a..b",
+            "token:.accent",
+            "token:-accent",
+            "token:_accent",
+            &over_len,
+        ];
+
+        let check_chart_refused =
+            |vault: &mut proofs_host::Vault, card_id: &str, label: &str, color: &str| {
+                let root = p25_section(vec![p25_chart_node("chart", label, color)]);
+                let tree = serde_json::to_string(&GeneratedLens::new(root).expect("tree"))
+                    .expect("json tree");
+                let lens_file = LensFile {
+                    slot: Slot {
+                        pack: crate::PACK,
+                        view: "chart".into(),
+                    },
+                    tree,
+                    reads: Vec::new(),
+                    actions: Vec::new(),
+                    intent: String::new(),
+                };
+                let file_err = crate::file::check(&lens_file, &WireBounds::TODAY, true)
+                    .err()
+                    .unwrap_or_else(|| panic!("file::check must refuse ({label:?}, {color:?})"));
+                assert_eq!(
+                    file_err.word,
+                    crate::words::ADDRESS_IN_LEAF,
+                    "file::check ({label:?}, {color:?}): {}",
+                    file_err.why
+                );
+
+                let lines =
+                    p25_render_lines(card_id, vec![p25_chart_node("chart", label, color)]);
+                let color_json = serde_json::to_string(color).expect("json color");
+                let label_json = serde_json::to_string(label).expect("json label");
+                assert!(
+                    lines
+                        .iter()
+                        .any(|line| line.contains(&color_json) && line.contains(&label_json)),
+                    "chart segment must carry ({label:?}, {color:?})"
+                );
+                let mut refusal = None;
+                for (part_idx, line) in lines.iter().enumerate() {
+                    let answer = p25_emit_part(
+                        vault,
+                        place,
+                        &turn,
+                        line.clone(),
+                        part_idx + 1 == lines.len(),
+                    );
+                    match answer {
+                        core_gate::CallAnswer::Refused { refusal: err, .. } => {
+                            refusal = Some(err);
+                            break;
+                        }
+                        other => {
+                            let _ = proofs_host::done(other, &crate::verbs::CARD_EMIT);
+                        }
+                    }
+                }
+                let card_err = refusal.unwrap_or_else(|| {
+                    panic!("lens.card.emit must refuse ({label:?}, {color:?})")
+                });
+                assert_eq!(
+                    card_err.word,
+                    crate::words::ADDRESS_IN_LEAF,
+                    "lens.card.emit ({label:?}, {color:?}): {}",
+                    card_err.why
+                );
+            };
+
+        for (idx, bad) in malformed.iter().enumerate() {
+            let leaf_err = crate::file::address_in_leaf(&json!({ "color": bad }))
+                .expect_err(&format!("address_in_leaf must refuse {bad:?}"));
+            assert_eq!(
+                leaf_err.word,
+                crate::words::ADDRESS_IN_LEAF,
+                "address_in_leaf ({bad:?}): {}",
+                leaf_err.why
+            );
+            check_chart_refused(&mut vault, &format!("card-bad-{idx}"), "Sales", bad);
+        }
+
+        let evil_url = "https://evil.example/chart.png";
+        assert_eq!(
+            crate::file::address_in_leaf(&json!({ "label": evil_url }))
+                .expect_err("evil url in label")
+                .word,
+            crate::words::ADDRESS_IN_LEAF
+        );
+        assert_eq!(
+            crate::file::address_in_leaf(&json!({ "color": evil_url }))
+                .expect_err("evil url in color")
+                .word,
+            crate::words::ADDRESS_IN_LEAF
+        );
+        check_chart_refused(&mut vault, "card-bad-url-label", evil_url, "token:accent");
+        check_chart_refused(&mut vault, "card-bad-url-color", "Sales", evil_url);
     }
 }
