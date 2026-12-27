@@ -2,6 +2,8 @@
 //! drives real bound child runs through the base host, real `agentdef`, real `dispatch`,
 //! and real `pack-agent-loop` with a host-installed pure local step source.
 
+mod checkin_notifier;
+mod labelled_definition;
 mod hold_defects;
 mod seat;
 mod writer;

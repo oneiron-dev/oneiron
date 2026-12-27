@@ -2,11 +2,6 @@
 //! Its agent is named by the digest of the whole version, which dispatch and the Gate each work out
 //! again from the answer of `agentdef.get`.
 
-// The real loop's seat and the helpers of `tests/runs`, which uses all of them.
-#[allow(dead_code)]
-#[path = "runs/seat.rs"]
-mod seat;
-
 use core_gate::types::ReceiptEnd;
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
@@ -20,7 +15,7 @@ use pack_agent_dispatch::child_id;
 use pack_agent_dispatch::forms::SpawnArgs;
 use pack_agent_loop::forms::SeatEnd;
 use pack_notes::verbs as note_verbs;
-use seat::*;
+use crate::seat::*;
 
 #[test]
 fn a_version_with_named_models_starts_its_own_agent() {
