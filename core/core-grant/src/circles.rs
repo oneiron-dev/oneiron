@@ -451,7 +451,7 @@ impl Proof<'_> {
             .circles
             .definitions
             .get(&circle)
-            .ok_or_else(|| denied("unknown circle"))?;
+            .ok_or_else(|| denied("binding needs membership authority here"))?;
         if !self.permits(&powers::ASSIGN_ROLE, &c.reach) {
             return Err(denied("binding needs membership authority here"));
         }
@@ -587,12 +587,12 @@ impl Proof<'_> {
         let prior = self
             .auth
             .binding(end.binding)
-            .ok_or_else(|| denied("unknown membership"))?;
+            .ok_or_else(|| denied("binding needs membership authority here"))?;
         let member = &prior.member;
         let subject = member.subject;
         let circle = member.circle;
         let expired = member.expires.is_some_and(|t| t <= self.d.at);
-        if subject != Holder::person(self.by) && !expired {
+        if subject != Holder::person(self.by) {
             self.manager(circle)?;
         }
         if !end.keep.is_empty() {
@@ -601,7 +601,7 @@ impl Proof<'_> {
         let b = book
             .bindings
             .get_mut(&end.binding)
-            .ok_or_else(|| denied("unknown binding"))?;
+            .ok_or_else(|| denied("binding needs membership authority here"))?;
         b.ends.insert(self.d.seed);
         if self.owner() || expired && member.timed_release {
             b.releases.insert(self.d.seed);
@@ -832,7 +832,9 @@ pub(crate) fn apply(
         }
         Change::Bind(m) => proof.bind(book, m, &mut preview)?,
         Change::Confirm(id) => {
-            let b = auth.binding(id).ok_or_else(|| denied("unknown binding"))?;
+            let b = auth
+                .binding(id)
+                .ok_or_else(|| denied("binding needs membership authority here"))?;
             proof.manager(b.member.circle)?;
             book.confirm(b.member.circle, d);
         }

@@ -302,3 +302,187 @@ fn p08_overlapping_rooms_via_bindings_kept_exception_sponsor_loss_fallback_none_
         .is_none()
     );
 }
+
+#[test]
+fn grant_preview_hides_circles_and_active_or_expired_bindings_from_non_managers() {
+    let mut e = Env::new(&["ada", "ben", "cal", "dee"], &[]);
+    let (ben, cal, dee) = (e.holder("ben"), e.holder("cal"), e.holder("dee"));
+    let other_reach = Reach::At(Place::whole_world(tid("other-world")));
+    let hidden_reach = Reach::At(Place::whole_world(tid("hidden-world")));
+
+    // Give ben ASSIGN_ROLE only at an unrelated world, and dee ASSIGN_ROLE at hidden_reach.
+    let ben_give = Give::new(
+        ben,
+        None,
+        [powers::ASSIGN_ROLE].into(),
+        other_reach,
+        GrantKind::Ordinary,
+    );
+    let ben_act = e.sign("ada", act_kinds::GIVE, payload(&ben_give), 10);
+    e.fold(&ben_act).unwrap();
+    let ben_grant = GrantId::of(&[&ben_act.id().0.to_stored()]);
+
+    let dee_give = Give::new(
+        dee,
+        None,
+        [powers::ASSIGN_ROLE].into(),
+        hidden_reach,
+        GrantKind::Ordinary,
+    );
+    let dee_act = e.sign("ada", act_kinds::GIVE, payload(&dee_give), 10);
+    e.fold(&dee_act).unwrap();
+    let dee_grant = GrantId::of(&[&dee_act.id().0.to_stored()]);
+
+    // Snapshot before creating the hidden circle and its active/expired bindings.
+    let empty = e.part.clone();
+
+    let hidden_circle = CircleRef(tid("hidden-circle"));
+    commit(
+        &mut e,
+        "ada",
+        Change::Circle(Circle {
+            id: hidden_circle,
+            label: "hidden".into(),
+            reach: hidden_reach,
+            membership_envelope: BTreeSet::new(),
+            restrictions: BTreeSet::new(),
+            obligations: BTreeSet::new(),
+        }),
+    );
+    let active_binding = bind(
+        &mut e,
+        Membership {
+            subject: cal,
+            circle: hidden_circle,
+            pin: None,
+            expires: None,
+            timed_release: false,
+        },
+    );
+    let expired_binding = bind(
+        &mut e,
+        Membership {
+            subject: cal,
+            circle: hidden_circle,
+            pin: None,
+            expires: Some(Moment(15)),
+            timed_release: false,
+        },
+    );
+    let unknown_circle = CircleRef(tid("no-such-circle"));
+    let unknown_binding = BindingId::of(&[b"no-such-binding"]);
+    let now = Moment(20);
+    let table = RoleTable::read(&e.table);
+
+    let preview = |part: &GrantPart, by: PersonId, basis: Option<GrantId>, change: Change| {
+        part.preview(
+            ChangeSet {
+                change_set_id: tid("preview-ask"),
+                authored_under: basis,
+                change,
+            },
+            by,
+            now,
+            &e.people,
+            table.as_ref(),
+            &ParentChain::default(),
+        )
+    };
+    let leave = |binding: BindingId| {
+        Change::Leave(EndMembership {
+            binding,
+            keep: BTreeSet::new(),
+        })
+    };
+    let expected_refusal = Refusal::new(
+        words::GIVER_LACKS_POWER,
+        "binding needs membership authority here",
+    );
+    let expected_bytes = postcard::to_allocvec(&expected_refusal).unwrap();
+
+    for basis in [None, Some(ben_grant)] {
+        let queries = [
+            Change::Bind(Membership {
+                subject: cal,
+                circle: hidden_circle,
+                pin: None,
+                expires: None,
+                timed_release: false,
+            }),
+            Change::Bind(Membership {
+                subject: cal,
+                circle: unknown_circle,
+                pin: None,
+                expires: None,
+                timed_release: false,
+            }),
+            Change::Confirm(active_binding),
+            Change::Confirm(unknown_binding),
+            leave(active_binding),
+            leave(expired_binding),
+            leave(unknown_binding),
+        ];
+        for query in queries {
+            let empty_err = preview(&empty, e.person("ben"), basis, query.clone())
+                .expect_err("unauthorized preview on empty state must fail");
+            let populated_err = preview(&e.part, e.person("ben"), basis, query)
+                .expect_err("unauthorized preview on populated state must fail");
+            assert_eq!(empty_err, expected_refusal);
+            assert_eq!(populated_err, expected_refusal);
+            assert_eq!(postcard::to_allocvec(&empty_err).unwrap(), expected_bytes);
+            assert_eq!(
+                postcard::to_allocvec(&populated_err).unwrap(),
+                expected_bytes
+            );
+        }
+    }
+
+    // Subject may preview leaving their own binding (active or expired) without a Grant basis.
+    for own in [active_binding, expired_binding] {
+        let seen = preview(&e.part, e.person("cal"), None, leave(own))
+            .expect("subject may preview leaving their own binding");
+        assert!(seen.impacts.contains(&Impact::Positive {
+            subject: cal,
+            circle: hidden_circle,
+            added: false,
+        }));
+    }
+
+    // Circle manager and Owner may preview/end an expired binding.
+    let manager_seen = preview(
+        &e.part,
+        e.person("dee"),
+        Some(dee_grant),
+        leave(expired_binding),
+    )
+    .expect("circle manager may preview ending an expired binding");
+    assert!(manager_seen.impacts.contains(&Impact::Positive {
+        subject: cal,
+        circle: hidden_circle,
+        added: false,
+    }));
+
+    let owner_seen = preview(
+        &e.part,
+        e.person("ada"),
+        Some(root(&e)),
+        leave(expired_binding),
+    )
+    .expect("Owner may preview ending an expired binding");
+    assert!(owner_seen.impacts.contains(&Impact::Positive {
+        subject: cal,
+        circle: hidden_circle,
+        added: false,
+    }));
+    let end_set = ChangeSet {
+        authored_under: Some(root(&e)),
+        change_set_id: tid("owner-end-expired"),
+        change: leave(expired_binding),
+    };
+    let end_act = e.sign("ada", end_set.kind(), payload(&end_set), 20);
+    e.fold(&end_act).expect("Owner may end an expired binding");
+    assert_eq!(
+        e.part.binding_state(expired_binding, now),
+        Some(BindingState::Ended)
+    );
+}

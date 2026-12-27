@@ -8,17 +8,20 @@ use core_gate::core_body::part_a::setting::{self as setting_verbs, Slot, SlotVal
 use core_gate::core_body::part_a::scope::{self as scope_verbs, History, Nothing, RoomAdd, ThreadAdd};
 use core_checkin::AskId;
 use core_gate::core_body::part_b::checkin as checkin_verbs;
+use core_gate::core_body::part_b::grant as grant_verbs;
 use core_gate::core_body::part_b::line as line_verbs;
+use core_grant::{
+    BindingId, Change, ChangeSet, Circle, CircleRef, GrantId, GrantState, Membership, Reach,
+};
 use core_line::LineId;
-use core_people::PersonId;
-use core_project::ProjectId;
-use core_grant::Reach;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::powers;
+use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityId, Source};
-use core_pack_api::rows::scope::{Axis, Place, level};
+use core_pack_api::rows::scope::{Axis, Moment, Place, level};
+use core_people::PersonId;
+use core_project::ProjectId;
 use core_pack_api::rows::store::RowKey;
 use core_secret::{KeyHandle, Keystore};
 use proofs_test_client::forms::PutArgs;
@@ -46,6 +49,9 @@ pub struct Scene {
     pub thread: Place,
     /// Another person, who writes in that thread.
     pub other: KeyHandle,
+    /// The persons who sign with the reader's key and with `other`.
+    pub reader_person: PersonId,
+    pub other_person: PersonId,
     /// The Owner, who pays the bench's lines.
     pub owner: PersonId,
     /// A line of credit at the garden, opened in every twin.
@@ -81,6 +87,15 @@ pub struct Scene {
     pub own_ask: AskId,
     /// The Owner's hidden erase ask in the woven twin only (`checkin.own_ask` is asked about it).
     pub hidden_ask: Option<AskId>,
+    /// A zero-power bench circle at the garden and the reader's standing binding to it, in every
+    /// twin (`grant.badges` and `grant.preview` are asked about them).
+    pub circle: CircleRef,
+    pub reader_binding: BindingId,
+    /// A hidden circle at the cellar and two bindings of `other_person` to it (one active, one
+    /// expired after `write_after` and ticks), in the woven twin only.
+    pub hidden_circle: CircleRef,
+    pub hidden_binding: BindingId,
+    pub hidden_expired_binding: BindingId,
     /// The write every twin made after the hidden acts: what its caller, the Owner, got back from each.
     pub write_after: crate::Asked,
 }
@@ -103,6 +118,10 @@ pub struct Base {
     /// The garden's room, with the reader and the other person in it.
     pub room: Id,
     pub own_ask: AskId,
+    pub vault_id: Id,
+    pub owner_grant: GrantId,
+    pub circle: CircleRef,
+    pub reader_binding: BindingId,
 }
 
 /// An entity of Memory's contact kind, made by `act`; its id comes from its kind and its origin. No kind this build
@@ -217,7 +236,106 @@ impl Scene {
             .find(|h| h.verb == memory_verbs::ERASE)
             .expect("the reader's held erase ask")
             .ask;
-        (base, devices, Base { reader: reader_key, other: other_key, reader_person: reader, other_person: other, owner, owners_device, line, project, document, readable: vec![first], room, own_ask })
+        // A zero-power bench circle at the garden and the reader's standing binding to it, present
+        // in every twin. Never bind to a starter circle, whose Vault clauses widen `OnePlace`.
+        let shown: grant_verbs::Shown = crate::done_as(base.act(
+            &devices,
+            Who::Owner,
+            &grant_verbs::SHOW,
+            Vec::new(),
+            vault_place(),
+        ));
+        let owner_grant = shown
+            .grants
+            .iter()
+            .find(|(g, s)| *s == GrantState::Standing && core_grant::judge::is_owner_grant(g))
+            .expect("the Owner's standing Owner Grant")
+            .0
+            .id;
+        let vault_id = base
+            .gate()
+            .open_report()
+            .expect("the vault reports how it stands")
+            .vault
+            .expect("the rooted vault has a vault id")
+            .0;
+        let garden_bench_room: Id = crate::done_as(base.act(
+            &devices,
+            Who::Owner,
+            &scope_verbs::MAKE_ROOM,
+            encode(&Nothing),
+            garden,
+        ));
+        let circle = CircleRef::from_place(
+            core_setting::CircleRecord {
+                vault: vault_id,
+                area: garden,
+                personal: None,
+                roster: garden_bench_room,
+            }
+            .place(),
+        )
+        .expect("a CircleRecord place is a Circle");
+        let make_circle = ChangeSet {
+            change_set_id: id("garden bench circle change"),
+            authored_under: Some(owner_grant),
+            change: Change::Circle(Circle {
+                id: circle,
+                label: "garden bench".into(),
+                reach: Reach::At(garden),
+                membership_envelope: BTreeSet::new(),
+                restrictions: BTreeSet::new(),
+                obligations: BTreeSet::new(),
+            }),
+        };
+        crate::done(base.act(
+            &devices,
+            Who::Owner,
+            &grant_verbs::CIRCLE,
+            encode(&make_circle),
+            vault_place(),
+        ));
+        let bind_reader = ChangeSet {
+            change_set_id: id("garden bench bind reader"),
+            authored_under: Some(owner_grant),
+            change: Change::Bind(Membership {
+                subject: Holder::person(reader),
+                circle,
+                pin: None,
+                expires: None,
+                timed_release: false,
+            }),
+        };
+        let (_, bind_receipt) = crate::done(base.act(
+            &devices,
+            Who::Owner,
+            &grant_verbs::BIND,
+            encode(&bind_reader),
+            vault_place(),
+        ));
+        let reader_binding = BindingId::of(&[&bind_receipt.acts[0].0.to_stored()]);
+        (
+            base,
+            devices,
+            Base {
+                reader: reader_key,
+                other: other_key,
+                reader_person: reader,
+                other_person: other,
+                owner,
+                owners_device,
+                line,
+                project,
+                document,
+                readable: vec![first],
+                room,
+                own_ask,
+                vault_id,
+                owner_grant,
+                circle,
+                reader_binding,
+            },
+        )
     }
 
     /// The garden's room: a place inside the garden, on the facet axis, so that a thread of the room can have a place
@@ -253,7 +371,28 @@ impl Scene {
         let garden = Place { world, facet: Axis::Whole, relationship: Axis::One(id("the garden's thread")), project: Axis::Whole };
         let thread = Place { world, facet: Axis::Whole, relationship: Axis::One(id("another person's own thread")), project: Axis::Whole };
         let cellar = Place::whole_world(id("the cellar's world"));
-        let (base, devices, Base { reader, other, other_person, owner, reader_person: _, owners_device, line, project, document: page, mut readable, room, own_ask }) = Scene::base(reader_of, garden, thread);
+        let (
+            base,
+            devices,
+            Base {
+                reader,
+                other,
+                reader_person,
+                other_person,
+                owner,
+                owners_device,
+                line,
+                project,
+                document: page,
+                mut readable,
+                room,
+                own_ask,
+                vault_id,
+                owner_grant,
+                circle,
+                reader_binding,
+            },
+        ) = Scene::base(reader_of, garden, thread);
         let twins = GateTwins::of(base, devices, reader, garden);
         let put = |who: Who, text: &str, origin: &str, band: u8, place: Place| key_of(twins.hidden(who, &memory_verbs::PUT_RECORD, encode(&record(text, origin, band)), place));
 
@@ -339,14 +478,75 @@ impl Scene {
             }
             other => not_woven.push(format!("a private thread of the garden's room: {:?}", landed(other))),
         }
+        let mut cellar_room = None;
         match twins.hidden(Who::Owner, &scope_verbs::MAKE_ROOM, encode(&Nothing), cellar) {
-            CallAnswer::Done { output, .. } => hidden_rosters.push(("a room at the cellar, the reader not in it", decode(&output))),
+            CallAnswer::Done { output, .. } => {
+                let room_id: Id = decode(&output);
+                cellar_room = Some(room_id);
+                hidden_rosters.push(("a room at the cellar, the reader not in it", room_id));
+            }
             other => not_woven.push(format!("a room at the cellar: {:?}", landed(other))),
         }
         // A Grant's sight is every moment up to band 3 (`core-gate-read`, `judge.rs`, where a Grant's reach becomes
         // a `Sight`): below the sealed band no band and no window hides a row from a holder at its place.
         not_woven.push("a row at a band above the reader's floor: a Grant's sight is always band 3, the highest below sealed".to_string());
         not_woven.push("a row outside the reader's window: a Grant's sight is always every moment".to_string());
+
+        // A hidden circle at the cellar and two hidden bindings of `other_person` to it (one
+        // active, one expiring before `write_after` and ticks), in the woven twin only.
+        let cellar_room = cellar_room.expect("the cellar room was created in the woven twin");
+        let hidden_circle = CircleRef::from_place(
+            core_setting::CircleRecord {
+                vault: vault_id,
+                area: cellar,
+                personal: None,
+                roster: cellar_room,
+            }
+            .place(),
+        )
+        .expect("a CircleRecord place is a Circle");
+        let make_hidden_circle = ChangeSet {
+            change_set_id: id("cellar bench circle change"),
+            authored_under: Some(owner_grant),
+            change: Change::Circle(Circle {
+                id: hidden_circle,
+                label: "cellar bench".into(),
+                reach: Reach::At(cellar),
+                membership_envelope: BTreeSet::new(),
+                restrictions: BTreeSet::new(),
+                obligations: BTreeSet::new(),
+            }),
+        };
+        let (_, circle_receipt) = crate::done(twins.hidden(
+            Who::Owner,
+            &grant_verbs::CIRCLE,
+            encode(&make_hidden_circle),
+            vault_place(),
+        ));
+        let circle_at = circle_receipt.at.0;
+        let bind_hidden = |change_set: &str, expires: Option<Moment>| {
+            let set = ChangeSet {
+                change_set_id: id(change_set),
+                authored_under: Some(owner_grant),
+                change: Change::Bind(Membership {
+                    subject: Holder::person(other_person),
+                    circle: hidden_circle,
+                    pin: None,
+                    expires,
+                    timed_release: false,
+                }),
+            };
+            let (_, receipt) = crate::done(twins.hidden(
+                Who::Owner,
+                &grant_verbs::BIND,
+                encode(&set),
+                vault_place(),
+            ));
+            BindingId::of(&[&receipt.acts[0].0.to_stored()])
+        };
+        let hidden_binding = bind_hidden("cellar bench bind active", None);
+        let hidden_expired_binding =
+            bind_hidden("cellar bench bind expired", Some(Moment(circle_at + 500)));
 
         // The write every twin makes after the hidden acts: in the woven twin its commit number is higher.
         let write_after = twins.in_every_twin(Who::Owner, &memory_verbs::PUT_RECORD, encode(&record("more seeds for the garden", "second", level::PRIVATE)), garden);
@@ -375,7 +575,38 @@ impl Scene {
         for _ in 0..2 {
             twins.tick_every_twin();
         }
-        let mut scene = Scene { twins, reader_of, garden, cellar, thread, other, owner, line, hidden_line, project, hidden_project, document: page, room, hidden_rosters, hidden_document, hidden_cap, readable, hidden, hidden_notes, not_woven, own_ask, hidden_ask, write_after };
+        let mut scene = Scene {
+            twins,
+            reader_of,
+            garden,
+            cellar,
+            thread,
+            other,
+            reader_person,
+            other_person,
+            owner,
+            line,
+            hidden_line,
+            project,
+            hidden_project,
+            document: page,
+            room,
+            hidden_rosters,
+            hidden_document,
+            hidden_cap,
+            readable,
+            hidden,
+            hidden_notes,
+            not_woven,
+            own_ask,
+            hidden_ask,
+            circle,
+            reader_binding,
+            hidden_circle,
+            hidden_binding,
+            hidden_expired_binding,
+            write_after,
+        };
         let keys: Vec<RowKey> = scene.readable.iter().chain(scene.hidden.iter().map(|(_, key)| key)).cloned().collect();
         for key in keys {
             scene.twins.ask_about(key);

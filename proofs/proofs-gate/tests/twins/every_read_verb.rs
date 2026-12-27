@@ -14,7 +14,11 @@ use core_gate::core_body::part_a::memory::{self as memory_verbs, KindSelection, 
 use core_gate::core_body::part_a::project as project_verbs;
 use core_gate::core_body::part_a::setting::{self as setting_verbs, ItemKey, RowSlot, Slot};
 use core_gate::core_body::part_b::act_switch::{self as act_switch_verbs, WhoMayArgs};
+use core_gate::core_body::part_b::grant as grant_verbs;
 use core_gate::core_body::part_b::line::{self as line_verbs, LineArgs};
+use core_grant::{BindingId, Change, ChangeSet, EndMembership, Membership};
+use core_pack_api::decls::grant::Holder;
+use core_people::PersonId;
 use core_gate::core_body::part_b::replica::{self as replica_verbs, ThinIndexArgs};
 use core_gate::core_body::part_b::replica_versions::{self as versions_verbs, VersionsBesideArgs};
 use core_gate::core_body::part_b::vault as vault_verbs;
@@ -136,6 +140,57 @@ fn questions(decl: &VerbDecl, scene: &Scene) -> Vec<Vec<u8>> {
         roster_ids(scene).into_iter().flat_map(|of| [Window::ALWAYS, Window { from: None, until: Some(core_pack_api::rows::scope::Moment(1)) }].map(|within| encode(&core_pack_api::ScopeRosterQuery { of, within, labels: false }))).collect()
     } else if *name == core_gate::core_body::part_b::grant_pact_scoped::PACT_SCOPED {
         [encode(&core_grant::PactId::of(&[b"no pact of the bench"]))].into()
+    } else if *name == grant_verbs::BADGES {
+        [
+            scene.reader_person,
+            scene.other_person,
+            scene.owner,
+            PersonId::of(&[b"no person of the bench"]),
+        ]
+        .map(|person| encode(&Holder::person(person)))
+        .to_vec()
+    } else if *name == grant_verbs::PREVIEW {
+        let leave = |binding: BindingId| {
+            Change::Leave(EndMembership {
+                binding,
+                keep: BTreeSet::new(),
+            })
+        };
+        [
+            ("preview leave reader", leave(scene.reader_binding)),
+            ("preview leave hidden active", leave(scene.hidden_binding)),
+            (
+                "preview leave hidden expired",
+                leave(scene.hidden_expired_binding),
+            ),
+            (
+                "preview leave unknown",
+                leave(BindingId::of(&[b"no binding of the bench"])),
+            ),
+            (
+                "preview bind hidden circle",
+                Change::Bind(Membership {
+                    subject: Holder::person(scene.reader_person),
+                    circle: scene.hidden_circle,
+                    pin: None,
+                    expires: None,
+                    timed_release: false,
+                }),
+            ),
+            (
+                "preview confirm hidden binding",
+                Change::Confirm(scene.hidden_binding),
+            ),
+        ]
+        .into_iter()
+        .map(|(tag, change)| {
+            encode(&ChangeSet {
+                change_set_id: id(tag),
+                authored_under: None,
+                change,
+            })
+        })
+        .collect()
     } else if *name == vault_verbs::RECEIPTS {
         // The Owner's list of receipts (no reader of the bench is the Owner): over the whole history and over a past
         // stretch.
