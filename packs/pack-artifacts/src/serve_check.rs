@@ -369,9 +369,8 @@ mod tests {
     }
 }
 
-/// A desk always asks for Preview. A share freezes its choice at creation:
-/// disabling follow-latest privately pins today's head; an external reader
-/// instead follows explicit changes of the clean Published pointer.
+/// A share freezes its policy at creation. Following the latest means clean
+/// Preview, never Live Draft. Only an explicit share can opt into live edits.
 pub fn seeded_policy(
     scope: crate::forms::ShareScope,
     settings: &crate::forms::ReviewDefaults,

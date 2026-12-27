@@ -298,10 +298,10 @@ impl Act<'_> {
             && let Some(file) = super::file_of(&asked.artifact)
             && self.manifest(file, pointer.version).is_ok()
         {
-            let head = self.page_head_read(file)?;
+            let latest_clean = self.page_latest_clean_read(file)?;
             return self.read(ReadAsked {
                 artifact: asked.artifact,
-                version: Some(head.version),
+                version: Some(latest_clean.version),
                 from: asked.from,
                 len: asked.len,
             });
@@ -367,16 +367,18 @@ impl Act<'_> {
         let policy = asked.policy.unwrap_or_else(|| {
             crate::serve_check::seeded_policy(asked.scope, &defaults, head.version)
         });
-        let (version, word) = match policy {
+        let (source, word) = match policy {
             PointerPolicy::Pin(version) => {
                 self.version_named(asked.file, Some(version))?;
                 let pinned = self.manifest(asked.file, version)?;
                 if asked.scope == ShareScope::External && !pinned.clean {
                     return Err(refuse(words::NOT_CLEAN, "an external pin must be clean"));
                 }
-                (version, receipts::PINNED)
+                (super::version_key(asked.file, version), receipts::PINNED)
             }
-            _ => (head.version, receipts::SHARED),
+            PointerPolicy::Preview | PointerPolicy::Published | PointerPolicy::LiveDraft => {
+                (super::file_key(asked.file), receipts::SHARED)
+            }
         };
         let share = Id::of(crate::purposes::SHARE, &[&self.cx.act.to_stored()]);
         let shared = Shared {
@@ -386,11 +388,6 @@ impl Act<'_> {
             named,
             scope: asked.scope,
             publisher: self.cx.actor.id,
-        };
-        let source = if matches!(policy, PointerPolicy::Pin(_)) {
-            super::version_key(asked.file, version)
-        } else {
-            super::file_key(asked.file)
         };
         let batch = self.derivative(
             RowKey::by_id(kinds::SHARE, share),
@@ -421,10 +418,11 @@ impl Act<'_> {
             }
             shared.policy
         } else {
-            PointerPolicy::Preview
+            PointerPolicy::LiveDraft
         };
         let version = match policy {
-            PointerPolicy::Preview => self.page_head_read(asked.file)?.version,
+            PointerPolicy::Preview => self.page_latest_clean_read(asked.file)?.version,
+            PointerPolicy::LiveDraft => self.page_head_read(asked.file)?.version,
             PointerPolicy::Published => {
                 let (pointer, _) = self
                     .pointer(&artifact, Pointer::Published)

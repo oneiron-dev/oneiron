@@ -259,9 +259,16 @@ pub struct Replacement {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PointerPolicy {
+    /// Safe default Live Preview: serves the latest `clean == true` revision as clean
+    /// versions land (never serves `clean == false` drafts).
     Preview,
+    /// Follows the clean `Pointer::Published` pointer (requires `clean == true`).
     Published,
+    /// Pinned to a single immutable revision number.
     Pin(u64),
+    /// Explicit per-share opt-in Live Draft: serves live head including `clean == false`
+    /// in-progress edits.
+    LiveDraft,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

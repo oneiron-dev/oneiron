@@ -339,7 +339,8 @@ mod pages {
             v.owner::<_, Shared>(verbs::SHARE, &asked, desk()).share
         };
         let external = share(&mut v, None);
-        let live = share(&mut v, Some(PointerPolicy::Preview));
+        let preview = share(&mut v, Some(PointerPolicy::Preview));
+        let live = share(&mut v, Some(PointerPolicy::LiveDraft));
         let pin = share(&mut v, Some(PointerPolicy::Pin(1)));
         let wip = Revise {
             clean: false,
@@ -352,7 +353,9 @@ mod pages {
         };
         assert_eq!(read(&mut v, None), 2);
         assert_eq!(read(&mut v, Some(external)), 1);
+        assert_eq!(read(&mut v, Some(preview)), 1);
         assert_eq!(read(&mut v, Some(live)), 2);
+        assert_eq!(read(&mut v, Some(pin)), 1);
         let move_to = |v: &mut Vault, expected, version| {
             let repoint = Repoint {
                 artifact: artifact.clone(),
@@ -377,6 +380,8 @@ mod pages {
             desk(),
         );
         assert_eq!(read(&mut v, Some(external)), 1);
+        assert_eq!(read(&mut v, Some(preview)), 3);
+        assert_eq!(read(&mut v, Some(live)), 3);
         done(move_to(&mut v, 1, 3), &verbs::REPOINT);
         assert_eq!(read(&mut v, Some(external)), 3);
         assert_eq!(read(&mut v, Some(pin)), 1);
@@ -607,6 +612,11 @@ mod pages {
         };
         let shared: Shared = v.owner(verbs::SHARE, &share, project);
         assert_eq!(shared.policy, PointerPolicy::Preview);
+        let opt_in = Share {
+            policy: Some(PointerPolicy::LiveDraft),
+            ..share
+        };
+        let live: Shared = v.owner(verbs::SHARE, &opt_in, project);
         let draft: Revised = v.owner(verbs::REVISE, &wip(&first, "draft"), project);
 
         let named = PointerNamed {
@@ -615,16 +625,30 @@ mod pages {
         };
         let admission: Admission = v.owner(verbs::ADMITS, &named, outer);
         assert!(admission.admitted);
-        let served: BytesRead = v.owner(verbs::SERVE, &preview(file), outer);
-        assert_eq!(served.version, 2);
-        assert_eq!(served.bytes, b"draft");
-        for share in [Some(shared.share), None] {
+        let check_preview = |v: &mut Vault, version, bytes: &[u8]| {
+            let link = PageRead {
+                file,
+                share: Some(shared.share),
+            };
+            let served: BytesRead = v.owner(verbs::SERVE, &preview(file), outer);
+            let read: BytesRead = v.owner(verbs::PAGE_READ, &link, outer);
+            for seen in [served, read] {
+                assert_eq!(seen.version, version);
+                assert_eq!(seen.bytes, bytes);
+            }
+        };
+        check_preview(&mut v, 1, b"first");
+        for share in [Some(live.share), None] {
             let read: BytesRead = v.owner(verbs::PAGE_READ, &PageRead { file, share }, outer);
             assert_eq!(read.version, 2);
             assert_eq!(read.bytes, b"draft");
         }
         let denied = refused(v.owner_answer(verbs::REVISE, &wip(&draft, "outside"), outer));
         assert_eq!(denied.word, words::NO_SUCH_ARTIFACT);
+
+        let ready = edit(Some(&draft), &[("a", "ready")]);
+        let _: Revised = v.owner(verbs::REVISE, &ready, project);
+        check_preview(&mut v, 3, b"ready");
     }
 
     #[test]
@@ -652,8 +676,136 @@ mod pages {
         }
     }
 
+    fn page_link(
+        v: &mut Vault,
+        asked: Share,
+        audience: &[Id],
+        expected: PointerPolicy,
+    ) -> PageRead {
+        let answer = v.owner_frame(verbs::SHARE, feedback(&asked, audience), desk());
+        let shared: Shared = decode(&done(answer, &verbs::SHARE).0);
+        assert_eq!(shared.policy, expected, "{:?}", asked.scope);
+        PageRead {
+            file: asked.file,
+            share: Some(shared.share),
+        }
+    }
+
+    fn explicit_link(
+        v: &mut Vault,
+        file: Id,
+        scope: ShareScope,
+        audience: &[Id],
+        policy: PointerPolicy,
+    ) -> PageRead {
+        let asked = Share {
+            file,
+            scope,
+            policy: Some(policy),
+        };
+        page_link(v, asked, audience, policy)
+    }
+
+    fn assert_revision(seen: BytesRead, expected: &Revised) {
+        assert_eq!(seen.version, expected.manifest.version);
+        assert_eq!(BlobHash::of(&seen.bytes), expected.manifest.export_digest);
+    }
+
     #[test]
-    fn p20_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
+    fn p20_a1_preview_serves_clean_only_and_explicit_live_draft_optin_follows_wip() {
+        use ShareScope::{Circle, External, Private};
+
+        let mut v = vault();
+        let editor = v.let_in("editor", Some(desk()));
+        let other = v.let_in("outside circle", Some(desk()));
+        v.never_ask_for(core_pack_api::decls::checkin::classes::OUTBOUND_SEND);
+        let first = page(&mut v);
+        let file = first.manifest.file;
+        publish_first(&mut v, file, Pointer::Published, desk());
+        let publish = Publish {
+            artifact: file_key(file),
+            version: 1,
+            pointer: Pointer::Preview,
+            tier: Some(Tier::Private),
+        };
+        let _: Pointed = v.owner(verbs::PUBLISH, &publish, desk());
+
+        let named = &[editor.person.0];
+        let default_circle = Share {
+            file,
+            scope: Circle,
+            policy: None,
+        };
+        let seeded = page_link(&mut v, default_circle, named, PointerPolicy::Preview);
+        let preview_link = explicit_link(&mut v, file, External, &[], PointerPolicy::Preview);
+        let published = explicit_link(&mut v, file, External, &[], PointerPolicy::Published);
+        let pin = explicit_link(&mut v, file, External, &[], PointerPolicy::Pin(1));
+        let live = explicit_link(&mut v, file, Circle, named, PointerPolicy::LiveDraft);
+        let private = explicit_link(&mut v, file, Private, &[], PointerPolicy::LiveDraft);
+        let desk_read = PageRead { file, share: None };
+        let read = |v: &mut Vault, link: &PageRead| {
+            v.done_by::<_, BytesRead>(Some(editor.key), verbs::PAGE_READ, link, desk())
+        };
+        let serve = |v: &mut Vault| v.owner::<_, BytesRead>(verbs::SERVE, &preview(file), desk());
+
+        let draft: Revised = v.done_by(
+            Some(editor.key),
+            verbs::REVISE,
+            &wip(&first, "draft"),
+            desk(),
+        );
+        assert_eq!(draft.manifest.producer, editor.person.0);
+        assert_revision(serve(&mut v), &first);
+        for link in [&seeded, &preview_link, &published, &pin] {
+            assert_revision(read(&mut v, link), &first);
+        }
+        for link in [&live, &desk_read] {
+            assert_revision(read(&mut v, link), &draft);
+        }
+        let draft_pin = Share {
+            file,
+            scope: External,
+            policy: Some(PointerPolicy::Pin(2)),
+        };
+        let denied = refused(v.owner_answer(verbs::SHARE, &draft_pin, desk()));
+        assert_eq!(denied.word, words::NOT_CLEAN);
+        for (key, link) in [(&editor.key, &private), (&other.key, &live)] {
+            let denied = refused(v.call_as(key, verbs::PAGE_READ, link, desk()));
+            assert_eq!(denied.word, words::NOT_PUBLISHED);
+        }
+        let denied = refused(v.call_as(&editor.key, verbs::SERVE, &preview(file), desk()));
+        assert_eq!(denied.word, words::NOT_PUBLISHED);
+        let elsewhere = Place::whole_world(id("elsewhere"));
+        let denied = refused(v.owner_answer(verbs::SERVE, &preview(file), elsewhere));
+        assert_eq!(denied.word, words::NOT_PUBLISHED);
+
+        let ready = edit(Some(&draft), &[("a", "ready")]);
+        let clean: Revised = v.owner(verbs::REVISE, &ready, desk());
+        assert_revision(serve(&mut v), &clean);
+        for link in [&seeded, &preview_link, &live] {
+            assert_revision(read(&mut v, link), &clean);
+        }
+        for link in [&published, &pin] {
+            assert_revision(read(&mut v, link), &first);
+        }
+
+        for version in [1, 3] {
+            let named = FileVersion { file, version };
+            let _: FileVersion = v.owner(verbs::VERSION_ARCHIVE, &named, desk());
+        }
+        let denied = refused(v.owner_answer(verbs::SERVE, &preview(file), desk()));
+        assert_eq!(denied.word, words::NOT_PUBLISHED);
+        for link in [&seeded, &preview_link] {
+            let denied = refused(v.call_as(&editor.key, verbs::PAGE_READ, link, desk()));
+            assert_eq!(denied.word, words::NOT_PUBLISHED);
+        }
+        for link in [&live, &desk_read] {
+            assert_revision(read(&mut v, link), &draft);
+        }
+    }
+
+    #[test]
+    fn p20_review_defaults_seed_share_policies_and_require_owner_to_change() {
         let mut v = vault();
         let member = v.let_in("reader", Some(desk()));
         let other = v.let_in("outside circle", Some(desk()));
@@ -668,7 +820,18 @@ mod pages {
         let first = page(&mut v);
         let file = first.manifest.file;
         publish_first(&mut v, file, Pointer::Published, desk());
-        let defaults = |v: &mut Vault| view(v, file).defaults;
+        let defaults = |v: &mut Vault| {
+            let current = view(v, file);
+            for scope in [ShareScope::Private, ShareScope::Circle, ShareScope::External] {
+                let policy = crate::serve_check::seeded_policy(
+                    scope,
+                    &current.defaults,
+                    current.basis.version,
+                );
+                assert_ne!(policy, PointerPolicy::LiveDraft);
+            }
+            current.defaults
+        };
         assert_eq!(
             defaults(&mut v),
             ReviewDefaults {
@@ -685,26 +848,27 @@ mod pages {
                 scope,
                 policy: None,
             };
-            let answer = v.owner_frame(verbs::SHARE, feedback(&asked, audience), desk());
-            let shared: Shared = decode(&done(answer, &verbs::SHARE).0);
-            assert_eq!(shared.policy, expected, "{scope:?}");
-            PageRead {
-                file,
-                share: Some(shared.share),
-            }
+            page_link(v, asked, audience, expected)
         };
         let read = |v: &mut Vault, who, link: &PageRead, expected: &Revised| {
             let seen: BytesRead = v.done_by(who, verbs::PAGE_READ, link, desk());
-            assert_eq!(seen.version, expected.manifest.version);
-            assert_eq!(BlobHash::of(&seen.bytes), expected.manifest.export_digest);
+            assert_revision(seen, expected);
         };
         let named = &[member.person.0];
         let private = share(&mut v, ShareScope::Private, &[], PointerPolicy::Preview);
         let circle = share(&mut v, ShareScope::Circle, named, PointerPolicy::Preview);
         let external = share(&mut v, ShareScope::External, &[], PointerPolicy::Published);
+        let drafts = explicit_link(
+            &mut v,
+            file,
+            ShareScope::External,
+            &[],
+            PointerPolicy::LiveDraft,
+        );
         let draft: Revised = v.owner(verbs::REVISE, &wip(&first, "draft"), desk());
-        read(&mut v, None, &private, &draft);
-        read(&mut v, Some(member.key), &circle, &draft);
+        read(&mut v, None, &private, &first);
+        read(&mut v, Some(member.key), &circle, &first);
+        read(&mut v, Some(other.key), &drafts, &draft);
         read(&mut v, Some(other.key), &external, &first);
         let denied = |v: &mut Vault, key, link: &PageRead| {
             let answer = v.call_as(&key, verbs::PAGE_READ, link, desk());
@@ -743,17 +907,26 @@ mod pages {
         let pin = PointerPolicy::Pin(draft.manifest.version);
         let pinned_private = share(&mut v, ShareScope::Private, &[], pin);
         let pinned_circle = share(&mut v, ShareScope::Circle, named, pin);
-        let live = share(&mut v, ShareScope::External, &[], PointerPolicy::Preview);
+        let preview = share(&mut v, ShareScope::External, &[], PointerPolicy::Preview);
         let latest: Revised = v.owner(verbs::REVISE, &wip(&draft, "later draft"), desk());
         read(&mut v, None, &pinned_private, &draft);
         read(&mut v, Some(member.key), &pinned_circle, &draft);
-        read(&mut v, Some(other.key), &live, &latest);
+        read(&mut v, Some(other.key), &preview, &first);
+        read(&mut v, Some(other.key), &drafts, &latest);
         denied(&mut v, member.key, &pinned_private);
         denied(&mut v, other.key, &pinned_circle);
 
         // A change of defaults affects new shares, not the links already handed out.
-        read(&mut v, None, &private, &latest);
-        read(&mut v, Some(member.key), &circle, &latest);
+        read(&mut v, None, &private, &first);
+        read(&mut v, Some(member.key), &circle, &first);
+        read(&mut v, Some(other.key), &external, &first);
+
+        let ready = edit(Some(&latest), &[("a", "ready")]);
+        let clean: Revised = v.owner(verbs::REVISE, &ready, desk());
+        read(&mut v, None, &private, &clean);
+        read(&mut v, Some(member.key), &circle, &clean);
+        read(&mut v, Some(other.key), &preview, &clean);
+        read(&mut v, Some(other.key), &drafts, &clean);
         read(&mut v, Some(other.key), &external, &first);
     }
 }

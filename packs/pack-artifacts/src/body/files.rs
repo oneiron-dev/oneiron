@@ -357,10 +357,22 @@ impl Act<'_> {
         self.manifest(file, head.number)
     }
 
-    /// Preview reads use the same enclosing-place check as other file reads.
+    /// Desk and Live Draft reads follow the head, even during an edit.
     pub(super) fn page_head_read(&self, file: Id) -> Result<RevisionManifest, Refusal> {
         self.asked_file(&file_key(file))?;
         self.head_manifest(file)
+    }
+
+    /// Preview follows the newest clean revision still available to read.
+    pub(super) fn page_latest_clean_read(&self, file: Id) -> Result<RevisionManifest, Refusal> {
+        self.asked_file(&file_key(file))?;
+        self.version_rows(file)
+            .into_iter()
+            .rev()
+            .filter(|(version, _)| !version.archived)
+            .filter_map(|(version, _)| self.manifest(file, version.number).ok())
+            .find(|manifest| manifest.clean)
+            .ok_or_else(|| refuse(words::NOT_PUBLISHED, "no clean page revision is available"))
     }
 
     /// Edits, reviews and share creation stand at the file's own place.
