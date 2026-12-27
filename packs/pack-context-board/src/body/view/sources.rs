@@ -299,8 +299,22 @@ fn awaited_call(after: &str) -> Option<Name> {
     }
 }
 
+/// A slash can open a regex at `Start`. A control keyword makes the next `(` open a
+/// statement header, but the same word after `.` is just a member name.
+#[derive(PartialEq, Eq)]
+enum JsPosition {
+    Start,
+    End,
+    Control,
+    Member,
+}
+
 /// Skip literal text, resuming at the code inside a template substitution, if any.
-fn after_literal<'a>(code: &'a str, quote: char, templates: &mut Vec<usize>) -> &'a str {
+fn after_literal<'a>(
+    code: &'a str,
+    quote: char,
+    templates: &mut Vec<usize>,
+) -> (&'a str, JsPosition) {
     let mut chars = code.chars();
     let mut class = false;
     while let Some(c) = chars.next() {
@@ -308,26 +322,30 @@ fn after_literal<'a>(code: &'a str, quote: char, templates: &mut Vec<usize>) -> 
             '\\' => {
                 chars.next();
             }
+            '\n' | '\r' | '\u{2028}' | '\u{2029}' if quote == '/' => break,
             '[' if quote == '/' => class = true,
             ']' if quote == '/' => class = false,
             '$' if quote == '`' && chars.as_str().starts_with('{') => {
                 templates.push(0);
                 chars.next();
-                break;
+                return (chars.as_str(), JsPosition::Start);
             }
             _ if c == quote && !class => break,
             _ => {}
         }
     }
-    chars.as_str()
+    (chars.as_str(), JsPosition::End)
 }
 
 /// Collect dotted verb calls following the `await` token, not its spelling inside another
 /// identifier, a comment or literal. The same scan serves inline code and stored programs.
 fn awaited(mut code: &str) -> Vec<Name> {
+    use JsPosition::{Control, End, Member, Start};
+
     let mut names = BTreeSet::new();
     let mut templates = Vec::new();
-    let mut expression_start = true;
+    let mut parens = Vec::new();
+    let mut position = Start;
     loop {
         code = after_trivia(code);
         let Some(c) = code.chars().next() else {
@@ -341,34 +359,49 @@ fn awaited(mut code: &str) -> Vec<Name> {
             {
                 names.insert(name);
             }
-            expression_start = matches!(word, "await" | "return" | "throw" | "case" | "yield");
+            position = match word {
+                _ if position == Member => End,
+                "if" | "while" | "for" | "with" => Control,
+                "await" | "return" | "throw" | "case" | "yield" | "else" | "do" | "of" | "in"
+                | "typeof" | "void" | "delete" | "new" | "instanceof" => Start,
+                _ => End,
+            };
             code = rest;
             continue;
         }
         code = &code[c.len_utf8()..];
         match c {
-            '\'' | '"' | '`' | '/' if c != '/' || expression_start => {
-                code = after_literal(code, c, &mut templates);
-                expression_start = false;
+            '\'' | '"' | '`' | '/' if c != '/' || position == Start => {
+                (code, position) = after_literal(code, c, &mut templates);
             }
+            '+' | '-' if code.starts_with(c) => {
+                // Prefix still expects an operand; postfix still ends the expression.
+                code = &code[1..];
+            }
+            '(' => {
+                parens.push(if position == Control { Start } else { End });
+                position = Start;
+            }
+            ')' => position = parens.pop().unwrap_or(End),
             '{' => {
                 if let Some(depth) = templates.last_mut() {
                     *depth += 1;
                 }
-                expression_start = true;
+                position = Start;
             }
             '}' if templates.last() == Some(&0) => {
                 templates.pop();
-                code = after_literal(code, '`', &mut templates);
-                expression_start = false;
+                (code, position) = after_literal(code, '`', &mut templates);
             }
             '}' => {
                 if let Some(depth) = templates.last_mut() {
                     *depth -= 1;
                 }
-                expression_start = false;
+                position = End;
             }
-            _ => expression_start = !matches!(c, ')' | ']' | '.'),
+            ']' => position = End,
+            '.' => position = Member,
+            _ => position = Start,
         }
     }
     names.into_iter().collect()
@@ -387,6 +420,41 @@ fn view_sources_skips_comments_after_await_when_collecting_imports() {
     "#;
     let expected = ["board.frame.peek", "notes.read", "tasks.list"].map(Name::new);
     assert_eq!(awaited(code), expected);
+}
+
+#[test]
+fn view_sources_handles_postfix_division_template_and_control_flow_regex() {
+    for code in [
+        "let done = 1; const part = done++ / 4; await tasks.list();",
+        "let done = 1; const part = done-- / 4; await tasks.list();",
+        "const s = `${/\"/.test(t)}`; await tasks.list();",
+        "const s = `${x}${/\"/.test(t)}`; await tasks.list();",
+        "const n = ++x + /\"/.test(t); await tasks.list();",
+        "/unfinished\nawait tasks.list();",
+        "/unfinished\rawait tasks.list();",
+    ] {
+        assert_eq!(awaited(code), [Name::new("tasks.list")], "{code}");
+    }
+    for code in [
+        "if (ok) /\"/.test(t); await notes.read();",
+        "if (ok) {} else /\"/.test(t); await notes.read();",
+        "while (ok) /\"/.test(t); await notes.read();",
+        "for (;;) /\"/.test(t); await notes.read();",
+        "with (scope) /\"/.test(t); await notes.read();",
+        "for (const x of /\"/.exec(t)) use(x); await notes.read();",
+        "if /* check */ (test((x))) /\"/.test(t); await notes.read();",
+    ] {
+        assert_eq!(awaited(code), [Name::new("notes.read")], "{code}");
+    }
+    for code in [
+        "const n = (a + b) / 2; await board.frame.peek();",
+        "const n = obj.if(x) / 2; await board.frame.peek();",
+        r#"const re = /\/await wrong.regex()[/"]/g;
+           const s = "await wrong.string()"; // await wrong.line()
+           /* await wrong.block() */ await board.frame.peek();"#,
+    ] {
+        assert_eq!(awaited(code), [Name::new("board.frame.peek")], "{code}");
+    }
 }
 
 /// What a program said, by lines, and the rows it read. It is JavaScript of Code Mode, and ends by `finish(text)`.
