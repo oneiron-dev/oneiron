@@ -298,7 +298,7 @@ impl Act<'_> {
             && let Some(file) = super::file_of(&asked.artifact)
             && self.manifest(file, pointer.version).is_ok()
         {
-            let head = self.page_head(file)?;
+            let head = self.page_head_read(file)?;
             return self.read(ReadAsked {
                 artifact: asked.artifact,
                 version: Some(head.version),
@@ -424,7 +424,7 @@ impl Act<'_> {
             PointerPolicy::Preview
         };
         let version = match policy {
-            PointerPolicy::Preview => self.page_head(asked.file)?.version,
+            PointerPolicy::Preview => self.page_head_read(asked.file)?.version,
             PointerPolicy::Published => {
                 let (pointer, _) = self
                     .pointer(&artifact, Pointer::Published)

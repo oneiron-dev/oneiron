@@ -127,6 +127,12 @@ impl Act<'_> {
     pub(super) fn upload(&self, upload: Upload) -> Result<Answer, Refusal> {
         let target = match upload.file {
             None => Target::New { origin: self.cx.act.to_stored().to_vec(), place: self.cx.place },
+            Some(file) if self.has_page_manifest(file) => {
+                return Err(refuse(
+                    words::FORM_REFUSED,
+                    "update a page with artifacts.revise, not artifacts.upload",
+                ));
+            }
             Some(file) => Target::Standing(file),
         };
         // What the upload says it was made from is the caller's word: the artifact is shown to this act at its place
@@ -330,6 +336,13 @@ impl Act<'_> {
             .ok_or_else(|| refuse(words::NO_SUCH_VERSION, "no such page revision"))
     }
 
+    // Archiving a revision does not turn a page into an ordinary upload target.
+    fn has_page_manifest(&self, file: Id) -> bool {
+        self.version_rows(file).iter().any(|(version, row)| {
+            row.place.is_inside(&self.cx.place) && self.manifest(file, version.number).is_ok()
+        })
+    }
+
     pub(super) fn revision(&self, named: FileVersion) -> Result<Answer, Refusal> {
         self.asked_file(&file_key(named.file))?;
         self.version_named(named.file, Some(named.version))?;
@@ -339,14 +352,24 @@ impl Act<'_> {
         ))
     }
 
-    /// Edits and reviews stand at the file's own place, on its current head.
+    fn head_manifest(&self, file: Id) -> Result<RevisionManifest, Refusal> {
+        let (head, _) = self.version_named(file, None)?;
+        self.manifest(file, head.number)
+    }
+
+    /// Preview reads use the same enclosing-place check as other file reads.
+    pub(super) fn page_head_read(&self, file: Id) -> Result<RevisionManifest, Refusal> {
+        self.asked_file(&file_key(file))?;
+        self.head_manifest(file)
+    }
+
+    /// Edits, reviews and share creation stand at the file's own place.
     pub(super) fn page_head(&self, file: Id) -> Result<RevisionManifest, Refusal> {
         let row = self.artifact(&file_key(file))?;
         if !is_file(&row) || row.place != self.cx.place {
             return Err(refuse(words::NO_SUCH_ARTIFACT, "no page at this place"));
         }
-        let (head, _) = self.version_named(file, None)?;
-        self.manifest(file, head.number)
+        self.head_manifest(file)
     }
 
     /// Pin both the high-water row and the standing of the reviewed version at commit.
