@@ -315,14 +315,14 @@ pub fn counts_in(view: &dyn View, tables: &BTreeSet<Name>) -> Vec<WordCount> {
 /// Every number is taken over admitted entries only: the document count and each channel's mean
 /// length ([`corpus`]), and each term's document frequency (its admitted postings). Terms are taken
 /// in their sorted order, each once, so the sum is the same on every run. Past the act's deadline no
-/// posting is read any more: the scores are those of the postings read by then.
+/// posting is read any more: the scores are those of the postings read by then. Each row's score
+/// stands in `scores` with the moment it was written, the last posting of it that scored.
 pub(super) fn score(
     view: &dyn View,
     narrowing: Narrowing<'_>,
     tables: &BTreeSet<Name>,
     text: &str,
-    scores: &mut BTreeMap<RowKey, f64>,
-    written: &mut BTreeMap<RowKey, Moment>,
+    scores: &mut BTreeMap<RowKey, (f64, Moment)>,
 ) {
     let terms = channel_terms(text).0;
     if terms.is_empty() {
@@ -332,8 +332,11 @@ pub(super) fn score(
     // A channel's mean length is over the documents that have text in it; a channel no document
     // has takes no length normalisation.
     let mean = means(&corpus);
+    // Only what scoring needs survives until a term's document frequency is known: the row, its
+    // written moment and its two counts (the rest of a posting, its sources above all, is dropped
+    // as it is read). One buffer serves every term.
+    let mut postings: Vec<(RowKey, Moment, Impact)> = Vec::new();
     for term in terms.keys() {
-        let mut postings: Vec<Posting> = Vec::new();
         let term = term_id(term).to_stored();
         let scanned = |take: &mut dyn FnMut(Posting) -> bool| {
             scan_by_table(view, &TABLE_POSTING, &term, tables, &mut |row| {
@@ -344,22 +347,20 @@ pub(super) fn score(
         };
         super::judge_entries(view, narrowing, scanned, |posting: Posting, admitted| {
             if admitted {
-                postings.push(posting);
+                let Posting { of: IndexedRow { row, written, .. }, frequency, length } = posting;
+                postings.push((row, written, Impact { frequency, length }));
             }
         });
         if postings.is_empty() {
             continue;
         }
         let weight = idf(corpus.documents, postings.len() as u64);
-        for p in postings {
-            let impact = Impact {
-                frequency: p.frequency,
-                length: p.length,
-            };
+        for (row, written, impact) in postings.drain(..) {
             let score = contribution(impact, weight, &mean);
             if score > 0.0 {
-                written.insert(p.of.row.clone(), p.of.written);
-                *scores.entry(p.of.row).or_default() += score;
+                let (sum, last) = scores.entry(row).or_insert((0.0, written));
+                *sum += score;
+                *last = written;
             }
         }
     }

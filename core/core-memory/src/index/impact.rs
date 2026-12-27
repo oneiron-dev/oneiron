@@ -211,13 +211,15 @@ impl Search<'_> {
     }
 
     /// The postings of a part that count. Those of facets counted one by one are asked of the view first, together
-    /// ([`Self::judge`]).
-    fn kept<'b>(&self, (documents, frequency): (&'b [u32], &'b [u32]), counts: &'b [Count]) -> impl Iterator<Item = (u32, u32, &Page, usize)> {
-        let one_by_one = documents.iter().copied().filter(|document| {
-            let (page, at) = self.at(*document);
-            counted(counts, page.facet[at]) == Count::Each
-        });
-        self.judge(one_by_one);
+    /// ([`Self::judge`]). Skip the prefetch scan entirely when no facet needs it.
+    fn kept<'b>(&self, (documents, frequency): (&'b [u32], &'b [u32]), counts: &'b [Count], any_each: bool) -> impl Iterator<Item = (u32, u32, &Page, usize)> {
+        if any_each {
+            let one_by_one = documents.iter().copied().filter(|document| {
+                let (page, at) = self.at(*document);
+                counted(counts, page.facet[at]) == Count::Each
+            });
+            self.judge(one_by_one);
+        }
         documents.iter().zip(frequency).filter_map(move |(document, frequency)| {
             let (page, at) = (self.pages[*document as usize / PAGE], *document as usize % PAGE);
             let counts = match counted(counts, page.facet[at]) {
@@ -232,14 +234,26 @@ impl Search<'_> {
     fn walk(&self, query: &Query, terms: &[Id], possible: &dyn Fn(&Place) -> bool, whole: &dyn Fn(&Facet) -> bool, each: &mut dyn FnMut(Hit) -> bool) {
         let (counts, corpus) = self.plan(query, possible, whole);
         let mean = means(&corpus);
+        let any_each = counts.contains(&Count::Each);
         let mut scores = vec![0f64; self.pages.len() * PAGE];
         let mut found = Vec::new();
         for term in terms {
             let lots = self.index.lots(term);
-            let df: usize = self.parts(&lots).map(|part| self.kept(part, &counts).count()).sum();
+            // Old segments can still name deleted documents (NO_FACET). Even if all live
+            // facets are visible, count only their postings, not the raw length of a lot.
+            let df: usize = self.parts(&lots).map(|part| {
+                if any_each {
+                    self.kept(part, &counts, true).count()
+                } else {
+                    part.0.iter().take(part.1.len()).filter(|&&document| {
+                        let (page, at) = self.at(document);
+                        counted(&counts, page.facet[at]) == Count::Whole
+                    }).count()
+                }
+            }).sum();
             let weight = idf(corpus.documents, df as u64);
             for part in self.parts(&lots) {
-                for (document, frequency, page, at) in self.kept(part, &counts) {
+                for (document, frequency, page, at) in self.kept(part, &counts, any_each) {
                     let frequency = match frequency {
                         LARGE => self.index.frequency_in(document, term),
                         packed => unpacked(packed),

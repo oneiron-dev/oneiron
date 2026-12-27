@@ -308,7 +308,17 @@ fn search_by(
     let mut scores: BTreeMap<RowKey, f64> = BTreeMap::new();
     let mut written: BTreeMap<RowKey, Moment> = BTreeMap::new();
     if let Some(text) = &query.words {
-        words::score(view, narrowing, &tables, text, &mut scores, &mut written);
+        let mut words = BTreeMap::new();
+        words::score(view, narrowing, &tables, text, &mut words);
+        if query.vector.is_none() {
+            let scored = words.into_iter().map(|(row, (score, at))| (row, score, Some(at)));
+            return rank_hits(scored, query.limit);
+        }
+        // Seed the vector accumulator with the word subtotal, preserving addition order.
+        for (row, (score, at)) in words {
+            written.insert(row.clone(), at);
+            scores.insert(row, score);
+        }
     }
     if let Some(wanted) = &query.vector {
         let space = query.vector_space.unwrap_or_else(unnamed_space);
@@ -322,15 +332,44 @@ fn finish_hits(
     written: BTreeMap<RowKey, Moment>,
     limit: usize,
 ) -> Vec<Hit> {
-    let mut hits: Vec<Hit> = scores
-        .into_iter()
-        .filter(|(_, score)| *score > 0.0 && score.is_finite())
-        .map(|(row, score)| Hit { row, score: score as f32 })
+    let scored = scores.into_iter().map(|(row, score)| {
+        let at = written.get(&row).copied();
+        (row, score, at)
+    });
+    rank_hits(scored, limit)
+}
+
+/// Rank at the precision of the answer. The last tie-breaker is the unique row key,
+/// so selecting the prefix before sorting it preserves the exact cut, including ties.
+fn rank_hits(scored: impl Iterator<Item = (RowKey, f64, Option<Moment>)>, limit: usize) -> Vec<Hit> {
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut hits: Vec<_> = scored
+        .filter(|(_, score, _)| *score > 0.0 && score.is_finite())
+        .map(|(row, score, at)| (Hit { row, score: score as f32 }, at))
         .collect();
-    let when = |hit: &Hit| written.get(&hit.row).copied();
-    hits.sort_by(|a, b| b.score.total_cmp(&a.score).then_with(|| when(b).cmp(&when(a))).then_with(|| a.row.cmp(&b.row)));
-    hits.truncate(limit);
-    hits
+    let order = |a: &(Hit, Option<Moment>), b: &(Hit, Option<Moment>)| {
+        b.0.score.total_cmp(&a.0.score).then_with(|| b.1.cmp(&a.1)).then_with(|| a.0.row.cmp(&b.0.row))
+    };
+    if limit < hits.len() {
+        hits.select_nth_unstable_by(limit, order);
+        hits.truncate(limit);
+    }
+    hits.sort_unstable_by(order);
+    hits.into_iter().map(|(hit, _)| hit).collect()
+}
+
+#[cfg(test)]
+#[test]
+fn the_cut_breaks_ties_after_rounding_to_the_answer_precision() {
+    let key = |n| RowKey::new(Name::new("test.note"), vec![n]);
+    let scores = BTreeMap::from([
+        (key(1), 1.0 + f64::EPSILON), (key(2), 1.0), (key(3), 1.0), (key(4), 2.0),
+    ]);
+    let written = BTreeMap::from([(key(2), Moment(7)), (key(3), Moment(7))]);
+    let hits = finish_hits(scores, written, 2);
+    assert_eq!(hits.into_iter().map(|hit| hit.row).collect::<Vec<_>>(), [key(4), key(2)]);
 }
 
 /// A walk of the graph from `seeds`, over edges of rows the reader may see. Gives nodes with a

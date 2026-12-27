@@ -227,8 +227,13 @@ impl<'a> Terms<'a> {
 
     fn decide(&self, told: &ProgramAsked) -> Decision {
         let sought = self.sought(&told.question);
-        let held = told.rows.iter().map(|row| Held::of(&row.text, &sought));
-        let held: Vec<Held> = held.collect();
+        let mut scratch = Scratch::default();
+        // Each row keeps only the term positions. A question with no terms still scores names and legs.
+        let width = sought.of_each[0].max(1);
+        let mut positions = vec![Stands::default(); told.rows.len() * width];
+        let held: Vec<_> = told.rows.iter().zip(positions.chunks_mut(width))
+            .map(|(row, slot)| Held::of(&row.text, &sought, &mut scratch, slot))
+            .collect();
         let rarity = rarity_of(&held, sought.of_each[0]);
         let scores = self.scores(&told.rows, &held, &rarity);
         let mut order = best_first(&scores);
@@ -562,8 +567,9 @@ impl Sought {
     }
 
     /// Where each string stands in a text. It is read once for all of them.
-    fn stand_in(&self, text: &[u16]) -> Vec<Stands> {
-        let mut stands = vec![Stands::default(); self.strings.len()];
+    fn stand_in(&self, text: &[u16], stands: &mut Vec<Stands>) {
+        stands.clear();
+        stands.resize(self.strings.len(), Stands::default());
         for (at, unit) in text.iter().enumerate() {
             for n in &self.by_unit[usize::from(unit & 0xFF)] {
                 let (string, so_far) = (&self.strings[*n], &mut stands[*n]);
@@ -577,8 +583,14 @@ impl Sought {
                 }
             }
         }
-        stands
     }
+}
+
+/// Only term positions outlive a row. Reuse the text and the pair/name/trigram counters.
+#[derive(Default)]
+struct Scratch {
+    read: Vec<u16>,
+    stands: Vec<Stands>,
 }
 
 /// Put the first hits back in the row's UTF-16 coordinates when lowercasing grew it.
@@ -601,31 +613,40 @@ fn original_positions(text: &str, terms: &mut [Stands]) {
 }
 
 /// What a row holds of what is sought.
-struct Held {
+struct Held<'a> {
     characters: usize,
     /// Its length in words, as BM25 counts it.
     words: f64,
-    terms: Vec<Stands>,
+    terms: &'a [Stands],
     pairs: f64,
     names: f64,
     trigrams: f64,
 }
 
-impl Held {
-    fn of(text: &str, sought: &Sought) -> Held {
-        let characters = text.encode_utf16().count();
-        let read = if sought.cjk {
-            units(text)
+impl<'a> Held<'a> {
+    fn of(text: &str, sought: &Sought, scratch: &mut Scratch, slot: &'a mut [Stands]) -> Self {
+        let Scratch { read, stands } = scratch;
+        read.clear();
+        let characters = if sought.cjk {
+            read.extend(text.encode_utf16());
+            read.len()
+        } else if text.is_ascii() {
+            read.extend(text.bytes().map(|b| u16::from(b.to_ascii_lowercase())));
+            text.len()
         } else {
-            units(&text.to_lowercase())
+            // Lowercase the whole string (contextual sigma); spans still refer to the original.
+            read.extend(text.to_lowercase().encode_utf16());
+            text.encode_utf16().count()
         };
-        let mut terms = sought.stand_in(&read);
+        sought.stand_in(read, stands);
         let [of_terms, of_pairs, of_names, _] = sought.of_each;
-        let trigrams = terms.split_off(of_terms + of_pairs + of_names);
-        let names = terms.split_off(of_terms + of_pairs);
-        let pairs = terms.split_off(of_terms);
+        let (terms, other) = stands.split_at_mut(of_terms);
+        let (pairs, other) = other.split_at(of_pairs);
+        let (names, trigrams) = other.split_at(of_names);
+        let kept = &mut slot[..of_terms];
+        kept.copy_from_slice(terms);
         if read.len() != characters {
-            original_positions(text, &mut terms);
+            original_positions(text, kept);
         }
         let count = |of: &[Stands], end: usize| {
             let held = of.iter().filter(|one| one.times > 0 && one.first < end);
@@ -636,11 +657,11 @@ impl Held {
         Held {
             characters,
             words: (characters as f64 / OF_A_WORD).max(1.0),
-            pairs: share(&pairs),
-            names: share(&names),
+            pairs: share(pairs),
+            names: share(names),
             // One of three characters that begins further on ends past the head.
-            trigrams: count(&trigrams, HEAD - 2) / (near.max(1) as f64).sqrt(),
-            terms,
+            trigrams: count(trigrams, HEAD - 2) / (near.max(1) as f64).sqrt(),
+            terms: kept,
         }
     }
 }
@@ -696,7 +717,8 @@ mod tests {
         terms.part_before[0] = 0;
         for (text, word) in [("İ cat dog", "cat"), ("İİİ🦆dog", "dog")] {
             let sought = terms.sought(word);
-            let held = Held::of(text, &sought);
+            let mut slot = vec![Stands::default(); sought.of_each[0]];
+            let held = Held::of(text, &sought, &mut Scratch::default(), &mut slot);
             let part = terms.part_of(text, &held, &[1.0], sought.cjk);
             assert_eq!(part.and_then(|span| span.of(text)), Some(word), "{text}");
         }
