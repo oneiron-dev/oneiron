@@ -776,3 +776,151 @@ fn a_put_out_lead_leaves_when_replaced_in_the_same_frame() {
     output(revise_with_frame(&home, &replace_root_lead));
     assert_eq!(home.owner("project.read_root_lead", Value::Null), bob.id);
 }
+
+#[test]
+fn owners_door_frames_and_starts_nested_subproject_under_existing_child() {
+    let home = Home::with(&[]);
+    let owner = home.first_person().clone();
+    let owner_id: PersonId = read(&owner);
+    let root = frame_result(&home, json!({}));
+
+    let parent_place = home.start_project("division");
+    let parent_id = parent_place["project"]["One"].clone();
+    let parent_project_id: ProjectId = read(&parent_id);
+
+    let sub_lead = home.seat("sub-lead");
+    let sub_lead_id: PersonId = read(&sub_lead.id);
+
+    let rooms_before = home
+        .owner_at(&root["place"], "scope.read_rooms", Value::Null)
+        .as_array()
+        .expect("rooms list")
+        .len();
+
+    // Propose a nested subproject whose parent is the standing child `division`.
+    let sub_card = json!({
+        "name": "squad",
+        "goal": null,
+        "lead": sub_lead.id,
+        "board": [owner],
+        "members": [owner, sub_lead.id],
+        "parents": [parent_id],
+        "world": root["place"]["world"],
+        "slice": {"places": null, "powers": null},
+    });
+    let sub_card_id = home.owner_at(
+        &Value::Null,
+        "project.propose",
+        json!({"card": sub_card, "shown_to": owner}),
+    );
+
+    // Seats-side `project_frame` stays strictly refused for nested subproject cards too.
+    let from_seats = door::ask(&home.seats, "project_frame", &json!({"card": sub_card_id}))
+        .expect("seats door answers");
+    assert!(from_seats.get("result").is_none(), "{from_seats}");
+    assert_eq!(word(&from_seats), NOT_THE_OWNERS_SIDE);
+
+    // Owner door frames and signs the nested subproject birth revision without writing.
+    let sub_frame = frame_result(&home, json!({"card": sub_card_id}));
+    assert_eq!(
+        result_keys(&sub_frame),
+        keys(&["project", "place", "args_raw"])
+    );
+    assert_eq!(
+        sub_frame["place"]["project"],
+        json!({"One": sub_frame["project"]})
+    );
+    assert_eq!(sub_frame["place"]["world"], root["place"]["world"]);
+    assert_eq!(
+        home.owner_at(&root["place"], "scope.read_rooms", Value::Null)
+            .as_array()
+            .expect("rooms list")
+            .len(),
+        rooms_before,
+        "project_frame must write nothing"
+    );
+
+    // Submit signed `args_raw` to `project.start`.
+    let started = output(home.ask(
+        "call",
+        json!({
+            "verb": "project.start",
+            "args_raw": sub_frame["args_raw"],
+            "call": door::fresh_name(),
+        }),
+    ));
+    assert_eq!(started["project"], sub_frame["project"]);
+    let sub_home_room = started["home_room"].clone();
+    assert!(sub_home_room.is_string(), "{started}");
+
+    let sub_seats = read_seats(&home, &sub_frame["place"], &sub_frame["project"]);
+    assert_eq!(sub_seats.lead, Some(sub_lead_id));
+    assert_eq!(sub_seats.board, vec![owner_id]);
+    assert_eq!(sub_seats.members, sorted_people(&[owner_id, sub_lead_id]));
+    assert_eq!(sub_seats.parents, vec![parent_project_id]);
+
+    let rooms_after = home.owner_at(&root["place"], "scope.read_rooms", Value::Null);
+    let rooms_after_list = rooms_after.as_array().expect("rooms list");
+    assert_eq!(rooms_after_list.len(), rooms_before + 1, "{rooms_after}");
+    assert!(
+        rooms_after_list
+            .iter()
+            .any(|r| r["room"] == sub_home_room && r["place"] == sub_frame["place"]),
+        "{rooms_after}"
+    );
+
+    // Link the real Scope home room to the nested subproject.
+    let linked = home.owner_at(
+        &sub_frame["place"],
+        "scope.link_room_project",
+        json!({"room": sub_home_room, "project": sub_frame["project"]}),
+    );
+    assert_eq!(linked["room"], sub_home_room);
+    assert_eq!(linked["project"], sub_frame["project"]);
+
+    // Parent chain of the nested subproject walks sub -> parent -> root.
+    let chain = home.owner_at(
+        &sub_frame["place"],
+        "project.read_parent_chain",
+        sub_frame["project"].clone(),
+    );
+    assert_eq!(
+        chain["ancestors"],
+        json!([
+            [0, sub_frame["place"]],
+            [1, parent_place],
+            [2, root["place"]],
+        ]),
+        "{chain}"
+    );
+
+    // Direct children of `division` include `squad`.
+    let children = home.owner_at(&parent_place, "project.read_children", parent_id.clone());
+    let children_list = children.as_array().expect("children list");
+    assert_eq!(children_list.len(), 1, "{children}");
+    assert_eq!(children_list[0]["project"], sub_frame["project"]);
+    assert_eq!(children_list[0]["name"], json!("squad"));
+    assert_eq!(children_list[0]["lead"], sub_lead.id);
+    assert_eq!(children_list[0]["home_room"], sub_home_room);
+
+    // Re-framing and re-starting the confirmed nested card is idempotent.
+    let reframed = frame_result(&home, json!({"card": sub_card_id}));
+    assert_eq!(reframed["project"], sub_frame["project"]);
+    assert_eq!(reframed["place"], sub_frame["place"]);
+    let repeated = output(home.ask(
+        "call",
+        json!({
+            "verb": "project.start",
+            "args_raw": reframed["args_raw"],
+            "call": door::fresh_name(),
+        }),
+    ));
+    assert_eq!(repeated, started);
+    assert_eq!(
+        home.owner_at(&root["place"], "scope.read_rooms", Value::Null)
+            .as_array()
+            .expect("rooms list")
+            .len(),
+        rooms_before + 1
+    );
+}

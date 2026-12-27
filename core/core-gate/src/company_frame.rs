@@ -1,5 +1,5 @@
-//! Owner-side framing and signing for starting a child project with a real Scope home room,
-//! naming the root project's lead, and changing a standing project's members or lead.
+//! Owner-side framing and signing for starting a child or nested subproject with a real Scope home
+//! room, naming the root project's lead, and changing a standing project's members or lead.
 //!
 //! Nothing here writes to the store or bypasses the Gate: this module only reads the vault's
 //! current snapshot, validates the requested frame, and signs Project's structured `Revision` with
@@ -8,6 +8,7 @@
 
 use crate::Gate;
 use crate::core_body::part_a::project::{Revised, StartInput};
+use core_base::fingerprint::Id;
 use core_base::register::Refusal;
 use core_people::{PersonId, PersonKind, SignerSeen, whom_signer_proves};
 use core_project::moves::{
@@ -102,7 +103,8 @@ impl SeatChange {
 pub enum CompanyFrameRequest {
     /// Root project id and default vault place. No signing, no writes.
     Root,
-    /// Child project id, projected child place, and signed `project.start` input for `card`.
+    /// Child or nested subproject id, projected project place, and signed `project.start` input
+    /// for `card`.
     Card(CardId),
     /// Root project id, root place, and signed `project.revise` input naming `lead` on the root.
     Lead(PersonId),
@@ -121,9 +123,9 @@ pub struct CompanyFrame {
 }
 
 impl Gate {
-    /// Reads the root frame (`Root`), or frames and signs a child birth (`Card`), root lead
-    /// revision (`Lead`), or standing project seat change (`Seats`) using this machine's local
-    /// Owner signing key. Makes no writes.
+    /// Reads the root frame (`Root`), or frames and signs a child or nested subproject birth
+    /// (`Card`), root lead revision (`Lead`), or standing project seat change (`Seats`) using this
+    /// machine's local Owner signing key. Makes no writes.
     pub fn company_frame(
         &self,
         request: CompanyFrameRequest,
@@ -160,12 +162,8 @@ impl Gate {
                         "only the Owner the card was shown to frames its birth",
                     ));
                 }
-                if row.proposed.parents != vec![root] {
-                    return Err(Refusal::new(
-                        words::WRONG_PROJECT,
-                        "the card's parent must be the vault's root project",
-                    ));
-                }
+                let project = project_of_card(row.card);
+                validate_card_parents(&view, project, &row.proposed.parents, root_place.world)?;
                 if row.proposed.world != root_place.world {
                     return Err(Refusal::new(
                         words::PLACE_FIXED,
@@ -186,7 +184,6 @@ impl Gate {
                         ));
                     }
                 }
-                let project = project_of_card(row.card);
                 let place = Place {
                     project: Axis::One(project.0),
                     ..root_place
@@ -381,6 +378,41 @@ impl Gate {
     }
 }
 
+fn validate_card_parents(
+    view: &dyn View,
+    project: ProjectId,
+    parents: &[ProjectId],
+    root_world: Id,
+) -> Result<(), Refusal> {
+    if parents.is_empty() {
+        return Err(Refusal::new(
+            words::NO_PARENT,
+            "a project other than the vault sits inside at least one parent",
+        ));
+    }
+    for &parent in parents {
+        if parent == project {
+            return Err(Refusal::new(
+                words::WRONG_PROJECT,
+                "a project cannot be its own parent",
+            ));
+        }
+        let parent_in_force = read_in_force(view, parent).ok_or_else(|| {
+            Refusal::new(
+                words::UNKNOWN_PROJECT,
+                "the card names an unknown parent project",
+            )
+        })?;
+        if parent_in_force.place.world != root_world {
+            return Err(Refusal::new(
+                words::PLACE_FIXED,
+                "a parent project must sit in the root project's world",
+            ));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,7 +421,6 @@ mod tests {
     use crate::core_body::part_b::people::{InvitationArgs, InviteArgs, Invited};
     use crate::open::{OpenArgs, Start, StoreAt, vault_place};
     use crate::{CallAnswer, CallId, CallReq, Ports, Times};
-    use core_base::fingerprint::Id;
     use core_base::register::Name;
     use core_pack_api::{ActInput, PlaceFrom};
     use core_people::Presented;
@@ -960,5 +991,450 @@ mod tests {
         let mut expected_members = vec![owner, lead, newcomer];
         expected_members.sort();
         assert_eq!(signed.body.seats.members, expected_members);
+    }
+
+    fn put_raw_card(
+        gate: &mut Gate,
+        card_id: CardId,
+        owner: PersonId,
+        world: Id,
+        parents: Vec<ProjectId>,
+        name: &str,
+        ms: u64,
+    ) {
+        let place = place_of(project_of_card(card_id), world);
+        let row = core_project::moves::Card {
+            card: card_id,
+            shown_to: owner,
+            proposer: owner,
+            proposed: NewCard {
+                name: name.to_string(),
+                goal: None,
+                lead: None,
+                board: vec![owner],
+                members: vec![owner],
+                parents,
+                world,
+                slice: Slice::default(),
+            },
+            at: Moment(ms),
+            state: CardState::Open,
+        };
+        let key = core_rows::store::RowKey::by_id(core_project::TABLE_CARD, card_id.0);
+        let batch = core_rows::store::Batch::new()
+            .expect(key.clone(), core_rows::store::Expected::Absent)
+            .put(core_rows::store::Draft::of(
+                key,
+                core_project::KIND_CARD,
+                place,
+                &row,
+            ));
+        let stamp = core_rows::store::Stamp {
+            who: owner.0,
+            when: Moment(ms),
+            basis: card_id.0,
+            machine: gate.machine,
+        };
+        gate.writer
+            .handle
+            .apply(core_rows::store::Change::from_batch(batch, &stamp))
+            .expect("raw card row applies");
+    }
+
+    #[test]
+    fn nested_subproject_card_frames_and_starts_with_parent_chain_and_real_room() {
+        let mut gate = open_rooted();
+        let owner = gate.first_person().expect("owner");
+        let root_frame = gate
+            .company_frame(CompanyFrameRequest::Root, Moment(2_000))
+            .expect("root frame");
+
+        let parent_lead = admit_agent(&mut gate, "parent-lead", 2_100);
+        let sub_lead = admit_agent(&mut gate, "sub-lead", 2_150);
+
+        // Start a top-level child `parent_project` under `root`.
+        let parent_card = propose_child(
+            &mut gate,
+            root_frame.project,
+            root_frame.place.world,
+            owner,
+            parent_lead,
+            "division",
+            2_200,
+        );
+        let parent_frame = gate
+            .company_frame(CompanyFrameRequest::Card(parent_card), Moment(2_250))
+            .expect("parent card frame");
+        let parent_started: Started = call_owner_raw(
+            &mut gate,
+            "start-parent",
+            "project.start",
+            parent_frame.args_raw.expect("parent start args"),
+            vault_place(),
+            at(2_300),
+        );
+        assert_eq!(parent_started.project, parent_frame.project);
+
+        // Propose and frame a grandchild `sub_project` with `parents: vec![parent_project]`.
+        let sub_card = propose_child(
+            &mut gate,
+            parent_started.project,
+            root_frame.place.world,
+            owner,
+            sub_lead,
+            "squad",
+            2_400,
+        );
+        let seq_before = gate.seq();
+        let sub_frame = gate
+            .company_frame(CompanyFrameRequest::Card(sub_card), Moment(2_450))
+            .expect("nested subproject card frame");
+        assert_eq!(gate.seq(), seq_before, "card frame makes no writes");
+        assert_eq!(
+            sub_frame.place,
+            Place {
+                project: Axis::One(sub_frame.project.0),
+                ..root_frame.place
+            }
+        );
+        let sub_args_raw = sub_frame.args_raw.expect("signed nested start args");
+
+        // Start the grandchild project and check its real Scope home room and seats.
+        let sub_started: Started = call_owner_raw(
+            &mut gate,
+            "start-sub",
+            "project.start",
+            sub_args_raw.clone(),
+            vault_place(),
+            at(2_500),
+        );
+        assert_eq!(sub_started.project, sub_frame.project);
+        let sub_card_row = card(&gate.store.snapshot(), sub_card).expect("sub card");
+        let expected_sub_room = scope_home_room_of(&sub_card_row, owner);
+        assert_eq!(sub_started.home_room, expected_sub_room);
+        assert_ne!(
+            sub_started.home_room,
+            core_project::revision::home_room_of(sub_started.project)
+        );
+
+        let sub_seats: Seats = call_owner::<Option<Seats>>(
+            &mut gate,
+            "read-sub-seats",
+            "project.read_seats",
+            &sub_started.project,
+            vault_place(),
+            at(2_510),
+        )
+        .expect("sub seats");
+        assert_eq!(sub_seats.lead, Some(sub_lead));
+        assert_eq!(sub_seats.parents, vec![parent_started.project]);
+
+        let rooms: Vec<ScopeRoom> = call_owner(
+            &mut gate,
+            "read-rooms",
+            "scope.read_rooms",
+            &Nothing,
+            vault_place(),
+            at(2_520),
+        );
+        assert_eq!(rooms.len(), 2);
+        assert!(
+            rooms
+                .iter()
+                .any(|r| r.room == sub_started.home_room && r.place == sub_frame.place)
+        );
+
+        // Link the real Scope home room to `sub_project`.
+        let pair = LinkRoomProject {
+            room: sub_started.home_room,
+            project: sub_started.project.0,
+        };
+        let linked: LinkRoomProject = call_owner(
+            &mut gate,
+            "link-sub-room",
+            "scope.link_room_project",
+            &pair,
+            sub_frame.place,
+            at(2_530),
+        );
+        assert_eq!(linked, pair);
+
+        // `project.read_parent_chain` of `sub_project` includes `parent_project` and `root`.
+        let chain: core_scope::ParentChain = call_owner(
+            &mut gate,
+            "read-sub-chain",
+            "project.read_parent_chain",
+            &sub_started.project,
+            sub_frame.place,
+            at(2_540),
+        );
+        assert_eq!(
+            chain.ancestors,
+            vec![
+                (0, sub_frame.place),
+                (1, parent_frame.place),
+                (2, root_frame.place),
+            ]
+        );
+
+        // `project.read_children` of `parent_project` includes `sub_project`.
+        let children: Vec<core_project::ProjectSeen> = call_owner(
+            &mut gate,
+            "read-parent-children",
+            "project.read_children",
+            &parent_started.project,
+            parent_frame.place,
+            at(2_550),
+        );
+        assert_eq!(children.len(), 1);
+        assert_eq!(children[0].project, sub_started.project);
+        assert_eq!(children[0].name.as_deref(), Some("squad"));
+        assert_eq!(children[0].lead, Some(sub_lead));
+        assert_eq!(children[0].home_room, sub_started.home_room);
+
+        // Re-framing and re-running `project.start` on the confirmed grandchild card is idempotent.
+        let repeated: Started = call_owner_raw(
+            &mut gate,
+            "start-sub-again",
+            "project.start",
+            sub_args_raw,
+            vault_place(),
+            at(2_560),
+        );
+        assert_eq!(repeated, sub_started);
+        let reframed = gate
+            .company_frame(CompanyFrameRequest::Card(sub_card), Moment(2_570))
+            .expect("re-frame confirmed nested card");
+        assert_eq!(reframed.project, sub_frame.project);
+        assert_eq!(reframed.place, sub_frame.place);
+        let repeated2: Started = call_owner_raw(
+            &mut gate,
+            "start-sub-again-2",
+            "project.start",
+            reframed.args_raw.expect("reframed args"),
+            vault_place(),
+            at(2_580),
+        );
+        assert_eq!(repeated2, sub_started);
+        assert_eq!(gate.folded.scope.rooms.len(), 2);
+        assert_eq!(
+            gate.store
+                .snapshot()
+                .scan(&core_scope::TABLE_ROOM, b"")
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn card_frame_refuses_unknown_or_empty_parent() {
+        let mut gate = open_rooted();
+        let owner = gate.first_person().expect("owner");
+        let root_frame = gate
+            .company_frame(CompanyFrameRequest::Root, Moment(2_000))
+            .expect("root frame");
+
+        // 1. PJ-3: `project.start` still refuses a grandchild card whose `slice` is wider than its
+        //    parent's effective slice.
+        let narrow_parent_proposal = CardProposal {
+            card: NewCard {
+                name: "narrow-parent".into(),
+                goal: None,
+                lead: None,
+                board: vec![owner],
+                members: vec![owner],
+                parents: vec![root_frame.project],
+                world: root_frame.place.world,
+                slice: Slice {
+                    places: None,
+                    powers: Some(BTreeSet::from([core_decls::grant::powers::READ])),
+                },
+            },
+            shown_to: owner,
+        };
+        let narrow_parent_card: CardId = call_owner(
+            &mut gate,
+            "propose-narrow-parent",
+            "project.propose",
+            &narrow_parent_proposal,
+            vault_place(),
+            at(2_100),
+        );
+        let narrow_parent_frame = gate
+            .company_frame(CompanyFrameRequest::Card(narrow_parent_card), Moment(2_110))
+            .expect("narrow parent card frames");
+        let narrow_parent_started: Started = call_owner_raw(
+            &mut gate,
+            "start-narrow-parent",
+            "project.start",
+            narrow_parent_frame.args_raw.expect("narrow parent args"),
+            vault_place(),
+            at(2_120),
+        );
+
+        let wide_sub_proposal = CardProposal {
+            card: NewCard {
+                name: "wide-grandchild".into(),
+                goal: None,
+                lead: None,
+                board: vec![owner],
+                members: vec![owner],
+                parents: vec![narrow_parent_started.project],
+                world: root_frame.place.world,
+                slice: Slice {
+                    places: None,
+                    powers: Some(BTreeSet::from([
+                        core_decls::grant::powers::READ,
+                        core_decls::grant::powers::WORK,
+                    ])),
+                },
+            },
+            shown_to: owner,
+        };
+        let wide_sub_card: CardId = call_owner(
+            &mut gate,
+            "propose-wide-grandchild",
+            "project.propose",
+            &wide_sub_proposal,
+            vault_place(),
+            at(2_130),
+        );
+        let wide_sub_frame = gate
+            .company_frame(CompanyFrameRequest::Card(wide_sub_card), Moment(2_140))
+            .expect("grandchild card frames against standing parent");
+        let start_wide = call_raw(
+            &mut gate,
+            "start-wide-grandchild",
+            "project.start",
+            wide_sub_frame.args_raw.expect("wide args"),
+            vault_place(),
+            at(2_150),
+        );
+        expect_refused(start_wide, words::SLICE_WIDER.as_str());
+        assert!(read_in_force(&gate.store.snapshot(), wide_sub_frame.project).is_none());
+        assert_eq!(gate.folded.scope.rooms.len(), 1);
+
+        // 2. Empty `parents` fails closed without signing.
+        let empty_card = CardId::of(&[b"empty-parents"]);
+        put_raw_card(
+            &mut gate,
+            empty_card,
+            owner,
+            root_frame.place.world,
+            Vec::new(),
+            "orphan",
+            2_200,
+        );
+        let seq_before = gate.seq();
+        let err = gate
+            .company_frame(CompanyFrameRequest::Card(empty_card), Moment(2_210))
+            .unwrap_err();
+        assert_eq!(err.word, words::NO_PARENT);
+        assert_eq!(gate.seq(), seq_before);
+
+        // 3. Unknown parent `ProjectId` fails closed without signing.
+        let unknown_parent = ProjectId::of(&[b"no-such-parent"]);
+        let unknown_card = CardId::of(&[b"unknown-parent"]);
+        put_raw_card(
+            &mut gate,
+            unknown_card,
+            owner,
+            root_frame.place.world,
+            vec![unknown_parent],
+            "ghost-child",
+            2_220,
+        );
+        let seq_before = gate.seq();
+        let err = gate
+            .company_frame(CompanyFrameRequest::Card(unknown_card), Moment(2_230))
+            .unwrap_err();
+        assert_eq!(err.word, words::UNKNOWN_PROJECT);
+        assert_eq!(gate.seq(), seq_before);
+
+        // 4. Self-parent fails closed without signing.
+        let self_card = CardId::of(&[b"self-parent"]);
+        put_raw_card(
+            &mut gate,
+            self_card,
+            owner,
+            root_frame.place.world,
+            vec![project_of_card(self_card)],
+            "self-loop",
+            2_240,
+        );
+        let seq_before = gate.seq();
+        let err = gate
+            .company_frame(CompanyFrameRequest::Card(self_card), Moment(2_250))
+            .unwrap_err();
+        assert_eq!(err.word, words::WRONG_PROJECT);
+        assert_eq!(gate.seq(), seq_before);
+
+        // 5. Cross-world standing parent fails closed without signing.
+        let other_world = Id::of(
+            core_base::fingerprint::Purpose::new("test.world"),
+            &[b"other"],
+        );
+        let foreign_parent = ProjectId::of(&[b"foreign-world-parent"]);
+        let foreign_place = place_of(foreign_parent, other_world);
+        let foreign_in_force = core_project::InForce {
+            project: foreign_parent,
+            state: core_project::ProjectState::Started,
+            head: None,
+            seats: Seats {
+                lead: None,
+                board: vec![owner],
+                members: vec![owner],
+                parents: vec![root_frame.project],
+            },
+            goal: None,
+            home_room: core_project::revision::home_room_of(foreign_parent),
+            place: foreign_place,
+            slice: Slice::default(),
+            fork: None,
+            folded: core_project::revision::folded_digest(&BTreeSet::new()),
+            quarantined: Vec::new(),
+            held_aside: Vec::new(),
+        };
+        let foreign_key = core_project::read::in_force_key(foreign_parent);
+        let foreign_batch = core_rows::store::Batch::new()
+            .expect(foreign_key.clone(), core_rows::store::Expected::Absent)
+            .put(core_rows::store::Draft::of(
+                foreign_key,
+                core_project::KIND_IN_FORCE,
+                foreign_place,
+                &foreign_in_force,
+            ));
+        let foreign_stamp = core_rows::store::Stamp {
+            who: owner.0,
+            when: Moment(2_260),
+            basis: foreign_parent.0,
+            machine: gate.machine,
+        };
+        gate.writer
+            .handle
+            .apply(core_rows::store::Change::from_batch(
+                foreign_batch,
+                &foreign_stamp,
+            ))
+            .expect("foreign parent row applies");
+        let foreign_parent_card = CardId::of(&[b"foreign-parent-card"]);
+        put_raw_card(
+            &mut gate,
+            foreign_parent_card,
+            owner,
+            root_frame.place.world,
+            vec![foreign_parent],
+            "cross-world-child",
+            2_270,
+        );
+        let seq_before = gate.seq();
+        let err = gate
+            .company_frame(
+                CompanyFrameRequest::Card(foreign_parent_card),
+                Moment(2_280),
+            )
+            .unwrap_err();
+        assert_eq!(err.word, words::PLACE_FIXED);
+        assert_eq!(gate.seq(), seq_before);
     }
 }
