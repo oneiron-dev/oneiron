@@ -304,19 +304,33 @@ fn a_count_of_one_over_two_slots_says_more_and_the_read_on_hands_the_second() {
 
 #[test]
 fn the_slots_read_writes_nothing() {
-    let home = served_with_lens();
+    let mut home = served_with_lens();
     let place = home.place.clone();
     let empty_place = world();
-    let owner = home.owner_key("owner");
-    let alice = home.person("alice");
-    home.member(&alice);
+    let owner_seat = home.owner_key("owner");
+    let alice_seat = home.person("alice");
+    home.member(&alice_seat);
     home.machine.later(MINUTE);
 
-    let mut owner = Client::open(&home, owner);
-    let mut alice = Client::open(&home, alice);
+    let mut owner = Client::open(&home, owner_seat.clone());
+    let mut alice = Client::open(&home, alice_seat.clone());
 
     let v1 = alice.propose(&home, &place, "notes", "ledger", "first");
     let v2 = owner.propose(&home, &place, "tasks", "board", "second");
+
+    // Let the tick acknowledge both proposals before measuring commits from reads.
+    drop(owner);
+    drop(alice);
+    let host = home.stop();
+    loop {
+        let report = host.tick(core_gate::tick::TickBudget::default());
+        if !report.more && !host.gate().owes_work() {
+            break;
+        }
+    }
+    home.serve();
+    let mut owner = Client::open(&home, owner_seat);
+    let mut alice = Client::open(&home, alice_seat);
 
     let verbs_list = home.owner("pack.list_verbs", Value::Null);
     let slots_verb = verbs_list
