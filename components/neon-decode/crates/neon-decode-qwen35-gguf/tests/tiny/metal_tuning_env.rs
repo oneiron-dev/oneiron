@@ -7,8 +7,8 @@
 
 use std::collections::BTreeSet;
 
-const BRIDGE: &str = include_str!("../../../metal/qwen35_metal.mm");
-const BUILD_SCRIPT: &str = include_str!("../build.rs");
+const BRIDGE: &str = include_str!("../../../../metal/qwen35_metal.mm");
+const BUILD_SCRIPT: &str = include_str!("../../build.rs");
 const DEFINE: &str = "-DNEON_QWEN35_ALLOW_TUNING_ENV=1";
 const TUNING_NAMES: [&str; 7] = [
     "NEON_QWEN35_GEMM_F32",
@@ -74,8 +74,7 @@ fn literal_names(text: &str) -> Vec<&str> {
         .collect()
 }
 
-#[test]
-fn every_environment_read_lies_in_the_tuning_branch() {
+pub(super) fn every_environment_read_lies_in_the_tuning_branch() {
     let branches = branches(BRIDGE);
     let mut reads = 0;
     for (line, branch) in BRIDGE.lines().zip(&branches) {
@@ -90,15 +89,13 @@ fn every_environment_read_lies_in_the_tuning_branch() {
     assert_eq!(opened, 2, "the six switches and the math mode");
 }
 
-#[test]
-fn exactly_the_seven_names_occur() {
+pub(super) fn exactly_the_seven_names_occur() {
     let names = literal_names(BRIDGE);
     assert_eq!(names.len(), 7, "{names:?}");
     assert_eq!(names.into_iter().collect::<BTreeSet<_>>(), BTreeSet::from(TUNING_NAMES));
 }
 
-#[test]
-fn release_branch_compiles_in_the_unset_defaults() {
+pub(super) fn release_branch_compiles_in_the_unset_defaults() {
     assert!(
         BRIDGE.contains(
             "#ifndef NEON_QWEN35_ALLOW_TUNING_ENV\n#define NEON_QWEN35_ALLOW_TUNING_ENV 0\n#endif\n"
@@ -128,8 +125,7 @@ fn release_branch_compiles_in_the_unset_defaults() {
     assert!(BRIDGE.contains("out->tuning_env = NEON_QWEN35_ALLOW_TUNING_ENV ? 1u : 0u;"));
 }
 
-#[test]
-fn build_script_defines_the_macro_only_for_the_feature() {
+pub(super) fn build_script_defines_the_macro_only_for_the_feature() {
     assert_eq!(BUILD_SCRIPT.matches(DEFINE).count(), 1);
     assert_eq!(BUILD_SCRIPT.matches("CARGO_FEATURE_METAL_TUNING_ENV").count(), 1);
     let lines: Vec<&str> = BUILD_SCRIPT.lines().map(str::trim).collect();
@@ -139,13 +135,11 @@ fn build_script_defines_the_macro_only_for_the_feature() {
     assert_eq!(lines[at + 1], "}");
 }
 
-#[test]
-fn tuning_constant_follows_the_feature() {
+pub(super) fn tuning_constant_follows_the_feature() {
     assert_eq!(neon_decode_qwen35_gguf::METAL_TUNING_ENV, cfg!(feature = "metal-tuning-env"));
 }
 
-#[test]
-fn branch_tracking_sees_nesting_and_else() {
+pub(super) fn branch_tracking_sees_nesting_and_else() {
     let text = "a\n#if NEON_QWEN35_ALLOW_TUNING_ENV\nb\n#ifdef X\nc\n#endif\n#else\nd\n#endif\ne\n";
     let got: Vec<(&str, Branch)> = text.lines().zip(branches(text)).collect();
     assert_eq!(got[0], ("a", Branch::Neither));

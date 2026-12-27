@@ -5,8 +5,7 @@ use neon_decode_room_turn::{
     CacheMode, Result,
 };
 
-#[test]
-fn replay_50_against_no_cache_at_three_depths() -> Result<()> {
+pub(super) fn replay_50_against_no_cache_at_three_depths() -> Result<()> {
     for depth in DEPTHS {
         probes(depth)?;
         for mode in [CacheMode::Fp16, CacheMode::Q8_0] {

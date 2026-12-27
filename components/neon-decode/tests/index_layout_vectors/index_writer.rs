@@ -115,8 +115,7 @@ const DENSE_VECTORS: [(&str, &str); 2] = [
     ("vec_b_hole_canonical.derived.onx", "vec_b_hole_canonical.derived.text"),
 ];
 
-#[test]
-fn the_dense_vectors_are_written_again_byte_for_byte() {
+pub(super) fn the_dense_vectors_are_written_again_byte_for_byte() {
     for (segment_name, text_name) in DENSE_VECTORS {
         let (segment, text) = (vector(segment_name), vector(text_name));
         assert_eq!(neon_decode::sha256(&segment), letter_sha256(segment_name));
@@ -137,8 +136,7 @@ fn the_dense_vectors_are_written_again_byte_for_byte() {
     }
 }
 
-#[test]
-fn the_tail_vector_is_written_again_byte_for_byte() {
+pub(super) fn the_tail_vector_is_written_again_byte_for_byte() {
     let (segment, text) = (vector(DENSE_VECTORS[0].0), vector(DENSE_VECTORS[0].1));
     let dense = read_dense_vector(&segment, &text);
     let turns: Vec<(u64, &[u8])> = dense.turns.iter().map(|(_, id, bytes)| (*id, bytes.as_slice())).collect();
@@ -148,8 +146,7 @@ fn the_tail_vector_is_written_again_byte_for_byte() {
     assert_eq!(neon_decode::sha256(&tail), manifest_sha256("vec_c_tail.onixtail"));
 }
 
-#[test]
-fn the_tail_writer_refuses_what_section_4_forbids() {
+pub(super) fn the_tail_writer_refuses_what_section_4_forbids() {
     assert!(matches!(write_tail(1, 0, &[]), Err(IndexError::Invalid(_))));
     assert!(matches!(write_tail(1, 100, &[(1, b"a".as_slice())]), Err(IndexError::Invalid(_))));
     assert!(matches!(write_tail(1, 0, &[(2, b"a".as_slice()), (2, b"b")]), Err(IndexError::Invalid(_))));
@@ -167,8 +164,7 @@ fn packed_vectors(segment_name: &str) -> [(String, u32); 2] {
     [(format!("{stem}_lz4.packed.onx"), CODEC_LZ4), (format!("{stem}_zstd1.packed.onx"), CODEC_ZSTD)]
 }
 
-#[test]
-fn the_lz4_vectors_are_packed_again_byte_for_byte() {
+pub(super) fn the_lz4_vectors_are_packed_again_byte_for_byte() {
     for (segment_name, text_name) in DENSE_VECTORS {
         let dense = read_dense_vector(&vector(segment_name), &vector(text_name));
         let built = rewrite(&dense, &dense.options, false);
@@ -183,8 +179,7 @@ fn the_lz4_vectors_are_packed_again_byte_for_byte() {
     }
 }
 
-#[test]
-fn the_packed_vectors_derive_to_the_dense_pairs() {
+pub(super) fn the_packed_vectors_derive_to_the_dense_pairs() {
     for (segment_name, text_name) in DENSE_VECTORS {
         for (name, codec) in packed_vectors(segment_name) {
             if codec == CODEC_ZSTD && !cfg!(all(feature = "index-zstd", target_os = "linux")) {
@@ -202,8 +197,7 @@ fn the_packed_vectors_derive_to_the_dense_pairs() {
 }
 
 #[cfg(all(feature = "index-zstd", target_os = "linux"))]
-#[test]
-fn the_zstd_vectors_against_the_system_libzstd_at_level_1() {
+pub(super) fn the_zstd_vectors_against_the_system_libzstd_at_level_1() {
     // Reported, not required: the system libzstd may be another version than the one that wrote the vectors.
     for (segment_name, text_name) in DENSE_VECTORS {
         let dense = read_dense_vector(&vector(segment_name), &vector(text_name));
@@ -270,8 +264,7 @@ fn sample_turns(seed: u64, count: usize) -> Vec<Vec<u8>> {
         .collect()
 }
 
-#[test]
-fn written_parts_pass_section_9_and_derive_back() {
+pub(super) fn written_parts_pass_section_9_and_derive_back() {
     let flag_sets = [SEG_FENCE | SEG_BLKMAX | SEG_TAG8, SEG_FENCE | SEG_BLKMAX | SEG_HEAD4 | SEG_HEAD8 | SEG_TAG8, 0];
     for (case, (stride, flags)) in [(3u32, flag_sets[0]), (12, flag_sets[0]), (1, flag_sets[1]), (16, flag_sets[2])]
         .into_iter().enumerate() {
@@ -293,8 +286,7 @@ fn written_parts_pass_section_9_and_derive_back() {
     }
 }
 
-#[test]
-fn a_part_closed_at_its_used_bytes_and_one_with_no_turn() {
+pub(super) fn a_part_closed_at_its_used_bytes_and_one_with_no_turn() {
     let mut writer = SegmentWriter::new(1, 0, format::MAX_SPAN, SegmentOptions::default()).unwrap();
     for (j, turn) in sample_turns(77, 9).iter().enumerate() {
         writer.push_turn(j as u64 + 1, turn).unwrap();
@@ -311,8 +303,7 @@ fn a_part_closed_at_its_used_bytes_and_one_with_no_turn() {
     check_every_codec(&empty, "no turn");
 }
 
-#[test]
-fn the_options_choose_the_form() {
+pub(super) fn the_options_choose_the_form() {
     let options = SegmentOptions { flags: SEG_FENCE | SEG_BLKMAX | SEG_TAG8 | SEG_PACKED_TEXT, text_codec: CODEC_LZ4,
                                    ..SegmentOptions::default() };
     let mut writer = SegmentWriter::new(2, 0, 32768, options).unwrap();
@@ -326,8 +317,7 @@ fn the_options_choose_the_form() {
     }
 }
 
-#[test]
-fn the_writer_refuses_what_the_layout_page_forbids() {
+pub(super) fn the_writer_refuses_what_the_layout_page_forbids() {
     let bad = |options: SegmentOptions| SegmentWriter::new(1, 0, 16384, options).is_err();
     assert!(bad(SegmentOptions { stride: 0, ..SegmentOptions::default() }));
     assert!(bad(SegmentOptions { stride: 17, ..SegmentOptions::default() }));
@@ -350,8 +340,7 @@ fn the_writer_refuses_what_the_layout_page_forbids() {
     assert!(writer.skip_pages(1).is_err());
 }
 
-#[test]
-fn a_corrupted_part_is_refused() {
+pub(super) fn a_corrupted_part_is_refused() {
     let mut writer = SegmentWriter::new(4, 0, 4 * 16384, SegmentOptions::default()).unwrap();
     for (j, turn) in sample_turns(5, 12).iter().enumerate() {
         writer.push_turn(j as u64 + 1, turn).unwrap();

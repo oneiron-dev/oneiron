@@ -5,7 +5,7 @@
 //! through a `Reader` over it. The layouts: every scope as one packed part (form A, LZ4); as one dense pair
 //! (form B); as one tail; and split, oldest turns first, into a packed part, a dense pair and a tail. With
 //! `index-zstd`, form A with zstd as well.
-#[path = "support/exact_memory_rule_fixtures.rs"]
+#[path = "../support/exact_memory_rule_fixtures.rs"]
 mod fixtures;
 
 use fixtures::Case;
@@ -109,29 +109,24 @@ fn check(layout: Layout) {
     assert_eq!(checked, 18, "{layout:?}");
 }
 
-#[test]
-fn every_scope_as_one_packed_lz4_part() {
+pub(super) fn every_scope_as_one_packed_lz4_part() {
     check(Layout::Packed(CODEC_LZ4));
 }
 
 #[cfg(all(feature = "index-zstd", target_os = "linux"))]
-#[test]
-fn every_scope_as_one_packed_zstd_part() {
+pub(super) fn every_scope_as_one_packed_zstd_part() {
     check(Layout::Packed(neon_decode::index::format::CODEC_ZSTD));
 }
 
-#[test]
-fn every_scope_as_one_dense_pair() {
+pub(super) fn every_scope_as_one_dense_pair() {
     check(Layout::Dense);
 }
 
-#[test]
-fn every_scope_as_one_tail() {
+pub(super) fn every_scope_as_one_tail() {
     check(Layout::Tail);
 }
 
-#[test]
-fn every_scope_split_into_a_packed_part_a_dense_pair_and_a_tail() {
+pub(super) fn every_scope_split_into_a_packed_part_a_dense_pair_and_a_tail() {
     // The split puts files of more than one kind into some scope of every case.
     for name in fixtures::CASES {
         let case = fixtures::load(name);

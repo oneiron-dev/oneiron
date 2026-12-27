@@ -243,8 +243,7 @@ fn numbers(list: &Value, vault: &str) -> Vec<(u64, bool)> {
         .collect()
 }
 
-#[test]
-fn hello_and_observe_advertise_the_index_capability() {
+pub(super) fn hello_and_observe_advertise_the_index_capability() {
     let worker = Worker::start(json!({"mode": "device", "index": {"page_cache_pages": 64}}));
     let index = &worker.hello["capabilities"]["index"];
     let codecs = if cfg!(all(feature = "index-zstd", target_os = "linux")) { json!([0, 1, 2]) } else { json!([0, 1]) };
@@ -290,8 +289,7 @@ fn hello_and_observe_advertise_the_index_capability() {
     assert!(String::from_utf8_lossy(&refused.stderr).contains("mode: device"));
 }
 
-#[test]
-fn sixty_four_descriptors_ride_one_frame_sixty_five_are_refused_and_the_worker_stays_usable() {
+pub(super) fn sixty_four_descriptors_ride_one_frame_sixty_five_are_refused_and_the_worker_stays_usable() {
     let worker = Worker::start(json!({"mode": "device"}));
     #[cfg(target_os = "linux")]
     let open_at_start = worker.settled_open_descriptors(usize::MAX);
@@ -372,8 +370,7 @@ fn sixty_four_descriptors_ride_one_frame_sixty_five_are_refused_and_the_worker_s
     assert_eq!(worker.list()["mapped_bytes"], 0);
 }
 
-#[test]
-fn stage_then_attach_by_digest_the_empty_attach_and_the_file_list_refusals() {
+pub(super) fn stage_then_attach_by_digest_the_empty_attach_and_the_file_list_refusals() {
     let worker = Worker::start(json!({"mode": "device"}));
     let (segment, text) = (vector("vec_a_clean.derived.onx"), vector("vec_a_clean.derived.text"));
     let tail = tail_of(8);
@@ -478,8 +475,7 @@ fn stage_then_attach_by_digest_the_empty_attach_and_the_file_list_refusals() {
     assert_eq!(worker.list()["mapped_bytes"], 0);
 }
 
-#[test]
-fn the_pairing_rule_refuses_its_three_cases_and_takes_form_a_and_form_b() {
+pub(super) fn the_pairing_rule_refuses_its_three_cases_and_takes_form_a_and_form_b() {
     let worker = Worker::start(json!({"mode": "device"}));
     let packed = vector("vec_a_clean_lz4.packed.onx");
     let (segment, text) = (vector("vec_a_clean.derived.onx"), vector("vec_a_clean.derived.text"));
@@ -544,8 +540,7 @@ fn the_pairing_rule_refuses_its_three_cases_and_takes_form_a_and_form_b() {
     }
 }
 
-#[test]
-fn generations_move_forward_retries_answer_the_same_handle_and_detach_clears_what_it_names() {
+pub(super) fn generations_move_forward_retries_answer_the_same_handle_and_detach_clears_what_it_names() {
     let worker = Worker::start(json!({"mode": "device"}));
     let (seven, eight, nine) = (tail_of(7), tail_of(8), tail_of(9));
     let fd = |bytes: &[u8]| worker.sealed(bytes);
@@ -618,8 +613,7 @@ fn generations_move_forward_retries_answer_the_same_handle_and_detach_clears_wha
 /// leaves no vault behind: a vault detach then answers `unknown_index`. The input: one 16384-byte ONIXTAIL
 /// sent in one frame as a text file and as a tail at the same (scope, base); the text entry opens (a text file
 /// has no header), the tail entry finds the digest held as text.
-#[test]
-fn a_refused_stage_or_attach_leaves_nothing_mapped_and_no_vault() {
+pub(super) fn a_refused_stage_or_attach_leaves_nothing_mapped_and_no_vault() {
     let worker = Worker::start(json!({"mode": "device"}));
     let turn = vec![b'a'; 16255];
     let tail = write_tail(7, 0, &[(1, &turn[..])]).unwrap();

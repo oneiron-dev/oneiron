@@ -758,3 +758,36 @@ fn metal_startup_check_passes_and_reports() {
     assert_eq!(device.startup_check(), &check);
     assert_eq!(device.info(), &info);
 }
+
+include!("../../../tests/support/cases.rs");
+
+cases!(
+    engine_bits, "tiny/engine_bits.rs",
+    split_and_fused_tensors,
+    misaligned_gguf_matches_scalar,
+    every_quantised_kind,
+    prompts_longer_than_a_block_and_branches,
+    refusals,
+    packed_bytes_at_most_bound_and_bit_identity,
+    reused_scratch_alternating_plans_and_block_sizes,
+    reused_scratch_clone_reset_and_errors_match_reference,
+);
+
+cases!(
+    metal_error_text, "tiny/metal_error_text.rs",
+    no_error_string_interpolates_a_path,
+    searched_paths_reach_only_the_search_and_stderr,
+    the_library_errors_name_no_path,
+    bridge_uses_no_filesystem_api,
+    call_spans_skip_literals_and_comments,
+);
+
+cases!(
+    metal_tuning_env, "tiny/metal_tuning_env.rs",
+    every_environment_read_lies_in_the_tuning_branch,
+    exactly_the_seven_names_occur,
+    release_branch_compiles_in_the_unset_defaults,
+    build_script_defines_the_macro_only_for_the_feature,
+    tuning_constant_follows_the_feature,
+    branch_tracking_sees_nesting_and_else,
+);

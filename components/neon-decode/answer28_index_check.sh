@@ -72,13 +72,12 @@ run all-features "${all[@]}" --all-features
 
 # 3. The exact memory over the socket on each model path alone, and the tokenizer-bound tests.
 run exact-memory-keepsake -p neon-decode --features keepsake --test exact_memory_wire --test device_eval
-run exact-memory-qwen35 -p neon-decode --features qwen35 --test exact_memory_wire --test qwen35_wire --test exact_memory_gguf
+run exact-memory-qwen35 -p neon-decode --features qwen35 --test exact_memory_wire --test qwen35_wire
 run exact-memory-lean -p neon-decode --features lean --test exact_memory_tokenizer
 
 # 4. Linux: codec 2 alone.
 if [[ $os_tag == linux ]]; then
-    run index-zstd -p neon-decode --features index-zstd --lib --test index_layout_vectors --test index_lookup \
-        --test index_writer --test index_wire --test exact_memory_real_index --test exact_memory_index_differential
+    run index-zstd -p neon-decode --features index-zstd --lib --test index_layout_vectors --test exact_memory
 fi
 
 # 5. The benchmark program on a small vault: build, verify, run. The 1,000,000-turn run is bench_csm8_1m.sh.

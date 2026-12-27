@@ -311,3 +311,13 @@ fn template_markers(text: &str) -> Vec<String> {
     }
     out
 }
+
+include!("support/cases.rs");
+
+#[cfg(feature = "hf")]
+cases!(
+    exact_memory_hf, "exact_memory_tokenizer/exact_memory_hf.rs",
+    hf_and_lean_give_the_same_table,
+    #[ignore = "requires NEON_QWEN35_TOKENIZER (the Qwen3.5 tokenizer.json)"]
+    hf_and_lean_give_the_same_table_on_qwen35,
+);

@@ -128,8 +128,7 @@ fn within<T: Send + 'static>(limit: Duration, f: impl FnOnce() -> T + Send + 'st
 
 /// Wire v3.3: a turn that ends on byte 16383 of page `n_pages - 1`, whose 0xFF sentinel lies on the dropped
 /// page `n_pages`. Form A and form B give the hits and the continuation bytes of a plain scan.
-#[test]
-fn a_turn_ending_on_the_last_byte_of_the_last_stored_page() {
+pub(super) fn a_turn_ending_on_the_last_byte_of_the_last_stored_page() {
     for pages in [1u32, 2] {
         let end = pages as usize * PAGE;
         let first = b"first turn: the trailing marker lives later".to_vec();
@@ -354,8 +353,7 @@ fn check_lookup(r: &mut Reader, laid: &[Laid], scopes: &[u64], cue: &[u8], exact
 /// strides 1, 3 and 12; HYBRID (one-probe and K-shift plans) and STRIDE_K; with and without TAG8, FENCE,
 /// BLKMAX and the heads; key depths 12 and 32; blocks 4 and 64. WORD_CJK is best effort, and exact for a cue
 /// with a guaranteed anchor.
-#[test]
-fn lookup_equals_a_plain_scan_on_random_corpora() {
+pub(super) fn lookup_equals_a_plain_scan_on_random_corpora() {
     let mut rng = Rng(0x0123_4567_89AB_CDEF);
     let flag_sets = [SEG_FENCE | SEG_BLKMAX | SEG_TAG8, 0, SEG_HEAD4 | SEG_HEAD8, SEG_FENCE, SEG_HEAD8 | SEG_TAG8 | SEG_BLKMAX];
     let mut lookups = 0;
@@ -405,8 +403,7 @@ fn lookup_equals_a_plain_scan_on_random_corpora() {
 /// An older segment is not started while a newer source's bound leads. Three segments of one scope
 /// hold 40 occurrences each; a lookup of at most 40 opens and probes the newest only, one of 41 to 80 the two
 /// newest, and the whole answer all three; the hits are the plain scan's first ones.
-#[test]
-fn an_older_segment_waits_until_its_bound_leads() {
+pub(super) fn an_older_segment_waits_until_its_bound_leads() {
     let mut rng = Rng(0xDEF3);
     let mut entries = Vec::new();
     let mut laid = Vec::new();
@@ -445,8 +442,7 @@ fn an_older_segment_waits_until_its_bound_leads() {
 /// them is common, so the K-shift plan (and the one-probe plan of a guaranteed anchor inside the first K bytes)
 /// leaves thousands of candidates that need the text. The back window {-1, 0, .., K-2} gives the same hits as
 /// a plain scan with a fraction of the page opens, for HYBRID and STRIDE_K, strides 2 to 4, in every form.
-#[test]
-fn the_back_window_answers_a_rare_cue_with_a_common_suffix() {
+pub(super) fn the_back_window_answers_a_rare_cue_with_a_common_suffix() {
     let mut rng = Rng(0xBAC4);
     let suffixes: [&[u8]; 2] = [b"            return value;\n", "はします。それでは、次の手順".as_bytes()];
     for (round, (rule, stride)) in [(RULE_HYBRID, 3u32), (RULE_HYBRID, 2), (RULE_STRIDE_K, 3), (RULE_HYBRID, 4),
@@ -500,8 +496,7 @@ fn the_back_window_answers_a_rare_cue_with_a_common_suffix() {
 
 /// Answer 28 B4 and the merge: turn id descending, then scope descending, then offset descending, over scopes
 /// whose turn ids interleave and tie, with segments and a tail in one scope and several segments in another.
-#[test]
-fn order_across_scopes_segments_and_tails() {
+pub(super) fn order_across_scopes_segments_and_tails() {
     let cache = PageCache::new(64);
     let mut laid = Vec::new();
     let mut entries = Vec::new();
@@ -536,8 +531,7 @@ fn order_across_scopes_segments_and_tails() {
 
 /// A thinned segment at stride 12 (answer 25): `max_stride` is 12 and a cue of 8 bytes is refused by name;
 /// a cue of 12 bytes is answered exactly.
-#[test]
-fn a_thinned_stride_raises_the_minimum_cue() {
+pub(super) fn a_thinned_stride_raises_the_minimum_cue() {
     let cache = PageCache::new(64);
     let mut laid = Vec::new();
     let turns = vec![(1u64, b"the stride twelve segment holds this sentence twice; the stride twelve segment".to_vec())];
@@ -564,8 +558,7 @@ fn a_thinned_stride_raises_the_minimum_cue() {
 /// turns, 0x00 and ill-formed UTF-8, cues that end a turn, cues of 1 and 2 bytes (shorter than the derived stride,
 /// so scanned in both modes), a tail of one turn, every bound inside the tail and across the tail and the segments,
 /// and the B4 order across two scopes with a tail each. The derived index never raises `max_stride`.
-#[test]
-fn a_tail_answers_alike_through_its_index_and_by_the_scan() {
+pub(super) fn a_tail_answers_alike_through_its_index_and_by_the_scan() {
     let cache = PageCache::new(64);
     let mut laid = Vec::new();
     let mut entries = Vec::new();
@@ -620,8 +613,7 @@ fn a_tail_answers_alike_through_its_index_and_by_the_scan() {
 
 /// Answer 29 N1 and the B2 case of the letter of 02:05: 50,000 turns that all end with the same 16-byte footer.
 /// The lookup takes the 256 learned last, turn-ending ones included, and stops there.
-#[test]
-fn fifty_thousand_turn_ending_footers_stop_at_the_bound() {
+pub(super) fn fifty_thousand_turn_ending_footers_stop_at_the_bound() {
     const FOOTER: &[u8; 16] = b"\n</tool_response";
     let mut rng = Rng(42);
     let turns: Vec<(u64, Vec<u8>)> = (1..=50_000u64).map(|id| {
@@ -660,8 +652,7 @@ fn fifty_thousand_turn_ending_footers_stop_at_the_bound() {
 
 /// The same 50,000 footers in a tail (a stream of 4.6 MB): through its derived index and by the scan, the 256
 /// learned last, and bounded work in both modes.
-#[test]
-fn fifty_thousand_turn_ending_footers_in_a_tail_stop_at_the_bound() {
+pub(super) fn fifty_thousand_turn_ending_footers_in_a_tail_stop_at_the_bound() {
     const FOOTER: &[u8; 16] = b"\n</tool_response";
     let mut rng = Rng(42);
     let turns: Vec<(u64, Vec<u8>)> = (1..=50_000u64).map(|id| {
@@ -700,8 +691,7 @@ fn fifty_thousand_turn_ending_footers_in_a_tail_stop_at_the_bound() {
     }
 }
 
-#[test]
-fn opened_pages_are_cached_evicted_and_wiped() {
+pub(super) fn opened_pages_are_cached_evicted_and_wiped() {
     // 70 parts of 16 pages, one scope each: 1120 distinct pages, each holding one turn that fills it.
     let mut rng = Rng(7);
     let mut entries = Vec::new();
@@ -771,8 +761,7 @@ fn laid_hit(r: &mut Reader, part: u64) -> AnchorHit {
     out[0]
 }
 
-#[test]
-fn a_dropped_segment_purges_its_opened_pages() {
+pub(super) fn a_dropped_segment_purges_its_opened_pages() {
     let mut rng = Rng(9);
     let mut laid = Vec::new();
     let turns = |rng: &mut Rng, first: u64| -> Vec<(u64, Vec<u8>)> {
@@ -847,8 +836,7 @@ fn reseal(b: &mut [u8]) {
 
 /// Files that pass `Segment::open` but whose index or text is inconsistent underneath: the lookup never
 /// panics, never hangs and never reads out of bounds; a page that does not open is `Corrupt`.
-#[test]
-fn inconsistent_files_give_corrupt_or_some_answer_never_a_panic() {
+pub(super) fn inconsistent_files_give_corrupt_or_some_answer_never_a_panic() {
     let mut rng = Rng(0xC0FFEE);
     let mut laid = Vec::new();
     let turns: Vec<(u64, Vec<u8>)> = (1..=40u64).map(|id| {
@@ -988,8 +976,7 @@ fn inconsistent_files_give_corrupt_or_some_answer_never_a_panic() {
     assert!(opened_ok > 60, "{opened_ok} mutated files opened");
 }
 
-#[test]
-fn turn_bytes_stays_inside_the_hit_s_own_turn() {
+pub(super) fn turn_bytes_stays_inside_the_hit_s_own_turn() {
     let cache = PageCache::new(16);
     let mut laid = Vec::new();
     let turns = vec![(1u64, b"alpha turn".to_vec()), (2, Vec::new()), (3, b"gamma turn with alpha".to_vec())];
@@ -1041,9 +1028,7 @@ fn turn_bytes_stays_inside_the_hit_s_own_turn() {
 /// The seed's `guaranteed_anchor` against `onix_guaranteed_anchor` of the C engine (layout page 6.4): a file of
 /// lines `<pattern hex> <C result under HYBRID> <C result under WORD_CJK>` written by a harness around
 /// onix_v2.c, named by `NEON_ONIX_GUARANTEED_ANCHOR_VECTORS`. Skipped when the variable is not set.
-#[test]
-#[ignore = "needs NEON_ONIX_GUARANTEED_ANCHOR_VECTORS, a file written by the C engine"]
-fn guaranteed_anchor_equals_the_c_engine() {
+pub(super) fn guaranteed_anchor_equals_the_c_engine() {
     let Ok(path) = std::env::var("NEON_ONIX_GUARANTEED_ANCHOR_VECTORS") else { return };
     let text = std::fs::read_to_string(path).unwrap();
     let (mut lines, mut differ) = (0, Vec::new());
@@ -1069,9 +1054,7 @@ fn guaranteed_anchor_equals_the_c_engine() {
 /// bytes held in memory (as a sealed memfd hands them), one part at a time, then on the files mapped from their
 /// descriptors as the wire maps them; then lookups of cues taken from old, middle and new parts. Prints every
 /// number. Skipped when the variable is not set.
-#[test]
-#[ignore = "needs NEON_INDEX_PARTS_DIR, a directory of packed parts"]
-fn attach_time_validation_cost() {
+pub(super) fn attach_time_validation_cost() {
     let Ok(dir) = std::env::var("NEON_INDEX_PARTS_DIR") else { return };
     let mut names: Vec<_> = std::fs::read_dir(&dir).unwrap().filter_map(|e| e.ok()).map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "onx")).collect();

@@ -29,8 +29,7 @@ fn from_hex(s: &str) -> f64 {
     sign * bits as f64 * 2f64.powi(exp - 4 * frac.len() as i32)
 }
 
-#[test]
-fn mix_matches_the_reference_vectors() {
+pub(super) fn mix_matches_the_reference_vectors() {
     let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/exact_memory/mix_reference_vectors.json");
     let doc: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
     let cases = doc["cases"].as_array().unwrap();
@@ -71,8 +70,7 @@ fn mix_matches_the_reference_vectors() {
     }
 }
 
-#[test]
-fn hex_floats_read_back() {
+pub(super) fn hex_floats_read_back() {
     assert_eq!(from_hex("0x1.0000000000000p+0"), 1.0);
     assert_eq!(from_hex("0x1.8p-1"), 0.75);
     assert_eq!(from_hex("-0x1.4p+3"), -10.0);

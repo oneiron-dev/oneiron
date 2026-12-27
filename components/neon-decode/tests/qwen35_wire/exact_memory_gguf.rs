@@ -3,8 +3,7 @@
 //! entry; every other token keeps its byte-level bytes. For a GGUF-only load the added-token array is the set
 //! of type-3 and type-4 tokens. Checked on the tiny synthetic Qwen3.5 GGUF, through `Vocab::from_gguf` and
 //! through `Prompt` as `Qwen35::load` makes it.
-#![cfg(feature = "qwen35")]
-#[path = "../crates/neon-decode-qwen35-gguf/tests/support/tiny.rs"]
+#[path = "../../crates/neon-decode-qwen35-gguf/tests/support/tiny.rs"]
 #[allow(dead_code)]
 mod tiny;
 
@@ -12,8 +11,7 @@ use neon_decode::exact_memory::{map_tail, EntryKind, MapPath, Vocab};
 use neon_decode_qwen35_gguf::Model;
 use std::{fs, os::unix::fs::DirBuilderExt};
 
-#[test]
-fn gguf_control_and_user_defined_tokens_are_emptied() {
+pub(super) fn gguf_control_and_user_defined_tokens_are_emptied() {
     let data = tiny::tiny();
     let mut model = Model::parse(&data).unwrap();
     assert_eq!(&model.token_types[..5], &[3, 3, 3, 3, 6]);
@@ -39,8 +37,7 @@ fn gguf_control_and_user_defined_tokens_are_emptied() {
     assert_eq!(vocab.longest_prefix_token(b"Q"), None, "the user-defined token is not in the trie");
 }
 
-#[test]
-fn gguf_prompt_gives_the_same_table() {
+pub(super) fn gguf_prompt_gives_the_same_table() {
     let dir = std::env::temp_dir().join(format!("em-gguf-{}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let path = dir.join("tiny.gguf");

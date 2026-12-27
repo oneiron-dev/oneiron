@@ -2,7 +2,7 @@
 //! The CPU engine against the scalar reference: every logit, bit for bit.
 
 #[allow(dead_code)]
-#[path = "support/tiny.rs"]
+#[path = "../support/tiny.rs"]
 mod tiny;
 
 use neon_decode_qwen35_gguf::{
@@ -37,14 +37,12 @@ fn compare(data: &[u8], blocks: &[usize], what: &str) {
     }
 }
 
-#[test]
-fn split_and_fused_tensors() {
+pub(super) fn split_and_fused_tensors() {
     compare(&tiny::tiny(), &[1, 1, 2, 3, 5, 6, 7, 1, 12, 1, 1], "split");
     compare(&tiny::tiny_fused(), &[4, 1, 13, 1, 1], "fused");
 }
 
-#[test]
-fn misaligned_gguf_matches_scalar() {
+pub(super) fn misaligned_gguf_matches_scalar() {
     // GGUF offsets are aligned relative to the start of the input; its
     // actual base need not be. Exercise the copy path with a partial LM panel.
     let data = tiny::tiny();
@@ -55,15 +53,13 @@ fn misaligned_gguf_matches_scalar() {
     compare(unaligned, &[3, 1, 1], "unaligned");
 }
 
-#[test]
-fn every_quantised_kind() {
+pub(super) fn every_quantised_kind() {
     let (a, b) = tiny::mixed();
     compare(&a, &[9, 1, 1, 6], "mixed a");
     compare(&b, &[9, 1, 1, 6], "mixed b");
 }
 
-#[test]
-fn prompts_longer_than_a_block_and_branches() {
+pub(super) fn prompts_longer_than_a_block_and_branches() {
     let data = tiny::tiny();
     compare(&data, &[47, 1, 48, 1, 49, 1, 1, 97, 1], "long");
     // A cloned cache continues exactly like the original.
@@ -77,8 +73,7 @@ fn prompts_longer_than_a_block_and_branches() {
     assert_bits(&plan.forward(&data, &mut branch, &ids(3, 2)).unwrap(), &a, "branch");
 }
 
-#[test]
-fn refusals() {
+pub(super) fn refusals() {
     let data = tiny::tiny();
     let model = Model::parse(&data).unwrap();
     let plan = CpuPlan::new(&model, &data).unwrap();
@@ -90,8 +85,7 @@ fn refusals() {
     assert!(plan.forward(&data, &mut cache, &[1]).is_err());
 }
 
-#[test]
-fn packed_bytes_at_most_bound_and_bit_identity() {
+pub(super) fn packed_bytes_at_most_bound_and_bit_identity() {
     assert_eq!(PACKED_BYTES_AT_MOST, 64 * 1024 * 1024);
     let data = tiny::tiny();
     let model = Model::parse(&data).unwrap();
@@ -145,8 +139,7 @@ fn packed_bytes_at_most_bound_and_bit_identity() {
     }
 }
 
-#[test]
-fn reused_scratch_alternating_plans_and_block_sizes() {
+pub(super) fn reused_scratch_alternating_plans_and_block_sizes() {
     // One cache, two plans in turn: the retained scratch buffers are sized
     // by prompt blocks and then reused (shrunk, cleared, regrown) token by
     // token, across a plan switch. Every step must still match the scalar
@@ -171,8 +164,7 @@ fn reused_scratch_alternating_plans_and_block_sizes() {
     }
 }
 
-#[test]
-fn reused_scratch_clone_reset_and_errors_match_reference() {
+pub(super) fn reused_scratch_clone_reset_and_errors_match_reference() {
     let data = tiny::tiny();
     let model = Model::parse(&data).unwrap();
     let plan = CpuPlan::new(&model, &data).unwrap();

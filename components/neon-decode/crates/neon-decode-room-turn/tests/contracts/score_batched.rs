@@ -38,7 +38,7 @@ fn questions(k: usize) -> Vec<Tail> {
         .collect()
 }
 
-// Same deterministic row as the scalar model in tests/session_score.rs.
+// Same deterministic row as the scalar model in tests/contracts/session_score.rs.
 fn fake_logits(s: Hybrid) -> Vec<f32> {
     (0..257)
         .map(|j| {
@@ -218,8 +218,7 @@ impl ScoreBatchTarget for BadShapeBatch {
     }
 }
 
-#[test]
-fn batched_matches_singles_and_scalar_score_bit_for_bit() -> Result<()> {
+pub(super) fn batched_matches_singles_and_scalar_score_bit_for_bit() -> Result<()> {
     let pool = Pool::new(16, 8)?;
     let ids: Vec<_> = (0..117).collect();
     let room = pool.create(fixture(), &ids)?;
@@ -323,8 +322,7 @@ fn batched_matches_singles_and_scalar_score_bit_for_bit() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn batched_actual_lcp_and_last_position_match_cold_replay() -> Result<()> {
+pub(super) fn batched_actual_lcp_and_last_position_match_cold_replay() -> Result<()> {
     for size in [16, 256] {
         let pool = Pool::new(size, 4)?;
         let ids: Vec<_> = (0..2 * size as u32 + 3).collect();
@@ -355,8 +353,7 @@ fn batched_actual_lcp_and_last_position_match_cold_replay() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn batched_preflight_refusals_name_the_tail_and_skip_the_backend() -> Result<()> {
+pub(super) fn batched_preflight_refusals_name_the_tail_and_skip_the_backend() -> Result<()> {
     let pool = Pool::new(16, 8)?;
     let room = pool.create(fixture(), &[9; 67])?;
     let cp = room.checkpoint()?;
@@ -388,8 +385,7 @@ fn batched_preflight_refusals_name_the_tail_and_skip_the_backend() -> Result<()>
     Ok(())
 }
 
-#[test]
-fn batched_invalid_shape_or_unpublished_pin_does_not_read() -> Result<()> {
+pub(super) fn batched_invalid_shape_or_unpublished_pin_does_not_read() -> Result<()> {
     let pool = Pool::new(16, 0)?;
     let room = pool.create(fixture(), &[1, 2])?;
     let other = pool.create(fixture(), &[1, 2])?;
@@ -413,8 +409,7 @@ fn batched_invalid_shape_or_unpublished_pin_does_not_read() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn batched_backend_lane_maps_to_global_tail_across_passes() -> Result<()> {
+pub(super) fn batched_backend_lane_maps_to_global_tail_across_passes() -> Result<()> {
     let pool = Pool::new(16, 8)?;
     let room = pool.create(fixture(), &[9; 67])?;
     let cp = room.checkpoint()?;
@@ -481,8 +476,7 @@ fn batched_backend_lane_maps_to_global_tail_across_passes() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn batched_bad_backend_rows_refuse_wholly() -> Result<()> {
+pub(super) fn batched_bad_backend_rows_refuse_wholly() -> Result<()> {
     let pool = Pool::new(16, 8)?;
     let room = pool.create(fixture(), &[9; 67])?;
     let cp = room.checkpoint()?;
@@ -522,8 +516,7 @@ fn batched_bad_backend_rows_refuse_wholly() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn batched_cancel_before_and_during_passes_refuses_wholly() -> Result<()> {
+pub(super) fn batched_cancel_before_and_during_passes_refuses_wholly() -> Result<()> {
     let pool = Pool::new(16, 8)?;
     let room = pool.create(fixture(), &[9; 67])?;
     let cp = room.checkpoint()?;
@@ -567,8 +560,7 @@ fn batched_cancel_before_and_during_passes_refuses_wholly() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn batched_no_trace_prepared_attach_staged_append_and_next_generation() -> Result<()> {
+pub(super) fn batched_no_trace_prepared_attach_staged_append_and_next_generation() -> Result<()> {
     let pool = Pool::new(16, 4)?;
     let ids: Vec<_> = (0..77).collect();
     let room = pool.create(fixture(), &ids)?;

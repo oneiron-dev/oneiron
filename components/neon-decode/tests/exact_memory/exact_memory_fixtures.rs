@@ -4,9 +4,9 @@
 //! and `expected_newest` of every query; (c) each query as the window gives the examined hits, matched
 //! lengths, L_max and ties the rows say (with the turn-ending rule of N1); (d) the stale overwrite picks the
 //! newer value at rank 0 and scopes are ordered as B4 says (turn id first).
-#[path = "support/exact_memory_rule_fixtures.rs"]
+#[path = "../support/exact_memory_rule_fixtures.rs"]
 mod fixtures;
-#[path = "support/memory_text.rs"]
+#[path = "../support/memory_text.rs"]
 mod memory_text;
 
 use fixtures::{Case, Order};
@@ -26,8 +26,7 @@ fn memory(case: &Case) -> MemoryText {
     MemoryText::with_turns(case.turns.iter().map(|t| (t.scope, t.turn_id, t.bytes.clone())))
 }
 
-#[test]
-fn a_every_file_has_the_manifest_bytes_and_digest() {
+pub(super) fn a_every_file_has_the_manifest_bytes_and_digest() {
     let manifest: Value = serde_json::from_slice(&std::fs::read(fixtures::root().join("MANIFEST.json")).unwrap())
         .unwrap();
     assert_eq!(manifest["format"], "CSM8STO1");
@@ -51,8 +50,7 @@ fn a_every_file_has_the_manifest_bytes_and_digest() {
     assert_eq!(files, 10);
 }
 
-#[test]
-fn b_brute_force_matches_reproduce_both_orders() {
+pub(super) fn b_brute_force_matches_reproduce_both_orders() {
     let mut queries = 0;
     for name in fixtures::CASES {
         let case = fixtures::load(name);
@@ -68,14 +66,12 @@ fn b_brute_force_matches_reproduce_both_orders() {
     assert_eq!(queries, 18);
 }
 
-#[test]
-fn c_each_query_as_the_window_through_the_memory_model() {
+pub(super) fn c_each_query_as_the_window_through_the_memory_model() {
     let checked = fixtures::check_all(&mut |case: &Case| Box::new(memory(case)) as Box<dyn ExactText>);
     assert_eq!(checked, 18);
 }
 
-#[test]
-fn c_uncut_expected_rows_agree_with_the_brute_force() {
+pub(super) fn c_uncut_expected_rows_agree_with_the_brute_force() {
     // Where a query's expected rows were not cut by its limit, they are the whole answer: the lookup's check
     // against them needs no row of ours.
     let mut whole = 0;
@@ -102,8 +98,7 @@ fn run_query(case: &Case, text: MemoryText, query: &[u8], min_len: u32, scopes: 
     e
 }
 
-#[test]
-fn d_the_stale_overwrite_picks_the_newer_value_at_rank_0() {
+pub(super) fn d_the_stale_overwrite_picks_the_newer_value_at_rank_0() {
     let case = fixtures::load("03_stale_overwrite_en_ja");
     let e = run_query(&case, memory(&case), b"The exact passkey for KVAL-7777 is ", 8, &[7]);
     let tied: Vec<u64> = e.last_lookup().tied().iter().map(|s| s.hit.turn_id).collect();
@@ -120,8 +115,7 @@ fn d_the_stale_overwrite_picks_the_newer_value_at_rank_0() {
     assert_eq!(e.last_mapped(), &[0xE6, 0xE5]);
 }
 
-#[test]
-fn d_scopes_are_ordered_by_turn_id_first_then_scope() {
+pub(super) fn d_scopes_are_ordered_by_turn_id_first_then_scope() {
     let case = fixtures::load("04_multiscope_and_edge_cases");
     let order = |e: &Engine| -> Vec<(u64, u64)> {
         e.last_lookup().tied().iter().map(|s| (s.hit.scope, s.hit.turn_id)).collect()

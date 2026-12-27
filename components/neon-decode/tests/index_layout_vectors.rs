@@ -637,3 +637,59 @@ fn a_generation_merges_its_files_newest_first() {
     assert_eq!(reader.anchor_hits(&[8], b"xylophone_key_42", 3, &mut out).unwrap(), Default::default());
     assert!(out.is_empty(), "a scope with no attached file gives no hit");
 }
+
+include!("support/cases.rs");
+
+cases!(
+    index_seed, "index_layout_vectors/index_seed.rs",
+    dense_vectors_agree_with_the_shared_base,
+    packed_vectors_have_the_file_length_of_section_9,
+    tail_vector_has_the_header_of_section_4,
+);
+
+cases!(
+    index_lookup, "index_layout_vectors/index_lookup.rs",
+    a_turn_ending_on_the_last_byte_of_the_last_stored_page,
+    lookup_equals_a_plain_scan_on_random_corpora,
+    an_older_segment_waits_until_its_bound_leads,
+    the_back_window_answers_a_rare_cue_with_a_common_suffix,
+    order_across_scopes_segments_and_tails,
+    a_thinned_stride_raises_the_minimum_cue,
+    a_tail_answers_alike_through_its_index_and_by_the_scan,
+    fifty_thousand_turn_ending_footers_stop_at_the_bound,
+    fifty_thousand_turn_ending_footers_in_a_tail_stop_at_the_bound,
+    opened_pages_are_cached_evicted_and_wiped,
+    a_dropped_segment_purges_its_opened_pages,
+    inconsistent_files_give_corrupt_or_some_answer_never_a_panic,
+    turn_bytes_stays_inside_the_hit_s_own_turn,
+    #[ignore = "needs NEON_ONIX_GUARANTEED_ANCHOR_VECTORS, a file written by the C engine"]
+    guaranteed_anchor_equals_the_c_engine,
+    #[ignore = "needs NEON_INDEX_PARTS_DIR, a directory of packed parts"]
+    attach_time_validation_cost,
+);
+
+cases!(
+    index_wire, "index_layout_vectors/index_wire.rs",
+    hello_and_observe_advertise_the_index_capability,
+    sixty_four_descriptors_ride_one_frame_sixty_five_are_refused_and_the_worker_stays_usable,
+    stage_then_attach_by_digest_the_empty_attach_and_the_file_list_refusals,
+    the_pairing_rule_refuses_its_three_cases_and_takes_form_a_and_form_b,
+    generations_move_forward_retries_answer_the_same_handle_and_detach_clears_what_it_names,
+    a_refused_stage_or_attach_leaves_nothing_mapped_and_no_vault,
+);
+
+cases!(
+    index_writer, "index_layout_vectors/index_writer.rs",
+    the_dense_vectors_are_written_again_byte_for_byte,
+    the_tail_vector_is_written_again_byte_for_byte,
+    the_tail_writer_refuses_what_section_4_forbids,
+    the_lz4_vectors_are_packed_again_byte_for_byte,
+    the_packed_vectors_derive_to_the_dense_pairs,
+    #[cfg(all(feature = "index-zstd", target_os = "linux"))]
+    the_zstd_vectors_against_the_system_libzstd_at_level_1,
+    written_parts_pass_section_9_and_derive_back,
+    a_part_closed_at_its_used_bytes_and_one_with_no_turn,
+    the_options_choose_the_form,
+    the_writer_refuses_what_the_layout_page_forbids,
+    a_corrupted_part_is_refused,
+);

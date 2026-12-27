@@ -63,6 +63,10 @@ It verifies `PACKAGE.sha256` and the lock, runs every suite with the default fea
 the exact memory over the socket on each model path, on Linux the index suites with `index-zstd` alone, and the
 benchmark program on a vault of 2,000 turns. Records go to `target/evidence-a28`.
 
+The table records the original commands, before test consolidation. For current targets see
+`answer28_index_check.sh` and `EXACT-MEMORY.md`. Cases under `tests/<suite>/` run in
+`--test <suite>` with the same libtest names. Add new cases to the root's `cases!` list.
+
 Measured on Linux x86-64 (rustc 1.96.1), every suite offline:
 
 | Command | Passed | Failed | Ignored |
@@ -86,13 +90,13 @@ What the new suites hold, by file:
 | File | What it proves |
 |---|---|
 | `tests/index_layout_vectors.rs` | The 9 layout vectors: SHA-256, open, deep check, and the manifest's hits (`xylophone_key_42`, `日本語アンカー検証`, `RAW_ANCHOR_MARKER:`) in every form; vector B's interior hole, raw page and trailing hole; one refused mutation per validation rule. |
-| `tests/index_writer.rs` | The writer gives the derived dense pairs, the tail and both LZ4 parts of the vectors byte for byte (and, with the system libzstd 1.5.7 at level 1, both zstd parts). |
-| `tests/index_lookup.rs` | The lookup equals a plain scan on random corpora (three rules, strides 1, 3, 12, every form); 50,000 turns ending in one footer stop at the bound; a thinned stride raises the minimum cue; a turn ending on the last byte of the last stored page; a tail answers alike through its derived index and by the scan; the cache is bounded and wiped. |
-| `tests/index_wire.rs` | Over the socket: 64 descriptors in one frame, 65 refused with the worker still usable, stage then attach by digest, the empty attach and its digest, the pairing rule, generations, detach, and a refused request leaving nothing mapped. |
-| `tests/exact_memory.rs`, `tests/exact_memory_tokenizer.rs`, `tests/exact_memory_gguf.rs` | The rule point by point (B1, N1, N2, B3, N3, B4, B5, M1, M2) and the mix against hand-computed values. |
-| `tests/exact_memory_fixtures.rs`, `tests/exact_memory_real_index.rs` | The 4 rule fixtures, through an in-memory model and through the real index in five layouts. |
-| `tests/exact_memory_reference.rs` | The mix is bit-equal to the reference's own NumPy function on 8 vectors of up to 248,320 logits. |
-| `tests/exact_memory_index_differential.rs` | The engine over the real index equals the engine over a model of the same turns with the tail indexed and scanned (the ignored large run: 756,000 lookups, 318,384 steps, 0 differences). |
+| `tests/index_layout_vectors/index_writer.rs` | The writer gives the derived dense pairs, the tail and both LZ4 parts of the vectors byte for byte (and, with the system libzstd 1.5.7 at level 1, both zstd parts). |
+| `tests/index_layout_vectors/index_lookup.rs` | The lookup equals a plain scan on random corpora (three rules, strides 1, 3, 12, every form); 50,000 turns ending in one footer stop at the bound; a thinned stride raises the minimum cue; a turn ending on the last byte of the last stored page; a tail answers alike through its derived index and by the scan; the cache is bounded and wiped. |
+| `tests/index_layout_vectors/index_wire.rs` | Over the socket: 64 descriptors in one frame, 65 refused with the worker still usable, stage then attach by digest, the empty attach and its digest, the pairing rule, generations, detach, and a refused request leaving nothing mapped. |
+| `tests/exact_memory.rs`, `tests/exact_memory_tokenizer.rs`, `tests/qwen35_wire/exact_memory_gguf.rs` | The rule point by point (B1, N1, N2, B3, N3, B4, B5, M1, M2) and the mix against hand-computed values. |
+| `tests/exact_memory/exact_memory_fixtures.rs`, `tests/exact_memory/exact_memory_real_index.rs` | The 4 rule fixtures, through an in-memory model and through the real index in five layouts. |
+| `tests/exact_memory/exact_memory_reference.rs` | The mix is bit-equal to the reference's own NumPy function on 8 vectors of up to 248,320 logits. |
+| `tests/exact_memory/exact_memory_index_differential.rs` | The engine over the real index equals the engine over a model of the same turns with the tail indexed and scanned (the ignored large run: 756,000 lookups, 318,384 steps, 0 differences). |
 | `tests/exact_memory_wire.rs` | Over the socket, on both model paths: the stored continuation comes out, a scope that is not granted is never read, the 12-key echo, updates, import and fork, a detach that waits for the running round and answers after the unmap, a page that does not open ending the round by name. |
 
 Tests that need a real tokenizer read its path from `NEON_QWEN35_TOKENIZER` (and `NEON_QWEN35_TEMPLATE`,

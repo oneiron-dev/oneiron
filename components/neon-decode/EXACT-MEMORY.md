@@ -64,7 +64,7 @@ as `3.0`).
 Tests: `b1_keys_outside_the_twelve_are_refused_by_name`, `b1_type_and_range_refusals_name_the_key`,
 `m2_cost_knobs_have_no_page_top`, `echo_holds_the_twelve_keys_in_order_and_typed`,
 `n2_min_len_below_the_stride_is_refused_at_open_and_at_update` (tests/exact_memory.rs),
-`n2_is_checked_against_the_real_max_stride` (tests/exact_memory_index_differential.rs), and the unit tests
+`n2_is_checked_against_the_real_max_stride` (tests/exact_memory/exact_memory_index_differential.rs), and the unit tests
 `defaults_echo_in_table_order` and `integer_keys_take_integers_only` (src/exact_memory/params.rs).
 
 ## The rule as built
@@ -89,7 +89,7 @@ Tests: `b1_keys_outside_the_twelve_are_refused_by_name`, `b1_type_and_range_refu
 
 The whole lookup over the real index (segments in form A with LZ4, plain or zstd text and in form B with a dense
 text file; tails; strides 1, 3 and 12) gives the same result as over an in-memory model of the same turns:
-`lookup_and_mix_over_the_real_index_equal_the_model` (tests/exact_memory_index_differential.rs).
+`lookup_and_mix_over_the_real_index_equal_the_model` (tests/exact_memory/exact_memory_index_differential.rs).
 
 ### 4.4 From continuation bytes to a token
 
@@ -123,8 +123,8 @@ array). The withdrawn chat-template clause would add no id there: the template h
 added tokens, and the other 2 are the bytes of no token.
 
 Tests: `gguf_control_and_user_defined_tokens_are_emptied`, `gguf_prompt_gives_the_same_table`
-(tests/exact_memory_gguf.rs), `hf_and_lean_give_the_same_table`, `hf_and_lean_give_the_same_table_on_qwen35`
-(tests/exact_memory_hf.rs).
+(tests/qwen35_wire/exact_memory_gguf.rs), `hf_and_lean_give_the_same_table`, `hf_and_lean_give_the_same_table_on_qwen35`
+(tests/exact_memory_tokenizer/exact_memory_hf.rs).
 
 #### `unsupported_mode`
 
@@ -195,7 +195,7 @@ output can differ from ours in the last bit, for an element whose FP64 value lie
 point. The 8 vectors give the same f32 output with and without NumPy's AVX-512 functions. The checked-in vectors
 were made on libm: `NPY_DISABLE_CPU_FEATURES="X86_V4,AVX512_ICL,AVX512_SPR"`.
 
-Tests: `mix_matches_the_reference_vectors`, `hex_floats_read_back` (tests/exact_memory_reference.rs),
+Tests: `mix_matches_the_reference_vectors`, `hex_floats_read_back` (tests/exact_memory/exact_memory_reference.rs),
 `mix_is_bit_equal_to_a_straightforward_implementation`, `mix_threads_give_the_same_bits` (tests/exact_memory.rs),
 unit tests `ln_shortcut_is_libm_ln_bit_for_bit`, `floor_constant_is_libm_ln`, `python_sum_compensates`,
 `pairwise_sum_order` (src/exact_memory/mix.rs).
@@ -229,25 +229,24 @@ the lookup.
 Tests that need no file:
 
 ```sh
-cargo test --test exact_memory --test exact_memory_fixtures --test exact_memory_reference \
-    --test exact_memory_index_differential
+cargo test --test exact_memory
 cargo test --features lean --test exact_memory_tokenizer
-cargo test --features qwen35 --test exact_memory_gguf
-cargo test --features lean,hf --test exact_memory_hf
-cargo test --features index-zstd --test exact_memory_index_differential   # adds form A with zstd text
+cargo test --features qwen35 --test qwen35_wire
+cargo test --features lean,hf --test exact_memory_tokenizer
+cargo test --features index-zstd --test exact_memory   # adds form A with zstd text
 ```
 
 Tests that need a tokenizer file are ignored by default and run when their variables are set:
 
 | Variable | What it names | Tests |
 |---|---|---|
-| `NEON_QWEN35_TOKENIZER` | the Qwen3.5 tokenizer.json | `b3_on_the_real_qwen35_tokenizer` (exact_memory_tokenizer, `--features lean`), `hf_and_lean_give_the_same_table_on_qwen35` (exact_memory_hf, `--features lean,hf`), `cost_on_the_qwen35_vocabulary` (exact_memory_cost, `--features lean`) |
+| `NEON_QWEN35_TOKENIZER` | the Qwen3.5 tokenizer.json | `b3_on_the_real_qwen35_tokenizer` (exact_memory_tokenizer, `--features lean`), `hf_and_lean_give_the_same_table_on_qwen35` (exact_memory_tokenizer, `--features lean,hf`), `cost_on_the_qwen35_vocabulary` (exact_memory_cost, `--features lean`) |
 | `NEON_QWEN35_TEMPLATE` | the Qwen3.5 chat template (Jinja), with `NEON_QWEN35_TOKENIZER` | `withdrawn_template_marker_clause_adds_no_id_on_qwen35` (exact_memory_tokenizer) |
 
 ```sh
 NEON_QWEN35_TOKENIZER=/path/to/tokenizer.json NEON_QWEN35_TEMPLATE=/path/to/chat_template.jinja \
     cargo test --features lean --test exact_memory_tokenizer -- --ignored
-NEON_QWEN35_TOKENIZER=/path/to/tokenizer.json cargo test --features lean,hf --test exact_memory_hf -- --ignored
+NEON_QWEN35_TOKENIZER=/path/to/tokenizer.json cargo test --features lean,hf --test exact_memory_tokenizer hf_and_lean_give_the_same_table_on_qwen35 -- --ignored --exact
 NEON_QWEN35_TOKENIZER=/path/to/tokenizer.json \
     cargo test --release --features lean --test exact_memory_cost -- --ignored --nocapture
 ```
@@ -255,7 +254,7 @@ NEON_QWEN35_TOKENIZER=/path/to/tokenizer.json \
 The larger differential run over the real index is ignored by default:
 
 ```sh
-cargo test --release --test exact_memory_index_differential -- --ignored --nocapture
+cargo test --release --test exact_memory -- --ignored --nocapture
 ```
 
 The reference vectors are made by

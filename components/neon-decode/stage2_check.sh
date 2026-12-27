@@ -36,7 +36,7 @@ cargo test --frozen --offline "${all[@]}" --all-features 2>&1 | redact_paths | t
 cargo test --frozen --offline -p neon-decode --features keepsake --test keepsake 2>&1 | redact_paths | tee "$report/keepsake.log"
 cargo test --frozen --offline -p neon-decode --features qwen35 --test qwen35_wire 2>&1 | redact_paths | tee "$report/q35-wire.log"
 if [[ -n ${NEON_QWEN35_GGUF:-} ]]; then
-    cargo test --frozen --offline -p neon-decode --features qwen35 --test qwen35_gguf -- --ignored --nocapture 2>&1 | redact_paths | tee "$report/prompts.log"
+    cargo test --frozen --offline -p neon-decode --features qwen35 --test qwen35_wire real_gguf_prompt_gate -- --ignored --exact --nocapture 2>&1 | redact_paths | tee "$report/prompts.log"
 fi
 # Ship a separately hashed, precompiled metallib next to z; count both.
 export NEON_QWEN35_EMBED_METALLIB=0

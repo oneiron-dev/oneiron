@@ -3,7 +3,7 @@
 
 The weights are the lines of `UTF8TextExactCSM8Store.query_cursor_next_token_from_text` (recency_gamma ** rank
 per mapped hit, summed per token, divided by Python's sum of the weights); the mix is the reference's own
-`mix_logits_text_rule_numpy`. Logits come from a splitmix64 stream that `tests/exact_memory_reference.rs`
+`mix_logits_text_rule_numpy`. Logits come from a splitmix64 stream that `tests/exact_memory/exact_memory_reference.rs`
 regenerates bit for bit: `((x >> 40) - 2**23) * 2**-k` as float32, one index masked to -inf, one raised to a peak.
 
 NumPy on a host with AVX-512 runs its own float64 exp and log, which differ from libm in the last bit for some

@@ -516,3 +516,32 @@ fn draft_receipts_omit_by_kind_when_nothing_is_proposed() -> Result<()> {
     }
     Ok(())
 }
+
+include!("../../../tests/support/cases.rs");
+
+cases!(
+    room_replay_50, "contracts/room_replay_50.rs",
+    replay_50_against_no_cache_at_three_depths,
+);
+
+cases!(
+    score_batched, "contracts/score_batched.rs",
+    batched_matches_singles_and_scalar_score_bit_for_bit,
+    batched_actual_lcp_and_last_position_match_cold_replay,
+    batched_preflight_refusals_name_the_tail_and_skip_the_backend,
+    batched_invalid_shape_or_unpublished_pin_does_not_read,
+    batched_backend_lane_maps_to_global_tail_across_passes,
+    batched_bad_backend_rows_refuse_wholly,
+    batched_cancel_before_and_during_passes_refuses_wholly,
+    batched_no_trace_prepared_attach_staged_append_and_next_generation,
+);
+
+cases!(
+    session_score, "contracts/session_score.rs",
+    singles_match_packed_reversed_and_ragged_passes_bit_for_bit,
+    actual_lcp_and_last_position_match_cold_replay_at_page_cuts,
+    ordered_whole_vocab_natural_logs_and_read_only_receipt,
+    late_label_projection_and_stop_faults_refuse_everything_and_name_the_tail,
+    no_trace_prepared_attach_staged_append_and_next_generation,
+    invalid_shape_or_unpublished_pin_does_not_read,
+);

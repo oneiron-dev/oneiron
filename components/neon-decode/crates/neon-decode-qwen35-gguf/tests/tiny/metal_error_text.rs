@@ -7,8 +7,8 @@
 //! source text, so they run on every target, including those that never
 //! compile `src/metal.rs` or the bridge.
 
-const OWNER: &str = include_str!("../src/metal.rs");
-const BRIDGE: &str = include_str!("../../../metal/qwen35_metal.mm");
+const OWNER: &str = include_str!("../../src/metal.rs");
+const BRIDGE: &str = include_str!("../../../../metal/qwen35_metal.mm");
 
 /// What a path-free error string must not interpolate.
 const PATH_SOURCES: [&str; 9] = [
@@ -61,8 +61,7 @@ fn call_spans(text: &str, opener: &str) -> Vec<(usize, usize)> {
     spans
 }
 
-#[test]
-fn no_error_string_interpolates_a_path() {
+pub(super) fn no_error_string_interpolates_a_path() {
     let mut seen = 0;
     for opener in ["format!(", "Err(", "ok_or_else(", "map_err("] {
         for (start, end) in call_spans(OWNER, opener) {
@@ -77,8 +76,7 @@ fn no_error_string_interpolates_a_path() {
     assert!(seen >= 50, "only {seen} calls found (59 when this test was written)");
 }
 
-#[test]
-fn searched_paths_reach_only_the_search_and_stderr() {
+pub(super) fn searched_paths_reach_only_the_search_and_stderr() {
     let stderr = call_spans(OWNER, "eprintln!(");
     let mut uses = 0;
     for (at, _) in OWNER.match_indices("searched_paths()") {
@@ -93,8 +91,7 @@ fn searched_paths_reach_only_the_search_and_stderr() {
     assert_eq!(uses, 3, "the definition, the search loop and the stderr report");
 }
 
-#[test]
-fn the_library_errors_name_no_path() {
+pub(super) fn the_library_errors_name_no_path() {
     // The two errors of verify_library: what is wrong, the pinned digest,
     // where the library is expected, and that the paths are on stderr.
     assert!(OWNER.contains(
@@ -105,8 +102,7 @@ fn the_library_errors_name_no_path() {
     assert_eq!(OWNER.matches("the path is on stderr").count(), 1);
 }
 
-#[test]
-fn bridge_uses_no_filesystem_api() {
+pub(super) fn bridge_uses_no_filesystem_api() {
     for name in [
         "NSURL",
         "fopen",
@@ -123,8 +119,7 @@ fn bridge_uses_no_filesystem_api() {
     }
 }
 
-#[test]
-fn call_spans_skip_literals_and_comments() {
+pub(super) fn call_spans_skip_literals_and_comments() {
     let text = "a format!(\"x) {}\", f(')', '\\'')) // ) \n format!(\"(\" // (\n , y) z";
     let spans: Vec<&str> = call_spans(text, "format!(").into_iter().map(|(s, e)| &text[s..e]).collect();
     assert_eq!(spans, ["format!(\"x) {}\", f(')', '\\''))", "format!(\"(\" // (\n , y)"]);

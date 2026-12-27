@@ -65,8 +65,7 @@ impl Target for Model {
     }
 }
 
-#[test]
-fn singles_match_packed_reversed_and_ragged_passes_bit_for_bit() -> Result<()> {
+pub(super) fn singles_match_packed_reversed_and_ragged_passes_bit_for_bit() -> Result<()> {
     let pool = Pool::new(16, 8)?;
     let ids: Vec<_> = (0..117).collect();
     let room = pool.create(fixture(), &ids)?;
@@ -132,8 +131,7 @@ fn singles_match_packed_reversed_and_ragged_passes_bit_for_bit() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn actual_lcp_and_last_position_match_cold_replay_at_page_cuts() -> Result<()> {
+pub(super) fn actual_lcp_and_last_position_match_cold_replay_at_page_cuts() -> Result<()> {
     for size in [16, 256] {
         let pool = Pool::new(size, 4)?;
         let ids: Vec<_> = (0..2 * size as u32 + 3).collect();
@@ -170,8 +168,7 @@ impl ScoreTarget for Fixed {
         &self.0
     }
 }
-#[test]
-fn ordered_whole_vocab_natural_logs_and_read_only_receipt() -> Result<()> {
+pub(super) fn ordered_whole_vocab_natural_logs_and_read_only_receipt() -> Result<()> {
     let pool = Pool::new(16, 0)?;
     let room = pool.create(fixture(), &[])?;
     let cp = room.checkpoint()?;
@@ -238,8 +235,7 @@ impl ScoreTarget for Fault<'_> {
     }
 }
 
-#[test]
-fn late_label_projection_and_stop_faults_refuse_everything_and_name_the_tail() -> Result<()> {
+pub(super) fn late_label_projection_and_stop_faults_refuse_everything_and_name_the_tail() -> Result<()> {
     let pool = Pool::new(16, 8)?;
     let room = pool.create(fixture(), &[9; 67])?;
     let cp = room.checkpoint()?;
@@ -302,8 +298,7 @@ fn late_label_projection_and_stop_faults_refuse_everything_and_name_the_tail() -
     Ok(())
 }
 
-#[test]
-fn no_trace_prepared_attach_staged_append_and_next_generation() -> Result<()> {
+pub(super) fn no_trace_prepared_attach_staged_append_and_next_generation() -> Result<()> {
     let pool = Pool::new(16, 4)?;
     let ids: Vec<_> = (0..77).collect();
     let room = pool.create(fixture(), &ids)?;
@@ -367,8 +362,7 @@ fn no_trace_prepared_attach_staged_append_and_next_generation() -> Result<()> {
     Ok(())
 }
 
-#[test]
-fn invalid_shape_or_unpublished_pin_does_not_read() -> Result<()> {
+pub(super) fn invalid_shape_or_unpublished_pin_does_not_read() -> Result<()> {
     let pool = Pool::new(16, 0)?;
     let room = pool.create(fixture(), &[1, 2])?;
     let other = pool.create(fixture(), &[1, 2])?;

@@ -2,8 +2,7 @@
 //! The token-bytes table through the `hf` oracle codec against the lean one, on the self-made byte-level
 //! fixture and, when `NEON_QWEN35_TOKENIZER` is set, on the real Qwen3.5 tokenizer: every entry, every kind,
 //! the emptied ids. A decoder the hf path cannot cut per token (Metaspace) refuses the mode by name.
-#![cfg(all(feature = "hf", feature = "lean"))]
-#[path = "support/exact_memory_tokenizers.rs"]
+#[path = "../support/exact_memory_tokenizers.rs"]
 mod tokenizers;
 
 use neon_decode::exact_memory::{Vocab, UNSUPPORTED_MODE};
@@ -25,8 +24,7 @@ fn same_tables(a: &Vocab, b: &Vocab) {
     }
 }
 
-#[test]
-fn hf_and_lean_give_the_same_table() {
+pub(super) fn hf_and_lean_give_the_same_table() {
     let dir = std::env::temp_dir().join(format!("em-hf-{}", std::process::id()));
     fs::DirBuilder::new().mode(0o700).create(&dir).unwrap();
     let mut json = tokenizers::byte_level().json;
@@ -49,9 +47,7 @@ fn hf_and_lean_give_the_same_table() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-#[test]
-#[ignore = "requires NEON_QWEN35_TOKENIZER (the Qwen3.5 tokenizer.json)"]
-fn hf_and_lean_give_the_same_table_on_qwen35() {
+pub(super) fn hf_and_lean_give_the_same_table_on_qwen35() {
     let path = std::path::PathBuf::from(std::env::var_os("NEON_QWEN35_TOKENIZER").unwrap());
     let hf = Vocab::from_prompt(&prompt("hf", &path)).unwrap();
     let lean = Vocab::from_prompt(&prompt("lean", &path)).unwrap();

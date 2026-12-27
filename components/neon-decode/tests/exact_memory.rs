@@ -541,3 +541,43 @@ fn mix_threads_give_the_same_bits() {
     mix_logits(&mut b, &csm, step.l_max, &Params::default(), &mut Vec::new()).unwrap();
     assert_eq!(bits(&a), bits(&b));
 }
+
+include!("support/cases.rs");
+
+cases!(
+    exact_memory_fixtures, "exact_memory/exact_memory_fixtures.rs",
+    a_every_file_has_the_manifest_bytes_and_digest,
+    b_brute_force_matches_reproduce_both_orders,
+    c_each_query_as_the_window_through_the_memory_model,
+    c_uncut_expected_rows_agree_with_the_brute_force,
+    d_the_stale_overwrite_picks_the_newer_value_at_rank_0,
+    d_scopes_are_ordered_by_turn_id_first_then_scope,
+);
+
+cases!(
+    exact_memory_reference, "exact_memory/exact_memory_reference.rs",
+    mix_matches_the_reference_vectors,
+    hex_floats_read_back,
+);
+
+cases!(
+    exact_memory_real_index, "exact_memory/exact_memory_real_index.rs",
+    every_scope_as_one_packed_lz4_part,
+    #[cfg(all(feature = "index-zstd", target_os = "linux"))]
+    every_scope_as_one_packed_zstd_part,
+    every_scope_as_one_dense_pair,
+    every_scope_as_one_tail,
+    every_scope_split_into_a_packed_part_a_dense_pair_and_a_tail,
+);
+
+cases!(
+    exact_memory_index_differential, "exact_memory/exact_memory_index_differential.rs",
+    lookup_and_mix_over_the_real_index_equal_the_model,
+    indexed_tails_in_both_tail_modes_equal_the_model,
+    #[ignore = "larger run (4 seeds of 120 vaults and 18 vaults of large tails): cargo test --release -- --ignored"]
+    lookup_and_mix_over_the_real_index_equal_the_model_large,
+    a_turn_that_ends_at_a_page_end_in_every_form,
+    n2_is_checked_against_the_real_max_stride,
+    a_granted_scope_with_nothing_attached_gives_no_hit,
+    equal_turn_ids_in_two_scopes_order_by_scope,
+);

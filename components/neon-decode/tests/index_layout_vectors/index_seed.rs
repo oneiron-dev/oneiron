@@ -55,14 +55,12 @@ fn check_dense_pair(segment_name: &str, text_name: &str) {
     }
 }
 
-#[test]
-fn dense_vectors_agree_with_the_shared_base() {
+pub(super) fn dense_vectors_agree_with_the_shared_base() {
     check_dense_pair("vec_a_clean.derived.onx", "vec_a_clean.derived.text");
     check_dense_pair("vec_b_hole_canonical.derived.onx", "vec_b_hole_canonical.derived.text");
 }
 
-#[test]
-fn packed_vectors_have_the_file_length_of_section_9() {
+pub(super) fn packed_vectors_have_the_file_length_of_section_9() {
     for name in ["vec_a_clean_lz4.packed.onx", "vec_a_clean_zstd1.packed.onx",
                  "vec_b_hole_canonical_lz4.packed.onx", "vec_b_hole_canonical_zstd1.packed.onx"] {
         let file = vector(name);
@@ -77,8 +75,7 @@ fn packed_vectors_have_the_file_length_of_section_9() {
     }
 }
 
-#[test]
-fn tail_vector_has_the_header_of_section_4() {
+pub(super) fn tail_vector_has_the_header_of_section_4() {
     let file = vector("vec_c_tail.onixtail");
     let header = format::TailHeader::parse(&file).unwrap();
     assert_eq!(header.encode()[..], file[..format::TAIL_HEADER_BYTES]);

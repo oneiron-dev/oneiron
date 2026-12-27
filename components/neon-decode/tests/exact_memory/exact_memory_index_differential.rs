@@ -15,7 +15,7 @@
 //! UTF-8, random bytes, empty, one byte, and turns that end exactly at a page end. Turn ids come from one
 //! rising counter across scopes, or (every third vault) the same ids in every scope with some turns copied
 //! byte for byte from one scope to another.
-#[path = "support/memory_text.rs"]
+#[path = "../support/memory_text.rs"]
 mod memory_text;
 
 use memory_text::{MemoryText, MemoryTurn};
@@ -1050,8 +1050,7 @@ fn run(seed: u64, size: &Size) -> Coverage {
     cov
 }
 
-#[test]
-fn lookup_and_mix_over_the_real_index_equal_the_model() {
+pub(super) fn lookup_and_mix_over_the_real_index_equal_the_model() {
     let cov = run(0x5EED_2026_1224_0402, &QUICK);
     eprintln!("{cov:#?}");
     cov.assert_met();
@@ -1059,16 +1058,13 @@ fn lookup_and_mix_over_the_real_index_equal_the_model() {
 
 /// Vaults whose every tail is large enough for the reader's derived index (96 KiB to the size's top), with
 /// empty, 1-byte and page-end turns inside the tails: both tail modes against the model.
-#[test]
-fn indexed_tails_in_both_tail_modes_equal_the_model() {
+pub(super) fn indexed_tails_in_both_tail_modes_equal_the_model() {
     let cov = run(0x5EED_2026_1224_0705, &QUICK_TAILS);
     eprintln!("{cov:#?}");
     cov.assert_tails_met();
 }
 
-#[test]
-#[ignore = "larger run (4 seeds of 120 vaults and 18 vaults of large tails): cargo test --release -- --ignored"]
-fn lookup_and_mix_over_the_real_index_equal_the_model_large() {
+pub(super) fn lookup_and_mix_over_the_real_index_equal_the_model_large() {
     for seed in 1..=4u64 {
         let cov = run(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15), &LARGE);
         eprintln!("seed {seed}: {cov:#?}");
@@ -1111,8 +1107,7 @@ fn both(reader: &mut Reader, model: &mut MemoryText, granted: &[u64], w: &[u8], 
 /// Turn 10 fills page 0 exactly (its sentinel opens page 1); turn 11 ends one byte before the end of page 1
 /// (its sentinel is that page's last byte); turn 12 holds both endings and continues after each; the tail's
 /// turn 13 ends its stream with the first ending.
-#[test]
-fn a_turn_that_ends_at_a_page_end_in_every_form() {
+pub(super) fn a_turn_that_ends_at_a_page_end_in_every_form() {
     let scope = 4;
     let (end0, end1): (&[u8], &[u8]) = (b"<end of page 0>", b"<end of page 1>");
     let page = PAGE as usize;
@@ -1163,8 +1158,7 @@ fn a_turn_that_ends_at_a_page_end_in_every_form() {
 
 /// N2 against the real `Generation::max_stride`: scope 7 holds a stride-12 segment with no turn and a stride-3
 /// segment, scope 8 a stride-3 segment, scope 9 a tail only.
-#[test]
-fn n2_is_checked_against_the_real_max_stride() {
+pub(super) fn n2_is_checked_against_the_real_max_stride() {
     fn seg(scope: u64, base: u64, stride: u32, turns: &[(u64, &[u8])]) -> Vec<GenerationEntry> {
         let options = SegmentOptions { stride, ..SegmentOptions::default() };
         let texts: Vec<Vec<u8>> = turns.iter().map(|t| t.1.to_vec()).collect();
@@ -1225,8 +1219,7 @@ fn n2_is_checked_against_the_real_max_stride() {
 
 /// A granted scope with nothing attached gives no hit and stride 1; granted beside an attached scope it changes
 /// nothing; an empty generation answers every lookup with no hit.
-#[test]
-fn a_granted_scope_with_nothing_attached_gives_no_hit() {
+pub(super) fn a_granted_scope_with_nothing_attached_gives_no_hit() {
     let text: &[u8] = b"the exact memory mode continues a stored turn";
     let options = SegmentOptions { stride: 3, ..SegmentOptions::default() };
     let mut entries = segment_files(1, 0, PAGE as u32, options, Form::Dense, &[0], &[3], &[text.to_vec()]);
@@ -1266,8 +1259,7 @@ fn a_granted_scope_with_nothing_attached_gives_no_hit() {
 
 /// The same bytes under the same turn id in two scopes: the hits tie on (turn_id, off) and the larger scope
 /// comes first (B4), on the real index as on the model.
-#[test]
-fn equal_turn_ids_in_two_scopes_order_by_scope() {
+pub(super) fn equal_turn_ids_in_two_scopes_order_by_scope() {
     let text: &[u8] = b"shared words in two scopes, shared words again";
     let mut entries = Vec::new();
     for (scope, form) in [(2u64, Form::PackedPlain), (0x10, Form::Dense), (1 << 33, Form::PackedLz4)] {

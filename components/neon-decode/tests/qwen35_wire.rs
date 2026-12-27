@@ -243,3 +243,17 @@ fn observe_execution_option_keeps_the_pins_byte_for_byte() {
         assert!(!socket.exists());
     }
 }
+
+include!("support/cases.rs");
+
+cases!(
+    exact_memory_gguf, "qwen35_wire/exact_memory_gguf.rs",
+    gguf_control_and_user_defined_tokens_are_emptied,
+    gguf_prompt_gives_the_same_table,
+);
+
+cases!(
+    qwen35_gguf, "qwen35_wire/qwen35_gguf.rs",
+    #[ignore = "requires NEON_QWEN35_GGUF from the pinned S7 fetch"]
+    real_gguf_prompt_gate,
+);
