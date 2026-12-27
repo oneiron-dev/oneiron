@@ -1943,6 +1943,20 @@ fn fold_grant(
     Ok(())
 }
 
+fn setting_slot_suppression_reach(
+    write: &core_setting::SlotWrite,
+    circle_area: Option<core_rows::scope::Place>,
+) -> Reach {
+    match write.place {
+        core_setting::SettingPlace::Project(project) => Reach::At(core_rows::scope::Place {
+            project: core_rows::scope::Axis::One(project),
+            ..vault_place()
+        }),
+        core_setting::SettingPlace::Circle(_) => circle_area.map_or(Reach::Vault, Reach::At),
+        _ => Reach::Vault,
+    }
+}
+
 fn setting_write_reach(
     f: &Folded,
     cx: &FoldContext<'_>,
@@ -1957,16 +1971,38 @@ fn setting_write_reach(
     if mark == Some(core_decls::setting::SetBy::Risky) {
         return Reach::Vault;
     }
-    match write.place {
-        core_setting::SettingPlace::Project(project) => Reach::At(core_rows::scope::Place {
-            project: core_rows::scope::Axis::One(project),
-            ..vault_place()
-        }),
-        core_setting::SettingPlace::Circle(_) => circle_area.map_or(Reach::Vault, Reach::At),
-        _ => Reach::Vault,
-    }
+    setting_slot_suppression_reach(write, circle_area)
 }
 
+#[allow(clippy::too_many_arguments)]
+fn setting_write_suppressed(
+    f: &Folded,
+    view: &dyn View,
+    act: &SignedAct,
+    at: &ActAt<'_>,
+    holder: Holder,
+    write: &core_setting::SlotWrite,
+    circle_area: Option<core_rows::scope::Place>,
+) -> bool {
+    let slot_reach = setting_slot_suppression_reach(write, circle_area);
+    let chain = project_chain_at(view, f, Some(slot_reach));
+    let suppressed = |power: &Name| {
+        core_grant::judge::suppressed_at(
+            &f.grant,
+            holder,
+            power,
+            &slot_reach,
+            &chain,
+            act.body.at,
+            Some(at),
+        )
+    };
+    suppressed(&act.body.kind)
+        || suppressed(&core_setting::ACT_SET)
+        || core_grant::judge::setting_key_power(&write.key).is_some_and(|power| suppressed(&power))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn setting_grant_live(
     f: &Folded,
     view: &dyn View,
@@ -1980,24 +2016,19 @@ fn setting_grant_live(
 ) -> bool {
     let holder = Holder::person(person);
     let at = act_at(f, id, act);
-    let covers = |reach: &Reach, key: Option<&Name>| {
+    if core_grant::judge::suppressed_at(
+        &f.grant,
+        holder,
+        &act.body.kind,
+        &Reach::Vault,
+        &ParentChain::default(),
+        act.body.at,
+        Some(&at),
+    ) {
+        return false;
+    }
+    let covers = |reach: &Reach| {
         let chain = project_chain_at(view, f, Some(*reach));
-        if key
-            .and_then(core_grant::judge::setting_key_power)
-            .is_some_and(|power| {
-                core_grant::judge::suppressed_at(
-                    &f.grant,
-                    holder,
-                    &power,
-                    reach,
-                    &chain,
-                    act.body.at,
-                    Some(&at),
-                )
-            })
-        {
-            return false;
-        }
         let verdict = core_grant::judge_act(
             &holder,
             &core_setting::ACT_SET,
@@ -2020,13 +2051,18 @@ fn setting_grant_live(
         && !p.writes.is_empty()
     {
         p.writes.iter().all(|write| {
-            covers(
-                &setting_write_reach(f, cx, ancestors, write, circle_area),
-                Some(&write.key),
-            )
+            !setting_write_suppressed(f, view, act, &at, holder, write, circle_area)
+                && covers(&setting_write_reach(f, cx, ancestors, write, circle_area))
         })
+    } else if act.body.kind == core_setting::ACT_BATCH
+        && let Some(p) = payload
+    {
+        !p.writes
+            .iter()
+            .any(|write| setting_write_suppressed(f, view, act, &at, holder, write, circle_area))
+            && covers(&Reach::Vault)
     } else {
-        covers(&Reach::Vault, None)
+        covers(&Reach::Vault)
     }
 }
 
@@ -2157,83 +2193,76 @@ fn fold_setting(
     } else {
         None
     };
-    if signer_is_owner && let (Some(holder), Some(p)) = (holder, &payload) {
-        let at = act_at(f, id, act);
-        if p.writes.iter().any(|w| {
-            let reach = setting_write_reach(f, cx, &ancestors, w, circle_area);
-            let chain = project_chain_at(view, f, Some(reach));
-            core_grant::judge::suppressed_at(
-                &f.grant,
-                holder,
-                &core_setting::ACT_SET,
-                &reach,
-                &chain,
-                act.body.at,
-                Some(&at),
-            ) || core_grant::judge::setting_key_power(&w.key).is_some_and(|power| {
-                core_grant::judge::suppressed_at(
-                    &f.grant,
-                    holder,
-                    &power,
-                    &reach,
-                    &chain,
-                    act.body.at,
-                    Some(&at),
-                )
-            })
-        }) {
-            signer_is_owner = false;
-        }
+    let at = act_at(f, id, act);
+    if signer_is_owner
+        && let (Some(holder), Some(p)) = (holder, &payload)
+        && p.writes
+            .iter()
+            .any(|w| setting_write_suppressed(f, view, act, &at, holder, w, circle_area))
+    {
+        signer_is_owner = false;
     }
     // The Grants of an Owner's the signer held at the act's parents that name a key the act writes: Grant's judgement of
     // the key's name as the power, as the act knew the Grants, and the Grant it stands on is an Owner's give whose own
     // powers name the key (the same reading as the body's, `core_body/setting.rs`).
     let mut owner_grants: Vec<OwnerGrant> = Vec::new();
     if let (Some(holder), false, Some(p)) = (&holder, signer_is_owner, &payload) {
-        let keys: BTreeSet<&Name> = p.writes.iter().map(|w| &w.key).collect();
-        // Grant's answer: every Grant an Owner gave the signer that names a key (`setting.key.<key>`), kept when it
-        // stood for this act and names a key the act writes. The time is the act's own moment.
-        let at = act_at(f, id, act);
-        for (grant, named) in core_grant::judge::owner_grants_naming_keys(
-            holder,
-            &Reach::Vault,
-            &f.grant,
-            &f.people,
-            &ParentChain::default(),
-            act.body.at,
-        ) {
-            let named: Vec<Name> = named.into_iter().filter(|k| keys.contains(k)).collect();
-            if !named.is_empty() && core_grant::stands_for(&f.grant, &grant, &at) {
-                owner_grants.push(OwnerGrant {
-                    grant: grant.0,
-                    keys: named,
-                });
-            }
-        }
-        // TRIAL[join-setting-key-power]: the body still gives and reads a Grant whose power is the bare key (`core_body/setting.rs`, `owner_grant_naming`); that reading stays beside Grant's own until the body names `core_grant::setting_key_power`.
-        for key in keys {
-            let verdict = core_grant::judge_act(
+        let suppressed_keys: BTreeSet<&Name> = p
+            .writes
+            .iter()
+            .filter(|w| setting_write_suppressed(f, view, act, &at, *holder, w, circle_area))
+            .map(|w| &w.key)
+            .collect();
+        let keys: BTreeSet<&Name> = p
+            .writes
+            .iter()
+            .map(|w| &w.key)
+            .filter(|k| !suppressed_keys.contains(*k))
+            .collect();
+        if !keys.is_empty() {
+            // Grant's answer: every Grant an Owner gave the signer that names a key (`setting.key.<key>`), kept when it
+            // stood for this act and names a key the act writes. The time is the act's own moment.
+            for (grant, named) in core_grant::judge::owner_grants_naming_keys(
                 holder,
-                key,
                 &Reach::Vault,
                 &f.grant,
-                f.role_table(),
                 &f.people,
                 &ParentChain::default(),
                 act.body.at,
-                &act_at(f, id, act),
-            );
-            let Ok(allowed) = verdict.into_result() else {
-                continue;
-            };
-            let named = allowed.under.iter().filter_map(|u| u.basis.grant()).filter_map(|g| f.grant.grant(&g)).find(|(g, _)| {
-                !g.kind.is_proposal() && g.powers.contains(key) && matches!(g.giver, core_grant::Giver::Person(giver) if core_grant::is_owner(giver, &f.grant, &f.people))
-            });
-            if let Some((g, _)) = named {
-                owner_grants.push(OwnerGrant {
-                    grant: g.id.0,
-                    keys: vec![key.clone()],
+            ) {
+                let named: Vec<Name> = named.into_iter().filter(|k| keys.contains(k)).collect();
+                if !named.is_empty() && core_grant::stands_for(&f.grant, &grant, &at) {
+                    owner_grants.push(OwnerGrant {
+                        grant: grant.0,
+                        keys: named,
+                    });
+                }
+            }
+            // TRIAL[join-setting-key-power]: the body still gives and reads a Grant whose power is the bare key (`core_body/setting.rs`, `owner_grant_naming`); that reading stays beside Grant's own until the body names `core_grant::setting_key_power`.
+            for key in keys {
+                let verdict = core_grant::judge_act(
+                    holder,
+                    key,
+                    &Reach::Vault,
+                    &f.grant,
+                    f.role_table(),
+                    &f.people,
+                    &ParentChain::default(),
+                    act.body.at,
+                    &at,
+                );
+                let Ok(allowed) = verdict.into_result() else {
+                    continue;
+                };
+                let named = allowed.under.iter().filter_map(|u| u.basis.grant()).filter_map(|g| f.grant.grant(&g)).find(|(g, _)| {
+                    !g.kind.is_proposal() && g.powers.contains(key) && matches!(g.giver, core_grant::Giver::Person(giver) if core_grant::is_owner(giver, &f.grant, &f.people))
                 });
+                if let Some((g, _)) = named {
+                    owner_grants.push(OwnerGrant {
+                        grant: g.id.0,
+                        keys: vec![key.clone()],
+                    });
+                }
             }
         }
     }
@@ -2248,6 +2277,8 @@ fn fold_setting(
         && let Some(p) = &payload
         && let [write] = p.writes.as_slice()
         && write.place.row().is_none()
+        && !holder
+            .is_some_and(|h| setting_write_suppressed(f, view, act, &at, h, write, circle_area))
     {
         let mark = f
             .setting
@@ -8459,6 +8490,715 @@ mod tests {
                 standing: SlotStanding::Pending,
             })
         );
+
+        let replayed = refold(&m.read(), 0).expect("refold succeeds");
+        assert_eq!(*replayed.next.setting, *m.folded.setting);
+    }
+
+    #[test]
+    fn p08_act_batch_honors_project_per_key_and_batch_restrict_limits() {
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SlotStanding, Value};
+        use core_grant::{Change as Edit, ChangeSet, Limit, LimitKind};
+        use core_rows::scope::Axis;
+        use core_setting::{
+            ACT_BATCH, ACT_SET, SettingActPayload, SettingPlace, SlotId, SlotWrite,
+        };
+
+        let key_a = Name::new("probe.p08_batch_a");
+        let key_b = Name::new("probe.p08_batch_b");
+        let core_decl = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
+        let mut probe_decl = Declaration::new(Name::new("probe"), Version::new(1, 0, 0));
+        for key in [&key_a, &key_b] {
+            probe_decl.keys.push(
+                KeyDecl::new(
+                    key.clone(),
+                    Value::Text("default".into()),
+                    Value::Text("default".into()),
+                    CompareRule::NotComparable,
+                )
+                .at(&[PlaceKind::Vault, PlaceKind::Project]),
+            );
+        }
+        let t = Arc::new(put_together(&core_decl, &[probe_decl]).expect("tables"));
+        let mut m = TestMachine::new(&t, false);
+        let mut a = start_a(&m);
+        assert!(
+            m.take_all(&a.acts)
+                .iter()
+                .all(|o| *o == FoldOutcome::Counted)
+        );
+        let root = GrantId::of(&[&a.acts[2].id().0.to_stored(), b"owner"]);
+
+        let admit_and_enrol = |m: &mut TestMachine, a: &mut StartA, tag: &[u8]| {
+            let person = PersonId::of(&[tag]);
+            let admit = a.s.next(
+                m,
+                &a.owner,
+                a.vault,
+                KIND_PERSON_ADMITTED,
+                bytes(&Admitted {
+                    person,
+                    kind: PersonKind::Human,
+                    invitation: None,
+                    rooting: false,
+                    first: false,
+                }),
+            );
+            assert_eq!(m.take(&admit), FoldOutcome::Counted);
+            let (key, _pub, body) = enrolment(a, person);
+            let enrol = a.s.next(m, &a.owner, a.vault, KIND_KEY_ENROLLED, body);
+            assert_eq!(m.take(&enrol), FoldOutcome::Counted);
+            (person, key)
+        };
+
+        let owner2 = PersonId::of(&[b"p08-batch-owner2"]);
+        let admit_owner2 = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            KIND_PERSON_ADMITTED,
+            bytes(&Admitted {
+                person: owner2,
+                kind: PersonKind::Human,
+                invitation: None,
+                rooting: false,
+                first: false,
+            }),
+        );
+        assert_eq!(m.take(&admit_owner2), FoldOutcome::Counted);
+        let (owner2_key, _, _) = made_an_owner_with_an_owner_key(&mut a, &mut m, owner2);
+        let (bob, bob_key) = admit_and_enrol(&mut m, &mut a, b"p08-batch-bob");
+        let (carol, carol_key) = admit_and_enrol(&mut m, &mut a, b"p08-batch-carol");
+
+        let proj_carol = id("p08-batch-proj-carol");
+        let place_carol = Place {
+            project: Axis::One(proj_carol),
+            ..vault_place()
+        };
+
+        for give in [
+            Give {
+                holder: Holder::person(bob),
+                role: None,
+                powers: [ACT_SET].into(),
+                reach: Reach::Vault,
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            },
+            Give {
+                holder: Holder::person(carol),
+                role: None,
+                powers: [ACT_SET].into(),
+                reach: Reach::At(place_carol),
+                kind: GrantKind::Ordinary,
+                line_maxima: BTreeMap::new(),
+                widens: None,
+            },
+        ] {
+            assert_eq!(
+                m.take(&a.s.next(
+                    &m,
+                    &a.owner,
+                    a.vault,
+                    grant_kinds::GIVE,
+                    grant_payload(&give),
+                )),
+                FoldOutcome::Counted
+            );
+        }
+
+        let mut issue_seq = 0u64;
+        let mut release_seq = 0u64;
+        let mut issue_limit = |m: &mut TestMachine,
+                               a: &mut StartA,
+                               subject: Holder,
+                               reach: Reach,
+                               kind: LimitKind|
+         -> Id {
+            issue_seq += 1;
+            let edit = ChangeSet {
+                change_set_id: id(&format!("p08-batch-limit-{issue_seq}")),
+                authored_under: Some(root),
+                change: Edit::Block(Limit {
+                    subject,
+                    reach,
+                    kind,
+                    expires: None,
+                }),
+            };
+            let act = a.s.next(m, &a.owner, a.vault, edit.kind(), bytes(&edit));
+            assert_eq!(m.take(&act), FoldOutcome::Counted);
+            act.id().0
+        };
+        let mut release_limit = |m: &mut TestMachine, a: &mut StartA, limit: Id| {
+            release_seq += 1;
+            let edit = ChangeSet {
+                change_set_id: id(&format!("p08-batch-release-{release_seq}")),
+                authored_under: Some(root),
+                change: Edit::ReleaseLimit(limit),
+            };
+            let act = a.s.next(m, &a.owner, a.vault, edit.kind(), bytes(&edit));
+            assert_eq!(m.take(&act), FoldOutcome::Counted);
+        };
+
+        let check_and_fold_batch = |m: &mut TestMachine,
+                                    a: &mut StartA,
+                                    who: PersonId,
+                                    signer: &KeyHandle,
+                                    writes: Vec<SlotWrite>|
+         -> bool {
+            let payload = SettingActPayload { writes };
+            let act = a.s.next(m, signer, a.vault, ACT_BATCH, payload.encode());
+            let read = m.read();
+            let cx = FoldContext::of(&read);
+            let ancestors = ancestors_of_act(&m.folded.values.ancestry, &act);
+            let live = setting_grant_live(
+                &m.folded,
+                &read.snapshot,
+                &cx,
+                act.id(),
+                &act,
+                Some(&payload),
+                &ancestors,
+                who,
+                None,
+            );
+            assert_eq!(m.take(&act), FoldOutcome::Counted);
+            live
+        };
+
+        let rev_of = |m: &TestMachine, key: &Name, place: SettingPlace| {
+            m.folded
+                .setting
+                .slot_revision(
+                    &SlotId {
+                        key: key.clone(),
+                        place,
+                    },
+                    &t.keys,
+                )
+                .expect("slot revision")
+        };
+
+        // Project-only non-Owner Grant still yields power_live == false on ACT_BATCH.
+        let carol_live = check_and_fold_batch(
+            &mut m,
+            &mut a,
+            carol,
+            &carol_key,
+            vec![SlotWrite::set(
+                key_a.clone(),
+                SettingPlace::Project(proj_carol),
+                &Value::Text("carol-batch".into()),
+                Vec::new(),
+            )],
+        );
+        assert!(!carol_live);
+        let carol_rev = rev_of(&m, &key_a, SettingPlace::Project(proj_carol));
+        assert_eq!(carol_rev.value, None);
+        assert_eq!(carol_rev.standing, SlotStanding::Pending);
+
+        for (label, person, signer_key) in [
+            ("owner2", owner2, &owner2_key),
+            ("bob-vault-grant", bob, &bob_key),
+        ] {
+            let proj_a = id(&format!("p08-batch-{label}-a"));
+            let proj_b = id(&format!("p08-batch-{label}-b"));
+            let place_a = Place {
+                project: Axis::One(proj_a),
+                ..vault_place()
+            };
+            let holder = Holder::person(person);
+
+            // (a) Project-scoped Limit blocks ACT_BATCH on proj_a, allows proj_b, and settles after release.
+            let lim_proj = issue_limit(&mut m, &mut a, holder, Reach::At(place_a), LimitKind::Deny);
+            let live_blocked = check_and_fold_batch(
+                &mut m,
+                &mut a,
+                person,
+                signer_key,
+                vec![SlotWrite::set(
+                    key_a.clone(),
+                    SettingPlace::Project(proj_a),
+                    &Value::Text("blocked-proj".into()),
+                    Vec::new(),
+                )],
+            );
+            assert!(
+                !live_blocked,
+                "{label}: project Limit must suppress ACT_BATCH"
+            );
+            let rev_a = rev_of(&m, &key_a, SettingPlace::Project(proj_a));
+            assert_eq!(
+                rev_a.value, None,
+                "{label}: blocked proj_a write must not settle"
+            );
+            assert_eq!(rev_a.standing, SlotStanding::Pending);
+
+            let live_outside = check_and_fold_batch(
+                &mut m,
+                &mut a,
+                person,
+                signer_key,
+                vec![SlotWrite::set(
+                    key_a.clone(),
+                    SettingPlace::Project(proj_b),
+                    &Value::Text("outside-proj".into()),
+                    Vec::new(),
+                )],
+            );
+            assert!(live_outside, "{label}: unaffected proj_b must stay live");
+            let rev_b = rev_of(&m, &key_a, SettingPlace::Project(proj_b));
+            assert_eq!(rev_b.value, Some(Value::Text("outside-proj".into())));
+            assert_eq!(rev_b.standing, SlotStanding::Settled);
+
+            release_limit(&mut m, &mut a, lim_proj);
+            let heads_a = rev_of(&m, &key_a, SettingPlace::Project(proj_a)).heads;
+            let live_after_release = check_and_fold_batch(
+                &mut m,
+                &mut a,
+                person,
+                signer_key,
+                vec![SlotWrite::set(
+                    key_a.clone(),
+                    SettingPlace::Project(proj_a),
+                    &Value::Text("after-proj-release".into()),
+                    heads_a,
+                )],
+            );
+            assert!(
+                live_after_release,
+                "{label}: released project Limit must allow ACT_BATCH"
+            );
+            let rev_a = rev_of(&m, &key_a, SettingPlace::Project(proj_a));
+            assert_eq!(rev_a.value, Some(Value::Text("after-proj-release".into())));
+            assert_eq!(rev_a.standing, SlotStanding::Settled);
+
+            // (b) Per-key `setting.key.<k>` Limit blocks ACT_BATCH touching key_a, allows unaffected key_b.
+            let key_a_power = core_grant::judge::setting_key_power(&key_a).expect("key power");
+            let lim_key = issue_limit(
+                &mut m,
+                &mut a,
+                holder,
+                Reach::Vault,
+                LimitKind::Restrict {
+                    removes: [key_a_power].into(),
+                },
+            );
+            let heads_a = rev_of(&m, &key_a, SettingPlace::Project(proj_a)).heads;
+            let live_key_blocked = check_and_fold_batch(
+                &mut m,
+                &mut a,
+                person,
+                signer_key,
+                vec![
+                    SlotWrite::set(
+                        key_a.clone(),
+                        SettingPlace::Project(proj_a),
+                        &Value::Text("blocked-key".into()),
+                        heads_a,
+                    ),
+                    SlotWrite::set(
+                        key_b.clone(),
+                        SettingPlace::Project(proj_a),
+                        &Value::Text("collateral".into()),
+                        Vec::new(),
+                    ),
+                ],
+            );
+            assert!(
+                !live_key_blocked,
+                "{label}: per-key Limit must suppress ACT_BATCH"
+            );
+            let rev_a = rev_of(&m, &key_a, SettingPlace::Project(proj_a));
+            assert_eq!(rev_a.value, Some(Value::Text("after-proj-release".into())));
+            assert_eq!(rev_a.standing, SlotStanding::Pending);
+            let rev_b_in_a = rev_of(&m, &key_b, SettingPlace::Project(proj_a));
+            assert_eq!(rev_b_in_a.value, None);
+            assert_eq!(rev_b_in_a.standing, SlotStanding::Pending);
+
+            let live_key_b = check_and_fold_batch(
+                &mut m,
+                &mut a,
+                person,
+                signer_key,
+                vec![SlotWrite::set(
+                    key_b.clone(),
+                    SettingPlace::Project(proj_b),
+                    &Value::Text("unaffected-key".into()),
+                    Vec::new(),
+                )],
+            );
+            assert!(live_key_b, "{label}: unaffected key_b must settle");
+            let rev_b2 = rev_of(&m, &key_b, SettingPlace::Project(proj_b));
+            assert_eq!(rev_b2.value, Some(Value::Text("unaffected-key".into())));
+            assert_eq!(rev_b2.standing, SlotStanding::Settled);
+
+            release_limit(&mut m, &mut a, lim_key);
+            let heads_a = rev_of(&m, &key_a, SettingPlace::Project(proj_a)).heads;
+            let live_key_released = check_and_fold_batch(
+                &mut m,
+                &mut a,
+                person,
+                signer_key,
+                vec![SlotWrite::set(
+                    key_a.clone(),
+                    SettingPlace::Project(proj_a),
+                    &Value::Text("after-key-release".into()),
+                    heads_a,
+                )],
+            );
+            assert!(
+                live_key_released,
+                "{label}: released per-key Limit must allow ACT_BATCH"
+            );
+            let rev_a = rev_of(&m, &key_a, SettingPlace::Project(proj_a));
+            assert_eq!(rev_a.value, Some(Value::Text("after-key-release".into())));
+            assert_eq!(rev_a.standing, SlotStanding::Settled);
+
+            // (c) `LimitKind::Restrict { removes: [ACT_BATCH] }` blocks ACT_BATCH until released.
+            let lim_batch = issue_limit(
+                &mut m,
+                &mut a,
+                holder,
+                Reach::Vault,
+                LimitKind::Restrict {
+                    removes: [ACT_BATCH].into(),
+                },
+            );
+            let heads_b = rev_of(&m, &key_b, SettingPlace::Project(proj_a)).heads;
+            let live_batch_blocked = check_and_fold_batch(
+                &mut m,
+                &mut a,
+                person,
+                signer_key,
+                vec![SlotWrite::set(
+                    key_b.clone(),
+                    SettingPlace::Project(proj_a),
+                    &Value::Text("blocked-batch-restrict".into()),
+                    heads_b,
+                )],
+            );
+            assert!(
+                !live_batch_blocked,
+                "{label}: ACT_BATCH restrict must suppress ACT_BATCH"
+            );
+            let rev_b_in_a = rev_of(&m, &key_b, SettingPlace::Project(proj_a));
+            assert_eq!(rev_b_in_a.value, None);
+            assert_eq!(rev_b_in_a.standing, SlotStanding::Pending);
+
+            release_limit(&mut m, &mut a, lim_batch);
+            let heads_b = rev_of(&m, &key_b, SettingPlace::Project(proj_a)).heads;
+            let live_batch_released = check_and_fold_batch(
+                &mut m,
+                &mut a,
+                person,
+                signer_key,
+                vec![SlotWrite::set(
+                    key_b.clone(),
+                    SettingPlace::Project(proj_a),
+                    &Value::Text("after-batch-release".into()),
+                    heads_b,
+                )],
+            );
+            assert!(
+                live_batch_released,
+                "{label}: released ACT_BATCH restrict must allow ACT_BATCH"
+            );
+            let rev_b_in_a = rev_of(&m, &key_b, SettingPlace::Project(proj_a));
+            assert_eq!(
+                rev_b_in_a.value,
+                Some(Value::Text("after-batch-release".into()))
+            );
+            assert_eq!(rev_b_in_a.standing, SlotStanding::Settled);
+        }
+
+        let replayed = refold(&m.read(), 0).expect("refold succeeds");
+        assert_eq!(*replayed.next.setting, *m.folded.setting);
+    }
+
+    #[test]
+    fn p08_project_and_circle_limits_block_risky_setting_writes_in_fold() {
+        use crate::judge::setting_proposal::setting_context;
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SlotStanding, Value};
+        use core_grant::{Change as Edit, ChangeSet, Limit, LimitKind};
+        use core_rows::scope::Axis;
+        use core_setting::{
+            ACT_SET, CircleRecord, SettingActPayload, SettingPlace, SlotId, SlotWrite,
+        };
+
+        let risky_key = Name::new("probe.p08_risky_scoped");
+        let core_decl = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
+        let mut probe_decl = Declaration::new(Name::new("probe"), Version::new(1, 0, 0));
+        probe_decl.keys.push(
+            KeyDecl::new(
+                risky_key.clone(),
+                Value::Int(100),
+                Value::Int(0),
+                CompareRule::SmallerIsStricter,
+            )
+            .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Circle])
+            .risky(),
+        );
+        let t = Arc::new(put_together(&core_decl, &[probe_decl]).expect("tables"));
+        let mut m = TestMachine::new(&t, false);
+        let mut a = start_a(&m);
+        assert!(
+            m.take_all(&a.acts)
+                .iter()
+                .all(|o| *o == FoldOutcome::Counted)
+        );
+        let root = GrantId::of(&[&a.acts[2].id().0.to_stored(), b"owner"]);
+
+        let owner2 = PersonId::of(&[b"p08-risky-owner2"]);
+        let admit = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            KIND_PERSON_ADMITTED,
+            bytes(&Admitted {
+                person: owner2,
+                kind: PersonKind::Human,
+                invitation: None,
+                rooting: false,
+                first: false,
+            }),
+        );
+        assert_eq!(m.take(&admit), FoldOutcome::Counted);
+        let (owner2_key, _, _) = made_an_owner_with_an_owner_key(&mut a, &mut m, owner2);
+        let risky_key_power = core_grant::judge::setting_key_power(&risky_key).expect("key power");
+        // Standing vault-wide `setting.key.<k>` Grant must NOT bypass scoped Limits either.
+        let give_key = Give {
+            holder: Holder::person(owner2),
+            role: None,
+            powers: [ACT_SET, risky_key_power].into(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        };
+        assert_eq!(
+            m.take(&a.s.next(
+                &m,
+                &a.owner,
+                a.vault,
+                grant_kinds::GIVE,
+                grant_payload(&give_key),
+            )),
+            FoldOutcome::Counted
+        );
+
+        let proj_a = id("p08-risky-proj-a");
+        let proj_b = id("p08-risky-proj-b");
+        let proj_c = id("p08-risky-proj-c");
+        let place_a = Place {
+            project: Axis::One(proj_a),
+            ..vault_place()
+        };
+        let place_c = Place {
+            facet: Axis::One(id("p08-risky-circle-facet")),
+            project: Axis::One(proj_c),
+            ..vault_place()
+        };
+        let maker = core_scope::Actor {
+            who: first_person().0,
+            kind: core_scope::ActorKind::Human,
+        };
+        let made = core_scope::room::RoomRoster::make_at(
+            place_c,
+            core_scope::roles::RoomRoles::shipped(),
+            &maker,
+            Moment(50),
+        )
+        .expect("room made");
+        let (room_kind, room_payload) = made.as_act();
+        let room_act = a.s.next(&m, &a.owner, a.vault, room_kind, room_payload);
+        assert_eq!(m.take(&room_act), FoldOutcome::Counted);
+        let circle_c = CircleRecord::of(a.vault.0, &made.roster, None).place();
+
+        let submit_limit =
+            |m: &mut TestMachine, a: &mut StartA, tag: &str, reach: Reach, kind: LimitKind| -> Id {
+                let edit = ChangeSet {
+                    change_set_id: id(tag),
+                    authored_under: Some(root),
+                    change: Edit::Block(Limit {
+                        subject: Holder::person(owner2),
+                        reach,
+                        kind,
+                        expires: None,
+                    }),
+                };
+                let act = a.s.next(m, &a.owner, a.vault, edit.kind(), bytes(&edit));
+                assert_eq!(m.take(&act), FoldOutcome::Counted);
+                act.id().0
+            };
+        let rev_of = |m: &TestMachine, place: SettingPlace| {
+            m.folded
+                .setting
+                .slot_revision(
+                    &SlotId {
+                        key: risky_key.clone(),
+                        place,
+                    },
+                    &t.keys,
+                )
+                .expect("slot revision")
+        };
+        let inspect_write = |m: &TestMachine,
+                             act: &SignedAct,
+                             payload: &SettingActPayload,
+                             circle_area: Option<Place>| {
+            let read = m.read();
+            let cx = FoldContext::of(&read);
+            let ancestors = ancestors_of_act(&m.folded.values.ancestry, act);
+            let at = act_at(&m.folded, act.id(), act);
+            let suppressed = setting_write_suppressed(
+                &m.folded,
+                &read.snapshot,
+                act,
+                &at,
+                Holder::person(owner2),
+                &payload.writes[0],
+                circle_area,
+            );
+            let live = setting_grant_live(
+                &m.folded,
+                &read.snapshot,
+                &cx,
+                act.id(),
+                act,
+                Some(payload),
+                &ancestors,
+                owner2,
+                circle_area,
+            );
+            (suppressed, live)
+        };
+
+        // 1. Project-scoped Owner-basis Limit blocks owner2's risky write at Project(proj_a)
+        //    even though owner2 holds both an Owner Grant and a vault-wide `setting.key.<k>` Grant.
+        let _lim_proj_a = submit_limit(
+            &mut m,
+            &mut a,
+            "p08-risky-limit-proj-a",
+            Reach::At(place_a),
+            LimitKind::Deny,
+        );
+        let payload_proj_a = SettingActPayload {
+            writes: vec![SlotWrite::set(
+                risky_key.clone(),
+                SettingPlace::Project(proj_a),
+                &Value::Int(15),
+                Vec::new(),
+            )],
+        };
+        let act_proj_a =
+            a.s.next(&m, &owner2_key, a.vault, ACT_SET, payload_proj_a.encode());
+        let (suppressed_a, live_a) = inspect_write(&m, &act_proj_a, &payload_proj_a, None);
+        assert!(
+            suppressed_a,
+            "project Limit must suppress risky slot at proj_a"
+        );
+        assert!(
+            !live_a,
+            "project Limit must make power_live false at proj_a"
+        );
+        assert_eq!(m.take(&act_proj_a), FoldOutcome::Counted);
+        let rev_a = rev_of(&m, SettingPlace::Project(proj_a));
+        assert_eq!(rev_a.value, None);
+        assert_eq!(rev_a.standing, SlotStanding::Pending);
+
+        // 2. Under only the proj_a Limit, owner2 can still edit the same risky key at Vault and proj_b.
+        for (place, val) in [
+            (SettingPlace::Vault, 25i64),
+            (SettingPlace::Project(proj_b), 35i64),
+        ] {
+            let payload = SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    risky_key.clone(),
+                    place,
+                    &Value::Int(val),
+                    Vec::new(),
+                )],
+            };
+            let act =
+                a.s.next(&m, &owner2_key, a.vault, ACT_SET, payload.encode());
+            let (suppressed, live) = inspect_write(&m, &act, &payload, None);
+            assert!(!suppressed, "proj_a Limit must not suppress {place:?}");
+            assert!(live, "owner2 remains live at {place:?}");
+            assert_eq!(m.take(&act), FoldOutcome::Counted);
+            let rev = rev_of(&m, place);
+            assert_eq!(rev.value, Some(Value::Int(val)));
+            assert_eq!(rev.standing, SlotStanding::Settled);
+        }
+
+        // 3. Circle-scoped Owner-basis Limit blocks owner2's risky write at SettingPlace::Circle.
+        let lim_circle = submit_limit(
+            &mut m,
+            &mut a,
+            "p08-risky-limit-circle",
+            Reach::At(place_c),
+            LimitKind::Deny,
+        );
+        let circle_payload = SettingActPayload {
+            writes: vec![SlotWrite::set(
+                risky_key.clone(),
+                circle_c,
+                &Value::Int(12),
+                Vec::new(),
+            )],
+        };
+        let circle_cx = setting_context(&m.folded, place_c, Some(owner2.0));
+        let act_circle = a.s.next(
+            &m,
+            &owner2_key,
+            a.vault,
+            ACT_SET,
+            circle_payload.encode_at(&circle_cx),
+        );
+        let (suppressed_c, live_c) = inspect_write(&m, &act_circle, &circle_payload, Some(place_c));
+        assert!(suppressed_c, "circle Limit must suppress risky circle slot");
+        assert!(!live_c, "circle Limit must make power_live false at circle");
+        assert_eq!(m.take(&act_circle), FoldOutcome::Counted);
+        let rev_c = rev_of(&m, circle_c);
+        assert_eq!(rev_c.value, None);
+        assert_eq!(rev_c.standing, SlotStanding::Pending);
+
+        // Releasing the circle-scoped Limit allows owner2's risky circle edit to settle in force.
+        let release = ChangeSet {
+            change_set_id: id("p08-risky-release-circle"),
+            authored_under: Some(root),
+            change: Edit::ReleaseLimit(lim_circle),
+        };
+        let release_act =
+            a.s.next(&m, &a.owner, a.vault, release.kind(), bytes(&release));
+        assert_eq!(m.take(&release_act), FoldOutcome::Counted);
+        let heads_c = rev_of(&m, circle_c).heads;
+        let circle_payload_ok = SettingActPayload {
+            writes: vec![SlotWrite::set(
+                risky_key.clone(),
+                circle_c,
+                &Value::Int(18),
+                heads_c,
+            )],
+        };
+        let circle_cx_ok = setting_context(&m.folded, place_c, Some(owner2.0));
+        let act_circle_ok = a.s.next(
+            &m,
+            &owner2_key,
+            a.vault,
+            ACT_SET,
+            circle_payload_ok.encode_at(&circle_cx_ok),
+        );
+        let (suppressed_ok, live_ok) =
+            inspect_write(&m, &act_circle_ok, &circle_payload_ok, Some(place_c));
+        assert!(!suppressed_ok);
+        assert!(live_ok);
+        assert_eq!(m.take(&act_circle_ok), FoldOutcome::Counted);
+        let rev_c = rev_of(&m, circle_c);
+        assert_eq!(rev_c.value, Some(Value::Int(18)));
+        assert_eq!(rev_c.standing, SlotStanding::Settled);
 
         let replayed = refold(&m.read(), 0).expect("refold succeeds");
         assert_eq!(*replayed.next.setting, *m.folded.setting);

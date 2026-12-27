@@ -32,8 +32,7 @@ use core_checkin::classes;
 use core_decls::grant::powers;
 use core_pack_api::{ActContext, Undo, VerbDecl};
 use core_base::register::{Name, Refusal};
-#[cfg(test)]
-use core_rows::scope::Axis;
+use core_rows::scope::{Axis, Place};
 use core_scope::ParentChain;
 use core_decls::setting::{
     ChangeSigner, KEY_MODEL_ROLES, SetBy, SlotStanding, Sync, VERB_READ_SLOT, VERB_SEAT_SLOT,
@@ -393,14 +392,15 @@ fn list_each(view: &dyn View, facts: &CoreFacts<'_>, read: impl Fn(&Name) -> Res
     Ok(read_answer(&out))
 }
 
-/// True when the proved actor is an unsuppressed Owner of the vault (Grant's answer with People's).
-fn actor_is_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
+/// True when the proved actor is an unsuppressed Owner of the vault for `act_kind`
+/// (Grant's answer with People's).
+fn actor_is_owner_for_act(cx: &ActContext, facts: &CoreFacts<'_>, act_kind: &Name) -> bool {
     cx.actor.as_person().is_some_and(|p| {
         core_grant::is_owner(p, &facts.folded.grant, &facts.folded.people)
             && !core_grant::judge::suppressed_at(
                 &facts.folded.grant,
                 core_decls::grant::Holder::person(p),
-                &core_setting::ACT_SET,
+                act_kind,
                 &Reach::Vault,
                 &ParentChain::default(),
                 facts.times.authority,
@@ -409,42 +409,95 @@ fn actor_is_owner(cx: &ActContext, facts: &CoreFacts<'_>) -> bool {
     })
 }
 
-fn actor_is_owner_for(
+fn slot_suppression_reach(cx: &ActContext, place: &SettingPlace) -> Reach {
+    match place {
+        SettingPlace::Project(project) => Reach::At(Place {
+            project: Axis::One(*project),
+            ..crate::core_body::part_b::vault_place()
+        }),
+        SettingPlace::Circle(_) => Reach::At(cx.place),
+        _ => Reach::Vault,
+    }
+}
+
+fn reach_chain(view: &dyn View, reach: &Reach) -> ParentChain {
+    match reach {
+        Reach::Vault => ParentChain::default(),
+        Reach::At(place) => crate::core_body::chain_at(view, place)
+            .unwrap_or_else(|_| ParentChain::alone(*place)),
+    }
+}
+
+fn suppressed_for_slot(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    holder: core_decls::grant::Holder,
+    key: &Name,
+    place: &SettingPlace,
+) -> bool {
+    let check_at = |reach: &Reach, chain: &ParentChain| {
+        core_grant::judge::suppressed_at(
+            &facts.folded.grant,
+            holder,
+            &core_setting::ACT_SET,
+            reach,
+            chain,
+            facts.times.authority,
+            None,
+        ) || core_grant::judge::setting_key_power(key).is_some_and(|power| {
+            core_grant::judge::suppressed_at(
+                &facts.folded.grant,
+                holder,
+                &power,
+                reach,
+                chain,
+                facts.times.authority,
+                None,
+            )
+        })
+    };
+    let slot_reach = slot_suppression_reach(cx, place);
+    let slot_chain = reach_chain(view, &slot_reach);
+    if check_at(&slot_reach, &slot_chain) {
+        return true;
+    }
+    let cx_reach = Reach::At(cx.place);
+    if cx_reach != slot_reach {
+        let check_cx = match slot_reach {
+            Reach::Vault => true,
+            Reach::At(slot_place) => {
+                cx.place.is_inside(&slot_place)
+                    || matches!(
+                        place,
+                        SettingPlace::Project(project) if cx.place.project == Axis::One(*project)
+                    )
+            }
+        };
+        if check_cx {
+            let cx_chain = reach_chain(view, &cx_reach);
+            if check_at(&cx_reach, &cx_chain) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn actor_is_owner_for_slot(
     cx: &ActContext,
     view: &dyn View,
     facts: &CoreFacts<'_>,
     key: &Name,
+    place: &SettingPlace,
 ) -> bool {
-    if !actor_is_owner(cx, facts) {
+    if !actor_is_owner_for_act(cx, facts, &core_setting::ACT_SET) {
         return false;
     }
     let Some(p) = cx.actor.as_person() else {
         return false;
     };
-    let chain = crate::core_body::chain_at(view, &cx.place)
-        .unwrap_or_else(|_| ParentChain::alone(cx.place));
-    let reach = Reach::At(cx.place);
-    let holder = core_decls::grant::Holder::person(p);
-    let suppressed = core_grant::judge::suppressed_at(
-        &facts.folded.grant,
-        holder,
-        &core_setting::ACT_SET,
-        &reach,
-        &chain,
-        facts.times.authority,
-        None,
-    ) || core_grant::judge::setting_key_power(key).is_some_and(|power| {
-        core_grant::judge::suppressed_at(
-            &facts.folded.grant,
-            holder,
-            &power,
-            &reach,
-            &chain,
-            facts.times.authority,
-            None,
-        )
-    });
-    !suppressed
+    !suppressed_for_slot(cx, view, facts, core_decls::grant::Holder::person(p), key, place)
 }
 
 /// The mark in force for a judgement here. In a rooted vault it is the one the Owner's signed moves give (Setting's part
@@ -467,7 +520,16 @@ fn expect_as_seen(view: &dyn View, key: RowKey, batch: Batch) -> Batch {
 /// a key by the power `setting.key.<key>` (`core_grant::setting_key_power`); one that ran out, is narrowed away here or
 /// was taken back names nothing. Setting picks the Grant a change stands on (`core_setting::may_change`).
 // TRIAL[join-setting-key-power]: a Grant whose power is the BARE key is still read beside it, by the first Grant that gives the power (a give of that form is in `core-gate/src/tables/joins_bodies.rs`); this second reading goes, with the second loop of the fold's `fold_setting`, when that give names `setting_key_power(&key)`.
-fn owner_grants_naming(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<Vec<OwnerGrant>, Refusal> {
+fn owner_grants_naming(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    key: &Name,
+    place: &SettingPlace,
+) -> Result<Vec<OwnerGrant>, Refusal> {
+    if suppressed_for_slot(cx, view, facts, cx.actor, key, place) {
+        return Ok(Vec::new());
+    }
     let (grant, people) = (&facts.folded.grant, &facts.folded.people);
     let (chain, at) = (read_at(view, cx, facts)?.chain, Reach::At(cx.place));
     let mut named: Vec<OwnerGrant> = core_grant::owner_grants_naming_keys(&cx.actor, &at, grant, people, &chain, facts.times.authority)
@@ -496,11 +558,17 @@ fn owner_grants_naming(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, 
 /// Grant refuses the act there. So this judgement is the second one, at the write, of the first holder only: it can
 /// refuse what the door let through (the mark moved, the Grant ended), and it is never the proof that the other holders
 /// may change the key. A caller that runs this body without the door has judged the actor and nobody else.
-fn may_change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name) -> Result<(MayChange, Batch), Refusal> {
+fn may_change(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    key: &Name,
+    place: &SettingPlace,
+) -> Result<(MayChange, Batch), Refusal> {
     let mark = mark_now(view, facts, key)?;
-    let is_owner = actor_is_owner_for(cx, view, facts, key);
+    let is_owner = actor_is_owner_for_slot(cx, view, facts, key, place);
     let owner_grants: Vec<OwnerGrant> = match mark {
-        SetBy::Risky if !is_owner => owner_grants_naming(cx, view, facts, key)?,
+        SetBy::Risky if !is_owner => owner_grants_naming(cx, view, facts, key, place)?,
         _ => Vec::new(),
     };
     let verdict = core_setting::may_change(key, mark, &Caller { is_owner, owner_grants: &owner_grants })?;
@@ -560,7 +628,8 @@ fn change(
     // A key whose owning notion supplies a check is told who signs: the Owner, or anyone else whose change counts.
     // In a rooted vault the check is asked of Setting's part of the folded state, on the values the fold of this act
     // will hand it: an act the fold would not count is refused here, before it is drafted and signed.
-    let signer = if actor_is_owner_for(cx, view, facts, &key) {
+    let owner = actor_is_owner_for_slot(cx, view, facts, &key, &place);
+    let signer = if owner {
         ChangeSigner::Owner
     } else {
         ChangeSigner::UnderGrant
@@ -594,7 +663,6 @@ fn change(
                     "a governor signs their own edit",
                 )
             })?;
-        let owner = actor_is_owner(cx, facts);
         facts.folded.with_governance(
             view,
             keys,
@@ -618,7 +686,7 @@ fn change(
         )
     } else {
         if setting.delegation(&slot, None).is_some() {
-            let word = if actor_is_owner(cx, facts) {
+            let word = if owner {
                 core_setting::words::GOVERNANCE_RECOVERY_PENDING
             } else {
                 core_setting::words::BOUND_REFUSED
@@ -628,7 +696,7 @@ fn change(
                 "this scoped slot needs its signed governance proof",
             ));
         }
-        may_change(cx, view, facts, &key)?
+        may_change(cx, view, facts, &key, &place)?
     };
     if value.is_some() {
         item_exists(view, &key, &place)?;
@@ -714,10 +782,32 @@ pub(crate) fn install_diff(
     }
     // The install power cannot stand in for the vault-wide power needed by Setting's fold.
     // A proposal is not a standing power to write, even on a normal key.
-    let setting_grant = if actor_is_owner(cx, facts) {
+    let setting_grant = if actor_is_owner_for_act(cx, facts, &core_setting::ACT_BATCH)
+        && actor_is_owner_for_act(cx, facts, &core_setting::ACT_SET)
+        && decl
+            .overrides()
+            .all(|(k, _)| actor_is_owner_for_slot(cx, view, facts, k, &place))
+    {
         None
     } else {
         let grant = &facts.folded.grant;
+        if core_grant::judge::suppressed_at(
+            grant,
+            cx.actor,
+            &core_setting::ACT_BATCH,
+            &Reach::Vault,
+            &ParentChain::default(),
+            facts.times.authority,
+            None,
+        ) || decl
+            .overrides()
+            .any(|(k, _)| suppressed_for_slot(cx, view, facts, cx.actor, k, &place))
+        {
+            return Err(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                "setting batch write is suppressed by an active Limit",
+            ));
+        }
         let allowed = core_grant::judge_with(
             &cx.actor,
             &SET,
@@ -742,7 +832,7 @@ pub(crate) fn install_diff(
     decl.overrides()
         .map(|(key, requested)| {
             let target = keys.require(key)?;
-            let under = match may_change(cx, view, facts, key)?.0 {
+            let under = match may_change(cx, view, facts, key, &place)?.0 {
                 MayChange::UnderOwnerGrant(id) => Some(id),
                 MayChange::Owner => None,
                 MayChange::Ordinary => setting_grant,
@@ -932,7 +1022,7 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
         let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
         check_seat_place(&a.place)?;
         slot_fits(cx, facts, &a.place, None)?;
-        let _ = may_change(cx, view, facts, &KEY_MODEL_ROLES)?;
+        let _ = may_change(cx, view, facts, &KEY_MODEL_ROLES, &a.place)?;
         let slot = SlotId { key: KEY_MODEL_ROLES, place: a.place };
         let part = live_setting(view, facts);
         let planned = part.plan_seat_slot(
@@ -1304,7 +1394,7 @@ pub fn prepare_seat_slot(
         a.place,
         next_value.as_ref(),
     )?;
-    let signer = if actor_is_owner(cx, facts) {
+    let signer = if actor_is_owner_for_slot(cx, view, facts, &key, &a.place) {
         ChangeSigner::Owner
     } else {
         ChangeSigner::UnderGrant
@@ -1314,7 +1404,7 @@ pub fn prepare_seat_slot(
         Some(v) => core_setting::set_as(view, keys, &key, a.place, v.clone(), signer, folded)?,
         None => core_setting::clear_as(view, keys, &key, a.place, signer, folded)?,
     };
-    let (verdict, relied_on) = may_change(cx, view, facts, &key)?;
+    let (verdict, relied_on) = may_change(cx, view, facts, &key, &a.place)?;
     let relied_on = expect_as_seen(view, core_setting::value_row_key(&key, &a.place), relied_on);
     let under = match verdict {
         MayChange::UnderOwnerGrant(id) => Some(id),
@@ -1380,7 +1470,7 @@ fn seat_slot(
         a.place,
         next_value.as_ref(),
     )?;
-    let signer = if actor_is_owner(cx, facts) {
+    let signer = if actor_is_owner_for_slot(cx, view, facts, &key, &a.place) {
         ChangeSigner::Owner
     } else {
         ChangeSigner::UnderGrant
@@ -1389,7 +1479,7 @@ fn seat_slot(
         Some(v) => core_setting::set_as(view, keys, &key, a.place, v.clone(), signer, None)?,
         None => core_setting::clear_as(view, keys, &key, a.place, signer, None)?,
     };
-    let (verdict, relied_on) = may_change(cx, view, facts, &key)?;
+    let (verdict, relied_on) = may_change(cx, view, facts, &key, &a.place)?;
     let under = match verdict {
         MayChange::UnderOwnerGrant(id) => Some(id),
         MayChange::Ordinary | MayChange::Owner => None,
@@ -1412,19 +1502,10 @@ fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
     let a: MarkMove = args(&move_mark_decl(), cx, input)?;
     slot_fits(cx, facts, &SettingPlace::Vault, None)?;
     let keys = &facts.tables.keys;
-    let is_owner = actor_is_owner(cx, facts)
-        && cx.actor.as_person().is_some_and(|p| {
-            !core_grant::judge::suppressed_at(
-                &facts.folded.grant,
-                core_decls::grant::Holder::person(p),
-                &core_setting::ACT_MOVE_MARK,
-                &Reach::Vault,
-                &ParentChain::default(),
-                facts.times.authority,
-                None,
-            )
-        });
-    let caller = Caller { is_owner, owner_grants: &[] };
+    let caller = Caller {
+        is_owner: actor_is_owner_for_act(cx, facts, &core_setting::ACT_MOVE_MARK),
+        owner_grants: &[],
+    };
     // Setting's rule refuses here on both paths; with no root its batch (the mark's row and the entry in the list) is the move.
     let row_move = core_setting::move_mark(view, keys, &a.key, a.to, &caller)?;
     if !facts.folded.rooted {
@@ -2246,6 +2327,1052 @@ mod tests {
         );
         fold_acts(&mut b, &[recover_act], Moment(deadline));
         assert!(b.folded.setting.delegation(&slot, None).is_none());
+    }
+
+    #[test]
+    fn p08_preflight_move_mark_governance_and_seat_slot_align_with_fold_limits() {
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SuppliedRule};
+        use core_gate_read::fold::{FoldOutcome, fold_run};
+        use core_gate_read::folded::{FoldContext, Folded};
+        use core_gate_read::types::{ReadState, Times};
+        use core_grant::fold::{
+            FirstGrants, Give, act_kinds as grant_kinds, payload as grant_payload,
+        };
+        use core_grant::{Change as Edit, ChangeSet, GrantKind, Holder, Limit, LimitKind};
+        use core_machine::MachineClass;
+        use core_people::acts::{
+            Admitted, KIND_KEY_ENROLLED, KIND_PERSON_ADMITTED, KIND_RECOVERY_ROOT_SET,
+            KeyEnrolment, PURPOSE_KEY_POSSESSION, PURPOSE_KIT_SECOND, RecoveryRootSet,
+            kit_add_second, kit_message, possession_message,
+        };
+        use core_people::{KeyClass, PersonId};
+        use core_rows::replica::CopyState;
+        use core_rows::scope::Moment;
+        use core_secret::Keystore;
+        use core_setting::{Governors, RecoveryPolicy, ValueBound};
+        use core_vault::{ActBody, ActId, RootedBy, SignedAct, vault_id_of};
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::sync::Arc;
+
+        const KEY_GOV: Name = Name::new("setting.p08_gov_cap");
+        const KEY_GOV2: Name = Name::new("setting.p08_gov_cap_two");
+        const PACK_MODEL: Name = Name::new("model");
+        const RULE_SEAT_OWNER: Name = Name::new("model.p08_seat_requires_owner");
+        const WORD_UNDER_GRANT: Name = Name::new("model.p08_signer_under_grant");
+        const DEFAULT_DELAY_MS: u64 = 7 * 24 * 3_600_000;
+
+        fn never_wider(_a: &Value, _b: &Value) -> bool {
+            false
+        }
+        fn require_owner_signer(
+            _before: &[Value],
+            _after: Option<&Value>,
+            signer: ChangeSigner,
+        ) -> Result<(), Refusal> {
+            match signer {
+                ChangeSigner::Owner => Ok(()),
+                ChangeSigner::UnderGrant => Err(Refusal::new(
+                    WORD_UNDER_GRANT,
+                    "seat slot evaluated ChangeSigner::UnderGrant",
+                )),
+            }
+        }
+        let seat_rule = SuppliedRule {
+            no_wider: never_wider,
+            check: require_owner_signer,
+            check_signed: None,
+        };
+
+        let mut core_decl = super::super::testing::core_declaration();
+        core_decl
+            .keys
+            .push(core_setting::governance_recovery_delay_key());
+        for k in [KEY_GOV, KEY_GOV2] {
+            core_decl.keys.push(
+                KeyDecl::new(
+                    k,
+                    Value::Int(10),
+                    Value::Int(0),
+                    CompareRule::SmallerIsStricter,
+                )
+                .at(&[PlaceKind::Vault, PlaceKind::Project])
+                .risky(),
+            );
+        }
+        let empty = Value::Map(BTreeMap::new());
+        let mut model_decl =
+            core_pack_api::Declaration::new(PACK_MODEL, core_pack_api::Version::new(1, 0, 0));
+        model_decl.keys.push(
+            KeyDecl::new(
+                KEY_MODEL_ROLES,
+                empty.clone(),
+                empty,
+                CompareRule::NotComparable,
+            )
+            .at(&[
+                PlaceKind::Vault,
+                PlaceKind::Project,
+                PlaceKind::Person,
+                PlaceKind::Machine,
+            ])
+            .supplied_rule(RULE_SEAT_OWNER),
+        );
+
+        let mut b = Bench::of(&core_decl);
+        b.tables = core_pack::put_together_with(
+            &core_decl,
+            &[model_decl],
+            &[(PACK_MODEL, RULE_SEAT_OWNER, seat_rule)],
+        )
+        .expect("tables with seat signer supplied rule");
+        let new_keys = core_setting::keys_new_in_build(&b.view(), &b.tables.keys)
+            .expect("accept model.roles default");
+        b.apply(id("core"), new_keys)
+            .expect("model.roles default lands");
+
+        let owner1_id = PersonId(id("p08-owner1"));
+        let owner2_id = PersonId(id("p08-owner2"));
+        let steward_id = PersonId(id("p08-steward"));
+        let owner1 = Holder::person(owner1_id);
+        let owner2 = Holder::person(owner2_id);
+        let first_rows =
+            core_people::person::first_person(owner1_id, PersonKind::Human, "owner1", world());
+        b.apply(owner1_id.0, first_rows)
+            .expect("first person written");
+
+        let read_of = |b: &Bench, recording: Moment, authority: Moment| ReadState {
+            snapshot: b.store.snapshot(),
+            folded: b.folded.clone(),
+            tables: Arc::new(b.tables.clone()),
+            verbs: Arc::default(),
+            copy: CopyState {
+                storage: b.copy,
+                joined: true,
+            },
+            machine: b.machine,
+            times: Times {
+                recording,
+                authority,
+            },
+        };
+        let initial_read = read_of(&b, Moment(1), Moment(1));
+        b.folded = Folded::from_rows(&initial_read.snapshot, &FoldContext::of(&initial_read))
+            .expect("initial state from rows");
+
+        let mut ks = Keystore::in_memory();
+        let owner1_key = ks.generate();
+        let owner1_pub = ks.public(&owner1_key).expect("owner1 pub");
+        let owner2_first_key = ks.generate();
+        let owner2_first_pub = ks.public(&owner2_first_key).expect("owner2 first pub");
+        let owner2_root_key = ks.generate();
+        let owner2_root_pub = ks.public(&owner2_root_key).expect("owner2 root pub");
+        let owner2_kit_key = ks.generate();
+        let owner2_kit_pub = ks.public(&owner2_kit_key).expect("owner2 kit pub");
+        let owner2_key = ks.generate();
+        let owner2_pub = ks.public(&owner2_key).expect("owner2 pub");
+        let recovery_key = ks.generate();
+        let recovery_pub = ks.public(&recovery_key).expect("recovery pub");
+        let kit_key = ks.generate();
+        let kit_pub = ks.public(&kit_key).expect("kit pub");
+        let machine_key = ks.generate();
+
+        let first_body =
+            core_vault::start::first_act_body(owner1_pub, [7; 32], RootedBy::OwnerKey, Moment(1));
+        let first_act = SignedAct::sign(first_body, &ks, &owner1_key).expect("first act signed");
+        let vault = vault_id_of(&first_act);
+
+        let mut seq1 = 1u64;
+        let mut seq2 = 0u64;
+        let mut head = first_act.id();
+        let sign_by = |ks: &Keystore,
+                       who: core_secret::KeyHandle,
+                       signer_pub: core_secret::PublicKey,
+                       seq: &mut u64,
+                       parent: ActId,
+                       kind: Name,
+                       payload: Vec<u8>,
+                       at: Moment|
+         -> SignedAct {
+            *seq += 1;
+            let body = ActBody {
+                vault: Some(vault),
+                kind,
+                payload,
+                signer: signer_pub,
+                seq: *seq,
+                parents: vec![parent],
+                at,
+                actor: None,
+            };
+            SignedAct::sign(body, ks, &who).expect("act signed")
+        };
+
+        let people_rows = core_people::person::part_from_rows(&b.view());
+        let admit1 = core_people::person::rooting_admissions(&people_rows).remove(0);
+        let enrol1 = core_people::keys::enrol_key(
+            &people_rows,
+            owner1_id,
+            owner1_pub,
+            KeyClass::Device,
+            None,
+        )
+        .expect("enrol owner1 key");
+        let recovery_poss = ks
+            .sign(
+                &recovery_key,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(
+                    Some(vault),
+                    owner1_id,
+                    recovery_pub,
+                    KeyClass::RecoveryRoot,
+                ),
+            )
+            .expect("recovery possession");
+        let root_set = core_people::keys::set_recovery_root_keys(
+            &people_rows,
+            owner1_id,
+            recovery_pub,
+            Some(kit_pub),
+            Some(recovery_poss),
+        )
+        .expect("recovery root");
+        let profile = core_machine::pairing::first_machine_draft(
+            &ks,
+            &machine_key,
+            vault,
+            owner1_id,
+            MachineClass::Yours,
+        )
+        .expect("first machine draft");
+        let grants = grant_payload(&FirstGrants {
+            first_person: owner1_id,
+            defaults: vec![],
+            build_table: [9; 32],
+        });
+        let admit_owner2 = postcard::to_allocvec(&Admitted {
+            person: owner2_id,
+            kind: PersonKind::Human,
+            invitation: None,
+            rooting: false,
+            first: false,
+        })
+        .expect("admit owner2");
+        let owner2_first_poss = ks
+            .sign(
+                &owner2_first_key,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(Some(vault), owner2_id, owner2_first_pub, KeyClass::Device),
+            )
+            .expect("owner2 first possession");
+        let enrol_owner2_first = postcard::to_allocvec(&KeyEnrolment {
+            person: owner2_id,
+            key: owner2_first_pub,
+            class: KeyClass::Device,
+            possession: Some(owner2_first_poss),
+        })
+        .expect("enrol owner2 first");
+        let give_owner2 = grant_payload(&Give {
+            holder: owner2,
+            role: Some(core_grant::roles::OWNER),
+            powers: BTreeSet::new(),
+            reach: Reach::Vault,
+            kind: GrantKind::Ordinary,
+            line_maxima: BTreeMap::new(),
+            widens: None,
+        });
+        let admit_steward = postcard::to_allocvec(&Admitted {
+            person: steward_id,
+            kind: PersonKind::Human,
+            invitation: None,
+            rooting: false,
+            first: false,
+        })
+        .expect("admit steward");
+
+        let mut rooting = vec![first_act];
+        for (idx, (kind, payload)) in [
+            (admit1.kind, admit1.payload),
+            (grant_kinds::FIRST_GRANTS, grants),
+            (enrol1.kind, enrol1.payload),
+            (root_set.kind, root_set.payload),
+            (profile.kind, profile.payload),
+            (KIND_PERSON_ADMITTED, admit_owner2),
+            (KIND_KEY_ENROLLED, enrol_owner2_first),
+            (grant_kinds::GIVE, give_owner2),
+            (KIND_PERSON_ADMITTED, admit_steward),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let act = sign_by(
+                &ks,
+                owner1_key,
+                owner1_pub,
+                &mut seq1,
+                head,
+                kind,
+                payload,
+                Moment(2 + idx as u64),
+            );
+            head = act.id();
+            rooting.push(act);
+        }
+
+        let fold_counted = |b: &mut Bench, acts: &[SignedAct], at: Moment| {
+            let read = read_of(b, at, at);
+            let steps = fold_run(&read, acts).expect("fold_run succeeds");
+            assert!(
+                steps.iter().all(|s| s.outcome == FoldOutcome::Counted),
+                "expected all acts counted: {:?}",
+                steps.iter().map(|s| s.outcome).collect::<Vec<_>>()
+            );
+            let next = steps.last().expect("at least one step").next.clone();
+            let batch = steps
+                .into_iter()
+                .fold(Batch::new(), |acc, s| acc.and(s.batch));
+            b.apply(owner1_id.0, batch).expect("fold batch applies");
+            b.folded = next;
+        };
+        fold_counted(&mut b, &rooting, Moment(20));
+        // owner2 sets their own recovery root and enrols an owner-grade key through their kit.
+        let mut seq2_first = 0u64;
+        let owner2_root_poss = ks
+            .sign(
+                &owner2_root_key,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(
+                    Some(vault),
+                    owner2_id,
+                    owner2_root_pub,
+                    KeyClass::RecoveryRoot,
+                ),
+            )
+            .expect("owner2 root possession");
+        let set_o2_root = sign_by(
+            &ks,
+            owner2_first_key,
+            owner2_first_pub,
+            &mut seq2_first,
+            head,
+            KIND_RECOVERY_ROOT_SET,
+            postcard::to_allocvec(&RecoveryRootSet {
+                person: owner2_id,
+                root: owner2_root_pub,
+                possession: Some(owner2_root_poss),
+                anchor: owner2_kit_pub,
+            })
+            .expect("owner2 root set encodes"),
+            Moment(21),
+        );
+        head = set_o2_root.id();
+        fold_counted(&mut b, &[set_o2_root], Moment(21));
+
+        let owner2_poss = ks
+            .sign(
+                &owner2_key,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(Some(vault), owner2_id, owner2_pub, KeyClass::Device),
+            )
+            .expect("owner2 owner-grade possession");
+        let enrol_o2_payload = postcard::to_allocvec(&KeyEnrolment {
+            person: owner2_id,
+            key: owner2_pub,
+            class: KeyClass::Device,
+            possession: Some(owner2_poss),
+        })
+        .expect("enrol owner2 owner-grade");
+        let mut kit_body = ActBody {
+            vault: Some(vault),
+            kind: KIND_KEY_ENROLLED,
+            payload: enrol_o2_payload,
+            signer: owner2_root_pub,
+            seq: 1,
+            parents: vec![head],
+            at: Moment(22),
+            actor: None,
+        };
+        let kit_second = ks
+            .sign(
+                &owner2_kit_key,
+                PURPOSE_KIT_SECOND,
+                &kit_message(&kit_body, &kit_body.payload),
+            )
+            .expect("owner2 kit second signature");
+        kit_add_second(&mut kit_body, &kit_second);
+        let enrol_o2_owner_grade =
+            SignedAct::sign(kit_body, &ks, &owner2_root_key).expect("kit act signed");
+        head = enrol_o2_owner_grade.id();
+        fold_counted(&mut b, &[enrol_o2_owner_grade], Moment(22));
+        b.signer = Some(owner2_pub);
+        assert!(b.folded.rooted);
+        assert!(
+            b.folded
+                .people
+                .key_record(&owner2_pub)
+                .is_some_and(|r| r.owner_grade),
+            "owner2 device key must be owner-grade"
+        );
+
+        let root_grant = b
+            .folded
+            .grant
+            .standing_of(&owner1)
+            .into_iter()
+            .find(|g| core_grant::judge::is_owner_grant(g))
+            .expect("owner1 root grant")
+            .id;
+
+        let mut issue_seq = 0u64;
+        let mut release_seq = 0u64;
+        let mut issue_limit = |b: &mut Bench,
+                               head: &mut ActId,
+                               seq1: &mut u64,
+                               reach: Reach,
+                               kind: LimitKind,
+                               at: Moment|
+         -> core_base::fingerprint::Id {
+            issue_seq += 1;
+            let edit = ChangeSet {
+                change_set_id: id(&format!("p08-preflight-limit-{issue_seq}")),
+                authored_under: Some(root_grant),
+                change: Edit::Block(Limit {
+                    subject: owner2,
+                    reach,
+                    kind,
+                    expires: None,
+                }),
+            };
+            let act = sign_by(
+                &ks,
+                owner1_key,
+                owner1_pub,
+                seq1,
+                *head,
+                edit.kind(),
+                postcard::to_allocvec(&edit).expect("limit encodes"),
+                at,
+            );
+            *head = act.id();
+            fold_counted(b, &[act], at);
+            head.0
+        };
+        let mut release_limit = |b: &mut Bench,
+                                 head: &mut ActId,
+                                 seq1: &mut u64,
+                                 limit: core_base::fingerprint::Id,
+                                 at: Moment| {
+            release_seq += 1;
+            let edit = ChangeSet {
+                change_set_id: id(&format!("p08-preflight-release-{release_seq}")),
+                authored_under: Some(root_grant),
+                change: Edit::ReleaseLimit(limit),
+            };
+            let act = sign_by(
+                &ks,
+                owner1_key,
+                owner1_pub,
+                seq1,
+                *head,
+                edit.kind(),
+                postcard::to_allocvec(&edit).expect("release encodes"),
+                at,
+            );
+            *head = act.id();
+            fold_counted(b, &[act], at);
+        };
+
+        let all_verbs = verbs();
+        let find_verb = |name: &Name| {
+            all_verbs
+                .iter()
+                .find(|v| v.decl.name == *name)
+                .expect("verb exists")
+        };
+        let move_mark_verb = find_verb(&MOVE_MARK);
+        let set_verb = find_verb(&SET);
+        let seat_verb = find_verb(&SEAT_SLOT);
+
+        let run_verb = |b: &Bench,
+                        folded_override: Option<&Folded>,
+                        verb: &CoreVerb,
+                        actor: Holder,
+                        place: Place,
+                        raw: Vec<u8>,
+                        at: Moment|
+         -> Result<CoreAnswer, Refusal> {
+            let (frame, mut cx) = b.framed(verb, actor, place, raw);
+            cx.at = at;
+            let snap = b.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
+            let mut facts = b.facts();
+            if let Some(f) = folded_override {
+                facts.folded = f;
+            }
+            facts.times = Times {
+                recording: at,
+                authority: at,
+            };
+            let facts = CoreFacts {
+                grant_basis: b.grant_basis(&actor),
+                live_held_of: &live_held_of,
+                ..facts
+            };
+            (verb.run)(&cx, &snap, &frame, &facts)
+        };
+
+        let vp = crate::core_body::part_b::vault_place();
+        let proj_a = id("p08-preflight-proj-a");
+        let proj_b = id("p08-preflight-proj-b");
+        let area_a = Place {
+            project: Axis::One(proj_a),
+            ..vp
+        };
+        let area_b = Place {
+            project: Axis::One(proj_b),
+            ..vp
+        };
+
+        // (a) `move_mark` under `LimitKind::Restrict { removes: [ACT_SET] }` vs `[ACT_MOVE_MARK]`.
+        let lim_set = issue_limit(
+            &mut b,
+            &mut head,
+            &mut seq1,
+            Reach::Vault,
+            LimitKind::Restrict {
+                removes: [core_setting::ACT_SET].into(),
+            },
+            Moment(30),
+        );
+        let move_to_risky = MarkMove {
+            key: KEY_CAP,
+            to: SetBy::Risky,
+        };
+        let move_ans = run_verb(
+            &b,
+            None,
+            move_mark_verb,
+            owner2,
+            vp,
+            postcard::to_allocvec(&move_to_risky).expect("mark move encodes"),
+            Moment(31),
+        )
+        .expect("ACT_SET restrict must NOT refuse owner's move_mark");
+        assert_eq!(move_ans.acts.len(), 1);
+        assert_eq!(move_ans.acts[0].kind, core_setting::ACT_MOVE_MARK);
+        let move_act = sign_by(
+            &ks,
+            owner2_key,
+            owner2_pub,
+            &mut seq2,
+            head,
+            move_ans.acts[0].kind.clone(),
+            move_ans.acts[0].payload.clone(),
+            Moment(31),
+        );
+        head = move_act.id();
+        fold_counted(&mut b, &[move_act], Moment(31));
+        assert_eq!(
+            b.folded.setting.mark(&KEY_CAP),
+            Some(SetBy::Risky),
+            "fold owner_at also permits move_mark under ACT_SET restrict"
+        );
+        release_limit(&mut b, &mut head, &mut seq1, lim_set, Moment(32));
+
+        let lim_move = issue_limit(
+            &mut b,
+            &mut head,
+            &mut seq1,
+            Reach::Vault,
+            LimitKind::Restrict {
+                removes: [core_setting::ACT_MOVE_MARK].into(),
+            },
+            Moment(33),
+        );
+        let move_to_normal = MarkMove {
+            key: KEY_CAP,
+            to: SetBy::Normal,
+        };
+        let err = run_verb(
+            &b,
+            None,
+            move_mark_verb,
+            owner2,
+            vp,
+            postcard::to_allocvec(&move_to_normal).expect("mark move encodes"),
+            Moment(34),
+        )
+        .expect_err("ACT_MOVE_MARK restrict must refuse move_mark");
+        assert_eq!(err.word, core_setting::words::MARK_NEEDS_OWNER);
+        let blocked_move_act = sign_by(
+            &ks,
+            owner2_key,
+            owner2_pub,
+            &mut seq2.clone(),
+            head,
+            core_setting::ACT_MOVE_MARK,
+            move_to_normal.encode(),
+            Moment(34),
+        );
+        let move_steps = fold_run(&read_of(&b, Moment(34), Moment(34)), &[blocked_move_act])
+            .expect("fold_run");
+        assert_eq!(
+            move_steps[0].next.setting.mark(&KEY_CAP),
+            Some(SetBy::Risky),
+            "fold owner_at also rejects mark move under ACT_MOVE_MARK restrict"
+        );
+        release_limit(&mut b, &mut head, &mut seq1, lim_move, Moment(35));
+
+        // (b1) Governed `change` (`with_governance`) and delegation recovery error word under
+        //      project-scoped and per-key Owner-basis Limits.
+        let gov_slot_a = SlotId {
+            key: KEY_GOV,
+            place: SettingPlace::Project(proj_a),
+        };
+        let delegate_at = Moment(1_000);
+        let review_a = b
+            .folded
+            .with_governance(
+                &b.view(),
+                &b.tables.keys,
+                &gov_slot_a.key,
+                area_a,
+                owner1_id,
+                true,
+                delegate_at,
+                None,
+                |at| {
+                    b.folded.setting.review_delegation(
+                        at,
+                        gov_slot_a.clone(),
+                        Governors::Steward(steward_id.0),
+                        Some(ValueBound::NoWiderThan(Value::Int(6))),
+                        false,
+                    )
+                },
+            )
+            .expect("owner1 reviews delegation");
+        assert_eq!(
+            review_a.recovery,
+            RecoveryPolicy::OwnerAfterDelay(DEFAULT_DELAY_MS)
+        );
+        let call_gov_set = |b: &Bench,
+                            actor: Holder,
+                            area: Place,
+                            val: &SlotValue,
+                            proof: Option<&GovernanceProof>,
+                            at: Moment|
+         -> Result<CoreAnswer, Refusal> {
+            let mut raw = postcard::to_allocvec(val).expect("slot value encodes");
+            if let Some(p) = proof {
+                raw.extend_from_slice(&postcard::to_allocvec(p).expect("proof encodes"));
+            }
+            run_verb(b, None, set_verb, actor, area, raw, at)
+        };
+
+        let del_ans = call_gov_set(
+            &b,
+            owner1,
+            area_a,
+            &SlotValue {
+                key: KEY_GOV,
+                place: SettingPlace::Project(proj_a),
+                value: Value::Int(5),
+            },
+            Some(&GovernanceProof::Delegate {
+                previous: None,
+                review: review_a.clone(),
+            }),
+            delegate_at,
+        )
+        .expect("owner1 delegates slot");
+        let del_act = sign_by(
+            &ks,
+            owner1_key,
+            owner1_pub,
+            &mut seq1,
+            head,
+            del_ans.acts[0].kind.clone(),
+            del_ans.acts[0].payload.clone(),
+            delegate_at,
+        );
+        let del_version = del_act.id().0;
+        head = del_act.id();
+        fold_counted(&mut b, &[del_act], delegate_at);
+
+        let after_deadline = Moment(delegate_at.0 + DEFAULT_DELAY_MS);
+        let recover_val = SlotValue {
+            key: KEY_GOV,
+            place: SettingPlace::Project(proj_a),
+            value: Value::Int(4),
+        };
+        let recover_proof = GovernanceProof::Recover {
+            version: del_version,
+        };
+
+        // Baseline before Limit: owner2 sees GOVERNANCE_RECOVERY_PENDING on plain change
+        // and can draft Recover.
+        let err_plain_before = call_gov_set(&b, owner2, area_a, &recover_val, None, after_deadline)
+            .expect_err("delegated slot refuses plain edit");
+        assert_eq!(
+            err_plain_before.word,
+            core_setting::words::GOVERNANCE_RECOVERY_PENDING
+        );
+        let recover_before = call_gov_set(
+            &b,
+            owner2,
+            area_a,
+            &recover_val,
+            Some(&recover_proof),
+            after_deadline,
+        )
+        .expect("unsuppressed owner2 can draft Recover after deadline");
+
+        // Prepare undelegated KEY_GOV2 delegation review (built as unsuppressed owner1).
+        let review_gov2_a = b
+            .folded
+            .with_governance(
+                &b.view(),
+                &b.tables.keys,
+                &KEY_GOV2,
+                area_a,
+                owner1_id,
+                true,
+                after_deadline,
+                None,
+                |at| {
+                    b.folded.setting.review_delegation(
+                        at,
+                        SlotId {
+                            key: KEY_GOV2,
+                            place: SettingPlace::Project(proj_a),
+                        },
+                        Governors::Steward(steward_id.0),
+                        Some(ValueBound::NoWiderThan(Value::Int(6))),
+                        false,
+                    )
+                },
+            )
+            .expect("review gov2 at proj_a");
+        let review_gov2_b = b
+            .folded
+            .with_governance(
+                &b.view(),
+                &b.tables.keys,
+                &KEY_GOV2,
+                area_b,
+                owner1_id,
+                true,
+                after_deadline,
+                None,
+                |at| {
+                    b.folded.setting.review_delegation(
+                        at,
+                        SlotId {
+                            key: KEY_GOV2,
+                            place: SettingPlace::Project(proj_b),
+                        },
+                        Governors::Steward(steward_id.0),
+                        Some(ValueBound::NoWiderThan(Value::Int(6))),
+                        false,
+                    )
+                },
+            )
+            .expect("review gov2 at proj_b");
+
+        // Project-scoped Owner-basis Limit on ACT_SET at proj_a: governor_live stays true, so
+        // `with_governance` and plain change distinguish `owner == false` cleanly.
+        let lim_proj_gov = issue_limit(
+            &mut b,
+            &mut head,
+            &mut seq1,
+            Reach::At(area_a),
+            LimitKind::Restrict {
+                removes: [core_setting::ACT_SET].into(),
+            },
+            Moment(after_deadline.0 + 1),
+        );
+        let at_gov_check = Moment(after_deadline.0 + 2);
+        let err_plain_proj = call_gov_set(&b, owner2, area_a, &recover_val, None, at_gov_check)
+            .expect_err("limited owner2 gets BOUND_REFUSED, matching fold");
+        assert_eq!(err_plain_proj.word, core_setting::words::BOUND_REFUSED);
+
+        let err_recover_proj = call_gov_set(
+            &b,
+            owner2,
+            area_a,
+            &recover_val,
+            Some(&recover_proof),
+            at_gov_check,
+        )
+        .expect_err("project-limited owner2 cannot Recover (owner == false)");
+        assert_eq!(
+            err_recover_proj.word,
+            core_setting::words::GOVERNANCE_RECOVERY_PENDING
+        );
+        // Fold agrees: signing the earlier Recover draft under this Limit is Refused by fold.
+        let recover_act = sign_by(
+            &ks,
+            owner2_key,
+            owner2_pub,
+            &mut seq2.clone(),
+            head,
+            recover_before.acts[0].kind.clone(),
+            recover_before.acts[0].payload.clone(),
+            at_gov_check,
+        );
+        let recover_steps = fold_run(&read_of(&b, at_gov_check, at_gov_check), &[recover_act])
+            .expect("fold_run");
+        assert_eq!(recover_steps[0].outcome, FoldOutcome::Refused);
+
+        let err_delegate_proj = call_gov_set(
+            &b,
+            owner2,
+            area_a,
+            &SlotValue {
+                key: KEY_GOV2,
+                place: SettingPlace::Project(proj_a),
+                value: Value::Int(5),
+            },
+            Some(&GovernanceProof::Delegate {
+                previous: None,
+                review: review_gov2_a,
+            }),
+            at_gov_check,
+        )
+        .expect_err("project-limited owner2 cannot Delegate (owner == false)");
+        assert_eq!(err_delegate_proj.word, core_setting::words::RISKY_NEEDS_OWNER);
+
+        // Unaffected proj_b still lets owner2 Delegate.
+        call_gov_set(
+            &b,
+            owner2,
+            area_b,
+            &SlotValue {
+                key: KEY_GOV2,
+                place: SettingPlace::Project(proj_b),
+                value: Value::Int(5),
+            },
+            Some(&GovernanceProof::Delegate {
+                previous: None,
+                review: review_gov2_b,
+            }),
+            at_gov_check,
+        )
+        .expect("proj_a Limit must not block governance on proj_b");
+
+        release_limit(
+            &mut b,
+            &mut head,
+            &mut seq1,
+            lim_proj_gov,
+            Moment(after_deadline.0 + 3),
+        );
+
+        // Per-key (`setting.key.<KEY_GOV>`) Owner-basis Limit also evaluates `owner == false`.
+        let lim_key_gov = issue_limit(
+            &mut b,
+            &mut head,
+            &mut seq1,
+            Reach::Vault,
+            LimitKind::Restrict {
+                removes: [core_grant::judge::setting_key_power(&KEY_GOV).expect("key power")]
+                    .into(),
+            },
+            Moment(after_deadline.0 + 4),
+        );
+        let at_key_gov = Moment(after_deadline.0 + 5);
+        let err_plain_key = call_gov_set(&b, owner2, area_a, &recover_val, None, at_key_gov)
+            .expect_err("per-key limited owner2 gets BOUND_REFUSED");
+        assert_eq!(err_plain_key.word, core_setting::words::BOUND_REFUSED);
+        assert!(
+            call_gov_set(
+                &b,
+                owner2,
+                area_a,
+                &recover_val,
+                Some(&recover_proof),
+                at_key_gov,
+            )
+            .is_err(),
+            "per-key limited owner2 cannot Recover"
+        );
+        release_limit(
+            &mut b,
+            &mut head,
+            &mut seq1,
+            lim_key_gov,
+            Moment(after_deadline.0 + 6),
+        );
+
+        // (b2) `prepare_seat_slot` (rooted) and `seat_slot` (unrooted) under project-scoped
+        //      and per-key (`setting.key.model.roles`) Owner-basis Limits.
+        let call_prepare_seat = |b: &Bench,
+                                 place: SettingPlace,
+                                 area: Place,
+                                 at: Moment|
+         -> Result<PreparedSeatSlot, Refusal> {
+                let write = SeatSlotWrite {
+                    place,
+                    role: "primary".into(),
+                    seen: Vec::new(),
+                    change: SeatSlotChange::Replace(vec!["offer-a".into()]),
+                };
+                let (frame, mut cx) = b.framed(
+                    seat_verb,
+                    owner2,
+                    area,
+                    postcard::to_allocvec(&write).expect("seat write encodes"),
+                );
+                cx.at = at;
+                let snap = b.store.snapshot();
+                let live_held_of =
+                    |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
+                let mut facts = b.facts();
+                facts.times = Times {
+                    recording: at,
+                    authority: at,
+                };
+                let facts = CoreFacts {
+                    grant_basis: b.grant_basis(&owner2),
+                    live_held_of: &live_held_of,
+                    ..facts
+                };
+                prepare_seat_slot(&cx, &snap, &frame, &facts)
+            };
+        let call_unrooted_seat = |b: &Bench,
+                                  place: SettingPlace,
+                                  area: Place,
+                                  at: Moment|
+         -> Result<CoreAnswer, Refusal> {
+                let mut unrooted = b.folded.clone();
+                unrooted.rooted = false;
+                let write = SeatSlotWrite {
+                    place,
+                    role: "primary".into(),
+                    seen: Vec::new(),
+                    change: SeatSlotChange::Replace(vec!["offer-a".into()]),
+                };
+                run_verb(
+                    b,
+                    Some(&unrooted),
+                    seat_verb,
+                    owner2,
+                    area,
+                    postcard::to_allocvec(&write).expect("seat write encodes"),
+                    at,
+                )
+            };
+
+        let at_seat_base = Moment(after_deadline.0 + 10);
+        let prepared_base =
+            call_prepare_seat(&b, SettingPlace::Project(proj_a), area_a, at_seat_base)
+                .expect("unsuppressed owner2 prepares seat slot as ChangeSigner::Owner");
+        call_unrooted_seat(&b, SettingPlace::Project(proj_a), area_a, at_seat_base)
+            .expect("unsuppressed owner2 runs unrooted seat_slot as ChangeSigner::Owner");
+
+        // Project-scoped Owner-basis Limit at proj_a forces ChangeSigner::UnderGrant on BOTH
+        // `prepare_seat_slot` and `seat_slot` (matching fold), while proj_b stays Owner.
+        let lim_proj_seat = issue_limit(
+            &mut b,
+            &mut head,
+            &mut seq1,
+            Reach::At(area_a),
+            LimitKind::Deny,
+            Moment(after_deadline.0 + 11),
+        );
+        let at_seat_proj = Moment(after_deadline.0 + 12);
+        let err_prep_proj =
+            call_prepare_seat(&b, SettingPlace::Project(proj_a), area_a, at_seat_proj)
+                .err()
+                .expect("project Limit must make prepare_seat_slot evaluate UnderGrant");
+        assert_eq!(err_prep_proj.word, WORD_UNDER_GRANT);
+        let err_unrooted_proj =
+            call_unrooted_seat(&b, SettingPlace::Project(proj_a), area_a, at_seat_proj)
+                .expect_err("project Limit must make seat_slot evaluate UnderGrant");
+        assert_eq!(err_unrooted_proj.word, WORD_UNDER_GRANT);
+
+        // Fold agrees: signing the drafted seat act under the proj_a Limit does NOT settle.
+        let seat_act = sign_by(
+            &ks,
+            owner2_key,
+            owner2_pub,
+            &mut seq2.clone(),
+            head,
+            prepared_base.draft.kind.clone(),
+            prepared_base.draft.payload.clone(),
+            at_seat_proj,
+        );
+        let seat_steps =
+            fold_run(&read_of(&b, at_seat_proj, at_seat_proj), &[seat_act]).expect("fold_run");
+        let seat_rev = seat_steps[0]
+            .next
+            .setting
+            .slot_revision(
+                &SlotId {
+                    key: KEY_MODEL_ROLES,
+                    place: SettingPlace::Project(proj_a),
+                },
+                &b.tables.keys,
+            )
+            .expect("slot revision");
+        assert_eq!(
+            seat_rev.value, None,
+            "fold must also evaluate ChangeSigner::UnderGrant under proj_a Limit"
+        );
+
+        // Unaffected proj_b still evaluates ChangeSigner::Owner in both paths.
+        call_prepare_seat(&b, SettingPlace::Project(proj_b), area_b, at_seat_proj)
+            .expect("proj_a Limit must not suppress prepare_seat_slot on proj_b");
+        call_unrooted_seat(&b, SettingPlace::Project(proj_b), area_b, at_seat_proj)
+            .expect("proj_a Limit must not suppress seat_slot on proj_b");
+
+        release_limit(
+            &mut b,
+            &mut head,
+            &mut seq1,
+            lim_proj_seat,
+            Moment(after_deadline.0 + 13),
+        );
+
+        // Per-key (`setting.key.model.roles`) Owner-basis Limit forces ChangeSigner::UnderGrant
+        // on BOTH `prepare_seat_slot` and `seat_slot`, and releasing restores Owner.
+        let lim_key_seat = issue_limit(
+            &mut b,
+            &mut head,
+            &mut seq1,
+            Reach::Vault,
+            LimitKind::Restrict {
+                removes: [core_grant::judge::setting_key_power(&KEY_MODEL_ROLES)
+                    .expect("model.roles key power")]
+                .into(),
+            },
+            Moment(after_deadline.0 + 14),
+        );
+        let at_seat_key = Moment(after_deadline.0 + 15);
+        let err_prep_key =
+            call_prepare_seat(&b, SettingPlace::Project(proj_a), area_a, at_seat_key)
+                .err()
+                .expect("per-key Limit must make prepare_seat_slot evaluate UnderGrant");
+        assert_eq!(err_prep_key.word, WORD_UNDER_GRANT);
+        let err_unrooted_key =
+            call_unrooted_seat(&b, SettingPlace::Project(proj_a), area_a, at_seat_key)
+                .expect_err("per-key Limit must make seat_slot evaluate UnderGrant");
+        assert_eq!(err_unrooted_key.word, WORD_UNDER_GRANT);
+
+        release_limit(
+            &mut b,
+            &mut head,
+            &mut seq1,
+            lim_key_seat,
+            Moment(after_deadline.0 + 16),
+        );
+        let at_seat_released = Moment(after_deadline.0 + 17);
+        call_prepare_seat(&b, SettingPlace::Project(proj_a), area_a, at_seat_released)
+            .expect("released per-key Limit restores Owner in prepare_seat_slot");
+        call_unrooted_seat(&b, SettingPlace::Project(proj_a), area_a, at_seat_released)
+            .expect("released per-key Limit restores Owner in seat_slot");
     }
 }
 
