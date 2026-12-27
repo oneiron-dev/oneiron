@@ -1728,6 +1728,30 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
             call_place,
         )
     };
+    let assert_slot_settled_with_offer =
+        |env: &mut Env,
+         reader: &LocalCarrier,
+         slot: SettingPlace,
+         call_place: Place,
+         expected_offer: &str| {
+            let in_force = env.read_in_force(reader, call_place);
+            assert_eq!(
+                in_force.source,
+                Source::Row(slot),
+                "expected slot {slot:?} in force after {expected_offer}"
+            );
+            assert_eq!(
+                in_force.standing,
+                SlotStanding::Settled,
+                "expected settled slot {slot:?} after {expected_offer}"
+            );
+            assert_eq!(
+                in_force.value,
+                map_of(&[("chat", &[expected_offer])]),
+                "expected settled chat offer {expected_offer} at {slot:?}"
+            );
+        };
+
     let expect_direct_landed = |env: &mut Env,
                                 who: &LocalCarrier,
                                 tag: &str,
@@ -1736,10 +1760,11 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
                                 seen: Vec<Id>,
                                 offer: String| {
         let heads_before = core_vault::log::heads(&env.gate.store.snapshot());
-        match direct_seat_call(env, who, tag, slot, call_place, seen, offer) {
+        match direct_seat_call(env, who, tag, slot, call_place, seen, offer.clone()) {
             CallAnswer::Done { output, .. } => {
                 let done: SeatSlotDone = postcard::from_bytes(&output).expect("SeatSlotDone");
                 assert!(done.signed);
+                assert_slot_settled_with_offer(env, who, slot, call_place, &offer);
             }
             CallAnswer::Held { held, .. } => {
                 let (row, _) = read_held(&env.gate.store.snapshot(), &held).expect("held row");
@@ -1766,6 +1791,7 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
                     "held tick refused: {:?}",
                     rep.refused
                 );
+                assert_slot_settled_with_offer(env, who, slot, call_place, &offer);
             }
             other => panic!("expected Done or Held for {tag}, got {other:?}"),
         }
@@ -1777,6 +1803,7 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
     };
 
     // Baseline: Bob writes both projects under normal `model.roles`.
+    let norm_a0 = next_offer("norm-a");
     let (done_a0, _) = expect_done::<SeatSlotDone>(env.call_local(
         &bob,
         "baseline normal a",
@@ -1784,12 +1811,15 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
         &TrainReplaceArgs {
             place: slot_a,
             role: "chat".into(),
-            offers: vec![next_offer("norm-a")],
+            offers: vec![norm_a0.clone()],
             observed_heads: None,
         },
         place_a,
     ));
     assert!(done_a0.signed);
+    assert_slot_settled_with_offer(&mut env, &bob, slot_a, place_a, &norm_a0);
+
+    let norm_b0 = next_offer("norm-b");
     let (done_b0, _) = expect_done::<SeatSlotDone>(env.call_local(
         &bob,
         "baseline normal b",
@@ -1797,12 +1827,13 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
         &TrainReplaceArgs {
             place: slot_b,
             role: "chat".into(),
-            offers: vec![next_offer("norm-b")],
+            offers: vec![norm_b0.clone()],
             observed_heads: None,
         },
         place_b,
     ));
     assert!(done_b0.signed);
+    assert_slot_settled_with_offer(&mut env, &bob, slot_b, place_b, &norm_b0);
 
     // =========================================================================
     // 1. Normal `model.roles`: Deny, Restrict(ACT_SET), and Restrict(setting.key.model.roles)
@@ -1859,6 +1890,7 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
             );
 
             if check_b_open {
+                let offer_b = next_offer("unaffected-b");
                 let (done_b, _) = expect_done::<SeatSlotDone>(env.call_local(
                     &bob,
                     &format!("normal bob unaffected b {kind_label}"),
@@ -1866,15 +1898,17 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
                     &TrainReplaceArgs {
                         place: slot_b,
                         role: "chat".into(),
-                        offers: vec![next_offer("unaffected-b")],
+                        offers: vec![offer_b.clone()],
                         observed_heads: None,
                     },
                     place_b,
                 ));
                 assert!(done_b.signed);
+                assert_slot_settled_with_offer(&mut env, &bob, slot_b, place_b, &offer_b);
             }
 
             release_limit(&mut env, lim);
+            let offer_a = next_offer("restored-a");
             let (restored, _) = expect_done::<SeatSlotDone>(env.call_local(
                 &bob,
                 &format!("normal bob restored {reach_label} {kind_label}"),
@@ -1882,12 +1916,13 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
                 &TrainReplaceArgs {
                     place: slot_a,
                     role: "chat".into(),
-                    offers: vec![next_offer("restored-a")],
+                    offers: vec![offer_a.clone()],
                     observed_heads: None,
                 },
                 place_a,
             ));
             assert!(restored.signed);
+            assert_slot_settled_with_offer(&mut env, &bob, slot_a, place_a, &offer_a);
         }
     }
 
@@ -1967,6 +2002,7 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
     );
 
     // Baseline: Carol writes `slot_a` cleanly under her vault Owner-Grant.
+    let carol_base = next_offer("risky-carol-0");
     let (carol_ok, _) = expect_done::<SeatSlotDone>(env.call_local(
         &carol,
         "risky carol baseline",
@@ -1974,12 +2010,13 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
         &TrainReplaceArgs {
             place: slot_a,
             role: "chat".into(),
-            offers: vec![next_offer("risky-carol-0")],
+            offers: vec![carol_base.clone()],
             observed_heads: None,
         },
         place_a,
     ));
     assert!(carol_ok.signed);
+    assert_slot_settled_with_offer(&mut env, &carol, slot_a, place_a, &carol_base);
 
     for (reach_label, reach, check_b_open) in [
         ("project_a", Reach::At(place_a), true),
@@ -2045,6 +2082,7 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
 
             if check_b_open {
                 if is_carol {
+                    let offer_b = next_offer("risky-b");
                     let (done_b, _) = expect_done::<SeatSlotDone>(env.call_local(
                         &carol,
                         "risky carol unaffected b",
@@ -2052,12 +2090,13 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
                         &TrainReplaceArgs {
                             place: slot_b,
                             role: "chat".into(),
-                            offers: vec![next_offer("risky-b")],
+                            offers: vec![offer_b.clone()],
                             observed_heads: None,
                         },
                         place_b,
                     ));
                     assert!(done_b.signed);
+                    assert_slot_settled_with_offer(&mut env, &carol, slot_b, place_b, &offer_b);
                 } else {
                     let seen_b = env.gate.folded.setting.heads(&SlotId {
                         key: KEY_MODEL_ROLES,
@@ -2077,6 +2116,7 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
 
             release_limit(&mut env, lim);
             if is_carol {
+                let offer_a = next_offer("risky-carol-restored");
                 let (restored, _) = expect_done::<SeatSlotDone>(env.call_local(
                     &carol,
                     &format!("risky carol restored {reach_label}"),
@@ -2084,12 +2124,13 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
                     &TrainReplaceArgs {
                         place: slot_a,
                         role: "chat".into(),
-                        offers: vec![next_offer("risky-carol-restored")],
+                        offers: vec![offer_a.clone()],
                         observed_heads: None,
                     },
                     place_a,
                 ));
                 assert!(restored.signed);
+                assert_slot_settled_with_offer(&mut env, &carol, slot_a, place_a, &offer_a);
             } else {
                 let seen_a = env.gate.folded.setting.heads(&SlotId {
                     key: KEY_MODEL_ROLES,
@@ -2107,73 +2148,134 @@ fn signed_seat_slot_honors_active_limits_before_signing() {
             }
         }
 
-        // (b) `Deny` and `Restrict { removes: [ACT_SET] }` also refuse Carol and Owner2 BEFORE
-        //     signing (zero new log heads), leave `proj_b` writable under `place_a`, and restore.
-        for (kind_label, kind) in [
-            ("deny", LimitKind::Deny),
-            (
-                "restrict_set",
-                LimitKind::Restrict {
-                    removes: [ACT_SET].into(),
-                },
-            ),
-        ] {
-            let lim = issue_limit(&mut env, Holder::person(carol.person), reach, kind.clone());
-            let heads_before = core_vault::log::heads(&env.gate.store.snapshot());
-            let refused = expect_refused(env.call_local(
-                &carol,
-                &format!("risky carol {reach_label} {kind_label}"),
-                VERB_TRAIN_REPLACE,
-                &TrainReplaceArgs {
+        // (b) `setting.seat_slot` declares `power: SET` (`core/core-gate-bodies/src/core_body/setting.rs:147`),
+        //     so `Deny` and `Restrict { removes: [ACT_SET] }` at `Reach::At(place_a)` or `Reach::Vault`
+        //     lawfully stop both Carol and Owner2 at Gate admission (`core/core-gate/src/call.rs:2057`)
+        //     with `MISSING_POWER` before `seat::run` (zero new log heads). Defense-in-depth enforcement
+        //     inside `seat::run::verify_folding_authority` under these same Limits is proved directly by
+        //     `core/core-gate/src/call/hands/seat.rs` (`verify_folding_authority_enforces_limits_directly`).
+        for (who_label, is_carol) in [("carol", true), ("owner2", false)] {
+            let subject = if is_carol {
+                Holder::person(carol.person)
+            } else {
+                Holder::person(owner2.person)
+            };
+            for (kind_label, kind) in [
+                ("deny", LimitKind::Deny),
+                (
+                    "restrict_set",
+                    LimitKind::Restrict {
+                        removes: [ACT_SET].into(),
+                    },
+                ),
+            ] {
+                let lim = issue_limit(&mut env, subject, reach, kind);
+                let heads_before = core_vault::log::heads(&env.gate.store.snapshot());
+                let seen_a = env.gate.folded.setting.heads(&SlotId {
+                    key: KEY_MODEL_ROLES,
                     place: slot_a,
-                    role: "chat".into(),
-                    offers: vec![next_offer("risky-carol-blocked")],
-                    observed_heads: Some(env.gate.folded.setting.heads(&SlotId {
+                });
+                let ans = if is_carol {
+                    env.call_local(
+                        &carol,
+                        &format!("risky carol {reach_label} {kind_label}"),
+                        VERB_TRAIN_REPLACE,
+                        &TrainReplaceArgs {
+                            place: slot_a,
+                            role: "chat".into(),
+                            offers: vec![next_offer("risky-carol-blocked")],
+                            observed_heads: Some(seen_a),
+                        },
+                        place_a,
+                    )
+                } else {
+                    direct_seat_call(
+                        &mut env,
+                        &owner2,
+                        &format!("risky owner2 {reach_label} {kind_label}"),
+                        slot_a,
+                        place_a,
+                        seen_a,
+                        next_offer("risky-o2-blocked"),
+                    )
+                };
+                let refused = expect_refused(ans);
+                assert_eq!(
+                    refused,
+                    core_grant::words::MISSING_POWER,
+                    "risky {who_label} {reach_label}/{kind_label} must refuse MISSING_POWER at Gate admission"
+                );
+                assert_eq!(
+                    core_vault::log::heads(&env.gate.store.snapshot()),
+                    heads_before,
+                    "risky {who_label} {reach_label}/{kind_label} must append zero log heads"
+                );
+                if check_b_open {
+                    if is_carol {
+                        let offer_b = next_offer("risky-carol-b");
+                        let (done_b, _) = expect_done::<SeatSlotDone>(env.call_local(
+                            &carol,
+                            &format!("risky carol unaffected b {kind_label}"),
+                            VERB_TRAIN_REPLACE,
+                            &TrainReplaceArgs {
+                                place: slot_b,
+                                role: "chat".into(),
+                                offers: vec![offer_b.clone()],
+                                observed_heads: None,
+                            },
+                            place_b,
+                        ));
+                        assert!(done_b.signed);
+                        assert_slot_settled_with_offer(&mut env, &carol, slot_b, place_b, &offer_b);
+                    } else {
+                        let seen_b = env.gate.folded.setting.heads(&SlotId {
+                            key: KEY_MODEL_ROLES,
+                            place: slot_b,
+                        });
+                        expect_direct_landed(
+                            &mut env,
+                            &owner2,
+                            &format!("risky owner2 unaffected b {kind_label}"),
+                            slot_b,
+                            place_b,
+                            seen_b,
+                            next_offer("risky-o2-b"),
+                        );
+                    }
+                }
+                release_limit(&mut env, lim);
+                if is_carol {
+                    let offer_a = next_offer("risky-carol-restored");
+                    let (restored, _) = expect_done::<SeatSlotDone>(env.call_local(
+                        &carol,
+                        &format!("risky carol restored {reach_label} {kind_label}"),
+                        VERB_TRAIN_REPLACE,
+                        &TrainReplaceArgs {
+                            place: slot_a,
+                            role: "chat".into(),
+                            offers: vec![offer_a.clone()],
+                            observed_heads: None,
+                        },
+                        place_a,
+                    ));
+                    assert!(restored.signed);
+                    assert_slot_settled_with_offer(&mut env, &carol, slot_a, place_a, &offer_a);
+                } else {
+                    let seen_a = env.gate.folded.setting.heads(&SlotId {
                         key: KEY_MODEL_ROLES,
                         place: slot_a,
-                    })),
-                },
-                place_a,
-            ));
-            assert!(
-                refused == core_setting::words::RISKY_NEEDS_OWNER
-                    || refused == core_grant::words::MISSING_POWER,
-                "unexpected refusal word {refused}"
-            );
-            assert_eq!(
-                core_vault::log::heads(&env.gate.store.snapshot()),
-                heads_before,
-                "risky carol {reach_label}/{kind_label} must append zero log heads"
-            );
-            if check_b_open {
-                let (done_b, _) = expect_done::<SeatSlotDone>(env.call_local(
-                    &carol,
-                    &format!("risky carol unaffected b {kind_label}"),
-                    VERB_TRAIN_REPLACE,
-                    &TrainReplaceArgs {
-                        place: slot_b,
-                        role: "chat".into(),
-                        offers: vec![next_offer("risky-carol-b")],
-                        observed_heads: None,
-                    },
-                    place_b,
-                ));
-                assert!(done_b.signed);
+                    });
+                    expect_direct_landed(
+                        &mut env,
+                        &owner2,
+                        &format!("risky owner2 restored {reach_label} {kind_label}"),
+                        slot_a,
+                        place_a,
+                        seen_a,
+                        next_offer("risky-o2-restored"),
+                    );
+                }
             }
-            release_limit(&mut env, lim);
-            let (restored, _) = expect_done::<SeatSlotDone>(env.call_local(
-                &carol,
-                &format!("risky carol restored {reach_label} {kind_label}"),
-                VERB_TRAIN_REPLACE,
-                &TrainReplaceArgs {
-                    place: slot_a,
-                    role: "chat".into(),
-                    offers: vec![next_offer("risky-carol-restored")],
-                    observed_heads: None,
-                },
-                place_a,
-            ));
-            assert!(restored.signed);
         }
     }
 }
