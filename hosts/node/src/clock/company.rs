@@ -320,16 +320,15 @@ fn isolated_command(program: &Path) -> Command {
         fn close_range(first: u32, last: u32, flags: i32) -> i32;
     }
     const CLOSE_RANGE_CLOEXEC: i32 = 1 << 2;
-    // SAFETY: after fork this only sets flags on the child's private descriptor
-    // table, via one Linux syscall with scalar arguments. No locks or allocation.
-    unsafe {
-        cmd.pre_exec(|| {
-            if close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC) < 0 {
-                return Err(io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    let mark_fds = || {
+        // SAFETY: close_range takes only scalar arguments and sets flags in the child.
+        if unsafe { close_range(3, u32::MAX, CLOSE_RANGE_CLOEXEC) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    };
+    // SAFETY: after fork the callback only issues a syscall and checks errno.
+    unsafe { cmd.pre_exec(mark_fds) };
     cmd
 }
 

@@ -152,8 +152,8 @@ impl Swap {
         let mut child = inherited::spawn(next, &self.listeners)?;
         if let Err(error) = ready(&mut child, self.owner.clone(), until) {
             // Kill a stalled launcher and its children before rollback can open the vault.
-            // SAFETY: the unreaped child leads its own process group, created above.
             if matches!(child.try_wait(), Ok(None)) {
+                // SAFETY: the unreaped child leads its own process group, created above.
                 unsafe {
                     libc::kill(-(child.id() as i32), libc::SIGKILL);
                 }

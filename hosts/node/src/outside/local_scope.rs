@@ -4544,13 +4544,13 @@ fn scratch_available_mib(scratch: &Path) -> Option<u64> {
     let path = CString::new(dir.as_os_str().as_bytes()).ok()?;
     let mut stats = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
     #[allow(unsafe_code)]
-    // SAFETY: `path` is NUL-terminated and `stats` is writable. Read it only on success.
-    let stats = unsafe {
-        if libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) != 0 {
-            return None;
-        }
-        stats.assume_init()
-    };
+    // SAFETY: `path` is NUL-terminated and `stats` is writable throughout the call.
+    if unsafe { libc::statvfs(path.as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    #[allow(unsafe_code)]
+    // SAFETY: statvfs succeeded and filled the output structure.
+    let stats = unsafe { stats.assume_init() };
     let bytes = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
     u64::try_from(bytes / u128::from(MIB)).ok()
 }

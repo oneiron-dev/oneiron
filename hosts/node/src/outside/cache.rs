@@ -912,6 +912,7 @@ mod tests {
             let source = CString::new("tmpfs").expect("a volume name");
             let target = CString::new(sub.as_os_str().as_bytes()).expect("a folder name");
             let kind = CString::new("tmpfs").expect("a volume kind");
+            // SAFETY: the three C strings live through mount; tmpfs accepts a null options pointer.
             let mounted = unsafe {
                 libc::mount(
                     source.as_ptr(),

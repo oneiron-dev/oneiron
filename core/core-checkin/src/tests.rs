@@ -2340,3 +2340,34 @@ fn a_person_on_a_later_rung_who_is_not_an_owner_is_refused_before_the_reach() {
         .is_ok()
     );
 }
+
+#[test]
+fn an_ask_row_depends_on_both_the_held_act_and_the_effect() {
+    let a = act(classes::REVERSIBLE_WORK, &[], Undo::Undoable);
+    let key = ask_key(ask_id(&a));
+    let same = act(classes::REVERSIBLE_WORK, &[], Undo::Undoable);
+    assert_eq!(key, ask_key(ask_id(&same)));
+    let other_effect = Act { effect: id("effect-2"), ..a.clone() };
+    let other_act = Act { held_act: id("held-2"), ..a };
+    assert_ne!(key, ask_key(ask_id(&other_effect)));
+    assert_ne!(key, ask_key(ask_id(&other_act)));
+}
+
+#[test]
+fn silence_counts_only_the_remaining_climbs_up_to_the_first_rung_without_a_wait() {
+    let mut v = Vault::new();
+    let mut ladder = two_rungs();
+    ladder.rungs.insert(1, Rung { kind: RungKind::Lead, people: vec![person("lead1")], waits_ms: Some(1_000) });
+    let a = act(classes::REVERSIBLE_WORK, &[], Undo::Undoable);
+    let ask = v.open(&ladder_plan(Mode::AlwaysAsk, Silence::Hold), &a, &asker("agent"), ladder, 0);
+    let mut row = v.ask(ask);
+    for (rung, left) in [(0, 2), (1, 1), (2, 0)] {
+        row.rung = rung;
+        assert_eq!(end_of_silence(&row).climbs, left, "from rung {rung}");
+    }
+    row.rungs[1].waits_ms = None;
+    row.rung = 0;
+    assert_eq!(end_of_silence(&row).climbs, 1);
+    row.rung = 1;
+    assert_eq!(end_of_silence(&row).climbs, 0);
+}

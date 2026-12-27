@@ -523,9 +523,12 @@ impl Confinement {
         let limits = [(RLIMIT_AS, memory_bytes), (RLIMIT_NPROC, u64::from(processes) + 1), (RLIMIT_NOFILE, u64::from(descriptors))];
         let mut ends = [0i32; 2];
         call(PIPE2, [ends.as_mut_ptr() as usize, O_CLOEXEC, 0, 0, 0])?;
-        #[allow(unsafe_code)] // the two descriptors the kernel just made, owned here alone
-        // SAFETY: both are new descriptors that nothing else holds.
-        let (gate, opener) = unsafe { (OwnedFd::from_raw_fd(ends[0]), File::from(OwnedFd::from_raw_fd(ends[1]))) };
+        #[allow(unsafe_code)]
+        // SAFETY: pipe2 succeeded; take ownership of the fresh read end exactly once.
+        let gate = unsafe { OwnedFd::from_raw_fd(ends[0]) };
+        #[allow(unsafe_code)]
+        // SAFETY: the write end is a distinct new descriptor, also owned only here.
+        let opener = File::from(unsafe { OwnedFd::from_raw_fd(ends[1]) });
         let filter: &'static [Filter] = match (wide, sockets) {
             (true, true) => &SOCKETS_FILTER,
             (true, false) => &WIDE_FILTER,

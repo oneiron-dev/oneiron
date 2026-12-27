@@ -231,12 +231,14 @@ fn the_debug_text_of_an_archives_key_holds_no_byte_of_it() {
 
 #[test]
 fn a_dropped_key_is_overwritten() {
-    let mut key = std::mem::ManuallyDrop::new(Secret32([0x5a; 32]));
-    // SAFETY: dropped once, here; what is read after it are the 32 plain bytes of a place that is still ours.
-    let left: [u8; 32] = unsafe {
-        std::mem::ManuallyDrop::drop(&mut key);
-        std::ptr::read_volatile(std::ptr::from_ref(&key).cast())
-    };
+    let mut storage = std::mem::MaybeUninit::new(Secret32([0x5a; 32]));
+    let key = storage.as_mut_ptr();
+    // SAFETY: the slot was just initialized. It owns the key and will not drop it again.
+    unsafe { key.drop_in_place() };
+    // SAFETY: the field lies within the live slot. Form its address without borrowing a dropped key.
+    let bytes = unsafe { &raw const (*key).0 };
+    // SAFETY: Drop overwrites the byte array in place. Every bit pattern is valid for [u8; 32].
+    let left = unsafe { bytes.read_volatile() };
     assert_eq!(left, [0; 32]);
 }
 

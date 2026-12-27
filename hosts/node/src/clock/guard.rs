@@ -363,12 +363,10 @@ mod linux {
     }
 
     pub(super) fn ask() -> io::Result<bool> {
-        // SAFETY: scalar fcntl and one live byte. Do not take ownership of a raw fd
-        // in the runner; set FD_CLOEXEC before asking for permission to go onward.
-        unsafe {
-            checked(fcntl(GATE, 2, 1))?; // F_SETFD, FD_CLOEXEC
-            retry(|| send(GATE, &1, 1, MSG_NOSIGNAL) as i32)?;
-        }
+        // SAFETY: F_SETFD takes one integer. Keep the borrowed gate out of exec.
+        checked(unsafe { fcntl(GATE, 2, 1) })?; // F_SETFD, FD_CLOEXEC
+        // SAFETY: send reads exactly one live byte and retains no pointer.
+        retry(|| unsafe { send(GATE, &1, 1, MSG_NOSIGNAL) as i32 })?;
         let mut answer = [0];
         Ok(receive(GATE, &mut answer)? && answer == [1])
     }
@@ -411,8 +409,10 @@ mod linux {
             pair.push(value);
             env.push(text(&pair)?);
         }
-        // SAFETY: no pointer arguments. Preserve this user's identity in the new namespace.
-        let (uid, gid) = unsafe { (getuid(), getgid()) };
+        // SAFETY: getuid takes no arguments.
+        let uid = unsafe { getuid() };
+        // SAFETY: getgid likewise just queries this process's identity.
+        let gid = unsafe { getgid() };
         let launch = Launch {
             cwd: text(spec.cwd.as_os_str())?,
             program,
@@ -460,29 +460,28 @@ mod linux {
     }
 
     fn arrange(mut fds: [i32; 6]) -> io::Result<()> {
-        // SAFETY: private descriptor table. Move all sources above the destinations
-        // first, even if the caller had holes at 0, 1 or 2. Nothing else survives.
-        unsafe {
-            for fd in &mut fds {
-                *fd = checked(fcntl(*fd, 1030, 6))?; // F_DUPFD_CLOEXEC
-            }
-            for (to, fd) in fds.into_iter().enumerate() {
-                let flags = if to < SLOT as usize { 0 } else { CLOEXEC };
-                checked(dup3(fd, to as i32, flags))?;
-            }
-            checked(close_range(6, u32::MAX, 0))?;
+        // Move the sources above all destinations, even when 0, 1 or 2 were vacant.
+        for fd in &mut fds {
+            // SAFETY: F_DUPFD_CLOEXEC takes an integer lower bound.
+            *fd = checked(unsafe { fcntl(*fd, 1030, 6) })?; // F_DUPFD_CLOEXEC
         }
+        for (to, fd) in fds.into_iter().enumerate() {
+            let flags = if to < SLOT as usize { 0 } else { CLOEXEC };
+            // SAFETY: this is a private table and the new sources cannot overlap 0..6.
+            checked(unsafe { dup3(fd, to as i32, flags) })?;
+        }
+        // SAFETY: in this child only the six destinations are needed from here on.
+        checked(unsafe { close_range(6, u32::MAX, 0) })?;
         Ok(())
     }
 
     fn mapping(path: &std::ffi::CStr, value: &str) -> io::Result<()> {
-        // SAFETY: terminated path and live byte slice; no file creation.
-        let n = unsafe {
-            let fd = checked(open(path.as_ptr(), 1))?;
-            let n = retry(|| write(fd, value.as_ptr(), value.len()) as i32)?;
-            checked(close(fd))?;
-            n
-        };
+        // SAFETY: a terminated path, and O_WRONLY requires no mode argument.
+        let fd = checked(unsafe { open(path.as_ptr(), 1) })?;
+        // SAFETY: value stays live and supplies exactly the byte count passed to write.
+        let n = retry(|| unsafe { write(fd, value.as_ptr(), value.len()) as i32 })?;
+        // SAFETY: this raw descriptor belongs solely to this open call.
+        checked(unsafe { close(fd) })?;
         if n as usize != value.len() {
             return Err(io::ErrorKind::WriteZero.into());
         }
@@ -495,28 +494,28 @@ mod linux {
             mapping(c"/proc/self/uid_map", &self.uid)?;
             mapping(c"/proc/self/gid_map", &self.gid)?;
             let mut pipe = [0; 2];
-            // SAFETY: private process; reset inherited dispositions and blocked signals.
-            // Linux sigset_t in libc has room for 1024 signals.
-            unsafe {
-                checked(setsid())?;
-                checked(chdir(self.cwd.as_ptr()))?;
-                for sig in [SIGCHLD, TERM] {
-                    if signal(sig, 0) == usize::MAX {
-                        return Err(io::Error::last_os_error());
-                    }
+            // SAFETY: setsid takes no arguments and runs in the private child.
+            checked(unsafe { setsid() })?;
+            // SAFETY: cwd is a live CString throughout the call.
+            checked(unsafe { chdir(self.cwd.as_ptr()) })?;
+            for sig in [SIGCHLD, TERM] {
+                // SAFETY: these are catchable signals and zero denotes SIG_DFL on Linux.
+                if unsafe { signal(sig, 0) } == usize::MAX {
+                    return Err(io::Error::last_os_error());
                 }
-                checked(sigprocmask(2, [0u64; 16].as_ptr(), std::ptr::null_mut()))?;
-                checked(pipe2(pipe.as_mut_ptr(), CLOEXEC))?;
             }
+            // SAFETY: a Linux sigset_t is 1024 bits. No old mask is requested.
+            checked(unsafe { sigprocmask(2, [0u64; 16].as_ptr(), std::ptr::null_mut()) })?;
+            // SAFETY: pipe has room for both descriptors.
+            checked(unsafe { pipe2(pipe.as_mut_ptr(), CLOEXEC) })?;
             let leader = fork(0)?;
             if leader == 0 {
                 finish(self.runner(pipe));
             }
-            // SAFETY: pid 1 holds only the lock, controller channel and release writer.
-            unsafe {
-                checked(close_range(0, GATE as u32, 0))?;
-                checked(close(pipe[0]))?;
-            }
+            // SAFETY: pid 1's private table no longer needs these low descriptors.
+            checked(unsafe { close_range(0, GATE as u32, 0) })?;
+            // SAFETY: pid 1 owns this copy of the read end; only the runner uses it.
+            checked(unsafe { close(pipe[0]) })?;
             // Don't wait forever for a schedule if the runner died before the ready word.
             let mut status = 0;
             while !poll_control(CONTROL, POLL)? {
@@ -527,13 +526,12 @@ mod linux {
             let mut soft = [0; 8];
             let mut hard = [0; 8];
             let released = receive(CONTROL, &mut soft)? && receive(CONTROL, &mut hard)?;
-            // SAFETY: the one-byte pipe is empty; EOF means no permission.
-            unsafe {
-                if released {
-                    retry(|| write(pipe[1], &1, 1) as i32)?;
-                }
-                checked(close(pipe[1]))?;
+            if released {
+                // SAFETY: write borrows a single live byte for the duration of each call.
+                retry(|| unsafe { write(pipe[1], &1, 1) as i32 })?;
             }
+            // SAFETY: pid 1 owns the writer and never uses it again. EOF alone does not release.
+            checked(unsafe { close(pipe[1]) })?;
             if !released {
                 return wait(leader);
             }
@@ -545,17 +543,18 @@ mod linux {
         }
 
         fn runner(&self, pipe: [i32; 2]) -> io::Result<()> {
-            // SAFETY: private child, parent is pid 1. Check again after arming PDEATHSIG
-            // so even loss between fork and prctl cannot admit a payload.
-            unsafe {
-                checked(prctl(1, KILL, 0usize, 0usize, 0usize))?;
-                if getppid() != 1 {
-                    return Err(io::ErrorKind::BrokenPipe.into());
-                }
-                checked(setpgid(0, 0))?;
-                checked(close(SLOT))?;
-                checked(close(pipe[1]))?;
+            // SAFETY: PR_SET_PDEATHSIG takes a signal number, not a pointer.
+            checked(unsafe { prctl(1, KILL, 0usize, 0usize, 0usize) })?;
+            // SAFETY: getppid takes no arguments. Recheck after arming the signal.
+            if unsafe { getppid() } != 1 {
+                return Err(io::ErrorKind::BrokenPipe.into());
             }
+            // SAFETY: both zeros select the calling child and its own process group.
+            checked(unsafe { setpgid(0, 0) })?;
+            // SAFETY: the runner no longer needs its private copy of the slot descriptor.
+            checked(unsafe { close(SLOT) })?;
+            // SAFETY: the runner owns this copy of the write end and keeps only the reader.
+            checked(unsafe { close(pipe[1]) })?;
             send_word(0)?;
             if receive(pipe[0], &mut [0])? {
                 // SAFETY: all strings and both null-terminated arrays were made before

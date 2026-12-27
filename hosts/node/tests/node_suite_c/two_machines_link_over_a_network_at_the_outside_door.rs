@@ -400,6 +400,7 @@ mod fix_hold {
 
     #[allow(unsafe_code)] // standard POSIX setsockopt for SO_SNDBUF / SO_RCVBUF on a valid fd
     fn set_sock_buf(fd: RawFd, opt: libc::c_int, bytes: libc::c_int) {
+        // SAFETY: both buffer-size options read one c_int; bytes lives through the call.
         let rc = unsafe {
             libc::setsockopt(
                 fd,

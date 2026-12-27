@@ -36,3 +36,17 @@ fn an_erased_persons_id_is_nowhere_in_the_erase_entries_and_their_entries_stay()
     assert_eq!(entries[1].what, Erased::Person);
     assert!(erase_person(&v.view(), eraser).is_empty(), "a second erase writes nothing");
 }
+
+#[test]
+fn erase_entries_at_one_moment_are_ordered_by_key_after_earlier_entries() {
+    let mut v = Vault::new();
+    let place = project_place("vault");
+    let entry = |n, at| erase_of(RowKey::new(Name::new("memory.record"), vec![n]), at);
+    let (first, second, earlier) = (entry(1, 20), entry(2, 20), entry(3, 10));
+    let (a, b) = (act("erase-a"), act("erase-b"));
+    let (low, high) = if erase_entry_key(a).key < erase_entry_key(b).key { (a, b) } else { (b, a) };
+    v.apply(record_erase(&second, high, None, place)).unwrap();
+    v.apply(record_erase(&first, low, None, place)).unwrap();
+    v.apply(record_erase(&earlier, act("erase-c"), None, place)).unwrap();
+    assert_eq!(read_erase_entries(&v.view()), [earlier, first, second]);
+}

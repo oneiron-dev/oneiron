@@ -186,11 +186,11 @@ fn sent(body: &serde_json::Value) -> SendOutcome {
 /// too, is nobody else's.
 fn wait_unreaped(pid: u32) {
     loop {
+        let mut info = std::mem::MaybeUninit::<libc::siginfo_t>::zeroed();
         #[allow(unsafe_code)]
-        // SAFETY: `info` is a `siginfo_t` of this frame, which the call writes and nothing here reads.
+        // SAFETY: waitid gets a writable siginfo_t for this call. We never read its contents.
         let waited = unsafe {
-            let mut info: libc::siginfo_t = std::mem::zeroed();
-            libc::waitid(libc::P_PID, pid as libc::id_t, &mut info, libc::WEXITED | libc::WNOWAIT)
+            libc::waitid(libc::P_PID, pid as libc::id_t, info.as_mut_ptr(), libc::WEXITED | libc::WNOWAIT)
         };
         let why = std::io::Error::last_os_error();
         if waited == 0 || why.kind() != std::io::ErrorKind::Interrupted {

@@ -539,10 +539,13 @@ mod kill_guard {
 
     impl KillBoundary {
         pub(crate) fn current_with_start(run_start: ProcStartTime) -> Self {
+            let self_pid = std::process::id() as libc::pid_t;
             #[allow(unsafe_code)]
-            // SAFETY: POSIX `getpid`, `getpgrp`, and `getppid` take no pointers.
-            let (self_pid, self_pgid, raw_ppid) =
-                unsafe { (libc::getpid(), libc::getpgrp(), libc::getppid()) };
+            // SAFETY: getpgrp takes no arguments.
+            let self_pgid = unsafe { libc::getpgrp() };
+            #[allow(unsafe_code)]
+            // SAFETY: getppid takes no arguments.
+            let raw_ppid = unsafe { libc::getppid() };
             let host_pid = (raw_ppid > 1 && raw_ppid != self_pid).then_some(raw_ppid);
             let host_pgid = host_pid.and_then(|ppid| {
                 #[allow(unsafe_code)]
@@ -1800,8 +1803,11 @@ pub(crate) fn make_host_death_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
         return Err(std::io::Error::last_os_error());
     }
     #[allow(unsafe_code)]
-    // SAFETY: `pipe(2)` succeeded and returned two freshly opened owned descriptors.
-    let (rd, wr) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    // SAFETY: pipe succeeded; the read end is new and not owned elsewhere.
+    let rd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    #[allow(unsafe_code)]
+    // SAFETY: the write end is a distinct new descriptor, also taken only once.
+    let wr = unsafe { OwnedFd::from_raw_fd(fds[1]) };
     for fd in [rd.as_raw_fd(), wr.as_raw_fd()] {
         #[allow(unsafe_code)]
         // SAFETY: `fd` is a valid open pipe descriptor owned above.
@@ -1812,15 +1818,25 @@ pub(crate) fn make_host_death_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
     Ok((rd, wr))
 }
 
+fn empty_signal_action() -> libc::sigaction {
+    #[allow(unsafe_code)]
+    // SAFETY: sigaction is a C record whose integer and pointer fields admit zero.
+    let mut sa: libc::sigaction = unsafe { std::mem::zeroed() };
+    #[allow(unsafe_code)]
+    // SAFETY: sa_mask is a writable sigset_t in the new record.
+    unsafe { libc::sigemptyset(&mut sa.sa_mask) };
+    sa
+}
+
 fn make_signal_pipe() -> std::io::Result<(OwnedFd, OwnedFd)> {
     let (rd, wr) = make_host_death_pipe()?;
     #[allow(unsafe_code)]
-    // SAFETY: `wr` is a valid open pipe descriptor owned above.
-    unsafe {
-        let flags = libc::fcntl(wr.as_raw_fd(), libc::F_GETFL);
-        if flags >= 0 {
-            let _ = libc::fcntl(wr.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK);
-        }
+    // SAFETY: F_GETFL takes no third argument and wr is open.
+    let flags = unsafe { libc::fcntl(wr.as_raw_fd(), libc::F_GETFL) };
+    if flags >= 0 {
+        #[allow(unsafe_code)]
+        // SAFETY: F_SETFL takes integer flags and wr is still open.
+        let _ = unsafe { libc::fcntl(wr.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) };
     }
     Ok((rd, wr))
 }
@@ -2158,18 +2174,16 @@ impl CliSignalGuard {
         SIGNAL_PIPE_WR.store(wr.as_raw_fd(), Ordering::SeqCst);
         let mut previous = Vec::with_capacity(HANDLED_SIGNALS.len());
         for sig in HANDLED_SIGNALS {
+            let mut sa = empty_signal_action();
+            sa.sa_sigaction = handle_termination_signal as *const () as libc::sighandler_t;
+            sa.sa_flags = libc::SA_RESTART;
             #[allow(unsafe_code)]
-            // SAFETY: `sa` and `old` are valid stack-allocated `sigaction` structs and
-            // `handle_termination_signal` uses only async-signal-safe operations.
-            unsafe {
-                let mut sa: libc::sigaction = std::mem::zeroed();
-                sa.sa_sigaction = handle_termination_signal as *const () as libc::sighandler_t;
-                sa.sa_flags = libc::SA_RESTART;
-                libc::sigemptyset(&mut sa.sa_mask);
-                let mut old: libc::sigaction = std::mem::zeroed();
-                if libc::sigaction(sig, &sa, &mut old) == 0 {
-                    previous.push((sig, old));
-                }
+            // SAFETY: sigaction is a C record whose integer and pointer fields admit zero.
+            let mut old: libc::sigaction = unsafe { std::mem::zeroed() };
+            #[allow(unsafe_code)]
+            // SAFETY: both records live through the call; the handler is async-signal-safe.
+            if unsafe { libc::sigaction(sig, &sa, &mut old) } == 0 {
+                previous.push((sig, old));
             }
         }
         Self {
@@ -2944,28 +2958,28 @@ fn child_exited_unreaped(pid: u32) -> bool {
         return true;
     }
     #[allow(unsafe_code)]
-    // SAFETY: `siginfo_t` is a plain C struct; `waitid(WNOWAIT | WNOHANG)` probes without reaping.
-    let (ret, si_pid, err) = unsafe {
-        let mut info: libc::siginfo_t = std::mem::zeroed();
-        let ret = libc::waitid(
+    // SAFETY: a zeroed siginfo_t is a valid output buffer, with pid zero for no event.
+    let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+    #[allow(unsafe_code)]
+    // SAFETY: info is writable for this call; WNOWAIT probes without reaping.
+    let ret = unsafe {
+        libc::waitid(
             libc::P_PID,
             pid as libc::id_t,
             &raw mut info,
             libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
-        );
-        let err = (ret != 0)
-            .then(|| std::io::Error::last_os_error().raw_os_error())
-            .flatten();
+        )
+    };
+    if ret == 0 {
         #[cfg(target_os = "macos")]
         let si_pid = info.si_pid;
         #[cfg(not(target_os = "macos"))]
-        let si_pid = info.si_pid();
-        (ret, si_pid, err)
-    };
-    if ret == 0 {
+        #[allow(unsafe_code)]
+        // SAFETY: waitid succeeded; the child status contains the PID, or zero for no event.
+        let si_pid = unsafe { info.si_pid() };
         return si_pid != 0;
     }
-    if err == Some(libc::ECHILD) {
+    if std::io::Error::last_os_error().raw_os_error() == Some(libc::ECHILD) {
         return true;
     }
     is_pid_gone_or_zombie(pid)
@@ -3005,9 +3019,7 @@ struct GuestWatch {
 
 impl GuestWatch {
     fn new(shell: bool, disclaimed: bool) -> (Self, Option<OwnedFd>) {
-        #[allow(unsafe_code)]
-        // SAFETY: POSIX `getpid` takes no pointers.
-        let self_pid = unsafe { libc::getpid() };
+        let self_pid = std::process::id() as libc::pid_t;
 
         #[cfg(target_os = "macos")]
         let run_start = query_proc_macos(self_pid)
@@ -3056,17 +3068,12 @@ impl GuestWatch {
         let (usr2_rd, usr2_wr) = match make_signal_pipe() {
             Ok((rd, wr)) => {
                 GUEST_USR2_PIPE_WR.store(wr.as_raw_fd(), Ordering::SeqCst);
+                let mut sa = empty_signal_action();
+                sa.sa_sigaction = handle_guest_immediate_kill as *const () as libc::sighandler_t;
+                sa.sa_flags = libc::SA_RESTART;
                 #[allow(unsafe_code)]
-                // SAFETY: `sa` is a valid stack `sigaction` struct; `handle_guest_immediate_kill`
-                // uses only async-signal-safe `write(2)`.
-                unsafe {
-                    let mut sa: libc::sigaction = std::mem::zeroed();
-                    sa.sa_sigaction =
-                        handle_guest_immediate_kill as *const () as libc::sighandler_t;
-                    sa.sa_flags = libc::SA_RESTART;
-                    libc::sigemptyset(&mut sa.sa_mask);
-                    let _ = libc::sigaction(libc::SIGUSR2, &sa, std::ptr::null_mut());
-                }
+                // SAFETY: the handler uses async-signal-safe write; the old action is optional.
+                let _ = unsafe { libc::sigaction(libc::SIGUSR2, &sa, std::ptr::null_mut()) };
                 (Some(rd), Some(wr))
             }
             Err(_) => (None, None),
@@ -3410,27 +3417,29 @@ impl GuestWatch {
 /// minimal seccomp filter. On Linux outside a PID namespace (`pid > 1`), also marks this process
 /// as a child subreaper so reparented `setsid` daemons are adopted directly by `sandbox-guest`.
 fn ensure_own_process_group() {
-    #[allow(unsafe_code)]
-    // SAFETY: `getpid`, `getpgrp`, `setpgid(0, 0)`, and `prctl(PR_SET_CHILD_SUBREAPER)` take no
-    // pointers and are standard OS calls.
-    unsafe {
-        let pid = libc::getpid();
-        if pid > 1 {
-            if libc::getpgrp() != pid {
-                let _ = libc::setpgid(0, 0);
-            }
-            #[cfg(target_os = "linux")]
-            {
-                let _ = libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0);
-            }
+    let pid = std::process::id() as libc::pid_t;
+    if pid > 1 {
+        #[allow(unsafe_code)]
+        // SAFETY: getpgrp takes no arguments.
+        if unsafe { libc::getpgrp() } != pid {
+            #[allow(unsafe_code)]
+            // SAFETY: zeroes select this process and its own process group.
+            let _ = unsafe { libc::setpgid(0, 0) };
+        }
+        #[cfg(target_os = "linux")]
+        {
+            #[allow(unsafe_code)]
+            // SAFETY: PR_SET_CHILD_SUBREAPER takes a scalar boolean, not a pointer.
+            let _ = unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) };
         }
     }
 }
 
 fn guest_group_target() -> Option<libc::pid_t> {
+    let my_pid = std::process::id() as libc::pid_t;
     #[allow(unsafe_code)]
-    // SAFETY: `getpid` and `getpgrp` have no preconditions or side effects.
-    let (my_pid, pgid) = unsafe { (libc::getpid(), libc::getpgrp()) };
+    // SAFETY: getpgrp takes no arguments.
+    let pgid = unsafe { libc::getpgrp() };
     if pgid > 1 && pgid == my_pid {
         Some(-pgid)
     } else if my_pid == 1 {
@@ -3481,15 +3490,12 @@ fn kill_guest_group_and_exit(watch: &GuestWatch) -> ! {
 }
 
 fn graceful_teardown_on_parent_gone(watch: &GuestWatch) -> ! {
+    // Ignore SIGTERM so the group signal cannot stop the watchdog before escalation.
+    let mut sa = empty_signal_action();
+    sa.sa_sigaction = libc::SIG_IGN;
     #[allow(unsafe_code)]
-    // SAFETY: ignoring `SIGTERM` via `sigaction` prevents `-getpgrp()` signaling from killing
-    // this watchdog before `SIGKILL` escalation.
-    unsafe {
-        let mut sa: libc::sigaction = std::mem::zeroed();
-        sa.sa_sigaction = libc::SIG_IGN;
-        libc::sigemptyset(&mut sa.sa_mask);
-        let _ = libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
-    }
+    // SAFETY: sa holds the standard ignore disposition and no old action is requested.
+    let _ = unsafe { libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut()) };
     for target in watch.scan_and_plan_targets() {
         send_safe_target(target, libc::SIGTERM);
     }

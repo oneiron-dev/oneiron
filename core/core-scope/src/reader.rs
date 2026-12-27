@@ -175,7 +175,7 @@ pub fn readable<T>(reader: &ScopeValue, asked: impl IntoIterator<Item = Asked<T>
 /// is the row's own stamp or the seal of its lineage is the caller's to know: only the first is the writer's to open.
 pub fn sealed_row_opened_by_its_writer(reader: &ScopeValue, written_by: Id, asked: &Asked<()>) -> bool {
     let at_its_place = Asked { row: Shown { level: level::PUBLIC, ..asked.row }, sources: asked.sources.clone(), body: () };
-    asked.row.level >= level::SEALED && reader.reader == written_by && !readable(reader, [at_its_place]).is_empty()
+    asked.row.level == level::SEALED && reader.reader == written_by && !readable(reader, [at_its_place]).is_empty()
 }
 
 /// THE judge of a held row (`ReaderRule::Holders`; the row only named holders read): true when `reader` is a named
@@ -248,7 +248,7 @@ pub struct PlainRow {
 pub fn plain_row_readable(rule: ReaderRule, reader: &ScopeValue, asked: &PlainRow) -> bool {
     let at_band = |band: u8| reader.admits(&asked.row.place, asked.row.written, band);
     let by_the_reader_rule = || !readable(reader, [Asked { row: asked.row, sources: asked.sources.clone(), body: () }]).is_empty();
-    if asked.row.level >= level::SEALED || asked.sources == Sources::Unproved {
+    if asked.row.level == level::SEALED || asked.sources == Sources::Unproved {
         return by_the_reader_rule();
     }
     match rule {

@@ -307,7 +307,7 @@ pub fn judge_release(
     }
 
     // Sealed sources are strictly Owner-only (even explicit non-Owner Grants cannot release them).
-    if sources.iter().any(|s| s.placement.band >= level::SEALED)
+    if sources.iter().any(|s| s.placement.band == level::SEALED)
         && authority != ReleaseAuthority::Owner
     {
         return Err(Refusal::new(

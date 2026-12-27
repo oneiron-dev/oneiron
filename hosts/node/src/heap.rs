@@ -21,9 +21,12 @@ fn gave(n: usize) {
     LIVE.fetch_sub(n as u64, Ordering::Relaxed);
 }
 
-#[allow(unsafe_code)] // the global allocator's own contract: each call is handed to the system's allocator unchanged
+#[allow(unsafe_code)]
+// SAFETY: all operations use System with the caller's layout and pointer unchanged.
+// Accounting uses only atomics; it neither allocates nor touches the allocation.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: GlobalAlloc requires a valid, nonzero layout; we pass it straight through.
         let p = unsafe { System.alloc(layout) };
         if !p.is_null() {
             took(layout.size());
@@ -32,6 +35,7 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
+        // SAFETY: Same layout contract as alloc; System supplies the zeroed storage.
         let p = unsafe { System.alloc_zeroed(layout) };
         if !p.is_null() {
             took(layout.size());
@@ -40,11 +44,13 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
+        // SAFETY: The caller returns a live System allocation with its original layout.
         unsafe { System.dealloc(ptr, layout) };
         gave(layout.size());
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
+        // SAFETY: The caller supplies a live System block, its layout and a valid new size.
         let p = unsafe { System.realloc(ptr, layout, new_size) };
         if !p.is_null() {
             gave(layout.size());
@@ -101,7 +107,8 @@ pub fn give_back() {
         unsafe extern "C" {
             fn malloc_trim(pad: usize) -> std::ffi::c_int;
         }
-        #[allow(unsafe_code)] // one call of the C library the program is linked with; it takes and gives no pointer
+        #[allow(unsafe_code)]
+        // SAFETY: glibc takes only a byte count; zero requests no extra padding.
         let _ = unsafe { malloc_trim(0) };
     }
 }
@@ -121,7 +128,8 @@ pub fn hold_large_apart() {
         unsafe extern "C" {
             fn mallopt(param: std::ffi::c_int, value: std::ffi::c_int) -> std::ffi::c_int;
         }
-        #[allow(unsafe_code)] // one call of the C library the program is linked with; it takes and gives no pointer
+        #[allow(unsafe_code)]
+        // SAFETY: The startup call passes the glibc threshold selector and a positive byte count.
         let _ = unsafe { mallopt(M_MMAP_THRESHOLD, APART) };
     }
 }

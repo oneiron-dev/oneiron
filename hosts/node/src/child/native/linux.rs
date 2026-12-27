@@ -640,11 +640,14 @@ pub(super) fn parse_scm_rights_fds(control: &[u8]) -> Vec<RawFd> {
     let mut pos = 0usize;
     let hdr_size = size_of::<CmsgHdr>();
     while pos.saturating_add(hdr_size) <= control.len() {
-        let mut hdr_bytes = [0u8; size_of::<CmsgHdr>()];
-        hdr_bytes.copy_from_slice(&control[pos..pos + hdr_size]);
-        #[allow(unsafe_code)]
-        // SAFETY: `CmsgHdr` consists purely of primitive integer fields.
-        let hdr: CmsgHdr = unsafe { std::mem::transmute(hdr_bytes) };
+        // The native-endian layout is the one written by send_one_byte_with_fd below.
+        // The 16-byte header fits, but the incoming slice need not be aligned.
+        let bytes = &control[pos..pos + hdr_size];
+        let hdr = CmsgHdr {
+            cmsg_len: usize::from_ne_bytes(bytes[..8].try_into().unwrap()),
+            cmsg_level: i32::from_ne_bytes(bytes[8..12].try_into().unwrap()),
+            cmsg_type: i32::from_ne_bytes(bytes[12..16].try_into().unwrap()),
+        };
         if hdr.cmsg_len < hdr_size || pos.saturating_add(hdr.cmsg_len) > control.len() {
             break;
         }
@@ -905,6 +908,22 @@ mod tests {
     use super::*;
     use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn rights_headers_decode_at_unaligned_offsets_and_skip_padding() {
+        let mut bytes = vec![0];
+        for fd in [7_i32, 31] {
+            bytes.extend_from_slice(&20_usize.to_ne_bytes());
+            bytes.extend_from_slice(&SOL_SOCKET.to_ne_bytes());
+            bytes.extend_from_slice(&SCM_RIGHTS.to_ne_bytes());
+            bytes.extend_from_slice(&fd.to_ne_bytes());
+            bytes.extend_from_slice(&[0; 4]);
+        }
+        let control = &bytes[1..];
+        assert_eq!(parse_scm_rights_fds(control), [7, 31]);
+        assert_eq!(parse_scm_rights_fds(&control[..43]), [7]);
+        assert!(parse_scm_rights_fds(&control[..15]).is_empty());
+    }
 
     struct ConfinedGuest {
         bwrap: std::process::Child,

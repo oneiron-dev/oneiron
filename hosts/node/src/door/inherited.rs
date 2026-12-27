@@ -59,49 +59,49 @@ fn inherited(fd: RawFd) -> io::Result<Option<UnixListener>> {
     // SAFETY: sockaddr_storage is a plain C buffer for getsockname.
     let mut address: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
     let mut size = size_of_val(&address) as libc::socklen_t;
-    // SAFETY: these calls copy into the sized buffers above. A descriptor which isn't an
-    // inherited listening socket (including one opened during this scan) is not ours.
-    unsafe {
-        if libc::fcntl(fd, libc::F_GETFD) != 0
-            || libc::getsockopt(
-                fd,
-                libc::SOL_SOCKET,
-                libc::SO_ACCEPTCONN,
-                (&raw mut accepting).cast(),
-                &mut len,
-            ) != 0
-            || accepting == 0
-            || libc::getsockname(fd, (&raw mut address).cast(), &mut size) != 0
-            || i32::from(address.ss_family) != libc::AF_UNIX
-        {
-            return Ok(None);
-        }
-        // Own only a new duplicate. Keep both copies out of subsequent execs.
-        if libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let copy = libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3);
-        if copy < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        Ok(Some(UnixListener::from_raw_fd(copy)))
+    // SAFETY: F_GETFD takes no third argument and does not take ownership.
+    if unsafe { libc::fcntl(fd, libc::F_GETFD) } != 0 {
+        return Ok(None);
     }
+    // SAFETY: SO_ACCEPTCONN writes an int; len gives the size of that live buffer.
+    let rc = unsafe {
+        libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_ACCEPTCONN, (&raw mut accepting).cast(), &mut len)
+    };
+    if rc != 0 || accepting == 0 {
+        return Ok(None);
+    }
+    // SAFETY: size gives the capacity of address, live and writable for this call.
+    let rc = unsafe { libc::getsockname(fd, (&raw mut address).cast(), &mut size) };
+    if rc != 0 || i32::from(address.ss_family) != libc::AF_UNIX {
+        return Ok(None);
+    }
+    // Own only a new duplicate. Keep both copies out of subsequent execs.
+    // SAFETY: F_SETFD takes descriptor flags as an integer.
+    if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: F_DUPFD_CLOEXEC takes an integer lower bound, not a pointer.
+    let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 3) };
+    if copy < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: the successful duplicate is a fresh owned descriptor for the Unix listener.
+    Ok(Some(unsafe { UnixListener::from_raw_fd(copy) }))
 }
 
 /// Hand the same set to another program, without changing inheritance in the parent.
 pub fn spawn(mut command: Command, listeners: &[UnixListener]) -> io::Result<Child> {
     let fds: Vec<_> = listeners.iter().map(AsRawFd::as_raw_fd).collect();
-    // SAFETY: the listeners are held through spawn. Only async-signal-safe fcntl runs
-    // between fork and exec; no allocation or lock.
-    unsafe {
-        command.pre_exec(move || {
-            for &fd in &fds {
-                if libc::fcntl(fd, libc::F_SETFD, 0) < 0 {
-                    return Err(io::Error::last_os_error());
-                }
+    let inherit = move || {
+        for &fd in &fds {
+            // SAFETY: the listeners are held through spawn; F_SETFD takes integer flags.
+            if unsafe { libc::fcntl(fd, libc::F_SETFD, 0) } < 0 {
+                return Err(io::Error::last_os_error());
             }
-            Ok(())
-        });
-    }
+        }
+        Ok(())
+    };
+    // SAFETY: after fork the callback only walks the prepared array and calls fcntl.
+    unsafe { command.pre_exec(inherit) };
     command.spawn()
 }

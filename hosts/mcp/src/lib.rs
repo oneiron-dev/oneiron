@@ -2324,13 +2324,19 @@ fn ends_on_signal() {
     #[allow(unsafe_code)] // three calls of the C library on a set this function owns; a child's mask is reset at its start
     fn blocked() -> Option<SigSet> {
         let mut set: SigSet = [0; 16];
-        // SAFETY: `set` lives across each call and none keeps it; SIGHUP, SIGINT and SIGTERM are 1, 2 and 15 on Linux.
-        let done = unsafe {
-            sigemptyset(&mut set) == 0
-                && [1, 2, 15].iter().all(|s| sigaddset(&mut set, *s) == 0)
-                && pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut()) == 0
-        };
-        done.then_some(set)
+        // SAFETY: set is writable and sized for a Linux sigset_t.
+        if unsafe { sigemptyset(&mut set) } != 0 {
+            return None;
+        }
+        for signal in [1, 2, 15] {
+            // SAFETY: set was initialized above; these are SIGHUP, SIGINT and SIGTERM on Linux.
+            if unsafe { sigaddset(&mut set, signal) } != 0 {
+                return None;
+            }
+        }
+        // SAFETY: set lives through the call and the old mask output is optional.
+        let rc = unsafe { pthread_sigmask(SIG_BLOCK, &set, std::ptr::null_mut()) };
+        (rc == 0).then_some(set)
     }
     /// The next of the signals in `set`.
     #[allow(unsafe_code)] // one call of the C library on the set made above

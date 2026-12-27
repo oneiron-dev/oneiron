@@ -1575,6 +1575,7 @@ mod fallback_poll {
         let timeout = i32::try_from(wait.as_millis().max(1)).unwrap_or(i32::MAX);
         #[allow(unsafe_code)]
         let ready = loop {
+            // SAFETY: fds holds two initialized, writable C poll descriptors for the full call.
             let rc = unsafe { poll(fds.as_mut_ptr(), 2, timeout) };
             if rc >= 0 {
                 break rc;

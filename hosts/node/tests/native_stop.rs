@@ -50,10 +50,12 @@ unsafe extern "C" fn clock_gettime(
     }
     LOOKS.fetch_add(1, SeqCst);
     let shown = Duration::from_nanos(SHOWN.load(SeqCst));
-    // SAFETY: the caller gives the place the time is written to.
+    // SAFETY: clock_gettime's caller supplies a writable timespec for the result.
     unsafe {
-        (*time).tv_sec = shown.as_secs() as _;
-        (*time).tv_nsec = shown.subsec_nanos() as _;
+        time.write(libc::timespec {
+            tv_sec: shown.as_secs() as _,
+            tv_nsec: shown.subsec_nanos() as _,
+        });
     }
     0
 }

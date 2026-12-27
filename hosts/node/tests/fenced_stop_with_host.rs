@@ -474,8 +474,11 @@ fn make_cloexec_pipe() -> (OwnedFd, OwnedFd) {
     let rc = unsafe { libc::pipe(fds.as_mut_ptr()) };
     assert_eq!(rc, 0, "pipe(2) failed");
     #[allow(unsafe_code)]
-    // SAFETY: `pipe(2)` succeeded and returned two freshly opened descriptors.
-    let (rd, wr) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    // SAFETY: pipe succeeded; the read end is new and not owned elsewhere.
+    let rd = unsafe { OwnedFd::from_raw_fd(fds[0]) };
+    #[allow(unsafe_code)]
+    // SAFETY: the write end is a distinct new descriptor, also taken only once.
+    let wr = unsafe { OwnedFd::from_raw_fd(fds[1]) };
     for fd in [rd.as_raw_fd(), wr.as_raw_fd()] {
         #[allow(unsafe_code)]
         // SAFETY: `fd` is a valid open pipe descriptor owned above.
@@ -487,19 +490,22 @@ fn make_cloexec_pipe() -> (OwnedFd, OwnedFd) {
 }
 
 fn attach_inherited_fd(command: &mut Command, src_fd: libc::c_int, target_fd: libc::c_int) {
+    let attach = move || {
+        #[allow(unsafe_code)]
+        // SAFETY: replace the intended target in the child's private descriptor table.
+        if unsafe { libc::dup2(src_fd, target_fd) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: F_SETFD takes integer flags on the descriptor just installed.
+        if unsafe { libc::fcntl(target_fd, libc::F_SETFD, 0) } < 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        Ok(())
+    };
     #[allow(unsafe_code)]
-    // SAFETY: `dup2` and `fcntl(F_SETFD, 0)` are async-signal-safe POSIX calls with scalar args.
-    unsafe {
-        command.pre_exec(move || {
-            if libc::dup2(src_fd, target_fd) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            if libc::fcntl(target_fd, libc::F_SETFD, 0) < 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
+    // SAFETY: the callback uses only async-signal-safe dup2, fcntl and errno.
+    unsafe { command.pre_exec(attach) };
 }
 
 #[test]

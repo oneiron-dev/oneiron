@@ -120,6 +120,37 @@ fn set_now(store: &Store, w: &mut WriteHandle, keys: &KeyTable, key: &Name, plac
 // --- the form of the notion --------------------------------------------------------------------
 
 #[test]
+fn two_packs_proposing_the_same_key_have_distinct_rows() {
+    let row = proposed_row_key(&CAP, &CORE);
+    assert_eq!(row.table, TABLE_PROPOSED);
+    assert_eq!(row.key, b"test.cap\0core");
+    assert_ne!(row, proposed_row_key(&CAP, &GRANT));
+    assert_ne!(row, proposed_row_key(&CORE, &CAP));
+}
+
+#[test]
+fn a_set_may_be_empty_but_may_not_repeat_an_entry() {
+    let keys = table();
+    let paths = keys.require(&PATHS).unwrap();
+    assert!(value_fits(paths, &list(&[])));
+    assert!(value_fits(paths, &list(&["a", "b"])));
+    assert!(!value_fits(paths, &list(&["a", "b", "a"])));
+}
+
+#[test]
+fn the_key_table_orders_live_keys_and_keeps_retired_ones_findable() {
+    let key = |name| KeyDecl::new(name, Value::Int(3), Value::Int(0), CompareRule::SmallerIsStricter);
+    let retired = KeyDecl { retired: true, ..key(SWITCH) };
+    let keys = KeyTable::build(vec![(CORE, key(WAIT)), (CORE, retired), (CORE, key(CAP))]).unwrap();
+    let name = |d: &KeyDecl| d.name.clone();
+    assert_eq!(keys.len(), 2);
+    assert_eq!(keys.iter().map(name).collect::<Vec<_>>(), [CAP, WAIT]);
+    assert_eq!(keys.retired().map(name).collect::<Vec<_>>(), [SWITCH]);
+    assert_eq!(keys.all().map(name).collect::<Vec<_>>(), [CAP, SWITCH, WAIT]);
+    assert!(keys.require(&SWITCH).unwrap().retired);
+}
+
+#[test]
 fn the_slot_life_has_no_faults() {
     assert!(SLOT_LIFE.faults(INVARIANTS).is_empty(), "{:?}", SLOT_LIFE.faults(INVARIANTS));
     assert!(!SLOT_LIFE.allows(SlotStanding::Empty, SlotMove::ArriveConcurrent));

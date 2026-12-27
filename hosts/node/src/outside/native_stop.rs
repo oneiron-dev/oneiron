@@ -1785,19 +1785,15 @@ fn spawn_native_watcher(pgid: u32, max_lifetime_ms: u64) -> std::io::Result<Chil
 
 #[cfg(target_os = "linux")]
 fn close_extra_fds(command: &mut Command) {
+    let mark_fds = || {
+        #[allow(unsafe_code)]
+        // SAFETY: close_range takes the first and last descriptor and flags, all scalar.
+        unsafe { syscall(SYS_CLOSE_RANGE, 3 as c_long, u32::MAX as c_long, CLOSE_RANGE_CLOEXEC) };
+        Ok(())
+    };
     #[allow(unsafe_code)]
-    // SAFETY: `close_range` is a raw syscall with scalar arguments only (no allocation or locks).
-    unsafe {
-        command.pre_exec(|| {
-            syscall(
-                SYS_CLOSE_RANGE,
-                3 as c_long,
-                u32::MAX as c_long,
-                CLOSE_RANGE_CLOEXEC,
-            );
-            Ok(())
-        });
-    }
+    // SAFETY: only a raw syscall runs in the child, without allocation or locks.
+    unsafe { command.pre_exec(mark_fds) };
 }
 
 #[cfg(not(target_os = "linux"))]

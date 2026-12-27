@@ -74,6 +74,9 @@ use core_base::register::Name;
 use serde::{Deserialize, Serialize};
 pub use core_rows::scope::{Axis, Moment, Place, Relation, ScopeValue, Sight, Window, level};
 
+// Reader and placement checks use equality for the entire band at or above SEALED.
+const _: () = assert!(level::SEALED == u8::MAX);
+
 /// The judgement over a scope value. The value itself is `core_rows::scope::ScopeValue`: data that a pack's body
 /// is handed too. What it admits is decided here, by Scope.
 pub trait ScopeValueRules {

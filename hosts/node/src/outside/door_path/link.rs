@@ -2008,8 +2008,8 @@ fn poll_wake(wake_fd: RawFd, wait: Duration) -> io::Result<bool> {
         events: libc::POLLIN,
         revents: 0,
     };
-    // SAFETY: `pfd` is a valid initialized `pollfd` for the duration of `poll`.
     loop {
+        // SAFETY: `pfd` is one writable pollfd, live throughout each call.
         let rc = unsafe { libc::poll(&raw mut pfd, 1, timeout_ms) };
         if rc > 0 {
             return Ok(true);

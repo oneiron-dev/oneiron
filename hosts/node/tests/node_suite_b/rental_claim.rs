@@ -27,7 +27,7 @@ use core_pack_api::rows::store::{
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration,
     EffectDecl, FarAnswer, HookOutcome, HookPoint, OutcomeTold, OutsideOutcome, Pin, PortCall,
-    PortDecl, PortOperation, Reach as PortReach, Undo, VerbDecl, Version,
+    PortAnswer, PortDecl, PortOperation, Reach as PortReach, Undo, VerbDecl, Version,
 };
 use host_node::rental::{self, Admitted, Attempt};
 use pack_budget_presets::policy;
@@ -596,8 +596,11 @@ impl CompiledBody for Provider {
                     not_confirmed: matches!(told.outcome, OutsideOutcome::NotConfirmed),
                 };
                 let tell = PortCall::new(ports::RENT, ports::RENT_UP_TOLD).filled_by(gpu::PACK);
-                core.call_port(&tell, &enc(&word), None).answered()?;
-                Ok(Answer::default())
+                // Delivery itself can wait for an answer. Resume the same call when it arrives.
+                match core.call_port(&tell, &enc(&word), None) {
+                    PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
+                    other => other.answered().map(|_| Answer::default()),
+                }
             }
             "look_up" => {
                 let RentLookUp { key, .. } = args_of(input)?;

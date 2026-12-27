@@ -2551,6 +2551,7 @@ read -r may <&3
             // SAFETY: a plain open of a fixed path, then a flag query on its descriptor.
             let fd = unsafe { libc::open(at.as_ptr(), libc::O_RDONLY) };
             let _ = runner();
+            // SAFETY: F_GETFD takes only the descriptor; an invalid one yields EBADF.
             let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
             std::process::exit(if flags >= 0 && flags & libc::FD_CLOEXEC != 0 {
                 0
