@@ -110,6 +110,380 @@ impl OutsideRequest {
     }
 }
 
+
+// The job and the socket can outlive the borrow of the Gate. Only this process-local
+// handle crosses that boundary; it is never serialized into a wire request.
+mod egress {
+    use super::*;
+    use crate::{TakeoverMode, VaultAuthority, VaultFence};
+    use core_rows::scope::Moment;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, Weak};
+    use std::time::{Duration, Instant};
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct SendBinding {
+        pub vault: core_vault::VaultId,
+        pub term: u64,
+        pub executor: Id,
+        pub executor_epoch: u64,
+        pub sender_epoch: u64,
+        pub slot: Id,
+        pub attempt: u32,
+        pub request: Id,
+        pub expires: Moment,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum EgressEvidence {
+        Witnessed(VaultFence),
+        /// No partition proof. Quarantine an unresolved tail until contract
+        /// lookup or explicit settlement; this is not exactly-once delivery.
+        LocalUnproved {
+            from: Moment,
+            until: Moment,
+        },
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ReservationEnd {
+        ProvedBeforeSend,
+        StartedUnknown,
+        Definitive,
+    }
+
+    type Hook = Box<dyn FnOnce() + Send>;
+    type Settlement = Box<dyn FnOnce(ReservationEnd) + Send>;
+
+    /// A host can stop a worker, never grant permission. Registration racing
+    /// cancellation either joins the drain or runs immediately on the caller.
+    #[derive(Clone)]
+    pub struct Cancellation(Arc<Mutex<Option<Vec<Hook>>>>);
+
+    impl Cancellation {
+        pub fn open() -> Self {
+            Self(Arc::new(Mutex::new(Some(Vec::new()))))
+        }
+
+        pub fn stopped(&self) -> bool {
+            self.0.lock().unwrap().is_none()
+        }
+
+        pub fn register(&self, hook: impl FnOnce() + Send + 'static) {
+            let mut hooks = self.0.lock().unwrap();
+            if let Some(live) = hooks.as_mut() {
+                live.push(Box::new(hook));
+            } else {
+                drop(hooks);
+                hook();
+            }
+        }
+
+        pub fn stop(&self) {
+            let hooks = self.0.lock().unwrap().take();
+            for hook in hooks.into_iter().flatten() {
+                hook();
+            }
+        }
+    }
+
+    struct Grant {
+        binding: SendBinding,
+        evidence: EgressEvidence,
+        witness: Option<Arc<dyn VaultAuthority + Send + Sync>>,
+        deadline: Instant,
+        home: Option<core_machine::MachineId>,
+        store: core_store::Store,
+        revisions: Vec<(RowKey, Option<Id>)>,
+        cancel: Cancellation,
+        captured: AtomicBool,
+        settlement: Mutex<Vec<Settlement>>,
+    }
+
+    impl Drop for Grant {
+        fn drop(&mut self) {
+            for hook in self.settlement.get_mut().unwrap().drain(..) {
+                hook(ReservationEnd::StartedUnknown);
+            }
+        }
+    }
+
+    #[derive(Clone)]
+    pub struct SendPermit(Arc<Grant>);
+
+    // Dynamic extent of a synchronous port invocation, including forwarding
+    // adapters. Deferred ports capture a clone explicitly BEFORE enqueueing.
+    thread_local! {
+        static CURRENT: std::cell::RefCell<Option<SendPermit>> = const {
+            std::cell::RefCell::new(None)
+        };
+    }
+
+    impl SendPermit {
+        /// A port that defers any work must capture the grant before returning.
+        /// Remember even a short-lived capture: a worker that already finished
+        /// is still subject to the same check when its callback arrives.
+        pub fn current() -> Option<Self> {
+            let grant = CURRENT.with_borrow(Clone::clone)?;
+            grant.0.captured.store(true, Ordering::Relaxed);
+            Some(grant)
+        }
+
+        pub(super) fn captured(&self) -> bool {
+            self.0.captured.load(Ordering::Relaxed)
+        }
+
+        pub(super) fn check_current(port: &dyn OutsidePort) -> Result<(), Refusal> {
+            let grant = CURRENT.with_borrow(Clone::clone);
+            grant.map_or(Ok(()), |p| p.check_port(port))
+        }
+
+        pub fn binding(&self) -> SendBinding {
+            self.0.binding
+        }
+
+        pub(super) fn check_port(&self, port: &dyn OutsidePort) -> Result<(), Refusal> {
+            if !self.valid() || (self.0.witness.is_some() && !port.serialized_egress()) {
+                return Err(stale_epoch());
+            }
+            Ok(())
+        }
+
+        pub fn evidence(&self) -> EgressEvidence {
+            self.0.evidence
+        }
+
+        pub fn cancellation(&self) -> Cancellation {
+            self.0.cancel.clone()
+        }
+
+        /// Reserve at dispatch. Only ProvedBeforeSend allows unconditional return.
+        pub fn on_result(&self, hook: impl FnOnce(ReservationEnd) + Send + 'static) {
+            self.0.settlement.lock().unwrap().push(Box::new(hook));
+        }
+
+        pub(super) fn finish(&self, end: ReservationEnd) {
+            let hooks = std::mem::take(&mut *self.0.settlement.lock().unwrap());
+            for hook in hooks {
+                hook(end);
+            }
+        }
+
+        fn revoke(&self) {
+            self.0.cancel.stop();
+            self.finish(ReservationEnd::StartedUnknown);
+        }
+
+        pub fn valid(&self) -> bool {
+            if self.0.cancel.stopped() {
+                return false;
+            }
+            // Also check the live Store, including between a Setting commit and
+            // the host-call notification. Never rely on the admission snapshot.
+            let view = self.0.store.snapshot();
+            if Instant::now() >= self.0.deadline
+                || self
+                    .0
+                    .revisions
+                    .iter()
+                    .any(|(k, v)| view.get(k).map(|r| r.version()) != *v)
+            {
+                self.revoke();
+                return false;
+            }
+            !self.0.cancel.stopped()
+        }
+
+        pub fn dispatch<T>(&self, f: impl FnOnce() -> T) -> Result<T, Refusal> {
+            struct Restore(Option<SendPermit>);
+            impl Drop for Restore {
+                fn drop(&mut self) {
+                    CURRENT.set(self.0.take());
+                }
+            }
+            if !self.valid() {
+                return Err(stale_epoch());
+            }
+            let _restore = Restore(CURRENT.replace(Some(self.clone())));
+            Ok(f())
+        }
+
+        /// The closure is the transport operation, not a preflight or enqueue.
+        /// A witnessed cut serializes with it even if the caller was descheduled
+        /// after valid(). Local revocation also shuts down the registered socket.
+        pub fn present<T>(&self, write: impl FnOnce() -> T) -> Option<T> {
+            if !self.valid() {
+                return None;
+            }
+            let EgressEvidence::Witnessed(lease) = self.evidence() else {
+                return Some(write());
+            };
+            let mut write = Some(write);
+            let mut result = None;
+            self.0
+                .witness
+                .as_ref()?
+                .present(&lease, &self.binding(), &mut || {
+                    if let Some(write) = write.take()
+                        && self.valid()
+                    {
+                        result = Some(write());
+                    }
+                });
+            if result.is_none() {
+                self.revoke();
+            }
+            result
+        }
+    }
+
+    #[derive(Default)]
+    pub(crate) struct SendFence {
+        live: Mutex<Vec<Weak<Grant>>>,
+        pub(super) beside: std::collections::BTreeMap<Id, super::step::PendingSend>,
+    }
+
+    impl SendFence {
+        fn active(&self) -> Vec<SendPermit> {
+            let mut live = self.live.lock().unwrap();
+            live.retain(|p| p.strong_count() > 0);
+            live.iter()
+                .filter_map(Weak::upgrade)
+                .map(SendPermit)
+                .collect()
+        }
+
+        pub(crate) fn revoke(&self) {
+            for permit in self.active() {
+                permit.revoke();
+            }
+        }
+
+        pub(crate) fn recheck(&self, gate: &Gate, at: Option<Moment>) {
+            for p in self.active() {
+                if at.is_some_and(|at| at >= p.binding().expires)
+                    || p.0.home != gate.folded.machine.effective_home()
+                    || !p.valid()
+                {
+                    p.revoke();
+                }
+            }
+        }
+    }
+
+    impl Gate {
+        #[allow(clippy::too_many_arguments)]
+        pub(crate) fn send_permit(
+            &self,
+            slot: Id,
+            attempt: u32,
+            request: Id,
+            sender_epoch: u64,
+            times: Times,
+            within_ms: Option<u64>,
+            running: Option<&core_run::TryRow>,
+        ) -> Result<SendPermit, Refusal> {
+            use core_setting::{SettingPlace, value_row_key};
+            if self
+                .home_authority
+                .invalidated
+                .is_some_and(|reason| reason != crate::AuthorityInvalidation::Open)
+                || self
+                    .authority_snapshot()
+                    .is_some_and(|s| s.state == crate::HomeLinkState::Away)
+            {
+                return Err(stale_epoch());
+            }
+            let snapshot = self.authority_snapshot();
+            let at = times.authority;
+            let lease = self.home_authority.egress;
+            let policy = crate::switch::policy(self);
+            let mut ms = policy.lease_ms.min(within_ms.unwrap_or(u64::MAX));
+            if let Some(tr) = running {
+                let end = tr.lease_end().ok_or_else(stale_epoch)?;
+                ms = ms.min(end.0.saturating_sub(times.recording.0));
+            }
+            if let Some(end) = snapshot.and_then(|s| s.expires_at) {
+                ms = ms.min(end.0.saturating_sub(at.0));
+            }
+            if let Some(proof) = lease {
+                if at < proof.from || snapshot.is_some_and(|s| s.home_term != proof.term) {
+                    return Err(stale_epoch());
+                }
+                ms = ms.min(proof.until.0.saturating_sub(at.0));
+            } else if policy.takeover_mode == TakeoverMode::StrictWitness
+                || self.home_authority.witness.is_some()
+            {
+                return Err(Refusal::new(
+                    crate::switch::words::UNPROVED,
+                    "no current serialized egress lease",
+                ));
+            }
+            let expires = Moment(at.0.saturating_add(ms));
+            if at >= expires {
+                return Err(stale_epoch());
+            }
+            let binding = SendBinding {
+                vault: self
+                    .folded
+                    .vault
+                    .vault()
+                    .unwrap_or(core_vault::VaultId(self.copy.storage)),
+                term: lease.map_or_else(|| snapshot.map_or(0, |s| s.home_term), |l| l.term),
+                executor: self.machine,
+                executor_epoch: running.map_or_else(
+                    || snapshot.map_or(0, |s| s.executor_epoch),
+                    |t| t.reference().fence,
+                ),
+                sender_epoch,
+                slot,
+                attempt,
+                request,
+                expires,
+            };
+            let mut keys = vec![value_row_key(&ACCOUNT_SENDERS, &SettingPlace::Vault)];
+            for place in [SettingPlace::Vault, SettingPlace::Machine(self.machine)] {
+                keys.push(value_row_key(&crate::tables::keys::TAKEOVER_MODE, &place));
+            }
+            let view = self.store.snapshot();
+            let revisions = keys
+                .into_iter()
+                .map(|k| {
+                    let version = view.get(&k).map(|r| r.version());
+                    (k, version)
+                })
+                .collect();
+            let grant = Arc::new(Grant {
+                binding,
+                evidence: lease.map_or(
+                    EgressEvidence::LocalUnproved {
+                        from: at,
+                        until: expires,
+                    },
+                    EgressEvidence::Witnessed,
+                ),
+                witness: self.home_authority.witness.clone(),
+                deadline: Instant::now()
+                    .checked_add(Duration::from_millis(ms))
+                    .ok_or_else(stale_epoch)?,
+                home: self.folded.machine.effective_home(),
+                store: self.store.clone(),
+                revisions,
+                cancel: Cancellation::open(),
+                captured: AtomicBool::new(false),
+                settlement: Mutex::default(),
+            });
+            let mut live = self.send_fence.live.lock().unwrap();
+            live.retain(|p| p.strong_count() > 0);
+            live.push(Arc::downgrade(&grant));
+            Ok(SendPermit(grant))
+        }
+    }
+}
+
+pub(crate) use egress::SendFence;
+pub use egress::{Cancellation, EgressEvidence, ReservationEnd, SendBinding, SendPermit};
+
 /// What a send through a port ended in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SendOutcome {
@@ -153,6 +527,12 @@ pub enum LookUp {
 /// raw bytes as the payload, and was held to no declared request of its pack: a port reads no destination out of
 /// that payload, and answers `Failed` for it.
 pub trait OutsidePort {
+    /// True only for adapters that carry SendPermit::current() to the final
+    /// transport and use present() there. Legacy ports remain local-only.
+    fn serialized_egress(&self) -> bool {
+        false
+    }
+
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome;
     /// What became of the request sent under `act`. A port keeps nothing in memory between a send and its look-up,
     /// so a look-up works after the machine was stopped and the vault opened again. `request` is a [`WireRequest`]
@@ -163,6 +543,18 @@ pub trait OutsidePort {
     /// - false: the SEND's request, built again as for its send (the request carried no look-up). The port asks
     ///   the far side its own question by the act's id and answers `Sent`, `NotThere` or `CannotTell`.
     fn look_up(&self, act: Id, request: &[u8]) -> LookUp;
+
+    /// Ask the named contract for its terminal receipt, by stable identity only.
+    /// Never replay a create or pass a named credential down a legacy HTTP route.
+    /// None (including a contract with no lookup) leaves the attempt quarantined.
+    fn look_up_named(
+        &self,
+        _slot: Id,
+        _digest: Id,
+    ) -> Option<core_pack_api::outside::named::Finished> {
+        None
+    }
+
     /// [`OutsidePort::send`] for an effect's own send, by a port that may run it beside its caller's loop: `None`
     /// says the request left and its answer comes later. The caller then sends nothing again: while
     /// [`OutsidePort::beside`] says `Open` it waits, and once it says `Answered` the same call under the same `act`
@@ -645,6 +1037,7 @@ fn check_sender(gate: &Gate, view: &dyn View, row: &IntentRow) -> Result<u64, Re
             },
         ),
     };
+    gate.send_fence.recheck(gate, None);
     if account_sender(view, account)? != sender {
         return Err(stale_epoch());
     }

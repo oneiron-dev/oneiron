@@ -101,6 +101,7 @@ pub struct Checked {
 /// [`Started::drain`] alone, so that every event is released as every answer is; the login placed
 /// in it is wiped when this is dropped.
 pub struct Started {
+    pub(in crate::effect) permit: Option<crate::effect::SendPermit>,
     job: Box<dyn Job>,
     placed: Option<PlacedRequest>,
     /// Strips the placed login from the body as it passes, also where an edge between two chunks
@@ -165,10 +166,12 @@ pub(crate) fn start_checked_frame(
     let leaving = Leaving::of(intent);
     let (placed, used) = placed.unzip();
     let (endpoint, frame) = (again.endpoint, again.frame);
+    super::check_port(port)?;
     let start = |wire: &[u8]| port.start_named(&endpoint, leaving.sent_under, wire);
     let job = handed(&leaving, Some(frame.request), placed.as_ref(), start)?;
     let strip = placed.as_ref().map(StreamStrip::of);
     Ok(Started {
+        permit: crate::effect::SendPermit::current(),
         job,
         placed,
         strip,
@@ -270,6 +273,9 @@ impl Started {
 
     pub fn drain(&mut self, gate: &Gate) -> Vec<Event> {
         let told = self.job.drain();
+        if self.permit.as_ref().is_some_and(|p| !p.valid()) {
+            return vec![Event::End(End::Unknown)];
+        }
         told.into_iter()
             .flat_map(|event| self.released(gate, event))
             .collect()

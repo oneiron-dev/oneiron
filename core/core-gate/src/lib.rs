@@ -163,6 +163,7 @@ pub struct Gate {
     pub(crate) cleared: switch::Cleared,
     reconnect: receive::ReconnectBarrier,
     home_authority: switch::HomeAuthority,
+    send_fence: effect::SendFence,
     /// "Sign this first": the bytes asked of a caller's own device and what it signed, for one call: memory of this
     /// open Gate only.
     pub(crate) own_key: call::sign::OwnKeyActs,
@@ -352,6 +353,9 @@ impl Gate {
         {
             seen.contact_at = None;
         }
+        if seen.snapshot != Some(snapshot) || seen.home != self.folded.machine.effective_home() {
+            self.send_fence.revoke();
+        }
         seen.generation = Some(snapshot.contact_generation);
         seen.home = self.folded.machine.effective_home();
         seen.snapshot = Some(snapshot);
@@ -361,6 +365,8 @@ impl Gate {
     /// The host reports a wake here before using the Gate again. Neither an open nor
     /// a wake can restore a snapshot from a row of a local copy.
     pub fn invalidate_authority_snapshot(&mut self, reason: switch::AuthorityInvalidation) {
+        self.send_fence.revoke();
+        self.home_authority.egress = None;
         self.home_authority.snapshot = None;
         self.home_authority.invalidated = Some(reason);
     }
@@ -384,6 +390,7 @@ impl Gate {
                 self.invalidate_authority_snapshot(reason);
             }
         }
+        self.send_fence.recheck(self, Some(at));
         status.snapshot = self.home_authority.snapshot;
         status.invalidated_reason = self.home_authority.invalidated;
         status
@@ -461,6 +468,7 @@ impl Gate {
             live: Default::default(),
             reconnect: receive::ReconnectBarrier::new(),
             home_authority: switch::HomeAuthority::open(),
+            send_fence: effect::SendFence::default(),
             cleared: Default::default(),
             own_key: Default::default(),
             runner: Default::default(),
@@ -558,6 +566,7 @@ impl Gate {
     }
 
     pub(crate) fn notify_observing_ports(&self, times: Times) {
+        self.send_fence.recheck(self, Some(times.authority));
         if self.ports.outside.values().any(|p| p.observes_vault()) {
             let read = self.read_state(times);
             for port in self.ports.outside.values() {
@@ -1100,6 +1109,7 @@ impl Gate {
 
 impl Drop for Gate {
     fn drop(&mut self) {
+        self.send_fence.revoke();
         effect::duplex::shutdown_all(self);
     }
 }

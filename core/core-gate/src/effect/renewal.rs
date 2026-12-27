@@ -498,6 +498,9 @@ pub(super) fn sends_once_more(
     placed: Option<&PlacedRequest>,
     outcome: &mut SendOutcome,
 ) -> bool {
+    if super::SendPermit::current().is_some_and(|p| !p.valid()) {
+        return false;
+    }
     let refused = placed.is_some_and(PlacedRequest::renewed)
         && matches!(outcome, SendOutcome::Sent { answer } if FarAnswer::read(answer).is_some_and(|far| renews_after_refusal(far.status, false)));
     let may_repeat = leaving
@@ -555,8 +558,15 @@ fn buy(
     };
     let mut bytes = postcard::to_allocvec(&wire).expect("a wire request encodes: plain data");
     wipe(&mut wire.payload);
+    if super::broker::check_port(port).is_err() {
+        wipe(&mut bytes);
+        return RenewalAnswer::NoAnswer;
+    }
     let outcome = port.send(act, &bytes);
     wipe(&mut bytes);
+    if super::broker::check_port(port).is_err() {
+        return RenewalAnswer::NoAnswer;
+    }
     let SendOutcome::Sent { mut answer } = outcome else {
         return RenewalAnswer::NoAnswer;
     };

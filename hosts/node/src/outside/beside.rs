@@ -30,48 +30,82 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use zeroize::Zeroize;
 
+type Reply = Arc<std::sync::OnceLock<SendOutcome>>;
+
 /// A port whose effects are sent beside the host's loop.
 pub struct Beside {
     inner: Arc<dyn OutsidePort + Send + Sync>,
     /// Set by the host's loop once it serves: only then is a send run beside it.
     serving: Arc<AtomicBool>,
-    /// The sends started here and not yet handed back, by act: `None` while the far side has not answered.
-    sends: Arc<Mutex<BTreeMap<Id, Option<SendOutcome>>>>,
+    /// Each worker owns its answer slot. A late callback cannot write into a retry's slot.
+    sends: Arc<Mutex<BTreeMap<Id, Reply>>>,
 }
 
 impl Beside {
     pub fn new(inner: Arc<dyn OutsidePort + Send + Sync>, serving: Arc<AtomicBool>) -> Beside {
         Beside { inner, serving, sends: Arc::default() }
     }
-    fn sends(&self) -> MutexGuard<'_, BTreeMap<Id, Option<SendOutcome>>> {
+    fn sends(&self) -> MutexGuard<'_, BTreeMap<Id, Reply>> {
         self.sends.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
 
 impl OutsidePort for Beside {
+    fn serialized_egress(&self) -> bool {
+        self.inner.serialized_egress()
+    }
+
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
         self.inner.send(act, request)
     }
     fn look_up(&self, act: Id, request: &[u8]) -> LookUp {
         self.inner.look_up(act, request)
     }
+    fn look_up_named(
+        &self,
+        slot: Id,
+        digest: Id,
+    ) -> Option<core_pack_api::outside::named::Finished> {
+        self.inner.look_up_named(slot, digest)
+    }
     fn send_beside(&self, act: Id, request: &[u8]) -> Option<SendOutcome> {
         let mut sends = self.sends();
         match sends.get(&act) {
-            Some(None) => None,
-            Some(Some(_)) => sends.remove(&act).flatten(),
+            Some(reply) => {
+                let answer = reply.get()?.clone();
+                sends.remove(&act);
+                Some(answer)
+            }
             None if !self.serving.load(Ordering::SeqCst) => {
                 drop(sends);
                 Some(self.inner.send(act, request))
             }
             None => {
-                sends.insert(act, None);
-                let (inner, kept, mut request) = (self.inner.clone(), self.sends.clone(), request.to_vec());
+                let reply = Reply::default();
+                sends.insert(act, reply.clone());
+                drop(sends);
+                let permit = super::http::WorkerPermit::capture();
+                if let Some(grant) = core_gate::effect::SendPermit::current() {
+                    let slots = Arc::downgrade(&self.sends);
+                    let pending = Arc::downgrade(&reply);
+                    grant.cancellation().register(move || {
+                        if let (Some(slots), Some(pending)) = (slots.upgrade(), pending.upgrade()) {
+                            let mut slots = slots.lock().unwrap_or_else(PoisonError::into_inner);
+                            if slots.get(&act).is_some_and(|s| Arc::ptr_eq(s, &pending)) {
+                                slots.remove(&act);
+                            }
+                        }
+                    });
+                }
+                if !permit.live() {
+                    return Some(SendOutcome::Unknown);
+                }
+                let (inner, mut request) = (self.inner.clone(), request.to_vec());
                 std::thread::spawn(move || {
-                    let outcome = inner.send(act, &request);
+                    let outcome = permit.send(inner.as_ref(), act, &request);
                     // The request carries the login the broker placed: this copy is wiped as the broker wipes its own.
                     request.zeroize();
-                    kept.lock().unwrap_or_else(PoisonError::into_inner).insert(act, Some(outcome));
+                    let _ = reply.set(outcome);
                 });
                 None
             }
@@ -80,8 +114,8 @@ impl OutsidePort for Beside {
     fn beside(&self, act: Id) -> core_gate::effect::Beside {
         match self.sends().get(&act) {
             None => core_gate::effect::Beside::No,
-            Some(None) => core_gate::effect::Beside::Open,
-            Some(Some(_)) => core_gate::effect::Beside::Answered,
+            Some(reply) if reply.get().is_none() => core_gate::effect::Beside::Open,
+            Some(_) => core_gate::effect::Beside::Answered,
         }
     }
     /// The inner port's named send, whether a loop serves or not: none is kept among the sends

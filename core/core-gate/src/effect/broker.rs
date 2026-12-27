@@ -29,6 +29,53 @@ use core_rows::store::{RowKey, View};
 /// `<pack>.servers`, checked, and checked again right before the port starts it.
 pub mod named;
 
+use super::{ReservationEnd, SendPermit};
+
+/// The Run start and its incremented IntentRow are one commit. Covered named
+/// attempts instead commit meter.started and consume the open marker together;
+/// their tries must stay zero until settlement (meter::named::can_return).
+pub(super) fn intent_permit(
+    gate: &Gate,
+    row: &super::IntentRow,
+    times: crate::Times,
+    within_ms: Option<u64>,
+    running: Option<&core_run::TryRow>,
+) -> Result<SendPermit, Refusal> {
+    let view = gate.store.snapshot();
+    let stored = super::rows::read_intent(&view, &row.key)?.ok_or_else(crate::meter::conflict)?;
+    if stored.request_digest != super::request_digest(&row.port, &row.request)
+        || stored.state != super::IntentState::IntentWritten
+        || (stored.tries == 0
+            && !gate
+                .read_metered(row.key.sent_under(), times)?
+                .is_some_and(|m| m.stage == crate::meter::Stage::Unknown))
+    {
+        return Err(crate::meter::conflict());
+    }
+    let epoch = super::check_sender(gate, &view, &stored)?;
+    gate.send_permit(
+        row.key.sent_under(),
+        stored.tries.max(1),
+        stored.request_digest,
+        epoch,
+        times,
+        within_ms,
+        running,
+    )
+}
+
+pub(super) fn check_port(port: &dyn OutsidePort) -> Result<(), Refusal> {
+    SendPermit::check_current(port)
+}
+
+pub(super) fn result(permit: &SendPermit, sent: Result<&Sent, &Refusal>) {
+    permit.finish(match sent.map(|s| &s.outcome) {
+        Err(_) | Ok(SendOutcome::Failed { .. }) => ReservationEnd::ProvedBeforeSend,
+        Ok(SendOutcome::Sent { .. }) => ReservationEnd::Definitive,
+        Ok(SendOutcome::Unknown) => ReservationEnd::StartedUnknown,
+    });
+}
+
 /// What a send ended in, its answer stripped; and the broker's receipt of the use of a secret.
 pub(super) struct Sent {
     pub outcome: SendOutcome,
@@ -310,6 +357,7 @@ fn with_wire<T>(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn Outs
     if let (Some(f), Some(p)) = (&frame, &placed) {
         login_header_free(f, p)?;
     }
+    check_port(port)?;
     let said = handed(leaving, frame, placed.as_ref(), ask);
     Ok((said, placed, used))
 }
@@ -362,6 +410,25 @@ pub(super) fn send(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn O
 /// that answer, stripped as every answer.
 pub(super) fn send_beside(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dyn OutsidePort) -> Result<Option<Sent>, Refusal> {
     send_or_later(gate, view, leaving, port, true)
+}
+
+/// The legacy Beside contract says `Answered` hands back an already-left
+/// request's answer by act. Only login-free, synchronous sends reach here.
+/// Do not rebuild the wire, renew, grant a worker, or replay on a 401.
+pub(super) fn take_receipt(
+    gate: &Gate,
+    view: &dyn View,
+    leaving: &Leaving,
+    port: &dyn OutsidePort,
+) -> Result<Sent, Refusal> {
+    preflight(gate, view, leaving)?;
+    if port.beside(leaving.sent_under) != super::Beside::Answered {
+        return Err(super::stale_epoch());
+    }
+    let outcome = port
+        .send_beside(leaving.sent_under, &[])
+        .ok_or_else(super::stale_epoch)?;
+    Ok(stripped(gate, outcome, None, None))
 }
 
 /// The last look at the one book of the line this request is paid from, right before its bytes are handed on. An
@@ -466,6 +533,7 @@ pub(super) fn look_up(gate: &Gate, view: &dyn View, leaving: &Leaving, port: &dy
         None => *leaving,
     };
     let (found, placed, used) = with_wire(gate, view, &asked, port, false, |wire| port.look_up(leaving.sent_under, wire))?;
+    check_port(port)?;
     let mut withheld = None;
     let mut strip = |answer| {
         let (answer, refusal) = strip_answer(gate, placed.as_ref(), answer);

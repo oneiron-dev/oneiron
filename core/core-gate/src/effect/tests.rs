@@ -605,6 +605,370 @@ fn ga_5_an_idempotent_verb_is_sent_again_under_the_same_id() {
     assert_eq!(intent(&g, key("act", 0)).tries, 2);
 }
 
+#[test]
+fn p04_freeze_worker_epoch_rotation_stops_stale_writes() {
+    use crate::{AuthorityInvalidation, AuthoritySnapshot, HomeLinkState};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    // Hold the worker at enqueue. The second invocation would deliver a late success.
+    #[derive(Default)]
+    struct Deferred(Mutex<Option<SendPermit>>);
+    impl OutsidePort for Deferred {
+        fn send(&self, _: Id, _: &[u8]) -> SendOutcome {
+            SendOutcome::Sent {
+                answer: framed(b"late"),
+            }
+        }
+        fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+            LookUp::CannotTell
+        }
+        fn send_beside(&self, act: Id, bytes: &[u8]) -> Option<SendOutcome> {
+            let mut held = self.0.lock().unwrap();
+            if held.is_some() {
+                return Some(self.send(act, bytes));
+            }
+            *held = SendPermit::current();
+            None
+        }
+        fn beside(&self, _: Id) -> Beside {
+            if self
+                .0
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_some_and(SendPermit::valid)
+            {
+                Beside::Open
+            } else {
+                Beside::Answered
+            }
+        }
+    }
+    let snapshot = AuthoritySnapshot {
+        state: HomeLinkState::Linked,
+        home_term: 1,
+        executor_epoch: 1,
+        contact_generation: 1,
+        account_epoch: 1,
+        expires_at: None,
+    };
+    for cut in 0..5 {
+        let port = Arc::new(Deferred::default());
+        let mut g = policy_gate(&Script::new());
+        g.set_authority_snapshot(snapshot);
+        g.ports.outside.insert(SMTP, port.clone());
+        journal_act(
+            &mut g,
+            &header("paused", MAIL_SEND, Origin::Host),
+            &[request(b"create")],
+            None,
+            &JournalFacts::default(),
+            100,
+        );
+        let report = tick(&mut g, 200);
+        assert_eq!(report.sends, 1, "{:?}", report.refused);
+        let grant = port.0.lock().unwrap().clone().unwrap();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let signal = cancelled.clone();
+        grant
+            .cancellation()
+            .register(move || signal.store(true, Ordering::Release));
+        let result = Arc::new(Mutex::new(Vec::new()));
+        let observer = result.clone();
+        grant.on_result(move |end| observer.lock().unwrap().push(end));
+        let mut writes = Vec::new();
+        if cut == 0 {
+            grant.present(|| writes.push("begun")).unwrap();
+        }
+        assert!(grant.valid());
+        let before = writes.len();
+        match cut {
+            0 => g.invalidate_authority_snapshot(AuthorityInvalidation::Wake),
+            1 => g.set_authority_snapshot(AuthoritySnapshot {
+                contact_generation: 2,
+                ..snapshot
+            }),
+            2 => g.set_authority_snapshot(AuthoritySnapshot {
+                account_epoch: 2,
+                ..snapshot
+            }),
+            3 => {
+                let next = setting(
+                    &g,
+                    person("owner"),
+                    ACCOUNT_SENDERS,
+                    sender_map(g.machine, 2),
+                )
+                .unwrap();
+                commit_rows(&mut g, next, 201);
+                g.notify_observing_ports(times(201));
+            }
+            _ => {
+                drop(g);
+                assert!(cancelled.load(Ordering::Acquire));
+                continue;
+            }
+        }
+        assert!(cancelled.load(Ordering::Acquire));
+        assert!(grant.dispatch(|| writes.push("enqueue")).is_err());
+        let pooled = grant.clone();
+        assert!(grant.present(|| writes.push("create")).is_none());
+        assert!(pooled.present(|| writes.push("next frame")).is_none());
+        assert_eq!(writes.len(), before);
+        if cut == 0 {
+            assert_eq!(tick(&mut g, 201).fenced, [key("paused", 0)]);
+            g.set_authority_snapshot(AuthoritySnapshot {
+                contact_generation: 2,
+                ..snapshot
+            });
+        }
+        if cut < 4 {
+            assert_eq!(tick(&mut g, 202).look_ups, 1);
+            assert_eq!(intent(&g, key("paused", 0)).state, IntentState::Unknown);
+        }
+        assert_eq!(*result.lock().unwrap(), [ReservationEnd::StartedUnknown]);
+    }
+
+    // The issuer succeeds, the request returns 401, and the forced renewal
+    // loses authority just before replay. There must be no fourth write.
+    struct Issuer(Arc<Script>);
+    impl OutsidePort for Issuer {
+        fn send(&self, act: Id, bytes: &[u8]) -> SendOutcome {
+            let permit = SendPermit::current().unwrap();
+            let outcome = permit
+                .present(|| ScriptedPort(self.0.clone()).send(act, bytes))
+                .unwrap();
+            if self.0.sends() == 3 {
+                permit.cancellation().stop();
+            }
+            outcome
+        }
+        fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+            LookUp::CannotTell
+        }
+    }
+    let token = SendOutcome::Sent {
+        answer: framed(br#"{"access_token":"stand-in-access-0001","expires_in":3600}"#),
+    };
+    let denied = core_pack_api::FarAnswer {
+        status: 401,
+        ..Default::default()
+    };
+    let script = Script::new().on_send(vec![
+        token.clone(),
+        SendOutcome::Sent {
+            answer: denied.encode(),
+        },
+        token,
+    ]);
+    let mut g = gate(&script);
+    g.ports
+        .outside
+        .insert(SMTP, Arc::new(Issuer(script.clone())));
+    let placement = Placement::BearerRenewedByClient {
+        issuer: Destination {
+            host: "issuer.example".into(),
+            subdomains: false,
+        },
+        path: "/token".into(),
+        client: core_secret::renewal::RenewalClient::Public {
+            id: "stand-in-client".into(),
+        },
+    };
+    let record = core_secret::custody::put(
+        &mut g.keystore,
+        SecretValue::from_text(FAKE_KEY),
+        PutAsk {
+            place: place(),
+            bindings: vec![binding("account")],
+            placement,
+            paid: false,
+            by: PutBy::Owner(id("owner")),
+            now: Moment(5),
+        },
+    )
+    .unwrap()
+    .record;
+    let k = RowKey::by_id(TABLE_CUSTODY, record.id.0);
+    commit_rows(
+        &mut g,
+        Batch::new().put(Draft::of(k, KIND_CUSTODY_RECORD, place(), &record)),
+        6,
+    );
+    let mut request = request_with_secret(record.id, "account");
+    request.safe_to_repeat = Some(true);
+    journal_act(
+        &mut g,
+        &header("renew", MAIL_SEND, Origin::Host),
+        &[request],
+        None,
+        &JournalFacts::default(),
+        100,
+    );
+    let report = tick(&mut g, 200);
+    assert_eq!(script.sends(), 3, "{:?}", report.refused);
+    assert_eq!(intent(&g, key("renew", 0)).state, IntentState::Unknown);
+}
+
+#[test]
+fn p04_durable_marker_before_first_byte_and_recovery_lookup() {
+    use core_decls::secret::{RequestClass, RequestShape};
+    use core_pack_api::PortCall;
+
+    struct StopAtWriter {
+        store: Store,
+        ends: Arc<Mutex<Vec<ReservationEnd>>>,
+    }
+    impl OutsidePort for StopAtWriter {
+        fn send_beside(&self, _: Id, _: &[u8]) -> Option<SendOutcome> {
+            let permit = SendPermit::current().unwrap();
+            let row = read_intent(&self.store.snapshot(), &key("pending", 0))
+                .unwrap()
+                .unwrap();
+            assert_eq!(row.tries, 1);
+            assert_eq!(permit.binding().attempt, row.tries);
+            assert_eq!(permit.binding().request, row.request_digest);
+            let ends = self.ends.clone();
+            permit.on_result(move |end| ends.lock().unwrap().push(end));
+            None
+        }
+        fn send(&self, act: Id, _: &[u8]) -> SendOutcome {
+            let view = self.store.snapshot();
+            let permit = SendPermit::current().unwrap();
+            let ends = self.ends.clone();
+            permit.on_result(move |end| ends.lock().unwrap().push(end));
+            let paid = paid_read_of(&view, &CallId(id("purchase"))).unwrap();
+            let read = &reads_left_of(&view, &paid.call)[0];
+            assert_eq!(act, read.sent_under());
+            assert_eq!(paid.request, permit.binding().request);
+            assert_eq!(paid.pricing, Some((Name::new("mail.price"), Value::Int(7))));
+            assert!(paid.hold.is_some());
+            assert!(paid.answer.is_none());
+            SendOutcome::Unknown
+        }
+        fn look_up(&self, _: Id, _: &[u8]) -> LookUp {
+            panic!("lookup is due after restart")
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut g = open_disk_home(&dir, None, 1);
+    let h = header("pending", MAIL_SEND, Origin::Host);
+    journal_act(
+        &mut g,
+        &h,
+        &[request(b"message")],
+        None,
+        &JournalFacts::default(),
+        2,
+    );
+    let row = intent(&g, key("pending", 0));
+    assert!(broker::intent_permit(&g, &row, times(3), None, None).is_err());
+    drop(g);
+    let mut g = open_disk_home(&dir, None, 5);
+    let ends = Arc::new(Mutex::new(Vec::new()));
+    g.ports.outside.insert(
+        SMTP,
+        Arc::new(StopAtWriter {
+            store: g.store.clone(),
+            ends: ends.clone(),
+        }),
+    );
+    let hold = hold_for(&mut g, "purchase");
+    let report = tick(&mut g, 20);
+    assert_eq!(
+        (report.sends, report.look_ups),
+        (1, 0),
+        "{:?}",
+        report.refused
+    );
+    let buy = header("purchase", MAIL_SEND, Origin::Host);
+    let pricing = (Name::new("mail.price"), Value::Int(7));
+    let read = |g: &mut Gate, number, at| {
+        Arc::make_mut(&mut g.tables)
+            .requests
+            .entry(MAIL)
+            .or_default()
+            .shapes
+            .push(RequestShape {
+                host: "smtp.example".into(),
+                method: "POST".into(),
+                path: "/search".into(),
+                class: RequestClass::Pay,
+            });
+        let request = RequestFrame {
+            host: "smtp.example".into(),
+            method: "POST".into(),
+            path: "/search".into(),
+            ..Default::default()
+        }
+        .encode();
+        let act = OfItsAct {
+            hold: Some(hold),
+            act_request: Some(id("stable")),
+            pricing: Some(&pricing),
+            ..Default::default()
+        };
+        let op = PortCall::new(SMTP, Name::new("mail.smtp.search"));
+        read_outside_of_act(g, &buy, act, &op, number, &request, false, times(at)).map(|r| r.answer)
+    };
+    assert_eq!(
+        read(&mut g, 3, 30).unwrap_err().word,
+        words::READ_OUTCOME_UNKNOWN
+    );
+    let slot = reads_left_of(&g.store.snapshot(), &buy.call)[0].sent_under();
+    drop(g);
+    assert_eq!(*ends.lock().unwrap(), [ReservationEnd::StartedUnknown; 2]);
+    let receipt = framed(b"original");
+    let found = LookUp::Sent {
+        answer: receipt.clone(),
+    };
+    let script = Script::new().on_look_up(vec![found.clone(), found]);
+    let mut g = open_disk_home(&dir, Some(&script), 40);
+    assert_eq!(tick(&mut g, 50).look_ups, 1);
+    assert_eq!(read(&mut g, 7, 60).unwrap(), receipt);
+    let late = Ok(broker::Sent {
+        outcome: SendOutcome::Failed {
+            why: "late callback".into(),
+        },
+        used: None,
+        withheld: None,
+    });
+    super::paid::came_back(&mut g, &buy, &late, false, times(70)).unwrap();
+    assert_eq!(read(&mut g, 8, 80).unwrap(), receipt);
+    assert_eq!(tick(&mut g, 90).look_ups, 0);
+    assert_eq!(*script.look_ups.lock().unwrap(), [h.call.0, slot]);
+    assert_eq!(script.sends(), 0);
+    assert_eq!(hold_state(&g, &hold), HoldState::Held);
+
+    for (outcome, end) in [
+        (
+            SendOutcome::Failed {
+                why: "no socket".into(),
+            },
+            ReservationEnd::ProvedBeforeSend,
+        ),
+        (
+            SendOutcome::Sent { answer: receipt },
+            ReservationEnd::Definitive,
+        ),
+    ] {
+        let permit = g
+            .send_permit(slot, 1, id("stable"), 1, times(100), None, None)
+            .unwrap();
+        let observed = ends.clone();
+        permit.on_result(move |end| observed.lock().unwrap().push(end));
+        broker::result(
+            &permit,
+            Ok(&broker::Sent {
+                outcome,
+                used: None,
+                withheld: None,
+            }),
+        );
+        assert_eq!(ends.lock().unwrap().pop(), Some(end));
+    }
+}
+
 /// Old-fix property GA5: an uncertain send is looked up by the id of its act.
 #[test]
 fn ga_5_a_look_up_that_finds_it_records_the_outcome_with_no_second_send() {

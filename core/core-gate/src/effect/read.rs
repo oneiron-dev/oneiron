@@ -105,16 +105,31 @@ pub(crate) fn read_outside_of_act(
             now,
         )
     });
-    if let Some(asked) = &paid
-        && let Some(answer) = paid::first_answer(&view, asked)?
-    {
-        return Ok(ReadAnswer { answer, paid: true });
+    let mut recovery = false;
+    if let Some(asked) = &paid {
+        match paid::first_answer(&view, asked) {
+            Ok(Some(answer)) => return Ok(ReadAnswer { answer, paid: true }),
+            Ok(None) => {}
+            Err(r)
+                if r.word == words::SEND_NOT_CONFIRMED
+                    && paid::paid_read_of(&view, &header.call)
+                        .is_some_and(|p| p.answer.is_none()) =>
+            {
+                // Use the number from the committed marker, not this run's order.
+                left = reads_left_of(&view, &header.call)
+                    .into_iter()
+                    .find(|prior| prior.is_the_same_read(&left))
+                    .ok_or(r)?;
+                recovery = true;
+            }
+            Err(r) => return Err(r),
+        }
     }
     // A marked read is known by what it is (its port, operation and request), not by its number in the run: an act
     // run again whose body reads once more or once less before it neither sends it twice nor refuses one never sent.
-    if marked {
+    if !recovery && (marked || view.get(&left.row_key()).is_some()) {
         let before = reads_left_of(&view, &header.call);
-        if before.iter().any(|read| read.is_the_same_read(&left)) {
+        if marked && before.iter().any(|read| read.is_the_same_read(&left)) {
             return Err(Refusal::new(
                 words::SEND_NOT_CONFIRMED,
                 "the read is declared never sent again (need BROWSER-N6) and left once for this act: run again, it is not sent again",
@@ -123,7 +138,15 @@ pub(crate) fn read_outside_of_act(
         // Its number taken by another read of an earlier run, it is recorded (and sent) at the first free one, so
         // that this guard finds it in every later run.
         let taken = |n: &u16| before.iter().any(|read| read.key.number == *n);
-        left.key.number = (number..=u16::MAX).chain(0..number).find(|n| !taken(n)).ok_or_else(|| Refusal::new(words::SEND_NOT_CONFIRMED, "every number of a read in this act is taken: the marked read cannot be recorded, so it does not leave"))?;
+        if !before
+            .iter()
+            .any(|r| r.key == left.key && r.is_the_same_read(&left))
+        {
+            left.key.number = (number..=u16::MAX)
+                .chain(0..number)
+                .find(|n| !taken(n))
+                .ok_or_else(|| Refusal::new(words::SEND_NOT_CONFIRMED, "no free read number"))?;
+        }
     }
     let leaving = Leaving {
         verb: &header.verb,
@@ -145,7 +168,11 @@ pub(crate) fn read_outside_of_act(
     // a read is safe to repeat, and one record says that it left.
     // TRIAL[gate-T12-recording-off]: "with recording switched off there is no such record": no Setting of that name exists yet, so the record is always written.
     // A paid read's row stands in this same commit: from here on no run of the act sends it a second time.
-    let mut batch = paid.as_ref().map(PaidRead::leaves).unwrap_or_default();
+    let mut batch = paid
+        .as_ref()
+        .filter(|_| !recovery)
+        .map(PaidRead::leaves)
+        .unwrap_or_default();
     if view.get(&left.row_key()).is_none() {
         batch = batch
             .expect(left.row_key(), Expected::Absent)
@@ -166,7 +193,45 @@ pub(crate) fn read_outside_of_act(
     }
     drop(view);
     let view = gate.store.snapshot();
-    let mut sent = broker::send(gate, &view, &leaving, port.as_ref());
+    let account = super::RequestFrame::read(request)
+        .and_then(|f| f.login.map(|l| l.account))
+        .unwrap_or(header.for_whom.id);
+    let sender = super::account_sender(&view, account)?;
+    if sender.machine.is_some_and(|m| m != gate.machine) {
+        return Err(super::not_sender());
+    }
+    let permit = gate.send_permit(
+        left.sent_under(),
+        1,
+        digest,
+        sender.epoch,
+        times,
+        None,
+        None,
+    )?;
+    let mut sent = permit.dispatch(|| {
+        if !recovery {
+            return broker::send(gate, &view, &leaving, port.as_ref());
+        }
+        let found = broker::look_up(gate, &view, &leaving, port.as_ref())?;
+        let outcome = match found.found {
+            super::LookUp::Sent { answer } => SendOutcome::Sent { answer },
+            _ => SendOutcome::Unknown,
+        };
+        Ok(broker::Sent {
+            outcome,
+            used: found.used,
+            withheld: found.withheld,
+        })
+    })?;
+    if !permit.valid() || (recovery && sent.is_err()) {
+        sent = Ok(broker::Sent {
+            outcome: SendOutcome::Unknown,
+            used: None,
+            withheld: None,
+        });
+    }
+    broker::result(&permit, sent.as_ref());
     if is_paid
         && let Ok(ref mut ok) = sent
         && ok.withheld.is_none()
@@ -179,7 +244,7 @@ pub(crate) fn read_outside_of_act(
     // An answer that was paid for goes to the body also when this commit does not land: the row that stands since
     // before the send then says "its answer is not at hand", and no run of the act sends the read again.
     if is_paid {
-        let _ = paid::came_back(gate, header, &sent, times);
+        let _ = paid::came_back(gate, header, &sent, recovery, times);
     }
     // A login the issuer ended at this read's renewal is ended in custody now: the read's own refusal stands.
     let settled = super::renewal::settle(gate, times);

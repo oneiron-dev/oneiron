@@ -169,8 +169,12 @@ impl Line {
         if (under.permit)().is_some() {
             return;
         }
-        let mut shared = self.shared();
         let _ = under.gone.set(());
+        self.cancel();
+    }
+
+    fn cancel(&self) {
+        let mut shared = self.shared();
         shared.dropped = true;
         let (socket, wake) = (shared.socket.take(), shared.wake.take());
         drop(shared);
@@ -369,15 +373,37 @@ fn under_the_base(endpoint: &Endpoint, path: &str) -> bool {
     suffix.is_some_and(|suffix| endpoint.path(suffix).is_ok())
 }
 
+/// HTTP requests (including plain reads and renewals) keep the same cancellation
+/// handle from the first connect attempt to the final read of the response.
+pub(super) fn connected(
+    permit: &super::WorkerPermit,
+    destination: &str,
+    addresses: &[SocketAddr],
+    until: Instant,
+) -> Result<(TcpStream, impl Drop + use<>), Lost> {
+    let line = Arc::new(Line::default());
+    line.watch(permit);
+    let socket = connect_to(destination, addresses, until, &line)?;
+    line.hold(&socket)?;
+    Ok((socket, Live(line)))
+}
+
 /// Hands `leaving` to a worker of its own, which ends the job with what became of the send. A
 /// worker that could not be started has sent nothing.
 fn spawn(leaving: Leaving, bounds: Bounds, line: Arc<Line>) {
+    let permit = super::WorkerPermit::capture();
+    line.watch(&permit);
+    if !permit.live() {
+        line.end(End::Unknown);
+        return;
+    }
     let theirs = line.clone();
     let started = std::thread::Builder::new()
         .name("named-send".to_string())
         .spawn(move || {
             let worker = Worker(theirs);
-            worker.end(exchange(leaving, &bounds, &worker.0));
+            let result = permit.run(|| exchange(leaving, &bounds, &worker.0));
+            worker.end(result.unwrap_or(Err(Lost::AfterBytesLeft)));
         });
     if let Err(e) = started {
         let why = format!("no worker was started for the send ({})", e.kind());
@@ -577,11 +603,12 @@ mod linux_connect {
             SocketAddr::V6(_) => AF_INET6,
         };
         let stream = nonblocking_tcp_socket(domain)?;
-        let rc = connect_raw(stream.as_raw_fd(), address);
-        if rc == 0 {
+        let failure = super::super::at_socket(|| {
+            (connect_raw(stream.as_raw_fd(), address) != 0).then(io::Error::last_os_error)
+        })?;
+        let Some(err) = failure else {
             return Ok((stream, true));
-        }
-        let err = io::Error::last_os_error();
+        };
         let pending =
             err.raw_os_error() == Some(EINPROGRESS) || err.kind() == io::ErrorKind::Interrupted;
         match pending {
@@ -764,6 +791,7 @@ impl Reading<'_> {
         // From the first write on nobody can tell how much the far side took.
         for mut rest in [request.head.as_slice(), request.payload.as_slice()] {
             while !rest.is_empty() {
+                self.line.active().map_err(|_| Lost::AfterBytesLeft)?;
                 let written = stream.write(rest).ok().filter(|n| *n > 0);
                 rest = &rest[written.ok_or(Lost::AfterBytesLeft)?..];
             }
@@ -1118,6 +1146,15 @@ impl Line {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    fn watch(self: &Arc<Self>, worker: &super::WorkerPermit) {
+        let line = Arc::downgrade(self);
+        worker.stop.register(move || {
+            if let Some(line) = line.upgrade() {
+                line.cancel();
+            }
+        });
+    }
+
     /// True once the job was dropped.
     fn dropped(&self) -> bool {
         self.shared().dropped
@@ -1126,6 +1163,9 @@ impl Line {
     /// `Err` when the job was dropped before any byte left.
     fn active(&self) -> Result<(), Lost> {
         self.ask_again();
+        if core_gate::effect::SendPermit::current().is_some_and(|p| !p.valid()) {
+            return Err(Lost::BeforeAnyByte(STOPPED_BEFORE_CONNECT.to_string()));
+        }
         match self.dropped() {
             true => Err(Lost::BeforeAnyByte(STOPPED_BEFORE_CONNECT.to_string())),
             false => Ok(()),

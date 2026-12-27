@@ -72,6 +72,36 @@ struct RetryProof {
 
 type Port = Arc<dyn OutsidePort + Send + Sync>;
 
+pub(super) enum PendingSend {
+    Worker(super::SendPermit),
+    // The port confirmed that the request left synchronously. Nothing owns
+    // a grant now; only a receipt for this exact open try can be collected.
+    Receipt(super::SendBinding, Port),
+}
+
+impl PendingSend {
+    fn from_dispatch(permit: super::SendPermit, port: &Port, row: &IntentRow) -> Self {
+        if !permit.captured()
+            && !port.serialized_egress()
+            && super::RequestFrame::read(&row.request).is_none_or(|f| f.login.is_none())
+            && port.beside(row.key.sent_under()) != Beside::No
+        {
+            Self::Receipt(permit.binding(), port.clone())
+        } else {
+            Self::Worker(permit)
+        }
+    }
+
+    fn invalid(&self, port: &Port) -> bool {
+        match self {
+            Self::Worker(permit) => !permit.valid(),
+            Self::Receipt(binding, source) => {
+                !Arc::ptr_eq(source, port) || port.beside(binding.slot) == Beside::No
+            }
+        }
+    }
+}
+
 pub(super) enum Next {
     Again,
     Stop,
@@ -734,7 +764,7 @@ fn written(
         {
             GATE_LIFE.go(S::IntentWritten, M::CrashAfterIntent, S::Unknown)?;
             row.state = IntentState::Unknown;
-            return look_up(gate, row, TryAt::None, port, times, report);
+            return look_up(gate, row, TryAt::None, port, times, report, false);
         }
         if let Err(refusal) = super::check_sender(gate, &view, &row) {
             if is_sender_refusal(&refusal) {
@@ -1006,6 +1036,15 @@ fn written(
             )?);
             Ok(Next::Again)
         }
+        TryState::Running
+            if gate
+                .send_fence
+                .beside
+                .get(&row.key.sent_under())
+                .is_some_and(|p| p.invalid(&port)) =>
+        {
+            send_on_started(gate, row, open, port, times, sent_now, report, true)
+        }
         // This process's send that its port runs beside the loop: while the far side has not answered the try is
         // live whatever its lease says and nothing is sent again; its answer is taken as the answer of that send.
         TryState::Running if port.beside(row.key.sent_under()) == Beside::Open => {
@@ -1041,7 +1080,15 @@ fn written(
             // nothing is written; it cannot be told from a send that left.
             GATE_LIFE.go(S::IntentWritten, M::CrashAfterIntent, S::Unknown)?;
             row.state = IntentState::Unknown;
-            look_up(gate, row, TryAt::Unconfirmed(open), port, times, report)
+            look_up(
+                gate,
+                row,
+                TryAt::Unconfirmed(open),
+                port,
+                times,
+                report,
+                false,
+            )
         }
         other => {
             report.refused.push(Refusal::new(
@@ -1260,7 +1307,46 @@ fn send_on_started(
         leaves_at: (!left).then_some(times.authority),
         ..broker::Leaving::of(&row)
     };
-    let sent = broker::send_beside(gate, &view, &leaving, port.as_ref());
+    // Never mint again to collect a deferred answer, even after a term change.
+    let slot = leaving.sent_under;
+    let pending = if left {
+        gate.send_fence
+            .beside
+            .remove(&slot)
+            .ok_or_else(super::stale_epoch)
+    } else {
+        broker::intent_permit(gate, &row, times, within_ms, Some(&tr)).map(PendingSend::Worker)
+    };
+    let sent = pending.and_then(|pending| {
+        let permit = match pending {
+            PendingSend::Worker(p) => p,
+            PendingSend::Receipt(binding, source) => {
+                if !Arc::ptr_eq(&source, &port)
+                    || binding.slot != slot
+                    || binding.attempt != row.tries
+                    || binding.executor_epoch != tr.reference().fence
+                    || binding.request != row.request_digest
+                {
+                    return Err(super::stale_epoch());
+                }
+                return broker::take_receipt(gate, &view, &leaving, port.as_ref()).map(Some);
+            }
+        };
+        let sent = permit.dispatch(|| broker::send_beside(gate, &view, &leaving, port.as_ref()))?;
+        if !permit.valid() {
+            return Err(super::stale_epoch());
+        }
+        match &sent {
+            Ok(None) => {
+                let pending = PendingSend::from_dispatch(permit, &port, &row);
+                gate.send_fence.beside.insert(slot, pending);
+            }
+            Ok(Some(s)) => broker::result(&permit, Ok(s)),
+            Err(r) if !left => broker::result(&permit, Err(r)),
+            Err(_) => permit.finish(super::ReservationEnd::StartedUnknown),
+        }
+        sent
+    });
     // A login the issuer ended at this send's renewal is ended in custody now, before anything else is tried.
     if let Err(refusal) = super::renewal::settle(gate, times) {
         report.refused.push(refusal);
@@ -1273,11 +1359,11 @@ fn send_on_started(
             return Ok(Next::Stop);
         }
         // The request left at an earlier tick and its answer cannot be taken now: nobody can tell.
-        Err(refusal) if left => {
+        Err(refusal) if left || refusal.word == words::SENDER_EPOCH_STALE => {
             report.refused.push(refusal);
             GATE_LIFE.go(S::IntentWritten, M::Send, S::Unknown)?;
             row.state = IntentState::Unknown;
-            return look_up(gate, row, at, port, times, report);
+            return look_up(gate, row, at, port, times, report, true);
         }
         Err(refusal) => {
             let extra = egress_decision_batch(
@@ -1344,7 +1430,7 @@ fn send_on_started(
         SendOutcome::Unknown => {
             GATE_LIFE.go(S::IntentWritten, M::Send, S::Unknown)?;
             row.state = IntentState::Unknown;
-            look_up(gate, row, at, port, times, report)
+            look_up(gate, row, at, port, times, report, false)
         }
     }
 }
@@ -1391,7 +1477,7 @@ fn unknown(
     };
     let view = gate.store.snapshot();
     let at = current_try(gate, &view, &row);
-    look_up(gate, row, at, port, times, report)
+    look_up(gate, row, at, port, times, report, false)
 }
 
 fn verified_negative(row: &IntentRow, found: &LookUp, epoch: u64) -> bool {
@@ -1421,7 +1507,24 @@ fn lookup_verdict(
         // The port is handed the look-up's own request when the pack shaped one, else the send's wire request again,
         // the login placed. A look-up the route or the login refuses now cannot be made: nobody can tell.
         let view = gate.store.snapshot();
-        let looked = broker::look_up(gate, &view, &broker::Leaving::of(&row), port.as_ref());
+        // A handoff forbids another send by the old sender, not asking for
+        // proof. Bind the lookup to the current epoch. Negative evidence and
+        // retries still require check_sender against the original reservation.
+        let account = super::rows::account_of(row);
+        let looked = super::account_sender(&view, account).and_then(|sender| {
+            let permit = gate.send_permit(
+                row.key.sent_under(),
+                row.tries,
+                row.request_digest,
+                sender.epoch,
+                times,
+                None,
+                None,
+            )?;
+            permit.dispatch(|| {
+                broker::look_up(gate, &view, &broker::Leaving::of(row), port.as_ref())
+            })?
+        });
         // What the look-up's own renewal learned (a login the issuer ended, a value it replaced) is settled as
         // after a send: else it waits in memory for the next send, or is lost at a close.
         if let Err(refusal) = super::renewal::settle(gate, times) {
@@ -1464,6 +1567,7 @@ fn look_up(
     port: Port,
     times: Times,
     report: &mut EffectReport,
+    quarantined: bool,
 ) -> Result<Next, Refusal> {
     if let Some(hold) = &row.hold {
         // Line's row "held, the outcome is not known: (nothing)": the hold stays (LN-5).
@@ -1575,7 +1679,8 @@ fn look_up(
             } else {
                 idempotent(gate, &row)
             };
-            if !missing_work && can_repeat && super::check_sender(gate, &view, &row).is_ok() {
+            if !quarantined
+                && !missing_work && can_repeat && super::check_sender(gate, &view, &row).is_ok() {
                 // "A verb declared idempotent is sent again", under the same id.
                 GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
                 // TRIAL[gate-g7-2]: RN-4 blocks a next try after an unconfirmed one until a receipt or an Owner's write-off; GA-5 sends an idempotent verb again, so the look-up's "cannot tell" closes the try as Run's "check".

@@ -789,7 +789,13 @@ fn start(
     if port.observes_vault() {
         port.observe_vault(&gate.read_state(times));
     }
-    broker::named::start_checked(gate, &gate.store.snapshot(), row, &checked, port.as_ref())
+    let remaining = awaited_remaining_ms(gate, &read.snapshot, row, times);
+    let permit = broker::intent_permit(gate, row, times, remaining, None).map_err(|r| (r, None))?;
+    permit
+        .dispatch(|| {
+            broker::named::start_checked(gate, &gate.store.snapshot(), row, &checked, port.as_ref())
+        })
+        .and_then(|started| started)
         .map_err(|r| (r, None))
 }
 
@@ -1022,6 +1028,25 @@ impl Gate {
         }
         Ok(lost)
     }
+    fn recover_named(&self, row: &IntentRow, times: Times) -> Option<Finished> {
+        let view = self.store.snapshot();
+        let epoch = crate::effect::check_sender(self, &view, row).ok()?;
+        let port = self.ports.outside.get(&row.port)?;
+        let slot = row.key.sent_under();
+        let permit = self
+            .send_permit(slot, 1, row.request_digest, epoch, times, None, None)
+            .ok()?;
+        permit.check_port(port.as_ref()).ok()?;
+        let mut done = permit
+            .dispatch(|| port.look_up_named(slot, row.request_digest))
+            .ok()??;
+        if !permit.valid() || access(self, row, times).is_err() {
+            return None;
+        }
+        done.answer = broker::released(self, None, &done.answer).ok()?;
+        Some(done)
+    }
+
     pub(crate) fn pump_named(&mut self, times: Times) -> Vec<Result<Receipt, Refusal>> {
         // A send starts at the clock's time (`step`), and an answer that is there at once is settled in the tick the
         // send left in. That tick's own time is older than the start, and a meter takes no end before its start.
@@ -1032,17 +1057,22 @@ impl Gate {
                 Ok(rows) => {
                     self.sessions.recovered = true;
                     for row in rows {
+                        let done = self.recover_named(&row, t);
                         if core_pack_api::outside::duplex::Frame::has_tag(&row.request) {
+                            use crate::effect::duplex::DuplexEndRecord;
+                            let end = if done.is_some() {
+                                DuplexEndRecord::Terminal {
+                                    via_fallback: false,
+                                }
+                            } else {
+                                DuplexEndRecord::Unknown
+                            };
                             receipts.push(crate::effect::duplex::finish_duplex(
-                                self,
-                                row,
-                                crate::effect::duplex::DuplexEndRecord::Unknown,
-                                None,
-                                true,
-                                t,
+                                self, row, end, done, true, t,
                             ));
                         } else {
-                            receipts.push(finish(self, row, Outcome::Unknown, true, t));
+                            let outcome = done.map_or(Outcome::Unknown, Outcome::Finished);
+                            receipts.push(finish(self, row, outcome, false, t));
                         }
                     }
                 }
@@ -1058,12 +1088,24 @@ impl Gate {
                     continue;
                 }
             };
+            if pending.started.permit.as_ref().is_some_and(|p| !p.valid()) {
+                receipts.push(finish(self, row, Outcome::Unknown, true, t));
+                continue;
+            }
             let allowed = || access(self, &row, t).is_ok();
             if allowed() {
                 let events = pending.started.drain(self);
                 *pending.released.0.lock().unwrap() = events;
             }
             if let Some(outcome) = live::pump(self, &mut pending.stream, &allowed) {
+                if let Some(permit) = &pending.started.permit {
+                    use crate::effect::ReservationEnd;
+                    permit.finish(match &outcome {
+                        Outcome::Finished(_) => ReservationEnd::Definitive,
+                        Outcome::Failed { .. } => ReservationEnd::ProvedBeforeSend,
+                        Outcome::Unknown => ReservationEnd::StartedUnknown,
+                    });
+                }
                 let had_error = pending.started.had_error();
                 row.used = pending.started.used.take();
                 receipts.push(finish(self, row, outcome, had_error, t));

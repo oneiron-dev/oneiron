@@ -115,6 +115,10 @@ pub(super) fn connect(
     max_message_bytes: usize,
     wire_bytes: &[u8],
 ) -> Box<dyn DuplexConnection> {
+    let permit = super::WorkerPermit::capture();
+    if !permit.live() {
+        return Box::new(ImmediateEnd::before_create("send authority revoked".into()));
+    }
     let parsed = match parse_connect_request(port, endpoint, max_message_bytes, wire_bytes) {
         Ok(req) => req,
         Err(why) => return Box::new(ImmediateEnd::before_create(why)),
@@ -185,8 +189,10 @@ pub(super) fn connect(
                 },
             );
             drop(shared);
+            entry.watch(&permit);
             entry.wake();
             return Box::new(Handle {
+                permit,
                 pool: Arc::clone(pool),
                 generation,
                 entry,
@@ -216,31 +222,7 @@ pub(super) fn connect(
         }
     };
 
-    let entry = Arc::new(SocketEntry {
-        endpoint_key: parsed.endpoint_key.clone(),
-        max_message_bytes: parsed.limit,
-        lifetime_until: parsed.lifetime_until,
-        correlated: parsed.correlated,
-        max_active: parsed.max_active,
-        cancelled: Arc::new(AtomicBool::new(false)),
-        wake_pending: AtomicBool::new(false),
-        wake_tx: Mutex::new(Some(wake_tx)),
-        tcp_shutdown: Mutex::new(None),
-        shared: Mutex::new(Shared {
-            phase: Phase::Connecting,
-            next_token: 1,
-            calls: BTreeMap::from([(
-                1,
-                CallSlot {
-                    inbox: VecDeque::new(),
-                    deadline: parsed.call_deadline,
-                    sent_any: false,
-                    done: false,
-                },
-            )]),
-            outbound: VecDeque::new(),
-        }),
-    });
+    let entry = SocketEntry::new(&parsed, wake_tx);
 
     {
         let mut state = pool.lock();
@@ -254,6 +236,8 @@ pub(super) fn connect(
         }
     }
 
+    entry.watch(&permit);
+    let upgrade = permit.clone();
     let worker_pool = Arc::clone(pool);
     let worker_entry = Arc::clone(&entry);
     let resolver = port.network.resolver.clone();
@@ -268,21 +252,23 @@ pub(super) fn connect(
     let spawned = std::thread::Builder::new()
         .name("duplex-socket".to_string())
         .spawn(move || {
-            run_worker(
-                worker_pool,
-                generation,
-                worker_entry,
-                wake_rx,
-                resolver,
-                server_name,
-                port_num,
-                authority,
-                path,
-                tls_session,
-                broker_header,
-                limit,
-                call_deadline,
-            );
+            upgrade.run(|| {
+                run_worker(
+                    worker_pool,
+                    generation,
+                    worker_entry,
+                    wake_rx,
+                    resolver,
+                    server_name,
+                    port_num,
+                    authority,
+                    path,
+                    tls_session,
+                    broker_header,
+                    limit,
+                    call_deadline,
+                )
+            });
         });
 
     if let Err(e) = spawned {
@@ -296,6 +282,7 @@ pub(super) fn connect(
 
     Box::new(Handle {
         pool: Arc::clone(pool),
+        permit,
         generation,
         entry,
         token: 1,
@@ -454,6 +441,7 @@ struct CallSlot {
 }
 
 struct OutboundMsg {
+    permit: super::WorkerPermit,
     token: u64,
     message: Message,
     committed: bool,
@@ -480,6 +468,44 @@ struct SocketEntry {
 }
 
 impl SocketEntry {
+    fn new(parsed: &ParsedConnect, wake_tx: PipeWriter) -> Arc<Self> {
+        Arc::new(Self {
+            endpoint_key: parsed.endpoint_key.clone(),
+            max_message_bytes: parsed.limit,
+            lifetime_until: parsed.lifetime_until,
+            correlated: parsed.correlated,
+            max_active: parsed.max_active,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            wake_pending: AtomicBool::new(false),
+            wake_tx: Mutex::new(Some(wake_tx)),
+            tcp_shutdown: Mutex::new(None),
+            shared: Mutex::new(Shared {
+                phase: Phase::Connecting,
+                next_token: 1,
+                calls: BTreeMap::from([(
+                    1,
+                    CallSlot {
+                        inbox: VecDeque::new(),
+                        deadline: parsed.call_deadline,
+                        sent_any: false,
+                        done: false,
+                    },
+                )]),
+                outbound: VecDeque::new(),
+            }),
+        })
+    }
+
+    fn watch(self: &Arc<Self>, permit: &super::WorkerPermit) {
+        let socket = Arc::downgrade(self);
+        permit.stop.register(move || {
+            if let Some(entry) = socket.upgrade() {
+                entry.shutdown();
+                entry.finish_all_cut("send authority revoked");
+            }
+        });
+    }
+
     fn inner(&self) -> MutexGuard<'_, Shared> {
         self.shared.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -632,6 +658,7 @@ impl SocketEntry {
 }
 
 struct Handle {
+    permit: super::WorkerPermit,
     pool: Arc<Pool>,
     generation: u64,
     entry: Arc<SocketEntry>,
@@ -649,7 +676,7 @@ impl DuplexConnection for Handle {
     }
 
     fn send(&mut self, message: Message) -> Result<(), Refusal> {
-        if self.finished || self.entry.cancelled.load(Ordering::Acquire) {
+        if self.finished || !self.permit.live() || self.entry.cancelled.load(Ordering::Acquire) {
             return Err(Refusal::new(
                 duplex::words::CANCELLED,
                 "the duplex handle is closed or cancelled",
@@ -685,6 +712,7 @@ impl DuplexConnection for Handle {
         }
         slot.sent_any = true;
         shared.outbound.push_back(OutboundMsg {
+            permit: self.permit.clone(),
             token: self.token,
             message,
             committed: false,
@@ -755,17 +783,9 @@ impl Drop for WorkerGuard {
 
 /// Plain loopback TCP or verified TLS stream implementing deadline-bounded `Read + Write` for
 /// `websocket::Duplex`.
-enum TransportKind {
-    Plain(TcpStream),
-    Tls {
-        socket: TcpStream,
-        conn: ClientConnection,
-    },
-}
-
 struct TransportStream {
-    kind: TransportKind,
-    until: Instant,
+    socket: Bounded,
+    conn: Option<ClientConnection>,
 }
 
 enum TlsReady {
@@ -775,50 +795,27 @@ enum TlsReady {
 }
 
 impl TransportStream {
-    fn plain(socket: TcpStream, until: Instant) -> Self {
-        Self {
-            kind: TransportKind::Plain(socket),
-            until,
-        }
-    }
-
-    fn tls(socket: TcpStream, conn: ClientConnection, until: Instant) -> Self {
-        Self {
-            kind: TransportKind::Tls { socket, conn },
-            until,
-        }
-    }
-
     fn set_deadline(&mut self, until: Instant) {
-        self.until = until;
+        self.socket.until = until;
     }
 
     fn tcp(&self) -> &TcpStream {
-        match &self.kind {
-            TransportKind::Plain(s) => s,
-            TransportKind::Tls { socket, .. } => socket,
-        }
-    }
-
-    fn remaining(&self) -> io::Result<Duration> {
-        left(self.until).ok_or_else(|| io::ErrorKind::TimedOut.into())
+        &self.socket.socket
     }
 
     fn has_plaintext(&mut self) -> bool {
-        match &mut self.kind {
-            TransportKind::Plain(_) => false,
-            TransportKind::Tls { conn, .. } => conn
-                .process_new_packets()
-                .is_ok_and(|io| io.plaintext_bytes_to_read() > 0),
-        }
+        self.conn.as_mut().is_some_and(|conn| {
+            conn.process_new_packets()
+                .is_ok_and(|io| io.plaintext_bytes_to_read() > 0)
+        })
     }
 
     /// Reads one TLS record when `socket` is poll-ready so TLS 1.3 post-handshake messages
     /// (such as `NewSessionTicket`) are consumed without blocking `websocket::Duplex::read_step`
     /// when an outbound write is waiting.
     fn pump_tls_ready(&mut self) -> io::Result<TlsReady> {
-        let timeout = self.remaining()?;
-        let TransportKind::Tls { socket, conn } = &mut self.kind else {
+        let socket = &mut self.socket;
+        let Some(conn) = &mut self.conn else {
             return Ok(TlsReady::Plaintext);
         };
         let state = conn
@@ -830,7 +827,6 @@ impl TransportStream {
         if state.peer_has_closed() {
             return Ok(TlsReady::Eof);
         }
-        socket.set_read_timeout(Some(timeout))?;
         let n = conn.read_tls(socket)?;
         if n == 0 {
             return Ok(TlsReady::Eof);
@@ -839,8 +835,7 @@ impl TransportStream {
             .process_new_packets()
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         if conn.wants_write() {
-            let _ = socket.set_write_timeout(left(self.until));
-            let _ = conn.write_tls(socket);
+            conn.write_tls(socket)?;
         }
         if state.plaintext_bytes_to_read() > 0 {
             Ok(TlsReady::Plaintext)
@@ -854,48 +849,25 @@ impl TransportStream {
 
 impl Read for TransportStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let timeout = self.remaining()?;
-        match &mut self.kind {
-            TransportKind::Plain(socket) => {
-                socket.set_read_timeout(Some(timeout))?;
-                socket.read(buf)
-            }
-            TransportKind::Tls { socket, conn } => {
-                socket.set_read_timeout(Some(timeout))?;
-                socket.set_write_timeout(Some(timeout))?;
-                rustls::Stream::new(conn, socket).read(buf)
-            }
+        match &mut self.conn {
+            None => self.socket.read(buf),
+            Some(conn) => rustls::Stream::new(conn, &mut self.socket).read(buf),
         }
     }
 }
 
 impl Write for TransportStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        let timeout = self.remaining()?;
-        match &mut self.kind {
-            TransportKind::Plain(socket) => {
-                socket.set_write_timeout(Some(timeout))?;
-                socket.write(buf)
-            }
-            TransportKind::Tls { socket, conn } => {
-                socket.set_read_timeout(Some(timeout))?;
-                socket.set_write_timeout(Some(timeout))?;
-                rustls::Stream::new(conn, socket).write(buf)
-            }
+        match &mut self.conn {
+            None => self.socket.write(buf),
+            Some(conn) => rustls::Stream::new(conn, &mut self.socket).write(buf),
         }
     }
 
     fn flush(&mut self) -> io::Result<()> {
-        let timeout = self.remaining()?;
-        match &mut self.kind {
-            TransportKind::Plain(socket) => {
-                socket.set_write_timeout(Some(timeout))?;
-                socket.flush()
-            }
-            TransportKind::Tls { socket, conn } => {
-                socket.set_write_timeout(Some(timeout))?;
-                rustls::Stream::new(conn, socket).flush()
-            }
+        match &mut self.conn {
+            None => self.socket.flush(),
+            Some(conn) => rustls::Stream::new(conn, &mut self.socket).flush(),
         }
     }
 }
@@ -957,27 +929,28 @@ fn run_worker(
         return;
     }
 
-    let transport = match tls_session {
-        None => TransportStream::plain(socket, upgrade_deadline),
-        Some(mut conn) => {
-            let mut bounded = Bounded {
-                socket,
-                until: upgrade_deadline,
-                wrote: false,
-            };
-            while conn.is_handshaking() {
-                if entry.cancelled.load(Ordering::Acquire) {
-                    entry.finish_all_before_create("cancelled during tls handshake");
-                    return;
-                }
-                if let Err(e) = conn.complete_io(&mut bounded) {
-                    entry.finish_all_before_create(&no_session(&server_name, &e));
-                    return;
-                }
-            }
-            TransportStream::tls(bounded.socket, conn, upgrade_deadline)
-        }
+    // The same fenced socket carries TLS handshake records, the upgrade,
+    // control replies and every message, including on a reused connection.
+    let mut transport = TransportStream {
+        socket: Bounded {
+            socket,
+            until: upgrade_deadline,
+            wrote: false,
+        },
+        conn: tls_session,
     };
+    if let Some(conn) = &mut transport.conn {
+        while conn.is_handshaking() {
+            if entry.cancelled.load(Ordering::Acquire) {
+                entry.finish_all_before_create("cancelled during tls handshake");
+                return;
+            }
+            if let Err(e) = conn.complete_io(&mut transport.socket) {
+                entry.finish_all_before_create(&no_session(&server_name, &e));
+                return;
+            }
+        }
+    }
 
     let header_ref = broker_header
         .as_ref()
@@ -1066,6 +1039,7 @@ fn run_worker(
         }
 
         for OutboundMsg {
+            permit,
             token,
             message: msg,
             committed,
@@ -1074,9 +1048,12 @@ fn run_worker(
             if !entry.should_send_outbound(token, committed) {
                 continue;
             }
-            let write_res = match &msg {
+            let Some(write_res) = permit.run(|| match &msg {
                 Message::Text(text) => ws.write_text(text),
                 Message::Binary(bytes) => ws.write_binary(bytes),
+            }) else {
+                entry.finish_all_cut("revoked before frame write");
+                return;
             };
             if let Err(e) = write_res {
                 entry.finish_all_cut(&format!("duplex write failed ({e:?})"));
@@ -1245,9 +1222,10 @@ mod linux_poll {
             SocketAddr::V6(_) => AF_INET6,
         };
         let stream = nonblocking_tcp_socket(domain)?;
-        let rc = connect_raw(stream.as_raw_fd(), address);
-        if rc != 0 {
-            let err = io::Error::last_os_error();
+        let failure = super::super::at_socket(|| {
+            (connect_raw(stream.as_raw_fd(), address) != 0).then(io::Error::last_os_error)
+        })?;
+        if let Some(err) = failure {
             if err.raw_os_error() != Some(EINPROGRESS) && err.kind() != io::ErrorKind::Interrupted {
                 return Err(err);
             }
@@ -1618,6 +1596,92 @@ mod tests {
             matches!(&events[..], [DuplexEvent::End(DuplexEnd::BeforeCreate { why })] if why.contains("in the clear") && why.contains("never a name")),
             "{events:?}"
         );
+    }
+
+    #[test]
+    fn p04_http_named_and_duplex_worker_fence() {
+        use super::super::{WorkerPermit, named};
+        use core_gate::effect::SendOutcome;
+        use std::net::TcpListener;
+        use std::sync::Barrier;
+
+        let http = port();
+        let endpoint = with_terms(endpoint("http://127.0.0.1:19090/api"));
+        let bytes = wire(&endpoint, "/api/one");
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let permit = WorkerPermit::capture();
+        let until = Instant::now() + http.network.deadline;
+        let pool = Pool::new();
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let parsed = parse_connect_request(&http, &endpoint, 1024, &bytes).unwrap();
+        let entry = SocketEntry::new(&parsed, writer);
+        entry.watch(&permit);
+        entry.inner().phase = Phase::Open;
+        entry.inner().calls.clear();
+        pool.lock().sockets.insert(7, entry.clone());
+        let mut warm = connect(&http, &pool, &endpoint, 7, act(), 1024, &bytes);
+        assert_eq!(warm.poll(), [DuplexEvent::Open { reused: true }]);
+        warm.send(Message::Text("create".into())).unwrap();
+        warm.send(Message::Text("frame".into())).unwrap();
+        assert_eq!(entry.inner().outbound.len(), 2);
+
+        // Freeze the common HTTP/named writer and the upgraded socket after
+        // connect. Revocation must reach both before either worker is resumed.
+        let ready = Barrier::new(2);
+        let resume = Barrier::new(2);
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let (socket, _guard) = named::connected(&permit, "localhost", &[addr], until)
+                    .ok()
+                    .unwrap();
+                let mut request = Bounded {
+                    socket,
+                    until,
+                    wrote: false,
+                };
+                let socket = TcpStream::connect(addr).unwrap();
+                assert!(entry.hold_tcp(&socket));
+                let mut ws = TransportStream {
+                    socket: Bounded {
+                        socket,
+                        until,
+                        wrote: false,
+                    },
+                    conn: None,
+                };
+                assert!(permit.live());
+                ready.wait();
+                resume.wait();
+                assert!(request.write_all(b"POST / HTTP/1.1").is_err());
+                assert!(ws.write_all(b"upgrade or frame").is_err());
+                assert_eq!(permit.send(&http, act(), &bytes), SendOutcome::Unknown);
+                assert!(named::connected(&permit, "fallback", &[addr], until).is_err());
+            });
+            ready.wait();
+            permit.stop.stop();
+            assert!(entry.cancelled.load(Ordering::Acquire));
+            assert!(entry.inner().outbound.is_empty());
+            resume.wait();
+        });
+        assert!(warm.send(Message::Text("late".into())).is_err());
+        let mut next = connect(&http, &pool, &endpoint, 7, act(), 1024, &bytes);
+        assert!(matches!(
+            &next.poll()[..],
+            [DuplexEvent::End(DuplexEnd::BeforeCreate { .. })]
+        ));
+        for _ in 0..2 {
+            let mut received = Vec::new();
+            listener
+                .accept()
+                .unwrap()
+                .0
+                .read_to_end(&mut received)
+                .unwrap();
+            assert!(received.is_empty());
+        }
+        listener.set_nonblocking(true).unwrap();
+        assert!(listener.accept().is_err(), "no new connection for fallback");
     }
 
     // Guards against messages for one destination going over another destination's warm socket.

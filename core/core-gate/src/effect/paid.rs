@@ -40,6 +40,9 @@ pub enum FirstAnswer {
     /// It came with this status, and none of its bytes is kept: the act landed, a row the read was made from was
     /// erased, or the bytes hold a value no row may keep.
     NotKept { status: u16 },
+    /// The contract was asked on recovery and still cannot confirm delivery.
+    /// Keep the original hold and identity quarantined, never buy again.
+    Unresolved,
 }
 
 impl FirstAnswer {
@@ -48,6 +51,7 @@ impl FirstAnswer {
         match self {
             FirstAnswer::AtHand { answer } => FarAnswer::read(answer).map(|far| far.status),
             FirstAnswer::NotKept { status } => Some(*status),
+            FirstAnswer::Unresolved => None,
         }
     }
 }
@@ -248,12 +252,18 @@ pub(super) fn came_back(
     gate: &mut Gate,
     header: &ActHeader,
     sent: &Result<Sent, Refusal>,
+    recovery: bool,
     times: Times,
 ) -> Result<(), Refusal> {
     let view = gate.store.snapshot();
     let Some((mut paid, seen)) = stored(&view, &header.call)? else {
         return Ok(());
     };
+    // A callback from the worker cannot replace a settled answer or cancel
+    // the reservation after recovery. A negative lookup is not a failed send.
+    if paid.answer.is_some() {
+        return Ok(());
+    }
     let key = PaidRead::key(&header.call);
     let batch = Batch::new().expect(key.clone(), Expected::Version(seen));
     let (word, batch) = match sent {
@@ -283,6 +293,9 @@ pub(super) fn came_back(
             };
             paid.used = sent.used.clone();
             let unknown = paid.answer.is_none();
+            if unknown && recovery {
+                paid.answer = Some(FirstAnswer::Unresolved);
+            }
             let word = unknown.then_some(words::READ_OUTCOME_UNKNOWN);
             (word, batch.put(paid.draft()))
         }

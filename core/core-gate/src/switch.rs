@@ -186,6 +186,18 @@ pub struct VaultFence {
 pub trait VaultAuthority {
     fn manages(&self, vault: &VaultId) -> bool;
     fn fence(&self, vault: &VaultId) -> Option<VaultFence>;
+
+    /// Run `write` synchronously, at most once, at the egress service. The same
+    /// serialization that changes term/holder/cut must cover the entire write.
+    /// Reject a stale or expired binding by not invoking it. A lease-only witness
+    /// is NOT a serialized egress service and grants no writes by default.
+    fn present(
+        &self,
+        _lease: &VaultFence,
+        _binding: &effect::SendBinding,
+        _write: &mut dyn FnMut(),
+    ) {
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -215,7 +227,8 @@ pub(crate) struct HomeAuthority {
     pub home: Option<MachineId>,
     pub contact_at: Option<Moment>,
     pub generation: Option<u64>,
-    witness: Option<std::sync::Arc<dyn VaultAuthority + Send + Sync>>,
+    pub(crate) witness: Option<std::sync::Arc<dyn VaultAuthority + Send + Sync>>,
+    pub(crate) egress: Option<VaultFence>,
     last_fence: Option<VaultFence>,
 }
 
@@ -229,6 +242,7 @@ impl HomeAuthority {
             generation: None,
             witness: None,
             last_fence: None,
+            egress: None,
         }
     }
 }
@@ -392,12 +406,15 @@ impl Gate {
         {
             return Err(unproved("the witness does not cover lease plus margin"));
         }
+        self.send_fence.revoke();
         self.home_authority.last_fence = Some(proof);
-        Ok(VaultFence {
+        let lease = VaultFence {
             from: at,
             until: Moment(until),
             ..proof
-        })
+        };
+        self.home_authority.egress = Some(lease);
+        Ok(lease)
     }
 
     /// The host supplies an explicit Owner decision and the result of quarantining
@@ -1631,6 +1648,7 @@ impl Gate {
     /// first, so that a write that fails leaves the line shut too.
     pub fn freeze_book(&mut self, line: &LineId, times: Times) -> Result<(), Refusal> {
         self.serves()?;
+        self.send_fence.revoke();
         self.cleared.0.remove(line);
         let view = self.store.snapshot();
         let batch = core_line::freeze_book(&view, &effect::this_machine(self), line)?;
@@ -1684,6 +1702,7 @@ impl Gate {
                     None => owed += 1,
                     Some(e) if (e.line, e.digest) == (line, event.digest) => {}
                     Some(_) => {
+                        self.send_fence.revoke();
                         self.cleared.0.remove(&line);
                         return Err(Refusal::new(
                             core_line::words::EVENT_CHANGED,
@@ -1909,6 +1928,7 @@ impl Gate {
     ) -> Result<Receipt, Refusal> {
         self.serves()?;
         let line = frontier.line;
+        self.send_fence.revoke();
         self.cleared.0.remove(&line);
         let fence = proof_now(self, &line, times.authority)?;
         if fence.writer != Some(self.book_writer()) || fence.sealed != frontier.sealed {
@@ -2046,6 +2066,7 @@ impl Gate {
     ) -> Result<Receipt, Refusal> {
         self.serves()?;
         let line = export.line;
+        self.send_fence.revoke();
         self.cleared.0.remove(&line);
         let ran: BTreeMap<Id, Vec<String>> = export
             .bookings
@@ -2723,6 +2744,84 @@ mod tests {
         s.expires_at = Some(Moment(304_000));
         g.set_authority_snapshot(s);
         assert!(g.recheck_authority(Moment(304_000)).snapshot.is_none());
+    }
+
+    #[test]
+    fn p04_policy_seed_authorized_override_and_unauthorized_refusal() {
+        use effect::EgressEvidence;
+        struct Service(std::sync::Mutex<VaultFence>);
+        impl VaultAuthority for Service {
+            fn manages(&self, vault: &VaultId) -> bool {
+                self.0.lock().unwrap().vault == *vault
+            }
+            fn fence(&self, _: &VaultId) -> Option<VaultFence> {
+                Some(*self.0.lock().unwrap())
+            }
+            fn present(
+                &self,
+                lease: &VaultFence,
+                send: &effect::SendBinding,
+                write: &mut dyn FnMut(),
+            ) {
+                let head = self.0.lock().unwrap();
+                if head.term == send.term && head.cut == lease.cut && head.holder.0 == send.executor
+                {
+                    write();
+                }
+            }
+        }
+        let mut g = open();
+        let mint = |g: &Gate| g.send_permit(g.machine, 1, g.boot, 1, times(40_000), None, None);
+        let local = mint(&g).unwrap();
+        assert_eq!(
+            local.evidence(),
+            EgressEvidence::LocalUnproved {
+                from: Moment(40_000),
+                until: Moment(100_000),
+            }
+        );
+        let place = SettingPlace::Machine(g.machine);
+        let mode = SlotValue {
+            key: keys::TAKEOVER_MODE,
+            place,
+            value: TakeoverMode::StrictWitness.to_value(),
+        };
+        let lease = SlotValue {
+            key: core_run::KEY_LEASE_MS,
+            place,
+            value: Value::Int(42_000),
+        };
+        for (at, choice) in [(1_100, &mode), (1_101, &lease)] {
+            assert!(matches!(
+                set(&mut g, choice, false, at),
+                CallAnswer::Refused { .. }
+            ));
+            assert_eq!(mint(&g).unwrap().evidence(), local.evidence());
+        }
+        owner_sets(&mut g, &lease, 1_200);
+        assert_eq!(mint(&g).unwrap().binding().expires, Moment(82_000));
+        owner_sets(&mut g, &mode, 1_201);
+        assert!(local.cancellation().stopped());
+        assert!(mint(&g).is_err(), "strict mode cannot use a local interval");
+        let proof = VaultFence {
+            vault: g.folded.vault.vault().unwrap(),
+            term: 1,
+            holder: MachineId(g.machine),
+            cut: g.boot,
+            from: Moment(10_000),
+            until: Moment(112_000),
+        };
+        let service = Arc::new(Service(std::sync::Mutex::new(proof)));
+        g.set_vault_authority(service.clone());
+        let lease = g.witnessed_lease(1, proof.cut, Moment(40_000)).unwrap();
+        let permit = mint(&g).unwrap();
+        assert_eq!(permit.evidence(), EgressEvidence::Witnessed(lease));
+        let mut writes = 0;
+        permit.present(|| writes += 1).unwrap();
+        assert!(permit.valid());
+        service.0.lock().unwrap().term += 1;
+        assert!(permit.present(|| writes += 1).is_none());
+        assert_eq!(writes, 1, "a cut after the local check must win");
     }
 
     struct Witness(Option<VaultFence>);

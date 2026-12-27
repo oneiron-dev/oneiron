@@ -146,6 +146,7 @@ pub(crate) struct CheckedDuplex {
 
 /// Live in-memory state of one active broker-held duplex awaited send.
 pub(crate) struct PendingDuplex {
+    permit: super::SendPermit,
     pub plan: DuplexPlan,
     pub frame: Frame,
     pub ticket: Ticket,
@@ -600,15 +601,28 @@ pub(crate) fn launch(
     let endpoint = checked_again.named.endpoint.clone();
     let req_frame = checked_again.frame.named.request.clone();
     let max_bytes = plan.max_message_bytes as usize;
+    let permit = match broker::intent_permit(gate, &row, times, leaving.within_ms, None) {
+        Ok(permit) => permit,
+        Err(r) => {
+            retire_and_close_generation(gate, ticket.socket);
+            let end = DuplexEndRecord::Unavailable {
+                word: r.word.clone(),
+            };
+            return finish_before_launch(gate, row, lease, end, true, r, times, report);
+        }
+    };
     let connect_result =
         broker::named::wire_for_connect(&leaving, req_frame, placed.as_ref(), |wire| {
-            port.connect(
-                &endpoint,
-                ticket.socket,
-                leaving.sent_under,
-                max_bytes,
-                wire,
-            )
+            permit.check_port(port.as_ref())?;
+            permit.dispatch(|| {
+                port.connect(
+                    &endpoint,
+                    ticket.socket,
+                    leaving.sent_under,
+                    max_bytes,
+                    wire,
+                )
+            })?
         });
 
     match connect_result {
@@ -623,6 +637,7 @@ pub(crate) fn launch(
             gate.sessions.duplex.insert(
                 key,
                 PendingDuplex {
+                    permit,
                     plan,
                     frame: checked_again.frame,
                     ticket,
@@ -654,6 +669,7 @@ pub(crate) fn launch(
             if refusal.word == crate::words::NOT_AVAILABLE_HERE && plan.fallback == Fallback::Http {
                 return fallback_to_http(
                     gate,
+                    &permit,
                     row,
                     &checked_again.frame,
                     &plan,
@@ -711,8 +727,10 @@ fn finish_before_launch(
 /// intent and meter lease — ONLY on non-policy pre-create transport unavailability when
 /// `plan.fallback == Fallback::Http`. Re-checks exact destination, binding, route, Grants, and
 /// login admission right before starting HTTP.
+#[allow(clippy::too_many_arguments)]
 fn fallback_to_http(
     gate: &mut Gate,
+    permit: &super::SendPermit,
     row: IntentRow,
     frame: &Frame,
     plan: &DuplexPlan,
@@ -749,14 +767,19 @@ fn fallback_to_http(
         };
         return finish_duplex(gate, row, end_rec, None, false, times).map(Some);
     };
-    let started = match broker::named::start_checked_frame(
-        gate,
-        &gate.store.snapshot(),
-        &row,
-        frame.named.clone(),
-        &checked.named,
-        port.as_ref(),
-    ) {
+    let started = match permit
+        .dispatch(|| {
+            broker::named::start_checked_frame(
+                gate,
+                &gate.store.snapshot(),
+                &row,
+                frame.named.clone(),
+                &checked.named,
+                port.as_ref(),
+            )
+        })
+        .and_then(|job| job)
+    {
         Ok(started) => started,
         Err(r) => {
             live::drop_live_inbox(gate, key);
@@ -920,7 +943,16 @@ pub(crate) fn pump(gate: &mut Gate, times: Times) -> Vec<Result<Receipt, Refusal
                 pending.conn.abort();
                 pending.closed_cleanly = true;
                 retire_and_close_generation(gate, generation);
-                match fallback_to_http(gate, row, &frame, &plan, preview, times, None) {
+                match fallback_to_http(
+                    gate,
+                    &pending.permit,
+                    row,
+                    &frame,
+                    &plan,
+                    preview,
+                    times,
+                    None,
+                ) {
                     Ok(Some(receipt)) => receipts.push(Ok(receipt)),
                     Ok(None) => {}
                     Err(r) => receipts.push(Err(r)),
@@ -948,6 +980,14 @@ pub(crate) fn pump(gate: &mut Gate, times: Times) -> Vec<Result<Receipt, Refusal
                 if finished.is_some() || sent_any || pending.opened {
                     row.used = pending.used.take();
                 }
+                use super::ReservationEnd;
+                pending.permit.finish(if finished.is_some() {
+                    ReservationEnd::Definitive
+                } else if !sent_any && !matches!(end_rec, DuplexEndRecord::Unknown) {
+                    ReservationEnd::ProvedBeforeSend
+                } else {
+                    ReservationEnd::StartedUnknown
+                });
                 receipts.push(finish_duplex(gate, row, end_rec, finished, sent_any, times));
             }
         }
@@ -1024,6 +1064,9 @@ fn check_live_authority(
     times: Times,
 ) -> Result<(), DuplexEndRecord> {
     let view = gate.store.snapshot();
+    if !pending.permit.valid() {
+        return Err(DuplexEndRecord::Unknown);
+    }
     if gate.boot != pending.boot
         || pending
             .sources
@@ -1369,7 +1412,8 @@ fn step_codec(
                 cursor: None,
             });
         }
-        if let Err(refusal) = pending.conn.send(msg) {
+        let queued = pending.permit.dispatch(|| pending.conn.send(msg));
+        if let Err(refusal) = queued.and_then(|r| r) {
             return Some(send_failure(pending, refusal));
         }
         pending.sent_any = true;

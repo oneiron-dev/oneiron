@@ -232,6 +232,44 @@ fn tls_settings(more_trusted_roots: &[Vec<u8>]) -> Result<Arc<ClientConfig>, Str
     Ok(Arc::new(settings))
 }
 
+/// Captured before handing anything to another thread. Direct, non-Gate calls
+/// still have their own stop handle. A Gate call can never shed its authority.
+#[derive(Clone)]
+pub(super) struct WorkerPermit {
+    grant: Option<core_gate::effect::SendPermit>,
+    stop: core_gate::effect::Cancellation,
+}
+
+impl WorkerPermit {
+    pub(super) fn send(&self, port: &dyn OutsidePort, act: Id, request: &[u8]) -> SendOutcome {
+        self.run(|| port.send(act, request))
+            .filter(|_| self.live())
+            .unwrap_or(SendOutcome::Unknown)
+    }
+
+    pub(super) fn capture() -> Self {
+        let grant = core_gate::effect::SendPermit::current();
+        let stop = grant
+            .as_ref()
+            .map_or_else(core_gate::effect::Cancellation::open, |p| p.cancellation());
+        Self { grant, stop }
+    }
+
+    pub(super) fn live(&self) -> bool {
+        !self.stop.stopped() && self.grant.as_ref().is_none_or(|p| p.valid())
+    }
+
+    pub(super) fn run<T>(&self, f: impl FnOnce() -> T) -> Option<T> {
+        if self.stop.stopped() {
+            return None;
+        }
+        match &self.grant {
+            Some(p) => p.dispatch(f).ok(),
+            None => Some(f()),
+        }
+    }
+}
+
 /// A socket whose every read and write ends by `until`: the one place the deadline of a request is applied, for
 /// a request in the clear and for the handshake and the records of a TLS session alike.
 struct Bounded {
@@ -260,33 +298,30 @@ impl Read for Bounded {
     }
 }
 
+// Serialize the syscall itself, never the subsequent readiness wait. Capture
+// errno inside the callback: releasing the witness may make other system calls.
+fn at_socket<T>(op: impl FnOnce() -> T) -> std::io::Result<T> {
+    match core_gate::effect::SendPermit::current() {
+        Some(permit) => permit
+            .present(op)
+            .ok_or(std::io::ErrorKind::PermissionDenied.into()),
+        None => Ok(op()),
+    }
+}
+
 impl Write for Bounded {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         self.socket.set_write_timeout(Some(self.left()?))?;
-        self.wrote = true;
-        self.socket.write(bytes)
+        at_socket(|| {
+            self.wrote = true;
+            self.socket.write(bytes)
+        })?
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.socket.flush()
     }
 }
 
-/// A connection to the first of `addresses` that takes one before `until`. `Err`: the why of the last one that
-/// took none, or that the name of `destination` has no address. A connection that is not made has taken no byte
-/// of a request, so the next address is tried; each is given an even share of the time that is left, so that an
-/// address that never answers leaves time for the ones after it.
-fn connected(destination: &str, addresses: &[SocketAddr], until: Instant) -> Result<TcpStream, String> {
-    let mut why = format!("{NAME_NOT_RESOLVED}: the name of the destination {destination:?} has no address when the request leaves");
-    for (tried, address) in addresses.iter().enumerate() {
-        let left = left(until).ok_or("the deadline handed to this host leaves no time to connect")?;
-        let still_to_try = u32::try_from(addresses.len() - tried).unwrap_or(u32::MAX);
-        match TcpStream::connect_timeout(address, left / still_to_try) {
-            Ok(socket) => return Ok(socket),
-            Err(e) => why = format!("no connection: {}", e.kind()),
-        }
-    }
-    Err(why)
-}
 
 /// What is wrong with a certificate, in this host's own words: the why of a failed send is kept in the vault, and
 /// nothing the far side wrote into its certificate enters it.
@@ -479,7 +514,10 @@ impl HttpPort {
             Some(read) => read.outside_the_floor(addresses).map_err(Lost::InTheFloor)?,
             None => addresses,
         };
-        let mut socket = Bounded { socket: connected(destination, &addresses, until).map_err(before)?, until, wrote: false };
+        // Same interruptible connect and shutdown hook as named sends.
+        let permit = WorkerPermit::capture();
+        let (socket, _line) = named::connected(&permit, destination, &addresses, until)?;
+        let mut socket = Bounded { socket, until, wrote: false };
         let Some(mut session) = session else { return self.dispatch(&mut socket, None, method, head, payload) };
         // The far side's certificate is checked inside the handshake. The request is handed to the session only
         // after the handshake ended well: a refused certificate has seen no byte of it.
@@ -585,6 +623,10 @@ impl HttpPort {
 }
 
 impl OutsidePort for HttpPort {
+    fn serialized_egress(&self) -> bool {
+        true
+    }
+
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
         let sent = self.sent(act, request, None);
         sent.unwrap_or_else(|refusal| SendOutcome::Failed { why: refusal.to_string() })
