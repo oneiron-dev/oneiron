@@ -107,23 +107,29 @@ fn server(wire: Wire, authority: Option<&Authority>) -> Service {
     }
 }
 
-/// An own server that says its first words and breaks off when it is told: its address, and the word.
-fn breaks_off() -> (SocketAddr, mpsc::Sender<()>) {
+/// The server's address and the signal to disconnect after its first words.
+fn breaks_off() -> (SocketAddr, impl FnOnce()) {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let (address, (breaks, told)) = (listener.local_addr().unwrap(), mpsc::channel());
-    std::thread::spawn(move || {
+    let server = std::thread::spawn(move || {
         let (mut client, _) = listener.accept().unwrap();
         let _ = client.read(&mut [0; 1 << 14]);
         // The comment behind the first words pushes them through.
         let first = stream(&written(&events(Wire::Chat)[..1]), 1 << 16);
         write!(client, "{first}:{}\n\n", " ".repeat(1 << 15)).unwrap();
         let _ = told.recv();
-        assert!(
-            listener.set_nonblocking(true).is_ok() && listener.accept().is_err(),
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            listener.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
             "asked once"
         );
     });
-    (address, breaks)
+    let disconnect = move || {
+        breaks.send(()).unwrap();
+        server.join().unwrap();
+    };
+    (address, disconnect)
 }
 
 /// The port of the wire with a flat quote on one line of credit, whatever is asked.
@@ -439,7 +445,7 @@ fn concurrent_reservation_and_a_signed_tightening_bind_the_next_call() {
 
 #[test]
 fn disconnect_after_visible_text_never_replays_or_gives_back_the_take() {
-    let (address, breaks) = breaks_off();
+    let (address, disconnect) = breaks_off();
     let mut desk = Desk::new(Wire::Chat, address, None);
     desk.limit(1, Value::Null, TAKE);
     let (asked, key, heard) = desk.ask();
@@ -451,7 +457,7 @@ fn disconnect_after_visible_text_never_replays_or_gives_back_the_take() {
     });
     assert_eq!(first, "The plum ");
     assert!(matches!(desk.again(&asked), CallAnswer::Held { .. }));
-    breaks.send(()).unwrap();
+    disconnect();
     let (answer, events) = desk.end(&asked, &heard);
     assert_eq!(
         refused(answer).word,

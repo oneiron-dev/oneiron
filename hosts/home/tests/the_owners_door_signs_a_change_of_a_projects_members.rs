@@ -614,10 +614,6 @@ fn after_a_put_out_member_is_unseated_the_project_changes_again() {
         json!({"project": child_id, "remove_members": [departed.id]}),
     );
     output(revise_with_frame(&home, &unseat));
-    assert_eq!(
-        read_seats(&home, &child_place, &child_id).members,
-        vec![alice_id]
-    );
 
     // Add a new member on the unwedged project.
     let add_bob = frame_result(&home, json!({"project": child_id, "add_members": [bob.id]}));

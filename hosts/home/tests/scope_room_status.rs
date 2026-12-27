@@ -109,14 +109,6 @@ fn scene(mut v: Vault) -> Scene {
 }
 
 impl Scene {
-    fn by_ben(&mut self, verb: Name, room: Room) -> CallAnswer {
-        moved(&mut self.v, Some(&self.ben), verb, room)
-    }
-
-    fn by_the_owner(&mut self, verb: Name, room: Room) -> CallAnswer {
-        moved(&mut self.v, None, verb, room)
-    }
-
     fn bens_list(&mut self) -> Value {
         listed(&mut self.v, Some(&self.ben)).1
     }
@@ -147,7 +139,10 @@ fn a_member_who_sets_the_roles_archives_one_room_of_two_and_restores_it() {
     let before = listed(&mut s.v, Some(&s.ben));
     assert_eq!(before.1, s.list(None, None), "no room was ever archived");
 
-    done(s.by_ben(ARCHIVE_ROOM, s.garden), &ARCHIVE_ROOM);
+    done(
+        moved(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, s.garden),
+        &ARCHIVE_ROOM,
+    );
     let one_archived = s.list(Some("archived"), Some("active"));
     assert_eq!(s.bens_list(), one_archived);
     s.v.reopen();
@@ -157,7 +152,10 @@ fn a_member_who_sets_the_roles_archives_one_room_of_two_and_restores_it() {
     let as_before: Vec<ScopeRoom> = decode(&before.0);
     assert_eq!(rooms, as_before, "one who knows no status reads the rooms");
 
-    done(s.by_ben(RESTORE_ROOM, s.garden), &RESTORE_ROOM);
+    done(
+        moved(&mut s.v, Some(&s.ben), RESTORE_ROOM, s.garden),
+        &RESTORE_ROOM,
+    );
     let both_active = s.list(Some("active"), Some("active"));
     assert_eq!(s.bens_list(), both_active);
     s.v.reopen();
@@ -169,7 +167,7 @@ fn who_may_not_set_the_roles_is_refused_and_the_vaults_owner_need_not_be_in_the_
     let mut s = scene(Vault::open(Build::default()));
     let cleo = s.v.let_in("Cleo", Some(world()));
     for verb in [ARCHIVE_ROOM, RESTORE_ROOM] {
-        let no_power = refused(s.by_ben(verb.clone(), s.attic));
+        let no_power = refused(moved(&mut s.v, Some(&s.ben), verb.clone(), s.attic));
         assert_eq!(no_power.word, Name::new("scope.role_lacks_power"));
         let not_in = refused(moved(&mut s.v, Some(&cleo), verb, s.attic));
         assert_eq!(not_in.word, Name::new("scope.not_a_member"));
@@ -180,10 +178,10 @@ fn who_may_not_set_the_roles_is_refused_and_the_vaults_owner_need_not_be_in_the_
         "a refusal changes nothing"
     );
 
-    done(s.by_the_owner(LEAVE_ROOM, s.attic), &LEAVE_ROOM);
-    done(s.by_the_owner(ARCHIVE_ROOM, s.attic), &ARCHIVE_ROOM);
+    done(moved(&mut s.v, None, LEAVE_ROOM, s.attic), &LEAVE_ROOM);
+    done(moved(&mut s.v, None, ARCHIVE_ROOM, s.attic), &ARCHIVE_ROOM);
     assert_eq!(s.bens_list(), s.list(Some("active"), Some("archived")));
-    done(s.by_the_owner(RESTORE_ROOM, s.attic), &RESTORE_ROOM);
+    done(moved(&mut s.v, None, RESTORE_ROOM, s.attic), &RESTORE_ROOM);
     assert_eq!(s.bens_list(), s.list(Some("active"), Some("active")));
 }
 
@@ -241,7 +239,10 @@ fn an_archived_room_is_read_and_written_as_before() {
     let first = post(&mut s.v, None);
     let people = roster(&mut s.v);
 
-    done(s.by_ben(ARCHIVE_ROOM, garden), &ARCHIVE_ROOM);
+    done(
+        moved(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, garden),
+        &ARCHIVE_ROOM,
+    );
     assert_eq!(turns(&mut s.v), 1);
     assert_eq!(roster(&mut s.v), people);
     post(&mut s.v, Some(first));
@@ -250,7 +251,10 @@ fn an_archived_room_is_read_and_written_as_before() {
     add(&mut s.v, garden, &cleo, "scope.room_role.member");
     assert_eq!(roster(&mut s.v).members.len(), people.members.len() + 1);
     // None of it made the room active again, and archiving it twice is no refusal.
-    done(s.by_ben(ARCHIVE_ROOM, garden), &ARCHIVE_ROOM);
+    done(
+        moved(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, garden),
+        &ARCHIVE_ROOM,
+    );
     assert_eq!(s.bens_list(), s.list(Some("archived"), Some("active")));
 }
 
@@ -260,11 +264,14 @@ fn the_status_travels_with_the_room_and_a_room_out_of_sight_shows_nothing() {
     let mut other = s.v.pair_a_second_machine();
     let before = listed(&mut s.v, Some(&s.ben));
     let cellar = made(&mut s.v, "cellar", Value::Null);
-    done(s.by_the_owner(ARCHIVE_ROOM, cellar), &ARCHIVE_ROOM);
+    done(moved(&mut s.v, None, ARCHIVE_ROOM, cellar), &ARCHIVE_ROOM);
     let after = listed(&mut s.v, Some(&s.ben));
     assert_eq!(after, before, "Ben is not in the cellar");
 
-    done(s.by_ben(ARCHIVE_ROOM, s.garden), &ARCHIVE_ROOM);
+    done(
+        moved(&mut s.v, Some(&s.ben), ARCHIVE_ROOM, s.garden),
+        &ARCHIVE_ROOM,
+    );
     s.v.exchange_with(&mut other);
     let there = listed(&mut other, Some(&s.ben));
     assert_eq!(there.1, s.list(Some("archived"), Some("active")));

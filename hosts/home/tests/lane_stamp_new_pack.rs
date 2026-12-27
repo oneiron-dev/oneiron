@@ -396,14 +396,6 @@ fn lane_piece() {
     });
     let births = json!([{"pack-fern": "adds", "pack-lichen": "adds"}]);
     refused(&repo.prepare(&[&birth], json!([{}])));
-    let helper = repo.hand_in(|r| {
-        let text = r.read("packs/declaration_pin.rs");
-        r.write(
-            "packs/declaration_pin.rs",
-            &format!("{text}// A hand edit.\n"),
-        );
-    });
-    refused(&repo.prepare(&[&helper], json!([{}])));
     let supplied = repo.hand_in(|r| {
         r.write("packs/pack-fern/Cargo.toml", FERN_CARGO);
         r.write("packs/pack-fern/src/lib.rs", FERN_LIB);
@@ -1038,36 +1030,32 @@ pub fn declaration() -> Declaration {
 
 #[test]
 fn refused_requires_clean_refusal() {
-    refused(&json!({"conflict": true, "reason": "clean"}));
-    refused(&json!({
-        "conflict": true,
-        "reason": "clean",
-        "generated_diff": null,
-        "caller_pins": null
-    }));
-    refused(&json!({
-        "conflict": true,
-        "reason": "clean",
-        "generated_diff": "",
-        "caller_pins": {}
-    }));
-    for dirty in [
-        json!({
-            "conflict": true,
-            "reason": "dirty diff",
-            "generated_diff": "diff --git a/x b/x\n"
-        }),
-        json!({
-            "conflict": true,
-            "reason": "dirty caller",
-            "caller_pins": {"packs/pack-fern/tests/fern_pin.rs": "0.1.0 0000"}
-        }),
-        json!({
-            "conflict": true,
-            "reason": "dirty tree",
-            "tree": "0000000000000000000000000000000000000000"
-        }),
+    let repo = Repo::new();
+    let helper = repo.hand_in(|r| {
+        let text = r.read("packs/declaration_pin.rs");
+        r.write(
+            "packs/declaration_pin.rs",
+            &format!("{text}// A hand edit.\n"),
+        );
+    });
+    let clean = repo.prepare(&[&helper], json!([{}]));
+    refused(&clean);
+    for (diff, pins) in [(Value::Null, Value::Null), (json!(""), json!({}))] {
+        let mut empty = clean.clone();
+        empty["generated_diff"] = diff;
+        empty["caller_pins"] = pins;
+        refused(&empty);
+    }
+    for (field, value) in [
+        ("generated_diff", json!("diff --git a/x b/x\n")),
+        (
+            "caller_pins",
+            json!({"packs/pack-fern/tests/fern_pin.rs": "0.1.0 0000"}),
+        ),
+        ("tree", json!("0000000000000000000000000000000000000000")),
     ] {
+        let mut dirty = clean.clone();
+        dirty[field] = value;
         assert!(
             std::panic::catch_unwind(|| refused(&dirty)).is_err(),
             "expected panic for {dirty}"

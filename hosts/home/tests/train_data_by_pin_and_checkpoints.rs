@@ -147,7 +147,7 @@ fn a_run_is_shown_its_pinned_files_read_only_and_no_other() {
         "a_run_is_shown_its_pinned_files_read_only_and_no_other",
         || {
             let lab = Lab::open();
-            let run = lab.started("shown", Some(lab.on_disk(Vec::new())), &counting(), false);
+            let run = lab.started("shown", lab.on_disk(Vec::new()), &counting(), false);
             for (name, _) in SHARDS {
                 let linked = lab.c.scope().mirror.join(&run.stage).join("run").join(name);
                 let (on_disk, staged) = (inode(&lab.data.join(name)), inode(&linked));
@@ -200,7 +200,7 @@ fn a_pinned_file_with_another_hash_stops_the_start_and_names_the_file() {
         || {
             let lab = Lab::open();
             let c = &lab.c;
-            let run = lab.started("changed", Some(lab.on_disk(Vec::new())), &counting(), false);
+            let run = lab.started("changed", lab.on_disk(Vec::new()), &counting(), false);
             let changed = lab.data.join("shard-b.bin");
             fs::set_permissions(&changed, fs::Permissions::from_mode(0o644)).unwrap();
             fs::write(&changed, shard(12)).unwrap();
@@ -288,7 +288,7 @@ fn whole_checkpoints_are_kept_by_hash_while_the_run_goes() {
             let lab = Lab::open();
             let run = lab.started(
                 "kept",
-                Some(lab.on_disk(vec![CHECKPOINT.into()])),
+                lab.on_disk(vec![CHECKPOINT.into()]),
                 &counting_kept(&lab.c.scope().state),
                 false,
             );
@@ -315,12 +315,7 @@ fn a_stopped_run_goes_on_from_its_last_whole_checkpoint_and_ends_with_the_bytes_
         "a_stopped_run_goes_on_from_its_last_whole_checkpoint_and_ends_with_the_bytes_of_the_unstopped_run",
         || {
             let lab = Lab::open();
-            let unstopped = lab.started(
-                "unstopped",
-                Some(lab.on_disk(Vec::new())),
-                &counting(),
-                false,
-            );
+            let unstopped = lab.started("unstopped", lab.on_disk(Vec::new()), &counting(), false);
             let (order, _) = lab.ran(&unstopped);
             let whole = lab.result(&unstopped, &order);
             let (run, order, attempts) = lab.stopped();
@@ -605,7 +600,7 @@ fn keeping_checkpoints_costs_the_timed_span_at_most_one_per_cent() {
                 let tag = format!("turn-{turn}");
                 let settings =
                     json!({"to": 6_000_000, "every": 750_000, "size": 2 << 20, "tag": tag});
-                let run = lab.started(&tag, Some(lab.on_disk(names)), &settings, false);
+                let run = lab.started(&tag, lab.on_disk(names), &settings, false);
                 let (_, attempts) = lab.ran(&run);
                 let said = lab.said(attempts[0]);
                 let span = said
@@ -781,13 +776,7 @@ impl Lab {
 
     /// The lead starts a run of the counting program at a ticket made for it (whose order tries an exit again, when
     /// `retries`), and lays out its files.
-    fn started(
-        &self,
-        label: &str,
-        on_disk: Option<OnDisk>,
-        settings: &Value,
-        retries: bool,
-    ) -> Run {
+    fn started(&self, label: &str, on_disk: OnDisk, settings: &Value, retries: bool) -> Run {
         let (c, lead) = (&self.c, &self.c.team.lead);
         let cut = self.cut();
         let made = c.ticket(&c.team, label, 60_000, |_, order| {
@@ -799,29 +788,16 @@ impl Lab {
             ticket: read(&made["ticket"]),
             request: read(&made["target"]["request"]),
         };
-        let shards = on_disk.as_ref().map_or(0, |_| SHARDS.len());
-        let plan = plan(
-            settings,
-            destination,
-            c.scope().machine,
-            &SHARDS.map(|(name, _)| name)[..shards],
-        );
+        let shards = SHARDS.map(|(name, _)| name);
+        let plan = plan(settings, destination, c.scope().machine, &shards);
         let (run, skill) = (cut.run, self.skill.skill);
-        let start = match on_disk {
-            Some(on_disk) => json!(DiskStart {
-                run,
-                skill,
-                program: None,
-                plan: plan.clone(),
-                on_disk
-            }),
-            None => json!(SkillStart {
-                run,
-                skill,
-                program: None,
-                plan: plan.clone()
-            }),
-        };
+        let start = json!(DiskStart {
+            run,
+            skill,
+            program: None,
+            plan: plan.clone(),
+            on_disk,
+        });
         let started: RunOutcome = read(&c.by(lead, "train.start", start));
         let RunState::Ticketed { workload, .. } = started.state else {
             panic!("the run waits for its ticket: {started:?}")
@@ -842,7 +818,8 @@ impl Lab {
         let seen: InputsSeen = read(&c.by(lead, "train.inputs", whole));
         let on_the_disk = seen.data.iter().flat_map(|data| &data.files).count();
         assert_eq!(
-            on_the_disk, shards,
+            on_the_disk,
+            shards.len(),
             "the files on the disk are not in the manifest"
         );
         let run = Run {
@@ -898,7 +875,7 @@ impl Lab {
         let mut settings = counting_kept(&self.c.scope().state);
         settings["halt_after"] = json!(1);
         let on_disk = self.on_disk(vec![CHECKPOINT.into()]);
-        let run = self.started("stopped", Some(on_disk), &settings, true);
+        let run = self.started("stopped", on_disk, &settings, true);
         let (order, attempts) = self.ran(&run);
         (run, order, attempts)
     }

@@ -48,14 +48,6 @@ fn company() -> (Company, Value) {
     (c, rule)
 }
 
-fn ticket(c: &Company, dispatch: &Value) -> Value {
-    c.chosen(&c.team, dispatch)
-}
-
-fn dispatch(c: &Company, label: &str, product: &str, more: Value) -> Value {
-    c.dispatch(&c.team, label, product, more)
-}
-
 /// The frozen choice a ticket's rule holds.
 fn choice(ticket: &Value) -> Selection {
     let words = text(&ticket["rule"]).strip_prefix("plan-v1:").unwrap();
@@ -80,8 +72,8 @@ fn deliver(c: &Company, order: &Value) -> Value {
 #[test]
 fn selection_record_names_offer_route_effort_account_maximum() {
     let (c, rule) = company();
-    let words = dispatch(&c, "selection", "Result", json!({}));
-    let made = ticket(&c, &words);
+    let words = c.dispatch(&c.team, "selection", "Result", json!({}));
+    let made = c.chosen(&c.team, &words);
     shows!(made, {"deliverable": "RESULT", "verdict_file": "VERDICT", "budget": 8, "model": "fam/alpha-1"});
     let mut chosen = choice(&made);
     let passed =
@@ -92,11 +84,11 @@ fn selection_record_names_offer_route_effort_account_maximum() {
         "skips": [passed("use", "PaidNotCarried"), passed("outside", "OutsideAgent"), ["noacct", "Account"]],
     });
 
-    assert_eq!(ticket(&c, &words), made);
+    assert_eq!(c.chosen(&c.team, &words), made);
     let changed = with(&words, json!({"offer": "alpha"}));
-    let bogus = dispatch(&c, "effort", "Result", json!({"effort": "bogus"}));
-    let unable = dispatch(&c, "offer", "Result", json!({"offer": "noacct"}));
-    let elsewhere = dispatch(&c, "place", "Result", json!({}));
+    let bogus = c.dispatch(&c.team, "effort", "Result", json!({"effort": "bogus"}));
+    let unable = c.dispatch(&c.team, "offer", "Result", json!({"offer": "noacct"}));
+    let elsewhere = c.dispatch(&c.team, "place", "Result", json!({}));
     for (place, words, error) in [
         (&c.place, changed, "Conflict"),
         (&c.place, bogus, "Invalid"),
@@ -131,14 +123,14 @@ fn selection_record_names_offer_route_effort_account_maximum() {
 #[test]
 fn later_house_order_change_keeps_dispatched_choice() {
     let (c, _) = company();
-    let first = dispatch(&c, "first", "Result", json!({}));
-    let kept = ticket(&c, &first);
+    let first = c.dispatch(&c.team, "first", "Result", json!({}));
+    let kept = c.chosen(&c.team, &first);
     let later = c.house_order(&["use", "outside", "noacct", "beta", "alpha"]);
-    let second = ticket(&c, &dispatch(&c, "second", "Result", json!({})));
+    let second = c.chosen(&c.team, &c.dispatch(&c.team, "second", "Result", json!({})));
     let beta =
         json!({"selected": {"offer": "beta"}, "account": id("beta"), "rule_revision": later});
     shows(&json!(choice(&second)), beta);
-    assert_eq!(ticket(&c, &first), kept);
+    assert_eq!(c.chosen(&c.team, &first), kept);
     let order = c.placed(&c.team, &kept);
     let bound = c.by(&c.team.lead, "gpu.order.bound", json!({"order": order}));
     assert_eq!(bound["ticket"], kept);
@@ -154,9 +146,9 @@ fn later_house_order_change_keeps_dispatched_choice() {
 fn a_role_kept_on_this_machine_starts_no_job_that_was_placed_for_an_offer_elsewhere() {
     let (c, _) = company();
     c.execution("off");
-    let build = ticket(&c, &dispatch(&c, "kept", "Result", json!({})));
-    let review = dispatch(&c, "not kept", "Review", json!({"role": "review"}));
-    let review = ticket(&c, &review);
+    let build = c.chosen(&c.team, &c.dispatch(&c.team, "kept", "Result", json!({})));
+    let review = c.dispatch(&c.team, "not kept", "Review", json!({"role": "review"}));
+    let review = c.chosen(&c.team, &review);
     let (kept, free) = (c.placed(&c.team, &build), c.placed(&c.team, &review));
     let roles = json!({"List": [{"Text": "build.hard"}]});
     c.set_at(keys::LOCAL_ONLY.as_str(), "Vault", roles);
@@ -176,7 +168,7 @@ fn a_role_kept_on_this_machine_starts_no_job_that_was_placed_for_an_offer_elsewh
 #[test]
 fn builder_runs_boxed_after_parent_turn_ends() {
     let (c, _) = company();
-    let made = ticket(&c, &dispatch(&c, "boxed", "Result", json!({})));
+    let made = c.chosen(&c.team, &c.dispatch(&c.team, "boxed", "Result", json!({})));
     let left = c.post(&c.team.room, "Left a builder behind.", json!([]));
     c.by(&c.team.lead, "talk.turn.post", left);
     let altered = with(&made, json!({"prompt": "altered"}));
@@ -211,7 +203,7 @@ fn builder_runs_boxed_after_parent_turn_ends() {
 #[test]
 fn fresh_session_reads_verified_bounded_result() {
     let (mut c, _) = company();
-    let made = ticket(&c, &dispatch(&c, "fresh", "Ideas", json!({})));
+    let made = c.chosen(&c.team, &c.dispatch(&c.team, "fresh", "Ideas", json!({})));
     let order = c.placed(&c.team, &made);
     c.done(&made, &order, "Three ideas.\n", "three ideas ready\n");
     c.home.reopen();
@@ -243,9 +235,9 @@ fn review_wake_summary_lists_only_must_fix() {
         ("found", "must-fix: the empty slice"),
         ("clean", "no must-fix"),
     ] {
-        let made = ticket(
-            &c,
-            &dispatch(&c, label, "Review", json!({"role": "review"})),
+        let made = c.chosen(
+            &c.team,
+            &c.dispatch(&c.team, label, "Review", json!({"role": "review"})),
         );
         let order = c.placed(&c.team, &made);
         let review = format!("{verdict}\nNit: rename a variable.\n");
@@ -291,7 +283,10 @@ fn legacy_seven_field_receipts_bin_opens_and_round_trips_with_detached() {
     let path = c.file("state/receipts.bin");
     std::fs::write(&path, [&ContentHash::of(&body).0[..], &body].concat()).unwrap();
     c.home.open();
-    let made = ticket(&c, &dispatch(&c, "after the old form", "Result", json!({})));
+    let made = c.chosen(
+        &c.team,
+        &c.dispatch(&c.team, "after the old form", "Result", json!({})),
+    );
     let order = c.placed(&c.team, &made);
     let attempt = c.running(&order);
     c.home.reopen();

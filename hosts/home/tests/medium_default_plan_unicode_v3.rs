@@ -493,7 +493,7 @@ fn an_ask_by_unicode_v3_is_within_the_speed_bar() {
         let its = order.iter().zip(&steps);
         let its = its.filter(|((n, of), _)| *n >= WARMUP && *of == which);
         // The reads of a call are a count, and stand at the end.
-        let its = its.filter_map(|(_, record)| record.split(" reads=").next());
+        let its = its.map(|(_, record)| record.split(" reads=").next().unwrap());
         println!(
             "  {name:<10} p50 / p95 of its host.steps in ms: {}",
             steps_of(its)

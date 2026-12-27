@@ -99,11 +99,6 @@ fn named(told: &str, steps: &str) {
 impl Lane {
     /// A machine with the walls' stand-ins and no other gitleaks or compiler, a builder's repository with its shared
     /// remote, and four seats. No list is declared yet.
-    fn open() -> Lane {
-        Lane::with(&[])
-    }
-
-    /// The same, its host and the programs that host starts given these variables too.
     fn with(more: &[(&str, &str)]) -> Lane {
         // The machine's tools stand in a folder of their own, before the home they are given to.
         let machine = Machine::new();
@@ -567,7 +562,7 @@ fn whole_list(lane: &Lane) {
 /// lands once as the commit that was judged, stamp and all, and nothing is compiled or run a second time.
 #[test]
 fn lane_piece() {
-    let lane = Lane::open();
+    let lane = Lane::with(&[]);
     whole_list(&lane);
     let work = lane.work("one.txt", "PRIVATE is only a word here\n");
     let stamp = "diff --git a/STAMP b/STAMP\nnew file mode 100644\n--- /dev/null\n+++ b/STAMP\n@@ -0,0 +1 @@\n+stamped\n";
@@ -670,7 +665,7 @@ fn public_walls(lane: &Lane) {
 /// itself, which nobody may write.
 #[test]
 fn walls_that_are_not_there_or_meet_a_name() {
-    let lane = Lane::open();
+    let lane = Lane::with(&[]);
     public_walls(&lane);
     let work = lane.work("two.txt", "PRIVATE is only a word here\n");
     let names = fs::read_to_string(lane.at("place/names")).unwrap();
@@ -720,7 +715,7 @@ fn walls_that_are_not_there_or_meet_a_name() {
 /// A wall that says nothing of this candidate, or less than all of it, or refuses it, or hits.
 #[test]
 fn a_wall_is_heard_on_this_candidate_alone() {
-    let lane = Lane::open();
+    let lane = Lane::with(&[]);
     public_walls(&lane);
     lane.wall(SCAN, "scan");
     lane.wall(GUARD, "guard");
@@ -760,7 +755,7 @@ fn a_wall_is_heard_on_this_candidate_alone() {
 /// the landing or in its turn, is judged again. No builder's own verdict clears a hand-in.
 #[test]
 fn what_moves_is_judged_again() {
-    let lane = Lane::open();
+    let lane = Lane::with(&[]);
     lane.declare(&[
         ("verifier", &["place/verifier"], &[]),
         ("names", &["place/names"], &[]),
@@ -855,7 +850,7 @@ fn what_moves_is_judged_again() {
 /// in its checks or after its push, ends landed once.
 #[test]
 fn a_landing_cut_by_its_hosts_stop_ends_landed_once() {
-    let mut lane = Lane::open();
+    let mut lane = Lane::with(&[]);
     lane.declare(&[("scan", &["bin/wall"], &[])]);
     lane.wall(SCAN, "scan");
     let work = lane.work("four.txt", "a fourth harmless line\n");
@@ -912,7 +907,7 @@ fn a_landing_cut_by_its_hosts_stop_ends_landed_once() {
 /// declared while a landing waits for its turn holds that landing.
 #[test]
 fn rule_introduced_before_the_turn() {
-    let lane = Lane::open();
+    let lane = Lane::with(&[]);
     fs::remove_file(lane.at("bin/gitleaks")).unwrap();
     let work = lane.work("PRIVATE.pem", "a harmless line under any name\n");
     let runs = lane.lines("done.log");
@@ -1030,7 +1025,7 @@ fn restarted_with_no_rule_is_held_when_no_door_answers() {
 /// A second request on the same subject that is rejected in the turn holds the landing the first one cleared.
 #[test]
 fn second_request_rejected_during_scan() {
-    let lane = Lane::open();
+    let lane = Lane::with(&[]);
     lane.declare(&[("verifier", &[], &[])]);
     lane.wall(SCAN, "scan");
     let work = lane.work("two-requests", "plain\n");
@@ -1057,7 +1052,7 @@ fn second_request_rejected_during_scan() {
 /// scanner itself. A declared list leaves the walls their two arguments.
 #[test]
 fn private_list_revised_during_scan() {
-    let lane = Lane::open();
+    let lane = Lane::with(&[]);
     let lists: &[&str] = &["place/names", "place/second list"];
     lane.declare(&[
         ("names", lists, &[]),
@@ -1113,7 +1108,7 @@ fn private_list_revised_during_scan() {
 /// build line is another question.
 #[test]
 fn changed_execution_inputs_need_new_done_and_build_verdicts() {
-    let lane = Lane::open();
+    let lane = Lane::with(&[]);
     lane.declare(&[("done", &[], &[]), ("build", &[], &[])]);
     let work = lane.work("execution", "plain\n");
     let day = lane.prove(&work);

@@ -6,7 +6,7 @@ mod resident;
 use core_pack_api::ContentHash;
 use pack_agent_definitions::forms::Definition;
 use proofs_host::program::{Home, Seat, read, with, world};
-use resident::{Proved, Reference, prove};
+use resident::{Reference, prove};
 use serde_json::{Value, json};
 
 const POWERS: [&str; 4] = [
@@ -49,10 +49,6 @@ impl Desk {
         };
         (seat, reference)
     }
-
-    fn prove(&self, seat: &Seat, reference: &Reference) -> Result<Proved, String> {
-        prove(&self.home.seats, &seat.key(), reference)
-    }
 }
 
 fn definition(powers: &[&str]) -> Value {
@@ -74,7 +70,7 @@ fn native_resident() {
     };
     let (home, definition_id) = (&desk.home, &desk.definition);
     let (seat, known) = desk.admitted("cedar", 1, &POWERS);
-    let proved = desk.prove(&seat, &known).unwrap();
+    let proved = prove(&home.seats, &seat.key(), &known).unwrap();
     assert_eq!(
         (proved.instructions.as_str(), proved.models),
         ("Act only here.", vec!["b".to_string(), "a".into()])
@@ -98,23 +94,23 @@ fn native_resident() {
     for change in wrong {
         let mut known = known.clone();
         change(&mut known);
-        assert!(desk.prove(&seat, &known).is_err());
+        assert!(prove(&home.seats, &seat.key(), &known).is_err());
     }
-    assert!(desk.prove(&other, &known).is_err());
+    assert!(prove(&home.seats, &other.key(), &known).is_err());
 
     // More than its bound, or a Grant of the whole vault, ends the proof; so does what the Owner switches.
     let wider = home.give(seat.holder(), &["notes.create"]);
     assert!(
-        desk.prove(&seat, &known)
+        prove(&home.seats, &seat.key(), &known)
             .unwrap_err()
             .contains("exceeds max_powers")
     );
     home.take_back(&wider);
     let switch = |verb: &str| home.owner(verb, json!({ "definition": definition_id }));
     switch("agentdef.set_off");
-    assert!(desk.prove(&seat, &known).is_err());
+    assert!(prove(&home.seats, &seat.key(), &known).is_err());
     switch("agentdef.set_on");
-    assert!(desk.prove(&seat, &known).is_ok());
+    assert!(prove(&home.seats, &seat.key(), &known).is_ok());
 
     // A tighter version is not taken over by itself: its own resident is admitted, and the old one is none.
     let tighter = with(&fields, json!({"bound": definition(&POWERS[..3])["bound"]}));
@@ -122,14 +118,14 @@ fn native_resident() {
         "agentdef.save",
         json!({"definition": definition_id, "after": 1, "fields": tighter}),
     );
-    assert!(desk.prove(&seat, &known).is_err());
+    assert!(prove(&home.seats, &seat.key(), &known).is_err());
     let (second, of_second) = desk.admitted("second", 2, &POWERS[..3]);
-    assert!(desk.prove(&second, &of_second).is_ok());
+    assert!(prove(&home.seats, &second.key(), &of_second).is_ok());
     home.owner(
         "people.put_out",
         json!({"person": second.id, "how": "Remove"}),
     );
-    assert!(desk.prove(&second, &of_second).is_err());
+    assert!(prove(&home.seats, &second.key(), &of_second).is_err());
 }
 
 // A kit must not stand in for a resident's own key.

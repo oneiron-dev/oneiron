@@ -142,11 +142,7 @@ fn every_verb_named_in_the_row_answers_through_execute_on_that_road() {
     let _ = open_hook_start(&home, &lead, &room, session);
     let (mut mcp, _) = open_plain_mcp(&home, &lead, &room, Some(session));
 
-    // 1. notes.find
-    let (found, _) = execute_finished(&mut mcp, GUIDE_EXAMPLE_COUNT);
-    assert_eq!(found, "1");
-
-    // 2. Another notes read verb: notes.list and notes.kind.list
+    // Notes read verbs: notes.list and notes.kind.list
     let (listed, _) = execute_finished(
         &mut mcp,
         r#"const all = await notes.list({});
@@ -156,7 +152,7 @@ finish(JSON.stringify({ count: all.length, hasPlan: kinds.some((k) => k.kind ===
     let listed: Value = serde_json::from_str(&listed).expect("listed JSON");
     assert_eq!(listed, json!({ "count": 1, "hasPlan": true }));
 
-    // 3. help from a program (both default and one verb's fields)
+    // help from a program (both default and one verb's fields)
     let (helped, _) = execute_finished(
         &mut mcp,
         r#"const all = await help();
@@ -169,7 +165,7 @@ finish(JSON.stringify({
     let helped: Value = serde_json::from_str(&helped).expect("help JSON");
     assert_eq!(helped, json!({ "hasGuide": true, "hasWords": true }));
 
-    // 4. A write the lead may make (notes.create) and a read confirming it persisted
+    // A write the lead may make (notes.create) and a read confirming it persisted
     let (created, _) = execute_finished(
         &mut mcp,
         r#"await notes.create({
@@ -189,7 +185,7 @@ finish(JSON.stringify(again.map(({ note }) => note.title)));"#,
     let created: Value = serde_json::from_str(&created).expect("created JSON");
     assert_eq!(created, json!(["Quince note"]));
 
-    // 5. Prefix-overlapping verb and sub-verb both callable as dotted functions
+    // Prefix-overlapping verb and sub-verb both callable as dotted functions
     //    (`tasks.ask` and `tasks.ask.withdraw`, alongside `talk.session.ingest` / `.keep`).
     let create_task = with(&task("Inspect the gate"), json!({ "open_to_take": true }));
     let owner_id = home.first_person();

@@ -107,10 +107,14 @@ fn an_answer_of_exactly_the_largest_answer_is_whole_and_one_byte_more_is_unknown
                 let mut connection = listener.accept().unwrap().0;
                 let (mut heard, mut some) = (Vec::new(), [0; 1024]);
                 while !heard.ends_with(b"payload") {
-                    let n = connection.read(&mut some).unwrap();
-                    heard.extend_from_slice(&some[..n]);
+                    match connection.read(&mut some) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => heard.extend_from_slice(&some[..n]),
+                    }
                 }
-                let _ = connection.write_all(answer.as_bytes());
+                if heard.ends_with(b"payload") {
+                    let _ = connection.write_all(answer.as_bytes());
+                }
                 heard
             });
             assert_eq!(

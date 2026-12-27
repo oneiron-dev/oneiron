@@ -1310,9 +1310,16 @@ fn a_pooled_job_keeps_its_leads_terms() {
     home.assign("r2");
     home.workers.show("r2", facts());
     let long = home.run(us, "too long", 8, direct("one"));
-    while !home.started().contains(&("r2".to_owned(), long)) {
+    for _ in 0..64 {
+        if home.started().contains(&("r2".to_owned(), long)) {
+            break;
+        }
         home.pass(1);
     }
+    assert!(
+        home.started().contains(&("r2".to_owned(), long)),
+        "the long job did not start on r2 within 64 ticks"
+    );
     home.pass(19);
     assert_eq!(home.stops(long), []);
     home.pass(2);

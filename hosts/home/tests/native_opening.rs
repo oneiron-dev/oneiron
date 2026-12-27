@@ -19,7 +19,7 @@ fn native_opening() {
     home.member_at(&builder, &table);
     let room = home.room(&[&builder]);
     home.plans();
-    let charter = format!("new charter\\n{}\\ncharter end", "字".repeat(9000)).replace("\\n", "\n");
+    let charter = format!("new charter\n{}\ncharter end", "字".repeat(9000));
     let direction = format!("direction begins {} direction end", "木".repeat(8100));
     home.note_by(&builder, "plan", "charter", &charter, &["charter"]);
     home.owner_at(

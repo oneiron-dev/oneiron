@@ -401,10 +401,6 @@ fn mcp_books_run_in(
     child.wait_with_output().expect("wait oneiron mcp-books")
 }
 
-fn mcp_books_run(home: &Home, args: &[&str], stdin_bytes: Option<&[u8]>) -> Output {
-    mcp_books_run_in(home, None, args, stdin_bytes)
-}
-
 fn mcp_books_ok_in(
     home: &Home,
     cwd: Option<&Path>,
@@ -424,10 +420,6 @@ fn mcp_books_ok_in(
             String::from_utf8_lossy(&out.stdout)
         )
     })
-}
-
-fn mcp_books_ok(home: &Home, args: &[&str], stdin_bytes: Option<&[u8]>) -> Value {
-    mcp_books_ok_in(home, None, args, stdin_bytes)
 }
 
 fn now_unix_secs() -> u64 {
@@ -544,7 +536,7 @@ fn post_direct(
 }
 
 fn configure_issuer(home: &Home, issuer: &str, scope: &str) {
-    let out = mcp_books_ok(home, &["issuer", issuer, "--scope", scope], None);
+    let out = mcp_books_ok_in(home, None, &["issuer", issuer, "--scope", scope], None);
     assert_eq!(out["issuer"], json!(issuer));
     assert_eq!(out["scope"], json!(scope));
 }
@@ -560,8 +552,9 @@ fn add_bearer(
 ) -> Value {
     let folder = seat.folder.to_str().expect("seat folder utf8");
     let place_json = place.to_string();
-    let out = mcp_books_ok(
+    let out = mcp_books_ok_in(
         home,
+        None,
         &[
             "add",
             "--issuer",
@@ -798,7 +791,7 @@ fn two_bearers_are_judged_as_their_two_seats_and_a_verb_one_lacks_is_refused_to_
     assert_eq!(added_reader["revoked"], json!(false));
     assert_eq!(added_writer["revoked"], json!(false));
 
-    let listed = mcp_books_ok(&home, &["list"], None);
+    let listed = mcp_books_ok_in(&home, None, &["list"], None);
     assert_eq!(listed["entries"].as_array().unwrap().len(), 2);
     assert!(!listed.to_string().contains(&reader_bearer));
     assert!(!listed.to_string().contains(&writer_bearer));
@@ -906,7 +899,7 @@ fn a_revoked_bearer_is_refused_from_its_next_request_and_the_other_still_works()
 
     // Revoke Alice via the Owner CLI (no restart of `oneiron`).
     let alice_digest = text(&alice_entry["digest"]);
-    let revoked = mcp_books_ok(&home, &["revoke", "--digest", alice_digest], None);
+    let revoked = mcp_books_ok_in(&home, None, &["revoke", "--digest", alice_digest], None);
     assert_eq!(revoked["count"], json!(1));
     assert_eq!(revoked["revoked"], json!([alice_digest]));
 
@@ -923,8 +916,9 @@ fn a_revoked_bearer_is_refused_from_its_next_request_and_the_other_still_works()
     assert_eq!(bob_after.json()["result"]["isError"], json!(false));
 
     // Revoke Bob by bearer on stdin; Bob's very next request is refused 401 too.
-    let bob_revoked = mcp_books_ok(
+    let bob_revoked = mcp_books_ok_in(
         &home,
+        None,
         &["revoke", "--bearer-stdin"],
         Some(bob_bearer.as_bytes()),
     );
@@ -1113,7 +1107,7 @@ fn the_books_file_holds_no_bearer_only_digests() {
     assert!(as_text.contains(&digest_one), "digest_one must be stored");
     assert!(as_text.contains(&digest_two), "digest_two must be stored");
 
-    let listed = mcp_books_ok(&home, &["list"], None);
+    let listed = mcp_books_ok_in(&home, None, &["list"], None);
     let listed_text = listed.to_string();
     assert!(!listed_text.contains(&bearer_one));
     assert!(!listed_text.contains(&bearer_two));
@@ -1121,7 +1115,7 @@ fn the_books_file_holds_no_bearer_only_digests() {
     assert!(listed_text.contains(&digest_two));
 
     // Even after a revoke, still no raw bearer bytes in the file.
-    mcp_books_ok(&home, &["revoke", "--digest", &digest_one], None);
+    mcp_books_ok_in(&home, None, &["revoke", "--digest", &digest_one], None);
     let raw_after = fs::read(&books_path).expect("read books after revoke");
     assert!(
         !raw_after
@@ -1423,7 +1417,7 @@ fn a_key_folder_given_by_a_relative_path_serves_from_any_working_directory() {
         load_err.to_string().contains("legacy-relative/seat"),
         "load error must name the refused relative path: {load_err}"
     );
-    let list_out = mcp_books_run(&home, &["list"], None);
+    let list_out = mcp_books_run_in(&home, None, &["list"], None);
     assert!(!list_out.status.success());
     assert!(
         String::from_utf8_lossy(&list_out.stderr).contains("legacy-relative/seat"),
@@ -1486,8 +1480,9 @@ fn two_spellings_of_one_key_folder_are_one_seat() {
         ],
         Some(b1.as_bytes()),
     );
-    let e2 = mcp_books_ok(
+    let e2 = mcp_books_ok_in(
         &home,
+        None,
         &[
             "add",
             "--issuer",
@@ -1504,8 +1499,9 @@ fn two_spellings_of_one_key_folder_are_one_seat() {
         ],
         Some(b2.as_bytes()),
     );
-    let e3 = mcp_books_ok(
+    let e3 = mcp_books_ok_in(
         &home,
+        None,
         &[
             "add",
             "--issuer",
@@ -1536,8 +1532,9 @@ fn two_spellings_of_one_key_folder_are_one_seat() {
     }
 
     // A genuinely different key folder for the same (issuer, subject, scope) is still refused.
-    let conflict = mcp_books_run(
+    let conflict = mcp_books_run_in(
         &home,
+        None,
         &[
             "add",
             "--issuer",
@@ -1591,8 +1588,9 @@ fn a_bearer_that_expires_while_its_request_is_unread_is_refused() {
     let folder = alice.folder.to_str().expect("alice folder utf8");
     let expires_at = now_unix_secs() + 2;
     let exp_str = expires_at.to_string();
-    mcp_books_ok(
+    mcp_books_ok_in(
         &home,
+        None,
         &[
             "add",
             "--issuer",
@@ -1708,8 +1706,9 @@ fn an_origin_cleared_while_a_request_is_unread_is_refused() {
 
     let issuer = "https://issuer.example.test";
     let origin = "https://browser.example.test";
-    mcp_books_ok(
+    mcp_books_ok_in(
         &home,
+        None,
         &["issuer", issuer, "--scope", SCOPE_MCP, "--origin", origin],
         None,
     );
@@ -1738,7 +1737,7 @@ fn an_origin_cleared_while_a_request_is_unread_is_refused() {
 
     // Connect and hold the request unread while clearing origins in books.
     let stream = open_partial_post(door_addr);
-    mcp_books_ok(&home, &["issuer", issuer, "--clear-origins"], None);
+    mcp_books_ok_in(&home, None, &["issuer", issuer, "--clear-origins"], None);
 
     let auth = format!("Bearer {bearer}");
     let after = finish_post(

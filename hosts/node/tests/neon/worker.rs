@@ -38,12 +38,12 @@ fn header(mut socket: &UnixStream) -> Option<(usize, Option<fs::File>)> {
     };
     // SAFETY: every pointer names a live buffer of the length beside it.
     let read = unsafe { recvmsg(socket.as_raw_fd(), &mut message, 0) };
-    // SAFETY: a control message of one descriptor, which nobody else owns.
-    let file =
-        (message.control_len > 0).then(|| unsafe { fs::File::from_raw_fd(control[2] as i32) });
     if read < 1 {
         return None;
     }
+    // SAFETY: a control message of one descriptor, which nobody else owns.
+    let file =
+        (message.control_len > 0).then(|| unsafe { fs::File::from_raw_fd(control[2] as i32) });
     socket.read_exact(&mut length[1..]).unwrap();
     Some((u64::from_be_bytes(length) as usize, file))
 }

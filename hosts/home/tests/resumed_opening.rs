@@ -56,11 +56,6 @@ impl Desk {
         )
     }
 
-    /// A hook of a session: what it prints and what it complains of.
-    fn hook(&self, args: &[&str], event: &str) -> (String, String) {
-        self.hook_env(&self.place, &self.room, args, event, &[])
-    }
-
     /// Another room of this seat, in a place of its own.
     fn beside(&self) -> (Value, Value) {
         let place = world();
@@ -120,7 +115,13 @@ impl Desk {
     }
 
     fn start(&self, session: &str, asked: &str) -> String {
-        let (shown, wrong) = self.hook(&["start", "--session", session, "--query", asked], "");
+        let (shown, wrong) = self.hook_env(
+            &self.place,
+            &self.room,
+            &["start", "--session", session, "--query", asked],
+            "",
+            &[],
+        );
         assert_eq!(wrong, "");
         shown
     }
@@ -128,7 +129,13 @@ impl Desk {
     fn end(&self, session: &str, asked: &str, said: &str) {
         let event =
             json!({"hook_event_name": "Stop", "session_id": session, "asked": asked, "said": said});
-        self.hook(&["end", "--session", session], &event.to_string());
+        self.hook_env(
+            &self.place,
+            &self.room,
+            &["end", "--session", session],
+            &event.to_string(),
+            &[],
+        );
     }
 
     fn event(&self, name: &str, session: &str) -> (String, String) {
@@ -138,7 +145,7 @@ impl Desk {
             "end"
         };
         let event = json!({"hook_event_name": name, "session_id": session, "error": "rate_limit"});
-        self.hook(&[hook], &event.to_string())
+        self.hook_env(&self.place, &self.room, &[hook], &event.to_string(), &[])
     }
 
     /// The file that says which turn a session has open.
@@ -268,7 +275,7 @@ fn resumed_opening() {
     desk.start("s", "again");
     let newest = desk.open("s");
     let stop = json!({"hook_event_name": "Stop", "session_id": "s", "last_assistant_message": "the newest"});
-    desk.hook(&["end"], &stop.to_string());
+    desk.hook_env(&desk.place, &desk.room, &["end"], &stop.to_string(), &[]);
     desk.finished(&newest, "the newest");
     assert_eq!(desk.turn(&older).0, "Incomplete");
 }
@@ -280,7 +287,13 @@ fn an_interruption_while_the_vault_is_away_is_told_later() {
     desk.start("s", "before");
     let before = desk.open("s");
     desk.home.stop();
-    let (_, wrong) = desk.hook(&["start", "--session", "s", "--query", "meanwhile"], "");
+    let (_, wrong) = desk.hook_env(
+        &desk.place,
+        &desk.room,
+        &["start", "--session", "s", "--query", "meanwhile"],
+        "",
+        &[],
+    );
     assert!(!wrong.is_empty() && !desk.mark("s").exists());
     desk.home.open();
     desk.end("s", "before", "late words");

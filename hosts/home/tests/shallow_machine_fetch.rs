@@ -24,13 +24,13 @@ use core_pack_api::rows::memory::Source;
 use core_pack_api::rows::scope::{Axis, Place};
 use host_home as _;
 use host_node::door::{self, OwnKey};
-use pack_notes::forms::{CreateArgs as NoteCreateArgs, Overrides};
+use pack_notes::forms::{CreateArgs as NoteCreateArgs, NoteFound, Overrides};
 use pack_notes::note_kinds::Level as NoteLevel;
 use pack_talk::kept_forms::conversation_prefix;
 use pack_tasks::forms::{Brief, CreateArgs as TaskCreateArgs};
 use pack_tasks::tree::Role as TaskRole;
 use proofs_host::program::program;
-use proofs_host::{Machine, output_of};
+use proofs_host::{Machine, decode, output_of};
 use serde_json::{Value, json};
 use std::io::Write;
 use std::os::unix::fs::symlink;
@@ -1041,6 +1041,10 @@ fn shallow_machine_thin_index_fetch_auth_offline_follow_and_partial_search() {
         "local opened note1 found offline: {offline_find_local}"
     );
     assert_eq!(local_hits[0]["note"]["note"], note1);
+    let raw = hex::decode_vec_any_case(offline_find_local["output_raw"].as_str().unwrap()).unwrap();
+    let found: Vec<NoteFound> =
+        serde_json::from_value(offline_find_local["output"].clone()).unwrap();
+    assert_eq!(decode::<Vec<NoteFound>>(&raw), found);
     assert_eq!(
         offline_find_local.get("partial"),
         Some(&json!(true)),
@@ -1060,9 +1064,6 @@ fn shallow_machine_thin_index_fetch_auth_offline_follow_and_partial_search() {
         "offline memory.search MUST be explicitly marked partial: {offline_mem}"
     );
     assert_eq!(offline_mem["receipt"].get("partial"), Some(&json!(true)));
-
-    // Keep hex imported cleanly if needed (check raw output decoding matches output).
-    let _ = hex::decode_vec_any_case(offline_find_local["output_raw"].as_str().unwrap()).unwrap();
 
     shallow.stop();
     home.stop();

@@ -19,10 +19,6 @@ impl Desk {
         home.give(peer.holder(), &["memory.read"]);
         Desk { home, lead, peer }
     }
-
-    fn mcp(&self, seat: &Seat, budget: usize) -> Mcp {
-        at(&self.home, seat, &self.home.place, budget)
-    }
 }
 
 fn at(home: &Home, seat: &Seat, place: &Value, budget: usize) -> Mcp {
@@ -60,9 +56,9 @@ fn only_visible_asks_resume_in_order() {
     let desk = Desk::new(&["memory.read", "talk.read.room", "talk.turn.post"]);
     let (home, lead) = (&desk.home, &desk.lead);
     let room = home.room(&[lead, &desk.peer]);
-    let mut mcp = desk.mcp(lead, 0);
+    let mut mcp = at(home, lead, &home.place, 0);
     assert_eq!(names(&mut mcp), ["ask.open"]);
-    let mut peer = desk.mcp(&desk.peer, 0);
+    let mut peer = at(home, &desk.peer, &home.place, 0);
     assert!(names(&mut peer).is_empty());
 
     let ask = |room: &Value, whom: &Value, words: &str| {
@@ -79,7 +75,7 @@ fn only_visible_asks_resume_in_order() {
     let (all, whole) = poll(&mut mcp, "ask.open", &Value::Null, "turn");
     assert_eq!((&all, &whole["nextPollMs"]), (&asks, &json!(5000)));
     let budget = whole.to_string().len() * 2 / 3;
-    let mut tight = desk.mcp(lead, budget);
+    let mut tight = at(home, lead, &home.place, budget);
     let mut cursor = Value::Null;
     for (n, turn) in asks.iter().enumerate() {
         let (one, answer) = poll(&mut tight, "ask.open", &cursor, "turn");
@@ -92,8 +88,7 @@ fn only_visible_asks_resume_in_order() {
     assert!(poll(&mut mcp, "ask.open", &cursor, "turn").0.is_empty());
     let poll_from = |cursor: &Value| json!({"name": "ask.open", "arguments": {}, "cursor": cursor});
     assert!(
-        desk.mcp(lead, 180)
-            .ask("events/poll", poll_from(&Value::Null))["error"]
+        at(home, lead, &home.place, 180).ask("events/poll", poll_from(&Value::Null))["error"]
             .is_object()
     );
 
@@ -119,7 +114,7 @@ fn only_visible_asks_resume_in_order() {
 fn board_and_order_are_reads() {
     let desk = Desk::new(&["memory.read", "tasks.list", "gpu.order.bound"]);
     let home = &desk.home;
-    let mut mcp = desk.mcp(&desk.lead, 0);
+    let mut mcp = at(home, &desk.lead, &home.place, 0);
     assert_eq!(names(&mut mcp), ["board.changed", "job.changed"]);
     let mut cursor = Value::Null;
     let mut news = |mcp: &mut Mcp| {
@@ -168,5 +163,5 @@ fn board_and_order_are_reads() {
     let filter = json!({"name": "board.changed", "arguments": {"asked": desk.peer.id}});
     assert!(mcp.ask("events/poll", filter)["error"].is_object());
     let board = json!({"name": "board.changed", "arguments": {}});
-    assert!(desk.mcp(&desk.peer, 0).ask("events/poll", board)["error"].is_object());
+    assert!(at(home, &desk.peer, &home.place, 0).ask("events/poll", board)["error"].is_object());
 }

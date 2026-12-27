@@ -704,10 +704,6 @@ impl CompiledBody for Before {
     }
 }
 
-fn number(value: i64) -> Said {
-    Said::Int(value)
-}
-
 fn map(entries: &[(&str, Said)]) -> Said {
     let entries = entries
         .iter()
@@ -782,15 +778,15 @@ fn a_configured_board_draws_what_it_drew_before_its_shape_was_a_definition() {
     let at = SettingPlace::Project(project);
     let shut = map(&[("folded", Said::Bool(false))]);
     let set = [
-        (keys::BUDGET_TOTAL, SettingPlace::Vault, number(1500)),
-        (keys::ROWS_SECTION, at, map(&[("tasks", number(3))])),
-        (keys::FOLD_ATTENTION_ROWS, SettingPlace::Vault, number(0)),
+        (keys::BUDGET_TOTAL, SettingPlace::Vault, Said::Int(1500)),
+        (keys::ROWS_SECTION, at, map(&[("tasks", Said::Int(3))])),
+        (keys::FOLD_ATTENTION_ROWS, SettingPlace::Vault, Said::Int(0)),
         (
             keys::LAYOUT_OVERRIDE,
             SettingPlace::Vault,
             map(&[("tasks", shut)]),
         ),
-        (keys::START_COUNT, at, number(0)),
+        (keys::START_COUNT, at, Said::Int(0)),
     ];
     // A value of a Project is set from there, one of the vault from the whole of it.
     let made_at = |at: &SettingPlace| match at {

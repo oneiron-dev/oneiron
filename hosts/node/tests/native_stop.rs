@@ -23,10 +23,6 @@ const GRACE: Duration = Duration::from_secs(2);
 /// An end no test comes to: all the waits of one, each with the kit's patience, are over before it.
 const FAR: Duration = PATIENCE.saturating_mul(10);
 
-fn ms(ms: u64) -> Duration {
-    Duration::from_millis(ms)
-}
-
 /// What the test's [`Clock`] shows, in nanoseconds of the system's steady clock.
 static SHOWN: AtomicU64 = AtomicU64::new(0);
 /// How often the port has looked at it since the test last cleared this.
@@ -100,7 +96,7 @@ impl Clock {
         wait_for(what, || {
             let found = there();
             if found.is_none() && LOOKS.swap(0, SeqCst) > 0 {
-                self.to(last.min(self.0 + ms(20)));
+                self.to(last.min(self.0 + Duration::from_millis(20)));
             }
             found
         })
@@ -204,7 +200,7 @@ fn leased(bytes: &[u8], end: Instant, first: Lease) -> (ProcessPort, Arc<Mutex<L
                 Lease::Revoked => return None,
                 Lease::Silent => {}
             }
-            sleep(ms(20));
+            sleep(Duration::from_millis(20));
         }
     });
     (port, lease)
@@ -346,13 +342,13 @@ fn revoked(case: &Case) {
         *lease.lock().unwrap() = Lease::Revoked;
         if case.stubborn {
             wait_for(&term, told);
-            clock.kept(end - ms(1), dir, case.name);
+            clock.kept(end - Duration::from_millis(1), dir, case.name);
             clock.gone(end, dir, case.name, || run.is_finished());
         } else {
             // Nothing is killed, for the clock never comes to the end of the grace: what is gone left by itself. From TERM
             // on it goes no further than the longest clean-up, however long a busy host takes for that.
-            clock.until(end - ms(1), &term, told);
-            let last = (end - ms(1)).min(clock.0 + ms(350));
+            clock.until(end - Duration::from_millis(1), &term, told);
+            let last = (end - Duration::from_millis(1)).min(clock.0 + Duration::from_millis(350));
             clock.gone(last, dir, case.name, || run.is_finished());
         }
         let outcome = run.join().unwrap();
@@ -372,7 +368,7 @@ fn cut_off(which: &str) {
     let mut wire = request(dir, &tree(ROOT, ESCAPED, "", true), false);
     let clock = Clock::stopped();
     let bound = clock.0;
-    let (end, far) = (bound + ms(1_300), bound + FAR);
+    let (end, far) = (bound + Duration::from_millis(1_300), bound + FAR);
     wire.within_ms = (which == "within").then_some(1_300);
     let bytes = encode(&wire);
     let deadline = if which == "deadline" { end } else { far };
@@ -386,7 +382,7 @@ fn cut_off(which: &str) {
         let term = format!("{which}: TERM before the end");
         let end = match which {
             "past" => {
-                *lease.lock().unwrap() = Lease::Until(bound - ms(10));
+                *lease.lock().unwrap() = Lease::Until(bound - Duration::from_millis(10));
                 bound
             }
             "silent" => {
@@ -404,8 +400,8 @@ fn cut_off(which: &str) {
                     let asked = || matches!(*lease.lock().unwrap(), Lease::Shortened(_, 3..));
                     wait_for("the port to ask", || asked().then_some(()));
                 }
-                clock.until(end - ms(1), &term, told);
-                clock.kept(end - ms(1), dir, which);
+                clock.until(end - Duration::from_millis(1), &term, told);
+                clock.kept(end - Duration::from_millis(1), dir, which);
                 end
             }
         };

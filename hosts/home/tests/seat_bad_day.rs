@@ -397,11 +397,6 @@ impl Day {
         }
     }
 
-    /// The same vault, closed and opened again.
-    fn reopens(&mut self) {
-        self.company.home.reopen();
-    }
-
     /// One errand at the issuer, in the home's next tick.
     fn at_the_issuer<T: Send + 'static>(
         &self,
@@ -730,7 +725,7 @@ fn lost_report_and_late_bill() {
         assert_eq!(books(&day), [(30, 5), (7, 0), (8, 0)]);
 
         // The restart gives nothing back and asks nobody again.
-        day.reopens();
+        day.company.home.reopen();
         day.passes(3);
         assert_eq!(books(&day), [(30, 5), (7, 0), (8, 0)]);
         assert_eq!(day.unit.launches().len(), 1);
@@ -763,7 +758,7 @@ fn lost_report_and_late_bill() {
         let harness = "cat > ../turn-$(ls .. | grep -c '^turn-' || true)\necho 'A turn.'\n";
         let profile = day.profile(&day.team, harness, &[]);
         let posted = dies_after_its_post(&day, &profile);
-        day.reopens();
+        day.company.home.reopen();
         let of_order = json!({"order": order});
         let result = |day: &Day| day.by(&lead, "gpu.result.read", of_order.clone());
         shows!(result(&day), {"report": {"status": "Due"}});
@@ -785,7 +780,7 @@ fn lost_report_and_late_bill() {
             (arrived && day.file("turn-0").exists()).then_some(())
         });
         clock.stop();
-        day.reopens();
+        day.company.home.reopen();
         let mut clock = Clock::start(&day, &profile);
         clock.idles();
         clock.stop();
@@ -1001,7 +996,7 @@ fn funded_wrap_hold_and_resume() {
         assert_eq!(day.reviews(), asked);
 
         // Neither the restart nor the Owner's answer opens another ask or starts the work.
-        day.reopens();
+        day.company.home.reopen();
         day.waits_for_room(&held);
         assert_eq!(
             (day.reviews(), saved(&day)),
@@ -1011,7 +1006,7 @@ fn funded_wrap_hold_and_resume() {
         day.passes(5);
         day.waits_for_room(&held);
         assert_eq!(day.reviews(), Vec::<Value>::new());
-        day.reopens();
+        day.company.home.reopen();
         day.waits_for_room(&held);
         assert_eq!((day.reviews(), saved(&day)), (vec![], before.clone()));
         nothing_more(&day);
@@ -1119,7 +1114,7 @@ fn stop_without_erasing_cost() {
         // Six of the eight seconds came back: the new limit has room for the saved order only because of them.
         signs(&day, 2, limits, 10);
         let next = day.running(&saved);
-        day.reopens();
+        day.company.home.reopen();
         day.passes(4);
         assert_eq!(day.unit.launches().len(), 2);
         assert_eq!(day.balance(&line), (8, 2));
@@ -1208,7 +1203,7 @@ fn stop_without_erasing_cost() {
         day.finish(attempt, 0, 900);
         spent += 1;
         day.comes_to(&line, (0, spent));
-        day.reopens();
+        day.company.home.reopen();
         day.passes(4);
         assert_eq!(
             (day.balance(&line), day.balance(&plan)),

@@ -78,7 +78,6 @@ fn an_owner_archives_a_started_project_and_it_works_as_before_then_restores_it()
     home.says(&home.device, &p, POST, "Plant the seeds.", &[]);
     assert_eq!(turns_of(&home, &p).len(), 1);
 
-    // Owner archives `p` through `project.archive`.
     let archived = output(home.call_as(&home.device, &p.place, "project.archive", p.id.clone()));
     assert_eq!(archived, p.id);
     assert_eq!(

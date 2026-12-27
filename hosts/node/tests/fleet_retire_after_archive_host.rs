@@ -14,11 +14,13 @@ use pack_gpu_jobs::fleet::retire::*;
 use pack_gpu_jobs::fleet::snapshot::{Load, Mount, Probe, Reading, Sample, Stamp};
 use pack_gpu_jobs::{body, declaration, fleet};
 use proofs_host::{Build, Vault, decode, done};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tempfile::TempDir;
 
@@ -524,6 +526,34 @@ fn what_is_not_as_it_was_proved_stays() {
     }
 }
 
+thread_local! {
+    static QUIET_PANIC: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Silence the simulated fall on this thread, not the failures of other tests.
+struct QuietPanic(bool);
+
+impl QuietPanic {
+    fn enter() -> Self {
+        static INSTALL: Once = Once::new();
+        INSTALL.call_once(|| {
+            let previous = std::panic::take_hook();
+            std::panic::set_hook(Box::new(move |info| {
+                if !QUIET_PANIC.with(Cell::get) {
+                    previous(info);
+                }
+            }));
+        });
+        Self(QUIET_PANIC.replace(true))
+    }
+}
+
+impl Drop for QuietPanic {
+    fn drop(&mut self) {
+        QUIET_PANIC.set(self.0);
+    }
+}
+
 /// The box can fall over between any two questions, or one of its two disks go away: then it says
 /// nothing. Whatever it left, the next try ends with all files in place, or with all of them gone
 /// and the one receipt.
@@ -543,10 +573,10 @@ fn a_fall_at_any_moment_leaves_all_or_nothing() {
                 Some(name) => (site.swapped, site.swapped_at) = (id(name), at),
             }
             let work = Work::Remove(permit.clone());
-            let spoken = std::panic::take_hook();
-            std::panic::set_hook(Box::new(|_| {}));
-            let first = catch_unwind(AssertUnwindSafe(|| step(&mut site, &work)));
-            std::panic::set_hook(spoken);
+            let first = {
+                let _quiet = QuietPanic::enter();
+                catch_unwind(AssertUnwindSafe(|| step(&mut site, &work)))
+            };
             if let Ok(Some(word)) = &first {
                 assert!(matches!(word.said, Said::Removed(_)), "{away:?}: {word:?}");
                 undisturbed += 1;

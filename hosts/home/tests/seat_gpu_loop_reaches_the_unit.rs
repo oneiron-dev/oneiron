@@ -20,10 +20,6 @@ fn cancel(c: &Company, by: &Seat, order: &Value) -> Value {
     c.call_as(by, &c.place, "gpu.order.cancel", args)
 }
 
-fn launches(c: &Company) -> usize {
-    c.unit.launches().len()
-}
-
 /// Nothing is launched or spent while execution is off; then one unit runs, held once for the lead who authorized it,
 /// said in no room, hidden from another lead, and stopped by the Owner's pause even when execution is off again.
 #[test]
@@ -33,11 +29,11 @@ fn local_order_reaches_unit_through_normal_loop_passes() {
     c.ample();
     let order = c.order(&c.team, "normal loop", 6_000);
     c.passes(4);
-    assert_eq!((launches(&c), c.line()), (0, (0, 0)));
+    assert_eq!((c.unit.launches().len(), c.line()), (0, (0, 0)));
     c.execution("on");
     let attempt = c.running(&order);
     c.passes(4);
-    assert_eq!((launches(&c), c.line()), (1, (6, 0)));
+    assert_eq!((c.unit.launches().len(), c.line()), (1, (6, 0)));
     let plan = c.unit.launches().remove(0);
     let bounds = &plan.request.bounds;
     assert_eq!(
@@ -79,7 +75,7 @@ fn placed_without_attempt_is_not_running_in_reads() {
     c.until("the placement", placed);
     c.passes(3);
     assert_eq!(c.read(&order)["attempts"], json!([]));
-    assert_eq!((launches(&c), c.line()), (0, (0, 0)));
+    assert_eq!((c.unit.launches().len(), c.line()), (0, (0, 0)));
     c.ample();
     let attempt = c.running(&order);
     assert_eq!(c.read(&order)["placements"].as_array().unwrap().len(), 1);
@@ -98,7 +94,7 @@ fn measured_end_verified_with_same_attempt_key() {
     c.ample();
     c.passes(3);
     assert_eq!(
-        (launches(&c), c.line()),
+        (c.unit.launches().len(), c.line()),
         (0, (0, 0)),
         "the loops alone buy nothing"
     );
@@ -113,7 +109,7 @@ fn measured_end_verified_with_same_attempt_key() {
     c.passes(3);
     let settled = c.metered(attempt).unwrap();
     assert_eq!((settled.stage, settled.hold.charged), (Stage::Settled, 3));
-    assert_eq!((launches(&c), c.line()), (1, (0, 3)));
+    assert_eq!((c.unit.launches().len(), c.line()), (1, (0, 3)));
 }
 
 /// Room for one of two orders, in seconds or in slots: one runs, the other says why it waits and holds nothing, and
@@ -135,7 +131,7 @@ fn race_for_last_allowance_has_one_winner() {
             full(&c, teams[lost], &orders[lost]).then_some(())
         });
         c.passes(3);
-        assert_eq!((launches(&c), c.line()), (1, (6, 0)));
+        assert_eq!((c.unit.launches().len(), c.line()), (1, (6, 0)));
         assert_eq!(c.read(&orders[lost])["attempts"], json!([]));
         let holder = teams[lost].lead.holder();
         c.home.reopen();
@@ -161,7 +157,7 @@ fn ample_home_short_person_room_suspends_visibly_without_send() {
     c.passes(4);
     let placed = json!({"state": {"state": {"Placed": {"n": 1}}}, "attempts": []});
     shows(&c.read(&order), placed);
-    assert_eq!((launches(&c), c.line()), (0, (0, 0)));
+    assert_eq!((c.unit.launches().len(), c.line()), (0, (0, 0)));
     cancel(&c, &c.team.lead, &order);
     assert!(!full(&c, &c.team, &order));
     let state = || c.read(&order)["state"]["state"].take();
@@ -225,12 +221,15 @@ fn seat_gpu_loop_hold_fixes() {
     ordered(&c, "/wait", json!("No"));
     ordered(&c, "/limits/machines", json!([second]));
     c.passes(6);
-    assert_eq!(launches(&c), 0);
+    assert_eq!(c.unit.launches().len(), 0);
     for (n, machines) in [json!([]), json!([here, second])].into_iter().enumerate() {
         let order = ordered(&c, "/limits/machines", machines);
         let attempt = c.running(&order);
         c.passes(4);
-        assert_eq!((launches(&c), c.line()), (n + 1, (6, 2 * n as u64)));
+        assert_eq!(
+            (c.unit.launches().len(), c.line()),
+            (n + 1, (6, 2 * n as u64))
+        );
         c.finish(attempt, 0, 1_100);
         c.reach(&order, "Ended");
     }
@@ -257,5 +256,5 @@ fn seat_gpu_loop_hold_fixes() {
         assert_eq!(c.metered(attempt).unwrap().stage, Stage::Settled);
         c.wakes("resumed");
     }
-    assert_eq!((launches(&c), c.line()), (4, (0, 8)));
+    assert_eq!((c.unit.launches().len(), c.line()), (4, (0, 8)));
 }

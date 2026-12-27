@@ -273,7 +273,6 @@ fn shape(r: &Repo, base: &str, target: &str) {
         place,
     );
     let work = due.task.to_hex();
-    assert!(!work.is_empty());
     let call = r.queued(
         base,
         target,

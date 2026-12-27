@@ -745,11 +745,7 @@ struct FixArgs {
 }
 
 fn fixture_declaration(with_schedule: bool) -> Declaration {
-    use core_pack_api::decls::secret::{Destination, RequestClass, RequestShape};
-    let _ = Destination {
-        host: String::new(),
-        subdomains: false,
-    };
+    use core_pack_api::decls::secret::{RequestClass, RequestShape};
     let mut d = Declaration::new(FIX_PACK, Version::new(1, 0, 0));
     d.body = BodyForm::Compiled;
     d.effects = vec![EffectDecl {

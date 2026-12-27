@@ -22,10 +22,6 @@ fn page(c: &Company, who: &Seat, after: Value, limit: u64) -> Value {
     )
 }
 
-fn unread(c: &Company, who: &Seat) -> Value {
-    page(c, who, Value::Null, 16)
-}
-
 /// An order no machine takes, called off before it ran, and its kept result.
 fn called_off(c: &Company, label: &str) -> (Value, Value) {
     let order = c.waiting_order(&c.team, label, 8_000);
@@ -153,7 +149,7 @@ while ! test -f ../leave-$turn; do sleep .05; done; echo 'A turn.'\n";
     wait("the second turn", &|| c.file("turn-1").exists());
     let shown = |turn: &str| std::fs::read_to_string(c.file(turn)).unwrap();
     assert!(shown("turn-0").contains("Check every artifact."));
-    let open = unread(&c, lead);
+    let open = page(&c, lead, Value::Null, 16);
     shows!(open, {"unread_total": 1});
     shows!(c.wake(&c.team), {"takes": 2});
     let [order, report] = ["order", "report"].map(|field| open["items"][0][field].clone());
@@ -164,7 +160,7 @@ while ! test -f ../leave-$turn; do sleep .05; done; echo 'A turn.'\n";
     std::fs::write(c.file("leave-1"), "").unwrap();
     let acked = json!({"Acked": report});
     wait("the acknowledgement", &|| {
-        unread(&c, lead)["items"][0]["state"] == acked
+        page(&c, lead, Value::Null, 16)["items"][0]["state"] == acked
     });
     clock.stop();
     let mut again = Clock::start(&c, &profile);
@@ -196,7 +192,7 @@ fn keyed_ack_clears_unread_to_zero() {
     let other = with(&args, json!({"opening": id("another")}));
     refuses!(c.refused(&machine, INTAKE, other) => "gpu.report_conflict");
     shows!(status(&c, &order), {"report": {"Received": report}});
-    assert_eq!(unread(&c, lead)["unread_total"], 1);
+    assert_eq!(page(&c, lead, Value::Null, 16)["unread_total"], 1);
     let wrong_key = with(&ack(report, &taken), json!({"key": [1]}));
     for wrong in [ack(report, &json!(id("another"))), wrong_key] {
         refuses!(c.refused(lead, "gpu.report.ack", wrong) => "gpu.report_conflict");
@@ -204,7 +200,8 @@ fn keyed_ack_clears_unread_to_zero() {
     for _ in 0..2 {
         assert_eq!(&c.by(lead, "gpu.report.ack", ack(report, &taken)), report);
     }
-    shows!(unread(&c, lead), {"unread_total": 0, "items": [{"state": {"Acked": report}}]});
+    let after_ack = page(&c, lead, Value::Null, 16);
+    shows!(after_ack, {"unread_total": 0, "items": [{"state": {"Acked": report}}]});
     let revision = c.carries(&c.team.room, lead, &[]);
     let hand =
         json!({"report": report, "from": lead.id, "to": c.rival.lead.id, "revision": revision});
@@ -276,12 +273,12 @@ fn other_seat_sees_no_ids_amounts_or_handles() {
     let (ticket, order) = c.detached(&c.team, "secret");
     c.done(&ticket, &order, "private\n", "private");
     let hold = status(&c, &order)["reservation"].take();
-    let item = unread(&c, &c.team.lead)["items"][0].take();
+    let item = page(&c, &c.team.lead, Value::Null, 16)["items"][0].take();
     let (other, unknown) = (&c.rival.lead, json!(id("unknown")));
     let request = &ticket["target"]["request"];
     assert_eq!(c.by(other, "gpu.order.list", Value::Null), json!([]));
     assert!(c.by(other, "gpu.order.by_key", key_of(request)).is_null());
-    shows!(unread(&c, other), {"items": [], "next": null, "unread_total": 0});
+    shows!(page(&c, other, Value::Null, 16), {"items": [], "next": null, "unread_total": 0});
     for (order, report) in [(&order, &item["report"]), (&unknown, &unknown)] {
         c.refused_each(other, json!([
             ["gpu.order.read", {"order": order}, "gpu.no_such_order"],
@@ -337,7 +334,7 @@ fn handover_after_completed_intake_before_tick_refuses_conflict() {
     refuses!(c.owner_refused(HAND, hand(&kept, revision)) => "gpu.report_conflict");
     let seen = c.owner("gpu.order.status", json!({"order": order}));
     shows!(seen, {"report": {"Received": kept}});
-    assert_eq!(unread(&c, &next)["items"], json!([]));
+    assert_eq!(page(&c, &next, Value::Null, 16)["items"], json!([]));
 
     c.enters(&room, &lead);
     let first = c.carries(&room, &lead, &[]);
@@ -347,7 +344,7 @@ fn handover_after_completed_intake_before_tick_refuses_conflict() {
     let revision = c.carries(&room, &next, &[]);
     refuses!(c.owner_refused(HAND, hand(&report, &first)) => "gpu.report_denied");
     for sealed in [&lead, &next] {
-        assert_eq!(unread(&c, sealed)["items"], json!([]));
+        assert_eq!(page(&c, sealed, Value::Null, 16)["items"], json!([]));
     }
     for _ in 0..2 {
         assert_eq!(c.owner(HAND, hand(&report, &revision)), report);
@@ -366,7 +363,7 @@ fn handover_after_completed_intake_before_tick_refuses_conflict() {
     stale["entries"][text(&report)] = json!({"report": report, "order": order, "place": c.place, "lead": lead.id, "opening": opening, "receipt": id("stale"), "intake_act": null});
     std::fs::write(&path, stale.to_string()).unwrap();
     c.home.open();
-    shows!(unread(&c, &next), {"items": [{"report": report}]});
+    shows!(page(&c, &next, Value::Null, 16), {"items": [{"report": report}]});
     let entries = wait_for("the journal", || {
         let entries = journal()["entries"].take();
         entries.get(text(&report)).is_none().then_some(entries)
@@ -374,7 +371,7 @@ fn handover_after_completed_intake_before_tick_refuses_conflict() {
     assert!(entries[text(&kept)]["intake_act"].is_string());
     let leaves = json!({"room": room, "who": next.id});
     c.owner("scope.remove_from_room", leaves);
-    assert_eq!(unread(&c, &next)["items"], json!([]));
+    assert_eq!(page(&c, &next, Value::Null, 16)["items"], json!([]));
 }
 
 /// A retry that finds no room says so, though the first attempt's settled hold is still shown; it is the line's cap

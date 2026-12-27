@@ -702,7 +702,7 @@ impl Lab {
         });
         let asked = json!({"verb": "grant.give", "args": args, "place": null});
         let given = Self::owner_result(&self.owner_door, asked);
-        let changed = given["receipt"]["changed"].as_array().unwrap().clone();
+        let changed = given["receipt"]["changed"].as_array().unwrap();
         let row = changed
             .iter()
             .find(|row| row["table"] == "grant.grant")

@@ -9,6 +9,7 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Moment, Place};
+use core_vault::log::log_place;
 use host_node::forms::Forms;
 use host_node::outside::cache::{Cache, Config, Error, Hold, Mapped, Vault as Asked};
 use pack_gpu_jobs::fleet::cache::{self, *};
@@ -18,14 +19,17 @@ use pack_gpu_jobs::forms::{
 };
 use pack_gpu_jobs::{body, declaration, keys, verbs};
 use proofs_host::{Build, Vault, decode, done, output_of};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::fs::{self, File, Permissions};
 use std::io::Write;
 use std::os::unix::fs::{FileExt, MetadataExt, PermissionsExt, symlink};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
 
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
@@ -36,10 +40,6 @@ fn id(name: &str) -> Id {
 
 fn lane(name: &str) -> Place {
     Place::whole_world(id(name))
-}
-
-fn vault_place() -> Place {
-    core_vault::log::log_place()
 }
 
 /// The paired machine's own key, at the place of the call.
@@ -62,7 +62,7 @@ impl Asked for Line<'_> {
     }
 
     fn report(&mut self, sample: &Sample) -> Result<(), Refusal> {
-        answered(self.node.as_this_machine(REPORT, sample, vault_place())).map(|_| ())
+        answered(self.node.as_this_machine(REPORT, sample, log_place())).map(|_| ())
     }
 
     fn inventory(&mut self, lane: Place) -> Result<Option<Inventory>, Refusal> {
@@ -99,9 +99,21 @@ fn settle(top: &Path) {
 /// and link, an inode once.
 fn du(path: &Path) -> u64 {
     settle(path);
-    let said = output_of(Command::new("du").args(["-s", "-B1"]).arg(path));
+    let said = output_of(
+        Command::new("du")
+            .env("POSIXLY_CORRECT", "1")
+            .arg("-s")
+            .arg(path),
+    );
+    assert!(
+        said.status.success(),
+        "du failed for {}: {}",
+        path.display(),
+        String::from_utf8_lossy(&said.stderr)
+    );
     let said = String::from_utf8(said.stdout).unwrap();
-    said.split_whitespace().next().unwrap().parse().unwrap()
+    let blocks: u64 = said.split_whitespace().next().unwrap().parse().unwrap();
+    blocks * 512
 }
 
 struct Rig {
@@ -182,7 +194,7 @@ impl Rig {
 
     fn list(&mut self) -> Inventory {
         let whole = (self.config.machine, 0u32, u32::MAX);
-        let list: Option<Inventory> = self.home.owner(INVENTORY, &whole, vault_place());
+        let list: Option<Inventory> = self.home.owner(INVENTORY, &whole, log_place());
         list.expect("the machine reported")
     }
 
@@ -193,7 +205,7 @@ impl Rig {
             machine,
             ask: Ask::MakeRoom,
         };
-        let pruned: Option<Pruned> = self.home.owner(PRUNE, &ask, vault_place());
+        let pruned: Option<Pruned> = self.home.owner(PRUNE, &ask, log_place());
         self.sync();
         pruned.unwrap().plan.picks
     }
@@ -218,13 +230,13 @@ fn execution(home: &mut Vault, value: &'static str) {
 
 /// The Owner takes back the Grant under which `machine` reads its own list at `reach`.
 fn take_back_reads(home: &mut Vault, machine: Holder, reach: Reach) {
-    let shown: grant::Shown = home.owner(grant::SHOW, &(), vault_place());
+    let shown: grant::Shown = home.owner(grant::SHOW, &(), log_place());
     let mut grants = shown.grants.into_iter().map(|(grant, _)| grant);
     let grant = grants
         .find(|g| (g.holder, g.reach) == (machine, reach) && g.powers.contains(&INVENTORY))
         .expect("it was given");
     let taken = TakeBack { grant: grant.id };
-    let taken = home.owner_answer(grant::TAKE_BACK, &taken, vault_place());
+    let taken = home.owner_answer(grant::TAKE_BACK, &taken, log_place());
     home.done_or_confirmed(taken, &grant::TAKE_BACK);
 }
 
@@ -592,22 +604,65 @@ fn what_the_vault_says_now_keeps_a_tree() {
     assert!(rig.ends().contains(&other) && rig.at("two/other/a").exists());
 }
 
-/// Holds the use fence, as the start of a job does, until the carrier waits for it.
-fn hold_the_fence(state: &Path) {
-    let folder = File::open(state).unwrap();
-    folder.lock().unwrap();
-    let inode = format!(":{} ", folder.metadata().unwrap().ino());
-    std::thread::spawn(move || {
-        let waits = |line: &str| line.contains("-> FLOCK") && line.contains(&inode);
-        while !fs::read_to_string("/proc/locks")
-            .unwrap()
-            .lines()
-            .any(waits)
-        {
-            std::thread::sleep(Duration::from_millis(5));
+struct FenceGuard {
+    stop: Arc<AtomicBool>,
+    worker: Option<JoinHandle<()>>,
+    locks: mpsc::Sender<Option<File>>,
+}
+
+impl Drop for FenceGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.locks.send(None);
+        if let Some(worker) = self.worker.take() {
+            worker.join().unwrap();
         }
-        drop(folder);
+    }
+}
+
+impl FenceGuard {
+    // The carrier takes the fence to record each result. Lock it again before the next pick.
+    fn hold(&self, state: &Path) {
+        let folder = File::open(state).unwrap();
+        folder.lock().unwrap();
+        self.locks.send(Some(folder)).unwrap();
+    }
+}
+
+/// Holds the use fence, as the start of a job does, until the carrier waits for it.
+fn hold_the_fence(state: &Path) -> FenceGuard {
+    let (locks, held) = mpsc::channel::<Option<File>>();
+    let stop = Arc::new(AtomicBool::new(false));
+    let stopped = stop.clone();
+    let worker = thread::spawn(move || {
+        while let Ok(Some(folder)) = held.recv() {
+            let inode = format!(":{} ", folder.metadata().unwrap().ino());
+            let waits = |line: &str| line.contains("-> FLOCK") && line.contains(&inode);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while !stopped.load(Ordering::Acquire) && Instant::now() < deadline {
+                let Ok(locks) = fs::read_to_string("/proc/locks") else {
+                    // Without a view of the waiters, give the carrier time to try the lock.
+                    let until = deadline.min(Instant::now() + Duration::from_millis(150));
+                    while !stopped.load(Ordering::Acquire) && Instant::now() < until {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    break;
+                };
+                if locks.lines().any(waits) {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            drop(folder);
+        }
     });
+    let guard = FenceGuard {
+        stop,
+        worker: Some(worker),
+        locks,
+    };
+    guard.hold(state);
+    guard
 }
 
 #[test]
@@ -681,12 +736,23 @@ fn what_happens_after_the_vault_answered_keeps_a_tree() {
     // Someone is at the fence, whichever tree comes first.
     let (mut rig, cache, _) = asked();
     let state = rig.at("state");
+    let fence: RefCell<Option<FenceGuard>> = RefCell::new(None);
     let stop = || {
-        hold_the_fence(&state);
+        let mut active = fence.borrow_mut();
+        if let Some(guard) = active.as_ref() {
+            guard.hold(&state);
+        } else {
+            *active = Some(hold_the_fence(&state));
+        }
         false
     };
     let end = end_of_tree(&mut rig, &cache, &stop);
+    drop(fence);
     assert_eq!(end, skipped(Skip::Fenced));
+    assert!(
+        rig.ends()
+            .contains(&(cache::key("other"), skipped(Skip::Fenced)))
+    );
     assert!(rig.at("one/tree/c/d").exists() && rig.at("two/other/a").exists());
 }
 
@@ -755,9 +821,8 @@ fn an_unfinished_reclaim_is_looked_up() {
         let own = rig
             .at("one/.oneiron-cache")
             .join(pick.generation.to_string());
-        let begun = own.clone();
         let dies = || {
-            assert!(!begun.exists(), "the machine goes down");
+            assert!(!own.exists(), "the machine goes down");
             false
         };
         let died = catch_unwind(AssertUnwindSafe(|| rig.tick(&mut carrier, &dies)));
@@ -861,7 +926,7 @@ fn the_door_reads_the_forms() {
             ..ActInput::default()
         };
         let output = done(
-            rig.home.owner_frame(verb.clone(), frame, vault_place()),
+            rig.home.owner_frame(verb.clone(), frame, log_place()),
             &verb,
         )
         .0;

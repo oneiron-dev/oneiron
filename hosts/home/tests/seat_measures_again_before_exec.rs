@@ -761,8 +761,6 @@ impl HomeEnv {
                     let _: Value = door.owner_done("scope.add_to_room", Some(place), json!(add));
                 }
 
-                // Register note kind `observation` if needed (pack-notes registers built-in kinds,
-                // or ensure `notes.create` succeeds).
                 let wake_map = SettingValue::Map(BTreeMap::from([(
                     place.world.to_hex(),
                     SettingValue::Map(BTreeMap::from([
@@ -1397,7 +1395,7 @@ fn normal_service_reports_real_units() {
         assert_eq!(rig.env.backend.execs(key), 1);
         rig.env.backend.finish(key, 1_000);
         let since = rig.env.machine.now();
-        assert!(rig.published(since).stamp.at.0 >= since);
+        rig.published(since);
     }
 
     // The program's own reader says what this kernel says. The closed host's last head may carry

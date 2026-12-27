@@ -304,10 +304,6 @@ fn link(answer: &Value, row: &RowKey) -> Value {
         .clone()
 }
 
-fn task_row(task: Id) -> RowKey {
-    RowKey::by_id(TABLE_ENTITY, task)
-}
-
 fn ran(state: &str, output: &str) -> Value {
     json!({"Ran": {"state": state, "output": output}})
 }
@@ -350,7 +346,10 @@ fn a_question_gives_the_newest_live_tasks_of_the_project_and_goes_on_from_its_cu
     // Each task shown is linked, with who wrote its row, and no other row is.
     assert_eq!(first["links"].as_array().unwrap().len(), 20);
     for task in &live[..20] {
-        assert_eq!(link(&first, &task_row(*task))["writer"], "Human");
+        assert_eq!(
+            link(&first, &RowKey::by_id(TABLE_ENTITY, *task))["writer"],
+            "Human"
+        );
     }
 
     let plain = list(&mut v, json!({"live_only": true, "count": 20}));
@@ -403,7 +402,8 @@ fn a_block_inline_or_saved_computes_from_the_task_as_it_is_at_each_evaluation() 
     for n in 0..2 {
         assert_eq!(before[n]["state"], ran("Finished", "draw the plan"));
         assert_eq!(after[n]["state"], ran("Finished", "draw it again"));
-        let versions = [&before, &after].map(|v| link(&v[n], &task_row(task))["version"].clone());
+        let versions = [&before, &after]
+            .map(|v| link(&v[n], &RowKey::by_id(TABLE_ENTITY, task))["version"].clone());
         assert_ne!(versions[0], versions[1], "the link names the version read");
     }
     let program = link(&after[1], &record);

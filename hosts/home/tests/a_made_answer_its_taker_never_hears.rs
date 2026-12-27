@@ -176,8 +176,7 @@ fn losing_the_ticks_run_before_the_look_and_the_native_turn() {
     });
     landed.send(()).expect("the first telling waits");
     let ask = turn.asked();
-    let ran = "OBSERVED: the program finished (calls: 0) and answers: \"heard\"";
-    assert!(ask.told.contains(ran), "{}", ask.told);
+    assert!(ask.told.contains(RAN), "{}", ask.told);
 }
 
 /// The taker's word is one look more of its call, under the same key, with `taken` beside it, and it comes once a look

@@ -40,11 +40,7 @@ fn p50_p95_max(samples: &[f64]) -> (f64, f64, f64) {
     sorted.sort_by(|a, b| a.total_cmp(b));
     let p95 = ((0.95 * sorted.len() as f64).ceil() as usize).saturating_sub(1);
     let last = sorted.len() - 1;
-    (
-        sorted[sorted.len() / 2],
-        sorted[p95.min(last)],
-        sorted[last],
-    )
+    (sorted[sorted.len() / 2], sorted[p95], sorted[last])
 }
 
 /// MUST PROVE a, by the fill and the measure of the 10k file: in a fresh process of the program, a second after its

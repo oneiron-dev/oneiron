@@ -675,11 +675,10 @@ struct Life {
     cut: Cut,
 }
 
-/// Leads the [`Life`] this process was started for, and never comes back from it.
-/// `false`: this process was started for none.
-fn is_lost_here() -> bool {
+/// If started for a [`Life`], lead it and never return.
+fn is_lost_here() {
     let Some(life) = std::env::var_os(LIFE) else {
-        return false;
+        return;
     };
     let life: Life = serde_json::from_str(life.to_str().unwrap()).unwrap();
     let far = Far::new(life.book, Some(life.cut), Some(life.plan));
@@ -1054,9 +1053,7 @@ impl World {
 
 #[test]
 fn cuts_at_the_last_port() {
-    if is_lost_here() {
-        return;
-    }
+    is_lost_here();
     lost_before_the_intent();
     for cut in [Cut::AfterSend, Cut::AfterCharge, Cut::HandingBack] {
         lost_with_the_request_out(cut);
@@ -1121,9 +1118,7 @@ fn lost_with_the_request_out(cut: Cut) {
 
 #[test]
 fn unknown_keeps_the_bill() {
-    if is_lost_here() {
-        return;
-    }
+    is_lost_here();
     let mut w = World::open(UNKNOWN);
     // One unit short of a second model call; three seconds left beside a job of six.
     w.cap(w.plan, 2 * PLAN - 1);

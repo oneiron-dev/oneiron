@@ -510,9 +510,6 @@ impl World {
             self.limits.clone(),
         )
     }
-    fn g(&mut self) -> &mut Gate {
-        &mut self.h
-    }
     fn t(&mut self) -> Times {
         self.now += 1000;
         Times {
@@ -521,14 +518,14 @@ impl World {
         }
     }
     fn owner(&mut self) -> Id {
-        self.g().first_person().unwrap().0
+        self.h.first_person().unwrap().0
     }
     fn request(&mut self, verb: &Name, input: Vec<u8>) -> (CallReq, Times) {
         self.calls += 1;
         let t = self.t();
         let call = CallId::of(&[b"host", &self.calls.to_be_bytes()]);
         let ours = verb.as_str().starts_with("bill.") || *verb == SPEND;
-        let presented = self.g().present_signing_key(call, t).unwrap();
+        let presented = self.h.present_signing_key(call, t).unwrap();
         let place = if ours {
             home()
         } else {
@@ -549,14 +546,14 @@ impl World {
     fn host(&mut self, verb: &str, args: Vec<u8>) -> Vec<u8> {
         let verb = Name::parse(verb).unwrap();
         let (req, t) = self.request(&verb, frame(args));
-        done(self.g().call(req, t), &verb).0
+        done(self.h.call(req, t), &verb).0
     }
     fn tick(&mut self) {
         let t = self.t();
-        self.g().tick(t, TickBudget::default());
+        self.h.tick(t, TickBudget::default());
     }
     fn open_line(&mut self, place: Place) -> LineId {
-        let issuer = Some(MachineId(self.g().machine()));
+        let issuer = Some(MachineId(self.h.machine()));
         let spec = LineSpec {
             payer: self.owner(),
             unit: Unit::new(UnitClass::Credit, UNIT),
@@ -574,7 +571,7 @@ impl World {
     }
     /// Pins a limit to the row that says it, at the row's version now.
     fn pinned(&mut self, row: RowKey, cap: u64) {
-        let version = self.g().store_snapshot().get(&row).unwrap().version();
+        let version = self.h.store_snapshot().get(&row).unwrap().version();
         self.limits.retain(|r| r.row != row);
         self.limits.push(Restriction {
             scope: Scope::Provider,
@@ -625,7 +622,7 @@ impl World {
             ..Default::default()
         };
         let (req, t) = self.request(&BUY, input.encode());
-        let issuer = MachineId(self.g().machine());
+        let issuer = MachineId(self.h.machine());
         let hold = HoldRequest {
             line: self.line,
             amount,
@@ -656,24 +653,19 @@ impl World {
     }
     fn reserve(&mut self, of: Of, name: &str, amount: u64) -> Result<Admission, Refusal> {
         let (req, quote, t) = self.order(of, name, amount);
-        self.g().reserve_metered(&req, &quote, t)
+        self.h.reserve_metered(&req, &quote, t)
     }
     /// Reserves and calls. A name that begins with "send" leaves an intent for the next tick.
     fn start(&mut self, of: Of, name: &str, amount: u64) -> Admission {
         let (req, quote, t) = self.order(of, name, amount);
-        let admission = self.g().reserve_metered(&req, &quote, t).unwrap();
-        done(self.g().call_metered(req, &quote, &admission, t), &BUY);
+        let admission = self.h.reserve_metered(&req, &quote, t).unwrap();
+        done(self.h.call_metered(req, &quote, &admission, t), &BUY);
         admission
     }
     fn finish(&mut self, effect: &str, end: End) -> Result<Receipt, Refusal> {
         let t = self.t();
-        let lease = self
-            .g()
-            .read_metered(id(effect), t)?
-            .unwrap()
-            .admission
-            .lease;
-        self.g().finish_metered(&lease, &end, t)
+        let lease = self.h.read_metered(id(effect), t)?.unwrap().admission.lease;
+        self.h.finish_metered(&lease, &end, t)
     }
     fn unsent(&mut self, effect: &str) {
         self.finish(
@@ -696,12 +688,12 @@ impl World {
     }
     fn page(&mut self, ask: &SpendAsk) -> SpendPage {
         let (req, t) = self.request(&SPEND, frame(encode(ask)));
-        decode(&done(self.g().call(req, t), &SPEND).0)
+        decode(&done(self.h.call(req, t), &SPEND).0)
     }
     /// Every page of the Owner's own reads, two entries at a time.
     fn spend(&mut self) -> ScopedSpend {
         let (seen, line) = (self.seen(), self.line);
-        let periods = self.g().book_periods(&line).unwrap();
+        let periods = self.h.book_periods(&line).unwrap();
         ScopedSpend::read(seen, &periods, |ask| {
             Ok(self.page(&SpendAsk {
                 size: 2,
@@ -712,7 +704,7 @@ impl World {
     }
     fn entries(&mut self) -> Vec<SpendEntry> {
         let line = self.line;
-        let periods = self.g().book_periods(&line).unwrap();
+        let periods = self.h.book_periods(&line).unwrap();
         periods
             .into_iter()
             .flat_map(|(from, to)| {
@@ -730,7 +722,7 @@ impl World {
     }
     fn usage(&mut self, window: (Moment, Moment)) -> Vec<Usage> {
         let line = self.line;
-        self.g().book_usage(&line, window).unwrap()
+        self.h.book_usage(&line, window).unwrap()
     }
     fn used(&mut self, of: Of, window: (Moment, Moment)) -> (u64, u64) {
         let all = self.usage(window);
@@ -750,7 +742,7 @@ impl World {
     }
     fn freeze(&mut self) {
         let (line, t) = (self.line, self.t());
-        self.g().freeze_book(&line, t).unwrap();
+        self.h.freeze_book(&line, t).unwrap();
     }
     fn export(&mut self, ran: &[(&str, &str)]) -> CutProof {
         let ran: BTreeMap<Id, Vec<String>> = ran
@@ -758,14 +750,14 @@ impl World {
             .map(|(name, vm)| (id(name), vec![vm.to_string()]))
             .collect();
         let (line, t) = (self.line, self.t());
-        self.g()
+        self.h
             .export_book(&line, &inventory(), &ran, t.authority)
             .unwrap()
     }
     fn import(&mut self, proof: &CutProof, bills: &Statement) -> Result<BTreeSet<Id>, Refusal> {
         let t = self.t();
         Ok(self
-            .g()
+            .h
             .import_cut(proof, bills, t)?
             .iter()
             .map(|r| r.0)
@@ -776,7 +768,7 @@ impl World {
     }
     fn open(&mut self, frontier: &Frontier, adopt: &[&str]) -> Result<Receipt, Refusal> {
         let t = self.t();
-        self.g()
+        self.h
             .open_book(frontier, &adopt.iter().map(|name| id(name)).collect(), t)
     }
     /// One whole turn of the book to this Gate, from the sealed last book of the writer before.
@@ -785,7 +777,7 @@ impl World {
         self.import(cut.0, cut.1).unwrap();
         let read = self.compare(cut.0, cut.1);
         assert_eq!(read.differences, vec![]);
-        let me = self.g().book_writer();
+        let me = self.h.book_writer();
         self.fenced(o, epoch + 1, Some(me), cut.0.seal());
         self.open(&read.frontier.unwrap(), adopt).unwrap();
     }
@@ -982,7 +974,7 @@ fn fenced_cut() {
     // Only the writer the outside names opens it, on the newest cut that came in, and work of another is not adopted.
     w.fenced(&o, 4, Some(id("somebody else")), cut.seal());
     word(w.open(&frontier, &[]), "gate.book_unproved");
-    let me = w.g().book_writer();
+    let me = w.h.book_writer();
     w.fenced(&o, 5, Some(me), cut.seal());
     word(w.open(&frontier, &[]), "line.cut_owed");
     let frontier = w.compare(&cut, &later).frontier.unwrap();
@@ -1013,18 +1005,17 @@ fn fenced_cut() {
     w.cap(200);
     word(w.reserve(MODAL, "suspended", 1), "gate.meter_no_room");
     let t = w.t();
-    let lease = w
-        .g()
-        .read_metered(id("op-5"), t)
-        .unwrap()
-        .unwrap()
-        .admission
-        .lease;
+    let lease =
+        w.h.read_metered(id("op-5"), t)
+            .unwrap()
+            .unwrap()
+            .admission
+            .lease;
     let resolve = Reconciliation::Resolve {
         adjustment: more.receipt,
         evidence: id("the owner looked"),
     };
-    w.g().reconcile_metered(&lease, &resolve, t).unwrap();
+    w.h.reconcile_metered(&lease, &resolve, t).unwrap();
     w.reserve(MODAL, "resolved", 1).unwrap();
     w.unsent("resolved");
     w.line = line;
@@ -1045,11 +1036,11 @@ fn fenced_cut() {
     // Another writer holds the book now. Nothing new is held and what was reserved does not leave; what left is still
     // asked about, and a stop goes out.
     let (req, quote, t) = w.order(GOOGLE, "send third", 1);
-    let third = w.g().reserve_metered(&req, &quote, t).unwrap();
+    let third = w.h.reserve_metered(&req, &quote, t).unwrap();
     w.fenced(&o, 6, Some(id("somebody else")), cut.seal());
     word(w.reserve(GOOGLE, "late", 1), "gate.book_unproved");
     let t = w.t();
-    let late = proofs_host::refused(w.g().call_metered(req, &quote, &third, t));
+    let late = proofs_host::refused(w.h.call_metered(req, &quote, &third, t));
     assert_eq!(late.word.as_str(), "gate.book_unproved");
     let asked = *w.wire.asked.lock().unwrap();
     w.tick();
@@ -1283,8 +1274,8 @@ fn periods_and_lifetime() {
     w.reserve(GOOGLE, "the rest", 21).unwrap();
 
     // The line goes to another machine only once this one is out of the vault.
-    let (line, view) = (w.line, w.g().store_snapshot());
-    let (this, next) = (w.g().machine(), id("the next machine"));
+    let (line, view) = (w.line, w.h.store_snapshot());
+    let (this, next) = (w.h.machine(), id("the next machine"));
     let moved = |in_the_vault: Id| {
         let machines = core_machine::MachinePart::one_machine(in_the_vault);
         let here = core_line::ThisMachine {
@@ -1495,13 +1486,13 @@ fn restore_and_reverse() {
     a.start(GOOGLE, "send n1", 6);
     a.start(GOOGLE, "send n5", 3);
     let (req, quote, t) = a.order(GOOGLE, "send n7", 2);
-    let n7 = a.g().reserve_metered(&req, &quote, t).unwrap();
+    let n7 = a.h.reserve_metered(&req, &quote, t).unwrap();
     assert_eq!(a.count(), (31, 7));
 
     // A backup now: its rows say that the book is open here. The first copy knows no book.
     let mut b = a.restored(a.backup(), 1000);
     let mut c = a.restored(before_the_switch, 2000);
-    assert_ne!(b.g().book_writer(), a.g().book_writer());
+    assert_ne!(b.h.book_writer(), a.h.book_writer());
     word(b.reserve(GOOGLE, "n6", 1), "gate.book_frozen");
     word(c.reserve(GOOGLE, "n6", 1), "gate.book_frozen");
     b.tick();
@@ -1557,7 +1548,7 @@ fn restore_and_reverse() {
     assert_eq!(b.count(), (6 + 2 + 30, 7 + 19 + 5));
     let read = b.compare(&last, &bills);
     assert_eq!(read.differences, vec![]);
-    let (frontier, me) = (read.frontier.unwrap(), b.g().book_writer());
+    let (frontier, me) = (read.frontier.unwrap(), b.h.book_writer());
     b.books
         .accept(&o.proof(
             b.line,
@@ -1587,10 +1578,9 @@ fn restore_and_reverse() {
     );
     // What was open and is not adopted does not go on; it is drained by proof, and its room returns.
     let t = b.t();
-    let presented = b.g().present_signing_key(req.call, t).unwrap();
-    let muted = b
-        .g()
-        .call_metered(CallReq { presented, ..req }, &quote, &n7, t);
+    let presented = b.h.present_signing_key(req.call, t).unwrap();
+    let muted =
+        b.h.call_metered(CallReq { presented, ..req }, &quote, &n7, t);
     assert!(
         matches!(muted, CallAnswer::Refused { refusal, .. } if refusal.word.as_str() == "gate.book_muted")
     );
@@ -1634,15 +1624,12 @@ fn restore_and_reverse() {
     b.fenced(&o, export.epoch + 1, None, export.seal());
     let t = b.t();
     word(
-        b.g()
-            .hand_back_book(&export, &theirs(&|b| b.effect != id("send n1")), t),
+        b.h.hand_back_book(&export, &theirs(&|b| b.effect != id("send n1")), t),
         "gate.book_differs",
     );
-    b.g()
-        .hand_back_book(&export, &theirs(&|_| true), t)
-        .unwrap();
+    b.h.hand_back_book(&export, &theirs(&|_| true), t).unwrap();
     word(
-        b.g().hand_back_book(&export, &theirs(&|_| true), t),
+        b.h.hand_back_book(&export, &theirs(&|_| true), t),
         "line.book_not_frozen",
     );
     b.fenced(
@@ -1679,7 +1666,7 @@ impl World {
     fn ordinary(&mut self, name: &str, amount: u64) -> HoldId {
         let (req, _, t) = self.order(GOOGLE, name, amount);
         let hold = HeldFor::Act(req.call.0).hold_id();
-        done(self.g().call(req, t), &BUY);
+        done(self.h.call(req, t), &BUY);
         hold
     }
     /// Asks from the call of this number on what was asked before: they are the same acts.
@@ -1690,7 +1677,7 @@ impl World {
         out
     }
     fn row(&mut self, hold: HoldId) -> HoldRow {
-        core_line::read_hold_row(&self.g().store_snapshot(), &hold).unwrap()
+        core_line::read_hold_row(&self.h.store_snapshot(), &hold).unwrap()
     }
     fn writes_off(&mut self, hold: HoldId) {
         let args = WriteOffArgs { hold, bound: 0 };
@@ -1698,14 +1685,14 @@ impl World {
     }
     /// Reserves in the generation that the line is in by now.
     fn goes_on(&mut self, name: &str, amount: u64) -> Result<Admission, Refusal> {
-        let (line, view) = (self.line, self.g().store_snapshot());
+        let (line, view) = (self.line, self.h.store_snapshot());
         let (req, mut quote, t) = self.order(GOOGLE, name, amount);
         quote.request.generation = core_line::read_line(&view, &line).unwrap().generation;
-        self.g().reserve_metered(&req, &quote, t)
+        self.h.reserve_metered(&req, &quote, t)
     }
     /// The amount and the charge of every row of the line that holds or cost anything.
     fn rows(&mut self) -> Vec<(u64, u64)> {
-        let (line, view) = (self.line, self.g().store_snapshot());
+        let (line, view) = (self.line, self.h.store_snapshot());
         let rows = view.scan(&core_line::TABLE_HOLD, b"");
         let rows = rows
             .iter()
@@ -1720,7 +1707,7 @@ impl World {
     }
     fn lease(&mut self, effect: Id) -> core_gate::meter::Lease {
         let t = self.t();
-        let read = self.g().read_metered(effect, t).unwrap();
+        let read = self.h.read_metered(effect, t).unwrap();
         read.unwrap().admission.lease
     }
     /// The one receipt that charged more for an operation than was reserved.
@@ -1738,7 +1725,7 @@ impl World {
             evidence: id(&format!("the owner looked at {name}")),
         };
         let (lease, t) = (self.lease(id(name)), self.t());
-        self.g().reconcile_metered(&lease, &resolve, t).unwrap();
+        self.h.reconcile_metered(&lease, &resolve, t).unwrap();
     }
 }
 
@@ -1789,13 +1776,13 @@ fn restarted(w: World) -> World {
 
 /// The line on another machine of the same Owner, once the first one is gone. All that travels came
 /// along; the first issuer's own record of its operations did not.
-fn moved(o: &Outside, mut w: World) -> World {
-    let mut next = owned(o, w.now - HOUR);
-    let to = MachineId(next.g().machine());
-    assert_ne!(to.0, w.g().machine());
+fn moved(o: &Outside, w: World) -> World {
+    let next = owned(o, w.now - HOUR);
+    let to = MachineId(next.h.machine());
+    assert_ne!(to.0, w.h.machine());
     let World { machine, h, .. } = next;
     drop(h);
-    let from = w.g().store_snapshot();
+    let from = w.h.store_snapshot();
     let tables = [
         core_line::TABLE_LINE,
         core_line::TABLE_COUNT,
@@ -1957,7 +1944,7 @@ fn an_excess_the_issuer_reported_is_charged_once() {
         reported: 14,
     };
     let t = w.t();
-    w.g().reconcile_metered(&one.lease, &report, t).unwrap();
+    w.h.reconcile_metered(&one.lease, &report, t).unwrap();
     let exact = |w: &mut World| {
         assert_eq!(w.count(), (0, 14));
         assert_eq!(w.rows(), vec![(4, 4), (10, 10)]);
@@ -1976,7 +1963,7 @@ fn an_excess_the_issuer_reported_is_charged_once() {
     let more = exact(&mut w);
     // The report again is the one the line has, and the Owner is still to look at it.
     let (lease, t) = (w.lease(id("n1")), w.t());
-    let again = w.g().reconcile_metered(&lease, &report, t).unwrap();
+    let again = w.h.reconcile_metered(&lease, &report, t).unwrap();
     assert_eq!(again.id, more);
     exact(&mut w);
     word(w.goes_on("too soon", 1), "gate.meter_no_room");
@@ -2011,7 +1998,7 @@ fn charges_that_are_alike_are_not_mixed_up() {
             reported: 14,
         };
         let t = w.t();
-        w.g().reconcile_metered(&one.lease, &report, t).unwrap();
+        w.h.reconcile_metered(&one.lease, &report, t).unwrap();
     }
     let rows = vec![(4, 4), (4, 4), (4, 4), (10, 10), (10, 10)];
     assert_eq!((w.count(), w.rows()), ((0, 32), rows.clone()));
@@ -2079,8 +2066,8 @@ fn ordinary_holds_are_told_and_never_dropped() {
         short.bookings.retain(|b| b.hold != Some(hold));
         let short = short.sealed();
         let t = w.t();
-        word(w.g().hand_back_book(&last, &short, t), "gate.book_differs");
-        word(w.g().hand_back_book(&short, &short, t), "gate.book_differs");
+        word(w.h.hand_back_book(&last, &short, t), "gate.book_differs");
+        word(w.h.hand_back_book(&short, &short, t), "gate.book_differs");
     }
 
     let mut w = restarted(w);
@@ -2107,7 +2094,7 @@ fn ordinary_holds_are_told_and_never_dropped() {
     w.now += 2 * HOUR;
     let read = w.compare(&other, &bills);
     assert_eq!(read.differences, vec![]);
-    let me = w.g().book_writer();
+    let me = w.h.book_writer();
     w.fenced(&o, last.epoch + 1, Some(me), other.seal());
     word(w.open(&read.frontier.unwrap(), &[]), "gate.book_differs");
 
@@ -2116,7 +2103,7 @@ fn ordinary_holds_are_told_and_never_dropped() {
     let last = w.last_book(&[]);
     w.fenced(&o, last.epoch + 1, None, last.seal());
     let t = w.t();
-    w.g().hand_back_book(&last, &last, t).unwrap();
+    w.h.hand_back_book(&last, &last, t).unwrap();
 }
 
 /// A copy takes ordinary work as the last book has it, on the very hold of its act and at its take:
@@ -2135,7 +2122,7 @@ fn a_copy_takes_ordinary_holds_as_told() {
     let (one, two) = (a.ordinary("send one", 5), a.ordinary("send two", 7));
     // Refused at first, this one gives its hold back. After the backup it is asked again, and holds again.
     let (req, _, t) = a.order(GOOGLE, "send afterwards", 2);
-    assert_eq!(proofs_host::refused(a.g().call(req, t)).word, TOO_EARLY);
+    assert_eq!(proofs_host::refused(a.h.call(req, t)).word, TOO_EARLY);
     let backup = a.backup();
     a.ordinary("at once", 3);
     let twice = a.again(first + 2, |a| a.ordinary("send afterwards", 2));
@@ -2195,7 +2182,7 @@ fn a_copy_takes_ordinary_holds_as_told() {
     let theirs = d.last_book(&[]);
     c.now = d.now;
     let t = c.t();
-    c.g().hand_back_book(&own, &theirs, t).unwrap();
+    c.h.hand_back_book(&own, &theirs, t).unwrap();
 }
 
 /// What a line of the test carries: where it came from, and what it cost or holds.
@@ -2306,11 +2293,11 @@ fn round(carried: &[Carried], moves: &[bool]) {
         if cost > 3 {
             let reported = cost;
             let report = Reconciliation::Excess { evidence, reported };
-            w.g().reconcile_metered(&lease, &report, t).unwrap();
+            w.h.reconcile_metered(&lease, &report, t).unwrap();
         } else {
             let amount = cost;
             let end = End::Invoiced { evidence, amount };
-            w.g().finish_metered(&lease, &end, t).unwrap();
+            w.h.finish_metered(&lease, &end, t).unwrap();
         }
     }
     let out = ((held, spent), w.rows());
@@ -2366,5 +2353,5 @@ fn round(carried: &[Carried], moves: &[bool]) {
     let theirs = copy.last_book(&[]);
     w.now = copy.now;
     let t = w.t();
-    w.g().hand_back_book(&last, &theirs, t).unwrap();
+    w.h.hand_back_book(&last, &theirs, t).unwrap();
 }

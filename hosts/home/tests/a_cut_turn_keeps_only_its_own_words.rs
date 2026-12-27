@@ -48,15 +48,15 @@ struct Log(PathBuf);
 impl Log {
     fn row(&self, speaker: &str, content: Value) {
         let row = json!({"type": speaker, "message": {"content": content}});
-        let file = fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.0);
-        writeln!(file.unwrap(), "{row}").unwrap();
+        self.append(row);
     }
 
     fn row_at(&self, speaker: &str, timestamp: &str, content: Value) {
         let row = json!({"type": speaker, "timestamp": timestamp, "message": {"content": content}});
+        self.append(row);
+    }
+
+    fn append(&self, row: Value) {
         let file = fs::OpenOptions::new()
             .create(true)
             .append(true)

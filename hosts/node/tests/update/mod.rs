@@ -103,9 +103,11 @@ impl Home {
 
     /// The releases run so far.
     pub fn runs(&self) -> String {
-        fs::read_to_string(self.beside("runs"))
-            .unwrap_or_default()
-            .replace('\n', " ")
+        match fs::read_to_string(self.beside("runs")) {
+            Ok(text) => text.replace('\n', " "),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
+            Err(error) => panic!("the run log cannot be read: {error}"),
+        }
     }
 
     /// The offer of the program at `path` with this record.
@@ -167,4 +169,12 @@ impl Home {
         }
         found
     }
+}
+
+#[test]
+#[should_panic(expected = "the run log cannot be read")]
+fn a_corrupt_log_is_not_evidence_that_no_release_ran() {
+    let home = Home::new();
+    fs::write(home.beside("runs"), [0xff]).unwrap();
+    home.runs();
 }

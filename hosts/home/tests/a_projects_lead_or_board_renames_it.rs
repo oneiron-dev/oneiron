@@ -211,7 +211,6 @@ fn a_lead_renames_its_project_and_only_its_label_changes() {
         rev.slice = slice.clone();
     });
 
-    // Capture full state before rename.
     let before_draft: Revision = vault.owner(project_verbs::DRAFT_REVISION, &p_id, p_place);
     let before_seats: Option<Seats> = vault.owner(project_verbs::READ_SEATS, &p_id, p_place);
     let (before_chain, _) = done(

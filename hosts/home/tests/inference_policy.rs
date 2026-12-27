@@ -59,21 +59,16 @@ impl Acts for Evidence {
     }
 }
 
-fn import_change(snapshot: &mut Snapshot, signer: &str, owner: bool, change: Change) -> Entry {
+fn import_change(snapshot: &mut Snapshot, signer: &str, change: Change) -> Entry {
     let payload = postcard::to_allocvec(&change).expect("change encodes");
     let who = Holder::person(id(signer));
     let at = Moment(change.spoken_at.0 + 1);
     let stamp = postcard::to_allocvec(&(who, at)).expect("stamp encodes");
     let act = Id::of(Purpose::new("test.home.inference.act"), &[&stamp, &payload]);
-    let owners = if owner {
-        vec![id(signer)]
-    } else {
-        vec![id("owner")]
-    };
     let evidence = Evidence {
         signed: SigningAct { act, at, who },
         payload,
-        owners,
+        owners: vec![id(signer)],
     };
     policy::import(snapshot, &evidence, act, &evidence.payload).expect("policy import succeeds")
 }
@@ -88,7 +83,7 @@ fn import_limit(snapshot: &mut Snapshot, source: &str, limit: Limit) -> Entry {
         spoken_at: Moment(5),
         limits: vec![limit],
     };
-    import_change(snapshot, "owner", true, change)
+    import_change(snapshot, "owner", change)
 }
 
 fn verified(snapshot: &Snapshot) -> Verified {
@@ -253,7 +248,6 @@ fn empty_history_admits_credit_and_compute_seconds_but_holds_cash() {
     import_change(
         &mut non_bounding,
         "owner",
-        true,
         Change {
             source: "alerts".into(),
             place: world(),

@@ -26,10 +26,6 @@ fn carry(task: &Value, expected: &Value, events: &[Value]) -> Value {
     json!({"Carry": {"task": task, "expected": expected, "source": source, "events": events}})
 }
 
-fn tries(home: &Home, args: Value) -> Value {
-    home.owner("tasks.tries", args)
-}
-
 /// The door shows a schema of what goes in and what comes out of every verb it takes words for.
 #[test]
 fn every_linked_verb_has_the_schema_of_its_forms() {
@@ -103,11 +99,11 @@ fn table_evidence() {
     assert_eq!(cut(&home), now);
     steer(carry(task, &now, &[two.clone(), three.clone()]));
     let kept = json!([one, two, three]);
-    let history = tries(&home, json!({"task": task}));
+    let history = home.owner("tasks.tries", json!({"task": task}));
     shows!(history, {"entries": kept, "tries": [], "results": [], "state": "Open"});
     let page = |after: Value| {
         let args = json!({"task": task, "page": {"after": after, "count": 2}});
-        tries(&home, args)
+        home.owner("tasks.tries", args)
     };
     let first = page(Value::Null);
     shows!(first, {"entries": [one, two]});
@@ -150,7 +146,7 @@ fn table_evidence() {
     let alone = carry(other, &cut(&home), std::slice::from_ref(&resumed));
     refused(alone, "tasks.not_in_that_state");
     steer(carry(other, &cut(&home), &[resumed, event(1, "paused")]));
-    let paused = tries(&home, json!({"task": other}));
+    let paused = home.owner("tasks.tries", json!({"task": other}));
     shows!(paused, {"entries": [{"seq": 0}, {"seq": 1}], "pauses": [{"reason": "blocked"}]});
     home.owner_refused("tasks.take", json!({"task": other}));
 
@@ -158,7 +154,7 @@ fn table_evidence() {
     let attempt = home.owner("tasks.take", json!({"task": task}))["attempt"].take();
     home.owner("tasks.finish", json!({"task": task, "attempt": attempt, "result": "a native result", "behind": null, "judged": null}));
     steer(json!({"Reopen": {"task": task, "left": "another route"}}));
-    let history = tries(&home, json!({"task": task}));
+    let history = home.owner("tasks.tries", json!({"task": task}));
     shows!(history, {"entries": kept, "results": [{"text": "a native result", "attempt": attempt, "closes": false}]});
     let result = &history["results"][0]["result"];
     assert_eq!(&history["prior_check"]["result"], result);

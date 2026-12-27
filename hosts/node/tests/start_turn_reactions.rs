@@ -23,8 +23,9 @@ use proofs_host::seats::Served;
 use proofs_host::{Build, Vault, decode, done, output_of};
 use serde::Serialize;
 use serde_json::{Value, json};
+use std::io::Write;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Command, Output};
 
 /// The place of the room.
 fn home() -> Place {
@@ -233,9 +234,7 @@ fn linked() -> Linked {
         .pack(board::declaration(), board::body(), board::forms)
 }
 
-/// What the same start shows from a program that ranks what it recalls, as a host installs it: a run of this test's
-/// own program does.
-fn ranked(start: &Command) -> String {
+fn ranked_output(start: &Command) -> Output {
     let words: Vec<&str> = start
         .get_args()
         .map(|word| word.to_str().unwrap())
@@ -249,7 +248,13 @@ fn ranked(start: &Command) -> String {
         .env_clear()
         .envs(set)
         .env(CHILD, json!(words).to_string());
-    let shown = said(output_of(&mut child));
+    output_of(&mut child)
+}
+
+/// What the same start shows from a program that ranks what it recalls, as a host installs it: a run of this test's
+/// own program does.
+fn ranked(start: &Command) -> String {
+    let shown = said(ranked_output(start));
     let (_, shown) = shown.split_once(&format!("{CHILD}\n")).unwrap();
     shown.to_owned()
 }
@@ -267,8 +272,13 @@ fn a_start_shows_the_marks_on_a_turn_and_who_put_them() {
             panic!("a start of a seat: {words:?}");
         };
         println!("{CHILD}");
-        let _ = hook::main(Some(seat), event, rest);
-        std::process::exit(0);
+        let code = hook::main(Some(seat), event, rest);
+        if format!("{code:?}") == format!("{:?}", std::process::ExitCode::SUCCESS) {
+            std::io::stdout().flush().unwrap();
+            std::process::exit(0);
+        }
+        eprintln!("hook {event} failed: {code:?}");
+        std::process::exit(1);
     }
     program_is(env!("CARGO_BIN_EXE_host-node"));
     let home = Served::with(linked, "");
@@ -328,6 +338,11 @@ fn a_start_shows_the_marks_on_a_turn_and_who_put_them() {
     }
     let shown = ranked(&whole("s4", "stones gate"));
     assert_eq!(line(&shown), format!("{marked}: {words}"));
+
+    let mut invalid = whole("s5", "stones gate");
+    invalid.args(["--count", "not a number"]);
+    let failed = ranked_output(&invalid);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
 }
 
 /// A vault with the Board in force, an agent of it, and the room the agent is in.

@@ -19,12 +19,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::net::Shutdown;
 use std::os::unix::fs::symlink;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
 use tempfile::{TempDir, tempdir};
 
 /// Words of the logs that no output of the program may hold.
@@ -54,6 +58,13 @@ struct Service {
 struct RecordingDoor {
     dir: TempDir,
     service: Arc<Mutex<Service>>,
+    listener: Option<(Arc<AtomicBool>, JoinHandle<()>)>,
+}
+
+impl Drop for RecordingDoor {
+    fn drop(&mut self) {
+        self.stop();
+    }
 }
 
 impl RecordingDoor {
@@ -62,9 +73,10 @@ impl RecordingDoor {
             last_answer,
             ..Service::default()
         };
-        let door = RecordingDoor {
+        let mut door = RecordingDoor {
             dir: tempdir().unwrap(),
             service: Arc::new(Mutex::new(service)),
+            listener: None,
         };
         door.listen();
         door
@@ -74,20 +86,55 @@ impl RecordingDoor {
         self.dir.path().join("door")
     }
 
-    fn listen(&self) {
+    fn stop(&mut self) {
+        if let Some((stop, listener)) = self.listener.take() {
+            stop.store(true, Ordering::Release);
+            listener.join().unwrap();
+        }
+    }
+
+    fn listen(&mut self) {
+        self.stop();
         let (at, service) = (self.at(), self.service.clone());
+        if at.exists() {
+            fs::remove_file(&at).unwrap();
+        }
         let listener = UnixListener::bind(&at).unwrap();
-        std::thread::spawn(move || {
-            for stream in listener.incoming().flatten() {
-                let (at, service) = (at.clone(), service.clone());
-                std::thread::spawn(move || converse(stream, &at, &service));
-            }
-        });
+        listener.set_nonblocking(true).unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let worker = thread::spawn(move || record(listener, &at, &service, &stopped));
+        self.listener = Some((stop, worker));
     }
 }
 
-fn converse(mut stream: UnixStream, at: &Path, service: &Mutex<Service>) {
-    let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+fn record(listener: UnixListener, at: &Path, service: &Mutex<Service>, stop: &AtomicBool) {
+    thread::scope(|scope| {
+        let mut peers = Vec::new();
+        while !stop.load(Ordering::Acquire) {
+            let stream = match listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(e) if e.kind() == ErrorKind::WouldBlock => {
+                    thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => panic!("recording door: {e}"),
+            };
+            stream.set_nonblocking(false).unwrap();
+            let stream = Arc::new(stream);
+            peers.push(Arc::downgrade(&stream));
+            scope.spawn(move || converse(&stream, at, service));
+        }
+        // Wake any readers before the scope joins them, without keeping finished sockets open.
+        for stream in peers.into_iter().filter_map(|peer| peer.upgrade()) {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
+    });
+}
+
+fn converse(mut stream: &UnixStream, at: &Path, service: &Mutex<Service>) {
+    let lines = BufReader::new(stream).lines();
     for line in lines.map_while(Result::ok) {
         let request: Value = serde_json::from_str(&line).unwrap();
         let verb = &request["params"]["verb"];
@@ -262,7 +309,7 @@ fn each_harness_is_read_by_its_own_layout() {
 /// that goes away ends the walk: what did not land is named, and the next run adds just the rest.
 #[test]
 fn a_walk_the_door_cuts_short_is_finished_by_the_next_run() {
-    let (door, home) = (RecordingDoor::open(Some(2)), tempdir().unwrap());
+    let (mut door, home) = (RecordingDoor::open(Some(2)), tempdir().unwrap());
     let (home, logs) = (home.path(), home.path().join("logs"));
     for name in ["a", "b", "c", "d"] {
         write(&logs, &format!("{name}.jsonl"), &log(name, 2));
@@ -290,6 +337,12 @@ fn a_walk_the_door_cuts_short_is_finished_by_the_next_run() {
             summary["sessions"].as_array().unwrap().len()
         ),
         (&json!(4), 4)
+    );
+    let service = Arc::downgrade(&door.service);
+    drop(door);
+    assert!(
+        service.upgrade().is_none(),
+        "neither listener outlives the door"
     );
 }
 

@@ -48,19 +48,19 @@ impl Table {
         assert_eq!(self.home.cuts(None), before, "{verb}");
     }
 
-    fn cuts(&self, task: &Value) -> Value {
-        self.home.cuts(Some(task))
-    }
-
     /// A task the Owner made and took: the task and its try.
     fn taken(&self) -> (Value, Value) {
         let task = self.home.open_task("check the result");
-        let taken = self.does("tasks.take", &json!({"task": task}), &self.cuts(&task));
+        let taken = self.does(
+            "tasks.take",
+            &json!({"task": task}),
+            &self.home.cuts(Some(&task)),
+        );
         (task, taken["attempt"].clone())
     }
 
     fn hands_in(&self, task: &Value) -> Value {
-        self.does(HAND_IN, &hand_in(task, HEAD), &self.cuts(task))
+        self.does(HAND_IN, &hand_in(task, HEAD), &self.home.cuts(Some(task)))
     }
 
     fn tries(&self, task: &Value) -> Value {
@@ -79,7 +79,7 @@ fn guarded_table() {
     // A take against a change of the task, both ways round.
     for take_first in [true, false] {
         let task = home.open_task("two at once");
-        let before = t.cuts(&task);
+        let before = t.home.cuts(Some(&task));
         let take = ("tasks.take", json!({"task": task}));
         let mut forged = before.clone();
         forged["tasks"]["stamp"] = json!(id("a stamp"));
@@ -99,10 +99,10 @@ fn guarded_table() {
             end = json!({"task": task, "attempt": attempt, "text": "return"});
         }
         let first = t.hands_in(&task);
-        let before = t.cuts(&task);
+        let before = t.home.cuts(Some(&task));
         let second = t.hands_in(&task);
         shows!(second, {"proof": {"attempt": attempt}, "delta": {"seq": 2, "previous": {"tasks": before["tasks"], "program": before["program"]}}});
-        let now = t.cuts(&task);
+        let now = t.home.cuts(Some(&task));
         let stale = with(&now, json!({"hand_in": first["proof"]["id"]}));
         t.moved(verb, &end, &before);
         t.moved(verb, &end, &stale);
@@ -113,7 +113,7 @@ fn guarded_table() {
 
     // Any other act of the table moves it for everyone: a question, its answer, a hand-in.
     let (task, attempt) = t.taken();
-    let [held, nothing] = [t.cuts(&task), home.cuts(None)];
+    let [held, nothing] = [t.home.cuts(Some(&task)), home.cuts(None)];
     let ask = json!({"what": "Continue?", "options": [{"id": "yes", "then": "continue"}], "rec": null, "who": [home.first_person()], "need": 1, "decide": "First", "until": null, "default": "Hold", "consult": false});
     let ask = home.owner("tasks.ask", json!({"task": task, "spec": ask}))["asked"]["ask"].take();
     t.moved(HAND_IN, &hand_in(&task, HEAD), &held);
@@ -128,14 +128,14 @@ fn guarded_table() {
     );
     t.moved(STEER, &answer, &nothing);
     let another = with(&pause, json!({"hand_in_seq": 2}));
-    t.moved("tasks.pause", &another, &t.cuts(&task));
-    t.does("tasks.pause", &pause, &t.cuts(&task));
+    t.moved("tasks.pause", &another, &t.home.cuts(Some(&task)));
+    t.does("tasks.pause", &pause, &t.home.cuts(Some(&task)));
     let paused = t.tries(&task)["pauses"][0]["id"].take();
     let resume = json!({"Resume": {"task": task, "pause": paused}});
-    let before = t.cuts(&task);
-    t.does(STEER, &answer, &t.cuts(&ask));
+    let before = t.home.cuts(Some(&task));
+    t.does(STEER, &answer, &t.home.cuts(Some(&ask)));
     t.moved(STEER, &resume, &before);
-    t.does(STEER, &resume, &t.cuts(&task));
+    t.does(STEER, &resume, &t.home.cuts(Some(&task)));
 
     // A verdict is kept as what stands behind the result, when it is of the very hand-in.
     let (task, attempt) = t.taken();
@@ -143,9 +143,13 @@ fn guarded_table() {
     let verdict = json!({"repo": "repo", "branch": "change", "head": HEAD, "hand_in_seq": 1, "commit": "published", "detail": "read twice"});
     let judged = |verdict| with(&finish(&task, &attempt), json!({"verdict": verdict}));
     for wrong in [json!({"head": "another"}), json!({"hand_in_seq": 2})] {
-        t.moved(FINISH, &judged(with(&verdict, wrong)), &t.cuts(&task));
+        t.moved(
+            FINISH,
+            &judged(with(&verdict, wrong)),
+            &t.home.cuts(Some(&task)),
+        );
     }
-    t.does(FINISH, &judged(verdict), &t.cuts(&task));
+    t.does(FINISH, &judged(verdict), &t.home.cuts(Some(&task)));
     let seen = home.owner("tasks.get", json!({"task": task}));
     shows!(seen, {"state": "Done"});
     assert!(seen["result"]["behind"].is_string(), "{seen}");
@@ -155,7 +159,7 @@ fn guarded_table() {
     let proof = t.hands_in(&task)["proof"]["id"].take();
     let landing = json!({"work": task, "branch": "change", "commit": "published"});
     home.owner("program.restore_landing", landing);
-    let now = t.cuts(&task);
+    let now = t.home.cuts(Some(&task));
     assert!(now["hand_in"].is_null());
     t.moved(HAND_IN, &hand_in(&task, HEAD), &now);
     let stood = with(&now, json!({"hand_in": proof}));
@@ -169,12 +173,12 @@ fn member_hand_in_cut_and_prior_dispose_try() {
     let mut t = table();
     let (home, member) = (&t.home, &t.builder);
     let (task, attempt) = t.taken();
-    let first = t.cuts(&task);
+    let first = t.home.cuts(Some(&task));
     t.hands_in(&task);
     let work = json!({"work": task});
     let seen = home.by(member, "program.hand_in_cut", work.clone());
     assert_eq!(seen, home.owner("program.hand_in_cut", work));
-    let now = t.cuts(&task);
+    let now = t.home.cuts(Some(&task));
     let give_back = json!({"task": task, "attempt": attempt, "text": "return"});
     home.refused_each(
         member,
@@ -187,16 +191,20 @@ fn member_hand_in_cut_and_prior_dispose_try() {
     );
 
     t.does(GIVE_BACK, &give_back, &now);
-    let second = t.does("tasks.take", &json!({"task": task}), &t.cuts(&task));
+    let second = t.does(
+        "tasks.take",
+        &json!({"task": task}),
+        &t.home.cuts(Some(&task)),
+    );
     let dispose = |attempt: &Value, kind: &str| json!({"DisposeTry": {"task": task, "attempt": attempt, "kind": kind, "reason": kind}});
     let unknown = checked(
         STEER,
         &dispose(&json!(id("a try")), "RowReceipt"),
-        &t.cuts(&task),
+        &t.home.cuts(Some(&task)),
     );
     refuses!(home.owner_refused(STEER, unknown) => "tasks.closed_try");
     for kind in ["Continued", "RowReceipt", "RefusedStart"] {
-        let (now, change) = (t.cuts(&task), dispose(&attempt, kind));
+        let (now, change) = (t.home.cuts(Some(&task)), dispose(&attempt, kind));
         t.moved(STEER, &change, &with(&now, json!({"attempt": attempt})));
         t.moved(STEER, &change, &first);
         t.does(STEER, &change, &now);

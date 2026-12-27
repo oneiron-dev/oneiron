@@ -571,10 +571,6 @@ impl Orchard {
         self.slot.captured().split_off(before)
     }
 
-    fn parent_does(&mut self, steps: Vec<LocalStepPlan>) -> Vec<CapturedSlotRequest> {
-        self.does(self.parent, steps)
-    }
-
     /// The call by which `run` keeps the board that its request showed: of the same turn, and of the room of the same
     /// model. The loop's own look at it keeps nothing.
     fn keeps_its_board(&self, run: Id) -> LocalStepPlan {
@@ -619,7 +615,7 @@ impl Orchard {
             version: Some(self.clerk.version),
             name: COPY.into(),
         };
-        self.parent_does(vec![self.step(agentdef::FORK, &copy)]);
+        self.does(self.parent, vec![self.step(agentdef::FORK, &copy)]);
         self.keeps(context)
     }
 
@@ -634,7 +630,7 @@ impl Orchard {
             after: Some(version),
             context: change(context),
         };
-        self.parent_does(vec![self.step(agentdef::SAVE, &save)]);
+        self.does(self.parent, vec![self.step(agentdef::SAVE, &save)]);
         let kept = self.copy();
         assert_eq!(kept.version, version + 1, "it is saved");
         kept
@@ -684,7 +680,7 @@ impl Orchard {
             },
         };
         let start = self.step(SPAWN, &start);
-        let sent = self.parent_does(vec![start.clone()]);
+        let sent = self.does(self.parent, vec![start.clone()]);
         Child {
             id: child_id(&self.agent, &test_id(key)),
             start,
@@ -914,10 +910,13 @@ fn one_read_says_who_said_each_field_and_what_the_ceiling_left_whatever_moved_si
     orchard.owner_is_shown(one, "the view he gives next");
     let own = json!([{"Set": {"block": "aim", "value": {"Text": URGENT}}}]);
     let (edits, build) = shown(own, orchard.parent, "the parent's own view");
-    orchard.parent_does(vec![
-        orchard.step(board::LAYOUT_SET, &edits),
-        orchard.step(board::FRAME_BUILD, &build),
-    ]);
+    orchard.does(
+        orchard.parent,
+        vec![
+            orchard.step(board::LAYOUT_SET, &edits),
+            orchard.step(board::FRAME_BUILD, &build),
+        ],
+    );
     orchard.keeps(saying("open", json!([by_line, {"Rows": 2}])));
     let slot = Slot {
         key: keys::CONTEXT_CEILING,
@@ -943,7 +942,7 @@ fn one_read_says_who_said_each_field_and_what_the_ceiling_left_whatever_moved_si
         asked.count()
     };
     let (before, chosen_before) = (orchard.recorded(child.id), chosen(&orchard));
-    let sent = orchard.parent_does(vec![child.start.clone()]);
+    let sent = orchard.does(orchard.parent, vec![child.start.clone()]);
     assert_eq!((sent.len(), chosen(&orchard)), (0, chosen_before));
     assert_eq!(orchard.recorded(child.id), before);
     ended.push(ReceiptEnd::Applied);

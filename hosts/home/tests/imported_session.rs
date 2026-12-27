@@ -1572,14 +1572,8 @@ fn adapters_helpers_raw_only_interruption_nested_mask_bound_range_and_erase_fenc
     assert!(reader_tail_bytes == expected_masked_field.as_bytes()[field_secret_off as usize..]);
 
     // Nested consumer (called by Owner!) MUST see span-masked evidence, never plaintext.
-    let nested_raw_req = ReadSessionArgs {
-        session: big_sid,
-        after: None,
-        binding: Some(field_binding),
-        offset: Some(field_secret_off),
-    };
     let nested_bytes = proof_done(
-        v.call(None, PROBE_READ, plain_frame(&nested_raw_req), place),
+        v.call(None, PROBE_READ, plain_frame(&range_req), place),
         &PROBE_READ,
     )
     .0;

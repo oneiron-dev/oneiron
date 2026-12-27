@@ -132,8 +132,6 @@ fn calls_and_links(kit: &Kit, rows: Value) -> (Vec<Value>, Vec<Value>) {
 fn an_agy_transcript_of_planner_tool_calls_and_generic_results_gives_its_calls_and_results_as_exchange_parts()
  {
     let kit = Kit::new("exchange", &["notes", "talk"]);
-    let [writer, next] = ["writer", "next"].map(|label| kit.member_seat(label));
-    let room = kit.room(&[&writer, &next]);
     let calls = json!([{"name":"read_file", "args":{"path":"pears.md"}},
         {"name":"call_mcp_tool", "args":{"tool":"notes_list"}}]);
     let path = transcript(
@@ -163,11 +161,7 @@ fn an_agy_transcript_of_planner_tool_calls_and_generic_results_gives_its_calls_a
             ),
         ]),
     );
-    let mut stop = agy_stop();
-    stop.arg(program());
-    assert!(hook(&kit, &writer, &room, stop, agy_event(&path)).contains("kept turn "));
-    let turn = kit.said_in(&room)[0]["turn"].take();
-    let seen = kit.by(&next, "talk.read.turn", json!({"room":room, "turn":turn}));
+    let seen = kept_turn(&kit, &path);
     assert!(!seen.to_string().contains("discarded"));
     // The system's message stands between the two returns, so they are no complete run: which call
     // each answers is not known, and each is kept as a result whose call is not known.
@@ -187,8 +181,6 @@ fn an_agy_transcript_of_planner_tool_calls_and_generic_results_gives_its_calls_a
 fn a_turn_with_a_linked_result_and_a_result_naming_no_call_keeps_both_the_second_as_call_not_known()
 {
     let kit = Kit::new("exchange", &["notes", "talk"]);
-    let [writer, next] = ["writer", "next"].map(|label| kit.member_seat(label));
-    let room = kit.room(&[&writer, &next]);
     let call = json!({"id":"c:1", "name":"inspect", "args":{"page":4}});
     let path = transcript(
         &kit,
@@ -205,11 +197,7 @@ fn a_turn_with_a_linked_result_and_a_result_naming_no_call_keeps_both_the_second
             row(4, "PLANNER_RESPONSE", json!({"content":ANSWER})),
         ]),
     );
-    let mut stop = agy_stop();
-    stop.arg(program());
-    assert!(hook(&kit, &writer, &room, stop, agy_event(&path)).contains("kept turn "));
-    let turn = kit.said_in(&room)[0]["turn"].take();
-    let seen = kit.by(&next, "talk.read.turn", json!({"room":room, "turn":turn}));
+    let seen = kept_turn(&kit, &path);
     let results: Vec<_> = list(&seen["exchange"][1]["parts"])
         .iter()
         .filter(|part| part["kind"] == "tool_result")
@@ -226,8 +214,6 @@ fn a_turn_with_a_linked_result_and_a_result_naming_no_call_keeps_both_the_second
 #[test]
 fn a_complete_runs_results_linked_by_position_reach_the_room_turn() {
     let kit = Kit::new("exchange", &["notes", "talk"]);
-    let [writer, next] = ["writer", "next"].map(|label| kit.member_seat(label));
-    let room = kit.room(&[&writer, &next]);
     let calls = json!([{"name":"read_file", "args":{"path":"pears.md"}},
         {"name":"call_mcp_tool", "args":{"tool":"notes_list"}}]);
     // A GENERIC row for each call, right after the planner's row: the run is complete.
@@ -245,11 +231,7 @@ fn a_complete_runs_results_linked_by_position_reach_the_room_turn() {
             row(4, "PLANNER_RESPONSE", json!({"content":ANSWER})),
         ]),
     );
-    let mut stop = agy_stop();
-    stop.arg(program());
-    assert!(hook(&kit, &writer, &room, stop, agy_event(&path)).contains("kept turn "));
-    let turn = kit.said_in(&room)[0]["turn"].take();
-    let seen = kit.by(&next, "talk.read.turn", json!({"room":room, "turn":turn}));
+    let seen = kept_turn(&kit, &path);
     let parts = list(&seen["exchange"][1]["parts"]);
     let names: BTreeMap<_, _> = parts
         .iter()
@@ -818,12 +800,9 @@ fn exchange_parts() {
             {"type":"PLANNER_RESPONSE", "content":ANSWER},
         ]),
     );
-    let printer = include_str!("../../../tools/m2/attach.sh");
-    let (_, adapter) = printer.split_once("M2_ANTIGRAVITY_HOOK='").unwrap();
-    let mut end = Command::new("python3");
-    end.args(["-c", adapter.split_once('\'').unwrap().0, "end"])
-        .arg(program());
-    let event = json!({"conversationId":"agy", "lastUserInput":PROMPT, "transcriptPath":path});
+    let mut end = agy_stop();
+    end.arg(program());
+    let event = agy_event(&path);
     assert!(hook(&kit, &writer, &room, end, event).contains("kept turn "));
     std::fs::remove_file(path).unwrap();
     let handed = latest();
