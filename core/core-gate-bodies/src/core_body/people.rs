@@ -694,14 +694,22 @@ fn withdraw(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_
     Ok(CoreAnswer { output: Vec::new(), batch: batch.and(ends), acts: Vec::new() })
 }
 
-/// Leave, or remove (step 3, 1.6). The last Owner can never be removed (DESIGN.md part 5; GR-5,
-/// TRIAL[grant-8]): the body asks Grant before anything is drafted. Their Grants end in the same
+/// Leave, or remove (step 3, 1.6). The body asks Grant before drafting a last-Owner
+/// removal and holds it for review by default. Their Grants end in the same
 /// act; an Owner's owner keys are removed with them (TRANSFER-REVOKE = A, People's notes).
 fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: PutOutArgs = args(&PUT_OUT, input)?;
     let f = facts.folded;
+    let kind = core_people::acts::KIND_PERSON_PUT_OUT;
+    let review = super::grant::reviewed::<PutOutArgs>(&PUT_OUT, &kind, input, cx, facts)?;
+    let guarded = review.is_none() && f.lockout_guard(&facts.tables.keys, false);
     if core_grant::would_leave_no_owner(a.person, &f.grant, &f.people) {
-        return Err(Refusal::new(core_grant::words::LAST_OWNER, format!("the vault would lose its last Owner; {}", core_people::start::LOCK_OUT_WAY)));
+        if guarded {
+            return Err(Refusal::new(
+                core_grant::words::LAST_OWNER,
+                core_checkin::act::LockoutReview::for_action(kind).loss_of_access,
+            ));
+        }
     }
     let by = person_of(cx)?;
     if a.how == PutOutHow::Leave && by != a.person {
@@ -719,6 +727,22 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     if f.rooted {
         // TRIAL[verbs-b-9]: one act carries several signed acts that depend on each other (the owner keys' removals, the put-out, then Grant's take-backs); the Gate must sign them in this order, each with the one before as a parent, and fold each before the next in the one commit.
         let mut acts = Vec::new();
+        // A departing last Owner must still be able to sign the put-out itself. The fold
+        // ends their standing and Grants atomically; no subsequent act can use that key.
+        if !guarded && core_grant::would_leave_no_owner(a.person, &f.grant, &f.people) {
+            if let Some(out) = moved.act {
+                let mut draft = act(out);
+                if let Some(review) = review {
+                    draft.payload = super::output(&(a, review));
+                }
+                acts.push(draft);
+            }
+            return Ok(CoreAnswer {
+                output: Vec::new(),
+                batch: moved.batch,
+                acts,
+            });
+        }
         for key in f.people.owner_keys_of(&a.person) {
             acts.push(act(core_people::keys::remove_key(&f.people, a.person, key)?));
         }
@@ -730,6 +754,9 @@ fn put_out(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>
     }
     // One machine with no root: Grant's rule on rows, one take-back after the other.
     let mut part = core_grant::GrantPart::clone(&f.grant);
+    let mut policy = part.policy().clone();
+    policy.last_owner_lockout = guarded;
+    part.resolve_policy(policy);
     for grant in standing {
         let payload = core_grant::fold::payload(&core_grant::fold::TakeBack { grant });
         let (next, _) = core_grant::rows::apply_on_one_machine(

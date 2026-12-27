@@ -562,6 +562,14 @@ fn people_part() -> NotionPart {
     p.part.kinds = core_people::kinds();
     p.part.keys = vec![
         recovery_wait_key(),
+        KeyDecl::new(
+            core_people::acts::ROOT_HANDOVER_WAIT_MS,
+            Value::Int(24 * 3_600_000),
+            Value::Int(72 * 3_600_000),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&[PlaceKind::Vault])
+        .risky(),
         invitation_lasts_key(),
         sign_in_changes_risky_settings_key(),
     ];
@@ -577,6 +585,9 @@ fn people_part() -> NotionPart {
 fn setting_part() -> NotionPart {
     let mut p = empty("setting");
     p.part.kinds = core_setting::kinds();
+    p.part
+        .keys
+        .push(core_setting::governance_recovery_delay_key());
     p.part.effects = vec![effect(effects::SETTING)];
     p.part.words.error_words = core_setting::words();
     p.part.words.purposes = purpose_names(&core_setting::purposes());

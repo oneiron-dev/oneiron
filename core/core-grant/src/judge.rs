@@ -365,6 +365,45 @@ pub fn owners(part: &GrantPart, people: &PeoplePart) -> Vec<PersonId> {
     out
 }
 
+/// The @owners selector comes from standing Owner Grants, not a circle binding. A Limit
+/// can take a seat out of service without destroying its Grant or preventing later release.
+pub fn available_owners(part: &GrantPart, people: &PeoplePart, now: Moment) -> Vec<PersonId> {
+    owners(part, people)
+        .into_iter()
+        .filter(|p| {
+            !part.suppressed(
+                Holder::person(*p),
+                &core_decls::grant::powers::GIVE,
+                &Reach::Vault,
+                &ParentChain::default(),
+                now,
+                None,
+            )
+        })
+        .collect()
+}
+
+pub fn governor_live(
+    part: &GrantPart,
+    person: PersonId,
+    key: &Name,
+    area: Place,
+    chain: &ParentChain,
+    now: Moment,
+    at: Option<&ActAt<'_>>,
+) -> bool {
+    setting_key_power(key).is_some_and(|power| {
+        !part.suppressed(
+            Holder::person(person),
+            &power,
+            &Reach::At(area),
+            chain,
+            now,
+            at.map(AtParents::of_act),
+        )
+    })
+}
+
 /// One budget and one visited set per positive path. Walking iteratively keeps
 /// even an intentionally large Setting independent of the thread's stack.
 pub(crate) struct Walk {

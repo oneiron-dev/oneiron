@@ -109,6 +109,11 @@ pub struct SlotWrite {
 }
 
 impl SlotWrite {
+    pub(crate) fn vote_digest(&self, area: core_rows::scope::Place, version: Id) -> Id {
+        let bytes = postcard::to_allocvec(&(area, version, self)).expect("a vote encodes");
+        Id::of(crate::change::PURPOSE_CHANGE, &[b"governance", &bytes])
+    }
+
     pub fn set(key: Name, place: SettingPlace, value: &Value, seen: Vec<Id>) -> SlotWrite {
         SlotWrite { key, place, value: Written::Set(encode_value(value)), seen }
     }
@@ -124,6 +129,23 @@ pub struct SettingActPayload {
 }
 
 impl SettingActPayload {
+    /// The original payload stays at the front so that every check of a value (including
+    /// a supplied check) sees the same write. The frame signs the complete tuple.
+    pub fn encode_governed(
+        &self,
+        area: core_rows::scope::Place,
+        proof: &crate::GovernanceProof,
+    ) -> Vec<u8> {
+        postcard::to_allocvec(&(self, area, proof)).expect("a governed write encodes")
+    }
+
+    pub fn governance(bytes: &[u8]) -> Option<(core_rows::scope::Place, crate::GovernanceProof)> {
+        let (payload, area, proof) =
+            postcard::from_bytes::<(Self, core_rows::scope::Place, crate::GovernanceProof)>(bytes)
+                .ok()?;
+        (payload.encode_governed(area, &proof) == bytes).then_some((area, proof))
+    }
+
     pub fn encode(&self) -> Vec<u8> {
         postcard::to_allocvec(self).expect("a setting act payload encodes")
     }
@@ -140,7 +162,9 @@ impl SettingActPayload {
     pub fn signed_area(bytes: &[u8]) -> Result<core_rows::scope::Place, Refusal> {
         let (payload, area) = postcard::from_bytes::<(Self, core_rows::scope::Place)>(bytes)
             .map_err(|_| unreadable_act("a circle edit needs its signed area"))?;
-        if postcard::to_allocvec(&(payload, area)).ok().as_deref() != Some(bytes) {
+        if postcard::to_allocvec(&(payload, area)).ok().as_deref() != Some(bytes)
+            && Self::governance(bytes).is_none()
+        {
             return Err(unreadable_act("not a canonical scoped setting act"));
         }
         Ok(area)
@@ -351,6 +375,10 @@ pub struct SettingPart {
     /// out of the bytes when empty, so a part folded before the mark keeps its bytes.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) marks: BTreeMap<Name, BTreeMap<Id, crate::mark::MarkAct>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) governance: BTreeMap<SlotId, Vec<(Id, Option<crate::GovernanceReviewPayload>)>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(crate) votes: BTreeMap<Id, (Id, Id)>,
 }
 
 impl SettingPart {

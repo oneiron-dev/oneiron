@@ -24,6 +24,48 @@ use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+use crate::{SlotWrite, ValueBound, ValueBoundRules, Written, mark::bound_refused};
+
+pub(crate) fn check_bound(decl: &KeyDecl, bound: &ValueBound) -> Result<(), Refusal> {
+    let ordered = decl.rule != CompareRule::NotComparable;
+    let fits = |v: &Value| crate::value_fits(decl, v);
+    let valid = match bound {
+        ValueBound::Meet => ordered,
+        ValueBound::NoWiderThan(limit) => ordered && fits(limit),
+        ValueBound::OneOf(values) => {
+            !values.is_empty()
+                && values.iter().all(fits)
+                && values.windows(2).all(|pair| pair[0] < pair[1])
+        }
+        ValueBound::Any => true,
+    };
+    valid.then_some(()).ok_or_else(bound_refused)
+}
+
+pub(crate) fn admit_bound(
+    keys: &KeyTable,
+    decl: &KeyDecl,
+    bound: &ValueBound,
+    before: &SlotRead,
+    write: &SlotWrite,
+) -> Result<(), Refusal> {
+    check_bound(decl, bound)?;
+    let candidate = match &write.value {
+        Written::Set(bytes) => postcard::from_bytes::<Value>(bytes).map_err(|_| bound_refused())?,
+        // Removing a local bound can expose a wider inherited value now or later.
+        Written::Clear if *bound == ValueBound::Any => return Ok(()),
+        Written::Clear if write.place == SettingPlace::Vault => decl.default.clone(),
+        Written::Clear => return Err(bound_refused()),
+    };
+    let current = before
+        .as_value(decl)
+        .unwrap_or_else(|| decl.default.clone());
+    (crate::value_fits(decl, &candidate)
+        && bound.admits(decl, keys.supplied(&decl.name), &current, &candidate))
+    .then_some(())
+    .ok_or_else(bound_refused)
+}
+
 /// Who makes a change, as the Gate proved it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Actor {

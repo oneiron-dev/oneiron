@@ -76,8 +76,9 @@ pub use core_decls::setting::{
 pub use fit::{FitRow, fit_row_key, fitted_value, record_fit};
 pub use key::{KeyDeclRules, KeyTable};
 pub use mark::{
-    ACT_MOVE_MARK, Caller, MarkMove, MarkRow, MayChange, OwnerGrant, RelaxedRisky, SettingFold, SettingHanded, mark_row_key,
-    may_change, move_mark, relaxation, rooting_mark_moves,
+    ACT_MOVE_MARK, Caller, Electorate, GovernanceAt, GovernanceProof, GovernanceReviewPayload,
+    Governors, MarkMove, MarkRow, MayChange, OwnerGrant, RecoveryPolicy, RelaxedRisky, SettingFold,
+    SettingHanded, mark_row_key, may_change, move_mark, relaxation, rooting_mark_moves,
 };
 pub use pack_default::{
     Acceptor, POWER_ACCEPT_DEFAULT_NORMAL, POWER_ACCEPT_DEFAULT_RISKY, ProposedDefault, accept_proposed, may_accept_default, power_to_accept_default,
@@ -142,6 +143,19 @@ pub const KEY_FORK_TEMPLATE: Name = Name::new("tasks.fork_template");
 /// Undo send: how long a send waits before it leaves, so that it can be taken back. One core Setting for every
 /// channel, off by default (draft.md, `PQ6`; `DEC-0006`); a verb's `Undo::ByVerbWithin` names it as its window.
 pub const KEY_UNDO_SEND_WINDOW_MS: Name = Name::new("gate.undo_send_window_ms");
+
+pub const GOVERNANCE_RECOVERY_DELAY_MS: Name = Name::new("setting.governance.recovery_delay_ms");
+
+pub fn governance_recovery_delay_key() -> KeyDecl {
+    KeyDecl::new(
+        GOVERNANCE_RECOVERY_DELAY_MS,
+        Value::Int(7 * 24 * 3_600_000),
+        Value::Int(i64::MAX),
+        CompareRule::LargerIsStricter,
+    )
+    .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Circle])
+    .risky()
+}
 
 // CHOICE[PQ6]: off is a window of 0 ms; an unreadable row reads off as well, since the longest window would hold every send.
 /// The declaration of [`KEY_UNDO_SEND_WINDOW_MS`]: a longer window is stricter; the default, 0, is off.
@@ -226,7 +240,11 @@ pub mod words {
     /// A risky key is changed by one who is not the Owner and holds no Grant of the Owner's that names it.
     pub const RISKY_NEEDS_OWNER: Name = Name::new("setting.risky_needs_owner");
     /// A key's mark is moved by one who is not the Owner.
-    pub const MARK_NEEDS_OWNER: Name = Name::new("setting.mark_needs_owner");
+    pub const MARK_MOVE_NEEDS_OWNER: Name = Name::new("setting.mark_move_needs_owner");
+    pub const MARK_NEEDS_OWNER: Name = MARK_MOVE_NEEDS_OWNER;
+    pub const BOUND_REFUSED: Name = Name::new("setting.bound_refused");
+    pub const GOVERNANCE_QUORUM_UNMET: Name = Name::new("setting.governance_quorum_unmet");
+    pub const GOVERNANCE_RECOVERY_PENDING: Name = Name::new("setting.governance_recovery_pending");
     /// A pack's new default is accepted by one who is neither the Owner nor holds the pack-trust power for its class.
     pub const DEFAULT_NEEDS_OWNER: Name = Name::new("setting.default_needs_owner");
     /// No readable proposal of that pack for that key is kept.
@@ -259,6 +277,9 @@ pub fn words() -> Vec<Name> {
         ACT_NOT_HELD,
         RISKY_NEEDS_OWNER,
         MARK_NEEDS_OWNER,
+        BOUND_REFUSED,
+        GOVERNANCE_QUORUM_UNMET,
+        GOVERNANCE_RECOVERY_PENDING,
         DEFAULT_NEEDS_OWNER,
         NO_PROPOSAL,
         PROPOSAL_MOVED,

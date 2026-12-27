@@ -330,6 +330,44 @@ pub fn refold(read: &ReadState, from: usize) -> Result<FoldStep, Refusal> {
     })
 }
 
+impl Folded {
+    pub fn allows_zero_owners(&self) -> bool {
+        self.grant.allows_zero_owners() && self.owners().is_empty()
+    }
+
+    /// Called on the end's own branch. The legacy Grant switch is specific to Limits;
+    /// an explicit Check-in choice takes precedence there as well.
+    pub fn lockout_guard(&self, keys: &core_setting::KeyTable, limit: bool) -> bool {
+        use core_setting::{SettingPlace, SlotId, SlotRead, Value};
+        let slot = SlotId {
+            key: core_checkin::keys::LAST_OWNER_LOCKOUT,
+            place: SettingPlace::Vault,
+        };
+        match self.setting.read(&slot, keys, &SlotRead::NoRow) {
+            Some((SlotRead::Value(Value::Bool(on)), _)) => on,
+            Some((SlotRead::NoRow, _)) | None if limit => self.grant.policy().last_owner_lockout,
+            _ => true,
+        }
+    }
+}
+
+fn lockout_override(s: &Folded, cx: &FoldContext<'_>, act: &SignedAct) -> bool {
+    use core_checkin::act::LockoutReview;
+    let (kind, bytes) = (&act.body.kind, &act.body.payload);
+    let limit = *kind == grant_kinds::LIMIT;
+    if !s.lockout_guard(&cx.tables.keys, limit) {
+        return true;
+    }
+    let reviewed = if limit {
+        LockoutReview::signed_with::<core_grant::ChangeSet>(kind, bytes)
+    } else if *kind == grant_kinds::TAKE_BACK {
+        LockoutReview::signed_with::<core_grant::fold::TakeBack>(kind, bytes)
+    } else {
+        LockoutReview::signed_with::<people_acts::PutOut>(kind, bytes)
+    };
+    reviewed && signer_proves(s, act).is_some_and(|p| owner_grade_at(s, act, &p))
+}
+
 /// Step 2's choice 19 (VA-3): after a change of keys, owners or recovery made ON THIS MACHINE,
 /// one way to own the vault remains. `before` is the state the commit started from, `after` the
 /// last step's `next`. It is the commit's check, not a rule of the fold ("There is no last-key
@@ -353,7 +391,12 @@ pub fn check_ways_remain(before: &Folded, after: &Folded) -> Result<(), Refusal>
     if !changed {
         return Ok(());
     }
-    core_people::start::check_commit(&after.people, &after.rooting(), after.owners())
+    core_people::start::check_commit_with_lockout_override(
+        &after.people,
+        &after.rooting(),
+        after.owners(),
+        after.allows_zero_owners(),
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -762,7 +805,7 @@ fn fold_acts(
                 Some(Proof { at, took: Ok(took) }) => {
                     let owned = !matches!(took, Took::Machine(_)) && !f.owners().is_empty();
                     let landed = land_proved(&mut f, at, took, view, cx, act);
-                    if (owned && f.owners().is_empty())
+                    if (owned && f.owners().is_empty() && !f.allows_zero_owners())
                         || landed
                             .as_ref()
                             .is_err_and(|r| r.word == core_grant::words::LAST_OWNER)
@@ -870,12 +913,24 @@ fn land_proved(
     // key). People's `fold_proved_end` writes what such an end writes (the roster's key state, the binding, the person's
     // standing, the end's act) without judging its signer again. A proved binding took the host's word for owning only.
     if matches!(took, Took::People(_)) {
+        if landed
+            .as_ref()
+            .is_err_and(|r| r.word == core_people::words::LAST_OWNER)
+        {
+            return Err(Refusal::new(
+                core_grant::words::LAST_OWNER,
+                core_people::start::LOCK_OUT_WAY,
+            ));
+        }
         if act.body.kind != people_acts::KIND_HUMAN_BINDING {
             let handed = people_acts::Handed::new(at.rooting(), cx.times.authority);
             core_people::acts::fold_proved_end(&mut f.people, act, &handed, &at.values.ancestry)?;
         }
         grants_end_with_a_put_out(f, act);
         f.refresh_owners();
+        if act.body.kind == people_acts::KIND_PERSON_PUT_OUT && f.owners().is_empty() {
+            f.grant.note_zero_owners(lockout_override(at, cx, act));
+        }
         return Ok(());
     }
     landed
@@ -1794,6 +1849,13 @@ fn fold_grant(
             .grant_policy(view, &cx.tables.keys, Some(&ancestors));
         next_grant.resolve_policy(policy);
     }
+    let removal = *k == grant_kinds::TAKE_BACK || *k == grant_kinds::LIMIT;
+    let permit = removal && lockout_override(proved_at.unwrap_or(f), cx, act);
+    if removal {
+        let mut policy = next_grant.policy().clone();
+        policy.last_owner_lockout = !permit;
+        next_grant.resolve_policy(policy);
+    }
     let consumed_once = std::cell::Cell::new(None);
     if let Some(at) = proved_at
         && *k == grant_kinds::TAKE_BACK
@@ -1840,8 +1902,23 @@ fn fold_grant(
             pact_opening,
         )?;
     }
-    if versioned {
+    if versioned || removal {
         next_grant.resolve_policy(f.grant.policy().clone());
+    }
+    if removal {
+        let available = |g| core_grant::judge::available_owners(g, &f.people, act.body.at);
+        if !permit && !available(&f.grant).is_empty() && available(&next_grant).is_empty() {
+            return Err(Refusal::new(
+                core_grant::words::LAST_OWNER,
+                core_checkin::act::LockoutReview::for_action(k.clone()).loss_of_access,
+            ));
+        }
+        if !f.owners().is_empty() && core_grant::owners(&next_grant, &f.people).is_empty() {
+            next_grant.note_zero_owners(permit);
+        }
+    }
+    if owner_given.is_some() && next_grant.allows_zero_owners() {
+        next_grant.note_zero_owners(false);
     }
     f.grant = next_grant;
     if let (Some(person), Some(before)) = (owner_given, grant_before)
@@ -1918,6 +1995,64 @@ fn setting_grant_live(
             .all(|write| covers(&setting_write_reach(f, cx, ancestors, write)))
     } else {
         covers(&Reach::Vault)
+    }
+}
+
+impl Folded {
+    /// Supply exactly the same standing facts to preflight and to the signed fold. A vote
+    /// must still have a live signer, including the key which actually signed that vote.
+    pub fn with_governance<T>(
+        &self,
+        view: &dyn View,
+        keys: &core_setting::KeyTable,
+        key: &Name,
+        area: core_rows::scope::Place,
+        signer: PersonId,
+        owner: bool,
+        now: Moment,
+        act: Option<&SignedAct>,
+        check: impl FnOnce(&core_setting::GovernanceAt<'_>) -> Result<T, Refusal>,
+    ) -> Result<T, Refusal> {
+        let ancestors = act.map_or_else(
+            || self.order().iter().map(|id| id.0).collect(),
+            |a| ancestors_of_act(self.ancestry(), a),
+        );
+        let owners = core_grant::judge::available_owners(&self.grant, &self.people, now)
+            .into_iter()
+            .filter(|p| act.is_none_or(|a| owner_at(self, a, *p)))
+            .map(|p| p.0)
+            .collect();
+        let chain = project_chain_at(view, self, Some(Reach::At(area)));
+        let at = act.map(|a| act_at(self, a.id(), a));
+        let live = |person, vote: Option<Id>| {
+            let p = PersonId(person);
+            self.people.is_in(&p)
+                && core_grant::judge::governor_live(
+                    &self.grant,
+                    p,
+                    key,
+                    area,
+                    &chain,
+                    now,
+                    at.as_ref(),
+                )
+                && vote.is_none_or(|id| {
+                    log::act(view, &ActId(id)).is_some_and(|v| {
+                        self.people.person_of_key(&v.body.signer) == Some(p)
+                            && act.is_none_or(|a| key_stood_for(self, &v.body.signer, a))
+                    })
+                })
+        };
+        check(&core_setting::GovernanceAt {
+            keys,
+            ancestors: &ancestors,
+            now: now.0,
+            area,
+            signer: signer.0,
+            owner,
+            owners: &owners,
+            live: &live,
+        })
     }
 }
 
@@ -2213,29 +2348,65 @@ fn fold_setting(
     let mut setting = f.setting.clone();
     // The line the act's own signature meets, kept by Setting for a key whose notion supplies a check of it and judged
     // again at every fold (the root of the second readings' HIGH): judged only for an act that writes such a key.
-    match payload.iter().flat_map(|p| &p.writes).any(|w| {
-        cx.tables
-            .keys
-            .supplied(&w.key)
-            .is_some_and(|rule| rule.check_signed.is_some())
-    }) {
-        true => {
-            let line = core_secret::policy::line_met(f.vault.verdict_among(act, ancestry));
-            // The line the act asks of the next act on the policy (Secret's reading of its value): an act beside it that
-            // meets a lower line reads as not there while the two stand apart (the switch review's fork MED).
-            let asks =
-                crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload)
-                    .iter()
-                    .filter_map(core_secret::policy::line_asked)
-                    .max();
-            match asks {
-                Some(asks) => {
-                    SettingFold.fold_act_at_lines(&mut setting, &parts, &handed, line, asks)?
+    if act.body.kind == core_setting::ACT_SET
+        && let Some((area, _)) = SettingActPayload::governance(&act.body.payload)
+    {
+        let signer = signer_person(f, act).ok_or_else(|| {
+            Refusal::new(
+                core_setting::words::GOVERNANCE_QUORUM_UNMET,
+                "no live signer",
+            )
+        })?;
+        let write = payload
+            .as_ref()
+            .and_then(|p| p.writes.first())
+            .ok_or_else(|| {
+                Refusal::new(
+                    core_setting::words::ACT_UNREADABLE,
+                    "missing governed write",
+                )
+            })?;
+        let line = core_secret::policy::line_met(f.vault.verdict_among(act, ancestry));
+        let asks = crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload)
+            .iter()
+            .filter_map(core_secret::policy::line_asked)
+            .max();
+        f.with_governance(
+            view,
+            &cx.tables.keys,
+            &write.key,
+            area,
+            signer,
+            signer_is_owner,
+            act.body.at,
+            Some(act),
+            |at| SettingFold.fold_governed(&mut setting, &parts, &handed, at, line, asks),
+        )?;
+    } else {
+        match payload.iter().flat_map(|p| &p.writes).any(|w| {
+            cx.tables
+                .keys
+                .supplied(&w.key)
+                .is_some_and(|rule| rule.check_signed.is_some())
+        }) {
+            true => {
+                let line = core_secret::policy::line_met(f.vault.verdict_among(act, ancestry));
+                // The line the act asks of the next act on the policy (Secret's reading of its value): an act beside it that
+                // meets a lower line reads as not there while the two stand apart (the switch review's fork MED).
+                let asks =
+                    crate::crypto_policy::policy_values_written(&act.body.kind, &act.body.payload)
+                        .iter()
+                        .filter_map(core_secret::policy::line_asked)
+                        .max();
+                match asks {
+                    Some(asks) => {
+                        SettingFold.fold_act_at_lines(&mut setting, &parts, &handed, line, asks)?
+                    }
+                    None => SettingFold.fold_act_at_line(&mut setting, &parts, &handed, line)?,
                 }
-                None => SettingFold.fold_act_at_line(&mut setting, &parts, &handed, line)?,
             }
+            false => SettingFold.fold_act(&mut setting, &parts, &handed)?,
         }
-        false => SettingFold.fold_act(&mut setting, &parts, &handed)?,
     }
     // Card T23, the owner's addition: once Setting's rule counts the act, a write of a key that was RISKY as the act
     // knew the marks, and a move of a mark, ask for more than a sign-in on a hosted vault (People's rule, with how
@@ -6260,6 +6431,665 @@ mod tests {
             OwnerAccess::Direct,
             "direct owner-signed act opens via Direct"
         );
+    }
+
+    mod governance {
+        use super::*;
+        use core_checkin::{GuardedEffect, keys::LAST_OWNER_LOCKOUT};
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SetBy, Value, ValueBound};
+        use core_rows::scope::Axis;
+        use core_setting::{
+            ACT_SET, Electorate, GOVERNANCE_RECOVERY_DELAY_MS, GovernanceProof,
+            GovernanceReviewPayload, Governors, RecoveryPolicy, SettingActPayload, SettingPlace,
+            SlotId, SlotRead, SlotWrite,
+        };
+
+        const MODE: Name = Name::new("probe.choice");
+
+        fn governed() -> Second {
+            let mut vault = second();
+            let mut core = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
+            core.keys.extend(core_checkin::setting_keys());
+            core.keys
+                .push(core_setting::governance_recovery_delay_key());
+            let mut probe = Declaration::new(Name::new("probe"), Version::new(1, 0, 0));
+            probe.keys.push(
+                KeyDecl::new(
+                    MODE,
+                    Value::Int(1),
+                    Value::Int(1),
+                    CompareRule::NotComparable,
+                )
+                .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Circle])
+                .risky(),
+            );
+            vault.m.tables = Arc::new(put_together(&core, &[probe]).unwrap());
+            vault
+        }
+
+        fn area(slot: &SlotId) -> Place {
+            if let SettingPlace::Project(project) = slot.place {
+                Place {
+                    project: Axis::One(project),
+                    ..vault_place()
+                }
+            } else {
+                vault_place()
+            }
+        }
+
+        fn at_vault(key: Name) -> SlotId {
+            SlotId {
+                key,
+                place: SettingPlace::Vault,
+            }
+        }
+
+        fn world() -> Name {
+            GuardedEffect::WorldWideningByAgent.switch_key().unwrap()
+        }
+
+        impl Second {
+            fn review(
+                &self,
+                slot: &SlotId,
+                governors: Governors,
+                bound: Option<ValueBound>,
+                none: bool,
+            ) -> Result<GovernanceReviewPayload, Refusal> {
+                let next = Moment(11 + self.a.s.seq[&self.a.owner_pub]);
+                self.m.folded.with_governance(
+                    &self.m.view(),
+                    &self.m.tables.keys,
+                    &slot.key,
+                    area(slot),
+                    first_person(),
+                    true,
+                    next,
+                    None,
+                    |at| {
+                        self.m.folded.setting.review_delegation(
+                            at,
+                            slot.clone(),
+                            governors,
+                            bound,
+                            none,
+                        )
+                    },
+                )
+            }
+
+            fn value(&self, slot: &SlotId) -> SlotRead {
+                let keys = &self.m.tables.keys;
+                let empty = SlotRead::Value(keys.require(&slot.key).unwrap().default.clone());
+                self.m.folded.setting.read(slot, keys, &empty).unwrap().0
+            }
+
+            fn edit(
+                &mut self,
+                owner: bool,
+                slot: &SlotId,
+                value: Value,
+                proof: Option<GovernanceProof>,
+                refused: Option<Name>,
+            ) -> Id {
+                let write = SlotWrite::set(
+                    slot.key.clone(),
+                    slot.place,
+                    &value,
+                    self.m.folded.setting.heads(slot),
+                );
+                let payload = SettingActPayload {
+                    writes: vec![write],
+                };
+                let bytes = match proof {
+                    Some(p) => payload.encode_governed(area(slot), &p),
+                    None => payload.encode(),
+                };
+                let key = if owner { &self.a.owner } else { &self.k2 };
+                let act = self.a.s.next(&self.m, key, self.a.vault, ACT_SET, bytes);
+                let outcome = self.m.take(&act);
+                if let Some(word) = refused {
+                    assert_eq!(outcome, FoldOutcome::Refused);
+                    assert_eq!(
+                        log::verdict(&self.m.view(), &act.id()),
+                        Some(Verdict::CountsForNothing(word))
+                    );
+                } else {
+                    assert_eq!(
+                        outcome,
+                        FoldOutcome::Counted,
+                        "{:?}",
+                        log::verdict(&self.m.view(), &act.id())
+                    );
+                }
+                act.id().0
+            }
+        }
+
+        #[test]
+        fn p09_electorate_quorum_dedup_recovery_and_no_recovery_honesty() {
+            use GovernanceProof::*;
+            use core_setting::words::{
+                BOUND_REFUSED, GOVERNANCE_QUORUM_UNMET as QUORUM,
+                GOVERNANCE_RECOVERY_PENDING as WAIT,
+            };
+            let mut v = governed();
+            let board = Governors::AtLeast {
+                k: 2,
+                electorate: Electorate::Named([first_person().0, v.p2.0].into()),
+            };
+            let slot = SlotId {
+                key: MODE,
+                place: SettingPlace::Project(id("a")),
+            };
+            let other = SlotId {
+                key: MODE,
+                place: SettingPlace::Project(id("b")),
+            };
+            let modes = ValueBound::OneOf(vec![Value::Int(1), Value::Int(2)]);
+            let review = v.review(&slot, board.clone(), Some(modes), false).unwrap();
+            let version = v.edit(
+                true,
+                &slot,
+                Value::Int(1),
+                Some(Delegate {
+                    previous: None,
+                    review,
+                }),
+                None,
+            );
+            let vote = Some(Vote { version });
+            let one = v.edit(false, &slot, Value::Int(2), vote.clone(), None);
+            let same = v.edit(false, &slot, Value::Int(2), vote.clone(), None);
+            let different = v.edit(true, &slot, Value::Int(1), vote.clone(), None);
+            let decide = |votes| Some(Decide { version, votes });
+            for votes in [
+                vec![one],
+                vec![one, one],
+                vec![one, same],
+                vec![one, different],
+            ] {
+                v.edit(false, &slot, Value::Int(2), decide(votes), Some(QUORUM));
+            }
+            v.edit(
+                false,
+                &slot,
+                Value::Int(3),
+                vote.clone(),
+                Some(BOUND_REFUSED),
+            );
+            v.edit(false, &other, Value::Int(2), vote.clone(), Some(QUORUM));
+            assert_eq!(v.value(&slot), SlotRead::Value(Value::Int(1)));
+            let two = v.edit(true, &slot, Value::Int(2), vote, None);
+            v.edit(
+                false,
+                &other,
+                Value::Int(2),
+                decide(vec![one, two]),
+                Some(QUORUM),
+            );
+            v.edit(false, &slot, Value::Int(2), decide(vec![one, two]), None);
+            assert_eq!(v.value(&slot), SlotRead::Value(Value::Int(2)));
+            v.edit(
+                false,
+                &slot,
+                Value::Int(2),
+                decide(vec![one, two]),
+                Some(QUORUM),
+            );
+            v.edit(
+                true,
+                &slot,
+                Value::Int(1),
+                Some(Recover { version }),
+                Some(WAIT),
+            );
+
+            v.edit(
+                true,
+                &at_vault(GOVERNANCE_RECOVERY_DELAY_MS),
+                Value::Int(2),
+                None,
+                None,
+            );
+            let review = v
+                .review(&other, board.clone(), Some(ValueBound::Any), false)
+                .unwrap();
+            let version = v.edit(
+                true,
+                &other,
+                Value::Int(1),
+                Some(Delegate {
+                    previous: None,
+                    review,
+                }),
+                None,
+            );
+            v.edit(
+                true,
+                &other,
+                Value::Int(4),
+                Some(Recover { version }),
+                Some(WAIT),
+            );
+            let recovered = v.edit(true, &other, Value::Int(4), Some(Recover { version }), None);
+            assert!(v.m.folded.setting.delegation(&other, None).is_none());
+            let review = v
+                .review(&other, board, Some(ValueBound::Any), true)
+                .unwrap();
+            assert_eq!(review.recovery, RecoveryPolicy::AcknowledgedNone);
+            assert_eq!(review.recovery_deadline, None);
+            let grant = Delegate {
+                previous: Some(recovered),
+                review,
+            };
+            let version = v.edit(true, &other, Value::Int(4), Some(grant), None);
+            let one = v.edit(false, &other, Value::Int(7), Some(Vote { version }), None);
+            let two = v.edit(true, &other, Value::Int(7), Some(Vote { version }), None);
+            v.edit(
+                false,
+                &other,
+                Value::Int(7),
+                Some(Decide {
+                    version,
+                    votes: vec![one, two],
+                }),
+                None,
+            );
+            v.edit(
+                true,
+                &other,
+                Value::Int(1),
+                Some(Recover { version }),
+                Some(WAIT),
+            );
+            v.edit(true, &other, Value::Int(1), None, Some(WAIT));
+            assert_eq!(v.value(&other), SlotRead::Value(Value::Int(7)));
+            assert_eq!(*opened(&v.m).setting, *v.m.folded.setting);
+        }
+
+        #[test]
+        fn p09_last_owner_lockout_all_three_paths_and_replay_convergence() {
+            use core_checkin::act::LockoutReview;
+            use core_grant::{Change as Edit, ChangeSet, Limit, LimitKind};
+            use core_setting::words::{BOUND_REFUSED, GOVERNANCE_QUORUM_UNMET};
+            let lock = at_vault(LAST_OWNER_LOCKOUT);
+            for kind in [
+                grant_kinds::TAKE_BACK,
+                KIND_PERSON_PUT_OUT,
+                grant_kinds::LIMIT,
+            ] {
+                for (off, acknowledge) in [(false, false), (false, true), (true, false)] {
+                    let mut v = governed();
+                    if off {
+                        v.edit(true, &lock, Value::Bool(false), None, None);
+                    }
+                    let Second { mut a, mut m, .. } = v;
+                    let grant = GrantId::of(&[&a.acts[2].id().0.to_stored(), b"owner"]);
+                    let mut payload = if kind == grant_kinds::TAKE_BACK {
+                        bytes(&TakeBack { grant })
+                    } else if kind == KIND_PERSON_PUT_OUT {
+                        // Root standing is independent of the lockout switch.
+                        let (_, to) = a.s.key();
+                        let hand = a.s.next(
+                            &m,
+                            &a.owner,
+                            a.vault,
+                            core_vault::part::KIND_ROOT_HANDED_ON,
+                            bytes(&core_vault::part::RootHandedOn { to }),
+                        );
+                        assert_eq!(m.take(&hand), FoldOutcome::Counted);
+                        bytes(&PutOut {
+                            person: first_person(),
+                            how: PutOutHow::Leave,
+                        })
+                    } else {
+                        bytes(&ChangeSet {
+                            change_set_id: id("limit"),
+                            authored_under: Some(grant),
+                            change: Edit::Block(Limit {
+                                subject: Holder::person(first_person()),
+                                reach: Reach::Vault,
+                                kind: LimitKind::Deny,
+                                expires: Some(Moment(500)),
+                            }),
+                        })
+                    };
+                    if acknowledge {
+                        payload.extend(bytes(&LockoutReview::for_action(kind.clone())));
+                    }
+                    let act = a.s.next(&m, &a.owner, a.vault, kind.clone(), payload);
+                    let before = m.folded.clone();
+                    let result = m.take(&act);
+                    let allowed = off || acknowledge;
+                    assert_eq!(
+                        result == FoldOutcome::Counted,
+                        allowed,
+                        "{kind} {off} {acknowledge}: {:?}",
+                        log::verdict(&m.view(), &act.id())
+                    );
+                    let after = opened(&m);
+                    assert_eq!(
+                        after.allows_zero_owners(),
+                        allowed && kind != grant_kinds::LIMIT
+                    );
+                    assert_eq!(
+                        core_grant::judge::available_owners(
+                            &after.grant,
+                            &after.people,
+                            Moment(100)
+                        )
+                        .is_empty(),
+                        allowed
+                    );
+                    if kind == grant_kinds::LIMIT {
+                        assert_eq!(
+                            core_grant::judge::available_owners(
+                                &after.grant,
+                                &after.people,
+                                Moment(500)
+                            ),
+                            [first_person()]
+                        );
+                    } else if allowed {
+                        check_ways_remain(&before, &after).unwrap();
+                        assert_eq!(
+                            core_people::start::check_commit(
+                                &after.people,
+                                &after.rooting(),
+                                after.owners()
+                            )
+                            .unwrap_err()
+                            .word,
+                            core_people::words::NO_OWNER_IN
+                        );
+                    }
+                }
+            }
+
+            // The same two withdrawals arrive in both orders. The second branch has
+            // not seen the first withdrawal; only the switch at their shared parents counts.
+            for off in [false, true] {
+                let mut v = governed();
+                if off {
+                    let id = v.edit(true, &lock, Value::Bool(false), None, None);
+                    v.acts.push(log::act(&v.m.view(), &ActId(id)).unwrap());
+                }
+                let Second {
+                    mut a,
+                    mut m,
+                    p2,
+                    k2,
+                    mut acts,
+                    ..
+                } = v;
+                let root = GrantId::of(&[&a.acts[2].id().0.to_stored(), b"owner"]);
+                let role = Give {
+                    holder: Holder::person(p2),
+                    role: Some(core_grant::roles::OWNER),
+                    powers: BTreeSet::new(),
+                    reach: Reach::Vault,
+                    kind: GrantKind::Ordinary,
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                };
+                let give =
+                    a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE, bytes(&role));
+                assert_eq!(m.take(&give), FoldOutcome::Counted);
+                let (key, more) = an_owner_key_from_their_kit(&mut a, &mut m, p2, &k2);
+                acts.push(give.clone());
+                acts.extend(more);
+                let next = GrantId::of(&[&give.id().0.to_stored()]);
+                let first = a.s.next(
+                    &m,
+                    &a.owner,
+                    a.vault,
+                    grant_kinds::TAKE_BACK,
+                    bytes(&TakeBack { grant: next }),
+                );
+                let second = a.s.next(
+                    &m,
+                    &key,
+                    a.vault,
+                    grant_kinds::TAKE_BACK,
+                    bytes(&TakeBack { grant: root }),
+                );
+                let merged = every_arrival_order_on(&m.tables, &acts, &[first, second]);
+                assert_eq!(merged.folded.owners().is_empty(), off);
+                assert_eq!(merged.folded.allows_zero_owners(), off);
+            }
+
+            // A concurrent switch-off does not authorize an end whose parents held the guard on.
+            let Second {
+                mut a,
+                mut m,
+                p2,
+                k2,
+                mut acts,
+                ..
+            } = governed();
+            let naming = core_grant::setting_key_power(&lock.key).unwrap();
+            let give = a.s.next(
+                &m,
+                &a.owner,
+                a.vault,
+                grant_kinds::GIVE,
+                give_payload(Holder::person(p2), naming),
+            );
+            assert_eq!(m.take(&give), FoldOutcome::Counted);
+            acts.push(give);
+            let grant = GrantId::of(&[&a.acts[2].id().0.to_stored(), b"owner"]);
+            let remove = a.s.next(
+                &m,
+                &a.owner,
+                a.vault,
+                grant_kinds::TAKE_BACK,
+                bytes(&TakeBack { grant }),
+            );
+            let disable = SettingActPayload {
+                writes: vec![SlotWrite::set(
+                    lock.key.clone(),
+                    lock.place,
+                    &Value::Bool(false),
+                    vec![],
+                )],
+            };
+            let switch = a.s.next(&m, &k2, a.vault, ACT_SET, disable.encode());
+            let merged = every_arrival_order_on(&m.tables, &acts, &[switch, remove]);
+            assert!(!merged.folded.lockout_guard(&merged.tables.keys, false));
+            assert_eq!(merged.folded.owners(), &[first_person()]);
+
+            let mut v = governed();
+            for slot in [&lock, &at_vault(world())] {
+                v.edit(false, slot, Value::Bool(false), None, None);
+                assert_eq!(v.value(slot), SlotRead::Value(Value::Bool(true)));
+            }
+            let review = v
+                .review(
+                    &lock,
+                    Governors::Steward(v.p2.0),
+                    Some(ValueBound::OneOf(vec![Value::Bool(false)])),
+                    false,
+                )
+                .unwrap();
+            let grant = GovernanceProof::Delegate {
+                previous: None,
+                review,
+            };
+            let version = v.edit(true, &lock, Value::Bool(true), Some(grant), None);
+            let proof = Some(GovernanceProof::Decide {
+                version,
+                votes: vec![],
+            });
+            v.edit(false, &lock, Value::Bool(false), None, Some(BOUND_REFUSED));
+            v.edit(
+                false,
+                &at_vault(world()),
+                Value::Bool(false),
+                proof.clone(),
+                Some(GOVERNANCE_QUORUM_UNMET),
+            );
+            v.edit(
+                false,
+                &lock,
+                Value::Bool(true),
+                proof.clone(),
+                Some(BOUND_REFUSED),
+            );
+            v.edit(false, &lock, Value::Bool(false), proof, None);
+            assert!(!v.m.folded.lockout_guard(&v.m.tables.keys, false));
+            let mark = core_setting::MarkMove {
+                key: LAST_OWNER_LOCKOUT,
+                to: SetBy::Normal,
+            };
+            let act = v.a.s.next(
+                &v.m,
+                &v.k2,
+                v.a.vault,
+                core_setting::ACT_MOVE_MARK,
+                mark.encode(),
+            );
+            assert_eq!(v.m.take(&act), FoldOutcome::Refused);
+            assert_eq!(
+                log::verdict(&v.m.view(), &act.id()),
+                Some(Verdict::CountsForNothing(
+                    core_setting::words::MARK_MOVE_NEEDS_OWNER
+                ))
+            );
+        }
+
+        #[test]
+        fn p09_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
+            use core_setting::words::{BOUND_REFUSED, GOVERNANCE_QUORUM_UNMET, RISKY_NEEDS_OWNER};
+            let mut v = governed();
+            let slot = SlotId {
+                key: MODE,
+                place: SettingPlace::Project(id("policy")),
+            };
+            assert!(v.m.folded.setting.delegation(&slot, None).is_none());
+            let steward = Governors::Steward(v.p2.0);
+            let review = v
+                .review(&slot, steward.clone(), Some(ValueBound::Any), false)
+                .unwrap();
+            assert_eq!(review.scope, slot);
+            assert_eq!(
+                review.recovery,
+                RecoveryPolicy::OwnerAfterDelay(604_800_000)
+            );
+            assert_eq!(review.bound, ValueBound::Any);
+            assert!(review.loss_of_access.contains("suspended"));
+            for bound in [
+                None,
+                Some(ValueBound::Meet),
+                Some(ValueBound::NoWiderThan(Value::Int(1))),
+                Some(ValueBound::OneOf(vec![Value::Int(2), Value::Int(1)])),
+            ] {
+                assert_eq!(
+                    v.review(&slot, steward.clone(), bound, false)
+                        .unwrap_err()
+                        .word,
+                    BOUND_REFUSED
+                );
+            }
+            let delegate = |review| {
+                Some(GovernanceProof::Delegate {
+                    previous: None,
+                    review,
+                })
+            };
+            v.edit(
+                false,
+                &slot,
+                Value::Int(1),
+                delegate(review.clone()),
+                Some(RISKY_NEEDS_OWNER),
+            );
+            let mut tampered = v
+                .review(&slot, steward.clone(), Some(ValueBound::Any), true)
+                .unwrap();
+            tampered.loss_of_access.clear();
+            v.edit(
+                true,
+                &slot,
+                Value::Int(1),
+                delegate(tampered),
+                Some(GOVERNANCE_QUORUM_UNMET),
+            );
+            assert!(v.m.folded.setting.delegation(&slot, None).is_none());
+            for (key, default, changed) in [
+                (
+                    GOVERNANCE_RECOVERY_DELAY_MS,
+                    Value::Int(604_800_000),
+                    Value::Int(300),
+                ),
+                (LAST_OWNER_LOCKOUT, Value::Bool(true), Value::Bool(false)),
+                (world(), Value::Bool(true), Value::Bool(false)),
+                (
+                    core_checkin::keys::MULTI_OWNER_ERASE_VETO_MS,
+                    Value::Int(604_800_000),
+                    Value::Int(400),
+                ),
+            ] {
+                let key = at_vault(key);
+                assert_eq!(v.value(&key), SlotRead::Value(default.clone()));
+                v.edit(false, &key, changed.clone(), None, None);
+                assert_eq!(v.value(&key), SlotRead::Value(default));
+                v.edit(true, &key, changed.clone(), None, None);
+                assert_eq!(v.value(&key), SlotRead::Value(changed));
+            }
+            let review = v
+                .review(
+                    &slot,
+                    steward,
+                    Some(ValueBound::OneOf(vec![Value::Int(2)])),
+                    false,
+                )
+                .unwrap();
+            let version = v.edit(true, &slot, Value::Int(1), delegate(review.clone()), None);
+            assert_eq!(
+                review.recovery_deadline,
+                Some(310 + v.a.s.seq[&v.a.owner_pub])
+            );
+            assert_eq!(
+                v.m.folded.setting.delegation(&slot, None),
+                Some((version, &review))
+            );
+            let proof = Some(GovernanceProof::Decide {
+                version,
+                votes: vec![],
+            });
+            v.edit(
+                false,
+                &slot,
+                Value::Int(3),
+                proof.clone(),
+                Some(BOUND_REFUSED),
+            );
+            v.edit(false, &slot, Value::Int(2), proof, None);
+            assert_eq!(v.value(&slot), SlotRead::Value(Value::Int(2)));
+            let circle = core_grant::ChangeSet {
+                authored_under: None,
+                change_set_id: id("circular"),
+                change: core_grant::Change::Bind(core_grant::Membership {
+                    subject: Holder::person(v.p2),
+                    circle: core_grant::circles::starter(core_grant::circles::OWNERS),
+                    pin: None,
+                    expires: None,
+                    timed_release: false,
+                }),
+            };
+            let act =
+                v.a.s
+                    .next(&v.m, &v.a.owner, v.a.vault, circle.kind(), bytes(&circle));
+            assert_eq!(v.m.take(&act), FoldOutcome::Refused);
+            assert_eq!(
+                log::verdict(&v.m.view(), &act.id()),
+                Some(Verdict::CountsForNothing(
+                    core_grant::words::CIRCULAR_OWNERS_ELECTORATE
+                ))
+            );
+        }
     }
 
     #[test]

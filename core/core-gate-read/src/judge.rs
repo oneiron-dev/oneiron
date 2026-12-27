@@ -2739,7 +2739,7 @@ pub fn owner_grade_proved(actor: &ProvedActor) -> Result<(), Refusal> {
 }
 
 /// [`more_than_a_sign_in`] for a move of a Setting's MARK, asked of an Owner alone: Setting's rule refuses everyone
-/// else in its own word (`setting.mark_needs_owner`), whatever they hold.
+/// else in its own word (`setting.mark_move_needs_owner`), whatever they hold.
 pub fn more_than_a_sign_in_for_a_mark(
     read: &ReadState,
     actor: &ProvedActor,
@@ -2790,6 +2790,26 @@ fn who_may_change_key(
     }
     let (grant, people) = (&read.folded.grant, &read.folded.people);
     let under = |holder: &Holder| {
+        if power.power == core_setting::ACT_SET
+            && *holder == actor.holder()
+            && let ProvedActor::Person(p) = actor
+            && people.is_in(&p.person)
+            && let Some(id) =
+                read.folded
+                    .setting
+                    .governor_for(key, power.place, p.person.0, owner_proved)
+            && core_grant::judge::governor_live(
+                grant,
+                p.person,
+                key,
+                power.place,
+                &power.chain,
+                read.times.authority,
+                None,
+            )
+        {
+            return Ok(core_setting::MayChange::UnderOwnerGrant(id));
+        }
         let owner_grants: Vec<core_setting::OwnerGrant> =
             core_grant::judge::owner_grants_naming_keys(
                 holder,

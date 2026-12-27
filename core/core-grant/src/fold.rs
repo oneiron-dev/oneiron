@@ -393,6 +393,9 @@ pub struct GrantPart {
     pub(crate) circles: crate::circles::CircleBook,
     #[serde(skip)]
     pub(crate) policy: crate::access::Policy,
+    /// Derived from a counted end; not an ambient switch for the next removal.
+    #[serde(skip)]
+    zero_owners_authorized: bool,
     /// Imported base role table from `grant.role_scope` (retaining custom rows/removals, stripped
     /// of any privileged `x.power.y` act powers so a live Setting never votes on act powers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -420,6 +423,14 @@ pub struct GrantPart {
 }
 
 impl GrantPart {
+    pub fn note_zero_owners(&mut self, authorized: bool) {
+        self.zero_owners_authorized = authorized;
+    }
+
+    pub fn allows_zero_owners(&self) -> bool {
+        self.zero_owners_authorized
+    }
+
     /// True when `id` is a derived automatic house-room Talk Grant rather than a persisted Grant.
     pub fn is_house_room_grant(&self, id: &GrantId) -> bool {
         self.house_room_grants.contains_key(id)
@@ -1049,6 +1060,26 @@ fn fold_decided(
     Ok(())
 }
 
+impl ChangeSet {
+    /// The selector is computed from live Owner Grants, never from membership of itself.
+    pub fn check_owners_electorate(&self) -> Result<(), Refusal> {
+        use crate::circles::{OWNERS, starter};
+        let owners = starter(OWNERS);
+        let circular = match &self.change {
+            Change::Circle(c) => c.id == owners || c.label == OWNERS,
+            Change::Bind(m) | Change::Move { to: m, .. } => m.circle == owners,
+            _ => false,
+        };
+        if circular {
+            return Err(refuse(
+                words::CIRCULAR_OWNERS_ELECTORATE,
+                "@owners is not a writable roster",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// The place whose chain of parents the Gate must hand to [`fold_act`] for this act, if any.
 pub fn place_of_act(kind: &Name, payload: &[u8]) -> Option<Reach> {
     if *kind == act_kinds::GIVE {
@@ -1156,7 +1187,17 @@ fn apply_opened(
                 "wrong kind for this change",
             ));
         }
-        crate::circles::apply(part, set, d, people, table, chain).map(|_| ())
+        set.check_owners_electorate()?;
+        match crate::circles::apply(part, set, d, people, table, chain) {
+            Err(r) if r.word == words::LAST_OWNER => Err(refuse(
+                words::LAST_OWNER,
+                format!(
+                    "a Limit would leave no active Owner; {}",
+                    core_people::start::LOCK_OUT_WAY
+                ),
+            )),
+            result => result.map(|_| ()),
+        }
     } else if *kind == k::NARROW {
         narrow(part, decode(bytes)?, d, people, table, chain)
     } else if *kind == k::TAKE_BACK {
@@ -2018,8 +2059,8 @@ fn take_back(
             held.insert(at, (act, p.grant));
         }
     }
-    // GR-5: the last Owner is not removed, on one machine or across two branches; no Setting lets it through.
-    if had_owner && owners(part, people).is_empty() {
+    // Only the Gate's decision for this end may bypass the default concurrent tie-break.
+    if had_owner && owners(part, people).is_empty() && part.policy.last_owner_lockout {
         return keep_an_owner(part, people, p.grant, d);
     }
     Ok(())

@@ -26,6 +26,337 @@ use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::{SlotId, SlotRead, SlotWrite, ValueBound};
+use core_rows::scope::Place;
+
+/// A scoped Grant is keyed by the exact slot. Absence at creation means Owner governance;
+/// recovery restores this state but keeps its version so old votes cannot be replayed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Electorate {
+    Named(BTreeSet<Id>),
+    Owners,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Governors {
+    Steward(Id),
+    AtLeast { k: u32, electorate: Electorate },
+}
+
+impl Governors {
+    pub fn includes(&self, person: Id, owner: bool) -> bool {
+        match self {
+            Self::Steward(id) => person == *id,
+            Self::AtLeast {
+                electorate: Electorate::Named(ids),
+                ..
+            } => ids.contains(&person),
+            Self::AtLeast {
+                electorate: Electorate::Owners,
+                ..
+            } => owner,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RecoveryPolicy {
+    OwnerAfterDelay(u64),
+    AcknowledgedNone,
+}
+
+/// Sent for review *before* the Owner signs. The same bytes go into the signed delegation;
+/// the fold recomputes the deadline from the parents rather than trusting the display.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GovernanceReviewPayload {
+    pub scope: SlotId,
+    pub area: Place,
+    pub governors: Governors,
+    pub bound: ValueBound,
+    pub recovery: RecoveryPolicy,
+    pub recovery_deadline: Option<u64>,
+    pub loss_of_access: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GovernanceProof {
+    Delegate {
+        previous: Option<Id>,
+        review: GovernanceReviewPayload,
+    },
+    Vote {
+        version: Id,
+    },
+    Decide {
+        version: Id,
+        votes: Vec<Id>,
+    },
+    Recover {
+        version: Id,
+    },
+}
+
+/// Ids in a decision refer only to counted, separately signed votes. No signer list is
+/// accepted from a caller. Gate supplies live standing and computed @owners membership.
+pub struct GovernanceAt<'a> {
+    pub keys: &'a KeyTable,
+    pub ancestors: &'a BTreeSet<Id>,
+    pub now: u64,
+    pub area: Place,
+    pub signer: Id,
+    pub owner: bool,
+    pub owners: &'a BTreeSet<Id>,
+    pub live: &'a dyn Fn(Id, Option<Id>) -> bool,
+}
+
+pub(crate) fn bound_refused() -> Refusal {
+    Refusal::new(
+        words::BOUND_REFUSED,
+        "the scoped write needs an explicit, applicable value bound",
+    )
+}
+
+fn quorum() -> Refusal {
+    Refusal::new(
+        words::GOVERNANCE_QUORUM_UNMET,
+        "a decision needs distinct live signatures on this exact revision",
+    )
+}
+
+fn pending() -> Refusal {
+    Refusal::new(
+        words::GOVERNANCE_RECOVERY_PENDING,
+        "Owner recovery is disabled or its deadline has not passed",
+    )
+}
+
+impl SettingPart {
+    /// Candidate authority for the Gate's preflight only. The exact slot and the
+    /// signed value still have to pass check_governance at the write.
+    pub fn governor_for(&self, key: &Name, area: Place, person: Id, owner: bool) -> Option<Id> {
+        self.governance.iter().find_map(|(slot, history)| {
+            let (id, review) = history.last()?;
+            let rule = review.as_ref()?;
+            (slot.key == *key && rule.area == area && rule.governors.includes(person, owner))
+                .then_some(*id)
+        })
+    }
+
+    pub fn delegation(
+        &self,
+        slot: &SlotId,
+        ancestors: Option<&BTreeSet<Id>>,
+    ) -> Option<(Id, &GovernanceReviewPayload)> {
+        let (version, policy) = self
+            .governance
+            .get(slot)?
+            .iter()
+            .rev()
+            .find(|(id, _)| ancestors.is_none_or(|ids| ids.contains(id)))?;
+        Some((*version, policy.as_ref()?))
+    }
+
+    /// Scope-specific seed, then the vault's choice, then the declared default. A bad
+    /// wait cannot accidentally turn a delayed recovery into an immediate takeover.
+    pub fn recovery_seed(
+        &self,
+        keys: &KeyTable,
+        place: SettingPlace,
+        ancestors: &BTreeSet<Id>,
+    ) -> RecoveryPolicy {
+        let key = crate::GOVERNANCE_RECOVERY_DELAY_MS;
+        let seed = crate::governance_recovery_delay_key();
+        let read = |place| {
+            let slot = SlotId {
+                key: key.clone(),
+                place,
+            };
+            let (value, _, _) = self.read_among(&slot, keys, &SlotRead::NoRow, ancestors)?;
+            value.as_value(&seed)
+        };
+        let wait = read(place)
+            .or_else(|| read(SettingPlace::Vault))
+            .unwrap_or_else(|| seed.default.clone());
+        RecoveryPolicy::OwnerAfterDelay(
+            wait.as_int()
+                .and_then(|n| u64::try_from(n).ok())
+                .unwrap_or(u64::MAX),
+        )
+    }
+
+    pub fn review_delegation(
+        &self,
+        at: &GovernanceAt<'_>,
+        scope: SlotId,
+        governors: Governors,
+        bound: Option<ValueBound>,
+        acknowledge_no_recovery: bool,
+    ) -> Result<GovernanceReviewPayload, Refusal> {
+        if !at.owner {
+            return Err(Refusal::new(
+                words::RISKY_NEEDS_OWNER,
+                "only the Owner delegates this slot",
+            ));
+        }
+        let bound = bound.ok_or_else(bound_refused)?;
+        let decl = at.keys.require(&scope.key)?;
+        crate::change::check_bound(decl, &bound)?;
+        let eligible = |id| (at.live)(id, None);
+        let valid = match &governors {
+            Governors::Steward(id) => eligible(*id),
+            Governors::AtLeast { k, electorate } => {
+                let members = match electorate {
+                    Electorate::Named(members) => members,
+                    Electorate::Owners => at.owners,
+                };
+                *k > 0 && members.iter().copied().filter(|id| eligible(*id)).count() >= *k as usize
+            }
+        };
+        if !valid {
+            return Err(quorum());
+        }
+        let recovery = if acknowledge_no_recovery {
+            RecoveryPolicy::AcknowledgedNone
+        } else {
+            self.recovery_seed(at.keys, scope.place, at.ancestors)
+        };
+        let (recovery_deadline, loss) = match recovery {
+            RecoveryPolicy::OwnerAfterDelay(ms) => (
+                Some(at.now.saturating_add(ms)),
+                "Owner value control is suspended until recovery",
+            ),
+            RecoveryPolicy::AcknowledgedNone => (
+                None,
+                "Owner value control is lost; no recovery if the governors are unavailable",
+            ),
+        };
+        Ok(GovernanceReviewPayload {
+            scope,
+            area: at.area,
+            governors,
+            bound,
+            recovery,
+            recovery_deadline,
+            loss_of_access: loss.into(),
+        })
+    }
+
+    /// Same check before signing and on every historical fold. The delegation id commits
+    /// to its electorate, place, bound and recovery. The heads bind the value revision.
+    pub fn check_governance(
+        &self,
+        at: &GovernanceAt<'_>,
+        write: &SlotWrite,
+        proof: &GovernanceProof,
+    ) -> Result<(), Refusal> {
+        let slot = SlotId {
+            key: write.key.clone(),
+            place: write.place,
+        };
+        let decl = at.keys.require(&write.key)?;
+        let mark = self
+            .mark_among(&write.key, at.ancestors)
+            .unwrap_or(decl.set_by);
+        if mark != SetBy::Risky
+            || !decl.admits(write.place.kind())
+            || decl.sync != crate::Sync::Vault
+        {
+            return Err(bound_refused());
+        }
+        match write.place {
+            SettingPlace::Project(id) if at.area.project == core_rows::scope::Axis::One(id) => {}
+            SettingPlace::Circle(_) => {} // Gate additionally proves the roster and area.
+            SettingPlace::Vault if at.area.project == core_rows::scope::Axis::Whole => {}
+            _ => return Err(quorum()),
+        }
+        let (before, _, heads) = self
+            .read_among(&slot, at.keys, &SlotRead::NoRow, at.ancestors)
+            .ok_or_else(quorum)?;
+        if write.seen != heads || !(at.live)(at.signer, None) {
+            return Err(quorum());
+        }
+        let current = self.governance.get(&slot).and_then(|versions| {
+            versions
+                .iter()
+                .rev()
+                .find(|(id, _)| at.ancestors.contains(id))
+        });
+        if let GovernanceProof::Delegate { previous, review } = proof {
+            if current.is_some_and(|(_, p)| p.is_some()) || *previous != current.map(|(id, _)| *id)
+            {
+                return Err(pending());
+            }
+            let expected = self.review_delegation(
+                at,
+                slot,
+                review.governors.clone(),
+                Some(review.bound.clone()),
+                review.recovery == RecoveryPolicy::AcknowledgedNone,
+            )?;
+            return if expected == *review {
+                Ok(())
+            } else {
+                Err(quorum())
+            };
+        }
+        let Some((id, Some(review))) = current else {
+            return Err(quorum());
+        };
+        if review.area != at.area || review.scope != slot {
+            return Err(quorum());
+        }
+        let version = match proof {
+            GovernanceProof::Recover { version } => {
+                return if *version == *id
+                    && at.owner
+                    && review.recovery_deadline.is_some_and(|t| t <= at.now)
+                {
+                    Ok(())
+                } else {
+                    Err(pending())
+                };
+            }
+            GovernanceProof::Vote { version } | GovernanceProof::Decide { version, .. } => *version,
+            GovernanceProof::Delegate { .. } => unreachable!(),
+        };
+        let member = |person| {
+            review
+                .governors
+                .includes(person, at.owners.contains(&person))
+        };
+        if version != *id || !member(at.signer) {
+            return Err(quorum());
+        }
+        crate::change::admit_bound(at.keys, decl, &review.bound, &before, write)?;
+        match (&review.governors, proof) {
+            (Governors::Steward(_), GovernanceProof::Decide { votes, .. }) if votes.is_empty() => {
+                Ok(())
+            }
+            (Governors::AtLeast { .. }, GovernanceProof::Vote { .. }) => Ok(()),
+            (Governors::AtLeast { k, .. }, GovernanceProof::Decide { votes, .. }) => {
+                let digest = write.vote_digest(at.area, version);
+                let mut distinct = BTreeSet::new();
+                for vote in votes {
+                    let &(signer, signed) = self.votes.get(vote).ok_or_else(quorum)?;
+                    if signed != digest
+                        || !at.ancestors.contains(vote)
+                        || !member(signer)
+                        || !(at.live)(signer, Some(*vote))
+                        || !distinct.insert(signer)
+                    {
+                        return Err(quorum());
+                    }
+                }
+                if distinct.len() < *k as usize {
+                    return Err(quorum());
+                }
+                Ok(())
+            }
+            _ => Err(quorum()),
+        }
+    }
+}
+
 /// The kind of signed act by which the Owner moves a key's mark in a rooted vault.
 pub const ACT_MOVE_MARK: Name = Name::new("setting.move_mark");
 
@@ -286,7 +617,7 @@ impl FoldRule for SettingFold {
         ACT_KINDS
     }
     fn fold_act(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>) -> Result<(), Refusal> {
-        self.fold_with_line(part, act, h, None, None)
+        self.fold_with_line(part, act, h, None, None, false)
     }
 }
 
@@ -297,19 +628,95 @@ impl SettingFold {
     /// every order of arrival. It can NOT widen what an act counts for: a key whose rule supplies no `check_signed`
     /// is judged by its `check` as before.
     pub fn fold_act_at_line(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: u8) -> Result<(), Refusal> {
-        self.fold_with_line(part, act, h, Some(line), None)
+        self.fold_with_line(part, act, h, Some(line), None, false)
     }
 
     /// [`Self::fold_act_at_line`] with `asks`, the line the act's value asks of the next act on such a key (Secret's
     /// `policy::line_asked`), kept beside `line`: an act of the slot that meets a lower line and stands apart from
     /// this one reads as not there while they stand apart. It can NOT widen what an act counts for.
     pub fn fold_act_at_lines(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: u8, asks: u8) -> Result<(), Refusal> {
-        self.fold_with_line(part, act, h, Some(line), Some(asks))
+        self.fold_with_line(part, act, h, Some(line), Some(asks), false)
     }
 
-    fn fold_with_line(&self, part: &mut SettingPart, act: &ActParts, h: &SettingHanded<'_>, line: Option<u8>, asks: Option<u8>) -> Result<(), Refusal> {
+    pub fn fold_governed(
+        &self,
+        part: &mut SettingPart,
+        act: &ActParts,
+        h: &SettingHanded<'_>,
+        at: &GovernanceAt<'_>,
+        line: u8,
+        asks: Option<u8>,
+    ) -> Result<(), Refusal> {
+        use crate::SettingActPayload;
+        let (area, proof) =
+            SettingActPayload::governance(&act.payload).ok_or_else(bound_refused)?;
+        let payload = SettingActPayload::decode(&act.payload).ok_or_else(bound_refused)?;
+        let [write] = payload.writes.as_slice() else {
+            return Err(bound_refused());
+        };
+        if act.kind != crate::ACT_SET
+            || area != at.area
+            || h.signer_is_owner != at.owner
+            || h.proofs.decider != Some(crate::Actor::Person(at.signer))
+        {
+            return Err(quorum());
+        }
+        part.check_governance(at, write, &proof)?;
+        if let GovernanceProof::Vote { version } = proof {
+            part.votes
+                .insert(act.id, (at.signer, write.vote_digest(area, version)));
+            return Ok(());
+        }
+        self.fold_with_line(part, act, h, Some(line), asks, true)?;
+        let policy = match proof {
+            GovernanceProof::Delegate { review, .. } => Some(review),
+            GovernanceProof::Recover { .. } => None,
+            _ => return Ok(()),
+        };
+        let slot = SlotId {
+            key: write.key.clone(),
+            place: write.place,
+        };
+        part.governance
+            .entry(slot)
+            .or_default()
+            .push((act.id, policy));
+        Ok(())
+    }
+
+    fn fold_with_line(
+        &self,
+        part: &mut SettingPart,
+        act: &ActParts,
+        h: &SettingHanded<'_>,
+        line: Option<u8>,
+        asks: Option<u8>,
+        governed: bool,
+    ) -> Result<(), Refusal> {
         if act.kind == ACT_MOVE_MARK {
             return fold_mark_act(part, act.id, &act.payload, h.signer_is_owner, h.ancestors);
+        }
+        if !governed && (act.kind == crate::ACT_SET || act.kind == crate::ACT_BATCH) {
+            if crate::SettingActPayload::governance(&act.payload).is_some() {
+                return Err(bound_refused());
+            }
+            if !part.governance.is_empty()
+                && let Some(payload) = crate::SettingActPayload::decode(&act.payload)
+            {
+                for write in payload.writes {
+                    let slot = SlotId {
+                        key: write.key,
+                        place: write.place,
+                    };
+                    if part.delegation(&slot, Some(h.ancestors)).is_some() {
+                        return Err(if h.signer_is_owner {
+                            pending()
+                        } else {
+                            bound_refused()
+                        });
+                    }
+                }
+            }
         }
         // A key's power is its mark at the act's own parents (the Owner's signed moves among its ancestors, else the
         // declared mark; card T2): a normal key counts by the act's proofs; a risky key counts in full for the Owner or
@@ -322,6 +729,9 @@ impl SettingFold {
             let declared = |row: &Id| h.rows.get(row).zip(h.keys.get(key)).is_some_and(|(kind, decl)| decl.row_kinds.contains(kind) && decl.admits(place.kind()));
             if place.row().is_some_and(|row| !declared(&row)) {
                 return CountsBy::NotHeld;
+            }
+            if governed {
+                return CountsBy::Full;
             }
             let mark = marks.get(key).copied().or_else(|| h.keys.get(key).map(|d| d.set_by)).unwrap_or(SetBy::Normal);
             match may_change(key, mark, &caller) {

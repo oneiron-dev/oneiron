@@ -44,6 +44,7 @@ use core_grant::{Giver, Reach};
 use core_setting::{Actor, Caller, ChangeOf, Direction, InForce, Kin, MayChange, OwnerGrant, ReadAt, RowRelation, SettingActPayload, SettingPlace, SlotId, SlotWrite};
 pub use core_setting::MarkMove;
 use core_rows::store::{Batch, Expected, RowKey, View};
+use core_setting::GovernanceProof;
 use serde::{Deserialize, Serialize};
 
 /// The effect of a change of a Setting's value.
@@ -475,7 +476,16 @@ fn item_exists(view: &dyn View, key: &Name, place: &SettingPlace) -> Result<(), 
 
 /// A set (`value: Some`) or a clear (`None`) of one slot. `row`: the row the act names, for a slot at a row; such a
 /// change is a stored row of this machine in every vault and is never signed.
-fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, place: SettingPlace, value: Option<Value>, row: Option<&core_setting::RowPlace>) -> Result<CoreAnswer, Refusal> {
+fn change(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    key: Name,
+    place: SettingPlace,
+    value: Option<Value>,
+    row: Option<&core_setting::RowPlace>,
+    proof: Option<GovernanceProof>,
+) -> Result<CoreAnswer, Refusal> {
     let context = slot_fits(cx, facts, &place, row)?;
     let keys = &facts.tables.keys;
     // An import admission counts only as its setter's own act (need CAL-N1): the row's stamp names the FIRST caller of
@@ -509,7 +519,65 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
         None => core_setting::clear_as(view, keys, &key, place, signer, folded)?,
     };
     // The mark of the key: who may change it. What the verdict relied on is expected by the commit on both paths.
-    let (verdict, relied_on) = may_change(cx, view, facts, &key)?;
+    let slot = SlotId {
+        key: key.clone(),
+        place,
+    };
+    let setting = &facts.folded.setting;
+    let write = || {
+        let seen = setting.heads(&slot);
+        match &value {
+            Some(v) => SlotWrite::set(key.clone(), place, v, seen),
+            None => SlotWrite::clear(key.clone(), place, seen),
+        }
+    };
+    let (verdict, relied_on) = if let Some(proof) = &proof {
+        let actor = cx
+            .actor
+            .as_person()
+            .filter(|_| facts.folded.rooted && facts.called_by.is_none() && cx.actor == cx.for_whom)
+            .ok_or_else(|| {
+                Refusal::new(
+                    core_setting::words::BOUND_REFUSED,
+                    "a governor signs their own edit",
+                )
+            })?;
+        let owner = actor_is_owner(cx, facts);
+        facts.folded.with_governance(
+            view,
+            keys,
+            &key,
+            cx.place,
+            actor,
+            owner,
+            cx.at,
+            None,
+            |at| setting.check_governance(at, &write(), proof),
+        )?;
+        let verdict = match proof {
+            GovernanceProof::Vote { version } | GovernanceProof::Decide { version, .. } => {
+                MayChange::UnderOwnerGrant(*version)
+            }
+            _ => MayChange::Owner,
+        };
+        (
+            verdict,
+            expect_as_seen(view, core_setting::mark_row_key(&key), Batch::new()),
+        )
+    } else {
+        if setting.delegation(&slot, None).is_some() {
+            let word = if actor_is_owner(cx, facts) {
+                core_setting::words::GOVERNANCE_RECOVERY_PENDING
+            } else {
+                core_setting::words::BOUND_REFUSED
+            };
+            return Err(Refusal::new(
+                word,
+                "this scoped slot needs its signed governance proof",
+            ));
+        }
+        may_change(cx, view, facts, &key)?
+    };
     if value.is_some() {
         item_exists(view, &key, &place)?;
     }
@@ -531,15 +599,28 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     // A person's signed change is listed here: Setting's fold counts it in full (the Owner's, one under the Owner's Grant
     // that names a risky key, and a normal key's under the power to set, by the same Grants as the act knew them).
     // TRIAL[join-change-list-1]: a machine's signed change is counted by its proofs (a move to the stricter on its own row, else a proposal) and is not listed here; the fold's views would add the entry where the projection moves a row.
-    let batch = if cx.actor.as_person().is_some() { listed(relied_on)? } else { relied_on };
-    let seen = facts.folded.setting.heads(&SlotId { key: key.clone(), place });
-    let write = match &value {
-        Some(v) => SlotWrite::set(key, place, v, seen),
-        None => SlotWrite::clear(key, place, seen),
+    let vote = matches!(proof, Some(GovernanceProof::Vote { .. }));
+    let batch = if !vote && cx.actor.as_person().is_some() {
+        listed(relied_on)?
+    } else {
+        relied_on
     };
-    let payload = SettingActPayload { writes: vec![write] };
-    let draft = ActDraft { kind: core_setting::ACT_SET, payload: payload.encode_at(&context) };
-    Ok(CoreAnswer { output: encode(&out), batch, acts: vec![draft] })
+    let payload = SettingActPayload {
+        writes: vec![write()],
+    };
+    let bytes = match proof {
+        None => payload.encode_at(&context),
+        Some(proof) => payload.encode_governed(cx.place, &proof),
+    };
+    let draft = ActDraft {
+        kind: core_setting::ACT_SET,
+        payload: bytes,
+    };
+    Ok(CoreAnswer {
+        output: encode(&out),
+        batch,
+        acts: vec![draft],
+    })
 }
 
 /// The slot state on the permissions screen. Rollback reads the vault's own change list,
@@ -709,6 +790,7 @@ pub(crate) fn install_change(
         SettingPlace::Vault,
         line.after.clone(),
         None,
+        None,
     )?;
     let target = facts.tables.keys.require(&line.key)?;
     out.batch = out.batch.expect(
@@ -821,14 +903,32 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
     Ok(core_checkin::setting_change_reaches(mark_now(view, facts, &key)?, class.direction))
 }
 
+/// Existing set and clear forms are unchanged. A scoped call supplies the pair
+/// (ordinary arguments, GovernanceProof); malformed extensions never fall back to Any.
+fn value_args<T: serde::de::DeserializeOwned>(
+    decl: &VerbDecl,
+    cx: &ActContext,
+    input: &[u8],
+) -> Result<(T, Option<GovernanceProof>), Refusal> {
+    let bytes = super::frame_args(decl, cx, input)?;
+    let (args, tail) = postcard::take_from_bytes(&bytes)
+        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "invalid setting arguments"))?;
+    if tail.is_empty() {
+        return Ok((args, None));
+    }
+    let proof = postcard::from_bytes(tail)
+        .map_err(|_| Refusal::new(core_setting::words::BOUND_REFUSED, "invalid delegation"))?;
+    Ok((args, Some(proof)))
+}
+
 fn set(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let a: SlotValue = args(&set_decl(), cx, input)?;
-    change(cx, view, facts, a.key, a.place, Some(a.value), None)
+    let (a, proof) = value_args::<SlotValue>(&set_decl(), cx, input)?;
+    change(cx, view, facts, a.key, a.place, Some(a.value), None, proof)
 }
 
 fn clear(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let a: Slot = args(&clear_decl(), cx, input)?;
-    change(cx, view, facts, a.key, a.place, None, None)
+    let (a, proof) = value_args::<Slot>(&clear_decl(), cx, input)?;
+    change(cx, view, facts, a.key, a.place, None, None, proof)
 }
 
 fn read_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -848,13 +948,22 @@ fn read_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts
 fn set_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RowSlotValue = args(&set_at_row_decl(), cx, input)?;
     let (row, slot) = row_slot(cx, view, facts, SET, &a.at)?;
-    change(cx, view, facts, a.at.key, slot, Some(a.value), Some(&row))
+    change(
+        cx,
+        view,
+        facts,
+        a.at.key,
+        slot,
+        Some(a.value),
+        Some(&row),
+        None,
+    )
 }
 
 fn clear_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RowSlot = args(&clear_at_row_decl(), cx, input)?;
     let (row, slot) = row_slot(cx, view, facts, SET, &a)?;
-    change(cx, view, facts, a.key, slot, None, Some(&row))
+    change(cx, view, facts, a.key, slot, None, Some(&row), None)
 }
 
 /// The bound source row resolved during preflight of a row-scoped Setting proposal.
@@ -1246,7 +1355,7 @@ fn seat_slot(
     Ok(answer(&out, batch))
 }
 
-/// The Owner moves a key's mark. Setting's rule refuses everyone else (`setting.mark_needs_owner`), whatever Grant they hold.
+/// The Owner moves a key's mark. Setting's rule refuses everyone else (`setting.mark_move_needs_owner`), whatever Grant they hold.
 fn move_mark(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: MarkMove = args(&move_mark_decl(), cx, input)?;
     slot_fits(cx, facts, &SettingPlace::Vault, None)?;

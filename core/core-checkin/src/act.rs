@@ -20,6 +20,45 @@ use std::collections::BTreeSet;
 /// (`core_decls::checkin`, card T15), so that no crate spells them as strings; this table gives each its row.
 pub use core_decls::checkin::{classes, effects};
 
+/// The Owner signs this review together with the exact withdrawal, put-out or Limit.
+/// A bare boolean (or a review of another action) is not an acknowledgement.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LockoutReview {
+    pub scope: Reach,
+    pub action: Name,
+    pub bound: core_decls::setting::ValueBound,
+    pub recovery_deadline: Option<u64>,
+    pub loss_of_access: String,
+}
+
+impl LockoutReview {
+    pub fn for_action(action: Name) -> Self {
+        Self {
+            scope: Reach::Vault,
+            action,
+            bound: core_decls::setting::ValueBound::OneOf(vec![core_decls::setting::Value::Bool(
+                false,
+            )]),
+            recovery_deadline: None,
+            loss_of_access: format!(
+                "This may leave no Owner able to regain access; {}",
+                core_people::start::LOCK_OUT_WAY
+            ),
+        }
+    }
+
+    pub fn signed_with<T: serde::de::DeserializeOwned + Serialize>(
+        kind: &Name,
+        bytes: &[u8],
+    ) -> bool {
+        let Ok((action, review)) = postcard::from_bytes::<(T, Self)>(bytes) else {
+            return false;
+        };
+        review == Self::for_action(kind.clone())
+            && postcard::to_allocvec(&(action, review)).ok().as_deref() == Some(bytes)
+    }
+}
+
 /// The version of the floor's list: "The floor ships as policy data, a default policy row with a
 /// versioned list, not an engine constant" (ARCH-0082 `#catastrophe-floor`). A new member is a new
 /// version; a stored version keeps its meaning.

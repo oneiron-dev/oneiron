@@ -310,6 +310,8 @@ pub mod keys {
     /// read (the owner's ruling ERASE-WAIT, 2 Dec 2026). A vault turns the wait on by giving it a length (the
     /// accepted page's "7 days with two or more Owners" is 7 days).
     pub const VETO_WINDOW_MS: Name = Name::new("checkin.veto_window_ms");
+    pub const MULTI_OWNER_ERASE_VETO_MS: Name = Name::new("checkin.multi_owner_erase_veto_ms");
+    pub const LAST_OWNER_LOCKOUT: Name = Name::new("checkin.guard.last_owner_lockout");
     /// The threshold of the model's calibrated chance of "go", in thousandths.
     pub const SURE_AT_PERMILLE: Name = Name::new("checkin.sure_at_permille");
     /// The wait of a rung on which everyone is an agent, in milliseconds. "No wait is ruled for an
@@ -369,6 +371,14 @@ pub fn agent_rung_wait_of(value: &Value) -> Option<u64> {
 pub fn setting_keys() -> Vec<KeyDecl> {
     let at = [PlaceKind::Vault, PlaceKind::Project];
     let mut keys = vec![
+        KeyDecl::new(
+            keys::MULTI_OWNER_ERASE_VETO_MS,
+            Value::Int(7 * DAY_MS),
+            Value::Int(i64::MAX),
+            CompareRule::LargerIsStricter,
+        )
+        .at(&at)
+        .risky(),
         KeyDecl::new(keys::RUNG_WAIT_MS, Value::Int(DAY_MS), Value::Int(i64::MAX), CompareRule::LargerIsStricter).at(&at).risky(),
         // A guard before a loss that cannot be undone (a vault deleted, a person erased): risky (card T10); off by
         // default (the owner's ruling ERASE-WAIT, 2 Dec 2026).
@@ -415,7 +425,8 @@ pub fn setting_keys() -> Vec<KeyDecl> {
     // Card T10: each guard is a risky Setting, on by default.
     let switches = GuardedEffect::ALL
         .into_iter()
-        .filter_map(GuardedEffect::switch_key);
+        .filter_map(GuardedEffect::switch_key)
+        .chain([keys::LAST_OWNER_LOCKOUT]);
     keys.extend(switches.map(|key| {
         KeyDecl::new(
             key,

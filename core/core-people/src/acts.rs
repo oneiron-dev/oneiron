@@ -251,6 +251,8 @@ pub struct Handed {
     pub signer_is_owner: Option<bool>,
     /// Grant's: is the person the act puts out the vault's last Owner (GR-5).
     pub person_is_last_owner: bool,
+    /// Proved by the Gate for this particular put-out, never read from the payload alone.
+    pub lockout_override: bool,
     /// Machine's: is the signer a machine of this vault.
     // TRIAL[join-T24-settles]: People's rule no longer reads it; the field stays while the Gate's fold fills it, and goes when that fold hands `signer_machine`.
     pub signer_is_machine: bool,
@@ -284,6 +286,7 @@ pub const RECOVERY_WAIT: Name = Name::new("people.recovery_wait_ms");
 /// The waits offered beside any other length: none, one hour, one day (the default), three days.
 pub const RECOVERY_WAITS_MS: [u64; 4] = [0, 3_600_000, 86_400_000, 259_200_000];
 pub const RECOVERY_WAIT_DEFAULT_MS: u64 = 86_400_000;
+pub const ROOT_HANDOVER_WAIT_MS: Name = Name::new("people.root_handover_wait_ms");
 
 impl Handed {
     /// The strictest values: no power, nobody an Owner, the signer no machine.
@@ -295,6 +298,7 @@ impl Handed {
             person_is_owner: false,
             signer_is_owner: None,
             person_is_last_owner: false,
+            lockout_override: false,
             signer_is_machine: false,
             signer_machine: None,
             recovery_wait: None,
@@ -910,7 +914,7 @@ fn put_out(p: &mut PeoplePart, act: &SignedAct, x: PutOut, h: &Handed) -> Result
         PutOutHow::Remove => PersonMove::Remove,
     };
     PERSON_LIFE.go(state_in(p, &x.person), by, PersonState::Out)?;
-    if h.person_is_last_owner {
+    if h.person_is_last_owner && !h.lockout_override {
         return Err(Refusal::new(words::LAST_OWNER, format!("the vault would lose its last Owner; {}", crate::start::LOCK_OUT_WAY)));
     }
     let signer = act.body.signer;

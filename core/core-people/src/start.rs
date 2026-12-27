@@ -63,9 +63,21 @@ pub fn root_hosted(rows: &PeoplePart) -> Result<Vec<ActDraft>, Refusal> {
     Ok(rooting_admissions(rows))
 }
 
-/// The second half of every refusal of the lock-out guard: it has no switch, and the way to end a
-/// vault is to delete it.
-pub const LOCK_OUT_WAY: &str = "no setting lets this through; to end the vault, delete the vault instead";
+/// Keep the delete alternative visible even when the guard holds a removal for review.
+pub const LOCK_OUT_WAY: &str = "to end the vault, delete the vault instead";
+
+/// The Gate supplies the decision at the removal's parents, not a setting at the new tip.
+pub fn check_commit_with_lockout_override(
+    after: &PeoplePart,
+    rooting: &Rooting,
+    owners: &[PersonId],
+    allow_no_owner: bool,
+) -> Result<(), Refusal> {
+    if allow_no_owner && !owners.iter().any(|o| after.is_in(o)) {
+        return Ok(());
+    }
+    check_commit(after, rooting, owners)
+}
 
 /// People's share of the check of step 2's choice 19, run by the Gate in the commit of every
 /// change of keys, owners or recovery, over the part as it stands after the commit (VA-3).
@@ -76,10 +88,8 @@ pub const LOCK_OUT_WAY: &str = "no setting lets this through; to end the vault, 
 /// "One way to open the vault remains" is Secret's half (the data key's wraps), not checked here
 /// (TRIAL[people-14]).
 ///
-/// No Setting, lever or Grant relaxes this check (the owner's ruling on the lock-out guard): a
-/// vault that is to have no Owner, or no Owner with a way back in, is deleted instead, by the
-/// ordinary vault delete. The two refusals of the guard say so ([`LOCK_OUT_WAY`]); the refusal
-/// of an owner key with no recovery root points to setting one.
+/// This is the strict check. A reviewed removal of the last Owner goes through
+/// [`check_commit_with_lockout_override`]; a surviving Owner still needs a way back in.
 // CHOICE[C25]: the Gate checks in the commit that a way to own remains; this is People's share of that check.
 // TRIAL[people-21]: removing start A's owner key, which is the root, ends only the binding (ARCH-0043 #owner-enrol); no check here, and the lost device keeps the root.
 pub fn check_commit(after: &PeoplePart, rooting: &Rooting, owners: &[PersonId]) -> Result<(), Refusal> {

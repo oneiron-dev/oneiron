@@ -32,10 +32,15 @@ pub(super) fn fold_people(
         let about =
             core_people::acts::person_about(&s.people, act).or_else(|| signer_person(s, act));
         let mut h = Handed::new(s.rooting(), cx.times.authority);
+        h.lockout_override = *k == KIND_PERSON_PUT_OUT && super::lockout_override(s, cx, act);
         h.person_is_owner = about.is_some_and(|p| core_grant::is_owner(p, &s.grant, &s.people));
-        // d. GR-5: the last Owner is never put out; Grant answers, People's rule refuses on it.
+        // Count usable seats as well as standing Owner Grants: a Limit can suppress a survivor.
         h.person_is_last_owner = *k == KIND_PERSON_PUT_OUT
             && about.is_some_and(|p| core_grant::would_leave_no_owner(p, &s.grant, &s.people));
+        if *k == KIND_PERSON_PUT_OUT && !h.lockout_override {
+            let available = core_grant::judge::available_owners(&f.grant, &f.people, act.body.at);
+            h.person_is_last_owner |= available.len() == 1 && about == available.first().copied();
+        }
         let power = if [
             KIND_PERSON_ADMITTED,
             KIND_KEY_ENROLLED,
@@ -137,6 +142,9 @@ pub(super) fn fold_people(
         return Err(r);
     }
     grants_end_with_a_put_out(f, act);
+    if *k == KIND_PERSON_PUT_OUT && f.owners().is_empty() {
+        f.grant.note_zero_owners(h.lockout_override);
+    }
     // Under a build that keeps the raise closed, no key but the root takes pins: an offer is not taken, so no such key
     // signs a dual act whose pins one copy holds and another does not (the second key's pins are not built yet).
     if cx.tables.line_raise_allowed {

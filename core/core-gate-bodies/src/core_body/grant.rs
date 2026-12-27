@@ -202,6 +202,32 @@ pub(crate) fn role_table(cx: &ActContext) -> Value {
     cx.settings.get(&core_grant::KEY_ROLE_TABLE).cloned().unwrap_or(Value::Map(BTreeMap::new()))
 }
 
+/// Optional extension of the existing argument form. Acknowledgement is part of the
+/// signed payload; old callers still submit only the ordinary action.
+pub(super) fn reviewed<T: serde::de::DeserializeOwned>(
+    verb: &Name,
+    kind: &Name,
+    input: &[u8],
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+) -> Result<Option<core_checkin::act::LockoutReview>, Refusal> {
+    use core_checkin::act::LockoutReview;
+    let Ok((_, review)) = args::<(T, LockoutReview)>(verb, input) else {
+        return Ok(None);
+    };
+    let f = facts.folded;
+    if review != LockoutReview::for_action(kind.clone())
+        || !core_grant::is_owner(person_of(cx)?, &f.grant, &f.people)
+        || facts.called_by.is_some()
+    {
+        return Err(Refusal::new(
+            core_grant::words::LAST_OWNER,
+            "only the Owner can acknowledge this loss",
+        ));
+    }
+    Ok(Some(review))
+}
+
 /// One of Grant's acts: a draft in a rooted vault; rows on one machine with no root (also the
 /// pack's own Grant, `pack.give_grant`).
 pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, kind: Name, payload: Vec<u8>, reach: &Reach) -> Result<CoreAnswer, Refusal> {
@@ -209,9 +235,22 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
     if f.rooted {
         return Ok(CoreAnswer { output: Vec::new(), batch: Batch::new(), acts: vec![crate::types::ActDraft { kind, payload }] });
     }
+    let mut grant = f.grant.clone();
+    let limit = kind == act_kinds::LIMIT;
+    if limit || kind == act_kinds::TAKE_BACK {
+        use core_checkin::act::LockoutReview;
+        let acknowledged = if limit {
+            LockoutReview::signed_with::<ChangeSet>(&kind, &payload)
+        } else {
+            LockoutReview::signed_with::<TakeBack>(&kind, &payload)
+        } && core_grant::is_owner(person_of(cx)?, &grant, &f.people);
+        let mut policy = grant.policy().clone();
+        policy.last_owner_lockout = f.lockout_guard(&facts.tables.keys, limit) && !acknowledged;
+        grant.resolve_policy(policy);
+    }
     let (next, batch) = core_grant::rows::apply_on_one_machine_with_authority(
         view,
-        &f.grant,
+        &grant,
         Some(person_of(cx)?),
         &kind,
         &payload,
@@ -304,14 +343,17 @@ fn change(
             "wrong verb for change",
         ));
     }
-    grant_act(
-        cx,
-        view,
-        facts,
-        set.kind(),
-        core_grant::fold::payload(&set),
-        &set.reach(),
-    )
+    set.check_owners_electorate()?;
+    let review = if verb == BLOCK {
+        reviewed::<ChangeSet>(&verb, &set.kind(), input, cx, facts)?
+    } else {
+        None
+    };
+    let payload = match review {
+        Some(review) => output(&(&set, review)),
+        None => core_grant::fold::payload(&set),
+    };
+    grant_act(cx, view, facts, set.kind(), payload, &set.reach())
 }
 
 fn preview(
@@ -321,6 +363,7 @@ fn preview(
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
     let set: ChangeSet = args(&PREVIEW, input)?;
+    set.check_owners_electorate()?;
     let f = facts.folded;
     let chain = super::chain_of(&set.reach());
     let result = f.grant.preview(
@@ -479,7 +522,12 @@ fn make_owner(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
 fn take_back(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let t: TakeBack = args(&TAKE_BACK, input)?;
     let reach = facts.folded.grant.grant(&t.grant).map(|(g, _)| g.reach).unwrap_or(Reach::Vault);
-    grant_act(cx, view, facts, act_kinds::TAKE_BACK, core_grant::fold::payload(&t), &reach)
+    let kind = act_kinds::TAKE_BACK;
+    let payload = match reviewed::<TakeBack>(&TAKE_BACK, &kind, input, cx, facts)? {
+        Some(review) => output(&(t, review)),
+        None => core_grant::fold::payload(&t),
+    };
+    grant_act(cx, view, facts, kind, payload, &reach)
 }
 
 /// A Grant given at a place beyond the caller's reach is not shown: the list is the one a vault without it gives

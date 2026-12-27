@@ -99,6 +99,7 @@ pub mod words {
     pub const NOT_YOURS_TO_TAKE_BACK: Name = Name::new("grant.not_yours_to_take_back");
     /// The take-back of the last Owner's Grant (GR-5); no Setting lets it through.
     pub const LAST_OWNER: Name = Name::new("grant.last_owner");
+    pub const CIRCULAR_OWNERS_ELECTORATE: Name = Name::new("grant.circular_owners_electorate");
     /// An end where the kind may carry none, or an end before the give (GR-7).
     pub const END_NOT_ALLOWED: Name = Name::new("grant.end_not_allowed");
     /// A Grant of an app or agent left unused past `grant.agent_access_pauses_after_unused_ms`: paused, not ended.
@@ -153,6 +154,7 @@ pub mod words {
     pub const PACT_PROOF_INVALID: Name = Name::new("grant.pact_proof_invalid");
 
     pub const ALL: &[Name] = &[
+        CIRCULAR_OWNERS_ELECTORATE,
         MISSING_POWER, NOT_STANDING, ROLE_TABLE_MISSING, ROLE_TABLE_UNREADABLE, UNKNOWN_ROLE, GIVER_LACKS_POWER,
         OWN_WIDENING, OWNER_ONLY, OWNER_BY_STRUCTURE, NOT_YOURS_TO_TAKE_BACK, LAST_OWNER, END_NOT_ALLOWED,
         PAUSED, LAPSE_EARLY, LINE_MAXIMUM_WIDER, CONCURRENT_TAKE_BACK, UNKNOWN_GRANT, EMPTY_GIVE,
