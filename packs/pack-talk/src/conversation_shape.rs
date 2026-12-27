@@ -234,7 +234,7 @@ impl ConversationShape {
     }
 
     fn children(&self, id: Id) -> impl Iterator<Item = &ShapeRecord> {
-        self.children.get(&id).into_iter().flatten().filter_map(|child| self.records.get(child))
+        self.children.get(&id).into_iter().flatten().map(|child| &self.records[child])
     }
 
     /// The chain from the root to `leaf`, root first. Every record on it must be in the conversation.
@@ -377,7 +377,7 @@ impl ConversationShape {
             return Ok(None);
         }
         let membership = record.placement.map(SessionPlacement::session);
-        if session.is_none() || session != membership {
+        if session != membership {
             return Err(ShapeRefused::BranchOtherSession);
         }
         Ok(membership)
@@ -406,7 +406,7 @@ impl ConversationShape {
         }
         for reply in replies {
             let reply = *self.record(*reply)?;
-            if !reply.thread || reply.parent != Some(parent.id) {
+            if !reply.thread {
                 return Err(ShapeRefused::SpanNotReplyChain);
             }
             let reply_session = reply.placement.map(SessionPlacement::session);

@@ -891,12 +891,12 @@ mod tests {
                     true,
                     Moment(start),
                 );
-                if gap_ms > 0 {
+                {
                     prop_assert!(!slot.allows_start(gap_s, per_hour, start + gap_ms - 1));
                 }
             }
             let after_last_gap = t0 + per_hour * gap_ms;
-            if after_last_gap - t0 < HOUR_MS {
+            {
                 // Gap elapsed, but per_hour cap blocks until first start ages out of 3,600,000 ms.
                 prop_assert!(!slot.allows_start(gap_s, per_hour, after_last_gap));
                 prop_assert!(!slot.allows_start(gap_s, per_hour, t0 + HOUR_MS - 1));

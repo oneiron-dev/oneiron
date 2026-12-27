@@ -43,7 +43,6 @@ pub struct ScriptedSeat {
 #[derive(Default)]
 struct SeatState {
     per_child: BTreeMap<Id, VecDeque<LocalStepPlan>>,
-    fallback: VecDeque<LocalStepPlan>,
     seen: Vec<SeatRun>,
 }
 
@@ -75,11 +74,11 @@ impl LocalStepSource for ScriptedSeat {
         {
             return plan;
         }
-        guard.fallback.pop_front().unwrap_or(LocalStepPlan {
+        LocalStepPlan {
             call: None,
             narrowing_place: None,
             end: SeatEnd::Ended,
-        })
+        }
     }
 }
 

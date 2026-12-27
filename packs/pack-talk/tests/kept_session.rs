@@ -89,9 +89,6 @@ impl Kept {
             .done(Some(self.reader.key), verbs::READ_SESSION, args);
         read.0
     }
-    fn whole(&mut self, session: Id) -> Value {
-        self.read(&ReadSessionArgs::start(session))
-    }
     /// The bytes a read names (`raw`, a long output), read piece by piece.
     fn bytes(&mut self, session: Id, named: &Value) -> Vec<u8> {
         let mut args = ReadSessionArgs::start(session);
@@ -172,7 +169,7 @@ fn a_place_reader_follows_the_link_and_searches_an_exact_thought_after_reopen() 
     let page = k.lab.page(Some(k.reader.key));
     assert_eq!(page.turns.len(), 1, "a kept session is no turn of the room");
     let session = page.turns[0].row.started_session.unwrap();
-    let read = k.whole(session);
+    let read = k.read(&ReadSessionArgs::start(session));
     assert_eq!(
         (&read["links"], &read["metadata"]),
         (&json!(source.links), &source.metadata)
@@ -190,7 +187,10 @@ fn a_place_reader_follows_the_link_and_searches_an_exact_thought_after_reopen() 
         result.as_bytes()
     );
     assert_eq!(k.bytes(session, &read["raw"]), source.raw);
-    assert_eq!(k.whole(child.session)["anchor"], json!(spawned));
+    assert_eq!(
+        k.read(&ReadSessionArgs::start(child.session))["anchor"],
+        json!(spawned)
+    );
 
     let hits = k.found(k.reader, "luminescentorchard");
     assert_eq!(hits.len(), 1);
@@ -213,7 +213,7 @@ fn a_place_reader_follows_the_link_and_searches_an_exact_thought_after_reopen() 
 fn late_parent_retry_append_branch_and_erasure() {
     let mut k = Kept::open();
     let child = k.ingest(&helper()).session;
-    assert!(k.whole(child)["anchor"].is_null());
+    assert!(k.read(&ReadSessionArgs::start(child))["anchor"].is_null());
     let mut source = session("a small result");
     let first = source.raw.clone();
     let parent = k.ingest(&source);
@@ -222,7 +222,10 @@ fn late_parent_retry_append_branch_and_erasure() {
         (again.added, &again.associations),
         (0, &parent.associations)
     );
-    assert_eq!(k.whole(child)["anchor"], json!(parent.associations[1].turn));
+    assert_eq!(
+        k.read(&ReadSessionArgs::start(child))["anchor"],
+        json!(parent.associations[1].turn)
+    );
 
     let tail = message("tail", "tool", json!([{"kind": "text", "text": "later"}]));
     let mut branch = tail.clone();
@@ -237,7 +240,7 @@ fn late_parent_retry_append_branch_and_erasure() {
         "a branch is a turn of its own"
     );
     k.lab.vault.reopen();
-    let read = k.whole(parent.session);
+    let read = k.read(&ReadSessionArgs::start(parent.session));
     assert_eq!(k.bytes(parent.session, &read["versions"][0]), first);
     assert_eq!(k.bytes(parent.session, &read["raw"]), source.raw);
     let foreign = ReadSessionArgs {
@@ -533,7 +536,6 @@ fn large_split_string_and_json_object_preserve_distinct_value_kinds() {
     let object = json!({"a": 1, "pad": "x".repeat(512)});
     let text = object.to_string();
     let array = json!([1, "y".repeat(512)]);
-    assert_eq!(text.as_bytes(), object.to_string().as_bytes());
 
     let source = IngestSession {
         source: "local:tenant".into(),
@@ -553,7 +555,7 @@ fn large_split_string_and_json_object_preserve_distinct_value_kinds() {
     let ingested = k.ingest(&source);
     k.lab.vault.reopen();
 
-    let read = k.whole(ingested.session);
+    let read = k.read(&ReadSessionArgs::start(ingested.session));
     let parts = read["messages"][0]["parts"].as_array().unwrap();
     let (str_desc, obj_desc, arr_desc) = (
         &parts[0]["output"],
@@ -611,7 +613,7 @@ fn empty_raw_version_reads_as_empty_and_never_falls_back_to_older_bytes() {
     assert_eq!(v1.session, v0.session);
     k.lab.vault.reopen();
 
-    let read = k.whole(v1.session);
+    let read = k.read(&ReadSessionArgs::start(v1.session));
     let versions = read["versions"].as_array().unwrap();
     assert_eq!(versions.len(), 2);
     assert_eq!(read["raw"]["length"], 0);
@@ -629,7 +631,7 @@ fn empty_raw_version_reads_as_empty_and_never_falls_back_to_older_bytes() {
 
     source.raw = b"xyz".to_vec();
     k.ingest(&source);
-    let after = k.whole(v1.session);
+    let after = k.read(&ReadSessionArgs::start(v1.session));
     let versions = after["versions"].as_array().unwrap();
     assert_eq!(versions.len(), 3);
     assert_eq!(k.bytes(v1.session, &versions[0]), b"abc");

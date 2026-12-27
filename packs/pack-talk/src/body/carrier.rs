@@ -331,7 +331,7 @@ pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer,
     let (room_data, unconf_answered) = read_room_turns(call, &args, configured.is_some());
     let Some(effective_val) = configured else {
         let mut items = collect_unconfigured(call, room_data.asks, &unconf_answered);
-        sort_and_dedup_items(&mut items);
+        sort_and_dedup_items(&mut items, |item| item);
         return Ok(done(
             &RoutedAsks {
                 items,
@@ -342,7 +342,7 @@ pub(crate) fn place_asks(call: &Call<'_>, args: PlaceAsksArgs) -> Result<Answer,
     };
     let rule = resolve_carry_rule(call, effective_val);
     let mut routed = collect_configured(call, &args, room_data, &unconf_answered, &rule);
-    sort_and_dedup_routed(&mut routed);
+    sort_and_dedup_items(&mut routed, |(item, _)| item);
     let (items, decisions): (Vec<PlaceAsk>, Vec<ItemDecision>) = routed.into_iter().unzip();
     Ok(done(&RoutedAsks { items, decisions }, Batch::new()))
 }
@@ -482,16 +482,13 @@ fn collect_unconfigured(
     items
 }
 
-fn sort_and_dedup_items(items: &mut Vec<PlaceAsk>) {
-    items.sort_by_key(|item| (item.at, item.id));
+fn sort_and_dedup_items<T>(items: &mut Vec<T>, ask: impl Fn(&T) -> &PlaceAsk) {
+    items.sort_by_key(|item| {
+        let ask = ask(item);
+        (ask.at, ask.id)
+    });
     let mut seen = BTreeSet::new();
-    items.retain(|item| seen.insert(item.id));
-}
-
-fn sort_and_dedup_routed(items: &mut Vec<(PlaceAsk, ItemDecision)>) {
-    items.sort_by_key(|(item, _)| (item.at, item.id));
-    let mut seen = BTreeSet::new();
-    items.retain(|(item, _)| seen.insert(item.id));
+    items.retain(|item| seen.insert(ask(item).id));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -554,7 +551,7 @@ fn hex_nibble(b: u8) -> Option<u8> {
 }
 
 pub(super) fn parse_id_hex(s: &str) -> Option<Id> {
-    if s.len() != 66 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+    if s.len() != 66 {
         return None;
     }
     let mut bytes = [0u8; 33];
@@ -661,10 +658,6 @@ pub(super) fn verify_owner_revision_for(
     owners.contains(&signer).then_some(origin.acts[0].act)
 }
 
-fn verify_owner_revision(call: &Call<'_>, effective: &Value) -> Option<Id> {
-    verify_owner_revision_for(call, &keys::CARRY, effective)
-}
-
 fn resolve_carry_rule(call: &Call<'_>, effective: &Value) -> CarryRule {
     let Some(map) = effective.as_map() else {
         return CarryRule::Invalid { revision: None };
@@ -673,7 +666,7 @@ fn resolve_carry_rule(call: &Call<'_>, effective: &Value) -> CarryRule {
     let Some(raw_entry) = map.get(&key) else {
         return CarryRule::NoRule;
     };
-    let Some(revision) = verify_owner_revision(call, effective) else {
+    let Some(revision) = verify_owner_revision_for(call, &keys::CARRY, effective) else {
         return CarryRule::Invalid { revision: None };
     };
     let Some(entry) = parse_entry(raw_entry) else {
@@ -1201,7 +1194,7 @@ fn asks_whole(call: &Call<'_>, args: &PlaceAsksArgs) -> (IndexedRoom, BTreeMap<S
     let mut job_ends = Vec::new();
     for (id, (turn_place, turn)) in &scan.turns {
         let msgs = messages.get(id).cloned().unwrap_or_default();
-        let effective_end = ends.get(id).copied().unwrap_or(turn.end);
+        let effective_end = ends[id];
         if turn.mark == Some(TurnMark::JobEnd) {
             let first_line = msgs
                 .iter()
@@ -1258,7 +1251,7 @@ fn whole_answering_turns(
                 place: *tplace,
                 mark: t.mark,
                 addressed_to: t.addressed_to.clone(),
-                effective_end: ends.get(tid).copied().unwrap_or(t.end),
+                effective_end: ends[tid],
                 answers_message: *mid,
             });
         }

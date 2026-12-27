@@ -33,7 +33,6 @@ pub fn rows_prefix(room: Id, turn: Id) -> Vec<u8> {
     [turn_row_key(room, turn).key.as_slice(), b"/file/"].concat()
 }
 
-/// The key of one file part's row.
 pub fn row_key(room: Id, turn: Id, part: Id) -> RowKey {
     let key = [rows_prefix(room, turn), part.to_stored().to_vec()].concat();
     RowKey::new(kinds::TURN_FILE, key)

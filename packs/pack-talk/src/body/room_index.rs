@@ -258,6 +258,14 @@ fn covering_places(place: Place) -> Vec<Place> {
     out
 }
 
+fn add_once(standing: &mut BTreeSet<Vec<u8>>, batch: Batch, draft: Draft) -> Batch {
+    if standing.insert(draft.key.key.clone()) {
+        batch.put(draft)
+    } else {
+        batch
+    }
+}
+
 pub(super) fn complete_by_place(
     call: &Call<'_>,
     read: &Read,
@@ -295,18 +303,11 @@ pub(super) fn complete_by_place(
             standing.insert(key);
         }
     }
-    let mut add = |batch: Batch, draft: Draft| {
-        if standing.insert(draft.key.key.clone()) {
-            batch.put(draft)
-        } else {
-            batch
-        }
-    };
-    batch = add(batch, place_row(room, place)?);
+    batch = add_once(&mut standing, batch, place_row(room, place)?);
     for (at, turn) in turns_with_place {
-        batch = add(batch, place_row(room, at)?);
+        batch = add_once(&mut standing, batch, place_row(room, at)?);
         for draft in place_turn_rows(room, at, turn.row.at, turn.id)? {
-            batch = add(batch, draft);
+            batch = add_once(&mut standing, batch, draft);
         }
     }
     Ok(batch
@@ -611,6 +612,10 @@ struct Points<'a, 'c> {
     sessions: RefCell<BTreeMap<Id, bool>>,
 }
 
+fn moves_head(turn: &Turn) -> bool {
+    turn.thread.is_none() && turn.asks_again.is_none() && turn.regenerates.is_none()
+}
+
 impl Points<'_, '_> {
     /// A kept row (a turn, a message) by its key, served as the core's scan of the kept kinds serves it: only when its
     /// place holds the act's place (need G50), so a point read never gives what the room's whole read would not.
@@ -666,9 +671,6 @@ impl Points<'_, '_> {
                 },
             )
         });
-        let moves = |turn: &Turn| {
-            turn.thread.is_none() && turn.asks_again.is_none() && turn.regenerates.is_none()
-        };
         // With a head row whose turn this act is not shown, no shown turn is taken: the head is named as the row has it.
         let floor = match set {
             Some((head, _)) => self.turn(head).map(|turn| turn.at),
@@ -688,7 +690,7 @@ impl Points<'_, '_> {
                 let Some((turn, on)) = self.turn_written(id) else {
                     continue;
                 };
-                let first_mover = set.is_none() && moves(&turn);
+                let first_mover = set.is_none() && moves_head(&turn);
                 written.insert(id, on);
                 turns.push(StandingTurn {
                     id,
@@ -743,9 +745,7 @@ impl Points<'_, '_> {
                     .into_iter()
                     .filter(|(_, turn)| turn.at >= floor)
                 {
-                    let Some((_, on)) = self.turn_written(id) else {
-                        continue;
-                    };
+                    let (_, on) = self.turn_written(id).expect("linked turn is cached");
                     written.insert(id, on);
                     turns.push(StandingTurn {
                         id,
@@ -773,15 +773,12 @@ impl Points<'_, '_> {
     /// most [`HEAD_TRUNK`] trunk turns. A first turn that is not shown or follows a turn, a child the family names that
     /// this act is not shown, or a longer trunk: the walk is [`Points::head`]'s, as before.
     fn head_unset(&self) -> Option<Id> {
-        let moves = |turn: &Turn| {
-            turn.thread.is_none() && turn.asks_again.is_none() && turn.regenerates.is_none()
-        };
         let mut rows = Merged::new(self.call, &self.families, NEWEST, None, HEAD_WALK);
         for _ in 0..HEAD_WALK {
             let Some((_, id)) = rows.next() else {
                 return None;
             };
-            if self.turn(id).is_some_and(|turn| moves(&turn)) {
+            if self.turn(id).is_some_and(|turn| moves_head(&turn)) {
                 return Some(id);
             }
         }
@@ -800,7 +797,7 @@ impl Points<'_, '_> {
             BTreeSet::from([root]),
         );
         while let Some((id, turn)) = open.pop() {
-            if moves(&turn) && best.is_none_or(|best| (turn.at, id) > best) {
+            if moves_head(&turn) && best.is_none_or(|best| (turn.at, id) > best) {
                 best = Some((turn.at, id));
             }
             for (_, row) in self
@@ -1780,13 +1777,6 @@ fn complete_asks(
         .map(|(key, _)| key)
         .collect();
     standing.extend(skip);
-    let mut add = |b: Batch, d: Draft| {
-        if standing.insert(d.key.key.clone()) {
-            b.put(d)
-        } else {
-            b
-        }
-    };
     for turn in read
         .standing
         .turns
@@ -1797,7 +1787,7 @@ fn complete_asks(
             continue;
         };
         for draft in ask_rows(room, row.place, &turn.row, turn.id)? {
-            batch = add(batch, draft);
+            batch = add_once(&mut standing, batch, draft);
         }
     }
     for (id, (message, ..)) in &read.messages {
@@ -1805,7 +1795,7 @@ fn complete_asks(
             continue;
         };
         if let Some(draft) = answering_message_row(room, row.place, message, *id)? {
-            batch = add(batch, draft);
+            batch = add_once(&mut standing, batch, draft);
         }
     }
     let marker = asks_marker_key(room);

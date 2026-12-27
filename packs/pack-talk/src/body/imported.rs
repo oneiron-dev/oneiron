@@ -37,9 +37,6 @@ fn wire<T: Serialize>(v: &T) -> Vec<u8> {
 fn stored<T: Serialize>(v: &T) -> Result<Vec<u8>, Refusal> {
     encode(v).map_err(|_| invalid())
 }
-fn size(call: &Call<'_>) -> Result<usize, Refusal> {
-    call.body.most(call.cx, &keys::MESSAGE_SPLIT_AT)
-}
 
 // One new family of Talk's conversation index under the kept session.
 // A version reuses a prefix of the preceding membership and of its raw bytes.
@@ -312,7 +309,7 @@ fn plan_messages(
     spans: &[SealedSpan],
 ) -> Result<Vec<Evidence>, Refusal> {
     let conversation = ConversationId(out.conversation);
-    let split = size(call)?;
+    let split = call.body.most(call.cx, &keys::MESSAGE_SPLIT_AT)?;
     let mut evidence = Vec::new();
     let mut seen = BTreeMap::new();
     let mut prior = BTreeMap::new();
@@ -758,7 +755,7 @@ fn range(
     binding: Id,
     offset: u64,
 ) -> Result<Value, Refusal> {
-    let limit = size(call)? as u64;
+    let limit = call.body.most(call.cx, &keys::MESSAGE_SPLIT_AT)? as u64;
     if let Some((i, (_, version))) = h
         .versions
         .iter()

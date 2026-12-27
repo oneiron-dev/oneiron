@@ -648,7 +648,6 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
     if ask.from_stream.is_some() && placing.answers.is_some_and(|message| !standing.quotable.contains_key(&message)) {
         placing.answers = None;
     }
-    let named_head = ask.placing.head.filter(|_| ask.from_stream.is_none());
     let placing = &placing;
     // A post by hand: the plan judges no permission. The Gate judged the writer's power at the room's place, and
     // Scope narrows what the act reads; the roster is read for the people ADDRESSED alone.
@@ -661,8 +660,8 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
         return Err(PlanRefused::WriterLeftRoom(ask.writer));
     }
     check_ask(&ask.placing, &ask.parts, ask.may_be_empty, limits.ceilings)?;
-    if let Some(head) = named_head {
-        standing_turn(standing, head, HEAD_NOT_SHOWN)?;
+    if named_not_shown && ask.from_stream.is_none() {
+        return Err(PlanRefused::Link(HEAD_NOT_SHOWN));
     }
     if on_a_head_not_shown {
         return Err(PlanRefused::HeadHidden);
@@ -690,7 +689,7 @@ pub fn plan_post(standing: &Standing, ask: &PostAsk, limits: Limits) -> Result<P
         let shown = u32::try_from(turn.messages.len()).unwrap_or(u32::MAX);
         let first_order = turn.tail.map_or(shown, |tail| tail.last_order.saturating_add(1).max(shown));
         let messages = plan_messages(ask, placing.answers, turn.id, first_order, turn.messages.last().copied(), limits.split_at);
-        let held: BTreeSet<u32> = (0..first_order).collect();
+        let held = BTreeSet::new();
         for message in &messages {
             let join = MessageJoin { writer: ask.writer, turn: turn.id, turn_author: Some(turn.row.author), parent_turn: message.row.parent.map(|_| Some(turn.id)), order: message.row.order };
             check_message_joins_turn(&join, &held).map_err(PlanRefused::Message)?;

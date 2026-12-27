@@ -32,15 +32,12 @@ impl Clock {
         self.lab
             .note(Some(self.lead.key), "wake not before 1", &["wake"], text)
     }
-    fn read(&mut self) -> WakeLine {
-        self.lab.wake(Some(self.carrier.key), self.lead.person.0)
-    }
-    fn take(&mut self) -> WakeLine {
-        self.lab.take(Some(self.carrier.key), self.lead.person.0)
-    }
     /// Every read and take says `paused` and takes nothing, also in a vault opened anew.
     fn shut(&mut self) {
-        for line in [self.read(), self.take()] {
+        for line in [
+            self.lab.wake(Some(self.carrier.key), self.lead.person.0),
+            self.lab.take(Some(self.carrier.key), self.lead.person.0),
+        ] {
             assert_eq!((line.line.as_str(), line.taken), ("paused", false));
         }
         self.lab.vault.reopen();
@@ -48,7 +45,11 @@ impl Clock {
     }
     fn resume(&mut self) -> WakeClock {
         let note = self.lab.say_wakes(None, "resumed");
-        let clock = self.read().clock.unwrap();
+        let clock = self
+            .lab
+            .wake(Some(self.carrier.key), self.lead.person.0)
+            .clock
+            .unwrap();
         assert_eq!(clock.stop_revision, note.to_hex());
         clock
     }
@@ -94,13 +95,13 @@ fn clock_controls() {
     let again = c.resume();
     assert_ne!(again.stop_revision, running.stop_revision);
     assert_eq!(again.due_token, running.due_token, "the same wake is due");
-    let took = c.take();
+    let took = c.lab.take(Some(c.carrier.key), c.lead.person.0);
     assert_eq!(
         (took.line.as_str(), took.takes),
         ("taken: the wake the lead set: check the totals", 1)
     );
     assert_eq!(took.clock, Some(again));
-    let quiet = c.take();
+    let quiet = c.lab.take(Some(c.carrier.key), c.lead.person.0);
     assert!(!quiet.taken && quiet.clock.unwrap().due_token.is_none());
 
     // Each turn and each timer makes another token, while the line stays the room's.
@@ -110,13 +111,18 @@ fn clock_controls() {
             0 | 1 => drop(c.lab.post(None, c.lab.to(&[]), "the same answer")),
             _ => drop(c.timer()),
         }
-        let read = c.read();
+        let read = c.lab.wake(Some(c.carrier.key), c.lead.person.0);
         assert_eq!(read.line, "due now: an answer in the room");
         tokens.insert(read.clock.unwrap().due_token.unwrap());
     }
     assert_eq!(tokens.len(), 4);
     c.lab.set(keys::WAKE_CLOCK, json!({}));
-    assert!(c.read().clock.is_none());
+    assert!(
+        c.lab
+            .wake(Some(c.carrier.key), c.lead.person.0)
+            .clock
+            .is_none()
+    );
 }
 
 #[test]
@@ -141,9 +147,9 @@ fn manual_wake_survives_unrelated_note_removal() {
     c.shut();
     c.lab.say_wakes(None, "resumed");
     remove(&mut c, ledger[0]);
-    let read = c.read();
+    let read = c.lab.wake(Some(c.carrier.key), c.lead.person.0);
     assert_eq!((read.line.as_str(), read.clock), (DUE, None));
-    assert!(c.take().taken);
+    assert!(c.lab.take(Some(c.carrier.key), c.lead.person.0).taken);
 
     // Enrolled, his resume must be the last decision: a removal shuts the place until he resumes it.
     c.lab.enrol(73, 9);
@@ -152,7 +158,7 @@ fn manual_wake_survives_unrelated_note_removal() {
     remove(&mut c, ledger[1]);
     c.shut();
     c.resume();
-    assert_eq!(c.read().line, DUE);
+    assert_eq!(c.lab.wake(Some(c.carrier.key), c.lead.person.0).line, DUE);
     let args = c.lab.wake_args(c.lead.person.0);
     let powerless = c.lab.refused(Some(c.lead.key), verbs::WAKE_TAKE, &args);
     assert_eq!(powerless.as_str(), "grant.missing_power");

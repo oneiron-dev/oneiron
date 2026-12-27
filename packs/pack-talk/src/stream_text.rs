@@ -50,7 +50,7 @@ pub fn split_text(text: &str, split_at: usize) -> Vec<&str> {
             cut -= 1;
         }
         if cut == 0 {
-            cut = rest.chars().next().map_or(rest.len(), char::len_utf8);
+            cut = rest.chars().next().expect("nonempty remainder").len_utf8();
         }
         let (piece, after) = rest.split_at(cut);
         pieces.push(piece);

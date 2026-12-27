@@ -46,11 +46,7 @@ pub fn message_row_key(room: Id, turn: Id, message: Id) -> RowKey {
 /// Validated Talk wake proven under the caller's act and view.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ProvedRoomWake {
-    pub room: Id,
-    pub turn: Id,
-    pub session: Id,
     pub author: Id,
-    pub turn_key: RowKey,
     pub sources: Vec<RowKey>,
 }
 
@@ -505,15 +501,11 @@ pub(crate) fn prove_room_wake(
     }
 
     let mut sources = Vec::with_capacity(1 + message_keys.len());
-    sources.push(t_key.clone());
+    sources.push(t_key);
     sources.extend(message_keys);
 
     Ok(RoomProofOutcome::Proved(ProvedRoomWake {
-        room,
-        turn,
-        session: seen.row.session,
         author: seen.row.author,
-        turn_key: t_key,
         sources,
     }))
 }

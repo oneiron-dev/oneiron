@@ -134,7 +134,8 @@ fn post_ask(
 /// elsewhere, and the post does not look.
 pub(super) fn looked_for(call: &Call<'_>, files: Vec<PlacedFile>) -> Result<Vec<Looked>, Refusal> {
     let look = |placed: PlacedFile| {
-        let (pin, key) = (&placed.part, pinned(&placed.part));
+        let pin = &placed.part;
+        let key = version_key(pin.file, pin.version);
         let found = (!placed.elsewhere).then(|| found_inside(call, pin.file));
         let version = match found.flatten() {
             Some(at) if at == call.cx.place => call.view.get(&key),
@@ -469,7 +470,7 @@ fn anchor_for(
 
 /// What this act is given of the file `pin` names, a part of a turn it is shown.
 fn state(call: &Call<'_>, row: &FileRow, pin: &FilePart, stored: &Row) -> FileState {
-    let key = pinned(pin);
+    let key = version_key(pin.file, pin.version);
     if let Some(found) = call.view.get(&key) {
         return version_of(&found, pin).map_or(FileState::Withheld, |version| {
             FileState::Shown(FileFacts {
@@ -515,7 +516,7 @@ pub(super) fn read(call: &Call<'_>, asked: ReadFileArgs) -> Result<Answer, Refus
         }
         FileState::Erased => return Err(file_refused("the file of this part was erased")),
     };
-    let key = pinned(&pin);
+    let key = version_key(pin.file, pin.version);
     let version = call.view.get(&key).and_then(|row| version_of(&row, &pin));
     if version.is_none_or(|version| version.archived) {
         return Err(file_refused(
@@ -575,11 +576,6 @@ fn part_of(call: &Call<'_>, named: FileNamed) -> Result<(Id, FileRow, FilePart, 
         Some((turn.author, row, row.part?, stored))
     });
     found.ok_or_else(|| file_refused("no such file part of a turn of this room is shown here"))
-}
-
-/// The key of the version a pin names.
-fn pinned(pin: &FilePart) -> RowKey {
-    version_key(pin.file, pin.version)
 }
 
 /// The version's row, when it holds the bytes the pin names.

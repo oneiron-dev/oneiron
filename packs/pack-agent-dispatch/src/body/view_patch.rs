@@ -31,7 +31,6 @@ pub(super) fn asked(
     }
 }
 
-/// What it is answered.
 pub(super) struct Selected {
     pub of: Resolved,
     context: Option<ForkedContext>,

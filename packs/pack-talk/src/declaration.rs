@@ -14,9 +14,6 @@ use core_pack_api::{
     PortOperation, Reach, RolePreset, RoomBindingDecl, ShownTo, Undo, VerbDecl, VerbMark, Version,
 };
 
-/// The version of this pack's declaration.
-// 0.2.0 (the keeper's run): the core's four kinds gain this pack as their writer; talk.head, talk.line,
-// talk.turn.tail and talk.turn.once are declared; talk.turn.post's input gains `level`.
 // 0.3.0: the read talk.read.asks, a person's open asks.
 // 0.4.0: the kinds talk.room.index and talk.room.by_place (a room's and a thread's read cost what they return), so that a
 // standing vault takes them by the Owner's accept of the changed declaration.
@@ -44,7 +41,12 @@ pub fn declaration() -> Declaration {
     d.body = BodyForm::Compiled;
     d.kinds = declared_kinds();
     d.kinds.push(watch_hit());
-    d.kinds.push(wake_slot());
+    // The place-level fence and K1 start accounting for guarded wakes, keyed by exact place.
+    d.kinds.push(KindDecl::new(
+        kinds::WAKE_SLOT,
+        kinds::WAKE_SLOT,
+        Shape::Table,
+    ));
     d.kinds.push(relay_binding());
     d.kinds.push(
         KindDecl::new(kinds::RELAY_EVIDENCE, kinds::RELAY_EVIDENCE, Shape::Table)
@@ -219,11 +221,6 @@ fn declared_kinds() -> Vec<KindDecl> {
 fn watch_hit() -> KindDecl {
     let conversation = [core_pack_api::rows::conversation::TABLE_CONVERSATION];
     KindDecl::new(kinds::WATCH_HIT, kinds::WATCH_HIT, Shape::Table).goes_with(&conversation)
-}
-
-/// The place-level fence and K1 start accounting for guarded wakes, keyed by exact place.
-fn wake_slot() -> KindDecl {
-    KindDecl::new(kinds::WAKE_SLOT, kinds::WAKE_SLOT, Shape::Table)
 }
 
 /// A relay binding (`body::relay`), keyed under the room's conversation so it goes with the

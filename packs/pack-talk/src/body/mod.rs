@@ -220,7 +220,6 @@ impl View for Served<'_> {
     }
 }
 
-/// A refusal with one of the pack's words.
 /// What a read of a room with rows 0 is told after the refusal's own words: the read that gives headers alone.
 pub(crate) const ROWS_ZERO_SAYS: &str = ": rows 0 reads no turn; for each turn's header alone (no body), give `limit` 0 with rows 1 or more (and `order` NewestFirst for the newest first)";
 

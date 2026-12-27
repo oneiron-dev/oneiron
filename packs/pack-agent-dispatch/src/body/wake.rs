@@ -87,13 +87,12 @@ pub(crate) struct TaskFactRow {
     pub fact: TaskFact,
 }
 
-/// Validated `tasks.fact` cause key (`<33-byte task Id>/<33-byte fact Id>`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct ParsedTaskCause {
     pub task: Id,
-    pub fact: Id,
 }
 
+/// Validated `tasks.fact` cause key (`<33-byte task Id>/<33-byte fact Id>`).
 pub(crate) fn parse_task_fact_cause(cause: &Cause) -> Result<ParsedTaskCause, Refusal> {
     if cause.kind != outside::TASKS_FACT || cause.row.table != outside::TASKS_FACT {
         return Err(Refusal::new(
@@ -114,13 +113,13 @@ pub(crate) fn parse_task_fact_cause(cause: &Cause) -> Result<ParsedTaskCause, Re
             "tasks.fact cause key carries an invalid task id",
         )
     })?;
-    let fact = Id::from_stored(&key[34..67]).ok_or_else(|| {
+    Id::from_stored(&key[34..67]).ok_or_else(|| {
         Refusal::new(
             words::UNREADABLE,
             "tasks.fact cause key carries an invalid fact id",
         )
     })?;
-    Ok(ParsedTaskCause { task, fact })
+    Ok(ParsedTaskCause { task })
 }
 
 /// The end of the key of each wake in `dispatch.cursor`: no run's cursor there has it.

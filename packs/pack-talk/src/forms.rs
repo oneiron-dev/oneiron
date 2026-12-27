@@ -675,9 +675,8 @@ impl TurnHeader {
 
 /// The text up to its first line's end (no `\n`, no `\r` before it).
 fn first_line(text: &str) -> &str {
-    text.split('\n')
-        .next()
-        .unwrap_or_default()
+    text.split_once('\n')
+        .map_or(text, |(line, _)| line)
         .trim_end_matches('\r')
 }
 
@@ -2157,8 +2156,6 @@ pub fn room_form_decls() -> Vec<FormDecl> {
 
 #[cfg(test)]
 mod walked {
-    /// The door reads a verb's arguments as text through the form its declaration names: every form the declaration
-    /// names is walked, none twice, and nothing is walked that it does not name.
     #[test]
     fn job_end_input_walks_plain_and_bound_forms() {
         use super::*;

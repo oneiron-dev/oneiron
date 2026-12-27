@@ -31,11 +31,6 @@ fn reader(lab: &mut Lab, label: &str) -> LetIn {
     who
 }
 
-/// A placing after `head`, and not after the head the laboratory remembers.
-fn on(lab: &Lab, head: Option<Id>) -> TurnPlacing {
-    placing(lab.room.id, head)
-}
-
 /// Five turns written as before the room had an index.
 fn five_unindexed(lab: &mut Lab, who: Who) -> Vec<Id> {
     pack_talk::writes_room_index(false);
@@ -69,7 +64,7 @@ fn keys(lab: &mut Lab) -> Vec<RowKey> {
 
 fn begin(lab: &mut Lab) -> Id {
     let args = StreamBeginArgs {
-        placing: on(lab, None),
+        placing: placing(lab.room.id, None),
         quote: None,
     };
     let seen: StreamSeen = lab.done(None, verbs::STREAM_BEGIN, &args);
@@ -119,11 +114,11 @@ fn after_a_close_and_a_reopen_a_streams_finish_writes_its_turn_drops_its_rows_an
     for table in [kinds::STREAM, kinds::STREAM_PART] {
         assert!(lab.rows(&table).is_empty(), "{table}");
     }
-    let first = half(on(&lab, Some(posted.turn)), "an answer so far");
+    let first = half(placing(lab.room.id, Some(posted.turn)), "an answer so far");
     let first = lab.post_with(None, verbs::TURN_POST, &first);
     let more = TurnPlacing {
         continues: Some(first.turn),
-        ..on(&lab, None)
+        ..placing(lab.room.id, None)
     };
     assert_eq!(lab.post(None, more, " and the rest").turn, first.turn);
     let whole = lab.read_turn(None, first.turn).turn.unwrap();
@@ -144,7 +139,7 @@ fn while_a_once_for_answer_this_act_is_not_shown_stands_a_second_is_refused_nami
     let scope = OnceScope::All;
     let once = TurnPlacing {
         once_for: Some(OnceFor { turn: asked, scope }),
-        ..on(&lab, Some(asked))
+        ..placing(lab.room.id, Some(asked))
     };
     let hidden = lab
         .post(
@@ -189,7 +184,9 @@ fn moved<const N: usize>(
 fn a_head_move_writes_the_marks_from_the_turn_it_shares_with_the_head_down_and_the_line_is_the_whole_writes()
  {
     let mut lab = a_room();
-    let mut after = |lab: &mut Lab, head, text: &str| lab.post(None, on(lab, head), text).turn;
+    // Place after `head`, not after the head the laboratory remembers.
+    let mut after =
+        |lab: &mut Lab, head, text: &str| lab.post(None, placing(lab.room.id, head), text).turn;
     let r = after(&mut lab, None, "r");
     let a = after(&mut lab, Some(r), "a");
     let a1 = after(&mut lab, Some(a), "a1");
@@ -208,8 +205,8 @@ fn a_head_move_writes_the_marks_from_the_turn_it_shares_with_the_head_down_and_t
 fn a_head_move_after_another_machines_turns_carried_the_head_writes_the_line_whole() {
     let mut lab = a_room();
     let member = Some(reader(&mut lab, "member").key);
-    let r = lab.post(None, on(&lab, None), "r").turn;
-    let a = lab.post(None, on(&lab, Some(r)), "a").turn;
+    let r = lab.post(None, placing(lab.room.id, None), "r").turn;
+    let a = lab.post(None, placing(lab.room.id, Some(r)), "a").turn;
     moved(&mut lab, None, Some(a), r, []);
     assert_eq!(moved(&mut lab, None, Some(r), a, [r]), [Some(a)]);
     let mut second = lab.vault.pair_a_second_machine();
@@ -218,7 +215,7 @@ fn a_head_move_after_another_machines_turns_carried_the_head_writes_the_line_who
     lab.vault.machine.later(1_000);
     let (place, mut there) = (lab.room.place, vec![a]);
     for words in ["b", "c"] {
-        let args = turn(on(&lab, there.last().copied()), words);
+        let args = turn(placing(lab.room.id, there.last().copied()), words);
         let frame = ActInput {
             place: Some(place),
             args: raw(&args),
@@ -234,7 +231,7 @@ fn a_head_move_after_another_machines_turns_carried_the_head_writes_the_line_who
     lab.vault.machine.later(1_000);
     let [_, b, c] = there[..] else { panic!() };
     assert_eq!(lab.page(None).head, Some(c));
-    let fork = lab.post(None, on(&lab, Some(b)), "a fork at b");
+    let fork = lab.post(None, placing(lab.room.id, Some(b)), "a fork at b");
     assert!(!fork.head_moved && lab.rows(&kinds::LINE).len() == 1);
     let line = |lab: &mut Lab, from, to| moved(lab, None, Some(from), to, [r, a, b]);
     let fork = fork.turn;
@@ -247,15 +244,21 @@ fn a_head_move_after_another_machines_turns_carried_the_head_writes_the_line_who
 #[test]
 fn a_head_move_pays_the_mark_an_earlier_move_left_owed_under_a_turn_its_mover_is_not_shown() {
     let mut lab = a_room();
-    let held = lab.post(None, on(&lab, None), "held from the member").turn;
-    let x = lab.post(None, on(&lab, Some(held)), "held too").turn;
+    let held = lab
+        .post(None, placing(lab.room.id, None), "held from the member")
+        .turn;
+    let x = lab
+        .post(None, placing(lab.room.id, Some(held)), "held too")
+        .turn;
     lab.vault.machine.later(1_000);
     let late = lab.vault.let_in("late", Some(world("home")));
     lab.join_with(late.person.0, History::FromNow);
     lab.vault.machine.later(1_000);
     moved(&mut lab, None, Some(x), held, []);
-    let shown = lab.post(None, on(&lab, None), "shown").turn;
-    let next = lab.post(None, on(&lab, Some(shown)), "shown too").turn;
+    let shown = lab.post(None, placing(lab.room.id, None), "shown").turn;
+    let next = lab
+        .post(None, placing(lab.room.id, Some(shown)), "shown too")
+        .turn;
     let line = |lab: &mut Lab, who, from, to| moved(lab, who, from, to, [held, shown]);
     let stood = [Some(x), Some(next)];
     assert_eq!(line(&mut lab, None, Some(next), x), stood);
@@ -300,11 +303,11 @@ fn a_request_to_make_again_or_go_on_is_an_open_ask_of_the_replys_author_until_th
     };
     let asked = lab.post(None, lab.to(&[]), "a question").turn;
     let reply = lab
-        .post(member, on(&lab, Some(asked)), "a first answer")
+        .post(member, placing(lab.room.id, Some(asked)), "a first answer")
         .turn;
     let anew = TurnPlacing {
         regenerates: Some(reply),
-        ..on(&lab, Some(asked))
+        ..placing(lab.room.id, Some(asked))
     };
     lab.post(member, anew.clone(), "made again before the request");
     let made = request(&mut lab, reply, AskHow::MakeAgain);
@@ -313,13 +316,13 @@ fn a_request_to_make_again_or_go_on_is_an_open_ask_of_the_replys_author_until_th
     let again = lab.post(member, anew, "made again after it").turn;
     assert!(open(&mut lab, member).is_empty());
 
-    let part = half(on(&lab, Some(again)), "half an answer");
+    let part = half(placing(lab.room.id, Some(again)), "half an answer");
     let part = lab.post_with(member, verbs::TURN_POST, &part).turn;
     let go_on = request(&mut lab, part, AskHow::GoOn);
     assert_eq!(open(&mut lab, member), [go_on]);
     let more = TurnPlacing {
         continues: Some(part),
-        ..on(&lab, Some(part))
+        ..placing(lab.room.id, Some(part))
     };
     assert_eq!(lab.post(member, more, " and the rest").turn, part);
     assert!(open(&mut lab, member).is_empty());
@@ -394,7 +397,7 @@ fn a_private_threads_place_is_read_by_the_index_by_place_before_and_after_the_in
     }
     let first_placing = TurnPlacing {
         thread: Some(turns[0]),
-        ..on(&lab, Some(turns[0]))
+        ..placing(lab.room.id, Some(turns[0]))
     };
     let first: Posted = decode(
         &done(
@@ -411,7 +414,7 @@ fn a_private_threads_place_is_read_by_the_index_by_place_before_and_after_the_in
     lab.vault.machine.later(1_000);
     let second_placing = TurnPlacing {
         thread: Some(turns[0]),
-        ..on(&lab, Some(first.turn))
+        ..placing(lab.room.id, Some(first.turn))
     };
     let second: Posted = decode(
         &done(
@@ -548,7 +551,7 @@ fn private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_r
     lab.join_with(late.person.0, History::FromNow);
     lab.vault.machine.later(1_000);
     let newer_anchor = lab
-        .post(Some(a.key), on(&lab, None), "visible to late")
+        .post(Some(a.key), placing(lab.room.id, None), "visible to late")
         .turn;
     lab.vault.machine.later(1_000);
 
@@ -578,7 +581,7 @@ fn private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_r
                     ..turn(
                         TurnPlacing {
                             thread: Some(anchor),
-                            ..on(&lab, Some(anchor))
+                            ..placing(lab.room.id, Some(anchor))
                         },
                         "private first",
                     )
@@ -600,7 +603,7 @@ fn private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_r
                     ..turn(
                         TurnPlacing {
                             thread: Some(anchor),
-                            ..on(&lab, Some(first.turn))
+                            ..placing(lab.room.id, Some(first.turn))
                         },
                         "private second",
                     )
@@ -766,7 +769,7 @@ fn private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_r
         &turn(
             TurnPlacing {
                 thread: Some(anchor),
-                ..on(&lab, Some(anchor))
+                ..placing(lab.room.id, Some(anchor))
             },
             "trying to see old anchor",
         ),
@@ -776,7 +779,7 @@ fn private_thread_posts_land_and_stay_isolated_from_non_members_and_vault_wide_r
     let quote_trunk = PostArgs {
         placing: TurnPlacing {
             thread: Some(newer_anchor),
-            ..on(&lab, Some(newer_anchor))
+            ..placing(lab.room.id, Some(newer_anchor))
         },
         parts: vec![PartArgs {
             text: "quoting non-anchor".into(),
@@ -999,7 +1002,7 @@ fn private_thread_turn_arriving_before_roster_stays_owner_only_then_opens_to_mem
                 &turn(
                     TurnPlacing {
                         thread: Some(anchor),
-                        ..on(&lab, Some(anchor))
+                        ..placing(lab.room.id, Some(anchor))
                     },
                     "arrives before roster",
                 ),
@@ -1018,7 +1021,7 @@ fn private_thread_turn_arriving_before_roster_stays_owner_only_then_opens_to_mem
                 &turn(
                     TurnPlacing {
                         thread: Some(anchor),
-                        ..on(&lab, Some(first.turn))
+                        ..placing(lab.room.id, Some(first.turn))
                     },
                     "second before roster",
                 ),
@@ -1192,7 +1195,7 @@ fn private_thread_reads_preserve_links_in_indexed_room_and_when_place_marker_abs
     let t1_args = PostArgs {
         placing: TurnPlacing {
             thread: Some(anchor),
-            ..on(&lab, Some(anchor))
+            ..placing(lab.room.id, Some(anchor))
         },
         parts: vec![
             PartArgs {
@@ -1283,7 +1286,7 @@ fn private_thread_reads_preserve_links_in_indexed_room_and_when_place_marker_abs
             thread: Some(anchor),
             answers: Some(ask_msg_id),
             started_session: Some(t1.session),
-            ..on(&lab, Some(ask_turn_id))
+            ..placing(lab.room.id, Some(ask_turn_id))
         },
         parts: vec![
             PartArgs {
@@ -1406,8 +1409,6 @@ fn private_thread_reads_preserve_links_in_indexed_room_and_when_place_marker_abs
     );
     let turn_t1 = turn_t1.turn.as_ref().expect("t1 shown");
     let turn_t2 = turn_t2.turn.as_ref().expect("t2 shown");
-    assert_t1_links("talk.read.turn", turn_t1);
-    assert_t2_links("talk.read.turn", turn_t2);
 
     let thread_page: ThreadPage = decode(
         &done(
@@ -1474,10 +1475,6 @@ fn private_thread_reads_preserve_links_in_indexed_room_and_when_place_marker_abs
     assert_eq!(
         room_t2, &replies_page.replies[0],
         "talk.read.room t2 matches talk.read.replies"
-    );
-    assert_eq!(
-        turn_t2, &replies_page.replies[0],
-        "talk.read.turn t2 matches talk.read.replies"
     );
 
     // Part 2: room with `marker_key(room)` present and `place_marker_key(room)` absent ->

@@ -2,7 +2,6 @@
 //! drives real bound child runs through the base host, real `agentdef`, real `dispatch`,
 //! and real `pack-agent-loop` with a host-installed pure local step source.
 
-mod definition;
 mod hold_defects;
 mod seat;
 mod writer;
@@ -162,7 +161,6 @@ fn dispatch_starts_one_bound_child() {
     );
 
     let loop_pin = pack_agent_loop::declaration().pin();
-    let create_receipts = receipts_for(&mut vault, &note_verbs::CREATE);
     let agent_creates: Vec<_> = create_receipts
         .iter()
         .filter(|r| {

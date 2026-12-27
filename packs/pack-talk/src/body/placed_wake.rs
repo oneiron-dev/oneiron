@@ -341,10 +341,7 @@ fn guarded_claim(call: &Call<'_>, args: WakeArgs, claim: Claim) -> Result<Answer
     let mut slot = SlotRow::load(call)?;
     let resume_note_id = check_claim_preconditions(call, &eval, &slot.state, revision, &claim)?;
 
-    let reason = eval
-        .due
-        .take()
-        .ok_or_else(|| refuse(words::SHAPE_REFUSED, "no due wake event to claim".into()))?;
+    let reason = eval.due.take().expect("due checked above");
     let next_takes = eval.mark.takes.checked_add(1).ok_or_else(|| {
         refuse(
             words::INPUT_UNREADABLE,

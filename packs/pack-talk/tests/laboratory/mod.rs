@@ -272,8 +272,6 @@ impl Lab {
         Draft::in_form(turn_row_key(self.room.id, turn), kinds::TURN, place, &body).unwrap()
     }
 
-    // Calls, at the room's place.
-
     pub fn call<T: Serialize>(&mut self, who: Who, verb: Name, args: &T) -> CallAnswer {
         self.call_at(self.room.place, who, verb, args)
     }

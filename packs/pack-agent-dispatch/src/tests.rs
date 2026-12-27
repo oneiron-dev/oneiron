@@ -15,7 +15,6 @@ fn declaration_validates_and_matches_body_pin() {
     assert_eq!(decl.name, PACK);
     assert!(core_pack::validate(&decl).is_ok());
     assert_eq!(decl.pin(), body().pin());
-    assert_eq!(decl.content_hash(), declaration().content_hash());
 
     let spawn = decl
         .verbs

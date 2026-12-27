@@ -261,9 +261,7 @@ fn read_room(call: &Call<'_>, room: Id, roster: Roster) -> Result<Read, Refusal>
         // A turn written at a place narrower than the act's sits in a private thread: its words are quoted only there.
         let private_thread = turn.thread.filter(|_| row.place != call.cx.place);
         for (_, message, _) in &held {
-            let scalars = messages
-                .get(message)
-                .map_or(0, |(_, text, _): &Held| text.chars().count());
+            let scalars = messages[message].1.chars().count();
             standing.quotable.insert(
                 *message,
                 Quotable {
@@ -1456,15 +1454,6 @@ fn pack_rows(
     Ok(batch)
 }
 
-/// A turn as a read serves it: its row and its messages in order, each with its text as the view gave it. ONE rule
-/// for every link field: an id of a turn or a message this act is not shown (it stands unseen, was erased, or never
-/// was) is cleared before the row is served, so no served row names it. ONE end for a turn: the row is served with the
-/// turn's newest end (on its last message), so a turn a later post completed reads Complete on its row too, and with
-/// the mark `HostEnded` when that end's words are the host's own; the stored row is not rewritten.
-fn seen(read: &Read, turn: &StandingTurn) -> TurnSeen {
-    seen_by(read, &read.messages, turn)
-}
-
 /// What a link of a served row may name: a turn, a message or a session this act is shown. The whole room's read
 /// answers from what it read; the index's read by point reads of the rows named (`room_index`).
 trait Sight {
@@ -1511,7 +1500,12 @@ impl Sight for Read {
     }
 }
 
-/// [`seen`], with the links judged by `sight` and the texts of the turn's messages from `messages`.
+/// A turn as a read serves it: its row and its messages in order, each with its text as the view gave it. ONE rule
+/// for every link field: an id of a turn or a message this act is not shown (it stands unseen, was erased, or never
+/// was) is cleared before the row is served, so no served row names it. ONE end for a turn: the row is served with the
+/// turn's newest end (on its last message), so a turn a later post completed reads Complete on its row too, and with
+/// the mark `HostEnded` when that end's words are the host's own; the stored row is not rewritten.
+/// `sight` judges links; `messages` supplies the texts.
 fn seen_by(sight: &dyn Sight, messages: &BTreeMap<Id, Held>, turn: &StandingTurn) -> TurnSeen {
     let turn_shown = |id: &Id| sight.turn_shown(id);
     let message_shown = |id: &Id| sight.message_turn(id).is_some();
@@ -1660,7 +1654,7 @@ fn answer_read(
         .collect();
     by_time.sort_by_key(|t| (t.row.at, t.id));
     // A read's subject this act is not shown names nothing: its replies, its thread and a span from it answer as for
-    // an id that never was, so no read tells a link that `seen` clears.
+    // an id that never was, so no read tells a link that `seen_by` clears.
     let shown = |id: Id| read.turn_shown(&id);
     // A thread's trunk anchor may sit at the room's own place outside a private thread's place:
     // when visible turns at this place hang off `anchor`, point-read that trunk anchor directly.
@@ -1681,7 +1675,7 @@ fn answer_read(
         Ok((
             list[cut.start..cut.end]
                 .iter()
-                .map(|t| seen(read, t))
+                .map(|t| seen_by(read, &read.messages, t))
                 .collect(),
             cut.next_after,
         ))
@@ -1769,7 +1763,7 @@ fn answer_read(
             let turn = read
                 .shown
                 .get(&args.turn)
-                .map(|&i| seen(read, &read.standing.turns[i]));
+                .map(|&i| seen_by(read, &read.messages, &read.standing.turns[i]));
             super::inward::read(call, turn)
         }
         ReadAsk::Span(args) => {
@@ -1781,8 +1775,10 @@ fn answer_read(
                         .into(),
                 ));
             }
-            let mut turns: Vec<TurnSeen> =
-                span(read, &args)?.iter().map(|t| seen(read, t)).collect();
+            let mut turns: Vec<TurnSeen> = span(read, &args)?
+                .iter()
+                .map(|t| seen_by(read, &read.messages, t))
+                .collect();
             super::reactions::mark(call, &mut turns);
             let turn_files = super::turn_files::beside(call, &turns);
             done(&SpanRead { turns, turn_files }, Batch::new())

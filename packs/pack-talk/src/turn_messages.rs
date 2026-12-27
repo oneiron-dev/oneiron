@@ -184,22 +184,29 @@ mod tests {
 
     const TEST: Purpose = Purpose::new("talk.test.message-join");
 
-    fn id(n: u8) -> Id {
-        Id::of(TEST, &[&[n]])
-    }
-
     #[test]
     fn fix_9771_a_message_joins_its_writers_turn_after_a_message_of_it_at_a_free_place() {
-        let join = MessageJoin { writer: id(1), turn: id(2), turn_author: Some(id(1)), parent_turn: None, order: 1 };
+        let writer = Id::of(TEST, &[&[1]]);
+        let turn = Id::of(TEST, &[&[2]]);
+        let join = MessageJoin {
+            writer,
+            turn,
+            turn_author: Some(writer),
+            parent_turn: None,
+            order: 1,
+        };
         let held = BTreeSet::from([0]);
         assert_eq!(check_message_joins_turn(&join, &held), Ok(()));
-        let other = MessageJoin { turn_author: Some(id(9)), ..join };
+        let other = MessageJoin {
+            turn_author: Some(Id::of(TEST, &[&[9]])),
+            ..join
+        };
         assert_eq!(check_message_joins_turn(&other, &held), Err(MessageRefused::NotWritersTurn));
         let unnamed = MessageJoin { turn_author: None, ..join };
         assert_eq!(check_message_joins_turn(&unnamed, &held), Err(MessageRefused::NotWritersTurn));
-        let continued = MessageJoin { parent_turn: Some(Some(id(2))), ..join };
+        let continued = MessageJoin { parent_turn: Some(Some(turn)), ..join };
         assert_eq!(check_message_joins_turn(&continued, &held), Ok(()));
-        for off in [Some(Some(id(3))), Some(None)] {
+        for off in [Some(Some(Id::of(TEST, &[&[3]]))), Some(None)] {
             let off_turn = MessageJoin { parent_turn: off, ..join };
             assert_eq!(check_message_joins_turn(&off_turn, &held), Err(MessageRefused::ParentOffTurn));
         }

@@ -275,16 +275,9 @@ impl Bench {
         seen
     }
 
-    /// Every row as it is stored; the vault is opened again.
-    pub fn rows(&mut self) -> Vec<(RowKey, Row)> {
-        let rows = self.vault.stored_rows();
-        self.vault.reopen();
-        rows
-    }
-
     /// The rows of `table`.
     pub fn table(&mut self, table: &str) -> Vec<(RowKey, Row)> {
-        let mut rows = self.rows();
+        let mut rows = self.vault.rows_and_reopen();
         rows.retain(|(key, _)| key.table.as_str() == table);
         rows
     }
