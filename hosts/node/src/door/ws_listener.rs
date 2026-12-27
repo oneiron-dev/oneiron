@@ -54,12 +54,12 @@ const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Brief initial peek before writing the pre-HTTP challenge line on plain-allowed listeners: a
 /// TLS 1.3 client (`0x16`) or raw HTTP client speaking immediately wakes `poll_readable` at once.
-const CLIENT_FIRST_WAIT: Duration = Duration::from_millis(50);
+const CLIENT_FIRST_WAIT: Duration = Duration::from_millis(100);
 
 /// Initial wait for TLS `ClientHello` on a non-loopback listener while
 /// `machine.ws_plain_beyond_loopback` is false. TLS clients wake immediately on the first `0x16`
 /// byte with zero added wait; silent plain clients are refused cleanly after this window.
-const SEALED_ONLY_CLIENT_FIRST_WAIT: Duration = Duration::from_millis(200);
+const SEALED_ONLY_CLIENT_FIRST_WAIT: Duration = Duration::from_millis(1_000);
 
 const PLAIN_BEYOND_LOOPBACK_WHY: &str = "plain outside-door connections beyond loopback are \
     refused by default: connect over TLS 1.3 or enable machine.ws_plain_beyond_loopback";

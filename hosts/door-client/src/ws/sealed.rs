@@ -27,7 +27,7 @@ use rustls::crypto::{
 use rustls::pki_types::{CertificateDer, ServerName, SubjectPublicKeyInfoDer, UnixTime};
 use rustls::{
     CertificateError, ClientConfig, ClientConnection, DigitallySignedStruct, Error as TlsError,
-    ServerConnection, SignatureScheme, StreamOwned,
+    InvalidMessage, ServerConnection, SignatureScheme, StreamOwned,
 };
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -456,22 +456,70 @@ impl<S: Read + Write> SealedStream<S> {
     }
 }
 
+fn is_invalid_content_type(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::InvalidData
+        && err
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<TlsError>())
+            .is_some_and(|tls| {
+                matches!(
+                    tls,
+                    TlsError::InvalidMessage(InvalidMessage::InvalidContentType)
+                )
+            })
+}
+
+fn is_retry_peer_closed(err: &io::Error) -> bool {
+    matches!(
+        err.kind(),
+        io::ErrorKind::ConnectionRefused
+            | io::ErrorKind::ConnectionReset
+            | io::ErrorKind::BrokenPipe
+            | io::ErrorKind::UnexpectedEof
+    )
+}
+
 impl SealedStream<TcpStream> {
+    fn connect_tcp_once(
+        addr: &str,
+        timeout: Option<Duration>,
+    ) -> Result<(Self, ChannelBinding), (io::Error, bool)> {
+        let mut conn = new_client_connection().map_err(|e| (e, false))?;
+        let mut stream = TcpStream::connect(addr).map_err(|e| (e, false))?;
+        let _ = stream.set_nodelay(true);
+        if timeout.is_some() {
+            stream.set_read_timeout(timeout).map_err(|e| (e, false))?;
+            stream.set_write_timeout(timeout).map_err(|e| (e, false))?;
+        }
+        let peer_is_loopback = stream.peer_addr().is_ok_and(|a| a.ip().is_loopback());
+        let binding =
+            complete_client_handshake(&mut conn, &mut stream).map_err(|e| (e, peer_is_loopback))?;
+        Ok((Self(StreamOwned::new(conn, stream)), binding))
+    }
+
     /// Prepares the TLS 1.3 `ClientHello` before connecting TCP to `addr`, disables Nagle, sets
     /// `timeout` when provided, and completes the TLS 1.3 handshake immediately.
+    ///
+    /// On a loopback peer, if the initial TLS 1.3 handshake fails with
+    /// [`InvalidMessage::InvalidContentType`] — for example because a dual-mode loopback listener
+    /// timed out its initial peek window under load and emitted a plain pre-HTTP challenge —
+    /// performs at most one fresh TLS 1.3 RPK retry on a new TCP connection without ever
+    /// downgrading to plain.
     pub fn connect_tcp(
         addr: &str,
         timeout: Option<Duration>,
     ) -> io::Result<(Self, ChannelBinding)> {
-        let mut conn = new_client_connection()?;
-        let mut stream = TcpStream::connect(addr)?;
-        let _ = stream.set_nodelay(true);
-        if timeout.is_some() {
-            stream.set_read_timeout(timeout)?;
-            stream.set_write_timeout(timeout)?;
+        match Self::connect_tcp_once(addr, timeout) {
+            Ok(connected) => Ok(connected),
+            Err((err, true)) if is_invalid_content_type(&err) => {
+                match Self::connect_tcp_once(addr, timeout) {
+                    Ok(connected) => Ok(connected),
+                    Err((retry_err, _)) if is_retry_peer_closed(&retry_err) => Err(err),
+                    Err((retry_err, _)) => Err(retry_err),
+                }
+            }
+            Err((err, _)) => Err(err),
         }
-        let binding = complete_client_handshake(&mut conn, &mut stream)?;
-        Ok((Self(StreamOwned::new(conn, stream)), binding))
     }
 }
 
@@ -516,6 +564,57 @@ mod tests {
     use super::*;
     use core_secret::Keystore;
     use proptest::prelude::*;
+    use rustls::ServerConfig;
+    use rustls::pki_types::{PrivateKeyDer, PrivatePkcs8KeyDer};
+    use rustls::server::{AlwaysResolvesServerRawPublicKeys, NoServerSessionStorage};
+    use rustls::sign::CertifiedKey;
+    use std::net::{Shutdown, TcpListener};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::thread;
+
+    const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+
+    fn test_tls13_rpk_server_config() -> Arc<ServerConfig> {
+        let mut pkcs8 = Vec::with_capacity(48);
+        // ASN.1 PKCS#8 v1 wrapper for Ed25519 (OID 1.3.101.112) around a 32-byte seed.
+        pkcs8.extend_from_slice(&[
+            0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22,
+            0x04, 0x20,
+        ]);
+        pkcs8.extend_from_slice(&[0x5au8; 32]);
+        let provider = tls13_ring_provider();
+        let signing_key = provider
+            .key_provider
+            .load_private_key(PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(pkcs8)))
+            .expect("load test ed25519 key");
+        let spki = signing_key.public_key().expect("ed25519 spki");
+        let certified = CertifiedKey::new(
+            vec![CertificateDer::from(spki.as_ref().to_vec())],
+            signing_key,
+        );
+        let mut server_cfg = ServerConfig::builder_with_provider(provider)
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .expect("TLS 1.3")
+            .with_no_client_auth()
+            .with_cert_resolver(Arc::new(AlwaysResolvesServerRawPublicKeys::new(Arc::new(
+                certified,
+            ))));
+        server_cfg.session_storage = Arc::new(NoServerSessionStorage {});
+        server_cfg.max_early_data_size = 0;
+        server_cfg.send_tls13_tickets = 0;
+        Arc::new(server_cfg)
+    }
+
+    fn write_plain_and_drain(mut sock: TcpStream, payload: &[u8]) {
+        let _ = sock.set_nodelay(true);
+        let _ = sock.set_read_timeout(Some(TEST_TIMEOUT));
+        let _ = sock.set_write_timeout(Some(TEST_TIMEOUT));
+        sock.write_all(payload).expect("write plain payload");
+        sock.flush().expect("flush plain payload");
+        let _ = sock.shutdown(Shutdown::Write);
+        let mut drain = [0u8; 512];
+        while matches!(sock.read(&mut drain), Ok(n) if n > 0) {}
+    }
 
     proptest! {
         #[test]
@@ -596,5 +695,111 @@ mod tests {
             let err_spoof = spoof.verify(m_expected, &binding1).err().unwrap();
             prop_assert_eq!(err_spoof.word(), WS_DOOR_MACHINE_MISMATCH);
         }
+    }
+
+    #[test]
+    fn connect_tcp_retries_once_on_loopback_after_plain_challenge_race() {
+        let server_cfg = test_tls13_rpk_server_config();
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server = thread::spawn(move || {
+            // Connection 1: reproduce server CLIENT_FIRST_WAIT timeout emitting a plain pre-HTTP
+            // JSON challenge line before ClientHello arrives.
+            let (sock1, _) = listener.accept().expect("accept conn 1");
+            write_plain_and_drain(
+                sock1,
+                b"{\"challenge\":{\"vault\":null,\"machine\":\"00\",\"nonce\":\"00\",\"at\":0}}\n",
+            );
+
+            // Connection 2: complete a real TLS 1.3 RPK handshake.
+            let (mut sock2, _) = listener.accept().expect("accept conn 2");
+            let _ = sock2.set_nodelay(true);
+            let _ = sock2.set_read_timeout(Some(TEST_TIMEOUT));
+            let _ = sock2.set_write_timeout(Some(TEST_TIMEOUT));
+            let mut conn = ServerConnection::new(server_cfg).expect("server conn");
+            while conn.is_handshaking() {
+                match conn.complete_io(&mut sock2) {
+                    Ok(_) => {}
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(e) => panic!("server TLS handshake failed: {e}"),
+                }
+            }
+            ChannelBinding::from_server(&conn).expect("server channel binding")
+        });
+
+        let (tls, client_binding) =
+            SealedStream::connect_tcp(&addr.to_string(), Some(TEST_TIMEOUT))
+                .expect("loopback retry must succeed over TLS 1.3 RPK");
+        assert_eq!(
+            tls.connection().protocol_version(),
+            Some(rustls::ProtocolVersion::TLSv1_3)
+        );
+        let server_binding = server.join().expect("server thread");
+        assert_eq!(client_binding, server_binding);
+    }
+
+    #[test]
+    fn connect_tcp_preserves_invalid_content_type_for_oneshot_plain_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let server = thread::spawn(move || {
+            let (sock, _) = listener.accept().expect("accept single conn");
+            // Drop the listener so the single retry hits ConnectionRefused.
+            drop(listener);
+            write_plain_and_drain(sock, b"{\"challenge\":{\"nonce\":\"plain\"}}\n");
+        });
+
+        let err = SealedStream::connect_tcp(&addr.to_string(), Some(TEST_TIMEOUT))
+            .err()
+            .expect("one-shot plain listener must fail TLS handshake");
+        server.join().expect("server thread");
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            is_invalid_content_type(&err),
+            "expected InvalidContentType, not ConnectionRefused, got: {err:?}"
+        );
+    }
+
+    #[test]
+    fn connect_tcp_bounds_retry_against_persistent_plain_listener() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+        let addr = listener.local_addr().expect("local addr");
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let stop = Arc::new(AtomicBool::new(false));
+        let accepted_s = Arc::clone(&accepted);
+        let stop_s = Arc::clone(&stop);
+
+        let server = thread::spawn(move || {
+            while !stop_s.load(Ordering::SeqCst) {
+                let (sock, _) = match listener.accept() {
+                    Ok(pair) => pair,
+                    Err(_) => break,
+                };
+                if stop_s.load(Ordering::SeqCst) {
+                    break;
+                }
+                accepted_s.fetch_add(1, Ordering::SeqCst);
+                write_plain_and_drain(sock, b"HTTP/1.1 400 Bad Request\r\n\r\n");
+            }
+        });
+
+        let err = SealedStream::connect_tcp(&addr.to_string(), Some(TEST_TIMEOUT))
+            .err()
+            .expect("persistent plain listener must fail TLS handshake");
+        let attempts = accepted.load(Ordering::SeqCst);
+        stop.store(true, Ordering::SeqCst);
+        let _ = TcpStream::connect(addr);
+        server.join().expect("server thread");
+
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(
+            is_invalid_content_type(&err),
+            "expected InvalidContentType, got: {err:?}"
+        );
+        assert_eq!(
+            attempts, 2,
+            "loopback connect_tcp must make at most 2 attempts (1 initial + 1 retry)"
+        );
     }
 }
