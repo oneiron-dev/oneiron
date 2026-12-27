@@ -24,24 +24,6 @@ struct Token {
     to: usize,
 }
 
-/// Keep the whole window if it fits. Otherwise skip leading context before cutting at a byte limit.
-fn bounds(start: usize, window: &[Token], limit: usize) -> Range<usize> {
-    let end = window[window.len() - 1].to;
-    if end - start <= limit {
-        return start..end;
-    }
-    let mut matches = window.iter().filter(|t| t.term.is_some());
-    let first = matches.next().unwrap_or(&window[0]);
-    let last = matches.next_back().unwrap_or(first);
-    // A widely separated heading and body cannot both fit. Prefer the body over the heading alone.
-    let from = if last.to - first.from > limit {
-        last.from
-    } else {
-        first.from
-    };
-    from..end
-}
-
 #[derive(Default)]
 struct Best {
     score: f64,
@@ -62,6 +44,48 @@ impl Scorer<'_> {
         self.section(&text[start..], start, &mut best);
         let span = part(text, self.config.part, best.range);
         (best.score, span)
+    }
+
+    fn passage_score(&self, words: &[Option<usize>]) -> f64 {
+        let hits = self.query.hits(words);
+        let mut score = hits.weight(&self.corpus.idf);
+        if hits.terms.len() > 1 {
+            score += self.config.passage_pair_weight * hits.phrases(&self.corpus.idf);
+        }
+        score
+    }
+
+    /// Keep the window or all its matches if possible. Otherwise retain the strongest stretch.
+    fn bounds(&self, start: usize, window: &[Token], words: &[Option<usize>]) -> Range<usize> {
+        let limit = self.config.part;
+        let end = window[window.len() - 1].to;
+        if limit == 0 || end - start <= limit {
+            return start..end;
+        }
+        let mut matches = window.iter().filter(|t| t.term.is_some());
+        let Some(first) = matches.next() else {
+            return start..end;
+        };
+        let last = matches.next_back().unwrap_or(first);
+        if last.to - first.from <= limit {
+            return first.from..end;
+        }
+
+        let mut from = first.from;
+        let mut best_score = 0.0;
+        for (i, token) in window.iter().enumerate() {
+            if token.term.is_none() {
+                continue;
+            }
+            let until = token.from.saturating_add(limit);
+            let count = window[i..].partition_point(|t| t.to <= until).max(1);
+            let score = self.passage_score(&words[i..i + count]);
+            if score > best_score {
+                best_score = score;
+                from = token.from;
+            }
+        }
+        from..end
     }
 
     fn section(&self, text: &str, offset: usize, best: &mut Best) {
@@ -91,15 +115,12 @@ impl Scorer<'_> {
             if i > 0 {
                 words.extend(context.clone().map(|t| t.term));
             }
+            let context_len = words.len();
             words.extend(window.iter().map(|t| t.term));
-            let hits = self.query.hits(&words);
-            let mut score = hits.weight(&self.corpus.idf);
-            if hits.terms.len() > 1 {
-                score += c.passage_pair_weight * hits.phrases(&self.corpus.idf);
-            }
+            let score = self.passage_score(&words);
             if score > best.score || best.range.is_empty() {
                 let start = if i == 0 { offset } else { window[0].from };
-                best.range = bounds(start, window, c.part);
+                best.range = self.bounds(start, window, &words[context_len..]);
                 best.score = score;
             }
             if end == tokens.len() {

@@ -154,4 +154,33 @@ proptest! {
             }
         }
     }
+
+    #[test]
+    fn scoped_lexical_span_retains_a_matched_query_token(
+        question in "[éİ水Ω1]( [éİ水Ω1]){0,3}",
+        texts in prop::collection::vec(TEXT, 1..7),
+        part in 3usize..32,
+    ) {
+        let mut step = step();
+        step.values.insert("part".into(), part.to_string());
+        let config = super::ScopedLexical::of(&step).unwrap();
+        let query = super::Query::new(&question, &config);
+        let told = input(question, texts);
+        let decision = config.decide(&told, &[]);
+        let Some(Operation::Order { rows }) = decision.operations.first() else {
+            return Ok(());
+        };
+        let has_match = |text: &str| {
+            config.tokens(text).any(|(from, word, to)| {
+                to - from <= part && query.terms.contains_key(&word)
+            })
+        };
+        for row in rows {
+            let Some(span) = row.span else { continue };
+            let text = &told.rows[row.row as usize].text;
+            if has_match(text) {
+                prop_assert!(span.of(text).is_some_and(has_match));
+            }
+        }
+    }
 }

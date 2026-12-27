@@ -255,6 +255,41 @@ fn scoped_lexical_v1_scores_markdown_heading_windows_and_serves_verbatim_span() 
 }
 
 #[test]
+fn scoped_lexical_v1_passage_retains_highest_evidence_when_window_matches_exceed_part() {
+    let padding = "background ".repeat(100);
+    let answer = "Refund window is 30 days for quartz orders.";
+    for (question, text, expected) in [
+        (
+            "refund window quartz",
+            format!("{answer} {padding}Contact us for a refund"),
+            answer,
+        ),
+        (
+            "quartz cobalt harbor",
+            format!("## Quartz\n{padding}cobalt harbor"),
+            "cobalt harbor",
+        ),
+        (
+            "quartz",
+            format!("Notes: quartz at the inlet. {padding}quartz"),
+            "quartz at the inlet.",
+        ),
+    ] {
+        let mut vault = opened();
+        let key = record(&mut vault, "rule", &text);
+        let reply = ask(&mut vault, &query(question));
+        let first = &reply.rows[0];
+        assert_eq!(first.key, key);
+        assert!(matches!(
+            reply.served_as.unwrap().texts[0],
+            ServedText::Passage { .. }
+        ));
+        assert!(first.text.len() <= 1024 && text.contains(&first.text));
+        assert!(first.text.starts_with(expected), "{question}");
+    }
+}
+
+#[test]
 fn scoped_lexical_v1_boosts_simultaneous_one_hop_reciprocal_links_without_chaining() {
     let mut vault = opened();
     let a = document(
