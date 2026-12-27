@@ -2,8 +2,8 @@
 //! found. A plan is a list of rounds. In each, GATHER makes its legs, whose finds join the set by union; then PROCESS
 //! answers two things: the operations on the set, and what comes next.
 //!
-//! The five efforts are plans too (`plans/*.json`, [`of_effort`]), and two more are shipped beside them; those two and
-//! `medium` are asked by name ([`shipped`]). A number a plan does not say is the Setting's.
+//! The five efforts are plans too (`plans/*.json`, [`of_effort`]). The three plans shipped beside
+//! them and `medium` are asked by name ([`shipped`]). A number not said is the Setting's.
 //! No plan holds or names what its asker may see: the act's view is the core's, and every row a leg names is read again
 //! through it. A step known in advance is data; one that has to think is a small program ([`ProgramStep`]) or a block the
 //! pack ships ([`crate::blocks`]), which the plan sets by its values.
@@ -99,9 +99,20 @@ static UNICODE_V3: LazyLock<Plan> = LazyLock::new(|| {
         .expect("a shipped plan reads: a test holds it")
 });
 
-/// The plan shipped under `name`: `exact`, `unicode_v3`, or `medium`, the one effort whose plan is asked by name too.
+/// An opt-in lexical plan over just the rows gathered for this reader.
+static SCOPED_LEXICAL_V1: LazyLock<Plan> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("plans/scoped_lexical_v1.json"))
+        .expect("a shipped plan reads: a test holds it")
+});
+
+/// The plans shipped by name, including `medium`, the one effort asked by name too.
 pub fn shipped(name: &str) -> Option<&'static Plan> {
-    let plans = [&*EXACT, &*UNICODE_V3, of_effort(Effort::Medium)];
+    let plans = [
+        &*EXACT,
+        &*UNICODE_V3,
+        &*SCOPED_LEXICAL_V1,
+        of_effort(Effort::Medium),
+    ];
     plans.into_iter().find(|plan| plan.name == name)
 }
 

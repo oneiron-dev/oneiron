@@ -1,0 +1,60 @@
+{
+  "name": "scoped_lexical_v1",
+  "rounds": [
+    {
+      "gather": [
+        {
+          "named": "w",
+          "read": "recall.arm.words",
+          "rows": 200
+        },
+        {
+          "named": "t",
+          "read": "recall.arm.time",
+          "rows": 20
+        }
+      ],
+      "process": {
+        "Block": {
+          "name": "recall.block.scoped_lexical",
+          "characters": 65536,
+          "values": {
+            "bm25_k1": "1.2",
+            "bm25_b": "0.4",
+            "bm25_floor": "0.35",
+            "title_weight": "1.25",
+            "title_phrase_weight": "1.25",
+            "code_weight": "12",
+            "doc_id_code_bonus": "48",
+            "identity_bigram_weight": "5",
+            "identity_bigram_cap": "3",
+            "identity_trigram_weight": "12",
+            "identity_trigram_cap": "2",
+            "identity_primary_bonus": "32",
+            "window_terms": "256",
+            "window_stride": "192",
+            "heading_terms": "16",
+            "passage_pair_weight": "0.8",
+            "body_code_weight": "4",
+            "code_range_max": "16",
+            "link_boost": "0.92",
+            "superseded_factor": "0.8",
+            "pending_factor": "0.55",
+            "pending_kinds": "decision",
+            "pending_prefixes": "discuss|banked|tentative|open question|proposal",
+            "historical_terms": "historical previous former superseded originally",
+            "abstain_enabled": "true",
+            "abstain_coverage": "0.25",
+            "abstain_title_idf": "3",
+            "abstain_mate_top": "5",
+            "abstain_bigram_top": "3",
+            "rows": "80",
+            "part": "1024",
+            "tokens": "4000",
+            "stop_words": "a an and are as at be by can did do does for from had has have how in into is it its me of on or rather than that the their there these this to under was were what when where which who why with"
+          }
+        }
+      }
+    }
+  ]
+}

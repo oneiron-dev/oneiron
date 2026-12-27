@@ -1,0 +1,502 @@
+//! View-local lexical ranking. The corpus, graph and evidence checks share a single index space:
+//! positions in `ProgramAsked::rows`. Only the boundary with the plan uses row numbers.
+
+mod codes;
+mod graph;
+mod passage;
+
+#[cfg(test)]
+mod tests;
+
+use crate::blocks::{NUMBER_AT_MOST, Said, ordered};
+use crate::plan::{BlockStep, Decision, Next, ProgramAsked, Ranked, RowAsked, Span};
+use crate::shown_more::Links;
+use codes::{codes, referenced_codes, required_keys};
+use graph::Graph;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(crate) struct ScopedLexical {
+    bm25_k1: f64,
+    bm25_b: f64,
+    bm25_floor: f64,
+    title_weight: f64,
+    title_phrase_weight: f64,
+    code_weight: f64,
+    doc_id_code_bonus: f64,
+    identity_bigram_weight: f64,
+    identity_bigram_cap: usize,
+    identity_trigram_weight: f64,
+    identity_trigram_cap: usize,
+    identity_primary_bonus: f64,
+    window_terms: usize,
+    window_stride: usize,
+    heading_terms: usize,
+    passage_pair_weight: f64,
+    body_code_weight: f64,
+    code_range_max: usize,
+    link_boost: f64,
+    superseded_factor: f64,
+    pending_factor: f64,
+    pending_kinds: BTreeSet<String>,
+    pending_prefixes: Vec<String>,
+    historical_terms: BTreeSet<String>,
+    abstain_enabled: bool,
+    abstain_coverage: f64,
+    abstain_title_idf: f64,
+    abstain_mate_top: usize,
+    abstain_bigram_top: usize,
+    rows: usize,
+    part: usize,
+    tokens: u64,
+    stop_words: BTreeSet<String>,
+}
+
+impl ScopedLexical {
+    pub(crate) fn of(step: &BlockStep) -> Result<Self, String> {
+        let mut said = Said::new(step);
+        let words = |s: &str| s.split_whitespace().map(str::to_lowercase).collect();
+        let config = Self {
+            bm25_k1: said.number("bm25_k1", 0.0..=NUMBER_AT_MOST)?,
+            bm25_b: said.number("bm25_b", 0.0..=1.0)?,
+            bm25_floor: said.number("bm25_floor", 0.0..=NUMBER_AT_MOST)?,
+            title_weight: said.number("title_weight", 0.0..=NUMBER_AT_MOST)?,
+            title_phrase_weight: said.number("title_phrase_weight", 0.0..=NUMBER_AT_MOST)?,
+            code_weight: said.number("code_weight", 0.0..=NUMBER_AT_MOST)?,
+            doc_id_code_bonus: said.number("doc_id_code_bonus", 0.0..=NUMBER_AT_MOST)?,
+            identity_bigram_weight: said.number("identity_bigram_weight", 0.0..=NUMBER_AT_MOST)?,
+            identity_bigram_cap: said.count("identity_bigram_cap", 0..=255)?,
+            identity_trigram_weight: said
+                .number("identity_trigram_weight", 0.0..=NUMBER_AT_MOST)?,
+            identity_trigram_cap: said.count("identity_trigram_cap", 0..=255)?,
+            identity_primary_bonus: said.number("identity_primary_bonus", 0.0..=NUMBER_AT_MOST)?,
+            window_terms: said.count("window_terms", 1..=4096)?,
+            window_stride: said.count("window_stride", 1..=4096)?,
+            heading_terms: said.count("heading_terms", 0..=255)?,
+            passage_pair_weight: said.number("passage_pair_weight", 0.0..=NUMBER_AT_MOST)?,
+            body_code_weight: said.number("body_code_weight", 0.0..=NUMBER_AT_MOST)?,
+            code_range_max: said.count("code_range_max", 0..=64)?,
+            link_boost: said.number("link_boost", 0.0..=10.0)?,
+            superseded_factor: said.number("superseded_factor", 0.0..=1.0)?,
+            pending_factor: said.number("pending_factor", 0.0..=1.0)?,
+            pending_kinds: words(said.text("pending_kinds")?),
+            pending_prefixes: said
+                .text("pending_prefixes")?
+                .split('|')
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_lowercase)
+                .collect(),
+            historical_terms: words(said.text("historical_terms")?),
+            abstain_enabled: said
+                .text("abstain_enabled")?
+                .parse()
+                .map_err(|_| "abstain_enabled must be true or false")?,
+            abstain_coverage: said.number("abstain_coverage", 0.0..=1.0)?,
+            abstain_title_idf: said.number("abstain_title_idf", 0.0..=NUMBER_AT_MOST)?,
+            abstain_mate_top: said.count("abstain_mate_top", 1..=1000)?,
+            abstain_bigram_top: said.count("abstain_bigram_top", 0..=1000)?,
+            rows: said.count("rows", 1..=u32::MAX)?,
+            part: said.count("part", 0..=u32::MAX)?,
+            tokens: said.count("tokens", 0..=u32::MAX)? as u64,
+            stop_words: words(said.text("stop_words")?),
+        };
+        said.finish()?;
+        Ok(config)
+    }
+
+    /// Take offsets before lowercasing: the number of UTF-8 bytes may change.
+    fn tokens<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, String, usize)> + 'a {
+        let mut chars = text.char_indices();
+        std::iter::from_fn(move || {
+            loop {
+                let (from, _) = chars.find(|(_, c)| c.is_alphanumeric())?;
+                let stop = chars.find(|(_, c)| !c.is_alphanumeric());
+                let to = stop.map_or(text.len(), |(at, _)| at);
+                let term = text[from..to].to_lowercase();
+                if !self.stop_words.contains(&term) {
+                    return Some((from, term, to));
+                }
+            }
+        })
+    }
+}
+
+fn heading(line: &str) -> Option<&str> {
+    let rest = line.trim_start_matches('#');
+    ((1..=6).contains(&(line.len() - rest.len())) && rest.starts_with(' ')).then(|| rest.trim())
+}
+
+struct Document<'a> {
+    row: &'a RowAsked,
+    id: &'a str,
+    kind: &'a str,
+    title: Cow<'a, str>,
+    primary: &'a str,
+}
+
+impl<'a> Document<'a> {
+    fn of(row: &'a RowAsked) -> Self {
+        let field = |names: &[&str]| {
+            names
+                .iter()
+                .filter_map(|&name| row.fields.get(name))
+                .map(String::as_str)
+                .find(|value| !value.trim().is_empty())
+        };
+        let id = field(&["doc_id", "qualified_id", "id"]).unwrap_or_default();
+        let kind = field(&["doc_kind", "type", "entity_kind"])
+            .unwrap_or_else(|| row.kind.as_str().rsplit('.').next().unwrap_or_default());
+        let project = field(&["project"]).filter(|_| kind.eq_ignore_ascii_case("project"));
+        let title = if let Some(project) = project {
+            let world = field(&["world"]).unwrap_or_default();
+            Cow::Owned(format!("{project} {kind} {world}"))
+        } else if let Some(name) = field(&["title", "label", "name"]) {
+            Cow::Borrowed(name)
+        } else if let Some(name) = row.text.lines().find_map(heading) {
+            Cow::Borrowed(name)
+        } else {
+            let first = row
+                .text
+                .lines()
+                .map(str::trim)
+                .find(|line| !line.is_empty());
+            Cow::Owned(first.unwrap_or_default().chars().take(160).collect())
+        };
+        Self {
+            row,
+            id,
+            kind,
+            title,
+            primary: project.unwrap_or(id),
+        }
+    }
+
+    fn pending(&self, config: &ScopedLexical) -> bool {
+        if !config.pending_kinds.contains(&self.kind.to_lowercase()) {
+            return false;
+        }
+        let title = self.title.trim_start_matches('#').trim().to_lowercase();
+        config.pending_prefixes.iter().any(|s| title.starts_with(s))
+    }
+}
+
+/// Query term numbers follow lexicographic order, including for sums over sets of terms and pairs.
+struct Query {
+    terms: BTreeMap<String, usize>,
+    pairs: BTreeSet<[usize; 2]>,
+    triples: BTreeSet<[usize; 3]>,
+    codes: BTreeSet<String>,
+    historical: bool,
+}
+
+impl Query {
+    fn new(question: &str, config: &ScopedLexical) -> Self {
+        let words: Vec<_> = config.tokens(question).map(|(_, word, _)| word).collect();
+        let unique: BTreeSet<_> = words.iter().collect();
+        let terms: BTreeMap<_, _> = unique.into_iter().cloned().zip(0..).collect();
+        let seq: Vec<_> = words.iter().map(|word| terms[word]).collect();
+        let raw = question.split(|c: char| !c.is_alphanumeric());
+        let historical = raw
+            .map(str::to_lowercase)
+            .any(|word| config.historical_terms.contains(&word));
+        Self {
+            terms,
+            pairs: seq.windows(2).map(|w| [w[0], w[1]]).collect(),
+            triples: seq.windows(3).map(|w| [w[0], w[1], w[2]]).collect(),
+            codes: referenced_codes(question, config.code_range_max),
+            historical,
+        }
+    }
+
+    /// A non-query token still occupies a position. Removing it would invent adjacent terms.
+    fn hits(&self, tokens: &[Option<usize>]) -> Hits {
+        let terms = tokens.iter().flatten().copied().collect();
+        let pairs = tokens
+            .windows(2)
+            .filter_map(|w| Some([w[0]?, w[1]?]))
+            .filter(|pair| self.pairs.contains(pair))
+            .collect();
+        Hits { terms, pairs }
+    }
+}
+
+struct Hits {
+    terms: BTreeSet<usize>,
+    pairs: BTreeSet<[usize; 2]>,
+}
+
+impl Hits {
+    fn weight(&self, idf: &[f64]) -> f64 {
+        self.terms.iter().map(|&i| idf[i]).sum()
+    }
+
+    fn phrases(&self, idf: &[f64]) -> f64 {
+        self.pairs.iter().map(|&[a, b]| idf[a] + idf[b]).sum()
+    }
+}
+
+#[derive(Default)]
+struct Counts {
+    length: usize,
+    frequency: BTreeMap<usize, usize>,
+}
+
+struct Corpus {
+    rows: Vec<Counts>,
+    idf: Vec<f64>,
+    average: f64,
+}
+
+impl Corpus {
+    fn new(docs: &[Document], query: &Query, config: &ScopedLexical) -> Self {
+        let mut df = vec![0; query.terms.len()];
+        let mut total = 0;
+        let mut rows = Vec::with_capacity(docs.len());
+        for doc in docs {
+            let mut counts = Counts::default();
+            for (_, word, _) in config
+                .tokens(&doc.title)
+                .chain(config.tokens(&doc.row.text))
+            {
+                counts.length += 1;
+                if let Some(&i) = query.terms.get(&word) {
+                    *counts.frequency.entry(i).or_default() += 1;
+                }
+            }
+            total += counts.length;
+            for &i in counts.frequency.keys() {
+                df[i] += 1;
+            }
+            rows.push(counts);
+        }
+        let n = docs.len() as f64;
+        let idf = df
+            .into_iter()
+            .map(|d| {
+                let d = d as f64;
+                ((n - d + 0.5) / (d + 0.5)).ln_1p()
+            })
+            .collect();
+        let average = (total as f64 / n.max(1.0)).max(1.0);
+        Self { rows, idf, average }
+    }
+
+    fn bm25(&self, index: usize, config: &ScopedLexical) -> f64 {
+        let row = &self.rows[index];
+        let (k, b) = (config.bm25_k1, config.bm25_b);
+        let norm = k * (1.0 - b + b * row.length as f64 / self.average);
+        row.frequency
+            .iter()
+            .map(|(&i, &count)| {
+                let f = count as f64;
+                self.idf[i] * (config.bm25_floor + (k + 1.0) * f / (f + norm))
+            })
+            .sum()
+    }
+}
+
+#[derive(Default)]
+struct Title {
+    score: f64,
+    rare: bool,
+    pair: bool,
+}
+
+struct Evidence {
+    title: Title,
+    fused: f64,
+    span: Option<Span>,
+}
+
+struct Scorer<'a> {
+    config: &'a ScopedLexical,
+    query: &'a Query,
+    corpus: &'a Corpus,
+}
+
+impl Scorer<'_> {
+    fn identity(&self, doc: &Document, words: &[Option<usize>], shared: usize) -> f64 {
+        if shared == 0 {
+            return 0.0;
+        }
+        let c = self.config;
+        let triples: BTreeSet<_> = words
+            .windows(3)
+            .filter_map(|w| Some([w[0]?, w[1]?, w[2]?]))
+            .filter(|triple| self.query.triples.contains(triple))
+            .collect();
+        let mut bonus = c.identity_bigram_weight * shared.min(c.identity_bigram_cap) as f64
+            + c.identity_trigram_weight * triples.len().min(c.identity_trigram_cap) as f64;
+        let mut primary = c.tokens(doc.primary).peekable();
+        if self.query.terms.contains_key(&doc.kind.to_lowercase())
+            && primary.peek().is_some()
+            && primary.all(|(_, word, _)| self.query.terms.contains_key(&word))
+        {
+            bonus += c.identity_primary_bonus;
+        }
+        bonus
+    }
+
+    fn title(&self, doc: &Document) -> Title {
+        let (c, q, idf) = (self.config, self.query, &self.corpus.idf);
+        let name = format!("{} {}", doc.title, doc.id);
+        let words: Vec<_> = c
+            .tokens(&name)
+            .map(|(_, word, _)| q.terms.get(&word).copied())
+            .collect();
+        let hits = q.hits(&words);
+        let exact = codes(&name).intersection(&q.codes).count();
+        if hits.terms.is_empty() && exact == 0 {
+            return Title::default();
+        }
+        let mut score = c.title_weight * hits.weight(idf)
+            + c.title_phrase_weight * hits.phrases(idf)
+            + c.code_weight * exact as f64
+            + self.identity(doc, &words, hits.pairs.len());
+        if !codes(doc.id).is_disjoint(&q.codes) {
+            score += c.doc_id_code_bonus;
+        }
+        Title {
+            score,
+            rare: score > 0.0 && hits.terms.iter().any(|&i| idf[i] >= c.abstain_title_idf),
+            pair: !hits.pairs.is_empty(),
+        }
+    }
+
+    fn evidence(&self, i: usize, doc: &Document) -> Evidence {
+        let title = self.title(doc);
+        let initial = self.corpus.bm25(i, self.config) + title.score;
+        let (local, span) = self.passage(&doc.row.text);
+        let matches = codes(&doc.row.text).intersection(&self.query.codes).count();
+        let passage = local + self.config.body_code_weight * matches as f64;
+        Evidence {
+            title,
+            fused: initial + passage,
+            span,
+        }
+    }
+
+    fn ranked(&self, docs: &[Document], graph: &Graph, evidence: &[Evidence]) -> Vec<(usize, f64)> {
+        let mut ranked = Vec::new();
+        for (i, doc) in docs.iter().enumerate() {
+            // Never read a neighbour's adjusted score or promote a row on links alone.
+            let mut score = evidence[i].fused;
+            if score <= 0.0 {
+                continue;
+            }
+            let best = graph.recip[i]
+                .iter()
+                .map(|&j| evidence[j].fused)
+                .fold(0.0, f64::max);
+            score += self.config.link_boost * best;
+            if !self.query.historical {
+                if graph.superseded[i] {
+                    score *= self.config.superseded_factor;
+                }
+                if doc.pending(self.config) {
+                    score *= self.config.pending_factor;
+                }
+            }
+            if score.is_finite() && score > 0.0 {
+                ranked.push((i, score));
+            }
+        }
+        ranked.sort_by(|&(i, a), &(j, b)| {
+            b.total_cmp(&a)
+                .then_with(|| docs[i].row.n.cmp(&docs[j].row.n))
+        });
+        ranked.truncate(self.config.rows);
+        ranked
+    }
+
+    fn supported(&self, ranked: &[(usize, f64)], graph: &Graph, evidence: &[Evidence]) -> bool {
+        let Some(&(first, _)) = ranked.first() else {
+            return false;
+        };
+        let count = self.query.terms.len();
+        if count == 0 {
+            return true;
+        }
+        let matches = |i: usize| self.corpus.rows[i].frequency.len();
+        let support = ranked
+            .iter()
+            .take(self.config.abstain_mate_top)
+            .filter(|(i, _)| graph.recip[first].contains(i))
+            .map(|&(i, _)| matches(i))
+            .fold(matches(first), usize::max);
+        support as f64 >= self.config.abstain_coverage * count as f64
+            || evidence[first].title.rare
+            || ranked
+                .iter()
+                .take(self.config.abstain_bigram_top)
+                .any(|&(i, _)| evidence[i].title.pair)
+    }
+}
+
+fn keys_present(question: &str, docs: &[Document], ranked: &[(usize, f64)]) -> bool {
+    let mut needed: Vec<_> = required_keys(question)
+        .into_iter()
+        .map(str::to_ascii_lowercase)
+        .collect();
+    for &(i, _) in ranked {
+        if needed.is_empty() {
+            break;
+        }
+        let doc = &docs[i];
+        let visible = format!("{} {} {}", doc.title, doc.row.text, doc.id).to_ascii_lowercase();
+        needed.retain(|key| !visible.contains(key));
+    }
+    needed.is_empty()
+}
+
+impl ScopedLexical {
+    pub(crate) fn decide(&self, told: &ProgramAsked, links: &[Links]) -> Decision {
+        if told.question.trim().is_empty() {
+            let count = told.rows.len().min(self.rows);
+            let rows = told
+                .rows
+                .iter()
+                .take(count)
+                .enumerate()
+                .map(|(i, row)| Ranked {
+                    row: row.n,
+                    score: (count - i) as f32,
+                    at: None,
+                    span: passage::part(&row.text, self.part, 0..row.text.len()),
+                });
+            return ordered(told, self.tokens, rows.collect());
+        }
+        let docs: Vec<_> = told.rows.iter().map(Document::of).collect();
+        let query = Query::new(&told.question, self);
+        let corpus = Corpus::new(&docs, &query, self);
+        let scorer = Scorer {
+            config: self,
+            query: &query,
+            corpus: &corpus,
+        };
+        let evidence: Vec<_> = docs
+            .iter()
+            .enumerate()
+            .map(|(i, doc)| scorer.evidence(i, doc))
+            .collect();
+        let graph = Graph::new(&docs, links);
+        let ranked = scorer.ranked(&docs, &graph, &evidence);
+        if self.abstain_enabled
+            && (!scorer.supported(&ranked, &graph, &evidence)
+                || !keys_present(&told.question, &docs, &ranked))
+        {
+            return Decision {
+                operations: Vec::new(),
+                next: Next::Nothing,
+            };
+        }
+        let rows = ranked.into_iter().map(|(i, score)| Ranked {
+            row: docs[i].row.n,
+            score: score as f32,
+            at: None,
+            span: evidence[i].span,
+        });
+        ordered(told, self.tokens, rows.collect())
+    }
+}

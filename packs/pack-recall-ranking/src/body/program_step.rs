@@ -87,7 +87,14 @@ impl Run<'_> {
     pub(super) fn ask_block(&mut self, round: u32, step: &BlockStep) -> Result<Decision, Name> {
         // The values it goes by it reads of its step.
         let told = self.told(round, BTreeMap::new(), Some(step.characters));
-        blocks::decide(step, &told).map_err(|_| words::PLAN_UNFIT)
+        let decision = if step.name == blocks::SCOPED_LEXICAL {
+            let shown = self.shown_keys(&told);
+            let links = self.links(&shown, shown.len());
+            blocks::decide_with_links(step, &told, &links)
+        } else {
+            blocks::decide(step, &told)
+        };
+        decision.map_err(|_| words::PLAN_UNFIT)
     }
 
     /// What the logic of a round is told.
@@ -143,12 +150,16 @@ impl Run<'_> {
         shown
     }
 
+    fn shown_keys(&self, told: &ProgramAsked) -> Vec<(u32, &RowKey)> {
+        let placed = self.placed.as_deref().unwrap_or_default();
+        let key_of = |row: &RowAsked| Some((row.n, &placed.get(row.n as usize)?.key));
+        told.rows.iter().filter_map(key_of).collect()
+    }
+
     /// The input of a program whose step names `more`: what it is told as ever, then each thing named, of as many of the
     /// first rows it was told of as the step says.
     fn told_with(&self, told: &ProgramAsked, more: &[ShownMore]) -> serde_json::Result<Vec<u8>> {
-        let placed = self.placed.as_deref().unwrap_or_default();
-        let key_of = |row: &RowAsked| Some((row.n, &placed.get(row.n as usize)?.key));
-        let shown: Vec<(u32, &RowKey)> = told.rows.iter().filter_map(key_of).collect();
+        let shown = self.shown_keys(told);
         let rows_of = |name: More| {
             let said = more.iter().find(|more| more.name == name)?.rows;
             let said = said.filter(|rows| *rows != 0);

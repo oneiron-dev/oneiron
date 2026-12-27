@@ -28,6 +28,8 @@
 //! case. Characters are UTF-16 units, as JavaScript counts them, so that a block and a program told the same find the same.
 
 use crate::plan::{BlockStep, Decision, Next, Operation, ProgramAsked, Ranked, RowAsked, Span};
+use crate::scoped_lexical::ScopedLexical;
+use crate::shown_more::Links;
 use core_pack_api::base::register::Name;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::RangeInclusive;
@@ -35,14 +37,51 @@ use std::ops::RangeInclusive;
 /// The block that ranks the rows by the terms of the question.
 pub const TERMS: Name = Name::new("recall.block.terms");
 
+/// Lexical evidence, passages and reciprocal links within just the rows shown.
+pub const SCOPED_LEXICAL: Name = Name::new("recall.block.scoped_lexical");
+
 /// Whether a step calls a block that is shipped and says each value of it as it is read, and no other. `Err`: why not.
 pub fn check(step: &BlockStep) -> Result<(), String> {
-    Terms::of(step).map(drop)
+    if step.name == SCOPED_LEXICAL {
+        ScopedLexical::of(step).map(drop)
+    } else {
+        Terms::of(step).map(drop)
+    }
 }
 
 /// What the block of a step decides of the rows it is shown. `Err`: the step does not hold together ([`check`]).
 pub fn decide(step: &BlockStep, told: &ProgramAsked) -> Result<Decision, String> {
-    Ok(Terms::of(step)?.decide(told))
+    decide_with_links(step, told, &[])
+}
+
+pub(crate) fn decide_with_links(
+    step: &BlockStep,
+    told: &ProgramAsked,
+    links: &[Links],
+) -> Result<Decision, String> {
+    if step.name == SCOPED_LEXICAL {
+        Ok(ScopedLexical::of(step)?.decide(told, links))
+    } else {
+        Ok(Terms::of(step)?.decide(told))
+    }
+}
+
+/// Both blocks leave the final token budget to the pack, after choosing a row order.
+pub(crate) fn ordered(told: &ProgramAsked, tokens: u64, rows: Vec<Ranked>) -> Decision {
+    let cut = Operation::Cut {
+        rows: Some(rows.len() as u32),
+    };
+    let said = told.reader_tokens.filter(|tokens| *tokens > 0);
+    let tokens = Some(said.map_or(tokens, u64::from));
+    let operations = if rows.is_empty() {
+        vec![cut]
+    } else {
+        vec![Operation::Order { rows }, Operation::Pack { tokens }, cut]
+    };
+    Decision {
+        operations,
+        next: Next::Return,
+    }
 }
 
 /// What a row is scored by, in the order the score adds it up. The value `weight_<name>` says what each counts for.
@@ -52,7 +91,7 @@ const SIGNALS: [&str; 6] = ["ranks", "terms", "coverage", "pairs", "names", "tri
 const BY_TERMS: &str = "terms";
 
 /// No number of a plan is larger, so that no score is past what a reply can say.
-const NUMBER_AT_MOST: f64 = 1e6;
+pub(crate) const NUMBER_AT_MOST: f64 = 1e6;
 /// The most strings of one sort a question is taken apart into.
 const STRINGS_AT_MOST: u32 = 255;
 
@@ -128,13 +167,33 @@ struct Terms<'a> {
 }
 
 /// The values a plan says, each taken out as it is read: one that is left is none of the block's.
-struct Said<'a>(BTreeMap<&'a str, &'a str>);
+pub(crate) struct Said<'a> {
+    block: &'a Name,
+    values: BTreeMap<&'a str, &'a str>,
+}
 
 impl<'a> Said<'a> {
-    fn text(&mut self, name: &str) -> Result<&'a str, String> {
-        let text = self.0.remove(name);
-        text.ok_or_else(|| {
-            format!("the block {TERMS} goes by a value {name}, and the plan says none")
+    pub(crate) fn new(step: &'a BlockStep) -> Self {
+        Self {
+            block: &step.name,
+            values: step.values.iter().map(|(k, v)| (&**k, &**v)).collect(),
+        }
+    }
+
+    pub(crate) fn finish(self) -> Result<(), String> {
+        match self.values.keys().next() {
+            None => Ok(()),
+            Some(unknown) => Err(format!(
+                "the block {} knows no value {unknown:?}",
+                self.block
+            )),
+        }
+    }
+
+    pub(crate) fn text(&mut self, name: &str) -> Result<&'a str, String> {
+        self.values.remove(name).ok_or_else(|| {
+            let block = self.block;
+            format!("the block {block} goes by a value {name}, and the plan says none")
         })
     }
 
@@ -142,7 +201,11 @@ impl<'a> Said<'a> {
         Ok(self.text(name)?.split_whitespace().collect())
     }
 
-    fn number(&mut self, name: &str, within: RangeInclusive<f64>) -> Result<f64, String> {
+    pub(crate) fn number(
+        &mut self,
+        name: &str,
+        within: RangeInclusive<f64>,
+    ) -> Result<f64, String> {
         let text = self.text(name)?;
         let number = text.parse::<f64>().ok();
         let number = number.filter(|number| within.contains(number));
@@ -152,7 +215,11 @@ impl<'a> Said<'a> {
         })
     }
 
-    fn count(&mut self, name: &str, within: RangeInclusive<u32>) -> Result<usize, String> {
+    pub(crate) fn count(
+        &mut self,
+        name: &str,
+        within: RangeInclusive<u32>,
+    ) -> Result<usize, String> {
         let text = self.text(name)?;
         let count = text.parse::<u32>().ok();
         let count = count.filter(|count| within.contains(count));
@@ -191,11 +258,10 @@ impl<'a> Terms<'a> {
         if step.name != TERMS {
             let name = &step.name;
             return Err(format!(
-                "no block is shipped under the name {name}: {TERMS} is"
+                "no block is shipped under the name {name}: {TERMS} and {SCOPED_LEXICAL} are"
             ));
         }
-        let values = step.values.iter();
-        let mut said = Said(values.map(|(name, value)| (&**name, &**value)).collect());
+        let mut said = Said::new(step);
         let (any, number) = (0..=u32::MAX, 0.0..=NUMBER_AT_MOST);
         let strings = 0..=STRINGS_AT_MOST;
         let mut weights = [0.0; SIGNALS.len()];
@@ -219,10 +285,8 @@ impl<'a> Terms<'a> {
             part_before: said.two("part_before", any.clone())?,
             tokens: said.count("tokens", any)? as u64,
         };
-        match said.0.keys().next() {
-            None => Ok(terms),
-            Some(unknown) => Err(format!("the block {TERMS} knows no value {unknown:?}")),
-        }
+        said.finish()?;
+        Ok(terms)
     }
 
     fn decide(&self, told: &ProgramAsked) -> Decision {
@@ -244,21 +308,7 @@ impl<'a> Terms<'a> {
             at: None,
             span: self.part_of(&told.rows[at].text, &held[at], &rarity, sought.cjk),
         });
-        let rows: Vec<Ranked> = placed.collect();
-        let cut = Operation::Cut {
-            rows: Some(rows.len() as u32),
-        };
-        let said = told.reader_tokens.filter(|tokens| *tokens > 0);
-        let tokens = Some(said.map_or(self.tokens, u64::from));
-        let operations = if rows.is_empty() {
-            vec![cut]
-        } else {
-            vec![Operation::Order { rows }, Operation::Pack { tokens }, cut]
-        };
-        Decision {
-            operations,
-            next: Next::Return,
-        }
+        ordered(told, self.tokens, placed.collect())
     }
 
     /// The question taken apart. One in Han or kana has no spaces, so neither pairs of its terms nor its trigrams tell
