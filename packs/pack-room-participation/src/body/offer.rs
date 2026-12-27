@@ -239,7 +239,6 @@ pub(crate) fn vote(body: &RoomBody, cx: &ActContext, view: &dyn View, core: &dyn
         }
         VoteMove::Unchanged => Ok(moved(&args.card, stored.epoch, state, Batch::new(), None)),
         VoteMove::Cast { revision } => {
-            // FIX 3323: the ballot is stamped past the one it replaces.
             let ballot = VoteStored { card: card_id(&args.card), epoch: stored.epoch, by, ballot: args.ballot, revision, at: cx.at };
             let draft = Draft::in_form(vote_key(&args.card, stored.epoch, &by), kinds::VOTE, cx.place, &ballot).map_err(|_| unreadable("the vote does not encode"))?;
             let engaged = OfferStored { engaged_at: stored.engaged_at.max(cx.at), ..stored };

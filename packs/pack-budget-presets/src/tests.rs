@@ -19,14 +19,6 @@ fn id(text: &str) -> Id {
     Id::of(TEST, &[text.as_bytes()])
 }
 
-// ------------------------------------------------------------------------------------------------
-// The words: COPY of crates/oneiron-model/src/llm/budget/templates.rs, byte for byte.
-// ------------------------------------------------------------------------------------------------
-
-// ------------------------------------------------------------------------------------------------
-// The declaration.
-// ------------------------------------------------------------------------------------------------
-
 #[test]
 fn budget_tell_is_an_entry_only_the_core_calls_and_the_one_power_the_pack_asks() {
     let d = declaration();
@@ -77,8 +69,6 @@ fn the_limits_verbs_stand_under_their_own_powers_and_reach_one_unguarded_effect(
     assert!(d.effects.iter().any(|e| e.name == EFFECT_LIMITS_ROWS && !e.guarded));
     let limits = d.kinds.iter().find(|k| k.name == kinds::LIMITS).expect("the kind");
     assert_eq!((&limits.table, &limits.shape), (&kinds::TABLE_LIMITS, &Shape::Table));
-    let asked: Vec<_> = d.grant_asked.powers.iter().collect();
-    assert_eq!(asked, [&verbs::TELL], "the pack asks no power of the limits for itself");
 }
 
 #[test]

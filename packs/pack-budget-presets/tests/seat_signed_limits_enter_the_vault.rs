@@ -374,7 +374,3 @@ fn each_error_of_the_policy_is_refused_on_the_bench_with_its_word_and_keeps_noth
     assert_eq!(refusal.unwrap_err().word, words::LIMITS_INVALID);
     assert_eq!(b.kept(), before);
 }
-
-// ------------------------------------------------------------------------------------------------
-// The property: the table is the policy's own history.
-// ------------------------------------------------------------------------------------------------

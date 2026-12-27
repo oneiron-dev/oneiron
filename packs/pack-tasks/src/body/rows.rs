@@ -785,21 +785,13 @@ impl Act<'_> {
     /// and `next` then names the last one loaded, where a next walk goes on, so that no task is hidden behind the
     /// ones before it. Only the tasks `keep` picks are held. A row of the kind that does not read as a task is
     /// counted, never dropped unsaid.
-    // NEED[TASK-READ-AFTER]: Memory's filtered read takes no cursor, so a walk that goes on after one asks for the
-    // tasks of the place from the first and passes those before the cursor unloaded.
-    pub fn walk(
-        &self,
-        after: Option<Id>,
-        tasks_most: usize,
-        keep: impl Fn(&Loaded) -> bool,
-    ) -> Walked {
-        self.walk_where(after, tasks_most, |_| true, keep)
-    }
-
-    /// [`Rows::walk`], where a task whose own row reads and whose fields `first` turns down is passed over UNLOADED
+    ///
+    /// A task whose own row reads and whose fields `first` turns down is passed over UNLOADED
     /// (row m3-seat-answered-while-six-others-call: `tasks.questions` read every fact, result, report and answer of
     /// the 2000 rows of a table to keep its asks): neither held nor counted unreadable. Only for a `keep` that turns
     /// down every task `first` does, so the tasks held are the same.
+    // NEED[TASK-READ-AFTER]: Memory's filtered read takes no cursor, so a walk that goes on after one asks for the
+    // tasks of the place from the first and passes those before the cursor unloaded.
     pub fn walk_where(
         &self,
         after: Option<Id>,
@@ -867,7 +859,8 @@ impl Act<'_> {
                     .or_else(|| self.try_load(*on).map(|on| on.state))
             })
             .collect();
-        let result = task.closing().map(|(seen, row)| ResultSeen {
+        let closing = task.closing();
+        let result = closing.map(|(seen, row)| ResultSeen {
             outcome: row.outcome,
             text: row.text.clone(),
             attempt: row.attempt,
@@ -926,7 +919,7 @@ impl Act<'_> {
             ask,
             key: task_key(task.id),
             done_at: (task.state == TaskState::Done)
-                .then(|| task.closing().map(|(seen, _)| seen.at))
+                .then(|| closing.map(|(seen, _)| seen.at))
                 .flatten(),
         }
     }

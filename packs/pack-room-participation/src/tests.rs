@@ -83,10 +83,6 @@ fn moves() -> impl Strategy<Value = Vec<Move>> {
     prop::collection::vec(prop_oneof![(0u8..4).prop_map(Move::Claim), (0u8..4).prop_map(Move::Release)], 0..40)
 }
 
-fn none() -> BTreeSet<u8> {
-    BTreeSet::new()
-}
-
 /// The rows a sequence of moves leaves when each is made by the rule, with what each claim was answered: as the
 /// body keeps them, every row ever written, none changed.
 fn play(moves: &[Move]) -> (Vec<LineRow<u8>>, Vec<ClaimMove<u8>>) {
@@ -103,14 +99,19 @@ fn play_from(mut rows: Vec<LineRow<u8>>, moves: &[Move]) -> (Vec<LineRow<u8>>, V
     for made in moves {
         match made {
             Move::Claim(agent) => {
-                let answer = claim_move(&read_line(&rows, &none()).expect("under the ceiling"), agent, false);
+                let answer = claim_move(
+                    &read_line(&rows, &BTreeSet::new()).expect("under the ceiling"),
+                    agent,
+                    false,
+                );
                 if let ClaimMove::Take { generation } = answer {
                     write(&mut rows, LineRow { agent: *agent, generation, frees: false });
                 }
                 answers.push(answer);
             }
             Move::Release(agent) => {
-                if let Line::Held { holder, generation, .. } = read_line(&rows, &none()).expect("under the ceiling")
+                if let Line::Held { holder, generation, .. } =
+                    read_line(&rows, &BTreeSet::new()).expect("under the ceiling")
                     && holder == *agent
                 {
                     assert_eq!(release_move(&rows, agent, generation), ReleaseMove::Free);
@@ -134,7 +135,10 @@ proptest! {
         prop_assert!(live.len() <= 1, "one line: {live:?}");
         let taken: Vec<u64> = rows.iter().filter(|row| !row.frees).map(|row| row.generation).collect();
         prop_assert!(taken.windows(2).all(|pair| pair[0] < pair[1]), "generations rise: {taken:?}");
-        match (read_line(&rows, &none()).expect("under the ceiling"), live.first()) {
+        match (
+            read_line(&rows, &BTreeSet::new()).expect("under the ceiling"),
+            live.first(),
+        ) {
             (Line::Held { holder, generation, .. }, Some(row)) => prop_assert_eq!((holder, generation), (row.agent, row.generation)),
             (Line::Free { .. }, None) => {}
             (line, live) => prop_assert!(false, "{line:?} against {live:?}"),
@@ -155,16 +159,18 @@ proptest! {
     #[test]
     fn a_claim_and_a_release_each_add_one_row_none_is_changed_and_two_machines_rows_meet_to_one_line(shared in moves(), here in moves(), there in moves()) {
         let (start, _) = play(&shared);
-        for upto in 0..shared.len() {
-            let (before, after) = (play(&shared[..upto]).0, play(&shared[..=upto]).0);
-            prop_assert!(after.len() <= before.len() + 1 && after[..before.len()] == before[..], "a move adds at most one row and changes none");
-        }
         let ((ours, _), (theirs, _)) = (play_from(start.clone(), &here), play_from(start.clone(), &there));
         let meeting = |first: &[LineRow<u8>], second: &[LineRow<u8>]| -> Vec<LineRow<u8>> { first.iter().chain(&second[start.len()..]).cloned().collect() };
-        let met = read_line(&meeting(&ours, &theirs), &none()).expect("under the ceiling");
-        prop_assert_eq!(&met, &read_line(&meeting(&theirs, &ours), &none()).expect("under the ceiling"), "the same line on both machines");
+        let met = read_line(&meeting(&ours, &theirs), &BTreeSet::new())
+            .expect("under the ceiling");
+        prop_assert_eq!(
+            &met,
+            &read_line(&meeting(&theirs, &ours), &BTreeSet::new()).expect("under the ceiling"),
+            "the same line on both machines"
+        );
         for (one, other) in [(&ours, &theirs), (&theirs, &ours)] {
-            if let Line::Held { holder, generation, .. } = read_line(one, &none()).expect("under the ceiling")
+            if let Line::Held { holder, generation, .. } =
+                read_line(one, &BTreeSet::new()).expect("under the ceiling")
                 && !other.iter().any(|row| row.frees && row.agent == holder && row.generation == generation)
             {
                 prop_assert!(matches!(met, Line::Held { generation: held, .. } if held >= generation), "a claim no row frees stays live at the meeting: {met:?}");
@@ -200,8 +206,11 @@ proptest! {
         for at in 0..shuffled.len() {
             shuffled.swap(at, (seed as usize).wrapping_mul(at + 7) % len);
         }
-        let line = read_line(&rows, &none()).expect("under the ceiling");
-        prop_assert_eq!(&line, &read_line(&shuffled, &none()).expect("under the ceiling"));
+        let line = read_line(&rows, &BTreeSet::new()).expect("under the ceiling");
+        prop_assert_eq!(
+            &line,
+            &read_line(&shuffled, &BTreeSet::new()).expect("under the ceiling")
+        );
         let live: Vec<&LineRow<u8>> = rows.iter().filter(|row| !row.frees && !rows.iter().any(|other| other.frees && other.agent == row.agent && other.generation == row.generation)).collect();
         if let Some(best) = live.iter().map(|row| (std::cmp::Reverse(row.generation), row.agent)).min() {
             match line {

@@ -157,7 +157,7 @@ pub fn nominate_for_verdict(
     candidates: &[(CandidateKeys, Option<Vec<f32>>)],
     floor: f64,
 ) -> Result<Vec<ConflictSet>, LaneRefusal> {
-    if !floor.is_finite() || !(0.0..=1.0).contains(&floor) {
+    if !(0.0..=1.0).contains(&floor) {
         return Err(LaneRefusal::FloorOutsideUnit);
     }
     if candidates.len() > CANDIDATES_AT_MOST {

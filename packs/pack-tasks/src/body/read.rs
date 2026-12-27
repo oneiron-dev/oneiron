@@ -306,7 +306,7 @@ impl Act<'_> {
         if args.ready_only {
             return self.ready_page(args.after, count, next_up);
         }
-        let walked = self.walk(args.after, ceilings::TASKS_READ, wanted);
+        let walked = self.walk_where(args.after, ceilings::TASKS_READ, |_| true, wanted);
         let states = Self::states(&walked.tasks);
         let seen: Vec<(u32, TaskSeen)> = walked.tasks.iter().take(count).map(|task| (0, self.seen(task, false, &states))).collect();
         // Cut at the count: the next call goes on after the last task given; else after the last row walked.
@@ -324,7 +324,7 @@ impl Act<'_> {
     fn ready_page(&self, after: Option<Id>, count: usize, keep: impl Fn(&Loaded) -> bool) -> Result<ListSeen, Refusal> {
         let (mut open, mut unreadable, mut from) = (Vec::new(), 0, None);
         loop {
-            let walked = self.walk(from, ceilings::TASKS_READ, &keep);
+            let walked = self.walk_where(from, ceilings::TASKS_READ, |_| true, &keep);
             unreadable += walked.unreadable;
             open.extend(walked.tasks);
             match walked.next {
@@ -333,7 +333,7 @@ impl Act<'_> {
             }
         }
         let states = Self::states(&open);
-        let order = |task: &Loaded| (task.meta.priority.filter(|priority| *priority != 0).map_or(u16::MAX, u16::from), task.id);
+        let order = |task: &Loaded| Self::order_key(task.meta.priority, task.id);
         let mut ready: Vec<(&Loaded, TaskSeen)> = open.iter().map(|task| (task, self.seen(task, false, &states))).filter(|(_, seen)| seen.state == TaskState::Open && seen.ready).collect();
         ready.sort_by_key(|(task, _)| order(*task));
         let start = match after {
@@ -355,7 +355,7 @@ impl Act<'_> {
     /// `after`. A part of a ROOTED tree that does not hold the root (a later part) gives the part's tasks under that
     /// root, each at its depth under the root.
     pub fn tree(&self, args: TreeArgs) -> Result<Answer, Refusal> {
-        let walked = self.walk(args.after, ceilings::TASKS_WALKED, |_| true);
+        let walked = self.walk_where(args.after, ceilings::TASKS_WALKED, |_| true, |_| true);
         let (tasks, next, unreadable) = (walked.tasks, walked.next, walked.unreadable);
         let states = Self::states(&tasks);
         let depth_most = if args.depth == 0 { ceilings::TREE_DEPTH } else { args.depth.min(ceilings::TREE_DEPTH) };

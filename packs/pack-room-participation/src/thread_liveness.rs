@@ -200,11 +200,10 @@ pub fn thread_liveness<T: Ord + Clone, K: Ord + Clone>(
         if turn
             .thread_of
             .as_ref()
-            .is_none_or(|anchor| !ids.contains(anchor))
+            .is_some_and(|anchor| !ids.contains(anchor))
         {
             return Err(LivenessRefusal::RootAnchor);
         }
-        // FIX 5658: a held root gives no activity; it still lists.
         let fold = Fold {
             last_message_at: if turn.held { 0 } else { turn.at },
             last_reply: None,
@@ -222,7 +221,8 @@ pub fn thread_liveness<T: Ord + Clone, K: Ord + Clone>(
         let Some(root) = root_of.get(&turn.turn).filter(|root| **root != turn.turn) else {
             continue;
         };
-        if let Some(thread) = threads.get_mut(root) {
+        {
+            let thread = threads.get_mut(root).expect("root already folded");
             thread.last_message_at = thread.last_message_at.max(turn.at);
             thread.last_reply = Some(thread.last_reply.map_or(turn.at, |at| at.max(turn.at)));
         }

@@ -159,7 +159,6 @@ impl Act<'_> {
         }
         self.fits("the revisions of a brief", before.len() + usize::from(revised), ceilings::REVISIONS)?;
         let number = before.len() as u32 + u32::from(revised);
-        // The document after this write: every revision before, then the new one.
         let document = revised.then(|| before.iter().zip(1u32..).map(|(brief, number)| revisions::block(number, brief)).chain([revisions::block(number, &brief)]).collect::<String>());
         let meta = Meta { revision: number, priority, waits_on, open_to_take, edits: task.meta.edits + 1, ..task.meta.clone() };
         let (_, batch) = self.write_entity(task.meta.made_as.clone(), task.place, line, &meta, document, Vec::new())?;
@@ -911,7 +910,7 @@ impl Act<'_> {
         state::ready(&waits)
     }
 
-    fn order_key(priority: Option<u8>, task: Id) -> (u16, Id) {
+    pub(super) fn order_key(priority: Option<u8>, task: Id) -> (u16, Id) {
         (priority.filter(|p| *p != 0).map_or(u16::MAX, u16::from), task)
     }
 
@@ -987,7 +986,7 @@ impl Act<'_> {
     fn rows_in_order(&self, keep: impl Fn(&Loaded) -> bool) -> Vec<Loaded> {
         let (mut rows, mut from) = (Vec::new(), None);
         loop {
-            let walked = self.walk(from, ceilings::TASKS_READ, |row| {
+            let walked = self.walk_where(from, ceilings::TASKS_READ, |_| true, |row| {
                 !row.state.is_end()
                     && !matches!(row.meta.role, Role::Ask | Role::Checkin)
                     && keep(row)

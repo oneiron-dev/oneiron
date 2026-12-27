@@ -393,7 +393,7 @@ impl ConsolidateBody {
             // NAMES[talk]: a sitting and its speaker are a turn's own fields; until `talk` names them the variety is
             // the count of distinct proved writers of the sources.
             sittings_and_speakers: seen.iter().map(|row| row.stamp.who).collect::<BTreeSet<_>>().len() as u32,
-            last_activity: seen.iter().map(|row| row.stamp.when.0).chain([row.stamp.when.0]).max().unwrap_or(0),
+            last_activity: seen.iter().map(|row| row.stamp.when.0).fold(row.stamp.when.0, u64::max),
             quiet_until: quiet_until.or(kept.and_then(|kept| kept.quiet_until)),
             generated: claim.source == Source::Generated,
         };

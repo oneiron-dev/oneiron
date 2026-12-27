@@ -102,9 +102,13 @@ pub fn counted(spec: &AskSpec, words: &[WordSeen]) -> Vec<WordSeen> {
             newest.insert(word.by, word);
         }
     }
-    let mut counted: Vec<WordSeen> = newest.into_values().cloned().collect();
-    counted.sort_by_key(|word| (word.at, word.id));
-    counted
+    ordered_words(&newest)
+}
+
+fn ordered_words(newest: &BTreeMap<Id, &WordSeen>) -> Vec<WordSeen> {
+    let mut words: Vec<_> = newest.values().copied().cloned().collect();
+    words.sort_by_key(|word| (word.at, word.id));
+    words
 }
 
 /// The settlement the words give, with the ids of the answers that settled it; `None` while the rule is not met.
@@ -181,21 +185,18 @@ pub fn settled_at(spec: &AskSpec, words: &[WordSeen], withdrawn_at: Option<Momen
     let by_the_first_word = matches!(spec.decide, Some(Decide::First));
     // Of each one asked the newest word so far: one walk, the rule asked once it may settle.
     let mut newest: BTreeMap<Id, &WordSeen> = BTreeMap::new();
-    let counted = |newest: &BTreeMap<Id, &WordSeen>| {
-        let mut counted: Vec<WordSeen> = newest.values().map(|word| (*word).clone()).collect();
-        counted.sort_by_key(|word| (word.at, word.id));
-        counted
-    };
     for word in &in_time {
         newest.insert(word.by, word);
         if by_the_first_word || newest.len() == spec.who.len() {
-            if let Some(settled) = decide(spec, &counted(&newest), first) {
+            if let Some(settled) = decide(spec, &ordered_words(&newest), first) {
                 return Some(settled);
             }
         }
     }
     let cut = spec.until.is_some_and(|until| until <= now && withdrawn_at.is_none_or(|withdrawn| until < withdrawn));
-    cut.then(|| decide(spec, &counted(&newest), first).unwrap_or_else(|| (cut_off(spec), Vec::new())))
+    cut.then(|| {
+        decide(spec, &ordered_words(&newest), first).unwrap_or_else(|| (cut_off(spec), Vec::new()))
+    })
 }
 
 /// The settlement at "until" when the rule was not met: the asker's default branch, or for a consult "no answer

@@ -19,7 +19,6 @@ pub const VERSION: Version = Version::new(0, 3, 0);
 
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 
-/// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;

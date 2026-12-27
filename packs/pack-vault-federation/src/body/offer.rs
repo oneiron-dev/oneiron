@@ -104,11 +104,6 @@ fn sources_of_terms(act: &Act, terms: &PactTerms) -> Result<Vec<RowKey>, Refusal
     Ok(sources.into_iter().collect())
 }
 
-/// Writes the offer's row from `places`, the rows of the projects it goes with.
-fn put_offer(act: &Act, key: RowKey, row: &Offer, places: &[RowKey]) -> Result<Batch, Refusal> {
-    put_from(act, key, &kinds::OFFER, row, places)
-}
-
 /// Keeps `terms` as an open offer at the call's place, written from the projects its shares name; terms that show
 /// nothing, with a place that does not resolve, with a key record, or with an opening or a party that is an id of
 /// this vault, are refused before anything is read of the pack's rows.
@@ -146,7 +141,7 @@ fn open(act: &Act, terms: PactTerms, origin: OfferOrigin) -> Result<Answer, Refu
         state: OfferState::Open,
         changed_at: act.cx.at,
     };
-    let batch = put_offer(act, key, &row, &sources)?;
+    let batch = put_from(act, key, &kinds::OFFER, &row, &sources)?;
     Ok(done(&offer_answer(&row, true), batch))
 }
 
@@ -185,7 +180,7 @@ pub fn withdraw(act: &Act, args: OfferRef) -> Result<Answer, Refusal> {
         .parties
         .iter_mut()
         .for_each(|party| party.key.clear());
-    let batch = put_offer(act, key, &row, &kept)?;
+    let batch = put_from(act, key, &kinds::OFFER, &row, &kept)?;
     Ok(done(&offer_answer(&row, true), batch))
 }
 

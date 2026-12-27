@@ -127,10 +127,7 @@ impl CompiledBody for BudgetBody {
         view: &dyn View,
         point: &HookPoint,
     ) -> Result<Vec<HookOutcome>, Refusal> {
-        if hook != &HOOK_LEVEL {
-            return Err(no_such_entry(hook));
-        }
-        self.level(cx, view, point)
+        self.hook(hook, cx, view, point)
     }
 }
 

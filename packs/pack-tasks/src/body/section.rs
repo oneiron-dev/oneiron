@@ -1,7 +1,6 @@
 //! The TASKS section of the context board: the entry that fills `board.section`. It answers TYPED rows (the
 //! reader's tasks, their state, what each waits on) and the board draws them; a task that does not read is left
 //! out and hides no other. The port's forms are the pack `board`'s, from the crate of its published forms (`forms-board`).
-// The board pack has landed: the test of sentence 5's board half runs it, and its frame reads these bytes.
 
 use super::rows::{Loaded, task_key};
 use super::{Act, done};
@@ -105,21 +104,25 @@ impl Act<'_> {
         }
         // Only the reader's live tasks are held: the walk passes every task of the place, so none is hidden
         // behind ended ones.
-        let walked = self.walk(None, super::rows::ceilings::TASKS_WALKED, |task| !task.state.is_end() && Self::is_of(task, reader));
+        let walked = self.walk_where(
+            None,
+            super::rows::ceilings::TASKS_WALKED,
+            |_| true,
+            |task| !task.state.is_end() && Self::is_of(task, reader),
+        );
         let (tasks, cut_after) = (walked.tasks, walked.next);
-        let states: BTreeMap<Id, TaskState> = tasks.iter().map(|task| (task.id, task.state)).collect();
-        let live: Vec<&Loaded> = tasks.iter().collect();
-        let total = live.len() as u64;
+        let states = Self::states(&tasks);
+        let total = tasks.len() as u64;
         // The counts, by state, in the order of the states; the rows that need the reader's word or work first.
         let mut by_state: BTreeMap<TaskState, Vec<&Loaded>> = BTreeMap::new();
-        for task in &live {
+        for task in &tasks {
             by_state.entry(task.state).or_default().push(task);
         }
         let mut counts: Vec<Count> = by_state.iter().take(8).map(|(state, tasks)| Count { label: state.word().to_string(), count: tasks.len() as u64, rows: tasks.iter().filter(|task| !Self::verbs_for(task, reader).is_empty()).take(ATTENTION_ROWS).map(|task| task_key(task.id)).collect() }).collect();
         // The walk was cut at its ceiling: said as a count of its own, which names the last task walked. The tasks
         // behind it are in no row and no count of this answer.
         counts.extend(cut_after.map(|last| Count { label: "cut_after".to_string(), count: super::rows::ceilings::TASKS_WALKED as u64, rows: vec![task_key(last)] }));
-        let shown = live.into_iter().filter(|task| {
+        let shown = tasks.iter().filter(|task| {
             let who = match layout.who {
                 Some(WhoFilter::Actor(actor)) => Self::is_of(task, actor),
                 Some(WhoFilter::Mine) | None => true,

@@ -27,11 +27,8 @@ const TEST: Purpose = Purpose::new("consolidate.test");
 const HOUR: u64 = 3_600_000;
 const DAY: u64 = 24 * HOUR;
 
-fn world() -> Id {
-    Id::of(TEST, &[b"home"])
-}
 fn home() -> Place {
-    Place::whole_world(world())
+    Place::whole_world(Id::of(TEST, &[b"home"]))
 }
 fn elsewhere() -> Place {
     Place::whole_world(Id::of(TEST, &[b"elsewhere"]))

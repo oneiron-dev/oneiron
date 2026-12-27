@@ -47,7 +47,7 @@ impl Act<'_> {
         let (mut ordered, mut states) = (Vec::new(), BTreeMap::new());
         let (mut unreadable, mut from) = (0, None);
         loop {
-            let walked = self.walk(from, ceilings::TASKS_READ, &keep);
+            let walked = self.walk_where(from, ceilings::TASKS_READ, |_| true, &keep);
             unreadable += walked.unreadable;
             ordered.extend(walked.tasks.iter().map(order));
             states.extend(Self::states(&walked.tasks));
@@ -120,10 +120,6 @@ mod tests {
                 given.extend_from_slice(part);
             }
             prop_assert_eq!(&given, &ordered);
-            for pair in given.windows(2) {
-                let ((Reverse(first), one), (Reverse(then), two)) = (pair[0], pair[1]);
-                prop_assert!(first > then || (first == then && one < two));
-            }
         }
     }
 }

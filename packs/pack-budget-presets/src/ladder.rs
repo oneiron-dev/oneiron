@@ -128,7 +128,7 @@ pub fn percent_used(used: u64, cap: u64) -> u8 {
     if cap == 0 {
         return 100;
     }
-    let share = u128::from(used).saturating_mul(100) / u128::from(cap);
+    let share = u128::from(used) * 100 / u128::from(cap);
     share.min(100) as u8
 }
 

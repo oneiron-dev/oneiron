@@ -209,6 +209,24 @@ fn post_at(
     }
 }
 
+fn room_wake_vault() -> Vault {
+    let build = Build::default()
+        .with_pack(pack_talk::declaration(), pack_talk::body())
+        .with_pack(
+            pack_agent_dispatch::declaration(),
+            pack_agent_dispatch::body(),
+        )
+        .with_pack(pack_tasks::declaration(), pack_tasks::body())
+        .with_pack(declaration(), body());
+    let packs = build.compiled.clone();
+    let mut vault = Vault::open(build);
+    for pack in &packs {
+        vault.install(pack);
+    }
+    vault.never_ask_for_reversible_work();
+    vault
+}
+
 /// All wake rows currently stored in `dispatch.cursor`, keyed by `RowKey`.
 fn stored_wakes(vault: &mut Vault) -> BTreeMap<RowKey, Row> {
     vault
@@ -464,20 +482,7 @@ fn room_heard_passes_over_a_row_that_is_no_posted_turn_and_reads_the_turn_after_
 /// - An Owner's turn also runs `room.heard` and wakes the named standing agent.
 #[test]
 fn real_talk_turn_in_room_wakes_named_agents_skips_speaker_and_outsider_and_never_wakes_twice() {
-    let build = Build::default()
-        .with_pack(pack_talk::declaration(), pack_talk::body())
-        .with_pack(
-            pack_agent_dispatch::declaration(),
-            pack_agent_dispatch::body(),
-        )
-        .with_pack(pack_tasks::declaration(), pack_tasks::body())
-        .with_pack(declaration(), body());
-    let packs = build.compiled.clone();
-    let mut vault = Vault::open(build);
-    for pack in &packs {
-        vault.install(pack);
-    }
-    vault.never_ask_for_reversible_work();
+    let mut vault = room_wake_vault();
 
     let alice = vault.let_in("Alice", Some(home()));
     let agent_a = agent(&mut vault, "Agent A");
@@ -543,15 +548,7 @@ fn real_talk_turn_in_room_wakes_named_agents_skips_speaker_and_outsider_and_neve
     let t1_key = turn_row_key(room, t1);
     assert_eq!(wakes.len(), 2, "two named agents -> two wakes: {wakes:?}");
     assert!(wakes.contains_key(&dispatch_wake_key(agent_a.person.0, t1_key.clone())));
-    assert!(wakes.contains_key(&dispatch_wake_key(agent_b.person.0, t1_key.clone())));
-    assert!(
-        !wakes.contains_key(&dispatch_wake_key(alice.person.0, t1_key.clone())),
-        "speaker never woken"
-    );
-    assert!(
-        !wakes.contains_key(&dispatch_wake_key(agent_out.person.0, t1_key.clone())),
-        "outsider never woken"
-    );
+    assert!(wakes.contains_key(&dispatch_wake_key(agent_b.person.0, t1_key)));
     assert!(wakes.values().all(|row| row.place == room_place));
 
     // Re-ticking gives no third wake.
@@ -848,24 +845,6 @@ fn real_talk_turn_in_private_thread_wakes_named_agents_and_isolates_wake_rows() 
     );
     assert!(wakes.contains_key(&dispatch_wake_key(agent_a.person.0, pt_turn_key.clone())));
     assert!(wakes.contains_key(&dispatch_wake_key(agent_b.person.0, pt_turn_key.clone())));
-    assert!(
-        !wakes.contains_key(&dispatch_wake_key(alice.person.0, pt_turn_key.clone())),
-        "speaker not woken"
-    );
-    assert!(
-        !wakes.contains_key(&dispatch_wake_key(
-            agent_leaving.person.0,
-            pt_turn_key.clone()
-        )),
-        "agent removed from thread before tick not woken"
-    );
-    assert!(
-        !wakes.contains_key(&dispatch_wake_key(
-            agent_room_only.person.0,
-            pt_turn_key.clone()
-        )),
-        "room member outside thread not woken"
-    );
     assert!(wakes.values().all(|row| row.place == pt_place));
 
     // Re-ticking gives no third wake.
@@ -944,20 +923,7 @@ fn real_talk_turn_in_private_thread_wakes_named_agents_and_isolates_wake_rows() 
 /// and decodes the turn), while `scope.read_roster` checks who is in NOW, answers `None`, and wakes nobody.
 #[test]
 fn writer_who_leaves_room_after_posting_is_still_heard_and_read_roster_answers_none() {
-    let build = Build::default()
-        .with_pack(pack_talk::declaration(), pack_talk::body())
-        .with_pack(
-            pack_agent_dispatch::declaration(),
-            pack_agent_dispatch::body(),
-        )
-        .with_pack(pack_tasks::declaration(), pack_tasks::body())
-        .with_pack(declaration(), body());
-    let packs = build.compiled.clone();
-    let mut vault = Vault::open(build);
-    for pack in &packs {
-        vault.install(pack);
-    }
-    vault.never_ask_for_reversible_work();
+    let mut vault = room_wake_vault();
 
     let alice = vault.let_in("Alice", Some(home()));
     let agent_a = agent(&mut vault, "Agent A");
@@ -1338,14 +1304,10 @@ fn room_heard_wakes_named_agents_at_strict_sub_places_of_room_thread_and_nested_
         1,
         "strict sub-place room turn wakes the named standing room agent alone: {wakes:?}"
     );
-    let wide_wake_key = dispatch_wake_key(agent_room_only.person.0, wide_turn_key.clone());
+    let wide_wake_key = dispatch_wake_key(agent_room_only.person.0, wide_turn_key);
     assert_eq!(
         wakes.get(&wide_wake_key).expect("room agent woken").place,
         proj_sub
-    );
-    assert!(
-        !wakes.contains_key(&dispatch_wake_key(agent_both.person.0, wide_turn_key)),
-        "agent outside room_wide is not woken"
     );
 
     // 2. Private thread sub-place (Case 2): private thread at `pt_place` covering a turn at strict

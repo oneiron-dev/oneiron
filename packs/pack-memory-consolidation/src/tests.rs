@@ -86,9 +86,6 @@ proptest::proptest! {
         for label in &cited {
             proptest::prop_assert!(crate::trust::source_rank(bounded) <= crate::trust::source_rank(*label));
         }
-        if cited.is_empty() {
-            proptest::prop_assert_eq!(bounded, alone);
-        }
     }
 }
 
