@@ -12,13 +12,12 @@
 use super::super::bench::*;
 use crate::Gate;
 use crate::core_body::part_a::memory::PutRecordInput;
-use crate::core_body::part_b::machine::{AnswerArgs, MachineArgs, MachineSeen, ResidenceArgs, ShowLinkArgs};
+use crate::core_body::part_b::machine::{MachineArgs, ResidenceArgs, ShowLinkArgs};
 use crate::open::{Start, StoreAt};
 use crate::receive::{Exchanged, exchange_until_quiet};
 use core_grant::Reach;
 use core_machine::pairing::{ChallengeBoundPin, LinkAnswer};
 use core_machine::{MachineClass, MachineId, ResidenceLevel};
-use core_people::PersonId;
 use core_secret::Keystore;
 use core_rows::store::RowKey;
 use std::collections::BTreeMap;
@@ -60,19 +59,9 @@ pub(crate) fn set_residence(a: &mut Gate, m: MachineId, level: ResidenceLevel, t
     call(a, me, &format!("residence {t}"), "machine.set_residence", &ResidenceArgs { machine: m, level }, vault_place(), at(t))
 }
 
-pub(crate) fn answer_machine(a: &mut Gate, m: MachineId, owner_person: PersonId, class: MachineClass, t: u64) -> crate::CallAnswer {
-    let me = owner(a);
-    call(a, me, &format!("answer {t}"), "machine.answer", &AnswerArgs { machine: m, owner: owner_person, class }, vault_place(), at(t))
-}
-
 pub(crate) fn pick_home(a: &mut Gate, m: MachineId, t: u64) -> crate::CallAnswer {
     let me = owner(a);
     call(a, me, &format!("home {t}"), "machine.pick_home", &MachineArgs { machine: m }, vault_place(), at(t))
-}
-
-pub(crate) fn machines_seen(a: &mut Gate, t: u64) -> Vec<MachineSeen> {
-    let me = owner(a);
-    done_as(call(a, me, &format!("machines {t}"), "machine.read", &(), vault_place(), at(t)))
 }
 
 /// A record the Owner keeps at the home world (a row of content: a shallow copy is sent none).
@@ -112,16 +101,6 @@ pub(crate) fn two_machines_in_step(f: &Folders) -> (Gate, Joined, MachineId) {
     done(set_residence(&mut a, m, ResidenceLevel::FullCopy, 3_100));
     in_step(&mut a, &mut b.gate, 3_200);
     (a, b, m)
-}
-
-/// The folded state of two machines of one vault, part by part (VA-9).
-pub(crate) fn assert_same_fold(x: &Gate, y: &Gate) {
-    assert_eq!(x.folded.vault, y.folded.vault, "Vault's part");
-    assert_eq!(x.folded.people, y.folded.people, "People's part");
-    assert_eq!(x.folded.grant, y.folded.grant, "Grant's part");
-    assert_eq!(x.folded.machine, y.folded.machine, "Machine's part");
-    assert_eq!(x.folded.setting, y.folded.setting, "Setting's part");
-    assert_eq!(x.folded.rooted, y.folded.rooted);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -175,54 +154,4 @@ pub(crate) mod walkdue {
 fn with_walkdue(a: &mut crate::open::OpenArgs) {
     a.compiled = vec![walkdue::declaration()];
     a.bodies = vec![std::sync::Arc::new(walkdue::Body)];
-}
-
-/// A of start A and B joining, both builds carrying `walkdue` (compiled, not installed); B paired on
-/// the Owner's yes, a full copy, in step; A picked as the home.
-pub(crate) fn two_machines_with_walkdue(f: &Folders) -> (Gate, Joined, MachineId) {
-    let mut a = opened(open_with(f, Start::OwnersKey, at(1_000), with_walkdue));
-    let folders = Folders::new();
-    let ks = Keystore::open(&folders.keys()).expect("the joining machine's keystore");
-    let mut join_args = args(StoreAt::Folder(folders.store()), ks, Start::Joining, at(2_900));
-    with_walkdue(&mut join_args);
-    let mut b = Joined { gate: opened(Gate::open(join_args)), folders };
-    let answer = yours(&a);
-    let m = pair_through_the_entries(&mut a, &mut b.gate, answer, Reach::Vault, 3_000);
-    done(set_residence(&mut a, m, ResidenceLevel::FullCopy, 3_100));
-    let here = MachineId(a.machine);
-    done(pick_home(&mut a, here, 3_150));
-    in_step(&mut a, &mut b.gate, 3_200);
-    (a, b, m)
-}
-
-/// The Owner installs `walkdue` on A, lifts the candidate's hold (no verb records the core's test
-/// run: gate-j2-12), gives the pack its Grant for its job (the install gives none: gate-j2-13) and a
-/// policy row so that its reversible work never asks (a pack has no role: gate-j2-14).
-pub(crate) fn install_walkdue(a: &mut Gate, t: u64) {
-    let me = owner(a);
-    done(call_raw(a, me, "install walkdue", "pack.install", walkdue::declaration().encode(), vault_place(), at(t)));
-    done(call(a, me, "lift walkdue", "pack.lift_hold", &walkdue::PACK, vault_place(), at(t + 1)));
-    let holder = crate::judge::pack_holder(&walkdue::PACK);
-    let give = core_grant::fold::Give {
-        holder,
-        role: None,
-        powers: [walkdue::ROUND].into_iter().collect(),
-        // A job about nothing is judged at the vault's level, and the vault's level and a place are disjoint.
-        reach: Reach::Vault,
-        kind: core_grant::GrantKind::Ordinary,
-        line_maxima: Default::default(),
-        widens: None,
-    };
-    done(call(a, me, "give walkdue", "grant.give", &give, vault_place(), at(t + 2)));
-    let ann = first_person(a);
-    let about = core_checkin::Subject::Class(core_checkin::classes::REVERSIBLE_WORK);
-    let whom = core_checkin::Whom::Person(PersonId(holder.id));
-    let author = core_checkin::Author::PolicyHolder(ann);
-    let row = core_checkin::ModeRow { id: core_checkin::mode_row_id(&about, &Reach::Vault, &whom, &author), about, at: Reach::Vault, whom, mode: core_checkin::Mode::NeverAsk, author };
-    done(call(a, me, "walkdue never asks", "checkin.write_mode_row", &crate::core_body::part_b::checkin::ModeChange::Put(row), vault_place(), at(t + 3)));
-}
-
-/// How many times this tick fired `job` here: its acts applied, by the actor `actor`.
-pub(crate) fn fired(report: &crate::tick::TickReport, job: &core_base::register::Name) -> usize {
-    report.receipts.iter().filter(|r| &r.verb == job && r.end == crate::types::ReceiptEnd::Applied && !r.under.is_empty()).count()
 }

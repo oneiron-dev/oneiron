@@ -150,29 +150,6 @@ pub(crate) mod lend {
 }
 
 // ---------------------------------------------------------------------------------------------
-// The bounded range read (schedule-8)
-// ---------------------------------------------------------------------------------------------
-
-/// A view with only the three required methods, so that `scan_range` is the provided body.
-struct PlainView(Snapshot);
-
-impl View for PlainView {
-    fn get(&self, key: &RowKey) -> Option<Row> {
-        self.0.get(key)
-    }
-    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
-        self.0.scan(table, prefix)
-    }
-    fn seq(&self) -> u64 {
-        self.0.seq()
-    }
-}
-
-fn keys(rows: Vec<(Vec<u8>, Row)>) -> Vec<String> {
-    rows.into_iter().map(|(k, _)| String::from_utf8(k).unwrap()).collect()
-}
-
-// ---------------------------------------------------------------------------------------------
 // Compaction
 // ---------------------------------------------------------------------------------------------
 

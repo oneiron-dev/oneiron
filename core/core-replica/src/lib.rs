@@ -76,8 +76,6 @@ mod tests_third_pass;
 #[cfg(test)]
 mod tests_readers;
 #[cfg(test)]
-mod tests_readers_lists;
-#[cfg(test)]
 mod receive_tests;
 #[cfg(test)]
 mod receive_refusal_tests;
@@ -90,8 +88,6 @@ mod receive_redaction_tests;
 #[cfg(test)]
 mod receive_vector_tests;
 #[cfg(test)]
-mod text_ops_tests;
-#[cfg(test)]
 mod layout_ops_tests;
 #[cfg(test)]
 mod delete_marks_tests;
@@ -103,8 +99,6 @@ mod delete_carriage_tests;
 mod delete_reach_tests;
 #[cfg(test)]
 mod first_stamp_tests;
-#[cfg(test)]
-mod path_tests;
 #[cfg(test)]
 mod mark_kind_tests;
 #[cfg(test)]

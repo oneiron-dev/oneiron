@@ -7,13 +7,8 @@ use crate::core_body::part_a::setting::SlotValue;
 use crate::core_body::part_b::replica::HandOverOnCompareArgs;
 use crate::{CallAnswer, Gate};
 use core_machine::{MachineId};
-use core_secret::AlgorithmId;
 use core_secret::policy::{KEY_CRYPTO_POLICY, Policy};
 use core_setting::SettingPlace;
-
-const X25519: AlgorithmId = AlgorithmId(0x0301);
-/// The class "between your machines" in a policy's `classes`.
-const BETWEEN: usize = 1;
 
 pub(super) fn owner_states(a: &mut Gate, name: &str, policy: &Policy, t: u64) {
     let me = owner(a);

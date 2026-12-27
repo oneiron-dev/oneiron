@@ -123,20 +123,3 @@ impl Iterator for Merge<'_> {
         }
     }
 }
-
-/// `run` without the entries `hidden` names: what a file is written again from for an erase.
-/// `hidden` says whether a newer entry of the slot stands elsewhere (a newer file, or the newest
-/// changes in memory), so that this one is an older version and must go.
-pub(crate) fn without<'a>(
-    run: Run<'a>,
-    mut hidden: impl FnMut(&Slot, &Entry) -> Result<bool, Unread> + 'a,
-) -> Run<'a> {
-    Box::new(run.filter_map(move |next| match next {
-        Err(unread) => Some(Err(unread)),
-        Ok((slot, entry)) => match hidden(&slot, &entry) {
-            Ok(true) => None,
-            Ok(false) => Some(Ok((slot, entry))),
-            Err(unread) => Some(Err(unread)),
-        },
-    }))
-}

@@ -1708,8 +1708,7 @@ impl JournalEngine {
         Self::body_list_of(&hold(&self.head))
     }
 
-    /// The files of bodies the journal's head on the disk names now, read directly from the journal file.
-    pub(super) fn read_body_list_on_disk(&self) -> Result<Vec<LargeListCopy>, Refusal> {
+    fn read_head_on_disk(&self) -> Result<Head, Refusal> {
         let read = self.files.read(JOURNAL_FILE);
         let bytes = read
             .map_err(|e| io("read the journal", e))?
@@ -1719,8 +1718,12 @@ impl JournalEngine {
         };
         let plain = self.key.open(0, sealed);
         let plain = plain.ok_or_else(|| Refusal::new(words::KEY_MISMATCH, NOT_THE_KEY))?;
-        let head =
-            Head::read(&plain).ok_or_else(|| damaged("the head of the journal cannot be read"))?;
+        Head::read(&plain).ok_or_else(|| damaged("the head of the journal cannot be read"))
+    }
+
+    /// The files of bodies the journal's head on the disk names now, read directly from the journal file.
+    pub(super) fn read_body_list_on_disk(&self) -> Result<Vec<LargeListCopy>, Refusal> {
+        let head = self.read_head_on_disk()?;
         Ok(Self::body_list_of(&head))
     }
 }
@@ -1808,20 +1811,7 @@ impl JournalEngine {
     /// The list of large files named by the journal's head on the disk now, read directly from the
     /// journal file.
     pub(super) fn read_large_list_on_disk(&self) -> Result<Vec<LargeListEntry>, Refusal> {
-        let bytes = self
-            .files
-            .read(JOURNAL_FILE)
-            .map_err(|e| io("read the journal", e))?
-            .unwrap_or_default();
-        let Frame::Whole { sealed, .. } = frame_at(&bytes, 0) else {
-            return Err(damaged("the head of the journal cannot be read"));
-        };
-        let plain = self
-            .key
-            .open(0, sealed)
-            .ok_or_else(|| Refusal::new(words::KEY_MISMATCH, NOT_THE_KEY))?;
-        let head =
-            Head::read(&plain).ok_or_else(|| damaged("the head of the journal cannot be read"))?;
+        let head = self.read_head_on_disk()?;
         Ok(Self::large_list_of(&head))
     }
 

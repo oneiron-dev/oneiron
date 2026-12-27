@@ -6,25 +6,24 @@
 #![allow(unused_imports)]
 
 use core_schedule::JobDeclRules;
-use crate::behind::{Level, PeerWants, exchanged, move_copy, units_for_peer};
+use crate::behind::{Level, exchanged, move_copy, units_for_peer};
 use crate::copies::{
     BringIn, CarriedSecret, Fullness, ImageForm, KeyCustody, NoOpenForms, RestoreFacts, TakeOut, attached_files, bring_in, export_fullness,
     restore_over_live, restore_over_live_under, seal_image, take_out, verify_archive,
 };
-use crate::holding::{Carriage, Follows, carry_erase, carry_progress, confirmations, follows_of, holder_facts, machine_writer, say_follows, say_opened, who_else_holds};
+use crate::holding::Carriage;
 use crate::life::{BehindMove, BehindState};
 use crate::merge::mark_delete;
 use crate::receive::{Handed, Outcome, RemovalCut, receive, receive_with_cuts};
 use crate::tests::*;
 use crate::unit::{CarriedRow, Unit, mark_key_in};
 use crate::{DELETED_SINCE_THE_COPY, DeletedSinceTheCopy, POWER_CARRY, POWER_HOLD, PROTECTED_TABLES, RESIDENCE_LEVELS, TABLE_DELETE_MARK, notion, protected_tables, words};
-use core_grant::rows::{GrantRow, KIND_GRANT, TABLE_GRANT, part_from_rows};
-use core_decls::grant::Holder;
-use core_grant::{Giver, Grant, GrantId, GrantKind, GrantState, Narrowing, Reach};
 use core_machine::MachineId;
 use core_memory::shapes::KIND_EDGE;
-use core_rows::memory::{EntityBody, EntityId, NewRecord, Source, WriterClass, record_key};
-use core_memory::{DeleteCause, KIND_CONTACT, Mark, NewEdge, PresenceState, carry_step, delete, edge_key, entity_key, erase_begin, mark_key_of, mark_of, presence, purge, put_edge, put_entity, put_record};
+use core_rows::memory::{EntityBody, EntityId};
+use core_memory::{
+    DeleteCause, KIND_CONTACT, PresenceState, delete, entity_key, mark_key_of, presence, put_entity,
+};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::{Moment, Place};
 use core_secret::broker::{Binding, Destination, Placement};
@@ -32,7 +31,6 @@ use core_secret::custody::{KIND_CUSTODY_RECORD, PutAsk, PutBy, SecretValue, TABL
 use core_secret::{FileKey, Keystore};
 use core_rows::store::{Batch, BlobHash, Change, Draft, KindDecl, Op, RowKey, Stamp, View};
 use core_store::Store;
-use core_vault::log::log_place;
 use std::collections::{BTreeMap, BTreeSet};
 
 // ---------------------------------------------------------------------------------------------
@@ -45,21 +43,6 @@ fn kinds_of(c: &Copy) -> Vec<KindDecl> {
 
 pub(crate) fn memory_kind(name: Name) -> KindDecl {
     core_memory::kinds().into_iter().find(|k| k.name == name).expect("Memory declares the kind")
-}
-
-fn record_at(c: &Copy, at: u64, origin: &str, place: Place) -> (RowKey, Batch) {
-    let new = NewRecord {
-        place,
-        text: format!("the words of {origin}"),
-        fields: BTreeMap::new(),
-        source: Source::UserStated,
-        level: 0,
-        written_from: Vec::new(),
-        origin: origin.as_bytes().to_vec(),
-        occurred: None,
-    };
-    let (rid, batch) = put_record(&c.view(), &memo_kind(), &c.cx(at), new).expect("the record is put");
-    (record_key(rid), batch)
 }
 
 pub(crate) fn entity_at(c: &mut Copy, at: u64, name: &str, place: Place) -> (EntityId, RowKey) {
@@ -97,33 +80,6 @@ fn take_cut(c: &mut Copy, v: &Vault, from: MachineId, unit: &Unit, cuts: &BTreeM
     receive_with_cuts(&view, unit, &h, cuts).map(|t| t.outcome)
 }
 
-/// A erases `key`: the first commit, the purge, and the units that carry it on.
-fn erase_on(a: &mut Copy, v: &Vault, key: &RowKey, at: u64) -> Vec<Unit> {
-    let (_, first) = erase_begin(&a.view(), &a.cx(at), key).expect("the erase begins");
-    a.write(at, first);
-    let second = purge(&a.view(), &a.cx(at + 1), key).expect("the purge");
-    a.write(at + 1, second);
-    let marker = a.store.markers(&core_memory::words::WORK_ERASE_CARRY).into_iter().next().expect("the carry is owed");
-    let who = who_else_holds(&a.view(), a.me, &v.machines, &world("w1"), &BTreeSet::new(), 0);
-    let (units, batch) = carry_erase(&a.view(), &marker.key, &who, a.me, Moment(at + 2)).expect("carried on");
-    a.write(at + 2, batch);
-    units
-}
-
-fn row_keys(units: &[Unit]) -> BTreeSet<RowKey> {
-    units
-        .iter()
-        .filter_map(|u| match u {
-            Unit::Row(r) if r.row.place != log_place() && !r.key.table.is_under(&Name::new("memory.index")) => Some(r.key.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn wants(machine: MachineId, level: Level) -> PeerWants {
-    PeerWants { machine, level, carriage: Carriage::whole_vault(), follows: BTreeSet::new(), since: None, predicted: BTreeSet::new() }
-}
-
 // ---------------------------------------------------------------------------------------------
 // 1. Memory's moves: an arriving erase, and the confirmation after the sweep (memory-20)
 // ---------------------------------------------------------------------------------------------
@@ -131,23 +87,6 @@ fn wants(machine: MachineId, level: Level) -> PeerWants {
 // ---------------------------------------------------------------------------------------------
 // 2. One power for holding a place (gate-j3-1, gate-g7r-8)
 // ---------------------------------------------------------------------------------------------
-
-fn grant_row(c: &mut Copy, n: &str, holder: MachineId, power: Name, reach: Reach, narrowings: Vec<Narrowing>) {
-    let grant = Grant {
-        id: GrantId(id(n)),
-        holder: Holder::machine(holder.0),
-        role: None,
-        powers: BTreeSet::from([power]),
-        reach,
-        giver: Giver::Root,
-        parent: None,
-        kind: GrantKind::Ordinary,
-        line_maxima: BTreeMap::new(),
-        narrowings,
-    };
-    let key = RowKey::by_id(TABLE_GRANT, id(n));
-    c.write(5, Batch::new().put(Draft::of(key, KIND_GRANT, log_place(), &GrantRow::Vault { grant, state: GrantState::Standing })));
-}
 
 // ---------------------------------------------------------------------------------------------
 // 3 and 4. The jobs may be taken again; one name for each progress

@@ -13,7 +13,6 @@ const BUILD: &str = "trial-build-1";
 const JOURNAL: &str = "oneiron.journal";
 const LENGTH_HEAD: usize = 8;
 const FRAME_HEAD: usize = LENGTH_HEAD + 32;
-const READS: [&str; 3] = ["r1", "r2", "r3"];
 
 fn key(name: &str) -> RowKey {
     RowKey::new(Name::new("test.thing"), name.as_bytes())

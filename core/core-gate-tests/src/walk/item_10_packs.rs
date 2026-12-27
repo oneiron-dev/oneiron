@@ -26,15 +26,6 @@ fn catalogue(gate: &mut Gate, name: &str) -> CatalogueListing {
     done_as(call(gate, me, name, "pack.list_catalogue", &Nothing, vault_place(), at(7_000)))
 }
 
-fn state_of(gate: &mut Gate, name: &str) -> Option<PackState> {
-    catalogue(gate, name).packs.into_iter().find(|p| p.name == PACK).map(|p| p.state)
-}
-
-fn by_name(gate: &mut Gate, name: &str, verb: &str, t: crate::Times) -> CatalogueAnswer {
-    let me = owner(gate);
-    done_as(call(gate, me, name, verb, &PACK, vault_place(), t))
-}
-
 pub(super) fn write_note(gate: &mut Gate, name: &str, text: &str, t: crate::Times) -> crate::CallAnswer {
     let me = owner(gate);
     call(gate, me, name, WRITE.as_str(), &text.to_string(), home(), t)

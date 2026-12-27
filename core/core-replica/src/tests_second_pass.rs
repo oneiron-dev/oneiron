@@ -11,12 +11,10 @@ use crate::copies::{
 };
 use crate::holding::{Carriage, Holding, carry_erase, confirm_here, confirmations, record_holding, who_else_holds};
 use crate::life::{BehindMove, BehindState};
-use crate::merge::{DeleteMark, MergeRule, mark_delete};
 use crate::notion;
 use crate::receive::relink;
 use crate::tests::*;
-use crate::unit::{CarriedRow, Unit, mark_key_in};
-use crate::{RESIDENCE_LEVELS, TABLE_CONFLICT, TABLE_DELETE_MARK};
+use crate::unit::Unit;
 use core_machine::{MachineClass, MachinePart, MachineRecord, MachineStanding, Residence, ResidenceLevel};
 use core_memory::index;
 use core_memory::shapes::{KIND_EDGE, KIND_RECORD, TABLE_MARK};
@@ -255,17 +253,6 @@ fn the_first_proof_rows_derived_on_the_receiving_machine_go_also_when_it_does_no
 // ---------------------------------------------------------------------------------------------
 // 4. The two halves' seams: a copy that has not joined; RP-3 by every way in
 // ---------------------------------------------------------------------------------------------
-
-/// A store whose rows hold a note beside its own delete mark: what a restore under Memory's
-/// reading of ME-9 (a deleted row may come back from a backup) leaves behind.
-fn a_store_with_a_row_beside_its_delete_mark() -> Copy {
-    let mut s = Copy::new("s", true, true);
-    s.write(10, Batch::new().put(Draft::of(note_key("n1"), NOTE, world("w1"), &"came back".to_string())));
-    s.write(10, Batch::new().put(Draft::of(note_key("n2"), NOTE, world("w1"), &"never deleted".to_string())));
-    let mark = crate::draft_in_form(mark_key_in(TABLE_DELETE_MARK, &note_key("n1")), crate::KIND_DELETE_MARK, world("w1"), &DeleteMark { at: Moment(5), by_stamp: false });
-    s.write(11, Batch::new().put(mark));
-    s
-}
 
 // Guards: an unjoined copy serving its image rows to a peer, or confirming an erase it still holds.
 #[test]

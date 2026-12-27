@@ -964,20 +964,8 @@ impl Lab {
 
     /// A second machine of the Owner's, paired, with nothing exchanged yet (`exchange_until_quiet`).
     pub fn pair(&mut self) -> Gate {
-        let mut peer = joining(self.next());
-        let link = ShowLinkArgs {
-            reach: Reach::Vault,
-            answer: Some(LinkAnswer {
-                owner: self.owner,
-                class: MachineClass::Yours,
-            }),
-            temporary: None,
-        };
-        let pin: ChallengeBoundPin = self.read(OWNER, SHOW_LINK, &link);
-        let t = self.next();
-        let reply = peer.answer_pairing_as(&pin, DeviceClass::Phone, t).unwrap();
-        self.owner(REDEEM, &reply);
-        peer
+        let peer = joining(self.next());
+        self.pair_gate(peer)
     }
 
     /// The same, let to hold a full copy: it is sent rows of content too.

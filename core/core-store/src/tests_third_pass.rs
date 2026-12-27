@@ -8,42 +8,13 @@ use crate::*;
 use core_base::register::Name;
 use core_rows::scope::Moment;
 use core_secret::FileKey;
-use std::collections::BTreeMap;
 use std::sync::Arc;
 
 fn resync(reader: &[u8], through: u64, at: u64) -> Op {
     Op::Resync { reader: reader.to_vec(), through, at: Moment(at) }
 }
-fn ack(reader: &[u8], through: u64, at: u64) -> Op {
-    Op::Acknowledge { reader: reader.to_vec(), through, at: Moment(at) }
-}
 fn foreign(k: &str) -> Draft {
     Draft::new(key(k), UNKNOWN, place(), vec![0xfe, 0x01])
-}
-
-/// What a reader (an index, a hook) holds: the rows of the fresh state it resynced from, with
-/// every page it read applied in order, each with its kind (a kind this machine does not know
-/// marks the row unknown). PF-1 was a reader holding a row that had left its sight.
-#[derive(Debug, Default, PartialEq)]
-struct ReaderCopy(BTreeMap<RowKey, Name>);
-
-impl ReaderCopy {
-    fn of(state: &Snapshot) -> ReaderCopy {
-        ReaderCopy(state.scan(&T, b"").into_iter().map(|(k, r)| (RowKey::new(T, k), r.kind)).collect())
-    }
-    /// Reads every page there is, applies it, and acknowledges it.
-    fn catch_up(&mut self, store: &Store, w: &mut WriteHandle, reader: &[u8], at: u64) -> Vec<FeedItem> {
-        let page = store.read_feed(reader, 100).unwrap();
-        for item in &page.items {
-            if item.entry.deleted {
-                self.0.remove(&item.entry.key);
-            } else {
-                self.0.insert(item.entry.key.clone(), item.entry.kind.clone());
-            }
-        }
-        ops(w, vec![ack(reader, page.through, at)]).unwrap();
-        page.items
-    }
 }
 
 fn entries(feed: &[FeedEntry]) -> Vec<(String, Name, bool)> {

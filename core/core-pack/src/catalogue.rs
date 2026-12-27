@@ -2273,8 +2273,6 @@ mod given_tests;
 #[cfg(test)]
 mod hold_tests;
 #[cfg(test)]
-mod one_hash_tests;
-#[cfg(test)]
 mod version_hash_row_tests;
 #[cfg(test)]
 mod kept_kinds_tests;

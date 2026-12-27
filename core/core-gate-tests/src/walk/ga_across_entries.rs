@@ -3,46 +3,13 @@
 //! writes ask (item 6); a send leaves through the walk's `walksend` pack and a counting port.
 
 use super::bench::*;
-use super::item_04_machines::{Joiner, joining, pair_on_owners_yes};
+use super::item_04_machines::joining;
 use super::item_05_memory::{record};
 use super::test_pack::{self};
 use crate::open::Start;
 use crate::tick::TickBudget;
-use crate::{Gate};
-use core_grant::fold::{Give};
-use core_decls::grant::Holder;
-use core_grant::{GrantKind, Reach};
 use core_machine::MachineId;
-use core_base::register::Name;
-use core_rows::store::{RowKey, View};
 use std::sync::Arc;
-
-fn give(m: MachineId, powers: &[Name]) -> Give {
-    Give {
-        holder: Holder::machine(m.0),
-        role: None,
-        powers: powers.iter().cloned().collect(),
-        reach: Reach::At(home()),
-        kind: GrantKind::Ordinary,
-        line_maxima: Default::default(),
-        widens: None,
-    }
-}
-
-fn record_key(origin: &str) -> RowKey {
-    core_rows::memory::record_key(core_memory::record_id(&core_memory::shapes::KIND_RECORD, origin.as_bytes()))
-}
-
-/// A (in folder `f`) with B paired and given `powers` at the home world.
-fn a_and_b(f: &Folders, powers: &[Name]) -> (Gate, Gate, Joiner, MachineId) {
-    let mut a = start_a(f);
-    let (b, j) = joining(at(2_900));
-    let first = first_person(&a);
-    let me = owner(&a);
-    let m = pair_on_owners_yes(&mut a, &b, &j, first);
-    done(call(&mut a, me, "give B", "grant.give", &give(m, powers), vault_place(), at(3_050)));
-    (a, b, j, m)
-}
 
 // ---------------------------------------------------------------------------------------------
 // GA-1

@@ -15,17 +15,9 @@ use crate::open::Start;
 use core_rows::store::View;
 use std::collections::BTreeMap;
 
-fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
 fn export(gate: &mut Gate, name: &str, t: crate::Times) -> BTreeMap<String, Vec<u8>> {
     let me = owner(gate);
     done_as(call(gate, me, name, "replica.export", &(), vault_place(), t))
-}
-
-fn text(files: &BTreeMap<String, Vec<u8>>, name: &str) -> String {
-    String::from_utf8(files.get(name).unwrap_or_else(|| panic!("the archive has {name}")).clone()).expect("an open form is text")
 }
 
 /// 9.2 through `call`: the same act called as `replica.import` on the empty store.

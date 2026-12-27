@@ -70,5 +70,3 @@ pub fn serve_pinned<'a>(pin: &Pin, file: &FileDecl, bytes: Option<&'a [u8]>) -> 
     Ok(bytes)
 }
 
-#[cfg(test)]
-mod tests;

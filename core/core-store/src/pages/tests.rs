@@ -5,10 +5,11 @@ use super::file::{
     self, Entry, FileName, Held, Packing, PageFile, Slot, TOGETHER, Unread, Written, put_in_place,
     write_run,
 };
-use super::merge::{Merge, Run, without};
+use super::merge::{Merge, Run};
 use super::{List, PART_ROWS, entries_at, entry_at};
 use crate::Row;
 use crate::files::{FolderFiles, StoreFiles};
+use crate::journal::paged::ListHead;
 use crate::tests::{K, StepFiles, T, place, stamp};
 use core_base::fingerprint::file_hash;
 use core_secret::{FileKey, Keystore, SealPurpose};
@@ -500,11 +501,9 @@ fn a_file_written_again_for_an_erase_holds_no_older_version() {
     let old = written(&folder, run);
     // The row at slot 7 was deleted in commit 400: its version in this file is an older one.
     let erased = slot(7);
-    let hidden = move |at: &Slot, entry: &Entry| Ok(*at == erased && entry.seq < 400);
-    let rest = without(
-        Box::new(old.ahead(&folder.files, &folder.key, None)),
-        hidden,
-    );
+    let rest = old
+        .ahead(&folder.files, &folder.key, None)
+        .filter(|r| !matches!(r, Ok((at, e)) if *at == erased && e.seq < 400));
     let mut rest = rest.map(|next| next.map_err(|unread| unread.to_a_writer()));
     let again = write_run(
         &folder.files,
@@ -566,12 +565,27 @@ fn a_list_names_its_files_newest_first_and_a_merge_takes_their_place() {
     };
     assert_eq!(names(&list), [3, 2, 1]);
     assert_eq!(list.bytes(), 6000);
+    let head = ListHead {
+        generation: 1,
+        first_record: 1,
+        seq: third.newest,
+        pruned_through: 0,
+        cursors: Vec::new(),
+        kinds: None,
+        rows: list.clone(),
+        made: List::default(),
+        words: None,
+        large: Vec::new(),
+        indexes: Vec::new(),
+        superseded: true,
+    };
+    let plain = head.plain();
     assert_eq!(
-        List::read(&list.plain()),
-        Some(list.clone()),
+        ListHead::read(&plain),
+        Some(head),
         "the list reads as it was written"
     );
-    assert_eq!(List::read(&list.plain()[1..]), None);
+    assert_eq!(ListHead::read(&plain[1..]), None);
 
     let merged = list
         .with_merged(&[second.name, first.name], Some(&file(9, 25)))

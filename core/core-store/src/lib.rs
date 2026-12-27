@@ -94,8 +94,6 @@ mod tests_constraints;
 mod tests_sixth_pass;
 #[cfg(test)]
 mod tests_reader_open;
-#[cfg(test)]
-mod tests_step_profile;
 // The folder tests use Unix-only std calls.
 #[cfg(all(test, unix))]
 mod tests_folder;

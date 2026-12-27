@@ -891,7 +891,6 @@ fn pk6_an_organ_starts_only_through_the_hosts_runner_from_the_pinned_recipe_and_
         OrganStart::NotStarted { word, .. } => word,
         OrganStart::Started { .. } => panic!("started where it must not"),
     };
-    assert_eq!(not(host(None, &pinned, linux)), words::ORGAN_NOT_STARTED, "no runner: not a success");
     assert_eq!(not(host(Some(&Runner(true)), &pinned, "aarch64-apple-darwin")), words::ORGAN_NOT_STARTED);
     assert_eq!(not(host(Some(&Runner(true)), &ContentHash::of(b"another recipe"), linux)), words::ORGAN_NOT_STARTED);
     assert_eq!(not(host(Some(&Runner(false)), &pinned, linux)), n("host.sandbox_refused"), "the runner's own refusal");

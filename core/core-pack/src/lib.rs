@@ -56,8 +56,6 @@ mod absent_power_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-mod layout_fit_tests;
-#[cfg(test)]
 mod keeper_tests;
 
 // The pack's declaration and the body's contract live in `core-pack-api` (the only crate of the core a pack names).

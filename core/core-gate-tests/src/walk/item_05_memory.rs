@@ -10,12 +10,11 @@
 use super::bench::*;
 use crate::Gate;
 use crate::core_body::part_a::memory::{
-    KindSelection, PutRecordInput, SearchHit, SearchQuery, SeenRow, StateClaimInput,
+    KindSelection, PutRecordInput, SearchHit, SearchQuery, SeenRow,
 };
-use core_rows::memory::{EntityId, Source};
-use core_memory::Stake;
 use core_base::register::Name;
-use core_rows::scope::{Axis, Place, Window};
+use core_rows::memory::Source;
+use core_rows::scope::Place;
 use core_rows::scope::level;
 use core_rows::store::RowKey;
 use std::collections::BTreeMap;
@@ -30,21 +29,6 @@ pub(super) fn record(text: &str, origin: &str) -> PutRecordInput {
         written_from: Vec::new(),
         origin: origin.as_bytes().to_vec(),
         occurred: None,
-    }
-}
-
-fn claim(subject: EntityId, value: &str, origin: &str, from: Vec<RowKey>) -> StateClaimInput {
-    StateClaimInput {
-        kind: core_memory::shapes::KIND_CLAIM,
-        subject,
-        predicate: Name::new("memory.lives_in"),
-        value: value.into(),
-        holds: Window { from: None, until: None },
-        source: Source::Inferred,
-        stake: Stake::Ordinary,
-        level: level::PRIVATE,
-        written_from: from,
-        origin: origin.as_bytes().to_vec(),
     }
 }
 
@@ -75,10 +59,6 @@ fn search(gate: &mut Gate, name: &str, words: &str, place: Place) -> Vec<SearchH
     done_as(call(gate, me, name, "memory.search", &q, place, at(5_000)))
 }
 
-fn keys(rows: &[SeenRow]) -> Vec<RowKey> {
-    rows.iter().map(|r| r.key.clone()).collect()
-}
-
 /// 5.4 Seeing only what the reader may see, for the one reader a bare node can prove: a row at
 /// another world is not shown to a read made at this world, by id, by kind or by search.
 #[test]
@@ -92,11 +72,6 @@ fn item_5_a_read_at_one_place_does_not_show_a_row_of_another_place() {
     assert!(by_kind(&mut gate, "by kind from home", core_memory::shapes::KIND_RECORD, home()).iter().all(|r| r.key != there));
     assert!(search(&mut gate, "search from home", "otter", home()).is_empty());
     assert_eq!(read_row(&mut gate, "by id there", &there, away).map(|r| r.key), Some(there));
-}
-
-/// A facet of the home world.
-fn facet(name: &str) -> Place {
-    Place { facet: Axis::One(id(name)), ..home() }
 }
 
 /// 5.8 for a reader who may see less than the Owner, by band: a reader cleared below a row's

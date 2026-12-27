@@ -71,6 +71,26 @@ fn both_stand_kinds() -> Register<KindDecl> {
     b.close()
 }
 
+fn both_stand_restore_kinds() -> Vec<KindDecl> {
+    let mut kinds_vec = Vec::new();
+    kinds_vec.extend(core_rows::store::kinds());
+    kinds_vec.extend(core_vault::kinds());
+    kinds_vec.extend(core_memory::kinds());
+    kinds_vec.extend(core_schedule::kinds());
+    kinds_vec.extend(core_grant::kinds());
+    kinds_vec.extend(crate::notion::kinds());
+    kinds_vec.extend(pack_kinds());
+    kinds_vec.push(KindDecl::new(BS_NOTE, BS_NOTE, Shape::Table).both_stand());
+    kinds_vec.push(
+        KindDecl::new(BS_ENTITY, TABLE_ENTITY, Shape::Entity { document: None })
+            .read_by(ReaderRule::Holders)
+            .both_stand(),
+    );
+    kinds_vec.push(KindDecl::new(BS_CLAIM, TABLE_CLAIM, Shape::Claim).both_stand());
+    kinds_vec.push(KindDecl::new(BS_TASK, BS_TASK, Shape::Table).both_stand());
+    kinds_vec
+}
+
 fn copy_with_both_stand(name: &str) -> Copy {
     let (store, mut handle) = Store::open_in_memory();
     let kinds = both_stand_kinds();
@@ -2349,22 +2369,7 @@ fn kept_out_incoming_versions_never_promote_beside_or_advance_seen_across_all_th
     let w = world("w1");
     let v = Vault::of(&["a", "b"]);
     let kinds_reg = both_stand_kinds();
-    let mut kinds_vec = Vec::new();
-    kinds_vec.extend(core_rows::store::kinds());
-    kinds_vec.extend(core_vault::kinds());
-    kinds_vec.extend(core_memory::kinds());
-    kinds_vec.extend(core_schedule::kinds());
-    kinds_vec.extend(core_grant::kinds());
-    kinds_vec.extend(crate::notion::kinds());
-    kinds_vec.extend(pack_kinds());
-    kinds_vec.push(KindDecl::new(BS_NOTE, BS_NOTE, Shape::Table).both_stand());
-    kinds_vec.push(
-        KindDecl::new(BS_ENTITY, TABLE_ENTITY, Shape::Entity { document: None })
-            .read_by(ReaderRule::Holders)
-            .both_stand(),
-    );
-    kinds_vec.push(KindDecl::new(BS_CLAIM, TABLE_CLAIM, Shape::Claim).both_stand());
-    kinds_vec.push(KindDecl::new(BS_TASK, BS_TASK, Shape::Table).both_stand());
+    let kinds_vec = both_stand_restore_kinds();
 
     let custody = KeyCustody::default();
     let facts = RestoreFacts {
@@ -3202,22 +3207,7 @@ fn approve_retained_and_empty_copies_drop_kept_out_both_stand_beside_and_seen_wi
 
     let w = world("w1");
     let v = Vault::of(&["a", "b"]);
-    let mut kinds_vec = Vec::new();
-    kinds_vec.extend(core_rows::store::kinds());
-    kinds_vec.extend(core_vault::kinds());
-    kinds_vec.extend(core_memory::kinds());
-    kinds_vec.extend(core_schedule::kinds());
-    kinds_vec.extend(core_grant::kinds());
-    kinds_vec.extend(crate::notion::kinds());
-    kinds_vec.extend(pack_kinds());
-    kinds_vec.push(KindDecl::new(BS_NOTE, BS_NOTE, Shape::Table).both_stand());
-    kinds_vec.push(
-        KindDecl::new(BS_ENTITY, TABLE_ENTITY, Shape::Entity { document: None })
-            .read_by(ReaderRule::Holders)
-            .both_stand(),
-    );
-    kinds_vec.push(KindDecl::new(BS_CLAIM, TABLE_CLAIM, Shape::Claim).both_stand());
-    kinds_vec.push(KindDecl::new(BS_TASK, BS_TASK, Shape::Table).both_stand());
+    let kinds_vec = both_stand_restore_kinds();
 
     let custody = KeyCustody::default();
     let facts = RestoreFacts {

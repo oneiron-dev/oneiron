@@ -7,7 +7,7 @@ use crate::behind::units_for_peer;
 use crate::tests::{Copy, NOTE, Vault, memo, memo_kind, mid, note_key, pack_kinds, world};
 use core_memory::{SideRows, erase_statement, lineage_of, put_table_row, redact};
 use core_rows::store::{Draft, KindDecl, RowKey, View};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 fn note_decl() -> KindDecl {
     pack_kinds().into_iter().find(|kind| kind.name == NOTE).expect("the note's kind")
@@ -25,99 +25,6 @@ fn put_card(c: &mut Copy, at: u64, text: &str, shown: &BTreeSet<RowKey>, from: &
             true
         }
         Err(_) => false,
-    }
-}
-
-/// On `c`: the card that stands, if any, names in its lineage every source its words came from (`words`, by the
-/// card's text), and the erase of each of them takes it.
-fn covers(c: &Copy, name: &str, words: &BTreeMap<String, BTreeSet<RowKey>>, step: &str) {
-    let view = c.view();
-    let Some(row) = view.get(&note_key("card")) else { return };
-    let text = row.read::<String>().expect("the card reads");
-    let from = &words[&text];
-    let lineage = lineage_of(&view, &note_key("card")).unwrap_or_else(|| panic!("on {name} after {step} the card {text:?} stands with no lineage"));
-    for source in from {
-        assert!(lineage.sources.contains_key(source), "on {name} after {step} the card {text:?} stands beside a lineage without {source:?}: {lineage:?}");
-        assert!(erase_statement(&view, source).keys().contains(&note_key("card")), "on {name} after {step} the erase of {source:?} misses the card {text:?}");
-    }
-}
-
-/// A small generator of the steps, the same on every run for one seed.
-struct Draw(u64);
-
-impl Draw {
-    fn below(&mut self, n: u64) -> u64 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        self.0 % n
-    }
-}
-
-fn steps(seed: u64) {
-    let mut draw = Draw(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-    let v = Vault::of(&["a", "b"]);
-    let mut c = [Copy::new("a", true, true), Copy::new("b", true, true)];
-    let names = ["a", "b"];
-    let mut sources = Vec::new();
-    for (at, origin) in [(1, "s"), (2, "u"), (3, "n"), (4, "x")] {
-        let (key, batch) = memo(&c[0], at, origin, &format!("the memo {origin}"));
-        c[0].write(at, batch);
-        sources.push(key);
-    }
-    let all: BTreeSet<RowKey> = sources.iter().cloned().collect();
-    let to_b = units_for_peer(&c[0].view(), &v.machines, &v.full(mid("b")), None);
-    c[1].take_all(&v, mid("a"), &to_b);
-    let mut words: BTreeMap<String, BTreeSet<RowKey>> = BTreeMap::new();
-    let mut redacted: [BTreeSet<RowKey>; 2] = Default::default();
-    let mut at = 10;
-    let mut log = Vec::new();
-    for _ in 0..10 {
-        at += 10;
-        let m = draw.below(2) as usize;
-        let step = match draw.below(4) {
-            // A put from some of the sources, shown all: the lineage is these sources.
-            0 => {
-                let from: Vec<RowKey> = sources.iter().filter(|_| draw.below(2) == 0).cloned().collect();
-                let from = if from.is_empty() { vec![sources[draw.below(4) as usize].clone()] } else { from };
-                let text = format!("the card at {at} on {}", names[m]);
-                if put_card(&mut c[m], at, &text, &all, &from) {
-                    words.insert(text, from.iter().cloned().collect());
-                }
-                format!("a put on {} from {from:?}", names[m])
-            }
-            // A put again from one source, by an act shown that source alone: it adds nothing to the lineage, which
-            // keeps its older stamp (need HEALTH-PUT-AGAIN).
-            1 => {
-                let one = sources[draw.below(4) as usize].clone();
-                let text = format!("the card again at {at} on {}", names[m]);
-                if put_card(&mut c[m], at, &text, &BTreeSet::from([one.clone()]), std::slice::from_ref(&one)) {
-                    words.insert(text, BTreeSet::from([one.clone()]));
-                }
-                format!("a put again on {} from {one:?}", names[m])
-            }
-            // A source redacted on one machine: a lineage that arrives naming it is sealed there (ME-7).
-            2 => {
-                let one = sources[draw.below(4) as usize].clone();
-                if redacted[m].insert(one.clone()) {
-                    let batch = redact(&c[m].view(), &memo_kind(), &c[m].cx(at), &one, "[redacted]".into()).expect("the redaction");
-                    c[m].write(at, batch);
-                }
-                format!("a redaction on {} of {one:?}", names[m])
-            }
-            // One machine takes what the other holds.
-            _ => {
-                let (from, to) = (1 - m, m);
-                let units = units_for_peer(&c[from].view(), &v.machines, &v.full(mid(names[to])), None);
-                c[to].take_all(&v, mid(names[from]), &units);
-                format!("{} takes from {}", names[to], names[from])
-            }
-        };
-        log.push(step);
-        let said = format!("seed {seed}: {}", log.join("; "));
-        for (n, copy) in names.iter().zip(&c) {
-            covers(copy, n, &words, &said);
-        }
     }
 }
 

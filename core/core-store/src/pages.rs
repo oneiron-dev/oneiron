@@ -185,8 +185,6 @@ impl Listed {
     }
 }
 
-const LIST_TEXT: &[u8] = b"core-store list of pages";
-
 /// The files a moment stands on, newest first: of the entries of one slot, the one of the file
 /// named first is the slot's. A list is never changed: a compaction or a merge makes the next.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -226,6 +224,7 @@ impl List {
     }
 
     /// The list after a compaction wrote `written` with what changed since the last.
+    #[cfg(test)]
     pub fn with_newest(&self, written: &Written) -> List {
         let mut files = vec![Listed::here(written)];
         files.extend(self.files.iter().cloned());
@@ -235,6 +234,7 @@ impl List {
     /// The list after the files `merged` became `into` (none, when nothing of them was left).
     /// The files merged lie side by side in the list, in its order: the new file takes their
     /// place, so what was newer than all of them stays newer. `None` when they do not.
+    #[cfg(test)]
     pub fn with_merged(&self, merged: &[FileName], into: Option<&Written>) -> Option<List> {
         let first = self
             .files
@@ -248,18 +248,6 @@ impl List {
         files.extend(into.map(Listed::here));
         files.extend_from_slice(&self.files[first + merged.len()..]);
         Some(List { files })
-    }
-
-    /// The list as the head of a journal holds it.
-    pub fn plain(&self) -> Vec<u8> {
-        let mut out = LIST_TEXT.to_vec();
-        out.extend(postcard::to_allocvec(self).expect("a list of files encodes"));
-        out
-    }
-
-    /// Reads what [`List::plain`] wrote. `None` when the bytes are not a list.
-    pub fn read(plain: &[u8]) -> Option<List> {
-        postcard::from_bytes(plain.strip_prefix(LIST_TEXT)?).ok()
     }
 }
 
