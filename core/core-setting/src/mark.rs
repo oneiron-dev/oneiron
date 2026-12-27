@@ -293,7 +293,27 @@ impl SettingPart {
                 Some(review.bound.clone()),
                 review.recovery == RecoveryPolicy::AcknowledgedNone,
             )?;
-            return if expected == *review {
+            let GovernanceReviewPayload {
+                scope,
+                area,
+                governors,
+                bound,
+                recovery,
+                recovery_deadline: _,
+                loss_of_access,
+            } = expected;
+            let deadline_ok = match recovery {
+                RecoveryPolicy::AcknowledgedNone => review.recovery_deadline.is_none(),
+                RecoveryPolicy::OwnerAfterDelay(_) => true,
+            };
+            return if deadline_ok
+                && review.scope == scope
+                && review.area == area
+                && review.governors == governors
+                && review.bound == bound
+                && review.recovery == recovery
+                && review.loss_of_access == loss_of_access
+            {
                 Ok(())
             } else {
                 Err(quorum())
@@ -669,7 +689,13 @@ impl SettingFold {
         }
         self.fold_with_line(part, act, h, Some(line), asks, true)?;
         let policy = match proof {
-            GovernanceProof::Delegate { review, .. } => Some(review),
+            GovernanceProof::Delegate { mut review, .. } => {
+                review.recovery_deadline = match review.recovery {
+                    RecoveryPolicy::OwnerAfterDelay(ms) => Some(at.now.saturating_add(ms)),
+                    RecoveryPolicy::AcknowledgedNone => None,
+                };
+                Some(review)
+            }
             GovernanceProof::Recover { .. } => None,
             _ => return Ok(()),
         };
@@ -782,4 +808,210 @@ pub fn relaxation(decl: &KeyDecl, supplied: Option<&SuppliedRule>, mark: SetBy, 
         value_looser,
         value_in_force: in_force.clone(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{ACT_SET, Actor, Doubt, Kin, PlaceKind, SettingActPayload};
+    use core_base::fingerprint::Purpose;
+    use core_rows::act::VaultRef;
+    use core_rows::scope::{Axis, Moment};
+
+    const P: Purpose = Purpose::new("test.setting.mark");
+    const KEY: Name = Name::new("test.gov_cap");
+
+    fn id(label: &str) -> Id {
+        Id::of(P, &[label.as_bytes()])
+    }
+
+    #[test]
+    fn p09_check_governance_accepts_earlier_preview_deadline_and_rejects_forged_policy() {
+        let core = Name::new("core");
+        let keys = KeyTable::build(vec![
+            (
+                core.clone(),
+                KeyDecl::new(
+                    KEY,
+                    Value::Int(10),
+                    Value::Int(0),
+                    CompareRule::SmallerIsStricter,
+                )
+                .at(&[PlaceKind::Vault, PlaceKind::Project])
+                .risky(),
+            ),
+            (core, crate::governance_recovery_delay_key()),
+        ])
+        .expect("key table builds");
+
+        let project = id("project");
+        let area = Place {
+            project: Axis::One(project),
+            ..Place::whole_world(id("world"))
+        };
+        let slot = SlotId {
+            key: KEY,
+            place: SettingPlace::Project(project),
+        };
+        let owner = id("owner");
+        let steward = id("steward");
+        let outsider = id("outsider");
+        let owners = BTreeSet::from([owner]);
+        let ancestors = BTreeSet::new();
+        let live = |who: Id, _: Option<Id>| who == owner || who == steward;
+
+        let earlier = 1_000u64;
+        let signed_at = 5_500u64;
+        let delay = 7 * 24 * 3_600_000u64;
+        let earlier_at = GovernanceAt {
+            keys: &keys,
+            ancestors: &ancestors,
+            now: earlier,
+            area,
+            signer: owner,
+            owner: true,
+            owners: &owners,
+            live: &live,
+        };
+        let later_at = GovernanceAt {
+            now: signed_at,
+            ..earlier_at
+        };
+
+        let part = SettingPart::new();
+        let bound = ValueBound::NoWiderThan(Value::Int(5));
+        let governors = Governors::Steward(steward);
+        let review = part
+            .review_delegation(
+                &earlier_at,
+                slot.clone(),
+                governors.clone(),
+                Some(bound.clone()),
+                false,
+            )
+            .expect("review builds at earlier timestamp");
+        assert_eq!(review.recovery, RecoveryPolicy::OwnerAfterDelay(delay));
+        assert_eq!(review.recovery_deadline, Some(earlier + delay));
+
+        let write = SlotWrite::set(KEY, slot.place, &Value::Int(4), vec![]);
+        let delegate = |review| GovernanceProof::Delegate {
+            previous: None,
+            review,
+        };
+
+        // Earlier preview deadline and omitted preview deadline both pass under OwnerAfterDelay.
+        part.check_governance(&later_at, &write, &delegate(review.clone()))
+            .expect("earlier preview deadline accepted");
+        let mut without_deadline = review.clone();
+        without_deadline.recovery_deadline = None;
+        part.check_governance(&later_at, &write, &delegate(without_deadline.clone()))
+            .expect("None preview deadline accepted under OwnerAfterDelay");
+
+        let no_recovery = part
+            .review_delegation(&earlier_at, slot.clone(), governors, Some(bound), true)
+            .expect("AcknowledgedNone review builds");
+        assert_eq!(no_recovery.recovery, RecoveryPolicy::AcknowledgedNone);
+        assert_eq!(no_recovery.recovery_deadline, None);
+        part.check_governance(&later_at, &write, &delegate(no_recovery.clone()))
+            .expect("AcknowledgedNone with None deadline accepted");
+
+        // Forged policy fields are still rejected.
+        let mut forged_loss = review.clone();
+        forged_loss.loss_of_access = "harmless".into();
+        let mut forged_recovery = review.clone();
+        forged_recovery.recovery = RecoveryPolicy::OwnerAfterDelay(1);
+        let mut forged_scope = review.clone();
+        forged_scope.scope.place = SettingPlace::Vault;
+        let mut forged_area = review.clone();
+        forged_area.area = Place::whole_world(id("other-world"));
+        let mut forged_steward = review.clone();
+        forged_steward.governors = Governors::Steward(outsider);
+        let mut forged_quorum = review.clone();
+        forged_quorum.governors = Governors::AtLeast {
+            k: 2,
+            electorate: Electorate::Named(BTreeSet::from([steward])),
+        };
+        let mut forged_none_deadline = no_recovery.clone();
+        forged_none_deadline.recovery_deadline = Some(signed_at + delay);
+
+        for forged in [
+            forged_loss,
+            forged_recovery,
+            forged_scope,
+            forged_area,
+            forged_steward,
+            forged_quorum,
+            forged_none_deadline,
+        ] {
+            let err = part
+                .check_governance(&later_at, &write, &delegate(forged))
+                .expect_err("forged policy rejected");
+            assert_eq!(err.word, words::GOVERNANCE_QUORUM_UNMET);
+        }
+
+        let mut forged_bound = review.clone();
+        forged_bound.bound = ValueBound::OneOf(vec![]);
+        let err = part
+            .check_governance(&later_at, &write, &delegate(forged_bound))
+            .expect_err("invalid bound rejected");
+        assert_eq!(err.word, words::BOUND_REFUSED);
+
+        // fold_governed derives recovery_deadline deterministically from at.now.
+        let proofs = ActProofs {
+            decider: Some(Actor::Person(owner)),
+            power_live: true,
+            doubt: Doubt::None,
+            kin: Kin::default(),
+        };
+        let handed = SettingHanded {
+            keys: &keys,
+            proofs: &proofs,
+            signer_is_owner: true,
+            owner_grants: &[],
+            ancestors: &ancestors,
+            rows: &BTreeMap::new(),
+            rootings_batch: false,
+        };
+        let payload = SettingActPayload {
+            writes: vec![write],
+        };
+        let fold_at = |review_in: GovernanceReviewPayload, at_now: u64| {
+            let mut folded = SettingPart::new();
+            let act_id = id("delegate-act");
+            let act = ActParts {
+                id: act_id,
+                vault: Some(VaultRef(id("vault"))),
+                kind: ACT_SET,
+                signer: owner,
+                seq: 1,
+                parents: vec![],
+                at: Moment(at_now),
+                payload: payload.encode_governed(area, &delegate(review_in)),
+            };
+            let at = GovernanceAt {
+                now: at_now,
+                ..earlier_at
+            };
+            SettingFold
+                .fold_governed(&mut folded, &act, &handed, &at, 1, None)
+                .expect("fold_governed succeeds");
+            let (stored_id, stored) = folded
+                .delegation(&slot, None)
+                .expect("delegation stored");
+            assert_eq!(stored_id, act_id);
+            stored.clone()
+        };
+
+        for input_review in [review, without_deadline.clone()] {
+            let stored = fold_at(input_review, signed_at);
+            assert_eq!(
+                stored.recovery_deadline,
+                Some(signed_at.saturating_add(delay))
+            );
+        }
+        let saturated = fold_at(without_deadline, u64::MAX - 5);
+        assert_eq!(saturated.recovery_deadline, Some(u64::MAX));
+        let stored_none = fold_at(no_recovery, signed_at);
+        assert_eq!(stored_none.recovery_deadline, None);
+    }
 }

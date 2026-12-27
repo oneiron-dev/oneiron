@@ -550,7 +550,7 @@ fn change(
             cx.place,
             actor,
             owner,
-            cx.at,
+            facts.times.authority,
             None,
             |at| setting.check_governance(at, &write(), proof),
         )?;
@@ -1810,6 +1810,378 @@ mod tests {
         let read_answer: ValueInForce =
             output(&read(&cx, &b.view(), &frame, &facts).expect("setting.read ok"));
         assert_eq!(read_answer.value, Value::Int(5));
+    }
+
+    #[test]
+    fn p09_delegate_default_recovery_and_recover_work_through_setting_set_with_clock_skew() {
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind};
+        use core_gate_read::fold::{FoldOutcome, fold_run};
+        use core_gate_read::folded::{FoldContext, Folded};
+        use core_gate_read::types::{ReadState, Times};
+        use core_grant::Holder;
+        use core_grant::fold::{FirstGrants, act_kinds as grant_kinds, payload as grant_payload};
+        use core_machine::MachineClass;
+        use core_people::acts::{
+            Admitted, KIND_PERSON_ADMITTED, PURPOSE_KEY_POSSESSION, possession_message,
+        };
+        use core_people::{KeyClass, PersonId};
+        use core_rows::replica::CopyState;
+        use core_rows::scope::{Moment, Place};
+        use core_secret::Keystore;
+        use core_setting::{Governors, RecoveryPolicy, ValueBound};
+        use core_vault::{ActBody, ActId, RootedBy, SignedAct, vault_id_of};
+        use std::sync::Arc;
+
+        const KEY_GOV: Name = Name::new("setting.trial_gov_cap");
+        const DEFAULT_DELAY_MS: u64 = 7 * 24 * 3_600_000;
+
+        let mut declaration = super::super::testing::core_declaration();
+        declaration
+            .keys
+            .push(core_setting::governance_recovery_delay_key());
+        declaration.keys.push(
+            KeyDecl::new(
+                KEY_GOV,
+                Value::Int(10),
+                Value::Int(0),
+                CompareRule::SmallerIsStricter,
+            )
+            .at(&[PlaceKind::Vault, PlaceKind::Project])
+            .risky(),
+        );
+        let mut b = Bench::of(&declaration);
+
+        let owner_id = PersonId(id("owner"));
+        let steward_id = PersonId(id("steward"));
+        let owner = Holder::person(owner_id);
+        let first_rows =
+            core_people::person::first_person(owner_id, PersonKind::Human, "owner", world());
+        b.apply(owner_id.0, first_rows)
+            .expect("first person written");
+
+        let read_of = |b: &Bench, recording: Moment, authority: Moment| ReadState {
+            snapshot: b.store.snapshot(),
+            folded: b.folded.clone(),
+            tables: Arc::new(b.tables.clone()),
+            verbs: Arc::default(),
+            copy: CopyState {
+                storage: b.copy,
+                joined: true,
+            },
+            machine: b.machine,
+            times: Times {
+                recording,
+                authority,
+            },
+        };
+        let initial_read = read_of(&b, Moment(1), Moment(1));
+        b.folded = Folded::from_rows(&initial_read.snapshot, &FoldContext::of(&initial_read))
+            .expect("initial state from rows");
+
+        let mut ks = Keystore::in_memory();
+        let owner_key = ks.generate();
+        let owner_pub = ks.public(&owner_key).expect("owner public key");
+        let recovery_key = ks.generate();
+        let recovery_pub = ks.public(&recovery_key).expect("recovery public key");
+        let kit_key = ks.generate();
+        let kit_pub = ks.public(&kit_key).expect("kit public key");
+        let machine_key = ks.generate();
+
+        let first_body =
+            core_vault::start::first_act_body(owner_pub, [3; 32], RootedBy::OwnerKey, Moment(1));
+        let first_act = SignedAct::sign(first_body, &ks, &owner_key).expect("first act signed");
+        let vault = vault_id_of(&first_act);
+
+        let mut seq = 1u64;
+        let mut head = first_act.id();
+        let mut sign_next = |kind: Name, payload: Vec<u8>, at: Moment| -> SignedAct {
+            seq += 1;
+            let body = ActBody {
+                vault: Some(vault),
+                kind,
+                payload,
+                signer: owner_pub,
+                seq,
+                parents: vec![head],
+                at,
+                actor: None,
+            };
+            let act = SignedAct::sign(body, &ks, &owner_key).expect("act signed");
+            head = act.id();
+            act
+        };
+
+        let people_rows = core_people::person::part_from_rows(&b.view());
+        let admit = core_people::person::rooting_admissions(&people_rows).remove(0);
+        let enrol =
+            core_people::keys::enrol_key(&people_rows, owner_id, owner_pub, KeyClass::Device, None)
+                .expect("enrol owner key");
+        let possession = ks
+            .sign(
+                &recovery_key,
+                PURPOSE_KEY_POSSESSION,
+                &possession_message(
+                    Some(vault),
+                    owner_id,
+                    recovery_pub,
+                    KeyClass::RecoveryRoot,
+                ),
+            )
+            .expect("recovery possession signed");
+        let root = core_people::keys::set_recovery_root_keys(
+            &people_rows,
+            owner_id,
+            recovery_pub,
+            Some(kit_pub),
+            Some(possession),
+        )
+        .expect("recovery root");
+        let profile = core_machine::pairing::first_machine_draft(
+            &ks,
+            &machine_key,
+            vault,
+            owner_id,
+            MachineClass::Yours,
+        )
+        .expect("first machine draft");
+        let grants = grant_payload(&FirstGrants {
+            first_person: owner_id,
+            defaults: vec![],
+            build_table: [9; 32],
+        });
+        let admit_steward = postcard::to_allocvec(&Admitted {
+            person: steward_id,
+            kind: PersonKind::Human,
+            invitation: None,
+            rooting: false,
+            first: false,
+        })
+        .expect("admit steward encodes");
+
+        let mut rooting = vec![first_act];
+        for (idx, (kind, payload)) in [
+            (admit.kind, admit.payload),
+            (grant_kinds::FIRST_GRANTS, grants),
+            (enrol.kind, enrol.payload),
+            (root.kind, root.payload),
+            (profile.kind, profile.payload),
+            (KIND_PERSON_ADMITTED, admit_steward),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let at = Moment(2 + idx as u64);
+            rooting.push(sign_next(kind, payload, at));
+        }
+
+        let fold_acts = |b: &mut Bench, acts: &[SignedAct], at: Moment| {
+            let read = read_of(b, at, at);
+            let steps = fold_run(&read, acts).expect("fold_run succeeds");
+            assert!(
+                steps.iter().all(|s| s.outcome == FoldOutcome::Counted),
+                "all acts counted: {:?}",
+                steps.iter().map(|s| s.outcome).collect::<Vec<_>>()
+            );
+            let next = steps.last().expect("at least one step").next.clone();
+            let batch = steps
+                .into_iter()
+                .fold(Batch::new(), |acc, s| acc.and(s.batch));
+            b.apply(owner_id.0, batch).expect("fold batch applies");
+            b.folded = next;
+        };
+        fold_acts(&mut b, &rooting, Moment(10));
+        b.signer = Some(owner_pub);
+        assert!(b.folded.rooted);
+
+        let project = id("project");
+        let area = Place {
+            project: Axis::One(project),
+            ..world()
+        };
+        let slot = SlotId {
+            key: KEY_GOV,
+            place: SettingPlace::Project(project),
+        };
+        let earlier = 1_000u64;
+        let review_earlier = b
+            .folded
+            .with_governance(
+                &b.view(),
+                &b.tables.keys,
+                &slot.key,
+                area,
+                owner_id,
+                true,
+                Moment(earlier),
+                None,
+                |at| {
+                    b.folded.setting.review_delegation(
+                        at,
+                        slot.clone(),
+                        Governors::Steward(steward_id.0),
+                        Some(ValueBound::NoWiderThan(Value::Int(6))),
+                        false,
+                    )
+                },
+            )
+            .expect("default OwnerAfterDelay review built at earlier timestamp");
+        assert_eq!(
+            review_earlier.recovery,
+            RecoveryPolicy::OwnerAfterDelay(DEFAULT_DELAY_MS)
+        );
+        assert_eq!(
+            review_earlier.recovery_deadline,
+            Some(earlier + DEFAULT_DELAY_MS)
+        );
+
+        let set_verb = verbs()
+            .into_iter()
+            .find(|v| v.decl.name == SET)
+            .expect("setting.set verb");
+        let call_set = |b: &Bench,
+                        slot_value: &SlotValue,
+                        proof: &GovernanceProof,
+                        recording: Moment,
+                        authority: Moment|
+         -> Result<CoreAnswer, Refusal> {
+            let mut raw = postcard::to_allocvec(slot_value).expect("slot value encodes");
+            raw.extend_from_slice(&postcard::to_allocvec(proof).expect("proof encodes"));
+            let (frame, mut cx) = b.framed(&set_verb, owner, area, raw);
+            cx.at = recording;
+            let snap = b.store.snapshot();
+            let live_held_of =
+                |row: &core_pack::CatalogueRow| core_pack::catalogue::live_held(&snap, row);
+            let mut facts = b.facts();
+            facts.times = Times {
+                recording,
+                authority,
+            };
+            let facts = CoreFacts {
+                grant_basis: b.grant_basis(&owner),
+                live_held_of: &live_held_of,
+                ..facts
+            };
+            (set_verb.run)(&cx, &snap, &frame, &facts)
+        };
+
+        let write_val = SlotValue {
+            key: KEY_GOV,
+            place: slot.place,
+            value: Value::Int(5),
+        };
+
+        // Case 1: earlier < authority < recording with earlier Some(earlier + delay).
+        let delegate_authority = 5_000u64;
+        let answer_earlier = call_set(
+            &b,
+            &write_val,
+            &GovernanceProof::Delegate {
+                previous: None,
+                review: review_earlier.clone(),
+            },
+            Moment(9_000),
+            Moment(delegate_authority),
+        )
+        .expect("setting.set admits Delegate with earlier preview deadline");
+        assert_eq!(answer_earlier.acts.len(), 1);
+
+        // Case 2: earlier < recording < authority with recovery_deadline: None.
+        let mut review_none = review_earlier.clone();
+        review_none.recovery_deadline = None;
+        let answer_none = call_set(
+            &b,
+            &write_val,
+            &GovernanceProof::Delegate {
+                previous: None,
+                review: review_none,
+            },
+            Moment(4_000),
+            Moment(8_000),
+        )
+        .expect("setting.set admits Delegate with None preview deadline under OwnerAfterDelay");
+        assert_eq!(answer_none.acts.len(), 1);
+
+        // Tampered policy payloads are still rejected by setting.set.
+        let mut tampered_loss = review_earlier.clone();
+        tampered_loss.loss_of_access = "tampered".into();
+        let mut tampered_delay = review_earlier.clone();
+        tampered_delay.recovery = RecoveryPolicy::OwnerAfterDelay(1);
+        for tampered in [tampered_loss, tampered_delay] {
+            let err = call_set(
+                &b,
+                &write_val,
+                &GovernanceProof::Delegate {
+                    previous: None,
+                    review: tampered,
+                },
+                Moment(9_000),
+                Moment(delegate_authority),
+            )
+            .expect_err("tampered delegation policy rejected");
+            assert_eq!(err.word, core_setting::words::GOVERNANCE_QUORUM_UNMET);
+        }
+
+        // Fold the drafted Delegate act stamped at delegate_authority; stored deadline derives
+        // deterministically from act.body.at (not earlier and not recording).
+        let [draft] = answer_earlier.acts.as_slice() else {
+            panic!("expected one drafted setting.set act");
+        };
+        let delegate_act = sign_next(
+            draft.kind.clone(),
+            draft.payload.clone(),
+            Moment(delegate_authority),
+        );
+        let version: ActId = delegate_act.id();
+        fold_acts(&mut b, &[delegate_act], Moment(delegate_authority));
+
+        let deadline = delegate_authority + DEFAULT_DELAY_MS;
+        let (stored_version, stored_review) = b
+            .folded
+            .setting
+            .delegation(&slot, None)
+            .expect("delegation active after fold");
+        assert_eq!(stored_version, version.0);
+        assert_eq!(stored_review.recovery_deadline, Some(deadline));
+
+        let recover_val = SlotValue {
+            key: KEY_GOV,
+            place: slot.place,
+            value: Value::Int(4),
+        };
+        let recover = GovernanceProof::Recover { version: version.0 };
+
+        // Clock skew 1: recording (cx.at) >= deadline, but authority < deadline -> REFUSED.
+        let err = call_set(
+            &b,
+            &recover_val,
+            &recover,
+            Moment(deadline + 1_000),
+            Moment(deadline - 1),
+        )
+        .expect_err("Recover must be refused while authority clock is before deadline");
+        assert_eq!(err.word, core_setting::words::GOVERNANCE_RECOVERY_PENDING);
+
+        // Clock skew 2: authority >= deadline while recording (cx.at) < deadline -> ADMITTED.
+        let recover_answer = call_set(
+            &b,
+            &recover_val,
+            &recover,
+            Moment(deadline - 1_000),
+            Moment(deadline),
+        )
+        .expect("Recover must be admitted once authority clock reaches deadline");
+        assert_eq!(recover_answer.acts.len(), 1);
+
+        let [recover_draft] = recover_answer.acts.as_slice() else {
+            panic!("expected one drafted Recover act");
+        };
+        let recover_act = sign_next(
+            recover_draft.kind.clone(),
+            recover_draft.payload.clone(),
+            Moment(deadline),
+        );
+        fold_acts(&mut b, &[recover_act], Moment(deadline));
+        assert!(b.folded.setting.delegation(&slot, None).is_none());
     }
 }
 
