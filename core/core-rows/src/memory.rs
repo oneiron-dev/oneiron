@@ -671,6 +671,31 @@ pub struct Hit {
     pub score: f32,
 }
 
+/// A step on a document line. A batch accepts operations, never a caller-built overlay.
+pub struct ImportStep {
+    pub kind: KindDecl,
+    pub into: DocumentId,
+    pub action: ImportAction,
+}
+
+pub enum ImportAction {
+    Join { from: DocumentId, at: DocumentCut },
+    Edit {
+        at: DocumentCut,
+        edits: DocumentEdits,
+        source: Source,
+        written_from: Vec<RowKey>,
+    },
+    Restore { before: DocumentCut, after: DocumentCut, source: Source },
+}
+
+/// The actual cut after each step, and the final text of each destination.
+#[derive(Default)]
+pub struct Imported {
+    pub cuts: Vec<DocumentCut>,
+    pub text: BTreeMap<DocumentId, String>,
+}
+
 /// What a pack's body may ask of Memory while it runs, through a view the Gate narrowed. The body is handed this
 /// by the core (`CoreCalls::memory` of the pack contract); it never names Memory's crate.
 ///
@@ -1062,6 +1087,16 @@ pub trait MemoryCalls {
     /// [`MemoryCalls::import_layout`] brings the layout with it.
     fn import(&self, _view: &dyn View, _kind: &KindDecl, _cx: &WriteContext, _into: DocumentId, _from: DocumentId, _at: &Version) -> Result<(Version, Batch), Refusal> {
         move_not_made("import")
+    }
+    /// Ordered edits and imports (both bodies where declared), or their undo. Each step reads
+    /// the previous steps' rows, including the index. The door admits the resulting batch whole.
+    fn import_batch(
+        &self,
+        _view: &dyn View,
+        _cx: &WriteContext,
+        _steps: Vec<ImportStep>,
+    ) -> Result<(Imported, Batch), Refusal> {
+        move_not_made("import_batch")
     }
     /// Row document-fork-keeps-the-tree: [`MemoryCalls::import`] of BOTH bodies, for a kind that declares a layout: the
     /// text at `at.text` and the layout at `at.layout` (`None`: `from`'s as it stands; a fork opened before layouts were

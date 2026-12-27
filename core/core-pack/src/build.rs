@@ -332,10 +332,28 @@ pub fn check_install(tables: &Tables, decl: &Declaration) -> Result<Vec<NameUsed
         return Err(reserved(&decl.name));
     }
     validate(decl)?;
+    decl.check_overrides()?;
+    for replacement in &decl.replaces {
+        let key = tables.keys.require(&replacement.target)?;
+        if key.default != replacement.compatibility {
+            return Err(Refusal::new(
+                core_setting::words::DECLARATION_INVALID,
+                format!(
+                    "{} is not compatible with the stock binding for {}",
+                    decl.name, key.name
+                ),
+            ));
+        }
+    }
     core_setting::check_pack_install(
         &tables.keys,
         &decl.keys,
-        &decl.values.iter().map(|v| (v.key.clone(), v.value.clone())).collect::<Vec<_>>(),
+        &decl
+            .values
+            .iter()
+            .map(|v| (v.key.clone(), v.value.clone()))
+            .chain(decl.overrides().map(|(key, value)| (key.clone(), value)))
+            .collect::<Vec<_>>(),
     )?;
     blocking_hooks_ask_their_powers(tables, decl)?;
     carries_admitted(tables, decl)?;

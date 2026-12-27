@@ -22,7 +22,7 @@
 //!   written with its entity as its source, so only a reader of the entity reads them and an erase of the entity
 //!   takes them;
 //! - the kind [`kinds::TEXT`]: the vault's forks of its own guide;
-//! - the verbs ([`verbs`]) and the two Setting keys ([`keys`]);
+//! - the verbs ([`verbs`]) and the Setting keys ([`keys`]);
 //! - its words ([`words`], [`receipts`]), role presets and one file for models (`PACK.md`).
 // CHOICE[DOCED-2]: one pack for the anchors and the forks.
 
@@ -81,6 +81,8 @@ pub mod verbs {
     pub const REWRITE: Name = Name::new("documents.rewrite");
     /// Merge or switch one fork, or every open fork of a proposal.
     pub const ACCEPT: Name = Name::new("documents.accept");
+    /// Stage a complete native tree and settle its document changes together.
+    pub const STAGE_BUNDLE: Name = Name::new("documents.stage_bundle");
     /// The head goes back once, while the accepted version is still the head.
     pub const UNDO_ACCEPT: Name = Name::new("documents.undo_accept");
     /// A holder of `documents.accept` says no: the fork is archived, the head stays.
@@ -104,6 +106,7 @@ pub mod keys {
     pub const DIFF_WAIT: Name = Name::new("documents.diff.wait");
     /// Off: one verdict for a whole proposal. On: an accept of a proposal names a verdict for each fork.
     pub const REVIEW_EACH_FORK: Name = Name::new("documents.review.each_fork");
+    pub const ALLOW_REPLACE: Name = Name::new("documents.bundle.allow_replace");
 }
 
 /// The one effect its writes reach: rows of its own tables and operations of a document change. Unguarded.
@@ -121,7 +124,11 @@ pub mod receipts {
     pub const WITHDRAWN: Name = Name::new("documents.withdrawn");
     pub const REOPENED: Name = Name::new("documents.reopened");
     pub const UNDONE: Name = Name::new("documents.undone");
-    pub const ALL: &[Name] = &[EDITED, FORKED, REWRITE_FORKED, MERGED, SWITCHED, REJECTED, WITHDRAWN, REOPENED, UNDONE];
+    pub const BUNDLED: Name = Name::new("documents.bundled");
+    pub const ALL: &[Name] = &[
+        EDITED, FORKED, REWRITE_FORKED, MERGED, SWITCHED,
+        REJECTED, WITHDRAWN, REOPENED, UNDONE, BUNDLED,
+    ];
 }
 
 /// The words a refusal of this pack can end in. A refusal of the core's text layer passes through with the core's
@@ -172,7 +179,9 @@ pub mod words {
     pub const UNDO_TOO_LARGE: Name = Name::new("documents.undo_too_large");
     /// The body was called with a name that is not one of its verbs.
     pub const NO_SUCH_ENTRY: Name = Name::new("documents.no_such_entry");
+    pub const REPLACE_DISABLED: Name = Name::new("documents.replace_disabled");
     pub const ALL: &[Name] = &[
+        REPLACE_DISABLED,
         INPUT_UNREADABLE,
         OVER_BOUND,
         NOT_SHOWN,

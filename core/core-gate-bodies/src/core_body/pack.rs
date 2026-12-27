@@ -20,6 +20,7 @@
 //! machine has by the Gate's step (`call/hands.rs`, `Hands::VerbTable`): [`verbs_here`] and
 //! [`listing_here`].
 
+use super::super::part_b::pack_tap::{install_screen, stale_install};
 use super::{answer, args, frame_args, read_answer};
 use crate::types::{CoreAnswer, CoreFacts, CoreVerb};
 use core_base::register::{Name, Refusal};
@@ -32,6 +33,7 @@ use core_pack::{
     AutoLanded, BodyHere, CarriedGive, CatalogueRow, Here, PackState, UpgradeAsks, Verdict,
     Widening,
 };
+use core_pack_api::declaration::{InstallConsent, InstallImpact};
 use core_pack_api::{ActContext, Declaration, Pin, PlaceFrom, VerbDecl};
 use core_rows::store::{Batch, RowKey, View, Want};
 use core_scope::ParentChain;
@@ -273,6 +275,20 @@ pub struct CatalogueAnswer {
     /// whose code came into force before its own tests passed (the hold is off) says `pack.code_not_tested_yet`; a lift
     /// of a hold on a pack nothing holds says `pack.nothing_was_held`. Empty for every other answer.
     pub warnings: Vec<Name>,
+    /// Optional install detail is independent of the commit receipt and call-id replay.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "core_pack_api::room_binding::read_tail"
+    )]
+    pub selection: Option<Selection>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Selection {
+    pub receipt_requested: bool,
+    pub receipt: Option<InstallImpact>,
+    pub changed: Vec<Name>,
 }
 
 /// One name that waits ([`CatalogueAnswer::waits`]): the table that owns it, the name, and the verb, the job, the
@@ -293,6 +309,7 @@ impl CatalogueAnswer {
             halted: Vec::new(),
             waits: Vec::new(),
             warnings: Vec::new(),
+            selection: None,
         }
     }
 }
@@ -966,6 +983,8 @@ struct Moved {
     waits: Vec<NameThatWaits>,
     /// [`CatalogueAnswer::warnings`].
     warnings: Vec<Name>,
+    selection: Option<Selection>,
+    reaches: BTreeSet<Name>,
 }
 
 /// The value in force at the vault of Pack's Setting [`HOLD_CODE_UNTIL_ITS_TESTS_PASS`]; an unreadable value reads on.
@@ -1041,6 +1060,87 @@ fn check_install(
 /// same commit: the first due rows of its jobs, and at the first time the give of its own Grant. An
 /// install and an upgrade carry the give of their hash on the row, by the act's proved actor, and whether no pack's body
 /// made the call (only an act by the person's own hand names the agents the declaration brings).
+/// Declaration-only installs keep their original bytes. New asks require a separate yes;
+/// no byte inside a declaration can serve as one.
+fn installing(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<(Declaration, Option<InstallImpact>), Refusal> {
+    let bytes = frame_args(&pack_verb(&pv::INSTALL), cx, input)?;
+    if let Ok(yes) = core_rows::form::decode::<InstallConsent>(&bytes) {
+        let decl = Declaration::decode(&yes.preview.declaration)?;
+        let screen = install_screen(cx, view, facts, &decl, &yes.preview)?;
+        if screen.approval() != yes.approved {
+            return Err(stale_install());
+        }
+        return Ok((decl, screen.impact));
+    }
+    let decl = Declaration::decode(&bytes)?;
+    if decl.overrides().next().is_some() {
+        return Err(stale_install());
+    }
+    Ok((decl, None))
+}
+
+fn apply_selection(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    out: &mut Moved,
+    impact: InstallImpact,
+) -> Result<(), Refusal> {
+    use core_rows::store::Expected;
+    if !impact.settings.is_empty()
+        && impact.rollback.is_none()
+        && !out.row.as_ref().is_some_and(|row| {
+            row.state == PackState::Active && row.pin_in_force().as_ref() == Some(&impact.pin)
+        })
+    {
+        return Err(stale_install());
+    }
+    if let Some(version) = impact.installed {
+        out.batch = std::mem::take(&mut out.batch).expect(
+            core_pack::catalogue::row_key(&out.pack),
+            Expected::Version(version),
+        );
+    }
+    if let (Some(resolved), Some(key), Some(package), Some(reference)) = (
+        &impact.resolved,
+        &impact.package,
+        impact.package_version,
+        impact.ref_version,
+    ) {
+        out.batch = std::mem::take(&mut out.batch)
+            .expect(key.clone(), Expected::Version(package))
+            .expect(resolved.reference.clone(), Expected::Version(reference));
+    }
+    let mut changed = Vec::new();
+    for line in &impact.settings {
+        if line.before == line.after {
+            continue;
+        }
+        let write = super::setting::install_change(cx, view, facts, line)?;
+        if line.risky
+            || line.guard.is_some()
+            || impact.switches_off.iter().any(|s| s.target == line.key)
+        {
+            out.reaches
+                .insert(core_checkin::GuardedEffect::SecurityControlOff.name());
+        }
+        out.batch = std::mem::take(&mut out.batch).and(write.batch);
+        out.acts.extend(write.acts);
+        changed.push(line.key.clone());
+    }
+    out.selection = Some(Selection {
+        receipt_requested: impact.receipt_requested,
+        receipt: impact.receipt_requested.then_some(impact),
+        changed,
+    });
+    Ok(())
+}
+
 fn moved(
     verb: &Name,
     cx: &ActContext,
@@ -1050,9 +1150,14 @@ fn moved(
 ) -> Result<Moved, Refusal> {
     let (mut waits, mut warnings) = (Vec::new(), Vec::new());
     let mut installs: Option<Declaration> = None;
+    let mut selection = None;
     let (pack, row, widening, batch) = if *verb == pv::INSTALL {
-        let decl = declaration(verb, cx, input)?;
-        installs = Some(decl.clone());
+        let (decl, impact) = installing(cx, view, input, facts)?;
+        let rollback = impact.as_ref().is_some_and(|card| card.rollback.is_some());
+        selection = impact;
+        if !rollback {
+            installs = Some(decl.clone());
+        }
         waits = check_install(view, facts, &decl)?;
         let (row, batch) =
             core_pack::install_given(view, &decl, hold_code(view, facts)?, cx.place)?;
@@ -1130,6 +1235,8 @@ fn moved(
         gives: false,
         waits,
         warnings,
+        selection: None,
+        reaches: BTreeSet::new(),
     };
     let in_force = comes_into_force(view, &out.pack, &out.batch)?;
     if let Some((decl, ..)) = &in_force {
@@ -1170,6 +1277,9 @@ fn moved(
         }
         out.acts = given.acts;
         out.give_asked = beyond;
+    }
+    if let Some(impact) = selection {
+        apply_selection(cx, view, facts, &mut out, impact)?;
     }
     out.acts.splice(0..0, install_act(facts, installs.as_ref()));
     Ok(out)
@@ -1223,6 +1333,7 @@ fn catalogue_move(
 ) -> Result<CoreAnswer, Refusal> {
     let m = moved(verb, cx, view, input, facts)?;
     let seen = CatalogueAnswer {
+        selection: m.selection,
         give_asked: m.give_asked,
         waits: m.waits,
         warnings: m.warnings,
@@ -1245,15 +1356,15 @@ pub(crate) fn reaches(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<std::collections::BTreeSet<Name>, Refusal> {
-    let gives = if *verb == pv::ACCEPT_UPGRADE {
-        accepted(cx, view, input, facts)?.gives
+    let mut movement = if *verb == pv::ACCEPT_UPGRADE {
+        accepted(cx, view, input, facts)?
     } else {
-        moved(verb, cx, view, input, facts)?.gives
+        moved(verb, cx, view, input, facts)?
     };
-    Ok(match gives {
-        true => give_grant_decl().effects.into_iter().collect(),
-        false => Default::default(),
-    })
+    if movement.gives {
+        movement.reaches.extend(give_grant_decl().effects);
+    }
+    Ok(movement.reaches)
 }
 
 /// The verbs whose move can give the pack its own Grant: the ones that can bring a pack into force, and a replace,
@@ -1390,6 +1501,8 @@ fn accepted(
         gives,
         waits,
         warnings: Vec::new(),
+        selection: None,
+        reaches: BTreeSet::new(),
     })
 }
 
@@ -2422,6 +2535,140 @@ mod tests {
             .into_iter()
             .find(|p| p.name.as_str() == pack)
             .map(|p| p.state)
+    }
+
+    #[test]
+    fn adding_a_provider_is_not_selecting_it_and_only_the_current_authority_can_replace_stock() {
+        use core_decls::setting::KeyDecl;
+        use core_pack_api::declaration::{
+            InstallConsent, InstallPreview, InstallScreen, ReplaceTarget,
+        };
+        let key = Name::new("setting.trial_provider");
+        let stock = Value::Name(Name::new("stock"));
+        let mut core = super::super::testing::core_declaration();
+        core.keys.push(
+            KeyDecl::new(
+                key.clone(),
+                stock.clone(),
+                stock.clone(),
+                CompareRule::NotComparable,
+            )
+            .risky(),
+        );
+        let mut b = Bench::of(&core);
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let other = b.person("other", PersonKind::Human);
+        let provider = notes(Version::new(1, 0, 0));
+        b.call_raw(&pv::INSTALL, owner, world(), provider.encode())
+            .unwrap();
+        let current = |b: &Bench| {
+            core_setting::value_in_force(
+                &b.view(),
+                &b.tables.keys,
+                &key,
+                &core_setting::ReadAt::vault(),
+            )
+            .unwrap()
+            .value
+        };
+        assert_eq!(current(&b), stock);
+        let mut select = Declaration::new(Name::new("select"), Version::new(1, 0, 0));
+        select.replaces.push(ReplaceTarget {
+            target: key.clone(),
+            purpose: "prefer notes".into(),
+            compatibility: stock.clone(),
+            value: Value::Name(provider.name.clone()),
+        });
+        let review = |b: &mut Bench, actor, rollback| {
+            let preview = InstallPreview {
+                declaration: select.encode(),
+                package: None,
+                rollback,
+                receipt_requested: true,
+            };
+            let screen: InstallScreen = output(
+                &b.call_raw(
+                    &core_pack_api::AGENTS_BROUGHT,
+                    actor,
+                    world(),
+                    core_rows::form::encode(&preview).unwrap(),
+                )
+                .unwrap(),
+            );
+            core_rows::form::encode(&InstallConsent {
+                preview,
+                approved: screen.approval(),
+            })
+            .unwrap()
+        };
+        let yes = review(&mut b, owner, None);
+        let refused = b
+            .call_raw(&pv::INSTALL, other, world(), yes.clone())
+            .err()
+            .unwrap();
+        assert_eq!(refused.word, core_grant::words::MISSING_POWER);
+        assert_eq!(current(&b), stock);
+        assert!(
+            core_pack::read_row(&b.view(), &select.name)
+                .unwrap()
+                .is_none()
+        );
+        let give = core_grant::fold::Give {
+            holder: other,
+            role: None,
+            powers: [
+                super::super::setting::SET,
+                core_grant::setting_key_power(&key).unwrap(),
+            ]
+            .into(),
+            reach: Reach::Vault,
+            kind: core_grant::GrantKind::Ordinary,
+            line_maxima: Default::default(),
+            widens: None,
+        };
+        let (part, rows) = core_grant::rows::apply_on_one_machine(
+            &b.view(),
+            &b.folded.grant,
+            owner.as_person(),
+            &core_grant::fold::act_kinds::GIVE,
+            &core_grant::fold::payload(&give),
+            super::super::testing::id("give"),
+            b.now(),
+            &b.folded.people,
+            &core_grant::default_role_table(),
+            &ParentChain::alone(world()),
+            &world(),
+        )
+        .unwrap();
+        b.folded.grant = part.into();
+        b.apply(owner.id, rows).unwrap();
+        // Even with authority, this person cannot replay the Owner's card.
+        assert_eq!(
+            b.call_raw(&pv::INSTALL, other, world(), yes)
+                .unwrap_err()
+                .word,
+            core_gate_read::words::STALE
+        );
+        let yes = review(&mut b, other, None);
+        let answer: CatalogueAnswer =
+            output(&b.call_raw(&pv::INSTALL, other, world(), yes).unwrap());
+        let receipt = answer.selection.unwrap().receipt.unwrap();
+        assert_eq!(
+            receipt.settings[0].under,
+            Some(b.folded.grant.standing_of(&other)[0].id.0)
+        );
+        assert_eq!(current(&b), Value::Name(provider.name));
+        let slot = core_setting::value_row_key(&key, &core_setting::SettingPlace::Vault);
+        let basis = b.view().get(&slot).unwrap().stamp.basis;
+        let undo = review(&mut b, owner, Some(basis));
+        b.call_raw(&pv::INSTALL, owner, world(), undo).unwrap();
+        assert_eq!(current(&b), stock);
+        assert!(b.view().get(&slot).is_none());
+        assert_eq!(
+            core_setting::mark_in_force(&b.view(), &b.tables.keys, &key).unwrap(),
+            SetBy::Risky
+        );
     }
 
     #[test]

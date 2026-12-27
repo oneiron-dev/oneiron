@@ -188,7 +188,7 @@ pub struct VerbDecl {
     pub access: Access,
     /// The effects it can reach, by declared name. A guarded act is bound to the effect, not to the
     /// verb's name (DESIGN.md 3.7).
-    // CHOICE[C16]: guarded rows are tied to the effect, not the verb's name; a pack cannot opt out of a guard or a receipt.
+    // CHOICE[C16]: guarded rows follow the effect. Only an authorized Setting change can relax a guard.
     pub effects: Vec<Name>,
     /// Which of the four losses it can reach.
     pub losses: Vec<Loss>,
@@ -984,9 +984,153 @@ pub struct SettlementDecl {
     pub archive_quiet_ms: Name,
 }
 
-/// Everything a pack may declare, and nothing else (DESIGN.md 4.2; step 2, 5.2). A field that is
-/// not here cannot be declared. In particular there is no field that takes a verb out of a guarded
-/// effect or out of a receipt (DESIGN.md 4.4, A34), and no field that grants.
+/// An exact member address. An absent repository denotes the index's own repository.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BundleMember {
+    pub repo: Option<String>,
+    #[serde(rename = "ref")]
+    pub reference: String,
+    pub commit: String,
+    pub subdirectory: Option<String>,
+    pub member_path: String,
+    pub integrity: Option<String>,
+}
+
+/// Evidence produced by resolving a member, never by its declaration. The reference and
+/// the package are stamped together. A later fetch or re-pin invalidates the pair.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResolvedMember {
+    pub member: BundleMember,
+    pub reference: core_rows::store::RowKey,
+    pub content_hash: String,
+    pub member_hash: ContentHash,
+}
+
+/// What the index says a package is; a discovery index names no version. A form of the ports (postcard, in this
+/// order): the taker, who reads the package's own record, compares the two.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExpectedPackage {
+    pub name: String,
+    pub description: String,
+    pub version: Option<String>,
+}
+
+/// The body of a `hubs.package` row: what the large bytes hold, for ONE source (the hub and the ref of its key).
+/// The bytes are the postcard of `Vec<PackageFile>`, shared by their hash with every row that uses them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageRow {
+    pub kind: Name,
+    /// The pack that fills `hubs.taker` for it, from the followed ref's row.
+    pub taker: Name,
+    /// The hash of the large bytes the row uses, and their length.
+    pub blob: core_rows::store::BlobHash,
+    pub bytes_len: u64,
+    pub files: u32,
+    /// The hub and ref of the fetch that wrote the row: what a take names as the origin.
+    pub hub: core_base::fingerprint::Id,
+    pub ref_string: String,
+    /// What the hub's listing said the package is, for the taker to compare.
+    pub expected: Option<ExpectedPackage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved: Option<ResolvedMember>,
+}
+
+/// A request to replace a stock binding. Compatibility names the exact seed the provider
+/// understands, not the current selection. A target is a Setting, never a verb alias or a mark.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplaceTarget {
+    pub target: Name,
+    pub purpose: String,
+    pub compatibility: Value,
+    pub value: Value,
+}
+
+/// A request to disable a boolean policy, including a guard. No authorization travels with it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SwitchOffAsk {
+    pub target: Name,
+    pub purpose: String,
+}
+
+/// Extended input to `pack.agents_brought`, in the same named form as a declaration.
+/// `package` names the actual kept bytes, not a caller's description of a moving ref.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallPreview {
+    #[serde(with = "core_rows::form::bytes")]
+    pub declaration: Vec<u8>,
+    pub package: Option<core_rows::store::RowKey>,
+    /// Restore the slots changed by this receipt, leaving the provider installed but optional.
+    pub rollback: Option<core_base::fingerprint::Id>,
+    pub receipt_requested: bool,
+}
+
+/// A yes is outside the manifest. It binds the entire screen and is effective only under
+/// the signer's live authority. Changing the screen requires another yes.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct InstallConsent {
+    pub preview: InstallPreview,
+    pub approved: ContentHash,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallSetting {
+    pub key: Name,
+    pub seed: Value,
+    /// None means inherit, not an explicit copy of today's default.
+    pub before: Option<Value>,
+    pub after: Option<Value>,
+    pub risky: bool,
+    pub guard: Option<Name>,
+    pub version: Option<core_base::fingerprint::Id>,
+    pub heads: Vec<core_base::fingerprint::Id>,
+    pub under: Option<core_base::fingerprint::Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallImpact {
+    pub pin: Pin,
+    pub installed: Option<core_base::fingerprint::Id>,
+    pub actor: core_decls::grant::Holder,
+    pub place: core_rows::scope::Place,
+    pub package: Option<core_rows::store::RowKey>,
+    pub resolved: Option<ResolvedMember>,
+    pub ref_version: Option<core_base::fingerprint::Id>,
+    pub package_version: Option<core_base::fingerprint::Id>,
+    pub replaces: Vec<ReplaceTarget>,
+    pub switches_off: Vec<SwitchOffAsk>,
+    pub settings: Vec<InstallSetting>,
+    pub grant: GrantAsked,
+    pub visibility: Vec<(Name, ShownTo)>,
+    pub spend: Vec<(Name, MoneyOut)>,
+    pub effects: Vec<(Name, Vec<Name>)>,
+    pub rollback: Option<core_base::fingerprint::Id>,
+    pub receipt_requested: bool,
+}
+
+/// Legacy readers receive the original list. An explicit preview adds a card after it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallScreen {
+    pub agents: Vec<crate::AgentOnScreen>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::room_binding::read_tail"
+    )]
+    pub impact: Option<InstallImpact>,
+}
+
+impl InstallScreen {
+    pub fn approval(&self) -> ContentHash {
+        ContentHash::of(&form::encode(self).expect("a screen holds only plain data"))
+    }
+}
+
+/// Everything a pack may declare (DESIGN.md 4.2; step 2, 5.2). An ask grants nothing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Declaration {
     /// The pack's own name: every name it declares sits under it.
@@ -1175,6 +1319,10 @@ pub struct Declaration {
     /// It can NOT: take a name a declaration still uses as a Setting, have its values meet, or put a default in a vault.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub retired_keys: Vec<KeyDecl>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub replaces: Vec<ReplaceTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub switches_off: Vec<SwitchOffAsk>,
 }
 
 /// A kind of work a pack declares (need G4; DESIGN.md 3.15 Run, direction D4: "a run can be cut at any point and
@@ -1261,6 +1409,8 @@ impl Declaration {
             definitions: Vec::new(),
             act_powers: Vec::new(),
             retired_keys: Vec::new(),
+            replaces: Vec::new(),
+            switches_off: Vec::new(),
         }
     }
 
@@ -1297,6 +1447,8 @@ impl Declaration {
     /// The places inside a form are no set and stay as they were declared ([`FormShape`]).
     pub fn canonical(&self) -> Declaration {
         let mut d = self.clone();
+        d.replaces.sort();
+        d.switches_off.sort();
         d.kinds.sort_by(|a, b| a.name.cmp(&b.name));
         for k in &mut d.kinds {
             k.erased_with.sort();
@@ -1405,6 +1557,7 @@ impl Declaration {
                     .to_string(),
             ));
         }
+        decl.check_overrides()?;
         Ok(decl)
     }
 
@@ -1417,6 +1570,51 @@ impl Declaration {
             ));
         }
         Declaration::decode(bytes)
+    }
+
+    /// The one list used for the preview, authority checks and writes. There is no entry for
+    /// `risky_asked`: that earlier form asks a question, without specifying a value.
+    pub fn overrides(&self) -> impl Iterator<Item = (&Name, Value)> {
+        self.replaces
+            .iter()
+            .map(|r| (&r.target, r.value.clone()))
+            .chain(
+                self.switches_off
+                    .iter()
+                    .map(|s| (&s.target, Value::Bool(false))),
+            )
+    }
+
+    pub fn check_overrides(&self) -> Result<(), Refusal> {
+        let mut targets = BTreeSet::new();
+        let invalid = |target: &Name| {
+            Refusal::new(
+                words::DECLARATION_UNREADABLE,
+                format!(
+                    "{target}: an override needs one qualified target, a purpose and a compatible value"
+                ),
+            )
+        };
+        for (target, purpose) in self
+            .replaces
+            .iter()
+            .map(|r| (&r.target, &r.purpose))
+            .chain(self.switches_off.iter().map(|s| (&s.target, &s.purpose)))
+        {
+            if !target.as_str().contains('.')
+                || purpose.trim().is_empty()
+                || !targets.insert(target)
+                || self.values.iter().any(|v| &v.key == target)
+            {
+                return Err(invalid(target));
+            }
+        }
+        for r in &self.replaces {
+            if std::mem::discriminant(&r.compatibility) != std::mem::discriminant(&r.value) {
+                return Err(invalid(&r.target));
+            }
+        }
+        Ok(())
     }
 
     /// Every class, effect, power, port and switch this declaration names, each with the table that owns it.
@@ -1463,6 +1661,9 @@ impl Declaration {
         }
         for asked in &self.risky_asked {
             add(NameTable::SettingKey, &asked.key, &self.name);
+        }
+        for (target, _) in self.overrides() {
+            add(NameTable::SettingKey, target, &self.name);
         }
         used.sort();
         used.dedup();

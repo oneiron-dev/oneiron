@@ -39,6 +39,7 @@ pub fn declaration() -> Declaration {
     d.definitions = vec![preset];
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
+    d.act_powers.push(core_pack_api::ActPowerDecl::open(verbs::STAGE_BUNDLE));
     d.keys = declared_keys();
     d.words = Words { purposes: Vec::new(), receipt_words: receipts::ALL.to_vec(), error_words: words::ALL.to_vec(), role_presets: role_presets() };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
@@ -83,6 +84,12 @@ fn declared_verbs() -> Vec<VerbDecl> {
         write(verbs::REWRITE, form::REWRITE_ARGS, form::FORKED, verbs::WITHDRAW),
         // CHOICE[DOCED-6]: an accept can be undone once, while the accepted version is the head.
         write(verbs::ACCEPT, form::ACCEPT_ARGS, form::SETTLED, verbs::UNDO_ACCEPT),
+        write(
+            verbs::STAGE_BUNDLE,
+            form::STAGE_BUNDLE_ARGS,
+            form::BUNDLE_SETTLED,
+            verbs::UNDO_ACCEPT,
+        ),
         // CHOICE[DOCED-10]: the brief names `documents.accept` as the undo of an undo. The undo is one change of the
         // core's that makes the head read as before; the fork's operations stay in the head, so a second accept of
         // the same fork would bring nothing in. What does take an undo back is the inverse edit of that change.
@@ -105,7 +112,15 @@ fn declared_keys() -> Vec<KeyDecl> {
     let wait = KeyDecl::new(keys::DIFF_WAIT, Value::Int(DIFF_WAIT_MS), Value::Int(DIFF_WAIT_MS), CompareRule::NotComparable).at(&[PlaceKind::Vault, PlaceKind::Person]);
     // One person's choice of how they review: no order; it refuses nothing a verdict for each fork would not pass.
     let each = KeyDecl::new(keys::REVIEW_EACH_FORK, Value::Bool(false), Value::Bool(false), CompareRule::NotComparable).at(&[PlaceKind::Person]);
-    vec![wait, each]
+    let replace = KeyDecl::new(
+        keys::ALLOW_REPLACE,
+        Value::Bool(false),
+        Value::Bool(false),
+        CompareRule::FalseIsStricter,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky();
+    vec![wait, each, replace]
 }
 
 /// Member edits, forks and takes its own fork back; Admin also settles (the Owner holds every power). A Grant may
@@ -114,6 +129,10 @@ fn declared_keys() -> Vec<KeyDecl> {
 fn role_presets() -> Vec<RolePreset> {
     use core_pack_api::decls::grant::roles::{ADMIN, MEMBER};
     let member = vec![verbs::READ, verbs::ANCHOR, verbs::EDIT, verbs::FORK, verbs::REWRITE, verbs::WITHDRAW];
-    let admin: Vec<_> = member.iter().cloned().chain([verbs::ACCEPT, verbs::REJECT, verbs::REOPEN, verbs::UNDO_ACCEPT]).collect();
+    let admin: Vec<_> = member.iter().cloned().chain([
+        verbs::ACCEPT, verbs::REJECT, verbs::REOPEN, verbs::UNDO_ACCEPT,
+        verbs::STAGE_BUNDLE,
+        core_pack_api::act_power_name(verbs::STAGE_BUNDLE.as_str()).expect("a documents verb"),
+    ]).collect();
     vec![RolePreset { role: MEMBER, powers: member }, RolePreset { role: ADMIN, powers: admin }]
 }

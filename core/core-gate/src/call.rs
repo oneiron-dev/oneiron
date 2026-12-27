@@ -2593,6 +2593,20 @@ pub(super) fn act_facts(
                 facts.granted.insert(GuardedEffect::SecurityControlOff);
             }
         }
+        Some(Changed::Install(keys)) => {
+            // One effect may cover several keys. Never let a Grant on the first stand
+            // in for another key (including after a hold or a change of authority).
+            let mut granted = !keys.is_empty();
+            for key in keys {
+                granted &= matches!(
+                    judge::may_change_key(read, &f.actor, &judged.power, &key)?,
+                    core_setting::MayChange::UnderOwnerGrant(_)
+                );
+            }
+            if granted {
+                facts.granted.insert(GuardedEffect::SecurityControlOff);
+            }
+        }
         Some(Changed::Mark(_)) => judge::more_than_a_sign_in_for_a_mark(read, &f.actor)?,
         None => {
             if !matches!(f.row.body, VerbBody::Core(_))
@@ -2695,6 +2709,13 @@ fn sudo_used(
         Some(Changed::Value(key)) => {
             judge::mark_of_key(read, &key)? == core_decls::setting::SetBy::Risky
         }
+        Some(Changed::Install(keys)) => {
+            let mut risky = false;
+            for key in keys {
+                risky |= judge::mark_of_key(read, &key)? == core_decls::setting::SetBy::Risky;
+            }
+            risky
+        }
         Some(Changed::Mark(_)) => true,
         None => false,
     };
@@ -2752,7 +2773,19 @@ fn to_the_hold(
             }
         };
         // The hooks ran before the act was held; a resumed act runs the frozen (rewritten) input.
+        // A hook with the install power is still not the person who approved the card.
+        let install = (judged.verb.name == core_pack::verbs::INSTALL).then(|| f.input.clone());
         let hooked = hooks::before(gate, read, f, &mut judged, active_cut.as_ref(), &mut notes);
+        if install.is_some_and(|original| original != f.input) {
+            return Err(HoldStop::Stopped((
+                Refusal::new(
+                    crate::words::STALE,
+                    "an install may not be rewritten after approval",
+                ),
+                Some(Box::new(judged)),
+                Stage::Judging,
+            )));
+        }
         f.notes = notes.clone();
         if let Err(r) = hooked {
             return Err(HoldStop::Stopped((

@@ -465,11 +465,199 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
     Ok(CoreAnswer { output: encode(&out), batch, acts: vec![ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() }] })
 }
 
+/// The slot state on the permissions screen. Rollback reads the vault's own change list,
+/// never a prior value supplied by a manifest or by the client.
+pub(crate) fn install_diff(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    decl: &core_pack_api::Declaration,
+    rollback: Option<core_base::fingerprint::Id>,
+) -> Result<Vec<core_pack_api::declaration::InstallSetting>, Refusal> {
+    use core_pack_api::declaration::InstallSetting;
+    if decl.overrides().next().is_none() && rollback.is_none() {
+        return Ok(Vec::new());
+    }
+    let place = SettingPlace::Vault;
+    slot_fits(cx, facts, &place, None)?;
+    let stale = || {
+        Refusal::new(
+            core_gate_read::words::STALE,
+            "the binding changed or is unsettled; review the install again",
+        )
+    };
+    let changes: Vec<_> = rollback
+        .into_iter()
+        .flat_map(|id| {
+            view.scan(&core_setting::TABLE_CHANGE, b"")
+                .into_iter()
+                .filter(move |(_, row)| row.stamp.basis == id)
+                .filter_map(|(_, row)| row.read_in_form::<core_setting::ChangeRow>().ok())
+        })
+        .collect();
+    if rollback.is_some()
+        && !changes
+            .iter()
+            .any(|line| decl.overrides().any(|(key, _)| key == &line.key))
+    {
+        return Err(stale());
+    }
+    // The install power cannot stand in for the vault-wide power needed by Setting's fold.
+    // A proposal is not a standing power to write, even on a normal key.
+    let setting_grant = if actor_is_owner(cx, facts) {
+        None
+    } else {
+        let grant = &facts.folded.grant;
+        let allowed = core_grant::judge_with(
+            &cx.actor,
+            &SET,
+            &Reach::Vault,
+            grant,
+            facts.folded.role_table(),
+            &facts.folded.people,
+            &read_at(view, cx, facts)?.chain,
+            facts.times.authority,
+        )
+        .into_result()?;
+        if core_gate_read::judge::setting_proposal::grants_cite_proposal(grant, &allowed) {
+            return Err(stale());
+        }
+        allowed
+            .under
+            .iter()
+            .find_map(|u| u.basis.grant())
+            .map(|id| id.0)
+    };
+    let keys = &facts.tables.keys;
+    decl.overrides()
+        .map(|(key, requested)| {
+            let target = keys.require(key)?;
+            let under = match may_change(cx, view, facts, key)?.0 {
+                MayChange::UnderOwnerGrant(id) => Some(id),
+                MayChange::Owner => None,
+                MayChange::Ordinary => setting_grant,
+            };
+            let core_setting::DefaultRead::Accepted(seed) =
+                core_setting::read_default(view, target)
+            else {
+                return Err(stale());
+            };
+            if decl
+                .replaces
+                .iter()
+                .any(|r| &r.target == key && r.compatibility != seed)
+            {
+                return Err(stale());
+            }
+            let row = view.get(&core_setting::slot_row_key(target, &place));
+            let (before, heads) = if facts.folded.rooted && target.sync == Sync::Vault {
+                let rev = facts.folded.setting.slot_revision(
+                    &SlotId {
+                        key: key.clone(),
+                        place,
+                    },
+                    keys,
+                )?;
+                if !matches!(rev.standing, SlotStanding::Empty | SlotStanding::Settled) {
+                    return Err(stale());
+                }
+                (rev.value, rev.heads)
+            } else {
+                let current = core_setting::value_in_force(view, keys, key, &ReadAt::vault())?;
+                if !matches!(
+                    current.standing,
+                    SlotStanding::Empty | SlotStanding::Settled
+                ) {
+                    return Err(stale());
+                }
+                (row.as_ref().map(|_| current.value), Vec::new())
+            };
+            // Unchanged requests had no effect to reverse. Leave them alone.
+            let after = if let Some(id) = rollback.filter(|_| changes.iter().any(|c| &c.key == key))
+            {
+                if !row.as_ref().is_some_and(|r| r.stamp.basis == id)
+                    || before.as_ref() != Some(&requested)
+                {
+                    return Err(stale());
+                }
+                changes
+                    .iter()
+                    .find_map(|line| match &line.of {
+                        ChangeOf::Value {
+                            place: SettingPlace::Vault,
+                            from,
+                            to,
+                            ..
+                        } if line.key == *key && to == &before => Some(from.clone()),
+                        _ => None,
+                    })
+                    .ok_or_else(stale)?
+            } else if rollback.is_some() {
+                before.clone()
+            } else {
+                Some(requested)
+            };
+            let guard = core_checkin::GuardedEffect::ALL
+                .into_iter()
+                .find(|g| g.switch_key().as_ref() == Some(key))
+                .map(core_checkin::GuardedEffect::name);
+            Ok(InstallSetting {
+                key: key.clone(),
+                seed,
+                before,
+                after,
+                guard,
+                risky: mark_now(view, facts, key)? == SetBy::Risky,
+                heads,
+                version: row.map(|r| r.version()),
+                under,
+            })
+        })
+        .collect()
+}
+
+/// Join exactly the ordinary change path, including signed writes, mark and Grant expectations
+/// and the vault change list. No independent call, and no batch escapes on a later refusal.
+pub(crate) fn install_change(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    line: &core_pack_api::declaration::InstallSetting,
+) -> Result<CoreAnswer, Refusal> {
+    let mut out = change(
+        cx,
+        view,
+        facts,
+        line.key.clone(),
+        SettingPlace::Vault,
+        line.after.clone(),
+        None,
+    )?;
+    let target = facts.tables.keys.require(&line.key)?;
+    out.batch = out.batch.expect(
+        core_setting::slot_row_key(target, &SettingPlace::Vault),
+        line.version.map_or(Expected::Absent, Expected::Version),
+    );
+    if !line.risky
+        && let Some(id) = line.under
+    {
+        out.batch = expect_as_seen(
+            view,
+            RowKey::by_id(core_grant::rows::TABLE_GRANT, id),
+            out.batch,
+        );
+    }
+    out.batch = expect_as_seen(view, core_setting::default_row_key(&line.key), out.batch);
+    Ok(out)
+}
+
 /// What a verb that changes a Setting changes.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Changed {
     /// The value at a slot of this key, set or cleared.
     Value(Name),
+    /// Every key in an approved install, including a reversal.
+    Install(Vec<Name>),
     /// The mark, risky or normal, of this key.
     Mark(Name),
 }
@@ -494,6 +682,14 @@ const CHANGERS: [(Name, bool, fn(&[u8]) -> Option<Name>); 6] = [
 /// What `verb` changes of a Setting, read from the frame's own arguments; `None` for every verb outside
 /// the one list and for arguments that do not read (the body then refuses them in its own word).
 pub fn changed_by(verb: &Name, args: &[u8]) -> Option<Changed> {
+    if *verb == core_pack::verbs::INSTALL {
+        let consent: core_pack_api::declaration::InstallConsent =
+            core_rows::form::decode(args).ok()?;
+        let decl = core_pack_api::Declaration::decode(&consent.preview.declaration).ok()?;
+        return Some(Changed::Install(
+            decl.overrides().map(|(key, _)| key.clone()).collect(),
+        ));
+    }
     let (_, mark, key_of) = CHANGERS.into_iter().find(|(v, _, _)| v == verb)?;
     key_of(args).map(|key| if mark { Changed::Mark(key) } else { Changed::Value(key) })
 }

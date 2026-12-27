@@ -5,7 +5,7 @@
 
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
-use core_pack_api::rows::store::BlobHash;
+pub use core_pack_api::declaration::{BundleMember, PackageRow, ResolvedMember};
 use serde::{Deserialize, Serialize};
 
 pub use crate::hub_index::ExpectedPackage;
@@ -229,6 +229,29 @@ pub struct RefArgs {
     pub ref_string: String,
 }
 
+impl FetchedPackage {
+    /// Resolve the same member whether the transport fetched the repository here or elsewhere.
+    /// Hashing and the taker both see paths relative to the selected tree, not its neighbours.
+    pub(crate) fn resolve_member(&mut self, member: &BundleMember) -> Result<(), &'static str> {
+        crate::package_tree::check_tree_paths(self.files.iter().map(|file| file.path.as_str()))?;
+        self.files.retain_mut(|file| {
+            let Some(path) = crate::hub_index::member_file(member, &file.path) else {
+                return false;
+            };
+            file.path = path.to_owned();
+            true
+        });
+        if !self
+            .files
+            .iter()
+            .any(|file| file.path == member.member_path)
+        {
+            return Err("bundle member missing at the resolved commit");
+        }
+        Ok(())
+    }
+}
+
 /// The input of `hubs.take`, `hubs.drop` and `hubs.scan`: ONE fetched package, by the hub and the ref it was
 /// fetched from and its hash. The same bytes fetched from two refs are two packages: each has its own kind and
 /// taker, and a take or a drop of one leaves the other.
@@ -387,24 +410,6 @@ impl OriginKept {
     pub fn origin(self) -> OriginRow {
         OriginRow { content_hash: self.content_hash, hub: self.hub, ref_string: self.ref_string, pin: self.pin, revision: self.revision }
     }
-}
-
-/// The body of a `hubs.package` row: what the large bytes hold, for ONE source (the hub and the ref of its key).
-/// The bytes are the postcard of `Vec<PackageFile>`, shared by their hash with every row that uses them.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PackageRow {
-    pub kind: Name,
-    /// The pack that fills `hubs.taker` for it, from the followed ref's row.
-    pub taker: Name,
-    /// The hash of the large bytes the row uses, and their length.
-    pub blob: BlobHash,
-    pub bytes_len: u64,
-    pub files: u32,
-    /// The hub and ref of the fetch that wrote the row: what a take names as the origin.
-    pub hub: Id,
-    pub ref_string: String,
-    /// What the hub's listing said the package is, for the taker to compare.
-    pub expected: Option<ExpectedPackage>,
 }
 
 impl RefRow {

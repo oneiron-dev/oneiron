@@ -8,6 +8,9 @@
 //! The forms of a document's layout stand in [`layout`], and those that name a text by the pack that ships it in [`file`]: a
 //! form that takes neither reads and writes as it always did.
 
+mod tree;
+mod bundle;
+pub use bundle::*;
 mod file;
 mod layout;
 
@@ -39,6 +42,8 @@ pub mod names {
     pub const FORK_ARGS: Name = Name::new("documents.form.fork_args");
     pub const REWRITE_ARGS: Name = Name::new("documents.form.rewrite_args");
     pub const FORKED: Name = Name::new("documents.form.forked");
+    pub const STAGE_BUNDLE_ARGS: Name = Name::new("documents.form.stage_bundle_args");
+    pub const BUNDLE_SETTLED: Name = Name::new("documents.form.bundle_settled");
     pub const ACCEPT_ARGS: Name = Name::new("documents.form.accept_args");
     pub const UNDO_ACCEPT_ARGS: Name = Name::new("documents.form.undo_accept_args");
     pub const FORK_REF: Name = Name::new("documents.form.fork_ref");
@@ -468,6 +473,9 @@ pub struct HeadMoveRow {
     pub fork: DocumentId,
     pub at: Moment,
     pub undone: bool,
+    /// A move of one atomic generation cannot be undone independently.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle: Option<Id>,
     /// The versions of the head's layout before and after it; `None` where the head has no layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout: Option<LayoutMoved>,
@@ -489,6 +497,8 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<ForkOf>(names::FORK_ARGS);
     w.form::<RewriteArgs>(names::REWRITE_ARGS);
     w.form::<ForkAnswer>(names::FORKED);
+    w.form::<StageBundleV1>(names::STAGE_BUNDLE_ARGS);
+    w.form::<BundleSettledV1>(names::BUNDLE_SETTLED);
     w.form::<AcceptArgs>(names::ACCEPT_ARGS);
     w.form::<UndoAcceptArgs>(names::UNDO_ACCEPT_ARGS);
     w.form::<ForkRef>(names::FORK_REF);

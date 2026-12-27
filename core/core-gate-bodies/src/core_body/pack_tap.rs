@@ -17,7 +17,11 @@ use crate::types::{ActDraft, CoreAnswer, CoreFacts, CoreVerb};
 use core_base::register::{Name, Refusal};
 use core_checkin::classes;
 use core_decls::grant::powers;
-use core_pack_api::{ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, ActContext, AdmitAgentArgs, AdmitOfActArgs, AgentOnScreen, Declaration, PlaceFrom, Undo, VerbDecl};
+use core_pack_api::declaration::{InstallImpact, InstallPreview, InstallScreen, PackageRow};
+use core_pack_api::{
+    ADMIT_AGENT, ADMIT_AGENT_OF_ACT, AGENTS_BROUGHT, ActContext, AdmitAgentArgs, AdmitOfActArgs,
+    AgentOnScreen, Declaration, PlaceFrom, Undo, VerbDecl,
+};
 use core_people::PersonId;
 use core_rows::store::{Batch, View};
 
@@ -45,8 +49,35 @@ fn admit_of_act_decl() -> VerbDecl {
 
 /// The permissions screen: each agent the declaration brings, with its digest, its powers and its definition to
 /// open, and whether the declaration of that pack in force named it already with the same digest and no fewer powers.
-fn agents_brought(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let decl = Declaration::decode(&frame_args(&agents_brought_decl(), cx, input)?)?;
+fn agents_brought(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let bytes = frame_args(&agents_brought_decl(), cx, input)?;
+    if let Ok(preview) = core_rows::form::decode::<InstallPreview>(&bytes) {
+        let decl = Declaration::decode(&preview.declaration)?;
+        return Ok(read_answer(&install_screen(
+            cx, view, facts, &decl, &preview,
+        )?));
+    }
+    let decl = Declaration::decode(&bytes)?;
+    if decl.overrides().next().is_some() {
+        let preview = InstallPreview {
+            declaration: bytes,
+            package: None,
+            rollback: None,
+            receipt_requested: true,
+        };
+        return Ok(read_answer(&install_screen(
+            cx, view, facts, &decl, &preview,
+        )?));
+    }
+    Ok(read_answer(&agents(view, &decl)))
+}
+
+fn agents(view: &dyn View, decl: &Declaration) -> Vec<AgentOnScreen> {
     let in_force = in_force(view, &decl.name).ok();
     let screen: Vec<AgentOnScreen> = decl
         .agents
@@ -60,7 +91,106 @@ fn agents_brought(cx: &ActContext, view: &dyn View, input: &[u8], _facts: &CoreF
             tapped_before: in_force.as_ref().is_some_and(|(d, _)| core_pack::agent_tapped_in(d, a)),
         })
         .collect();
-    Ok(read_answer(&screen))
+    screen
+}
+
+pub(crate) fn stale_install() -> Refusal {
+    Refusal::new(
+        core_gate_read::words::STALE,
+        "the install needs a fresh preview: check the exact pin, authority and Setting diff",
+    )
+}
+
+/// This is also run at acceptance and again on resume; a supplied card is never a source of writes.
+pub(crate) fn install_screen(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    decl: &Declaration,
+    preview: &InstallPreview,
+) -> Result<InstallScreen, Refusal> {
+    if facts.called_by.is_some() || cx.actor != cx.for_whom || cx.actor.person_id().is_none() {
+        return Err(Refusal::new(
+            super::super::part_a::words::ADMISSION_NOT_OWN_ACT,
+            "only a person's own act can consent to an install",
+        ));
+    }
+    core_pack::check_install(facts.tables, decl)?;
+    let pin = decl.pin();
+    let installed = core_pack::read_row(view, &decl.name)?;
+    if preview.rollback.is_some()
+        && !installed
+            .as_ref()
+            .is_some_and(|(_, row)| row.pin_in_force().as_ref() == Some(&pin))
+    {
+        return Err(stale_install());
+    }
+    let (resolved, ref_version, package_version) = if let Some(key) = &preview.package {
+        let shown = |key| {
+            view.get(key)
+                .filter(|row| {
+                    row.place.is_inside(&cx.place)
+                        && facts.tables.kinds.get(&row.kind).is_some_and(|kind| {
+                            core_memory::plain_row_shown_to(view, kind, key, row, [&cx.scope])
+                        })
+                })
+                .ok_or_else(stale_install)
+        };
+        let row = shown(key)?;
+        let package: PackageRow = row.read_in_form().map_err(|_| stale_install())?;
+        let resolved = package.resolved.ok_or_else(stale_install)?;
+        let reference = shown(&resolved.reference)?;
+        if reference.stamp != row.stamp
+            || resolved.member_hash != pin.hash
+            || !key.key.ends_with(resolved.content_hash.as_bytes())
+        {
+            return Err(stale_install());
+        }
+        (
+            Some(resolved),
+            Some(reference.version()),
+            Some(row.version()),
+        )
+    } else {
+        (None, None, None)
+    };
+    let settings =
+        super::super::part_a::setting::install_diff(cx, view, facts, decl, preview.rollback)?;
+    let impact = InstallImpact {
+        pin,
+        installed: installed.map(|(row, _)| row.version()),
+        actor: cx.actor,
+        place: cx.place,
+        package: preview.package.clone(),
+        resolved,
+        ref_version,
+        package_version,
+        replaces: decl.replaces.clone(),
+        switches_off: decl.switches_off.clone(),
+        settings,
+        grant: decl.grant_asked.clone(),
+        visibility: decl
+            .verbs
+            .iter()
+            .map(|v| (v.name.clone(), v.shows_to))
+            .collect(),
+        spend: decl
+            .verbs
+            .iter()
+            .filter_map(|v| Some((v.name.clone(), v.money.clone()?)))
+            .collect(),
+        effects: decl
+            .verbs
+            .iter()
+            .map(|v| (v.name.clone(), v.effects.clone()))
+            .collect(),
+        rollback: preview.rollback,
+        receipt_requested: preview.receipt_requested,
+    };
+    Ok(InstallScreen {
+        agents: agents(view, decl),
+        impact: Some(impact),
+    })
 }
 
 /// Never run: the admission is signed with the key of the person whose act named the agent, which only the Gate's
@@ -186,7 +316,7 @@ mod tests;
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     // A declaration's canonical bytes (`Declaration::decode`), taken as they come.
     w.bytes(Name::new("pack.declaration_bytes"));
-    w.form::<Vec<AgentOnScreen>>(Name::new("pack.agents_on_screen"));
+    w.form::<InstallScreen>(Name::new("pack.agents_on_screen"));
     w.form::<AdmitAgentArgs>(Name::new("pack.admit_agent_args"));
     w.form::<AdmitOfActArgs>(Name::new("pack.admit_of_act_args"));
     // The admit's output `people.person` is People's form, listed in People's file.

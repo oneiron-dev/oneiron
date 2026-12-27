@@ -19,9 +19,24 @@ pub struct ChangeLine {
 
 /// The pack's own list: the values it brings for keys that exist, and the risky keys it asks to be relaxed.
 pub fn pack_list(decl: &Declaration) -> Vec<ChangeLine> {
-    let values = decl.values.iter().map(|v| ChangeLine { key: v.key.clone(), value: Some(v.value.clone()) });
-    let asked = decl.risky_asked.iter().map(|r| ChangeLine { key: r.key.clone(), value: None });
-    values.chain(asked).collect::<BTreeSet<_>>().into_iter().collect()
+    let values = decl.values.iter().map(|v| ChangeLine {
+        key: v.key.clone(),
+        value: Some(v.value.clone()),
+    });
+    let asked = decl.risky_asked.iter().map(|r| ChangeLine {
+        key: r.key.clone(),
+        value: None,
+    });
+    let overrides = decl.overrides().map(|(key, value)| ChangeLine {
+        key: key.clone(),
+        value: Some(value),
+    });
+    values
+        .chain(asked)
+        .chain(overrides)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// What an agent finds when it compares the two lists. Empty both ways: nothing to say.

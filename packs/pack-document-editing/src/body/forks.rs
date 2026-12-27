@@ -226,7 +226,7 @@ fn word_of(forks: &[ForkSettled]) -> Name {
 /// unknown, and a verdict from that same actor is judged by the class Memory proves for the actor now (an actor's
 /// class is its own: an agent invited as one stays one), so the Owner settles his own old proposal and an agent
 /// does not. "Another member of the opener's run tree" needs the Gate's lineage (need DOCED-OPENER-LINEAGE).
-fn verdict_is_not_the_openers(act: &Act, entity: EntityId, proposal: Id) -> Result<(), Refusal> {
+pub(super) fn verdict_is_not_the_openers(act: &Act, entity: EntityId, proposal: Id) -> Result<(), Refusal> {
     let opened: Option<ProposalRow> = act.view.get(&proposal_key(entity, proposal)).and_then(|row| stored(row).ok());
     match opened {
         Some(row) if row.opener == act.cx.actor && row.opener_class.unwrap_or(act.writer().writer.class) != WriterClass::Human => {
@@ -401,6 +401,7 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
                     fork: row.fork,
                     at: act.cx.at,
                     undone: false,
+                    bundle: None,
                     layout,
                 };
                 batch = batch.and(act.put_head_move(&place, entity, &moved)?);
@@ -426,6 +427,9 @@ pub(super) fn undo_accept(act: &Act, args: UndoAcceptArgs) -> Result<Answer, Ref
     let mut moved: HeadMoveRow = stored(act.view.get(&head_move_key(args.entity, args.head_move)).ok_or_else(gone)?).map_err(|_| gone())?;
     if moved.undone || moved.how == HeadMoveHow::Undo {
         return Err(gone());
+    }
+    if let Some(request_id) = moved.bundle {
+        return super::bundle::undo(act, args, request_id);
     }
     let head_line = act.home(args.entity)?;
     let (place, kind) = act.entity(args.entity)?;
@@ -503,6 +507,7 @@ pub(super) fn undo_accept(act: &Act, args: UndoAcceptArgs) -> Result<Answer, Ref
         fork: moved.fork,
         at: act.cx.at,
         undone: false,
+        bundle: None,
         layout,
     };
     batch = batch.and(act.put_head_move(&place, args.entity, &undo)?);

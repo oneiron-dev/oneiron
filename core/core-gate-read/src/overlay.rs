@@ -57,6 +57,11 @@ impl<'a> Overlay<'a> {
     /// Lays a part's batch over the view and gives it back without the expectations on rows an
     /// earlier part wrote.
     pub fn take_in(&mut self, batch: Batch) -> Batch {
+        self.take_in_at(batch, Moment(0))
+    }
+
+    /// A document index reads the recording time of each earlier operation as a source mark.
+    pub(crate) fn take_in_at(&mut self, batch: Batch, when: Moment) -> Batch {
         let expects = batch
             .expects
             .into_iter()
@@ -65,7 +70,7 @@ impl<'a> Overlay<'a> {
         let nobody = Id::of(PURPOSE_OVERLAY, &[]);
         let stamp = Stamp {
             who: nobody,
-            when: Moment(0),
+            when,
             basis: nobody,
             machine: nobody,
         };

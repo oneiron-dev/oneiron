@@ -559,6 +559,48 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
         self.read_at(view, into, None).ok_or_else(crate::text_ops::missing)?;
         crate::moves::import_document(view, kind, cx, into, from, at)
     }
+    fn import_batch(
+        &self,
+        view: &dyn View,
+        cx: &crate::WriteContext,
+        steps: Vec<core_rows::memory::ImportStep>,
+    ) -> Result<(core_rows::memory::Imported, core_rows::store::Batch), core_base::register::Refusal> {
+        use core_rows::memory::{ImportAction, Imported};
+        use core_rows::store::{Batch, Stamp, Want};
+        use std::collections::BTreeSet;
+        let who = cx.writer.id;
+        let stamp = Stamp { who, when: cx.at, basis: who, machine: who };
+        let mut batch = Batch::new();
+        let mut written = BTreeSet::new();
+        let mut destinations = BTreeSet::new();
+        let mut cuts = Vec::with_capacity(steps.len());
+        for step in steps {
+            self.read_at(view, step.into, None).ok_or_else(crate::text_ops::missing)?;
+            if let ImportAction::Edit { written_from, .. } = &step.action
+                && !written_from.iter().all(|key| self.shows(view, key))
+            {
+                return Err(crate::body_moves::not_shown());
+            }
+            destinations.insert(step.into);
+            let over = crate::word_band::BatchView {
+                view, batch: &batch, stamp: &stamp, use_draft_wb_stamp: false,
+            };
+            let (cut, mut wrote) = crate::text_ops::import_step(&over, cx, step)?;
+            cuts.push(cut);
+            wrote.expects.retain(|e| !written.contains(&e.key));
+            written.extend(wrote.wants.iter().filter_map(|want| match want {
+                Want::Put(d) => Some(d.key.clone()),
+                Want::Delete(key) => Some(key.clone()),
+                Want::Owe { .. } => None,
+            }));
+            batch = batch.and(wrote);
+        }
+        let over = crate::word_band::BatchView {
+            view, batch: &batch, stamp: &stamp, use_draft_wb_stamp: false,
+        };
+        let text = crate::text_ops::imported_text(&over, destinations)?;
+        Ok((Imported { cuts, text }, batch))
+    }
     /// Read only where this door's reader is given the document whole: its entity and every row of it, the layout's
     /// included (one hidden row withholds it all).
     fn read_layout(&self, view: &dyn View, kind: &KindDecl, document: DocumentId, at: Option<&Version>, text_at: Option<&Version>) -> Result<core_rows::layout::LayoutRead, core_base::register::Refusal> {

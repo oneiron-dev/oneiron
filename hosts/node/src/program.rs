@@ -840,8 +840,87 @@ impl Program {
             Ok(declaration) => declaration,
             Err(code) => return code,
         };
-        let params = json!({"verb": core_pack::verbs::INSTALL.as_str(), "args_raw": declaration});
-        through_door("call", params)
+        use core_pack_api::declaration::{InstallConsent, InstallPreview, InstallScreen};
+        use std::io::IsTerminal;
+        let Some(bytes) = core_base::hex::decode_vec_any_case(&declaration) else {
+            return bad("the linked declaration is not hex");
+        };
+        let Ok(decl) = Declaration::decode(&bytes) else {
+            return bad("the linked declaration is not canonical");
+        };
+        // A scripted install of an ordinary linked pack is still an explicit selection.
+        // A script can never silently opt into an override, even on EOF.
+        if !std::io::stdin().is_terminal() && decl.overrides().next().is_none() {
+            return through_door(
+                "call",
+                json!({"verb": core_pack::verbs::INSTALL.as_str(), "args_raw": declaration}),
+            );
+        }
+        let preview = InstallPreview {
+            declaration: bytes,
+            package: None,
+            rollback: None,
+            receipt_requested: true,
+        };
+        let args = core_pack_api::rows::form::encode(&preview).expect("plain install preview");
+        let params = json!({
+            "verb": core_pack_api::AGENTS_BROUGHT.as_str(),
+            "args_raw": core_base::hex::encode(&args)
+        });
+        let Some(at) = door::found_door() else {
+            return no_door();
+        };
+        let answer = match door::ask(&at, "call", &params) {
+            Ok(answer) => answer,
+            Err(e) => return bad(&format!("host.door: {e}")),
+        };
+        let Some(output) = answer
+            .pointer("/result/output_raw")
+            .and_then(Value::as_str)
+            .and_then(core_base::hex::decode_vec)
+        else {
+            return printed(&answer);
+        };
+        let Ok((screen, [])) = postcard::take_from_bytes::<InstallScreen>(&output) else {
+            return bad("the install preview is unreadable");
+        };
+        if !screen
+            .impact
+            .as_ref()
+            .is_some_and(|impact| impact.pin == decl.pin())
+        {
+            return bad("the linked pack changed; review it again");
+        }
+        eprintln!(
+            "{}",
+            serde_json::to_string_pretty(&screen).expect("plain install screen")
+        );
+        eprintln!("Approve [y], decline [n], or share this card for companion discussion [d]?");
+        let mut choice = String::new();
+        if let Err(e) = std::io::stdin().read_line(&mut choice) {
+            return bad(&e.to_string());
+        }
+        match choice.trim() {
+            "y" | "approve" => {
+                let yes = InstallConsent {
+                    preview,
+                    approved: screen.approval(),
+                };
+                let bytes = core_pack_api::rows::form::encode(&yes).expect("plain consent");
+                through_door(
+                    "call",
+                    json!({"verb":core_pack::verbs::INSTALL.as_str(), "args_raw":core_base::hex::encode(&bytes)}),
+                )
+            }
+            "d" | "discuss" => {
+                println!("{}", json!({"answer":"discuss", "card":screen}));
+                ExitCode::SUCCESS
+            }
+            _ => {
+                println!("{}", json!({"answer":"declined"}));
+                ExitCode::from(1)
+            }
+        }
     }
 
     /// The Owner's `pack.install` of every stock pack not in force, through the door, in stock

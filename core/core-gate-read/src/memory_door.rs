@@ -1215,6 +1215,43 @@ impl MemoryCalls for ActMemory<'_> {
             |(_, batch)| batch,
         )
     }
+    fn import_batch(
+        &self,
+        _handed: &dyn View,
+        cx: &WriteContext,
+        steps: Vec<core_rows::memory::ImportStep>,
+    ) -> Result<(core_rows::memory::Imported, Batch), Refusal> {
+        use core_rows::memory::{ImportAction, Imported};
+        let cx = self.proved(cx);
+        let mut view = crate::overlay::Overlay::new(self.0);
+        let mut batch = Batch::new();
+        let mut cuts = Vec::with_capacity(steps.len());
+        let mut destinations = std::collections::BTreeSet::new();
+        let mut admitted = false;
+        for mut step in steps {
+            let kind = self.writable_kind(&step.kind)?;
+            let sources = match &step.action {
+                ImportAction::Edit { written_from, .. } => written_from.as_slice(),
+                _ => &[],
+            };
+            self.document_writable(step.into.entity, sources)?;
+            self.line_writable(&kind.name, step.into)?;
+            admitted |= !self.own_kind_named(&kind.name);
+            step.kind = kind.clone();
+            destinations.insert(step.into);
+            let (cut, wrote) = core_memory::text_ops::import_step(&view, &cx, step)?;
+            cuts.push(cut);
+            batch = batch.and(view.take_in_at(wrote, cx.at));
+        }
+        let text = core_memory::text_ops::imported_text(&view, destinations)?;
+        // Shared index keys can be written more than once. Only the whole ordered move
+        // may be taken, never one of its intermediate versions alone.
+        if admitted {
+            self.0.keep_admitted(&batch);
+        }
+        self.0.keep_made(&batch);
+        Ok((Imported { cuts, text }, batch))
+    }
     /// The version the layout stands at, under the layout the REGISTERED kind declares, given as [`Self::read_layout`]
     /// gives the layout; a kind that declares none is answered from its declaration, and no row is read.
     fn layout_now(

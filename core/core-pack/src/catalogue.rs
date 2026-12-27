@@ -747,6 +747,9 @@ pub fn owner_only_texts_changed(old: &Declaration, new: &Declaration) -> bool {
 /// Descriptions of every execution or forwarding surface widening in `new` relative to `old`.
 pub fn widened_surface_items(old: &Declaration, new: &Declaration) -> Vec<String> {
     let mut items = Vec::new();
+    if old.replaces != new.replaces || old.switches_off != new.switches_off {
+        items.push("replacement or switch-off requests changed".into());
+    }
     if old.body != new.body {
         items.push(format!("body changed from {:?} to {:?}", old.body, new.body));
     }

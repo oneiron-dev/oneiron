@@ -239,6 +239,36 @@ fn t16_the_golden_declaration_of_version_1_keeps_its_bytes_and_its_pin() {
 }
 
 #[test]
+fn override_asks_pin_one_unambiguous_diff_and_removing_them_restores_the_old_bytes() {
+    use declaration::{ReplaceTarget, SwitchOffAsk};
+    let old = hex::decode_vec(GOLDEN_DECLARATION_V1).unwrap();
+    let mut d = Declaration::decode(&old).unwrap();
+    d.replaces.push(ReplaceTarget {
+        target: n("lens.live.filler"),
+        purpose: "render mail".into(),
+        compatibility: Value::Text(String::new()),
+        value: Value::Text("mail".into()),
+    });
+    for target in ["checkin.guard.erase", "checkin.guard.vault_delete"] {
+        d.switches_off.push(SwitchOffAsk {
+            target: n(target),
+            purpose: "local cleanup".into(),
+        });
+    }
+    let bytes = d.encode();
+    d.switches_off.reverse();
+    assert_eq!(Declaration::decode(&bytes).unwrap(), d.canonical());
+    assert_eq!(bytes, d.encode());
+    d.switches_off.push(d.switches_off[0].clone());
+    assert!(Declaration::decode(&d.encode()).is_err());
+    d.switches_off.clear();
+    d.replaces[0].purpose.clear();
+    assert!(Declaration::decode(&d.encode()).is_err());
+    d.replaces.clear();
+    assert_eq!(d.encode(), old);
+}
+
+#[test]
 fn t16_an_item_that_says_nothing_is_not_in_the_bytes_so_older_bytes_keep_their_pin() {
     // The items added in wave 0 (an effect outside, recipients, a job's power, place and "paid", a switch asked)
     // carry a default and are left out when they say nothing: a declaration written before they existed has the

@@ -561,6 +561,51 @@ fn fold_places(base: &[(CharId, Option<char>)], ops: &BTreeMap<OpId, DocumentOp>
     Some(folded)
 }
 
+/// Apply just one judged step to the door's overlay. Reuse the same folds, lineage and
+/// index moves as the single-line calls. Never take rows for the overlay from a caller.
+pub fn import_step(
+    view: &dyn View,
+    cx: &WriteContext,
+    step: core_rows::memory::ImportStep,
+) -> Result<(core_rows::layout::DocumentCut, core_rows::store::Batch), Refusal> {
+    use core_rows::layout::DocumentCut;
+    use core_rows::memory::{ImportAction, ImportStep};
+    let ImportStep { kind, into, action } = step;
+    match action {
+        ImportAction::Join { from, at } => {
+            if into.entity != from.entity {
+                return Err(missing());
+            }
+            if kind.document_layout.is_some() || at.layout.is_some() {
+                return crate::layout_ops::import_cut(view, &kind, cx, into, from, &at);
+            }
+            let (text, wrote) =
+                crate::moves::import_document(view, &kind, cx, into, from, &at.text)?;
+            Ok((DocumentCut { text, layout: None }, wrote))
+        }
+        ImportAction::Edit { at, edits, source, written_from } => {
+            let (cut, batch) = crate::layout_ops::edit_cut(
+                view, &kind, cx, into, &at, edits, source, &written_from,
+            )?;
+            Ok((cut.after, batch))
+        }
+        ImportAction::Restore { before, after, source } => {
+            crate::layout_ops::take_back(view, &kind, cx, into, &before, &after, source)
+        }
+    }
+}
+
+/// Read the result only on the completed overlay, once per destination, for byte commitments.
+pub fn imported_text(
+    view: &dyn View,
+    into: BTreeSet<DocumentId>,
+) -> Result<BTreeMap<DocumentId, String>, Refusal> {
+    into.into_iter().map(|line| {
+        let read = read_at(view, line, None).ok_or_else(missing)?;
+        Ok((line, read.text))
+    }).collect()
+}
+
 /// The text and the places of `document` at `at` (`None`: its line as it stands), through the view as given:
 /// whether the reader is given the document whole is the caller's to judge first (`crate::read`). `None` where no
 /// entity reads at its key (an erased path is missing, never an empty text).

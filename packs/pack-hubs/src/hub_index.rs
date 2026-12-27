@@ -36,7 +36,10 @@ pub struct NativeEntry {
     pub description: String,
     pub version: String,
     pub content_hash: String,
+    #[serde(default)]
     pub ref_string: String,
+    #[serde(default)]
+    pub member: Option<BundleMember>,
     pub files: Vec<NativeFile>,
 }
 
@@ -73,14 +76,7 @@ pub enum HubListing {
     WellKnown(WellKnownIndex),
 }
 
-/// What the index says a package is; a discovery index names no version. A form of the ports (postcard, in this
-/// order): the taker, who reads the package's own record, compares the two ([`check_identity`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ExpectedPackage {
-    pub name: String,
-    pub description: String,
-    pub version: Option<String>,
-}
+pub use core_pack_api::declaration::{BundleMember, ExpectedPackage};
 
 /// Files to fetch: `(path, url)`.
 pub type FilesToFetch = Vec<(String, url::Url)>;
@@ -210,7 +206,14 @@ pub fn read_hub_index(body: &[u8], max_bytes: usize) -> Result<HubListing, &'sta
     }
     let value: serde_json::Value = serde_json::from_slice(body).map_err(|_| INVALID_INDEX)?;
     if value.get("schema").is_some() {
-        let index: NativeIndex = serde_json::from_value(value).map_err(|_| INVALID_INDEX)?;
+        let mut index: NativeIndex = serde_json::from_value(value).map_err(|_| INVALID_INDEX)?;
+        for entry in &mut index.packages {
+            if let Some(member) = &entry.member {
+                // Keep the address intact through listing, following and transport, including
+                // when a single ref supplies several members. Never follow a tag by itself.
+                entry.ref_string = serde_json::to_string(member).map_err(|_| INVALID_INDEX)?;
+            }
+        }
         check_native_index(&index)?;
         return Ok(HubListing::Native(index));
     }
@@ -236,6 +239,38 @@ pub fn read_hub_index(body: &[u8], max_bytes: usize) -> Result<HubListing, &'sta
     Ok(HubListing::WellKnown(index))
 }
 
+/// A structured ref and a plain (legacy) ref use the same lookup and pin checks.
+pub fn bundle_member(address: &str) -> Result<Option<BundleMember>, &'static str> {
+    if !address.starts_with('{') {
+        return Ok(None);
+    }
+    let member: BundleMember = serde_json::from_str(address).map_err(|_| INVALID_INDEX)?;
+    if let Some(repo) = &member.repo {
+        checked_git_endpoint(repo)?;
+    }
+    crate::ref_policy::check_hub_text(&member.reference, INVALID_INDEX)?;
+    if !matches!(member.commit.len(), 40 | 64)
+        || !core_pack_api::base::hex::is_lower_hex(&member.commit, None)
+    {
+        return Err("a bundle member needs an exact commit");
+    }
+    if let Some(directory) = &member.subdirectory {
+        crate::package_tree::check_tree_path(directory)?;
+    }
+    crate::package_tree::check_tree_path(&member.member_path)?;
+    if let Some(hash) = &member.integrity {
+        check_content_hash_hex(hash.strip_prefix("sha256:").unwrap_or(hash))?;
+    }
+    Ok(Some(member))
+}
+
+pub(crate) fn member_file<'a>(member: &BundleMember, path: &'a str) -> Option<&'a str> {
+    match &member.subdirectory {
+        Some(directory) => path.strip_prefix(directory)?.strip_prefix('/'),
+        None => Some(path),
+    }
+}
+
 fn check_native_index(index: &NativeIndex) -> Result<(), &'static str> {
     if index.schema != 1 {
         return Err("unsupported hub index");
@@ -252,6 +287,15 @@ fn check_native_index(index: &NativeIndex) -> Result<(), &'static str> {
             || entry.files.is_empty()
         {
             return Err("invalid or duplicate hub index entry");
+        }
+        if let Some(member) = bundle_member(&entry.ref_string)? {
+            if !entry
+                .files
+                .iter()
+                .any(|file| member_file(&member, &file.path) == Some(&member.member_path))
+            {
+                return Err("bundle member not in index");
+            }
         }
         check_content_hash_hex(&entry.content_hash)?;
         check_tree_paths(entry.files.iter().map(|file| file.path.as_str()))?;
@@ -395,6 +439,50 @@ mod tests {
         assert_eq!(native_files_to_fetch(&index, &endpoint(), "skills/b", HASH).unwrap_err(), NOT_IN_INDEX);
         let other = HASH.replace('0', "1");
         assert_eq!(native_files_to_fetch(&index, &endpoint(), "skills/a", &other).unwrap_err(), "index pin drift");
+    }
+
+    #[test]
+    fn a_local_and_an_external_member_hash_only_the_resolved_files() {
+        use crate::forms::{FetchedPackage, PackageFile};
+        let hash = crate::package_tree::tree_hash([("pack", &b"body"[..])]).unwrap();
+        for repo in [None, Some("heron/shelf")] {
+            let index = serde_json::json!({"schema":1,"packages":[{
+                "name":"one", "version":"1", "description":"member", "content_hash":hash,
+                "member":{"repo":repo, "ref":"stable", "commit":"a".repeat(40), "subdirectory":"one", "member_path":"pack", "integrity":hash},
+                "files":[{"path":"one/pack","url":"one/pack"},{"path":"two/pack","url":"two/pack"}]
+            }]});
+            let HubListing::Native(list) =
+                read_hub_index(index.to_string().as_bytes(), usize::MAX).unwrap()
+            else {
+                panic!("native")
+            };
+            let address = &list.packages[0].ref_string;
+            let member = bundle_member(address).unwrap().unwrap();
+            let (_, files) = native_files_to_fetch(&list, &endpoint(), address, &hash).unwrap();
+            let mut fetched = FetchedPackage {
+                files: files
+                    .into_iter()
+                    .map(|(path, _)| PackageFile {
+                        path,
+                        content: b"body".to_vec(),
+                    })
+                    .collect(),
+                revision: member.commit.clone(),
+                expected: None,
+            };
+            fetched.resolve_member(&member).unwrap();
+            assert_eq!(
+                crate::package_tree::tree_hash(
+                    fetched
+                        .files
+                        .iter()
+                        .map(|f| (f.path.as_str(), f.content.as_slice()))
+                )
+                .unwrap(),
+                hash
+            );
+            assert!(bundle_member(&address.replace(&member.commit, "stable")).is_err());
+        }
     }
 
     #[test]

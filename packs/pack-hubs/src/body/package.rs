@@ -63,7 +63,7 @@ pub(crate) fn checked_package(mut files: Vec<PackageFile>, bounds: &PackageBound
 
 /// The pin against what was fetched. A content hash pins the bytes; a commit pins the revision the hub resolved;
 /// a tag or a version names a ref that may move, and what moved is seen as an update, not as a mismatch.
-fn check_pin(pin: &HubPin, content_hash: &str, revision: &str) -> Result<(), Refusal> {
+pub(super) fn check_pin(pin: &HubPin, content_hash: &str, revision: &str) -> Result<(), Refusal> {
     let mismatch = |what: &str| Refusal::new(words::PIN_MISMATCH, format!("the fetched {what} is not the one the ref is pinned to: the bytes were dropped and nothing was kept"));
     match pin {
         HubPin::ContentHash(pinned) if pinned != content_hash => Err(mismatch("content hash")),
@@ -112,7 +112,8 @@ impl HubsBody {
         let ref_row = own_row(view, cx, &ref_key).ok_or_else(|| Refusal::new(words::NO_SUCH_REF, format!("the hub {} follows no ref of that name: hubs.ref.set first", hub.hub.short())))?;
         let followed: RefRow = stored(&ref_row)?;
         let bounds = bounds(cx);
-        let fetched: FetchedPackage = match (hub.filler.clone(), hub.kind) {
+        let mut member = crate::hub_index::bundle_member(&followed.ref_string).map_err(invalid)?;
+        let mut fetched: FetchedPackage = match (hub.filler.clone(), hub.kind) {
             // A pack that brings a protocol of its own, named by the hub's row.
             (Some(filler), _) => {
                 let request = FetchRequest { hub: hub.clone(), ref_string: followed.ref_string.clone(), pin: followed.pin.clone() };
@@ -146,6 +147,20 @@ impl HubsBody {
             check_hub_text(&expected.name, "package name must be non-empty").map_err(said)?;
             [Some(&expected.description), expected.version.as_ref()].into_iter().flatten().filter(|text| !text.is_empty()).try_for_each(|text| check_hub_text(text, "package metadata is too long")).map_err(said)?;
         }
+        if let Some(address) = &mut member {
+            // HTTP proves the independently pinned tree; a Git transport must prove the revision too.
+            if hub.filler.is_some() && fetched.revision != address.commit {
+                return Err(Refusal::new(
+                    words::PIN_MISMATCH,
+                    format!(
+                        "{} moved from {} to {}; review a fresh diff",
+                        address.reference, address.commit, fetched.revision
+                    ),
+                ));
+            }
+            address.repo.get_or_insert_with(|| hub.endpoint.clone());
+            fetched.resolve_member(address).map_err(package_invalid)?;
+        }
         let (files, content_hash) = checked_package(fetched.files, &bounds)?;
         check_pin(&followed.pin, &content_hash, &fetched.revision)?;
 
@@ -154,12 +169,53 @@ impl HubsBody {
         // place this call does not reach, change nothing of this answer; the Store keeps the bytes once.
         let mut batch = Batch::new();
         let package_key = package_key(&content_hash, &hub.hub, &followed.ref_string);
-        let package_changed = own_row(view, cx, &package_key).is_none();
+        let resolved = member
+            .map(|member| {
+                let main = files
+                    .iter()
+                    .find(|file| file.path == member.member_path)
+                    .expect("resolved member");
+                if member.integrity.as_deref().is_some_and(|hash| {
+                    hash.strip_prefix("sha256:").unwrap_or(hash) != content_hash
+                }) {
+                    return Err(Refusal::new(
+                        words::PIN_MISMATCH,
+                        "the resolved tree differs from the member's integrity hash",
+                    ));
+                }
+                Ok(crate::forms::ResolvedMember {
+                    member,
+                    member_hash: core_pack_api::ContentHash::of(&main.content),
+                    content_hash: content_hash.clone(),
+                    reference: ref_key.clone(),
+                })
+            })
+            .transpose()?;
+        let package_changed = own_row(view, cx, &package_key)
+            .is_none_or(|old| resolved.is_some() && old.stamp != ref_row.stamp);
+        let bind_member = resolved.is_some() && package_changed;
         if package_changed {
             let bytes = encode(&files);
             let blob = core.stage_blob(&bytes)?;
-            let row = PackageRow { kind: followed.kind.clone(), taker: followed.taker.clone(), blob, bytes_len: bytes.len() as u64, files: u32::try_from(files.len()).unwrap_or(u32::MAX), hub: hub.hub, ref_string: followed.ref_string.clone(), expected: fetched.expected };
-            batch = batch.put(draft(package_key.clone(), kinds::PACKAGE, ref_row.place, &row)?).use_blob(package_key, blob);
+            let row = PackageRow {
+                kind: followed.kind.clone(),
+                taker: followed.taker.clone(),
+                blob,
+                bytes_len: bytes.len() as u64,
+                files: u32::try_from(files.len()).unwrap_or(u32::MAX),
+                hub: hub.hub,
+                ref_string: followed.ref_string.clone(),
+                expected: fetched.expected,
+                resolved,
+            };
+            batch = batch
+                .put(draft(
+                    package_key.clone(),
+                    kinds::PACKAGE,
+                    ref_row.place,
+                    &row,
+                )?)
+                .use_blob(package_key, blob);
         }
         let origin_prefix = origin_prefix(&content_hash, &hub.hub, &followed.ref_string);
         let origin_written = own_rows(view, cx, &kinds::ORIGIN, &origin_prefix).is_empty();
@@ -168,7 +224,7 @@ impl HubsBody {
             batch = batch.put(draft(key_of_this_act(kinds::ORIGIN, &origin_prefix, cx), kinds::ORIGIN, ref_row.place, &origin)?);
         }
         let mut followed = followed;
-        if followed.latest_seen.as_deref() != Some(content_hash.as_str()) {
+        if bind_member || followed.latest_seen.as_deref() != Some(content_hash.as_str()) {
             followed.latest_seen = followed.followed().after_seen(&content_hash).map_err(invalid)?.latest_seen;
             batch = batch.put(draft(ref_key, kinds::REF, ref_row.place, &followed)?);
         }

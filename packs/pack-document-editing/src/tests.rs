@@ -31,7 +31,10 @@ fn the_declaration_validates_its_pin_is_stable_and_every_key_is_normal() {
     core_pack::validate(&d).expect("the documents pack's declaration validates");
     assert_eq!(body().pin(), d.pin());
     assert_eq!(declaration().pin(), d.pin(), "the same declaration, the same pin");
-    assert!(d.keys.iter().all(|key| key.clone().risky() != *key), "neither key stands before one of the four losses");
+    for name in [keys::DIFF_WAIT, keys::REVIEW_EACH_FORK, keys::ALLOW_REPLACE] {
+        let key = d.keys.iter().find(|k| k.name == name).unwrap();
+        assert_eq!(key.clone().risky() == *key, name == keys::ALLOW_REPLACE);
+    }
     assert_eq!(d.keys.iter().find(|k| k.name == keys::DIFF_WAIT).map(|k| k.default.clone()), Some(Value::Int(2000)), "today's wait is the default");
     assert_eq!(d.keys.iter().find(|k| k.name == keys::REVIEW_EACH_FORK).map(|k| k.default.clone()), Some(Value::Bool(false)));
     assert!(d.requests.shapes.is_empty() && d.ports_offered.is_empty() && d.jobs.is_empty(), "no request, no port, no job");
@@ -43,7 +46,7 @@ fn the_declaration_validates_its_pin_is_stable_and_every_key_is_normal() {
 fn every_undo_names_a_write_of_this_pack_and_only_the_edit_answers_content() {
     let d = declaration();
     let writes: Vec<_> = d.verbs.iter().filter_map(|v| if let Access::Write { undo, .. } = &v.access { Some((v, undo)) } else { None }).collect();
-    assert_eq!(writes.len(), 9);
+    assert_eq!(writes.len(), 10);
     for (verb, undo) in &writes {
         let Undo::ByVerb { verb: undo } = undo else { panic!("{} names its undo", verb.name) };
         assert!(writes.iter().any(|(v, _)| &v.name == undo), "the undo of {} is a write of this pack", verb.name);

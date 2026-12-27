@@ -13,8 +13,12 @@
 //! change one call of `edit`, `fork_at` or `import`, and where the document has a layout too, one call of the core's
 //! move for both bodies. A refusal of those calls passes through with the core's word.
 
+mod bundle;
+#[cfg(test)]
+mod bundle_tests;
 mod edit;
 mod forks;
+mod generation;
 mod layout;
 mod preset;
 mod read;
@@ -75,7 +79,8 @@ impl DocumentsBody {
 
     /// A Setting from the values in force; a key not handed in reads as its default.
     fn setting(&self, cx: &ActContext, key: &Name) -> core_pack_api::decls::setting::Value {
-        let decl = self.declaration.keys.iter().find(|k| &k.name == key).expect("the declaration holds the pack's two keys");
+        let decl = self.declaration.keys.iter().find(|k| &k.name == key)
+            .expect("the declaration holds the pack's keys");
         cx.settings.get(key).cloned().unwrap_or_else(|| decl.default.clone())
     }
 }
@@ -101,6 +106,8 @@ impl CompiledBody for DocumentsBody {
             forks::fork(&act, self.args(name, cx, input)?)
         } else if name == &verbs::REWRITE {
             forks::rewrite(&act, self.args(name, cx, input)?)
+        } else if name == &verbs::STAGE_BUNDLE {
+            bundle::stage(&act, self.args(name, cx, input)?)
         } else if name == &verbs::ACCEPT {
             forks::accept(&act, self.args(name, cx, input)?)
         } else if name == &verbs::UNDO_ACCEPT {

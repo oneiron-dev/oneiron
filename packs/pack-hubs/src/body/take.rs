@@ -4,7 +4,7 @@
 //! changed (FIX 5995); "taken" is kept apart from "seen".
 
 use super::hub_rows::hub_shown;
-use super::package::{bounds, files_of, package_shown};
+use super::package::{bounds, check_pin, checked_package, files_of, package_shown};
 use super::scan::{SKILL_RECORD, input_digest, keep, seconds, standing, static_receipt};
 use super::{HubsBody, done, draft, encode, exactly, invalid, origin_prefix, own_row, own_rows, ref_key, stored};
 use crate::forms::{Fetched, HubTrust, OriginHolder, OriginKept, PackageOfRef, RefRow, StaticScan, TakeDone, Taken};
@@ -36,8 +36,52 @@ impl HubsBody {
     pub(super) fn take_package(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, of: &PackageOfRef) -> Result<Taking, Refusal> {
         let content_hash = of.content_hash.as_str();
         let (key, row, package) = package_shown(view, cx, of)?;
-        let mut files = files_of(view, core, &key, &package)?;
-        let mut batch = Batch::new();
+        let ref_key = ref_key(&package.hub, &package.ref_string);
+        let changed = || {
+            Refusal::new(
+                words::UPDATE_CHANGED,
+                "the ref or its resolved bytes changed; fetch and review a fresh diff",
+            )
+        };
+        let ref_row = own_row(view, cx, &ref_key).ok_or_else(changed)?;
+        let followed: RefRow = stored(&ref_row)?;
+        if followed.latest_seen.as_deref() != Some(content_hash)
+            || followed.taker != package.taker
+            || followed.kind != package.kind
+        {
+            return Err(changed());
+        }
+        let files = files_of(view, core, &key, &package)?;
+        let (mut files, actual) = checked_package(files, &bounds(cx))?;
+        if actual != content_hash {
+            return Err(changed());
+        }
+        if let Some(resolved) = &package.resolved {
+            if ref_row.stamp != row.stamp
+                || resolved.reference != ref_key
+                || resolved.content_hash != actual
+            {
+                return Err(changed());
+            }
+            check_pin(&followed.pin, &actual, &resolved.member.commit)?;
+        } else {
+            let current = own_rows(
+                view,
+                cx,
+                &kinds::ORIGIN,
+                &origin_prefix(content_hash, &package.hub, &package.ref_string),
+            )
+            .into_iter()
+            .filter_map(|(_, r)| stored::<OriginKept>(&r).ok())
+            .any(|origin| check_pin(&followed.pin, &actual, &origin.revision).is_ok());
+            if !current {
+                return Err(changed());
+            }
+        }
+        let mut batch = Batch::new().expect(
+            ref_key.clone(),
+            core_pack_api::rows::store::Expected::Version(ref_row.version()),
+        );
 
         // The scan before a take (`hubs.scan.on_take`): the static pass, unless its word for these bytes stands.
         let mut signals = standing(view, cx, content_hash);
@@ -58,7 +102,26 @@ impl HubsBody {
         advisory_ids.dedup();
 
         // The package's main file, and where the bytes came from. A hub that is no longer shown is named by its id.
-        let main = files.iter().position(|file| file.path == SKILL_RECORD).or((files.len() == 1).then_some(0)).ok_or_else(|| Refusal::new(words::PACKAGE_INVALID, "a package of several files needs SKILL.md at its root"))?;
+        let main = if let Some(resolved) = &package.resolved {
+            files
+                .iter()
+                .position(|file| {
+                    file.path == resolved.member.member_path
+                        && core_pack_api::ContentHash::of(&file.content) == resolved.member_hash
+                })
+                .ok_or_else(changed)?
+        } else {
+            files
+                .iter()
+                .position(|file| file.path == SKILL_RECORD)
+                .or((files.len() == 1).then_some(0))
+                .ok_or_else(|| {
+                    Refusal::new(
+                        words::PACKAGE_INVALID,
+                        "a package of several files needs SKILL.md at its root",
+                    )
+                })?
+        };
         let bytes = files.remove(main).content;
         let (hub_name, trust) = hub_shown(view, cx, &package.hub).map_or((package.hub.short(), HubTrust::Untrusted), |(_, hub)| (hub.name, hub.trust));
         let fetched = Fetched { kind: package.kind.clone(), bytes, files, content_hash: content_hash.to_owned(), hub_ref: format!("{hub_name}:{}", package.ref_string), trust, scan, advisory_ids, expected: package.expected.clone() };
@@ -84,12 +147,19 @@ impl HubsBody {
             let origin = OriginKept { holder: Some(holder.clone()), ..stored(&origin_row)? };
             batch = batch.put(draft(origin_key, kinds::ORIGIN, origin_row.place, &origin)?);
         }
-        let ref_key = ref_key(&package.hub, &package.ref_string);
-        if let Some(ref_row) = own_row(view, cx, &ref_key) {
-            let followed: RefRow = stored(&ref_row)?;
-            let after = followed.followed().after_taken(content_hash).map_err(invalid)?;
-            batch = batch.put(draft(ref_key, kinds::REF, ref_row.place, &RefRow { latest_taken: after.latest_taken, ..followed })?);
-        }
+        let after = followed
+            .followed()
+            .after_taken(content_hash)
+            .map_err(invalid)?;
+        batch = batch.put(draft(
+            ref_key,
+            kinds::REF,
+            ref_row.place,
+            &RefRow {
+                latest_taken: after.latest_taken,
+                ..followed
+            },
+        )?);
         Ok(Taking::Taken { taken, batch })
     }
 }
