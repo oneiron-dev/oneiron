@@ -837,8 +837,17 @@ impl WorkspacePool {
             lock.retire(lease)?;
             return Ok(Pressure::Erased(id));
         }
-        let digest = match save(lock, &delta, self.policy.rescue_reserve_bytes) {
+        // Filtering a verified rescue can only shrink it. The build tree is gone,
+        // so a failed rewrite must leave the original acknowledgement in force.
+        let acknowledged = matches!(lease.state, WorkspaceState::Rescued(_));
+        let limit = if acknowledged {
+            lock.reservoir().metadata()?.len()
+        } else {
+            self.policy.rescue_reserve_bytes
+        };
+        let digest = match save(lock, &delta, limit) {
             Ok(digest) => digest,
+            Err(e) if acknowledged => return Err(e),
             Err(e) if self.policy.evict_on_failed_rescue => {
                 lock.retire(lease)?;
                 return Ok(Pressure::EvictedWithoutRescue(id, e.to_string()));
@@ -1212,6 +1221,90 @@ mod workspace_tests {
             SettingValue::Int(4096),
         );
         vault
+    }
+
+    #[test]
+    fn p29_acknowledged_rescue_survives_a_smaller_reserve_and_source_retirement() {
+        // A child forked by another test can keep the slot locked past drop(work),
+        // making build_full skip the slot as active. Run the whole sequence alone.
+        let name = "p29_acknowledged_rescue_survives_a_smaller_reserve_and_source_retirement";
+        proofs_host::program::in_a_home_of_its_own(module_path!(), name, |_| {
+            let mut vault = proofs_host::Vault::open(proofs_host::Build::default());
+            let vault_dir = vault.machine.data();
+            let disk = Machine::new();
+            let mut policy = p29_test_policy();
+            let pool = WorkspacePool::placed(policy, &vault_dir, disk.folder()).unwrap();
+            let id = Id::of(START_ON_VOLUME, &[b"rescue"]);
+            let home = Place::whole_world(id);
+            let old = vault.keep_record("old", home);
+            let keep = vault.keep_record("keep", home);
+            let who = FolderLease {
+                row: keep.clone(),
+                machine: id,
+                attempt: id,
+            };
+            let inputs: WorkspaceInputs<'_> = [
+                ("old".into(), (old.clone(), b"old".as_slice())),
+                ("keep".into(), (keep, b"keep".as_slice())),
+            ]
+            .into();
+            let mut work = pool.materialize(who, id, id, &inputs).unwrap();
+            let slot = work.lease.slot_id;
+            let reservoir = work.lock.reservoir();
+            let src = work.start_build().unwrap().join("src");
+            fs::write(src.join("old"), b"old edit").unwrap();
+            fs::write(src.join("new"), b"new edit").unwrap();
+            fs::remove_file(src.join("keep")).unwrap();
+            work.checkpoint().unwrap();
+            drop(work);
+
+            let events = pool.build_full().unwrap();
+            let [Pressure::Enospc, Pressure::RescueAck(saved, original)] = events.as_slice() else {
+                panic!("{events:?}")
+            };
+            assert_eq!(*saved, slot);
+            assert!(!src.exists());
+            assert_eq!(
+                pool.restore(slot).unwrap()["old"].as_deref(),
+                Some(b"old edit".as_slice())
+            );
+            vault.erase(&old, home);
+            let expected: DirtyDelta = [
+                ("keep".into(), None),
+                ("new".into(), Some(b"new edit".to_vec())),
+            ]
+            .into();
+            assert_eq!(pool.restore(slot).unwrap(), expected);
+
+            policy.rescue_reserve_bytes = 1;
+            let mut next = WorkspacePool::placed(policy, &vault_dir, disk.folder()).unwrap();
+            let blocked = reservoir.with_extension("next");
+            fs::create_dir(&blocked).unwrap();
+            for evict in [false, true] {
+                next.policy.evict_on_failed_rescue = evict;
+                let events = next.settle().unwrap();
+                assert!(matches!(
+                    events.as_slice(),
+                    [Pressure::Pinned(id, reason)] if *id == slot && !reason.is_empty()
+                ));
+                let lease = MaterializationLeaseV1::metadata(&vault_dir, slot)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(lease.state, WorkspaceState::Rescued(*original));
+                assert_eq!(next.restore(slot).unwrap(), expected);
+            }
+
+            fs::remove_dir(blocked).unwrap();
+            let events = next.settle().unwrap();
+            let [Pressure::RescueAck(saved, digest)] = events.as_slice() else {
+                panic!("{events:?}")
+            };
+            assert_eq!(*saved, slot);
+            assert_ne!(digest, original);
+            assert_eq!(next.restore(slot).unwrap(), expected);
+            assert!(next.settle().unwrap().is_empty());
+            next.restored(slot, *digest).unwrap();
+        });
     }
 
     #[test]
