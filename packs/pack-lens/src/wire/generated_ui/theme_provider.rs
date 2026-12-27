@@ -174,8 +174,12 @@ impl Default for ThemeProvider {
         add("Tea Paper", house());
         add(
             "Lamplight",
-            json!({"look":{"variant":"Lamplight","surface":"#F9E9CF"},
-            "components":{"chart":"precision-studio"}}),
+            json!({
+                "look":{"variant":"Lamplight","surface":"#F9E9CF",
+                    "text":"#211B18","focus":"#004C78","selection":"#BDDDF0","accent":"#9E4F22",
+                    "series":{"categorical":["#005982","#90350B","#00644A"]}},
+                "components":{"chart":"precision-studio"}
+            }),
         );
         add(
             "Safelight",

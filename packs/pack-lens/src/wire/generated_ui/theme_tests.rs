@@ -210,6 +210,38 @@ fn about() -> RenderArgs {
 }
 
 #[test]
+fn p26_every_stock_overlay_over_every_stock_seed_passes_wcag_contrast_and_render() {
+    let provider = ThemeProvider::default();
+    for seed in provider.overlays.keys() {
+        let mut settings = worn(json!({"seed":seed}));
+        settings.insert(keys::THEME_SEASONAL_MODE, Text("pin".into()));
+        for pin in provider.overlays.keys() {
+            settings.insert(keys::THEME_SEASONAL_PIN, Text(pin.clone()));
+            for profile in ["standard", "colorblind_safe", "high"] {
+                settings.insert(keys::THEME_CONTRAST_PROFILE, Text(profile.into()));
+                let theme = provider
+                    .resolve(&settings, APRIL)
+                    .unwrap_or_else(|err| panic!("{pin} over {seed} ({profile}): {err}"));
+                assert_eq!(theme.choice, ThemeChoice::Pin(pin.clone()));
+            }
+        }
+    }
+
+    let declaration = crate::declaration();
+    let mut vault = Vault::open(Build::default().with_pack(declaration.clone(), crate::body()));
+    vault.install(&declaration);
+    let seed = json!({"seed":"Safelight"});
+    vault.put_setting(keys::THEME_WORN, Text(seed.to_string()));
+    vault.put_setting(keys::THEME_SEASONAL_MODE, Text("pin".into()));
+    vault.put_setting(keys::THEME_SEASONAL_PIN, Text("Lamplight".into()));
+    let drawn: Rendered = vault.owner(verbs::RENDER, &about(), log_place());
+    let theme = drawn.isolated_theme().unwrap();
+    assert_eq!(theme.variant, "Lamplight");
+    assert_eq!(theme.tokens["--oi-surface"], "#F9E9CF");
+    assert_eq!(theme.tokens["--oi-accent"], "#9E4F22");
+}
+
+#[test]
 fn p26_public_vs_private_payload_bytewise_isolation_collision_and_quiet_mode() {
     let mut vault = Vault::open(Build::default());
     let owner = vault.owner_person();
