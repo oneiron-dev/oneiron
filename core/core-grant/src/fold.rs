@@ -26,6 +26,13 @@ pub mod act_kinds {
     /// The batch of the first commit: the first Owner and the engine's default Grants.
     pub const FIRST_GRANTS: Name = Name::new("grant.act.first_grants");
     pub const GIVE: Name = Name::new("grant.act.give");
+    pub const GIVE_V2: Name = Name::new("grant.act.give_v2");
+    pub const CIRCLE: Name = Name::new("grant.act.circle");
+    pub const BINDING: Name = Name::new("grant.act.binding");
+    pub const LIMIT: Name = Name::new("grant.act.limit");
+    pub const MOVE: Name = Name::new("grant.act.move");
+    pub const RELEASE: Name = Name::new("grant.act.release");
+    pub const DELTA: Name = Name::new("grant.act.delta");
     pub const NARROW: Name = Name::new("grant.act.narrow");
     /// "take back, or give up".
     pub const TAKE_BACK: Name = Name::new("grant.act.take_back");
@@ -58,6 +65,13 @@ pub mod act_kinds {
 pub const ACT_KINDS: &[Name] = &[
     act_kinds::FIRST_GRANTS,
     act_kinds::GIVE,
+    act_kinds::GIVE_V2,
+    act_kinds::CIRCLE,
+    act_kinds::BINDING,
+    act_kinds::LIMIT,
+    act_kinds::MOVE,
+    act_kinds::RELEASE,
+    act_kinds::DELTA,
     act_kinds::NARROW,
     act_kinds::TAKE_BACK,
     act_kinds::LAPSE,
@@ -375,6 +389,10 @@ pub struct GrantPart {
     /// Each take-back's act and the Grant it ended, by holder (GR-3).
     pub(crate) take_backs: BTreeMap<Holder, Vec<(ActId, GrantId)>>,
     pub(crate) first_done: bool,
+    #[serde(default)]
+    pub(crate) circles: crate::circles::CircleBook,
+    #[serde(skip)]
+    pub(crate) policy: crate::access::Policy,
     /// Imported base role table from `grant.role_scope` (retaining custom rows/removals, stripped
     /// of any privileged `x.power.y` act powers so a live Setting never votes on act powers).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -417,6 +435,7 @@ impl GrantPart {
             && self.pacts == other.pacts
             && self.take_backs == other.take_backs
             && self.first_done == other.first_done
+            && self.circles == other.circles
             && self.imported_role_table == other.imported_role_table
             && self.role_powers == other.role_powers
             && self.legacy_openings == other.legacy_openings
@@ -441,7 +460,7 @@ impl GrantPart {
         for &agent in members {
             let holder = Holder::person(agent);
             let covered = self.by_holder.get(&holder).into_iter().flatten().any(|gid| {
-                self.stands_with_parents(gid, 0)
+                self.stands_with_parents(gid)
                     && self.grants.get(gid).is_some_and(|e| {
                         let g = &e.grant;
                         g.role.is_none()
@@ -491,7 +510,7 @@ impl GrantPart {
             .get(holder)
             .into_iter()
             .flatten()
-            .filter(|id| self.stands_with_parents(id, 0))
+            .filter(|id| self.stands_with_parents(id))
             .filter_map(|id| self.grants.get(id))
             .map(|e| &e.grant)
             .collect();
@@ -521,15 +540,28 @@ impl GrantPart {
         out
     }
     /// Standing, and for a Delegate's Grant, its chain of parents standing too.
-    fn stands_with_parents(&self, id: &GrantId, depth: u8) -> bool {
-        let Some(e) = self.grants.get(id) else { return false };
-        if e.state != GrantState::Standing {
-            return false;
-        }
-        match (e.grant.kind.is_delegate(), e.grant.parent) {
-            (true, Some(parent)) => depth < 8 && self.stands_with_parents(&parent, depth + 1),
-            (true, None) => false,
-            (false, _) => true,
+    fn stands_with_parents(&self, id: &GrantId) -> bool {
+        let mut walk = crate::judge::Walk::new(self);
+        let mut id = *id;
+        loop {
+            let Some(e) = self.grants.get(&id) else {
+                return false;
+            };
+            if e.state != GrantState::Standing {
+                return false;
+            }
+            let parent = if e.grant.kind.is_delegate() {
+                e.grant.parent
+            } else {
+                self.bound_parent(id)
+            };
+            let Some(parent) = parent else {
+                return !e.grant.kind.is_delegate();
+            };
+            if !walk.step(id) {
+                return false;
+            }
+            id = parent;
         }
     }
     /// How a Grant ended, and by which act; `None` while it stands (or for no such Grant).
@@ -1021,6 +1053,10 @@ fn fold_decided(
 pub fn place_of_act(kind: &Name, payload: &[u8]) -> Option<Reach> {
     if *kind == act_kinds::GIVE {
         decode::<Give>(payload).ok().map(|g| g.reach)
+    } else if *kind == act_kinds::GIVE_V2 {
+        decode::<GiveV2>(payload).ok().map(|g| g.reach)
+    } else if crate::circles::is_change(kind) {
+        decode::<ChangeSet>(payload).ok().map(|g| g.reach())
     } else if *kind == act_kinds::NARROW {
         decode::<Narrow>(payload).ok().map(|n| n.at)
     } else if *kind == act_kinds::OWN_DATA_GIVE {
@@ -1051,7 +1087,7 @@ pub(crate) fn signer(d: &Decided) -> Result<PersonId, Refusal> {
 /// Card T23: an OWNING act (a give of the Owner's role, a taking of one) by an actor whose proof is
 /// not owner-grade (a sign-in at a machine that signs people in; a key that is no owner key) is
 /// refused, with the word that names the Owner's key.
-fn owning(d: &Decided) -> Result<(), Refusal> {
+pub(crate) fn owning(d: &Decided) -> Result<(), Refusal> {
     if d.owning {
         return Ok(());
     }
@@ -1069,7 +1105,11 @@ fn holds_a_key(person: &PersonId, people: &PeoplePart, d: &Decided) -> bool {
 /// knew it ([`GrantPart::as_known`]), never as folded so far; on one machine, the part itself.
 pub(crate) fn authority<'a>(part: &'a GrantPart, d: &Decided) -> std::borrow::Cow<'a, GrantPart> {
     match d.history {
-        History::Ancestors(known) => std::borrow::Cow::Owned(part.as_known(known)),
+        History::Ancestors(known) => {
+            let mut auth = part.as_known(known);
+            auth.circles.retain_known(known);
+            std::borrow::Cow::Owned(auth)
+        }
         History::Linear => std::borrow::Cow::Borrowed(part),
     }
 }
@@ -1106,6 +1146,17 @@ fn apply_opened(
         first_grants(part, decode(bytes)?, d, people)
     } else if *kind == k::GIVE {
         give(part, decode(bytes)?, d, people, table, chain)
+    } else if *kind == k::GIVE_V2 {
+        crate::circles::give_v2(part, decode(bytes)?, d, people, table, chain)
+    } else if crate::circles::is_change(kind) {
+        let set: ChangeSet = decode(bytes)?;
+        if set.kind() != *kind {
+            return Err(refuse(
+                words::PAYLOAD_UNREADABLE,
+                "wrong kind for this change",
+            ));
+        }
+        crate::circles::apply(part, set, d, people, table, chain).map(|_| ())
     } else if *kind == k::NARROW {
         narrow(part, decode(bytes)?, d, people, table, chain)
     } else if *kind == k::TAKE_BACK {
@@ -1182,6 +1233,7 @@ fn first_grants(part: &mut GrantPart, p: FirstGrants, d: &Decided, people: &Peop
         narrowings: Vec::new(),
     };
     GRANT_LIFE.go(GrantState::None, GrantMove::Give, GrantState::Standing)?;
+    part.circles.seed(owner.id);
     part.insert(owner, GrantState::Standing, d.act_id);
     for (n, line) in p.defaults.into_iter().enumerate() {
         if line.role.as_ref() == Some(&roles::OWNER) {
@@ -1301,7 +1353,7 @@ pub(crate) fn overlaps(grant: &Grant, role: &Option<Name>, powers: &BTreeSet<Nam
 /// "Giving needs someone who holds what is given" (DESIGN.md 3.6), "at a place that holds the
 /// Grant's place", "and whose own Grant lets them pass it on" (step 3, 1.8).
 // PORTED FROM crates/oneiron/src/access_grant/delegation.rs and crates/oneiron/src/authority/past_grant_standing.rs (the delegation ceiling: one who gives holds what is given, on the chain back to an Owner, GR9); the old engine's widen/mod.rs (brief 11, row "propose-only widening") (a proposal confers nothing: only a new give by one who holds the wider power widens, GR3, GR4).
-fn give(
+pub(crate) fn give(
     part: &mut GrantPart,
     p: Give,
     d: &Decided,
@@ -1311,6 +1363,14 @@ fn give(
 ) -> Result<(), Refusal> {
     let by = signer(d)?;
     let giver = Holder::person(by);
+    if p.widens
+        .is_some_and(|id| part.circles.direct.contains_key(&id))
+    {
+        return Err(refuse(
+            words::END_NOT_ALLOWED,
+            "expand a versioned Grant by a new give",
+        ));
+    }
     // Which Grant the give stands on, and whether the giver may give, are decided at the give's
     // own parents: two machines that meet the give and an end of its moment in either order pick
     // the same parent.
@@ -1514,7 +1574,7 @@ fn give(
 
 /// The acts that put `holder` out (or by which they left) that this act had not seen: each ends a
 /// Grant the act gives them, so a give that met a put-out in either order of folding ends the same.
-fn put_outs_unseen(holder: &Holder, people: &PeoplePart, d: &Decided) -> Vec<ActId> {
+pub(crate) fn put_outs_unseen(holder: &Holder, people: &PeoplePart, d: &Decided) -> Vec<ActId> {
     let Some(person) = holder.person_id() else { return Vec::new() };
     people.erased_by(&PersonId(person)).into_iter().filter(|out| !d.history.knows(out)).collect()
 }
@@ -1525,6 +1585,7 @@ fn put_outs_unseen(holder: &Holder, people: &PeoplePart, d: &Decided) -> Vec<Act
 /// folded later that had not seen `by` is ended at its own fold ([`put_outs_unseen`]). What it can
 /// NOT do: end a Grant of anyone else, or bring one back (a let-back-in gives nothing).
 pub fn holder_went_out(part: &mut GrantPart, person: PersonId, by: Option<ActId>) {
+    part.circles.end_subject(Holder::person(person), by);
     let ids: Vec<GrantId> = part.by_holder.get(&Holder::person(person)).into_iter().flatten().copied().collect();
     for id in ids {
         // Every id of the holder's list is in the part, and a Standing or Ended Grant takes an end.
@@ -1829,6 +1890,9 @@ fn take_back(
     table: Result<&RoleTable, &Refusal>,
     chain: &ParentChain,
 ) -> Result<(), Refusal> {
+    if part.circles.clauses.contains_key(&p.grant) {
+        return crate::circles::revoke(part, p.grant, d, people, table, chain);
+    }
     if let Some((g, state)) = part.own_data.get(&p.grant).cloned() {
         if state == GrantState::Ended {
             return Ok(()); // GR-6
@@ -2276,6 +2340,10 @@ pub fn chain_to_owner(part: &GrantPart, id: GrantId) -> Result<Vec<GrantId>, Ref
 
 #[cfg(test)]
 mod proposal_tests {
+    mod membership {
+        include!("membership_tests.rs");
+    }
+
     use super::*;
     use crate::access::{paused};
     use crate::judge::{judge};

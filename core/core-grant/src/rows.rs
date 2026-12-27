@@ -40,6 +40,16 @@ pub enum GrantRow {
         grant: GrantId,
         powers: BTreeMap<Name, crate::act_power::TranslatedGrantPower>,
     },
+    Circle(Circle),
+    Binding(Binding),
+    Conditional(Clause),
+    Limit(IssuedLimit),
+    Delta(MaterializedDelta),
+    DirectV2 {
+        grant: Grant,
+        state: GrantState,
+        give: GiveV2,
+    },
 }
 
 const ROLE_POWER_KEY_PREFIX: &[u8] = b"role_power:";
@@ -101,7 +111,17 @@ fn wanted_rows(part: &GrantPart, vault_place: &Place) -> BTreeMap<RowKey, Draft>
     };
     for e in part.grants.values() {
         let key = RowKey::by_id(TABLE_GRANT, e.grant.id.0);
-        let body = GrantRow::Vault { grant: e.grant.clone(), state: e.state };
+        let body = match part.circles.direct.get(&e.grant.id) {
+            Some(give) => GrantRow::DirectV2 {
+                grant: e.grant.clone(),
+                state: e.state,
+                give: give.clone(),
+            },
+            None => GrantRow::Vault {
+                grant: e.grant.clone(),
+                state: e.state,
+            },
+        };
         let place = place_of(&e.grant.reach, vault_place);
         // Keep the positional GrantRow prefix for existing readers. Only an unsigned
         // Grant with introduction times has the additional map after that prefix.
@@ -111,6 +131,51 @@ fn wanted_rows(part: &GrantPart, vault_place: &Place) -> BTreeMap<RowKey, Draft>
             draft(key, KIND_GRANT, place, &(body, &e.unsigned_since))
         };
         add(row);
+    }
+    for c in part.circles.definitions.values() {
+        let key = circle_key(b"circle", c.id.0);
+        add(draft(
+            key,
+            KIND_GRANT,
+            *vault_place,
+            &GrantRow::Circle(c.clone()),
+        ));
+    }
+    for c in part.circles.bindings.values() {
+        let key = circle_key(b"binding", c.id.0);
+        add(draft(
+            key,
+            KIND_GRANT,
+            *vault_place,
+            &GrantRow::Binding(c.clone()),
+        ));
+    }
+    for c in part.circles.clauses.values() {
+        let key = circle_key(b"conditional", c.id.0);
+        add(draft(
+            key,
+            KIND_GRANT,
+            *vault_place,
+            &GrantRow::Conditional(c.clone()),
+        ));
+    }
+    for c in part.circles.limits.values() {
+        let key = circle_key(b"limit", c.id);
+        add(draft(
+            key,
+            KIND_GRANT,
+            *vault_place,
+            &GrantRow::Limit(c.clone()),
+        ));
+    }
+    for c in part.circles.deltas.values() {
+        let key = circle_key(b"delta", c.id);
+        add(draft(
+            key,
+            KIND_GRANT,
+            *vault_place,
+            &GrantRow::Delta(c.clone()),
+        ));
     }
     for (g, state) in part.own_data.values() {
         let key = RowKey::by_id(TABLE_GRANT, g.id.0);
@@ -152,8 +217,29 @@ fn wanted_rows(part: &GrantPart, vault_place: &Place) -> BTreeMap<RowKey, Draft>
     out
 }
 
+fn circle_key(tag: &[u8], id: Id) -> RowKey {
+    let mut key = tag.to_vec();
+    key.extend_from_slice(&id.to_stored());
+    RowKey::new(TABLE_GRANT, key)
+}
+
 fn derived_grant_keys(part: &GrantPart) -> BTreeSet<RowKey> {
     let mut keys = BTreeSet::new();
+    for c in part.circles.definitions.values() {
+        keys.insert(circle_key(b"circle", c.id.0));
+    }
+    for c in part.circles.bindings.values() {
+        keys.insert(circle_key(b"binding", c.id.0));
+    }
+    for c in part.circles.clauses.values() {
+        keys.insert(circle_key(b"conditional", c.id.0));
+    }
+    for c in part.circles.limits.values() {
+        keys.insert(circle_key(b"limit", c.id));
+    }
+    for c in part.circles.deltas.values() {
+        keys.insert(circle_key(b"delta", c.id));
+    }
     for id in part.legacy_openings.keys() {
         keys.insert(RowKey::by_id(TABLE_GRANT, id.0));
     }
@@ -294,6 +380,25 @@ pub fn part_from_rows(view: &dyn View) -> (GrantPart, Vec<RowKey>) {
     let mut unreadable = Vec::new();
     for (key, row) in view.scan(&TABLE_GRANT, b"") {
         match projected_grant(&row) {
+            Some((GrantRow::DirectV2 { grant, state, give }, since)) => {
+                part.circles.direct.insert(grant.id, give);
+                part.insert(grant, state, None).unsigned_since = since;
+            }
+            Some((GrantRow::Circle(c), _)) => {
+                part.circles.definitions.insert(c.id, c);
+            }
+            Some((GrantRow::Binding(c), _)) => {
+                part.circles.bindings.insert(c.id, c);
+            }
+            Some((GrantRow::Conditional(c), _)) => {
+                part.circles.clauses.insert(c.id, c);
+            }
+            Some((GrantRow::Limit(c), _)) => {
+                part.circles.limits.insert(c.id, c);
+            }
+            Some((GrantRow::Delta(c), _)) => {
+                part.circles.deltas.insert(c.id, c);
+            }
             Some((GrantRow::Vault { grant, state }, since)) => {
                 part.insert(grant, state, None).unsigned_since = since;
             }
@@ -343,6 +448,11 @@ pub fn part_from_rows(view: &dyn View) -> (GrantPart, Vec<RowKey>) {
             }
             None => unreadable.push(RowKey::new(TABLE_GUEST, key)),
         }
+    }
+    if part.circles.definitions.is_empty()
+        && let Some(root) = part.grants.values().find(|e| e.grant.giver == Giver::Root)
+    {
+        part.circles.seed(root.grant.id);
     }
     part.first_done = !part.grants.is_empty();
     (part, unreadable)

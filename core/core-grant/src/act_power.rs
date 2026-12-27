@@ -1218,8 +1218,9 @@ impl GrantPart {
         out
     }
 
-    /// Used by `judge.rs` when judging an act power `x.power.y` on a role membership Grant without
-    /// descriptor defaults (defaults flow through `ActPowerDescriptor` / `judge_act_power`).
+    /// Keep descriptor defaults through every sponsor. Outside a registered
+    /// act-power judgement the role table alone supplies the defaults.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn role_power_allows_at(
         &self,
         role: &Name,
@@ -1228,6 +1229,7 @@ impl GrantPart {
         chain: &ParentChain,
         table: Result<&RoleTable, &Refusal>,
         at_parents: Option<AtParents<'_>>,
+        shipped: Option<&BTreeSet<Name>>,
     ) -> Result<bool, Refusal> {
         let effective = match &self.imported_role_table {
             Some(t) => Ok(t),
@@ -1247,7 +1249,7 @@ impl GrantPart {
                 reach,
                 chain,
                 effective,
-                &defaults,
+                shipped.unwrap_or(&defaults),
                 act_at.as_ref()
             )?,
             Some(RoleCellEffective::On { .. })
@@ -1561,27 +1563,32 @@ impl<'a> JudgeCtx<'a> {
         }
     }
 
+    fn sponsor(&self, g: &Grant) -> Option<GrantId> {
+        if g.kind.is_delegate() {
+            g.parent
+        } else {
+            self.part.bound_parent(g.id)
+        }
+    }
+
     fn check_delegate_parents_paused(&self, ver: &Grant) -> Result<(), Refusal> {
-        if !ver.kind.is_delegate()
-            || !matches!(self.pause_ctx, Some((_, pause_after, _)) if pause_after.as_int().is_some())
-        {
+        self.check_sponsors_paused(self.sponsor(ver))
+    }
+
+    fn check_sponsors_paused(&self, mut cur: Option<GrantId>) -> Result<(), Refusal> {
+        if !matches!(self.pause_ctx, Some((_, pause_after, _)) if pause_after.as_int().is_some()) {
             return Ok(());
         }
-        let mut cur = ver.parent;
-        let mut depth = 0u8;
-        while let Some(parent_id) = cur {
-            if depth >= 8 {
+        let mut walk = crate::judge::Walk::new(self.part);
+        while let Some(id) = cur {
+            if !walk.step(id) {
                 break;
             }
-            let Some(pver) = version_of(self.part, &parent_id, self.at_parents) else {
+            let Some(g) = version_of(self.part, &id, self.at_parents) else {
                 break;
             };
-            self.check_paused(&pver)?;
-            if !pver.kind.is_delegate() {
-                break;
-            }
-            cur = pver.parent;
-            depth += 1;
+            self.check_paused(&g)?;
+            cur = self.sponsor(&g);
         }
         Ok(())
     }
@@ -1648,7 +1655,10 @@ impl<'a> JudgeCtx<'a> {
                 self.now,
                 false,
                 0,
-                self.at_parents,
+                Some(crate::judge::GrantContext {
+                    at: self.at_parents,
+                    defaults: Some(self.defaults),
+                }),
             ) {
                 Ok(Some((false, maxima))) => return Ok((Basis::Grant(g.id), maxima, false)),
                 Ok(Some((true, maxima))) => {
@@ -1672,55 +1682,71 @@ impl<'a> JudgeCtx<'a> {
         }))
     }
 
-    fn delegate_parent_ok(&self, ver: &Grant, branch_power: &Name) -> bool {
-        self.delegate_parent_ok_at(ver, branch_power, 0)
+    fn delegate_parent_ok(&self, ver: &Grant, power: &Name) -> bool {
+        let Some(parent) = self.sponsor(ver) else {
+            return !ver.kind.is_delegate();
+        };
+        self.check_sponsors_paused(Some(parent)).is_ok()
+            && matches!(
+                grant_gives(
+                    self.part,
+                    parent,
+                    power,
+                    self.query.reach,
+                    self.effective_table,
+                    self.people,
+                    self.query.chain,
+                    self.now,
+                    false,
+                    1,
+                    Some(crate::judge::GrantContext {
+                        at: self.at_parents,
+                        defaults: Some(self.defaults),
+                    })
+                ),
+                Ok(Some((false, _)))
+            )
     }
 
-    fn delegate_parent_ok_at(&self, ver: &Grant, branch_power: &Name, depth: u8) -> bool {
-        if !ver.kind.is_delegate() {
-            return true;
-        }
-        if depth >= 8 {
-            return false;
-        }
-        let Some(parent) = ver.parent else {
-            return false;
-        };
-        let Some(pver) = version_of(self.part, &parent, self.at_parents) else {
-            return false;
-        };
-        if let Some(p) = pver.holder.as_person()
-            && !self.people.is_in(&p)
+    fn conditional_sources(&self, holder: Holder, power: &Name, dst: &mut SourceAcc) {
+        for c in self
+            .part
+            .conditional(holder, true, power, self.now, self.at_parents)
         {
-            return false;
+            if !self.in_ceiling(c.id)
+                || self
+                    .check_sponsors_paused(Some(c.give.authored_under))
+                    .is_err()
+            {
+                continue;
+            }
+            if let Ok(Some((false, maxima))) = grant_gives(
+                self.part,
+                c.id,
+                power,
+                self.query.reach,
+                self.effective_table,
+                self.people,
+                self.query.chain,
+                self.now,
+                false,
+                0,
+                Some(crate::judge::GrantContext {
+                    at: self.at_parents,
+                    defaults: Some(self.defaults),
+                }),
+            ) {
+                let src = ActPowerSource::Explicit {
+                    grant: c.id,
+                    giver: c.giver,
+                    reach: c.give.reach,
+                    translated_from: None,
+                    base_power_grant: None,
+                    proposal_only: false,
+                };
+                dst.push(holder, Basis::Grant(c.id), src, maxima);
+            }
         }
-        if pver.kind.is_proposal()
-            || !self.grant_reaches_unexpired(&pver, branch_power)
-            || self.check_paused(&pver).is_err()
-        {
-            return false;
-        }
-        let parent_gives = crate::judge::is_owner_grant(&pver)
-            || pver.powers.contains(branch_power)
-            || pver.role.as_ref().is_some_and(|role| {
-                *role != roles::OWNER
-                    && matches!(
-                        self.part.role_power_state(
-                            role,
-                            branch_power,
-                            self.query.reach,
-                            self.query.chain,
-                            self.effective_table,
-                            self.defaults,
-                            self.at_act.as_ref(),
-                        ),
-                        Ok(Some(RoleCellEffective::On { .. }))
-                    )
-            });
-        if !parent_gives {
-            return false;
-        }
-        self.delegate_parent_ok_at(&pver, branch_power, depth + 1)
     }
 
     fn eval_direct_or_role(
@@ -1834,6 +1860,7 @@ impl<'a> JudgeCtx<'a> {
                 }
             }
         }
+        self.conditional_sources(h, branch_power, &mut ord);
         ord.finish_or(prop, first_err, branch_power)
     }
 
@@ -1878,6 +1905,7 @@ impl<'a> JudgeCtx<'a> {
             };
             if ver.holder != Holder::person(person)
                 || !ver.powers.contains(&sk_power)
+                || !self.delegate_parent_ok(&ver, &sk_power)
                 || ver.kind.ends().is_some_and(|ends| self.now >= ends)
                 || !ver.reach.reaches(self.query.reach, self.query.chain)
             {
@@ -2279,6 +2307,23 @@ pub fn judge_act_power(
         run_grants,
         historical_legacy: historical_legacy_opening,
     };
+
+    // A principal restriction applies across the union, including a legacy
+    // opening, a role or a structural Owner, and to every carried holder.
+    let limited = |h: &Holder| {
+        [
+            query.descriptor.branch_power(),
+            query.descriptor.ordinary_power(),
+        ]
+        .into_iter()
+        .any(|p| part.suppressed(*h, p, query.reach, query.chain, now, at_parents))
+    };
+    if limited(&query.holder) || multi_holders.is_some_and(|hs| hs.iter().any(limited)) {
+        return ActPowerJudgement::Missing(Refusal::new(
+            words::MISSING_POWER,
+            "a principal restriction applies here",
+        ));
+    }
 
     // 1. Structural Owner.
     if direct_owner

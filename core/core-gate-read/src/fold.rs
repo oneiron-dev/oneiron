@@ -515,7 +515,9 @@ pub(crate) fn kind_ends(kind: &Name) -> Option<Name> {
 /// Card T2 end classification for a specific act: includes payload-discriminated ends such as
 /// `RolePowerChange { member: false }` (`Ends::RolePower`), while leaving `member: true` as a give.
 pub(crate) fn act_ends(act: &SignedAct) -> Option<Name> {
-    if act.body.kind == grant_kinds::ROLE_POWER_CHANGE {
+    if act.body.kind == grant_kinds::ROLE_POWER_CHANGE
+        || core_grant::circles::is_change(&act.body.kind)
+    {
         return core_grant::ends_of(&act.body.kind, &act.body.payload).map(|e| e.standing());
     }
     kind_ends(&act.body.kind)
@@ -1682,12 +1684,21 @@ fn fold_grant(
         }
         // d. Grant's holder is a plain id (TRIAL[grant-1]): a give to a person or a machine that is
         // not in counts for nothing.
-        if *k == grant_kinds::GIVE
-            && let Some(g) = act.read::<Give>()
-        {
-            let holder_in = match g.holder.kind {
-                HolderKind::Person => s.people.is_in(&PersonId(g.holder.id)),
-                HolderKind::Machine => s.machine.is_in(&MachineId(g.holder.id)),
+        let holder = if *k == grant_kinds::GIVE {
+            act.read::<Give>().map(|g| g.holder)
+        } else if *k == grant_kinds::GIVE_V2 {
+            act.read::<core_grant::GiveV2>()
+                .and_then(|g| match g.target {
+                    core_grant::GrantTarget::Direct(h) => Some(h),
+                    core_grant::GrantTarget::Conditional(_) => None,
+                })
+        } else {
+            None
+        };
+        if let Some(holder) = holder {
+            let holder_in = match holder.kind {
+                HolderKind::Person => s.people.is_in(&PersonId(holder.id)),
+                HolderKind::Machine => s.machine.is_in(&MachineId(holder.id)),
                 // Pack sits above Grant and the fold holds no catalogue: an installed pack is not checked here.
                 HolderKind::Pack => true,
             };
@@ -1699,6 +1710,22 @@ fn fold_grant(
             }
         }
         let history = s.values.ancestry.ancestors(&act.id());
+        if *k == grant_kinds::CIRCLE
+            && let Some(set) = act.read::<core_grant::ChangeSet>()
+            && let core_grant::Change::Circle(circle) = set.change
+            && let Reach::At(area) = circle.reach
+        {
+            use crate::judge::setting_proposal::{check_circle, setting_context};
+            let actor = signer_person(s, act).map(|p| p.0);
+            let known = history.iter().map(|id| id.0).collect();
+            let context = setting_context(s, area, actor).among(&known);
+            check_circle(
+                &context,
+                &cx.tables.keys,
+                &core_decls::grant::keys::CIRCLE_VISIBILITY,
+                &circle.id.place(),
+            )?;
+        }
         if *k == grant_kinds::ROLE_POWER_CHANGE {
             let change = act.read::<core_grant::RolePowerChange>().ok_or_else(|| {
                 Refusal::new(
@@ -1759,6 +1786,14 @@ fn fold_grant(
     let grant_before = owner_given.map(|_| f.grant.clone());
     // Card T23: the act counts for the person People says its signer proves, and for nobody else.
     let mut next_grant = f.grant.clone();
+    let versioned = core_grant::circles::is_change(k) || *k == grant_kinds::GIVE_V2;
+    if versioned {
+        let ancestors = history.iter().map(|a| a.0).collect();
+        let policy = proved_at
+            .unwrap_or(f)
+            .grant_policy(view, &cx.tables.keys, Some(&ancestors));
+        next_grant.resolve_policy(policy);
+    }
     let consumed_once = std::cell::Cell::new(None);
     if let Some(at) = proved_at
         && *k == grant_kinds::TAKE_BACK
@@ -1804,6 +1839,9 @@ fn fold_grant(
             root_holder,
             pact_opening,
         )?;
+    }
+    if versioned {
+        next_grant.resolve_policy(f.grant.policy().clone());
     }
     f.grant = next_grant;
     if let (Some(person), Some(before)) = (owner_given, grant_before)
@@ -6222,6 +6260,226 @@ mod tests {
             OwnerAccess::Direct,
             "direct owner-signed act opens via Direct"
         );
+    }
+
+    #[test]
+    fn p08_limit_leave_block_atomic_move_issuer_loss_owner_basis_and_restrictions_only() {
+        use core_grant::{
+            BindingId, BindingState, Change as Edit, ChangeSet, EndMembership, GiveV2, GrantTarget,
+            Impact, Limit, LimitKind, Membership, Regime, circles::starter,
+        };
+        let Second {
+            mut m,
+            mut a,
+            p2,
+            k2,
+            ..
+        } = second();
+        let owner = first_person();
+        let owners = m.folded.grant.owner_selector(&m.folded.people);
+        assert!(owners[&owner].contains(&a.owner_pub));
+        assert!(!owners.contains_key(&p2));
+        let root = GrantId::of(&[&a.acts[2].id().0.to_stored(), b"owner"]);
+        let subject = Holder::person(p2);
+        let now = Moment(100);
+        let circle = starter("guests");
+        let pins = |m: &TestMachine| m.folded.effective_grants(subject, circle, now).pins;
+        let before = pins(&m);
+        let member = |slot| Membership {
+            subject,
+            circle: starter(slot),
+            pin: None,
+            expires: None,
+            timed_release: false,
+        };
+        let set = |change, authored_under| ChangeSet {
+            change_set_id: id("membership change"),
+            authored_under,
+            change,
+        };
+        let submit =
+            |m: &mut TestMachine, a: &mut StartA, edit: ChangeSet, as_owner: bool, expected| {
+                let key = if as_owner { &a.owner } else { &k2 };
+                let act = a.s.next(m, key, a.vault, edit.kind(), bytes(&edit));
+                assert_eq!(m.take(&act), expected, "{:?}", edit.change);
+                act.id().0
+            };
+        let write = |m: &mut TestMachine, a: &mut StartA, edit| {
+            submit(m, a, set(edit, Some(root)), true, FoldOutcome::Counted)
+        };
+        let add = write(&mut m, &mut a, Edit::Bind(member("guests")));
+        let guests = BindingId::of(&[&add.to_stored()]);
+        let joined = pins(&m);
+        assert_ne!(joined.membership, before.membership);
+        assert_eq!(joined.limits, before.limits);
+        let expand = GiveV2 {
+            target: GrantTarget::Conditional(circle),
+            powers: [powers::ARCHIVE].into(),
+            reach: Reach::Vault,
+            regime: Regime::Bound {
+                sponsor_basis: root,
+            },
+            authored_under: root,
+            parents: [add].into(),
+            change_set_id: id("expansion"),
+        };
+        let act =
+            a.s.next(&m, &a.owner, a.vault, grant_kinds::GIVE_V2, bytes(&expand));
+        assert_eq!(m.take(&act), FoldOutcome::Counted);
+        assert_ne!(pins(&m).clause_heads, joined.clause_heads);
+        let allowed = |m: &TestMachine, power: Name, at| {
+            core_grant::judge_with(
+                &subject,
+                &power,
+                &Reach::Vault,
+                &m.folded.grant,
+                m.folded.role_table(),
+                &m.folded.people,
+                &Default::default(),
+                Moment(at),
+            )
+            .is_yes()
+        };
+        assert!(allowed(&m, powers::ARCHIVE, 100));
+        let end = |binding| EndMembership {
+            binding,
+            keep: BTreeSet::new(),
+        };
+        let mv = set(
+            Edit::Move {
+                from: end(guests),
+                to: member("collaborators"),
+            },
+            Some(root),
+        );
+        let preview = m
+            .folded
+            .grant
+            .preview(
+                mv.clone(),
+                owner,
+                now,
+                &m.folded.people,
+                m.folded.role_table(),
+                &Default::default(),
+            )
+            .unwrap();
+        assert_eq!(preview.change_set_id, mv.change_set_id);
+        assert!(matches!(
+            &preview.impacts[..],
+            [
+                Impact::Positive { added: false, .. },
+                Impact::Positive { added: true, .. }
+            ]
+        ));
+        assert!(!allowed(&m, powers::WORK, 100));
+        let moved = submit(&mut m, &mut a, mv, true, FoldOutcome::Counted);
+        assert!(!allowed(&m, powers::ARCHIVE, 100));
+        assert!(allowed(&m, powers::WORK, 100));
+        let leave = Edit::Leave(end(BindingId::of(&[&moved.to_stored()])));
+        submit(
+            &mut m,
+            &mut a,
+            set(leave, None),
+            false,
+            FoldOutcome::Counted,
+        );
+        assert!(!allowed(&m, powers::WORK, 100));
+        assert!(allowed(&m, powers::READ, 100), "independent grant survived");
+
+        let grant = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            grant_kinds::GIVE,
+            give_payload(subject, powers::TAKE_BACK),
+        );
+        assert_eq!(m.take(&grant), FoldOutcome::Counted);
+        assert_ne!(pins(&m).subject, before.subject);
+        let admin = GrantId::of(&[&grant.id().0.to_stored()]);
+        let block = |subject, expires| {
+            Edit::Block(Limit {
+                subject,
+                reach: Reach::Vault,
+                kind: LimitKind::Deny,
+                expires,
+            })
+        };
+        let lockout = block(Holder::person(owner), None);
+        submit(
+            &mut m,
+            &mut a,
+            set(lockout.clone(), Some(admin)),
+            false,
+            FoldOutcome::Refused,
+        );
+        let refused = submit(
+            &mut m,
+            &mut a,
+            set(lockout, Some(root)),
+            true,
+            FoldOutcome::Refused,
+        );
+        assert_eq!(
+            log::verdict(&m.view(), &ActId(refused)),
+            Some(Verdict::CountsForNothing(core_grant::words::LAST_OWNER))
+        );
+        let limit = submit(
+            &mut m,
+            &mut a,
+            set(block(subject, None), Some(admin)),
+            false,
+            FoldOutcome::Counted,
+        );
+        assert_ne!(pins(&m).limits, before.limits);
+        let take = a.s.next(
+            &m,
+            &a.owner,
+            a.vault,
+            grant_kinds::TAKE_BACK,
+            bytes(&TakeBack { grant: admin }),
+        );
+        assert_eq!(m.take(&take), FoldOutcome::Counted);
+        assert!(!allowed(&m, powers::READ, 100));
+        write(&mut m, &mut a, Edit::ReleaseLimit(limit));
+        assert!(allowed(&m, powers::READ, 100));
+        write(&mut m, &mut a, block(subject, Some(Moment(200))));
+        assert!(!allowed(&m, powers::READ, 100));
+        assert!(allowed(&m, powers::READ, 200));
+
+        let mut c = m
+            .folded
+            .grant
+            .circles()
+            .find(|c| c.id == circle)
+            .unwrap()
+            .clone();
+        c.restrictions.insert(powers::READ);
+        write(&mut m, &mut a, Edit::Circle(c));
+        let add = write(&mut m, &mut a, Edit::Bind(member("guests")));
+        let binding = BindingId::of(&[&add.to_stored()]);
+        assert!(allowed(&m, powers::ARCHIVE, 200));
+        submit(
+            &mut m,
+            &mut a,
+            set(Edit::Leave(end(binding)), None),
+            false,
+            FoldOutcome::Counted,
+        );
+        assert_eq!(
+            m.folded.grant.binding_state(binding, now),
+            Some(BindingState::RestrictionsOnly)
+        );
+        assert!(!allowed(&m, powers::READ, 200));
+        assert!(!allowed(&m, powers::ARCHIVE, 200));
+        write(&mut m, &mut a, Edit::ReleaseRestrictions(binding));
+        assert!(allowed(&m, powers::READ, 200));
+        let mut timed = member("guests");
+        timed.expires = Some(Moment(250));
+        timed.timed_release = true;
+        write(&mut m, &mut a, Edit::Bind(timed));
+        assert!(!allowed(&m, powers::READ, 249));
+        assert!(allowed(&m, powers::READ, 250));
     }
 
     #[test]

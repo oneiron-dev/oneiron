@@ -1013,7 +1013,14 @@ fn memory_purposes() -> Vec<Purpose> {
     v
 }
 fn grant_purposes() -> Vec<Purpose> {
-    vec![core_grant::GrantId::PURPOSE, core_grant::PactId::PURPOSE, core_grant::PassId::PURPOSE]
+    vec![
+        core_grant::GrantId::PURPOSE,
+        core_grant::PactId::PURPOSE,
+        core_grant::PassId::PURPOSE,
+        core_grant::BindingId::PURPOSE,
+        core_grant::circles::STARTER,
+        core_grant::circles::REVISION,
+    ]
 }
 fn line_purposes() -> Vec<Purpose> {
     use core_line::{EventId, HoldId, LineId};

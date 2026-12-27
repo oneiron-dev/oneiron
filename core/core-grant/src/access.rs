@@ -13,6 +13,7 @@
 use crate::rows::{draft, read_body};
 use crate::types::{Grant, GrantId, Holder, HolderKind};
 use crate::words;
+use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
 use core_decls::grant::{EndChoice, GrantKind, SHARE_LINK_LASTS_DEFAULT_MS, keys};
 use core_decls::setting::{AbsentEnd, CompareRule, KeyDecl, Value, ValueType};
@@ -20,6 +21,9 @@ use core_people::{PeoplePart, PersonId, PersonKind};
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
+use crate::{CircleRef, Fallback};
+use core_decls::setting::PlaceKind;
+use std::collections::BTreeMap;
 
 pub const TABLE_LAST_USE: Name = Name::new("grant.last_use");
 pub const KIND_LAST_USE: Name = Name::new("grant.last_use");
@@ -71,9 +75,37 @@ pub fn paused(grant: &Grant, last_use: Option<Moment>, pause_after: &Value, peop
 pub fn setting_keys() -> Vec<KeyDecl> {
     let int = |name: Name, default: Value| KeyDecl::new(name, default, Value::Int(0), CompareRule::SmallerIsStricter).risky();
     vec![
-        int(keys::PERSON_ACCESS_ENDS_AFTER_MS, Value::Absent).absent(AbsentEnd::Loosest, ValueType::Int),
-        int(keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS, Value::Absent).absent(AbsentEnd::Loosest, ValueType::Int),
-        int(keys::SHARE_LINK_LASTS_MS, Value::Int(SHARE_LINK_LASTS_DEFAULT_MS)),
+        int(keys::MAX_HOPS, Value::Int(DEFAULT_HOPS)),
+        KeyDecl::new(
+            keys::LAST_OWNER_LOCKOUT,
+            Value::Bool(true),
+            Value::Bool(true),
+            CompareRule::TrueIsStricter,
+        )
+        .risky(),
+        KeyDecl::new(
+            keys::CIRCLE_FALLBACK,
+            fallback_value(Policy::default().fallback),
+            fallback_value(Fallback::default()),
+            CompareRule::NotComparable,
+        )
+        .risky(),
+        KeyDecl::new(
+            keys::CIRCLE_VISIBILITY,
+            Value::Text("private".into()),
+            Value::Text("private".into()),
+            CompareRule::NotComparable,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Circle])
+        .risky(),
+        int(keys::PERSON_ACCESS_ENDS_AFTER_MS, Value::Absent)
+            .absent(AbsentEnd::Loosest, ValueType::Int),
+        int(keys::AGENT_ACCESS_PAUSES_AFTER_UNUSED_MS, Value::Absent)
+            .absent(AbsentEnd::Loosest, ValueType::Int),
+        int(
+            keys::SHARE_LINK_LASTS_MS,
+            Value::Int(SHARE_LINK_LASTS_DEFAULT_MS),
+        ),
         int(keys::DELEGATE_ENDS_AFTER_MS, Value::Absent).absent(AbsentEnd::Loosest, ValueType::Int),
     ]
 }
@@ -103,5 +135,83 @@ pub fn end_at_give(kind: GrantKind, holder: &Holder, person_ends_after: &Value, 
             GrantKind::Proposal { end: EndChoice::Never }
         }
         other => other,
+    }
+}
+
+pub const DEFAULT_HOPS: i64 = 8;
+
+/// The resolved risky Settings, not another source of authority. The Gate
+/// refreshes these from the same folded slots as the role table.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Policy {
+    pub max_hops: usize,
+    pub last_owner_lockout: bool,
+    pub fallback: Fallback,
+    pub visibility: BTreeMap<CircleRef, Visibility>,
+    pub default_visibility: Visibility,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Visibility {
+    #[default]
+    Private,
+    SelfBadge,
+    MemberList,
+}
+
+impl Visibility {
+    pub fn read(value: &Value) -> Self {
+        match value.as_text() {
+            Some("self_badge") => Self::SelfBadge,
+            Some("member_list") => Self::MemberList,
+            _ => Self::Private,
+        }
+    }
+}
+
+impl Default for Policy {
+    fn default() -> Self {
+        let stranger = Some(crate::circles::starter("stranger"));
+        Self {
+            max_hops: DEFAULT_HOPS as usize,
+            last_owner_lockout: true,
+            fallback: Fallback {
+                unverified: stranger,
+                unclassified: stranger,
+            },
+            visibility: BTreeMap::new(),
+            default_visibility: Visibility::Private,
+        }
+    }
+}
+
+pub fn fallback_value(f: Fallback) -> Value {
+    let slot = |c: Option<CircleRef>| c.map_or(Value::Absent, |c| Value::Text(c.0.to_hex()));
+    Value::Map(BTreeMap::from([
+        ("unverified".into(), slot(f.unverified)),
+        ("unclassified".into(), slot(f.unclassified)),
+    ]))
+}
+
+impl Policy {
+    pub fn resolved(mut read: impl FnMut(Name) -> Value) -> Self {
+        let fallback = read(keys::CIRCLE_FALLBACK);
+        let slot = |key: &str| {
+            let Value::Map(map) = &fallback else {
+                return None;
+            };
+            let raw = core_base::hex::decode::<33>(map.get(key)?.as_text()?)?;
+            Id::from_stored(&raw).map(CircleRef)
+        };
+        Self {
+            max_hops: read(keys::MAX_HOPS).as_int().unwrap_or(0).max(0) as usize,
+            last_owner_lockout: read(keys::LAST_OWNER_LOCKOUT).as_bool().unwrap_or(true),
+            fallback: Fallback {
+                unverified: slot("unverified"),
+                unclassified: slot("unclassified"),
+            },
+            visibility: BTreeMap::new(),
+            default_visibility: Visibility::read(&read(keys::CIRCLE_VISIBILITY)),
+        }
     }
 }

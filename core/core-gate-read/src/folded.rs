@@ -421,6 +421,55 @@ impl Folded {
         }
     }
 
+    pub fn effective_grants(
+        &self,
+        subject: core_grant::Holder,
+        circle: core_grant::CircleRef,
+        now: core_rows::scope::Moment,
+    ) -> core_grant::circles::Effective<'_> {
+        self.grant.effective(subject, circle, now)
+    }
+
+    pub(crate) fn grant_policy(
+        &self,
+        view: &dyn View,
+        keys: &KeyTable,
+        ancestors: Option<&BTreeSet<Id>>,
+    ) -> core_grant::access::Policy {
+        use core_decls::grant::keys::CIRCLE_VISIBILITY;
+        use core_grant::access::{Policy, Visibility};
+        let read = |key: Name, place| {
+            let Some(decl) = keys.get(&key) else {
+                return Value::Absent;
+            };
+            let empty = view
+                .get(&core_setting::default_row_key(&key))
+                .and_then(|r| r.read::<DefaultRow>())
+                .filter(|r| r.key == key && core_setting::value_fits(decl, &r.value))
+                .map_or(SlotRead::Unreadable, |r| SlotRead::Value(r.value));
+            let slot = SlotId { key, place };
+            let result = match ancestors {
+                Some(ids) => self
+                    .setting
+                    .read_among(&slot, keys, &empty, ids)
+                    .map(|r| r.0),
+                None => self.setting.read(&slot, keys, &empty).map(|r| r.0),
+            };
+            match result {
+                Some(SlotRead::Value(value)) => value,
+                _ => decl.strictest.clone(),
+            }
+        };
+        let mut policy = Policy::resolved(|key| read(key, SettingPlace::Vault));
+        for slot in self.setting.slots().filter(|s| s.key == CIRCLE_VISIBILITY) {
+            if let Some(id) = core_grant::CircleRef::from_place(slot.place) {
+                let value = read(CIRCLE_VISIBILITY, slot.place);
+                policy.visibility.insert(id, Visibility::read(&value));
+            }
+        }
+        policy
+    }
+
     /// The Owners who are in (Grant's answer), in id order.
     pub fn owners(&self) -> &[PersonId] {
         self.values
@@ -801,6 +850,10 @@ impl Folded {
     /// default that does not fit the key (Setting's `value_fits`: a role's power named twice).
     // TRIAL[join-setting-default]: Setting's own reader of a fitted default (`row::read_default`) is not public; the same condition is asked here through `value_fits`.
     pub fn refresh_role_table(&mut self, view: &dyn View, keys: &KeyTable) {
+        if keys.get(&core_decls::grant::keys::MAX_HOPS).is_some() {
+            let policy = self.grant_policy(view, keys, None);
+            self.grant.resolve_policy(policy);
+        }
         let value = match keys.get(&KEY_ROLE_TABLE) {
             None => Value::Map(BTreeMap::new()),
             Some(decl) => {

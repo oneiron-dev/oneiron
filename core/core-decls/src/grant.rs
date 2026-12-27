@@ -446,6 +446,57 @@ impl Give {
     }
 }
 
+/// A reference, not a second circle namespace. For a Scope circle this is precisely
+/// the id in the SettingPlace::Circle proved by the Gate (including personal scope).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct CircleRef(pub Id);
+
+impl CircleRef {
+    pub fn place(self) -> crate::setting::SettingPlace {
+        crate::setting::SettingPlace::Circle(self.0)
+    }
+
+    pub fn from_place(place: crate::setting::SettingPlace) -> Option<Self> {
+        match place {
+            crate::setting::SettingPlace::Circle(id) => Some(Self(id)),
+            _ => None,
+        }
+    }
+}
+
+core_base::typed_id!(pub BindingId, "grant.binding");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum GrantTarget {
+    Direct(Holder),
+    Conditional(CircleRef),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Regime {
+    Independent,
+    Bound { sponsor_basis: GrantId },
+}
+
+/// Each expansion is a new, independently revocable clause. Parents are checked
+/// against signed ancestry; they are not themselves proof of having seen an act.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GiveV2 {
+    pub target: GrantTarget,
+    pub powers: BTreeSet<Name>,
+    pub reach: Reach,
+    pub regime: Regime,
+    pub authored_under: GrantId,
+    pub parents: BTreeSet<Id>,
+    pub change_set_id: Id,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fallback {
+    pub unverified: Option<CircleRef>,
+    pub unclassified: Option<CircleRef>,
+}
+
 /// The names of the seven presets (ARCH-0043 `#seven-presets`; ROLES-CHECKIN = A, 10 Nov 2026).
 pub mod roles {
     use core_base::register::Name;
@@ -602,6 +653,10 @@ pub mod powers {
 /// Owner, an end is a take-back or the end written.
 pub mod keys {
     use core_base::register::Name;
+    pub const MAX_HOPS: Name = Name::new("grant.delegation.max_hops");
+    pub const LAST_OWNER_LOCKOUT: Name = Name::new("grant.last_owner_lockout");
+    pub const CIRCLE_FALLBACK: Name = Name::new("grant.circle.fallback");
+    pub const CIRCLE_VISIBILITY: Name = Name::new("grant.circle.visibility");
     /// The end a give to a PERSON gets when its giver writes none, in ms after the give. Absent (the default): none,
     /// a person keeps what they are given until it is taken back (GR-7). Set: written into the Grant at the give
     /// as `GrantKind::OrdinaryEnding`; a Grant given before it was set keeps no end.

@@ -44,6 +44,8 @@ pub enum Ends {
     /// A lapse (`grant.act.lapse`): the Grant ran out by time (ends the Grant itself, never
     /// reaches concurrent gives or `RolePowerChange` entries as a take-back).
     GrantLapse(GrantId),
+    Membership(BindingId),
+    Limit(Limit),
 }
 
 /// Which standing an act of one of Grant's kinds ends, or `None` when the act is no end (a give,
@@ -54,6 +56,18 @@ pub enum Ends {
 /// exception: a `grant.act.pact_end_v2` with the other Owner's proof gives `None`, because it ends the pact only
 /// once the pact is read under terms signed by both that name its key ([`crate::pact::view`]).
 pub fn ends_of(kind: &Name, payload: &[u8]) -> Option<Ends> {
+    // Like a role cell edit, membership has no fixed direction by kind.
+    if crate::circles::is_change(kind) {
+        let set: ChangeSet = fold::decode(payload).ok()?;
+        if set.kind() != *kind {
+            return None;
+        }
+        return match set.change {
+            Change::Leave(from) | Change::Move { from, .. } => Some(Ends::Membership(from.binding)),
+            Change::Block(limit) => Some(Ends::Limit(limit)),
+            _ => None,
+        };
+    }
     if *kind == act_kinds::ROLE_POWER_CHANGE {
         return fold::decode::<crate::act_power::RolePowerChange>(payload)
             .ok()
@@ -106,6 +120,8 @@ impl Ends {
             Ends::Pass(_) => standing::PASS,
             Ends::Guest { .. } => standing::GUEST,
             Ends::Pact(_) => standing::PACT,
+            Ends::Membership(_) => standing::MEMBERSHIP,
+            Ends::Limit(_) => standing::LIMIT,
         }
     }
 }

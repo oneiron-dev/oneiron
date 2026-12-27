@@ -12,6 +12,8 @@ pub mod standing {
     use core_base::register::Name;
     /// A Grant, as a whole or some of its powers: a take-back, a give-up, a narrowing, a lapse.
     pub const GRANT: Name = Name::new("grant.standing.grant");
+    pub const MEMBERSHIP: Name = Name::new("grant.standing.membership");
+    pub const LIMIT: Name = Name::new("grant.standing.limit");
     /// A one-time pass: its take-back or its end.
     pub const PASS: Name = Name::new("grant.standing.pass");
     /// One guest Grant under a pact.

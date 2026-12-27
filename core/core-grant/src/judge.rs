@@ -314,7 +314,13 @@ pub fn owner_grants_naming_keys(
             let keys: Vec<Name> = setting_keys_named(g)
                 .into_iter()
                 .filter(|k| {
-                    setting_key_power(k).is_some_and(|power| !g.narrowings.iter().any(|n| n.removes.contains(&power) && n.at.reaches(at, chain)))
+                    setting_key_power(k).is_some_and(|power| {
+                        !part.suppressed(*holder, &power, at, chain, now, None)
+                            && !g
+                                .narrowings
+                                .iter()
+                                .any(|n| n.removes.contains(&power) && n.at.reaches(at, chain))
+                    })
                 })
                 .collect();
             (!keys.is_empty()).then_some((g.id, keys))
@@ -359,6 +365,45 @@ pub fn owners(part: &GrantPart, people: &PeoplePart) -> Vec<PersonId> {
     out
 }
 
+/// One budget and one visited set per positive path. Walking iteratively keeps
+/// even an intentionally large Setting independent of the thread's stack.
+pub(crate) struct Walk {
+    remaining: usize,
+    visited: std::collections::BTreeSet<GrantId>,
+}
+
+impl Walk {
+    pub(crate) fn new(part: &GrantPart) -> Self {
+        Self {
+            remaining: part.policy.max_hops,
+            visited: Default::default(),
+        }
+    }
+    pub(crate) fn step(&mut self, id: GrantId) -> bool {
+        if self.remaining == 0 || !self.visited.insert(id) {
+            return false;
+        }
+        self.remaining -= 1;
+        true
+    }
+}
+
+impl GrantPart {
+    pub(crate) fn bound_parent(&self, id: GrantId) -> Option<GrantId> {
+        match self.circles.direct.get(&id)?.regime {
+            Regime::Independent => None,
+            Regime::Bound { sponsor_basis } => Some(sponsor_basis),
+        }
+    }
+}
+
+/// Historical parents and the shipped role defaults of a registered act
+/// power must follow every sponsor, not only the first grant in the chain.
+pub(crate) struct GrantContext<'a> {
+    pub(crate) at: Option<AtParents<'a>>,
+    pub(crate) defaults: Option<&'a std::collections::BTreeSet<Name>>,
+}
+
 /// Whether one Grant gives `power` at `at` now, and with which line maxima. A role grant whose
 /// table cannot be read gives nothing and says why.
 #[allow(clippy::too_many_arguments)]
@@ -373,54 +418,101 @@ pub(crate) fn grant_gives(
     now: Moment,
     passing_on: bool,
     depth: u8,
-    at_parents: Option<AtParents<'_>>,
+    context: Option<GrantContext<'_>>,
 ) -> Result<Option<(bool, BTreeMap<Id, u64>)>, Refusal> {
-    let Some(g) = version_of(part, &id, at_parents) else { return Ok(None) };
-    if let Some(p) = g.holder.as_person()
-        && !people.is_in(&p)
-    {
-        return Ok(None);
-    }
-    // GR-7 with VA-11: an end by time is taken when this machine's own clock is past it.
-    if g.kind.ends().is_some_and(|ends| now >= ends) {
-        return Ok(None);
-    }
-    if passing_on && !g.kind.may_pass_on() {
-        return Ok(None);
-    }
-    if !g.reach.reaches(at, chain) {
-        return Ok(None);
-    }
-    // Narrowing along the chain: a narrowing at any ancestor of the place applies; the strictest wins.
-    if g.narrowings.iter().any(|n| n.removes.contains(power) && n.at.reaches(at, chain)) {
-        return Ok(None);
-    }
-    let named = is_owner_grant(&g)
-        || g.powers.contains(power)
-        || match &g.role {
-            None => false,
-            Some(r) if crate::act_power::verb_of_act_power(power).is_some() => {
-                part.role_power_allows_at(r, power, at, chain, table, at_parents)?
-            }
-            Some(r) => table.map_err(Clone::clone)?.powers_of(r).is_some_and(|s| s.contains(power)),
+    let at_parents = context.as_ref().and_then(|cx| cx.at);
+    let defaults = context.and_then(|cx| cx.defaults);
+    let mut walk = Walk::new(part);
+    let mut id = id;
+    let mut maxima = BTreeMap::new();
+    // The caller already proved membership for this particular clause.
+    if let Some(clause) = part.circles.clauses.get(&id) {
+        let Regime::Bound { sponsor_basis } = clause.give.regime else {
+            return Ok(None);
         };
-    if !named {
-        return Ok(None);
-    }
-    if g.kind.is_delegate() {
-        // A Delegate never holds more than its grantor holds now (ARCH-0093 1.2): met with its
-        // parent at each use; an end of the parent is an end of the child, with no write.
-        if depth >= 8 {
+        if !clause.give.reach.reaches(at, chain)
+            || !clause.give.powers.contains(power)
+            || passing_on
+            || !walk.step(id)
+        {
             return Ok(None);
         }
-        return match g.parent {
-            Some(parent) => Ok(grant_gives(part, parent, power, at, table, people, chain, now, false, depth + 1, at_parents)?
-                .filter(|(is_proposal, _)| !*is_proposal)
-                .map(|_| (false, g.line_maxima.clone()))),
-            None => Ok(None),
-        };
+        id = sponsor_basis;
     }
-    Ok(Some((g.kind.is_proposal(), g.line_maxima.clone())))
+    for _ in 0..depth {
+        let Some(left) = walk.remaining.checked_sub(1) else {
+            return Ok(None);
+        };
+        walk.remaining = left;
+    }
+    loop {
+        let Some(g) = version_of(part, &id, at_parents) else {
+            return Ok(None);
+        };
+        if let Some(p) = g.holder.as_person()
+            && !people.is_in(&p)
+        {
+            return Ok(None);
+        }
+        if (depth != 0 || !walk.visited.is_empty())
+            && part.suppressed(g.holder, power, at, chain, now, at_parents)
+        {
+            return Ok(None);
+        }
+        // GR-7 with VA-11: an end by time is taken when this machine's own clock is past it.
+        if g.kind.ends().is_some_and(|ends| now >= ends) {
+            return Ok(None);
+        }
+        if passing_on && walk.visited.is_empty() && !g.kind.may_pass_on() {
+            return Ok(None);
+        }
+        if !g.reach.reaches(at, chain) {
+            return Ok(None);
+        }
+        // Narrowing along the chain: a narrowing at any ancestor of the place applies; the strictest wins.
+        if g.narrowings
+            .iter()
+            .any(|n| n.removes.contains(power) && n.at.reaches(at, chain))
+        {
+            return Ok(None);
+        }
+        let named = is_owner_grant(&g)
+            || g.powers.contains(power)
+            || match &g.role {
+                None => false,
+                Some(r) if crate::act_power::verb_of_act_power(power).is_some() => {
+                    part.role_power_allows_at(r, power, at, chain, table, at_parents, defaults)?
+                }
+                Some(r) => table
+                    .map_err(Clone::clone)?
+                    .powers_of(r)
+                    .is_some_and(|s| s.contains(power)),
+            };
+        if !named {
+            return Ok(None);
+        }
+        crate::fold::merge_min(&mut maxima, g.line_maxima.clone());
+        let parent = if g.kind.is_delegate() {
+            let Some(parent) = g.parent else {
+                return Ok(None);
+            };
+            Some(parent)
+        } else {
+            part.bound_parent(g.id)
+        };
+        let Some(parent) = parent else {
+            let result = Some((g.kind.is_proposal(), maxima));
+            return Ok(if walk.visited.is_empty() && depth == 0 {
+                result
+            } else {
+                result.filter(|(is_proposal, _)| !*is_proposal)
+            });
+        };
+        if !walk.step(id) || g.kind.is_proposal() {
+            return Ok(None);
+        }
+        id = parent;
+    }
 }
 
 /// Whether `actor` holds `power` at `at` now, and under which Grant. `passing_on` asks for a Grant
@@ -454,8 +546,33 @@ pub(crate) fn holds_at(
     passing_on: bool,
     at_parents: Option<AtParents<'_>>,
 ) -> Result<(Basis, BTreeMap<Id, u64>), Refusal> {
+    let positive = positive_path(
+        actor, power, at, part, table, people, chain, now, passing_on, at_parents,
+    )?;
+    if part.suppressed(*actor, power, at, chain, now, at_parents) {
+        return Err(Refusal::new(
+            words::MISSING_POWER,
+            "a principal restriction applies here",
+        ));
+    }
+    Ok(positive)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn positive_path(
+    actor: &Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+    passing_on: bool,
+    at_parents: Option<AtParents<'_>>,
+) -> Result<(Basis, BTreeMap<Id, u64>), Refusal> {
     if let Some(p) = actor.as_person() {
-        if !people.is_in(&p) {
+        if !people.is_in(&p) && (people.standing(&p).is_some() || passing_on) {
             return Err(Refusal::new(words::NOT_STANDING, "the actor is not in the vault"));
         }
         if let Some(owner) = owner_grant_at(p, part, people, at_parents) {
@@ -464,8 +581,11 @@ pub(crate) fn holds_at(
     }
     let mut proposal = None;
     let mut unreadable = None;
+    let history = || at_parents.map(|at| GrantContext { at: Some(at), defaults: None });
     for g in candidates(part, actor, at_parents) {
-        match grant_gives(part, g.id, power, at, table, people, chain, now, passing_on, 0, at_parents) {
+        match grant_gives(
+            part, g.id, power, at, table, people, chain, now, passing_on, 0, history(),
+        ) {
             Ok(Some((false, maxima))) => return Ok((Basis::Grant(g.id), maxima)),
             Ok(Some((true, maxima))) => {
                 proposal.get_or_insert((Basis::Grant(g.id), maxima));
@@ -474,12 +594,64 @@ pub(crate) fn holds_at(
             Err(r) => unreadable = Some(r),
         }
     }
+    if !passing_on
+        && actor
+            .as_person()
+            .is_none_or(|p| people.standing(&p).is_none() || people.is_in(&p))
+    {
+        for clause in part.conditional(*actor, true, power, now, at_parents) {
+            if let Some((false, maxima)) = grant_gives(
+                part, clause.id, power, at, table, people, chain, now, false, 0, history(),
+            )? {
+                return Ok((Basis::Grant(clause.id), maxima));
+            }
+        }
+    }
+    if actor.as_person().is_some_and(|p| !people.is_in(&p)) {
+        return Err(Refusal::new(
+            words::NOT_STANDING,
+            "the actor is not in the vault",
+        ));
+    }
     if let Some(found) = proposal {
         return Ok(found);
     }
     Err(unreadable.unwrap_or_else(|| {
         Refusal::new(words::MISSING_POWER, format!("no standing Grant gives {power} here: a missing power is a missing verb"))
     }))
+}
+
+/// An unverified caller has no direct or member paths. The Gate may ask for
+/// the unverified fallback only; a name supplied by that caller proves nothing.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_unverified(
+    principal: Holder,
+    power: &Name,
+    at: &Reach,
+    part: &GrantPart,
+    table: Result<&RoleTable, &Refusal>,
+    people: &PeoplePart,
+    chain: &ParentChain,
+    now: Moment,
+) -> Verdict {
+    for c in part.conditional(principal, false, power, now, None) {
+        if let Ok(Some((false, line_maxima))) = grant_gives(
+            part, c.id, power, at, table, people, chain, now, false, 0, None,
+        ) && !part.suppressed(principal, power, at, chain, now, None)
+        {
+            return Verdict::Yes(Allowed {
+                under: vec![Under {
+                    holder: principal,
+                    basis: Basis::Grant(c.id),
+                }],
+                line_maxima,
+            });
+        }
+    }
+    Verdict::No(Refusal::new(
+        words::MISSING_POWER,
+        "no unverified fallback power here",
+    ))
 }
 
 /// THE judgement: may `actor` use `power` at `at` now? Yes under which Grant, or a refusal with a
@@ -569,7 +741,33 @@ pub fn judge_under(
 ) -> Verdict {
     let refused = || Verdict::No(Refusal::new(words::MISSING_POWER, format!("the Grant this work was admitted under does not give {power} here now")));
     if actor.as_person().is_some_and(|p| !people.is_in(&p)) {
-        return Verdict::No(Refusal::new(words::NOT_STANDING, "the actor is not in the vault"));
+        return Verdict::No(Refusal::new(
+            words::NOT_STANDING,
+            "the actor is not in the vault",
+        ));
+    }
+    if part.suppressed(*actor, power, at, chain, now, None) {
+        return refused();
+    }
+    if part.circles.clauses.contains_key(&admitted) {
+        if !part
+            .conditional(*actor, true, power, now, None)
+            .any(|c| c.id == admitted)
+        {
+            return refused();
+        }
+        return match grant_gives(
+            part, admitted, power, at, table, people, chain, now, false, 0, None,
+        ) {
+            Ok(Some((false, line_maxima))) => Verdict::Yes(Allowed {
+                under: vec![Under {
+                    holder: *actor,
+                    basis: Basis::Grant(admitted),
+                }],
+                line_maxima,
+            }),
+            _ => refused(),
+        };
     }
     let Some((g, _)) = part.grant(&admitted) else { return refused() };
     if g.holder != *actor || !part.standing_of(actor).iter().any(|s| s.id == admitted) {

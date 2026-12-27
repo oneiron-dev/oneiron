@@ -14,6 +14,7 @@ use core_decls::grant::{EndChoice, Holder};
 use core_people::PersonId;
 use core_decls::grant::powers;
 use core_grant::{PassId, act_kinds};
+use core_grant::{Change, ChangeSet, GiveV2, Preview};
 use core_pack_api::{ActContext, Undo};
 use core_base::register::{Name, Refusal};
 use core_rows::scope::Moment;
@@ -29,6 +30,16 @@ pub use core_grant::fold::{Give, TakeBack};
 pub use core_grant::{GrantId, GrantKind, GrantState, Reach};
 
 pub const GIVE: Name = Name::new("grant.give");
+pub const GIVE_V2: Name = Name::new("grant.give_v2");
+pub const CIRCLE: Name = Name::new("grant.circle");
+pub const BIND: Name = Name::new("grant.bind");
+pub const LEAVE: Name = Name::new("grant.leave");
+pub const BLOCK: Name = Name::new("grant.block");
+pub const MOVE: Name = Name::new("grant.move");
+pub const RELEASE: Name = Name::new("grant.release");
+pub const MATERIALIZE: Name = Name::new("grant.materialize");
+pub const PREVIEW: Name = Name::new("grant.preview");
+pub const BADGES: Name = Name::new("grant.badges");
 pub const GIVE_ROLE: Name = Name::new("grant.give_role");
 pub const MAKE_OWNER: Name = Name::new("grant.make_owner");
 pub const TAKE_BACK: Name = Name::new("grant.take_back");
@@ -84,7 +95,60 @@ pub struct GrantEndSeen {
 
 pub(crate) fn verbs() -> Vec<CoreVerb> {
     let grants = [effects::GRANTS, guarded::WORLD_WIDENING];
+    let edit = |verb: Name, power, run| CoreVerb {
+        decl: write(
+            verb,
+            "grant.change_set",
+            "grant.nothing",
+            classes::WIDEN_OTHERS_GRANT,
+            Undo::OneWay,
+            &grants,
+            &[Loss::SecretLeaving, Loss::OwnerLockedOut],
+            power,
+        ),
+        run,
+    };
     vec![
+        CoreVerb {
+            decl: write(
+                GIVE_V2,
+                "grant.give_v2",
+                "grant.nothing",
+                classes::WIDEN_OTHERS_GRANT,
+                Undo::ByVerb { verb: TAKE_BACK },
+                &grants,
+                &[Loss::SecretLeaving],
+                powers::GIVE,
+            ),
+            run: give_v2,
+        },
+        edit(CIRCLE, powers::GIVE, |c, v, i, f| {
+            change(CIRCLE, c, v, i, f)
+        }),
+        edit(BIND, powers::ASSIGN_ROLE, |c, v, i, f| {
+            change(BIND, c, v, i, f)
+        }),
+        edit(LEAVE, powers::READ, |c, v, i, f| change(LEAVE, c, v, i, f)),
+        edit(BLOCK, powers::TAKE_BACK, |c, v, i, f| {
+            change(BLOCK, c, v, i, f)
+        }),
+        edit(MOVE, powers::ASSIGN_ROLE, |c, v, i, f| {
+            change(MOVE, c, v, i, f)
+        }),
+        edit(RELEASE, powers::GIVE, |c, v, i, f| {
+            change(RELEASE, c, v, i, f)
+        }),
+        edit(MATERIALIZE, powers::GIVE, |c, v, i, f| {
+            change(MATERIALIZE, c, v, i, f)
+        }),
+        CoreVerb {
+            decl: read(PREVIEW, "grant.change_set", "grant.preview", powers::READ),
+            run: preview,
+        },
+        CoreVerb {
+            decl: read(BADGES, "grant.holder", "grant.badges", powers::READ),
+            run: badges,
+        },
         // A give widens what someone may see: an agent's widening of a world is guarded (Check-in
         // names it only when the actor is an agent).
         CoreVerb {
@@ -162,8 +226,15 @@ pub(crate) fn grant_act(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>,
     // S19: the give is the first use of the Grant of an app or agent it makes, as the Gate writes it at a signed give.
     let id = core_grant::GrantId::of(&[&super::act_id(cx).to_stored()]);
     let batch = match next.grant(&id) {
-        Some((g, _)) if kind == act_kinds::GIVE && core_grant::access::is_app_or_agent(&g.holder, &f.people) => {
-            batch.put(core_grant::access::last_use_row(id, cx.at, &super::vault_place()))
+        Some((g, _))
+            if (kind == act_kinds::GIVE || kind == act_kinds::GIVE_V2)
+                && core_grant::access::is_app_or_agent(&g.holder, &f.people) =>
+        {
+            batch.put(core_grant::access::last_use_row(
+                id,
+                cx.at,
+                &super::vault_place(),
+            ))
         }
         _ => batch,
     };
@@ -183,10 +254,115 @@ fn give(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -
     not_the_owner_role(&g.role)?;
     let g = Give { kind: kind_at_give(cx, view, facts, &g)?, ..g };
     let reach = g.reach;
-    grant_act(cx, view, facts, act_kinds::GIVE, core_grant::fold::payload(&g), &reach)
+    grant_act(
+        cx,
+        view,
+        facts,
+        act_kinds::GIVE,
+        core_grant::fold::payload(&g),
+        &reach,
+    )
 }
 
-fn give_role(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
+fn give_v2(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let g: GiveV2 = args(&GIVE_V2, input)?;
+    grant_act(
+        cx,
+        view,
+        facts,
+        act_kinds::GIVE_V2,
+        core_grant::fold::payload(&g),
+        &g.reach,
+    )
+}
+
+fn change(
+    verb: Name,
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let set: ChangeSet = args(&verb, input)?;
+    let expected = match &set.change {
+        Change::Circle(_) => CIRCLE,
+        Change::Bind(_) | Change::Confirm(_) => BIND,
+        Change::Leave(_) => LEAVE,
+        Change::Block(_) => BLOCK,
+        Change::Move { .. } => MOVE,
+        Change::ReleaseLimit(_) | Change::ReleaseRestrictions(_) => RELEASE,
+        Change::Materialize(_) => MATERIALIZE,
+    };
+    if expected != verb {
+        return Err(Refusal::new(
+            core_grant::words::PAYLOAD_UNREADABLE,
+            "wrong verb for change",
+        ));
+    }
+    grant_act(
+        cx,
+        view,
+        facts,
+        set.kind(),
+        core_grant::fold::payload(&set),
+        &set.reach(),
+    )
+}
+
+fn preview(
+    cx: &ActContext,
+    _: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let set: ChangeSet = args(&PREVIEW, input)?;
+    let f = facts.folded;
+    let chain = super::chain_of(&set.reach());
+    let result = f.grant.preview(
+        set,
+        person_of(cx)?,
+        facts.times.authority,
+        &f.people,
+        f.role_table(),
+        &chain,
+    )?;
+    Ok(CoreAnswer {
+        output: output(&result),
+        ..CoreAnswer::default()
+    })
+}
+
+fn badges(
+    cx: &ActContext,
+    _: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let subject: Holder = args(&BADGES, input)?;
+    let badges: Vec<_> = facts
+        .folded
+        .grant
+        .badges(cx.actor, subject, facts.times.authority)
+        .into_iter()
+        .map(|c| c.label.clone())
+        .collect();
+    Ok(CoreAnswer {
+        output: output(&badges),
+        ..CoreAnswer::default()
+    })
+}
+
+fn give_role(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
     let a: RoleArgs = args(&GIVE_ROLE, input)?;
     not_the_owner_role(&Some(a.role.clone()))?;
     let g = Give {
@@ -394,6 +570,155 @@ mod tests {
     use super::super::testing::*;
     use super::*;
 
+    #[test]
+    fn p08_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
+        use core_decls::grant::keys::*;
+        use core_grant::access::{Visibility, fallback_value};
+        use core_grant::circles::starter;
+        use core_grant::{Fallback, GrantTarget, Limit, LimitKind, Regime};
+        use core_setting::{Caller, KeyTable, MayChange, SettingPart, SettingPlace};
+        let mut bed = Bed::with_owner("ann");
+        let ann = person("ann");
+        let bob = person("bob");
+        bed.folded.people.admit(bob, core_people::PersonKind::Human);
+        let root = bed.grant_basis(ann).grant().unwrap();
+        let labels: BTreeSet<_> = bed
+            .folded
+            .grant
+            .circles()
+            .map(|c| c.label.as_str())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "inner",
+                "family",
+                "work",
+                "collaborators",
+                "guests",
+                "sandboxed",
+                "stranger"
+            ]
+            .into()
+        );
+        let slot = starter("guests");
+        let edit = GiveV2 {
+            target: GrantTarget::Conditional(slot),
+            powers: [powers::WORK].into(),
+            reach: Reach::Vault,
+            regime: Regime::Bound {
+                sponsor_basis: root,
+            },
+            authored_under: root,
+            parents: BTreeSet::new(),
+            change_set_id: id("edit"),
+        };
+        let has_work = |bed: &Bed| {
+            bed.folded
+                .grant
+                .template(slot)
+                .any(|c| c.give.powers.contains(&powers::WORK))
+        };
+        assert!(!has_work(&bed));
+        let unauthorized = bed.run(&verb("grant.give_v2"), bob, "not ann", &edit);
+        assert_eq!(word(unauthorized), core_grant::words::GIVER_LACKS_POWER);
+        assert!(!has_work(&bed));
+        let change = bed.run(&verb("grant.give_v2"), ann, "edit", &edit).unwrap();
+        bed.apply(change.batch);
+        let (part, unreadable) = core_grant::rows::part_from_rows(&bed.store.snapshot());
+        assert!(unreadable.is_empty());
+        bed.folded.grant = part.into();
+        assert!(has_work(&bed));
+        let decls = core_grant::access::setting_keys();
+        let keys = KeyTable::build(decls.into_iter().map(|d| (Name::new("grant"), d))).unwrap();
+        bed.apply(core_setting::first_commit(&keys));
+        let none = Fallback::default();
+        let stranger = Some(starter("stranger"));
+        let fallback = Fallback {
+            unverified: stranger,
+            unclassified: stranger,
+        };
+        let read = |bed: &Bed, key: &Name| {
+            core_setting::value_in_force(
+                &bed.store.snapshot(),
+                &keys,
+                key,
+                &core_setting::ReadAt::vault(),
+            )
+            .unwrap()
+            .value
+        };
+        let owner = Caller {
+            is_owner: true,
+            owner_grants: &[],
+        };
+        let other = Caller {
+            is_owner: false,
+            owner_grants: &[],
+        };
+        let lock = ChangeSet {
+            change_set_id: id("lock"),
+            authored_under: Some(root),
+            change: Change::Block(Limit {
+                subject: Holder::person(ann),
+                reach: Reach::Vault,
+                kind: LimitKind::Deny,
+                expires: None,
+            }),
+        };
+        let block = verb("grant.block");
+        assert_eq!(
+            word(bed.run(&block, ann, "locked", &lock)),
+            core_grant::words::LAST_OWNER
+        );
+        for (key, seed, after) in [
+            (MAX_HOPS, Value::Int(8), Value::Int(12)),
+            (LAST_OWNER_LOCKOUT, Value::Bool(true), Value::Bool(false)),
+            (
+                CIRCLE_FALLBACK,
+                fallback_value(fallback),
+                fallback_value(none),
+            ),
+            (
+                CIRCLE_VISIBILITY,
+                Value::Text("private".into()),
+                Value::Text("self_badge".into()),
+            ),
+        ] {
+            let mark = core_setting::mark_in_force(&bed.store.snapshot(), &keys, &key).unwrap();
+            assert_eq!(read(&bed, &key), seed);
+            let refuse = core_setting::may_change(&key, mark, &other).unwrap_err();
+            assert_eq!(refuse.word, core_setting::words::RISKY_NEEDS_OWNER);
+            assert_eq!(read(&bed, &key), seed);
+            assert_eq!(
+                core_setting::may_change(&key, mark, &owner),
+                Ok(MayChange::Owner)
+            );
+            let batch = core_setting::set(
+                &bed.store.snapshot(),
+                &keys,
+                &key,
+                SettingPlace::Vault,
+                after.clone(),
+            )
+            .unwrap();
+            bed.apply(batch);
+            assert_eq!(read(&bed, &key), after);
+        }
+        let view = bed.store.snapshot();
+        bed.folded.setting = SettingPart::from_rows(&view).into();
+        bed.folded.refresh_role_table(&view, &keys);
+        let policy = bed.folded.grant.policy();
+        assert_eq!(policy.max_hops, 12);
+        assert_eq!(policy.fallback, none);
+        assert_eq!(policy.default_visibility, Visibility::SelfBadge);
+        assert!(!policy.last_owner_lockout);
+        let lockout = bed.run(&block, ann, "overridden", &lock).unwrap();
+        bed.apply(lockout.batch);
+        let (after, _) = core_grant::rows::part_from_rows(&bed.store.snapshot());
+        assert!(after.limits(Holder::person(ann)).any(|l| l.owner_basis));
+    }
+
     fn member_give(holder: Holder) -> RoleArgs {
         RoleArgs { holder, role: core_decls::grant::roles::MEMBER, reach: Reach::Vault }
     }
@@ -496,6 +821,10 @@ mod tests {
 pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     w.form::<()>(Name::new("grant.nothing"));
     w.form::<Give>(Name::new("grant.give"));
+    w.form::<GiveV2>(GIVE_V2);
+    w.form::<ChangeSet>(Name::new("grant.change_set"));
+    w.form::<Preview>(PREVIEW);
+    w.form::<Vec<String>>(BADGES);
     w.form::<RoleArgs>(Name::new("grant.role_args"));
     w.form::<Holder>(Name::new("grant.holder"));
     w.form::<TakeBack>(Name::new("grant.take_back"));

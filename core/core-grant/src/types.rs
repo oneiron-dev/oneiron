@@ -4,7 +4,7 @@
 use core_base::fingerprint::Id;
 use core_people::PersonId;
 use core_base::register::Name;
-use core_rows::scope::Place;
+use core_rows::scope::{Moment, Place};
 use core_scope::ParentChain;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 pub use core_decls::grant::{EndChoice, GrantId, GrantKind, Holder, HolderKind, Reach};
 // A pact's forms are the seam's too (need G52): the fold of its moves is `crate::pact`.
 pub use core_decls::grant::{GuestPower, PactId};
+pub use core_decls::grant::{BindingId, CircleRef, Fallback, GiveV2, GrantTarget, Regime};
 
 /// The typed id of the person who holds a Grant.
 pub trait HolderPerson {
@@ -184,4 +185,158 @@ pub struct Pact {
     /// `grant.act.pact_make`. Its row is a stored form with names, so a pact's row may grow.
     #[serde(default)]
     pub moves: crate::pact::PactMoves,
+}
+
+/// Labels are display data only. A manager can bind within this envelope but
+/// cannot change the clauses, confer outside the area or remove obligations.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Circle {
+    pub id: CircleRef,
+    pub label: String,
+    pub reach: Reach,
+    pub membership_envelope: BTreeSet<Name>,
+    pub restrictions: BTreeSet<Name>,
+    pub obligations: BTreeSet<Name>,
+}
+
+impl Circle {
+    pub fn restrictive(&self) -> bool {
+        !self.restrictions.is_empty() || !self.obligations.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clause {
+    pub id: GrantId,
+    pub give: GiveV2,
+    pub giver: Giver,
+    pub start: Option<Id>,
+    pub revocations: BTreeSet<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BindingState {
+    Active,
+    RestrictionsOnly,
+    Ended,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Membership {
+    pub subject: Holder,
+    pub circle: CircleRef,
+    /// A snapshot admits only these clause ids, never reviving a revoked clause.
+    pub pin: Option<BTreeSet<GrantId>>,
+    pub expires: Option<Moment>,
+    pub timed_release: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Binding {
+    pub id: BindingId,
+    pub member: Membership,
+    pub state: BindingState,
+    pub change_set_id: Id,
+    pub add: Id,
+    pub parents: BTreeSet<Id>,
+    pub confirmations: BTreeMap<GrantId, BTreeSet<Id>>,
+    pub ends: BTreeSet<Id>,
+    pub releases: BTreeSet<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LimitKind {
+    Restrict { removes: BTreeSet<Name> },
+    Deny,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limit {
+    pub subject: Holder,
+    pub reach: Reach,
+    pub kind: LimitKind,
+    pub expires: Option<Moment>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IssuedLimit {
+    pub id: Id,
+    pub limit: Limit,
+    pub issuer: PersonId,
+    pub authored_under: GrantId,
+    pub owner_basis: bool,
+    pub change_set_id: Id,
+    pub releases: BTreeSet<Id>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DeltaKind {
+    Room,
+    Share,
+    Roster,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterializedDelta {
+    pub id: Id,
+    pub kind: DeltaKind,
+    pub via: BTreeSet<BindingId>,
+    pub kept: bool,
+}
+
+impl MaterializedDelta {
+    pub fn standing(&self) -> bool {
+        self.kept || !self.via.is_empty()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndMembership {
+    pub binding: BindingId,
+    pub keep: BTreeSet<Id>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Change {
+    Circle(Circle),
+    Bind(Membership),
+    Confirm(BindingId),
+    Leave(EndMembership),
+    Move { from: EndMembership, to: Membership },
+    Block(Limit),
+    ReleaseLimit(Id),
+    ReleaseRestrictions(BindingId),
+    Materialize(MaterializedDelta),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChangeSet {
+    pub change_set_id: Id,
+    /// A self-leave need not cite a Grant.
+    pub authored_under: Option<GrantId>,
+    pub change: Change,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Impact {
+    Positive {
+        subject: Holder,
+        circle: CircleRef,
+        added: bool,
+    },
+    Restrictive {
+        subject: Holder,
+        retained: bool,
+    },
+    Delta {
+        id: Id,
+        standing: bool,
+        kept: bool,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Preview {
+    pub change_set_id: Id,
+    pub impacts: Vec<Impact>,
 }
