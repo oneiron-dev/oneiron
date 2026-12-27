@@ -6,12 +6,14 @@
 
 use pack_recall_ranking::blocks;
 use pack_recall_ranking::effort_plan::Effort;
-use pack_recall_ranking::plan::{self, Decision, Found, Plan, Process, ProgramAsked, RowAsked};
+use pack_recall_ranking::plan::{
+    self, BlockStep, Decision, Found, Operation, Plan, Process, ProgramAsked, RowAsked, Span,
+};
 use proofs_host::kit::sha256;
 use proofs_host::program::{Home, output, read, text, wait_for, with};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
@@ -243,6 +245,264 @@ fn row(n: usize, place: &Value, text: String, w: f32, v: Option<f32>) -> RowAske
     }
 }
 
+fn is_cjk(letter: char) -> bool {
+    matches!(
+        letter,
+        '\u{3040}'..='\u{30FF}' | '\u{3400}'..='\u{9FFF}' | '\u{F900}'..='\u{FAFF}'
+    )
+}
+
+fn is_letter_past_ascii(letter: char) -> bool {
+    matches!(
+        letter,
+        '\u{C0}'..='\u{24F}'
+            | '\u{370}'..='\u{52F}'
+            | '\u{590}'..='\u{6FF}'
+            | '\u{900}'..='\u{97F}'
+            | '\u{AC00}'..='\u{D7AF}'
+    )
+}
+
+/// Extract non-CJK query terms as `packs/pack-recall-ranking/src/blocks.rs` (`Terms::terms_of` /
+/// `words_of`) and `unicode_v3_b4000.js` do, returned as UTF-16 code-unit sequences.
+fn non_cjk_query_terms_utf16(block: &BlockStep, question: &str) -> Vec<Vec<u16>> {
+    const JOINS: [char; 3] = ['\'', '_', '-'];
+    let most: usize = block.values["terms"].parse().expect("terms count");
+    let stop_ascii: HashSet<&str> = block.values["stop_ascii"].split_whitespace().collect();
+    let stop_other: HashSet<&str> = block.values["stop_other"].split_whitespace().collect();
+    let past_ascii = question.contains(is_letter_past_ascii);
+    let asked = question.to_lowercase();
+    let of_a_word = |letter: char| {
+        let past = past_ascii && is_letter_past_ascii(letter);
+        matches!(letter, 'a'..='z' | '0'..='9') || past || JOINS.contains(&letter)
+    };
+    let mut terms: Vec<String> = Vec::new();
+    for raw in asked.split(|letter| !of_a_word(letter)) {
+        let word = raw.trim_start_matches(JOINS);
+        let keep = if word.is_ascii() {
+            word.len() >= 3 && !stop_ascii.contains(word)
+        } else {
+            word.chars().nth(1).is_some() && !stop_other.contains(word)
+        };
+        if keep && terms.len() < most && !terms.iter().any(|seen| seen == word) {
+            terms.push(word.to_owned());
+        }
+    }
+    terms
+        .into_iter()
+        .map(|term| term.encode_utf16().collect())
+        .collect()
+}
+
+/// First UTF-16 code-unit index of `needle` in `haystack`, if present.
+fn find_first_utf16(haystack: &[u16], needle: &[u16]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Map a UTF-16 offset in `text.to_lowercase()` back to the UTF-16 offset of the corresponding
+/// original character in `text`, matching `packs/pack-recall-ranking/src/blocks.rs::original_positions`.
+fn lower_utf16_to_original_utf16(text: &str, lower_offset: usize) -> usize {
+    let (mut original, mut lower) = (0, 0);
+    for letter in text.chars() {
+        lower += letter.to_lowercase().map(char::len_utf16).sum::<usize>();
+        if lower_offset < lower {
+            return original;
+        }
+        original += letter.len_utf16();
+    }
+    original
+}
+
+/// UTF-8 byte offset of the character at UTF-16 code-unit index `unit` (backing up to the start of a
+/// surrogate pair if `unit` lands on its trailing unit), matching `blocks.rs::byte_at`.
+fn utf16_unit_to_byte(text: &str, unit: usize) -> u32 {
+    let mut units = 0;
+    let byte = text
+        .char_indices()
+        .find(|(_, letter)| {
+            units += letter.len_utf16();
+            units > unit
+        })
+        .map_or(text.len(), |(byte, _)| byte);
+    u32::try_from(byte).expect("row text fits in u32 bytes")
+}
+
+/// Independently compute the span window for a non-CJK query over `row_index` in `told.rows`,
+/// returning `(corrected_original_utf16_span, legacy_lowercased_utf16_span)`:
+/// - The first maps lowercased UTF-16 first-hit offsets back to original-text UTF-16 coordinates
+///   (`blocks.rs::original_positions`), chooses the highest-BM25-rarity `[from, from + part)` UTF-16
+///   window, and converts those UTF-16 bounds to UTF-8 byte offsets (`blocks.rs::byte_at`).
+/// - The second leaves hit offsets in `text.to_lowercase()` UTF-16 coordinates before clamping and
+///   converting to UTF-8 byte offsets, matching frozen `unicode_v3_b4000.js:137,258-279`.
+fn expected_expanding_row_spans(
+    block: &BlockStep,
+    told: &ProgramAsked,
+    row_index: usize,
+) -> (Option<Span>, Option<Span>) {
+    let text = &told.rows[row_index].text;
+    let part: usize = block.values["part"].parse().expect("part");
+    let before: usize = block.values["part_before"].parse().expect("part_before");
+    let text_utf16 = text.encode_utf16().count();
+    let Some(last) = text_utf16
+        .checked_sub(part)
+        .filter(|last| part > 0 && *last > 0)
+    else {
+        return (None, None);
+    };
+
+    let terms = non_cjk_query_terms_utf16(block, &told.question);
+    let all = told.rows.len() as f64;
+    let mut rarity = Vec::with_capacity(terms.len());
+    let mut lower_hits = Vec::with_capacity(terms.len());
+    let row_lower: Vec<u16> = text.to_lowercase().encode_utf16().collect();
+    let all_rows_lower: Vec<Vec<u16>> = told
+        .rows
+        .iter()
+        .map(|row| row.text.to_lowercase().encode_utf16().collect())
+        .collect();
+    for term in &terms {
+        let hold = all_rows_lower
+            .iter()
+            .filter(|hay| find_first_utf16(hay, term).is_some())
+            .count() as f64;
+        rarity.push(((all - hold + 0.5) / (hold + 0.5) + 1.0).ln());
+        lower_hits.push(find_first_utf16(&row_lower, term));
+    }
+    let original_hits: Vec<Option<usize>> = lower_hits
+        .iter()
+        .map(|hit| hit.map(|pos| lower_utf16_to_original_utf16(text, pos)))
+        .collect();
+
+    let pick_span = |hits: &[Option<usize>]| -> Option<Span> {
+        let mut best = (0.0_f64, None);
+        for pos in hits.iter().flatten() {
+            let from = pos.saturating_sub(before).min(last);
+            let window = from..from + part;
+            let weighs: f64 = hits
+                .iter()
+                .zip(&rarity)
+                .filter_map(|(hit, rare)| hit.filter(|pos| window.contains(pos)).map(|_| *rare))
+                .sum();
+            if weighs > best.0 {
+                best = (weighs, Some(from));
+            }
+        }
+        let from_u16 = best.1?;
+        let from = utf16_unit_to_byte(text, from_u16);
+        let to = utf16_unit_to_byte(text, from_u16 + part);
+        (to > from).then_some(Span { from, to })
+    };
+
+    (pick_span(&original_hits), pick_span(&lower_hits))
+}
+
+/// Compare a block `Decision` (`ours`) against the frozen JavaScript fixture `unicode_v3_b4000.js`
+/// (`theirs`, SHA-256 `aacda8e1...`).
+///
+/// Intentional single divergence (Nyx Option A / `BUG-059`, commit `0ada4776a`):
+/// `unicode_v3_b4000.js:137` computes `low = txt.toLowerCase()` and indexes `low` directly when
+/// choosing a `Span` window, which shifts UTF-16 offsets whenever `.toLowerCase()` expands UTF-16
+/// length (e.g., Turkish `'İ'` U+0130 -> `'i' + '\u{0307}'`). `packs/pack-recall-ranking/src/blocks.rs`
+/// (`original_positions`) maps lowercased UTF-16 first-hit offsets back into the original row's
+/// UTF-16 coordinates before forming the window and converting to UTF-8 byte offsets (`byte_at`),
+/// while splitting off `pairs`/`names`/`trigrams` beforehand so ranking order and scores stay
+/// bit-for-bit identical.
+///
+/// Note on `Span` coordinates: `Span { from, to }` stores UTF-8 byte offsets into `text`
+/// (`packs/forms-recall-ranking/src/lib.rs`, produced by `blocks.rs::byte_at`), so byte bounds are
+/// `from < to <= text.len()` (enforced via `Span::of(text)`), while the corresponding original-text
+/// UTF-16 window offsets satisfy `from_utf16 < to_utf16 <= text.encode_utf16().count()`.
+fn assert_matches_tested_decision(
+    block: &BlockStep,
+    told: &ProgramAsked,
+    ours: &Decision,
+    theirs: &Decision,
+    expanding_divergences: &mut usize,
+) {
+    assert_eq!(ours.next, theirs.next, "{told:?}");
+    assert_eq!(ours.operations.len(), theirs.operations.len(), "{told:?}");
+    for (our_op, their_op) in ours.operations.iter().zip(&theirs.operations) {
+        match (our_op, their_op) {
+            (Operation::Order { rows: our_rows }, Operation::Order { rows: their_rows }) => {
+                assert_eq!(our_rows.len(), their_rows.len(), "{told:?}");
+                for (our_row, their_row) in our_rows.iter().zip(their_rows) {
+                    assert_eq!(our_row.row, their_row.row, "{told:?}");
+                    assert_eq!(
+                        our_row.score.to_bits(),
+                        their_row.score.to_bits(),
+                        "row {} score mismatch: {told:?}",
+                        our_row.row
+                    );
+                    assert_eq!(our_row.at, their_row.at, "{told:?}");
+                    assert_eq!(our_row.span.is_some(), their_row.span.is_some(), "{told:?}");
+
+                    let row_idx = our_row.row as usize;
+                    assert_eq!(told.rows[row_idx].n, our_row.row, "{told:?}");
+                    let text = &told.rows[row_idx].text;
+                    let text_utf16 = text.encode_utf16().count();
+                    let expands_utf16 = text.to_lowercase().encode_utf16().count() != text_utf16;
+                    if !expands_utf16 {
+                        assert_eq!(
+                            our_row.span, their_row.span,
+                            "non-expanding row {} span mismatch: {told:?}",
+                            our_row.row
+                        );
+                    } else if let (Some(our_span), Some(their_span)) =
+                        (our_row.span, their_row.span)
+                    {
+                        assert!(
+                            our_span.from < our_span.to && (our_span.to as usize) <= text.len(),
+                            "expanding row {} byte span {our_span:?} out of bounds 0..={}: {told:?}",
+                            our_row.row,
+                            text.len()
+                        );
+                        assert!(
+                            our_span.of(text).is_some(),
+                            "expanding row {} byte span {our_span:?} is not a valid UTF-8 slice: {told:?}",
+                            our_row.row
+                        );
+                        let our_from_utf16 = text[..our_span.from as usize].encode_utf16().count();
+                        let our_to_utf16 = text[..our_span.to as usize].encode_utf16().count();
+                        assert!(
+                            our_from_utf16 < our_to_utf16 && our_to_utf16 <= text_utf16,
+                            "expanding row {} UTF-16 span [{our_from_utf16}..{our_to_utf16}) out of bounds 0..={text_utf16}: {told:?}",
+                            our_row.row
+                        );
+                        if told.question.contains(is_cjk) {
+                            assert_eq!(
+                                our_span, their_span,
+                                "CJK query does not lowercase row {}: {told:?}",
+                                our_row.row
+                            );
+                        } else {
+                            let (expected_ours, expected_theirs) =
+                                expected_expanding_row_spans(block, told, row_idx);
+                            assert_eq!(
+                                Some(our_span),
+                                expected_ours,
+                                "expanding row {} span must match original-text UTF-16 coordinate mapping: {told:?}",
+                                our_row.row
+                            );
+                            assert_eq!(
+                                Some(their_span),
+                                expected_theirs,
+                                "expanding row {} JS fixture span must match un-remapped lowercased UTF-16 indexing: {told:?}",
+                                our_row.row
+                            );
+                        }
+                        if our_span != their_span {
+                            *expanding_divergences += 1;
+                        }
+                    }
+                }
+            }
+            (other_ours, other_theirs) => assert_eq!(other_ours, other_theirs, "{told:?}"),
+        }
+    }
+}
+
 /// The question a step is told, and the rows.
 fn told(question: String, rows: Vec<RowAsked>) -> ProgramAsked {
     ProgramAsked {
@@ -311,16 +571,34 @@ fn unicode_v3_decides_and_answers_as_the_program_that_was_tested() {
         .iter()
         .flat_map(|told| FILES.map(|(budget, ..)| (budget, told)));
     let theirs = filled.decided(&both.collect::<Vec<_>>());
-    for (told, theirs) in asked_of.iter().zip(theirs.chunks(2)) {
+    let talk_cases = TALK.questions.len();
+    let mut expanding_divergences = 0_usize;
+    for (case_idx, (told, theirs)) in asked_of.iter().zip(theirs.chunks(2)).enumerate() {
         for (said, budget) in BUDGETS {
             let told = ProgramAsked {
                 reader_tokens: said,
                 ..told.clone()
             };
             let ours = blocks::decide(block, &told).expect("the plan holds together");
-            assert_eq!(ours, theirs[usize::from(budget != 4_000)], "{told:?}");
+            assert_matches_tested_decision(
+                block,
+                &told,
+                &ours,
+                &theirs[usize::from(budget != 4_000)],
+                &mut expanding_divergences,
+            );
+        }
+        if case_idx + 1 == talk_cases {
+            assert_eq!(
+                expanding_divergences, 0,
+                "all TALK rows are non-expanding and must match frozen JS bit-for-bit"
+            );
         }
     }
+    assert!(
+        expanding_divergences > 0,
+        "expected at least one UTF-16-expanding row span divergence across the 150 synthetic cases"
+    );
 
     for question in &TALK.questions[..4] {
         for (said, budget) in BUDGETS {
