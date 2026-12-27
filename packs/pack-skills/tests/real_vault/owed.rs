@@ -202,7 +202,7 @@ fn an_erase_of_one_loads_record_takes_the_row_it_is_looked_up_by_and_that_runs_n
     let naming: Vec<String> = vault
         .stored_rows()
         .into_iter()
-        .filter(|(key, row)| !["memory.erase_mark", "gate.receipt_line"].contains(&row.kind.as_str()) && (holds(&key.key, &run_bytes) || holds(&row.body, &run_bytes)))
+        .filter(|(key, row)| !["memory.erase_mark", "gate.receipt_line", "gate.receipt_line_here"].contains(&row.kind.as_str()) && (holds(&key.key, &run_bytes) || holds(&row.body, &run_bytes)))
         .map(|(key, row)| format!("{} ({})", key.table, row.kind))
         .collect();
     vault.reopen();
