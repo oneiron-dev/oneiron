@@ -3116,6 +3116,86 @@ fn to_the_hold_boxed(
     to_the_hold(gate, read, f).map(|(judged, notes)| (Box::new(judged), notes))
 }
 
+fn inner_read_has_rows_or_sources(read: &InnerRead) -> bool {
+    !read.served.is_empty()
+        || match &read.sources {
+            core_scope::reader::Sources::Unproved => true,
+            core_scope::reader::Sources::Proved(sources) => !sources.is_empty(),
+        }
+}
+
+fn record_view_read_inside(gate: &mut Gate, f: &Flight, read: InnerRead) {
+    if nested::view_read::in_view_read()
+        && matches!(f.origin, Origin::Nested { .. })
+        && inner_read_has_rows_or_sources(&read)
+    {
+        gate.read_inside = Some(read);
+    }
+}
+
+fn record_view_read_inside_from_view(
+    gate: &mut Gate,
+    f: &Flight,
+    view: &crate::view::NarrowedView,
+    inside: &[InnerRead],
+    read_bytes: bool,
+) {
+    if !nested::view_read::in_view_read() || !matches!(f.origin, Origin::Nested { .. }) {
+        return;
+    }
+    let served: Vec<RowKey> = view
+        .served()
+        .into_iter()
+        .map(|s| s.key)
+        .chain(inside.iter().flat_map(|inner| inner.served.iter().cloned()))
+        .collect();
+    let sources = InnerRead::joined(view.sources(), inside);
+    record_view_read_inside(
+        gate,
+        f,
+        InnerRead {
+            served,
+            sources,
+            read_bytes,
+            floor: None,
+            held_from_helper: false,
+        },
+    );
+}
+
+fn clamp_outer_audience_refusal(
+    gate: &Gate,
+    judged: &Judged,
+    view: &crate::view::NarrowedView,
+    inside: &[InnerRead],
+    times: Times,
+    err: Refusal,
+) -> Refusal {
+    if nested::view_read::in_view_read()
+        || judged.verb.shows_to == core_pack_api::ShownTo::Caller
+        || judged.audience.route.is_some()
+    {
+        return err;
+    }
+    let sources = InnerRead::joined(view.sources(), inside);
+    let has_sources = match &sources {
+        core_scope::reader::Sources::Unproved => true,
+        core_scope::reader::Sources::Proved(s) => !s.is_empty(),
+    };
+    if !has_sources {
+        return err;
+    }
+    let disclosure_profile =
+        crate::tables::disclosure_profile_in_force(&gate.store.snapshot(), &gate.tables.keys);
+    match judged
+        .audience
+        .bind_sources_with_profile(&sources, times.authority, disclosure_profile)
+    {
+        Ok(_) => err,
+        Err(audience_refusal) => audience_refusal,
+    }
+}
+
 #[inline(never)]
 fn finish_to_the_end(
     gate: &mut Gate,
@@ -3134,37 +3214,6 @@ fn finish_to_the_end(
     {
         cover.sent(judged.call);
     }
-    if matches!(f.origin, Origin::Work { .. }) && !out.outside.is_empty() {
-        let r = Refusal::new(
-            words::WORK_ENTRY_GUARDED,
-            format!(
-                "the entry {} of a kind of work called an operation that leaves the vault as an effect; a try is run with no ask, and a send asks",
-                judged.verb.name
-            ),
-        );
-        return refuse(gate, f, Some(judged), r, Stage::Body, times);
-    }
-    if f.heard.is_some() && !out.outside.is_empty() {
-        let r = Refusal::new(
-            words::HEARING_ENTRY_GUARDED,
-            format!(
-                "the entry {} that hears called an operation that leaves the vault as an effect; a change is told with no ask, and a send asks",
-                judged.verb.name
-            ),
-        );
-        return refuse(gate, f, Some(judged), r, Stage::Body, times);
-    }
-    if matches!(f.origin, Origin::Asked { .. }) && !out.outside.is_empty() {
-        let r = Refusal::new(
-            words::PORT_FILL_GUARDED,
-            format!(
-                "the entry {} that fills a core port called an operation that leaves the vault as an effect; a port's answer is run with no ask, and a send asks",
-                judged.verb.name
-            ),
-        );
-        return refuse(gate, f, Some(judged), r, Stage::Body, times);
-    }
-    let told = std::mem::take(&mut out.asked);
     let read_inside = matches!(f.origin, Origin::Nested { .. }).then(|| InnerRead {
         served: out
             .served
@@ -3177,10 +3226,54 @@ fn finish_to_the_end(
         floor: out.floor.clone(),
         held_from_helper: out.held_from_helper,
     });
+    if matches!(f.origin, Origin::Work { .. }) && !out.outside.is_empty() {
+        if let Some(read) = read_inside {
+            record_view_read_inside(gate, f, read);
+        }
+        let r = Refusal::new(
+            words::WORK_ENTRY_GUARDED,
+            format!(
+                "the entry {} of a kind of work called an operation that leaves the vault as an effect; a try is run with no ask, and a send asks",
+                judged.verb.name
+            ),
+        );
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    if f.heard.is_some() && !out.outside.is_empty() {
+        if let Some(read) = read_inside {
+            record_view_read_inside(gate, f, read);
+        }
+        let r = Refusal::new(
+            words::HEARING_ENTRY_GUARDED,
+            format!(
+                "the entry {} that hears called an operation that leaves the vault as an effect; a change is told with no ask, and a send asks",
+                judged.verb.name
+            ),
+        );
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    if matches!(f.origin, Origin::Asked { .. }) && !out.outside.is_empty() {
+        if let Some(read) = read_inside {
+            record_view_read_inside(gate, f, read);
+        }
+        let r = Refusal::new(
+            words::PORT_FILL_GUARDED,
+            format!(
+                "the entry {} that fills a core port called an operation that leaves the vault as an effect; a port's answer is run with no ask, and a send asks",
+                judged.verb.name
+            ),
+        );
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
+    let told = std::mem::take(&mut out.asked);
     let answer = feed_and_write(gate, f, judged, out, notes, times);
     if matches!(answer, CallAnswer::Done { .. }) {
         *asked = told;
         gate.read_inside = read_inside;
+    } else if matches!(answer, CallAnswer::Refused { .. })
+        && let Some(read) = read_inside
+    {
+        record_view_read_inside(gate, f, read);
     }
     answer
 }
@@ -4254,58 +4347,63 @@ fn run_body_with_input(
             // T10): a holder's key counts only when the caller proved a key. The declared body is the
             // same call with the weakest strength.
             Step::PackBody.begins(steps.as_ref().filter(|_| owner()));
-            let mut answer = if *verb == crate::core_body::part_b::checkin::ANSWER {
-                crate::core_body::part_b::checkin::answer_proved(
-                    hands::strength_of(&judged.actor),
-                    &cx,
-                    &view,
-                    &f.input,
-                    &facts,
-                )?
-            } else if *verb == crate::core_body::part_b::checkin::OPEN_SUDO {
-                crate::core_body::part_b::checkin::open_sudo_proved(
-                    hands::strength_of(&judged.actor),
-                    &cx,
-                    &view,
-                    &f.input,
-                    &facts,
-                )?
-            } else if *verb == crate::core_body::part_b::machine::RETIRE_KEY_RECORD {
-                // The door of a retirement reads every registration of the vault, whatever the caller's view shows:
-                // "no live capsule names the record" is a fact of the whole inventory.
-                crate::core_body::part_b::machine::retire_key_record(
-                    &cx,
-                    &read.snapshot,
-                    &f.input,
-                    &facts,
-                )?
-            } else if *verb == crate::core_body::part_b::vault::RECEIPTS {
-                // Seek the Owner's page by index without marking receipt heads as served; under a cut, stay inside view.
-                let receipt_view: &dyn View = if active_cut.is_some() {
-                    &view
-                } else {
-                    &read.snapshot
-                };
-                crate::core_body::part_b::vault::receipts(&cx, receipt_view, &f.input, &facts)?
-            } else if *verb == crate::core_body::part_a::memory::SEARCH {
-                // The wait for the embedder takes at most half of the frame's deadline: the reads behind it need time too.
-                let within_ms = deadline_ms.map_or(u64::MAX, |ms| ms / 2);
-                let embed = |question: &str| gate.question_vector(cx.place, question, within_ms);
-                crate::core_body::part_a::memory::search_by_meaning(&cx, &view, &f.input, embed)?
-            } else if *verb == crate::core_body::part_a::memory::VECTOR_STATUS {
-                let bound = gate.bound_index_space();
-                crate::core_body::part_a::memory::vector_status(&view, bound)
-            } else if *verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {
-                let bodies: Vec<core_pack_api::Pin> = gate.bodies.iter().map(|b| b.pin()).collect();
-                let requires_batch_once =
-                    facts.grant_basis().once_ask().is_some() || judged.power.is_proposal_grant();
-                let resolved_batch_once = if let Some((held_row, _)) = &f.resumed
-                    && let Some(verified) =
-                        pack_batch_once::read_verified_for_resumed(&read.snapshot, held_row)
-                {
-                    if read.folded.rooted {
-                        let matching_once =
-                            read.folded
+            let ran: Result<Ran, Refusal> = (|| {
+                let mut answer = if *verb == crate::core_body::part_b::checkin::ANSWER {
+                    crate::core_body::part_b::checkin::answer_proved(
+                        hands::strength_of(&judged.actor),
+                        &cx,
+                        &view,
+                        &f.input,
+                        &facts,
+                    )?
+                } else if *verb == crate::core_body::part_b::checkin::OPEN_SUDO {
+                    crate::core_body::part_b::checkin::open_sudo_proved(
+                        hands::strength_of(&judged.actor),
+                        &cx,
+                        &view,
+                        &f.input,
+                        &facts,
+                    )?
+                } else if *verb == crate::core_body::part_b::machine::RETIRE_KEY_RECORD {
+                    // The door of a retirement reads every registration of the vault, whatever the caller's view shows:
+                    // "no live capsule names the record" is a fact of the whole inventory.
+                    crate::core_body::part_b::machine::retire_key_record(
+                        &cx,
+                        &read.snapshot,
+                        &f.input,
+                        &facts,
+                    )?
+                } else if *verb == crate::core_body::part_b::vault::RECEIPTS {
+                    // Seek the Owner's page by index without marking receipt heads as served; under a cut, stay inside view.
+                    let receipt_view: &dyn View = if active_cut.is_some() {
+                        &view
+                    } else {
+                        &read.snapshot
+                    };
+                    crate::core_body::part_b::vault::receipts(&cx, receipt_view, &f.input, &facts)?
+                } else if *verb == crate::core_body::part_a::memory::SEARCH {
+                    // The wait for the embedder takes at most half of the frame's deadline: the reads behind it need time too.
+                    let within_ms = deadline_ms.map_or(u64::MAX, |ms| ms / 2);
+                    let embed =
+                        |question: &str| gate.question_vector(cx.place, question, within_ms);
+                    crate::core_body::part_a::memory::search_by_meaning(
+                        &cx, &view, &f.input, embed,
+                    )?
+                } else if *verb == crate::core_body::part_a::memory::VECTOR_STATUS {
+                    let bound = gate.bound_index_space();
+                    crate::core_body::part_a::memory::vector_status(&view, bound)
+                } else if *verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {
+                    let bodies: Vec<core_pack_api::Pin> =
+                        gate.bodies.iter().map(|b| b.pin()).collect();
+                    let requires_batch_once = facts.grant_basis().once_ask().is_some()
+                        || judged.power.is_proposal_grant();
+                    let resolved_batch_once = if let Some((held_row, _)) = &f.resumed
+                        && let Some(verified) =
+                            pack_batch_once::read_verified_for_resumed(&read.snapshot, held_row)
+                    {
+                        if read.folded.rooted {
+                            let matching_once = read
+                                .folded
                                 .once_yes
                                 .for_ask(&held_row.ask)
                                 .and_then(|entry| {
@@ -4318,94 +4416,96 @@ fn run_body_with_input(
                                         && entry.yes.target_digest == verified.target_digest())
                                     .then_some(entry.act)
                                 });
-                        match matching_once {
-                            Some(once_id) => Some((Some(once_id), verified)),
-                            None if requires_batch_once => {
-                                return Err(Refusal::new(
-                                    crate::call::words::OWNER_ACCESS_CHANGED,
-                                    "no live unspent signed checkin.once_yes authorizes this batch upgrade",
-                                ));
+                            match matching_once {
+                                Some(once_id) => Some((Some(once_id), verified)),
+                                None if requires_batch_once => {
+                                    return Err(Refusal::new(
+                                        crate::call::words::OWNER_ACCESS_CHANGED,
+                                        "no live unspent signed checkin.once_yes authorizes this batch upgrade",
+                                    ));
+                                }
+                                None => None,
                             }
-                            None => None,
+                        } else if requires_batch_once {
+                            Some((None, verified))
+                        } else {
+                            None
                         }
                     } else if requires_batch_once {
-                        Some((None, verified))
+                        return Err(Refusal::new(
+                            crate::call::words::OWNER_ACCESS_CHANGED,
+                            "missing verified batch upgrade approval record",
+                        ));
                     } else {
                         None
-                    }
-                } else if requires_batch_once {
-                    return Err(Refusal::new(
-                        crate::call::words::OWNER_ACCESS_CHANGED,
-                        "missing verified batch upgrade approval record",
-                    ));
+                    };
+                    let batch_once_ctx = resolved_batch_once.as_ref().map(|(once_id, verified)| {
+                        crate::core_body::part_a::pack::BatchOnceContext {
+                            once_id: *once_id,
+                            approved_pins: verified,
+                        }
+                    });
+                    crate::core_body::part_a::pack::accept_non_widening_upgrades_with_once(
+                        &cx,
+                        &view,
+                        &f.input,
+                        &facts,
+                        &gate.compiled,
+                        &bodies,
+                        batch_once_ctx.as_ref(),
+                        |pack| crate::open::read_proved_catalogue_record(&read.snapshot, pack),
+                        |over| pack_batch_once::rebuild_tables_for_batch(gate, &read, over),
+                    )?
+                } else if let Some(face) = face_body(verb) {
+                    let file_packs = file_packs_shown(&read, judged, active_cut.as_ref());
+                    let may_read = |verb: &Name, place| {
+                        may_read_file_for(&read, judged, f, active_cut.as_ref(), verb, place)
+                    };
+                    face(
+                        &cx,
+                        &view,
+                        &read.snapshot,
+                        Some(&file_packs),
+                        &may_read,
+                        &f.input,
+                        &facts,
+                    )?
                 } else {
-                    None
+                    body(&cx, &view, &f.input, &facts)?
                 };
-                let batch_once_ctx = resolved_batch_once.as_ref().map(|(once_id, verified)| {
-                    crate::core_body::part_a::pack::BatchOnceContext {
-                        once_id: *once_id,
-                        approved_pins: verified,
-                    }
-                });
-                crate::core_body::part_a::pack::accept_non_widening_upgrades_with_once(
-                    &cx,
-                    &view,
-                    &f.input,
-                    &facts,
-                    &gate.compiled,
-                    &bodies,
-                    batch_once_ctx.as_ref(),
-                    |pack| crate::open::read_proved_catalogue_record(&read.snapshot, pack),
-                    |over| pack_batch_once::rebuild_tables_for_batch(gate, &read, over),
-                )?
-            } else if let Some(face) = face_body(verb) {
-                let file_packs = file_packs_shown(&read, judged, active_cut.as_ref());
-                let may_read = |verb: &Name, place| {
-                    may_read_file_for(&read, judged, f, active_cut.as_ref(), verb, place)
-                };
-                face(
-                    &cx,
-                    &view,
-                    &read.snapshot,
-                    Some(&file_packs),
-                    &may_read,
-                    &f.input,
-                    &facts,
-                )?
-            } else {
-                body(&cx, &view, &f.input, &facts)?
-            };
-            Step::CommitPrepare.begins(steps.as_ref());
-            // Card T23-FIRST-KEY: a risky change a sudo mode let through moves the mode's last use, and the machine
-            // signs the mode's mark right before the change, so the fold on every machine takes it in place of a key.
-            if let Some((person, row, idle)) = sudo_used(&read, f, judged)? {
-                answer.batch = answer.batch.and(core_checkin::use_sudo(
-                    &read.snapshot,
-                    person,
-                    times.authority,
-                    idle,
-                    core_vault::log::log_place(),
-                )?);
-                let mark = core_people::acts::SudoMark {
-                    person,
-                    opened_by_key: row.opened_by == core_checkin::ProofKind::HolderKey,
-                    opened_at: row.opened_at,
-                    last_use: row.last_use,
-                };
-                answer.acts.insert(
-                    0,
-                    crate::types::ActDraft {
-                        kind: core_people::acts::KIND_SUDO_MARK,
-                        payload: postcard::to_allocvec(&mark).expect("plain data encodes"),
-                    },
-                );
-            }
-            let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
-            // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
-            let batch = crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts)
-                .and(last_uses_at_give(&read, &acts, times));
-            let output =
-                if *verb == crate::core_body::part_b::act_switch::SET_POWER && !acts.is_empty() {
+                Step::CommitPrepare.begins(steps.as_ref());
+                // Card T23-FIRST-KEY: a risky change a sudo mode let through moves the mode's last use, and the machine
+                // signs the mode's mark right before the change, so the fold on every machine takes it in place of a key.
+                if let Some((person, row, idle)) = sudo_used(&read, f, judged)? {
+                    answer.batch = answer.batch.and(core_checkin::use_sudo(
+                        &read.snapshot,
+                        person,
+                        times.authority,
+                        idle,
+                        core_vault::log::log_place(),
+                    )?);
+                    let mark = core_people::acts::SudoMark {
+                        person,
+                        opened_by_key: row.opened_by == core_checkin::ProofKind::HolderKey,
+                        opened_at: row.opened_at,
+                        last_use: row.last_use,
+                    };
+                    answer.acts.insert(
+                        0,
+                        crate::types::ActDraft {
+                            kind: core_people::acts::KIND_SUDO_MARK,
+                            payload: postcard::to_allocvec(&mark).expect("plain data encodes"),
+                        },
+                    );
+                }
+                let acts = sign::sign_drafts(gate, &read, &judged.actor, &answer.acts, times)?;
+                // Card T13: the Grant a signed give of a catalogue move made is recorded against the hash it came with, in this commit.
+                let batch =
+                    crate::core_body::part_a::pack::signed_gives_came_with(answer.batch, &acts)
+                        .and(last_uses_at_give(&read, &acts, times));
+                let output = if *verb == crate::core_body::part_b::act_switch::SET_POWER
+                    && !acts.is_empty()
+                {
                     crate::core_body::part_b::act_switch::answer_after_signing(
                         &read,
                         &cx,
@@ -4418,37 +4518,52 @@ fn run_body_with_input(
                 } else {
                     answer.output
                 };
-            Ok(Ran::Answered(BodyOut {
-                output,
-                exact_grants: None,
-                batch,
-                acts,
-                outside: Vec::new(),
-                bound: Batch::new(),
-                gate_ops: Vec::new(),
-                shown: view.shown(),
-                sources: view.sources(),
-                served: view.served(),
-                weighed: view.weighed(),
-                read_inside: Vec::new(),
-                asked: Vec::new(),
-                after: hands::After::Nothing,
-                staged: Default::default(),
-                read_bytes: false,
-                arms: Vec::new(),
-                work: Vec::new(),
-                work_about: Vec::new(),
-                next: Default::default(),
-                made: Default::default(),
-                ends_in: None,
-                named: Default::default(),
-                paid: Default::default(),
-                floor: view.served_floor(),
-                held_from_helper: false,
-                run_facts: Vec::new(),
-                searched: *verb == crate::core_body::part_a::memory::SEARCH,
-                partial: view.reads_were_cut(),
-            }))
+                Ok(Ran::Answered(BodyOut {
+                    output,
+                    exact_grants: None,
+                    batch,
+                    acts,
+                    outside: Vec::new(),
+                    bound: Batch::new(),
+                    gate_ops: Vec::new(),
+                    shown: view.shown(),
+                    sources: view.sources(),
+                    served: view.served(),
+                    weighed: view.weighed(),
+                    read_inside: Vec::new(),
+                    asked: Vec::new(),
+                    after: hands::After::Nothing,
+                    staged: Default::default(),
+                    read_bytes: false,
+                    arms: Vec::new(),
+                    work: Vec::new(),
+                    work_about: Vec::new(),
+                    next: Default::default(),
+                    made: Default::default(),
+                    ends_in: None,
+                    named: Default::default(),
+                    paid: Default::default(),
+                    floor: view.served_floor(),
+                    held_from_helper: false,
+                    run_facts: Vec::new(),
+                    searched: *verb == crate::core_body::part_a::memory::SEARCH,
+                    partial: view.reads_were_cut(),
+                }))
+            })();
+            if ran.is_err() {
+                record_view_read_inside(
+                    gate,
+                    f,
+                    InnerRead {
+                        served: view.served().into_iter().map(|s| s.key).collect(),
+                        sources: view.sources(),
+                        read_bytes: false,
+                        floor: None,
+                        held_from_helper: false,
+                    },
+                );
+            }
+            ran
         }
         VerbBody::Pack(_) | VerbBody::Sandboxed { .. } => {
             // Only the declared program path uses the judgement without adding this pack.
@@ -4697,47 +4812,47 @@ fn run_body_with_input(
             let paid_read = calls.made_a_paid_read();
             let run_facts = calls.take_run_facts();
             let program_answer = calls.take_program_answer();
-            let (outside, bound, inside, staged, read_bytes) = calls.finish()?;
-            if (exact_grants.is_err() || answer.is_err())
-                && nested::view_read::in_view_read()
-                && matches!(f.origin, Origin::Nested { .. })
-            {
-                let served: Vec<RowKey> = view
-                    .served()
-                    .into_iter()
-                    .map(|s| s.key)
-                    .chain(inside.iter().flat_map(|inner| inner.served.iter().cloned()))
-                    .collect();
-                let sources = InnerRead::joined(view.sources(), &inside);
-                let has_sources = match &sources {
-                    core_scope::reader::Sources::Unproved => true,
-                    core_scope::reader::Sources::Proved(s) => !s.is_empty(),
-                };
-                if !served.is_empty() || has_sources {
-                    gate.read_inside = Some(InnerRead {
-                        served,
-                        sources,
-                        read_bytes,
-                        floor: None,
-                        held_from_helper: false,
-                    });
+            let stopped_inside = (nested::view_read::in_view_read()
+                && matches!(f.origin, Origin::Nested { .. }))
+            .then(|| calls.read_inside_if_stopped())
+            .flatten();
+            let (outside, bound, inside, staged, read_bytes) = match calls.finish() {
+                Ok(finished) => finished,
+                Err(r) => {
+                    let (inside, read_bytes) = stopped_inside.unwrap_or_default();
+                    record_view_read_inside_from_view(gate, f, &view, &inside, read_bytes);
+                    return Err(r);
                 }
-            }
-            let exact_grants = exact_grants?;
+            };
+            let exact_grants = match exact_grants {
+                Ok(grants) => grants,
+                Err(r) => {
+                    record_view_read_inside_from_view(gate, f, &view, &inside, read_bytes);
+                    return Err(r);
+                }
+            };
             // Need G34: a step handed an answer ends with no word or text of its own, which its receipt and its try's
             // end would keep where the bridge's later step reads them.
             let answer = match answer {
                 Err(_) if carried_answer => {
+                    record_view_read_inside_from_view(gate, f, &view, &inside, read_bytes);
                     return Err(Refusal::new(
                         core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
                         "a step that was handed a forward's answer ends with no word or text of its own",
                     ));
                 }
-                answer => answer?,
+                Err(r) => {
+                    record_view_read_inside_from_view(gate, f, &view, &inside, read_bytes);
+                    return Err(clamp_outer_audience_refusal(
+                        gate, judged, &view, &inside, times, r,
+                    ));
+                }
+                Ok(answer) => answer,
             };
             // Need G34, until the answer's way back is built (run 3; DESIGN-READING lines 7 and 12): a step that was
             // handed a forward's answer keeps nothing of it ([`keeps_nothing`]).
             if carried_answer && !keeps_nothing(&answer) {
+                record_view_read_inside_from_view(gate, f, &view, &inside, read_bytes);
                 return Err(Refusal::new(
                     core_gate_read::carry::words::CARRY_ANSWER_NOT_KEPT,
                     "a step that was handed a forward's answer writes no row, enqueues no work and answers nothing: the bridge keeps nothing of a carried answer",
@@ -4754,6 +4869,7 @@ fn run_body_with_input(
             // The seam's `CHOICE[inner-call]`: nothing of this answer is applied; the act is kept waiting (`waiting::keep`).
             // The served floor, until run 3 stamps what a waiting act carries: an act served a held row does not wait.
             if answer.waits_on.is_some() && floor.is_some() {
+                record_view_read_inside_from_view(gate, f, &view, &inside, read_bytes);
                 return Err(commit::held_floor_not_carried("wait on an inner act"));
             }
             let named = outside
@@ -4767,6 +4883,7 @@ fn run_body_with_input(
                 if outside.len() != 1
                     || answer.waits_on.as_ref().map(|h| h.0) != Some(key.awaited().0)
                 {
+                    record_view_read_inside_from_view(gate, f, &view, &inside, read_bytes);
                     return Err(crate::meter::conflict());
                 }
             }
@@ -4821,6 +4938,7 @@ fn run_body_with_input(
                         read_bytes,
                     ));
                 }
+                record_view_read_inside_from_view(gate, f, &view, &inside, read_bytes);
                 return Ok(Ran::WaitsOn(held, random, awaited, program_answer));
             }
             let held_from_helper =
@@ -5493,6 +5611,18 @@ fn write(
     // The check reads the store too (join C): the kind of a row that is already there, so that a
     // pack cannot archive another pack's record (TRIAL[gate-j7c-2]).
     let seen = gate.store.snapshot();
+    // TRIAL[gate-g3-13]: the audience's rows are known only now; Scope's rule and the route are judged over what the view served.
+    // SC26: bound over what the view proved; a served row or a source that cannot be found is shown to nobody, the Owner included.
+    // Checked before post-body write/receipt-word checks so a body served disallowed plain rows cannot echo body-controlled
+    // text (such as an undeclared `Answer::ends_in` in `receipt_word`) before audience binding runs.
+    let disclosure_profile = crate::tables::disclosure_profile_in_force(&seen, &gate.tables.keys);
+    if let Err(r) =
+        judged
+            .audience
+            .bind_sources_with_profile(&out.sources, times.authority, disclosure_profile)
+    {
+        return refuse(gate, f, Some(judged), r, Stage::Body, times);
+    }
     let seen_read = gate.read_state(times);
     let write_probe = body_write_batch(&out.batch, &out.bound, &out.gate_ops);
     let active_seen = match run_cut::check_body_writes(&seen_read, f, &write_probe) {
@@ -5613,17 +5743,6 @@ fn write(
         .into_iter()
         .filter(|(hash, _)| out.batch.uses.iter().any(|u| u.hash == *hash))
         .collect();
-    // TRIAL[gate-g3-13]: the audience's rows are known only now; Scope's rule and the route are judged over what the view served.
-    // SC26: bound over what the view proved; a served row or a source that cannot be found is shown to nobody, the Owner included.
-    let disclosure_profile =
-        crate::tables::disclosure_profile_in_force(&gate.store.snapshot(), &gate.tables.keys);
-    if let Err(r) =
-        judged
-            .audience
-            .bind_sources_with_profile(&out.sources, times.authority, disclosure_profile)
-    {
-        return refuse(gate, f, Some(judged), r, Stage::Body, times);
-    }
     // PK21: a hook after the verb refuses nothing and changes nothing of the result.
     let forwarded = matches!(
         f.origin,

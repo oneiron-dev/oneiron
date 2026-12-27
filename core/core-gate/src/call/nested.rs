@@ -801,14 +801,28 @@ impl<'g> GateCalls<'g> {
         Ok(())
     }
 
+    /// Records a terminal stop refusal on this body's `calls.stopped` slot.
+    pub(super) fn record_stopped(&self, refusal: &Refusal) {
+        self.stopped
+            .borrow_mut()
+            .get_or_insert_with(|| refusal.clone());
+    }
+
+    /// Returns accumulated inner reads when this act has already been stopped, so `run_body_with_input`
+    /// can preserve served inner rows for `view_read` disclosure enforcement before returning the refusal.
+    pub(crate) fn read_inside_if_stopped(&self) -> Option<(Vec<super::InnerRead>, bool)> {
+        self.stopped
+            .borrow()
+            .is_some()
+            .then(|| (self.read_inside.borrow().clone(), self.read_bytes.get()))
+    }
+
     /// The refusal of an inner act, as this body is told it: now, or when this act runs again after the inner act it
     /// waited on ended. An inner act stopped for a guess at a kept value (`port_call`) would tell this body what
     /// that stop keeps from the inner one, so this act is stopped with the word too, and so is every body on the way.
     fn inner_refused(&self, refusal: Refusal) -> InnerCall {
         if refusal.word == crate::effect::words::REQUEST_CARRIES_LOGIN {
-            self.stopped
-                .borrow_mut()
-                .get_or_insert_with(|| refusal.clone());
+            self.record_stopped(&refusal);
         }
         InnerCall::Refused(refusal)
     }
@@ -1320,6 +1334,42 @@ impl<'g> GateCalls<'g> {
             .map(|place| self.place_named(&gate, place))
             .transpose()?;
         Ok((frame.encode(), at))
+    }
+
+    /// Call-level place for an inner act (`PlaceFrom::Call` override or `self.place`).
+    pub(super) fn call_place(&self, at: Option<Place>) -> Place {
+        at.unwrap_or(self.place)
+    }
+
+    /// Resolves the judged destination place of an inner call identically to `prepare_inner_act`
+    /// plus `core_pack_api::read_input`: `at` when `PlaceFrom::Call` named a validated place,
+    /// `ActInput::place` when the verb declares `PlaceFrom::Input`, else `self.place`.
+    pub(super) fn resolved_inner_place(
+        &self,
+        verb: &Name,
+        input: &[u8],
+        at: Option<Place>,
+    ) -> Result<Place, Refusal> {
+        let call_place = self.call_place(at);
+        if at.is_some() {
+            return Ok(call_place);
+        }
+        let gate = self.gate.try_borrow().map_err(|_| {
+            Refusal::new(
+                super::words::NESTED_TOO_DEEP,
+                "the Gate is already lent to a call of this body",
+            )
+        })?;
+        let Some(entry) = gate.tables.verbs.get(verb) else {
+            return Ok(call_place);
+        };
+        if entry.decl.place == core_pack_api::PlaceFrom::Input
+            && let Ok(frame) = postcard::from_bytes::<ActInput>(input)
+            && let Some(place) = frame.place
+        {
+            return Ok(place);
+        }
+        Ok(call_place)
     }
 
     /// Need G1: the ONE pack this call names as the filler of an operation inside, as a holder, and the name of

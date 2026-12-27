@@ -6,6 +6,7 @@ struct InnerActPost {
     has_slot: bool,
     forwarded: bool,
     is_armers_program: bool,
+    defer_stopped: bool,
     body_began: std::sync::Arc<std::sync::atomic::AtomicBool>,
     capture_dispatch: Option<Box<(Vec<u8>, Place, Vec<Holder>)>>,
 }
@@ -27,6 +28,7 @@ impl<'g> GateCalls<'g> {
         bound: Option<(RowKey, core_base::fingerprint::Id)>,
         at: Option<Place>,
         forward: Option<(crate::types::CarriedBy, CallId, u32)>,
+        defer_stopped: bool,
     ) -> Result<InnerActPrep, InnerCall> {
         if let Some(refusal) = view_read::refuses(self, verb) {
             return Err(InnerCall::Refused(refusal));
@@ -63,7 +65,7 @@ impl<'g> GateCalls<'g> {
             } else {
                 self.for_whom
             },
-            place: at.unwrap_or(self.place),
+            place: self.call_place(at),
         };
         let call = req.call;
         let inner_held = crate::judge::held_of(call);
@@ -78,7 +80,11 @@ impl<'g> GateCalls<'g> {
             }) {
                 self.walk_stopped.set(true);
             }
-            return Err(self.inner_refused(refusal.clone()));
+            return Err(if defer_stopped {
+                InnerCall::Refused(refusal.clone())
+            } else {
+                self.inner_refused(refusal.clone())
+            });
         }
         let Ok(gate) = self.gate.try_borrow_mut() else {
             return Err(InnerCall::Refused(Refusal::new(
@@ -165,6 +171,7 @@ impl<'g> GateCalls<'g> {
                 has_slot: slot.is_some(),
                 forwarded,
                 is_armers_program,
+                defer_stopped,
                 body_began,
                 capture_dispatch,
             },
@@ -315,7 +322,11 @@ impl<'g> GateCalls<'g> {
                     let (input, ..) = *captured;
                     self.capture_unsaved_choice(gate, verb, input, &refusal);
                 }
-                self.inner_refused(refusal)
+                if post.defer_stopped {
+                    InnerCall::Refused(refusal)
+                } else {
+                    self.inner_refused(refusal)
+                }
             }
         }
     }
@@ -335,11 +346,55 @@ impl<'g> GateCalls<'g> {
         at: Option<Place>,
         forward: Option<(crate::types::CarriedBy, CallId, u32)>,
     ) -> InnerCall {
-        let prep =
-            match self.prepare_inner_act(verb, input, caller.into(), fills, bound, at, forward) {
-                Ok(prep) => prep,
-                Err(call) => return call,
-            };
+        self.inner_act_with_stop_policy(
+            verb,
+            input,
+            caller.into(),
+            fills,
+            bound,
+            at,
+            forward,
+            false,
+        )
+    }
+
+    /// Runs an inner act for [`super::view_read::read`], deferring `calls.stopped` caching until
+    /// `enforce_served_viewer_read` approves the refusal.
+    pub(super) fn inner_act_for_view_read(
+        &self,
+        verb: &Name,
+        input: Vec<u8>,
+        caller: impl Into<InnerCaller>,
+        at: Option<Place>,
+    ) -> InnerCall {
+        self.inner_act_with_stop_policy(verb, input, caller.into(), None, None, at, None, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn inner_act_with_stop_policy(
+        &self,
+        verb: &Name,
+        input: Vec<u8>,
+        caller: InnerCaller,
+        fills: Option<(PortCall, CallId, u32)>,
+        bound: Option<(RowKey, core_base::fingerprint::Id)>,
+        at: Option<Place>,
+        forward: Option<(crate::types::CarriedBy, CallId, u32)>,
+        defer_stopped: bool,
+    ) -> InnerCall {
+        let prep = match self.prepare_inner_act(
+            verb,
+            input,
+            caller,
+            fills,
+            bound,
+            at,
+            forward,
+            defer_stopped,
+        ) {
+            Ok(prep) => prep,
+            Err(call) => return call,
+        };
         let Ok(mut gate) = self.gate.try_borrow_mut() else {
             return InnerCall::Refused(Refusal::new(
                 super::words::NESTED_TOO_DEEP,

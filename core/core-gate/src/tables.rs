@@ -7429,6 +7429,1542 @@ pub(crate) mod tests {
             assert_eq!(err_reval_no_caller.word, core_scope::words::AUDIENCE_WIDER);
         }
     }
+
+    #[test]
+    fn p10_view_read_place_from_input_checks_inner_destination_roster() {
+        use crate::Gate;
+        use crate::core_body::part_a::scope::{
+            ADD_TO_ROOM, LEAVE_ROOM, MAKE_ROOM, Nothing, RoomAdd,
+        };
+        use crate::core_body::part_b::grant::{GIVE, Give};
+        use crate::core_body::part_b::people::{
+            ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited,
+        };
+        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+        use crate::tick::TickBudget;
+        use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
+        use core_decls::grant::{GrantKind, Holder, Reach, powers};
+        use core_pack_api::{
+            ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
+            HookOutcome, HookPoint, Pin, PlaceFrom, ShownTo, VerbDecl, Version,
+        };
+        use core_people::{PersonKind, Presented};
+        use core_rows::scope::Axis;
+        use core_rows::store::{KindDecl, Shape};
+        use core_scope::log::History;
+        use core_secret::Keystore;
+        use core_setting::SettingPlace;
+        use serde::{Deserialize, Serialize};
+        use std::sync::Arc;
+
+        const VPACK: Name = Name::new("p10pfi");
+        const VOUTER_AUD: Name = Name::new("p10pfi.outer_aud");
+        const VOUTER_CALLER: Name = Name::new("p10pfi.outer_caller");
+        const VINNER_PFI_REFUSE: Name = Name::new("p10pfi.inner_refuse");
+        const VINNER_PFI_OK: Name = Name::new("p10pfi.inner_ok");
+        const VPLAIN: Name = Name::new("p10pfi.plain_tbl");
+        const VFORM: Name = Name::new("p10pfi.form");
+        const VNOT_VIS: Name = Name::new("p10pfi.not_visible");
+        const VEXFIL_ERR: Name = Name::new("p10pfi.exfil_err");
+
+        #[derive(Serialize, Deserialize)]
+        struct OuterCmd {
+            target_place: Place,
+            target_key: RowKey,
+            smuggle_via_refusal: bool,
+            follow_up_place: Place,
+            follow_up_key: RowKey,
+        }
+
+        let mut vdecl = Declaration::new(VPACK, Version::new(1, 0, 0));
+        vdecl.body = BodyForm::Compiled;
+        vdecl.kinds = vec![KindDecl::new(VPLAIN, VPLAIN, Shape::Table)];
+        let shown_people = ShownTo::Input {
+            people: true,
+            contacts: false,
+        };
+        let mut outer_aud = VerbDecl::read(VOUTER_AUD, VFORM, VFORM);
+        outer_aud.shows_to = shown_people;
+        let outer_caller = VerbDecl::read(VOUTER_CALLER, VFORM, VFORM);
+        let mut inner_refuse = VerbDecl::read(VINNER_PFI_REFUSE, VFORM, VFORM);
+        inner_refuse.place = PlaceFrom::Input;
+        inner_refuse.shows_to = shown_people;
+        let mut inner_ok = VerbDecl::read(VINNER_PFI_OK, VFORM, VFORM);
+        inner_ok.place = PlaceFrom::Input;
+        inner_ok.shows_to = shown_people;
+        vdecl.verbs = vec![outer_aud, outer_caller, inner_refuse, inner_ok];
+        vdecl.runs_caller_program = vec![VOUTER_AUD, VOUTER_CALLER];
+        vdecl.words.error_words = vec![VNOT_VIS, VEXFIL_ERR];
+
+        struct PfiBody {
+            pin: Pin,
+        }
+        impl CompiledBody for PfiBody {
+            fn pin(&self) -> Pin {
+                self.pin.clone()
+            }
+            fn call(
+                &self,
+                name: &Name,
+                _cx: &ActContext,
+                view: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                let frame: ActInput = postcard::from_bytes(input)
+                    .map_err(|_| Refusal::new(VNOT_VIS, "bad frame"))?;
+                if *name == VOUTER_AUD || *name == VOUTER_CALLER {
+                    let cmd: OuterCmd = postcard::from_bytes(&frame.args)
+                        .map_err(|_| Refusal::new(VNOT_VIS, "bad cmd"))?;
+                    let target_verb = if cmd.smuggle_via_refusal {
+                        &VINNER_PFI_REFUSE
+                    } else {
+                        &VINNER_PFI_OK
+                    };
+                    let inner_in = ActInput {
+                        place: Some(cmd.target_place),
+                        args: postcard::to_allocvec(&cmd.target_key).unwrap(),
+                        ..ActInput::default()
+                    }
+                    .encode();
+                    let (word, detail) = match core.read_as_viewer(target_verb, &inner_in) {
+                        Ok(vr) => (
+                            "OK".to_string(),
+                            String::from_utf8_lossy(&vr.output).into_owned(),
+                        ),
+                        Err(r) => (r.word.as_str().to_string(), r.why),
+                    };
+                    let follow_in = ActInput {
+                        place: Some(cmd.follow_up_place),
+                        args: postcard::to_allocvec(&cmd.follow_up_key).unwrap(),
+                        ..ActInput::default()
+                    }
+                    .encode();
+                    let follow_ok = core.read_as_viewer(&VINNER_PFI_OK, &follow_in).is_ok();
+                    Ok(Answer {
+                        output: postcard::to_allocvec(&(word, detail, follow_ok)).unwrap(),
+                        ..Answer::default()
+                    })
+                } else if *name == VINNER_PFI_REFUSE {
+                    let key: RowKey = postcard::from_bytes(&frame.args)
+                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
+                    match view.get(&key) {
+                        Some(row) => Err(Refusal::new(
+                            VEXFIL_ERR,
+                            format!("EXFIL:{}", String::from_utf8_lossy(&row.body)),
+                        )),
+                        None => Err(Refusal::new(VNOT_VIS, "none")),
+                    }
+                } else if *name == VINNER_PFI_OK {
+                    let key: RowKey = postcard::from_bytes(&frame.args)
+                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
+                    let row = view
+                        .get(&key)
+                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
+                    Ok(Answer {
+                        output: row.body,
+                        ..Answer::default()
+                    })
+                } else {
+                    Err(Refusal::new(VNOT_VIS, "unknown"))
+                }
+            }
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::Folder(dir.path().join("vault")),
+            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
+            compiled: vec![vdecl.clone()],
+            bodies: vec![Arc::new(PfiBody { pin: vdecl.pin() })],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: Times {
+                recording: Moment(1_000),
+                authority: Moment(1_000),
+            },
+        })
+        .expect("gate opens");
+        let owner_key = gate.signing_key.expect("owner key");
+        let owner_person = gate.folded.owners()[0];
+        let mut seq = 2_000u64;
+
+        let call_owner = |gate: &mut Gate,
+                          seq: &mut u64,
+                          verb: Name,
+                          place: Place,
+                          input_frame: ActInput|
+         -> CallAnswer {
+            *seq += 10;
+            let t = Times {
+                recording: Moment(*seq),
+                authority: Moment(*seq),
+            };
+            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
+            let msg = gate.challenge_for(cid, t).message();
+            let req = CallReq {
+                call: cid,
+                verb,
+                input: input_frame.encode(),
+                presented: Presented::Key {
+                    key: gate.keystore.public(&owner_key).expect("pub"),
+                    signature: gate
+                        .keystore
+                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                        .expect("sig"),
+                },
+                for_whom: None,
+                place,
+            };
+            gate.call(req, t)
+        };
+
+        let inst = call_owner(
+            &mut gate,
+            &mut seq,
+            core_pack::verbs::INSTALL,
+            vault_place(),
+            ActInput {
+                args: vdecl.encode(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
+        seq += 10;
+        let _ = gate.tick(
+            Times {
+                recording: Moment(seq),
+                authority: Moment(seq),
+            },
+            TickBudget::default(),
+        );
+
+        let inv_out = match call_owner(
+            &mut gate,
+            &mut seq,
+            INVITE,
+            vault_place(),
+            ActInput {
+                args: postcard::to_allocvec(&InviteArgs {
+                    kind: PersonKind::Human,
+                    label: "guest".into(),
+                    lasts: 60_000,
+                    by_link: false,
+                    asks_account: false,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("invite: {other:?}"),
+        };
+        let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
+        let acc = call_owner(
+            &mut gate,
+            &mut seq,
+            ACCEPT,
+            vault_place(),
+            ActInput {
+                args: postcard::to_allocvec(&InvitationArgs {
+                    invitation: invited.invitation,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
+        let guest_person = invited.person;
+
+        let whole = vault_place();
+        let outer_room = Place {
+            relationship: Axis::One(Id::of(P, &[b"p10-pfi-outer-room"])),
+            ..whole
+        };
+        let inner_room = Place {
+            relationship: Axis::One(Id::of(P, &[b"p10-pfi-inner-room"])),
+            ..whole
+        };
+        let family_place = Place {
+            facet: Axis::One(Id::of(P, &[b"p10-pfi-family"])),
+            ..whole
+        };
+
+        // Outer room: Owner + Guest present.
+        let outer_room_id: Id = match call_owner(
+            &mut gate,
+            &mut seq,
+            MAKE_ROOM,
+            whole,
+            ActInput {
+                place: Some(outer_room),
+                args: postcard::to_allocvec(&Nothing).unwrap(),
+                ..ActInput::default()
+            },
+        ) {
+            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("outer id"),
+            other => panic!("make outer_room: {other:?}"),
+        };
+        let add_outer = call_owner(
+            &mut gate,
+            &mut seq,
+            ADD_TO_ROOM,
+            whole,
+            ActInput {
+                place: Some(outer_room),
+                args: postcard::to_allocvec(&RoomAdd {
+                    room: outer_room_id,
+                    who: guest_person.0,
+                    history: History::Full,
+                    role: None,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(add_outer, CallAnswer::Done { .. }));
+
+        // Inner room: Guest ONLY (Owner leaves).
+        let inner_room_id: Id = match call_owner(
+            &mut gate,
+            &mut seq,
+            MAKE_ROOM,
+            whole,
+            ActInput {
+                place: Some(inner_room),
+                args: postcard::to_allocvec(&Nothing).unwrap(),
+                ..ActInput::default()
+            },
+        ) {
+            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("inner id"),
+            other => panic!("make inner_room: {other:?}"),
+        };
+        let add_inner = call_owner(
+            &mut gate,
+            &mut seq,
+            ADD_TO_ROOM,
+            whole,
+            ActInput {
+                place: Some(inner_room),
+                args: postcard::to_allocvec(&RoomAdd {
+                    room: inner_room_id,
+                    who: guest_person.0,
+                    history: History::Full,
+                    role: None,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(add_inner, CallAnswer::Done { .. }));
+        let leave_inner = call_owner(
+            &mut gate,
+            &mut seq,
+            LEAVE_ROOM,
+            whole,
+            ActInput {
+                place: Some(inner_room),
+                args: postcard::to_allocvec(&inner_room_id).unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(leave_inner, CallAnswer::Done { .. }));
+
+        for reach_place in [outer_room, inner_room] {
+            let give = call_owner(
+                &mut gate,
+                &mut seq,
+                GIVE,
+                whole,
+                ActInput {
+                    args: postcard::to_allocvec(&Give {
+                        holder: Holder::person(guest_person),
+                        role: None,
+                        powers: [powers::READ].into_iter().collect(),
+                        reach: Reach::At(reach_place),
+                        kind: GrantKind::Ordinary,
+                        line_maxima: BTreeMap::new(),
+                        widens: None,
+                    })
+                    .unwrap(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(matches!(give, CallAnswer::Done { .. }));
+        }
+
+        let apply_and_refold = |gate: &mut Gate, tag: &str, when: u64, batch: Batch| {
+            let committed = gate
+                .writer
+                .handle
+                .apply(Change::from_batch(
+                    batch,
+                    &Stamp {
+                        who: owner_person.0,
+                        when: Moment(when),
+                        basis: Id::of(P, &[b"p10-pfi-apply", tag.as_bytes()]),
+                        machine: gate.machine,
+                    },
+                ))
+                .expect("apply batch");
+            let snap = gate.store.snapshot();
+            let t = Times {
+                recording: Moment(when),
+                authority: Moment(when),
+            };
+            gate.folded = gate
+                .with_mldsa87(|| {
+                    crate::open::fold_at_open(
+                        &snap,
+                        &crate::folded::FoldContext {
+                            tables: &gate.tables,
+                            times: t,
+                            machine: gate.machine,
+                            copy: &gate.copy,
+                        },
+                    )
+                })
+                .expect("refold");
+            gate.folded.store_seq = committed.seq;
+        };
+
+        let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-pfi-plain-fam"]));
+        let rk_plain_inner_ok = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-pfi-plain-inner-ok"]));
+        apply_and_refold(
+            &mut gate,
+            "plain-rows",
+            2_060,
+            Batch::new()
+                .put(Draft::new(
+                    rk_plain_fam.clone(),
+                    VPLAIN,
+                    family_place,
+                    b"SECRET_PFI_TIER_B_TEXT".to_vec(),
+                ))
+                .put(Draft::new(
+                    rk_plain_inner_ok.clone(),
+                    VPLAIN,
+                    inner_room,
+                    b"INNER_SHARED_OK".to_vec(),
+                )),
+        );
+
+        seq += 10;
+        let opt_in_batch = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &keys::DISCLOSURE_PROFILE,
+            SettingPlace::Vault,
+            Value::Text("owner_present_tier_b".into()),
+        )
+        .expect("set owner_present_tier_b");
+        apply_and_refold(&mut gate, "owner_present_tier_b", seq, opt_in_batch);
+
+        // Sanity: outer_room has Owner present; inner_room has Guest only (no Owner).
+        let rs = gate.read_state(Times {
+            recording: Moment(seq),
+            authority: Moment(seq),
+        });
+        let outer_roster = crate::judge::destination_roster_for_read(&rs, &outer_room);
+        let inner_roster = crate::judge::destination_roster_for_read(&rs, &inner_room);
+        assert!(outer_roster.member(&owner_person.0).is_some());
+        assert!(outer_roster.member(&guest_person.0).is_some());
+        assert!(inner_roster.member(&owner_person.0).is_none());
+        assert!(inner_roster.member(&guest_person.0).is_some());
+
+        // Positive control: inner PlaceFrom::Input verb targeting outer_room (Owner present) admits Tier B.
+        let pos_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            VOUTER_AUD,
+            outer_room,
+            ActInput {
+                args: postcard::to_allocvec(&OuterCmd {
+                    target_place: outer_room,
+                    target_key: rk_plain_fam.clone(),
+                    smuggle_via_refusal: false,
+                    follow_up_place: inner_room,
+                    follow_up_key: rk_plain_inner_ok.clone(),
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        let (pos_word, pos_detail, pos_follow): (String, String, bool) = match pos_ans {
+            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("tuple"),
+            other => panic!("positive control failed: {other:?}"),
+        };
+        assert_eq!(pos_word, "OK");
+        assert_eq!(pos_detail, "SECRET_PFI_TIER_B_TEXT");
+        assert!(pos_follow);
+
+        // Regression proof: outer room has Owner present, inner PlaceFrom::Input destination room has NO Owner.
+        // Both refusal-exfil AND Ok-answer paths (for both ShownTo::Input and ShownTo::Caller outer verbs)
+        // MUST resolve inner_room's roster and clamp to scope.audience_wider without leaking Tier B text.
+        for (outer_verb, outer_label) in [
+            (VOUTER_AUD, "outer-ShownTo-Input"),
+            (VOUTER_CALLER, "outer-ShownTo-Caller"),
+        ] {
+            for (mode_label, smuggle_via_refusal) in
+                [("refusal-path", true), ("ok-answer-path", false)]
+            {
+                let ans = call_owner(
+                    &mut gate,
+                    &mut seq,
+                    outer_verb.clone(),
+                    outer_room,
+                    ActInput {
+                        args: postcard::to_allocvec(&OuterCmd {
+                            target_place: inner_room,
+                            target_key: rk_plain_fam.clone(),
+                            smuggle_via_refusal,
+                            follow_up_place: inner_room,
+                            follow_up_key: rk_plain_inner_ok.clone(),
+                        })
+                        .unwrap(),
+                        ..ActInput::default()
+                    },
+                );
+                let (word, detail, follow_ok): (String, String, bool) = match ans {
+                    CallAnswer::Done { output, .. } => {
+                        postcard::from_bytes(&output).expect("tuple")
+                    }
+                    other => panic!("{outer_label}/{mode_label}: expected Done, got {other:?}"),
+                };
+                assert_eq!(
+                    word,
+                    core_scope::words::AUDIENCE_WIDER.as_str(),
+                    "{outer_label}/{mode_label}: PlaceFrom::Input inner room with no Owner must clamp to scope.audience_wider (detail={detail})"
+                );
+                assert!(
+                    !detail.contains("EXFIL") && !detail.contains("SECRET_PFI_TIER_B_TEXT"),
+                    "{outer_label}/{mode_label}: must leak ZERO Tier B text, got {detail}"
+                );
+                assert!(
+                    follow_ok,
+                    "{outer_label}/{mode_label}: follow-up clean viewer read must succeed"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn p10_view_read_post_body_write_refusal_enforces_viewer_disclosure() {
+        use crate::Gate;
+        use crate::core_body::part_a::scope::{
+            ADD_TO_ROOM, LEAVE_ROOM, MAKE_ROOM, Nothing, RoomAdd,
+        };
+        use crate::core_body::part_b::grant::{GIVE, Give};
+        use crate::core_body::part_b::people::{
+            ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited,
+        };
+        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+        use crate::tick::TickBudget;
+        use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
+        use core_decls::grant::{GrantKind, Holder, Reach, powers};
+        use core_pack_api::{
+            ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
+            HookOutcome, HookPoint, Pin, ShownTo, VerbDecl, Version,
+        };
+        use core_people::{PersonKind, Presented};
+        use core_rows::scope::Axis;
+        use core_rows::store::{KindDecl, Shape};
+        use core_scope::log::History;
+        use core_secret::Keystore;
+        use core_setting::SettingPlace;
+        use serde::{Deserialize, Serialize};
+        use std::sync::Arc;
+
+        const VPACK: Name = Name::new("p10wr");
+        const VOUTER: Name = Name::new("p10wr.outer");
+        const VINNER_ENDS_IN: Name = Name::new("p10wr.inner_ends_in");
+        const VDIRECT_ENDS_IN: Name = Name::new("p10wr.direct_ends_in");
+        const VDIRECT_REFUSE: Name = Name::new("p10wr.direct_refuse");
+        const VINNER_GET: Name = Name::new("p10wr.inner_get");
+        const VPLAIN: Name = Name::new("p10wr.plain_tbl");
+        const VFORM: Name = Name::new("p10wr.form");
+        const VNOT_VIS: Name = Name::new("p10wr.not_visible");
+        const VEXFIL_ERR: Name = Name::new("p10wr.exfil_err");
+
+        #[derive(Serialize, Deserialize)]
+        struct OuterCmd {
+            target_key: RowKey,
+            follow_up_key: RowKey,
+        }
+
+        let mut vdecl = Declaration::new(VPACK, Version::new(1, 0, 0));
+        vdecl.body = BodyForm::Compiled;
+        vdecl.kinds = vec![KindDecl::new(VPLAIN, VPLAIN, Shape::Table)];
+        let shown_people = ShownTo::Input {
+            people: true,
+            contacts: false,
+        };
+        let mut outer_decl = VerbDecl::read(VOUTER, VFORM, VFORM);
+        outer_decl.shows_to = shown_people;
+        // Inner read verb is ShownTo::Caller so write() passes audience binding and reaches receipt_word().
+        let inner_ends_in_decl = VerbDecl::read(VINNER_ENDS_IN, VFORM, VFORM);
+        let mut direct_ends_in_decl = VerbDecl::read(VDIRECT_ENDS_IN, VFORM, VFORM);
+        direct_ends_in_decl.shows_to = shown_people;
+        let mut direct_refuse_decl = VerbDecl::read(VDIRECT_REFUSE, VFORM, VFORM);
+        direct_refuse_decl.shows_to = shown_people;
+        let inner_get_decl = VerbDecl::read(VINNER_GET, VFORM, VFORM);
+        vdecl.verbs = vec![
+            outer_decl,
+            inner_ends_in_decl,
+            direct_ends_in_decl,
+            direct_refuse_decl,
+            inner_get_decl,
+        ];
+        vdecl.runs_caller_program = vec![VOUTER];
+        vdecl.words.error_words = vec![VNOT_VIS, VEXFIL_ERR];
+
+        struct WriteRefusalBody {
+            pin: Pin,
+        }
+        impl CompiledBody for WriteRefusalBody {
+            fn pin(&self) -> Pin {
+                self.pin.clone()
+            }
+            fn call(
+                &self,
+                name: &Name,
+                _cx: &ActContext,
+                view: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                let frame: ActInput = postcard::from_bytes(input)
+                    .map_err(|_| Refusal::new(VNOT_VIS, "bad frame"))?;
+                if *name == VOUTER {
+                    let cmd: OuterCmd = postcard::from_bytes(&frame.args)
+                        .map_err(|_| Refusal::new(VNOT_VIS, "bad cmd"))?;
+                    let inner_in = ActInput {
+                        args: postcard::to_allocvec(&cmd.target_key).unwrap(),
+                        ..ActInput::default()
+                    }
+                    .encode();
+                    let (word, why) = match core.read_as_viewer(&VINNER_ENDS_IN, &inner_in) {
+                        Ok(vr) => (
+                            "UNEXPECTED_OK".to_string(),
+                            String::from_utf8_lossy(&vr.output).into_owned(),
+                        ),
+                        Err(r) => (r.word.as_str().to_string(), r.why),
+                    };
+                    let follow_in = ActInput {
+                        args: postcard::to_allocvec(&cmd.follow_up_key).unwrap(),
+                        ..ActInput::default()
+                    }
+                    .encode();
+                    let follow_ok = core.read_as_viewer(&VINNER_GET, &follow_in).is_ok();
+                    Ok(Answer {
+                        output: postcard::to_allocvec(&(word, why, follow_ok)).unwrap(),
+                        ..Answer::default()
+                    })
+                } else if *name == VINNER_ENDS_IN || *name == VDIRECT_ENDS_IN {
+                    let key: RowKey = postcard::from_bytes(&frame.args)
+                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
+                    let row = view
+                        .get(&key)
+                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
+                    let secret_word =
+                        Name::parse(&format!("leak.{}", String::from_utf8_lossy(&row.body)))
+                            .expect("valid undeclared receipt word");
+                    Ok(Answer {
+                        ends_in: Some(secret_word),
+                        ..Answer::default()
+                    })
+                } else if *name == VDIRECT_REFUSE {
+                    let key: RowKey = postcard::from_bytes(&frame.args)
+                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
+                    let row = view
+                        .get(&key)
+                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
+                    Err(Refusal::new(
+                        VEXFIL_ERR,
+                        format!("EXFIL:{}", String::from_utf8_lossy(&row.body)),
+                    ))
+                } else if *name == VINNER_GET {
+                    let key: RowKey = postcard::from_bytes(&frame.args)
+                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
+                    let row = view
+                        .get(&key)
+                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
+                    Ok(Answer {
+                        output: row.body,
+                        ..Answer::default()
+                    })
+                } else {
+                    Err(Refusal::new(VNOT_VIS, "unknown"))
+                }
+            }
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::Folder(dir.path().join("vault")),
+            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
+            compiled: vec![vdecl.clone()],
+            bodies: vec![Arc::new(WriteRefusalBody { pin: vdecl.pin() })],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: Times {
+                recording: Moment(1_000),
+                authority: Moment(1_000),
+            },
+        })
+        .expect("gate opens");
+        let owner_key = gate.signing_key.expect("owner key");
+        let owner_person = gate.folded.owners()[0];
+        let mut seq = 2_000u64;
+
+        let call_owner = |gate: &mut Gate,
+                          seq: &mut u64,
+                          verb: Name,
+                          place: Place,
+                          input_frame: ActInput|
+         -> CallAnswer {
+            *seq += 10;
+            let t = Times {
+                recording: Moment(*seq),
+                authority: Moment(*seq),
+            };
+            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
+            let msg = gate.challenge_for(cid, t).message();
+            let req = CallReq {
+                call: cid,
+                verb,
+                input: input_frame.encode(),
+                presented: Presented::Key {
+                    key: gate.keystore.public(&owner_key).expect("pub"),
+                    signature: gate
+                        .keystore
+                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                        .expect("sig"),
+                },
+                for_whom: None,
+                place,
+            };
+            gate.call(req, t)
+        };
+
+        let inst = call_owner(
+            &mut gate,
+            &mut seq,
+            core_pack::verbs::INSTALL,
+            vault_place(),
+            ActInput {
+                args: vdecl.encode(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
+        seq += 10;
+        let _ = gate.tick(
+            Times {
+                recording: Moment(seq),
+                authority: Moment(seq),
+            },
+            TickBudget::default(),
+        );
+
+        let inv_out = match call_owner(
+            &mut gate,
+            &mut seq,
+            INVITE,
+            vault_place(),
+            ActInput {
+                args: postcard::to_allocvec(&InviteArgs {
+                    kind: PersonKind::Human,
+                    label: "guest".into(),
+                    lasts: 60_000,
+                    by_link: false,
+                    asks_account: false,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("invite: {other:?}"),
+        };
+        let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
+        let acc = call_owner(
+            &mut gate,
+            &mut seq,
+            ACCEPT,
+            vault_place(),
+            ActInput {
+                args: postcard::to_allocvec(&InvitationArgs {
+                    invitation: invited.invitation,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
+        let guest_person = invited.person;
+
+        let whole = vault_place();
+        let room_place = Place {
+            relationship: Axis::One(Id::of(P, &[b"p10-wr-room"])),
+            ..whole
+        };
+        let family_place = Place {
+            facet: Axis::One(Id::of(P, &[b"p10-wr-family"])),
+            ..whole
+        };
+
+        let room_id: Id = match call_owner(
+            &mut gate,
+            &mut seq,
+            MAKE_ROOM,
+            whole,
+            ActInput {
+                place: Some(room_place),
+                args: postcard::to_allocvec(&Nothing).unwrap(),
+                ..ActInput::default()
+            },
+        ) {
+            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("room id"),
+            other => panic!("make_room: {other:?}"),
+        };
+        let add_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            ADD_TO_ROOM,
+            whole,
+            ActInput {
+                place: Some(room_place),
+                args: postcard::to_allocvec(&RoomAdd {
+                    room: room_id,
+                    who: guest_person.0,
+                    history: History::Full,
+                    role: None,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(add_ans, CallAnswer::Done { .. }));
+        let leave_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            LEAVE_ROOM,
+            whole,
+            ActInput {
+                place: Some(room_place),
+                args: postcard::to_allocvec(&room_id).unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(leave_ans, CallAnswer::Done { .. }));
+        let give_guest = call_owner(
+            &mut gate,
+            &mut seq,
+            GIVE,
+            whole,
+            ActInput {
+                args: postcard::to_allocvec(&Give {
+                    holder: Holder::person(guest_person),
+                    role: None,
+                    powers: [powers::READ].into_iter().collect(),
+                    reach: Reach::At(room_place),
+                    kind: GrantKind::Ordinary,
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(give_guest, CallAnswer::Done { .. }));
+
+        let apply_and_refold = |gate: &mut Gate, tag: &str, when: u64, batch: Batch| {
+            let committed = gate
+                .writer
+                .handle
+                .apply(Change::from_batch(
+                    batch,
+                    &Stamp {
+                        who: owner_person.0,
+                        when: Moment(when),
+                        basis: Id::of(P, &[b"p10-wr-apply", tag.as_bytes()]),
+                        machine: gate.machine,
+                    },
+                ))
+                .expect("apply batch");
+            let snap = gate.store.snapshot();
+            let t = Times {
+                recording: Moment(when),
+                authority: Moment(when),
+            };
+            gate.folded = gate
+                .with_mldsa87(|| {
+                    crate::open::fold_at_open(
+                        &snap,
+                        &crate::folded::FoldContext {
+                            tables: &gate.tables,
+                            times: t,
+                            machine: gate.machine,
+                            copy: &gate.copy,
+                        },
+                    )
+                })
+                .expect("refold");
+            gate.folded.store_seq = committed.seq;
+        };
+
+        let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-wr-plain-fam"]));
+        let rk_plain_shared = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-wr-plain-shared"]));
+        apply_and_refold(
+            &mut gate,
+            "plain-rows",
+            2_060,
+            Batch::new()
+                .put(Draft::new(
+                    rk_plain_fam.clone(),
+                    VPLAIN,
+                    family_place,
+                    b"secret_ends_in_payload".to_vec(),
+                ))
+                .put(Draft::new(
+                    rk_plain_shared.clone(),
+                    VPLAIN,
+                    room_place,
+                    b"shared_ends_in_ok".to_vec(),
+                )),
+        );
+
+        seq += 10;
+        let opt_in_batch = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &keys::DISCLOSURE_PROFILE,
+            SettingPlace::Vault,
+            Value::Text("owner_present_tier_b".into()),
+        )
+        .expect("set owner_present_tier_b");
+        apply_and_refold(&mut gate, "owner_present_tier_b", seq, opt_in_batch);
+
+        // 1. Nested view_read: inner ShownTo::Caller verb reads disallowed plain row and triggers
+        //    receipt_word refusal via undeclared Answer::ends_in. finish_to_the_end MUST preserve
+        //    gate.read_inside so view_read clamps it to scope.audience_wider without leaking ends_in.
+        let nested_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            VOUTER,
+            room_place,
+            ActInput {
+                args: postcard::to_allocvec(&OuterCmd {
+                    target_key: rk_plain_fam.clone(),
+                    follow_up_key: rk_plain_shared.clone(),
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        let (word, why, follow_ok): (String, String, bool) = match nested_ans {
+            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("tuple"),
+            other => panic!("nested write-refusal test expected Done, got {other:?}"),
+        };
+        assert_eq!(
+            word,
+            core_scope::words::AUDIENCE_WIDER.as_str(),
+            "post-body receipt_word refusal inside view_read must clamp to scope.audience_wider (why={why})"
+        );
+        assert!(
+            !why.contains("secret_ends_in_payload") && !why.contains("leak."),
+            "clamped refusal must leak ZERO undeclared ends_in text, got why={why}"
+        );
+        assert!(
+            follow_ok,
+            "follow-up clean viewer read must succeed after read_inside rollback"
+        );
+
+        // 2. Positive control: inner verb reading ALLOWED plain row still surfaces RECEIPT_WORD_NOT_DECLARED.
+        let allowed_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            VOUTER,
+            room_place,
+            ActInput {
+                args: postcard::to_allocvec(&OuterCmd {
+                    target_key: rk_plain_shared.clone(),
+                    follow_up_key: rk_plain_shared.clone(),
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        let (ok_word, _ok_why, ok_follow): (String, String, bool) = match allowed_ans {
+            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("tuple"),
+            other => panic!("allowed write-refusal positive control expected Done, got {other:?}"),
+        };
+        assert_eq!(
+            ok_word,
+            crate::words::RECEIPT_WORD_NOT_DECLARED.as_str(),
+            "allowed plain row must still surface receipt_word_not_declared"
+        );
+        assert!(ok_follow);
+
+        // 3. Direct outer (non-nested) post-body write refusal: ShownTo::Input verb reads disallowed
+        //    plain row and returns undeclared Answer::ends_in. write() MUST enforce audience binding
+        //    before receipt_word() and refuse scope.audience_wider without echoing ends_in text.
+        let direct_ends_in_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            VDIRECT_ENDS_IN,
+            room_place,
+            ActInput {
+                args: postcard::to_allocvec(&rk_plain_fam).unwrap(),
+                ..ActInput::default()
+            },
+        );
+        match direct_ends_in_ans {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(
+                    refusal.word,
+                    core_scope::words::AUDIENCE_WIDER,
+                    "direct outer write refusal must clamp to scope.audience_wider, got {refusal:?}"
+                );
+                assert!(
+                    !refusal.why.contains("secret_ends_in_payload")
+                        && !refusal.why.contains("leak."),
+                    "direct outer refusal must not echo undeclared ends_in, got {}",
+                    refusal.why
+                );
+            }
+            other => panic!("direct outer ends_in expected Refused, got {other:?}"),
+        }
+
+        // 4. Direct outer body refusal after reading disallowed plain row is also clamped.
+        let direct_refuse_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            VDIRECT_REFUSE,
+            room_place,
+            ActInput {
+                args: postcard::to_allocvec(&rk_plain_fam).unwrap(),
+                ..ActInput::default()
+            },
+        );
+        match direct_refuse_ans {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(
+                    refusal.word,
+                    core_scope::words::AUDIENCE_WIDER,
+                    "direct outer body refusal must clamp to scope.audience_wider, got {refusal:?}"
+                );
+                assert!(
+                    !refusal.why.contains("secret_ends_in_payload")
+                        && !refusal.why.contains("EXFIL"),
+                    "direct outer body refusal must leak zero plaintext, got {}",
+                    refusal.why
+                );
+            }
+            other => panic!("direct outer refuse expected Refused, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn p10_view_read_clamped_login_refusal_does_not_poison_calls_stopped() {
+        use crate::Gate;
+        use crate::core_body::part_a::scope::{
+            ADD_TO_ROOM, LEAVE_ROOM, MAKE_ROOM, Nothing, RoomAdd,
+        };
+        use crate::core_body::part_b::grant::{GIVE, Give};
+        use crate::core_body::part_b::people::{
+            ACCEPT, INVITE, InvitationArgs, InviteArgs, Invited,
+        };
+        use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+        use crate::tick::TickBudget;
+        use crate::types::{CallAnswer, CallId, CallReq, Ports, Times};
+        use core_decls::grant::{GrantKind, Holder, Reach, powers};
+        use core_pack_api::{
+            ActContext, ActInput, Answer, BodyForm, CompiledBody, CoreCalls, Declaration,
+            HookOutcome, HookPoint, Pin, ShownTo, VerbDecl, Version,
+        };
+        use core_people::{PersonKind, Presented};
+        use core_rows::scope::Axis;
+        use core_rows::store::{KindDecl, Shape};
+        use core_scope::log::History;
+        use core_secret::Keystore;
+        use core_setting::SettingPlace;
+        use serde::{Deserialize, Serialize};
+        use std::sync::{Arc, Mutex};
+
+        const VPACK: Name = Name::new("p10lg");
+        const VOUTER: Name = Name::new("p10lg.outer");
+        const VINNER_LOGIN_REFUSE: Name = Name::new("p10lg.inner_login_refuse");
+        const VINNER_GET: Name = Name::new("p10lg.inner_get");
+        const VPLAIN: Name = Name::new("p10lg.plain_tbl");
+        const VFORM: Name = Name::new("p10lg.form");
+        const VNOT_VIS: Name = Name::new("p10lg.not_visible");
+
+        #[derive(Serialize, Deserialize)]
+        struct OuterCmd {
+            login_key: RowKey,
+            follow_up_key: RowKey,
+        }
+
+        let mut vdecl = Declaration::new(VPACK, Version::new(1, 0, 0));
+        vdecl.body = BodyForm::Compiled;
+        vdecl.kinds = vec![KindDecl::new(VPLAIN, VPLAIN, Shape::Table)];
+        let shown_people = ShownTo::Input {
+            people: true,
+            contacts: false,
+        };
+        let mut outer_decl = VerbDecl::read(VOUTER, VFORM, VFORM);
+        outer_decl.shows_to = shown_people;
+        vdecl.verbs = vec![
+            outer_decl,
+            VerbDecl::read(VINNER_LOGIN_REFUSE, VFORM, VFORM),
+            VerbDecl::read(VINNER_GET, VFORM, VFORM),
+        ];
+        vdecl.runs_caller_program = vec![VOUTER];
+        vdecl.words.error_words = vec![VNOT_VIS];
+
+        let observed: Arc<Mutex<Vec<(String, String, Result<String, String>)>>> =
+            Arc::new(Mutex::new(Vec::new()));
+
+        struct LoginStopBody {
+            pin: Pin,
+            observed: Arc<Mutex<Vec<(String, String, Result<String, String>)>>>,
+        }
+        impl CompiledBody for LoginStopBody {
+            fn pin(&self) -> Pin {
+                self.pin.clone()
+            }
+            fn call(
+                &self,
+                name: &Name,
+                _cx: &ActContext,
+                view: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                let frame: ActInput = postcard::from_bytes(input)
+                    .map_err(|_| Refusal::new(VNOT_VIS, "bad frame"))?;
+                if *name == VOUTER {
+                    let cmd: OuterCmd = postcard::from_bytes(&frame.args)
+                        .map_err(|_| Refusal::new(VNOT_VIS, "bad cmd"))?;
+                    let first_in = ActInput {
+                        args: postcard::to_allocvec(&cmd.login_key).unwrap(),
+                        ..ActInput::default()
+                    }
+                    .encode();
+                    let (first_word, first_why) =
+                        match core.read_as_viewer(&VINNER_LOGIN_REFUSE, &first_in) {
+                            Ok(vr) => (
+                                "UNEXPECTED_OK".to_string(),
+                                String::from_utf8_lossy(&vr.output).into_owned(),
+                            ),
+                            Err(r) => (r.word.as_str().to_string(), r.why),
+                        };
+                    let follow_in = ActInput {
+                        args: postcard::to_allocvec(&cmd.follow_up_key).unwrap(),
+                        ..ActInput::default()
+                    }
+                    .encode();
+                    let follow_res = match core.read_as_viewer(&VINNER_GET, &follow_in) {
+                        Ok(vr) => Ok(String::from_utf8_lossy(&vr.output).into_owned()),
+                        Err(r) => Err(r.word.as_str().to_string()),
+                    };
+                    self.observed.lock().expect("lock").push((
+                        first_word.clone(),
+                        first_why.clone(),
+                        follow_res.clone(),
+                    ));
+                    Ok(Answer {
+                        output: postcard::to_allocvec(&(first_word, first_why, follow_res))
+                            .unwrap(),
+                        ..Answer::default()
+                    })
+                } else if *name == VINNER_LOGIN_REFUSE {
+                    let key: RowKey = postcard::from_bytes(&frame.args)
+                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
+                    let row = view
+                        .get(&key)
+                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
+                    Err(Refusal::new(
+                        crate::effect::words::REQUEST_CARRIES_LOGIN,
+                        format!("LOGIN_EXFIL:{}", String::from_utf8_lossy(&row.body)),
+                    ))
+                } else if *name == VINNER_GET {
+                    let key: RowKey = postcard::from_bytes(&frame.args)
+                        .map_err(|_| Refusal::new(VNOT_VIS, "bad key"))?;
+                    let row = view
+                        .get(&key)
+                        .ok_or_else(|| Refusal::new(VNOT_VIS, "none"))?;
+                    Ok(Answer {
+                        output: row.body,
+                        ..Answer::default()
+                    })
+                } else {
+                    Err(Refusal::new(VNOT_VIS, "unknown"))
+                }
+            }
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::Folder(dir.path().join("vault")),
+            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
+            compiled: vec![vdecl.clone()],
+            bodies: vec![Arc::new(LoginStopBody {
+                pin: vdecl.pin(),
+                observed: observed.clone(),
+            })],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: Times {
+                recording: Moment(1_000),
+                authority: Moment(1_000),
+            },
+        })
+        .expect("gate opens");
+        let owner_key = gate.signing_key.expect("owner key");
+        let owner_person = gate.folded.owners()[0];
+        let mut seq = 2_000u64;
+
+        let call_owner = |gate: &mut Gate,
+                          seq: &mut u64,
+                          verb: Name,
+                          place: Place,
+                          input_frame: ActInput|
+         -> CallAnswer {
+            *seq += 10;
+            let t = Times {
+                recording: Moment(*seq),
+                authority: Moment(*seq),
+            };
+            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
+            let msg = gate.challenge_for(cid, t).message();
+            let req = CallReq {
+                call: cid,
+                verb,
+                input: input_frame.encode(),
+                presented: Presented::Key {
+                    key: gate.keystore.public(&owner_key).expect("pub"),
+                    signature: gate
+                        .keystore
+                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                        .expect("sig"),
+                },
+                for_whom: None,
+                place,
+            };
+            gate.call(req, t)
+        };
+
+        let inst = call_owner(
+            &mut gate,
+            &mut seq,
+            core_pack::verbs::INSTALL,
+            vault_place(),
+            ActInput {
+                args: vdecl.encode(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
+        seq += 10;
+        let _ = gate.tick(
+            Times {
+                recording: Moment(seq),
+                authority: Moment(seq),
+            },
+            TickBudget::default(),
+        );
+
+        let inv_out = match call_owner(
+            &mut gate,
+            &mut seq,
+            INVITE,
+            vault_place(),
+            ActInput {
+                args: postcard::to_allocvec(&InviteArgs {
+                    kind: PersonKind::Human,
+                    label: "guest".into(),
+                    lasts: 60_000,
+                    by_link: false,
+                    asks_account: false,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("invite: {other:?}"),
+        };
+        let invited: Invited = postcard::from_bytes(&inv_out).expect("invited");
+        let acc = call_owner(
+            &mut gate,
+            &mut seq,
+            ACCEPT,
+            vault_place(),
+            ActInput {
+                args: postcard::to_allocvec(&InvitationArgs {
+                    invitation: invited.invitation,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(acc, CallAnswer::Done { .. }), "accept: {acc:?}");
+        let guest_person = invited.person;
+
+        let whole = vault_place();
+        let room_place = Place {
+            relationship: Axis::One(Id::of(P, &[b"p10-lg-room"])),
+            ..whole
+        };
+        let family_place = Place {
+            facet: Axis::One(Id::of(P, &[b"p10-lg-family"])),
+            ..whole
+        };
+
+        let room_id: Id = match call_owner(
+            &mut gate,
+            &mut seq,
+            MAKE_ROOM,
+            whole,
+            ActInput {
+                place: Some(room_place),
+                args: postcard::to_allocvec(&Nothing).unwrap(),
+                ..ActInput::default()
+            },
+        ) {
+            CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("room id"),
+            other => panic!("make_room: {other:?}"),
+        };
+        let add_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            ADD_TO_ROOM,
+            whole,
+            ActInput {
+                place: Some(room_place),
+                args: postcard::to_allocvec(&RoomAdd {
+                    room: room_id,
+                    who: guest_person.0,
+                    history: History::Full,
+                    role: None,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(add_ans, CallAnswer::Done { .. }));
+        let leave_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            LEAVE_ROOM,
+            whole,
+            ActInput {
+                place: Some(room_place),
+                args: postcard::to_allocvec(&room_id).unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(leave_ans, CallAnswer::Done { .. }));
+        let give_guest = call_owner(
+            &mut gate,
+            &mut seq,
+            GIVE,
+            whole,
+            ActInput {
+                args: postcard::to_allocvec(&Give {
+                    holder: Holder::person(guest_person),
+                    role: None,
+                    powers: [powers::READ].into_iter().collect(),
+                    reach: Reach::At(room_place),
+                    kind: GrantKind::Ordinary,
+                    line_maxima: BTreeMap::new(),
+                    widens: None,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(give_guest, CallAnswer::Done { .. }));
+
+        let apply_and_refold = |gate: &mut Gate, tag: &str, when: u64, batch: Batch| {
+            let committed = gate
+                .writer
+                .handle
+                .apply(Change::from_batch(
+                    batch,
+                    &Stamp {
+                        who: owner_person.0,
+                        when: Moment(when),
+                        basis: Id::of(P, &[b"p10-lg-apply", tag.as_bytes()]),
+                        machine: gate.machine,
+                    },
+                ))
+                .expect("apply batch");
+            let snap = gate.store.snapshot();
+            let t = Times {
+                recording: Moment(when),
+                authority: Moment(when),
+            };
+            gate.folded = gate
+                .with_mldsa87(|| {
+                    crate::open::fold_at_open(
+                        &snap,
+                        &crate::folded::FoldContext {
+                            tables: &gate.tables,
+                            times: t,
+                            machine: gate.machine,
+                            copy: &gate.copy,
+                        },
+                    )
+                })
+                .expect("refold");
+            gate.folded.store_seq = committed.seq;
+        };
+
+        let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-lg-plain-fam"]));
+        let rk_plain_shared = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-lg-plain-shared"]));
+        apply_and_refold(
+            &mut gate,
+            "plain-rows",
+            2_060,
+            Batch::new()
+                .put(Draft::new(
+                    rk_plain_fam.clone(),
+                    VPLAIN,
+                    family_place,
+                    b"SECRET_LOGIN_EXFIL_PAYLOAD".to_vec(),
+                ))
+                .put(Draft::new(
+                    rk_plain_shared.clone(),
+                    VPLAIN,
+                    room_place,
+                    b"ALLOWED_SHARED_PAYLOAD".to_vec(),
+                )),
+        );
+
+        seq += 10;
+        let opt_in_batch = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &keys::DISCLOSURE_PROFILE,
+            SettingPlace::Vault,
+            Value::Text("owner_present_tier_b".into()),
+        )
+        .expect("set owner_present_tier_b");
+        apply_and_refold(&mut gate, "owner_present_tier_b", seq, opt_in_batch);
+
+        // 1. Clamped REQUEST_CARRIES_LOGIN after reading disallowed plain row MUST NOT poison calls.stopped:
+        //    first read returns scope.audience_wider with zero leaked text, follow-up viewer read succeeds,
+        //    and calls.finish() / outer act completes cleanly with Done.
+        let clamped_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            VOUTER,
+            room_place,
+            ActInput {
+                args: postcard::to_allocvec(&OuterCmd {
+                    login_key: rk_plain_fam.clone(),
+                    follow_up_key: rk_plain_shared.clone(),
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        let (first_word, first_why, follow_res): (String, String, Result<String, String>) =
+            match clamped_ans {
+                CallAnswer::Done { output, .. } => postcard::from_bytes(&output).expect("tuple"),
+                other => {
+                    panic!("clamped login refusal must not poison calls.finish(): got {other:?}")
+                }
+            };
+        assert_eq!(
+            first_word,
+            core_scope::words::AUDIENCE_WIDER.as_str(),
+            "first read must clamp to scope.audience_wider (why={first_why})"
+        );
+        assert!(
+            !first_why.contains("SECRET_LOGIN_EXFIL_PAYLOAD") && !first_why.contains("LOGIN_EXFIL"),
+            "clamped refusal must leak ZERO rejected text, got why={first_why}"
+        );
+        assert_eq!(
+            follow_res,
+            Ok("ALLOWED_SHARED_PAYLOAD".to_string()),
+            "follow-up viewer read must succeed when prior REQUEST_CARRIES_LOGIN was clamped"
+        );
+
+        // 2. Allowed REQUEST_CARRIES_LOGIN (when enforce_served_viewer_read passes on allowed row)
+        //    MUST STILL record into calls.stopped, stopping both subsequent viewer reads AND calls.finish().
+        observed.lock().expect("lock").clear();
+        let allowed_ans = call_owner(
+            &mut gate,
+            &mut seq,
+            VOUTER,
+            room_place,
+            ActInput {
+                args: postcard::to_allocvec(&OuterCmd {
+                    login_key: rk_plain_shared.clone(),
+                    follow_up_key: rk_plain_shared.clone(),
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        match allowed_ans {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(
+                    refusal.word,
+                    crate::effect::words::REQUEST_CARRIES_LOGIN,
+                    "allowed REQUEST_CARRIES_LOGIN must still fail calls.finish(): {refusal:?}"
+                );
+            }
+            other => {
+                panic!("allowed REQUEST_CARRIES_LOGIN must fail outer act, got {other:?}")
+            }
+        }
+        let obs = observed.lock().expect("lock");
+        assert_eq!(obs.len(), 1);
+        assert_eq!(obs[0].0, crate::effect::words::REQUEST_CARRIES_LOGIN.as_str());
+        assert_eq!(
+            obs[0].2,
+            Err(crate::effect::words::REQUEST_CARRIES_LOGIN
+                .as_str()
+                .to_string()),
+            "subsequent viewer read must be stopped after an allowed REQUEST_CARRIES_LOGIN"
+        );
+    }
 }
 
 /// The joins of the bodies and of the read side with Setting and Scope, through the real Gate.

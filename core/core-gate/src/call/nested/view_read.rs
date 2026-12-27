@@ -72,12 +72,12 @@ pub(super) fn read(calls: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Result<V
             .map(|frame| frame.audience)
             .unwrap_or_default();
     let (input, at) = calls.placed(verb, &placed_input)?;
-    let read_place = at.unwrap_or(calls.place);
+    let read_place = calls.resolved_inner_place(verb, &input, at)?;
     let profile = calls.disclosure_profile_in_force();
     let before = calls.read_inside.borrow().len();
     let answer = {
         let _reading = Reading::enter();
-        calls.inner_act(verb, input, caller, None, None, at, None)
+        calls.inner_act_for_view_read(verb, input, caller, at)
     };
     match answer {
         InnerCall::Done(output) => {
@@ -121,7 +121,12 @@ pub(super) fn read(calls: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Result<V
             };
             calls.read_inside.borrow_mut().truncate(before);
             match checked {
-                Ok(()) => Err(refusal),
+                Ok(()) => {
+                    if refusal.word == crate::effect::words::REQUEST_CARRIES_LOGIN {
+                        calls.record_stopped(&refusal);
+                    }
+                    Err(refusal)
+                }
                 Err(gate_refusal) => Err(gate_refusal),
             }
         }
@@ -255,7 +260,7 @@ fn enforce_served_viewer_read(
         match &r.sources {
             core_scope::reader::Sources::Unproved => {
                 return Err(Refusal::new(
-                    core_scope::words::AUDIENCE_WIDER,
+                    crate::judge::words::SOURCE_UNPROVED,
                     format!(
                         "viewer read refused unproved sources under {} disclosure profile",
                         profile.as_str()
