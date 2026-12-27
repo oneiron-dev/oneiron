@@ -145,6 +145,12 @@ pub mod keys {
     pub const AWAITED_SEND_WAIT_MS: Name = Name::new("gate.awaited_send_wait_ms");
     /// Vault-level map of per-scope model routes.
     pub const MODEL_ROUTES: Name = Name::new("scope.model_routes");
+    /// P10: Governed disclosure profile (`"meet_all_readers"` seed default or `"owner_present_tier_b"`).
+    pub const DISCLOSURE_PROFILE: Name = core_scope::KEY_DISCLOSURE_PROFILE;
+    /// P10: Governed check-in contributor basis (`"contributors"` seed default or `"acting_only"`).
+    pub const CONTRIBUTOR_BASIS: Name = core_scope::KEY_CONTRIBUTOR_BASIS;
+    /// P10: Governed wake stranger admission mode (`"hold"` seed default, `"route"`, or `"notify"`).
+    pub const WAKE_STRANGER_MODE: Name = core_scope::KEY_WAKE_STRANGER_MODE;
     /// Whether claims written by an outside writer are held as Proposed unless admitted.
     pub const HOLD_OUTSIDE_CLAIMS: Name = core_memory::KEY_HOLD_OUTSIDE_CLAIMS;
     /// N4=B: group-commit batching window in milliseconds (default 250, min 0; 0 = direct/immediate).
@@ -488,10 +494,76 @@ pub(crate) fn supplied_rules() -> Vec<(Name, Name, core_decls::setting::Supplied
         },
         ..mode
     };
+    let disclosure_profile = SuppliedRule {
+        no_wider: |a, b| {
+            match (
+                a.as_text()
+                    .and_then(|t| core_scope::disclosure::DisclosureProfile::parse(t).ok()),
+                b.as_text()
+                    .and_then(|t| core_scope::disclosure::DisclosureProfile::parse(t).ok()),
+            ) {
+                (Some(x), Some(y)) => x.is_no_wider_than(y),
+                _ => false,
+            }
+        },
+        check: |_, value, _| {
+            if let Some(v) = value {
+                let valid = v
+                    .as_text()
+                    .and_then(|t| core_scope::disclosure::DisclosureProfile::parse(t).ok())
+                    .is_some();
+                if !valid {
+                    return Err(Refusal::new(
+                        core_scope::words::DISCLOSURE_PROFILE_INVALID,
+                        "scope.disclosure_profile must be meet_all_readers or owner_present_tier_b",
+                    ));
+                }
+            }
+            Ok(())
+        },
+        check_signed: None,
+    };
+    let contributor_basis = SuppliedRule {
+        no_wider: |a, b| {
+            match (
+                a.as_text().and_then(core_checkin::ContributorBasis::parse),
+                b.as_text().and_then(core_checkin::ContributorBasis::parse),
+            ) {
+                (Some(x), Some(y)) => x.is_no_wider_than(y),
+                _ => false,
+            }
+        },
+        check: |_, value, _| {
+            if value.is_some_and(|v| v.as_text().and_then(core_checkin::ContributorBasis::parse).is_none()) {
+                return Err(Refusal::new(
+                    crate::tick::words::SETTING_UNREADABLE,
+                    "scope.contributor_basis must be contributors or acting_only",
+                ));
+            }
+            Ok(())
+        },
+        check_signed: None,
+    };
+    let wake_stranger_mode = SuppliedRule {
+        no_wider: |a, b| a == b,
+        check: |_, value, _| {
+            if value.is_some_and(|v| v.as_text().and_then(core_scope::WakeStrangerMode::parse).is_none()) {
+                return Err(Refusal::new(
+                    crate::tick::words::SETTING_UNREADABLE,
+                    "scope.wake_stranger_mode must be hold, route, or notify",
+                ));
+            }
+            Ok(())
+        },
+        check_signed: None,
+    };
     rules.push((CORE, keys::DATA_COMMIT_WINDOW_MS, commit_window));
     rules.push((CORE, keys::RECEIPT_SUITE, receipt_suite));
     rules.push((CORE, keys::RECEIPT_BATCH_ELIGIBILITY, batch_eligibility));
     rules.push((CORE, keys::RECEIPT_RETENTION, receipt_retention));
+    rules.push((CORE, keys::DISCLOSURE_PROFILE, disclosure_profile));
+    rules.push((CORE, keys::CONTRIBUTOR_BASIS, contributor_basis));
+    rules.push((CORE, keys::WAKE_STRANGER_MODE, wake_stranger_mode));
     rules
 }
 
@@ -554,14 +626,241 @@ fn model_routes_key() -> KeyDecl {
     .risky()
 }
 
+fn disclosure_profile_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::DISCLOSURE_PROFILE,
+        Value::Text("meet_all_readers".into()),
+        Value::Text("meet_all_readers".into()),
+        CompareRule::OrderedNeverMerged,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
+    .supplied_rule(keys::DISCLOSURE_PROFILE)
+}
+
+fn contributor_basis_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::CONTRIBUTOR_BASIS,
+        Value::Text("contributors".into()),
+        Value::Text("contributors".into()),
+        CompareRule::OrderedNeverMerged,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
+    .supplied_rule(keys::CONTRIBUTOR_BASIS)
+}
+
+fn wake_stranger_mode_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::WAKE_STRANGER_MODE,
+        Value::Text("hold".into()),
+        Value::Text("hold".into()),
+        CompareRule::NotComparable,
+    )
+    .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Circle])
+    .risky()
+    .supplied_rule(keys::WAKE_STRANGER_MODE)
+}
+
+/// Reads `scope.disclosure_profile` live at the vault; defaults and fails closed to
+/// [`core_scope::disclosure::DisclosureProfile::MeetAllReaders`].
+pub fn disclosure_profile_in_force(
+    view: &dyn View,
+    keys: &KeyTable,
+) -> core_scope::disclosure::DisclosureProfile {
+    use core_scope::disclosure::DisclosureProfile;
+    let Ok(in_force) = core_setting::value_in_force(
+        view,
+        keys,
+        &keys::DISCLOSURE_PROFILE,
+        &core_setting::ReadAt::vault(),
+    ) else {
+        return DisclosureProfile::MeetAllReaders;
+    };
+    if !matches!(
+        in_force.standing,
+        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
+    ) {
+        return DisclosureProfile::MeetAllReaders;
+    }
+    in_force
+        .value
+        .as_text()
+        .and_then(|t| DisclosureProfile::parse(t).ok())
+        .unwrap_or(DisclosureProfile::MeetAllReaders)
+}
+
+/// Reads `scope.contributor_basis` live at the vault; defaults and fails closed to
+/// [`core_checkin::ContributorBasis::Contributors`].
+pub fn contributor_basis_in_force(
+    view: &dyn View,
+    keys: &KeyTable,
+) -> core_checkin::ContributorBasis {
+    use core_checkin::ContributorBasis;
+    let Ok(in_force) = core_setting::value_in_force(
+        view,
+        keys,
+        &keys::CONTRIBUTOR_BASIS,
+        &core_setting::ReadAt::vault(),
+    ) else {
+        return ContributorBasis::Contributors;
+    };
+    if !matches!(
+        in_force.standing,
+        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
+    ) {
+        return ContributorBasis::Contributors;
+    }
+    in_force
+        .value
+        .as_text()
+        .and_then(ContributorBasis::parse)
+        .unwrap_or(ContributorBasis::Contributors)
+}
+
+/// Reads `scope.wake_stranger_mode` live at `at` (Vault / Project / Circle) without any role
+/// switch; defaults and fails closed to [`core_scope::WakeStrangerMode::Hold`].
+pub fn wake_stranger_mode_in_force(
+    view: &dyn View,
+    keys: &KeyTable,
+    at: &core_setting::ReadAt,
+) -> core_scope::WakeStrangerMode {
+    use core_scope::WakeStrangerMode;
+    let Ok(in_force) = core_setting::value_in_force(view, keys, &keys::WAKE_STRANGER_MODE, at)
+    else {
+        return WakeStrangerMode::Hold;
+    };
+    if !matches!(
+        in_force.standing,
+        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
+    ) {
+        return WakeStrangerMode::Hold;
+    }
+    in_force
+        .value
+        .as_text()
+        .and_then(WakeStrangerMode::parse)
+        .unwrap_or(WakeStrangerMode::Hold)
+}
+
+fn validate_p10_policy_value(key: &Name, value: &Value) -> bool {
+    if *key == keys::DISCLOSURE_PROFILE {
+        value
+            .as_text()
+            .and_then(|t| core_scope::disclosure::DisclosureProfile::parse(t).ok())
+            .is_some()
+    } else if *key == keys::CONTRIBUTOR_BASIS {
+        value
+            .as_text()
+            .and_then(core_checkin::ContributorBasis::parse)
+            .is_some()
+    } else if *key == keys::WAKE_STRANGER_MODE {
+        value
+            .as_text()
+            .and_then(core_scope::WakeStrangerMode::parse)
+            .is_some()
+    } else {
+        false
+    }
+}
+
+/// Judges a Setting/Grant override for any of the three P10 governed risky Settings
+/// (`scope.disclosure_profile`, `scope.contributor_basis`, `scope.wake_stranger_mode`),
+/// enforcing BOTH Setting's risky-key authority (`core_setting::may_change`) AND P09's
+/// `ValueBound` (`NoWiderThan` / `OneOf` / `Any` over the key's `SuppliedRule` order).
+pub fn judge_p10_policy_override(
+    keys: &KeyTable,
+    key: &Name,
+    requested: &Value,
+    mark: core_decls::setting::SetBy,
+    caller: &core_setting::Caller<'_>,
+    grant_bound: Option<&core_decls::setting::ValueBound>,
+    policy_revision: u64,
+) -> PolicySettingOverrideVerdict {
+    use core_setting::ValueBoundRules;
+
+    let Some(decl) = keys.get(key) else {
+        return PolicySettingOverrideVerdict::InvalidValue {
+            key: key.clone(),
+            fallback: Value::Absent,
+            policy_revision,
+        };
+    };
+    let fallback = decl.default.clone();
+    if policy_revision == 0 {
+        return PolicySettingOverrideVerdict::InvalidValue {
+            key: key.clone(),
+            fallback,
+            policy_revision,
+        };
+    }
+    if matches!(requested, Value::Absent) {
+        return PolicySettingOverrideVerdict::Allowed {
+            key: key.clone(),
+            value: fallback,
+            origin: PolicyOverrideOrigin::SeedDefault,
+            policy_revision,
+        };
+    }
+    if !validate_p10_policy_value(key, requested) {
+        return PolicySettingOverrideVerdict::InvalidValue {
+            key: key.clone(),
+            fallback,
+            policy_revision,
+        };
+    }
+    match core_setting::may_change(key, mark, caller) {
+        Err(refusal) => PolicySettingOverrideVerdict::Unauthorized {
+            key: key.clone(),
+            requested: requested.clone(),
+            fallback,
+            policy_revision,
+            refusal,
+        },
+        Ok(may_change) => {
+            if matches!(may_change, core_setting::MayChange::UnderOwnerGrant(_))
+                && let Some(bound) = grant_bound
+                && !bound.admits(decl, keys.supplied(key), &decl.default, requested)
+            {
+                return PolicySettingOverrideVerdict::Unauthorized {
+                    key: key.clone(),
+                    requested: requested.clone(),
+                    fallback,
+                    policy_revision,
+                    refusal: Refusal::new(
+                        core_setting::words::BOUND_REFUSED,
+                        format!(
+                            "grant value bound refuses requested override {requested:?} for {key}"
+                        ),
+                    ),
+                };
+            }
+            PolicySettingOverrideVerdict::Allowed {
+                key: key.clone(),
+                value: requested.clone(),
+                origin: PolicyOverrideOrigin::SettingOverride(may_change),
+                policy_revision,
+            }
+        }
+    }
+}
+
 fn scope_part() -> NotionPart {
     let mut p = empty("scope");
     p.part.kinds = core_scope::kinds().into_iter().map(scope_kind).collect();
-    p.part.keys = vec![model_routes_key()];
+    p.part.keys = vec![
+        model_routes_key(),
+        disclosure_profile_key(),
+        contributor_basis_key(),
+        wake_stranger_mode_key(),
+    ];
     p.part.act_powers.extend(owner_open::act_powers_for("scope"));
     p.part.effects = vec![effect(effects::SCOPE)];
     p.part.words.error_words = core_scope::words();
-    p.part.words.purposes = purpose_names(&[core_scope::log::ChangeId::PURPOSE]);
+    p.part.words.purposes = purpose_names(&[
+        core_scope::log::ChangeId::PURPOSE,
+        core_scope::placement::PURPOSE_DERIVATIVE_BINDING,
+    ]);
     p
 }
 
@@ -1602,7 +1901,13 @@ fn gate_purposes() -> Vec<Purpose> {
 pub fn core_purposes() -> Vec<(&'static str, Purpose)> {
     let mut out: Vec<(&'static str, Purpose)> = Vec::new();
     let mut add = |owner: &'static str, list: Vec<Purpose>| out.extend(list.into_iter().map(|p| (owner, p)));
-    add("scope", vec![core_scope::log::ChangeId::PURPOSE]);
+    add(
+        "scope",
+        vec![
+            core_scope::log::ChangeId::PURPOSE,
+            core_scope::placement::PURPOSE_DERIVATIVE_BINDING,
+        ],
+    );
     add("secret", core_secret::purposes());
     add("store", store_purposes());
     add("vault", core_vault::purposes());
@@ -2548,6 +2853,947 @@ pub(crate) mod tests {
                 .is_err(),
                 "supplied rule must refuse invalid value for {key}"
             );
+        }
+    }
+
+    #[test]
+    fn p10_disclosure_profile_meets_all_present_readers_with_ordered_risky_bounds_and_tier_b_opt_in() {
+        use core_decls::setting::{SetBy, ValueBound};
+        use core_rows::scope::{Axis, ScopeValue, Sight, Window, level};
+        use core_scope::audience::{AudienceEpoch, ProjectedAudience, Shown};
+        use core_scope::disclosure::{
+            Clamp, DisclosureProfile, DisclosureSurface, Presence, PresentReader, ReaderClass, Tier,
+        };
+        use core_scope::log::History;
+        use core_scope::roles::RoomRoles;
+        use core_scope::room::RoomRoster;
+        use core_setting::{Caller, MayChange, OwnerGrant, SettingPlace};
+
+        let core = core_decl().expect("core declaration validates with P10 settings");
+        core_pack::validate(&core).expect("core_pack::validate passes");
+        let (store, mut w) = Store::open_in_memory();
+        let tables = build_tables(&core, &[], &store.snapshot()).expect("core tables build");
+        w.set_kinds(kinds_for_store(&tables)).expect("set kinds");
+        apply(&mut w, core_setting::first_commit(&tables.keys));
+
+        // 1. Seed default is `meet_all_readers`, ordered risky Vault key.
+        assert_eq!(
+            disclosure_profile_in_force(&store.snapshot(), &tables.keys),
+            DisclosureProfile::MeetAllReaders
+        );
+        let invalid_err = core_setting::set(
+            &store.snapshot(),
+            &tables.keys,
+            &keys::DISCLOSURE_PROFILE,
+            SettingPlace::Vault,
+            Value::Text("allow_everything".into()),
+        )
+        .expect_err("invalid disclosure profile value must fail");
+        assert_eq!(
+            invalid_err.word,
+            core_scope::words::DISCLOSURE_PROFILE_INVALID
+        );
+
+        // 2. Unauthorized switch and ordered ValueBound violation are both blocked.
+        let unauth = Caller {
+            is_owner: false,
+            owner_grants: &[],
+        };
+        let blocked_unauth = judge_p10_policy_override(
+            &tables.keys,
+            &keys::DISCLOSURE_PROFILE,
+            &Value::Text("owner_present_tier_b".into()),
+            SetBy::Risky,
+            &unauth,
+            None,
+            1,
+        );
+        assert!(!blocked_unauth.is_authorized());
+        assert_eq!(
+            blocked_unauth.effective_value(),
+            &Value::Text("meet_all_readers".into())
+        );
+
+        let grant_id = Id::of(P, &[b"p10-disc-grant"]);
+        let grants = [OwnerGrant {
+            grant: grant_id,
+            keys: vec![keys::DISCLOSURE_PROFILE],
+        }];
+        let grantee = Caller {
+            is_owner: false,
+            owner_grants: &grants,
+        };
+        let tight_bound = ValueBound::NoWiderThan(Value::Text("meet_all_readers".into()));
+        let blocked_bound = judge_p10_policy_override(
+            &tables.keys,
+            &keys::DISCLOSURE_PROFILE,
+            &Value::Text("owner_present_tier_b".into()),
+            SetBy::Risky,
+            &grantee,
+            Some(&tight_bound),
+            1,
+        );
+        assert!(
+            matches!(
+                blocked_bound,
+                PolicySettingOverrideVerdict::Unauthorized { ref refusal, .. }
+                    if refusal.word == core_setting::words::BOUND_REFUSED
+            ),
+            "NoWiderThan(meet_all_readers) must block owner_present_tier_b, got {blocked_bound:?}"
+        );
+
+        let wide_bound = ValueBound::NoWiderThan(Value::Text("owner_present_tier_b".into()));
+        let allowed_grant = judge_p10_policy_override(
+            &tables.keys,
+            &keys::DISCLOSURE_PROFILE,
+            &Value::Text("owner_present_tier_b".into()),
+            SetBy::Risky,
+            &grantee,
+            Some(&wide_bound),
+            2,
+        );
+        assert_eq!(
+            allowed_grant,
+            PolicySettingOverrideVerdict::Allowed {
+                key: keys::DISCLOSURE_PROFILE,
+                value: Value::Text("owner_present_tier_b".into()),
+                origin: PolicyOverrideOrigin::SettingOverride(MayChange::UnderOwnerGrant(grant_id)),
+                policy_revision: 2,
+            }
+        );
+
+        // 3. Family + work readers + Owner + agent caller + filtered-out passive observer.
+        let world_id = Id::of(P, &[b"p10-disc-world"]);
+        let whole = Place::whole_world(world_id);
+        let family_place = Place {
+            facet: Axis::One(Id::of(P, &[b"family"])),
+            ..whole
+        };
+        let work_place = Place {
+            facet: Axis::One(Id::of(P, &[b"work"])),
+            ..whole
+        };
+        let shared_place = Place {
+            relationship: Axis::One(Id::of(P, &[b"shared-room"])),
+            ..whole
+        };
+
+        let owner_id = Id::of(P, &[b"owner"]);
+        let agent_id = Id::of(P, &[b"agent"]);
+        let family_id = Id::of(P, &[b"family-reader"]);
+        let work_id = Id::of(P, &[b"work-reader"]);
+        let observer_id = Id::of(P, &[b"filtered-observer"]);
+
+        let owner_scope = ScopeValue {
+            reader: owner_id,
+            at: Moment(50),
+            sights: vec![Sight {
+                place: whole,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }],
+        };
+        let agent_scope = ScopeValue {
+            reader: agent_id,
+            at: Moment(50),
+            sights: vec![Sight {
+                place: whole,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }],
+        };
+        let family_scope = ScopeValue {
+            reader: family_id,
+            at: Moment(50),
+            sights: vec![
+                Sight {
+                    place: family_place,
+                    window: Window::ALWAYS,
+                    floor: level::PRIVATE,
+                },
+                Sight {
+                    place: shared_place,
+                    window: Window::ALWAYS,
+                    floor: level::PRIVATE,
+                },
+            ],
+        };
+        let work_scope = ScopeValue {
+            reader: work_id,
+            at: Moment(50),
+            sights: vec![
+                Sight {
+                    place: work_place,
+                    window: Window::ALWAYS,
+                    floor: level::PRIVATE,
+                },
+                Sight {
+                    place: shared_place,
+                    window: Window::ALWAYS,
+                    floor: level::PRIVATE,
+                },
+            ],
+        };
+        // Filtered-out passive transport observer with empty scope must NOT distort the meet.
+        let filtered_observer = PresentReader {
+            scope: ScopeValue::nothing(observer_id, Moment(50)),
+            class: ReaderClass::FilteredOut,
+            is_owner: false,
+        };
+        let present = vec![
+            PresentReader {
+                scope: owner_scope.clone(),
+                class: ReaderClass::Present,
+                is_owner: true,
+            },
+            PresentReader {
+                scope: family_scope.clone(),
+                class: ReaderClass::Present,
+                is_owner: false,
+            },
+            PresentReader {
+                scope: work_scope.clone(),
+                class: ReaderClass::Present,
+                is_owner: false,
+            },
+            filtered_observer,
+        ];
+
+        // 4. Default `meet_all_readers`: strict intersection across ALL four surfaces.
+        let default_profile = disclosure_profile_in_force(&store.snapshot(), &tables.keys);
+        let default_clamp = Clamp::for_present_readers(&agent_scope, &present, default_profile);
+        assert_eq!(default_clamp.presence, Presence::OwnerWithOthers);
+        assert!(!default_clamp.presence_notice());
+
+        for surface in [
+            DisclosureSurface::RowRead,
+            DisclosureSurface::DerivedResult,
+            DisclosureSurface::ViewerRead,
+            DisclosureSurface::StreamRevalidation,
+        ] {
+            let shared_b = default_clamp.admits_row(
+                surface,
+                Tier::B,
+                &shared_place,
+                Moment(10),
+                level::PRIVATE,
+            );
+            let fam_b = default_clamp.admits_row(
+                surface,
+                Tier::B,
+                &family_place,
+                Moment(10),
+                level::PRIVATE,
+            );
+            let work_b = default_clamp.admits_row(
+                surface,
+                Tier::B,
+                &work_place,
+                Moment(10),
+                level::PRIVATE,
+            );
+            let fam_a = default_clamp.admits_row(
+                surface,
+                Tier::A,
+                &family_place,
+                Moment(10),
+                level::PRIVATE,
+            );
+            assert!(shared_b.admitted && !shared_b.presence_notice, "{surface:?}: shared ok");
+            assert!(!fam_b.admitted, "{surface:?}: family-only withheld under meet_all_readers");
+            assert!(!work_b.admitted, "{surface:?}: work-only withheld under meet_all_readers");
+            assert!(!fam_a.admitted, "{surface:?}: Tier A withheld under meet_all_readers");
+        }
+        assert!(
+            !default_clamp
+                .admits_derived(
+                    DisclosureSurface::DerivedResult,
+                    &[
+                        (Tier::B, shared_place, Moment(10), level::PRIVATE),
+                        (Tier::B, family_place, Moment(10), level::PRIVATE),
+                    ],
+                )
+                .admitted
+        );
+        assert!(
+            !crate::call::nested::view_read::enforce_viewer_read_disclosure(
+                &default_clamp,
+                Tier::B,
+                &family_place,
+                Moment(10),
+                level::PRIVATE,
+            )
+            .admitted
+        );
+
+        // 5. Authorized Setting override to `owner_present_tier_b`: Tier B visible WITH presence
+        //    notice across all 4 surfaces, while Tier A remains strictly withheld everywhere.
+        apply(
+            &mut w,
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &keys::DISCLOSURE_PROFILE,
+                SettingPlace::Vault,
+                Value::Text("owner_present_tier_b".into()),
+            )
+            .expect("authorized setting write"),
+        );
+        let live_opt_in = disclosure_profile_in_force(&store.snapshot(), &tables.keys);
+        assert_eq!(live_opt_in, DisclosureProfile::OwnerPresentTierB);
+        let opt_in_clamp = Clamp::for_present_readers(&agent_scope, &present, live_opt_in);
+        assert_eq!(opt_in_clamp.presence, Presence::OwnerWithOthers);
+        assert!(opt_in_clamp.presence_notice());
+
+        for surface in [
+            DisclosureSurface::RowRead,
+            DisclosureSurface::DerivedResult,
+            DisclosureSurface::ViewerRead,
+            DisclosureSurface::StreamRevalidation,
+        ] {
+            let fam_b = opt_in_clamp.admits_row(
+                surface,
+                Tier::B,
+                &family_place,
+                Moment(10),
+                level::PRIVATE,
+            );
+            let work_b = opt_in_clamp.admits_row(
+                surface,
+                Tier::B,
+                &work_place,
+                Moment(10),
+                level::PRIVATE,
+            );
+            let fam_a = opt_in_clamp.admits_row(
+                surface,
+                Tier::A,
+                &family_place,
+                Moment(10),
+                level::PRIVATE,
+            );
+            assert!(
+                fam_b.admitted && fam_b.presence_notice,
+                "{surface:?}: Tier B visible with presence notice under owner_present_tier_b"
+            );
+            assert!(work_b.admitted && work_b.presence_notice);
+            assert!(
+                !fam_a.admitted && !fam_a.presence_notice,
+                "{surface:?}: Tier A MUST remain withheld even under owner_present_tier_b"
+            );
+        }
+        let viewer_fam_b = crate::call::nested::view_read::enforce_viewer_read_disclosure(
+            &opt_in_clamp,
+            Tier::B,
+            &family_place,
+            Moment(10),
+            level::PRIVATE,
+        );
+        assert!(viewer_fam_b.admitted && viewer_fam_b.presence_notice);
+        let viewer_fam_a = crate::call::nested::view_read::enforce_viewer_read_disclosure(
+            &opt_in_clamp,
+            Tier::A,
+            &family_place,
+            Moment(10),
+            level::PRIVATE,
+        );
+        assert!(!viewer_fam_a.admitted);
+
+        // Stream revalidation enforces the exact same clamp alongside epoch validation.
+        let room_id = Id::of(P, &[b"stream-room"]);
+        let owner_actor = core_scope::Actor {
+            who: owner_id,
+            kind: core_scope::ActorKind::Human,
+        };
+        let room = RoomRoster::make(room_id, shared_place, RoomRoles::shipped(), &owner_actor, Moment(1))
+            .unwrap()
+            .roster
+            .add(&owner_actor, family_id, History::Full, None, Moment(2))
+            .unwrap()
+            .roster
+            .add(&owner_actor, work_id, History::Full, None, Moment(3))
+            .unwrap()
+            .roster;
+        let projected = ProjectedAudience::project(
+            &room.roster(),
+            &[],
+            Moment(10),
+            AudienceEpoch {
+                membership_rev: 1,
+                grant_rev: 1,
+            },
+            live_opt_in,
+        );
+        let shared_shown = Shown {
+            row: Id::of(P, &[b"shared-row"]),
+            place: shared_place,
+            written: Moment(10),
+            level: level::PRIVATE,
+        };
+        projected
+            .validate_for_delivery(
+                AudienceEpoch {
+                    membership_rev: 1,
+                    grant_rev: 1,
+                },
+                &room.roster(),
+                &[],
+                &[owner_scope, family_scope, work_scope],
+                &[shared_shown],
+                Moment(10),
+            )
+            .expect("stream delivery validates with live epoch");
+        let stream_tier_b = opt_in_clamp.admits_derived(
+            DisclosureSurface::StreamRevalidation,
+            &[(Tier::B, family_place, Moment(10), level::PRIVATE)],
+        );
+        let stream_tier_a = opt_in_clamp.admits_derived(
+            DisclosureSurface::StreamRevalidation,
+            &[(Tier::A, family_place, Moment(10), level::PRIVATE)],
+        );
+        assert!(stream_tier_b.admitted && stream_tier_b.presence_notice);
+        assert!(!stream_tier_a.admitted);
+    }
+
+    #[test]
+    fn p10_open_point_registry_area_filters_memberships_and_reads_stranger_mode_live() {
+        use core_decls::grant::{Holder, Reach, powers};
+        use core_gate_read::folded::Folded;
+        use core_gate_read::judge::dispatch_open_point;
+        use core_gate_read::types::{ReadState, Times};
+        use core_people::{PeoplePart, PersonId, PersonKind};
+        use core_rows::replica::CopyState;
+        use core_rows::scope::Axis;
+        use core_scope::{
+            ALIAS_WAKE_STRANGER_MODE, AreaMembershipInput, CircleLabelVisibility, OpenPoint,
+            OpenPointDecision, OpenPointRegistry, WakeStrangerMode,
+        };
+        use core_setting::SettingPlace;
+
+        let core = core_decl().expect("core declaration validates");
+        let (store, mut w) = Store::open_in_memory();
+        let tables = build_tables(&core, &[], &store.snapshot()).expect("core tables build");
+        w.set_kinds(kinds_for_store(&tables)).expect("set kinds");
+        apply(&mut w, core_setting::first_commit(&tables.keys));
+
+        let world_id = Id::of(P, &[b"op-world"]);
+        let whole = Place::whole_world(world_id);
+        let area_a = Place {
+            project: Axis::One(Id::of(P, &[b"proj-a"])),
+            ..whole
+        };
+        let area_b = Place {
+            project: Axis::One(Id::of(P, &[b"proj-b"])),
+            ..whole
+        };
+
+        let owner_p = PersonId(Id::of(P, &[b"op-owner"]));
+        let member_p = PersonId(Id::of(P, &[b"op-member"]));
+        let unauth_p = PersonId(Id::of(P, &[b"op-unauth"]));
+        let stranger_p = PersonId(Id::of(P, &[b"op-stranger"]));
+
+        let mut people = PeoplePart::default();
+        for p in [owner_p, member_p, unauth_p, stranger_p] {
+            people.admit(p, PersonKind::Human);
+        }
+        let (grant, _) = core_grant::rows::first_commit(
+            owner_p,
+            Vec::new(),
+            [0; 32],
+            &whole,
+            Id::of(P, &[b"rcpt"]),
+            &people,
+        )
+        .expect("first grants");
+
+        let make_read = |snap: core_store::Snapshot| {
+            let mut folded = Folded::empty();
+            folded.people = people.clone().into();
+            folded.grant = grant.clone().into();
+            folded.refresh_role_table(&snap, &tables.keys);
+            folded.store_seq = snap.seq();
+            ReadState {
+                snapshot: snap,
+                folded,
+                tables: std::sync::Arc::new(tables.clone()),
+                verbs: std::sync::Arc::new(core_gate_read::verbs::VerbTable::default()),
+                copy: CopyState {
+                    storage: Id::of(P, &[b"copy"]),
+                    joined: true,
+                },
+                machine: Id::of(P, &[b"mach"]),
+                times: Times {
+                    recording: Moment(100),
+                    authority: Moment(100),
+                },
+            }
+        };
+
+        let secret_label = "PRIVATE_THERAPY_CIRCLE_NEVER_LEAK";
+        let raw_memberships = vec![
+            AreaMembershipInput {
+                circle_id: Id::of(P, &[b"circle-private-a"]),
+                area: area_a,
+                subject: member_p.0,
+                label: secret_label.to_string(),
+                visibility: CircleLabelVisibility::Private,
+                active: true,
+            },
+            AreaMembershipInput {
+                circle_id: Id::of(P, &[b"circle-member-a"]),
+                area: area_a,
+                subject: member_p.0,
+                label: "ProjectA-Core".to_string(),
+                visibility: CircleLabelVisibility::MemberList,
+                active: true,
+            },
+            // Unrelated area_b membership must be filtered out when dispatching at area_a.
+            AreaMembershipInput {
+                circle_id: Id::of(P, &[b"circle-other-area-b"]),
+                area: area_b,
+                subject: member_p.0,
+                label: "OtherProjectSecret".to_string(),
+                visibility: CircleLabelVisibility::MemberList,
+                active: true,
+            },
+        ];
+
+        let registry = OpenPointRegistry::new();
+        for pt in OpenPoint::ALL {
+            assert!(registry.supports(pt));
+        }
+
+        // 1. Dispatch all 4 open points for authorized Owner at area_a:
+        //    only area_a memberships are included (area_b filtered out); Owner sees private label.
+        let read0 = make_read(store.snapshot());
+        let (ctx_owner, dec_checkin) = dispatch_open_point(
+            &read0,
+            &registry,
+            OpenPoint::Checkin,
+            area_a,
+            Some(member_p.0),
+            Some(Holder::person(owner_p)),
+            false,
+            &raw_memberships,
+            None,
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            ctx_owner.memberships.len(),
+            2,
+            "area_b membership must be filtered out"
+        );
+        assert!(
+            ctx_owner
+                .memberships
+                .iter()
+                .all(|m| m.area == area_a && m.label.as_deref() != Some("OtherProjectSecret"))
+        );
+        assert!(
+            ctx_owner
+                .memberships
+                .iter()
+                .any(|m| m.label.as_deref() == Some(secret_label)),
+            "authorized Owner inspect context retains private circle label"
+        );
+        assert_eq!(
+            dec_checkin,
+            OpenPointDecision::Checkin {
+                effective_memberships: 2,
+                require_ask: false,
+            }
+        );
+
+        let (ctx_mention, dec_mention) = dispatch_open_point(
+            &read0,
+            &registry,
+            OpenPoint::MentionIntent,
+            area_a,
+            Some(member_p.0),
+            Some(Holder::person(unauth_p)),
+            false,
+            &raw_memberships,
+            None,
+            &BTreeMap::new(),
+        );
+        // Unauthorized viewer MUST NOT receive the private circle label (or non-member list label).
+        assert!(
+            ctx_mention
+                .memberships
+                .iter()
+                .all(|m| m.label.is_none()),
+            "unauthorized viewer must see zero private circle labels"
+        );
+        assert!(matches!(
+            dec_mention,
+            OpenPointDecision::MentionIntent { admitted: true, ref matched_circles }
+                if matched_circles.len() == 2
+        ));
+
+        let (_, dec_phone_member) = dispatch_open_point(
+            &read0,
+            &registry,
+            OpenPoint::PhoneReach,
+            area_a,
+            Some(member_p.0),
+            Some(Holder::person(unauth_p)),
+            false,
+            &raw_memberships,
+            None,
+            &BTreeMap::new(),
+        );
+        assert!(matches!(
+            dec_phone_member,
+            OpenPointDecision::PhoneReach { reachable: true, .. }
+        ));
+        let (_, dec_phone_stranger) = dispatch_open_point(
+            &read0,
+            &registry,
+            OpenPoint::PhoneReach,
+            area_a,
+            Some(stranger_p.0),
+            Some(Holder::person(stranger_p)),
+            true,
+            &raw_memberships,
+            None,
+            &BTreeMap::new(),
+        );
+        assert!(matches!(
+            dec_phone_stranger,
+            OpenPointDecision::PhoneReach { reachable: false, .. }
+        ));
+
+        // 2. Stranger `wake.admit` reads `scope.wake_stranger_mode` live without a role switch:
+        //    seed default is `hold`, flips live to `route` at Vault and `notify` at Circle.
+        let (ctx_hold, dec_hold) = dispatch_open_point(
+            &read0,
+            &registry,
+            OpenPoint::WakeAdmit,
+            area_a,
+            Some(stranger_p.0),
+            Some(Holder::person(owner_p)),
+            true, // stranger unconditionally strips private labels even if viewer were passed
+            &raw_memberships,
+            None,
+            &BTreeMap::new(),
+        );
+        assert!(
+            ctx_hold.memberships.iter().all(|m| m.label.is_none()),
+            "stranger context must NEVER contain private circle labels"
+        );
+        assert_eq!(
+            dec_hold,
+            OpenPointDecision::WakeAdmit {
+                mode: WakeStrangerMode::Hold,
+                admitted: false,
+                routed: false,
+                notified: false,
+            }
+        );
+
+        // Live flip at Vault: hold -> route (no role switch involved).
+        apply(
+            &mut w,
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &keys::WAKE_STRANGER_MODE,
+                SettingPlace::Vault,
+                Value::Text("route".into()),
+            )
+            .expect("set vault wake_stranger_mode=route"),
+        );
+        let read_route = make_read(store.snapshot());
+        let (_, dec_route) = dispatch_open_point(
+            &read_route,
+            &registry,
+            OpenPoint::WakeAdmit,
+            area_a,
+            Some(stranger_p.0),
+            None,
+            true,
+            &raw_memberships,
+            None,
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            dec_route,
+            OpenPointDecision::WakeAdmit {
+                mode: WakeStrangerMode::Route,
+                admitted: false,
+                routed: true,
+                notified: false,
+            }
+        );
+
+        // Live flip at Circle: route -> notify (overrides Vault cleanly for this Circle).
+        let circle_slot = SettingPlace::Circle(Id::of(P, &[b"circle-private-a"]));
+        apply(
+            &mut w,
+            core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &keys::WAKE_STRANGER_MODE,
+                circle_slot.clone(),
+                Value::Text("notify".into()),
+            )
+            .expect("set circle wake_stranger_mode=notify"),
+        );
+        let read_notify = make_read(store.snapshot());
+        let (_, dec_notify) = dispatch_open_point(
+            &read_notify,
+            &registry,
+            OpenPoint::WakeAdmit,
+            area_a,
+            Some(stranger_p.0),
+            None,
+            true,
+            &raw_memberships,
+            Some(&circle_slot),
+            &BTreeMap::new(),
+        );
+        assert_eq!(
+            dec_notify,
+            OpenPointDecision::WakeAdmit {
+                mode: WakeStrangerMode::Notify,
+                admitted: false,
+                routed: false,
+                notified: true,
+            }
+        );
+
+        // Pack-supplied `wake.stranger_mode` alias resolves through OpenPointRegistry when core key absent.
+        let mut alias_only = BTreeMap::new();
+        alias_only.insert(ALIAS_WAKE_STRANGER_MODE, "route".to_string());
+        assert_eq!(
+            OpenPointRegistry::resolve_stranger_mode(&alias_only),
+            WakeStrangerMode::Route
+        );
+        let _ = (Reach::Vault, powers::READ);
+    }
+
+    #[test]
+    fn p10_policy_choices_exercise_seed_authorized_override_and_unauthorized_attempt() {
+        use core_decls::setting::{SetBy, ValueBound};
+        use core_setting::{Caller, MayChange, OwnerGrant, SettingPlace};
+
+        let core = core_decl().expect("core declaration validates with all P10 settings");
+        core_pack::validate(&core).expect("core_pack::validate passes");
+        let (store, mut w) = Store::open_in_memory();
+        let tables = build_tables(&core, &[], &store.snapshot()).expect("core tables build");
+        apply(&mut w, core_setting::first_commit(&tables.keys));
+
+        // All three P10 policy choices: (key, seed, override_val, tight_reject_bound, allow_bound, invalid_val, expected_invalid_word)
+        let cases: [(
+            Name,
+            Value,
+            Value,
+            ValueBound,
+            ValueBound,
+            Value,
+            Name,
+            CompareRule,
+            Vec<PlaceKind>,
+        ); 3] = [
+            (
+                keys::DISCLOSURE_PROFILE,
+                Value::Text("meet_all_readers".into()),
+                Value::Text("owner_present_tier_b".into()),
+                ValueBound::NoWiderThan(Value::Text("meet_all_readers".into())),
+                ValueBound::NoWiderThan(Value::Text("owner_present_tier_b".into())),
+                Value::Text("open_all".into()),
+                core_scope::words::DISCLOSURE_PROFILE_INVALID,
+                CompareRule::OrderedNeverMerged,
+                vec![PlaceKind::Vault],
+            ),
+            (
+                keys::CONTRIBUTOR_BASIS,
+                Value::Text("contributors".into()),
+                Value::Text("acting_only".into()),
+                ValueBound::NoWiderThan(Value::Text("contributors".into())),
+                ValueBound::OneOf(vec![
+                    Value::Text("contributors".into()),
+                    Value::Text("acting_only".into()),
+                ]),
+                Value::Text("nobody".into()),
+                crate::tick::words::SETTING_UNREADABLE,
+                CompareRule::OrderedNeverMerged,
+                vec![PlaceKind::Vault],
+            ),
+            (
+                keys::WAKE_STRANGER_MODE,
+                Value::Text("hold".into()),
+                Value::Text("route".into()),
+                ValueBound::OneOf(vec![Value::Text("hold".into())]),
+                ValueBound::OneOf(vec![
+                    Value::Text("hold".into()),
+                    Value::Text("route".into()),
+                    Value::Text("notify".into()),
+                ]),
+                Value::Text("auto_admit".into()),
+                crate::tick::words::SETTING_UNREADABLE,
+                CompareRule::NotComparable,
+                vec![PlaceKind::Vault, PlaceKind::Project, PlaceKind::Circle],
+            ),
+        ];
+
+        let owner_caller = Caller {
+            is_owner: true,
+            owner_grants: &[],
+        };
+        let unauth_caller = Caller {
+            is_owner: false,
+            owner_grants: &[],
+        };
+        let wrong_grant = [OwnerGrant {
+            grant: Id::of(P, &[b"wrong-key-grant"]),
+            keys: vec![keys::KEEP_WHAT_WAS_SENT],
+        }];
+        let wrong_grant_caller = Caller {
+            is_owner: false,
+            owner_grants: &wrong_grant,
+        };
+
+        for (i, (key, seed, override_val, reject_bound, allow_bound, bad_val, bad_word, rule, places)) in
+            cases.into_iter().enumerate()
+        {
+            // 1. Seed default & declaration metadata under `scope.*`.
+            assert!(key.is_under(&n("scope")), "{key} must sit under scope.*");
+            let decl = tables.keys.get(&key).expect("key declared");
+            assert_eq!(decl.set_by, SetBy::Risky, "{key} must be risky");
+            assert_eq!(decl.default, seed, "{key} seed default");
+            assert_eq!(decl.strictest, seed, "{key} strictest");
+            assert_eq!(decl.rule, rule, "{key} compare rule");
+            for place_kind in &places {
+                assert!(decl.admits(*place_kind), "{key} must admit {place_kind:?}");
+            }
+            let in_force = core_setting::value_in_force(
+                &store.snapshot(),
+                &tables.keys,
+                &key,
+                &core_setting::ReadAt::vault(),
+            )
+            .expect("seed reads");
+            assert_eq!(in_force.value, seed, "{key} in-force seed");
+
+            // 2. Unauthorized attempt: bare non-Owner, wrong-key Grant, violating ValueBound, and invalid value.
+            for bad_caller in [&unauth_caller, &wrong_grant_caller] {
+                let verdict = judge_p10_policy_override(
+                    &tables.keys,
+                    &key,
+                    &override_val,
+                    SetBy::Risky,
+                    bad_caller,
+                    None,
+                    1,
+                );
+                assert!(!verdict.is_authorized());
+                assert_eq!(verdict.effective_value(), &seed);
+                assert!(matches!(
+                    verdict,
+                    PolicySettingOverrideVerdict::Unauthorized { ref refusal, .. }
+                        if refusal.word == core_setting::words::RISKY_NEEDS_OWNER
+                ));
+            }
+
+            let grant_id = Id::of(P, &[b"p10-grant", &(i as u64).to_le_bytes()]);
+            let matching_grants = [OwnerGrant {
+                grant: grant_id,
+                keys: vec![key.clone()],
+            }];
+            let grantee = Caller {
+                is_owner: false,
+                owner_grants: &matching_grants,
+            };
+            let bound_blocked = judge_p10_policy_override(
+                &tables.keys,
+                &key,
+                &override_val,
+                SetBy::Risky,
+                &grantee,
+                Some(&reject_bound),
+                1,
+            );
+            assert!(!bound_blocked.is_authorized());
+            assert_eq!(bound_blocked.effective_value(), &seed);
+            assert!(matches!(
+                bound_blocked,
+                PolicySettingOverrideVerdict::Unauthorized { ref refusal, .. }
+                    if refusal.word == core_setting::words::BOUND_REFUSED
+            ));
+
+            let invalid_verdict = judge_p10_policy_override(
+                &tables.keys,
+                &key,
+                &bad_val,
+                SetBy::Risky,
+                &owner_caller,
+                None,
+                1,
+            );
+            assert!(matches!(
+                invalid_verdict,
+                PolicySettingOverrideVerdict::InvalidValue { .. }
+            ));
+            let set_err = core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                &key,
+                SettingPlace::Vault,
+                bad_val,
+            )
+            .expect_err("supplied_rule must reject invalid value");
+            assert_eq!(set_err.word, bad_word);
+
+            // 3. Authorized Setting/Grant overrides succeed with truthful evidence.
+            let owner_ok = judge_p10_policy_override(
+                &tables.keys,
+                &key,
+                &override_val,
+                SetBy::Risky,
+                &owner_caller,
+                None,
+                2,
+            );
+            assert_eq!(
+                owner_ok,
+                PolicySettingOverrideVerdict::Allowed {
+                    key: key.clone(),
+                    value: override_val.clone(),
+                    origin: PolicyOverrideOrigin::SettingOverride(MayChange::Owner),
+                    policy_revision: 2,
+                }
+            );
+            let grant_ok = judge_p10_policy_override(
+                &tables.keys,
+                &key,
+                &override_val,
+                SetBy::Risky,
+                &grantee,
+                Some(&allow_bound),
+                3,
+            );
+            assert_eq!(
+                grant_ok,
+                PolicySettingOverrideVerdict::Allowed {
+                    key: key.clone(),
+                    value: override_val.clone(),
+                    origin: PolicyOverrideOrigin::SettingOverride(MayChange::UnderOwnerGrant(
+                        grant_id
+                    )),
+                    policy_revision: 3,
+                }
+            );
+            let grant_any = judge_p10_policy_override(
+                &tables.keys,
+                &key,
+                &override_val,
+                SetBy::Risky,
+                &grantee,
+                Some(&ValueBound::Any),
+                4,
+            );
+            assert!(grant_any.is_authorized());
         }
     }
 }

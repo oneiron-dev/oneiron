@@ -3,7 +3,10 @@
 //! which proof, of whom, and what silence does) or refuse (DESIGN.md 3.7; ARCH-0082 `#modes-title`,
 //! `#ladder-title`, `#no-answer-title`, `#catastrophe-floor`).
 
-use crate::act::{Act, ActClassDecl, Actor, GuardedEffect, ModelUse, OwnerOwnAct, ProofKind, floor_answer_proofs};
+use crate::act::{
+    Act, ActClassDecl, Actor, ContributorBasis, ContributorKind, GuardedEffect, ModelUse,
+    OwnerOwnAct, ProofKind, floor_answer_proofs,
+};
 use crate::mode::{Mode, ModeInForce, ModeRowId, Start};
 use crate::port::Sureness;
 use core_grant::Verdict;
@@ -449,6 +452,203 @@ fn strengthen_proposal_plan(
     plan.mode = Mode::AlwaysAsk;
     plan.bypassed_by.clear();
     plan
+}
+
+/// Per-contributor check-in policy inputs evaluated when `scope.contributor_basis = "contributors"`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContributorSubject {
+    pub person: PersonId,
+    pub kind: ContributorKind,
+    /// Effective Check-in mode for this contributor on this act class / reach.
+    pub mode: Mode,
+    /// True when this contributor's rate limit would be exceeded by the external act.
+    pub rate_exceeded: bool,
+    /// True when this contributor's spend cap would be exceeded by the external act.
+    pub spend_exceeded: bool,
+}
+
+/// Truthful evidence emitted alongside [`decide_with_contributors`], distinguishing:
+/// - guest-steered contributor asks (`scope.contributor_basis = "contributors"`),
+/// - genuinely clean threads (no triggering contributors),
+/// - explicit authorized `acting_only` overrides, and
+/// - unauthorized `acting_only` attempts that failed closed to `contributors`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContributorEvaluation {
+    /// The effective basis actually applied (fails closed to `Contributors` if `ActingOnly` was unauthorized).
+    pub effective_basis: ContributorBasis,
+    /// The basis requested prior to authorization verification.
+    pub requested_basis: ContributorBasis,
+    /// True only when an explicit authorized Setting/Grant permitted `ActingOnly`.
+    pub basis_override_authorized: bool,
+    /// Every contributor recorded on the run cut since the last clean checkpoint (sorted, unique).
+    pub recorded_contributors: Vec<PersonId>,
+    /// Subjects actually evaluated under `effective_basis`.
+    pub evaluated_subjects: Vec<PersonId>,
+    /// Contributors whose policy (ask mode, rate limit, or spend cap) triggered an ask.
+    pub triggering_contributors: Vec<PersonId>,
+    pub triggered_by_ask: bool,
+    pub triggered_by_rate: bool,
+    pub triggered_by_spend: bool,
+}
+
+/// Evaluates Check-in with contributor-aware external ask, rate, and spend checks governed by
+/// `scope.contributor_basis`.
+///
+/// - Seed default (`ContributorBasis::Contributors`): checks every admissible contributor on the
+///   run cut. A guest-authored input steering a trusted runner triggers the configured contributor
+///   ask (or rate/spend hold), even if the acting runner's own mode is `Mode::NeverAsk`.
+/// - Authorized override (`ContributorBasis::ActingOnly` with `basis_override_authorized == true`):
+///   evaluates against the acting caller only while preserving truthful evidence of recorded
+///   contributors and override provenance.
+/// - Unauthorized `ActingOnly` (`basis_override_authorized == false`): fails closed to
+///   `ContributorBasis::Contributors`.
+pub fn decide_with_contributors(
+    input: &DecideIn<'_>,
+    guards: &Guards,
+    requested_basis: ContributorBasis,
+    basis_override_authorized: bool,
+    contributors: &[ContributorSubject],
+) -> (Decision, ContributorEvaluation) {
+    let base = decide_with_guards(input, guards);
+    let effective_basis = match requested_basis {
+        ContributorBasis::Contributors => ContributorBasis::Contributors,
+        ContributorBasis::ActingOnly if basis_override_authorized => ContributorBasis::ActingOnly,
+        ContributorBasis::ActingOnly => ContributorBasis::Contributors,
+    };
+
+    let recorded_set: BTreeSet<PersonId> = contributors.iter().map(|c| c.person).collect();
+    let recorded_contributors: Vec<PersonId> = recorded_set.iter().copied().collect();
+
+    if input.act.reads_only || matches!(base, Decision::Refuse(_)) {
+        return (
+            base,
+            ContributorEvaluation {
+                effective_basis,
+                requested_basis,
+                basis_override_authorized: effective_basis == ContributorBasis::ActingOnly,
+                recorded_contributors,
+                evaluated_subjects: vec![input.actor.person],
+                triggering_contributors: Vec::new(),
+                triggered_by_ask: false,
+                triggered_by_rate: false,
+                triggered_by_spend: false,
+            },
+        );
+    }
+
+    if effective_basis == ContributorBasis::ActingOnly {
+        return (
+            base,
+            ContributorEvaluation {
+                effective_basis,
+                requested_basis,
+                basis_override_authorized: true,
+                recorded_contributors,
+                evaluated_subjects: vec![input.actor.person],
+                triggering_contributors: Vec::new(),
+                triggered_by_ask: false,
+                triggered_by_rate: false,
+                triggered_by_spend: false,
+            },
+        );
+    }
+
+    let mut evaluated_set = recorded_set;
+    evaluated_set.insert(input.actor.person);
+    let evaluated_subjects: Vec<PersonId> = evaluated_set.into_iter().collect();
+
+    let mut triggering_set = BTreeSet::new();
+    let mut triggered_by_ask = false;
+    let mut triggered_by_rate = false;
+    let mut triggered_by_spend = false;
+    let mut requires_always_ask = false;
+
+    for subject in contributors {
+        let ask_trigger = match subject.mode {
+            Mode::AlwaysAsk => {
+                requires_always_ask = true;
+                true
+            }
+            Mode::AskWhenUnsure => input.model != Some(Sureness::Sure),
+            Mode::NeverAsk => false,
+        };
+        if ask_trigger {
+            triggered_by_ask = true;
+        }
+        if subject.rate_exceeded {
+            triggered_by_rate = true;
+            requires_always_ask = true;
+        }
+        if subject.spend_exceeded {
+            triggered_by_spend = true;
+            requires_always_ask = true;
+        }
+        if ask_trigger || subject.rate_exceeded || subject.spend_exceeded {
+            triggering_set.insert(subject.person);
+        }
+    }
+
+    let triggering_contributors: Vec<PersonId> = triggering_set.into_iter().collect();
+    let decision = if triggering_contributors.is_empty() {
+        base
+    } else {
+        let guarded = input.act.guarded(input.actor.kind);
+        let window = needs_veto_window(input, &guarded).then_some(input.veto_window_ms);
+        let required_proofs = proofs_of(input.class, !guarded.is_empty());
+        let target_mode = if requires_always_ask {
+            Mode::AlwaysAsk
+        } else {
+            Mode::AskWhenUnsure
+        };
+        let target_silence = if requires_always_ask || !input.act.undo.can_be_undone() {
+            Silence::Hold
+        } else {
+            Silence::GoAheadWithUndo
+        };
+        match base {
+            Decision::Refuse(r) => Decision::Refuse(r),
+            Decision::Go(_) => Decision::Ask(AskPlan {
+                to: AskTo::Ladder,
+                proof: ProofWanted {
+                    answer: Some(required_proofs),
+                    quorum: None,
+                    window_ms: window,
+                },
+                silence: target_silence,
+                mode: target_mode,
+                bypassed_by: Vec::new(),
+            }),
+            Decision::Ask(mut plan) => {
+                if target_mode == Mode::AlwaysAsk {
+                    plan.mode = Mode::AlwaysAsk;
+                    plan.silence = Silence::Hold;
+                    plan.bypassed_by.clear();
+                } else if target_silence == Silence::Hold {
+                    plan.silence = Silence::Hold;
+                }
+                if plan.proof.answer.is_none() {
+                    plan.to = AskTo::Ladder;
+                    plan.proof.answer = Some(required_proofs);
+                }
+                Decision::Ask(plan)
+            }
+        }
+    };
+
+    (
+        decision,
+        ContributorEvaluation {
+            effective_basis,
+            requested_basis,
+            basis_override_authorized: false,
+            recorded_contributors,
+            evaluated_subjects,
+            triggering_contributors,
+            triggered_by_ask,
+            triggered_by_rate,
+            triggered_by_spend,
+        },
+    )
 }
 
 #[cfg(test)]

@@ -39,8 +39,9 @@ pub mod sudo;
 mod tests;
 
 pub use act::{
-    Act, ActClassDecl, Actor, FLOOR_VERSION, GuardedEffect, ModelUse, OwnData, OwnerOwnAct,
-    ProofKind, Undo, act_classes, classes, effects, setting_change_reaches, undeclared_guarded,
+    Act, ActClassDecl, Actor, Contributor, ContributorBasis, ContributorKind, FLOOR_VERSION,
+    GuardedEffect, ModelUse, OwnData, OwnerOwnAct, ProofKind, Undo, act_classes, classes, effects,
+    setting_change_reaches, undeclared_guarded,
 };
 pub use activity::{
     EraseEntry, Erased, KIND_ERASE_ENTRY, TABLE_ACTIVITY, erase_entry_key, read_erase_entries,
@@ -58,8 +59,9 @@ pub use ask::{
     pass_answer_on, read_ask, receipt_of, settled_go, spend, withdraw, withdraw_by_gate,
 };
 pub use decide::{
-    AskPlan, AskTo, DecideIn, Decision, GoBasis, Guards, ProofWanted, Silence, ask_the_payer,
-    decide, decide_with_guards, own_proofs,
+    AskPlan, AskTo, ContributorEvaluation, ContributorSubject, DecideIn, Decision, GoBasis, Guards,
+    ProofWanted, Silence, ask_the_payer, decide, decide_with_contributors, decide_with_guards,
+    own_proofs,
 };
 pub use ladder::{
     Candidate, Ladder, LadderValues, Rung, RungKind, RungWaits, holders_of_power, ladder,

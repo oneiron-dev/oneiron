@@ -76,7 +76,7 @@ pub(crate) mod runner;
 pub(super) mod sandboxed;
 mod seat;
 mod text;
-pub(super) mod view_read;
+pub(crate) mod view_read;
 
 #[cfg(feature = "opened_for_its_tests")]
 /// The most calls inside calls that run at one moment: a body's call of a verb, or of a port's filler.
@@ -343,6 +343,8 @@ pub(crate) struct GateCalls<'g> {
     scope: Option<super::session::RunScope>,
     /// Active run-cut reference carried from Gate-only context to nested calls, fills, and runner.
     pub(super) run_cut: Option<super::run_cut::RunCutRef>,
+    /// Admissible contributors accumulated on this run cut and propagated into nested calls.
+    contributors: RefCell<super::run_cut::ContributorLedger>,
     /// Frozen narrowed-run / run-proposal binding propagated in-memory to nested calls of a single
     /// resumed approval (never granted to a fresh `forward`).
     pub(super) frozen_run_bound: Option<super::run_proposal::RunBoundMeta>,
@@ -451,6 +453,7 @@ impl<'g> GateCalls<'g> {
             waiting_outer_view: RefCell::new(None),
             scope: None,
             run_cut: None,
+            contributors: RefCell::new(super::run_cut::ContributorLedger::default()),
             frozen_run_bound: None,
             plain_carry_work: None,
             agent_run: None,
@@ -482,6 +485,9 @@ impl<'g> GateCalls<'g> {
             .take()
             .or_else(|| self.program_answer_handed.clone())
     }
+
+    calls_view::gate_viewer_disclosure_helpers!();
+    calls_settings::gate_open_point_setting_helpers!();
 
     /// Need ROOM-N3 (Design 12:33 + 14:01): hands the kept rows of a hearing entry's stretch to
     /// its direct nested calls (`scope.read_roster`, `dispatch.wake`).
@@ -561,7 +567,37 @@ impl<'g> GateCalls<'g> {
         self.run_cut = run_cut;
         self.plain_carry_work = plain_carry_work;
         self.agent_run = agent_run;
+        if let Some(cut_ref) = run_cut
+            && let Ok(gate) = self.gate.try_borrow()
+            && let Some(rec) =
+                super::run_cut::read_verified_record(&gate.store.snapshot(), &cut_ref)
+        {
+            self.contributors.borrow_mut().merge_from(&rec.contributors);
+        }
         self
+    }
+
+    /// Records an admissible contributor on this nested call context (propagated to descendant cuts).
+    pub(crate) fn record_contributor(
+        &self,
+        person: core_base::fingerprint::Id,
+        kind: core_checkin::ContributorKind,
+        source: Option<core_base::fingerprint::Id>,
+        admissible: bool,
+    ) {
+        self.contributors
+            .borrow_mut()
+            .record_admissible(person, kind, source, admissible);
+    }
+
+    /// Propagates accumulated contributors from this nested call context into a child `RunCutRecord`.
+    pub(crate) fn propagate_contributors_to(&self, child: &mut super::run_cut::RunCutRecord) {
+        child.contributors.merge_from(&self.contributors.borrow());
+    }
+
+    /// Returns a snapshot of the accumulated contributor ledger for this call context.
+    pub(crate) fn contributor_ledger(&self) -> super::run_cut::ContributorLedger {
+        self.contributors.borrow().clone()
     }
 
     /// Carries the verified frozen run-cut binding into nested calls of one resumed approval.

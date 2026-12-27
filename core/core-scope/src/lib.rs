@@ -227,6 +227,16 @@ pub mod words {
     pub const ADDRESS_NOT_MAIL: Name = Name::new("scope.address.not_mail");
     /// Neither the producing act nor the kind's declaration says where a new row sits.
     pub const PLACEMENT_UNPROVED: Name = Name::new("scope.placement.unproved");
+    /// `scope.release` called on a derivative that does not match its declared sources/bound digest
+    /// or attempts to leak unapproved personal source output into a mixed sink.
+    pub const RELEASE_UNBOUND_DERIVATIVE: Name = Name::new("scope.release_unbound_derivative");
+    /// Caller lacks authorization or consent to release into the target sink or under the active
+    /// disclosure/audience clamp.
+    pub const RELEASE_UNAUTHORIZED: Name = Name::new("scope.release_unauthorized");
+    /// Invalid or unauthorized `scope.disclosure_profile` value or bound violation.
+    pub const DISCLOSURE_PROFILE_INVALID: Name = Name::new("scope.disclosure_profile_invalid");
+    /// Projected audience or subscription is stale after membership or Grant revocation.
+    pub const AUDIENCE_REVOKED: Name = Name::new("scope.audience_revoked");
 }
 
 /// Every word of [`words`].
@@ -261,7 +271,356 @@ pub fn words() -> Vec<Name> {
         PLACE_HAS_A_ROOM,
         ADDRESS_NOT_MAIL,
         PLACEMENT_UNPROVED,
+        RELEASE_UNBOUND_DERIVATIVE,
+        RELEASE_UNAUTHORIZED,
+        DISCLOSURE_PROFILE_INVALID,
+        AUDIENCE_REVOKED,
     ]
+}
+
+/// Core Setting keys declared under `scope.*` for P10 disclosure, contributor basis, and stranger wake policy.
+pub const KEY_DISCLOSURE_PROFILE: Name = Name::new("scope.disclosure_profile");
+pub const KEY_CONTRIBUTOR_BASIS: Name = Name::new("scope.contributor_basis");
+pub const KEY_WAKE_STRANGER_MODE: Name = Name::new("scope.wake_stranger_mode");
+/// Optional pack-supplied alias accepted when querying stranger mode through [`OpenPointRegistry`].
+pub const ALIAS_WAKE_STRANGER_MODE: Name = Name::new("wake.stranger_mode");
+
+/// Governed stranger wake mode read live from `scope.wake_stranger_mode` (seed default: `Hold`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum WakeStrangerMode {
+    #[default]
+    Hold,
+    Route,
+    Notify,
+}
+
+impl WakeStrangerMode {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "hold" => Some(Self::Hold),
+            "route" => Some(Self::Route),
+            "notify" => Some(Self::Notify),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hold => "hold",
+            Self::Route => "route",
+            Self::Notify => "notify",
+        }
+    }
+}
+
+/// Open points served by [`OpenPointRegistry`] with area-filtered memberships and effective Settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum OpenPoint {
+    Checkin,
+    MentionIntent,
+    PhoneReach,
+    WakeAdmit,
+}
+
+impl OpenPoint {
+    pub const ALL: [OpenPoint; 4] = [
+        OpenPoint::Checkin,
+        OpenPoint::MentionIntent,
+        OpenPoint::PhoneReach,
+        OpenPoint::WakeAdmit,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Checkin => "checkin",
+            Self::MentionIntent => "mention.intent",
+            Self::PhoneReach => "phone.reach",
+            Self::WakeAdmit => "wake.admit",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        match name {
+            "checkin" => Some(Self::Checkin),
+            "mention.intent" => Some(Self::MentionIntent),
+            "phone.reach" => Some(Self::PhoneReach),
+            "wake.admit" => Some(Self::WakeAdmit),
+            _ => None,
+        }
+    }
+}
+
+/// Visibility of a circle's label when projecting area memberships to an open point.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CircleLabelVisibility {
+    /// Strictly private circle: label never leaves authorized inspect contexts.
+    Private,
+    /// Visible only to the subject or authorized inspect contexts.
+    SelfBadge,
+    /// Visible to active members of that circle or authorized inspect contexts.
+    MemberList,
+}
+
+/// Raw effective membership entry prior to area filtering and private-label stripping.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AreaMembershipInput {
+    pub circle_id: Id,
+    pub area: Place,
+    pub subject: Id,
+    pub label: String,
+    pub visibility: CircleLabelVisibility,
+    pub active: bool,
+}
+
+/// Privacy-safe, area-filtered membership handed into an open point handler.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectedMembership {
+    pub circle_id: Id,
+    pub area: Place,
+    pub subject: Id,
+    /// `Some(label)` only when the caller/context is authorized to see this circle's label;
+    /// strictly `None` for unauthorized readers and strangers.
+    pub label: Option<String>,
+}
+
+/// Gate-proved authorization for seeing circle labels inside an area context.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct AreaLabelAuth {
+    pub viewer: Option<Id>,
+    pub viewer_is_owner: bool,
+    /// Proved circle inspection authority (`grant.circle.visibility` + `READ` in the area).
+    pub may_identify_private: bool,
+}
+
+/// Filters `inputs` to active memberships covering `area` and strips private circle labels
+/// outside authorized contexts.
+pub fn filter_memberships_for_area(
+    area: &Place,
+    inputs: &[AreaMembershipInput],
+    auth: AreaLabelAuth,
+) -> Vec<ProjectedMembership> {
+    inputs
+        .iter()
+        .filter(|m| m.active && area.is_inside(&m.area))
+        .map(|m| {
+            let show_label = match m.visibility {
+                CircleLabelVisibility::Private => auth.may_identify_private,
+                CircleLabelVisibility::SelfBadge => {
+                    auth.may_identify_private || auth.viewer == Some(m.subject)
+                }
+                CircleLabelVisibility::MemberList => {
+                    auth.may_identify_private
+                        || auth.viewer.is_some_and(|v| {
+                            inputs.iter().any(|other| {
+                                other.active
+                                    && other.circle_id == m.circle_id
+                                    && other.subject == v
+                            })
+                        })
+                }
+            };
+            ProjectedMembership {
+                circle_id: m.circle_id,
+                area: m.area,
+                subject: m.subject,
+                label: show_label.then(|| m.label.clone()),
+            }
+        })
+        .collect()
+}
+
+/// Area-filtered inputs handed into an open point handler.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OpenPointContext {
+    pub point: OpenPoint,
+    pub area: Place,
+    pub actor: Option<Id>,
+    pub is_stranger: bool,
+    pub memberships: Vec<ProjectedMembership>,
+    pub settings: std::collections::BTreeMap<Name, String>,
+}
+
+impl OpenPointContext {
+    /// Reads `scope.wake_stranger_mode` live (accepting an optional pack-supplied `"wake.stranger_mode"`
+    /// alias when the core key is absent); fails closed to [`WakeStrangerMode::Hold`].
+    pub fn wake_stranger_mode(&self) -> WakeStrangerMode {
+        self.settings
+            .get(&KEY_WAKE_STRANGER_MODE)
+            .or_else(|| self.settings.get(&ALIAS_WAKE_STRANGER_MODE))
+            .and_then(|raw| WakeStrangerMode::parse(raw.as_str()))
+            .unwrap_or(WakeStrangerMode::Hold)
+    }
+}
+
+/// Outcome returned by an open point dispatch.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenPointDecision {
+    Checkin {
+        effective_memberships: usize,
+        require_ask: bool,
+    },
+    MentionIntent {
+        admitted: bool,
+        matched_circles: Vec<Id>,
+    },
+    PhoneReach {
+        reachable: bool,
+        reason: String,
+    },
+    WakeAdmit {
+        mode: WakeStrangerMode,
+        admitted: bool,
+        routed: bool,
+        notified: bool,
+    },
+}
+
+/// Handler function for an [`OpenPoint`].
+pub type OpenPointHandler = fn(&OpenPointContext) -> OpenPointDecision;
+
+/// Registry dispatching `checkin`, `mention.intent`, `phone.reach`, and `wake.admit` with
+/// area-filtered effective memberships, privacy-stripped circle labels, and live area Settings.
+#[derive(Clone, Default)]
+pub struct OpenPointRegistry {
+    handlers: std::collections::BTreeMap<OpenPoint, OpenPointHandler>,
+}
+
+impl OpenPointRegistry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn register(&mut self, point: OpenPoint, handler: OpenPointHandler) -> &mut Self {
+        self.handlers.insert(point, handler);
+        self
+    }
+
+    pub fn supports(&self, point: OpenPoint) -> bool {
+        OpenPoint::ALL.contains(&point)
+    }
+
+    /// Resolves `scope.wake_stranger_mode` (or optional `"wake.stranger_mode"` alias) live from
+    /// effective area settings without consulting any role switch.
+    pub fn resolve_stranger_mode(
+        area_settings: &std::collections::BTreeMap<Name, String>,
+    ) -> WakeStrangerMode {
+        area_settings
+            .get(&KEY_WAKE_STRANGER_MODE)
+            .or_else(|| area_settings.get(&ALIAS_WAKE_STRANGER_MODE))
+            .and_then(|raw| WakeStrangerMode::parse(raw.as_str()))
+            .unwrap_or(WakeStrangerMode::Hold)
+    }
+
+    /// Builds an area-filtered, privacy-safe [`OpenPointContext`] and dispatches `point`.
+    /// For strangers, private label inspection is unconditionally stripped.
+    pub fn dispatch(
+        &self,
+        point: OpenPoint,
+        area: Place,
+        actor: Option<Id>,
+        is_stranger: bool,
+        raw_memberships: &[AreaMembershipInput],
+        auth: AreaLabelAuth,
+        area_settings: std::collections::BTreeMap<Name, String>,
+    ) -> (OpenPointContext, OpenPointDecision) {
+        let effective_auth = if is_stranger {
+            AreaLabelAuth::default()
+        } else {
+            auth
+        };
+        let memberships = filter_memberships_for_area(&area, raw_memberships, effective_auth);
+        let ctx = OpenPointContext {
+            point,
+            area,
+            actor,
+            is_stranger,
+            memberships,
+            settings: area_settings,
+        };
+        let decision = match self.handlers.get(&point) {
+            Some(handler) => handler(&ctx),
+            None => default_open_point_decision(&ctx),
+        };
+        (ctx, decision)
+    }
+}
+
+fn default_open_point_decision(ctx: &OpenPointContext) -> OpenPointDecision {
+    match ctx.point {
+        OpenPoint::Checkin => {
+            let member = ctx
+                .actor
+                .is_some_and(|a| ctx.memberships.iter().any(|m| m.subject == a));
+            let require_ask = ctx.is_stranger || !member;
+            OpenPointDecision::Checkin {
+                effective_memberships: ctx.memberships.len(),
+                require_ask,
+            }
+        }
+        OpenPoint::MentionIntent => {
+            let matched: Vec<Id> = match ctx.actor {
+                Some(a) if !ctx.is_stranger => ctx
+                    .memberships
+                    .iter()
+                    .filter(|m| m.subject == a)
+                    .map(|m| m.circle_id)
+                    .collect(),
+                _ => Vec::new(),
+            };
+            OpenPointDecision::MentionIntent {
+                admitted: !matched.is_empty(),
+                matched_circles: matched,
+            }
+        }
+        OpenPoint::PhoneReach => {
+            let reachable = !ctx.is_stranger
+                && ctx
+                    .actor
+                    .is_some_and(|a| ctx.memberships.iter().any(|m| m.subject == a));
+            let reason = if reachable {
+                "area membership permits reach".to_string()
+            } else {
+                "no active area membership permits reach".to_string()
+            };
+            OpenPointDecision::PhoneReach { reachable, reason }
+        }
+        OpenPoint::WakeAdmit => {
+            let mode = ctx.wake_stranger_mode();
+            if !ctx.is_stranger
+                && ctx
+                    .actor
+                    .is_some_and(|a| ctx.memberships.iter().any(|m| m.subject == a))
+            {
+                OpenPointDecision::WakeAdmit {
+                    mode,
+                    admitted: true,
+                    routed: false,
+                    notified: false,
+                }
+            } else {
+                match mode {
+                    WakeStrangerMode::Hold => OpenPointDecision::WakeAdmit {
+                        mode,
+                        admitted: false,
+                        routed: false,
+                        notified: false,
+                    },
+                    WakeStrangerMode::Route => OpenPointDecision::WakeAdmit {
+                        mode,
+                        admitted: false,
+                        routed: true,
+                        notified: false,
+                    },
+                    WakeStrangerMode::Notify => OpenPointDecision::WakeAdmit {
+                        mode,
+                        admitted: false,
+                        routed: false,
+                        notified: true,
+                    },
+                }
+            }
+        }
+    }
 }
 
 /// One row per room: its place, its roles and its change log ([`room::RoomRoster`]).

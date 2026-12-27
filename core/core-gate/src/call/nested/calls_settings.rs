@@ -171,3 +171,40 @@ macro_rules! slot_setting_decided {
     };
 }
 pub(super) use slot_setting_decided;
+
+macro_rules! gate_open_point_setting_helpers {
+    () => {
+        /// Reads area-filtered effective Settings (`scope.wake_stranger_mode`,
+        /// `scope.disclosure_profile`, `scope.contributor_basis`) for an open point at `area`,
+        /// respecting run-sight bounds and without consulting any role switch.
+        pub(crate) fn area_settings_for_open_point(
+            &self,
+            area: &Place,
+        ) -> Result<std::collections::BTreeMap<Name, String>, Refusal> {
+            if !self.header.memory.act_view().run_sight_admits_place(area) {
+                return Err(super::run_cut::run_narrowed());
+            }
+            let (view, at) = self.setting_reader(area)?;
+            let whole = view.whole();
+            let keys = &view.tables().keys;
+            let mut out = std::collections::BTreeMap::new();
+            let stranger = crate::tables::wake_stranger_mode_in_force(&whole, keys, &at);
+            out.insert(
+                crate::tables::keys::WAKE_STRANGER_MODE,
+                stranger.as_str().to_string(),
+            );
+            let profile = crate::tables::disclosure_profile_in_force(&whole, keys);
+            out.insert(
+                crate::tables::keys::DISCLOSURE_PROFILE,
+                profile.as_str().to_string(),
+            );
+            let basis = crate::tables::contributor_basis_in_force(&whole, keys);
+            out.insert(
+                crate::tables::keys::CONTRIBUTOR_BASIS,
+                basis.as_str().to_string(),
+            );
+            Ok(out)
+        }
+    };
+}
+pub(super) use gate_open_point_setting_helpers;

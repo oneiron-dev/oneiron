@@ -520,6 +520,7 @@ mod tests {
             fills: None,
             callers: Callers::HoldersOfPower,
             logged_in: None,
+            output_placement: None,
         }
     }
 

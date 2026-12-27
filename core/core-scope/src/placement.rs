@@ -6,12 +6,15 @@
 //! The Store keeps the stamp; the Gate hands the values in. A [`Placement`] is where a row was WRITTEN; what a read is
 //! bounded by is a [`crate::ScopeValue`], another type, so the two are never mistaken (SC15).
 
-use crate::{Place, words};
+use crate::disclosure::{Clamp, DisclosureProfile, DisclosureSurface, Tier};
+use crate::{Moment, Place, ScopeValue, ScopeValueRules, level, words};
+use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Refusal;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 
 /// Where a row sits and its band, as stamped at the write.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Placement {
     pub place: Place,
     /// One of [`crate::level`].
@@ -25,6 +28,305 @@ pub fn birth(producing_act: Option<Placement>, declared_default: Option<Placemen
     producing_act
         .or(declared_default)
         .ok_or_else(|| Refusal::new(words::PLACEMENT_UNPROVED, "neither the producing act nor the kind's declaration says where the row sits"))
+}
+
+/// Fingerprint purpose binding a derivative to its exact sorted source dependencies and target sink.
+pub const PURPOSE_DERIVATIVE_BINDING: Purpose = Purpose::new("scope.derivative_binding");
+
+/// Omission-safe verb output placement rule resolved by Scope.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum VerbOutputTarget {
+    /// Caller's personal Home at the declared sensitivity band (default `level::UNSTAMPED`).
+    CallerHome { band: u8 },
+    /// Derived from explicit source dependencies (strictest placement across sources; fails closed
+    /// to caller Home at `UNSTAMPED` when sources cannot be intersected).
+    FromSources,
+    /// Placed at the producing act's placement (fails closed to caller Home at `UNSTAMPED` if absent).
+    ProducingAct,
+}
+
+/// Resolves where a verb's output is placed.
+///
+/// Omitted or unknown declarations (`None`) default safely to caller's Home at [`level::UNSTAMPED`],
+/// preventing personal tool output from silently landing in a mixed room.
+pub fn resolve_verb_output_placement(
+    declared: Option<VerbOutputTarget>,
+    caller_home: Place,
+    producing_act: Option<Placement>,
+    source_placements: &[Placement],
+) -> Placement {
+    let default_home = Placement {
+        place: caller_home,
+        band: level::UNSTAMPED,
+    };
+    match declared {
+        None => default_home,
+        Some(VerbOutputTarget::CallerHome { band }) => Placement {
+            place: caller_home,
+            band,
+        },
+        Some(VerbOutputTarget::ProducingAct) => producing_act.unwrap_or(default_home),
+        Some(VerbOutputTarget::FromSources) => {
+            let Some((first, rest)) = source_placements.split_first() else {
+                return default_home;
+            };
+            let mut place = first.place;
+            let mut band = first.band;
+            for next in rest {
+                let Some(stricter) = place.stricter(&next.place) else {
+                    return default_home;
+                };
+                place = stricter;
+                band = band.max(next.band);
+            }
+            Placement { place, band }
+        }
+    }
+}
+
+/// Returns `true` ONLY when an output and all of its source dependencies are already at/inside
+/// `room_place` AND admitted by every reader in `room_readers`.
+///
+/// Personal tool output sitting at caller Home (outside `room_place`) or backed by sources any
+/// room reader cannot see MUST NOT be automatically echoed into a mixed room; releasing it
+/// requires explicit authorized `scope.release`.
+pub fn may_auto_echo_to_room(
+    output_placement: Placement,
+    source_placements: &[Placement],
+    room_place: Place,
+    room_readers: &[ScopeValue],
+    at: Moment,
+) -> bool {
+    if room_readers.is_empty() {
+        return false;
+    }
+    if !output_placement.place.is_inside(&room_place) {
+        return false;
+    }
+    if !source_placements
+        .iter()
+        .all(|s| s.place.is_inside(&room_place))
+    {
+        return false;
+    }
+    let admitted_by_all = |pl: Placement| {
+        room_readers
+            .iter()
+            .all(|r| r.admits(&pl.place, at, pl.band))
+    };
+    admitted_by_all(output_placement) && source_placements.iter().copied().all(admitted_by_all)
+}
+
+/// One proved source dependency carried into a derivative (source row/act id, content/version hash,
+/// stamped placement, and written moment).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct SourceDependency {
+    pub source_id: Id,
+    pub content_hash: Id,
+    pub placement: Placement,
+    pub written: Moment,
+}
+
+/// A derivative explicitly bound to its sorted source dependencies and target sink via
+/// [`PURPOSE_DERIVATIVE_BINDING`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DerivativeSpec {
+    pub derivative_id: Id,
+    pub content_hash: Id,
+    pub sources: Vec<SourceDependency>,
+    pub binding_digest: Id,
+}
+
+impl DerivativeSpec {
+    fn canonical_sources(sources: &[SourceDependency]) -> Vec<SourceDependency> {
+        let unique: BTreeSet<SourceDependency> = sources.iter().copied().collect();
+        unique.into_iter().collect()
+    }
+
+    /// Deterministically computes the binding digest over `(derivative_id, content_hash, sink, sorted sources)`.
+    pub fn compute_binding(
+        derivative_id: Id,
+        content_hash: Id,
+        sources: &[SourceDependency],
+        sink: Place,
+    ) -> Id {
+        let canonical = Self::canonical_sources(sources);
+        let payload = crate::encode(&(derivative_id, content_hash, sink, canonical));
+        Id::of(PURPOSE_DERIVATIVE_BINDING, &[&payload])
+    }
+
+    /// Creates a validly bound derivative from explicit `sources` for target `sink`.
+    pub fn bind(
+        derivative_id: Id,
+        content_hash: Id,
+        sources: Vec<SourceDependency>,
+        sink: Place,
+    ) -> Self {
+        let canonical = Self::canonical_sources(&sources);
+        let binding_digest = Self::compute_binding(derivative_id, content_hash, &canonical, sink);
+        Self {
+            derivative_id,
+            content_hash,
+            sources: canonical,
+            binding_digest,
+        }
+    }
+
+    /// Propagates all transitive source dependencies from `parents` plus `additional` into a new
+    /// bound derivative for `sink` so source lineage is never lost.
+    pub fn derive_from_parents(
+        derivative_id: Id,
+        content_hash: Id,
+        parents: &[&DerivativeSpec],
+        additional: &[SourceDependency],
+        sink: Place,
+    ) -> Self {
+        let mut combined = BTreeSet::new();
+        for parent in parents {
+            combined.extend(parent.sources.iter().copied());
+        }
+        combined.extend(additional.iter().copied());
+        Self::bind(derivative_id, content_hash, combined.into_iter().collect(), sink)
+    }
+
+    /// Verifies that `self` carries non-empty source dependencies matching `declared_sources`
+    /// verbatim and that `self.binding_digest` matches `(self.derivative_id, self.content_hash,
+    /// declared_sources, sink)`.
+    pub fn verify_binding(
+        &self,
+        declared_sources: &[SourceDependency],
+        sink: Place,
+    ) -> Result<(), Refusal> {
+        if declared_sources.is_empty() || self.sources.is_empty() {
+            return Err(Refusal::new(
+                words::RELEASE_UNBOUND_DERIVATIVE,
+                "scope.release requires non-empty explicit source dependencies",
+            ));
+        }
+        let expected_sources = Self::canonical_sources(declared_sources);
+        let carried_sources = Self::canonical_sources(&self.sources);
+        if expected_sources != carried_sources {
+            return Err(Refusal::new(
+                words::RELEASE_UNBOUND_DERIVATIVE,
+                "derivative source dependencies do not match declared sources",
+            ));
+        }
+        let expected_digest =
+            Self::compute_binding(self.derivative_id, self.content_hash, &expected_sources, sink);
+        if self.binding_digest != expected_digest {
+            return Err(Refusal::new(
+                words::RELEASE_UNBOUND_DERIVATIVE,
+                "derivative binding digest does not match declared sources, content, and sink",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Outcome of judging a `scope.release(sources, derivative, sink)` call (preview or execute).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseDecision {
+    pub preview: bool,
+    pub permitted: bool,
+    pub published: bool,
+    pub sink: Place,
+    pub target_band: u8,
+    pub derivative_id: Id,
+    pub bound_digest: Id,
+    pub source_count: usize,
+    pub disclosure_profile: DisclosureProfile,
+    pub presence_notice: bool,
+}
+
+/// Centrally judges `scope.release(sources, derivative, sink)` in preview or execute mode.
+///
+/// 1. Verifies derivative provenance and cryptographic source/sink binding (`scope.release_unbound_derivative`).
+/// 2. Verifies caller can read every declared source (`scope.release_unauthorized`).
+/// 3. Evaluates disclosure clamp over present sink readers under `profile`:
+///    - If every source is already admitted by the disclosure clamp at `sink`, release is permitted.
+///    - Otherwise (e.g., personal source released into a mixed sink), release requires explicit
+///      `consent_granted && caller_authorized_to_release` AND rejects sealed sources (`level::SEALED`)
+///      leaving without Owner authority.
+/// 4. In `preview == true` sets `published = false`, and in `preview == false` sets `published = true`.
+#[allow(clippy::too_many_arguments)]
+pub fn judge_release(
+    sources: &[SourceDependency],
+    derivative: &DerivativeSpec,
+    sink: Place,
+    preview: bool,
+    caller_scope: &ScopeValue,
+    owner_scope: Option<&ScopeValue>,
+    sink_readers: &[ScopeValue],
+    profile: DisclosureProfile,
+    caller_authorized_to_release: bool,
+    consent_granted: bool,
+) -> Result<ReleaseDecision, Refusal> {
+    derivative.verify_binding(sources, sink)?;
+
+    // Caller must be able to read every declared source.
+    for src in sources {
+        if !caller_scope.admits(&src.placement.place, src.written, src.placement.band) {
+            return Err(Refusal::new(
+                words::RELEASE_UNAUTHORIZED,
+                format!("caller lacks read access to declared source {}", src.source_id),
+            ));
+        }
+    }
+
+    let clamp = Clamp::with_profile(caller_scope, owner_scope, sink_readers, profile);
+    let source_checks: Vec<(Tier, Place, Moment, u8)> = sources
+        .iter()
+        .map(|s| {
+            let tier = if s.placement.band >= level::RESTRICTED {
+                Tier::A
+            } else {
+                Tier::B
+            };
+            (tier, s.placement.place, s.written, s.placement.band)
+        })
+        .collect();
+    let clamped = clamp.admits_derived(DisclosureSurface::DerivedResult, &source_checks);
+
+    let has_cross_boundary_source = sources.iter().any(|s| s.placement.place != sink);
+
+    if !clamped.admitted || has_cross_boundary_source {
+        if !caller_authorized_to_release || !consent_granted {
+            return Err(Refusal::new(
+                words::RELEASE_UNAUTHORIZED,
+                "release of personal or non-admitted source derivative into sink requires explicit authorization and consent",
+            ));
+        }
+        // Sealed sources cannot be released without an Owner present/authorizing.
+        if sources.iter().any(|s| s.placement.band >= level::SEALED) && owner_scope.is_none() {
+            return Err(Refusal::new(
+                words::RELEASE_UNAUTHORIZED,
+                "sealed source derivative cannot be released without Owner authorization",
+            ));
+        }
+    }
+
+    let target_band = if has_cross_boundary_source {
+        level::UNSTAMPED
+    } else {
+        sources
+            .iter()
+            .map(|s| s.placement.band)
+            .max()
+            .unwrap_or(level::UNSTAMPED)
+    };
+
+    Ok(ReleaseDecision {
+        preview,
+        permitted: true,
+        published: !preview,
+        sink,
+        target_band,
+        derivative_id: derivative.derivative_id,
+        bound_digest: derivative.binding_digest,
+        source_count: derivative.sources.len(),
+        disclosure_profile: profile,
+        presence_notice: clamped.presence_notice,
+    })
 }
 
 #[cfg(test)]

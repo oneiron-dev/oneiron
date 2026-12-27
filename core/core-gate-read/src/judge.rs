@@ -4723,6 +4723,477 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
     Ok(allowed)
 }
 
+// ---------------------------------------------------------------------------------------------
+// P10: Disclosure profile, contributor basis, open point registry, revocation epochs, and
+// transport/place/consent separation.
+// ---------------------------------------------------------------------------------------------
+
+/// Reads `scope.disclosure_profile` live at the vault; defaults and fails closed to
+/// [`core_scope::disclosure::DisclosureProfile::MeetAllReaders`].
+pub fn disclosure_profile_in_force(read: &ReadState) -> core_scope::disclosure::DisclosureProfile {
+    use core_scope::disclosure::DisclosureProfile;
+    let Ok(in_force) = value_in_force(
+        &read.snapshot,
+        &read.tables.keys,
+        &core_scope::KEY_DISCLOSURE_PROFILE,
+        &ReadAt::vault(),
+    ) else {
+        return DisclosureProfile::MeetAllReaders;
+    };
+    if !matches!(
+        in_force.standing,
+        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
+    ) {
+        return DisclosureProfile::MeetAllReaders;
+    }
+    in_force
+        .value
+        .as_text()
+        .and_then(|t| DisclosureProfile::parse(t).ok())
+        .unwrap_or(DisclosureProfile::MeetAllReaders)
+}
+
+/// Reads `scope.contributor_basis` live at the vault; defaults and fails closed to
+/// [`core_checkin::ContributorBasis::Contributors`].
+pub fn contributor_basis_in_force(read: &ReadState) -> core_checkin::ContributorBasis {
+    use core_checkin::ContributorBasis;
+    let Ok(in_force) = value_in_force(
+        &read.snapshot,
+        &read.tables.keys,
+        &core_scope::KEY_CONTRIBUTOR_BASIS,
+        &ReadAt::vault(),
+    ) else {
+        return ContributorBasis::Contributors;
+    };
+    if !matches!(
+        in_force.standing,
+        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
+    ) {
+        return ContributorBasis::Contributors;
+    }
+    in_force
+        .value
+        .as_text()
+        .and_then(ContributorBasis::parse)
+        .unwrap_or(ContributorBasis::Contributors)
+}
+
+/// Reads `scope.wake_stranger_mode` live across Vault, Project, and Circle for `area` without
+/// consulting any role switch; defaults and fails closed to [`core_scope::WakeStrangerMode::Hold`].
+pub fn wake_stranger_mode_in_force(
+    read: &ReadState,
+    area: &Place,
+    circle_override: Option<&core_setting::SettingPlace>,
+) -> core_scope::WakeStrangerMode {
+    use core_scope::WakeStrangerMode;
+    let parse_val = |v: &Value| v.as_text().and_then(WakeStrangerMode::parse);
+    if let Some(circle_place) = circle_override
+        && let Some(row) = read.snapshot.get(&core_setting::value_row_key(
+            &core_scope::KEY_WAKE_STRANGER_MODE,
+            circle_place,
+        ))
+        && let Some(vrow) = row.read::<core_setting::ValueRow>()
+        && vrow.standing == core_setting::SlotStanding::Settled
+        && let core_setting::RowValue::Set(val) = vrow.value
+        && let Some(mode) = parse_val(&val)
+    {
+        return mode;
+    }
+    let chain = parent_chain_of(read, area).unwrap_or_else(|_| ParentChain::alone(*area));
+    let at = ReadAt {
+        chain,
+        ..ReadAt::vault()
+    };
+    let Ok(in_force) = value_in_force(
+        &read.snapshot,
+        &read.tables.keys,
+        &core_scope::KEY_WAKE_STRANGER_MODE,
+        &at,
+    ) else {
+        return WakeStrangerMode::Hold;
+    };
+    if !matches!(
+        in_force.standing,
+        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
+    ) {
+        return WakeStrangerMode::Hold;
+    }
+    parse_val(&in_force.value).unwrap_or(WakeStrangerMode::Hold)
+}
+
+/// Contributor-aware Check-in judgement governed by `scope.contributor_basis`.
+#[allow(clippy::too_many_arguments)]
+pub fn does_it_wait_with_contributors(
+    read: &ReadState,
+    facts: &WaitFacts,
+    power: &Power,
+    model: Option<&TypedAnswer>,
+    pays: Option<PersonId>,
+    contributors: &[core_checkin::ContributorSubject],
+    basis_override_authorized: bool,
+) -> Result<(Waits, core_checkin::ContributorEvaluation), Refusal> {
+    let rows = read_mode_rows(&read.snapshot);
+    let defaults = shipped_role_defaults();
+    let proposal_basis = !facts.act.reads_only
+        && (proposal_grant::is_proposal_basis(&read.folded.grant, power)
+            || power.is_setting_proposal());
+    let proposal_wait = !facts.act.reads_only && (facts.run_proposal || proposal_basis);
+    let guards = guards_in_force(read, facts, power);
+    let mode = proposal_grant::mode_for(
+        mode_composed(&rows, &defaults, facts, power, &guards.off),
+        proposal_wait,
+    );
+    let model = model.filter(|_| reads_a_model_under(&mode, facts));
+    let standing = (!proposal_wait)
+        .then(|| standing_row(&rows, &facts.act, &facts.actor, &power.chain))
+        .flatten();
+    let classes = act_classes();
+    let class = classes.iter().find(|c| c.class == facts.act.class);
+    let (sure_at, veto) = if facts.act.reads_only {
+        (u16::MAX, 0)
+    } else {
+        let sure = int_in_force(read, &core_checkin::keys::SURE_AT_PERMILLE, &power.chain)?
+            .map_or(u16::MAX, |n| u16::try_from(n).unwrap_or(u16::MAX));
+        let veto = int_in_force(read, &core_checkin::keys::VETO_WINDOW_MS, &power.chain)?
+            .map_or(u64::MAX, |n| u64::try_from(n).unwrap_or(u64::MAX));
+        (sure, veto)
+    };
+    let verdict = Verdict::Yes(power.allowed.clone());
+    let input = DecideIn {
+        act: &facts.act,
+        actor: &facts.actor,
+        power: &verdict,
+        mode: &mode,
+        class,
+        standing,
+        model: model.map(|a| sureness(a, sure_at)),
+        live_owners: owners(&read.folded.grant, &read.folded.people).len(),
+        veto_window_ms: veto,
+    };
+    let requested_basis = contributor_basis_in_force(read);
+    let (mut decision, eval) = core_checkin::decide_with_contributors(
+        &input,
+        &guards,
+        requested_basis,
+        basis_override_authorized,
+        contributors,
+    );
+    if proposal_wait {
+        decision = core_checkin::decide::require_proposal_ask(&input, decision);
+    }
+    let plan = match (decision, pays) {
+        (Decision::Refuse(r), _) => return Err(r),
+        (Decision::Go(basis), None) => return Ok((Waits::Go(basis), eval)),
+        (Decision::Go(_), Some(payer)) => core_checkin::ask_the_payer(payer, class),
+        (Decision::Ask(plan), _) => plan,
+    };
+    let ladder = ladder_for(read, facts, power, &plan, &rows, &defaults, pays)?;
+    Ok((Waits::Ask { plan, ladder }, eval))
+}
+
+/// Computes a deterministic revocation epoch for `destination_place` covering BOTH live membership
+/// rosters (rooms, threads, circle definitions) and live Grant fold state.
+///
+/// Any membership change (room/thread/circle add or remove) or Grant revocation / narrowing / lapse
+/// changes this epoch so stale projected audiences fail closed with `scope.audience_revoked` before
+/// the next delivery or stream read.
+pub fn audience_epoch(
+    read: &ReadState,
+    destination_place: &Place,
+) -> core_scope::audience::AudienceEpoch {
+    let mut membership_bytes = Vec::new();
+    let roster = destination_roster_with_people(
+        &read.snapshot,
+        destination_place,
+        Some(&read.folded.people),
+    );
+    membership_bytes.extend_from_slice(&roster.of.to_stored());
+    let mut member_ids: Vec<Id> = roster
+        .members
+        .iter()
+        .filter(|m| m.window.contains(read.times.authority))
+        .map(|m| m.who)
+        .collect();
+    member_ids.sort();
+    let mut subjects: BTreeSet<Id> = member_ids.iter().copied().collect();
+    for id in &member_ids {
+        membership_bytes.extend_from_slice(&id.to_stored());
+    }
+    let mut everyone: Vec<PersonId> = read.folded.people.everyone_in();
+    everyone.sort();
+    for person in &everyone {
+        subjects.insert(person.0);
+        membership_bytes.extend_from_slice(&person.0.to_stored());
+    }
+    for (_, row) in rows_filed_at(&read.snapshot, &ROOMS_BY_PLACE, destination_place) {
+        if let Ok(r) = RoomRoster::from_bytes(&row.body) {
+            membership_bytes.extend_from_slice(&(r.log().len() as u64).to_le_bytes());
+        }
+    }
+    for (_, row) in thread_rows_at_place(&read.snapshot, destination_place) {
+        if let Ok(t) = PrivateThread::from_bytes(&row.body) {
+            membership_bytes.extend_from_slice(&(t.log().len() as u64).to_le_bytes());
+        }
+    }
+    let mut circle_ids: Vec<_> = read.folded.grant.circles().map(|c| c.id).collect();
+    circle_ids.sort_by_key(|c| c.0);
+    let mut grant_bytes = Vec::new();
+    for circle_id in &circle_ids {
+        membership_bytes.extend_from_slice(&circle_id.0.to_stored());
+        for subj in &subjects {
+            let eff = read.folded.grant.effective(
+                Holder::person(PersonId(*subj)),
+                *circle_id,
+                read.times.authority,
+            );
+            membership_bytes.extend_from_slice(&eff.pins.membership.to_stored());
+            membership_bytes.extend_from_slice(&eff.pins.circle.to_stored());
+            grant_bytes.extend_from_slice(&eff.pins.subject.to_stored());
+            grant_bytes.extend_from_slice(&eff.pins.limits.to_stored());
+        }
+    }
+    let m_hash = Id::of(
+        PURPOSE_EFFECT,
+        &[b"p10.audience_epoch.membership", &membership_bytes],
+    );
+    let membership_rev = u64::from_le_bytes(m_hash.to_stored()[1..9].try_into().unwrap_or([0; 8]));
+
+    let mut grant_entries: Vec<(Id, u8, u8, usize)> = read
+        .folded
+        .grant
+        .all()
+        .map(|(g, state)| {
+            let tag = match state {
+                core_grant::GrantState::None => 0u8,
+                core_grant::GrantState::Standing => 1u8,
+                core_grant::GrantState::Ended => 2u8,
+            };
+            let lapsed = u8::from(core_grant::lapse_due(
+                &read.folded.grant,
+                &g.id,
+                read.times.authority,
+            ));
+            (g.id.0, tag, lapsed, g.powers.len())
+        })
+        .collect();
+    grant_entries.sort();
+    grant_bytes.reserve(grant_entries.len() * 43);
+    for (gid, tag, lapsed, plen) in grant_entries {
+        grant_bytes.extend_from_slice(&gid.to_stored());
+        grant_bytes.push(tag);
+        grant_bytes.push(lapsed);
+        grant_bytes.extend_from_slice(&(plen as u64).to_le_bytes());
+    }
+    let g_hash = Id::of(PURPOSE_EFFECT, &[b"p10.audience_epoch.grant", &grant_bytes]);
+    let grant_rev = u64::from_le_bytes(g_hash.to_stored()[1..9].try_into().unwrap_or([0; 8]));
+
+    core_scope::audience::AudienceEpoch {
+        membership_rev,
+        grant_rev,
+    }
+}
+
+/// Projects an audience / stream subscription for `destination_place` bound to its live [`AudienceEpoch`].
+pub fn project_audience(
+    read: &ReadState,
+    destination_place: &Place,
+    contacts: &[Id],
+    profile: core_scope::disclosure::DisclosureProfile,
+) -> core_scope::audience::ProjectedAudience {
+    let destination = destination_roster_with_people(
+        &read.snapshot,
+        destination_place,
+        Some(&read.folded.people),
+    );
+    let epoch = audience_epoch(read, destination_place);
+    core_scope::audience::ProjectedAudience::project(
+        &destination,
+        contacts,
+        read.times.authority,
+        epoch,
+        profile,
+    )
+}
+
+/// Revalidates `projected` against the current `ReadState` before delivery or stream read.
+/// Immediately fails with `scope.audience_revoked` on any membership or Grant revocation without
+/// leaking private circle labels.
+pub fn revalidate_projected_audience(
+    read: &ReadState,
+    projected: &core_scope::audience::ProjectedAudience,
+    destination_place: &Place,
+    contacts: &[Id],
+    role_table: &Value,
+    public: &[Place],
+    shown: &[Shown],
+) -> Result<AudienceBound, Refusal> {
+    let live_epoch = audience_epoch(read, destination_place);
+    let live_destination = destination_roster_with_people(
+        &read.snapshot,
+        destination_place,
+        Some(&read.folded.people),
+    );
+    let named: Vec<Named> = live_destination
+        .members
+        .iter()
+        .filter(|m| m.window.contains(read.times.authority))
+        .map(|m| Named::Person(m.who))
+        .chain(contacts.iter().copied().map(Named::Contact))
+        .collect();
+    let readers = readers_of(read, &named, role_table, public);
+    let worlds: BTreeSet<Id> = shown.iter().map(|s| s.place.world).collect();
+    let live_values: Vec<ScopeValue> = readers.iter().map(|r| r.value_over(&worlds)).collect();
+    projected.validate_for_delivery(
+        live_epoch,
+        &live_destination,
+        contacts,
+        &live_values,
+        shown,
+        read.times.authority,
+    )
+}
+
+/// Evaluates effective powers and scope strictly from Grants, Settings, and Scopes while keeping
+/// transport identity, place, and consent strictly separate:
+/// - No implicitly privileged resident (resident transport + consent + place alone grant zero powers).
+/// - No hardcoded/fixed visitor ceiling (a labeled visitor keeps every power and scope explicitly granted).
+pub fn evaluate_effective_access_without_implicit_privilege(
+    read: &ReadState,
+    holder: &Holder,
+    place: &Place,
+    role_table: &Value,
+    candidate_powers: &[Name],
+    allowed_settings: BTreeSet<Name>,
+    signals: &core_scope::audience::AccessContextSignals,
+) -> core_scope::audience::EffectiveAccess {
+    let chain = parent_chain_of(read, place).unwrap_or_else(|_| ParentChain::alone(*place));
+    let reach = Reach::At(*place);
+    let mut granted_powers = BTreeSet::new();
+    for power in candidate_powers {
+        if matches!(
+            judge(
+                holder,
+                power,
+                &reach,
+                &read.folded.grant,
+                role_table,
+                &read.folded.people,
+                &chain,
+                read.times.authority,
+            ),
+            Verdict::Yes(_)
+        ) {
+            granted_powers.insert(power.clone());
+        }
+    }
+    let worlds: BTreeSet<Id> = [place.world].into_iter().collect();
+    let effective_scope = scope_of(read, holder, role_table).value_over(&worlds);
+    core_scope::audience::effective_access_from_authority(
+        signals,
+        granted_powers,
+        effective_scope,
+        allowed_settings,
+    )
+}
+
+/// Dispatches an open point (`checkin`, `mention.intent`, `phone.reach`, `wake.admit`) with
+/// area-filtered effective memberships (private circle labels stripped outside authorized
+/// contexts) and live effective area Settings (`scope.wake_stranger_mode`, etc.).
+#[allow(clippy::too_many_arguments)]
+pub fn dispatch_open_point(
+    read: &ReadState,
+    registry: &core_scope::OpenPointRegistry,
+    point: core_scope::OpenPoint,
+    area: Place,
+    actor: Option<Id>,
+    viewer: Option<Holder>,
+    is_stranger: bool,
+    raw_memberships: &[core_scope::AreaMembershipInput],
+    circle_setting_place: Option<&core_setting::SettingPlace>,
+    pack_settings_alias: &BTreeMap<Name, String>,
+) -> (core_scope::OpenPointContext, core_scope::OpenPointDecision) {
+    let viewer_id = viewer.and_then(|h| h.person_id());
+    let viewer_is_owner =
+        viewer_id.is_some_and(|p| is_owner(PersonId(p), &read.folded.grant, &read.folded.people));
+    let chain = parent_chain_of(read, &area).unwrap_or_else(|_| ParentChain::alone(area));
+    let rt = role_table_in_force(read, &chain).unwrap_or_else(|_| core_grant::default_role_table());
+    let may_identify_private = if is_stranger {
+        false
+    } else if let Some(h) = viewer {
+        let access = core_setting::CircleAccess::admitted(|power| {
+            matches!(
+                judge(
+                    &h,
+                    power,
+                    &Reach::At(area),
+                    &read.folded.grant,
+                    &rt,
+                    &read.folded.people,
+                    &chain,
+                    read.times.authority,
+                ),
+                Verdict::Yes(_)
+            )
+        });
+        viewer_is_owner || access.may_identify()
+    } else {
+        false
+    };
+    let auth = core_scope::AreaLabelAuth {
+        viewer: viewer_id,
+        viewer_is_owner,
+        may_identify_private,
+    };
+
+    let mut area_settings = pack_settings_alias.clone();
+    if read
+        .tables
+        .keys
+        .get(&core_scope::KEY_WAKE_STRANGER_MODE)
+        .is_some()
+    {
+        let mode = wake_stranger_mode_in_force(read, &area, circle_setting_place);
+        area_settings.insert(
+            core_scope::KEY_WAKE_STRANGER_MODE,
+            mode.as_str().to_string(),
+        );
+    }
+    if read
+        .tables
+        .keys
+        .get(&core_scope::KEY_DISCLOSURE_PROFILE)
+        .is_some()
+    {
+        let profile = disclosure_profile_in_force(read);
+        area_settings.insert(
+            core_scope::KEY_DISCLOSURE_PROFILE,
+            profile.as_str().to_string(),
+        );
+    }
+    if read
+        .tables
+        .keys
+        .get(&core_scope::KEY_CONTRIBUTOR_BASIS)
+        .is_some()
+    {
+        let basis = contributor_basis_in_force(read);
+        area_settings.insert(
+            core_scope::KEY_CONTRIBUTOR_BASIS,
+            basis.as_str().to_string(),
+        );
+    }
+
+    registry.dispatch(
+        point,
+        area,
+        actor,
+        is_stranger,
+        raw_memberships,
+        auth,
+        area_settings,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     //! A hand-made read state over `Store::open_in_memory()` and a hand-made `Folded`, its parts
@@ -7504,6 +7975,316 @@ mod tests {
             ),
             (true, None),
             "9 delegate hops exceed depth 8 limit"
+        );
+    }
+
+    #[test]
+    fn p10_revocation_invalidates_projected_audience_without_leaking_labels() {
+        use core_decls::grant::Reach;
+        use core_rows::readers::Readers;
+        use core_scope::audience::{AccessContextSignals, Shown};
+        use core_scope::disclosure::DisclosureProfile;
+        use core_scope::log::History;
+        use core_scope::roles::RoomRoles;
+        use core_scope::room::RoomRoster;
+        use core_scope::row_readers::{HeldAt, row_readers_admit_live};
+        use core_scope::{
+            Actor, ActorKind, AreaLabelAuth, AreaMembershipInput, CircleLabelVisibility,
+            filter_memberships_for_area,
+        };
+        use core_store::{Change, Stamp, Store, WriteHandle};
+
+        let core = core_declaration();
+        let tables = std::sync::Arc::new(put_together(&core, &[]).expect("core tables build"));
+        let verbs = std::sync::Arc::new(VerbTable::default());
+        let (store, mut writer) = Store::open_in_memory();
+        writer.set_kinds(&tables.kinds).expect("set kinds");
+
+        let mut p = People::new(
+            &["owner", "alice", "resident_no_grant", "visitor_granted"],
+            &[],
+        );
+        let owner_p = p.person("owner");
+        let alice_p = p.person("alice");
+        let resident_p = p.person("resident_no_grant");
+        let visitor_p = p.person("visitor_granted");
+
+        let w = world("w");
+        let room_place = Place {
+            relationship: Axis::One(id("p10-rev-room")),
+            ..w
+        };
+        let room_id = id("p10-rev-room");
+        let stamp = Stamp {
+            who: owner_p.0,
+            when: Moment(10),
+            basis: id("seed-act"),
+            machine: id("machine"),
+        };
+        let apply = |w: &mut WriteHandle, batch: Batch| {
+            w.apply(Change::from_batch(batch, &stamp))
+                .expect("apply batch");
+        };
+
+        // Give Alice a read Grant over the world, and add Alice to the room.
+        let g_alice = p.give(Holder::person(alice_p), &[powers::READ], Reach::Vault);
+        // Give the labeled visitor explicit READ + WORK + GIVE Grants over the world.
+        p.give(
+            Holder::person(visitor_p),
+            &[powers::READ, powers::WORK, powers::GIVE],
+            Reach::Vault,
+        );
+        // `resident_no_grant` has NO Grants at all.
+
+        let owner_actor = Actor {
+            who: owner_p.0,
+            kind: ActorKind::Human,
+        };
+        let room_v1 = RoomRoster::make(
+            room_id,
+            room_place,
+            RoomRoles::shipped(),
+            &owner_actor,
+            Moment(10),
+        )
+        .unwrap()
+        .roster;
+        let room_v1 = room_v1
+            .add(&owner_actor, alice_p.0, History::Full, None, Moment(12))
+            .unwrap()
+            .roster;
+        apply(
+            &mut writer,
+            Batch::new().put(Draft::new(
+                RowKey::by_id(core_scope::TABLE_ROOM, room_id),
+                core_scope::KIND_ROOM_ROSTER,
+                room_place,
+                room_v1.to_bytes(),
+            )),
+        );
+
+        let make_read =
+            |people: &PeoplePart, grants: &GrantPart, snapshot: core_store::Snapshot, now: u64| {
+                let mut folded = Folded::empty();
+                folded.people = people.clone().into();
+                folded.grant = grants.clone().into();
+                folded.refresh_role_table(&snapshot, &tables.keys);
+                folded.store_seq = snapshot.seq();
+                ReadState {
+                    snapshot,
+                    folded,
+                    tables: tables.clone(),
+                    verbs: verbs.clone(),
+                    copy: CopyState {
+                        storage: id("copy"),
+                        joined: true,
+                    },
+                    machine: id("machine"),
+                    times: Times {
+                        recording: Moment(now),
+                        authority: Moment(now),
+                    },
+                }
+            };
+
+        let private_label = "TOP_SECRET_PRIVATE_MEDICAL_CIRCLE";
+        let private_memberships = vec![AreaMembershipInput {
+            circle_id: id("private-circle"),
+            area: room_place,
+            subject: alice_p.0,
+            label: private_label.to_string(),
+            visibility: CircleLabelVisibility::Private,
+            active: true,
+        }];
+        let unauth_proj = filter_memberships_for_area(
+            &room_place,
+            &private_memberships,
+            AreaLabelAuth::default(),
+        );
+        assert_eq!(unauth_proj.len(), 1);
+        assert_eq!(unauth_proj[0].label, None);
+
+        let rt = default_role_table();
+        let row_shown = Shown {
+            row: id("room-message"),
+            place: room_place,
+            written: Moment(20),
+            level: level::UNSTAMPED,
+        };
+
+        // 1. Baseline projection before revocation validates cleanly.
+        let read_before = make_read(&p.people, &p.grants, store.snapshot(), 30);
+        let projected = project_audience(
+            &read_before,
+            &room_place,
+            &[],
+            DisclosureProfile::MeetAllReaders,
+        );
+        assert!(projected.readers.contains(&alice_p.0));
+        revalidate_projected_audience(
+            &read_before,
+            &projected,
+            &room_place,
+            &[],
+            &rt,
+            &[],
+            &[row_shown],
+        )
+        .expect("baseline projected audience validates before revocation");
+
+        // 2. Grant revocation invalidates stale projected audience before next delivery,
+        //    refusing with `scope.audience_revoked` and zero private circle label leaks.
+        let mut p_grant_revoked = People::new(
+            &["owner", "alice", "resident_no_grant", "visitor_granted"],
+            &[],
+        );
+        p_grant_revoked.grants = p.grants.clone();
+        p_grant_revoked.history = p.history.clone();
+        p_grant_revoked.seq = p.seq;
+        p_grant_revoked.take_back("owner", g_alice);
+        let read_after_grant_revoke = make_read(
+            &p_grant_revoked.people,
+            &p_grant_revoked.grants,
+            store.snapshot(),
+            35,
+        );
+        let err_grant = revalidate_projected_audience(
+            &read_after_grant_revoke,
+            &projected,
+            &room_place,
+            &[],
+            &rt,
+            &[],
+            &[row_shown],
+        )
+        .expect_err("stale projected audience must fail immediately after Grant revocation");
+        assert_eq!(err_grant.word, core_scope::words::AUDIENCE_REVOKED);
+        assert!(
+            !err_grant.why.contains(private_label),
+            "revocation refusal must never leak private circle label"
+        );
+        let live_epoch_grant = audience_epoch(&read_after_grant_revoke, &room_place);
+        let alice_scope = scope_of(&read_after_grant_revoke, &Holder::person(alice_p), &rt)
+            .value_over(&[w.world].into_iter().collect());
+        let named_readers = Readers::named([alice_p.0]);
+        let rr_err = row_readers_admit_live(
+            &alice_scope,
+            Some(alice_p.0),
+            &named_readers,
+            HeldAt {
+                place: room_place,
+                written: Moment(20),
+            },
+            projected.epoch,
+            live_epoch_grant,
+            &|_, _, _| false,
+        )
+        .expect_err("stale row-reader check must fail with scope.audience_revoked");
+        assert_eq!(rr_err.word, core_scope::words::AUDIENCE_REVOKED);
+        assert!(!rr_err.why.contains(private_label));
+
+        // 3. Membership revocation (removing Alice from room) invalidates stale projected audience
+        //    before next delivery with zero label leaks, and revalidation drops Alice immediately.
+        let room_v2 = room_v1
+            .remove(&owner_actor, alice_p.0, Moment(40))
+            .unwrap()
+            .roster;
+        apply(
+            &mut writer,
+            Batch::new().put(Draft::new(
+                RowKey::by_id(core_scope::TABLE_ROOM, room_id),
+                core_scope::KIND_ROOM_ROSTER,
+                room_place,
+                room_v2.to_bytes(),
+            )),
+        );
+        let read_after_member_revoke = make_read(&p.people, &p.grants, store.snapshot(), 45);
+        let err_member = revalidate_projected_audience(
+            &read_after_member_revoke,
+            &projected,
+            &room_place,
+            &[],
+            &rt,
+            &[],
+            &[row_shown],
+        )
+        .expect_err("stale projected audience must fail immediately after membership revocation");
+        assert_eq!(err_member.word, core_scope::words::AUDIENCE_REVOKED);
+        assert!(!err_member.why.contains(private_label));
+
+        let revalidated = project_audience(
+            &read_after_member_revoke,
+            &room_place,
+            &[],
+            DisclosureProfile::MeetAllReaders,
+        );
+        assert!(!revalidated.readers.contains(&alice_p.0));
+        assert!(revalidated.readers.contains(&owner_p.0));
+        revalidate_projected_audience(
+            &read_after_member_revoke,
+            &revalidated,
+            &room_place,
+            &[],
+            &rt,
+            &[],
+            &[row_shown],
+        )
+        .expect("revalidated audience succeeds without revoked member");
+
+        // 4. Transport identity, place, and consent stay strictly separate from effective powers:
+        //    (a) Resident transport + place + consent with NO Grants -> ZERO powers, empty scope.
+        let candidates = [powers::READ, powers::WORK, powers::GIVE];
+        let resident_signals = AccessContextSignals {
+            transport_identity: "local-unix-socket-resident".to_string(),
+            transport_claims_resident: true,
+            place: room_place,
+            consent_present: true,
+            labeled_visitor: false,
+        };
+        let resident_access = evaluate_effective_access_without_implicit_privilege(
+            &read_before,
+            &Holder::person(resident_p),
+            &room_place,
+            &rt,
+            &candidates,
+            BTreeSet::new(),
+            &resident_signals,
+        );
+        assert!(
+            resident_access.granted_powers.is_empty(),
+            "resident transport + place + consent must NEVER grant implicit powers"
+        );
+        assert!(
+            resident_access.effective_scope.sights.is_empty(),
+            "resident without Grants must receive empty scope"
+        );
+
+        //    (b) Labeled visitor with explicit Grants -> retains ALL granted powers and scope
+        //        with NO hardcoded/fixed visitor ceiling.
+        let visitor_signals = AccessContextSignals {
+            transport_identity: "remote-visitor-relay".to_string(),
+            transport_claims_resident: false,
+            place: room_place,
+            consent_present: false,
+            labeled_visitor: true,
+        };
+        let visitor_access = evaluate_effective_access_without_implicit_privilege(
+            &read_before,
+            &Holder::person(visitor_p),
+            &room_place,
+            &rt,
+            &candidates,
+            BTreeSet::new(),
+            &visitor_signals,
+        );
+        assert_eq!(
+            visitor_access.granted_powers,
+            BTreeSet::from([powers::READ, powers::WORK, powers::GIVE]),
+            "no fixed visitor ceiling: explicit Grants decide all powers"
+        );
+        assert!(
+            !visitor_access.effective_scope.sights.is_empty(),
+            "labeled visitor with explicit Grant retains full granted scope"
         );
     }
 }

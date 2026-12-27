@@ -61,6 +61,7 @@ pub const REMOVE_FROM_THREAD: Name = Name::new("scope.remove_from_thread");
 pub const LEAVE_THREAD: Name = Name::new("scope.leave_thread");
 pub const GIVE_CONTACT_SCOPE: Name = Name::new("scope.give_contact_scope");
 pub const READ_ROOMS: Name = Name::new("scope.read_rooms");
+pub const RELEASE: Name = Name::new("scope.release");
 
 const F_NOTHING: Name = Name::new("scope.nothing");
 const F_MAKE_ROOM: Name = Name::new("scope.make_room_input");
@@ -79,6 +80,8 @@ const F_CONTACT_SCOPE: Name = Name::new("scope.contact_scope");
 const F_ROSTER_QUERY: Name = Name::new("scope.roster_query");
 const F_ROSTER_SEEN: Name = Name::new("scope.roster_seen");
 const F_ROOMS_SEEN: Name = Name::new("scope.rooms_seen");
+const F_RELEASE_INPUT: Name = Name::new("scope.release_input");
+const F_RELEASE_OUTPUT: Name = Name::new("scope.release_output");
 
 #[cfg(test)]
 #[path = "scope_one_room_tests.rs"]
@@ -148,6 +151,10 @@ pub(crate) fn verbs() -> Vec<CoreVerb> {
         CoreVerb {
             decl: read_rooms_decl(),
             run: read_rooms,
+        },
+        CoreVerb {
+            decl: release_decl(),
+            run: release,
         },
     ]
 }
@@ -333,6 +340,25 @@ fn read_rooms_decl() -> VerbDecl {
     VerbDecl {
         power: powers::READ,
         ..VerbDecl::read(READ_ROOMS, F_NOTHING, F_ROOMS_SEEN)
+    }
+}
+
+/// Authorized release of a bound derivative from explicit `sources` into `sink` (with preview mode).
+fn release_decl() -> VerbDecl {
+    VerbDecl {
+        place: PlaceFrom::Input,
+        power: powers::WORK,
+        output_placement: Some(core_pack_api::OutputPlacement::SourceSelector {
+            selector: Name::new("scope.release.sink"),
+        }),
+        ..VerbDecl::write(
+            RELEASE,
+            F_RELEASE_INPUT,
+            F_RELEASE_OUTPUT,
+            classes::OUTBOUND_SEND,
+            Undo::Unstated,
+            &[EFFECT_ROSTER],
+        )
     }
 }
 
@@ -620,6 +646,36 @@ pub enum ThreadSeen {
 pub struct ContactSights {
     pub contact: Id,
     pub sights: Vec<Sight>,
+}
+
+/// Input to `scope.release(sources, derivative, sink)` with `preview` mode.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseInput {
+    pub sources: Vec<core_scope::placement::SourceDependency>,
+    pub derivative: core_scope::placement::DerivativeSpec,
+    pub sink: core_rows::scope::Place,
+    /// When `true`, computes whether release is permitted and what target scope/sink applies
+    /// without mutating or publishing.
+    #[serde(default)]
+    pub preview: bool,
+    /// Explicit authorization/consent to release personal sources into the target sink.
+    #[serde(default)]
+    pub consent_granted: bool,
+}
+
+/// Output of `scope.release(sources, derivative, sink)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseOutput {
+    pub preview: bool,
+    pub permitted: bool,
+    pub published: bool,
+    pub sink: core_rows::scope::Place,
+    pub target_band: u8,
+    pub derivative_id: Id,
+    pub bound_digest: Id,
+    pub source_count: usize,
+    pub disclosure_profile: core_scope::disclosure::DisclosureProfile,
+    pub presence_notice: bool,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1780,6 +1836,118 @@ fn read_rooms(
     Ok(read_answer(&RoomsSeen(rooms_seen(cx, view, facts))))
 }
 
+fn active_disclosure_profile(
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+) -> core_scope::disclosure::DisclosureProfile {
+    use core_scope::disclosure::DisclosureProfile;
+    let Ok(in_force) = core_setting::value_in_force(
+        view,
+        &facts.tables.keys,
+        &core_scope::KEY_DISCLOSURE_PROFILE,
+        &core_setting::ReadAt::vault(),
+    ) else {
+        return DisclosureProfile::MeetAllReaders;
+    };
+    if !matches!(
+        in_force.standing,
+        core_setting::SlotStanding::Empty | core_setting::SlotStanding::Settled
+    ) {
+        return DisclosureProfile::MeetAllReaders;
+    }
+    in_force
+        .value
+        .as_text()
+        .and_then(|t| DisclosureProfile::parse(t).ok())
+        .unwrap_or(DisclosureProfile::MeetAllReaders)
+}
+
+fn release(
+    cx: &ActContext,
+    view: &dyn View,
+    input: &[u8],
+    facts: &CoreFacts<'_>,
+) -> Result<CoreAnswer, Refusal> {
+    let req: ReleaseInput = args(&release_decl(), cx, input)?;
+    let (person, _kind) = person_of(cx, facts)?;
+    if !req.sink.is_inside(&cx.place) {
+        return Err(Refusal::new(
+            core_scope::words::RELEASE_UNAUTHORIZED,
+            "release target sink sits outside the judged act place",
+        ));
+    }
+
+    let is_owner = core_grant::is_owner(person, &facts.folded.grant, &facts.folded.people);
+    let profile = active_disclosure_profile(view, facts);
+
+    // Gather non-Owner present readers at the sink room (if a room stands there).
+    let mut sink_readers: Vec<core_rows::scope::ScopeValue> = Vec::new();
+    let mut caller_in_sink_room = is_owner;
+    if let Some(room_id) = room_at(view, &req.sink)
+        && let Some(row) = view.get(&room_key(room_id))
+        && let Ok(room) = RoomRoster::from_bytes(&row.body)
+    {
+        if room.roster().member(&person.0).is_some() {
+            caller_in_sink_room = true;
+        }
+        for member in &room.roster().members {
+            if !member.window.contains(cx.at) {
+                continue;
+            }
+            if core_grant::is_owner(
+                core_people::PersonId(member.who),
+                &facts.folded.grant,
+                &facts.folded.people,
+            ) {
+                continue;
+            }
+            sink_readers.push(core_rows::scope::ScopeValue {
+                reader: member.who,
+                at: cx.at,
+                sights: room.sights_of(&member.who),
+            });
+        }
+    }
+
+    let caller_has_release_authority = is_owner
+        || (caller_in_sink_room
+            && matches!(
+                facts.grant_basis,
+                core_decls::grant::GrantBasis::Owner { .. }
+                    | core_decls::grant::GrantBasis::Role { .. }
+                    | core_decls::grant::GrantBasis::Explicit { .. }
+                    | core_decls::grant::GrantBasis::Once { .. }
+            ));
+    let owner_scope = is_owner.then_some(&cx.scope);
+
+    let decision = core_scope::placement::judge_release(
+        &req.sources,
+        &req.derivative,
+        req.sink,
+        req.preview,
+        &cx.scope,
+        owner_scope,
+        &sink_readers,
+        profile,
+        caller_has_release_authority,
+        req.consent_granted,
+    )?;
+
+    let out = ReleaseOutput {
+        preview: decision.preview,
+        permitted: decision.permitted,
+        published: decision.published,
+        sink: decision.sink,
+        target_band: decision.target_band,
+        derivative_id: decision.derivative_id,
+        bound_digest: decision.bound_digest,
+        source_count: decision.source_count,
+        disclosure_profile: decision.disclosure_profile,
+        presence_notice: decision.presence_notice,
+    };
+    Ok(answer(&out, Batch::new()))
+}
+
 /// List exactly the rooms for which `roster_seen` would give this reader a roster. Once a room in
 /// the list has a stored status every room there says its own, and one never archived is active;
 /// until then the list is what it was before rooms had a status, byte for byte.
@@ -2750,6 +2918,296 @@ mod tests {
         assert_eq!(roster_labels.member(&corrupt.id).unwrap().label, None);
         assert_eq!(roster_labels.aliases_of(&corrupt.id).count(), 0);
     }
+
+    #[test]
+    fn p10_verb_output_placement_defaults_to_caller_home_unstamped_and_scope_release_binds_derivative()
+     {
+        use core_pack_api::{Declaration, OutputPlacement, VerbDecl, Version};
+        use core_rows::scope::{Axis, Place, ScopeValue, level};
+        use core_scope::placement::{
+            DerivativeSpec, Placement, SourceDependency, VerbOutputTarget, may_auto_echo_to_room,
+            resolve_verb_output_placement,
+        };
+
+        // 1. Omitted & unknown VerbDecl output placement default safely to caller Home at UNSTAMPED,
+        //    preserving legacy serialized bytes and Declaration pins bit-for-bit.
+        let mut legacy = Declaration::new(Name::new("tools"), Version::new(0, 1, 0));
+        let plain_verb = VerbDecl::read(
+            Name::new("tools.fetch"),
+            Name::new("tools.in"),
+            Name::new("tools.out"),
+        );
+        assert_eq!(plain_verb.output_placement, None);
+        assert_eq!(
+            plain_verb.effective_output_placement(),
+            OutputPlacement::CallerHome {
+                band: level::UNSTAMPED,
+            }
+        );
+        legacy.verbs.push(plain_verb);
+        let legacy_bytes = legacy.encode();
+        assert!(
+            !legacy_bytes
+                .windows(b"output_placement".len())
+                .any(|w| w == b"output_placement"),
+            "omitted output_placement must keep legacy declaration bytes untouched"
+        );
+        let decoded = Declaration::decode(&legacy_bytes).expect("legacy bytes decode");
+        assert_eq!(decoded.pin(), legacy.pin());
+        assert_eq!(
+            OutputPlacement::from_tag("unrecognized_future_placement").effective(),
+            OutputPlacement::CallerHome {
+                band: level::UNSTAMPED,
+            }
+        );
+
+        // 2. Personal tool output defaults to caller Home at UNSTAMPED and MUST NOT auto-echo into a mixed room.
+        let caller_home = Place {
+            facet: Axis::One(id("ana-home")),
+            ..world()
+        };
+        let mixed_room_place = room_place();
+        let resolved_omitted = resolve_verb_output_placement(None, caller_home, None, &[]);
+        assert_eq!(
+            resolved_omitted,
+            Placement {
+                place: caller_home,
+                band: level::UNSTAMPED,
+            }
+        );
+        let resolved_act = resolve_verb_output_placement(
+            Some(VerbOutputTarget::ProducingAct),
+            caller_home,
+            Some(Placement {
+                place: mixed_room_place,
+                band: level::PRIVATE,
+            }),
+            &[],
+        );
+        assert_eq!(resolved_act.place, mixed_room_place);
+        assert_eq!(resolved_act.band, level::PRIVATE);
+
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        let guest = b.person("guest", PersonKind::Human);
+        b.owner(ana);
+
+        let room: Id = output(&b.call(&MAKE_ROOM, ana, mixed_room_place, &Nothing).unwrap());
+        b.call(
+            &ADD_TO_ROOM,
+            ana,
+            mixed_room_place,
+            &RoomAdd {
+                room,
+                who: guest.id,
+                history: History::Full,
+                role: None,
+            },
+        )
+        .unwrap();
+
+        let ana_scope = ScopeValue {
+            reader: ana.id,
+            at: b.now(),
+            sights: vec![Sight {
+                place: world(),
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }],
+        };
+        let guest_scope = ScopeValue {
+            reader: guest.id,
+            at: b.now(),
+            sights: stored_room(&b, room).sights_of(&guest.id),
+        };
+        assert!(
+            !may_auto_echo_to_room(
+                resolved_omitted,
+                &[resolved_omitted],
+                mixed_room_place,
+                &[ana_scope.clone(), guest_scope.clone()],
+                b.now(),
+            ),
+            "personal tool output at caller Home must NEVER auto-echo into a mixed room"
+        );
+        assert!(
+            !may_auto_echo_to_room(
+                Placement {
+                    place: world(),
+                    band: level::UNSTAMPED,
+                },
+                &[],
+                mixed_room_place,
+                &[ana_scope.clone()],
+                b.now(),
+            ),
+            "wider world-placed output must NEVER auto-echo into a narrower room"
+        );
+        assert!(
+            !may_auto_echo_to_room(
+                Placement {
+                    place: mixed_room_place,
+                    band: level::UNSTAMPED,
+                },
+                &[resolved_omitted],
+                mixed_room_place,
+                &[ana_scope.clone()],
+                b.now(),
+            ),
+            "room-placed output backed by personal Home source must NEVER auto-echo into a room"
+        );
+
+        // 3. Source dependencies propagate transitively into derivatives and bind to the exact sink.
+        let src_personal = SourceDependency {
+            source_id: id("personal-note-1"),
+            content_hash: id("personal-note-1-hash"),
+            placement: Placement {
+                place: caller_home,
+                band: level::PRIVATE,
+            },
+            written: Moment(1),
+        };
+        let src_tool = SourceDependency {
+            source_id: id("tool-output-1"),
+            content_hash: id("tool-output-1-hash"),
+            placement: resolved_omitted,
+            written: Moment(2),
+        };
+        let intermediate = DerivativeSpec::bind(
+            id("draft-summary"),
+            id("draft-summary-hash"),
+            vec![src_personal],
+            caller_home,
+        );
+        let bound_derivative = DerivativeSpec::derive_from_parents(
+            id("clean-release-summary"),
+            id("clean-release-summary-hash"),
+            &[&intermediate],
+            &[src_tool],
+            mixed_room_place,
+        );
+        assert_eq!(bound_derivative.sources.len(), 2);
+        assert!(bound_derivative.sources.contains(&src_personal));
+        assert!(bound_derivative.sources.contains(&src_tool));
+
+        // 4. `scope.release` preview & execute succeed ONLY on the bound, authorized derivative.
+        b.scope = Some(ana_scope.clone());
+        let seq_before = b.view().seq();
+
+        let preview_req = ReleaseInput {
+            sources: vec![src_personal, src_tool],
+            derivative: bound_derivative.clone(),
+            sink: mixed_room_place,
+            preview: true,
+            consent_granted: true,
+        };
+        let preview_out: ReleaseOutput = output(
+            &b.call(&RELEASE, ana, world(), &preview_req)
+                .expect("authorized preview succeeds on bound derivative"),
+        );
+        assert!(preview_out.preview);
+        assert!(preview_out.permitted);
+        assert!(!preview_out.published, "preview must not publish");
+        assert_eq!(preview_out.sink, mixed_room_place);
+        assert_eq!(preview_out.bound_digest, bound_derivative.binding_digest);
+        assert_eq!(preview_out.source_count, 2);
+        assert_eq!(
+            b.view().seq(),
+            seq_before,
+            "preview must not mutate the store"
+        );
+
+        let exec_req = ReleaseInput {
+            preview: false,
+            ..preview_req.clone()
+        };
+        let exec_out: ReleaseOutput = output(
+            &b.call(&RELEASE, ana, world(), &exec_req)
+                .expect("authorized execute succeeds on bound derivative"),
+        );
+        assert!(!exec_out.preview);
+        assert!(exec_out.permitted);
+        assert!(exec_out.published);
+        assert_eq!(exec_out.bound_digest, bound_derivative.binding_digest);
+
+        // 5. Tampered content hash, dropped source, or wrong sink fails with `scope.release_unbound_derivative`.
+        let mut tampered_content = bound_derivative.clone();
+        tampered_content.content_hash = id("tampered-payload-hash");
+        let err_tampered = b
+            .call(
+                &RELEASE,
+                ana,
+                world(),
+                &ReleaseInput {
+                    derivative: tampered_content,
+                    ..exec_req.clone()
+                },
+            )
+            .expect_err("tampered derivative must fail");
+        assert_eq!(
+            err_tampered.word,
+            core_scope::words::RELEASE_UNBOUND_DERIVATIVE
+        );
+
+        let err_dropped_source = b
+            .call(
+                &RELEASE,
+                ana,
+                world(),
+                &ReleaseInput {
+                    sources: vec![src_tool],
+                    ..exec_req.clone()
+                },
+            )
+            .expect_err("omitted source must fail");
+        assert_eq!(
+            err_dropped_source.word,
+            core_scope::words::RELEASE_UNBOUND_DERIVATIVE
+        );
+
+        let other_sink = Place {
+            relationship: Axis::One(id("other-mixed-room")),
+            ..world()
+        };
+        let err_wrong_sink = b
+            .call(
+                &RELEASE,
+                ana,
+                world(),
+                &ReleaseInput {
+                    sink: other_sink,
+                    ..exec_req.clone()
+                },
+            )
+            .expect_err("wrong sink must fail binding check");
+        assert_eq!(
+            err_wrong_sink.word,
+            core_scope::words::RELEASE_UNBOUND_DERIVATIVE
+        );
+
+        // 6. Unauthorized release (no consent or unauthorized guest caller) fails with `scope.release_unauthorized`.
+        let err_no_consent = b
+            .call(
+                &RELEASE,
+                ana,
+                world(),
+                &ReleaseInput {
+                    consent_granted: false,
+                    ..exec_req.clone()
+                },
+            )
+            .expect_err("cross-boundary personal source without consent must fail");
+        assert_eq!(err_no_consent.word, core_scope::words::RELEASE_UNAUTHORIZED);
+
+        b.scope = Some(guest_scope);
+        let err_unauth_caller = b
+            .call(&RELEASE, guest, world(), &exec_req)
+            .expect_err("guest lacking source read/release authority must fail");
+        assert_eq!(
+            err_unauth_caller.word,
+            core_scope::words::RELEASE_UNAUTHORIZED
+        );
+    }
 }
 
 /// The forms of this notion's verbs, once each (the FormWalker seam, `crate::forms`).
@@ -2772,4 +3230,6 @@ pub(crate) fn forms(w: &mut impl core_pack_api::forms::FormWalker) {
     // `None` for a roster that is not there or that the reader may not read.
     w.form::<Option<ScopeRoster>>(F_ROSTER_SEEN);
     w.form::<RoomsSeen>(F_ROOMS_SEEN);
+    w.form::<ReleaseInput>(F_RELEASE_INPUT);
+    w.form::<ReleaseOutput>(F_RELEASE_OUTPUT);
 }

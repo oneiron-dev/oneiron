@@ -145,6 +145,63 @@ pub enum ShownTo {
     Input { people: bool, contacts: bool },
 }
 
+/// Omission-safe verb output placement (P10).
+///
+/// When omitted on a [`VerbDecl`] (or deserialized from an unknown/future tag),
+/// [`VerbDecl::effective_output_placement`] resolves safely to [`OutputPlacement::CallerHome`]
+/// at [`core_rows::scope::level::UNSTAMPED`], preventing personal tool output from automatically
+/// landing in a mixed room while keeping existing serialized pack bytes and pins unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum OutputPlacement {
+    /// Caller's Home at the declared sensitivity band (default `core_rows::scope::level::UNSTAMPED`).
+    CallerHome { band: u8 },
+    /// Derived from an explicit source selector declared on the verb's input/sources.
+    SourceSelector { selector: Name },
+    /// Placed at the producing act's own place and band.
+    ProducingAct,
+    /// Unknown or future placement tag: fails safe to `CallerHome { band: UNSTAMPED }`.
+    Unknown(String),
+}
+
+impl Default for OutputPlacement {
+    fn default() -> Self {
+        Self::caller_home_unstamped()
+    }
+}
+
+impl OutputPlacement {
+    pub const fn caller_home_unstamped() -> Self {
+        Self::CallerHome {
+            band: core_rows::scope::level::UNSTAMPED,
+        }
+    }
+
+    /// Parses a placement tag string; any unknown tag becomes [`OutputPlacement::Unknown`] and
+    /// resolves via [`Self::effective`] to caller Home at `UNSTAMPED`.
+    pub fn from_tag(tag: &str) -> Self {
+        if tag == "caller_home" {
+            Self::caller_home_unstamped()
+        } else if tag == "producing_act" {
+            Self::ProducingAct
+        } else if let Some(raw_selector) = tag.strip_prefix("source:") {
+            match Name::parse(raw_selector) {
+                Ok(selector) => Self::SourceSelector { selector },
+                Err(_) => Self::Unknown(tag.to_string()),
+            }
+        } else {
+            Self::Unknown(tag.to_string())
+        }
+    }
+
+    /// Resolves omission/unknown variants to caller Home at `UNSTAMPED`.
+    pub fn effective(&self) -> Self {
+        match self {
+            Self::Unknown(_) => Self::caller_home_unstamped(),
+            other => other.clone(),
+        }
+    }
+}
+
 /// How the amount of a verb that can make money leave is quoted (step 2, seam 1 and D2).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Quote {
@@ -231,6 +288,11 @@ pub struct VerbDecl {
     /// keeps no answer and has no undo. A read that is refused leaves no row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub logged_in: Option<Name>,
+    /// Omission-safe verb output placement (P10). Left out of the serialized bytes when `None` so
+    /// existing compiled pack declarations and pins keep their exact bytes; resolves via
+    /// [`VerbDecl::effective_output_placement`] to caller Home at `UNSTAMPED`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_placement: Option<OutputPlacement>,
 }
 
 /// Who may call a verb (card T15: "A verb says who may call it in one of three ways"), and the entry only the core
@@ -363,6 +425,22 @@ impl VerbDecl {
             fills: None,
             callers: Callers::HoldersOfPower,
             logged_in: None,
+            output_placement: None,
+        }
+    }
+    /// Sets an explicit [`OutputPlacement`] on this verb declaration.
+    pub fn with_output_placement(self, placement: OutputPlacement) -> VerbDecl {
+        VerbDecl {
+            output_placement: Some(placement),
+            ..self
+        }
+    }
+    /// Effective output placement: omitted or unknown declarations default safely to caller Home
+    /// at [`core_rows::scope::level::UNSTAMPED`].
+    pub fn effective_output_placement(&self) -> OutputPlacement {
+        match &self.output_placement {
+            Some(p) => p.effective(),
+            None => OutputPlacement::caller_home_unstamped(),
         }
     }
     /// The same read, recorded: each answered call leaves one row of `kind`, a plain table of this pack
@@ -1711,5 +1789,65 @@ pub fn loss_rank(loss: Loss) -> u8 {
         Loss::MoneyLeaving => 1,
         Loss::SecretLeaving => 2,
         Loss::OwnerLockedOut => 3,
+    }
+}
+
+#[cfg(test)]
+mod output_placement_tests {
+    use super::*;
+
+    #[test]
+    fn verb_decl_omitted_output_placement_defaults_to_caller_home_unstamped_and_keeps_legacy_bytes()
+    {
+        let mut decl = Declaration::new(Name::new("sample"), Version::new(0, 1, 0));
+        let verb = VerbDecl::read(
+            Name::new("sample.read"),
+            Name::new("sample.in"),
+            Name::new("sample.out"),
+        );
+        assert_eq!(verb.output_placement, None);
+        assert_eq!(
+            verb.effective_output_placement(),
+            OutputPlacement::CallerHome {
+                band: core_rows::scope::level::UNSTAMPED,
+            }
+        );
+        decl.verbs.push(verb);
+        let bytes = decl.encode();
+        assert!(
+            !bytes
+                .windows(b"output_placement".len())
+                .any(|w| w == b"output_placement"),
+            "omitted output_placement must not appear in serialized declaration bytes"
+        );
+        let decoded = Declaration::decode(&bytes).expect("legacy bytes decode cleanly");
+        assert_eq!(decoded.pin(), decl.pin());
+        assert_eq!(
+            decoded.verbs[0].effective_output_placement(),
+            OutputPlacement::caller_home_unstamped()
+        );
+
+        let unknown = OutputPlacement::from_tag("future.unknown.target");
+        assert!(matches!(unknown, OutputPlacement::Unknown(_)));
+        assert_eq!(
+            unknown.effective(),
+            OutputPlacement::caller_home_unstamped()
+        );
+
+        let mut explicit = decl.clone();
+        explicit.verbs[0] =
+            explicit.verbs[0]
+                .clone()
+                .with_output_placement(OutputPlacement::SourceSelector {
+                    selector: Name::new("sample.source"),
+                });
+        let explicit_bytes = explicit.encode();
+        let explicit_back = Declaration::decode(&explicit_bytes).expect("explicit round-trips");
+        assert_eq!(
+            explicit_back.verbs[0].effective_output_placement(),
+            OutputPlacement::SourceSelector {
+                selector: Name::new("sample.source"),
+            }
+        );
     }
 }

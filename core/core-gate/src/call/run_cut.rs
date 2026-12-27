@@ -186,6 +186,113 @@ pub(crate) struct RunCutRef {
     pub(crate) binding: Id,
 }
 
+fn is_zero_u64(n: &u64) -> bool {
+    *n == 0
+}
+
+/// One admissible contributor recorded on a run cut since the last genuinely clean checkpoint.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub(crate) struct RunContributor {
+    pub(crate) person: Id,
+    pub(crate) kind: core_checkin::ContributorKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) source: Option<Id>,
+}
+
+/// Gate-proved checkpoint witness for rehydrating a run cut.
+///
+/// Only a genuinely clean checkpoint (zero carried turns, context rows, or tool outputs) may reset
+/// accumulated contributors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct CleanCheckpoint {
+    pub(crate) checkpoint_id: Id,
+    pub(crate) carried_turns: usize,
+    pub(crate) carried_context: usize,
+    pub(crate) carried_tool_outputs: usize,
+}
+
+impl CleanCheckpoint {
+    pub(crate) const fn genuinely_clean(checkpoint_id: Id) -> Self {
+        Self {
+            checkpoint_id,
+            carried_turns: 0,
+            carried_context: 0,
+            carried_tool_outputs: 0,
+        }
+    }
+
+    pub(crate) const fn is_genuinely_clean(&self) -> bool {
+        self.carried_turns == 0 && self.carried_context == 0 && self.carried_tool_outputs == 0
+    }
+}
+
+/// Accumulated admissible contributors on a run cut since the last genuinely clean checkpoint.
+///
+/// Renaming a fork updates only `fork_label` and NEVER clears `contributors`.
+/// Only a genuinely clean rehydrate clears `contributors` and advances `checkpoint_epoch`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ContributorLedger {
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(crate) contributors: BTreeSet<RunContributor>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub(crate) checkpoint_epoch: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) fork_label: Option<String>,
+}
+
+impl ContributorLedger {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.contributors.is_empty() && self.checkpoint_epoch == 0 && self.fork_label.is_none()
+    }
+
+    /// Records a contributor iff `admissible` is true.
+    pub(crate) fn record_admissible(
+        &mut self,
+        person: Id,
+        kind: core_checkin::ContributorKind,
+        source: Option<Id>,
+        admissible: bool,
+    ) {
+        if admissible {
+            self.contributors.insert(RunContributor {
+                person,
+                kind,
+                source,
+            });
+        }
+    }
+
+    /// Merges contributors from a parent or prior cut into this ledger without dropping any entry.
+    pub(crate) fn merge_from(&mut self, other: &ContributorLedger) {
+        self.contributors.extend(other.contributors.iter().cloned());
+        self.checkpoint_epoch = self.checkpoint_epoch.max(other.checkpoint_epoch);
+        if self.fork_label.is_none() {
+            self.fork_label = other.fork_label.clone();
+        }
+    }
+
+    /// Renaming a fork updates metadata only and MUST NOT clear accumulated contributors.
+    pub(crate) fn rename_fork(&mut self, new_label: impl Into<String>) {
+        self.fork_label = Some(new_label.into());
+    }
+
+    /// Resets contributors ONLY when `checkpoint.is_genuinely_clean()` holds.
+    /// Returns `true` iff a clean reset occurred.
+    pub(crate) fn rehydrate(&mut self, checkpoint: &CleanCheckpoint) -> bool {
+        if !checkpoint.is_genuinely_clean() {
+            return false;
+        }
+        self.contributors.clear();
+        self.checkpoint_epoch = self.checkpoint_epoch.saturating_add(1);
+        true
+    }
+
+    /// Distinct person ids currently recorded as contributors since the last clean checkpoint.
+    pub(crate) fn person_ids(&self) -> BTreeSet<Id> {
+        self.contributors.iter().map(|c| c.person).collect()
+    }
+}
+
 /// Immutable Gate-only record written atomically with a narrowed work start.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RunCutRecord {
@@ -224,6 +331,10 @@ pub(crate) struct RunCutRecord {
     /// Gate-proved person actor lineage (starter, agent, and all ancestor runs' starters/agents).
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub(crate) ancestor_actors: BTreeSet<Id>,
+    /// Admissible human, turn, context, and tool authors accumulated on this run cut since the
+    /// last genuinely clean checkpoint.
+    #[serde(default, skip_serializing_if = "ContributorLedger::is_empty")]
+    pub(crate) contributors: ContributorLedger,
 }
 
 impl RunCutRecord {
@@ -241,6 +352,38 @@ impl RunCutRecord {
                 .iter()
                 .any(|hc| hc.holder.kind == HolderKind::Person && hc.holder.id == person)
         })
+    }
+
+    /// Records an admissible contributor onto this run cut.
+    pub(crate) fn record_contributor(
+        &mut self,
+        person: Id,
+        kind: core_checkin::ContributorKind,
+        source: Option<Id>,
+        admissible: bool,
+    ) {
+        self.contributors
+            .record_admissible(person, kind, source, admissible);
+    }
+
+    /// Renames a fork label without clearing accumulated contributors.
+    pub(crate) fn rename_fork(&mut self, new_label: impl Into<String>) {
+        self.contributors.rename_fork(new_label);
+    }
+
+    /// Resets accumulated contributors ONLY on a genuinely clean rehydrate checkpoint.
+    pub(crate) fn rehydrate_if_clean(&mut self, checkpoint: &CleanCheckpoint) -> bool {
+        self.contributors.rehydrate(checkpoint)
+    }
+
+    /// Propagates accumulated contributors into a nested/child `RunCutRecord`.
+    pub(crate) fn propagate_contributors_to(&self, child: &mut RunCutRecord) {
+        child.contributors.merge_from(&self.contributors);
+    }
+
+    /// Distinct person ids currently contributing on this run cut.
+    pub(crate) fn contributor_ids(&self) -> BTreeSet<Id> {
+        self.contributors.person_ids()
     }
 }
 
@@ -655,14 +798,29 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
     ))?);
 
     let mut ancestor_actors = BTreeSet::new();
+    let mut contributors = ContributorLedger::default();
     if let Some(parent) = args.parent {
         collect_record_actors(&parent.record, &mut ancestor_actors);
+        contributors.merge_from(&parent.record.contributors);
     }
     if let Some(prev) = args.prior {
         collect_record_actors(prev, &mut ancestor_actors);
+        contributors.merge_from(&prev.contributors);
     }
     if starter.kind == HolderKind::Person {
         ancestor_actors.insert(starter.id);
+        let is_human = read.folded.people.kind(&core_people::PersonId(starter.id))
+            == Some(core_people::PersonKind::Human);
+        contributors.record_admissible(
+            starter.id,
+            if is_human {
+                core_checkin::ContributorKind::Human
+            } else {
+                core_checkin::ContributorKind::TurnAuthor
+            },
+            Some(args.opening_act),
+            true,
+        );
     }
     ancestor_actors.insert(agent);
 
@@ -708,6 +866,7 @@ pub(crate) fn open_cut(read: &ReadState, args: OpenCutArgs<'_>) -> Result<Batch,
         opened_at: read.times.authority,
         case_sources,
         ancestor_actors,
+        contributors,
     };
     let key = record_key(args.work, args.opening_act);
     let draft = Draft::in_form(key.clone(), KIND_RUN_CUT, args.launch_place, &rec)
@@ -2413,6 +2572,7 @@ mod tests {
                 opened_at: read.times.recording,
                 case_sources: None,
                 ancestor_actors: BTreeSet::new(),
+                contributors: ContributorLedger::default(),
             },
         )
     }
@@ -2983,5 +3143,316 @@ mod tests {
             &allowed_ok,
         )
         .expect("Owner-grade Direct call in asked must still be admitted in ancestor layer");
+    }
+
+    #[test]
+    fn p10_contributors_propagate_through_nested_calls_and_reset_only_on_clean_rehydrate() {
+        use core_checkin::{
+            Act, Actor, ContributorBasis, ContributorKind, ContributorSubject, DecideIn, Decision,
+            GoBasis, Guards, Mode, ModeInForce, Silence, Start, Undo, act_classes, classes,
+            decide_with_contributors,
+        };
+        use core_grant::{Allowed, Verdict};
+        use core_people::{PersonId, PersonKind};
+
+        let world = Place::whole_world(tid("p10-world"));
+        let runner_p = PersonId(tid("trusted-runner"));
+        let guest_p = PersonId(tid("guest-author"));
+        let ctx_p = PersonId(tid("context-author"));
+        let tool_p = PersonId(tid("tool-author"));
+        let inadmissible_p = PersonId(tid("inadmissible-spam"));
+
+        let mut decl = Declaration::new(PACK, core_pack_api::Version::new(1, 0, 0));
+        decl.verbs.push(VerbDecl::read(
+            VERB_RUNNER,
+            Name::new("test.in"),
+            Name::new("test.out"),
+        ));
+
+        let make_rec = |run_tag: &str, parent: Option<Id>| RunCutRecord {
+            binding: tid(&format!("binding-{run_tag}")),
+            work: tid(&format!("work-{run_tag}")),
+            opening_act: tid(&format!("act-{run_tag}")),
+            run_id: tid(&format!("run-{run_tag}")),
+            parent,
+            agent: runner_p.0,
+            starter: Holder::person(runner_p),
+            pack: PACK,
+            pin: decl.pin(),
+            work_kind: VERB_RUNNER,
+            session: None,
+            launch_place: world,
+            cut: RunCut::default(),
+            powers: None,
+            seat: None,
+            spawn: None,
+            inputs: InputsOnly::default(),
+            ceilings: Vec::new(),
+            opening_request: tid(&format!("req-{run_tag}")),
+            opening_seq: 1,
+            opened_at: Moment(10),
+            case_sources: None,
+            ancestor_actors: BTreeSet::new(),
+            contributors: ContributorLedger::default(),
+        };
+
+        // 1. Collect admissible human, turn, context, and tool authors (ignore inadmissible).
+        let mut root = make_rec("root", None);
+        root.record_contributor(runner_p.0, ContributorKind::Human, Some(tid("h1")), true);
+        root.record_contributor(
+            guest_p.0,
+            ContributorKind::TurnAuthor,
+            Some(tid("t1")),
+            true,
+        );
+        root.record_contributor(
+            ctx_p.0,
+            ContributorKind::ContextAuthor,
+            Some(tid("c1")),
+            true,
+        );
+        root.record_contributor(
+            tool_p.0,
+            ContributorKind::ToolAuthor,
+            Some(tid("tool1")),
+            true,
+        );
+        root.record_contributor(
+            inadmissible_p.0,
+            ContributorKind::TurnAuthor,
+            Some(tid("bad")),
+            false,
+        );
+        let root_ids = root.contributor_ids();
+        assert!(root_ids.contains(&runner_p.0));
+        assert!(root_ids.contains(&guest_p.0));
+        assert!(root_ids.contains(&ctx_p.0));
+        assert!(root_ids.contains(&tool_p.0));
+        assert!(
+            !root_ids.contains(&inadmissible_p.0),
+            "inadmissible authors must not enter RunCutRecord contributors"
+        );
+
+        // 2. Propagate through nested child calls (root -> nested -> leaf).
+        let mut nested = make_rec("nested", Some(root.run_id));
+        root.propagate_contributors_to(&mut nested);
+        let mut leaf = make_rec("leaf", Some(nested.run_id));
+        nested.propagate_contributors_to(&mut leaf);
+        assert_eq!(leaf.contributor_ids(), root_ids);
+
+        // 3. Fork rename MUST NOT clear accumulated contributors.
+        leaf.rename_fork("renamed-clean-looking-fork");
+        assert_eq!(
+            leaf.contributors.fork_label.as_deref(),
+            Some("renamed-clean-looking-fork")
+        );
+        assert_eq!(
+            leaf.contributor_ids(),
+            root_ids,
+            "fork rename must never clear accumulated contributors"
+        );
+        assert_eq!(leaf.contributors.checkpoint_epoch, 0);
+
+        // 4. Dirty rehydrate (carrying turns, context, or tool outputs) MUST NOT clear contributors.
+        for dirty in [
+            CleanCheckpoint {
+                checkpoint_id: tid("dirty-turn"),
+                carried_turns: 1,
+                carried_context: 0,
+                carried_tool_outputs: 0,
+            },
+            CleanCheckpoint {
+                checkpoint_id: tid("dirty-ctx"),
+                carried_turns: 0,
+                carried_context: 1,
+                carried_tool_outputs: 0,
+            },
+            CleanCheckpoint {
+                checkpoint_id: tid("dirty-tool"),
+                carried_turns: 0,
+                carried_context: 0,
+                carried_tool_outputs: 1,
+            },
+        ] {
+            assert!(
+                !leaf.rehydrate_if_clean(&dirty),
+                "dirty rehydrate must refuse to reset contributors"
+            );
+            assert_eq!(leaf.contributor_ids(), root_ids);
+            assert_eq!(leaf.contributors.checkpoint_epoch, 0);
+        }
+
+        // 5. Evaluate Check-in contributor basis on the guest-steered nested run cut:
+        //    trusted runner's own mode is NeverAsk, guest contributor requires AlwaysAsk / rate / spend.
+        let all_classes = act_classes();
+        let class = all_classes
+            .iter()
+            .find(|c| c.class == classes::OUTBOUND_SEND);
+        let external_act = Act {
+            held_act: tid("held-send"),
+            effect: tid("effect-send"),
+            class: classes::OUTBOUND_SEND,
+            reaches: BTreeSet::new(),
+            undo: Undo::OneWayOnceSent,
+            reach: Reach::Vault,
+            place: world,
+            reads_only: false,
+            own_data: None,
+            owner_own: None,
+            statutory_request: false,
+        };
+        let trusted_runner = Actor {
+            person: runner_p,
+            kind: PersonKind::Agent,
+            role: None,
+            is_owner: false,
+        };
+        let power_yes = Verdict::Yes(Allowed {
+            under: Vec::new(),
+            line_maxima: BTreeMap::new(),
+        });
+        let runner_never_ask = ModeInForce {
+            mode: Mode::NeverAsk,
+            start: Start::NoDefault,
+            narrowed_by: Vec::new(),
+            bypassed_by: Vec::new(),
+            floor: false,
+            unreadable: false,
+            without_widening: None,
+        };
+        let decide_in = DecideIn {
+            act: &external_act,
+            actor: &trusted_runner,
+            power: &power_yes,
+            mode: &runner_never_ask,
+            class,
+            standing: None,
+            model: None,
+            live_owners: 1,
+            veto_window_ms: 0,
+        };
+        let guards = Guards::default();
+
+        // (a) Seed default (`contributors`): guest contributor steering trusted runner triggers Ask
+        //     for external ask, rate, and spend with truthful evidence.
+        let guest_ask_subjects = vec![
+            ContributorSubject {
+                person: runner_p,
+                kind: ContributorKind::Human,
+                mode: Mode::NeverAsk,
+                rate_exceeded: false,
+                spend_exceeded: false,
+            },
+            ContributorSubject {
+                person: guest_p,
+                kind: ContributorKind::TurnAuthor,
+                mode: Mode::AlwaysAsk,
+                rate_exceeded: false,
+                spend_exceeded: false,
+            },
+        ];
+        let (dec_ask, ev_ask) = decide_with_contributors(
+            &decide_in,
+            &guards,
+            ContributorBasis::Contributors,
+            false,
+            &guest_ask_subjects,
+        );
+        match dec_ask {
+            Decision::Ask(plan) => {
+                assert_eq!(plan.mode, Mode::AlwaysAsk);
+                assert_eq!(plan.silence, Silence::Hold);
+            }
+            other => {
+                panic!("guest-steered seed default must trigger contributor Ask, got {other:?}")
+            }
+        }
+        assert_eq!(ev_ask.effective_basis, ContributorBasis::Contributors);
+        assert!(!ev_ask.basis_override_authorized);
+        assert!(ev_ask.triggered_by_ask);
+        assert_eq!(ev_ask.triggering_contributors, vec![guest_p]);
+        assert!(ev_ask.evaluated_subjects.contains(&guest_p));
+
+        // Rate and spend limits also trigger against contributors on the run cut.
+        let guest_rate_spend = vec![ContributorSubject {
+            person: guest_p,
+            kind: ContributorKind::ToolAuthor,
+            mode: Mode::NeverAsk,
+            rate_exceeded: true,
+            spend_exceeded: true,
+        }];
+        let (dec_rs, ev_rs) = decide_with_contributors(
+            &decide_in,
+            &guards,
+            ContributorBasis::Contributors,
+            false,
+            &guest_rate_spend,
+        );
+        assert!(matches!(dec_rs, Decision::Ask(_)));
+        assert!(ev_rs.triggered_by_rate && ev_rs.triggered_by_spend);
+        assert_eq!(ev_rs.triggering_contributors, vec![guest_p]);
+
+        // (b) Unauthorized `acting_only` attempt fails closed to `contributors` and still asks.
+        let (dec_unauth, ev_unauth) = decide_with_contributors(
+            &decide_in,
+            &guards,
+            ContributorBasis::ActingOnly,
+            false,
+            &guest_ask_subjects,
+        );
+        assert!(matches!(dec_unauth, Decision::Ask(_)));
+        assert_eq!(ev_unauth.effective_basis, ContributorBasis::Contributors);
+        assert_eq!(ev_unauth.requested_basis, ContributorBasis::ActingOnly);
+        assert!(!ev_unauth.basis_override_authorized);
+
+        // (c) Authorized `acting_only` override proceeds with truthful evidence of recorded contributors.
+        let (dec_override, ev_override) = decide_with_contributors(
+            &decide_in,
+            &guards,
+            ContributorBasis::ActingOnly,
+            true,
+            &guest_ask_subjects,
+        );
+        assert!(matches!(
+            dec_override,
+            Decision::Go(GoBasis::NeverAsk { .. })
+        ));
+        assert_eq!(ev_override.effective_basis, ContributorBasis::ActingOnly);
+        assert!(ev_override.basis_override_authorized);
+        assert!(ev_override.recorded_contributors.contains(&guest_p));
+        assert_eq!(ev_override.evaluated_subjects, vec![runner_p]);
+        assert!(ev_override.triggering_contributors.is_empty());
+
+        // 6. Genuinely clean rehydrate DOES reset contributors and produces a clean thread.
+        assert!(leaf.rehydrate_if_clean(&CleanCheckpoint::genuinely_clean(tid("clean-cp-1"))));
+        assert!(leaf.contributor_ids().is_empty());
+        assert_eq!(leaf.contributors.checkpoint_epoch, 1);
+
+        let clean_subjects: Vec<ContributorSubject> = leaf
+            .contributors
+            .contributors
+            .iter()
+            .map(|c| ContributorSubject {
+                person: PersonId(c.person),
+                kind: c.kind,
+                mode: Mode::NeverAsk,
+                rate_exceeded: false,
+                spend_exceeded: false,
+            })
+            .collect();
+        let (dec_clean, ev_clean) = decide_with_contributors(
+            &decide_in,
+            &guards,
+            ContributorBasis::Contributors,
+            false,
+            &clean_subjects,
+        );
+        assert!(matches!(dec_clean, Decision::Go(GoBasis::NeverAsk { .. })));
+        assert_eq!(ev_clean.effective_basis, ContributorBasis::Contributors);
+        assert!(!ev_clean.basis_override_authorized);
+        assert!(ev_clean.recorded_contributors.is_empty());
+        assert!(ev_clean.triggering_contributors.is_empty());
+        // Truthful evidence clearly distinguishes clean thread vs authorized `acting_only` override.
+        assert_ne!(ev_clean, ev_override);
     }
 }

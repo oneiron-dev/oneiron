@@ -13,9 +13,11 @@
 // CHOICE[C11]: who may read a derived row is Memory's; Scope is handed the rows and their sources and only compares.
 // TRIAL[scope-6]: a reader added "from now" is refused older rows of the same place; the accepted page lets one who knew something tell a newcomer (ARCH-0006a #agent-room-history).
 
+use crate::disclosure::{Clamp, DisclosureProfile};
 use crate::{Moment, Place, Roster, ScopeValue, ScopeValueRules, words};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 /// One row to be shown, or one source of its words: where it sits, when it was written, and its
@@ -168,6 +170,154 @@ pub fn audience_scope(caller: &ScopeValue, destination: &Roster, contacts: &[Id]
         .map(|reader| values.iter().find(|v| v.reader == reader).cloned().unwrap_or_else(|| ScopeValue::nothing(reader, at)))
         .collect();
     crate::reader::met_into_one(caller, &others)
+}
+
+/// Profile-aware audience clamp over every active reader on `destination` and `contacts`.
+/// Under [`DisclosureProfile::MeetAllReaders`], meets all present readers; under
+/// [`DisclosureProfile::OwnerPresentTierB`], reveals Tier B to the present Owner with presence notice
+/// while still withholding Tier A from any reader who cannot read it.
+pub fn audience_scope_with_profile(
+    caller: &ScopeValue,
+    owner: Option<&ScopeValue>,
+    destination: &Roster,
+    contacts: &[Id],
+    values: &[ScopeValue],
+    at: Moment,
+    profile: DisclosureProfile,
+) -> Clamp {
+    let owner_id = owner.map(|o| o.reader);
+    let others: Vec<ScopeValue> = readers_of(destination, contacts, at)
+        .into_iter()
+        .filter(|reader| Some(*reader) != owner_id)
+        .map(|reader| {
+            values
+                .iter()
+                .find(|v| v.reader == reader)
+                .cloned()
+                .unwrap_or_else(|| ScopeValue::nothing(reader, at))
+        })
+        .collect();
+    Clamp::with_profile(caller, owner, &others, profile)
+}
+
+/// Monotonic revocation epoch covering membership changes (rooms, threads, circles) and Grant
+/// revocations. Any advance invalidates stale projected audiences before the next delivery.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default, Serialize, Deserialize)]
+pub struct AudienceEpoch {
+    pub membership_rev: u64,
+    pub grant_rev: u64,
+}
+
+/// A projected audience or stream subscription bound to the [`AudienceEpoch`] at projection time.
+/// Carries ids only — never private circle labels.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectedAudience {
+    pub destination: Id,
+    pub projected_at: Moment,
+    pub epoch: AudienceEpoch,
+    pub readers: BTreeSet<Id>,
+    pub disclosure_profile: DisclosureProfile,
+}
+
+impl ProjectedAudience {
+    /// Projects the active audience of `destination` + `contacts` at `at` and `epoch`.
+    pub fn project(
+        destination: &Roster,
+        contacts: &[Id],
+        at: Moment,
+        epoch: AudienceEpoch,
+        disclosure_profile: DisclosureProfile,
+    ) -> Self {
+        Self {
+            destination: destination.of,
+            projected_at: at,
+            epoch,
+            readers: readers_of(destination, contacts, at),
+            disclosure_profile,
+        }
+    }
+
+    /// Validates this projected audience before delivery or stream read.
+    ///
+    /// Fails closed with [`words::AUDIENCE_REVOKED`] (naming only ids and epochs, never private
+    /// circle labels) if membership or Grant revocation advanced `current_epoch`, or if any
+    /// previously projected reader is no longer active on `live_destination`.
+    pub fn validate_for_delivery(
+        &self,
+        current_epoch: AudienceEpoch,
+        live_destination: &Roster,
+        live_contacts: &[Id],
+        live_values: &[ScopeValue],
+        rows: &[Shown],
+        at: Moment,
+    ) -> Result<AudienceBound, Refusal> {
+        if current_epoch != self.epoch {
+            return Err(Refusal::new(
+                words::AUDIENCE_REVOKED,
+                format!(
+                    "projected audience for {} is stale ({:?} != {:?}): revalidate before delivery",
+                    self.destination, self.epoch, current_epoch
+                ),
+            ));
+        }
+        let live_readers = readers_of(live_destination, live_contacts, at);
+        if self.readers != live_readers {
+            return Err(Refusal::new(
+                words::AUDIENCE_REVOKED,
+                format!(
+                    "projected audience for {} no longer matches live readers: revalidate",
+                    self.destination
+                ),
+            ));
+        }
+        judge_audience(rows, live_destination, live_contacts, live_values, at).map_err(Refusal::from)
+    }
+
+    /// Revalidates and builds a fresh projection from the live roster at `current_epoch`.
+    pub fn revalidate(
+        &self,
+        current_epoch: AudienceEpoch,
+        live_destination: &Roster,
+        live_contacts: &[Id],
+        at: Moment,
+        disclosure_profile: DisclosureProfile,
+    ) -> Self {
+        Self::project(live_destination, live_contacts, at, current_epoch, disclosure_profile)
+    }
+}
+
+/// Informational transport identity, place, and consent signals kept strictly separate from
+/// effective powers: no implicitly privileged resident and no hardcoded/fixed visitor ceiling.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessContextSignals {
+    pub transport_identity: String,
+    pub transport_claims_resident: bool,
+    pub place: Place,
+    pub consent_present: bool,
+    pub labeled_visitor: bool,
+}
+
+/// Effective authority derived exclusively from Grants, Settings, and Scopes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EffectiveAccess {
+    pub granted_powers: BTreeSet<Name>,
+    pub effective_scope: ScopeValue,
+    pub allowed_settings: BTreeSet<Name>,
+}
+
+/// Computes effective access strictly from Grants, Settings, and Scopes, invariant under transport
+/// identity, resident claims, place alone, consent alone, and visitor labels.
+pub fn effective_access_from_authority(
+    _signals: &AccessContextSignals,
+    granted_powers: BTreeSet<Name>,
+    effective_scope: ScopeValue,
+    allowed_settings: BTreeSet<Name>,
+) -> EffectiveAccess {
+    EffectiveAccess {
+        granted_powers,
+        effective_scope,
+        allowed_settings,
+    }
 }
 
 #[cfg(test)]

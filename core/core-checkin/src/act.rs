@@ -346,3 +346,60 @@ pub struct Actor {
     pub role: Option<Name>,
     pub is_owner: bool,
 }
+
+
+/// Classification of an admissible contributor recorded on a run cut since the last clean checkpoint.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum ContributorKind {
+    Human,
+    TurnAuthor,
+    ContextAuthor,
+    ToolAuthor,
+}
+
+/// One admissible contributor on a run cut.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Contributor {
+    pub person: PersonId,
+    pub kind: ContributorKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<Id>,
+}
+
+/// Governed basis for evaluating external asks, rate limits, and spend caps (`scope.contributor_basis`).
+///
+/// Ordered: [`ContributorBasis::Contributors`] is strictly stricter (no wider) than
+/// [`ContributorBasis::ActingOnly`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum ContributorBasis {
+    /// Seed default: evaluate external ask, rate, and spend against all admissible contributors
+    /// accumulated on the run cut since the last genuinely clean checkpoint.
+    #[default]
+    Contributors,
+    /// Explicit authorized Setting/Grant override: evaluate against the acting caller alone.
+    ActingOnly,
+}
+
+impl ContributorBasis {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "contributors" => Some(Self::Contributors),
+            "acting_only" => Some(Self::ActingOnly),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Contributors => "contributors",
+            Self::ActingOnly => "acting_only",
+        }
+    }
+
+    pub const fn is_no_wider_than(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Contributors, _) | (Self::ActingOnly, Self::ActingOnly)
+        )
+    }
+}

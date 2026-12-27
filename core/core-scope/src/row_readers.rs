@@ -11,10 +11,13 @@
 //! The judge is one more narrowing beside the place, the moment, the band of a content row and every source: it
 //! never widens what those admit. An absent field (`None`) adds no term: the row is not held.
 
+use crate::audience::AudienceEpoch;
+use crate::disclosure::{Clamp, DisclosureSurface, DisclosureVerdict, Tier};
 use crate::room::RoomRoster;
 use crate::thread::PrivateThread;
-use crate::{Moment, Place, ScopeValue, ScopeValueRules};
+use crate::{Moment, Place, ScopeValue, ScopeValueRules, words};
 use core_base::fingerprint::Id;
+use core_base::register::Refusal;
 use core_rows::readers::{Readers, Term};
 
 /// The row the judge is asked about: where it sits and its own moment (`Stamp::when`).
@@ -101,6 +104,49 @@ pub fn member_now_or_at(of: Id, room: Option<&[u8]>, thread: Option<&[u8]>, pers
         (None, None) => None,
     };
     fold.and_then(|mut fold| fold.remove(&person)).is_some_and(|f| f.is_in || f.stretches.iter().any(|s| s.contains(written)))
+}
+
+/// Enforces BOTH the central disclosure [`Clamp`] on `surface` AND [`field_admits`] over a row's
+/// `readers` field. Never widens what either rule admits.
+pub fn field_admits_clamped(
+    clamp: &Clamp,
+    surface: DisclosureSurface,
+    tier: Tier,
+    person: Option<Id>,
+    field: Option<&Readers>,
+    at: HeldAt,
+    level: u8,
+    on_roster: &dyn Fn(Id, Id, Moment) -> bool,
+) -> DisclosureVerdict {
+    let mut verdict = clamp.admits_row(surface, tier, &at.place, at.written, level);
+    if verdict.admitted && !field_admits(clamp.scope(tier), person, field, at, on_roster) {
+        verdict.admitted = false;
+        verdict.presence_notice = false;
+    }
+    verdict
+}
+
+/// Live revocation-aware row-readers check: fails closed with [`words::AUDIENCE_REVOKED`] if the
+/// projected audience epoch is stale relative to `live_epoch` before checking [`row_readers_admit`].
+pub fn row_readers_admit_live(
+    reader: &ScopeValue,
+    person: Option<Id>,
+    readers: &Readers,
+    at: HeldAt,
+    projected_epoch: AudienceEpoch,
+    live_epoch: AudienceEpoch,
+    on_roster: &dyn Fn(Id, Id, Moment) -> bool,
+) -> Result<bool, Refusal> {
+    if projected_epoch != live_epoch {
+        return Err(Refusal::new(
+            words::AUDIENCE_REVOKED,
+            format!(
+                "projected audience epoch {:?} is stale against live {:?}; revalidate before read",
+                projected_epoch, live_epoch
+            ),
+        ));
+    }
+    Ok(row_readers_admit(reader, person, readers, at, on_roster))
 }
 
 #[cfg(test)]

@@ -167,3 +167,78 @@ pub(super) fn row_writer_class(calls: &GateCalls<'_>, key: &RowKey) -> Option<Wr
         None => class_by_stamp(calls, &row),
     }
 }
+
+/// Reads the active `scope.disclosure_profile` at the vault for viewer reads and stream
+/// revalidation, failing closed to [`core_scope::disclosure::DisclosureProfile::MeetAllReaders`].
+pub(super) fn disclosure_profile_for_calls(
+    calls: &GateCalls<'_>,
+) -> core_scope::disclosure::DisclosureProfile {
+    let Ok(gate) = calls.gate.try_borrow() else {
+        return core_scope::disclosure::DisclosureProfile::MeetAllReaders;
+    };
+    crate::tables::disclosure_profile_in_force(&gate.store.snapshot(), &gate.tables.keys)
+}
+
+/// Central viewer-read disclosure clamp enforcement (`DisclosureSurface::ViewerRead`), matching
+/// row reads, derived results, and stream revalidation.
+pub(crate) fn enforce_viewer_read_disclosure(
+    clamp: &core_scope::disclosure::Clamp,
+    tier: core_scope::disclosure::Tier,
+    place: &core_rows::scope::Place,
+    written: core_rows::scope::Moment,
+    level: u8,
+) -> core_scope::disclosure::DisclosureVerdict {
+    clamp.admits_row(
+        core_scope::disclosure::DisclosureSurface::ViewerRead,
+        tier,
+        place,
+        written,
+        level,
+    )
+}
+
+/// Central stream revalidation: validates projected audience revocation epoch (`scope.audience_revoked`
+/// on stale membership/Grant revocation without leaking private labels) AND applies the central
+/// disclosure clamp (`DisclosureSurface::StreamRevalidation`) identically to row and viewer reads.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn enforce_stream_revalidation(
+    read: &core_gate_read::types::ReadState,
+    projected: &core_scope::audience::ProjectedAudience,
+    destination_place: &core_rows::scope::Place,
+    contacts: &[core_base::fingerprint::Id],
+    role_table: &core_decls::setting::Value,
+    public: &[core_rows::scope::Place],
+    shown: &[core_scope::audience::Shown],
+    clamp: &core_scope::disclosure::Clamp,
+    tier: core_scope::disclosure::Tier,
+) -> Result<
+    (
+        core_scope::audience::AudienceBound,
+        core_scope::disclosure::DisclosureVerdict,
+    ),
+    Refusal,
+> {
+    let bound = core_gate_read::judge::revalidate_projected_audience(
+        read,
+        projected,
+        destination_place,
+        contacts,
+        role_table,
+        public,
+        shown,
+    )?;
+    let checks: Vec<(
+        core_scope::disclosure::Tier,
+        core_rows::scope::Place,
+        core_rows::scope::Moment,
+        u8,
+    )> = shown
+        .iter()
+        .map(|row| (tier, row.place, row.written, row.level))
+        .collect();
+    let verdict = clamp.admits_derived(
+        core_scope::disclosure::DisclosureSurface::StreamRevalidation,
+        &checks,
+    );
+    Ok((bound, verdict))
+}
