@@ -16,6 +16,13 @@
 //!
 //! A reply that still does not parse comes back as a [`HealRefusal`], whose reason goes back to the model.
 
+use std::ops::Range;
+
+use oxc_allocator::Allocator;
+use oxc_ast::ast::{RegExpLiteral, StringLiteral, TemplateElement};
+use oxc_ast_visit::Visit;
+use oxc_parser::Parser;
+use oxc_span::{SourceType, Span};
 use serde::{Deserialize, Serialize};
 
 /// Line-oriented markdown fence delimiter. The language token after it is inert: `ts`, `js`, `readscript` and any
@@ -164,13 +171,13 @@ fn heal_into(text: &str, repairs: &mut WireRepairs) -> Result<HealedReply, HealR
 /// cannot classify stays before the code for the sandbox to parse. Two sibling fences split the same way and the
 /// second reaches the gate as residual structure: they are never joined into one source.
 fn partition_reply(text: &str) -> (&str, &str) {
+    if !text.trim_start().starts_with(CODE_FENCE) {
+        return (text, "");
+    }
     let lines = reply_lines(text);
     let Some(opener) = lines.iter().position(|line| !line.text.trim().is_empty()) else {
         return (text, "");
     };
-    if !lines[opener].text.trim_start().starts_with(CODE_FENCE) {
-        return (text, "");
-    }
     let Some(offset) = lines[opener + 1..].iter().position(|line| line.text.trim() == CODE_FENCE) else {
         return (text, "");
     };
@@ -182,13 +189,13 @@ fn partition_reply(text: &str) -> (&str, &str) {
 /// delimiter lines go with their terminators. The language token is ignored (a tag proves no parse). A lone
 /// delimiter is its own first and last line: no pair, no interior, so it is refused.
 fn strip_one_whole_fence(input: &str) -> Result<Option<&str>, HealRefusal> {
+    if !input.trim_start().starts_with(CODE_FENCE) {
+        return Ok(None);
+    }
     let lines = reply_lines(input);
     let Some(first) = lines.iter().position(|line| !line.text.trim().is_empty()) else {
         return Ok(None);
     };
-    if !lines[first].text.trim_start().starts_with(CODE_FENCE) {
-        return Ok(None);
-    }
     let last = lines
         .iter()
         .rposition(|line| !line.text.trim().is_empty())
@@ -205,6 +212,9 @@ fn strip_one_whole_fence(input: &str) -> Result<Option<&str>, HealRefusal> {
 /// Removes ONE whole `<exec>` wrapper by the fence's byte rule. Exactly one pair and never recursive, so a nested
 /// second wrapper survives and the gate refuses it.
 fn strip_one_whole_exec_wrapper(input: &str) -> Option<&str> {
+    if !input.trim_start().starts_with(EXEC_OPEN) {
+        return None;
+    }
     let lines = reply_lines(input);
     let first = lines.iter().position(|line| !line.text.trim().is_empty())?;
     let last = lines.iter().rposition(|line| !line.text.trim().is_empty())?;
@@ -229,22 +239,20 @@ fn structural_gate(code: &str, trailing_speak: &str) -> Result<(), HealRefusal> 
     Ok(())
 }
 
-/// Whether a wire token begins a source line outside strings, template literals and comments, by the same state
-/// transition the console scan uses, so the two cannot disagree.
+/// Check the actual bytes going to the sandbox, not the view used to locate console blocks.
+/// With no wire-shaped line there is nothing to parse. On a syntax error no token is hidden.
 fn has_wire_structure_in_source(text: &str) -> bool {
-    let mut cursor = 0_usize;
-    let mut source = Source::default();
-    let mut line_prefix_blank = true;
-    while cursor < text.len() {
-        let rest = &text[cursor..];
-        if source.state == SourceState::Code && line_prefix_blank && starts_with_wire_token(rest) {
-            return true;
+    let mut protected = None;
+    let mut end = 0;
+    for line in text.split_inclusive('\n') {
+        end += line.len();
+        let rest = line.trim_start();
+        if starts_with_wire_token(rest) {
+            let spans = protected.get_or_insert_with(|| Protected::parse(text).unwrap_or_default());
+            if !spans.contains(end - rest.len()) {
+                return true;
+            }
         }
-        let ch = rest.chars().next().expect("cursor precedes the end of input");
-        let width = advance_source_state(&mut source, rest, ch);
-        let span = &text[cursor..cursor + width];
-        line_prefix_blank = span.contains('\n') || (line_prefix_blank && span.trim().is_empty());
-        cursor += width;
     }
     false
 }
@@ -290,50 +298,106 @@ pub enum ConsoleRegion {
     Trailing,
 }
 
-/// The braces open inside template interpolations. Only a `}` matching `${` resumes template text.
-enum Brace {
-    Interpolation,
-    Block,
-}
+/// Disjoint byte spans, ordered after visiting (quasis are visited before expressions).
+#[derive(Default)]
+struct Protected(Vec<Span>);
 
-struct Source {
-    state: SourceState,
-    braces: Vec<Brace>,
-    /// At the start of an expression a slash can open a regex; after a value it divides.
-    regex_allowed: bool,
-    after_dot: bool,
-    control_keyword: bool,
-    /// From the first open control header, one entry per `(`, true for a header.
-    control_parens: Vec<bool>,
-    /// A line terminator appeared in whitespace or comments since the last code token.
-    saw_newline: bool,
-}
+impl<'a> Visit<'a> for Protected {
+    fn visit_string_literal(&mut self, literal: &StringLiteral<'a>) {
+        self.0.push(literal.span);
+    }
 
-impl Default for Source {
-    fn default() -> Self {
-        Self {
-            state: SourceState::default(),
-            braces: Vec::new(),
-            regex_allowed: true,
-            after_dot: false,
-            control_keyword: false,
-            control_parens: Vec::new(),
-            saw_newline: false,
-        }
+    fn visit_reg_exp_literal(&mut self, literal: &RegExpLiteral<'a>) {
+        self.0.push(literal.span);
+    }
+
+    fn visit_template_element(&mut self, quasi: &TemplateElement<'a>) {
+        // Oxc excludes the delimiters. The visitor walks each ${...} as code in its own right.
+        self.0.push(quasi.span);
     }
 }
 
-/// Only code, not a literal or comment, can carry wire tokens.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum SourceState {
-    #[default]
-    Code,
-    LineComment,
-    BlockComment,
-    Single,
-    Double,
-    Template,
-    Regex { in_class: bool },
+impl Protected {
+    fn parse(text: &str) -> Option<Self> {
+        let allocator = Allocator::default();
+        let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
+        if ret.fatal_error || !ret.diagnostics.is_empty() {
+            return None;
+        }
+        let mut spans = Self(ret.program.comments.iter().map(|comment| comment.span).collect());
+        spans.visit_program(&ret.program);
+        spans.0.sort_unstable_by_key(|span| span.start);
+        Some(spans)
+    }
+
+    fn contains(&self, at: usize) -> bool {
+        let next = self.0.partition_point(|span| span.end as usize <= at);
+        self.0.get(next).is_some_and(|span| span.start as usize <= at)
+    }
+
+    /// Console output is arbitrary text, not TS. Blank potential packaging in one batch, even
+    /// inside the outer exec wrapper, so a bad body cannot spoil the parse of later source.
+    /// Restore any masks that started in source data and parse again: the restored bytes can
+    /// themselves contain delimiters or interpolations. Each retry removes at least one mask.
+    fn candidate(input: &str) -> Self {
+        let mut masks = wire_masks(input);
+        let mut view = input.as_bytes().to_vec();
+        for range in &masks {
+            for byte in &mut view[range.clone()] {
+                if !matches!(*byte, b'\n' | b'\r') {
+                    *byte = b' ';
+                }
+            }
+        }
+        while !masks.is_empty() {
+            let text = str::from_utf8(&view).expect("whole wire ranges replaced by ASCII");
+            let Some(spans) = Self::parse(text) else { break };
+            let before = masks.len();
+            masks.retain(|range| {
+                if !spans.contains(range.start) {
+                    return true;
+                }
+                view[range.clone()].copy_from_slice(&input.as_bytes()[range.clone()]);
+                false
+            });
+            if masks.len() == before {
+                return spans;
+            }
+        }
+        Self::parse(input).unwrap_or_default()
+    }
+}
+
+/// Locate possible packaging only. The scan over the original bytes decides depth, ownership,
+/// refusals and counts. Pair a closer with the nearest opener for the parse: an earlier opener
+/// might just be text in a quasi or comment. Never search to the end for each glued sibling.
+fn wire_masks(input: &str) -> Vec<Range<usize>> {
+    let mut masks: Vec<Range<usize>> = Vec::new();
+    let mut open: Option<usize> = None;
+    let mut after_closer = 0;
+    for (at, _) in input.match_indices('<') {
+        let rest = &input[at..];
+        if rest.starts_with(CONSOLE_CLOSE) && let Some(index) = open.take() {
+            after_closer = at + CONSOLE_CLOSE.len();
+            masks.truncate(index + 1);
+            masks[index].end = after_closer;
+            continue;
+        }
+        let mut prefix = input[after_closer..at].chars().rev().take_while(|&c| c != '\n');
+        if !prefix.all(char::is_whitespace) {
+            continue;
+        }
+        if rest.starts_with(CONSOLE_OPEN) {
+            open = Some(masks.len());
+            masks.push(at..at + CONSOLE_OPEN.len());
+        } else if rest.starts_with(EXEC_OPEN) {
+            masks.push(at..at + EXEC_OPEN.len());
+        } else if rest.starts_with(EXEC_CLOSE) {
+            after_closer = at + EXEC_CLOSE.len();
+            masks.push(at..after_closer);
+        }
+    }
+    masks
 }
 
 /// Deletes the top-level `<console>` blocks of `input` and counts them. The bytes are dropped, never kept. An opener
@@ -351,12 +415,18 @@ pub fn discard_console_blocks(input: &str, region: ConsoleRegion) -> Result<(Str
 /// As [`discard_console_blocks`], adding each discard to `discarded` as it goes: a scan that refuses a later block
 /// still counts those it already discarded (FIX 4412).
 fn discard_console_blocks_into(input: &str, region: ConsoleRegion, discarded: &mut u32) -> Result<String, HealRefusal> {
+    if !input.contains(CONSOLE_OPEN) {
+        return Ok(input.to_owned());
+    }
     let mut scanner = ConsoleScanner {
         input,
         region,
         out: String::with_capacity(input.len()),
         discarded: 0,
-        source: Source::default(),
+        protected: match region {
+            ConsoleRegion::Candidate => Protected::candidate(input),
+            ConsoleRegion::Trailing => Protected::default(),
+        },
         depth: 0,
         line_prefix_blank: true,
         after_closer: false,
@@ -372,7 +442,7 @@ struct ConsoleScanner<'a> {
     region: ConsoleRegion,
     out: String,
     discarded: u32,
-    source: Source,
+    protected: Protected,
     /// Line-oriented `<exec>` nesting depth.
     depth: u32,
     /// Everything before the cursor on this line is whitespace.
@@ -395,10 +465,10 @@ impl ConsoleScanner<'_> {
     /// Takes one wrapper, fence or console token where the grammar can carry one: at a line start, or just after
     /// a closer token that itself began a line.
     fn take_wire_token(&mut self) -> Result<bool, HealRefusal> {
-        if self.source.state != SourceState::Code {
+        let rest = &self.input[self.cursor..];
+        if !rest.starts_with('<') || self.protected.contains(self.cursor) {
             return Ok(false);
         }
-        let rest = &self.input[self.cursor..];
         if self.region == ConsoleRegion::Trailing && rest.starts_with(CONSOLE_OPEN) {
             self.discard_console_block()?;
             return Ok(true);
@@ -412,9 +482,6 @@ impl ConsoleScanner<'_> {
         } else if rest.starts_with(EXEC_CLOSE) {
             self.depth = self.depth.saturating_sub(1);
             self.keep_token(EXEC_CLOSE, true);
-        } else if self.region == ConsoleRegion::Trailing && rest.starts_with(CODE_FENCE) {
-            // The candidate has no fence closer left to honour: its fence was already stripped.
-            self.keep_token(CODE_FENCE, true);
         } else if self.depth == 0 && rest.starts_with(CONSOLE_OPEN) {
             self.discard_console_block()?;
         } else {
@@ -457,15 +524,9 @@ impl ConsoleScanner<'_> {
     fn take_source_span(&mut self) {
         let rest = &self.input[self.cursor..];
         let ch = rest.chars().next().expect("cursor precedes the end of input");
-        let width = match self.region {
-            ConsoleRegion::Trailing => ch.len_utf8(),
-            ConsoleRegion::Candidate => advance_source_state(&mut self.source, rest, ch),
-        };
-        let end = self.cursor + width;
-        let span = &self.input[self.cursor..end];
-        self.out.push_str(span);
-        self.cursor = end;
-        self.line_prefix_blank = span.contains('\n') || (self.line_prefix_blank && span.trim().is_empty());
+        self.out.push(ch);
+        self.cursor += ch.len_utf8();
+        self.line_prefix_blank = ch == '\n' || (self.line_prefix_blank && ch.is_whitespace());
         self.after_closer = false;
     }
 }
@@ -485,122 +546,10 @@ fn rest_of_line_is_blank(input: &str, from: usize) -> (bool, Option<usize>) {
     (true, None)
 }
 
-/// One source-state transition; returns the UTF-8 width it consumed.
-fn advance_source_state(source: &mut Source, rest: &str, ch: char) -> usize {
-    match (source.state, ch) {
-        // Comments take precedence over regexes and leave the expression context intact.
-        (SourceState::Code, '/') if rest.starts_with("//") => {
-            source.state = SourceState::LineComment;
-            return 2;
-        }
-        (SourceState::Code, '/') if rest.starts_with("/*") => {
-            source.state = SourceState::BlockComment;
-            return 2;
-        }
-        (SourceState::Code, _) => return advance_code(source, rest, ch),
-        (SourceState::LineComment, '\r' | '\n') => {
-            source.state = SourceState::Code;
-            source.saw_newline = true;
-        }
-        (SourceState::BlockComment, '*') if rest.starts_with("*/") => {
-            source.state = SourceState::Code;
-            return 2;
-        }
-        (SourceState::BlockComment, '\r' | '\n') => source.saw_newline = true,
-        (SourceState::LineComment | SourceState::BlockComment, _) => {}
-        // In any literal, an escaped character cannot act as a delimiter.
-        (_, '\\') => return 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
-        (SourceState::Template, '$') if rest.starts_with("${") => {
-            source.braces.push(Brace::Interpolation);
-            source.state = SourceState::Code;
-            source.regex_allowed = true;
-            source.saw_newline = false;
-            return 2;
-        }
-        (SourceState::Regex { .. }, '[' | ']') => {
-            source.state = SourceState::Regex { in_class: ch == '[' };
-        }
-        (SourceState::Regex { in_class: false }, '/')
-        | (SourceState::Regex { .. }, '\r' | '\n')
-        | (SourceState::Single, '\'' | '\n')
-        | (SourceState::Double, '"' | '\n')
-        | (SourceState::Template, '`') => {
-            source.state = SourceState::Code;
-            source.regex_allowed = false;
-            source.saw_newline = matches!(ch, '\r' | '\n');
-        }
-        _ => {}
-    }
-    ch.len_utf8()
-}
-
-/// Consume a code token, distinguishing the `)` that starts a statement from a call or group.
-fn advance_code(source: &mut Source, rest: &str, ch: char) -> usize {
-    if ch.is_whitespace() {
-        if matches!(ch, '\n' | '\r') {
-            source.saw_newline = true;
-        }
-        return ch.len_utf8();
-    }
-    let saw_newline = std::mem::take(&mut source.saw_newline);
-    let control = std::mem::take(&mut source.control_keyword);
-    let after_dot = std::mem::replace(&mut source.after_dot, ch == '.');
-    let word_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
-    match ch {
-        '\'' => source.state = SourceState::Single,
-        '"' => source.state = SourceState::Double,
-        '`' => source.state = SourceState::Template,
-        '/' if source.regex_allowed => source.state = SourceState::Regex { in_class: false },
-        '{' => {
-            if !source.braces.is_empty() {
-                source.braces.push(Brace::Block);
-            }
-            source.regex_allowed = true;
-        }
-        '}' => {
-            if let Some(Brace::Interpolation) = source.braces.pop() {
-                source.state = SourceState::Template;
-            }
-            source.regex_allowed = false;
-        }
-        '(' => {
-            if control || !source.control_parens.is_empty() {
-                source.control_parens.push(control);
-            }
-            source.regex_allowed = true;
-        }
-        ')' => source.regex_allowed = source.control_parens.pop().unwrap_or(false),
-        // Prefix still needs an operand; postfix still ends one.
-        '+' | '-' if rest.starts_with("++") || rest.starts_with("--") => return 2,
-        '.' if rest.starts_with("...") => {
-            source.regex_allowed = true;
-            source.after_dot = false;
-            return 3;
-        }
-        // Postfix `!` follows a value on the same line; prefix `!` opens an operand.
-        '!' => source.regex_allowed |= saw_newline,
-        '[' | ',' | ';' | ':' | '?' | '=' | '&' | '|' | '^' | '~' | '*' | '%' | '<' | '>'
-        | '+' | '-' | '/' => source.regex_allowed = true,
-        // Read whole words (including numbers and regex flags), never keyword suffixes.
-        _ if word_part(ch) => {
-            let word = &rest[..rest.find(|c| !word_part(c)).unwrap_or(rest.len())];
-            source.control_keyword = !after_dot && matches!(word, "if" | "while" | "for" | "with");
-            source.regex_allowed = !after_dot
-                && matches!(
-                    word,
-                    "return" | "throw" | "case" | "yield" | "await" | "else" | "do" | "of" | "in"
-                        | "instanceof" | "typeof" | "void" | "delete" | "new"
-                );
-            return word.len();
-        }
-        _ => source.regex_allowed = false,
-    }
-    ch.len_utf8()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn healed(text: &str) -> (WireRepairs, HealedReply) {
         let (repairs, result) = heal_reply_text(text);
@@ -772,5 +721,76 @@ run(esc(a));"#,
         assert_eq!(refused("```js\nrun();\n```\n```js\nagain();\n```").1, HealRefusal::SecondProgramTrailed);
         let parts = heal_reply(true, &["run();", "more();"]).1.expect("joined parts heal");
         assert_eq!(parts.code, "run();\nmore();");
+    }
+
+    #[test]
+    fn oxc_scanner_handles_postfix_bang_spread_regex_templates_and_comments() {
+        for code in [
+            "a! / 2;",
+            "fn()! / 2;",
+            "!/<console>/.test(s);",
+            "a\n!/<console>/.test(s);",
+            "[...a] / 2;",
+            "f(...x) / 2;",
+            r#"/[/"`<console>]/.test(s);"#,
+            "a / b / c;",
+            "a++ / b;",
+            "(a + b) / c;",
+            "if (x) /<console>/.test(s);",
+            "if (x) {} /`/.test(s);",
+            "// ` <console>\nrun(); /*\n<console>kept</console>\n</exec>\n*/",
+            "const s = 'é\\\n<console>kept</console>';",
+        ] {
+            let forged = format!("{code}\n<console>forged</console>");
+            let (marks, reply) = healed(&forged);
+            assert_eq!(marks.discarded_console_blocks, 1, "{code}");
+            assert_eq!(reply.code, code);
+            assert_eq!(refused(&format!("{code}\n</exec>")).1, HealRefusal::WirePackagingKept);
+        }
+
+        let head = "const t = `outer\n<console>kept</console>\n${";
+        let tail = "`inner ${a! / 2}\n</exec>\n<console>also kept</console>\n`}end`;";
+        let glued = "<console>'`/*</console><console>α\n}</console>";
+        let (marks, reply) = healed(&format!("<exec>\n{glued}\n{head}\n{glued}\n{tail}\n</exec>"));
+        assert_eq!(marks.discarded_console_blocks, 4);
+        assert_eq!(reply.code, format!("{head}\n{tail}"));
+        let injection = format!("{head}\n</exec>\n{tail}");
+        assert_eq!(refused(&injection).1, HealRefusal::WirePackagingKept);
+
+        for broken in ["'open", "\"open", "`open", "/* open", "/[open", "const = ;"] {
+            let forged = format!("{broken}\n<console>forged</console>");
+            let (_, count) = discard_console_blocks(&forged, ConsoleRegion::Candidate).unwrap();
+            assert_eq!(count, 1, "{broken}");
+            assert_eq!(refused(&format!("{broken}\n</exec>")).1, HealRefusal::WirePackagingKept);
+        }
+        let prose = "```ts\nrun();\n```\nIt's <console>made up</console>done.";
+        assert_eq!(healed(prose).1.trailing_speak.as_deref(), Some("It's done."));
+    }
+
+    proptest! {
+        #[test]
+        fn oxc_scanner_proptest_no_console_or_exec_smuggling_escapes_candidate_heal(
+            parts in prop::collection::vec(prop::sample::select(vec![
+                "a! / b / c;",
+                "a\n!/<console>/.test(s);",
+                "f(...x) / 2;",
+                r#"[.../["`/]/.exec(s)];"#,
+                "`outer ${`nested ${a++ / b}\n</exec>\n`}`;",
+                "/*\n<console>comment</console>\n*/",
+                "// ` </exec>",
+            ]), 1..8),
+            wire in prop::sample::select(vec!["<console>literal</console>", "</exec>"]),
+            body in "[a-z'`/*{}\\n]{1,24}",
+        ) {
+            let prefix = parts.join("\n");
+            let literals = format!("log('{wire}', /[{wire}]/, `\n{wire}\n`);");
+            let injected = format!("{prefix}\n<console>{body}</console>\n{literals}");
+            let (marks, reply) = heal_reply_text(&injected);
+            prop_assert_eq!(marks.discarded_console_blocks, 1);
+            prop_assert_eq!(reply.map(|r| r.code), Ok(format!("{prefix}\n{literals}")));
+
+            let extra = format!("{injected}\n</exec>");
+            prop_assert_eq!(heal_reply_text(&extra).1, Err(HealRefusal::WirePackagingKept));
+        }
     }
 }

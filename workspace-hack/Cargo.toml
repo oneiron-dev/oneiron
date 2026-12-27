@@ -18,6 +18,7 @@ doctest = false
 
 [dev-dependencies]
 aho-corasick = { version = "1.1.5", features = ["perf-literal", "std"] }
+bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
 block-buffer = { version = "0.12.1", default-features = false, features = ["zeroize"] }
 bytecount = { version = "0.6.9", default-features = false, features = ["runtime-dispatch-simd"] }
 chacha20 = { version = "0.10.2", default-features = false, features = ["cipher", "rng", "xchacha", "zeroize"] }
@@ -42,6 +43,7 @@ litemap = { version = "0.8.3", default-features = false, features = ["alloc"] }
 memchr = { version = "2.8.3", features = ["alloc", "std"] }
 num-traits = { version = "0.2.19", features = ["i128", "std"] }
 once_cell = { version = "1.21.4", features = ["alloc", "race", "std"] }
+oxc_allocator = { version = "0.152.0", default-features = false, features = ["bitset"] }
 oxc_codegen = { version = "0.152.0", default-features = false, features = ["sourcemap"] }
 oxc_data_structures = { version = "0.152.0", features = ["assert_unchecked", "branch_hints", "code_buffer", "fieldless_enum", "inline_string", "rope", "slice_iter", "stack", "string_ext"] }
 percent-encoding = { version = "2.3.2", features = ["alloc", "std"] }

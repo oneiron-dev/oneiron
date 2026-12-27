@@ -3967,6 +3967,11 @@ dependencies = [
  "forms-recall-ranking",
  "forms-talk",
  "forms-tools",
+ "oxc_allocator",
+ "oxc_ast",
+ "oxc_ast_visit",
+ "oxc_parser",
+ "oxc_span",
  "pack-agent-definitions",
  "pack-context-board",
  "pack-model-routing",
@@ -7121,6 +7126,7 @@ name = "workspace-hack"
 version = "0.0.1"
 dependencies = [
  "aho-corasick",
+ "bitflags 2.13.2",
  "block-buffer 0.12.1",
  "block2",
  "bytecount",
@@ -7150,6 +7156,7 @@ dependencies = [
  "objc2",
  "objc2-foundation",
  "once_cell",
+ "oxc_allocator",
  "oxc_codegen",
  "oxc_data_structures",
  "percent-encoding",
