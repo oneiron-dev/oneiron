@@ -214,13 +214,55 @@ pub(crate) fn read_at(view: &dyn View, cx: &ActContext, facts: &CoreFacts<'_>) -
     Ok(ReadAt { chain, person: cx.for_whom.as_person().map(|p| p.0), machine: Some(facts.machine), item: None, row: None })
 }
 
+fn context_for<'a>(cx: &ActContext, facts: &CoreFacts<'a>) -> core_setting::ReadContext<'a> {
+    core_gate_read::judge::setting_proposal::setting_context(
+        facts.folded,
+        cx.place,
+        cx.actor.person_id(),
+    ).for_audience(&cx.for_whom)
+}
+
+fn circle_access(
+    cx: &ActContext,
+    facts: &CoreFacts<'_>,
+    chain: &core_scope::ParentChain,
+) -> core_setting::CircleAccess {
+    let admits = |power: &Name| {
+        core_grant::judge_with(
+            &cx.actor,
+            power,
+            &Reach::At(cx.place),
+            &facts.folded.grant,
+            facts.folded.role_table(),
+            &facts.folded.people,
+            chain,
+            facts.times.authority,
+        ).into_result().is_ok_and(|a| {
+            !core_gate_read::judge::setting_proposal::grants_cite_proposal(&facts.folded.grant, &a)
+        })
+    };
+    core_setting::CircleAccess::admitted(admits)
+}
+
 /// The slot a change writes must be the act's own: Setting's one rule (`core_setting::slot_fits`), asked with what
 /// the Gate proved of the act and the row it names, when it names one.
 // TRIAL[verbs-a-16]: a Setting's place (vault, project, person, machine) is no `core_rows::scope::Place` (setting-2), so `PlaceFrom` cannot read it; the act is made at the call's place and the body checks the slot belongs to it.
-fn slot_fits(cx: &ActContext, facts: &CoreFacts<'_>, place: &SettingPlace, row: Option<&core_setting::RowPlace>) -> Result<(), Refusal> {
-    let act = core_setting::ActAt { place: &cx.place, actor: cx.actor.id, for_whom: cx.for_whom.id, machine: facts.machine, row };
-    if core_setting::slot_fits(&act, place) {
-        Ok(())
+fn slot_fits<'a>(
+    cx: &ActContext,
+    facts: &CoreFacts<'a>,
+    place: &SettingPlace,
+    row: Option<&core_setting::RowPlace>,
+) -> Result<core_setting::ReadContext<'a>, Refusal> {
+    let context = context_for(cx, facts);
+    let act = core_setting::ActAt {
+        place: &cx.place,
+        actor: cx.actor.id,
+        for_whom: cx.for_whom.id,
+        machine: facts.machine,
+        row,
+    };
+    if context.slot_fits(&act, place) {
+        Ok(context)
     } else {
         Err(Refusal::new(words::OUTSIDE_THE_PLACE, "the slot named is not one of the place the act was made at"))
     }
@@ -273,13 +315,14 @@ fn setting_actor(cx: &ActContext) -> Result<Actor, Refusal> {
 
 fn read(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let key: Name = args(&read_decl(), cx, input)?;
-    read_one(view, facts, key, &read_at(view, cx, facts)?)
+    read_one(cx, view, facts, key, &read_at(view, cx, facts)?, None)
 }
 
 fn read_item(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: ItemKey = args(&read_item_decl(), cx, input)?;
     let item = item_within_reach(cx, view, facts, &a.key, a.item);
-    read_one(view, facts, a.key, &ReadAt { item, ..read_at(view, cx, facts)? })
+    let at = ReadAt { item, ..read_at(view, cx, facts)? };
+    read_one(cx, view, facts, a.key, &at, None)
 }
 
 /// The item a read at an item names, for one key. An item's row beyond the caller's reach is, for Setting's reader,
@@ -290,24 +333,55 @@ fn item_within_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, ke
     (view.get(&row).is_none() || crate::core_body::within_reach(cx, view, facts, powers::READ).get(&row).is_some()).then_some(item)
 }
 
-fn read_one(view: &dyn View, facts: &CoreFacts<'_>, key: Name, at: &ReadAt) -> Result<CoreAnswer, Refusal> {
-    let f = core_setting::value_in_force(view, &facts.tables.keys, &key, at)?;
+fn read_one(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    key: Name,
+    at: &ReadAt,
+    row: Option<&core_rows::store::Row>,
+) -> Result<CoreAnswer, Refusal> {
+    let mut context = context_for(cx, facts);
+    if let Some(row) = row {
+        context = context.contributed_by(row);
+    }
+    if facts.tables.keys.require(&key)?.admits(core_setting::PlaceKind::Circle) {
+        context.access = circle_access(cx, facts, &at.chain);
+    }
+    let f = context.value_in_force(view, &facts.tables.keys, &key, at)?;
     Ok(read_answer(&in_force(view, facts, key, f)?))
 }
 
 fn list(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let Nothing = args(&list_decl(), cx, input)?;
-    list_all(view, facts, &read_at(view, cx, facts)?)
+    list_all(cx, view, facts, &read_at(view, cx, facts)?, None)
 }
 
 fn list_item(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let item: core_base::fingerprint::Id = args(&list_item_decl(), cx, input)?;
-    let at = read_at(view, cx, facts)?;
-    list_each(view, facts, |key| core_setting::value_in_force(view, &facts.tables.keys, key, &ReadAt { item: item_within_reach(cx, view, facts, key, item), ..at.clone() }))
+    list_all(cx, view, facts, &read_at(view, cx, facts)?, Some(item))
 }
 
-fn list_all(view: &dyn View, facts: &CoreFacts<'_>, at: &ReadAt) -> Result<CoreAnswer, Refusal> {
-    list_each(view, facts, |key| core_setting::value_in_force(view, &facts.tables.keys, key, at))
+fn list_all(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    at: &ReadAt,
+    item: Option<core_base::fingerprint::Id>,
+) -> Result<CoreAnswer, Refusal> {
+    let mut context = context_for(cx, facts);
+    let keys = &facts.tables.keys;
+    if keys.iter().any(|k| k.admits(core_setting::PlaceKind::Circle)) {
+        context.access = circle_access(cx, facts, &at.chain);
+    }
+    list_each(view, facts, |key| {
+        if let Some(item) = item {
+            let item = item_within_reach(cx, view, facts, key, item);
+            context.value_in_force(view, keys, key, &ReadAt { item, ..at.clone() })
+        } else {
+            context.value_in_force(view, keys, key, at)
+        }
+    })
 }
 
 fn list_each(view: &dyn View, facts: &CoreFacts<'_>, read: impl Fn(&Name) -> Result<core_setting::InForce, Refusal>) -> Result<CoreAnswer, Refusal> {
@@ -402,7 +476,7 @@ fn item_exists(view: &dyn View, key: &Name, place: &SettingPlace) -> Result<(), 
 /// A set (`value: Some`) or a clear (`None`) of one slot. `row`: the row the act names, for a slot at a row; such a
 /// change is a stored row of this machine in every vault and is never signed.
 fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, place: SettingPlace, value: Option<Value>, row: Option<&core_setting::RowPlace>) -> Result<CoreAnswer, Refusal> {
-    slot_fits(cx, facts, &place, row)?;
+    let context = slot_fits(cx, facts, &place, row)?;
     let keys = &facts.tables.keys;
     // An import admission counts only as its setter's own act (need CAL-N1): the row's stamp names the FIRST caller of
     // a body's call, so a body's call is refused here and every value at such a key was written by its stamp's actor.
@@ -410,7 +484,9 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
         return Err(Refusal::new(super::words::ADMISSION_NOT_OWN_ACT, format!("the key {key} admits an import and is set only in an act of the caller's own, not by the body of {pack}")));
     }
     // TRIAL[verbs-a-17]: the actor's children (the people it is the verified grantor of) are not handed to a body, so no row is ever the actor's child's here.
-    let class = core_setting::classify_change(view, keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref())?;
+    let class = context.classify_change(
+        view, keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref(),
+    )?;
     // A machine's level has Machine's guard on every path (RP-8): the picked home keeps everything, so a generic set
     // or clear of the level at its slot is judged as the verb `machine.set_residence` is. A clear returns to the default.
     if let (true, SettingPlace::Machine(machine)) = (key == core_machine::KEY_RESIDENCE, place) {
@@ -462,7 +538,8 @@ fn change(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: Name, pl
         None => SlotWrite::clear(key, place, seen),
     };
     let payload = SettingActPayload { writes: vec![write] };
-    Ok(CoreAnswer { output: encode(&out), batch, acts: vec![ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() }] })
+    let draft = ActDraft { kind: core_setting::ACT_SET, payload: payload.encode_at(&context) };
+    Ok(CoreAnswer { output: encode(&out), batch, acts: vec![draft] })
 }
 
 /// The slot state on the permissions screen. Rollback reads the vault's own change list,
@@ -738,7 +815,9 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
     } else {
         args::<Slot>(&clear_decl(), cx, input).map(|a| (a.key, a.place, None))?
     };
-    let class = core_setting::classify_change(view, &facts.tables.keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref())?;
+    let class = context_for(cx, facts).classify_change(
+        view, &facts.tables.keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref(),
+    )?;
     Ok(core_checkin::setting_change_reaches(mark_now(view, facts, &key)?, class.direction))
 }
 
@@ -754,13 +833,16 @@ fn clear(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) 
 
 fn read_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RowSlot = args(&read_at_row_decl(), cx, input)?;
-    let (row, slot) = row_slot(cx, view, facts, powers::READ, &a)?;
+    let (row, slot, held) = row_slot_with_row(cx, view, facts, powers::READ, &a)?;
     // A person's own value at a row is read by that person or for them, as a person's value is at every place.
     if a.person.is_some() {
         slot_fits(cx, facts, &slot, Some(&row))?;
     }
     let chain = crate::core_body::chain_at(view, row.place())?;
-    read_one(view, facts, a.key, &ReadAt { chain, person: a.person, machine: Some(facts.machine), item: None, row: Some(row) })
+    let at = ReadAt {
+        chain, person: a.person, machine: Some(facts.machine), item: None, row: Some(row),
+    };
+    read_one(cx, view, facts, a.key, &at, Some(&held))
 }
 
 fn set_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -838,7 +920,7 @@ pub fn preflight_proposal(
             format!("the verb {verb} is not a Setting value change"),
         ));
     };
-    slot_fits(cx, facts, &slot, row_place.as_ref())?;
+    let context = slot_fits(cx, facts, &slot, row_place.as_ref())?;
     let keys = &facts.tables.keys;
     if let (Some(pack), true) = (
         facts.called_by,
@@ -852,7 +934,7 @@ pub fn preflight_proposal(
             ),
         ));
     }
-    let _ = core_setting::classify_change(
+    let _ = context.classify_change(
         view,
         keys,
         &setting_actor(cx)?,
@@ -939,6 +1021,12 @@ fn read_slot(
         ));
     }
     slot_fits(cx, facts, &a.place, None)?;
+    if matches!(a.place, SettingPlace::Circle(_)) {
+        let access = circle_access(cx, facts, &read_at(view, cx, facts)?.chain);
+        if !access.may_identify() {
+            return Err(Refusal::new(words::OUTSIDE_THE_PLACE, "circle slot not visible"));
+        }
+    }
     let keys = &facts.tables.keys;
     let decl = keys.require(&a.key)?;
     if !decl.admits(a.place.kind()) {
@@ -1024,7 +1112,7 @@ pub fn prepare_seat_slot(
         ));
     }
     check_seat_place(&a.place)?;
-    slot_fits(cx, facts, &a.place, None)?;
+    let context = slot_fits(cx, facts, &a.place, None)?;
     let key = KEY_MODEL_ROLES;
     let keys = &facts.tables.keys;
     let decl = keys.require(&key)?;
@@ -1046,7 +1134,7 @@ pub fn prepare_seat_slot(
         return Err(stale_seat_slot());
     };
     let actor = setting_actor(cx)?;
-    let _class = core_setting::classify_change(
+    let _class = context.classify_change(
         view,
         keys,
         &actor,
@@ -1085,7 +1173,7 @@ pub fn prepare_seat_slot(
         seen,
         previous,
         batch,
-        draft: ActDraft { kind: core_setting::ACT_SET, payload: payload.encode() },
+        draft: ActDraft { kind: core_setting::ACT_SET, payload: payload.encode_at(&context) },
     })
 }
 
@@ -1112,7 +1200,7 @@ fn seat_slot(
     }
     let a: SeatSlotWrite = args(&seat_slot_decl(), cx, input)?;
     check_seat_place(&a.place)?;
-    slot_fits(cx, facts, &a.place, None)?;
+    let context = slot_fits(cx, facts, &a.place, None)?;
     let key = KEY_MODEL_ROLES;
     let keys = &facts.tables.keys;
     let slot = SlotId { key: key.clone(), place: a.place };
@@ -1122,7 +1210,7 @@ fn seat_slot(
         return Err(stale_seat_slot());
     };
     let actor = setting_actor(cx)?;
-    let _class = core_setting::classify_change(
+    let _class = context.classify_change(
         view,
         keys,
         &actor,

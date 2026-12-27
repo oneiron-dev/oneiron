@@ -205,6 +205,28 @@ pub fn end_values_at_row(
     (batch, clears)
 }
 
+/// An explicit, namespaced reference to a Scope roster. No room name, raw roster id,
+/// or setting value alone proves a circle. Activity and membership come from Scope's
+/// folded log, not from the reference, and can change without moving the slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CircleRecord {
+    pub vault: Id,
+    pub area: Place,
+    pub personal: Option<Id>,
+    pub roster: Id,
+}
+
+impl CircleRecord {
+    pub fn of(vault: Id, room: &core_scope::room::RoomRoster, personal: Option<Id>) -> Self {
+        Self { vault, area: *room.place(), personal, roster: room.room() }
+    }
+
+    pub fn place(&self) -> SettingPlace {
+        let bytes = postcard::to_allocvec(self).expect("a circle reference encodes");
+        SettingPlace::Circle(Id::of(Purpose::new("setting.circle"), &[&bytes]))
+    }
+}
+
 /// What the Gate proved of an act that changes a Setting, for [`slot_fits`].
 #[derive(Clone, Copy, Debug)]
 pub struct ActAt<'a> {
@@ -220,6 +242,8 @@ pub struct ActAt<'a> {
     pub row: Option<&'a RowPlace>,
 }
 
+/// The physical slot check. For a circle edit use [`crate::ReadContext::slot_fits`]
+/// instead: the physical vault row does not prove its namespace or status.
 /// Whether the slot a change writes is the act's own: vault-level slots (vault, item and circle)
 /// at a whole world, a project's at that project, a person's for the actor or the one the act is for, a
 /// machine's on that machine; a row's slot when the act names that row and is made at the row's own place, and a
@@ -237,6 +261,18 @@ pub fn slot_fits(act: &ActAt<'_>, slot: &SettingPlace) -> bool {
         SettingPlace::Machine(id) => *id == act.machine,
         SettingPlace::Row(row) => named(row),
         SettingPlace::PersonAtRow { row, person } => named(row) && own(person),
+    }
+}
+
+impl crate::ReadContext<'_> {
+    /// A circle's row lives at vault level, but the edit is made in its actual area.
+    pub fn slot_fits(&self, act: &ActAt<'_>, slot: &SettingPlace) -> bool {
+        if let SettingPlace::Circle(_) = slot {
+            return self.area == *act.place
+                && self.actor == Some(act.actor)
+                && self.circle_fits(slot);
+        }
+        slot_fits(act, slot)
     }
 }
 

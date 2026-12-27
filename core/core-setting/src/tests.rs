@@ -1198,3 +1198,281 @@ fn a_risky_key_with_no_order_is_relaxed_only_by_its_mark() {
     let relaxed = relaxed_risky(&store.snapshot(), &keys);
     assert_eq!(relaxed.iter().map(|r| (r.key.clone(), r.mark_now_normal, r.value_looser)).collect::<Vec<_>>(), vec![(MODEL, true, false)]);
 }
+
+fn circle_keys(combination: Combination) -> KeyTable {
+    let places = [
+        PlaceKind::Vault,
+        PlaceKind::Circle,
+        PlaceKind::Project,
+        PlaceKind::Person,
+    ];
+    let cap = KeyDecl::new(
+        CAP,
+        Value::Int(100),
+        Value::Int(0),
+        CompareRule::SmallerIsStricter,
+    )
+    .at(&places)
+    .combination(combination)
+    .risky();
+    let mode = table().require(&MODEL).unwrap().clone().at(&places).risky();
+    let switch = KeyDecl::new(
+        SWITCH,
+        Value::Bool(false),
+        Value::Bool(false),
+        CompareRule::FalseIsStricter,
+    )
+    .risky();
+    KeyTable::build([(CORE, cap), (CORE, mode), (CORE, switch)]).unwrap()
+}
+
+fn circle_area(project: &str) -> Place {
+    chain(&[(0, project)]).ancestors[0].1
+}
+
+fn circles() -> (core_scope::acts::Rosters, [SettingPlace; 3]) {
+    let mut scope = core_scope::acts::Rosters::default();
+    let maker = core_scope::Actor {
+        who: id("owner"),
+        kind: core_scope::ActorKind::Human,
+    };
+    let places = [("home", 1), ("work", 2), ("work", 3)].map(|(area, when)| {
+        let room = core_scope::room::RoomRoster::make_at(
+            circle_area(area),
+            core_scope::roles::RoomRoles::shipped(),
+            &maker,
+            Moment(when),
+        )
+        .unwrap()
+        .roster;
+        let slot = CircleRecord::of(id("vault"), &room, None).place();
+        scope.rooms.insert(room.room(), room);
+        slot
+    });
+    (scope, places)
+}
+
+fn circle_reader(project: &str) -> ReadAt {
+    ReadAt {
+        person: Some(id("owner")),
+        ..at(&[(0, project)])
+    }
+}
+
+#[test]
+fn p07_area_filtered_caps_stay_separate_and_same_area_meets_order_independently() {
+    let (scope, [home, a, b]) = circles();
+    let context =
+        |p| ReadContext::new(Some(id("vault")), circle_area(p), Some(id("owner")), &scope);
+    let keys = circle_keys(Combination::GovernedAlternative { switch: SWITCH });
+    for order in [[(a, 40), (b, 20)], [(b, 20), (a, 40)]] {
+        let (store, mut w, _) = opened();
+        let cap = |p| {
+            context(p)
+                .explain(&store.snapshot(), &keys, &CAP, &circle_reader(p))
+                .unwrap()
+        };
+        set_now(
+            &store,
+            &mut w,
+            &keys,
+            &CAP,
+            SettingPlace::Vault,
+            Value::Int(100),
+        );
+        set_now(&store, &mut w, &keys, &CAP, home, Value::Int(6));
+        for (index, (circle, limit)) in order.into_iter().enumerate() {
+            set_now(&store, &mut w, &keys, &CAP, circle, Value::Int(limit));
+            assert_eq!(cap("home").effective.value, Value::Int(6));
+            let expected = if index == 0 { limit } else { 20 };
+            assert_eq!(cap("work").effective.value, Value::Int(expected));
+        }
+        let ordered = circle_keys(Combination::OrderedNeverMerged);
+        let conflict = context("work")
+            .explain(&store.snapshot(), &ordered, &CAP, &circle_reader("work"))
+            .unwrap();
+        assert_eq!(conflict.effective.standing, SlotStanding::Conflict);
+        set_now(
+            &store,
+            &mut w,
+            &keys,
+            &SWITCH,
+            SettingPlace::Vault,
+            Value::Bool(true),
+        );
+        assert_eq!(cap("work").effective.value, Value::Int(40));
+        set_now(
+            &store,
+            &mut w,
+            &keys,
+            &CAP,
+            project("parent"),
+            Value::Int(12),
+        );
+        let mut reader = circle_reader("work");
+        reader.chain = chain(&[(0, "work"), (1, "parent")]);
+        let held = context("work")
+            .explain(&store.snapshot(), &keys, &CAP, &reader)
+            .unwrap();
+        assert_eq!(held.effective.value, Value::Int(12));
+        assert_eq!(held.effective.source, Source::Row(project("parent")));
+    }
+}
+
+#[test]
+fn p07_preference_conflict_neutral_choices_and_circle_visibility_redaction() {
+    let (store, mut w, _) = opened();
+    let keys = circle_keys(Combination::StrictestWithinArea);
+    let (scope, [_, a, b]) = circles();
+    let person = id("owner");
+    let area = circle_area("work");
+    let mut cx = ReadContext::new(Some(id("vault")), area, Some(person), &scope);
+    let reader = circle_reader("work");
+    for (circle, mode) in [(a, "first"), (b, "second")] {
+        set_now(&store, &mut w, &keys, &MODEL, circle, text(mode));
+    }
+    let result = cx
+        .explain(&store.snapshot(), &keys, &MODEL, &reader)
+        .unwrap();
+    assert_eq!(result.effective.source, Source::Conflict);
+    assert_eq!(result.effective.value, text("none"));
+    let choices = result.conflict.unwrap();
+    assert_eq!(choices.for_person, Some(SettingPlace::Person(person)));
+    assert_eq!(choices.for_scope, Some(project("work")));
+    for (target, mode) in [(choices.for_scope, "both"), (choices.for_person, "just me")] {
+        set_now(&store, &mut w, &keys, &MODEL, target.unwrap(), text(mode));
+        let settled = cx
+            .explain(&store.snapshot(), &keys, &MODEL, &reader)
+            .unwrap();
+        assert!(settled.conflict.is_none());
+        assert_eq!(settled.effective.value, text(mode));
+        assert_eq!(settled.sources, [Source::Row(target.unwrap())]);
+    }
+    set_now(&store, &mut w, &keys, &CAP, a, Value::Int(5));
+    for visibility in [false, true] {
+        for inspect in [false, true] {
+            cx.access = CircleAccess {
+                visibility,
+                inspect,
+            };
+            let result = cx.explain(&store.snapshot(), &keys, &CAP, &reader).unwrap();
+            assert_eq!((result.area, result.effective.value), (area, Value::Int(5)));
+            let expected = if visibility && inspect {
+                Source::Row(a)
+            } else {
+                Source::HiddenCircle
+            };
+            assert_eq!(result.effective.source, expected);
+            assert_eq!(result.sources, [expected, Source::Default]);
+        }
+    }
+}
+
+#[test]
+fn p07_policy_seed_authorized_override_and_unauthorized_attempt_evidence() {
+    let (store, mut w, _) = opened();
+    let keys = circle_keys(Combination::GovernedAlternative { switch: SWITCH });
+    let (scope, [_, a, b]) = circles();
+    let actor = id("owner");
+    let mut cx = ReadContext::new(Some(id("vault")), circle_area("work"), Some(actor), &scope);
+    let reader = circle_reader("work");
+    let explain = |cx: &ReadContext<'_>, key: &Name| {
+        cx.explain(&store.snapshot(), &keys, key, &reader).unwrap()
+    };
+    assert_eq!(explain(&cx, &CAP).effective.source, Source::Default);
+    let grants = [OwnerGrant {
+        grant: id("grant"),
+        keys: vec![CAP, SWITCH, MODEL],
+    }];
+    let allowed = Caller {
+        is_owner: false,
+        owner_grants: &grants,
+    };
+    let refused = Caller {
+        is_owner: false,
+        owner_grants: &[],
+    };
+    let change = |w: &mut WriteHandle, caller, key: &Name, slot, value| {
+        let mark = mark_in_force(&store.snapshot(), &keys, key).unwrap();
+        let verdict = may_change(key, mark, &caller)?;
+        set_now(&store, w, &keys, key, slot, value);
+        Ok::<_, core_base::register::Refusal>(verdict)
+    };
+    for (peer, limit, mode) in [(a, 4, "one"), (b, 7, "two")] {
+        change(&mut w, owner(), &CAP, peer, Value::Int(limit)).unwrap();
+        change(&mut w, owner(), &MODEL, peer, text(mode)).unwrap();
+    }
+    assert_eq!(explain(&cx, &CAP).effective.value, Value::Int(4));
+    assert_eq!(explain(&cx, &CAP).alternative, None);
+    assert!(explain(&cx, &MODEL).conflict.is_some());
+    for (key, slot, value) in [
+        (CAP, a, Value::Int(3)),
+        (SWITCH, SettingPlace::Vault, Value::Bool(true)),
+        (MODEL, project("work"), text("together")),
+    ] {
+        let before = explain(&cx, &key);
+        let denied = change(&mut w, refused, &key, slot, value.clone()).unwrap_err();
+        assert_eq!(denied.word, words::RISKY_NEEDS_OWNER);
+        assert_eq!(explain(&cx, &key), before);
+        let proof = change(&mut w, allowed, &key, slot, value).unwrap();
+        assert_eq!(proof, MayChange::UnderOwnerGrant(id("grant")));
+        assert_ne!(explain(&cx, &key), before);
+    }
+    let cap = explain(&cx, &CAP);
+    assert_eq!(cap.effective.value, Value::Int(7));
+    assert_eq!(cap.alternative, Some(SWITCH));
+    assert_eq!(cap.effective.source, Source::HiddenCircle);
+    assert_eq!(
+        explain(&cx, &MODEL).effective.source,
+        Source::Row(project("work"))
+    );
+    let inspect = core_decls::grant::powers::READ;
+    for (powers, expected) in [
+        ([inspect.clone(), MODEL], Source::HiddenCircle),
+        ([inspect, CIRCLE_VISIBILITY], Source::Row(b)),
+    ] {
+        cx.access = CircleAccess::admitted(|power| powers.contains(power));
+        assert_eq!(explain(&cx, &CAP).effective.source, expected);
+    }
+}
+
+#[test]
+fn late_subjects_use_only_the_proved_role_and_round_trip_with_the_combination() {
+    use core_rows::form::{decode, encode};
+    let (store, mut w, keys) = opened();
+    let (scope, [_, a, _]) = circles();
+    let reader = circle_reader("work");
+    let area = circle_area("work");
+    let row = store.snapshot().get(&default_row_key(&CAP)).unwrap();
+    let audience = core_decls::grant::Holder::person(id("owner"));
+    for role in [
+        SubjectRole::Acting,
+        SubjectRole::Audience,
+        SubjectRole::Contributor,
+    ] {
+        let decl = keys
+            .require(&CAP)
+            .unwrap()
+            .clone()
+            .at(&[PlaceKind::Circle])
+            .subject(role)
+            .combination(Combination::StrictestWithinArea);
+        assert_eq!(decode::<KeyDecl>(&encode(&decl).unwrap()).unwrap(), decl);
+        let roles = KeyTable::build([(CORE, decl)]).unwrap();
+        set_now(&store, &mut w, &roles, &CAP, a, Value::Int(1));
+        let read = |context: ReadContext<'_>| {
+            context
+                .value_in_force(&store.snapshot(), &roles, &CAP, &reader)
+                .unwrap()
+                .value
+        };
+        let context = |actor| ReadContext::new(Some(id("vault")), area, Some(actor), &scope);
+        assert_eq!(read(context(id("other"))), Value::Int(10));
+        let proved = match role {
+            SubjectRole::Acting => context(id("owner")),
+            SubjectRole::Audience => context(id("other")).for_audience(&audience),
+            SubjectRole::Contributor => context(id("other")).contributed_by(&row),
+        };
+        assert_eq!(read(proved), Value::Int(1));
+    }
+}

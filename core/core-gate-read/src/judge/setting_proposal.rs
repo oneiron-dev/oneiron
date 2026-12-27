@@ -336,13 +336,48 @@ pub fn recognize_call(
     if !is_setting_value_verb(read, verb) {
         return None;
     }
-    let target = decode_edit_target(&verb.name, args)?;
+    recognize_target(read, decode_edit_target(&verb.name, args)?)
+}
+
+fn recognize_target(
+    read: &ReadState,
+    target: SettingEditTarget,
+) -> Option<(ClaimSettingKind, Name, SettingEditTarget)> {
     let (kind, owner) = recognize_claim_setting_key(&read.tables, target.key())?;
     let matches_verb = match kind {
         ClaimSettingKind::CoreVault => !target.is_at_row(),
         ClaimSettingKind::PackSourceRow => target.is_at_row(),
     };
     matches_verb.then_some((kind, owner, target))
+}
+
+/// Setting gets the same vault, actor and roster evidence at the live door and on
+/// replay. A vault without a signed namespace has no signed circle references.
+pub fn setting_context(
+    folded: &crate::folded::Folded,
+    area: Place,
+    actor: Option<Id>,
+) -> core_setting::ReadContext<'_> {
+    let vault = folded
+        .vault
+        .first()
+        .map(|first| core_vault::vault_id_of_first(&first).0);
+    core_setting::ReadContext::new(vault, area, actor, &folded.scope)
+}
+
+pub(crate) fn check_circle(
+    context: &core_setting::ReadContext<'_>,
+    keys: &core_setting::KeyTable,
+    key: &Name,
+    slot: &SettingPlace,
+) -> Result<(), Refusal> {
+    if !keys.require(key)?.admits(PlaceKind::Circle) || !context.circle_fits(slot) {
+        return Err(Refusal::new(
+            core_setting::words::PLACE_NOT_ADMITTED,
+            "the key has no active circle at this place",
+        ));
+    }
+    Ok(())
 }
 
 /// Consulted by `judge_power_of_call` for Setting value-edit calls on recognized claim-setting
@@ -356,7 +391,21 @@ pub(super) fn judge_call(
     input: &InputRead,
     ordinary: Result<Power, Refusal>,
 ) -> Result<Power, Refusal> {
-    let Some((kind, key_owner, target)) = recognize_call(read, verb, &input.args) else {
+    if !is_setting_value_verb(read, verb) {
+        return ordinary;
+    }
+    let Some(target) = decode_edit_target(&verb.name, &input.args) else {
+        return ordinary;
+    };
+    // Check before the claim-key fast exit: a circle is not necessarily a claim key.
+    if let SettingEditTarget::Set { key, place, .. } | SettingEditTarget::Clear { key, place } =
+        &target
+        && matches!(place, SettingPlace::Circle(_))
+    {
+        let context = setting_context(&read.folded, input.place, actor.holder().person_id());
+        check_circle(&context, &read.tables.keys, key, place)?;
+    }
+    let Some((kind, key_owner, target)) = recognize_target(read, target) else {
         return ordinary;
     };
     let key = target.key().clone();
@@ -978,8 +1027,12 @@ pub fn is_current_direct_holder(
     place: &Place,
     key: &Name,
     kind: ClaimSettingKind,
-    _slot: &SettingPlace,
+    slot: &SettingPlace,
 ) -> Result<(), Refusal> {
+    if matches!(slot, SettingPlace::Circle(_)) {
+        let context = setting_context(&read.folded, *place, actor.holder().person_id());
+        check_circle(&context, &read.tables.keys, key, slot)?;
+    }
     let power = super::judge_power(read, verb, actor, None, place)?;
     if power.is_proposal_grant() {
         return Err(Refusal::new(

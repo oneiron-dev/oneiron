@@ -5,7 +5,7 @@
 //! ([`KeyTable`]).
 
 use crate::compare::{no_wider_of, no_wider_under, value_fits};
-use crate::words;
+use crate::{Combination, SetBy, words};
 use core_base::register::{Name, Refusal, Register, RegisterBuilder};
 use core_decls::setting::{AbsentEnd, Carrier, CompareRule, KeyDecl, PlaceKind, SuppliedRule, Value};
 use core_decls::setting::ValueType;
@@ -32,6 +32,17 @@ impl KeyDeclRules for KeyDecl {
             if t != self.value_type {
                 return invalid("its compare rule does not take a value of its type");
             }
+        }
+        match self.combination {
+            Some(Combination::OrderedNeverMerged) if self.rule == CompareRule::NotComparable => {
+                return invalid("ordered non-merge needs an order");
+            }
+            Some(Combination::StrictestWithinArea | Combination::GovernedAlternative { .. })
+                if !self.rule.has_meet() =>
+            {
+                return invalid("combining bounds needs a meet");
+            }
+            _ => {}
         }
         if self.map_holds_names && self.value_type != ValueType::Map {
             return invalid("it says that its map holds names, and its value is no map");
@@ -134,7 +145,27 @@ impl KeyTable {
                 .declare(&owner, name, decl)
                 .map_err(|twice| Refusal::new(words::DECLARED_TWICE, twice.to_string()))?;
         }
-        Ok(KeyTable { keys: builder.close(), supplied })
+        let table = KeyTable { keys: builder.close(), supplied };
+        for decl in table.iter() {
+            if let Some(Combination::GovernedAlternative { switch }) = &decl.combination {
+                let policy = table.require(switch)?;
+                if table.owner_of(switch) != table.owner_of(&decl.name)
+                    || policy.places != [PlaceKind::Vault]
+                    || policy.set_by != SetBy::Risky
+                    || policy.rule != CompareRule::FalseIsStricter
+                    || policy.default != Value::Bool(false)
+                    || policy.retired
+                    || policy.combination.is_some()
+                    || switch == &decl.name
+                {
+                    return Err(Refusal::new(
+                        words::DECLARATION_INVALID,
+                        format!("{switch} must be the owner's risky, default-off vault switch"),
+                    ));
+                }
+            }
+        }
+        Ok(table)
     }
 
     /// The rule the owning notion supplies for a key; `None` when the key names none.

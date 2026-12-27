@@ -70,7 +70,8 @@ pub use compare::{
 pub use core_decls::setting::SuppliedRule as SuppliedOrder;
 pub use core_decls::setting::{
     AbsentEnd, AcrossKeys, Carrier, ChangeHook, ChangeSigner, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys,
-    SetBy, SuppliedRule, Sync, VALUE_DEPTH_LIMIT, Value, ValueBound, ValueType, WorkBound,
+    Combination, SetBy, SubjectRole, SuppliedRule, Sync, VALUE_DEPTH_LIMIT, Value, ValueBound,
+    ValueType, WorkBound,
 };
 pub use fit::{FitRow, fit_row_key, fitted_value, record_fit};
 pub use key::{KeyDeclRules, KeyTable};
@@ -83,10 +84,12 @@ pub use pack_default::{
     propose_default, proposed_row_key,
 };
 pub use read::{
-    Crossing, InForce, ReadAt, Source, crossing, crossing_under, mark_in_force, relaxed_risky,
+    CIRCLE_VISIBILITY, CircleAccess, Crossing, Explanation, InForce, PreferenceConflict, ReadAt,
+    ReadContext, Source, crossing, crossing_under, mark_in_force, relaxed_risky,
     value_in_force,
 };
 pub use row::{
+    CircleRecord,
     AcceptedKeys, ActAt, DefaultRead, DefaultRow, RowLeaves, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
     accepted_key_row_key, accepted_row_key, check_pack_install, clear, clear_as, default_row_key, end_values_at_row, first_commit, keys_new_in_build, read_default,
     row_place, row_place_id, set, set_as, slot_at_row, slot_fits, slot_of_row_key, slot_row_key, store_place, value_row_key, values_at_row,

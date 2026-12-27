@@ -127,6 +127,25 @@ impl SettingActPayload {
     pub fn encode(&self) -> Vec<u8> {
         postcard::to_allocvec(self).expect("a setting act payload encodes")
     }
+    /// Only circle writes extend the signed bytes. The frame binds the vault and signer;
+    /// the trailer binds the area independently of the claimed circle id.
+    pub fn encode_at(&self, context: &crate::ReadContext<'_>) -> Vec<u8> {
+        if self.writes.iter().any(|w| matches!(w.place, SettingPlace::Circle(_))) {
+            postcard::to_allocvec(&(self, context.area)).expect("a scoped setting act encodes")
+        } else {
+            self.encode()
+        }
+    }
+
+    pub fn signed_area(bytes: &[u8]) -> Result<core_rows::scope::Place, Refusal> {
+        let (payload, area) = postcard::from_bytes::<(Self, core_rows::scope::Place)>(bytes)
+            .map_err(|_| unreadable_act("a circle edit needs its signed area"))?;
+        if postcard::to_allocvec(&(payload, area)).ok().as_deref() != Some(bytes) {
+            return Err(unreadable_act("not a canonical scoped setting act"));
+        }
+        Ok(area)
+    }
+
     pub fn decode(bytes: &[u8]) -> Option<SettingActPayload> {
         postcard::from_bytes(bytes).ok()
     }
@@ -726,7 +745,13 @@ impl Slot {
         // A conflict with no value below every head: at the vault, the key's strictest (the empty vault slot is the
         // accepted default, which may be the loosest value: a cap switched on twice must never read as no cap); below
         // the vault, the empty slot, so the read walks on to the value above, which both heads replaced.
-        let apart = if *place == SettingPlace::Vault { SlotRead::Value(decl.strictest.clone()) } else { empty.clone() };
+        // A circle with conflicting heads must remain visible as a conflict in the
+        // projection, not disappear and let another peer appear to win.
+        let apart = if matches!(place, SettingPlace::Vault | SettingPlace::Circle(_)) {
+            SlotRead::Value(decl.strictest.clone())
+        } else {
+            empty.clone()
+        };
         let mut reading = Reading { slot: self, decl, empty, apart, memo: BTreeMap::new(), behind: BTreeSet::new() };
         let read = if heads.is_empty() { SlotRead::Unreadable } else { reading.combine(&heads, 0) };
         let standing = reading.standing(&heads, &read);
@@ -936,7 +961,7 @@ impl<'a> Reading<'a> {
         for stepped_back in 0..=self.slot.acts.len() {
             ids = self.counted_among(&ids);
             let reads: Vec<SlotRead> = ids.iter().map(|id| self.contribution(id, depth)).collect();
-            if self.decl.rule.has_meet() {
+            if self.merges_heads() {
                 return self.meet_reads(&reads);
             }
             if reads.contains(&SlotRead::Unreadable) {
@@ -1003,11 +1028,16 @@ impl<'a> Reading<'a> {
         common.iter().filter(|c| !common.iter().any(|d| d != *c && self.ancestors(d).contains(c))).copied().collect()
     }
 
+    fn merges_heads(&self) -> bool {
+        self.decl.rule.has_meet()
+            && !matches!(self.decl.combination, Some(crate::Combination::OrderedNeverMerged))
+    }
+
     fn standing(&mut self, heads: &[Id], read: &SlotRead) -> SlotStanding {
         if *read == SlotRead::Unreadable {
             return SlotStanding::Unreadable;
         }
-        if !self.decl.rule.has_meet() {
+        if !self.merges_heads() {
             let given: Vec<SlotRead> = self.counted_among(heads).iter().map(|h| self.contribution(h, 0)).collect();
             if given.iter().any(|g| self.normal(g) != self.normal(&given[0])) {
                 return SlotStanding::Conflict;
@@ -1074,10 +1104,16 @@ pub(crate) fn fold_act_per_key(
     if (one && writes.len() != 1) || writes.is_empty() {
         return Err(unreadable_act("a set act writes one row; a batch act at least one"));
     }
+    if writes.iter().any(|w| matches!(w.place, SettingPlace::Circle(_))) {
+        SettingActPayload::signed_area(act.payload)?;
+    }
     let mut slots_written = BTreeSet::new();
     for w in &writes {
         if !slots_written.insert((w.key.clone(), w.place)) {
             return Err(unreadable_act("an act writes each slot once"));
+        }
+        if matches!(w.place, SettingPlace::Circle(_)) && !keys.require(&w.key)?.admits(w.place.kind()) {
+            return Err(unreadable_act("the key admits no circle"));
         }
         if keys.get(&w.key).is_some_and(|d| d.sync == Sync::Install) {
             return Err(Refusal::new(

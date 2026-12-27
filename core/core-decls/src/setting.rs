@@ -358,6 +358,24 @@ impl SetBy {
     }
 }
 
+/// Which proved person a read is about. Missing evidence never substitutes another role.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SubjectRole {
+    #[default]
+    Acting,
+    Audience,
+    Contributor,
+}
+
+/// How applicable peers decide. An alternative needs a separate, settled risky switch
+/// of the same owner. It affects peers only, never an ancestor's ceiling.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Combination {
+    StrictestWithinArea,
+    GovernedAlternative { switch: Name },
+    OrderedNeverMerged,
+}
+
 /// The declaration of one setting key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KeyDecl {
@@ -398,6 +416,12 @@ pub struct KeyDecl {
     /// said, so a declaration written before it keeps its bytes and its pin.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub map_holds_names: bool,
+    /// Omission keeps the original read subject and the exact bytes of older declarations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subject: Option<SubjectRole>,
+    /// Omitted: meet bounded peers, leave unordered disagreements in conflict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combination: Option<Combination>,
     /// Its pack keeps the choice no longer as a Setting but as a field of a preset it ships
     /// (`core_pack_api::Declaration::retired_keys`): the name is a route to that field for the callers that still use
     /// it. The table of keys sets it, from the list the key was declared in; it is no part of a declaration's bytes.
@@ -435,6 +459,8 @@ impl KeyDecl {
             supplied_rule: None,
             row_kinds: Vec::new(),
             map_holds_names: false,
+            subject: None,
+            combination: None,
             retired: false,
         }
     }
@@ -490,6 +516,16 @@ impl KeyDecl {
     /// Each value of the key's map is one name, and no list, map or blank stands under one.
     pub fn map_holds_names(mut self) -> KeyDecl {
         self.map_holds_names = true;
+        self
+    }
+
+    pub fn subject(mut self, subject: SubjectRole) -> KeyDecl {
+        self.subject = Some(subject);
+        self
+    }
+
+    pub fn combination(mut self, rule: Combination) -> KeyDecl {
+        self.combination = Some(rule);
         self
     }
 
@@ -644,6 +680,8 @@ pub enum Source {
     Conflict,
     /// A rule across keys is broken, and this key reads the rule's repair (Setting's `values_under_rules`).
     BrokenRule,
+    /// A circle contributed but the reader may not inspect its identity.
+    HiddenCircle,
 }
 
 /// The input of `setting.set`: a value of a key at a place. A body sends it as the arguments of an input frame

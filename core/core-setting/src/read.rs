@@ -17,7 +17,11 @@ use crate::slot::SlotStanding;
 use crate::{SuppliedOrder, Value};
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal};
-use core_rows::scope::Axis;
+use core_rows::scope::{Axis, Place};
+use core_scope::acts::Rosters;
+use core_scope::log::RoomStatus;
+use core_scope::room::RoomRoster;
+use crate::{CircleRecord, Combination, SubjectRole, no_wider_of};
 use core_scope::ParentChain;
 use core_rows::store::View;
 use serde::{Deserialize, Serialize};
@@ -47,6 +51,151 @@ impl ReadAt {
     pub fn item(item: Id) -> ReadAt {
         ReadAt { item: Some(item), ..ReadAt::default() }
     }
+}
+
+/// A visibility admission alone never discloses a source.
+pub const CIRCLE_VISIBILITY: Name = Name::new("grant.circle.visibility");
+
+#[derive(Clone, Copy, Default)]
+pub struct CircleAccess {
+    pub visibility: bool,
+    pub inspect: bool,
+}
+
+impl CircleAccess {
+    /// Both decisions are the Gate's, on this reader and this area.
+    pub fn admitted(admits: impl Fn(&Name) -> bool) -> Self {
+        Self {
+            visibility: admits(&CIRCLE_VISIBILITY),
+            inspect: admits(&core_decls::grant::powers::READ),
+        }
+    }
+
+    pub fn may_identify(self) -> bool {
+        self.visibility && self.inspect
+    }
+}
+
+/// The Gate supplies the verified act, Scope's folded rosters, and, for replay,
+/// the signed ancestry. None of these come from the arguments of setting.set/read.
+pub struct ReadContext<'a> {
+    pub(crate) area: Place,
+    pub(crate) actor: Option<Id>,
+    vault: Option<Id>,
+    scope: &'a Rosters,
+    ancestors: Option<&'a BTreeSet<Id>>,
+    audience: Option<Id>,
+    contributor: Option<Id>,
+    /// Reserved for a proved governing Grant. Not an authority to edit a setting.
+    pub governor: Option<Id>,
+    pub access: CircleAccess,
+}
+
+impl<'a> ReadContext<'a> {
+    pub fn new(vault: Option<Id>, area: Place, actor: Option<Id>, scope: &'a Rosters) -> Self {
+        Self {
+            vault,
+            area,
+            actor,
+            scope,
+            ancestors: None,
+            audience: None,
+            contributor: None,
+            governor: None,
+            access: CircleAccess::default(),
+        }
+    }
+
+    pub fn among(mut self, ancestors: &'a BTreeSet<Id>) -> Self {
+        self.ancestors = Some(ancestors);
+        self
+    }
+
+    /// The holder proved as the audience, not a list of names in the request.
+    pub fn for_audience(mut self, holder: &core_decls::grant::Holder) -> Self {
+        self.audience = holder.person_id();
+        self
+    }
+
+    /// A contributor is a stored row's stamped writer, never its body's claim.
+    pub fn contributed_by(mut self, row: &core_rows::store::Row) -> Self {
+        self.contributor = Some(row.stamp.who);
+        self
+    }
+
+    fn subject(&self, decl: &KeyDecl, at: &ReadAt) -> Option<Id> {
+        match decl.subject {
+            None if !decl.admits(PlaceKind::Circle) => at.person,
+            None | Some(SubjectRole::Acting) => self.actor,
+            Some(SubjectRole::Audience) => self.audience,
+            Some(SubjectRole::Contributor) => self.contributor,
+        }
+    }
+
+    /// Consult only the roster lines the signer had seen. A room created beside
+    /// the act cannot confer standing, nor can a later archive change its past.
+    fn active(&self, room: &RoomRoster, member: Option<Id>) -> bool {
+        let historical;
+        let roster = if let Some(ancestors) = self.ancestors {
+            let known: Vec<_> = self
+                .scope
+                .carried
+                .iter()
+                .filter(|(act, line)| line.roster == room.room() && ancestors.contains(*act))
+                .map(|(_, line)| line.line)
+                .collect();
+            historical = room.as_known_by(&known);
+            &historical
+        } else {
+            room
+        };
+        !roster.log().is_empty()
+            && roster.status() != Some(RoomStatus::Archived)
+            && member.is_none_or(|who| roster.roster().member(&who).is_some())
+    }
+
+    /// Validate shared and personal references against the actual source, not the
+    /// claimed slot or a display name. Editing still requires ordinary Setting authority.
+    pub fn circle_fits(&self, slot: &SettingPlace) -> bool {
+        let (Some(vault), Some(actor)) = (self.vault, self.actor) else {
+            return false;
+        };
+        self.scope.rooms.values().any(|room| {
+            *room.place() == self.area
+                && [None, Some(actor)]
+                    .into_iter()
+                    .any(|personal| CircleRecord::of(vault, room, personal).place() == *slot)
+                && self.active(room, None)
+        })
+    }
+
+    fn redact(&self, source: Source) -> Source {
+        if self.access.may_identify() {
+            return source;
+        }
+        match source {
+            Source::Row(SettingPlace::Circle(_)) => Source::HiddenCircle,
+            Source::Unreadable(Some(SettingPlace::Circle(_))) => Source::Unreadable(None),
+            other => other,
+        }
+    }
+}
+
+/// Neither peer is singled out. These are possible targets, not edit permissions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PreferenceConflict {
+    pub for_person: Option<SettingPlace>,
+    pub for_scope: Option<SettingPlace>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Explanation {
+    pub effective: InForce,
+    pub area: Place,
+    pub sources: Vec<Source>,
+    pub conflict: Option<PreferenceConflict>,
+    /// The settled switch that selected a different combiner, if any.
+    pub alternative: Option<Name>,
 }
 
 /// What decided the value in force is a form of the seam (a pack reads it in the answer of `setting.read`): defined once there.
@@ -114,11 +263,9 @@ pub fn value_in_force(view: &dyn View, keys: &KeyTable, key: &Name, at: &ReadAt)
 }
 
 impl ReadAt {
-    /// The same walk with the reader's applicable circles. The caller supplies memberships
-    /// for this area and general memberships separately. Only the first scope with a row
-    /// participates, after project slots and before the vault. Within it bounds meet and
-    /// disagreeing unordered preferences stay a conflict.
-    pub fn value_in_force(
+    /// The internal walk on already partitioned ranks. Gate reads use `ReadContext`,
+    /// never externally supplied membership ids.
+    pub(crate) fn value_in_force(
         &self,
         view: &dyn View,
         keys: &KeyTable,
@@ -130,8 +277,228 @@ impl ReadAt {
         let mark = read_mark(view, decl);
         let slot = |place: &SettingPlace| read_slot(view, decl, place);
         let scopes = [area_circles, general_circles];
+        // A bare ReadAt supplies neither an audience nor a contributing row.
+        if matches!(decl.subject, Some(SubjectRole::Audience | SubjectRole::Contributor)) {
+            let at = ReadAt { person: None, ..self.clone() };
+            return Ok(walk(decl, mark, &at, &[], slot, read_default(view, decl)));
+        }
         Ok(walk(decl, mark, self, &scopes, slot, read_default(view, decl)))
     }
+}
+
+type Candidate = (Rank, SettingPlace, SlotRead, SlotStanding);
+
+impl ReadContext<'_> {
+    /// Filter by area and by actual roster membership before even reading a slot.
+    /// Personal peers, shared peers and ancestors are separate ranks. A wider area
+    /// can constrain a bound, but is never a peer of the current area.
+    fn circles(&self, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
+        let (Some(vault), Some(person)) = (self.vault, at.person) else {
+            return Vec::new();
+        };
+        let mut places = Vec::new();
+        for room in self.scope.rooms.values() {
+            let area = room.place();
+            let here = *area == self.area;
+            let ancestor = area.world == self.area.world
+                && (self.area.is_inside(area)
+                    || at
+                        .chain
+                        .ancestors
+                        .iter()
+                        .any(|(d, p)| *d > 0 && p.is_inside(area)));
+            if !(here || ancestor) || !self.active(room, Some(person)) {
+                continue;
+            }
+            let shared = CircleRecord::of(vault, room, None);
+            if here {
+                let own = CircleRecord {
+                    personal: Some(person),
+                    ..shared
+                };
+                places.push((Rank::MAX - 2, own.place()));
+            }
+            places.push((if here { Rank::MAX - 1 } else { Rank::MAX }, shared.place()));
+        }
+        places.sort();
+        places
+    }
+
+    pub fn value_in_force(
+        &self,
+        view: &dyn View,
+        keys: &KeyTable,
+        key: &Name,
+        at: &ReadAt,
+    ) -> Result<InForce, Refusal> {
+        let decl = keys.require(key)?;
+        if decl.subject.is_none() && !decl.admits(PlaceKind::Circle) && decl.combination.is_none() {
+            return value_in_force(view, keys, key, at);
+        }
+        Ok(self.explain(view, keys, key, at)?.effective)
+    }
+
+    /// The explanation is made from the deciding walk itself, before releasing
+    /// either the contributing rows or the single deciding source to the reader.
+    pub fn explain(
+        &self,
+        view: &dyn View,
+        keys: &KeyTable,
+        key: &Name,
+        at: &ReadAt,
+    ) -> Result<Explanation, Refusal> {
+        let decl = keys.require(key)?;
+        let at = ReadAt {
+            person: self.subject(decl, at),
+            ..at.clone()
+        };
+        let mark = read_mark(view, decl);
+        let mut places = places_along(decl, &at);
+        if decl.admits(PlaceKind::Circle) {
+            places.extend(self.circles(&at));
+        }
+        let mut rows: Vec<Candidate> = places
+            .into_iter()
+            .filter_map(|(rank, place)| {
+                let (read, standing) = read_slot(view, decl, &place);
+                (read != SlotRead::NoRow).then_some((rank, place, read, standing))
+            })
+            .collect();
+        let vault = if decl.admits(PlaceKind::Vault) {
+            read_slot(view, decl, &SettingPlace::Vault)
+        } else {
+            (SlotRead::NoRow, SlotStanding::Empty)
+        };
+        let bounded = decl.values_meet()
+            && (mark == SetBy::Risky
+                || decl.admits(PlaceKind::Circle)
+                || decl.combination.is_some());
+        if !bounded && let Some((first, ..)) = rows.first().cloned() {
+            rows.retain(|r| r.0 == first);
+        }
+        let mut sources: Vec<_> = rows
+            .iter()
+            .map(|(_, place, read, _)| {
+                self.redact(if *read == SlotRead::Unreadable {
+                    Source::Unreadable(Some(*place))
+                } else {
+                    Source::Row(*place)
+                })
+            })
+            .collect();
+        let default = read_default(view, decl);
+        let use_start =
+            rows.is_empty() || bounded && (vault.0 != SlotRead::NoRow || mark == SetBy::Risky);
+        if use_start {
+            sources.push(resolve(decl, mark, &[], vault.clone(), default.clone()).source);
+        }
+        let alternative = active_combiner(view, keys, decl);
+        let mut effective = if bounded {
+            resolve_bounds(
+                decl,
+                &mut rows,
+                vault,
+                default,
+                use_start,
+                alternative.is_some(),
+            )
+        } else {
+            resolve(decl, mark, &rows, vault, default)
+        };
+        effective.source = if effective.standing == SlotStanding::Conflict {
+            Source::Conflict
+        } else {
+            self.redact(effective.source)
+        };
+        let conflict = (effective.standing == SlotStanding::Conflict && !bounded).then(|| {
+            let target = match self.area.project {
+                Axis::One(project) if decl.admits(PlaceKind::Project) => {
+                    SettingPlace::Project(project)
+                }
+                _ => SettingPlace::Vault,
+            };
+            PreferenceConflict {
+                for_person: at
+                    .person
+                    .filter(|_| decl.admits(PlaceKind::Person))
+                    .map(SettingPlace::Person),
+                for_scope: decl.admits(target.kind()).then_some(target),
+            }
+        });
+        Ok(Explanation {
+            effective,
+            area: self.area,
+            sources,
+            conflict,
+            alternative,
+        })
+    }
+}
+
+fn active_combiner(view: &dyn View, keys: &KeyTable, decl: &KeyDecl) -> Option<Name> {
+    let Combination::GovernedAlternative { switch } = decl.combination.as_ref()? else {
+        return None;
+    };
+    let policy = keys.get(switch)?;
+    let admitted = read_mark(view, policy) == SetBy::Risky
+        && read_slot(view, policy, &SettingPlace::Vault)
+            == (SlotRead::Value(Value::Bool(true)), SlotStanding::Settled);
+    admitted.then(|| switch.clone())
+}
+
+/// A governed alternative picks a least restrictive *existing* peer, never an
+/// arbitrary winner among incomparable peers. Then the ordinary strict walk
+/// imposes all ceilings, even on a normal key. An unreadable row never opts out.
+fn resolve_bounds(
+    decl: &KeyDecl,
+    rows: &mut [Candidate],
+    vault: (SlotRead, SlotStanding),
+    default: DefaultRead,
+    use_start: bool,
+    alternative: bool,
+) -> InForce {
+    let non_merge = matches!(decl.combination, Some(Combination::OrderedNeverMerged));
+    for group in rows.chunk_by_mut(|a, b| a.0 == b.0) {
+        if group.len() < 2 || group.iter().any(|r| r.2 == SlotRead::Unreadable) {
+            continue;
+        }
+        let peers = matches!(group[0].1, SettingPlace::Circle(_)) && group[0].0 < Rank::MAX;
+        if alternative && peers && group.iter().all(|r| r.3 == SlotStanding::Settled) {
+            let widest = group
+                .iter()
+                .find(|candidate| {
+                    group.iter().all(|row| {
+                        matches!((&row.2, &candidate.2), (SlotRead::Value(a), SlotRead::Value(b))
+                    if no_wider_of(decl, a, b))
+                    })
+                })
+                .map(|r| r.1);
+            if let Some(winner) = widest {
+                for row in group {
+                    if row.1 != winner {
+                        row.2 = SlotRead::NoRow;
+                    }
+                }
+                continue;
+            }
+        } else if !non_merge || group.iter().all(|r| r.2 == group[0].2) {
+            continue;
+        }
+        return InForce {
+            value: decl.strictest.clone(),
+            source: Source::Conflict,
+            standing: SlotStanding::Conflict,
+        };
+    }
+    if use_start {
+        return resolve(decl, SetBy::Risky, rows, vault, default);
+    }
+    // A normal key's unanswered default is a fallback, not an ancestor row.
+    let seed = rows
+        .iter()
+        .find_map(|r| r.2.as_value(decl))
+        .expect("a deciding row");
+    resolve(decl, SetBy::Risky, rows, vault, DefaultRead::Accepted(seed))
 }
 
 fn walk(

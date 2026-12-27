@@ -1981,6 +1981,26 @@ fn fold_setting(
         }
     }
     let ancestors: BTreeSet<Id> = ancestry.ancestors(&id).into_iter().map(|a| a.0).collect();
+    if [core_setting::ACT_SET, core_setting::ACT_BATCH].contains(&act.body.kind)
+        && let Some(payload) = &payload
+        && payload
+            .writes
+            .iter()
+            .any(|w| matches!(w.place, core_setting::SettingPlace::Circle(_)))
+    {
+        use crate::judge::setting_proposal::{check_circle, setting_context};
+        let area = SettingActPayload::signed_area(&act.body.payload)?;
+        let actor = match &decider {
+            Some(Actor::Person(person)) => Some(*person),
+            _ => None,
+        };
+        let context = setting_context(f, area, actor).among(&ancestors);
+        for write in &payload.writes {
+            if matches!(write.place, core_setting::SettingPlace::Circle(_)) {
+                check_circle(&context, &cx.tables.keys, &write.key, &write.place)?;
+            }
+        }
+    }
     // For a normal key the act counts by these proofs: the power is live for an Owner, for a signer whose non-proposal
     // standing Grant for `setting.set` at the act's parents covers the required reach of every write in the act
     // (a normal key at `SettingPlace::Project(project)` is judged at that project's reach; every other place and every
@@ -6202,6 +6222,200 @@ mod tests {
             OwnerAccess::Direct,
             "direct owner-signed act opens via Direct"
         );
+    }
+
+    #[test]
+    fn p07_legacy_seven_tags_and_fingerprints_roundtrip_without_circle_collision() {
+        use crate::judge::setting_proposal::{check_circle, setting_context};
+        use crate::opening::OnceTarget;
+        use SettingPlace::*;
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
+        use core_setting::{CircleRecord, SettingActPayload, SettingPlace, SlotWrite};
+        let key = Name::new("probe.ceiling");
+        let (x, y) = (id("same slot id"), id("person"));
+        let mut digests = BTreeSet::new();
+        let mut rows = BTreeSet::new();
+        let places = [
+            Vault,
+            Project(x),
+            Person(x),
+            Machine(x),
+            Item(x),
+            Row(x),
+            PersonAtRow { row: x, person: y },
+            Circle(x),
+        ];
+        for (tag, slot) in places.into_iter().enumerate() {
+            let tag = [tag as u8];
+            let ids = match slot {
+                Vault => vec![],
+                PersonAtRow { .. } => vec![x.to_stored(), y.to_stored()],
+                _ => vec![x.to_stored()],
+            };
+            let mut bytes = tag.to_vec();
+            let mut row_bytes = key.as_str().as_bytes().to_vec();
+            row_bytes.push(0);
+            row_bytes.extend(tag);
+            for stored in &ids {
+                bytes.push(stored.len() as u8);
+                bytes.extend(stored);
+                row_bytes.extend(stored);
+            }
+            assert_eq!(postcard::from_bytes::<SettingPlace>(&bytes), Ok(slot));
+            assert_eq!(postcard::from_bytes::<PlaceKind>(&tag), Ok(slot.kind()));
+            let row = core_setting::value_row_key(&key, &slot);
+            assert_eq!(row.key, row_bytes);
+            assert_eq!(core_setting::slot_of_row_key(&row).unwrap().place, slot);
+            assert!(rows.insert(row));
+            let key_bytes = key.as_str().as_bytes();
+            let mut parts: Vec<&[u8]> = vec![b"setting.clear.v1", key_bytes, &tag];
+            parts.extend(ids.iter().map(|i| i.as_slice()));
+            let clear = OnceTarget::SettingClear {
+                key: key.clone(),
+                place: slot,
+            };
+            assert_eq!(
+                clear.digest(),
+                Id::of(core_checkin::PURPOSE_ONCE_TARGET, &parts)
+            );
+            assert!(digests.insert(clear.digest()));
+            let value = core_setting::encode_value(&Value::Int(6));
+            parts[0] = b"setting.set.v1";
+            parts.push(&value);
+            let set = OnceTarget::SettingSet {
+                key: key.clone(),
+                place: slot,
+                value: value.clone(),
+            };
+            assert_eq!(
+                set.digest(),
+                Id::of(core_checkin::PURPOSE_ONCE_TARGET, &parts)
+            );
+            assert!(digests.insert(set.digest()));
+        }
+
+        let core = Declaration::new(Name::new("core"), Version::new(1, 0, 0));
+        let mut probe = Declaration::new(Name::new("probe"), Version::new(1, 0, 0));
+        probe.keys.push(
+            KeyDecl::new(
+                key.clone(),
+                Value::Int(10),
+                Value::Int(0),
+                CompareRule::SmallerIsStricter,
+            )
+            .at(&[PlaceKind::Vault, PlaceKind::Circle]),
+        );
+        let t = Arc::new(put_together(&core, &[probe]).unwrap());
+        let mut m = TestMachine::new(&t, false);
+        let mut a = start_a(&m);
+        m.take_all(&a.acts);
+        let maker = core_scope::Actor {
+            who: first_person().0,
+            kind: core_scope::ActorKind::Human,
+        };
+        let made = core_scope::room::RoomRoster::make_at(
+            place(),
+            core_scope::roles::RoomRoles::shipped(),
+            &maker,
+            Moment(50),
+        )
+        .unwrap();
+        let (kind, bytes) = made.as_act();
+        let making = a.s.next(&m, &a.owner, a.vault, kind, bytes);
+        assert_eq!(m.take(&making), FoldOutcome::Counted);
+        let record = CircleRecord::of(a.vault.0, &made.roster, None);
+        let valid = record.place();
+        let other_vault = CircleRecord {
+            vault: id("elsewhere"),
+            ..record
+        };
+        let private = CircleRecord {
+            personal: Some(y),
+            ..record
+        };
+        let other_project = Place {
+            project: core_rows::scope::Axis::One(x),
+            ..place()
+        };
+        let mut refused = Vec::new();
+        for (area, slot, ok) in [
+            (place(), valid, true),
+            (other_project, valid, false),
+            (Place::whole_world(y), valid, false),
+            (place(), Circle(x), false),
+            (place(), other_vault.place(), false),
+            (place(), private.place(), false),
+        ] {
+            let cx = setting_context(&m.folded, area, Some(maker.who));
+            let proposal = check_circle(&cx, &t.keys, &key, &slot);
+            assert_eq!(proposal.is_ok(), ok);
+            let act_at = core_setting::ActAt {
+                place: &area,
+                actor: maker.who,
+                for_whom: maker.who,
+                machine: x,
+                row: None,
+            };
+            assert_eq!(cx.slot_fits(&act_at, &slot), ok);
+            let value = Value::Int(6);
+            let classified = cx.classify_change(
+                &m.view(),
+                &t.keys,
+                &core_setting::Actor::Person(maker.who),
+                &core_setting::Kin::default(),
+                &key,
+                slot,
+                Some(&value),
+            );
+            assert_eq!(classified.is_ok(), ok);
+            let write = SlotWrite::set(key.clone(), slot, &value, vec![]);
+            let bytes = SettingActPayload {
+                writes: vec![write],
+            }
+            .encode_at(&cx);
+            let edit =
+                a.s.next(&m, &a.owner, a.vault, core_setting::ACT_SET, bytes);
+            let outcome = m.take(&edit);
+            if ok {
+                assert_eq!(outcome, FoldOutcome::Counted);
+            } else {
+                assert_eq!(outcome, FoldOutcome::Refused);
+                refused.push(edit.id());
+            }
+        }
+        let archived = made
+            .roster
+            .set_status_by(
+                &maker,
+                core_scope::VaultStanding::Owner,
+                core_scope::log::RoomStatus::Archived,
+            )
+            .unwrap()
+            .unwrap();
+        let (kind, bytes) = archived.as_act();
+        let archive = a.s.next(&m, &a.owner, a.vault, kind, bytes);
+        assert_eq!(m.take(&archive), FoldOutcome::Counted);
+        let cx = setting_context(&m.folded, place(), Some(maker.who));
+        assert!(check_circle(&cx, &t.keys, &key, &valid).is_err());
+        let write = SlotWrite::clear(key.clone(), valid, vec![]);
+        let bytes = SettingActPayload {
+            writes: vec![write],
+        }
+        .encode_at(&cx);
+        let edit =
+            a.s.next(&m, &a.owner, a.vault, core_setting::ACT_BATCH, bytes);
+        assert_eq!(m.take(&edit), FoldOutcome::Refused);
+        refused.push(edit.id());
+        let replay = refold(&m.read(), 0).unwrap();
+        assert_eq!(*replay.next.setting, *m.folded.setting);
+        m.apply(vec![replay], vec![]);
+        for id in refused {
+            let word = core_setting::words::PLACE_NOT_ADMITTED;
+            assert_eq!(
+                log::verdict(&m.view(), &id),
+                Some(Verdict::CountsForNothing(word))
+            );
+        }
     }
 
     #[test]

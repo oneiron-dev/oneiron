@@ -112,6 +112,13 @@ pub fn classify_move(
     }
     match (before.as_value(decl), after) {
         (None, None) => Direction::Same,
+        // A new peer might widen the effective value if its alternative is enabled.
+        // The slot alone cannot prove a tightening, including in the list of changes.
+        (None, Some(_)) if matches!(place, SettingPlace::Circle(_))
+            && matches!(decl.combination, Some(crate::Combination::GovernedAlternative { .. })) =>
+        {
+            Direction::CannotCompare
+        }
         (None, Some(_)) if rule.has_meet() => Direction::Tightens,
         (Some(_), None) if rule.has_meet() => Direction::Loosens,
         (None, Some(_)) | (Some(_), None) => Direction::CannotCompare,
@@ -143,9 +150,46 @@ pub fn check_change(view: &dyn View, keys: &KeyTable, key: &Name, place: Setting
     (rule.check)(&before, after, signer)
 }
 
+impl crate::ReadContext<'_> {
+    pub fn classify_change(
+        &self,
+        view: &dyn View,
+        keys: &KeyTable,
+        actor: &Actor,
+        kin: &Kin,
+        key: &Name,
+        place: SettingPlace,
+        after: Option<&Value>,
+    ) -> Result<MoveClass, Refusal> {
+        if matches!(place, SettingPlace::Circle(_))
+            && (!matches!(actor, Actor::Person(id) if self.actor == Some(*id))
+                || !self.circle_fits(&place)
+                || !keys.require(key)?.admits(place.kind()))
+        {
+            return Err(Refusal::new(words::PLACE_NOT_ADMITTED, "not an active circle here"));
+        }
+        classify_row(view, keys, actor, kin, key, place, after)
+    }
+}
+
 /// Classifies a set or a clear of a value row against the rows of one view: the Gate's one call
 /// before it judges the change.
 pub fn classify_change(
+    view: &dyn View,
+    keys: &KeyTable,
+    actor: &Actor,
+    kin: &Kin,
+    key: &Name,
+    place: SettingPlace,
+    after: Option<&Value>,
+) -> Result<MoveClass, Refusal> {
+    if matches!(place, SettingPlace::Circle(_)) {
+        return Err(Refusal::new(words::PLACE_NOT_ADMITTED, "a circle needs a read context"));
+    }
+    classify_row(view, keys, actor, kin, key, place, after)
+}
+
+fn classify_row(
     view: &dyn View,
     keys: &KeyTable,
     actor: &Actor,
