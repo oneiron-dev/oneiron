@@ -149,11 +149,9 @@ fn notes_on(vault: &mut Vault, receipt: &core_gate::types::Receipt) -> Vec<Strin
     rows.into_iter().filter(|row| row.call == receipt.call).flat_map(|row| row.hooks).map(|note| note.note).collect()
 }
 
-/// The rows of Run's index of queued pack work in the closed store; the vault is opened again.
+/// Count queued pack work rows in the live store snapshot without closing or reopening the vault.
 fn queued_rows(vault: &mut Vault) -> usize {
-    let queued = vault.stored_rows().into_iter().filter(|(key, _)| key.table == Name::new("run.pack_work")).count();
-    vault.reopen();
-    queued
+    vault.host().gate().store_snapshot().scan(&Name::new("run.pack_work"), b"").len()
 }
 
 /// The door of need TAG-N7, by install, call and tick alone: a note is kept and its job fires and waits for the
