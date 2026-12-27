@@ -12,7 +12,7 @@ use core_pack_api::{
 };
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 5, 0);
+pub const VERSION: Version = Version::new(0, 6, 0);
 
 /// A nonzero `documents.diff.wait` (default 2000) enables the small diff; 0 disables it.
 /// The body has no clock. The diff is bounded by 2048 changed characters, not elapsed milliseconds.
