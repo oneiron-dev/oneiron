@@ -254,6 +254,8 @@ impl Seat {
             let args = ["hook", "start", "--query", TASK, "--session", session];
             let result = self
                 .program(&path, &args)
+                // A far harness, so the status of an unclaimed turn never depends on the test runner's ancestry.
+                .env("SSH_CONNECTION", "10.0.0.7 5 10.0.0.1 22")
                 .env(hook::REPLY_VIEW_VAR, "whole")
                 .output();
             drop(UnixStream::connect(&path).unwrap());
@@ -361,7 +363,7 @@ fn reads(id: &str) -> String {
 }
 
 /// A start's lines but those this row speaks of: the newest plan's, the handover's (its line or its block), and the
-/// recall's own count of its lines. Two sessions' starts then differ by the session's name alone, which is taken out.
+/// recall's own count of its lines. Normalize the starting session's name, leaving notices of other sessions intact.
 fn rest(out: &str, handover: &str, session: &str) -> Vec<String> {
     let mut block = false;
     out.lines()
@@ -395,7 +397,9 @@ fn a_newer_plan_leaves_the_handover_one_line_and_the_rest_as_it_was() {
     for at in EVERYWHERE {
         seated(at, |seat| {
             let handover = seat.write("plan", TITLE, HANDOVER, &[]);
+            // Leave morning open: ending it would add a kept turn and mark the carried memories as seen.
             let whole = seat.shows_whole("morning", &handover);
+            let since = hook::utc_text(seat.machine.now() / 1_000);
             let (plan, pin) = seat.write("plan", "Today", "Splice the heron rope.", &[]);
             let named = seat.names_in_one_line("noon", &handover);
             assert!(
@@ -405,9 +409,27 @@ fn a_newer_plan_leaves_the_handover_one_line_and_the_rest_as_it_was() {
                 )),
                 "{named}"
             );
-            let left = rest(&whole, &handover.0, "morning");
+            let mut left = rest(&whole, &handover.0, "morning");
             assert!(left.iter().any(|l| l.contains(CHARTER)), "{whole}");
-            assert_eq!(left, rest(&named, &handover.0, "noon"), "{at:?}");
+            let right = rest(&named, &handover.0, "noon");
+            // With a key folder, noon must name morning's open turn exactly once. Only its age uses wall time.
+            if at != At::Holder {
+                let room = seat.room.as_str().unwrap();
+                let prefix = format!(
+                    "- another session of yours (morning) has its turn open in room {room} since {since} ("
+                );
+                let suffix = format!(" s old, no server took it), asked: {TASK}");
+                let (i, age) = right
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, line)| {
+                        let age = line.strip_prefix(&prefix)?.strip_suffix(&suffix)?;
+                        Some((i, age.parse::<u64>().ok()?))
+                    })
+                    .unwrap_or_else(|| panic!("{at:?}: {named}"));
+                left.insert(i, format!("{prefix}{age}{suffix}"));
+            }
+            assert_eq!(left, right, "{at:?}");
         });
     }
 }
