@@ -4989,8 +4989,6 @@ impl Hook {
         (answer, tries)
     }
 
-    /// The names of `n` calls to come and the key's proof for each: ONE request at the door for all of them (none
-    /// for a hook with no key of its own).
     /// THE MAP IS READ AT THE VAULT'S DOOR (row m3-short-start-map-read-at-the-door): keeps the whole map of a start
     /// whose head is shortened in the person's ONE map note at this place ([`START_MAP_TAG`]) and gives the start as
     /// `render` shows it with the read of that note named, and its map. The note is found by a list that names its

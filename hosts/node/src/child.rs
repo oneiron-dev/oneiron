@@ -202,6 +202,22 @@ pub struct PinnedBuild {
     pub args: Vec<String>,
 }
 
+fn declared_builds(builds: Vec<PinnedBuild>) -> BTreeMap<ContentHash, Option<PinnedBuild>> {
+    let mut declared: BTreeMap<ContentHash, Option<PinnedBuild>> = BTreeMap::new();
+    for build in builds {
+        let entry = declared
+            .entry(build.hash)
+            .or_insert_with(|| Some(build.clone()));
+        if entry
+            .as_ref()
+            .is_some_and(|known| (&known.program, &known.args) != (&build.program, &build.args))
+        {
+            *entry = None;
+        }
+    }
+    declared
+}
+
 /// A fence this host proved it puts around a child. The only fences are the ones made here, so a fence that was not
 /// proved on this machine cannot be handed to a supervisor.
 #[derive(Clone, Debug)]
@@ -962,15 +978,8 @@ impl Supervisor {
     /// A supervisor of these builds behind these fences, and nothing else. Two builds of one pin that differ in
     /// their program path or their arguments are one pin with two meanings: a start of it is refused.
     pub fn new(builds: Vec<PinnedBuild>, fences: Vec<Fence>) -> Supervisor {
-        let mut declared: BTreeMap<ContentHash, Option<PinnedBuild>> = BTreeMap::new();
-        for build in builds {
-            let entry = declared.entry(build.hash).or_insert_with(|| Some(build.clone()));
-            if entry.as_ref().is_some_and(|known| (&known.program, &known.args) != (&build.program, &build.args)) {
-                *entry = None;
-            }
-        }
         Supervisor {
-            builds: declared,
+            builds: declared_builds(builds),
             fences: fences.into_iter().map(|f| (f.name.clone(), f)).collect(),
             children: Mutex::new(Children::default()),
         }

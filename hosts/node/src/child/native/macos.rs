@@ -188,18 +188,6 @@ pub(super) fn create_private_run_dir(root: Option<&Path>) -> io::Result<PathBuf>
     ))
 }
 
-pub(super) fn write_strict_config(run_dir: &Path, json_bytes: &[u8]) -> io::Result<PathBuf> {
-    let path = run_dir.join("config.json");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
-    file.write_all(json_bytes)?;
-    file.flush()?;
-    Ok(path)
-}
-
 pub(super) fn socket_path_for(run_dir: &Path) -> io::Result<PathBuf> {
     let path = run_dir.join("neon.sock");
     if path.as_os_str().as_bytes().len() > MAX_UNIX_SOCKET_PATH_BYTES {

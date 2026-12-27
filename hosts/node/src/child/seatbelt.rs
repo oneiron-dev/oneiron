@@ -375,10 +375,9 @@ impl SeatbeltProbePlan {
         matches!(self.kind, SeatbeltProbeKind::ReadAndWrite)
     }
 
+    /// Both kinds require a canary outside the writable paths.
     pub fn proves_write_denial(&self) -> bool {
-        match self.kind {
-            SeatbeltProbeKind::ReadAndWrite | SeatbeltProbeKind::WriteOnly => true,
-        }
+        true
     }
 }
 

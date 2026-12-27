@@ -92,7 +92,6 @@ const HOST_PORT: &str = "linux-scope.host";
 const LAUNCH_OP: &str = "linux-scope.host.launch";
 const PROVIDER_NAME: &str = "linux-scope";
 const PURPOSE_NOT_SENT: Purpose = Purpose::new("host.local_scope.not_sent");
-const PURPOSE_SIGNER_KEY: Purpose = Purpose::new("host.local_scope.signer");
 const LOCAL_SCOPE_INVALID: Name = Name::new("host.local_scope_invalid");
 const METER_UNAVAILABLE: Name = Name::new("gate.meter_unavailable");
 const METER_NO_ROOM: Name = Name::new("gate.meter_no_room");
@@ -2149,12 +2148,6 @@ impl OutsidePort for LocalScopePort {
         // Evaluate signed limits from `budget.limits` via `limits_snapshot` -> `policy::show`.
         let snapshot = limits_snapshot(view).map_err(|_| meter_unavailable("limits unreadable"))?;
         let amount = validated.maximum_ms.div_ceil(1_000);
-        if amount == 0 {
-            return Err(Refusal::new(
-                gpu_words::CUTOFF_NEEDED,
-                "launch cutoff must be positive",
-            ));
-        }
         let policy_scope = policy::Scope {
             line: policy::LineKey {
                 provider: PROVIDER_NAME.to_string(),
@@ -3441,7 +3434,6 @@ fn open_or_create_signers(signer_dir: &Path) -> Result<(PurposeSigner, PurposeSi
             .map_err(|e| invalid_scope(format!("sync signer handle: {e}")))?;
         fs::rename(&next, &handle_path)
             .map_err(|e| invalid_scope(format!("rename signer handle: {e}")))?;
-        let _ = PURPOSE_SIGNER_KEY;
         handle
     };
     let start = ks

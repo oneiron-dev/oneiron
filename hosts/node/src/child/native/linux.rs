@@ -12,11 +12,11 @@ use super::super::linux::{
 use super::super::{ChildBudget, FENCE_NOT_PROVED, Fence, PinnedBuild};
 use core_base::register::Refusal;
 use std::ffi::{CString, OsStr};
-use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::fs::{DirBuilder, File, Permissions};
 use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, FileTypeExt, MetadataExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -293,18 +293,6 @@ pub(super) fn create_private_run_dir(root: Option<&Path>) -> io::Result<PathBuf>
         io::ErrorKind::AlreadyExists,
         "could not allocate unique private run directory",
     ))
-}
-
-pub(super) fn write_strict_config(run_dir: &Path, json_bytes: &[u8]) -> io::Result<PathBuf> {
-    let path = run_dir.join("config.json");
-    let mut file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&path)?;
-    file.write_all(json_bytes)?;
-    file.flush()?;
-    Ok(path)
 }
 
 pub(super) fn socket_path_for(run_dir: &Path) -> io::Result<PathBuf> {

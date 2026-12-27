@@ -235,6 +235,27 @@ fn strip_single_line(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
     ),
     target_os = "macos"
 ))]
+fn write_strict_config(run_dir: &Path, json_bytes: &[u8]) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let path = run_dir.join("config.json");
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)?;
+    file.write_all(json_bytes)?;
+    file.flush()?;
+    Ok(path)
+}
+
+#[cfg(any(
+    all(
+        target_os = "linux",
+        any(target_arch = "x86_64", target_arch = "aarch64")
+    ),
+    target_os = "macos"
+))]
 struct RunDirGuard {
     path: Option<PathBuf>,
 }
@@ -443,20 +464,8 @@ impl NativeSupervisor {
     /// Declaring the same build hash twice with differing program paths or arguments marks that
     /// hash conflicting so every launch of it is refused with [`CHILD_BUILD_NOT_DECLARED`].
     pub fn new(builds: Vec<PinnedBuild>) -> NativeSupervisor {
-        let mut declared: BTreeMap<ContentHash, Option<PinnedBuild>> = BTreeMap::new();
-        for build in builds {
-            let entry = declared
-                .entry(build.hash)
-                .or_insert_with(|| Some(build.clone()));
-            if entry
-                .as_ref()
-                .is_some_and(|known| (&known.program, &known.args) != (&build.program, &build.args))
-            {
-                *entry = None;
-            }
-        }
         NativeSupervisor {
-            builds: declared,
+            builds: super::declared_builds(builds),
             children: Mutex::new(NativeChildren::default()),
             sandbox_exec: None,
         }
@@ -580,7 +589,7 @@ impl NativeSupervisor {
             )
         })?;
         let config_path =
-            platform::write_strict_config(dir_guard.path(), &config_json).map_err(not_started)?;
+            write_strict_config(dir_guard.path(), &config_json).map_err(not_started)?;
         let fence = platform::prepare_fence(build, dir_guard.path(), self.sandbox_exec.as_deref())?;
         let fence_record = fence.record();
         let model_fd = platform::SealedReadOnlyFd::from_bytes(model_bytes).map_err(not_started)?;
@@ -840,7 +849,7 @@ impl NativeSupervisor {
             )
         })?;
         let config_path =
-            platform::write_strict_config(dir_guard.path(), &config_json).map_err(not_started)?;
+            write_strict_config(dir_guard.path(), &config_json).map_err(not_started)?;
         let fence = platform::prepare_fence(build, dir_guard.path(), self.sandbox_exec.as_deref())?;
         let fence_record = fence.record();
         let model_fd = platform::SealedReadOnlyFd::from_bytes(model_bytes).map_err(not_started)?;

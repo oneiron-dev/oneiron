@@ -346,6 +346,17 @@ fn row_of(read: &PlainRead) -> Reached {
 /// header its login is placed in: two values under one name would leave the far side to choose which one holds.
 const WRITTEN_BY_THE_HOST: [&str; 5] = ["host", "content-length", "connection", "transfer-encoding", ACT_HEADER];
 
+/// The `Host` of a request to `endpoint`: the authority of its URL as the URL is written (RFC 9112,
+/// 3.2), the host with its port when the URL names one, that is another than its scheme's own.
+fn host_header(endpoint: &Endpoint) -> String {
+    let own = if endpoint.tls { 443 } else { 80 };
+    let host = endpoint.host.as_str();
+    let without = host
+        .strip_suffix(&format!(":{own}"))
+        .filter(|_| endpoint.port == own);
+    without.unwrap_or(host).to_string()
+}
+
 /// The first of the request's own headers that names a header this host or the broker writes.
 fn a_header_written_for_it(wire: &WireRequest) -> Option<&str> {
     let placed = wire.header.as_ref().map(|(name, _)| name.as_str());

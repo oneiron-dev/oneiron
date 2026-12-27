@@ -209,10 +209,6 @@ impl ResidentProfile {
         obj.insert("digest".into(), Value::String(hex::encode(&digest.0)));
         Ok(Value::Object(obj))
     }
-
-    fn into_shown_json(self) -> Result<Value, CommandError> {
-        Ok(Value::Object(self.to_base_map()?))
-    }
 }
 
 fn admit_command(ref_json: &str) -> Result<Value, CommandError> {
@@ -290,7 +286,7 @@ fn show_command(person_text: &str, place_json: &str) -> Result<Value, CommandErr
     let place = parse_place_str(place_json, "resident.show: `place`")?;
     let door_path = owner_door()?;
     let profile = read_resident_profile(&door_path, person, place, None, None)?;
-    profile.into_shown_json()
+    Ok(Value::Object(profile.to_base_map()?))
 }
 
 fn owner_door() -> Result<PathBuf, CommandError> {

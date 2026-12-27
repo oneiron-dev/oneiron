@@ -107,7 +107,7 @@ fn entry_admits(entry: &str, model: &str) -> bool {
 }
 
 fn list_admits(listed: &[String], model: &str) -> bool {
-    !listed.is_empty() && listed.iter().any(|entry| entry_admits(entry, model))
+    listed.iter().any(|entry| entry_admits(entry, model))
 }
 
 fn route_coherent(selected: &Selection) -> bool {

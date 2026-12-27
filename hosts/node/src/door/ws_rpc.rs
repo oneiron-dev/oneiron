@@ -36,7 +36,7 @@ use core_people::Presented;
 use core_rows::scope::Place;
 use core_secret::Signature;
 use core_vault::SignedAct;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::convert::Infallible;
 use std::io;
 use std::sync::Arc;
@@ -65,6 +65,44 @@ struct Request {
     acts_raw: Vec<String>,
 }
 
+pub(super) fn bad_request(why: &str) -> NotDone {
+    (-32602, why.to_owned(), None)
+}
+
+fn rpc_text(payload: &[u8]) -> Result<&str, NotDone> {
+    let text = std::str::from_utf8(payload).map_err(|_| bad_request("the call is no JSON text"))?;
+    // A list would be read as the fields in their order.
+    if !text.trim_start().starts_with('{') {
+        return Err(bad_request("the call is no JSON object"));
+    }
+    Ok(text)
+}
+
+pub(super) fn parse_rpc_object(payload: &[u8]) -> Result<Map<String, Value>, NotDone> {
+    match serde_json::from_str::<Value>(rpc_text(payload)?) {
+        Ok(Value::Object(map)) => Ok(map),
+        _ => Err(bad_request("the call does not read as a JSON object")),
+    }
+}
+
+fn read_request(payload: &[u8]) -> Result<Request, NotDone> {
+    let text = rpc_text(payload)?;
+    serde_json::from_str(text).map_err(|e| {
+        let why = unquoted_text(&e, text);
+        bad_request(&format!("the call does not read: {why}"))
+    })
+}
+
+fn typed_args(forms: &Forms, verb: &str, args: Value) -> Result<(Name, Vec<u8>), NotDone> {
+    // The error of a text that is no name holds the text.
+    let verb = Name::parse(verb).map_err(|_| bad_request("the call's verb is no name"))?;
+    match forms.rpc_request_bytes(&verb, args) {
+        Some(Ok(bytes)) => Ok((verb, bytes)),
+        Some(Err(not)) => Err(not_the_form(&not)),
+        None => Err(not_projected(&verb)),
+    }
+}
+
 /// One typed call as the loop takes it, read and converted on the connection's own thread. Its caller is the key the
 /// connection proved, which the Gate alone makes: nothing in a request could name another.
 pub(super) struct Call {
@@ -82,23 +120,8 @@ impl Call {
     }
 
     fn read(key: &BoundKey, forms: &Forms, payload: &[u8]) -> Result<Call, NotDone> {
-        let bad = |why: &str| (-32602, why.to_string(), None);
-        let text = std::str::from_utf8(payload).map_err(|_| bad("the call is no JSON text"))?;
-        // A list would be read as the fields in their order.
-        if !text.trim_start().starts_with('{') {
-            return Err(bad("the call is no JSON object"));
-        }
-        let request: Request = serde_json::from_str(text).map_err(|e| {
-            let why = unquoted_text(&e, text);
-            bad(&format!("the call does not read: {why}"))
-        })?;
-        // The error of a text that is no name holds the text.
-        let verb = Name::parse(&request.verb).map_err(|_| bad("the call's verb is no name"))?;
-        let args = match forms.rpc_request_bytes(&verb, request.args) {
-            Some(Ok(bytes)) => bytes,
-            Some(Err(not)) => return Err(not_the_form(&not)),
-            None => return Err(not_projected(&verb)),
-        };
+        let request = read_request(payload)?;
+        let (verb, args) = typed_args(forms, &request.verb, request.args)?;
         Ok(Call {
             key: key.clone(),
             call: call_named(request.call.as_deref()),
@@ -138,24 +161,11 @@ fn read_sub_open(
     payload: &[u8],
     sink: Sink,
 ) -> Result<SubOpen, NotDone> {
-    let bad = |why: &str| (-32602, why.to_string(), None);
-    let text = std::str::from_utf8(payload).map_err(|_| bad("the call is no JSON text"))?;
-    if !text.trim_start().starts_with('{') {
-        return Err(bad("the call is no JSON object"));
-    }
-    let request: Request = serde_json::from_str(text).map_err(|e| {
-        let why = unquoted_text(&e, text);
-        bad(&format!("the call does not read: {why}"))
-    })?;
+    let request = read_request(payload)?;
     if !request.acts_raw.is_empty() {
-        return Err(bad("a subscription takes no signed acts"));
+        return Err(bad_request("a subscription takes no signed acts"));
     }
-    let verb = Name::parse(&request.verb).map_err(|_| bad("the call's verb is no name"))?;
-    let args = match forms.rpc_request_bytes(&verb, request.args) {
-        Some(Ok(bytes)) => bytes,
-        Some(Err(not)) => return Err(not_the_form(&not)),
-        None => return Err(not_projected(&verb)),
-    };
+    let (verb, args) = typed_args(forms, &request.verb, request.args)?;
     Ok(SubOpen {
         conn,
         id,
@@ -180,7 +190,7 @@ pub struct Route {
 }
 
 impl Route {
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(super) fn new(
         queue: mpsc::Sender<Asked>,
         waiting: Arc<AtomicBool>,

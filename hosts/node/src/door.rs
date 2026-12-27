@@ -1866,6 +1866,20 @@ impl Host {
                 )
         };
 
+        let failed_call = |data: Option<Value>| {
+            let word = data
+                .as_ref()
+                .and_then(|d| d.get("word"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let status = if is_auth_word(word) || side == Side::Seats {
+                "denied"
+            } else {
+                "no_answer"
+            };
+            json!({"status": status, "word": word})
+        };
+
         let result: Value = (|| {
             // Step 1: Check existing accepted binding via `gpu.order.for_ticket` before planning anew.
             let ticket_args = postcard::to_allocvec(&query.ticket).unwrap_or_default();
@@ -1928,17 +1942,7 @@ impl Host {
                         return json!({"status": "no_answer", "word": w});
                     }
                 }
-                Err((_, _, data)) => {
-                    let w = data
-                        .as_ref()
-                        .and_then(|d| d.get("word"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if is_auth_word(w) || side == Side::Seats {
-                        return json!({"status": "denied", "word": w});
-                    }
-                    return json!({"status": "no_answer", "word": w});
-                }
+                Err((_, _, data)) => return failed_call(data),
             }
 
             if query.existing_only {
@@ -1977,17 +1981,7 @@ impl Host {
                     }
                     return json!({"status": "no_answer", "word": w});
                 }
-                Err((_, _, data)) => {
-                    let w = data
-                        .as_ref()
-                        .and_then(|d| d.get("word"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if is_auth_word(w) || side == Side::Seats {
-                        return json!({"status": "denied", "word": w});
-                    }
-                    return json!({"status": "no_answer", "word": w});
-                }
+                Err((_, _, data)) => return failed_call(data),
             };
 
             // Check if this caller's `job-authorize/<ticket hex>` is currently held.
@@ -2050,17 +2044,7 @@ impl Host {
                     }
                     return json!({"status": "no_answer", "word": w});
                 }
-                Err((_, _, data)) => {
-                    let w = data
-                        .as_ref()
-                        .and_then(|d| d.get("word"))
-                        .and_then(Value::as_str)
-                        .unwrap_or("");
-                    if is_auth_word(w) || side == Side::Seats {
-                        return json!({"status": "denied", "word": w});
-                    }
-                    return json!({"status": "no_answer", "word": w});
-                }
+                Err((_, _, data)) => return failed_call(data),
             };
 
             let snapshot = self.gate.store_snapshot();

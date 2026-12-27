@@ -184,13 +184,11 @@ struct ReceiptMeta {
     acts: Vec<Value>,
 }
 
-struct ConfirmedPlace(Place);
-
-fn confirm_place(expected: Place, actual: Place) -> Result<ConfirmedPlace, String> {
+fn confirm_place(expected: Place, actual: Place) -> Result<(), String> {
     if actual != expected {
         return Err(wrong_place_msg(expected, actual));
     }
-    Ok(ConfirmedPlace(actual))
+    Ok(())
 }
 
 fn axis_or_whole(axis: Axis, keep: bool) -> Axis {
@@ -293,7 +291,7 @@ impl<'a> DoorReader<'a> {
         table: Place,
         task: Id,
         dispatch: Option<DispatchSeen>,
-    ) -> Result<ConfirmedPlace, String> {
+    ) -> Result<(), String> {
         if let Some(dispatch) = dispatch {
             if dispatch.task != task {
                 return Err("task dispatch view does not match task id".into());
@@ -449,8 +447,7 @@ impl TaskReader for DoorReader<'_> {
                 if seen.key != RowKey::by_id(TABLE_ENTITY, task) {
                     return Err("task row key does not match task id".into());
                 }
-                let confirmed = self.verify_task_place(table, task, dispatch)?;
-                debug_assert_eq!(confirmed.0, table);
+                self.verify_task_place(table, task, dispatch)?;
                 Ok(seen)
             }
             Err(err) if err.contains(words::NO_SUCH_TASK.as_str()) => {

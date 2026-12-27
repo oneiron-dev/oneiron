@@ -1096,9 +1096,7 @@ pub(crate) fn ask<'a>(
             proved = Instant::now();
         }
         std::thread::sleep(LOOK);
-        let Some(args) = kept.clone() else {
-            return Asked::Failed(why(&told));
-        };
+        let args = kept.clone().expect("the held ask kept its arguments");
         let seen = seats.call(
             place,
             &pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT,

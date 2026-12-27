@@ -9,7 +9,8 @@
 //! without blocking the Gate tick, and fails closed on `Handle` or `Pool` drop.
 
 use super::{
-    Bounded, HttpPort, NAME_NOT_RESOLVED, Resolver, a_header_written_for_it, left, no_session, wipe,
+    Bounded, HttpPort, NAME_NOT_RESOLVED, Resolver, a_header_written_for_it, host_header, left,
+    no_session, wipe,
 };
 use crate::outside::websocket::{self, Duplex as WsDuplex, Message as WsMessage, ReadStep};
 use core_base::fingerprint::Id;
@@ -405,15 +406,6 @@ fn another_reach(endpoint: &Endpoint, wire: &WireRequest) -> Option<&'static str
     } else {
         None
     }
-}
-
-fn host_header(endpoint: &Endpoint) -> String {
-    let own = if endpoint.tls { 443 } else { 80 };
-    let host = endpoint.host.as_str();
-    let without = host
-        .strip_suffix(&format!(":{own}"))
-        .filter(|_| endpoint.port == own);
-    without.unwrap_or(host).to_string()
 }
 
 /// Handle returned immediately when pre-connect checks fail before spawning a worker.

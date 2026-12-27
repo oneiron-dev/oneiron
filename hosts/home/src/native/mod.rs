@@ -659,10 +659,7 @@ fn within(text: &str, most: usize) -> String {
     if text.len() <= most {
         return text.to_string();
     }
-    let end = (0..=most)
-        .rev()
-        .find(|end| text.is_char_boundary(*end))
-        .unwrap_or(0);
+    let end = text.floor_char_boundary(most);
     format!("{} [cut here: {} bytes in all]", &text[..end], text.len())
 }
 
@@ -770,7 +767,12 @@ fn step_of(
 
 /// The models on offer now that the resident's definition says it may be: by their names, or by their family's.
 fn admitted_of(resident: &resident::Proved, offers: &ports::Offers) -> Vec<String> {
-    let family = |model: &str| model.split('@').next().unwrap_or(model).to_string();
+    let family = |model: &str| {
+        model
+            .split_once('@')
+            .map_or(model, |(family, _)| family)
+            .to_string()
+    };
     let admits = |model: &String| {
         let mut listed = resident.models.iter();
         listed.any(|allowed| allowed == model || *allowed == family(model))
@@ -960,6 +962,13 @@ impl OpenProof<'_> {
     }
 }
 
+/// A hold does not end permission.
+fn not_ended(permission: &Permission) -> Result<(), Stop> {
+    (!permission.is_ended())
+        .then_some(())
+        .ok_or(Stop::Permission)
+}
+
 impl Open<'_> {
     fn proof(&self) -> OpenProof<'_> {
         OpenProof {
@@ -972,18 +981,6 @@ impl Open<'_> {
             window: self.window,
             claimed: self.claimed,
         }
-    }
-
-    /// Fails with `Stop::Permission` only when the permission has ended (not during a hold).
-    fn not_ended(&self) -> Result<(), Stop> {
-        (!self.delivery.permission.is_ended())
-            .then_some(())
-            .ok_or(Stop::Permission)
-    }
-
-    /// The order lasts as long as its unit: a cancel, a deadline or a stop ends that.
-    fn unit_runs(&self) -> Result<bool, native_job::Error> {
-        native_job::unit_runs(self.scope, self.bound.key)
     }
 
     /// The order, both its stops, person, definition, task, try, brief, route and both principals' leave, read again
@@ -1073,17 +1070,20 @@ impl Open<'_> {
             },
             &step,
             self.delivery,
-            &|| !matches!(self.unit_runs(), Ok(false)) && self.builder.unstopped() != Some(false),
+            &|| {
+                !matches!(native_job::unit_runs(self.scope, self.bound.key), Ok(false))
+                    && self.builder.unstopped() != Some(false)
+            },
         ) {
             Asked::Answered(delivered) => delivered,
             Asked::Stopped(hold) => {
                 self.journal.held(&kept, &hold);
-                self.not_ended()?;
+                not_ended(&self.delivery.permission)?;
                 return Err(self.proof().halted());
             }
             Asked::Failed(why) => {
                 self.journal.held(&kept, "no answer");
-                self.not_ended()?;
+                not_ended(&self.delivery.permission)?;
                 return Err(Stop::Failed(format!("{operation} was not answered: {why}")));
             }
         };
@@ -1137,7 +1137,7 @@ impl Open<'_> {
             || proof.proved(),
             act,
         )?;
-        self.not_ended()?;
+        not_ended(&self.delivery.permission)?;
         match outcome {
             Ok(outcome) => Ok(Some(outcome)),
             Err(refusal) if refusal.word.as_str() == "native.stopped" => {
@@ -1500,7 +1500,7 @@ fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
     .map_err(|refusal| Stop::Failed(refusal.why.to_string()))?;
     if by_programs {
         let (said, checked, handed) = open.by_programs(&mut runner, &resident)?;
-        return close(&mut open, &win, said, Some(checked), Some(handed));
+        return close(&mut open, &win, said, checked, handed);
     }
 
     let mut phase = Phase::Claim;
@@ -1571,7 +1571,13 @@ fn turn(delivery: &Delivery, program: &Path) -> Result<String, Stop> {
             Action::End { text } => break text,
         };
     };
-    close(&mut open, &win, said, checked, handed)
+    close(
+        &mut open,
+        &win,
+        said,
+        checked.expect("hand-in follows a successful check"),
+        handed.expect("end follows a successful hand-in"),
+    )
 }
 
 /// Ends the turn whole with the words `said`, on the check and the hand-in as the tools gave them to this host, and
@@ -1580,14 +1586,11 @@ fn close(
     open: &mut Open<'_>,
     win: &Win,
     said: String,
-    checked: Option<ToolOutcome>,
-    handed: Option<ToolOutcome>,
+    checked: ToolOutcome,
+    handed: ToolOutcome,
 ) -> Result<String, Stop> {
     let (delivery, order, builder) = (open.delivery, open.order, open.builder);
     let (binding, scope, bound) = (&*delivery.binding, open.scope, open.bound);
-    let (Some(checked), Some(handed)) = (checked, handed) else {
-        return Err("the turn has no check and hand-in to end on".into());
-    };
     let commit = handed
         .commit
         .clone()

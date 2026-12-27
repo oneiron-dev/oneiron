@@ -356,7 +356,13 @@ impl<'a> Caller<'a> {
         let place = next.place;
         let signed = SignedRevision::sign(next, me, &self.keys, &self.key)
             .ok_or_else(|| Stop::Unasked("the caller's key signs no revision".into()))?;
-        self.asks(&part, &REVISE, Some(place), &Revised::Signed(signed))?;
+        self.asks_from(
+            &mut 0,
+            &part,
+            &REVISE,
+            Some(place),
+            &Revised::Signed(signed),
+        )?;
         Ok(true)
     }
 
@@ -400,10 +406,11 @@ impl<'a> Caller<'a> {
         let mut n = 0u32;
         loop {
             let part = |act: &str| json!(["companion", me, act, name, n]);
-            let invited = self.asks(&part("invite"), &people::INVITE, None, &invite)?;
+            let invited =
+                self.asks_from(&mut 0, &part("invite"), &people::INVITE, None, &invite)?;
             let Invited { invitation, person } = read(&people::INVITE, &invited)?;
             let invitation = InvitationArgs { invitation };
-            match self.asks(&part("accept"), &people::ACCEPT, None, &invitation) {
+            match self.asks_from(&mut 0, &part("accept"), &people::ACCEPT, None, &invitation) {
                 Err(Stop::Refused { refusal, .. }) if !OVER.contains(&refusal.word) => {
                     return Err(self.takes_back(&invitation, refusal));
                 }
@@ -439,17 +446,7 @@ impl<'a> Caller<'a> {
     /// waits since an earlier run, once its ask is taken back: nobody may be there to answer it, and the rules in
     /// force now judge the new one. One ask stands at a time. Nobody else may take an ask back: theirs waits on for
     /// an answer. Only an act told under a name of this part is taken back: every other act of the caller's stands.
-    fn asks(
-        &mut self,
-        part: &Value,
-        verb: &Name,
-        place: Option<Place>,
-        args: &impl Serialize,
-    ) -> Result<Vec<u8>, Stop> {
-        self.asks_from(&mut 0, part, verb, place, args)
-    }
-
-    /// The same from the part's `n`th name on: `n` ends at the name that has the answer.
+    /// Start at the part's `n`th name; `n` ends at the name that has the answer.
     fn asks_from(
         &mut self,
         n: &mut u32,

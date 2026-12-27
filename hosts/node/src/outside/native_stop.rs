@@ -49,47 +49,7 @@ const GIT_CANCEL_GRACE: Duration = Duration::from_millis(1200);
 
 const SIGTERM: i32 = 15;
 const SIGKILL: i32 = 9;
-#[cfg(target_os = "linux")]
-const SIGCONT: i32 = 18;
-#[cfg(target_os = "linux")]
-const SIGSTOP: i32 = 19;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const SIGCONT: i32 = 19;
-#[cfg(any(
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-))]
-const SIGSTOP: i32 = 17;
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-)))]
 const SIGCONT: i32 = libc::SIGCONT;
-#[cfg(not(any(
-    target_os = "linux",
-    target_os = "macos",
-    target_os = "ios",
-    target_os = "freebsd",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "dragonfly"
-)))]
 const SIGSTOP: i32 = libc::SIGSTOP;
 const SIGTERM_MASK: u64 = 1u64 << (SIGTERM - 1);
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -2349,9 +2309,10 @@ fn step_guest_term(namespaces: &BTreeMap<NsId, File>, grace: &mut GraceState) ->
         }
         return true;
     }
-    let Some(initial_pids) = grace.initial_pids.as_ref() else {
-        return true;
-    };
+    let initial_pids = grace
+        .initial_pids
+        .as_ref()
+        .expect("guest PIDs recorded in phase 0");
     procs.sort_by(|a, b| {
         b.handles_term.cmp(&a.handles_term).then_with(|| {
             if a.handles_term {

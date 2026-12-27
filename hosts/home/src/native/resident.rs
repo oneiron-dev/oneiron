@@ -211,7 +211,7 @@ pub fn prove_at_door(
         &get_args,
         &mut used_grants,
     )?;
-    check_definition(&seen, reference).map_err(ProveError::Refused)?;
+    let line = check_definition(&seen, reference).map_err(ProveError::Refused)?;
 
     let made_args = MadeFromArgs {
         definition: reference.definition,
@@ -240,7 +240,6 @@ pub fn prove_at_door(
         check_live_grants(&shown, reference, &used_grants).map_err(ProveError::Refused)?;
 
     let (fields, _) = seen.fields.into_parts();
-    let line = Line::of(&fields.dials).map_err(ProveError::Refused)?;
     powers.retain(|power| fields.bound.verbs.contains(power));
     Ok(Proved {
         person: me,
@@ -425,7 +424,7 @@ fn check_seat(seat: &SeatOf, reference: &Reference) -> Result<(), String> {
 fn check_definition(
     seen: &DefinitionSeen<DefinitionWithEntries>,
     reference: &Reference,
-) -> Result<(), String> {
+) -> Result<Line, String> {
     let expected_ref = VersionRef {
         definition: reference.definition,
         version: reference.version,
@@ -456,7 +455,7 @@ fn check_definition(
 fn check_digest_and_capabilities(
     fields: &DefinitionWithEntries,
     reference: &Reference,
-) -> Result<(), String> {
+) -> Result<Line, String> {
     let encoded = postcard::to_allocvec(fields)
         .map_err(|e| format!("definition fields failed to encode: {e}"))?;
     if ContentHash::of(&encoded) != reference.digest {
@@ -474,7 +473,7 @@ fn check_digest_and_capabilities(
     if fields.bound.verbs.is_empty() {
         return Err("definition bound names no powers".into());
     }
-    Ok(())
+    Ok(line)
 }
 
 fn check_made_from(made: &[MadeSeen], reference: &Reference) -> Result<(), String> {

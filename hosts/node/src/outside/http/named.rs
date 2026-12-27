@@ -42,7 +42,7 @@
 use super::{
     ACT_HEADER, AnswerHead, Bounded, CHUNK_BEYOND_THE_BOUND, CHUNK_LIES, Ends, HttpPort, Lost,
     NAME_NOT_RESOLVED, Resolver, TRAILER_IS_NO_FIELD, a_header_written_for_it, chunk_size, field,
-    handed_headers, head_of, left, lines, no_session, placed, wipe,
+    handed_headers, head_of, host_header, left, lines, no_session, placed, wipe,
 };
 use core_base::fingerprint::Id;
 use core_gate::effect::WireRequest;
@@ -367,17 +367,6 @@ fn a_loopback_address(name: &str) -> bool {
 fn under_the_base(endpoint: &Endpoint, path: &str) -> bool {
     let suffix = path.strip_prefix(endpoint.base.as_str());
     suffix.is_some_and(|suffix| endpoint.path(suffix).is_ok())
-}
-
-/// The `Host` of a request to `endpoint`: the authority of its URL as the URL is written (RFC 9112,
-/// 3.2), the host with its port when the URL names one, that is another than its scheme's own.
-fn host_header(endpoint: &Endpoint) -> String {
-    let own = if endpoint.tls { 443 } else { 80 };
-    let host = endpoint.host.as_str();
-    let without = host
-        .strip_suffix(&format!(":{own}"))
-        .filter(|_| endpoint.port == own);
-    without.unwrap_or(host).to_string()
 }
 
 /// Hands `leaving` to a worker of its own, which ends the job with what became of the send. A

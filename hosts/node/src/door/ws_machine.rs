@@ -8,7 +8,7 @@
 //! `Gate::call_bound`, `SubOpen`, or any verb or read other than `machine.redeem` for its own
 //! link.
 
-use super::ws_rpc::{Route, line, stopped};
+use super::ws_rpc::{Route, bad_request, line, parse_rpc_object, stopped};
 use super::ws_sub::sub_line;
 use super::{Asked, Ends, Reply, What, refused};
 use crate::Host;
@@ -483,21 +483,6 @@ fn bad_possession_refusal() -> RpcErr {
     ))
 }
 
-fn bad_request(why: &str) -> RpcErr {
-    (-32602, why.to_owned(), None)
-}
-
-fn parse_rpc_object(request: &[u8]) -> Result<serde_json::Map<String, Value>, RpcErr> {
-    let text = std::str::from_utf8(request).map_err(|_| bad_request("the call is no JSON text"))?;
-    if !text.trim_start().starts_with('{') {
-        return Err(bad_request("the call is no JSON object"));
-    }
-    match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(map)) => Ok(map),
-        _ => Err(bad_request("the call does not read as a JSON object")),
-    }
-}
-
 fn parse_peer_door(value: Option<&Value>) -> Result<Option<PathBuf>, RpcErr> {
     match value {
         None | Some(Value::Null) => Ok(None),
@@ -677,6 +662,23 @@ impl Host {
             );
         };
         let this_machine = MachineId(self.gate.machine());
+        let paired = |host: &mut Self, machine, already_paired| {
+            if let Some(peer_door) = &req.peer_door {
+                host.register_peer_door(machine, peer_door.clone());
+            } else {
+                host.meet(machine);
+            }
+            (
+                done_reply(
+                    machine,
+                    vault,
+                    this_machine,
+                    host.owner_door_path.as_deref(),
+                    already_paired,
+                ),
+                Ends::Connection,
+            )
+        };
 
         // Repeat after a lost answer or Owner approval: re-check standing through the one mapping.
         if matches!(req.admitted.state, JoinState::AlreadyPaired(_)) {
@@ -690,23 +692,7 @@ impl Host {
                 &req.answer.possession,
                 times.authority,
             ) {
-                Ok(JoinState::AlreadyPaired(machine)) => {
-                    if let Some(peer_door) = &req.peer_door {
-                        self.register_peer_door(machine, peer_door.clone());
-                    } else {
-                        self.meet(machine);
-                    }
-                    (
-                        done_reply(
-                            machine,
-                            vault,
-                            this_machine,
-                            self.owner_door_path.as_deref(),
-                            true,
-                        ),
-                        Ends::Connection,
-                    )
-                }
+                Ok(JoinState::AlreadyPaired(machine)) => paired(self, machine, true),
                 Ok(JoinState::Waiting) => unreachable!(),
                 Err(r) => (line(Err(refused(r))), Ends::Connection),
             };
@@ -725,23 +711,7 @@ impl Host {
                     &req.answer.possession,
                     times.authority,
                 ) {
-                    Ok(JoinState::AlreadyPaired(machine)) => {
-                        if let Some(peer_door) = &req.peer_door {
-                            self.register_peer_door(machine, peer_door.clone());
-                        } else {
-                            self.meet(machine);
-                        }
-                        (
-                            done_reply(
-                                machine,
-                                vault,
-                                this_machine,
-                                self.owner_door_path.as_deref(),
-                                true,
-                            ),
-                            Ends::Connection,
-                        )
-                    }
+                    Ok(JoinState::AlreadyPaired(machine)) => paired(self, machine, true),
                     Ok(JoinState::Waiting) => unreachable!(),
                     Err(mapped) => (line(Err(refused(mapped))), Ends::Connection),
                 };
@@ -801,21 +771,7 @@ impl Host {
                     }
                 };
                 let _ = take_waiting_for_machine(&self.keys_dir, machine);
-                if let Some(peer_door) = &req.peer_door {
-                    self.register_peer_door(machine, peer_door.clone());
-                } else {
-                    self.meet(machine);
-                }
-                (
-                    done_reply(
-                        machine,
-                        vault,
-                        this_machine,
-                        self.owner_door_path.as_deref(),
-                        false,
-                    ),
-                    Ends::Connection,
-                )
+                paired(self, machine, false)
             }
             Some(CallAnswer::Held { .. }) | None => {
                 if let Err(r) = record_for_owner(self) {
@@ -842,21 +798,7 @@ impl Host {
                         &req.answer.possession,
                         now,
                     ) {
-                        if let Some(peer_door) = &req.peer_door {
-                            self.register_peer_door(machine, peer_door.clone());
-                        } else {
-                            self.meet(machine);
-                        }
-                        return (
-                            done_reply(
-                                machine,
-                                vault,
-                                this_machine,
-                                self.owner_door_path.as_deref(),
-                                true,
-                            ),
-                            Ends::Connection,
-                        );
+                        return paired(self, machine, true);
                     }
                 }
                 (line(Err(refused(refusal))), Ends::Connection)

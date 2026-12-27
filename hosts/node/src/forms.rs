@@ -452,33 +452,7 @@ impl Forms {
             .map_err(|not| refused(not.why, not.at));
         // A field the form does not have would be dropped unread: the call is refused by its name, with the fields
         // the form takes there.
-        Some(
-            taken.and_then(|bytes| match crate::wants::stray(&value, typed.fields()) {
-                None => Ok(bytes),
-                Some((at, name, fields)) => {
-                    let within = if at.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" in {at}")
-                    };
-                    let expected = fields
-                        .iter()
-                        .map(|f| format!("`{f}`"))
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    let shown = crate::wants::place(
-                        &format!("unknown field `{name}`"),
-                        "",
-                        &value,
-                        typed.fields(),
-                    );
-                    Err(refused(
-                        format!("unknown field `{name}`{within}, expected one of {expected}"),
-                        shown,
-                    ))
-                }
-            }),
-        )
+        Some(stray_or_bytes(verb, form, &value, typed.fields(), taken))
     }
 
     /// A done call's output as the JSON of `verb`'s output form, when this host reads that form; each row it holds

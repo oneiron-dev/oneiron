@@ -392,7 +392,10 @@ impl<'a> Seat<'a> {
     }
 
     fn pinned(&self, place: &Value, id: &str, rest: &str, offset: u64) -> Result<String, String> {
-        let pin = rest.split([',', ')']).next().unwrap_or_default();
+        let pin = rest
+            .split([',', ')'])
+            .next()
+            .expect("split has a first segment");
         self.document(
             place,
             json!({"document":{"entity":id,"fork":null},"at":pin,"offset":offset}),

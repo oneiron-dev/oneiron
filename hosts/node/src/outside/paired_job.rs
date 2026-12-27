@@ -567,37 +567,23 @@ impl Node {
         }
     }
 
-    fn device_busy(&self, dev: &str, exclude_key: Id, now_ms: u64) -> bool {
+    fn device_busy(&self, dev: &str, exclude_key: Option<Id>, now_ms: u64) -> bool {
         let target = Resource::WholeDevice(dev.to_owned());
-        let reserved = self.reservations.iter().any(|(k, res)| {
-            *k != exclude_key && now_ms <= res.submit.not_after_ms && res.submit.resource == target
-        });
-        let running = self
-            .jobs
-            .iter()
-            .any(|(k, job)| *k != exclude_key && job.is_live() && job.submit.resource == target);
-        reserved || running
+        self.reservations.iter().any(|(k, res)| {
+            Some(*k) != exclude_key
+                && now_ms <= res.submit.not_after_ms
+                && res.submit.resource == target
+        }) || self.jobs.iter().any(|(k, job)| {
+            Some(*k) != exclude_key && job.is_live() && job.submit.resource == target
+        })
     }
 
     fn free_devices(&self, now_ms: u64) -> Vec<String> {
         self.devices
             .iter()
-            .filter(|dev| !self.device_in_use(dev, now_ms))
+            .filter(|dev| !self.device_busy(dev, None, now_ms))
             .cloned()
             .collect()
-    }
-
-    fn device_in_use(&self, dev: &str, now_ms: u64) -> bool {
-        let target = Resource::WholeDevice(dev.to_owned());
-        let reserved = self
-            .reservations
-            .values()
-            .any(|res| now_ms <= res.submit.not_after_ms && res.submit.resource == target);
-        let running = self
-            .jobs
-            .values()
-            .any(|job| job.is_live() && job.submit.resource == target);
-        reserved || running
     }
 
     fn handle_reserve(
@@ -619,7 +605,7 @@ impl Node {
                 Err(Error::Conflict)
             };
         }
-        if self.device_busy(&dev, key, now_ms) {
+        if self.device_busy(&dev, Some(key), now_ms) {
             return Err(Error::DeviceBusy);
         }
         self.reservations.insert(
@@ -658,7 +644,7 @@ impl Node {
         {
             return Err(Error::Conflict);
         }
-        if self.device_busy(&dev, key, now_ms) {
+        if self.device_busy(&dev, Some(key), now_ms) {
             return Err(Error::DeviceBusy);
         }
         self.reservations.remove(&key);

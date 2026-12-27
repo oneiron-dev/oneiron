@@ -836,36 +836,9 @@ impl Program {
     /// The Owner's `pack.install` of the linked pack `pack`, through the door: its arguments are the declaration's
     /// canonical bytes, as the door's `linked` gives them.
     fn install(&self, pack: &str) -> ExitCode {
-        let Some(at) = door::found_door() else {
-            return no_door();
-        };
-        let linked = match door::ask(&at, "linked", &json!({})) {
-            Ok(answer) => answer,
-            Err(e) => {
-                eprintln!("host.door: {e}");
-                return ExitCode::from(1);
-            }
-        };
-        let packs = linked
-            .pointer("/result/packs")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let Some(declaration) = packs
-            .iter()
-            .find(|p| p["name"] == pack)
-            .and_then(|p| p["declaration_raw"].as_str())
-        else {
-            let names: Vec<&str> = packs.iter().filter_map(|p| p["name"].as_str()).collect();
-            eprintln!(
-                "host.not_linked: this host links no pack {pack} (it links: {})",
-                if names.is_empty() {
-                    "none".to_string()
-                } else {
-                    names.join(", ")
-                }
-            );
-            return ExitCode::from(1);
+        let declaration = match linked_declaration(pack, true) {
+            Ok(declaration) => declaration,
+            Err(code) => return code,
         };
         let params = json!({"verb": core_pack::verbs::INSTALL.as_str(), "args_raw": declaration});
         through_door("call", params)
@@ -926,33 +899,14 @@ impl Program {
     /// this program links in place of the one in force in the vault. Its arguments are the linked declaration's
     /// canonical bytes, as the door's `linked` gives them. With `--as`, the call is proved by the key in that folder.
     fn accept_upgrade(&self, as_folder: Option<&str>, pack: &str) -> ExitCode {
-        let Some(at) = door::found_door() else {
-            return no_door();
-        };
-        let linked = match door::ask(&at, "linked", &json!({})) {
-            Ok(answer) => answer,
-            Err(e) => {
-                eprintln!("host.door: {e}");
-                return ExitCode::from(1);
-            }
-        };
-        let packs = linked
-            .pointer("/result/packs")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default();
-        let Some(declaration) = packs
-            .iter()
-            .find(|p| p["name"] == pack)
-            .and_then(|p| p["declaration_raw"].as_str())
-        else {
-            eprintln!("host.not_linked: this host links no pack {pack}");
-            return ExitCode::from(1);
+        let declaration = match linked_declaration(pack, false) {
+            Ok(declaration) => declaration,
+            Err(code) => return code,
         };
         call(
             as_folder,
             core_pack::verbs::ACCEPT_UPGRADE.as_str(),
-            &["--args-raw", declaration],
+            &["--args-raw", &declaration],
         )
     }
 
@@ -1021,6 +975,38 @@ fn stock_list_from(status: &Value) -> Option<Vec<String>> {
                 .map(str::to_string)
                 .collect()
         })
+}
+
+fn linked_declaration(pack: &str, list_names: bool) -> Result<String, ExitCode> {
+    let at = door::found_door().ok_or_else(no_door)?;
+    let linked = door::ask(&at, "linked", &json!({})).map_err(|e| {
+        eprintln!("host.door: {e}");
+        ExitCode::from(1)
+    })?;
+    let packs = linked
+        .pointer("/result/packs")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if let Some(declaration) = packs
+        .iter()
+        .find(|p| p["name"] == pack)
+        .and_then(|p| p["declaration_raw"].as_str())
+    {
+        return Ok(declaration.to_owned());
+    }
+    if list_names {
+        let names: Vec<&str> = packs.iter().filter_map(|p| p["name"].as_str()).collect();
+        let names = if names.is_empty() {
+            "none".to_string()
+        } else {
+            names.join(", ")
+        };
+        eprintln!("host.not_linked: this host links no pack {pack} (it links: {names})");
+    } else {
+        eprintln!("host.not_linked: this host links no pack {pack}");
+    }
+    Err(ExitCode::from(1))
 }
 
 fn linked_declarations(linked: &Value) -> std::collections::BTreeMap<&str, &str> {

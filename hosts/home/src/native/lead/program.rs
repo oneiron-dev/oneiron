@@ -7,6 +7,7 @@
 //! No program is run twice, whatever became of it: a turn that waits stays as it stands, and the next wake opens one of
 //! its own. What a program there may ask for once more, a ruling or an order, has a name of its own and is made once.
 
+use super::super::not_ended;
 use super::super::ports::{self, Begun, Hands, Probe, Speaker};
 use super::super::program::{FENCE, run, script_in, written_in};
 use super::super::resident::{Language, Line, Reply};
@@ -314,7 +315,7 @@ impl Turn<'_> {
         let (ran, waits) = match ran {
             Ok(ran) => ran,
             Err(stop) => {
-                self.not_ended()?;
+                not_ended(&delivery.permission)?;
                 return Err(stop.why.into());
             }
         };

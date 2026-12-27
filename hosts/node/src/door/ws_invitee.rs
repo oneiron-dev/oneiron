@@ -7,7 +7,7 @@
 //! [`super::ws_rpc::Route::serve`], `Gate::call_bound`, `SubOpen`, or any verb or read other than
 //! `people.accept_invite` on its own invitation.
 
-use super::ws_rpc::{Route, line, stopped};
+use super::ws_rpc::{Route, bad_request, line, parse_rpc_object, stopped};
 use super::ws_sub::sub_line;
 use super::{Asked, Ends, Reply, What, refused};
 use crate::Host;
@@ -335,21 +335,6 @@ type RpcErr = (i64, String, Option<Value>);
 enum ParsedInviteeStep {
     Prepare,
     Land(Option<SignedAct>),
-}
-
-fn bad_request(why: &str) -> RpcErr {
-    (-32602, why.to_owned(), None)
-}
-
-fn parse_rpc_object(request: &[u8]) -> Result<serde_json::Map<String, Value>, RpcErr> {
-    let text = std::str::from_utf8(request).map_err(|_| bad_request("the call is no JSON text"))?;
-    if !text.trim_start().starts_with('{') {
-        return Err(bad_request("the call is no JSON object"));
-    }
-    match serde_json::from_str::<Value>(text) {
-        Ok(Value::Object(map)) => Ok(map),
-        _ => Err(bad_request("the call does not read as a JSON object")),
-    }
 }
 
 fn parse_signed_act_field(value: Option<&Value>) -> Result<Option<SignedAct>, RpcErr> {

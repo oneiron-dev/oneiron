@@ -288,15 +288,10 @@ pub fn give(door: &Path, from: MachineId, to: MachineId, messages: &[Vec<u8>]) -
     stream.set_read_timeout(Some(GIVE_WAIT)).and_then(|()| stream.set_write_timeout(Some(GIVE_WAIT))).map_err(|e| e.to_string())?;
     let mut answers = BufReader::new(stream.try_clone().map_err(|e| e.to_string())?);
     let from_json = serde_json::to_value(from).map_err(|e| e.to_string())?;
-    let mut nonce = [0u8; 32];
-    getrandom::getrandom(&mut nonce).map_err(|e| e.to_string())?;
-    let proof = exchange(&mut stream, &mut answers, "prove", &json!({ "from": from_json, "nonce": core_base::hex::encode(&nonce) }))?;
-    let key: Option<PublicKey> = proof.get("key").and_then(|key| serde_json::from_value(key.clone()).ok());
-    let signature: Option<Signature> = proof.get("signature").and_then(|signature| serde_json::from_value(signature.clone()).ok());
+    let (nonce, key, signature) = door_proof(&mut stream, &mut answers, &from_json)?;
     match (key, signature) {
         (Some(key), Some(signature)) if core_replica::path::peer_proved(from, to, &nonce, &key, &signature) => {}
-        (Some(key), Some(_)) if MachineId::of_key(&key) != to => return Err(format!("the door does not prove it is that machine: the machine {} answers there", MachineId::of_key(&key))),
-        _ => return Err("the door does not prove it is that machine: its proof does not verify".into()),
+        other => return Err(proof_error(to, other)),
     }
     units::write(&mut stream, from, messages).map_err(|e| e.to_string())?;
     answer(&mut answers)
@@ -340,6 +335,38 @@ impl Port for DoorPath {
     }
 }
 
+fn door_proof(
+    stream: &mut UnixStream,
+    answers: &mut BufReader<UnixStream>,
+    from_json: &Value,
+) -> Result<([u8; 32], Option<PublicKey>, Option<Signature>), String> {
+    let mut nonce = [0u8; 32];
+    getrandom::getrandom(&mut nonce).map_err(|e| e.to_string())?;
+    let proof = exchange(
+        stream,
+        answers,
+        "prove",
+        &json!({ "from": from_json, "nonce": core_base::hex::encode(&nonce) }),
+    )?;
+    let key: Option<PublicKey> = proof
+        .get("key")
+        .and_then(|k| serde_json::from_value(k.clone()).ok());
+    let signature: Option<Signature> = proof
+        .get("signature")
+        .and_then(|s| serde_json::from_value(s.clone()).ok());
+    Ok((nonce, key, signature))
+}
+
+fn proof_error(to: MachineId, proof: (Option<PublicKey>, Option<Signature>)) -> String {
+    match proof {
+        (Some(key), Some(_)) if MachineId::of_key(&key) != to => format!(
+            "the door does not prove it is that machine: the machine {} answers there",
+            MachineId::of_key(&key)
+        ),
+        _ => "the door does not prove it is that machine: its proof does not verify".into(),
+    }
+}
+
 /// Executes one mutually-authenticated `peer_read` RPC over a single connection to `door`:
 /// 1. Verifies the serving door proves it is `to` (`prove`);
 /// 2. Obtains a fresh one-shot nonce from `to` (`fetch_challenge`);
@@ -360,30 +387,11 @@ fn fetch_read_over_door(
     let from_json = serde_json::to_value(from).map_err(|e| e.to_string())?;
 
     // 1. Verify the peer door proves it is `to`.
-    let mut nonce_s = [0u8; 32];
-    getrandom::getrandom(&mut nonce_s).map_err(|e| e.to_string())?;
-    let proof = exchange(
-        &mut stream,
-        &mut answers,
-        "prove",
-        &json!({ "from": from_json, "nonce": core_base::hex::encode(&nonce_s) }),
-    )?;
-    let key: Option<PublicKey> = proof
-        .get("key")
-        .and_then(|k| serde_json::from_value(k.clone()).ok());
-    let signature: Option<Signature> = proof
-        .get("signature")
-        .and_then(|s| serde_json::from_value(s.clone()).ok());
+    let (nonce, key, signature) = door_proof(&mut stream, &mut answers, &from_json)?;
     match (key, signature) {
         (Some(key), Some(signature))
-            if core_replica::path::peer_proved(from, to, &nonce_s, &key, &signature) => {}
-        (Some(key), Some(_)) if MachineId::of_key(&key) != to => {
-            return Err(format!(
-                "the door does not prove it is that machine: the machine {} answers there",
-                MachineId::of_key(&key)
-            ));
-        }
-        _ => return Err("the door does not prove it is that machine: its proof does not verify".into()),
+            if core_replica::path::peer_proved(from, to, &nonce, &key, &signature) => {}
+        other => return Err(proof_error(to, other)),
     }
 
     // 2. Request a one-shot challenge nonce from `to`.

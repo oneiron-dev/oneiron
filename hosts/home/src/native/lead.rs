@@ -14,8 +14,8 @@ use super::ports::{self, Asked, Begun, Journal, Probe, ReadOutcome, Seats, Speak
 use super::speech::{self, Talk};
 use super::{
     LOOK, MOST_ASKS, OBSERVED, Stop, about, admitted_of, at_a_prompt_door, attempt, care,
-    difficulty, id, kept, lead_orders, lead_start, measure, messages, pick, recover, reply,
-    reserve_of, resident, resident_of, retire, scope_in, step_of, within,
+    difficulty, id, kept, lead_orders, lead_start, measure, messages, not_ended, pick, recover,
+    reply, reserve_of, resident, resident_of, retire, scope_in, step_of, within,
 };
 use core_gate::call::words::KEPT_RECEIPT_MISSING;
 use core_gate::{CallAnswer, CallId};
@@ -652,13 +652,6 @@ impl Turn<'_> {
         }
     }
 
-    /// Fails with `Stop::Permission` only when the permission has ended (not during a hold).
-    fn not_ended(&self) -> Result<(), Stop> {
-        (!self.delivery.permission.is_ended())
-            .then_some(())
-            .ok_or(Stop::Permission)
-    }
-
     /// Whether the Owner's word is another now; `None`: the vault did not say.
     fn goes_on(&self) -> Option<bool> {
         self.lead.seats.is_last_word(self.lead.place, self.word)
@@ -750,13 +743,13 @@ impl Turn<'_> {
             Asked::Answered(delivered) => delivered,
             Asked::Stopped(hold) => {
                 self.journal.held(&begun, &hold);
-                self.not_ended()?;
+                not_ended(&self.delivery.permission)?;
                 return Err(Stop::Word);
             }
             Asked::Failed(why) => {
                 let parked = self.parked(&begun, &format!("no answer: {why}"));
                 // The serving host cuts an ask whose leave is gone: it failed for no other reason then.
-                self.not_ended()?;
+                not_ended(&self.delivery.permission)?;
                 return match self.goes_on() {
                     Some(false) => Err(Stop::Word),
                     _ => parked,
@@ -853,7 +846,10 @@ impl Turn<'_> {
                 Some(CallAnswer::Held { .. }) => !waits,
                 other => other.is_some(),
             };
-            if settled || asked.elapsed() >= ANSWERED_WITHIN || self.not_ended().is_err() {
+            if settled
+                || asked.elapsed() >= ANSWERED_WITHIN
+                || not_ended(&self.delivery.permission).is_err()
+            {
                 return (answer, output);
             }
             thread::sleep(LOOK);
