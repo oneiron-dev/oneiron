@@ -11,6 +11,7 @@
 //! and Check-in judgement): post-launch widenings are refused `gate.run_narrowed`, while a later
 //! loss fails live judgement immediately with its ordinary reason (such as `grant.missing_power`).
 
+use super::reach_covers_at as reach_covers;
 use crate::judge;
 use crate::types::{Origin, ReadState};
 use core_base::fingerprint::Id;
@@ -677,28 +678,6 @@ impl PowerCell {
             return false;
         }
         base_has || !add_places.is_empty()
-    }
-}
-
-fn reach_covers(
-    outer: &Reach,
-    target: &Reach,
-    project_ancestors: &BTreeMap<Id, Vec<Place>>,
-) -> bool {
-    match (outer, target) {
-        (Reach::Vault, _) => true,
-        (Reach::At(_), Reach::Vault) => false,
-        (Reach::At(outer_place), Reach::At(target_place)) => {
-            if target_place.is_inside(outer_place) {
-                return true;
-            }
-            if let Axis::One(proj) = target_place.project
-                && let Some(ancestors) = project_ancestors.get(&proj)
-            {
-                return ancestors.iter().any(|a| a.is_inside(outer_place));
-            }
-            false
-        }
     }
 }
 
