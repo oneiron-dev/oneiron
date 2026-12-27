@@ -105,6 +105,7 @@ impl<'g> GateCalls<'g> {
             body_began: body_began.clone(),
             scope: self.scope,
             run_cut: self.run_cut,
+            contributors: self.contributor_ledger(),
             frozen_run_bound: (!forwarded)
                 .then(|| self.frozen_run_bound.clone())
                 .flatten(),

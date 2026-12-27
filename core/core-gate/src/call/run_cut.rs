@@ -4583,4 +4583,598 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn p10_hearing_spawned_job_preserves_heard_rows_contributors_in_checkin_and_nested_calls() {
+        use crate::call::held::FrozenOrigin;
+        use crate::call::{Flight, judge_flight_or_shortfall, run_body_with_input};
+        use crate::core_body::part_a::scope::{ADD_TO_ROOM, MAKE_ROOM, Nothing, RoomAdd};
+        use crate::core_body::part_b::checkin::{ModeChange, WRITE_MODE_ROW};
+        use crate::judge::{ProvedActor, Waits};
+        use crate::tick::{CoreCommit, land};
+        use core_checkin::{
+            Author, ContributorKind, Mode, ModeRow, Silence, Subject, Whom, classes, mode_row_id,
+        };
+        use core_decls::grant::powers;
+        use core_decls::schedule::{JobDecl, When};
+        use core_pack_api::{Callers, HeardChanges, InnerCall};
+        use core_rows::conversation::{
+            ConversationBody, ConversationId, SessionBody, SessionId, TABLE_CONVERSATION,
+            TABLE_SESSION, TABLE_TURN, TurnBody, TurnId, Within, conversation_key, session_key,
+            turn_key,
+        };
+        use core_rows::scope::{Axis, level};
+        use core_rows::store::{Batch, Draft, Expected, RowKey};
+        use core_scope::log::History;
+        use std::sync::{Arc, Mutex};
+
+        const HPACK: Name = Name::new("p10hearjob");
+        const H_HEAR: Name = Name::new("p10hearjob.hear");
+        const H_JOB: Name = Name::new("p10hearjob.job");
+        const H_INNER: Name = Name::new("p10hearjob.inner");
+        const H_FORM: Name = Name::new("p10hearjob.form");
+        const H_EFF: Name = Name::new("p10hearjob.eff");
+
+        #[derive(Default)]
+        struct HearObs {
+            heard_keys: Vec<RowKey>,
+            nested_held: Vec<bool>,
+            child_cut_batch: Option<Batch>,
+        }
+
+        struct HearJobBody {
+            pin: Pin,
+            obs: Arc<Mutex<HearObs>>,
+            child_cut_req: Arc<Mutex<Option<(ReadState, WorkId, Id, PersonId, PersonId)>>>,
+        }
+
+        impl CompiledBody for HearJobBody {
+            fn pin(&self) -> Pin {
+                self.pin.clone()
+            }
+
+            fn call(
+                &self,
+                name: &Name,
+                cx: &ActContext,
+                view: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                if *name == H_HEAR {
+                    let heard = HeardChanges::read(input)?;
+                    let mut obs = self.obs.lock().unwrap();
+                    for ch in heard.changes {
+                        if view.get(&ch.key).is_some() {
+                            obs.heard_keys.push(ch.key);
+                        }
+                    }
+                    return Ok(Answer::default());
+                }
+                if *name == H_JOB {
+                    let inner_res = core.call_verb(&H_INNER, &ActInput::default().encode());
+                    let was_held = match inner_res {
+                        InnerCall::Held(_) => true,
+                        InnerCall::Done(_) => false,
+                        other => panic!("unexpected H_INNER result: {other:?}"),
+                    };
+                    self.obs.lock().unwrap().nested_held.push(was_held);
+
+                    // Invoke real `open_cut` while `GateCalls` is active so its child `RunCutRecord`
+                    // inherits contributors accumulated on this hearing-spawned job!
+                    if let Some((read_snap, child_work, child_act, owner_p, runner_p)) =
+                        self.child_cut_req.lock().unwrap().take()
+                    {
+                        let batch = open_cut(
+                            &read_snap,
+                            OpenCutArgs {
+                                work: child_work,
+                                opening_act: child_act,
+                                opening_request: tid("p10-hear-child-req"),
+                                pack: &HPACK,
+                                work_kind: &H_JOB,
+                                launch_place: cx.place,
+                                starter: Holder::person(owner_p),
+                                agent: runner_p.0,
+                                session: None,
+                                cut: RunCut::default(),
+                                powers: None,
+                                seat: None,
+                                run_id_override: None,
+                                spawn: None,
+                                preserve_child_agent: false,
+                                parent: None,
+                                prior: None,
+                                hold_ceiling: None,
+                            },
+                        )
+                        .expect("real child open_cut inside hearing-spawned job succeeds");
+                        self.obs.lock().unwrap().child_cut_batch = Some(batch);
+                    }
+                    return Ok(Answer::default());
+                }
+                if *name == H_INNER {
+                    return Ok(Answer::default());
+                }
+                Err(Refusal::new(
+                    Name::new("p10hearjob.unknown"),
+                    "unknown verb",
+                ))
+            }
+
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+
+        let mut decl = Declaration::new(HPACK, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.hears = vec![TABLE_TURN];
+        decl.effects = vec![EffectDecl {
+            name: H_EFF,
+            guarded: false,
+        }];
+        decl.verbs = vec![
+            VerbDecl {
+                callers: Callers::CoreOnly,
+                ..VerbDecl::write(
+                    H_HEAR,
+                    H_FORM,
+                    H_FORM,
+                    classes::STANDING_GRANT_WORK,
+                    Undo::Unstated,
+                    &[H_EFF],
+                )
+            },
+            VerbDecl::write(
+                H_JOB,
+                H_FORM,
+                H_FORM,
+                classes::REVERSIBLE_WORK,
+                Undo::Unstated,
+                &[H_EFF],
+            ),
+            VerbDecl::write(
+                H_INNER,
+                H_FORM,
+                H_FORM,
+                classes::REVERSIBLE_WORK,
+                Undo::Unstated,
+                &[H_EFF],
+            ),
+        ];
+        decl.jobs = vec![
+            JobDecl::hearing(H_HEAR).under_power(H_HEAR),
+            JobDecl::new(H_JOB, When::PerArming).under_power(H_JOB),
+        ];
+        decl.grant_asked
+            .powers
+            .extend([H_HEAR, H_JOB, H_INNER, powers::READ]);
+
+        let obs = Arc::new(Mutex::new(HearObs::default()));
+        let child_cut_req = Arc::new(Mutex::new(None));
+        let body = Arc::new(HearJobBody {
+            pin: decl.pin(),
+            obs: obs.clone(),
+            child_cut_req: child_cut_req.clone(),
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::Folder(dir.path().join("vault")),
+            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
+            compiled: vec![decl.clone()],
+            bodies: vec![body],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: at(1_000),
+        })
+        .expect("gate opens");
+        let owner_key = gate.signing_key.expect("owner key");
+        let owner_p = gate.folded.owners()[0];
+        let mut seq = 1_100u64;
+
+        let owner_call = |gate: &mut Gate,
+                          seq: &mut u64,
+                          verb: Name,
+                          place: Place,
+                          input: ActInput|
+         -> CallAnswer {
+            *seq += 10;
+            let t = at(*seq);
+            let cid = CallId::of(&[verb.as_str().as_bytes(), &seq.to_le_bytes()]);
+            let msg = gate.challenge_for(cid, t).message();
+            let req = CallReq {
+                call: cid,
+                verb,
+                input: input.encode(),
+                presented: Presented::Key {
+                    key: gate.keystore.public(&owner_key).expect("pub"),
+                    signature: gate
+                        .keystore
+                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                        .expect("sig"),
+                },
+                for_whom: None,
+                place,
+            };
+            gate.call(req, t)
+        };
+
+        // Install pack and initialize hearing cursor.
+        let inst = owner_call(
+            &mut gate,
+            &mut seq,
+            core_pack::verbs::INSTALL,
+            vault_place(),
+            ActInput {
+                args: decl.encode(),
+                ..ActInput::default()
+            },
+        );
+        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
+        for _ in 0..2 {
+            seq += 10;
+            gate.tick(at(seq), TickBudget::default());
+        }
+
+        // Admit `guest_p` (Human) and `runner_p` (Agent).
+        let admit = |gate: &mut Gate, seq: &mut u64, kind: PersonKind, label: &str| -> PersonId {
+            let out = match owner_call(
+                gate,
+                seq,
+                INVITE,
+                vault_place(),
+                ActInput {
+                    args: postcard::to_allocvec(&InviteArgs {
+                        kind,
+                        label: label.into(),
+                        lasts: 60_000,
+                        by_link: false,
+                        asks_account: false,
+                    })
+                    .unwrap(),
+                    ..ActInput::default()
+                },
+            ) {
+                CallAnswer::Done { output, .. } => output,
+                other => panic!("invite {label}: {other:?}"),
+            };
+            let inv: Invited = postcard::from_bytes(&out).expect("invited");
+            let acc = owner_call(
+                gate,
+                seq,
+                ACCEPT,
+                vault_place(),
+                ActInput {
+                    args: postcard::to_allocvec(&InvitationArgs {
+                        invitation: inv.invitation,
+                    })
+                    .unwrap(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(
+                matches!(acc, CallAnswer::Done { .. }),
+                "accept {label}: {acc:?}"
+            );
+            inv.person
+        };
+        let guest_p = admit(&mut gate, &mut seq, PersonKind::Human, "hear-guest");
+        let runner_p = admit(&mut gate, &mut seq, PersonKind::Agent, "hear-runner");
+
+        // Configure Check-in on `REVERSIBLE_WORK`: NeverAsk for Everyone, AlwaysAsk for `guest_p`.
+        // Thus pack jobs / nested calls go without asking when NO guest contributor is present,
+        // and MUST ask/hold under `scope.contributor_basis = "contributors"` whenever `guest_p`
+        // is recorded as a contributor!
+        let put_mode = |gate: &mut Gate, seq: &mut u64, whom: Whom, mode: Mode| {
+            let author = Author::PolicyHolder(owner_p);
+            let about = Subject::Class(classes::REVERSIBLE_WORK);
+            let row = ModeRow {
+                id: mode_row_id(&about, &Reach::Vault, &whom, &author),
+                about,
+                at: Reach::Vault,
+                whom,
+                mode,
+                author,
+            };
+            let ans = owner_call(
+                gate,
+                seq,
+                WRITE_MODE_ROW,
+                vault_place(),
+                ActInput {
+                    args: postcard::to_allocvec(&ModeChange::Put(row)).unwrap(),
+                    ..ActInput::default()
+                },
+            );
+            assert!(
+                matches!(ans, CallAnswer::Done { .. }),
+                "write_mode_row: {ans:?}"
+            );
+        };
+        put_mode(&mut gate, &mut seq, Whom::Everyone, Mode::NeverAsk);
+        put_mode(&mut gate, &mut seq, Whom::Person(guest_p), Mode::AlwaysAsk);
+
+        // Create room with `[owner_p, guest_p]` and commit a guest-authored `TABLE_TURN` row.
+        let whole = vault_place();
+        let room_place = Place {
+            relationship: Axis::One(tid("p10-hear-room-place")),
+            ..whole
+        };
+        let mk_out = match owner_call(
+            &mut gate,
+            &mut seq,
+            MAKE_ROOM,
+            whole,
+            ActInput {
+                place: Some(room_place),
+                args: postcard::to_allocvec(&Nothing).unwrap(),
+                ..ActInput::default()
+            },
+        ) {
+            CallAnswer::Done { output, .. } => output,
+            other => panic!("make_room: {other:?}"),
+        };
+        let room_id: Id = postcard::from_bytes(&mk_out).expect("room id");
+        let add_guest = owner_call(
+            &mut gate,
+            &mut seq,
+            ADD_TO_ROOM,
+            whole,
+            ActInput {
+                place: Some(room_place),
+                args: postcard::to_allocvec(&RoomAdd {
+                    room: room_id,
+                    who: guest_p.0,
+                    history: History::Full,
+                    role: None,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            },
+        );
+        assert!(
+            matches!(add_guest, CallAnswer::Done { .. }),
+            "add guest: {add_guest:?}"
+        );
+
+        seq += 10;
+        let conv_id = ConversationId::of(&[b"p10-hear-conv", &room_id.to_stored()]);
+        let conv_key = conversation_key(conv_id);
+        let sess_id = SessionId::of(&[b"p10-hear-sess"]);
+        let sess_key = session_key(conv_id, sess_id);
+        let turn_id = TurnId::of(&[b"p10-hear-turn"]);
+        let t_key = turn_key(conv_id, turn_id);
+        let turn_batch = Batch::new()
+            .expect(conv_key.clone(), Expected::Absent)
+            .put(
+                Draft::in_form(
+                    conv_key,
+                    TABLE_CONVERSATION,
+                    room_place,
+                    &ConversationBody {
+                        person: guest_p.0,
+                        at: Moment(seq),
+                        level: level::PUBLIC,
+                        within: Some(Within::Room(room_id)),
+                        kept: Vec::new(),
+                    },
+                )
+                .unwrap(),
+            )
+            .expect(sess_key.clone(), Expected::Absent)
+            .put(
+                Draft::in_form(
+                    sess_key,
+                    TABLE_SESSION,
+                    room_place,
+                    &SessionBody {
+                        conversation: conv_id,
+                        at: Moment(seq),
+                        anchor: None,
+                        seated: None,
+                        level: level::PRIVATE,
+                        kept: Vec::new(),
+                    },
+                )
+                .unwrap(),
+            )
+            .expect(t_key.clone(), Expected::Absent)
+            .put(
+                Draft::in_form(
+                    t_key.clone(),
+                    TABLE_TURN,
+                    room_place,
+                    &TurnBody {
+                        conversation: conv_id,
+                        session: sess_id,
+                        author: guest_p.0,
+                        at: Moment(seq),
+                        follows: None,
+                        thread: None,
+                        text: "guest steering prompt".into(),
+                        level: level::PRIVATE,
+                        kept: Vec::new(),
+                    },
+                )
+                .unwrap(),
+            );
+        let mut turn_commit =
+            CoreCommit::new(&gate, Name::new("test.p10_turn"), b"guest-turn").batch(turn_batch);
+        turn_commit.actor = Holder::person(guest_p);
+        turn_commit.place = room_place;
+        land(&mut gate, turn_commit, at(seq)).expect("guest turn lands");
+
+        // Fire the REAL hearing via `gate.tick` and confirm `H_HEAR` heard the guest-authored turn!
+        for _ in 0..3 {
+            seq += 10;
+            gate.tick(at(seq), TickBudget::default());
+        }
+        assert!(
+            obs.lock().unwrap().heard_keys.contains(&t_key),
+            "real hearing must fire on guest-authored turn row"
+        );
+
+        // Build deferred `Origin::Job` carrying `heard_rows` in `FrozenOrigin` and restore it via
+        // `FromOuter::of_row_in(&frozen, &read)` so `f.heard == None` while
+        // `f.from_outer.heard_rows == Some([guest_heard_row])`.
+        seq += 10;
+        let read = gate.read_state(at(seq));
+        let turn_row = read.snapshot.get(&t_key).expect("guest turn in snapshot");
+        let heard_row = core_gate_read::types::HeardRow::of_kept(&read, &t_key, &turn_row)
+            .expect("guest turn builds real HeardRow");
+        assert_eq!(heard_row.writer, guest_p.0);
+
+        let job_origin = Origin::Job {
+            pack: HPACK,
+            job: H_JOB,
+            work: tid("p10-hear-spawned-job-work"),
+        };
+        let frozen = FrozenOrigin::freeze(&job_origin).with_heard_rows(Some(&[heard_row]));
+        let restored_outer = FromOuter::of_row_in(&frozen, &read);
+        assert!(
+            restored_outer
+                .heard_rows
+                .as_ref()
+                .is_some_and(|rows| rows.len() == 1 && rows[0].writer == guest_p.0),
+            "FromOuter::of_row_in must restore guest HeardRow from FrozenOrigin"
+        );
+
+        let job_verb_row = read.verbs.get(&H_JOB).expect("H_JOB verb row").clone();
+        let make_job_flight = |call_tag: &str, from_outer: FromOuter| Flight {
+            call: CallId(tid(call_tag)),
+            row: job_verb_row.clone(),
+            origin: frozen.thaw(),
+            actor: ProvedActor::Pack(HPACK),
+            request: tid(call_tag),
+            input: ActInput::default().encode(),
+            place: whole,
+            for_whom: None,
+            resumed: None,
+            hold: None,
+            clear: Vec::new(),
+            waited: None,
+            notes: Vec::new(),
+            from_outer,
+            heard: None,
+            hooks_floor: None,
+        };
+
+        // (a) Control job WITHOUT `from_outer.heard_rows` gets `Waits::Go`.
+        let ctrl_flight = make_job_flight("p10-hear-ctrl-job", FromOuter::default());
+        let ctrl_judged = judge_flight_or_shortfall(&gate, &read, &ctrl_flight, true)
+            .ok()
+            .expect("control job judges cleanly");
+        assert!(
+            matches!(ctrl_judged.wait, Waits::Go(_)),
+            "control job without heard_rows must Go, got {:?}",
+            ctrl_judged.wait
+        );
+
+        // (a) Hearing-spawned `Origin::Job` with `f.heard == None` and `f.from_outer.heard_rows`
+        //     populated MUST include guest `TurnAuthor` contributor and ASK/HOLD under
+        //     `scope.contributor_basis = "contributors"`!
+        let job_flight = make_job_flight("p10-hear-spawned-job", restored_outer);
+        assert!(job_flight.heard.is_none());
+        let job_judged_wait = judge_flight_or_shortfall(&gate, &read, &job_flight, true)
+            .ok()
+            .expect("hearing-spawned job judges cleanly");
+        match &job_judged_wait.wait {
+            Waits::Ask { plan, .. } => {
+                assert_eq!(plan.mode, Mode::AlwaysAsk);
+                assert_eq!(plan.silence, Silence::Hold);
+            }
+            other => panic!(
+                "hearing-spawned Origin::Job carrying from_outer.heard_rows must Ask/Hold on guest TurnAuthor contributor, got {other:?}"
+            ),
+        }
+
+        // (b) Control execution: nested `H_INNER` returns `InnerCall::Done` when no `heard_rows`.
+        let ctrl_exec_judged = judge_flight_or_shortfall(&gate, &read, &ctrl_flight, false)
+            .ok()
+            .expect("control exec judged");
+        run_body_with_input(
+            &mut gate,
+            &ctrl_flight,
+            &ctrl_exec_judged,
+            at(seq),
+            &ctrl_flight.input,
+        )
+        .expect("control job body runs");
+        assert_eq!(
+            obs.lock().unwrap().nested_held,
+            vec![false],
+            "control job without guest contributor must let nested H_INNER finish Done"
+        );
+
+        // (b) Hearing-spawned job execution (`f.heard == None`, `f.from_outer.heard_rows` set):
+        //     - `GateCalls` records guest `TurnAuthor` from `f.effective_heard_rows()`,
+        //     - `prepare_inner_act` propagates `contributors` into nested `H_INNER` -> `InnerCall::Held`!
+        //     - real child `open_cut` invoked while `GateCalls` is active inherits guest `TurnAuthor`!
+        seq += 10;
+        let read_exec = gate.read_state(at(seq));
+        let child_work = WorkId(tid("p10-hear-child-work"));
+        let child_act = tid("p10-hear-child-act");
+        *child_cut_req.lock().unwrap() = Some((
+            gate.read_state(at(seq)),
+            child_work,
+            child_act,
+            owner_p,
+            runner_p,
+        ));
+        let job_exec_judged = judge_flight_or_shortfall(&gate, &read_exec, &job_flight, false)
+            .ok()
+            .expect("hearing-spawned job exec judged");
+        run_body_with_input(
+            &mut gate,
+            &job_flight,
+            &job_exec_judged,
+            at(seq),
+            &job_flight.input,
+        )
+        .expect("hearing-spawned job body runs");
+
+        assert_eq!(
+            obs.lock().unwrap().nested_held,
+            vec![false, true],
+            "hearing-spawned job must propagate guest TurnAuthor contributor into nested H_INNER Check-in (InnerCall::Held)"
+        );
+
+        let child_batch = obs
+            .lock()
+            .unwrap()
+            .child_cut_batch
+            .take()
+            .expect("child open_cut batch must be produced inside executing job");
+        let mut child_commit =
+            CoreCommit::new(&gate, Name::new("test.p10_hear_child_cut"), b"child-cut")
+                .batch(child_batch);
+        child_commit.actor = Holder::person(owner_p);
+        land(&mut gate, child_commit, at(seq + 5)).expect("child open_cut batch lands");
+
+        let child_ref = RunCutRef {
+            work: child_work.0,
+            opening_act: child_act,
+            binding: binding_id(child_work, child_act),
+        };
+        let child_rec = read_verified_record(&gate.store.snapshot(), &child_ref)
+            .expect("child RunCutRecord verifies");
+        assert!(
+            child_rec
+                .contributors
+                .contributors
+                .iter()
+                .any(|c| c.person == guest_p.0 && c.kind == ContributorKind::TurnAuthor),
+            "child open_cut from hearing-spawned job must inherit guest TurnAuthor contributor, got {:?}",
+            child_rec.contributors
+        );
+    }
 }

@@ -230,6 +230,10 @@ pub struct NarrowedView {
     /// one hop to its direct nested pack calls), each paired with its writer strictly from
     /// `row.stamp.who` and exact revision `row.stamp.basis`.
     heard_rows: BTreeMap<RowKey, crate::types::HeardRow>,
+    /// Opt-in live viewer-read mode under `DisclosureProfile::OwnerPresentTierB` when at least one
+    /// proved Owner (`Reader::Everything`) is present in the audience. `Some(holders_len)` names
+    /// the holder prefix in `self.readers`. OFF (`None`) by default for all acts.
+    viewer_owner_present_tier_b: Option<usize>,
 }
 
 struct RunSightState {
@@ -511,6 +515,7 @@ impl NarrowedView {
             ends: RefCell::new(None),
             cut: std::cell::Cell::new(false),
             heard_rows: BTreeMap::new(),
+            viewer_owner_present_tier_b: None,
         }
     }
 
@@ -545,6 +550,19 @@ impl NarrowedView {
         heard_rows: BTreeMap<RowKey, crate::types::HeardRow>,
     ) -> NarrowedView {
         self.heard_rows = heard_rows;
+        self
+    }
+
+    /// Enables live viewer-read `OwnerPresentTierB` narrowing for this view alone (`holders_len`
+    /// is the number of leading holder readers in `self.readers`). OFF by default for all acts.
+    ///
+    /// When enabled and at least one present audience reader is a proved Owner
+    /// (`Reader::Everything`), `field_admits_with_heard` (`row.readers`) STILL evaluates EVERY
+    /// reader (`0..self.readers.len()`), Tier A / `RESTRICTED` / `SEALED` / unproved /
+    /// Tier-A-derived rows evaluate EVERY reader (`0..self.readers.len()`), and only rows proved
+    /// Tier B (`row_is_proved_tier_b`) evaluate holders (`0..holders_len`) plus present Owners.
+    pub fn with_viewer_owner_present_tier_b(mut self, holders_len: usize) -> NarrowedView {
+        self.viewer_owner_present_tier_b = Some(holders_len);
         self
     }
 
@@ -1117,8 +1135,15 @@ impl NarrowedView {
                 if key.table.is_under(&MEMORY) {
                     // A pack's own Grant on the way of a person's act is asked the holders lists against that caller
                     // (see `packs` and `held_for`): it keeps the caller's name, it skips no term.
+                    let tier_b_holders = self.viewer_tier_b_mode(key, row);
                     !self.readers.is_empty()
                         && self.readers.iter().enumerate().all(|(at, r)| {
+                            if let Some(holders_len) = tier_b_holders
+                                && at >= holders_len
+                                && !matches!(r, Reader::Everything { .. })
+                            {
+                                return true;
+                            }
                             self.memory_admits_with_heard(
                                 r,
                                 self.held_for(at, own, key, row),
@@ -1260,10 +1285,285 @@ impl NarrowedView {
             .map(|caller| caller.value_over(&worlds(caller)))
     }
 
+    /// Returns `Some(holders_len)` iff live viewer-read `OwnerPresentTierB` mode is active on
+    /// this view, at least one present audience reader is a proved Owner (`Reader::Everything`),
+    /// and `(key, row)` is strictly proved Tier B (`row_is_proved_tier_b`).
+    fn viewer_tier_b_mode(&self, key: &RowKey, row: &Row) -> Option<usize> {
+        let holders_len = self.viewer_owner_present_tier_b?;
+        let has_present_owner = self
+            .readers
+            .get(holders_len..)
+            .is_some_and(|aud| aud.iter().any(|r| matches!(r, Reader::Everything { .. })));
+        if !has_present_owner {
+            return None;
+        }
+        self.row_is_proved_tier_b(key, row).then_some(holders_len)
+    }
+
+    /// Strict fail-closed check: returns `true` iff `(key, row)` and every transitive lineage or
+    /// source row it depends on is proved non-redacted, valid-band, and strictly `< level::RESTRICTED`.
+    fn row_is_proved_tier_b(&self, key: &RowKey, row: &Row) -> bool {
+        let snap = self.base.borrow();
+        let mut active = BTreeSet::new();
+        let mut proved = BTreeSet::new();
+        self.row_is_proved_tier_b_in(&snap, key, row, 0, &mut active, &mut proved)
+    }
+
+    fn row_is_proved_tier_b_in(
+        &self,
+        snap: &Snapshot,
+        key: &RowKey,
+        row: &Row,
+        depth: u8,
+        active: &mut BTreeSet<RowKey>,
+        proved: &mut BTreeSet<RowKey>,
+    ) -> bool {
+        if proved.contains(key) {
+            return true;
+        }
+        if depth > 16 || !active.insert(key.clone()) {
+            return false;
+        }
+        let ok = self.row_is_proved_tier_b_inner(snap, key, row, depth, active, proved);
+        active.remove(key);
+        if ok {
+            proved.insert(key.clone());
+        }
+        ok
+    }
+
+    fn row_is_proved_tier_b_inner(
+        &self,
+        snap: &Snapshot,
+        key: &RowKey,
+        row: &Row,
+        depth: u8,
+        active: &mut BTreeSet<RowKey>,
+        proved: &mut BTreeSet<RowKey>,
+    ) -> bool {
+        match core_memory::word_band::mark_state(snap, key) {
+            core_memory::word_band::MarkState::Redacted
+            | core_memory::word_band::MarkState::Unproved => return false,
+            core_memory::word_band::MarkState::None
+            | core_memory::word_band::MarkState::ManualDelete => {}
+        }
+        let t = &key.table;
+        if *t == core_memory::shapes::TABLE_DOCUMENT {
+            return false;
+        }
+        if content(t) {
+            if core_memory::is_held(snap, key) {
+                return false;
+            }
+            let Some(own_band) = core_memory::word_band::strict_content_level(snap, key, row)
+            else {
+                return false;
+            };
+            if !core_memory::word_band::is_valid_band(own_band) || own_band >= level::RESTRICTED {
+                return false;
+            }
+            if *t == core_rows::memory::TABLE_ENTITY {
+                let Some(entity_id) = Id::from_stored(&key.key).map(EntityId) else {
+                    return false;
+                };
+                for (k, edit_row) in
+                    snap.scan(&core_memory::shapes::TABLE_DOCUMENT, &entity_id.0.to_stored())
+                {
+                    let edit_key = RowKey::new(core_memory::shapes::TABLE_DOCUMENT, k);
+                    if core_memory::word_band::checked_document_entity(&edit_key, &edit_row)
+                        != Some(entity_id)
+                    {
+                        return false;
+                    }
+                    match core_memory::word_band::mark_state(snap, &edit_key) {
+                        core_memory::word_band::MarkState::Redacted
+                        | core_memory::word_band::MarkState::Unproved => return false,
+                        core_memory::word_band::MarkState::None
+                        | core_memory::word_band::MarkState::ManualDelete => {}
+                    }
+                    if !self.lineage_sources_proved_tier_b(
+                        snap,
+                        &edit_key,
+                        depth + 1,
+                        active,
+                        proved,
+                    ) {
+                        return false;
+                    }
+                }
+            }
+            return self.lineage_sources_proved_tier_b(snap, key, depth + 1, active, proved);
+        }
+        if *t == core_memory::shapes::TABLE_LINEAGE
+            || *t == core_memory::shapes::TABLE_MARK
+            || *t == core_memory::shapes::TABLE_ARCHIVED
+        {
+            let Some(about) = core_memory::keys::row_of_side_key(key) else {
+                return false;
+            };
+            let Some(about_row) = snap.get(&about) else {
+                return false;
+            };
+            return self.row_is_proved_tier_b_in(
+                snap,
+                &about,
+                &about_row,
+                depth + 1,
+                active,
+                proved,
+            );
+        }
+        if t.is_under(&INDEX_PREFIX) {
+            if !INDEX_TABLES.contains(t) {
+                return false;
+            }
+            let Some(of) = core_memory::index::entry_of(key, row) else {
+                return false;
+            };
+            if *t != core_memory::index::TABLE_ORDER
+                && *t != core_memory::index::TABLE_ORDER_ROW
+                && !of.sources.iter().all(|source| match source {
+                    SourceMark::Seen { level, .. } => {
+                        core_memory::word_band::is_valid_band(*level) && *level < level::RESTRICTED
+                    }
+                    SourceMark::Unknown => false,
+                })
+            {
+                return false;
+            }
+            let Some(target_row) = snap.get(&of.row) else {
+                return false;
+            };
+            return self.row_is_proved_tier_b_in(
+                snap,
+                &of.row,
+                &target_row,
+                depth + 1,
+                active,
+                proved,
+            );
+        }
+        if t.is_under(&MEMORY) {
+            return false;
+        }
+        let Some(kind) = self.tables.kinds.get(&row.kind) else {
+            return false;
+        };
+        if matches!(
+            kind.readers,
+            ReaderRule::Holders | ReaderRule::SubjectAndOwner
+        ) || core_memory::is_held(snap, key)
+        {
+            return false;
+        }
+        let own_band = match core_memory::word_band::plain_band_of(snap, key, row) {
+            core_memory::word_band::PlainBand::Stamped(b) => b,
+            core_memory::word_band::PlainBand::Unstamped => level::UNSTAMPED,
+            core_memory::word_band::PlainBand::Unproved => return false,
+        };
+        if !core_memory::word_band::is_valid_band(own_band) || own_band >= level::RESTRICTED {
+            return false;
+        }
+        if matches!(kind.readers, ReaderRule::ReadersOfSources)
+            && !matches!(
+                core_memory::lineage_held(snap, key),
+                core_memory::Held::Lineage(ref lin) if !lin.sources.is_empty()
+            )
+        {
+            return false;
+        }
+        self.lineage_sources_proved_tier_b(snap, key, depth + 1, active, proved)
+    }
+
+    fn lineage_sources_proved_tier_b(
+        &self,
+        snap: &Snapshot,
+        owner_key: &RowKey,
+        depth: u8,
+        active: &mut BTreeSet<RowKey>,
+        proved: &mut BTreeSet<RowKey>,
+    ) -> bool {
+        if depth > 16 {
+            return false;
+        }
+        match core_memory::lineage_held(snap, owner_key) {
+            core_memory::Held::Unreadable => false,
+            core_memory::Held::Ground => true,
+            core_memory::Held::Lineage(lin) => {
+                if lin.sealed.is_some() {
+                    return false;
+                }
+                if !lin.written_from.iter().all(|k| lin.sources.contains_key(k)) {
+                    return false;
+                }
+                if !lin.kept_levels.keys().all(|k| lin.sources.contains_key(k)) {
+                    return false;
+                }
+                for (src_key, mark) in &lin.sources {
+                    if src_key == owner_key {
+                        return false;
+                    }
+                    let SourceMark::Seen { level: stored, .. } = mark else {
+                        return false;
+                    };
+                    if !core_memory::word_band::is_valid_band(*stored)
+                        || *stored >= level::RESTRICTED
+                    {
+                        return false;
+                    }
+                    if let Some(&kept) = lin.kept_levels.get(src_key)
+                        && (!core_memory::word_band::is_valid_band(kept)
+                            || kept >= level::RESTRICTED)
+                    {
+                        return false;
+                    }
+                    match core_memory::word_band::mark_state(snap, src_key) {
+                        core_memory::word_band::MarkState::Redacted
+                        | core_memory::word_band::MarkState::Unproved => return false,
+                        core_memory::word_band::MarkState::None
+                        | core_memory::word_band::MarkState::ManualDelete => {}
+                    }
+                    let Some(src_row) = snap.get(src_key) else {
+                        return false;
+                    };
+                    if !self.row_is_proved_tier_b_in(
+                        snap,
+                        src_key,
+                        &src_row,
+                        depth + 1,
+                        active,
+                        proved,
+                    ) {
+                        return false;
+                    }
+                }
+                true
+            }
+        }
+    }
+
     /// Memory's rule for a row of a plain table whose kind declares its readers (`core_memory::plain_row_shown_to`),
     /// called with each reader's own value, never one met into one.
     fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
         let values = self.values_for_row(key, row);
+        if let Some(holders_len) = self.viewer_tier_b_mode(key, row) {
+            let mut refs = Vec::with_capacity(values.len());
+            let mut packs = Vec::with_capacity(values.len());
+            for (at, (reader, value)) in self.readers.iter().zip(&values).enumerate() {
+                if at < holders_len || matches!(reader, Reader::Everything { .. }) {
+                    refs.push(value);
+                    packs.push(self.is_pack(at));
+                }
+            }
+            return core_memory::plain_row_shown_to_with_packs(
+                &*self.base.borrow(),
+                kind,
+                key,
+                row,
+                &refs,
+                &packs,
+            );
+        }
         let refs: Vec<&ScopeValue> = values.iter().collect();
         core_memory::plain_row_shown_to_with_packs(
             &*self.base.borrow(),
@@ -2018,7 +2318,10 @@ impl View for NarrowedView {
     /// (`core_store::Snapshot::kept`). `None`: from here the tables the store is read from are noted, until `keep`
     /// (unless the view is already past its deadline, when no sum is opened).
     fn kept(&self, what: &[u8]) -> Option<Vec<u8>> {
-        if self.run_sight.is_some() || !self.heard_rows.is_empty() {
+        if self.run_sight.is_some()
+            || !self.heard_rows.is_empty()
+            || self.viewer_owner_present_tier_b.is_some()
+        {
             return None;
         }
         if self.cut.get() {
@@ -2052,7 +2355,10 @@ impl View for NarrowedView {
     }
 
     fn keep(&self, what: &[u8], sum: &[u8]) {
-        if self.run_sight.is_some() || !self.heard_rows.is_empty() {
+        if self.run_sight.is_some()
+            || !self.heard_rows.is_empty()
+            || self.viewer_owner_present_tier_b.is_some()
+        {
             return;
         }
         let Some(held) = self.summing.borrow_mut().take() else {

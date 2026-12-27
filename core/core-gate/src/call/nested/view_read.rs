@@ -81,18 +81,39 @@ pub(super) fn read(calls: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Result<V
     };
     match answer {
         InnerCall::Done(output) => {
-            let served_guard = calls.read_inside.borrow();
-            let served = &served_guard[before..];
-            enforce_served_viewer_read(calls, verb, &read_place, &frame_audience, served, profile)?;
-            let links = links(calls, served, &output);
-            Ok(ViewRead { output, links })
+            let checked = {
+                let served_guard = calls.read_inside.borrow();
+                let served = &served_guard[before..];
+                enforce_served_viewer_read(
+                    calls,
+                    verb,
+                    &read_place,
+                    &frame_audience,
+                    served,
+                    profile,
+                )
+                .map(|()| links(calls, served, &output))
+            };
+            match checked {
+                Ok(links) => Ok(ViewRead { output, links }),
+                Err(refusal) => {
+                    calls.read_inside.borrow_mut().truncate(before);
+                    Err(refusal)
+                }
+            }
         }
-        InnerCall::Refused(refusal) => Err(refusal),
+        InnerCall::Refused(refusal) => {
+            calls.read_inside.borrow_mut().truncate(before);
+            Err(refusal)
+        }
         // A plain read ends in neither way.
-        InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => Err(Refusal::new(
-            crate::words::READ_WROTE,
-            format!("a view only reads: {verb} ended without an answer"),
-        )),
+        InnerCall::Held(_) | InnerCall::DoneNotAtHand(_) => {
+            calls.read_inside.borrow_mut().truncate(before);
+            Err(Refusal::new(
+                crate::words::READ_WROTE,
+                format!("a view only reads: {verb} ended without an answer"),
+            ))
+        }
     }
 }
 
@@ -149,12 +170,38 @@ fn enforce_served_viewer_read(
     served: &[InnerRead],
     profile: core_scope::disclosure::DisclosureProfile,
 ) -> Result<(), Refusal> {
-    use core_rows::scope::{ScopeValue, level};
-    use core_scope::disclosure::{Clamp, PresentReader, ReaderClass, Tier};
+    use core_rows::scope::ScopeValue;
+    use core_scope::disclosure::{Clamp, PresentReader, ReaderClass, Tier, effective_tier};
 
     let served_keys: BTreeSet<&RowKey> = served.iter().flat_map(|r| r.served.iter()).collect();
-    if served_keys.is_empty() {
+    let has_sources = served.iter().any(|r| match &r.sources {
+        core_scope::reader::Sources::Unproved => true,
+        core_scope::reader::Sources::Proved(sources) => !sources.is_empty(),
+    });
+    if served_keys.is_empty() && !has_sources {
         return Ok(());
+    }
+    let mut worlds: BTreeSet<core_base::fingerprint::Id> = BTreeSet::new();
+    worlds.insert(read_place.world);
+    let mut proved_sources: Vec<core_scope::audience::Shown> = Vec::new();
+    for r in served {
+        match &r.sources {
+            core_scope::reader::Sources::Unproved => {
+                return Err(Refusal::new(
+                    core_scope::words::AUDIENCE_WIDER,
+                    format!(
+                        "viewer read refused unproved sources under {} disclosure profile",
+                        profile.as_str()
+                    ),
+                ));
+            }
+            core_scope::reader::Sources::Proved(sources) => {
+                for source in sources {
+                    worlds.insert(source.shown.place.world);
+                    proved_sources.push(source.shown);
+                }
+            }
+        }
     }
     let Ok(gate) = calls.gate.try_borrow() else {
         return Err(Refusal::new(
@@ -164,8 +211,6 @@ fn enforce_served_viewer_read(
     };
     let read = gate.read_state(calls.times);
     let mut rows_checked: Vec<(&RowKey, Row, Tier, u8)> = Vec::with_capacity(served_keys.len());
-    let mut worlds: BTreeSet<core_base::fingerprint::Id> = BTreeSet::new();
-    worlds.insert(read_place.world);
     for key in served_keys {
         let Some(row) = read.snapshot.get(key) else {
             return Err(Refusal::new(
@@ -177,11 +222,7 @@ fn enforce_served_viewer_read(
             ));
         };
         let row_level = viewer_row_level(&read.snapshot, key, &row);
-        let tier = if row_level >= level::RESTRICTED {
-            Tier::A
-        } else {
-            Tier::B
-        };
+        let tier = effective_tier(Tier::B, row_level);
         worlds.insert(row.place.world);
         rows_checked.push((key, row, tier, row_level));
     }
@@ -235,6 +276,20 @@ fn enforce_served_viewer_read(
         .collect();
 
     let clamp = Clamp::for_present_readers(&caller_scope, &present, profile);
+    for shown in proved_sources {
+        let tier = effective_tier(Tier::B, shown.level);
+        let verdict =
+            enforce_viewer_read_disclosure(&clamp, tier, &shown.place, shown.written, shown.level);
+        if !verdict.admitted {
+            return Err(Refusal::new(
+                core_scope::words::AUDIENCE_WIDER,
+                format!(
+                    "viewer read refused source under {} disclosure profile",
+                    profile.as_str()
+                ),
+            ));
+        }
+    }
     for (key, row, tier, row_level) in rows_checked {
         let verdict =
             enforce_viewer_read_disclosure(&clamp, tier, &row.place, row.stamp.when, row_level);
@@ -245,6 +300,19 @@ fn enforce_served_viewer_read(
                     "viewer read refused row {} under {} disclosure profile",
                     key.table,
                     profile.as_str()
+                ),
+            ));
+        }
+        if !core_memory::readers_field_admits(&read.snapshot, &caller_scope, &row)
+            || !present
+                .iter()
+                .all(|p| core_memory::readers_field_admits(&read.snapshot, &p.scope, &row))
+        {
+            return Err(Refusal::new(
+                core_scope::words::AUDIENCE_WIDER,
+                format!(
+                    "viewer read refused row {} excluded by row.readers",
+                    key.table
                 ),
             ));
         }

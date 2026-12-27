@@ -4878,6 +4878,112 @@ pub fn judge_again(read: &ReadState, judged: &Judged) -> Result<Allowed, Refusal
         )
         .map_err(live_err)?;
         not_paused(read, &allowed, &chain).map_err(live_err)?;
+        if judged.verb.name.as_str() == "scope.release"
+            && let core_decls::grant::GrantBasis::Explicit { grant, .. } = judged.power.grant_basis
+        {
+            let share_own = core_decls::grant::powers::SHARE_OWN;
+            let Some((g, core_grant::GrantState::Standing)) = read.folded.grant.grant(&grant)
+            else {
+                return Err(ended(
+                    "the explicit release Grant no longer stands at the write".into(),
+                ));
+            };
+            if g.role.is_some()
+                || g.kind.is_proposal()
+                || !g.powers.contains(&share_own)
+                || !judged.power.holders.contains(&g.holder)
+            {
+                return Err(ended(
+                    "the explicit release Grant is no longer a standing explicit SHARE_OWN Grant at the write"
+                        .into(),
+                ));
+            }
+            if g.holder.kind == HolderKind::Pack {
+                let pack_ok = pack_named(read, &judged.actor, &g.holder)
+                    .and_then(|name| core_pack::read_row(&read.snapshot, &name).ok().flatten())
+                    .is_some_and(|(_, row)| core_pack::grant_counts(&row, g.id.0));
+                if !pack_ok {
+                    return Err(ended(
+                        "the pack explicit release Grant no longer counts at the write".into(),
+                    ));
+                }
+            }
+            let table = core_grant::RoleTable::read(&role_table);
+            let explicit_allowed = core_grant::judge::judge_under(
+                grant,
+                &g.holder,
+                &share_own,
+                &judged.power.reach,
+                &read.folded.grant,
+                table.as_ref(),
+                people,
+                &chain,
+                read.times.authority,
+            )
+            .into_result()
+            .map_err(live_err)?;
+            not_paused(read, &explicit_allowed, &chain).map_err(live_err)?;
+            for holder in &judged.power.holders {
+                if *holder == g.holder {
+                    continue;
+                }
+                let pack_row = if holder.kind == HolderKind::Pack {
+                    let Some((_, row)) = pack_named(read, &judged.actor, holder)
+                        .and_then(|name| core_pack::read_row(&read.snapshot, &name).ok().flatten())
+                    else {
+                        return Err(ended(
+                            "a pack holder on the release path has no live catalogue row at the write"
+                                .into(),
+                        ));
+                    };
+                    Some(row)
+                } else {
+                    None
+                };
+                let holder_is_owner = holder
+                    .as_person()
+                    .is_some_and(|p| is_owner(p, &read.folded.grant, people));
+                let holder_ok = read
+                    .folded
+                    .grant
+                    .standing_of(holder)
+                    .into_iter()
+                    .filter(|cand| {
+                        pack_row
+                            .as_ref()
+                            .is_none_or(|row| core_pack::grant_counts(row, cand.id.0))
+                    })
+                    .any(|cand| {
+                        let eligible = (holder_is_owner && core_grant::judge::is_owner_grant(cand))
+                            || (!cand.kind.is_proposal()
+                                && cand.role.is_none()
+                                && cand.powers.contains(&share_own));
+                        if !eligible {
+                            return false;
+                        }
+                        match core_grant::judge::judge_under(
+                            cand.id,
+                            holder,
+                            &share_own,
+                            &judged.power.reach,
+                            &read.folded.grant,
+                            table.as_ref(),
+                            people,
+                            &chain,
+                            read.times.authority,
+                        ) {
+                            Verdict::Yes(a) => not_paused(read, &a, &chain).is_ok(),
+                            Verdict::No(_) => false,
+                        }
+                    });
+                if !holder_ok {
+                    return Err(ended(
+                        "a holder on the release path no longer holds live Owner or explicit SHARE_OWN authority at the write"
+                            .into(),
+                    ));
+                }
+            }
+        }
         if let Some(key) = judged
             .verb
             .power
@@ -5505,8 +5611,11 @@ pub fn revalidate_projected_audience_with_clamp(
         &worlds,
         live_profile,
     );
-    let tiered_rows: Vec<(core_scope::disclosure::Tier, Shown)> =
-        shown.iter().copied().map(|r| (tier, r)).collect();
+    let tiered_rows: Vec<(core_scope::disclosure::Tier, Shown)> = shown
+        .iter()
+        .copied()
+        .map(|r| (core_scope::disclosure::effective_tier(tier, r.level), r))
+        .collect();
     let (bound, mut verdict) = projected.validate_for_delivery_clamped(
         live_epoch,
         live_profile,
@@ -5529,7 +5638,14 @@ pub fn revalidate_projected_audience_with_clamp(
         if !shown.is_empty() {
             let checks: Vec<(core_scope::disclosure::Tier, Place, Moment, u8)> = shown
                 .iter()
-                .map(|r| (tier, r.place, r.written, r.level))
+                .map(|r| {
+                    (
+                        core_scope::disclosure::effective_tier(tier, r.level),
+                        r.place,
+                        r.written,
+                        r.level,
+                    )
+                })
                 .collect();
             let caller_verdict = clamp.admits_derived(
                 core_scope::disclosure::DisclosureSurface::StreamRevalidation,

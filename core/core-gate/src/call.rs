@@ -743,6 +743,16 @@ impl Flight {
         }
     }
 
+    /// Unified heard rows for this flight: prefers the live hearing stretch (`self.heard`),
+    /// falling back to kept rows carried/restored via `self.from_outer.heard_rows` (e.g. a
+    /// hearing-spawned or resumed `Origin::Job` or direct nested call).
+    pub(crate) fn effective_heard_rows(&self) -> Option<&[core_gate_read::types::HeardRow]> {
+        self.heard
+            .as_ref()
+            .map(|h| h.rows.as_slice())
+            .or_else(|| self.from_outer.heard_rows.as_deref().map(Vec::as_slice))
+    }
+
     pub(crate) fn header(&self, place: Place, under: Vec<Id>) -> ActHeader {
         let actor = self.actor.holder();
         ActHeader {
@@ -2078,21 +2088,22 @@ pub(crate) fn judge_flight_or_shortfall(
         }
     }
     // An inner act's view (a fill's, and a verb's that a body called) is narrowed by the outer audience too: its people are kept in the act's origin, and their readers are made again here, on today's state.
-    let mut outer_audience = match &f.origin {
-        Origin::Nested { audience, .. } => {
-            judge::readers_of(read, audience, &power.role_table, &gate.public_places)
-        }
+    let mut outer_named = match &f.origin {
+        Origin::Nested { audience, .. } => audience.clone(),
         _ => Vec::new(),
     };
-    if nested::view_read::in_view_read()
-        && judge::disclosure_profile_in_force(read)
-            == core_scope::disclosure::DisclosureProfile::OwnerPresentTierB
-        && outer_audience
-            .iter()
-            .any(|r| matches!(r, crate::view::Reader::Everything { .. }))
-    {
-        outer_audience.retain(|r| matches!(r, crate::view::Reader::Everything { .. }));
+    if nested::view_read::in_view_read() {
+        for named in &input.audience {
+            if !outer_named.contains(named) {
+                outer_named.push(*named);
+            }
+        }
     }
+    let outer_audience = if outer_named.is_empty() {
+        Vec::new()
+    } else {
+        judge::readers_of(read, &outer_named, &power.role_table, &gate.public_places)
+    };
     let readers = power
         .holders
         .iter()
@@ -2199,8 +2210,8 @@ pub(crate) fn judge_flight_or_shortfall(
                 contrib_ledger.merge_from(&active.record.contributors);
             }
             contrib_ledger.merge_from(&run_cut::active_contributors_snapshot());
-            if let Some(heard) = &f.heard {
-                for h in &heard.rows {
+            if let Some(heard_rows) = f.effective_heard_rows() {
+                for h in heard_rows {
                     let p = core_people::PersonId(h.writer);
                     contrib_ledger.record_admissible(
                         h.writer,
@@ -4122,11 +4133,22 @@ fn run_body_with_input(
         .body_began
         .store(true, std::sync::atomic::Ordering::Relaxed);
     let mut view = run_cut::apply_sight(judged.view(&read), active_cut.as_ref());
-    if let Some(heard_rows) = f.heard.as_ref().map(|h| h.rows.as_slice()).or(f
-        .from_outer
-        .heard_rows
-        .as_deref()
-        .map(Vec::as_slice))
+    let holders_len = judged.power.holders.len();
+    let audience_has_owner = judged
+        .readers
+        .get(holders_len..)
+        .into_iter()
+        .flatten()
+        .chain(judged.audience.readers.iter())
+        .any(|r| matches!(r, crate::view::Reader::Everything { .. }));
+    if nested::view_read::in_view_read()
+        && judge::disclosure_profile_in_force(&read)
+            == core_scope::disclosure::DisclosureProfile::OwnerPresentTierB
+        && audience_has_owner
+    {
+        view = view.with_viewer_owner_present_tier_b(holders_len);
+    }
+    if let Some(heard_rows) = f.effective_heard_rows()
         && !heard_rows.is_empty()
     {
         let map = heard_rows
@@ -4214,7 +4236,7 @@ fn run_body_with_input(
                 called_by: f.from_outer.by_pack.as_ref(),
                 parent_fields: &parent_fields,
                 grant_basis: judged.power.grant_basis.clone(),
-                heard_rows: f.from_outer.heard_rows.as_deref().map(Vec::as_slice),
+                heard_rows: f.effective_heard_rows(),
             };
             if let (Some(ms), Some(clock)) = (deadline_ms, gate.ports.step_clock()) {
                 let end = clock().saturating_add(ms.saturating_mul(1_000));
@@ -4607,7 +4629,7 @@ fn run_body_with_input(
                     &read,
                     f.actor.holder(),
                     f.call.0,
-                    f.heard.as_ref().map(|h| h.rows.as_slice()),
+                    f.effective_heard_rows(),
                     &f.origin,
                 )
                 .with_frozen_run_bound(

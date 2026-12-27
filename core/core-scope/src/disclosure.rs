@@ -27,6 +27,16 @@ pub enum Tier {
     B,
 }
 
+/// Effective disclosure tier for a row of sensitivity band `level`: `level::RESTRICTED` and above
+/// (including `level::SEALED`) are ALWAYS [`Tier::A`], never downgraded to [`Tier::B`].
+pub const fn effective_tier(requested: Tier, level: u8) -> Tier {
+    if level >= core_rows::scope::level::RESTRICTED {
+        Tier::A
+    } else {
+        requested
+    }
+}
+
 /// Who is with the caller.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Presence {
@@ -235,6 +245,7 @@ impl Clamp {
         written: Moment,
         level: u8,
     ) -> DisclosureVerdict {
+        let tier = effective_tier(tier, level);
         let admitted = self.scope(tier).admits(place, written, level);
         let presence_notice = admitted && tier == Tier::B && self.presence_notice;
         DisclosureVerdict {
