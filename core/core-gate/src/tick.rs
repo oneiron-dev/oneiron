@@ -271,9 +271,47 @@ pub(crate) struct Step {
 }
 
 /// The steps, in the design's order (step 2, 4.4, the row `tick`; the brief's items 1 to 8).
+/// Drains any group-commit batch whose `gate.data.commit_window_ms` window has elapsed and
+/// advances off-path `SLH-DSA-SHA2-256s` archival signing within the tick's budget.
+fn group_commit_step(gate: &mut Gate, pass: &mut Pass<'_>) {
+    if !gate.has_pending_group_work() {
+        return;
+    }
+    if gate
+        .group_commit_due_at()
+        .is_some_and(|due| pass.times.recording >= due)
+        && pass.take()
+    {
+        match gate.flush_group_commit(commit::FlushReason::WindowElapsed, pass.times) {
+            Ok(report) => {
+                let mut landed = 0usize;
+                for outcome in report.outcomes {
+                    if let commit::SlotOutcomeStatus::Committed { receipt, .. } = outcome.status {
+                        pass.report.receipts.push(receipt);
+                        landed += 1;
+                    }
+                }
+                if landed > 0 {
+                    pass.drained(landed);
+                }
+            }
+            Err(r) => pass.refuse(r),
+        }
+    }
+    if gate.pending_archival_batches() > 0 && pass.take() {
+        match gate.flush_archival_signatures(pass.times) {
+            Ok(sealed) if sealed > 0 => pass.drained(sealed),
+            Ok(_) => {}
+            Err(r) => pass.refuse(r),
+        }
+    }
+}
+
 pub(crate) const STEPS: &[Step] = &[
     // 1. Has this copy joined: the join's own marker first, so every later step reads the copy as it is now.
     Step { name: "joined", run: markers::copy_joined },
+    // N4=B: flush elapsed group-commit windows and off-path SLH-DSA archival signatures without blocking writers.
+    Step { name: "group_commit", run: group_commit_step },
     // 2. The markers, each drained by its notion's own function (markers::MARKERS).
     Step { name: "markers", run: markers::drain_all },
     // Need G2, before what is due: a pack that hears has its job armed when a change waits to be told.
@@ -410,6 +448,9 @@ pub fn run_steps(gate: &mut Gate, times: Times, budget: TickBudget, core_jobs: &
     }
     for port in &observing {
         port.reconcile_tick(gate);
+    }
+    if let Some(due) = gate.group_commit_due_at() {
+        report.next_wake = Some(report.next_wake.map_or(due, |prev| prev.min(due)));
     }
     report
 }

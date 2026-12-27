@@ -147,6 +147,16 @@ pub mod keys {
     pub const MODEL_ROUTES: Name = Name::new("scope.model_routes");
     /// Whether claims written by an outside writer are held as Proposed unless admitted.
     pub const HOLD_OUTSIDE_CLAIMS: Name = core_memory::KEY_HOLD_OUTSIDE_CLAIMS;
+    /// N4=B: group-commit batching window in milliseconds (default 250, min 0; 0 = direct/immediate).
+    pub const DATA_COMMIT_WINDOW_MS: Name = Name::new("gate.data.commit_window_ms");
+    /// N4=B: group-commit dual signature suite policy (`"fast_pq"` or `"dual_slh_dsa"`).
+    pub const RECEIPT_SUITE: Name = Name::new("gate.receipt.suite");
+    /// N4=B: group-commit batch eligibility policy (`"none"`, `"page_data"`, or `"declared"`).
+    pub const RECEIPT_BATCH_ELIGIBILITY: Name = Name::new("gate.receipt.batch_eligibility");
+    /// N4=B: receipt proof retention through compaction (`"retain_with_compaction"` or `"explicit_unavailable"`).
+    pub const RECEIPT_RETENTION: Name = Name::new("gate.receipt.retention");
+    /// N4=B: opt-out switch for optional audit receipts (independent of business idempotency).
+    pub const RECEIPT_OPT_OUT: Name = Name::new("gate.receipt.opt_out");
 }
 
 /// The jobs the Gate declares for notions that sit below Schedule and cannot name `JobDecl`
@@ -430,6 +440,58 @@ pub(crate) fn supplied_rules() -> Vec<(Name, Name, core_decls::setting::Supplied
     rules.push((CORE, keys::TAKEOVER_MODE, mode));
     rules.push((CORE, keys::AWAY_GAP_MS, duration));
     rules.push((CORE, keys::ACCOUNT_SENDERS, crate::effect::sender_rule()));
+    let commit_window = SuppliedRule {
+        check: |_, value, _| {
+            if value.is_some_and(|v| v.as_int().is_none_or(|n| n < 0)) {
+                return Err(Refusal::new(
+                    crate::tick::words::SETTING_UNREADABLE,
+                    "gate.data.commit_window_ms must be nonnegative milliseconds",
+                ));
+            }
+            Ok(())
+        },
+        ..mode
+    };
+    let receipt_suite = SuppliedRule {
+        check: |_, value, _| {
+            if value.is_some_and(|v| v.as_text().and_then(ReceiptSuitePolicy::parse).is_none()) {
+                return Err(Refusal::new(
+                    crate::tick::words::SETTING_UNREADABLE,
+                    "gate.receipt.suite must be fast_pq or dual_slh_dsa",
+                ));
+            }
+            Ok(())
+        },
+        ..mode
+    };
+    let batch_eligibility = SuppliedRule {
+        check: |_, value, _| {
+            if value.is_some_and(|v| v.as_text().and_then(BatchEligibility::parse).is_none()) {
+                return Err(Refusal::new(
+                    crate::tick::words::SETTING_UNREADABLE,
+                    "gate.receipt.batch_eligibility must be none, page_data, or declared",
+                ));
+            }
+            Ok(())
+        },
+        ..mode
+    };
+    let receipt_retention = SuppliedRule {
+        check: |_, value, _| {
+            if value.is_some_and(|v| v.as_text().and_then(ReceiptRetentionPolicy::parse).is_none()) {
+                return Err(Refusal::new(
+                    crate::tick::words::SETTING_UNREADABLE,
+                    "gate.receipt.retention must be retain_with_compaction or explicit_unavailable",
+                ));
+            }
+            Ok(())
+        },
+        ..mode
+    };
+    rules.push((CORE, keys::DATA_COMMIT_WINDOW_MS, commit_window));
+    rules.push((CORE, keys::RECEIPT_SUITE, receipt_suite));
+    rules.push((CORE, keys::RECEIPT_BATCH_ELIGIBILITY, batch_eligibility));
+    rules.push((CORE, keys::RECEIPT_RETENTION, receipt_retention));
     rules
 }
 
@@ -738,12 +800,446 @@ pub(crate) fn not_here_age_key() -> KeyDecl {
     .risky()
 }
 
+/// Default N4=B group-commit window in milliseconds (`0` = immediate/direct path).
+pub const DATA_COMMIT_WINDOW_DEFAULT_MS: i64 = 250;
+/// Canonical value for `gate.receipt.suite`: Ed25519+ML-DSA-87 hot + off-path SLH-DSA-SHA2-256s archival.
+pub const RECEIPT_SUITE_FAST_PQ: &str = "fast_pq";
+/// Canonical value for `gate.receipt.suite`: direct Ed25519+SLH-DSA-SHA2-256s on hot path.
+pub const RECEIPT_SUITE_DUAL_SLH_DSA: &str = "dual_slh_dsa";
+/// Canonical values for `gate.receipt.batch_eligibility`.
+pub const RECEIPT_BATCH_ELIGIBILITY_NONE: &str = "none";
+pub const RECEIPT_BATCH_ELIGIBILITY_PAGE_DATA: &str = "page_data";
+pub const RECEIPT_BATCH_ELIGIBILITY_DECLARED: &str = "declared";
+/// Canonical values for `gate.receipt.retention`.
+pub const RECEIPT_RETENTION_WITH_COMPACTION: &str = "retain_with_compaction";
+pub const RECEIPT_RETENTION_EXPLICIT_UNAVAILABLE: &str = "explicit_unavailable";
+
+/// N4=B dual signature suite policy (`gate.receipt.suite`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ReceiptSuitePolicy {
+    /// Hot path uses Ed25519+ML-DSA-87 with off-path SLH-DSA-SHA2-256s archival signing and
+    /// mandatory flush barrier before publish, push, or release (`CL-4=A`).
+    FastPq,
+    /// Hot path signs directly with Ed25519+SLH-DSA-SHA2-256s.
+    DualSlhDsa,
+}
+
+impl ReceiptSuitePolicy {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            RECEIPT_SUITE_FAST_PQ => Some(Self::FastPq),
+            RECEIPT_SUITE_DUAL_SLH_DSA => Some(Self::DualSlhDsa),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::FastPq => RECEIPT_SUITE_FAST_PQ,
+            Self::DualSlhDsa => RECEIPT_SUITE_DUAL_SLH_DSA,
+        }
+    }
+
+    pub const fn hot_suite(self) -> core_secret::DualSuite {
+        match self {
+            Self::FastPq => core_secret::DualSuite::Ed25519MlDsa87,
+            Self::DualSlhDsa => core_secret::DualSuite::Ed25519SlhDsa,
+        }
+    }
+
+    pub const fn requires_archival_slh_dsa(self) -> bool {
+        matches!(self, Self::FastPq)
+    }
+
+    pub fn allowed_epoch_suites(self) -> Vec<core_secret::DualSuite> {
+        match self {
+            Self::FastPq => vec![
+                core_secret::DualSuite::Ed25519MlDsa87,
+                core_secret::DualSuite::Ed25519SlhDsa,
+            ],
+            Self::DualSlhDsa => vec![core_secret::DualSuite::Ed25519SlhDsa],
+        }
+    }
+}
+
+/// N4=B batch eligibility policy (`gate.receipt.batch_eligibility`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum BatchEligibility {
+    None,
+    PageData,
+    Declared,
+}
+
+impl BatchEligibility {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            RECEIPT_BATCH_ELIGIBILITY_NONE => Some(Self::None),
+            RECEIPT_BATCH_ELIGIBILITY_PAGE_DATA => Some(Self::PageData),
+            RECEIPT_BATCH_ELIGIBILITY_DECLARED => Some(Self::Declared),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => RECEIPT_BATCH_ELIGIBILITY_NONE,
+            Self::PageData => RECEIPT_BATCH_ELIGIBILITY_PAGE_DATA,
+            Self::Declared => RECEIPT_BATCH_ELIGIBILITY_DECLARED,
+        }
+    }
+}
+
+/// N4=B proof retention policy through compaction (`gate.receipt.retention`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ReceiptRetentionPolicy {
+    RetainWithCompaction,
+    ExplicitUnavailable,
+}
+
+impl ReceiptRetentionPolicy {
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            RECEIPT_RETENTION_WITH_COMPACTION => Some(Self::RetainWithCompaction),
+            RECEIPT_RETENTION_EXPLICIT_UNAVAILABLE => Some(Self::ExplicitUnavailable),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::RetainWithCompaction => RECEIPT_RETENTION_WITH_COMPACTION,
+            Self::ExplicitUnavailable => RECEIPT_RETENTION_EXPLICIT_UNAVAILABLE,
+        }
+    }
+}
+
+/// Effective N4=B group-commit policy bound at admission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct GroupCommitPolicy {
+    pub commit_window_ms: u64,
+    pub suite: ReceiptSuitePolicy,
+    pub eligibility: BatchEligibility,
+    pub retention: ReceiptRetentionPolicy,
+    pub opt_out: bool,
+    pub policy_revision: u64,
+    /// True when every governed N4=B Setting slot is cleanly Empty (seed default) or Settled with a valid value.
+    pub valid: bool,
+}
+
+impl Default for GroupCommitPolicy {
+    fn default() -> Self {
+        Self {
+            commit_window_ms: DATA_COMMIT_WINDOW_DEFAULT_MS as u64,
+            suite: ReceiptSuitePolicy::FastPq,
+            eligibility: BatchEligibility::PageData,
+            retention: ReceiptRetentionPolicy::RetainWithCompaction,
+            opt_out: false,
+            policy_revision: 1,
+            valid: true,
+        }
+    }
+}
+
+/// Origin of an authorized N4=B policy Setting selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PolicyOverrideOrigin {
+    SeedDefault,
+    SettingOverride(core_setting::MayChange),
+}
+
+/// Truthful judgement of a Setting/Grant request to change one of the 5 governed N4=B policy keys.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PolicySettingOverrideVerdict {
+    Allowed {
+        key: Name,
+        value: Value,
+        origin: PolicyOverrideOrigin,
+        policy_revision: u64,
+    },
+    Unauthorized {
+        key: Name,
+        requested: Value,
+        fallback: Value,
+        policy_revision: u64,
+        refusal: Refusal,
+    },
+    InvalidValue {
+        key: Name,
+        fallback: Value,
+        policy_revision: u64,
+    },
+}
+
+impl PolicySettingOverrideVerdict {
+    pub const fn is_authorized(&self) -> bool {
+        matches!(self, Self::Allowed { .. })
+    }
+
+    pub fn effective_value(&self) -> &Value {
+        match self {
+            Self::Allowed { value, .. } => value,
+            Self::Unauthorized { fallback, .. } | Self::InvalidValue { fallback, .. } => fallback,
+        }
+    }
+}
+
+pub(crate) fn data_commit_window_ms_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::DATA_COMMIT_WINDOW_MS,
+        Value::Int(DATA_COMMIT_WINDOW_DEFAULT_MS),
+        Value::Int(0),
+        CompareRule::SmallerIsStricter,
+    )
+    .at(&[PlaceKind::Vault, PlaceKind::Machine])
+    .risky()
+    .supplied_rule(keys::DATA_COMMIT_WINDOW_MS)
+}
+
+pub(crate) fn receipt_suite_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::RECEIPT_SUITE,
+        Value::Text(RECEIPT_SUITE_FAST_PQ.into()),
+        Value::Text(RECEIPT_SUITE_DUAL_SLH_DSA.into()),
+        CompareRule::NotComparable,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
+    .supplied_rule(keys::RECEIPT_SUITE)
+}
+
+pub(crate) fn receipt_batch_eligibility_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::RECEIPT_BATCH_ELIGIBILITY,
+        Value::Text(RECEIPT_BATCH_ELIGIBILITY_PAGE_DATA.into()),
+        Value::Text(RECEIPT_BATCH_ELIGIBILITY_NONE.into()),
+        CompareRule::NotComparable,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
+    .supplied_rule(keys::RECEIPT_BATCH_ELIGIBILITY)
+}
+
+pub(crate) fn receipt_retention_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::RECEIPT_RETENTION,
+        Value::Text(RECEIPT_RETENTION_WITH_COMPACTION.into()),
+        Value::Text(RECEIPT_RETENTION_WITH_COMPACTION.into()),
+        CompareRule::NotComparable,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
+    .supplied_rule(keys::RECEIPT_RETENTION)
+}
+
+pub(crate) fn receipt_opt_out_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::RECEIPT_OPT_OUT,
+        Value::Bool(false),
+        Value::Bool(false),
+        CompareRule::FalseIsStricter,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
+}
+
+pub fn n4b_policy_keys() -> [KeyDecl; 5] {
+    [
+        data_commit_window_ms_key(),
+        receipt_suite_key(),
+        receipt_batch_eligibility_key(),
+        receipt_retention_key(),
+        receipt_opt_out_key(),
+    ]
+}
+
+fn validate_n4b_policy_value(key: &Name, value: &Value) -> bool {
+    if *key == keys::DATA_COMMIT_WINDOW_MS {
+        value.as_int().is_some_and(|n| n >= 0)
+    } else if *key == keys::RECEIPT_SUITE {
+        value.as_text().and_then(ReceiptSuitePolicy::parse).is_some()
+    } else if *key == keys::RECEIPT_BATCH_ELIGIBILITY {
+        value.as_text().and_then(BatchEligibility::parse).is_some()
+    } else if *key == keys::RECEIPT_RETENTION {
+        value.as_text().and_then(ReceiptRetentionPolicy::parse).is_some()
+    } else if *key == keys::RECEIPT_OPT_OUT {
+        value.as_bool().is_some()
+    } else {
+        false
+    }
+}
+
+/// Judges a Setting/Grant request to configure or override one of the 5 governed N4=B policy
+/// Settings, enforcing Setting's risky-key authority contract (`core_setting::may_change`).
+pub fn judge_group_policy_override(
+    keys: &KeyTable,
+    key: &Name,
+    requested: &Value,
+    mark: core_decls::setting::SetBy,
+    caller: &core_setting::Caller<'_>,
+    policy_revision: u64,
+) -> PolicySettingOverrideVerdict {
+    let fallback = keys
+        .get(key)
+        .map(|decl| decl.default.clone())
+        .unwrap_or(Value::Absent);
+    if policy_revision == 0 || keys.get(key).is_none() {
+        return PolicySettingOverrideVerdict::InvalidValue {
+            key: key.clone(),
+            fallback,
+            policy_revision,
+        };
+    }
+    if matches!(requested, Value::Absent) {
+        return PolicySettingOverrideVerdict::Allowed {
+            key: key.clone(),
+            value: fallback,
+            origin: PolicyOverrideOrigin::SeedDefault,
+            policy_revision,
+        };
+    }
+    match core_setting::may_change(key, mark, caller) {
+        Err(refusal) => PolicySettingOverrideVerdict::Unauthorized {
+            key: key.clone(),
+            requested: requested.clone(),
+            fallback,
+            policy_revision,
+            refusal,
+        },
+        Ok(may_change) => {
+            if validate_n4b_policy_value(key, requested) {
+                PolicySettingOverrideVerdict::Allowed {
+                    key: key.clone(),
+                    value: requested.clone(),
+                    origin: PolicyOverrideOrigin::SettingOverride(may_change),
+                    policy_revision,
+                }
+            } else {
+                PolicySettingOverrideVerdict::InvalidValue {
+                    key: key.clone(),
+                    fallback,
+                    policy_revision,
+                }
+            }
+        }
+    }
+}
+
+/// Reads the effective N4=B group-commit policy from Setting slots at the vault (and machine for
+/// `gate.data.commit_window_ms`). Unsettled, conflicted, or malformed slots fall back to their
+/// strict defaults with `valid = false` and never silently weaken policy.
+pub fn group_commit_policy_in_force(
+    view: &dyn View,
+    keys: &KeyTable,
+    machine: Option<core_base::fingerprint::Id>,
+    policy_revision: u64,
+) -> GroupCommitPolicy {
+    use core_setting::{ReadAt, SlotStanding, value_in_force};
+    let mut policy = GroupCommitPolicy {
+        policy_revision: policy_revision.max(1),
+        ..GroupCommitPolicy::default()
+    };
+    let mut valid = policy_revision >= 1;
+    let vault_at = ReadAt::vault();
+    let machine_at = ReadAt {
+        machine,
+        ..ReadAt::vault()
+    };
+    let clean = |s: SlotStanding| matches!(s, SlotStanding::Empty | SlotStanding::Settled);
+
+    if keys.get(&keys::DATA_COMMIT_WINDOW_MS).is_some() {
+        match value_in_force(view, keys, &keys::DATA_COMMIT_WINDOW_MS, &machine_at) {
+            Ok(in_force) if clean(in_force.standing) => {
+                match in_force.value.as_int().and_then(|n| u64::try_from(n).ok()) {
+                    Some(ms) => policy.commit_window_ms = ms,
+                    None => {
+                        policy.commit_window_ms = 0;
+                        valid = false;
+                    }
+                }
+            }
+            _ => {
+                policy.commit_window_ms = 0;
+                valid = false;
+            }
+        }
+    }
+    if keys.get(&keys::RECEIPT_SUITE).is_some() {
+        match value_in_force(view, keys, &keys::RECEIPT_SUITE, &vault_at) {
+            Ok(in_force) if clean(in_force.standing) => {
+                match in_force.value.as_text().and_then(ReceiptSuitePolicy::parse) {
+                    Some(suite) => policy.suite = suite,
+                    None => {
+                        policy.suite = ReceiptSuitePolicy::DualSlhDsa;
+                        valid = false;
+                    }
+                }
+            }
+            _ => {
+                policy.suite = ReceiptSuitePolicy::DualSlhDsa;
+                valid = false;
+            }
+        }
+    }
+    if keys.get(&keys::RECEIPT_BATCH_ELIGIBILITY).is_some() {
+        match value_in_force(view, keys, &keys::RECEIPT_BATCH_ELIGIBILITY, &vault_at) {
+            Ok(in_force) if clean(in_force.standing) => {
+                match in_force.value.as_text().and_then(BatchEligibility::parse) {
+                    Some(elig) => policy.eligibility = elig,
+                    None => {
+                        policy.eligibility = BatchEligibility::None;
+                        valid = false;
+                    }
+                }
+            }
+            _ => {
+                policy.eligibility = BatchEligibility::None;
+                valid = false;
+            }
+        }
+    }
+    if keys.get(&keys::RECEIPT_RETENTION).is_some() {
+        match value_in_force(view, keys, &keys::RECEIPT_RETENTION, &vault_at) {
+            Ok(in_force) if clean(in_force.standing) => {
+                match in_force.value.as_text().and_then(ReceiptRetentionPolicy::parse) {
+                    Some(ret) => policy.retention = ret,
+                    None => {
+                        policy.retention = ReceiptRetentionPolicy::RetainWithCompaction;
+                        valid = false;
+                    }
+                }
+            }
+            _ => {
+                policy.retention = ReceiptRetentionPolicy::RetainWithCompaction;
+                valid = false;
+            }
+        }
+    }
+    if keys.get(&keys::RECEIPT_OPT_OUT).is_some() {
+        match value_in_force(view, keys, &keys::RECEIPT_OPT_OUT, &vault_at) {
+            Ok(in_force) if clean(in_force.standing) => match in_force.value.as_bool() {
+                Some(opt_out) => policy.opt_out = opt_out,
+                None => {
+                    policy.opt_out = false;
+                    valid = false;
+                }
+            },
+            _ => {
+                policy.opt_out = false;
+                valid = false;
+            }
+        }
+    }
+    policy.valid = valid;
+    policy
+}
+
 fn gate_part() -> NotionPart {
     let mut p = empty("gate");
     p.part.kinds = crate::kinds::kinds();
     // The undo-send window (`Undo::ByVerbWithin` names it): Setting declares the key, the Gate owns its name.
     p.part.keys = vec![core_setting::undo_send_window_key(), keep_what_was_sent_key(), awaited_send_wait_key()];
     p.part.keys.extend([account_senders_key(), not_here_age_key()]);
+    p.part.keys.extend(n4b_policy_keys());
     p.part.keys.extend(large_bytes_keys());
     // Need N4: the two effects a pack's verb lists to say that a model answers it, or that it compiles a kit.
     p.part.effects = vec![effect(effects::GATE), effect(core_pack_api::body::EFFECT_A_MODEL_ANSWERS), effect(core_pack_api::body::EFFECT_COMPILES_A_KIT)];
@@ -1696,6 +2192,11 @@ pub(crate) mod tests {
             keys::RECOVERY_WAIT_MS,
             keys::INVITATION_LASTS_MS,
             keys::FEED_RETENTION_MS,
+            keys::DATA_COMMIT_WINDOW_MS,
+            keys::RECEIPT_SUITE,
+            keys::RECEIPT_BATCH_ELIGIBILITY,
+            keys::RECEIPT_RETENTION,
+            keys::RECEIPT_OPT_OUT,
         ] {
             assert!(tables.keys.get(&k).is_some(), "the key {k}");
         }
@@ -1840,6 +2341,214 @@ pub(crate) mod tests {
         assert_eq!(opened.left_out[0].1.word, pack_words::UNKNOWN_REFERENCE);
         assert!(opened.tables.ports.contains(&n("zeta.port")));
         assert!(opened.tables.pins.iter().any(|p| p.name == n("alpha")));
+    }
+
+    #[test]
+    fn p19_policy_seeds_authorized_overrides_and_unauthorized_attempts() {
+        use core_decls::setting::SetBy;
+        use core_setting::{Caller, MayChange, OwnerGrant, SettingPlace};
+
+        let core = core_decl().expect("core declaration validates with 5 N4=B settings");
+        core_pack::validate(&core).expect("core_pack::validate passes");
+        let (store, mut w) = Store::open_in_memory();
+        let tables = build_tables(&core, &[], &store.snapshot()).expect("core tables build");
+        apply(&mut w, core_setting::first_commit(&tables.keys));
+
+        // 1. Seed defaults: all 5 governed keys exist, are risky, under `gate.`, with exact defaults.
+        let expected_seeds: [(Name, Value); 5] = [
+            (keys::DATA_COMMIT_WINDOW_MS, Value::Int(250)),
+            (keys::RECEIPT_SUITE, Value::Text("fast_pq".into())),
+            (keys::RECEIPT_BATCH_ELIGIBILITY, Value::Text("page_data".into())),
+            (keys::RECEIPT_RETENTION, Value::Text("retain_with_compaction".into())),
+            (keys::RECEIPT_OPT_OUT, Value::Bool(false)),
+        ];
+        for (key, seed) in &expected_seeds {
+            assert!(key.is_under(&n("gate")), "key {key} sits under gate.");
+            let decl = tables.keys.get(key).expect("declared");
+            assert_eq!(decl.set_by, SetBy::Risky, "{key} must be risky");
+            assert_eq!(&decl.default, seed, "{key} default");
+            let in_force = core_setting::value_in_force(
+                &store.snapshot(),
+                &tables.keys,
+                key,
+                &core_setting::ReadAt::vault(),
+            )
+            .expect("seed reads");
+            assert_eq!(&in_force.value, seed, "{key} seed in force");
+        }
+        let seeded = group_commit_policy_in_force(&store.snapshot(), &tables.keys, None, 1);
+        assert_eq!(
+            seeded,
+            GroupCommitPolicy {
+                commit_window_ms: 250,
+                suite: ReceiptSuitePolicy::FastPq,
+                eligibility: BatchEligibility::PageData,
+                retention: ReceiptRetentionPolicy::RetainWithCompaction,
+                opt_out: false,
+                policy_revision: 1,
+                valid: true,
+            }
+        );
+
+        // 2. Unauthorized caller: refused on every one of the 5 risky keys; effective value stays seed default.
+        let unauth_caller = Caller {
+            is_owner: false,
+            owner_grants: &[],
+        };
+        let overrides: [(Name, Value); 5] = [
+            (keys::DATA_COMMIT_WINDOW_MS, Value::Int(0)),
+            (keys::RECEIPT_SUITE, Value::Text("dual_slh_dsa".into())),
+            (keys::RECEIPT_BATCH_ELIGIBILITY, Value::Text("declared".into())),
+            (keys::RECEIPT_RETENTION, Value::Text("explicit_unavailable".into())),
+            (keys::RECEIPT_OPT_OUT, Value::Bool(true)),
+        ];
+        for ((key, requested), (_, seed)) in overrides.iter().zip(&expected_seeds) {
+            let verdict = judge_group_policy_override(
+                &tables.keys,
+                key,
+                requested,
+                SetBy::Risky,
+                &unauth_caller,
+                1,
+            );
+            assert!(!verdict.is_authorized(), "unauthorized attempt refused for {key}");
+            assert_eq!(verdict.effective_value(), seed, "fallback stays seed for {key}");
+            match verdict {
+                PolicySettingOverrideVerdict::Unauthorized { refusal, .. } => {
+                    assert_eq!(refusal.word, core_setting::words::RISKY_NEEDS_OWNER);
+                }
+                other => panic!("expected Unauthorized for {key}, got {other:?}"),
+            }
+        }
+        // Grant naming an unrelated key is ALSO unauthorized.
+        let wrong_grant_id = Id::of(P, &[b"wrong-grant"]);
+        let wrong_grants = [OwnerGrant {
+            grant: wrong_grant_id,
+            keys: vec![keys::KEEP_WHAT_WAS_SENT],
+        }];
+        let wrong_grant_caller = Caller {
+            is_owner: false,
+            owner_grants: &wrong_grants,
+        };
+        for (key, requested) in &overrides {
+            let verdict = judge_group_policy_override(
+                &tables.keys,
+                key,
+                requested,
+                SetBy::Risky,
+                &wrong_grant_caller,
+                1,
+            );
+            assert!(!verdict.is_authorized(), "unrelated grant refused for {key}");
+        }
+
+        // 3. Authorized Owner override AND authorized Owner Grant override (naming the key).
+        let owner_caller = Caller {
+            is_owner: true,
+            owner_grants: &[],
+        };
+        for (i, (key, requested)) in overrides.iter().enumerate() {
+            let owner_verdict = judge_group_policy_override(
+                &tables.keys,
+                key,
+                requested,
+                SetBy::Risky,
+                &owner_caller,
+                2,
+            );
+            assert!(owner_verdict.is_authorized());
+            assert_eq!(
+                owner_verdict,
+                PolicySettingOverrideVerdict::Allowed {
+                    key: key.clone(),
+                    value: requested.clone(),
+                    origin: PolicyOverrideOrigin::SettingOverride(MayChange::Owner),
+                    policy_revision: 2,
+                }
+            );
+            let grant_id = Id::of(P, &[b"grant", &(i as u64).to_le_bytes()]);
+            let grants = [OwnerGrant {
+                grant: grant_id,
+                keys: vec![key.clone()],
+            }];
+            let grant_caller = Caller {
+                is_owner: false,
+                owner_grants: &grants,
+            };
+            let grant_verdict = judge_group_policy_override(
+                &tables.keys,
+                key,
+                requested,
+                SetBy::Risky,
+                &grant_caller,
+                2,
+            );
+            assert_eq!(
+                grant_verdict,
+                PolicySettingOverrideVerdict::Allowed {
+                    key: key.clone(),
+                    value: requested.clone(),
+                    origin: PolicyOverrideOrigin::SettingOverride(MayChange::UnderOwnerGrant(grant_id)),
+                    policy_revision: 2,
+                }
+            );
+            let batch = core_setting::set(
+                &store.snapshot(),
+                &tables.keys,
+                key,
+                SettingPlace::Vault,
+                requested.clone(),
+            )
+            .expect("authorized valid value writes");
+            apply(&mut w, batch);
+        }
+
+        let overridden = group_commit_policy_in_force(&store.snapshot(), &tables.keys, None, 2);
+        assert_eq!(
+            overridden,
+            GroupCommitPolicy {
+                commit_window_ms: 0,
+                suite: ReceiptSuitePolicy::DualSlhDsa,
+                eligibility: BatchEligibility::Declared,
+                retention: ReceiptRetentionPolicy::ExplicitUnavailable,
+                opt_out: true,
+                policy_revision: 2,
+                valid: true,
+            }
+        );
+
+        // 4. Invalid values rejected even by Owner (no silent downgrade / substitution).
+        let bad_cases: [(Name, Value); 4] = [
+            (keys::DATA_COMMIT_WINDOW_MS, Value::Int(-5)),
+            (keys::RECEIPT_SUITE, Value::Text("classical_only".into())),
+            (keys::RECEIPT_BATCH_ELIGIBILITY, Value::Text("everything".into())),
+            (keys::RECEIPT_RETENTION, Value::Text("silently_fake".into())),
+        ];
+        for (key, bad_val) in bad_cases {
+            let verdict = judge_group_policy_override(
+                &tables.keys,
+                &key,
+                &bad_val,
+                SetBy::Risky,
+                &owner_caller,
+                3,
+            );
+            assert!(
+                matches!(verdict, PolicySettingOverrideVerdict::InvalidValue { .. }),
+                "invalid value {bad_val:?} for {key} must be rejected, got {verdict:?}"
+            );
+            assert!(
+                core_setting::set(
+                    &store.snapshot(),
+                    &tables.keys,
+                    &key,
+                    SettingPlace::Vault,
+                    bad_val,
+                )
+                .is_err(),
+                "supplied rule must refuse invalid value for {key}"
+            );
+        }
     }
 }
 

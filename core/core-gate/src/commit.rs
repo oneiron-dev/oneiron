@@ -191,12 +191,26 @@ pub(crate) fn held_floor_not_carried(carrier: &str) -> Refusal {
 }
 pub(crate) use hook::hook_rows;
 pub use receipt::{
-    KIND_RECEIPT_PLACE_OPENING, KIND_RECEIPT_SIGNATURE, PlaceOpening, ReceiptJudged,
-    ReceiptSignature, TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, read_receipt_signature,
-    receipt_verdict, receipt_verdict_with_provider, sign_receipt, verify_receipt,
-    verify_receipt_with_provider,
+    AuthorizedPlaceOpening, BatchBuildError, BatchCodecError, BatchLeafInput, BatchMetadata,
+    BatchPolicyEpoch, BatchPolicyHistory, BatchVerifyContext, BatchVerifyError,
+    KIND_RECEIPT_PLACE_OPENING, KIND_RECEIPT_SIGNATURE, MixedReceiptVerdict, PendingProofReason,
+    PinnedKeyRecord, PlaceOpening, ReceiptBatchBundle, ReceiptBatchHead, ReceiptBatchLeaf,
+    ReceiptBatchProofRecord, ReceiptInclusionProof, ReceiptJudged, ReceiptProofState,
+    ReceiptSignature, ReceiptWireVersion, SignedReceiptBatch, StoredReceiptProof,
+    TABLE_RECEIPT_PLACE_OPENING, TABLE_RECEIPT_SIGNATURE, TrustedPinDirectory, UnreceiptedReason,
+    VerifiedBatchAttribution, batch_result_to_mixed_verdict, build_and_sign_receipt_batch,
+    build_and_sign_receipt_batch_from, decode_stored_receipt_proof, encode_stored_receipt_proof,
+    judge_receipt_history_entry, payload_commitment, read_receipt_signature,
+    read_stored_receipt_proof, read_stored_receipt_proof_for_places, receipt_verdict,
+    receipt_verdict_with_provider, sign_archival_slh_dsa_batch, sign_receipt,
+    verify_batch_inclusion, verify_batch_inclusion_with_directory, verify_receipt,
+    verify_receipt_with_provider, verify_stored_receipt_proof_bytes, verify_view_receipt_proof,
 };
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
+pub use run_measure::{
+    FlushReason, GroupCommitBatchMetrics, GroupCommitComparisonSummary, GroupCommitTelemetry,
+    ProofBindingStatus, ProofStatus,
+};
 
 use crate::Gate;
 use crate::fold::{FoldOutcome, FoldStep};
@@ -205,8 +219,8 @@ use crate::types::{CommitDone, CommitPlan, Origin, ReadState, Receipt, ReceiptEn
 use core_base::fingerprint::Id;
 use core_base::register::{Name, Refusal, Register};
 use core_rows::store::{
-    Batch, BlobHash, Change, Committed, Expectation, Expected, KindDecl, Op, RowKey, Stamp, View,
-    Want,
+    Batch, BlobHash, Change, Committed, Expectation, Expected, KindDecl, Op, Row, RowKey, Stamp,
+    View, Want,
 };
 use core_store::{Compacted, ProofOfCommit};
 use core_vault::SignedAct;
@@ -252,6 +266,10 @@ pub mod words {
     /// served a held row keeps no answer, hands none to an act that waits, enqueues no work, leaves no try's `left`,
     /// waits on no inner act and lets no hook write a note or enqueue a call. Nothing of the act lands.
     pub const HELD_FLOOR_NOT_CARRIED: Name = Name::new("gate.held_floor_not_carried");
+    /// N4=B: group-commit or archival root signing failed; retryable under chosen policy with zero unsafe fallback.
+    pub const RECEIPT_SIGN_RETRYABLE: Name = Name::new("gate.receipt_sign_retryable");
+    /// N4=B: proof evidence was compacted under `explicit_unavailable` retention and is no longer available.
+    pub const PROOF_UNAVAILABLE: Name = Name::new("gate.proof_unavailable");
 
     pub fn words() -> Vec<Name> {
         vec![
@@ -270,6 +288,8 @@ pub mod words {
             DRAFT_NAMES_READERS,
             HELD_FLOOR_NARROWS_SHARED_ROW,
             HELD_FLOOR_NOT_CARRIED,
+            RECEIPT_SIGN_RETRYABLE,
+            PROOF_UNAVAILABLE,
         ]
     }
 }
@@ -282,7 +302,9 @@ pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
         receipt::PURPOSE_LINE,
         receipt::PURPOSE_RECEIPT_SIGNATURE,
         crate::budget::PURPOSE,
+        PURPOSE_GROUP_COMMIT_PAYLOAD,
     ];
+    all.extend(receipt::batch_purposes());
     all.extend(run_measure::purposes());
     all
 }
@@ -296,6 +318,10 @@ pub struct Writer {
     last: Option<ProofOfCommit>,
     /// True while the calls of one line wait for the disk together ([`Gate::begin_line`]).
     line: bool,
+    /// Single-writer N4=B ordered group-commit queue, recovery index, archival state, and telemetry.
+    pub(crate) group: GroupCommitState,
+    /// Pure in-memory volatile presence/cursor lane (zero Store mutations).
+    pub(crate) presence: EphemeralPresenceState,
 }
 
 impl Writer {
@@ -304,6 +330,8 @@ impl Writer {
             handle,
             last: None,
             line: false,
+            group: GroupCommitState::new(),
+            presence: EphemeralPresenceState::new(),
         }
     }
 
@@ -677,6 +705,9 @@ fn land_with_outcomes(
             core_replica::versions_beside::erased_with(&before, &erased, &already_deleted);
         batch = batch.and(erased_versions);
     }
+    let (erased_openings_batch, erased_receipt_places) =
+        receipt::scrub_erased_receipt_openings(&before, &erased);
+    batch = batch.and(erased_openings_batch);
     // Objective 52: the last use of a row this commit erases or deletes goes with it, in the same commit; its use that
     // waits in memory goes once the commit landed.
     let (uses_gone, gone) = crate::tier_of::gone_with(&before, &batch, &plan.arrived, &erased);
@@ -940,11 +971,15 @@ fn land_with_outcomes(
             gate.index_embedder.owed.extend(vectors_owed);
             crate::tier_of::forget(gate, &gone);
             let done = CommitDone { committed, receipt };
+            if !erased_receipt_places.is_empty() {
+                gate.record_erased_receipt_places(&erased_receipt_places);
+            }
             if changed_under(&done, &SETTING) {
                 relax_store(gate);
                 compress_store(gate, gate.machine);
                 size_store(gate, gate.machine);
                 sync_mldsa87_provider(gate, gate.machine);
+                gate.sync_group_commit_policy_after_setting_change(times);
             }
             Ok((done, outcomes))
         }
@@ -2026,4 +2061,2742 @@ fn commit_text_witness_ops(
     }
 
     out
+}
+
+// ============================================================================
+// N4=B Single-Writer Ordered Group Commit Queue, Atomic Root Signing,
+// Restart Recovery, Compaction Retention & Ephemeral Presence Lane (P19)
+// ============================================================================
+
+/// Purpose used for deterministic payload commitments of queued group-commit plans.
+pub(crate) const PURPOSE_GROUP_COMMIT_PAYLOAD: core_base::fingerprint::Purpose =
+    core_base::fingerprint::Purpose::new("gate.group_commit_payload");
+
+/// Local recovery-index row keys inside `TABLE_LOCAL` (never written on first commit or clean open).
+const GROUP_COMMIT_CURSOR_KEY: &[u8] = b"group_commit:cursor";
+const GROUP_COMMIT_SLOT_PREFIX: &[u8] = b"group_commit:slot:";
+const GROUP_COMMIT_ARCHIVAL_PREFIX: &[u8] = b"group_commit:archival:";
+const GROUP_COMMIT_UNAVAILABLE_PREFIX: &[u8] = b"group_commit:unavailable:";
+
+fn group_cursor_key() -> RowKey {
+    RowKey::new(crate::kinds::TABLE_LOCAL, GROUP_COMMIT_CURSOR_KEY.to_vec())
+}
+
+fn group_slot_key(logical_write_id: &Id) -> RowKey {
+    let mut raw = Vec::with_capacity(GROUP_COMMIT_SLOT_PREFIX.len() + 32);
+    raw.extend_from_slice(GROUP_COMMIT_SLOT_PREFIX);
+    raw.extend_from_slice(&logical_write_id.to_stored());
+    RowKey::new(crate::kinds::TABLE_LOCAL, raw)
+}
+
+fn group_archival_key(batch_seq: u64) -> RowKey {
+    let mut raw = Vec::with_capacity(GROUP_COMMIT_ARCHIVAL_PREFIX.len() + 8);
+    raw.extend_from_slice(GROUP_COMMIT_ARCHIVAL_PREFIX);
+    raw.extend_from_slice(&batch_seq.to_be_bytes());
+    RowKey::new(crate::kinds::TABLE_LOCAL, raw)
+}
+
+fn group_unavailable_key(receipt_id: &crate::types::ReceiptId) -> RowKey {
+    let mut raw = Vec::with_capacity(GROUP_COMMIT_UNAVAILABLE_PREFIX.len() + 32);
+    raw.extend_from_slice(GROUP_COMMIT_UNAVAILABLE_PREFIX);
+    raw.extend_from_slice(&receipt_id.0.to_stored());
+    RowKey::new(crate::kinds::TABLE_LOCAL, raw)
+}
+
+/// Classification of a logical write for N4=B group-commit batch eligibility.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum WriteClass {
+    /// Explicit batch-eligible page data (`gate.receipt.batch_eligibility = "page_data"` or `"declared"`).
+    PageData,
+    /// Declared batch-eligible non-page write (`gate.receipt.batch_eligibility = "declared"` only).
+    DeclaredBatchEligible,
+    /// Must always take the direct/immediate path regardless of group-commit policy.
+    DirectOnly,
+}
+
+impl WriteClass {
+    pub const fn is_eligible_under(self, policy: crate::tables::BatchEligibility) -> bool {
+        match (self, policy) {
+            (
+                Self::PageData,
+                crate::tables::BatchEligibility::PageData
+                | crate::tables::BatchEligibility::Declared,
+            ) => true,
+            (Self::DeclaredBatchEligible, crate::tables::BatchEligibility::Declared) => true,
+            _ => false,
+        }
+    }
+}
+
+/// Configurable resource-pressure limits that trigger an immediate group-commit flush.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GroupCommitLimits {
+    pub max_entries: usize,
+    pub max_bytes: u64,
+}
+
+impl Default for GroupCommitLimits {
+    fn default() -> Self {
+        Self {
+            max_entries: 64,
+            max_bytes: 1024 * 1024,
+        }
+    }
+}
+
+/// Logical write submitted to the single-writer group-commit queue.
+#[derive(Clone, Debug)]
+pub struct GroupWriteRequest {
+    /// Stable logical request ID (derived from P03 slot identity / CallId; used for crash recovery).
+    pub logical_write_id: Id,
+    pub plan: CommitPlan,
+    /// Canonical request digest for GA-3 business idempotency (`gate.call`), independent of audit receipts.
+    pub request_digest: Id,
+    pub write_class: WriteClass,
+    /// Fake-clock or wall-clock moment at admission.
+    pub enqueued_at: Times,
+    /// Optional explicit payload commitment (computed canonically from `plan.batch` when `None`).
+    pub payload_commitment: Option<Id>,
+}
+
+/// Per-slot outcome inside a flushed group-commit batch or direct commit.
+#[derive(Clone, Debug)]
+pub enum SlotOutcomeStatus {
+    Committed {
+        seq: u64,
+        receipt: Receipt,
+        proof_status: ProofStatus,
+        batch_seq: Option<u64>,
+        leaf_index: Option<u32>,
+        opted_out: bool,
+    },
+    CasConflict {
+        refusal: Refusal,
+    },
+    AuthorityRefused {
+        refusal: Refusal,
+    },
+    RetryableSignFailure {
+        refusal: Refusal,
+    },
+}
+
+/// Per-slot result returned to callers; `persisted` is `true` ONLY after atomic Store commit.
+#[derive(Clone, Debug)]
+pub struct SlotCommitOutcome {
+    pub logical_write_id: Id,
+    pub call: crate::types::CallId,
+    pub status: SlotOutcomeStatus,
+    pub persisted: bool,
+    pub queue_delay_ms: u64,
+}
+
+/// Durable recovery-index entry persisted atomically with each committed group-commit slot so a
+/// crash after Store before ACK recovers the exact committed result by stable request ID.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct RecoveredSlotOutcome {
+    pub logical_write_id: Id,
+    pub call: crate::types::CallId,
+    pub request_digest: Id,
+    pub seq: u64,
+    pub receipt: Receipt,
+    pub proof_status: ProofStatus,
+    pub batch_seq: Option<u64>,
+    pub leaf_index: Option<u32>,
+    pub opted_out: bool,
+    pub acknowledged: bool,
+}
+
+/// Result of submitting a logical write through [`Gate::submit_group_write`].
+/// `QueuedProvisional` ALWAYS sets `persisted: false` and never presents provisional acceptance as persisted.
+#[derive(Clone, Debug)]
+pub enum SubmitOutcome {
+    QueuedProvisional {
+        logical_write_id: Id,
+        queued_at: core_rows::scope::Moment,
+        flush_due_at: core_rows::scope::Moment,
+        persisted: bool,
+    },
+    Committed(SlotCommitOutcome),
+    AlreadyCommitted(RecoveredSlotOutcome),
+}
+
+/// Result of flushing the single-writer group-commit queue.
+#[derive(Clone, Debug)]
+pub struct GroupFlushReport {
+    pub reason: FlushReason,
+    pub batch_seq: Option<u64>,
+    pub committed_seq: Option<u64>,
+    pub outcomes: Vec<SlotCommitOutcome>,
+    pub metrics: Option<GroupCommitBatchMetrics>,
+    pub bundle: Option<ReceiptBatchBundle>,
+    pub archival_flushed: usize,
+}
+
+/// Durable group-commit cursor persisted atomically inside `TABLE_LOCAL`.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct GroupCommitCursorRow {
+    term_or_cut: u64,
+    next_batch_seq: u64,
+    policy_revision: u64,
+    epochs: Vec<(u64, Vec<core_secret::DualSuite>)>,
+    compacted_proof_horizon: Option<u64>,
+    pending_archival_heads: Vec<ReceiptBatchHead>,
+    last_suite: Option<crate::tables::ReceiptSuitePolicy>,
+}
+
+/// Explicit proof-unavailability marker persisted under `explicit_unavailable` retention when
+/// compaction prunes old proof rows.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProofUnavailableMarker {
+    pub receipt_id: crate::types::ReceiptId,
+    pub compacted_before_seq: u64,
+    pub reason: String,
+}
+
+/// Volatile in-memory entry in the single-writer group-commit queue.
+#[derive(Clone, Debug)]
+struct QueuedWrite {
+    req: GroupWriteRequest,
+    bound_policy: crate::tables::GroupCommitPolicy,
+}
+
+/// Volatile in-memory presence/cursor entry (ZERO Store mutations).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct EphemeralPresenceEntry {
+    pub room: String,
+    pub actor: String,
+    pub cursor: String,
+    pub state: String,
+    pub updated_at_ms: u64,
+}
+
+/// Bounded in-memory ephemeral presence/cursor table (structurally holds no `WriteHandle`).
+pub(crate) struct EphemeralPresenceState {
+    entries: std::collections::BTreeMap<(String, String), EphemeralPresenceEntry>,
+    max_entries: usize,
+}
+
+impl EphemeralPresenceState {
+    pub(crate) fn new() -> Self {
+        Self {
+            entries: std::collections::BTreeMap::new(),
+            max_entries: 4096,
+        }
+    }
+
+    pub(crate) fn update(
+        &mut self,
+        room: String,
+        actor: String,
+        cursor: String,
+        state: String,
+        updated_at_ms: u64,
+    ) -> EphemeralPresenceEntry {
+        let key = (room.clone(), actor.clone());
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.max_entries {
+            if let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.updated_at_ms)
+                .map(|(k, _)| k.clone())
+            {
+                self.entries.remove(&oldest_key);
+            }
+        }
+        let entry = EphemeralPresenceEntry {
+            room,
+            actor,
+            cursor,
+            state,
+            updated_at_ms,
+        };
+        self.entries.insert(key, entry.clone());
+        entry
+    }
+
+    pub(crate) fn list(&self, room: Option<&str>) -> Vec<EphemeralPresenceEntry> {
+        self.entries
+            .values()
+            .filter(|e| room.is_none_or(|r| e.room == r))
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn clear(&mut self, room: &str, actor: &str) -> bool {
+        self.entries
+            .remove(&(room.to_string(), actor.to_string()))
+            .is_some()
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// Per-open-Gate single-writer group-commit state owned inside [`Writer`].
+pub(crate) struct GroupCommitState {
+    pending: Vec<QueuedWrite>,
+    pending_bytes: u64,
+    limits: GroupCommitLimits,
+    term_or_cut: u64,
+    next_batch_seq: u64,
+    policy_revision: u64,
+    last_bound_suite: Option<crate::tables::ReceiptSuitePolicy>,
+    last_bound_key: Option<core_secret::PublicKey>,
+    policy_history: BatchPolicyHistory,
+    pending_archival: Vec<ReceiptBatchHead>,
+    archival_seals: std::collections::BTreeMap<u64, SignedReceiptBatch>,
+    recovery_index: std::collections::BTreeMap<Id, RecoveredSlotOutcome>,
+    call_to_logical: std::collections::BTreeMap<crate::types::CallId, Id>,
+    receipt_to_slot: std::collections::BTreeMap<crate::types::ReceiptId, Id>,
+    compacted_proof_horizon: Option<u64>,
+    unavailable_proofs: std::collections::BTreeMap<crate::types::ReceiptId, u64>,
+    erased_places: std::collections::BTreeMap<
+        crate::types::ReceiptId,
+        std::collections::BTreeSet<core_rows::scope::Place>,
+    >,
+    telemetry: GroupCommitTelemetry,
+}
+
+impl GroupCommitState {
+    pub(crate) fn new() -> Self {
+        let mut policy_history = BatchPolicyHistory::default();
+        policy_history.record_epoch(BatchPolicyEpoch::with_suites(
+            1,
+            crate::tables::ReceiptSuitePolicy::FastPq.allowed_epoch_suites(),
+        ));
+        Self {
+            pending: Vec::new(),
+            pending_bytes: 0,
+            limits: GroupCommitLimits::default(),
+            term_or_cut: 1,
+            next_batch_seq: 1,
+            policy_revision: 1,
+            last_bound_suite: None,
+            last_bound_key: None,
+            policy_history,
+            pending_archival: Vec::new(),
+            archival_seals: std::collections::BTreeMap::new(),
+            recovery_index: std::collections::BTreeMap::new(),
+            call_to_logical: std::collections::BTreeMap::new(),
+            receipt_to_slot: std::collections::BTreeMap::new(),
+            compacted_proof_horizon: None,
+            unavailable_proofs: std::collections::BTreeMap::new(),
+            erased_places: std::collections::BTreeMap::new(),
+            telemetry: GroupCommitTelemetry::default(),
+        }
+    }
+}
+
+fn estimate_plan_bytes(plan: &CommitPlan) -> u64 {
+    let mut bytes = 64u64;
+    for want in &plan.batch.wants {
+        match want {
+            Want::Put(draft) => {
+                bytes += draft.key.key.len() as u64 + draft.body.len() as u64 + 48;
+            }
+            Want::Delete(key) => {
+                bytes += key.key.len() as u64 + 24;
+            }
+            Want::Owe { key, .. } => {
+                bytes += key.len() as u64 + 24;
+            }
+        }
+    }
+    bytes
+}
+
+fn compute_plan_payload_commitment(plan: &CommitPlan) -> Id {
+    let encoded = postcard::to_allocvec(&plan.batch).unwrap_or_default();
+    receipt::payload_commitment(&encoded)
+}
+
+fn check_expectation_on_view(view: &dyn View, exp: &Expectation) -> bool {
+    let existing = view.get(&exp.key);
+    match exp.is {
+        Expected::Absent => existing.is_none(),
+        Expected::Present => existing.is_some(),
+        Expected::Version(v) => existing.is_some_and(|row| row.version() == v),
+    }
+}
+
+fn grant_expired_at(kind: &core_decls::grant::GrantKind, times: Times) -> bool {
+    use core_decls::grant::{EndChoice, GrantKind};
+    match kind {
+        GrantKind::Ordinary => false,
+        GrantKind::Delegate { ends } | GrantKind::ComputePermit { ends } => {
+            times.authority >= *ends
+        }
+        GrantKind::Support { ends } => times.recording >= *ends,
+        GrantKind::OrdinaryEnding { end }
+        | GrantKind::DelegateEnding { end }
+        | GrantKind::Proposal { end } => match end {
+            EndChoice::At(ends) => times.authority >= *ends,
+            _ => false,
+        },
+    }
+}
+
+/// Rechecks authority for a queued write right before commit on the live folded state.
+fn recheck_group_authority(
+    folded: &crate::folded::Folded,
+    header: &crate::types::ActHeader,
+    times: Times,
+) -> Result<(), Refusal> {
+    power_still_stands(folded, &header.under)?;
+    for id in &header.under {
+        let grant_id = core_grant::GrantId(*id);
+        if let Some((grant, state)) = folded.grant.grant(&grant_id) {
+            if state == core_grant::GrantState::Ended || grant_expired_at(&grant.kind, times) {
+                return Err(Refusal::new(
+                    crate::words::POWER_ENDED,
+                    "a Grant the queued write runs under has ended or expired",
+                ));
+            }
+        }
+    }
+    if let Some(person_id) = header.actor.person_id().map(core_people::PersonId)
+        && folded.people.standing(&person_id) == Some(core_people::Standing::Out)
+    {
+        return Err(Refusal::new(
+            crate::words::POWER_ENDED,
+            "the actor of the queued write no longer stands in the vault",
+        ));
+    }
+    Ok(())
+}
+
+fn serialized_ops_bytes(ops: &[Op]) -> u64 {
+    let mut total = 0u64;
+    for op in ops {
+        match op {
+            Op::Put { key, row } => {
+                total += key.table.as_str().len() as u64
+                    + key.key.len() as u64
+                    + row.body.len() as u64
+                    + 64;
+            }
+            Op::Delete { key } => {
+                total += key.table.as_str().len() as u64 + key.key.len() as u64 + 16;
+            }
+            Op::Owe { work, key } => {
+                total += work.as_str().len() as u64 + key.len() as u64 + 16;
+            }
+            Op::Clear { work, key, .. } => {
+                total += work.as_str().len() as u64 + key.len() as u64 + 24;
+            }
+            Op::Acknowledge { reader, .. } | Op::Resync { reader, .. } => {
+                total += reader.len() as u64 + 24;
+            }
+            Op::UseBlob { .. } | Op::DropBlob { .. } => {
+                total += 40;
+            }
+            Op::UseBlobFor { key, .. } | Op::DropBlobFor { key, .. } => {
+                total += key.table.as_str().len() as u64 + key.key.len() as u64 + 48;
+            }
+        }
+    }
+    total
+}
+
+impl Gate {
+    /// Reads the effective N4=B group-commit policy bound to this Gate's Setting table.
+    pub fn group_commit_policy(&self) -> crate::tables::GroupCommitPolicy {
+        let view = self.store.snapshot();
+        crate::tables::group_commit_policy_in_force(
+            &view,
+            &self.tables.keys,
+            Some(self.machine),
+            self.writer.group.policy_revision,
+        )
+    }
+
+    /// Configures resource-pressure thresholds (`max_entries`, `max_bytes`) for the group-commit queue.
+    pub fn set_group_commit_limits(&mut self, limits: GroupCommitLimits) {
+        self.writer.group.limits = GroupCommitLimits {
+            max_entries: limits.max_entries.max(1),
+            max_bytes: limits.max_bytes.max(1),
+        };
+    }
+
+    /// Visible group-commit and ephemeral-presence telemetry for this open Gate.
+    pub fn group_commit_telemetry(&self) -> &GroupCommitTelemetry {
+        &self.writer.group.telemetry
+    }
+
+    /// Historical policy epochs recorded across suite flips for verifying mixed receipt histories.
+    pub fn group_policy_history(&self) -> &BatchPolicyHistory {
+        &self.writer.group.policy_history
+    }
+
+    pub fn group_commit_term(&self) -> u64 {
+        self.writer.group.term_or_cut
+    }
+
+    pub fn group_commit_policy_revision(&self) -> u64 {
+        self.writer.group.policy_revision
+    }
+
+    pub fn pending_group_writes(&self) -> usize {
+        self.writer.group.pending.len()
+    }
+
+    pub fn pending_archival_batches(&self) -> usize {
+        self.writer.group.pending_archival.len()
+    }
+
+    pub fn has_pending_group_work(&self) -> bool {
+        !self.writer.group.pending.is_empty() || !self.writer.group.pending_archival.is_empty()
+    }
+
+    /// Earliest fake/recording clock moment at which the oldest queued group write's window elapses.
+    pub fn group_commit_due_at(&self) -> Option<core_rows::scope::Moment> {
+        let oldest = self.writer.group.pending.first()?;
+        Some(core_rows::scope::Moment(
+            oldest
+                .req
+                .enqueued_at
+                .recording
+                .0
+                .saturating_add(oldest.bound_policy.commit_window_ms),
+        ))
+    }
+
+    /// Remaining duration until the oldest queued group write's window elapses, for non-blocking host wakeups.
+    pub fn group_commit_due_in(&self, now: Times) -> Option<std::time::Duration> {
+        let due = self.group_commit_due_at()?;
+        let remaining_ms = due.0.saturating_sub(now.recording.0);
+        Some(std::time::Duration::from_millis(remaining_ms))
+    }
+
+    /// Looks up a durably committed slot outcome by stable logical request ID.
+    pub fn lookup_recovered_slot(&self, logical_write_id: &Id) -> Option<&RecoveredSlotOutcome> {
+        self.writer.group.recovery_index.get(logical_write_id)
+    }
+
+    /// Lists committed slots whose final ACK has not yet been confirmed (e.g., recovered after crash before ACK).
+    pub fn unacknowledged_committed_slots(&self) -> Vec<&RecoveredSlotOutcome> {
+        self.writer
+            .group
+            .recovery_index
+            .values()
+            .filter(|slot| !slot.acknowledged)
+            .collect()
+    }
+
+    /// Marks a committed slot as acknowledged to its caller.
+    pub fn acknowledge_committed_slot(&mut self, logical_write_id: &Id) -> bool {
+        if let Some(slot) = self.writer.group.recovery_index.get_mut(logical_write_id) {
+            slot.acknowledged = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Returns the off-path `SLH-DSA-SHA2-256s` archival signature for `batch_seq`, if sealed.
+    pub fn archival_seal_for_batch(&self, batch_seq: u64) -> Option<&SignedReceiptBatch> {
+        self.writer.group.archival_seals.get(&batch_seq)
+    }
+
+    /// Returns `Some(compacted_before_seq)` if proof evidence for `receipt_id` was explicitly
+    /// marked unavailable by compaction under `explicit_unavailable` retention.
+    pub fn is_proof_explicitly_unavailable(
+        &self,
+        receipt_id: &crate::types::ReceiptId,
+    ) -> Option<u64> {
+        if let Some(seq) = self.writer.group.unavailable_proofs.get(receipt_id) {
+            return Some(*seq);
+        }
+        let view = self.store.snapshot();
+        view.get(&group_unavailable_key(receipt_id))
+            .and_then(|row| row.read_in_form::<ProofUnavailableMarker>().ok())
+            .map(|m| m.compacted_before_seq)
+    }
+
+    /// True if `place` was scrubbed for `receipt_id` due to erasure.
+    pub fn is_place_erased_for_receipt(
+        &self,
+        receipt_id: &crate::types::ReceiptId,
+        place: &core_rows::scope::Place,
+    ) -> bool {
+        self.writer
+            .group
+            .erased_places
+            .get(receipt_id)
+            .is_some_and(|places| places.contains(place))
+    }
+
+    /// Records erased `(ReceiptId, Place)` derivatives so in-memory caches and replica projections
+    /// never emit scrubbed place openings.
+    /// Scrubs local receipt-line and place-opening derivatives bound to `erased` rows.
+    pub fn scrub_erased_receipt_derivatives(
+        &mut self,
+        erased: &[RowKey],
+        times: Times,
+    ) -> Result<usize, Refusal> {
+        crate::tick::peer_receipt_lines::scrub_erased_derivatives(self, erased, times)
+    }
+
+    pub(crate) fn record_erased_receipt_places(
+        &mut self,
+        erased: &[(crate::types::ReceiptId, core_rows::scope::Place)],
+    ) {
+        for (receipt_id, place) in erased {
+            self.writer
+                .group
+                .erased_places
+                .entry(*receipt_id)
+                .or_default()
+                .insert(*place);
+        }
+    }
+
+    /// Pure in-memory ephemeral presence/cursor update with ZERO Store mutations, receipts, or signatures.
+    pub fn update_ephemeral_presence(
+        &mut self,
+        room: String,
+        actor: String,
+        cursor: String,
+        state: String,
+        updated_at_ms: u64,
+    ) -> EphemeralPresenceEntry {
+        self.writer.group.telemetry.ephemeral_presence_events += 1;
+        self.writer
+            .presence
+            .update(room, actor, cursor, state, updated_at_ms)
+    }
+
+    /// Reads ephemeral presence/cursor entries (optionally filtered to one room).
+    pub fn list_ephemeral_presence(&self, room: Option<&str>) -> Vec<EphemeralPresenceEntry> {
+        self.writer.presence.list(room)
+    }
+
+    /// Clears one ephemeral presence/cursor entry in memory (ZERO Store mutations).
+    pub fn clear_ephemeral_presence(&mut self, room: &str, actor: &str) -> bool {
+        self.writer.presence.clear(room, actor)
+    }
+
+    /// Number of active ephemeral presence/cursor entries held in memory.
+    pub fn ephemeral_presence_count(&self) -> usize {
+        self.writer.presence.len()
+    }
+
+    /// Builds a [`TrustedPinDirectory`] for verifying v1 and v2 receipts signed by this machine
+    /// and any known peer machines in `folded`.
+    pub fn trusted_pin_directory(&self) -> TrustedPinDirectory {
+        let mut dir = TrustedPinDirectory::default();
+        let before = self.store.snapshot();
+        if let Some((_, pinned)) = self.resolve_group_signing_key(&before) {
+            dir.insert(PinnedKeyRecord {
+                machine: self.machine,
+                keys: pinned,
+                from_term: 1,
+                until_term: None,
+            });
+        }
+        for machine_id in self.folded.machine.all_machines() {
+            let of_root = self
+                .folded
+                .machine
+                .record(&machine_id)
+                .and_then(|r| self.folded.vault.pins_of(&r.key));
+            if let Some(keys) = of_root.or_else(|| self.folded.machine.signing_keys_of(&machine_id))
+            {
+                dir.insert(PinnedKeyRecord {
+                    machine: machine_id.0,
+                    keys,
+                    from_term: 1,
+                    until_term: None,
+                });
+            }
+        }
+        dir
+    }
+
+    fn resolve_group_signing_key(
+        &self,
+        before: &dyn View,
+    ) -> Option<(core_secret::KeyHandle, core_secret::SignerKeys)> {
+        let of_record = || {
+            self.folded
+                .machine
+                .record(&core_machine::MachineId(self.machine))
+                .map(|record| record.key)
+        };
+        let handle = crate::open::read_machine_key(before)
+            .or_else(of_record)
+            .map(|key| core_secret::KeyHandle(key.id()))
+            .or(self.signing_key)
+            .filter(|k| self.keystore.holds(k))?;
+        let machine = core_machine::MachineId(self.machine);
+        let of_root = self
+            .folded
+            .machine
+            .record(&machine)
+            .and_then(|record| self.folded.vault.pins_of(&record.key));
+        let ks_keys = self.keystore.signer_keys(&handle);
+        let pinned = match of_root.or_else(|| self.folded.machine.signing_keys_of(&machine)) {
+            Some(mut pin) => {
+                if let Some(ks) = ks_keys
+                    && pin.classical == ks.classical
+                {
+                    if pin.lattice.is_none() {
+                        pin.lattice = ks.lattice;
+                    }
+                    if pin.hash_based.is_none() {
+                        pin.hash_based = ks.hash_based;
+                    }
+                }
+                pin
+            }
+            None => ks_keys?,
+        };
+        Some((handle, pinned))
+    }
+
+    fn record_epoch_for_policy(&mut self, suite: crate::tables::ReceiptSuitePolicy) {
+        let rev = self.writer.group.policy_revision;
+        self.writer
+            .group
+            .policy_history
+            .record_epoch(BatchPolicyEpoch::with_suites(
+                rev,
+                suite.allowed_epoch_suites(),
+            ));
+    }
+
+    fn export_policy_epochs(&self) -> Vec<(u64, Vec<core_secret::DualSuite>)> {
+        let mut epochs = Vec::new();
+        for rev in 1..=self.writer.group.policy_revision {
+            let mut suites = Vec::new();
+            for candidate in [
+                core_secret::DualSuite::Ed25519MlDsa87,
+                core_secret::DualSuite::Ed25519SlhDsa,
+            ] {
+                if self.writer.group.policy_history.allows(rev, candidate) {
+                    suites.push(candidate);
+                }
+            }
+            if !suites.is_empty() {
+                epochs.push((rev, suites));
+            }
+        }
+        epochs
+    }
+
+    /// Synchronizes N4=B policy binding after a Setting commit: detects suite flips, flushes any
+    /// queued writes under the previous policy, and advances `policy_revision` cleanly with zero
+    /// silent downgrade.
+    pub(crate) fn sync_group_commit_policy_after_setting_change(&mut self, times: Times) {
+        let view = self.store.snapshot();
+        let current = crate::tables::group_commit_policy_in_force(
+            &view,
+            &self.tables.keys,
+            Some(self.machine),
+            self.writer.group.policy_revision,
+        );
+        let suite_changed = self
+            .writer
+            .group
+            .last_bound_suite
+            .is_some_and(|prev| prev != current.suite);
+        if !self.writer.group.pending.is_empty() {
+            let _ = self.flush_group_commit(FlushReason::PolicyOrKeyChange, times);
+        }
+        if suite_changed {
+            self.writer.group.policy_revision = self.writer.group.policy_revision.saturating_add(1);
+            self.record_epoch_for_policy(current.suite);
+        } else if self.writer.group.last_bound_suite.is_none() {
+            self.record_epoch_for_policy(current.suite);
+        }
+        self.writer.group.last_bound_suite = Some(current.suite);
+    }
+
+    /// Checks whether policy suite or machine signing key changed since admission of the queued
+    /// writes; if so, flushes prior writes under the prior policy/key and cleanly advances
+    /// `policy_revision` / `term_or_cut`.
+    fn sync_policy_and_key_before_admission(
+        &mut self,
+        times: Times,
+    ) -> Result<crate::tables::GroupCommitPolicy, Refusal> {
+        let before = self.store.snapshot();
+        let current_key = self
+            .resolve_group_signing_key(&before)
+            .map(|(_, pin)| pin.classical);
+        let mut policy = crate::tables::group_commit_policy_in_force(
+            &before,
+            &self.tables.keys,
+            Some(self.machine),
+            self.writer.group.policy_revision,
+        );
+        let suite_changed = self
+            .writer
+            .group
+            .last_bound_suite
+            .is_some_and(|prev| prev != policy.suite);
+        let key_changed = self
+            .writer
+            .group
+            .last_bound_key
+            .is_some_and(|prev| current_key.is_some_and(|now| now != prev));
+        if (suite_changed || key_changed) && !self.writer.group.pending.is_empty() {
+            self.flush_group_commit(FlushReason::PolicyOrKeyChange, times)?;
+        }
+        if suite_changed {
+            self.writer.group.policy_revision = self.writer.group.policy_revision.saturating_add(1);
+            policy.policy_revision = self.writer.group.policy_revision;
+            self.record_epoch_for_policy(policy.suite);
+        } else if self.writer.group.last_bound_suite.is_none() {
+            self.record_epoch_for_policy(policy.suite);
+        }
+        if key_changed {
+            self.writer.group.term_or_cut = self.writer.group.term_or_cut.saturating_add(1);
+        }
+        self.writer.group.last_bound_suite = Some(policy.suite);
+        if current_key.is_some() {
+            self.writer.group.last_bound_key = current_key;
+        }
+        Ok(policy)
+    }
+
+    /// Submits a logical write to the single-writer group-commit queue without blocking on any timer.
+    ///
+    /// - Replays by stable request ID (`logical_write_id` / `CallId`) return [`SubmitOutcome::AlreadyCommitted`]
+    ///   regardless of whether audit receipts are opted out (business idempotency is independent).
+    /// - Writes outside group policy or when `gate.data.commit_window_ms == 0` take the immediate
+    ///   direct path.
+    /// - Eligible writes are queued in writer order and return [`SubmitOutcome::QueuedProvisional`]
+    ///   with `persisted: false` unless resource pressure or window expiration triggers an immediate flush.
+    pub fn submit_group_write(&mut self, req: GroupWriteRequest) -> Result<SubmitOutcome, Refusal> {
+        // 1. Business idempotency check by stable logical request ID (recovery index) and GA-3 call key.
+        if let Some(existing) = self.writer.group.recovery_index.get(&req.logical_write_id) {
+            if existing.request_digest != req.request_digest {
+                return Err(Refusal::new(
+                    crate::words::CALL_ID_REUSED,
+                    "logical write id was already committed for a different request",
+                ));
+            }
+            return Ok(SubmitOutcome::AlreadyCommitted(existing.clone()));
+        }
+        if let Some(existing_id) = self.writer.group.call_to_logical.get(&req.plan.header.call)
+            && let Some(existing) = self.writer.group.recovery_index.get(existing_id)
+        {
+            if existing.request_digest != req.request_digest {
+                return Err(Refusal::new(
+                    crate::words::CALL_ID_REUSED,
+                    "call id was already committed for a different request",
+                ));
+            }
+            return Ok(SubmitOutcome::AlreadyCommitted(existing.clone()));
+        }
+        let before = self.store.snapshot();
+        if let Some(kept) = call_key::find_call(&before, &req.plan.header.call) {
+            if kept.request != req.request_digest {
+                return Err(Refusal::new(
+                    crate::words::CALL_ID_REUSED,
+                    "the call id was used for another request",
+                ));
+            }
+            if !matches!(kept.end, ReceiptEnd::Held | ReceiptEnd::IntentWritten) {
+                let receipt =
+                    receipt::read_receipt(&before, &kept.receipt).unwrap_or_else(|| Receipt {
+                        id: kept.receipt,
+                        call: kept.call,
+                        verb: req.plan.header.verb.clone(),
+                        actor: req.plan.header.actor,
+                        for_whom: req.plan.header.for_whom,
+                        place: req.plan.header.place,
+                        at: req.enqueued_at.recording,
+                        machine: self.machine,
+                        under: req.plan.header.under.clone(),
+                        end: kept.end,
+                        word: None,
+                        changed: Vec::new(),
+                        acts: Vec::new(),
+                        outer: None,
+                        proved: None,
+                        made_with: None,
+                        carried: None,
+                        cost: None,
+                        partial: false,
+                        versions_beside: Vec::new(),
+                    });
+                let recovered = RecoveredSlotOutcome {
+                    logical_write_id: req.logical_write_id,
+                    call: kept.call,
+                    request_digest: kept.request,
+                    seq: kept.seq,
+                    receipt,
+                    proof_status: ProofStatus::DirectUnsigned,
+                    batch_seq: None,
+                    leaf_index: None,
+                    opted_out: false,
+                    acknowledged: true,
+                };
+                return Ok(SubmitOutcome::AlreadyCommitted(recovered));
+            }
+        }
+        // Check if already waiting in the volatile queue.
+        if let Some(queued) = self.writer.group.pending.iter().find(|q| {
+            q.req.logical_write_id == req.logical_write_id
+                || q.req.plan.header.call == req.plan.header.call
+        }) {
+            if queued.req.request_digest != req.request_digest {
+                return Err(Refusal::new(
+                    crate::words::CALL_ID_REUSED,
+                    "queued logical write id was reused for a different request",
+                ));
+            }
+            let due = self
+                .group_commit_due_at()
+                .unwrap_or(queued.req.enqueued_at.recording);
+            return Ok(SubmitOutcome::QueuedProvisional {
+                logical_write_id: queued.req.logical_write_id,
+                queued_at: queued.req.enqueued_at.recording,
+                flush_due_at: due,
+                persisted: false,
+            });
+        }
+
+        // 2. Bind effective policy at admission; flush prior queue if policy or key changed.
+        let policy = self.sync_policy_and_key_before_admission(req.enqueued_at)?;
+
+        // 3. Direct/immediate path when window == 0, ineligible, invalid policy, or carries signed acts/erases.
+        let has_erase_or_setting = req.plan.batch.wants.iter().any(|w| match w {
+            Want::Put(d) => {
+                d.key.table.is_under(&SETTING) || d.kind == core_memory::shapes::KIND_ERASE_MARK
+            }
+            Want::Delete(k) => k.table.is_under(&SETTING),
+            Want::Owe { .. } => false,
+        });
+        let can_group = policy.valid
+            && policy.commit_window_ms > 0
+            && req.write_class.is_eligible_under(policy.eligibility)
+            && req.plan.acts.is_empty()
+            && req.plan.arrived.is_empty()
+            && req.plan.end == ReceiptEnd::Applied
+            && !has_erase_or_setting;
+
+        if !can_group {
+            if !self.writer.group.pending.is_empty() {
+                self.flush_group_commit(FlushReason::WriterFence, req.enqueued_at)?;
+            }
+            let outcome = self.commit_direct_group_request(req, policy)?;
+            return Ok(SubmitOutcome::Committed(outcome));
+        }
+
+        // 4. Compatible batch-eligible write: check if queue has a different policy opt_out/window binding.
+        if let Some(first) = self.writer.group.pending.first()
+            && (first.bound_policy.opt_out != policy.opt_out
+                || first.bound_policy.suite != policy.suite
+                || first.bound_policy.policy_revision != policy.policy_revision)
+        {
+            self.flush_group_commit(FlushReason::PolicyOrKeyChange, req.enqueued_at)?;
+        }
+
+        let logical_write_id = req.logical_write_id;
+        let enqueued_at = req.enqueued_at;
+        let est = estimate_plan_bytes(&req.plan);
+        self.writer.group.pending.push(QueuedWrite {
+            req,
+            bound_policy: policy,
+        });
+        self.writer.group.pending_bytes += est;
+        self.writer.group.telemetry.queued_entries = self.writer.group.pending.len();
+        self.writer.group.telemetry.queued_bytes = self.writer.group.pending_bytes;
+
+        let pressure = self.writer.group.pending.len() >= self.writer.group.limits.max_entries
+            || self.writer.group.pending_bytes >= self.writer.group.limits.max_bytes;
+        let oldest_due = self.group_commit_due_at().unwrap_or(enqueued_at.recording);
+        let window_elapsed = enqueued_at.recording >= oldest_due;
+
+        if pressure || window_elapsed {
+            let reason = if pressure {
+                FlushReason::ResourcePressure
+            } else {
+                FlushReason::WindowElapsed
+            };
+            let report = self.flush_group_commit(reason, enqueued_at)?;
+            if let Some(slot) = report
+                .outcomes
+                .into_iter()
+                .find(|o| o.logical_write_id == logical_write_id)
+            {
+                return Ok(SubmitOutcome::Committed(slot));
+            }
+        }
+
+        Ok(SubmitOutcome::QueuedProvisional {
+            logical_write_id,
+            queued_at: enqueued_at.recording,
+            flush_due_at: oldest_due,
+            persisted: false,
+        })
+    }
+
+    /// Direct/immediate path for writes outside group policy or when `gate.data.commit_window_ms == 0`.
+    /// Preserves CAS, authority recheck, GA-3 business idempotency, and honest opted-out / direct v1 evidence.
+    fn commit_direct_group_request(
+        &mut self,
+        req: GroupWriteRequest,
+        policy: crate::tables::GroupCommitPolicy,
+    ) -> Result<SlotCommitOutcome, Refusal> {
+        let before = self.store.snapshot();
+        if self.folded.store_seq != before.seq() {
+            return Err(Refusal::new(
+                crate::words::STALE,
+                "the folded state is behind the store; fold before a commit",
+            ));
+        }
+        if let Err(refusal) =
+            recheck_group_authority(&self.folded, &req.plan.header, req.enqueued_at)
+        {
+            return Ok(SlotCommitOutcome {
+                logical_write_id: req.logical_write_id,
+                call: req.plan.header.call,
+                status: SlotOutcomeStatus::AuthorityRefused { refusal },
+                persisted: false,
+                queue_delay_ms: 0,
+            });
+        }
+        if req
+            .plan
+            .batch
+            .expects
+            .iter()
+            .any(|exp| !check_expectation_on_view(&before, exp))
+        {
+            return Ok(SlotCommitOutcome {
+                logical_write_id: req.logical_write_id,
+                call: req.plan.header.call,
+                status: SlotOutcomeStatus::CasConflict {
+                    refusal: Refusal::new(
+                        crate::words::STALE,
+                        "expected row version did not match on direct commit",
+                    ),
+                },
+                persisted: false,
+                queue_delay_ms: 0,
+            });
+        }
+        check::check_writers(&before, &req.plan.batch, &req.plan.header.actor.id)?;
+
+        let seq = before.seq() + 1;
+        let receipt_id =
+            receipt::receipt_id(&before, &self.machine, &req.plan.header.call, req.plan.end);
+        let stamp_when = core_replica::stamp_from(
+            &before,
+            &self.tables.kinds,
+            &req.plan.batch,
+            req.enqueued_at.recording,
+        );
+        let stamp = Stamp {
+            who: req.plan.header.actor.id,
+            when: stamp_when,
+            basis: receipt_id.0,
+            machine: self.machine,
+        };
+        let mut batch = req.plan.batch;
+        batch = batch.and(call_key::rows(
+            &before,
+            &req.plan.header,
+            req.plan.end,
+            req.request_digest,
+            receipt_id,
+            seq,
+            req.plan.keep_answer.clone(),
+        )?);
+        let stamped = Change::from_batch(batch, &stamp);
+        let mut expects = stamped.expects;
+        let mut ops = stamped.ops;
+
+        let changed = receipt::changed(&before, &ops);
+        let receipt = Receipt {
+            id: receipt_id,
+            call: req.plan.header.call,
+            verb: req.plan.header.verb.clone(),
+            actor: req.plan.header.actor,
+            for_whom: req.plan.header.for_whom,
+            place: req.plan.header.place,
+            at: stamp.when,
+            machine: self.machine,
+            under: req.plan.header.under.clone(),
+            end: req.plan.end,
+            word: req.plan.word.clone(),
+            changed: changed.iter().map(|c| c.key.clone()).collect(),
+            acts: Vec::new(),
+            outer: match &req.plan.header.origin {
+                Origin::Nested { outer, .. } => Some(*outer),
+                _ => None,
+            },
+            proved: req.plan.header.proved.map(|how| how.says().to_string()),
+            made_with: None,
+            carried: match &req.plan.header.origin {
+                Origin::Nested { carried, .. } => carried.clone(),
+                _ => None,
+            },
+            cost: None,
+            partial: false,
+            versions_beside: Vec::new(),
+        };
+        let receipt_rows = receipt::rows(&receipt, &changed, &stamp, &self.tables.kinds);
+        expects.push(Expectation {
+            key: receipt_rows[0].0.clone(),
+            is: Expected::Absent,
+        });
+        ops.extend(
+            receipt_rows
+                .into_iter()
+                .map(|(key, row)| Op::Put { key, row }),
+        );
+
+        let (has_signature, proof_status) = if policy.opt_out {
+            (false, ProofStatus::IntentionallyUnreceiptedOptOut)
+        } else if let Some((key, _)) = self.resolve_group_signing_key(&before) {
+            let travelling = receipt::travelling_lines_of(&receipt, &changed, &self.tables.kinds);
+            let signed_rows =
+                receipt::signature_rows(&receipt, &travelling, &self.keystore, &key, &stamp);
+            if signed_rows.is_empty() {
+                return Err(Refusal::new(
+                    words::RECEIPT_SIGN_RETRYABLE,
+                    "direct v1 receipt signing unavailable; retryable under policy with no unsafe fallback",
+                ));
+            }
+            ops.extend(
+                signed_rows
+                    .into_iter()
+                    .map(|(k, r)| Op::Put { key: k, row: r }),
+            );
+            (
+                true,
+                ProofStatus::DirectV1Signed {
+                    suite: core_secret::DualSuite::Ed25519MlDsa87,
+                },
+            )
+        } else {
+            (false, ProofStatus::DirectUnsigned)
+        };
+
+        let recovered = RecoveredSlotOutcome {
+            logical_write_id: req.logical_write_id,
+            call: req.plan.header.call,
+            request_digest: req.request_digest,
+            seq,
+            receipt: receipt.clone(),
+            proof_status,
+            batch_seq: None,
+            leaf_index: None,
+            opted_out: policy.opt_out,
+            acknowledged: false,
+        };
+        let slot_body = core_rows::form::encode(&recovered).expect("recovered slot encodes");
+        ops.push(Op::Put {
+            key: group_slot_key(&req.logical_write_id),
+            row: Row::new(
+                crate::kinds::KIND_LOCAL,
+                crate::open::vault_place(),
+                stamp,
+                slot_body,
+            ),
+        });
+        let total_bytes = serialized_ops_bytes(&ops);
+        nothing_unread(self)?;
+        let proof = self
+            .writer
+            .handle
+            .apply_proved(Change { expects, ops })
+            .map_err(|r| {
+                if r.word == core_rows::store::words::STALE {
+                    Refusal::new(crate::words::STALE, r.why)
+                } else {
+                    r
+                }
+            })?;
+        let committed = proof.committed();
+        self.writer.last = Some(proof);
+        self.folded.store_seq = committed.seq;
+        self.writer.group.telemetry.record_direct_commit(
+            total_bytes,
+            has_signature,
+            proof_status,
+            0,
+        );
+        self.writer
+            .group
+            .call_to_logical
+            .insert(req.plan.header.call, req.logical_write_id);
+        self.writer
+            .group
+            .receipt_to_slot
+            .insert(receipt.id, req.logical_write_id);
+        self.writer
+            .group
+            .recovery_index
+            .insert(req.logical_write_id, recovered);
+        Ok(SlotCommitOutcome {
+            logical_write_id: req.logical_write_id,
+            call: req.plan.header.call,
+            status: SlotOutcomeStatus::Committed {
+                seq: committed.seq,
+                receipt,
+                proof_status,
+                batch_seq: None,
+                leaf_index: None,
+                opted_out: policy.opt_out,
+            },
+            persisted: true,
+            queue_delay_ms: 0,
+        })
+    }
+
+    /// Flushes the queued compatible logical writes atomically:
+    /// 1. Rechecks authority and CAS (`Expected`) revisions in writer order on a staged overlay.
+    /// 2. Signs ONE v2 group-commit batch root for the accepted ordered set (unless opted out).
+    /// 3. Commits proofs, per-slot outcomes, cursor, recovery index, and business rows atomically
+    ///    in ONE Store transaction before final ACK.
+    /// 4. On signing failure, aborts with retryable `gate.receipt_sign_retryable` and ZERO unsafe
+    ///    fallback or partial root.
+    pub fn flush_group_commit(
+        &mut self,
+        reason: FlushReason,
+        times: Times,
+    ) -> Result<GroupFlushReport, Refusal> {
+        let mut archival_flushed = 0usize;
+        if self.writer.group.pending.is_empty() {
+            if matches!(
+                reason,
+                FlushReason::PublishPushReleaseBarrier | FlushReason::OrderlyClose
+            ) {
+                archival_flushed = self.flush_archival_signatures(times)?;
+            }
+            return Ok(GroupFlushReport {
+                reason,
+                batch_seq: None,
+                committed_seq: None,
+                outcomes: Vec::new(),
+                metrics: None,
+                bundle: None,
+                archival_flushed,
+            });
+        }
+
+        let before = self.store.snapshot();
+        if self.folded.store_seq != before.seq() {
+            return Err(Refusal::new(
+                crate::words::STALE,
+                "the folded state is behind the store; fold before a commit",
+            ));
+        }
+        let queued = std::mem::take(&mut self.writer.group.pending);
+        let saved_bytes = std::mem::replace(&mut self.writer.group.pending_bytes, 0);
+        self.writer.group.telemetry.queued_entries = 0;
+        self.writer.group.telemetry.queued_bytes = 0;
+
+        let batch_policy = queued[0].bound_policy;
+        let oldest_moment = queued[0].req.enqueued_at.recording;
+        let actual_window_ms = times.recording.0.saturating_sub(oldest_moment.0);
+        let seq = before.seq() + 1;
+        let batch_seq = self.writer.group.next_batch_seq;
+        let term_or_cut = self.writer.group.term_or_cut;
+
+        let mut overlay = CommitOverlay {
+            before: &before,
+            staged: std::collections::BTreeMap::new(),
+        };
+        let mut store_expects: Vec<Expectation> = Vec::new();
+        let mut pinned_before_keys: std::collections::BTreeSet<RowKey> =
+            std::collections::BTreeSet::new();
+        let mut all_ops: Vec<Op> = Vec::new();
+
+        struct AcceptedSlot {
+            logical_write_id: Id,
+            call: crate::types::CallId,
+            request_digest: Id,
+            payload_commitment: Id,
+            receipt: Receipt,
+            travelling_lines: Vec<(core_rows::scope::Place, ReceiptLine)>,
+            queue_delay_ms: u64,
+            stamp: Stamp,
+        }
+
+        let mut accepted: Vec<AcceptedSlot> = Vec::new();
+        let mut rejected_outcomes: Vec<SlotCommitOutcome> = Vec::new();
+
+        for entry in &queued {
+            let req = &entry.req;
+            let delay_ms = times
+                .recording
+                .0
+                .saturating_sub(req.enqueued_at.recording.0);
+
+            // Recheck GA-3 business idempotency on staged overlay.
+            if let Some(kept) = call_key::find_call(&overlay, &req.plan.header.call) {
+                if kept.request != req.request_digest {
+                    rejected_outcomes.push(SlotCommitOutcome {
+                        logical_write_id: req.logical_write_id,
+                        call: req.plan.header.call,
+                        status: SlotOutcomeStatus::CasConflict {
+                            refusal: Refusal::new(
+                                crate::words::CALL_ID_REUSED,
+                                "call id reused inside group commit batch",
+                            ),
+                        },
+                        persisted: false,
+                        queue_delay_ms: delay_ms,
+                    });
+                    continue;
+                }
+            }
+
+            // Recheck authority on the live folded state right before commit.
+            if let Err(refusal) = recheck_group_authority(&self.folded, &req.plan.header, times) {
+                rejected_outcomes.push(SlotCommitOutcome {
+                    logical_write_id: req.logical_write_id,
+                    call: req.plan.header.call,
+                    status: SlotOutcomeStatus::AuthorityRefused { refusal },
+                    persisted: false,
+                    queue_delay_ms: delay_ms,
+                });
+                continue;
+            }
+
+            // Recheck CAS (`Expected`) revisions on the staged overlay in writer order.
+            let cas_ok = req
+                .plan
+                .batch
+                .expects
+                .iter()
+                .all(|exp| check_expectation_on_view(&overlay, exp));
+            if !cas_ok {
+                rejected_outcomes.push(SlotCommitOutcome {
+                    logical_write_id: req.logical_write_id,
+                    call: req.plan.header.call,
+                    status: SlotOutcomeStatus::CasConflict {
+                        refusal: Refusal::new(
+                            crate::words::STALE,
+                            "CAS expectation failed against prior staged write in group commit",
+                        ),
+                    },
+                    persisted: false,
+                    queue_delay_ms: delay_ms,
+                });
+                continue;
+            }
+
+            // Recheck writer identity rules on staged overlay.
+            if let Err(refusal) =
+                check::check_writers(&overlay, &req.plan.batch, &req.plan.header.actor.id)
+            {
+                rejected_outcomes.push(SlotCommitOutcome {
+                    logical_write_id: req.logical_write_id,
+                    call: req.plan.header.call,
+                    status: SlotOutcomeStatus::AuthorityRefused { refusal },
+                    persisted: false,
+                    queue_delay_ms: delay_ms,
+                });
+                continue;
+            }
+
+            let receipt_id =
+                receipt::receipt_id(&overlay, &self.machine, &req.plan.header.call, req.plan.end);
+            let stamp_when = core_replica::stamp_from(
+                &overlay,
+                &self.tables.kinds,
+                &req.plan.batch,
+                times.recording,
+            );
+            let stamp = Stamp {
+                who: req.plan.header.actor.id,
+                when: stamp_when,
+                basis: receipt_id.0,
+                machine: self.machine,
+            };
+
+            let call_batch = match call_key::rows(
+                &overlay,
+                &req.plan.header,
+                req.plan.end,
+                req.request_digest,
+                receipt_id,
+                seq,
+                req.plan.keep_answer.clone(),
+            ) {
+                Ok(b) => b,
+                Err(refusal) => {
+                    rejected_outcomes.push(SlotCommitOutcome {
+                        logical_write_id: req.logical_write_id,
+                        call: req.plan.header.call,
+                        status: SlotOutcomeStatus::CasConflict { refusal },
+                        persisted: false,
+                        queue_delay_ms: delay_ms,
+                    });
+                    continue;
+                }
+            };
+
+            // Preserve original `before` expectations for every key touched by this write so the
+            // atomic Store commit verifies serializability against `before` without rejecting
+            // intra-batch chained CAS updates that already passed on `overlay`.
+            let combined_batch = req.plan.batch.clone().and(call_batch);
+            for exp in &combined_batch.expects {
+                if !overlay.staged.contains_key(&exp.key)
+                    && pinned_before_keys.insert(exp.key.clone())
+                {
+                    store_expects.push(exp.clone());
+                }
+            }
+            let stamped = Change::from_batch(combined_batch, &stamp);
+            for op in &stamped.ops {
+                match op {
+                    Op::Put { key, row } => {
+                        if !overlay.staged.contains_key(key)
+                            && pinned_before_keys.insert(key.clone())
+                        {
+                            let is = match before.get(key) {
+                                Some(prev) => Expected::Version(prev.version()),
+                                None => Expected::Absent,
+                            };
+                            store_expects.push(Expectation {
+                                key: key.clone(),
+                                is,
+                            });
+                        }
+                        overlay.staged.insert(key.clone(), Some(row.clone()));
+                    }
+                    Op::Delete { key } => {
+                        if !overlay.staged.contains_key(key)
+                            && pinned_before_keys.insert(key.clone())
+                        {
+                            let is = match before.get(key) {
+                                Some(prev) => Expected::Version(prev.version()),
+                                None => Expected::Absent,
+                            };
+                            store_expects.push(Expectation {
+                                key: key.clone(),
+                                is,
+                            });
+                        }
+                        overlay.staged.insert(key.clone(), None);
+                    }
+                    _ => {}
+                }
+            }
+
+            let changed = receipt::changed(&before, &stamped.ops);
+            let receipt = Receipt {
+                id: receipt_id,
+                call: req.plan.header.call,
+                verb: req.plan.header.verb.clone(),
+                actor: req.plan.header.actor,
+                for_whom: req.plan.header.for_whom,
+                place: req.plan.header.place,
+                at: stamp.when,
+                machine: self.machine,
+                under: req.plan.header.under.clone(),
+                end: req.plan.end,
+                word: req.plan.word.clone(),
+                changed: changed.iter().map(|c| c.key.clone()).collect(),
+                acts: Vec::new(),
+                outer: match &req.plan.header.origin {
+                    Origin::Nested { outer, .. } => Some(*outer),
+                    _ => None,
+                },
+                proved: req.plan.header.proved.map(|how| how.says().to_string()),
+                made_with: None,
+                carried: match &req.plan.header.origin {
+                    Origin::Nested { carried, .. } => carried.clone(),
+                    _ => None,
+                },
+                cost: None,
+                partial: false,
+                versions_beside: Vec::new(),
+            };
+            let travelling_lines =
+                receipt::travelling_lines_of(&receipt, &changed, &self.tables.kinds);
+            let receipt_rows = receipt::rows(&receipt, &changed, &stamp, &self.tables.kinds);
+            if pinned_before_keys.insert(receipt_rows[0].0.clone()) {
+                store_expects.push(Expectation {
+                    key: receipt_rows[0].0.clone(),
+                    is: Expected::Absent,
+                });
+            }
+            for (k, r) in &receipt_rows {
+                overlay.staged.insert(k.clone(), Some(r.clone()));
+            }
+            all_ops.extend(stamped.ops);
+            all_ops.extend(
+                receipt_rows
+                    .into_iter()
+                    .map(|(key, row)| Op::Put { key, row }),
+            );
+
+            let payload_commit = req
+                .payload_commitment
+                .unwrap_or_else(|| compute_plan_payload_commitment(&req.plan));
+            accepted.push(AcceptedSlot {
+                logical_write_id: req.logical_write_id,
+                call: req.plan.header.call,
+                request_digest: req.request_digest,
+                payload_commitment: payload_commit,
+                receipt,
+                travelling_lines,
+                queue_delay_ms: delay_ms,
+                stamp,
+            });
+        }
+
+        // If every queued write lost CAS or failed authority recheck: commit nothing.
+        if accepted.is_empty() {
+            if matches!(
+                reason,
+                FlushReason::PublishPushReleaseBarrier | FlushReason::OrderlyClose
+            ) {
+                archival_flushed = self.flush_archival_signatures(times)?;
+            }
+            return Ok(GroupFlushReport {
+                reason,
+                batch_seq: None,
+                committed_seq: None,
+                outcomes: rejected_outcomes,
+                metrics: None,
+                bundle: None,
+                archival_flushed,
+            });
+        }
+
+        // Sign ONE batch root for the entire accepted ordered set (unless opted out).
+        let vault_id = core_vault::log::identity(&before)
+            .map(|i| i.vault)
+            .unwrap_or(core_vault::VaultId(self.machine));
+        let mut proof_ops: Vec<Op> = Vec::new();
+        let mut signed_bundle: Option<ReceiptBatchBundle> = None;
+        let hot_suite = batch_policy.suite.hot_suite();
+        let tree_size = accepted.len() as u32;
+
+        if !batch_policy.opt_out {
+            let Some((key_handle, pinned)) = self.resolve_group_signing_key(&before) else {
+                // Restore pending queue so caller may retry once signer/pin is restored; zero unsafe fallback!
+                self.writer.group.pending = queued;
+                self.writer.group.pending_bytes = saved_bytes;
+                self.writer.group.telemetry.queued_entries = self.writer.group.pending.len();
+                self.writer.group.telemetry.queued_bytes = self.writer.group.pending_bytes;
+                return Err(Refusal::new(
+                    words::RECEIPT_SIGN_RETRYABLE,
+                    "group-commit signing key or trusted pin unavailable; retryable with zero unsafe fallback",
+                ));
+            };
+            let meta = BatchMetadata {
+                vault: vault_id,
+                machine: self.machine,
+                term_or_cut,
+                batch_seq,
+                suite: hot_suite,
+                policy_revision: batch_policy.policy_revision,
+            };
+            let leaf_inputs: Vec<BatchLeafInput<'_>> = accepted
+                .iter()
+                .map(|slot| BatchLeafInput {
+                    logical_write_id: slot.logical_write_id,
+                    receipt: &slot.receipt,
+                    payload_commitment: slot.payload_commitment,
+                    travelling_lines: &slot.travelling_lines,
+                })
+                .collect();
+            let bundle = match receipt::build_and_sign_receipt_batch(
+                meta,
+                &leaf_inputs,
+                &self.keystore,
+                &key_handle,
+                Some(&pinned),
+            ) {
+                Ok(b) => b,
+                Err(err) => {
+                    self.writer.group.pending = queued;
+                    self.writer.group.pending_bytes = saved_bytes;
+                    self.writer.group.telemetry.queued_entries = self.writer.group.pending.len();
+                    self.writer.group.telemetry.queued_bytes = self.writer.group.pending_bytes;
+                    return Err(Refusal::new(
+                        words::RECEIPT_SIGN_RETRYABLE,
+                        format!(
+                            "group-commit root signing failed ({err:?}); retryable with zero unsafe fallback"
+                        ),
+                    ));
+                }
+            };
+            let receipt_refs: Vec<&Receipt> = accepted.iter().map(|s| &s.receipt).collect();
+            let batch_stamp = Stamp {
+                who: self.machine,
+                when: times.recording,
+                basis: bundle.signed_batch.head.merkle_root,
+                machine: self.machine,
+            };
+            let sig_rows = receipt::batch_signature_rows(&bundle, &receipt_refs, &batch_stamp);
+            proof_ops.extend(sig_rows.into_iter().map(|(key, row)| Op::Put { key, row }));
+            signed_bundle = Some(bundle);
+        }
+
+        let proof_bytes = serialized_ops_bytes(&proof_ops);
+        all_ops.extend(proof_ops);
+
+        // Persist per-slot recovery index entries & group-commit cursor atomically inside the SAME Store commit.
+        let cursor_stamp = Stamp {
+            who: self.machine,
+            when: times.recording,
+            basis: signed_bundle
+                .as_ref()
+                .map(|b| b.signed_batch.head.merkle_root)
+                .unwrap_or(accepted[0].receipt.id.0),
+            machine: self.machine,
+        };
+        let mut recovered_slots: Vec<RecoveredSlotOutcome> = Vec::with_capacity(accepted.len());
+        let mut outcomes: Vec<SlotCommitOutcome> =
+            Vec::with_capacity(accepted.len() + rejected_outcomes.len());
+
+        for (leaf_idx, slot) in accepted.iter().enumerate() {
+            let leaf_index = leaf_idx as u32;
+            let status = if batch_policy.opt_out {
+                ProofStatus::IntentionallyUnreceiptedOptOut
+            } else if batch_policy.suite.requires_archival_slh_dsa() {
+                ProofStatus::GroupBatchV2HotPendingArchival {
+                    batch_seq,
+                    leaf_index,
+                    tree_size,
+                    suite: hot_suite,
+                    policy_revision: batch_policy.policy_revision,
+                }
+            } else {
+                ProofStatus::GroupBatchV2DualSlhDsa {
+                    batch_seq,
+                    leaf_index,
+                    tree_size,
+                    policy_revision: batch_policy.policy_revision,
+                }
+            };
+            let rec = RecoveredSlotOutcome {
+                logical_write_id: slot.logical_write_id,
+                call: slot.call,
+                request_digest: slot.request_digest,
+                seq,
+                receipt: slot.receipt.clone(),
+                proof_status: status,
+                batch_seq: Some(batch_seq),
+                leaf_index: Some(leaf_index),
+                opted_out: batch_policy.opt_out,
+                acknowledged: false,
+            };
+            let body = core_rows::form::encode(&rec).expect("recovered slot encodes");
+            all_ops.push(Op::Put {
+                key: group_slot_key(&slot.logical_write_id),
+                row: Row::new(
+                    crate::kinds::KIND_LOCAL,
+                    crate::open::vault_place(),
+                    slot.stamp,
+                    body,
+                ),
+            });
+            recovered_slots.push(rec);
+            outcomes.push(SlotCommitOutcome {
+                logical_write_id: slot.logical_write_id,
+                call: slot.call,
+                status: SlotOutcomeStatus::Committed {
+                    seq,
+                    receipt: slot.receipt.clone(),
+                    proof_status: status,
+                    batch_seq: Some(batch_seq),
+                    leaf_index: Some(leaf_index),
+                    opted_out: batch_policy.opt_out,
+                },
+                persisted: true,
+                queue_delay_ms: slot.queue_delay_ms,
+            });
+        }
+
+        // Prepare updated cursor row (including pending archival head when FastPq is active).
+        let mut next_pending_archival = self.writer.group.pending_archival.clone();
+        if let Some(bundle) = &signed_bundle
+            && batch_policy.suite.requires_archival_slh_dsa()
+        {
+            next_pending_archival.push(bundle.signed_batch.head.clone());
+        }
+        let cursor_row = GroupCommitCursorRow {
+            term_or_cut,
+            next_batch_seq: batch_seq + 1,
+            policy_revision: self.writer.group.policy_revision,
+            epochs: self.export_policy_epochs(),
+            compacted_proof_horizon: self.writer.group.compacted_proof_horizon,
+            pending_archival_heads: next_pending_archival.clone(),
+            last_suite: Some(batch_policy.suite),
+        };
+        let cursor_body = core_rows::form::encode(&cursor_row).expect("cursor row encodes");
+        all_ops.push(Op::Put {
+            key: group_cursor_key(),
+            row: Row::new(
+                crate::kinds::KIND_LOCAL,
+                crate::open::vault_place(),
+                cursor_stamp,
+                cursor_body,
+            ),
+        });
+
+        let total_bytes = serialized_ops_bytes(&all_ops);
+        nothing_unread(self)?;
+
+        // Atomic Store commit BEFORE final ACK.
+        let proof = self
+            .writer
+            .handle
+            .apply_proved(Change {
+                expects: store_expects,
+                ops: all_ops,
+            })
+            .map_err(|r| {
+                if r.word == core_rows::store::words::STALE {
+                    Refusal::new(crate::words::STALE, r.why)
+                } else {
+                    r
+                }
+            })?;
+        let committed = proof.committed();
+        self.writer.last = Some(proof);
+        self.folded.store_seq = committed.seq;
+        self.writer.group.next_batch_seq = batch_seq + 1;
+        self.writer.group.pending_archival = next_pending_archival;
+        self.writer.group.telemetry.pending_archival_batches =
+            self.writer.group.pending_archival.len();
+
+        for rec in recovered_slots {
+            self.writer
+                .group
+                .call_to_logical
+                .insert(rec.call, rec.logical_write_id);
+            self.writer
+                .group
+                .receipt_to_slot
+                .insert(rec.receipt.id, rec.logical_write_id);
+            self.writer
+                .group
+                .recovery_index
+                .insert(rec.logical_write_id, rec);
+        }
+
+        let batch_proof_status = if batch_policy.opt_out {
+            ProofStatus::IntentionallyUnreceiptedOptOut
+        } else if batch_policy.suite.requires_archival_slh_dsa() {
+            ProofStatus::GroupBatchV2HotPendingArchival {
+                batch_seq,
+                leaf_index: 0,
+                tree_size,
+                suite: hot_suite,
+                policy_revision: batch_policy.policy_revision,
+            }
+        } else {
+            ProofStatus::GroupBatchV2DualSlhDsa {
+                batch_seq,
+                leaf_index: 0,
+                tree_size,
+                policy_revision: batch_policy.policy_revision,
+            }
+        };
+        let metrics = GroupCommitBatchMetrics {
+            batch_seq,
+            flush_reason: reason,
+            entry_count: tree_size,
+            rejected_count: rejected_outcomes.len() as u32,
+            queue_delays_ms: accepted.iter().map(|s| s.queue_delay_ms).collect(),
+            actual_commit_window_ms: actual_window_ms,
+            total_bytes,
+            proof_bytes,
+            signature_count: u32::from(!batch_policy.opt_out),
+            archival_signature_count: 0,
+            suite: (!batch_policy.opt_out).then_some(hot_suite),
+            policy_revision: batch_policy.policy_revision,
+            proof_status: batch_proof_status,
+        };
+        self.writer
+            .group
+            .telemetry
+            .record_group_batch(metrics.clone());
+        outcomes.extend(rejected_outcomes);
+
+        // Mandatory CL-4=A archival flush on publish/push/release or orderly close.
+        if matches!(
+            reason,
+            FlushReason::PublishPushReleaseBarrier | FlushReason::OrderlyClose
+        ) {
+            archival_flushed = self.flush_archival_signatures(times)?;
+        }
+
+        Ok(GroupFlushReport {
+            reason,
+            batch_seq: Some(batch_seq),
+            committed_seq: Some(committed.seq),
+            outcomes,
+            metrics: Some(metrics),
+            bundle: signed_bundle,
+            archival_flushed,
+        })
+    }
+
+    /// Flushes queued writes only if the oldest queued write's `gate.data.commit_window_ms` window
+    /// has elapsed on `times.recording`. Never blocks or sleeps on a timer.
+    pub fn flush_group_commit_if_due(
+        &mut self,
+        times: Times,
+    ) -> Result<Option<GroupFlushReport>, Refusal> {
+        let Some(due) = self.group_commit_due_at() else {
+            return Ok(None);
+        };
+        if times.recording < due {
+            return Ok(None);
+        }
+        self.flush_group_commit(FlushReason::WindowElapsed, times)
+            .map(Some)
+    }
+
+    /// Advances the writer fence (`term_or_cut`), flushing any queued writes under the previous fence first.
+    pub fn advance_writer_fence(&mut self, times: Times) -> Result<GroupFlushReport, Refusal> {
+        let report = self.flush_group_commit(FlushReason::WriterFence, times)?;
+        self.writer.group.term_or_cut = self.writer.group.term_or_cut.saturating_add(1);
+        Ok(report)
+    }
+
+    /// Read barrier: flushes queued writes so a dependent read observes committed Store state.
+    pub fn read_barrier(&mut self, times: Times) -> Result<GroupFlushReport, Refusal> {
+        self.flush_group_commit(FlushReason::ReadBarrier, times)
+    }
+
+    /// Executes off-path `SLH-DSA-SHA2-256s` archival signing for all committed `FastPq` batches
+    /// awaiting archival sealing (`CL-4=A`). Persists archival seals atomically and refuses with
+    /// retryable `gate.receipt_sign_retryable` if SLH-DSA signing is unavailable (zero unsafe fallback).
+    pub fn flush_archival_signatures(&mut self, times: Times) -> Result<usize, Refusal> {
+        if self.writer.group.pending_archival.is_empty() {
+            return Ok(0);
+        }
+        let before = self.store.snapshot();
+        if self.folded.store_seq != before.seq() {
+            return Err(Refusal::new(
+                crate::words::STALE,
+                "the folded state is behind the store; fold before archival signing",
+            ));
+        }
+        let Some((key_handle, pinned)) = self.resolve_group_signing_key(&before) else {
+            return Err(Refusal::new(
+                words::RECEIPT_SIGN_RETRYABLE,
+                "archival SLH-DSA-SHA2-256s signing key or pin unavailable; publish/push/release blocked",
+            ));
+        };
+
+        let heads = self.writer.group.pending_archival.clone();
+        let mut sealed: Vec<(u64, SignedReceiptBatch, Vec<u8>)> = Vec::with_capacity(heads.len());
+        for head in &heads {
+            let archival = receipt::sign_archival_slh_dsa_batch(
+                head,
+                &self.keystore,
+                &key_handle,
+                Some(&pinned),
+                None,
+            )
+            .map_err(|err| {
+                Refusal::new(
+                    words::RECEIPT_SIGN_RETRYABLE,
+                    format!("archival SLH-DSA-SHA2-256s signing failed ({err:?}); publish/push/release blocked"),
+                )
+            })?;
+            let encoded = receipt::encode_signed_batch(&archival).map_err(|err| {
+                Refusal::new(
+                    words::RECEIPT_SIGN_RETRYABLE,
+                    format!("archival batch failed canonical encoding: {err:?}"),
+                )
+            })?;
+            sealed.push((head.batch_seq, archival, encoded));
+        }
+
+        let stamp = Stamp {
+            who: self.machine,
+            when: times.recording,
+            basis: sealed.last().expect("non-empty").1.head.merkle_root,
+            machine: self.machine,
+        };
+        let mut ops: Vec<Op> = Vec::with_capacity(sealed.len() + 1);
+        for (batch_seq, _, encoded) in &sealed {
+            ops.push(Op::Put {
+                key: group_archival_key(*batch_seq),
+                row: Row::new(
+                    crate::kinds::KIND_LOCAL,
+                    crate::open::vault_place(),
+                    stamp,
+                    encoded.clone(),
+                ),
+            });
+        }
+
+        // Update persisted recovery-index slots to GroupBatchV2ArchivalSealed.
+        let sealed_seqs: std::collections::BTreeSet<u64> =
+            sealed.iter().map(|(seq, _, _)| *seq).collect();
+        let mut updated_slots: Vec<RecoveredSlotOutcome> = Vec::new();
+        for rec in self.writer.group.recovery_index.values() {
+            if let Some(bseq) = rec.batch_seq
+                && sealed_seqs.contains(&bseq)
+                && let ProofStatus::GroupBatchV2HotPendingArchival {
+                    batch_seq,
+                    leaf_index,
+                    tree_size,
+                    suite,
+                    policy_revision,
+                } = rec.proof_status
+            {
+                let mut next = rec.clone();
+                next.proof_status = ProofStatus::GroupBatchV2ArchivalSealed {
+                    batch_seq,
+                    leaf_index,
+                    tree_size,
+                    hot_suite: suite,
+                    archival_suite: core_secret::DualSuite::Ed25519SlhDsa,
+                    policy_revision,
+                };
+                let body = core_rows::form::encode(&next).expect("recovered slot encodes");
+                ops.push(Op::Put {
+                    key: group_slot_key(&next.logical_write_id),
+                    row: Row::new(
+                        crate::kinds::KIND_LOCAL,
+                        crate::open::vault_place(),
+                        stamp,
+                        body,
+                    ),
+                });
+                updated_slots.push(next);
+            }
+        }
+
+        let cursor_row = GroupCommitCursorRow {
+            term_or_cut: self.writer.group.term_or_cut,
+            next_batch_seq: self.writer.group.next_batch_seq,
+            policy_revision: self.writer.group.policy_revision,
+            epochs: self.export_policy_epochs(),
+            compacted_proof_horizon: self.writer.group.compacted_proof_horizon,
+            pending_archival_heads: Vec::new(),
+            last_suite: self.writer.group.last_bound_suite,
+        };
+        ops.push(Op::Put {
+            key: group_cursor_key(),
+            row: Row::new(
+                crate::kinds::KIND_LOCAL,
+                crate::open::vault_place(),
+                stamp,
+                core_rows::form::encode(&cursor_row).expect("cursor encodes"),
+            ),
+        });
+
+        let proof = self.writer.handle.apply_proved(Change {
+            expects: Vec::new(),
+            ops,
+        })?;
+        let committed = proof.committed();
+        self.writer.last = Some(proof);
+        self.folded.store_seq = committed.seq;
+        self.writer.group.pending_archival.clear();
+        self.writer.group.telemetry.pending_archival_batches = 0;
+
+        let count = sealed.len();
+        for (batch_seq, archival, encoded) in sealed {
+            self.writer.group.archival_seals.insert(batch_seq, archival);
+            self.writer
+                .group
+                .telemetry
+                .record_archival_sealed(batch_seq, encoded.len() as u64);
+        }
+        for rec in updated_slots {
+            self.writer
+                .group
+                .recovery_index
+                .insert(rec.logical_write_id, rec);
+        }
+        Ok(count)
+    }
+
+    /// Mandatory `CL-4=A` flush barrier before publish, push, or release: flushes any queued
+    /// writes AND completes all off-path `SLH-DSA-SHA2-256s` archival signatures.
+    pub fn publish_push_release_barrier(
+        &mut self,
+        times: Times,
+    ) -> Result<GroupFlushReport, Refusal> {
+        self.flush_group_commit(FlushReason::PublishPushReleaseBarrier, times)
+    }
+
+    /// Orderly close barrier: flushes queued writes and drains off-path archival signatures cleanly.
+    pub fn orderly_close_group_commit(
+        &mut self,
+        times: Times,
+    ) -> Result<GroupFlushReport, Refusal> {
+        self.flush_group_commit(FlushReason::OrderlyClose, times)
+    }
+
+    /// Compaction proof-retention handler:
+    /// - Under `gate.receipt.retention = "retain_with_compaction"`: retains ALL stored proofs and
+    ///   place openings across compaction (returns `Ok(0)` pruned).
+    /// - Under `gate.receipt.retention = "explicit_unavailable"`: records explicit unavailability
+    ///   markers for proofs from commits `< before_seq` before pruning their stored proof rows, so
+    ///   verification truthfully reports explicit unavailability and NEVER fakes verification.
+    pub fn compact_group_proofs_under_policy(
+        &mut self,
+        before_seq: u64,
+        times: Times,
+    ) -> Result<usize, Refusal> {
+        let policy = self.group_commit_policy();
+        if policy.retention == crate::tables::ReceiptRetentionPolicy::RetainWithCompaction {
+            return Ok(0);
+        }
+        let before = self.store.snapshot();
+        if self.folded.store_seq != before.seq() {
+            return Err(Refusal::new(
+                crate::words::STALE,
+                "folded state behind store before proof compaction",
+            ));
+        }
+        let stamp = Stamp {
+            who: self.machine,
+            when: times.recording,
+            basis: Id::of(
+                PURPOSE_GROUP_COMMIT_PAYLOAD,
+                &[b"compact_proofs", &before_seq.to_le_bytes()],
+            ),
+            machine: self.machine,
+        };
+        let mut ops = Vec::new();
+        let mut pruned_ids: Vec<(Id, crate::types::ReceiptId)> = Vec::new();
+
+        for (logical_id, rec) in &self.writer.group.recovery_index {
+            if rec.seq < before_seq && !rec.opted_out {
+                let sig_key = RowKey::by_id(TABLE_RECEIPT_SIGNATURE, rec.receipt.id.0);
+                if before.get(&sig_key).is_some() {
+                    let marker = ProofUnavailableMarker {
+                        receipt_id: rec.receipt.id,
+                        compacted_before_seq: before_seq,
+                        reason: format!(
+                            "receipt proof compacted before seq {before_seq} under explicit_unavailable retention"
+                        ),
+                    };
+                    ops.push(Op::Put {
+                        key: group_unavailable_key(&rec.receipt.id),
+                        row: Row::new(
+                            crate::kinds::KIND_LOCAL,
+                            crate::open::vault_place(),
+                            stamp,
+                            core_rows::form::encode(&marker).expect("marker encodes"),
+                        ),
+                    });
+                    ops.push(Op::Delete { key: sig_key });
+                    for (raw_key, _) in
+                        before.scan(&TABLE_RECEIPT_PLACE_OPENING, &rec.receipt.id.0.to_stored())
+                    {
+                        ops.push(Op::Delete {
+                            key: RowKey::new(TABLE_RECEIPT_PLACE_OPENING, raw_key),
+                        });
+                    }
+                    let mut updated = rec.clone();
+                    updated.proof_status = ProofStatus::ExplicitlyUnavailable {
+                        compacted_before_seq: before_seq,
+                    };
+                    ops.push(Op::Put {
+                        key: group_slot_key(logical_id),
+                        row: Row::new(
+                            crate::kinds::KIND_LOCAL,
+                            crate::open::vault_place(),
+                            stamp,
+                            core_rows::form::encode(&updated).expect("updated slot encodes"),
+                        ),
+                    });
+                    pruned_ids.push((*logical_id, rec.receipt.id));
+                }
+            }
+        }
+        if pruned_ids.is_empty() {
+            return Ok(0);
+        }
+        let new_horizon = self
+            .writer
+            .group
+            .compacted_proof_horizon
+            .map_or(before_seq, |prev| prev.max(before_seq));
+        let cursor_row = GroupCommitCursorRow {
+            term_or_cut: self.writer.group.term_or_cut,
+            next_batch_seq: self.writer.group.next_batch_seq,
+            policy_revision: self.writer.group.policy_revision,
+            epochs: self.export_policy_epochs(),
+            compacted_proof_horizon: Some(new_horizon),
+            pending_archival_heads: self.writer.group.pending_archival.clone(),
+            last_suite: self.writer.group.last_bound_suite,
+        };
+        ops.push(Op::Put {
+            key: group_cursor_key(),
+            row: Row::new(
+                crate::kinds::KIND_LOCAL,
+                crate::open::vault_place(),
+                stamp,
+                core_rows::form::encode(&cursor_row).expect("cursor encodes"),
+            ),
+        });
+        let proof = self.writer.handle.apply_proved(Change {
+            expects: Vec::new(),
+            ops,
+        })?;
+        self.folded.store_seq = proof.committed().seq;
+        self.writer.last = Some(proof);
+        self.writer.group.compacted_proof_horizon = Some(new_horizon);
+        for (logical_id, receipt_id) in &pruned_ids {
+            self.writer
+                .group
+                .unavailable_proofs
+                .insert(*receipt_id, before_seq);
+            if let Some(rec) = self.writer.group.recovery_index.get_mut(logical_id) {
+                rec.proof_status = ProofStatus::ExplicitlyUnavailable {
+                    compacted_before_seq: before_seq,
+                };
+            }
+        }
+        Ok(pruned_ids.len())
+    }
+
+    /// Rebuilds the in-memory group-commit recovery index, cursor, policy epochs, pending archival
+    /// queue, and explicit-unavailability markers from durable `TABLE_LOCAL` rows on open / restart.
+    /// Advances `term_or_cut` strictly past the last persisted term so post-restart batches carry a
+    /// fresh tenure fence; incomplete volatile work is never recovered or committed as a partial root.
+    pub(crate) fn recover_group_commit_from_store(&mut self) -> usize {
+        let view = self.store.snapshot();
+        let mut recovered = 0usize;
+
+        if let Some(row) = view.get(&group_cursor_key())
+            && let Some(cursor) = row.read_in_form::<GroupCommitCursorRow>().ok()
+        {
+            self.writer.group.term_or_cut = cursor.term_or_cut.saturating_add(1);
+            self.writer.group.next_batch_seq = cursor.next_batch_seq.max(1);
+            self.writer.group.policy_revision = cursor.policy_revision.max(1);
+            self.writer.group.compacted_proof_horizon = cursor.compacted_proof_horizon;
+            self.writer.group.last_bound_suite = cursor.last_suite;
+            for (rev, suites) in cursor.epochs {
+                self.writer
+                    .group
+                    .policy_history
+                    .record_epoch(BatchPolicyEpoch::with_suites(rev, suites));
+            }
+            self.writer.group.pending_archival = cursor.pending_archival_heads;
+        }
+
+        for (_, row) in view.scan(&crate::kinds::TABLE_LOCAL, GROUP_COMMIT_ARCHIVAL_PREFIX) {
+            if let Ok(archival) = receipt::decode_signed_batch(&row.body) {
+                let bseq = archival.head.batch_seq;
+                self.writer.group.archival_seals.insert(bseq, archival);
+                self.writer
+                    .group
+                    .pending_archival
+                    .retain(|h| h.batch_seq != bseq);
+            }
+        }
+        self.writer.group.telemetry.pending_archival_batches =
+            self.writer.group.pending_archival.len();
+
+        for (_, row) in view.scan(&crate::kinds::TABLE_LOCAL, GROUP_COMMIT_UNAVAILABLE_PREFIX) {
+            if let Some(marker) = row.read_in_form::<ProofUnavailableMarker>().ok() {
+                self.writer
+                    .group
+                    .unavailable_proofs
+                    .insert(marker.receipt_id, marker.compacted_before_seq);
+            }
+        }
+
+        for (_, row) in view.scan(&crate::kinds::TABLE_LOCAL, GROUP_COMMIT_SLOT_PREFIX) {
+            if let Some(slot) = row.read_in_form::<RecoveredSlotOutcome>().ok() {
+                self.writer
+                    .group
+                    .call_to_logical
+                    .insert(slot.call, slot.logical_write_id);
+                self.writer
+                    .group
+                    .receipt_to_slot
+                    .insert(slot.receipt.id, slot.logical_write_id);
+                self.writer
+                    .group
+                    .recovery_index
+                    .insert(slot.logical_write_id, slot);
+                recovered += 1;
+            }
+        }
+        recovered
+    }
+}
+
+/// Checkpoint dependencies carried alongside a replicated v2/v1 receipt proof.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ReplicaCheckpointDependency {
+    pub vault: core_vault::VaultId,
+    pub source_machine: core_machine::MachineId,
+    pub commit_seq: u64,
+    pub term_or_cut: u64,
+    pub batch_seq: Option<u64>,
+    pub policy_revision: u64,
+    pub required_suite: Option<core_secret::DualSuite>,
+    pub archival_sealed: bool,
+    pub archival_batch: Option<SignedReceiptBatch>,
+    pub wants_mark: Id,
+}
+
+/// Truthful availability of a receipt's proof for a replica peer (never silently fakes verification).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReplicaProofAvailability {
+    Available {
+        stored_proof: StoredReceiptProof,
+        authorized_openings: Vec<AuthorizedPlaceOpening>,
+        travelling_lines: Vec<(core_rows::scope::Place, ReceiptLine)>,
+    },
+    IntentionallyOptedOut,
+    ExplicitlyUnavailable {
+        compacted_before_seq: u64,
+        reason: String,
+    },
+}
+
+/// Peer-projected replica proof package carrying only authorized place openings, checkpoint
+/// dependencies, and honest availability state.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReplicaProofPackage {
+    pub receipt: Receipt,
+    pub availability: ReplicaProofAvailability,
+    pub checkpoint: ReplicaCheckpointDependency,
+}
+
+#[cfg(test)]
+mod p19_tests {
+    use super::*;
+    use crate::open::{OpenArgs, Start, StoreAt, vault_place};
+    use crate::tables::keys;
+    use crate::types::{ActHeader, CallId, CommitPlan, Origin, ReceiptEnd, Times};
+    use core_base::fingerprint::{Id, Purpose};
+    use core_decls::grant::Holder;
+    use core_decls::setting::Value as SettingValue;
+    use core_rows::scope::{Moment, Place};
+    use core_rows::store::{Batch, Draft, Expected, RowKey};
+    use core_setting::SettingPlace;
+
+    const P: Purpose = Purpose::new("test.gate.p19.commit");
+
+    fn at(ms: u64) -> Times {
+        Times {
+            authority: Moment(ms),
+            recording: Moment(ms),
+        }
+    }
+
+    fn open_rooted_mem(at_ms: u64) -> Gate {
+        OpenArgs::new(
+            StoreAt::InMemory,
+            core_secret::Keystore::in_memory(),
+            at(at_ms),
+        )
+        .start(Start::OwnersKey)
+        .first_person("owner")
+        .open()
+        .expect("rooted in-memory Gate opens")
+    }
+
+    fn set_vault_setting(gate: &mut Gate, key: &Name, val: SettingValue, ms: u64) {
+        let batch = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            key,
+            SettingPlace::Vault,
+            val,
+        )
+        .expect("setting batch builds");
+        let who = Holder::machine(gate.machine);
+        let plan = CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"p19-set", key.as_str().as_bytes(), &ms.to_le_bytes()]),
+                verb: Name::new("setting.set"),
+                actor: who,
+                for_whom: who,
+                place: vault_place(),
+                origin: Origin::Host,
+                under: Vec::new(),
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            acts: Vec::new(),
+            arrived: Vec::new(),
+            batch,
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        commit_at(gate, plan, at(ms)).expect("setting commit lands");
+    }
+
+    fn page_req(
+        gate: &Gate,
+        tag: &str,
+        key_bytes: &[u8],
+        body: &[u8],
+        expected: Expected,
+        write_class: WriteClass,
+        ms: u64,
+        place: Place,
+    ) -> GroupWriteRequest {
+        let row_key = RowKey::new(core_memory::TABLE_ENTITY, key_bytes.to_vec());
+        let draft = Draft::new(
+            row_key.clone(),
+            core_memory::KIND_CONTACT,
+            place,
+            body.to_vec(),
+        );
+        let batch = Batch::new().expect(row_key, expected).put(draft);
+        let actor = Holder::machine(gate.machine);
+        let call = CallId::of(&[b"p19-call", tag.as_bytes()]);
+        let plan = CommitPlan {
+            header: ActHeader {
+                call,
+                verb: Name::new("gate.page_data.put"),
+                actor,
+                for_whom: actor,
+                place,
+                origin: Origin::Host,
+                under: Vec::new(),
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            acts: Vec::new(),
+            arrived: Vec::new(),
+            batch,
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        GroupWriteRequest {
+            logical_write_id: Id::of(P, &[b"logical", tag.as_bytes()]),
+            request_digest: Id::of(P, &[b"req", tag.as_bytes(), body]),
+            plan,
+            write_class,
+            enqueued_at: at(ms),
+            payload_commitment: None,
+        }
+    }
+
+    #[test]
+    fn p19_fake_clock_group_commit_cas_window_zero_opt_out_and_presence_lane() {
+        let mut gate = open_rooted_mem(100);
+        let place = vault_place();
+        let seq_start = gate.store.snapshot().seq();
+
+        // 1. Default batch_eligibility = "page_data": a DeclaredBatchEligible write is NOT batched
+        //    under page_data default (takes immediate/direct path).
+        let non_page = page_req(
+            &gate,
+            "non-page",
+            b"non-page-1",
+            b"direct-body",
+            Expected::Absent,
+            WriteClass::DeclaredBatchEligible,
+            500,
+            place,
+        );
+        match gate
+            .submit_group_write(non_page)
+            .expect("direct path works")
+        {
+            SubmitOutcome::Committed(slot) => {
+                assert!(slot.persisted);
+                assert!(matches!(
+                    slot.status,
+                    SlotOutcomeStatus::Committed {
+                        proof_status: ProofStatus::DirectV1Signed { .. },
+                        batch_seq: None,
+                        ..
+                    }
+                ));
+            }
+            other => panic!("non-page write under page_data must go direct, got {other:?}"),
+        }
+        assert_eq!(gate.pending_group_writes(), 0);
+        let seq_after_direct = gate.store.snapshot().seq();
+        assert_eq!(seq_after_direct, seq_start + 1);
+
+        // 2. Fake clock burst in ONE 250ms window (t=1000..1150): 4 unique writes + 1 conflicting CAS loser.
+        let burst_tags = ["w1", "w2", "w3", "w4"];
+        for (idx, tag) in burst_tags.iter().enumerate() {
+            let ms = 1000 + (idx as u64) * 35;
+            let key = format!("page-{tag}");
+            let req = page_req(
+                &gate,
+                tag,
+                key.as_bytes(),
+                format!("payload-{tag}").as_bytes(),
+                Expected::Absent,
+                WriteClass::PageData,
+                ms,
+                place,
+            );
+            match gate.submit_group_write(req).expect("queues provisionally") {
+                SubmitOutcome::QueuedProvisional {
+                    persisted,
+                    flush_due_at,
+                    ..
+                } => {
+                    assert!(
+                        !persisted,
+                        "provisional queue must NEVER report persisted=true"
+                    );
+                    assert_eq!(flush_due_at, Moment(1250));
+                }
+                other => panic!("expected QueuedProvisional for {tag}, got {other:?}"),
+            }
+        }
+        // Conflicting CAS write targeting "page-w1" with Expected::Absent in the SAME window!
+        let cas_loser = page_req(
+            &gate,
+            "w1-cas-loser",
+            b"page-w1",
+            b"loser-payload",
+            Expected::Absent,
+            WriteClass::PageData,
+            1140,
+            place,
+        );
+        assert!(matches!(
+            gate.submit_group_write(cas_loser)
+                .expect("queues loser before flush"),
+            SubmitOutcome::QueuedProvisional {
+                persisted: false,
+                ..
+            }
+        ));
+        assert_eq!(gate.pending_group_writes(), 5);
+        assert_eq!(
+            gate.store.snapshot().seq(),
+            seq_after_direct,
+            "nothing persisted before window elapses"
+        );
+
+        // Before window elapses (t=1249): flush_if_due does nothing.
+        assert!(
+            gate.flush_group_commit_if_due(at(1249))
+                .expect("if_due before window")
+                .is_none()
+        );
+        assert_eq!(gate.pending_group_writes(), 5);
+
+        // At t=1250 (window elapsed): ONE group commit with ONE dual signature covers all 4 winners;
+        // CAS loser cleanly reports CasConflict and does NOT overwrite w1!
+        let report = gate
+            .flush_group_commit_if_due(at(1250))
+            .expect("flush succeeds")
+            .expect("window elapsed triggers flush");
+        assert_eq!(report.reason, FlushReason::WindowElapsed);
+        assert_eq!(report.batch_seq, Some(1));
+        assert_eq!(gate.pending_group_writes(), 0);
+        let metrics = report.metrics.as_ref().expect("batch metrics recorded");
+        assert_eq!(metrics.entry_count, 4);
+        assert_eq!(metrics.rejected_count, 1);
+        assert_eq!(
+            metrics.signature_count, 1,
+            "ONE dual signature for the whole batch"
+        );
+        assert_eq!(metrics.actual_commit_window_ms, 250);
+        assert_eq!(metrics.queue_delays_ms, vec![250, 215, 180, 145]);
+
+        let mut winner_receipts = Vec::new();
+        let mut saw_cas_loser = false;
+        for outcome in &report.outcomes {
+            if outcome.logical_write_id == Id::of(P, &[b"logical", b"w1-cas-loser"]) {
+                assert!(!outcome.persisted);
+                assert!(matches!(
+                    outcome.status,
+                    SlotOutcomeStatus::CasConflict { .. }
+                ));
+                saw_cas_loser = true;
+            } else {
+                assert!(outcome.persisted);
+                match &outcome.status {
+                    SlotOutcomeStatus::Committed {
+                        receipt,
+                        proof_status:
+                            ProofStatus::GroupBatchV2HotPendingArchival {
+                                batch_seq: 1,
+                                tree_size: 4,
+                                suite: core_secret::DualSuite::Ed25519MlDsa87,
+                                policy_revision: 1,
+                                ..
+                            },
+                        ..
+                    } => winner_receipts.push(receipt.clone()),
+                    other => panic!("unexpected winner status: {other:?}"),
+                }
+            }
+        }
+        assert!(saw_cas_loser, "conflicting CAS must report a loser cleanly");
+        assert_eq!(winner_receipts.len(), 4);
+        // Winner w1's payload stood untouched by loser.
+        let w1_row = gate
+            .store
+            .snapshot()
+            .get(&RowKey::new(core_memory::TABLE_ENTITY, b"page-w1".to_vec()))
+            .expect("w1 committed");
+        assert_eq!(w1_row.body, b"payload-w1");
+
+        // Distinct per-slot receipts and valid v2 Merkle inclusion proofs verified against trusted pins.
+        let distinct_ids: std::collections::BTreeSet<_> =
+            winner_receipts.iter().map(|r| r.id).collect();
+        assert_eq!(distinct_ids.len(), 4, "distinct per-slot ReceiptIds");
+        let pins = gate.trusted_pin_directory();
+        let view = gate.store.snapshot();
+        let vault_id = gate.standing().vault;
+        for rec in &winner_receipts {
+            let verdict = verify_view_receipt_proof(
+                &view,
+                rec,
+                &pins,
+                gate.group_policy_history(),
+                vault_id,
+                false,
+                false,
+                &|_| true,
+                &|_| false,
+            );
+            assert_eq!(
+                verdict,
+                MixedReceiptVerdict::BatchV2Dual {
+                    suite: core_secret::DualSuite::Ed25519MlDsa87,
+                    policy_revision: 1,
+                    all_places_here: true,
+                }
+            );
+            assert!(verdict.is_dual_verified());
+        }
+
+        // 3. Signing failure returns retryable gate.receipt_sign_retryable with ZERO unsafe fallback or partial root.
+        let mut no_key_gate = open_rooted_mem(100);
+        no_key_gate.keystore = core_secret::Keystore::in_memory(); // signing key unavailable
+        let retry_req = page_req(
+            &no_key_gate,
+            "sign-fail-1",
+            b"page-sign-fail",
+            b"body",
+            Expected::Absent,
+            WriteClass::PageData,
+            2000,
+            place,
+        );
+        assert!(matches!(
+            no_key_gate.submit_group_write(retry_req).expect("queues"),
+            SubmitOutcome::QueuedProvisional {
+                persisted: false,
+                ..
+            }
+        ));
+        let seq_before_sign_fail = no_key_gate.store.snapshot().seq();
+        let sign_err = no_key_gate
+            .flush_group_commit(FlushReason::WindowElapsed, at(2250))
+            .expect_err("missing signer must refuse retryably without fallback");
+        assert_eq!(sign_err.word, words::RECEIPT_SIGN_RETRYABLE);
+        assert_eq!(
+            no_key_gate.store.snapshot().seq(),
+            seq_before_sign_fail,
+            "zero partial roots or unsigned rows committed on signing failure"
+        );
+        assert!(
+            no_key_gate
+                .store
+                .snapshot()
+                .get(&RowKey::new(
+                    core_memory::TABLE_ENTITY,
+                    b"page-sign-fail".to_vec()
+                ))
+                .is_none()
+        );
+
+        // 4. gate.data.commit_window_ms = 0 fixture: immediate direct v1 path + idempotency.
+        set_vault_setting(
+            &mut gate,
+            &keys::DATA_COMMIT_WINDOW_MS,
+            SettingValue::Int(0),
+            2000,
+        );
+        let w0_req = page_req(
+            &gate,
+            "window-zero-1",
+            b"page-w0",
+            b"w0-body",
+            Expected::Absent,
+            WriteClass::PageData,
+            2010,
+            place,
+        );
+        let w0_receipt = match gate
+            .submit_group_write(w0_req.clone())
+            .expect("direct commit")
+        {
+            SubmitOutcome::Committed(slot) => {
+                assert!(slot.persisted);
+                match slot.status {
+                    SlotOutcomeStatus::Committed {
+                        receipt,
+                        proof_status:
+                            ProofStatus::DirectV1Signed {
+                                suite: core_secret::DualSuite::Ed25519MlDsa87,
+                            },
+                        batch_seq: None,
+                        ..
+                    } => receipt,
+                    other => panic!("expected DirectV1Signed, got {other:?}"),
+                }
+            }
+            other => panic!("window=0 must commit immediately, got {other:?}"),
+        };
+        let w0_verdict = verify_view_receipt_proof(
+            &gate.store.snapshot(),
+            &w0_receipt,
+            &pins,
+            gate.group_policy_history(),
+            vault_id,
+            false,
+            false,
+            &|_| true,
+            &|_| false,
+        );
+        assert_eq!(
+            w0_verdict,
+            MixedReceiptVerdict::DirectV1Dual {
+                suite: core_secret::DualSuite::Ed25519MlDsa87,
+                all_places_here: true,
+            }
+        );
+        // Same-key replay under window=0 is idempotent.
+        let seq_before_replay = gate.store.snapshot().seq();
+        assert!(matches!(
+            gate.submit_group_write(w0_req).expect("idempotent replay"),
+            SubmitOutcome::AlreadyCommitted(_)
+        ));
+        assert_eq!(gate.store.snapshot().seq(), seq_before_replay);
+
+        // 5. Opted-out fixture (gate.receipt.opt_out = true): honest IntentionallyUnreceipted
+        //    evidence (NEVER verified!) while preserving business idempotency.
+        set_vault_setting(
+            &mut gate,
+            &keys::DATA_COMMIT_WINDOW_MS,
+            SettingValue::Int(250),
+            2100,
+        );
+        set_vault_setting(
+            &mut gate,
+            &keys::RECEIPT_OPT_OUT,
+            SettingValue::Bool(true),
+            2110,
+        );
+        let opt_req = page_req(
+            &gate,
+            "opt-out-1",
+            b"page-opt-out",
+            b"opt-out-body",
+            Expected::Absent,
+            WriteClass::PageData,
+            2200,
+            place,
+        );
+        assert!(matches!(
+            gate.submit_group_write(opt_req.clone())
+                .expect("queues opt-out"),
+            SubmitOutcome::QueuedProvisional {
+                persisted: false,
+                ..
+            }
+        ));
+        let opt_flush = gate
+            .flush_group_commit(FlushReason::WindowElapsed, at(2450))
+            .expect("opt-out flush");
+        assert_eq!(opt_flush.metrics.as_ref().unwrap().signature_count, 0);
+        let opt_receipt = match &opt_flush.outcomes[0].status {
+            SlotOutcomeStatus::Committed {
+                receipt,
+                proof_status: ProofStatus::IntentionallyUnreceiptedOptOut,
+                opted_out: true,
+                ..
+            } => receipt.clone(),
+            other => panic!("expected IntentionallyUnreceiptedOptOut, got {other:?}"),
+        };
+        assert!(
+            gate.store
+                .snapshot()
+                .get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, opt_receipt.id.0))
+                .is_none(),
+            "opted-out commit must write NO signature row"
+        );
+        let opt_verdict = verify_view_receipt_proof(
+            &gate.store.snapshot(),
+            &opt_receipt,
+            &pins,
+            gate.group_policy_history(),
+            vault_id,
+            true,
+            false,
+            &|_| true,
+            &|_| false,
+        );
+        assert_eq!(
+            opt_verdict,
+            MixedReceiptVerdict::IntentionallyUnreceipted(UnreceiptedReason::ExplicitPolicySkip)
+        );
+        assert!(
+            !opt_verdict.is_dual_verified(),
+            "opt-out must never report dual verified"
+        );
+        // Business idempotency still holds identically under opt-out!
+        let seq_after_opt = gate.store.snapshot().seq();
+        assert!(matches!(
+            gate.submit_group_write(opt_req).expect("opt-out replay idempotent"),
+            SubmitOutcome::AlreadyCommitted(rec) if rec.opted_out && rec.receipt.id == opt_receipt.id
+        ));
+        assert_eq!(gate.store.snapshot().seq(), seq_after_opt);
+        // Reusing same call ID with a different payload under opt-out is still refused!
+        let mut reused_diff = page_req(
+            &gate,
+            "opt-out-1",
+            b"page-opt-out",
+            b"different-body",
+            Expected::Absent,
+            WriteClass::PageData,
+            2460,
+            place,
+        );
+        reused_diff.request_digest = Id::of(P, &[b"different-digest"]);
+        assert_eq!(
+            gate.submit_group_write(reused_diff)
+                .expect_err("reused call id with different request refused")
+                .word,
+            crate::words::CALL_ID_REUSED
+        );
+
+        // 6. Ephemeral presence/cursor flood produces ZERO durable Store commits.
+        let seq_before_flood = gate.store.snapshot().seq();
+        let receipts_before_flood = every_receipt(&gate.store.snapshot()).len();
+        for i in 0..200u64 {
+            gate.update_ephemeral_presence(
+                format!("room-{}", i % 3),
+                format!("actor-{}", i % 10),
+                format!("cursor:{i}"),
+                "typing".into(),
+                3000 + i,
+            );
+        }
+        assert_eq!(
+            gate.store.snapshot().seq(),
+            seq_before_flood,
+            "presence flood produced zero Store commits"
+        );
+        assert_eq!(
+            every_receipt(&gate.store.snapshot()).len(),
+            receipts_before_flood,
+            "presence flood produced zero receipts"
+        );
+        assert_eq!(gate.group_commit_telemetry().ephemeral_presence_events, 200);
+        assert_eq!(gate.ephemeral_presence_count(), 30);
+    }
 }

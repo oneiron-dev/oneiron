@@ -957,6 +957,7 @@ pub struct ReceiptBatchBundle {
     pub leaves: Vec<ReceiptBatchLeaf>,
     leaf_digests: Vec<Id>,
     place_openings: Vec<Vec<AuthorizedPlaceOpening>>,
+    opening_commitments: Vec<Vec<(Id, AuthorizedPlaceOpening)>>,
 }
 
 /// One trusted historical signer pin record with its valid term window (for replay across key
@@ -1731,6 +1732,7 @@ fn build_and_sign_receipt_batch_inner(
     let mut leaves = Vec::with_capacity(inputs.len());
     let mut leaf_digests = Vec::with_capacity(inputs.len());
     let mut place_openings = Vec::with_capacity(inputs.len());
+    let mut opening_commitments = Vec::with_capacity(inputs.len());
 
     for (index, input) in inputs.iter().enumerate() {
         let leaf_index = index as u32;
@@ -1749,6 +1751,10 @@ fn build_and_sign_receipt_batch_inner(
         }
         let place_commitments: Vec<Id> = by_commitment.keys().copied().collect();
         let place_commitments_digest = commitments_digest(&place_commitments);
+        let committed_entries: Vec<(Id, AuthorizedPlaceOpening)> = by_commitment
+            .iter()
+            .map(|(commitment, entry)| (*commitment, entry.clone()))
+            .collect();
         let mut openings_sorted: Vec<AuthorizedPlaceOpening> =
             by_commitment.into_values().collect();
         openings_sorted.sort_by_key(|entry| entry.place);
@@ -1768,6 +1774,7 @@ fn build_and_sign_receipt_batch_inner(
         leaves.push(leaf);
         leaf_digests.push(digest);
         place_openings.push(openings_sorted);
+        opening_commitments.push(committed_entries);
     }
 
     let merkle_root =
@@ -1815,6 +1822,7 @@ fn build_and_sign_receipt_batch_inner(
         leaves,
         leaf_digests,
         place_openings,
+        opening_commitments,
     })
 }
 
@@ -2303,6 +2311,251 @@ pub fn judge_receipt_history_entry(
             }
         },
     }
+}
+
+/// Off-path archival `SLH-DSA-SHA2-256s` (`Ed25519SlhDsa`) signing for a `FastPq` group-commit
+/// batch head (`CL-4=A`). Produces a [`SignedReceiptBatch`] over the exact same batch metadata
+/// and Merkle root with `suite = DualSuite::Ed25519SlhDsa`. Refuses with `SignUnavailable`
+/// instead of falling back if the signing key or SLH-DSA pin is unavailable.
+pub fn sign_archival_slh_dsa_batch(
+    hot_head: &ReceiptBatchHead,
+    keystore: &Keystore,
+    key: &KeyHandle,
+    pinned: Option<&SignerKeys>,
+    draw: Option<&mut core_secret::Draw<'_>>,
+) -> Result<SignedReceiptBatch, BatchBuildError> {
+    if hot_head.count == 0 || hot_head.logical_write_ids.len() != hot_head.count as usize {
+        return Err(BatchBuildError::EmptyBatch);
+    }
+    if hot_head.policy_revision == 0 {
+        return Err(BatchBuildError::InvalidPolicyRevision);
+    }
+    let signer = keystore
+        .public(key)
+        .ok_or(BatchBuildError::SignUnavailable(
+            core_secret::signing::DualSignUnavailable::KeyNotKept,
+        ))?;
+    if core_machine::MachineId::of_key(&signer).0 != hot_head.machine {
+        return Err(BatchBuildError::SignUnavailable(
+            core_secret::signing::DualSignUnavailable::SignerMismatch,
+        ));
+    }
+    let archival_head = ReceiptBatchHead {
+        suite: core_secret::DualSuite::Ed25519SlhDsa,
+        ..hot_head.clone()
+    };
+    let root_bytes = batch_root_digest(&archival_head).to_stored();
+    let signature = match draw {
+        Some(draw) => keystore.sign_batch_root_from(
+            key,
+            core_secret::DualSuite::Ed25519SlhDsa,
+            pinned,
+            PURPOSE_RECEIPT_BATCH_SIGNATURE,
+            &root_bytes,
+            draw,
+        ),
+        None => keystore.sign_batch_root(
+            key,
+            core_secret::DualSuite::Ed25519SlhDsa,
+            pinned,
+            PURPOSE_RECEIPT_BATCH_SIGNATURE,
+            &root_bytes,
+        ),
+    }
+    .map_err(BatchBuildError::SignUnavailable)?;
+    Ok(SignedReceiptBatch {
+        version: RECEIPT_BATCH_FORMAT_V2,
+        head: archival_head,
+        signer,
+        signature,
+    })
+}
+
+/// Builds the travelling Store rows for a signed v2 group-commit batch:
+/// - one `gate.receipt_signature` row per leaf at `receipt.place` carrying wire-v2
+///   `StoredReceiptProof::GroupBatchV2` projected ONLY to `receipt.place` (never leaking another
+///   place's opening into `receipt.place`);
+/// - one `gate.receipt_place_opening` row per `(place, opening)` at that `place`, keyed by
+///   `opening_key(&receipt.id, &commitment)` (identical isolation to v1).
+pub(crate) fn batch_signature_rows(
+    bundle: &ReceiptBatchBundle,
+    receipts: &[&Receipt],
+    stamp: &Stamp,
+) -> Vec<(RowKey, Row)> {
+    let mut rows = Vec::new();
+    for (index, receipt) in receipts.iter().enumerate() {
+        let leaf_index = index as u32;
+        if receipt.end == ReceiptEnd::Received {
+            continue;
+        }
+        let Some(record) = bundle.project_proof_record(leaf_index, |place| *place == receipt.place)
+        else {
+            continue;
+        };
+        let body = encode_stored_receipt_proof(&StoredReceiptProof::GroupBatchV2(record))
+            .expect("v2 batch proof record encodes canonically");
+        rows.push((
+            RowKey::by_id(TABLE_RECEIPT_SIGNATURE, receipt.id.0),
+            Row::new(KIND_RECEIPT_SIGNATURE, receipt.place, *stamp, body),
+        ));
+        if let Some(entries) = bundle.opening_commitments.get(index) {
+            for (commitment, entry) in entries {
+                let opening_body = core_rows::form::encode(&entry.opening)
+                    .expect("a place opening encodes: every field is plain data");
+                rows.push((
+                    opening_key(&receipt.id, commitment),
+                    Row::new(
+                        KIND_RECEIPT_PLACE_OPENING,
+                        entry.place,
+                        *stamp,
+                        opening_body,
+                    ),
+                ));
+            }
+        }
+    }
+    rows
+}
+
+/// Reads stored receipt proof bytes (v1 or v2) for `id` from `view`, hydrating any v2 proof's
+/// `authorized_openings` strictly from `TABLE_RECEIPT_PLACE_OPENING` rows held in `view` whose
+/// place satisfies `opening_allowed(&place) && !opening_erased(&place)`.
+pub fn read_stored_receipt_proof_for_places(
+    view: &dyn View,
+    id: &ReceiptId,
+    opening_allowed: impl Fn(&Place) -> bool,
+    opening_erased: impl Fn(&Place) -> bool,
+) -> Option<StoredReceiptProof> {
+    let row = view.get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, id.0))?;
+    let mut proof = decode_stored_receipt_proof(&row.body).ok()?;
+    if let StoredReceiptProof::GroupBatchV2(ref mut record) = proof {
+        let mut by_place: BTreeMap<Place, PlaceOpening> = BTreeMap::new();
+        for entry in record.proof.authorized_openings.drain(..) {
+            if entry.opening.receipt == *id
+                && opening_allowed(&entry.place)
+                && !opening_erased(&entry.place)
+            {
+                by_place.insert(entry.place, entry.opening);
+            }
+        }
+        for (_, opening_row) in view.scan(&TABLE_RECEIPT_PLACE_OPENING, &id.0.to_stored()) {
+            if let Ok(opening) = opening_row.read_in_form::<PlaceOpening>()
+                && opening.receipt == *id
+                && opening_allowed(&opening_row.place)
+                && !opening_erased(&opening_row.place)
+            {
+                by_place.insert(opening_row.place, opening);
+            }
+        }
+        record.proof.authorized_openings = by_place
+            .into_iter()
+            .map(|(place, opening)| AuthorizedPlaceOpening { place, opening })
+            .collect();
+    }
+    Some(proof)
+}
+
+/// Reads stored receipt proof (v1 or v2) for `id` from `view`, hydrating every opening held in
+/// `view`.
+pub fn read_stored_receipt_proof(view: &dyn View, id: &ReceiptId) -> Option<StoredReceiptProof> {
+    read_stored_receipt_proof_for_places(view, id, |_| true, |_| false)
+}
+
+/// Truthfully verifies a receipt stored in `view` across v1 direct, v2 group-commit batch,
+/// opted-out, explicitly compacted-unavailable, and local-arrival states.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_view_receipt_proof(
+    view: &dyn View,
+    receipt: &Receipt,
+    pins: &TrustedPinDirectory,
+    policy_history: &BatchPolicyHistory,
+    expected_vault: Option<core_vault::VaultId>,
+    opted_out: bool,
+    explicitly_unavailable: bool,
+    opening_allowed: &dyn Fn(&Place) -> bool,
+    opening_erased: &dyn Fn(&Place) -> bool,
+) -> MixedReceiptVerdict {
+    if receipt.end == ReceiptEnd::Received {
+        return MixedReceiptVerdict::IntentionallyUnreceipted(UnreceiptedReason::ArrivalStaysLocal);
+    }
+    let Some(stored) =
+        read_stored_receipt_proof_for_places(view, &receipt.id, opening_allowed, opening_erased)
+    else {
+        if opted_out {
+            return MixedReceiptVerdict::IntentionallyUnreceipted(
+                UnreceiptedReason::ExplicitPolicySkip,
+            );
+        }
+        if explicitly_unavailable {
+            return MixedReceiptVerdict::PendingUnproved(PendingProofReason::MissingBatchHead);
+        }
+        return MixedReceiptVerdict::PendingUnproved(PendingProofReason::AwaitingBatchSeal);
+    };
+    let held_lines: Vec<(Place, ReceiptLine)> = travelling_lines(view, &receipt.id)
+        .into_iter()
+        .filter(|(place, _)| opening_allowed(place) && !opening_erased(place))
+        .collect();
+    let v1_openings: Vec<AuthorizedPlaceOpening> = view
+        .scan(&TABLE_RECEIPT_PLACE_OPENING, &receipt.id.0.to_stored())
+        .into_iter()
+        .filter_map(|(_, row)| {
+            if !opening_allowed(&row.place) || opening_erased(&row.place) {
+                return None;
+            }
+            let opening = row.read_in_form::<PlaceOpening>().ok()?;
+            (opening.receipt == receipt.id).then_some(AuthorizedPlaceOpening {
+                place: row.place,
+                opening,
+            })
+        })
+        .collect();
+    let ctx = BatchVerifyContext {
+        expected_vault,
+        expected_payload_commitment: None,
+        expected_term_or_cut: None,
+        policy_history,
+        held_travelling_lines: &held_lines,
+        opening_authorized: opening_allowed,
+        required_places: &[],
+        v1_place_openings: &v1_openings,
+    };
+    let Ok(bytes) = encode_stored_receipt_proof(&stored) else {
+        return MixedReceiptVerdict::Refused;
+    };
+    verify_stored_receipt_proof_bytes(receipt, &bytes, pins, &ctx)
+}
+
+/// Scrubs derived `TABLE_RECEIPT_PLACE_OPENING` rows (and returns the affected `(ReceiptId, Place)`
+/// pairs for in-memory cache scrubbing) whenever rows named by receipt lines are erased.
+pub(crate) fn scrub_erased_receipt_openings(
+    view: &dyn View,
+    erased: &[RowKey],
+) -> (core_rows::store::Batch, Vec<(ReceiptId, Place)>) {
+    if erased.is_empty() {
+        return (core_rows::store::Batch::new(), Vec::new());
+    }
+    let erased_set: BTreeSet<&RowKey> = erased.iter().collect();
+    let mut affected: BTreeSet<(ReceiptId, Place)> = BTreeSet::new();
+    for table in [&TABLE_RECEIPT_LINE, &TABLE_RECEIPT_LINE_HERE] {
+        for (_, row) in view.scan(table, b"") {
+            if let Some(line) = row.read::<ReceiptLine>()
+                && erased_set.contains(&line.key)
+            {
+                affected.insert((line.receipt, row.place));
+            }
+        }
+    }
+    let mut batch = core_rows::store::Batch::new();
+    for (receipt_id, place) in &affected {
+        for (raw_key, opening_row) in
+            view.scan(&TABLE_RECEIPT_PLACE_OPENING, &receipt_id.0.to_stored())
+        {
+            if opening_row.place == *place {
+                batch = batch.delete(RowKey::new(TABLE_RECEIPT_PLACE_OPENING, raw_key));
+            }
+        }
+    }
+    (batch, affected.into_iter().collect())
 }
 
 #[cfg(test)]

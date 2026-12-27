@@ -729,6 +729,9 @@ impl Gate {
         // 7. A saved cut is progress, never permission to act on this link.
         let saved_reconnect = gate.open_reconnect(times, empty)?;
         if !empty {
+            // N4=B: recover durably committed group-commit outcomes, cursor, policy epochs, and
+            // pending archival batches from TABLE_LOCAL without touching reconnect/P02 fences.
+            let _ = gate.recover_group_commit_from_store();
             // Card T27: a deposit whose put never committed (the process ended between the two) is dropped here.
             crate::tick::deposits::sweep(&mut gate)?;
             auto_land_packs(&mut gate, &core, times)?;
@@ -1428,6 +1431,8 @@ fn clean_paired_home_reopen(gate: &Gate) -> bool {
 /// commits never clash on a stale row version and one refused try never stops
 /// the open or rewinds Ready.
 pub(crate) fn after_restart(gate: &mut Gate, times: Times) -> Result<usize, Refusal> {
+    // N4=B: ensure the durable group-commit recovery index is loaded before post-restart work.
+    let _ = gate.recover_group_commit_from_store();
     let here = run_here(gate, times);
     let mut reclaimed = 0;
     let mut attempted = std::collections::BTreeSet::new();

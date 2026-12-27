@@ -1002,3 +1002,304 @@ pub(crate) fn commit_ops(
     out_ops.extend(book_ops);
     out_ops
 }
+
+// ============================================================================
+// N4=B Group Commit Telemetry & Visible Proof Status (P19)
+// ============================================================================
+
+/// Why a single-writer group-commit batch flushed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FlushReason {
+    /// Elapsed `gate.data.commit_window_ms` window.
+    WindowElapsed,
+    /// Writer fence / tenure boundary advanced.
+    WriterFence,
+    /// Policy Setting (`gate.receipt.*` / `gate.data.commit_window_ms`) or signing key changed.
+    PolicyOrKeyChange,
+    /// Dependent read barrier required committed visibility.
+    ReadBarrier,
+    /// Orderly close of the host/gate.
+    OrderlyClose,
+    /// Mandatory `CL-4=A` flush & archival SLH-DSA barrier before publish, push, or release.
+    PublishPushReleaseBarrier,
+    /// Configurable resource pressure threshold (entry count or queued byte budget) reached.
+    ResourcePressure,
+    /// Direct/immediate path (`gate.data.commit_window_ms == 0` or write outside group policy).
+    ImmediateDirect,
+    /// Explicit operator/caller flush request.
+    ExplicitFlush,
+}
+
+impl FlushReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::WindowElapsed => "window_elapsed",
+            Self::WriterFence => "writer_fence",
+            Self::PolicyOrKeyChange => "policy_or_key_change",
+            Self::ReadBarrier => "read_barrier",
+            Self::OrderlyClose => "orderly_close",
+            Self::PublishPushReleaseBarrier => "publish_push_release_barrier",
+            Self::ResourcePressure => "resource_pressure",
+            Self::ImmediateDirect => "immediate_direct",
+            Self::ExplicitFlush => "explicit_flush",
+        }
+    }
+}
+
+/// Truthful visible proof status for a committed receipt/slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ProofStatus {
+    /// Direct v1 receipt signed immediately (Ed25519 + ML-DSA-87).
+    DirectV1Signed { suite: core_secret::DualSuite },
+    /// Group-commit v2 batch committed under `FastPq` (Ed25519 + ML-DSA-87 hot), awaiting
+    /// off-path `SLH-DSA-SHA2-256s` archival signature before publish/push/release.
+    GroupBatchV2HotPendingArchival {
+        batch_seq: u64,
+        leaf_index: u32,
+        tree_size: u32,
+        suite: core_secret::DualSuite,
+        policy_revision: u64,
+    },
+    /// Group-commit v2 batch sealed on hot path AND off-path archival `SLH-DSA-SHA2-256s`.
+    GroupBatchV2ArchivalSealed {
+        batch_seq: u64,
+        leaf_index: u32,
+        tree_size: u32,
+        hot_suite: core_secret::DualSuite,
+        archival_suite: core_secret::DualSuite,
+        policy_revision: u64,
+    },
+    /// Group-commit v2 batch signed directly under `Ed25519 + SLH-DSA-SHA2-256s`.
+    GroupBatchV2DualSlhDsa {
+        batch_seq: u64,
+        leaf_index: u32,
+        tree_size: u32,
+        policy_revision: u64,
+    },
+    /// Explicitly opted out via authorized `gate.receipt.opt_out = true` (never fabricated as verified).
+    IntentionallyUnreceiptedOptOut,
+    /// Direct commit with no signing key kept on this machine.
+    DirectUnsigned,
+    /// Proof evidence was compacted away under `explicit_unavailable` retention (never faked).
+    ExplicitlyUnavailable { compacted_before_seq: u64 },
+}
+
+impl ProofStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DirectV1Signed { .. } => "direct_v1_signed",
+            Self::GroupBatchV2HotPendingArchival { .. } => "group_v2_hot_pending_archival",
+            Self::GroupBatchV2ArchivalSealed { .. } => "group_v2_archival_sealed",
+            Self::GroupBatchV2DualSlhDsa { .. } => "group_v2_dual_slh_dsa",
+            Self::IntentionallyUnreceiptedOptOut => "intentionally_unreceipted_opt_out",
+            Self::DirectUnsigned => "direct_unsigned",
+            Self::ExplicitlyUnavailable { .. } => "explicitly_unavailable",
+        }
+    }
+
+    pub const fn is_verified_dual(self) -> bool {
+        matches!(
+            self,
+            Self::DirectV1Signed { .. }
+                | Self::GroupBatchV2HotPendingArchival { .. }
+                | Self::GroupBatchV2ArchivalSealed { .. }
+                | Self::GroupBatchV2DualSlhDsa { .. }
+        )
+    }
+
+    pub const fn is_archival_complete(self) -> bool {
+        matches!(
+            self,
+            Self::GroupBatchV2ArchivalSealed { .. } | Self::GroupBatchV2DualSlhDsa { .. }
+        )
+    }
+}
+
+/// Companion visible status binding attaching group-commit proof state to [`ProofBinding`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProofBindingStatus {
+    pub binding: ProofBinding,
+    pub status: ProofStatus,
+    pub flush_reason: Option<FlushReason>,
+}
+
+impl ProofBinding {
+    /// Attaches truthful visible N4=B proof status and flush reason to this `ProofBinding`.
+    pub fn with_proof_status(
+        self,
+        status: ProofStatus,
+        flush_reason: Option<FlushReason>,
+    ) -> ProofBindingStatus {
+        ProofBindingStatus {
+            binding: self,
+            status,
+            flush_reason,
+        }
+    }
+}
+
+/// Telemetry recorded for a single committed group-commit batch.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupCommitBatchMetrics {
+    pub batch_seq: u64,
+    pub flush_reason: FlushReason,
+    pub entry_count: u32,
+    pub rejected_count: u32,
+    pub queue_delays_ms: Vec<u64>,
+    pub actual_commit_window_ms: u64,
+    pub total_bytes: u64,
+    pub proof_bytes: u64,
+    pub signature_count: u32,
+    pub archival_signature_count: u32,
+    pub suite: Option<core_secret::DualSuite>,
+    pub policy_revision: u64,
+    pub proof_status: ProofStatus,
+}
+
+/// Deterministic comparison metrics across writes (for comparing group commit vs direct receipts).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GroupCommitComparisonSummary {
+    pub write_count: u64,
+    pub signer_count: u64,
+    pub archival_signer_count: u64,
+    pub total_bytes: u64,
+    pub bytes_per_write: f64,
+    pub p50_queue_delay_ms: u64,
+    pub p95_queue_delay_ms: u64,
+}
+
+/// Nearest-rank deterministic percentile over `samples` (`pct` in `1..=100`).
+pub fn percentile_ms(samples: &[u64], pct: usize) -> u64 {
+    if samples.is_empty() {
+        return 0;
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    let clamped = pct.clamp(1, 100);
+    let rank = (sorted.len() * clamped).div_ceil(100);
+    sorted[rank.saturating_sub(1).min(sorted.len() - 1)]
+}
+
+/// Running N4=B group-commit and ephemeral-presence telemetry held by the single writer.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GroupCommitTelemetry {
+    pub batches: Vec<GroupCommitBatchMetrics>,
+    pub direct_commits: u64,
+    pub direct_signatures: u64,
+    pub direct_bytes: u64,
+    pub direct_queue_delays_ms: Vec<u64>,
+    pub group_commits: u64,
+    pub group_entries: u64,
+    pub group_signatures: u64,
+    pub archival_signatures: u64,
+    pub group_bytes: u64,
+    pub pending_archival_batches: usize,
+    pub queued_entries: usize,
+    pub queued_bytes: u64,
+    pub ephemeral_presence_events: u64,
+    pub last_flush_reason: Option<FlushReason>,
+    pub last_proof_status: Option<ProofStatus>,
+}
+
+impl GroupCommitTelemetry {
+    pub fn record_group_batch(&mut self, metrics: GroupCommitBatchMetrics) {
+        self.group_commits += 1;
+        self.group_entries += u64::from(metrics.entry_count);
+        self.group_signatures += u64::from(metrics.signature_count);
+        self.archival_signatures += u64::from(metrics.archival_signature_count);
+        self.group_bytes += metrics.total_bytes;
+        self.last_flush_reason = Some(metrics.flush_reason);
+        self.last_proof_status = Some(metrics.proof_status);
+        self.batches.push(metrics);
+    }
+
+    pub fn record_archival_sealed(&mut self, batch_seq: u64, archival_bytes: u64) {
+        self.archival_signatures += 1;
+        self.group_bytes += archival_bytes;
+        if let Some(batch) = self.batches.iter_mut().find(|b| b.batch_seq == batch_seq) {
+            batch.archival_signature_count += 1;
+            batch.proof_bytes += archival_bytes;
+            batch.total_bytes += archival_bytes;
+            if let ProofStatus::GroupBatchV2HotPendingArchival {
+                batch_seq,
+                leaf_index,
+                tree_size,
+                suite,
+                policy_revision,
+            } = batch.proof_status
+            {
+                let sealed = ProofStatus::GroupBatchV2ArchivalSealed {
+                    batch_seq,
+                    leaf_index,
+                    tree_size,
+                    hot_suite: suite,
+                    archival_suite: core_secret::DualSuite::Ed25519SlhDsa,
+                    policy_revision,
+                };
+                batch.proof_status = sealed;
+                self.last_proof_status = Some(sealed);
+            }
+        }
+    }
+
+    pub fn record_direct_commit(
+        &mut self,
+        bytes: u64,
+        signed: bool,
+        proof_status: ProofStatus,
+        queue_delay_ms: u64,
+    ) {
+        self.direct_commits += 1;
+        if signed {
+            self.direct_signatures += 1;
+        }
+        self.direct_bytes += bytes;
+        self.direct_queue_delays_ms.push(queue_delay_ms);
+        self.last_flush_reason = Some(FlushReason::ImmediateDirect);
+        self.last_proof_status = Some(proof_status);
+    }
+
+    pub fn all_group_delays(&self) -> Vec<u64> {
+        self.batches
+            .iter()
+            .flat_map(|b| b.queue_delays_ms.iter().copied())
+            .collect()
+    }
+
+    /// Deterministic comparison summary for group-committed writes.
+    pub fn group_summary(&self) -> GroupCommitComparisonSummary {
+        let delays = self.all_group_delays();
+        let bytes_per_write = if self.group_entries == 0 {
+            0.0
+        } else {
+            self.group_bytes as f64 / self.group_entries as f64
+        };
+        GroupCommitComparisonSummary {
+            write_count: self.group_entries,
+            signer_count: self.group_signatures,
+            archival_signer_count: self.archival_signatures,
+            total_bytes: self.group_bytes,
+            bytes_per_write,
+            p50_queue_delay_ms: percentile_ms(&delays, 50),
+            p95_queue_delay_ms: percentile_ms(&delays, 95),
+        }
+    }
+
+    /// Deterministic comparison summary for direct/immediate writes.
+    pub fn direct_summary(&self) -> GroupCommitComparisonSummary {
+        let bytes_per_write = if self.direct_commits == 0 {
+            0.0
+        } else {
+            self.direct_bytes as f64 / self.direct_commits as f64
+        };
+        GroupCommitComparisonSummary {
+            write_count: self.direct_commits,
+            signer_count: self.direct_signatures,
+            archival_signer_count: 0,
+            total_bytes: self.direct_bytes,
+            bytes_per_write,
+            p50_queue_delay_ms: percentile_ms(&self.direct_queue_delays_ms, 50),
+            p95_queue_delay_ms: percentile_ms(&self.direct_queue_delays_ms, 95),
+        }
+    }
+}

@@ -623,7 +623,11 @@ impl Host {
                     .min(LONGEST_SLEEP)
             }
         };
-        wait.min(self.reads_wait_left())
+        let wait = wait.min(self.reads_wait_left());
+        match self.gate.group_commit_due_in(self.clock.now()) {
+            Some(due) => wait.min(due),
+            None => wait,
+        }
     }
 
     /// [`Host::serve`], with the seats' side of the door at `seats` when it is named.
@@ -916,6 +920,7 @@ impl Host {
                 // Between two lines: the commits of the plain reads that wait are written once the oldest reached
                 // its bound (a write that fails stops the Store: every later commit is refused with its word).
                 let _ = self.gate.drain_waiting_if_due();
+                let _ = self.gate.flush_group_commit_if_due(self.clock.now());
                 // What came while the turn ran waited for it, and waits for no second one. Beyond that, even a
                 // continuously nonempty queue must give peers their full turn.
                 next = (came_in_the_turn || whole_at.elapsed() < WHOLE_TICK_AT_LEAST)
@@ -941,6 +946,8 @@ impl Host {
                 .collect();
             self.drain(&asked, &talks, &mut stops, trace, &pending, &sides);
         }
+        // Orderly close barrier: flush queued group writes & pending archival signatures without blocking on a timer.
+        let _ = self.gate.orderly_close_group_commit(self.clock.now());
         self.answer_stops(stops, &pending);
         // No further answers. Only outstanding lines hold senders, never idle connections.
         // The last drop disconnects the channel; a blocked writer cannot extend the bound.
@@ -1492,6 +1499,12 @@ impl Host {
             // (tools/m2/room_read_flat.sh), never by a clock.
             "memory_by_part" if side == Side::Owners => Ok(self.say_memory()),
             "rows_read" => Ok(json!({"rows_read": DOOR_ROWS_READ.load(Ordering::Relaxed)})),
+            "presence" => self.door_presence(&params),
+            "group_commit_status" => Ok(self.door_group_commit_status()),
+            "group_commit_flush" if side == Side::Owners => self.door_group_commit_flush(&params),
+            "group_commit_flush" => Err(not_the_owners_side(
+                "group_commit_flush is taken on the Owner's side of the door alone",
+            )),
             "challenge" => self.door_challenge(&params),
             "arrived" => self.door_arrived(&params, side),
             "detached_facts" => self.door_detached_facts(&params, side),
@@ -1600,6 +1613,144 @@ impl Host {
             status["stock_packs_not_in_force"] = json!(stock_missing);
         }
         status
+    }
+
+    /// Ephemeral presence/cursor lane at the door: pure in-memory routing with ZERO Store mutations,
+    /// ZERO receipts, and ZERO signatures.
+    fn door_presence(&mut self, params: &Params) -> Result<Value, (i64, String, Option<Value>)> {
+        let action = params.action.as_deref().unwrap_or_else(|| {
+            if params.actor.is_some() || params.cursor.is_some() || params.state.is_some() {
+                "update"
+            } else {
+                "list"
+            }
+        });
+        let now_ms = self.clock.now().recording.0;
+        let result = match action {
+            "update" => {
+                let room = params.room.clone().unwrap_or_else(|| "default".to_string());
+                let actor = params.actor.clone().ok_or_else(|| {
+                    (
+                        -32602,
+                        "`actor` is required for presence update".to_string(),
+                        None,
+                    )
+                })?;
+                let cursor = params.cursor.clone().unwrap_or_default();
+                let state = params.state.clone().unwrap_or_else(|| "active".to_string());
+                let entry = self
+                    .gate
+                    .update_ephemeral_presence(room, actor, cursor, state, now_ms);
+                json!({
+                    "ephemeral": true,
+                    "store_mutated": false,
+                    "commit": self.gate.seq(),
+                    "entry": entry,
+                    "events": self.gate.group_commit_telemetry().ephemeral_presence_events,
+                    "active": self.gate.ephemeral_presence_count(),
+                })
+            }
+            "list" => {
+                let entries = self.gate.list_ephemeral_presence(params.room.as_deref());
+                json!({
+                    "ephemeral": true,
+                    "store_mutated": false,
+                    "commit": self.gate.seq(),
+                    "events": self.gate.group_commit_telemetry().ephemeral_presence_events,
+                    "active": self.gate.ephemeral_presence_count(),
+                    "entries": entries,
+                })
+            }
+            "clear" => {
+                let room = params.room.as_deref().unwrap_or("default");
+                let actor = params.actor.as_deref().ok_or_else(|| {
+                    (
+                        -32602,
+                        "`actor` is required for presence clear".to_string(),
+                        None,
+                    )
+                })?;
+                let cleared = self.gate.clear_ephemeral_presence(room, actor);
+                json!({
+                    "ephemeral": true,
+                    "store_mutated": false,
+                    "commit": self.gate.seq(),
+                    "cleared": cleared,
+                    "active": self.gate.ephemeral_presence_count(),
+                })
+            }
+            other => {
+                return Err((
+                    -32602,
+                    format!("unknown presence action `{other}` (expected update, list, or clear)"),
+                    None,
+                ));
+            }
+        };
+        Ok(result)
+    }
+
+    /// Visible N4=B group-commit telemetry, policy binding, and ephemeral presence counts.
+    fn door_group_commit_status(&self) -> Value {
+        let policy = self.gate.group_commit_policy();
+        let t = self.gate.group_commit_telemetry();
+        let group_summary = t.group_summary();
+        let direct_summary = t.direct_summary();
+        json!({
+            "commit": self.gate.seq(),
+            "term_or_cut": self.gate.group_commit_term(),
+            "policy": {
+                "commit_window_ms": policy.commit_window_ms,
+                "suite": policy.suite.as_str(),
+                "batch_eligibility": policy.eligibility.as_str(),
+                "retention": policy.retention.as_str(),
+                "opt_out": policy.opt_out,
+                "policy_revision": policy.policy_revision,
+                "valid": policy.valid,
+            },
+            "queued_entries": t.queued_entries,
+            "queued_bytes": t.queued_bytes,
+            "pending_archival_batches": t.pending_archival_batches,
+            "group_commits": t.group_commits,
+            "group_entries": t.group_entries,
+            "group_signatures": t.group_signatures,
+            "archival_signatures": t.archival_signatures,
+            "group_bytes": t.group_bytes,
+            "direct_commits": t.direct_commits,
+            "direct_signatures": t.direct_signatures,
+            "direct_bytes": t.direct_bytes,
+            "ephemeral_presence_events": t.ephemeral_presence_events,
+            "active_presence_entries": self.gate.ephemeral_presence_count(),
+            "p50_queue_delay_ms": group_summary.p50_queue_delay_ms,
+            "p95_queue_delay_ms": group_summary.p95_queue_delay_ms,
+            "group_bytes_per_write": group_summary.bytes_per_write,
+            "direct_bytes_per_write": direct_summary.bytes_per_write,
+            "last_flush_reason": t.last_flush_reason.map(|r| r.as_str()),
+            "last_proof_status": t.last_proof_status.map(|s| s.as_str()),
+        })
+    }
+
+    /// Explicit non-blocking flush of queued group writes (and optional CL-4=A archival barrier).
+    fn door_group_commit_flush(
+        &mut self,
+        params: &Params,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        let now = self.clock.now();
+        let report = if params.barrier == Some(true) {
+            self.gate.publish_push_release_barrier(now)
+        } else {
+            self.gate
+                .flush_group_commit(core_gate::commit::FlushReason::ExplicitFlush, now)
+        }
+        .map_err(refused)?;
+        Ok(json!({
+            "flush_reason": report.reason.as_str(),
+            "batch_seq": report.batch_seq,
+            "committed_seq": report.committed_seq,
+            "outcomes": report.outcomes.len(),
+            "archival_flushed": report.archival_flushed,
+            "status": self.door_group_commit_status(),
+        }))
     }
 
     /// The turns of a room that came in from another machine after a commit (row m3-late-carried-answer-is-recalled):
@@ -2874,6 +3025,13 @@ struct Params {
     arrived: Option<Box<RawValue>>,
     /// The process a `stop` is for, when it is not for whichever host hears it.
     pid: Option<u32>,
+    /// Ephemeral presence/cursor lane fields (`presence`).
+    action: Option<String>,
+    actor: Option<String>,
+    cursor: Option<String>,
+    state: Option<String>,
+    /// Optional CL-4=A publish/push/release archival barrier flag (`group_commit_flush`).
+    barrier: Option<bool>,
 }
 
 /// One proof `arrived` reads a turn with: a call's name and the caller's proof over its challenge.
@@ -4529,6 +4687,250 @@ mod tests {
             assert_eq!(
                 owners["error"]["code"], -32602,
                 "{method} on the owners side reaches its params: {owners}"
+            );
+        }
+    }
+
+    #[test]
+    fn p19_door_ephemeral_presence_lane_and_group_flush_status() {
+        use super::{Side, ask, bind};
+        use crate::{Host, Opening};
+        use core_base::fingerprint::{Id, Purpose};
+        use core_gate::commit::{GroupWriteRequest, SubmitOutcome, WriteClass};
+        use core_gate::types::{ActHeader, CallId, CommitPlan, Origin, ReceiptEnd};
+        use core_pack_api::decls::grant::Holder;
+        use core_rows::scope::Moment;
+        use core_rows::store::{Batch, Draft, Expected, RowKey};
+        use serde_json::{Value, json};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        use std::time::{Duration, Instant};
+
+        struct FakeClock(Arc<AtomicU64>);
+        impl core_gate::types::Clock for FakeClock {
+            fn now(&self) -> core_gate::types::Times {
+                let m = Moment(self.0.load(Ordering::SeqCst));
+                core_gate::types::Times {
+                    authority: m,
+                    recording: m,
+                }
+            }
+        }
+
+        let p = Purpose::new("test.door.p19");
+        let clock_ms = Arc::new(AtomicU64::new(10_000));
+        let dir = tempfile::tempdir().unwrap();
+        let opening = Opening::on_this_machine(dir.path().join("data"), dir.path().join("keys"));
+        let mut host = Host::open(Opening {
+            first_person: "Ann".into(),
+            clock: Arc::new(FakeClock(Arc::clone(&clock_ms))),
+            ..opening
+        })
+        .unwrap();
+
+        let rpc = |host: &mut Host, side: Side, method: &str, params: Value| -> Value {
+            let line = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+            let (reply, stop) = host.answer_line(&line.to_string(), side, None);
+            assert!(stop.is_none());
+            serde_json::from_str::<Value>(&reply).unwrap()
+        };
+
+        // 1. Ephemeral presence/cursor lane: high-volume updates across both sides mutate ZERO Store rows.
+        let seq_before = host.gate.seq();
+        for i in 0..40u64 {
+            let side = if i % 2 == 0 { Side::Owners } else { Side::Seats };
+            let resp = rpc(
+                &mut host,
+                side,
+                "presence",
+                json!({
+                    "action": "update",
+                    "room": "room-alpha",
+                    "actor": format!("user-{}", i % 4),
+                    "cursor": format!("line:{i}:col:{}", i * 3),
+                    "state": "typing",
+                }),
+            );
+            assert_eq!(resp["result"]["ephemeral"], true, "{resp}");
+            assert_eq!(resp["result"]["store_mutated"], false, "{resp}");
+            assert_eq!(resp["result"]["commit"], seq_before, "{resp}");
+        }
+        assert_eq!(
+            host.gate.seq(),
+            seq_before,
+            "ephemeral presence flood must cause ZERO Store commits"
+        );
+        let listed = rpc(
+            &mut host,
+            Side::Seats,
+            "presence",
+            json!({"action": "list", "room": "room-alpha"}),
+        );
+        assert_eq!(listed["result"]["active"], 4, "{listed}");
+        assert_eq!(listed["result"]["events"], 40, "{listed}");
+        assert_eq!(host.gate.seq(), seq_before);
+
+        // 2. Submit compatible batch-eligible page_data writes without blocking on any timer.
+        let place = core_gate::open::vault_place();
+        let actor = Holder::machine(host.gate.machine());
+        let make_req = |tag: u64, times: core_gate::types::Times| -> GroupWriteRequest {
+            let key = RowKey::new(
+                core_memory::TABLE_ENTITY,
+                Id::of(p, &[b"page-key", &tag.to_le_bytes()]).to_stored().to_vec(),
+            );
+            let payload = format!("page-data-payload-{tag}").into_bytes();
+            let draft = Draft::new(key.clone(), core_memory::KIND_CONTACT, place, payload);
+            let batch = Batch::new().expect(key, Expected::Absent).put(draft);
+            let call = CallId::of(&[b"p19-door-call", &tag.to_le_bytes()]);
+            let plan = CommitPlan {
+                header: ActHeader {
+                    call,
+                    verb: Name::new("gate.page_data.put"),
+                    actor,
+                    for_whom: actor,
+                    place,
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                batch,
+                clear: Vec::new(),
+                keep_answer: None,
+            };
+            GroupWriteRequest {
+                logical_write_id: Id::of(p, &[b"logical", &tag.to_le_bytes()]),
+                request_digest: Id::of(p, &[b"req", &tag.to_le_bytes()]),
+                plan,
+                write_class: WriteClass::PageData,
+                enqueued_at: times,
+                payload_commitment: None,
+            }
+        };
+
+        let t0 = host.clock.now();
+        let enqueue_start = Instant::now();
+        for tag in 1..=3u64 {
+            let outcome = host
+                .gate
+                .submit_group_write(make_req(tag, t0))
+                .expect("eligible page_data write queues cleanly");
+            match outcome {
+                SubmitOutcome::QueuedProvisional { persisted, .. } => {
+                    assert!(
+                        !persisted,
+                        "provisional queue response must never report persisted=true"
+                    );
+                }
+                other => panic!("expected QueuedProvisional, got {other:?}"),
+            }
+        }
+        assert!(
+            enqueue_start.elapsed() < Duration::from_millis(200),
+            "enqueue must never block the writer waiting on the 250ms commit window"
+        );
+        assert_eq!(host.gate.seq(), seq_before, "unflushed volatile writes are not in Store yet");
+
+        // Visible telemetry shows queued state accurately.
+        let status_queued = rpc(&mut host, Side::Owners, "group_commit_status", json!({}));
+        assert_eq!(status_queued["result"]["queued_entries"], 3, "{status_queued}");
+        assert_eq!(status_queued["result"]["group_commits"], 0, "{status_queued}");
+        assert_eq!(status_queued["result"]["ephemeral_presence_events"], 40, "{status_queued}");
+
+        // Seats side cannot invoke group_commit_flush; Owner side flushes with CL-4=A barrier.
+        let seats_flush = rpc(&mut host, Side::Seats, "group_commit_flush", json!({}));
+        assert_eq!(
+            seats_flush["error"]["data"]["word"],
+            super::NOT_THE_OWNERS_SIDE,
+            "{seats_flush}"
+        );
+        let flushed = rpc(
+            &mut host,
+            Side::Owners,
+            "group_commit_flush",
+            json!({"barrier": true}),
+        );
+        assert_eq!(
+            flushed["result"]["flush_reason"],
+            "publish_push_release_barrier",
+            "{flushed}"
+        );
+        assert_eq!(flushed["result"]["outcomes"], 3, "{flushed}");
+        assert_eq!(flushed["result"]["archival_flushed"], 1, "{flushed}");
+        let st = &flushed["result"]["status"];
+        assert_eq!(st["queued_entries"], 0, "{st}");
+        assert_eq!(st["pending_archival_batches"], 0, "{st}");
+        assert_eq!(st["group_commits"], 1, "{st}");
+        assert_eq!(st["group_entries"], 3, "{st}");
+        assert_eq!(st["group_signatures"], 1, "{st}");
+        assert_eq!(st["archival_signatures"], 1, "{st}");
+        assert_eq!(st["last_proof_status"], "group_v2_archival_sealed", "{st}");
+
+        // 3. Orderly close on live `serve_on` door loop flushes queued writes immediately without blocking on timer.
+        let t1 = host.clock.now();
+        for tag in 10..=11u64 {
+            let outcome = host
+                .gate
+                .submit_group_write(make_req(tag, t1))
+                .expect("queues before serve_on orderly close");
+            assert!(matches!(
+                outcome,
+                SubmitOutcome::QueuedProvisional { persisted: false, .. }
+            ));
+        }
+        assert_eq!(host.gate.pending_group_writes(), 2);
+
+        let door_path = dir.path().join("door");
+        let listener = bind(&door_path).expect("bind test door");
+        let door_for_client = door_path.clone();
+        let server = std::thread::spawn(move || {
+            host.serve_with_prebound_door(&door_path, listener, None)
+                .expect("serve_with_prebound_door exits cleanly");
+            host
+        });
+
+        // Send ephemeral presence over live socket, check status, then send orderly stop.
+        let live_pres = ask(
+            &door_for_client,
+            "presence",
+            &json!({"action": "update", "room": "room-beta", "actor": "bob", "cursor": "0:5", "state": "viewing"}),
+        )
+        .expect("presence over socket");
+        assert_eq!(live_pres["result"]["store_mutated"], false, "{live_pres}");
+
+        let stop_start = Instant::now();
+        let stopped = ask(&door_for_client, "stop", &json!({})).expect("stop over socket");
+        assert!(stopped.get("error").is_none(), "{stopped}");
+        let host = server.join().expect("door thread finishes");
+        assert!(
+            stop_start.elapsed() < Duration::from_secs(2),
+            "orderly close must flush cleanly without stalling"
+        );
+
+        assert_eq!(host.gate.pending_group_writes(), 0, "orderly close flushed queued batch");
+        assert_eq!(
+            host.gate.pending_archival_batches(),
+            0,
+            "orderly close flushed archival SLH-DSA"
+        );
+        let final_t = host.gate.group_commit_telemetry();
+        assert_eq!(final_t.group_commits, 2);
+        assert_eq!(final_t.group_entries, 5);
+        assert_eq!(final_t.group_signatures, 2);
+        assert_eq!(final_t.archival_signatures, 2);
+        assert_eq!(
+            final_t.last_flush_reason,
+            Some(core_gate::commit::FlushReason::OrderlyClose)
+        );
+        assert_eq!(final_t.ephemeral_presence_events, 41);
+        for tag in [1u64, 2, 3, 10, 11] {
+            let lid = Id::of(p, &[b"logical", &tag.to_le_bytes()]);
+            assert!(
+                host.gate.lookup_recovered_slot(&lid).is_some(),
+                "logical write {tag} durably recovered after orderly close"
             );
         }
     }

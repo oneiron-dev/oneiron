@@ -196,6 +196,17 @@ pub(super) fn compact_behind_the_last(gate: &mut Gate, pass: &mut Pass<'_>) {
         Left::FeedInTheImage if let_go => {}
         _ => return,
     }
+    // Respect N4=B receipt retention policy across compaction: `retain_with_compaction` preserves
+    // all stored v2 proofs and place openings; `explicit_unavailable` writes explicit unavailability
+    // tombstones before pruning proofs below the compaction horizon (never silently faking verification).
+    if gate.group_commit_policy().retention
+        == crate::tables::ReceiptRetentionPolicy::ExplicitUnavailable
+        && gate.peer_receipt_lines.through > 0
+        && let Err(r) =
+            gate.compact_group_proofs_under_policy(gate.peer_receipt_lines.through, pass.times)
+    {
+        return pass.refuse(r);
+    }
     if let Err(r) = crate::commit::compact_leaving_no_older(gate) {
         return pass.refuse(r);
     }
@@ -217,4 +228,64 @@ pub(super) fn compact_behind_the_last(gate: &mut Gate, pass: &mut Pass<'_>) {
         }
         Err(r) => pass.refuse(r),
     }
+}
+
+/// Scrubs local receipt-line and place-opening derivatives bound to `erased` rows, keeping
+/// non-erased v2 receipt proofs intact while ensuring erased derivatives never linger locally.
+pub(crate) fn scrub_erased_derivatives(
+    gate: &mut Gate,
+    erased: &[RowKey],
+    times: crate::types::Times,
+) -> Result<usize, core_base::register::Refusal> {
+    if erased.is_empty() {
+        return Ok(0);
+    }
+    let view = gate.store.snapshot();
+    let erased_set: std::collections::BTreeSet<&RowKey> = erased.iter().collect();
+    let mut batch = Batch::new();
+    let mut affected_places: std::collections::BTreeSet<(
+        crate::types::ReceiptId,
+        core_rows::scope::Place,
+    )> = std::collections::BTreeSet::new();
+
+    for (raw_key, row) in view.scan(&TABLE_RECEIPT_LINE_HERE, b"") {
+        if let Some(line) = row.read::<ReceiptLine>()
+            && erased_set.contains(&line.key)
+        {
+            affected_places.insert((line.receipt, row.place));
+            batch = batch.delete(RowKey::new(TABLE_RECEIPT_LINE_HERE, raw_key));
+        }
+    }
+    for (_, row) in view.scan(&crate::kinds::TABLE_RECEIPT_LINE, b"") {
+        if let Some(line) = row.read::<ReceiptLine>()
+            && erased_set.contains(&line.key)
+        {
+            affected_places.insert((line.receipt, row.place));
+        }
+    }
+    for (receipt_id, place) in &affected_places {
+        for (raw_key, opening_row) in view.scan(
+            &crate::commit::TABLE_RECEIPT_PLACE_OPENING,
+            &receipt_id.0.to_stored(),
+        ) {
+            if opening_row.place == *place {
+                batch = batch.delete(RowKey::new(
+                    crate::commit::TABLE_RECEIPT_PLACE_OPENING,
+                    raw_key,
+                ));
+            }
+        }
+    }
+    drop(view);
+
+    let scrubbed = batch.wants.len();
+    if scrubbed > 0 {
+        let commit = CoreCommit::new(gate, WORK_PEER_RECEIPT_LINES, b"scrub_erased").batch(batch);
+        land(gate, commit, times)?;
+    }
+    if !affected_places.is_empty() {
+        let pairs: Vec<_> = affected_places.into_iter().collect();
+        gate.record_erased_receipt_places(&pairs);
+    }
+    Ok(scrubbed)
 }
