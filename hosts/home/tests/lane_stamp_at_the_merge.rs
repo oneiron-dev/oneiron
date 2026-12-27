@@ -15,7 +15,7 @@ mod declaration_pin;
 
 const NOTES: &str = "packs/pack-notes/src/declaration.rs";
 const OWN: &str = "packs/pack-notes/src/tests.rs";
-const CALLER: &str = "packs/pack-notes/tests/notes_read_row_key.rs";
+const CALLER: &str = "packs/pack-notes/tests/notes/notes_read_row_key.rs";
 const WIRES: &str = "packs/pack-model-wire/src/declaration.rs";
 const WIRE_PIN: &str = "packs/pack-model-wire/src/tests.rs";
 const DRIVER: &str = r#"
@@ -162,7 +162,7 @@ impl Repo {
         assert_eq!(stamp["caller_pins"], json!({(CALLER): pin}));
         assert!(self.read(OWN).contains(pin));
         let old_line = declaration_pin::line(&[pack_notes::declaration()]);
-        let caller = include_str!("../../../packs/pack-notes/tests/notes_read_row_key.rs");
+        let caller = include_str!("../../../packs/pack-notes/tests/notes/notes_read_row_key.rs");
         assert_eq!(self.read(CALLER), caller.replace(&old_line, pin));
         let v = notes.version;
         assert!(self.read(NOTES).contains(&format!(

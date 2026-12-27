@@ -17,7 +17,7 @@ use tempfile::TempDir;
 
 const SOURCE: &str = "packs/pack-notes/src/declaration.rs";
 const OWN: &str = "packs/pack-notes/src/tests.rs";
-const COPY: &str = "packs/pack-notes/tests/notes_read_row_key.rs";
+const COPY: &str = "packs/pack-notes/tests/notes/notes_read_row_key.rs";
 const ADD: &str = "    d.words.purposes.push(Name::new(\"notes.first\"));\n";
 const LATER: &str = "    d.words.receipt_words.push(Name::new(\"notes.later\"));\n";
 const MARK: &str = "// Beside a generated line.\n";
