@@ -9,7 +9,7 @@ use std::net::TcpStream;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A client that waits long for an answer that comes, and a tenth of a second for one that never does.
 const ANSWERED: Duration = Duration::from_secs(10);
@@ -22,6 +22,28 @@ fn ask(service: &Service, request: &str, patience: Duration) -> std::io::Result<
     stream.write_all(request.as_bytes())?;
     let mut answer = String::new();
     stream.read_to_string(&mut answer).map(|_| answer)
+}
+
+/// Sends one request, waits up to `ANSWERED` for the service to record it, then reads until the far side closes or
+/// the client gives up after `patience`.
+fn ask_taken(service: &Service, request: &str, patience: Duration) -> std::io::Result<String> {
+    let before = service.seen().len();
+    let mut stream = TcpStream::connect(service.address())?;
+    stream.set_read_timeout(Some(patience))?;
+    stream.write_all(request.as_bytes())?;
+    let deadline = Instant::now() + ANSWERED;
+    while service.seen().len() <= before {
+        assert!(Instant::now() < deadline, "the service took the request");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let mut answer = String::new();
+    match stream.read_to_string(&mut answer) {
+        Ok(_) => Ok(answer),
+        Err(err) => {
+            assert!(answer.is_empty(), "the client read nothing: {answer}");
+            Err(err)
+        }
+    }
 }
 
 const POST: &str = "POST /things/7?fast=1 HTTP/1.1\r\nHost: service.example\r\nX-Made-Up: stand-in-token-0001\r\nContent-Length: 5\r\n\r\nhello";
@@ -75,7 +97,8 @@ fn a_request_taken_and_never_answered_is_recorded_and_no_route_runs() {
     let runs = Arc::new(AtomicUsize::new(0));
     let service = Service::start(counting(&runs));
     service.set_for_next(Mode::NeverAnswer);
-    assert!(ask(&service, POST, GIVEN_UP).is_err(), "the client gives up with nothing read");
+    let gave_up = ask_taken(&service, POST, GIVEN_UP).expect_err("the client gives up with nothing read");
+    assert!(matches!(gave_up.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut), "gave up by timing out: {gave_up:?}");
     assert_eq!((service.seen().len(), runs.load(Ordering::SeqCst)), (1, 0));
     assert!(ask(&service, POST, ANSWERED).is_ok(), "the request after it is answered");
     assert_eq!((service.seen().len(), runs.load(Ordering::SeqCst)), (2, 1));
@@ -88,7 +111,8 @@ fn an_answer_written_too_late_ran_its_route_and_the_client_reads_nothing() {
     let runs = Arc::new(AtomicUsize::new(0));
     let service = Service::start(counting(&runs));
     service.set(Mode::AnswerTooLate);
-    assert!(ask(&service, POST, GIVEN_UP).is_err(), "the client gives up with nothing read");
+    let gave_up = ask_taken(&service, POST, GIVEN_UP).expect_err("the client gives up with nothing read");
+    assert!(matches!(gave_up.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut), "gave up by timing out: {gave_up:?}");
     drop(service);
     assert_eq!(runs.load(Ordering::SeqCst), 1, "the route ran");
 }
