@@ -254,8 +254,16 @@ impl PageCache {
         let key = (segment.unique_id(), k);
         {
             let mut lru = self.lock();
-            if let Some(&s) = lru.index.get(&key) {
-                if lru.head != s {
+            // Repeated turn windows often use the most recently opened page. Under
+            // the same lock it is already in position and needs no hash lookup.
+            let head = lru.head;
+            let slot = if head != NONE && lru.slots[head as usize].key == key {
+                Some(head)
+            } else {
+                lru.index.get(&key).copied()
+            };
+            if let Some(s) = slot {
+                if head != s {
                     lru.unlink(s);
                     lru.push_front(s);
                 }

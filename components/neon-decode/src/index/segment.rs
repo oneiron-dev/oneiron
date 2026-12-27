@@ -270,9 +270,16 @@ impl Segment {
         }
     }
 
-    pub(crate) fn head_at(&self, section: u64, width: u32, i: u32) -> u64 {
-        let at = section as usize + width as usize * i as usize;
-        self.bytes()[at..at + width as usize].iter().fold(0u64, |v, &b| (v << 8) | u64::from(b))
+    #[inline]
+    pub(crate) fn head_at_4(&self, section: u64, i: u32) -> u64 {
+        let at = section as usize + 4 * i as usize;
+        u64::from(u32::from_be_bytes(self.bytes()[at..at + 4].try_into().expect("4 bytes")))
+    }
+
+    #[inline]
+    pub(crate) fn head_at_8(&self, section: u64, i: u32) -> u64 {
+        let at = section as usize + 8 * i as usize;
+        u64::from_be_bytes(self.bytes()[at..at + 8].try_into().expect("8 bytes"))
     }
 
     pub(crate) fn fence_at(&self, b: u32) -> &[u8] {

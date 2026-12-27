@@ -195,8 +195,14 @@ fn index_bounds(s: &Segment, p: &[u8]) -> Bounds {
     }
     if let Some((section, width)) = s.head_width() {
         let (low, high) = (projection(p, mm, width, 0x00), projection(p, mm, width, 0xFF));
-        lo = partition(0, n, |i| s.head_at(section, width, i) < low);
-        hi = partition(lo, n, |i| s.head_at(section, width, i) <= high);
+        // head_width returns only 4 or 8. Specialize both searches outside the probe loops.
+        if width == 8 {
+            lo = partition(0, n, |i| s.head_at_8(section, i) < low);
+            hi = partition(lo, n, |i| s.head_at_8(section, i) <= high);
+        } else {
+            lo = partition(0, n, |i| s.head_at_4(section, i) < low);
+            hi = partition(lo, n, |i| s.head_at_4(section, i) <= high);
+        }
         if (mm <= width as usize && no_zero) || lo >= hi {
             return Bounds { lo, hi, exact: true, known };
         }
@@ -207,7 +213,13 @@ fn index_bounds(s: &Segment, p: &[u8]) -> Bounds {
         high[..mm.min(12)].copy_from_slice(&p[..mm.min(12)]);
         let block = u64::from(h.block);
         let lo_blk = partition(0, h.n_blocks, |b| s.fence_at(b) < &low[..]);
-        let hi_blk = partition(lo_blk, h.n_blocks, |b| s.fence_at(b) <= &high[..]);
+        // Most probes miss the fence keys entirely. The lower bound already touched
+        // the first possible match; do not binary-search the rest on a miss.
+        let hi_blk = if lo_blk == h.n_blocks || s.fence_at(lo_blk) > &high[..] {
+            lo_blk
+        } else {
+            partition(lo_blk + 1, h.n_blocks, |b| s.fence_at(b) <= &high[..])
+        };
         if lo_blk > 0 {
             lo = lo.max(((u64::from(lo_blk) - 1) * block + 1).min(u64::from(n)) as u32);
         }
@@ -423,6 +435,8 @@ pub struct Reader {
     tag_list: Vec<u32>,
     positions: Vec<u32>,
     skip: Box<[u32; 256]>,
+    // Repeated byte windows of one immutable turn. No text or page is retained.
+    turn_cache: Option<(u64, u64, u32, u32)>, // (segment id, turn id, relative start, length)
     tuning: ReaderTuning,
 }
 
@@ -452,6 +466,7 @@ impl Reader {
             tag_list: Vec::new(),
             positions: Vec::new(),
             skip: Box::new([0; 256]),
+            turn_cache: None,
             tuning: ReaderTuning::default(),
         }
     }
@@ -1163,26 +1178,28 @@ impl ExactText for Reader {
         let source = self.generation.source(hit.source).ok_or_else(unknown)?;
         let end = u64::from(hit.turn_len).min(u64::from(from) + u64::from(len));
         match source {
-            SourceRef::Segment(part) => {
-                let s = &*part.segment;
-                let j = s.turn_at_or_before(hit.turn_rel_start).ok_or_else(unknown)?;
-                if s.header().scope != hit.scope || s.turn_start(j) != hit.turn_rel_start || s.turn_id(j) != hit.turn_id
-                    || s.turn_len(j) != hit.turn_len {
-                    return Err(unknown());
+            SourceRef::Segment(s, dense) => {
+                // Only a previously validated hit in this immutable segment can skip the turn table.
+                let key = (s.unique_id(), hit.turn_id, hit.turn_rel_start, hit.turn_len);
+                if s.header().scope != hit.scope { return Err(unknown()); }
+                if self.turn_cache != Some(key) {
+                    let j = s.turn_at_or_before(hit.turn_rel_start).ok_or_else(unknown)?;
+                    if s.turn_start(j) != hit.turn_rel_start || s.turn_id(j) != hit.turn_id || s.turn_len(j) != hit.turn_len {
+                        return Err(unknown());
+                    }
+                    self.turn_cache = Some(key);
                 }
                 if u64::from(from) < end {
-                    let cache = self.generation.cache().clone();
                     let mut pinned = None;
                     let mut counts = WalkCounts::default();
-                    let mut reader = PageReader { segment: s, dense: part.text.as_deref(), cache: &cache,
+                    let mut reader = PageReader { segment: s, dense, cache: self.generation.cache(),
                         pinned: &mut pinned, stats: &mut stats, counts: &mut counts, purpose: Purpose::Bytes,
                         in_place: self.tuning.pages_in_place };
                     let start = u64::from(hit.turn_rel_start);
                     reader.copy(start + u64::from(from), start + end, out)?;
                 }
             }
-            SourceRef::Tail(part) => {
-                let t = &*part.tail;
+            SourceRef::Tail(t) => {
                 let j = t.turn_at_or_before(hit.turn_rel_start).ok_or_else(unknown)?;
                 if t.header().scope != hit.scope || t.turn_start(j) != hit.turn_rel_start || t.turn_id(j) != hit.turn_id
                     || t.turn_len(j) != hit.turn_len {

@@ -305,16 +305,20 @@ impl Generation {
     /// The segment part or tail part of entry `source`.
     pub(crate) fn source(&self, source: u32) -> Option<SourceRef<'_>> {
         let entry = self.entries.get(source as usize)?;
-        let files = self.scopes.get(&entry.scope)?;
         match &entry.file {
-            OpenedFile::Segment(_) => files.segments.iter().find(|p| p.entry == source as usize).map(SourceRef::Segment),
-            OpenedFile::Tail(_) => files.tail.as_ref().filter(|t| t.entry == source as usize).map(SourceRef::Tail),
+            // A packed part contains its own text. Only a dense segment needs its paired file.
+            OpenedFile::Segment(s) if s.is_packed() => Some(SourceRef::Segment(s, None)),
+            OpenedFile::Segment(s) => {
+                let part = self.scopes.get(&entry.scope)?.segments.iter().find(|p| p.entry == source as usize)?;
+                Some(SourceRef::Segment(s, part.text.as_deref()))
+            }
+            OpenedFile::Tail(t) => Some(SourceRef::Tail(t)),
             OpenedFile::Text(_) => None,
         }
     }
 }
 
 pub(crate) enum SourceRef<'a> {
-    Segment(&'a SegmentPart),
-    Tail(&'a TailPart),
+    Segment(&'a Segment, Option<&'a DenseText>),
+    Tail(&'a Tail),
 }

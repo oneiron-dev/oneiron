@@ -1010,6 +1010,18 @@ fn turn_bytes_stays_inside_the_hit_s_own_turn() {
     assert!(bytes.is_empty());
     r.turn_bytes(&out[2], 3, 0, &mut bytes).unwrap();
     assert!(bytes.is_empty());
+    // The last segment turn is cached. A matching start does not validate forged metadata.
+    let hit = out[2];
+    for bad in [
+        AnchorHit { scope: hit.scope + 1, ..hit },
+        AnchorHit { turn_id: hit.turn_id + 1, ..hit },
+        AnchorHit { turn_len: hit.turn_len + 1, ..hit },
+    ] {
+        assert!(matches!(r.turn_bytes(&bad, 0, 4, &mut bytes), Err(IndexError::Invalid(_))));
+        assert!(bytes.is_empty());
+    }
+    r.turn_bytes(&hit, 0, 5, &mut bytes).unwrap();
+    assert_eq!(bytes, b"alpha");
     let mut forged = out[1];
     forged.turn_rel_start += 1;
     assert!(matches!(r.turn_bytes(&forged, 0, 4, &mut bytes), Err(IndexError::Invalid(_))));
