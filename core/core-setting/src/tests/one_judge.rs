@@ -4,13 +4,6 @@
 
 use super::supplied_rule::{POLICY, folded_after, level};
 use super::*;
-use std::cell::RefCell;
-
-thread_local! {
-    /// What the recording check was handed: the values before and the value after, one line per question.
-    static HANDED: RefCell<Vec<(Vec<Value>, Option<Value>)>> = const { RefCell::new(Vec::new()) };
-}
-
 /// The Gate's early check refuses an act outright, once: what it reads must not hang on an act the act was not written
 /// after. Here an Owner's act beside an act under a Grant overrules it at a read; the act that followed the Grant's act
 /// alone is handed the Grant's value on a machine that holds the Owner's act and on one that does not yet.

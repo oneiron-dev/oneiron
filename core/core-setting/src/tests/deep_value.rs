@@ -60,14 +60,3 @@ fn a_stored_row_whose_value_nests_past_the_limit_reads_unreadable_and_ends_no_pr
     assert_eq!(in_force, list(&[]), "the strictest value of the key");
     assert_eq!(folded, SlotRead::Unreadable);
 }
-
-/// One step of a ladder on the vault's slot of `MODEL`, a key with no order: two acts of the Owner's that saw the step
-/// below and give different values, and above them a proposal (no decider proved) that saw both.
-fn step(part: &mut SettingPart, keys: &KeyTable, n: usize) {
-    let (below, side) = (id(&format!("proposal {}", n - 1)), |s: &str| format!("{s} {n}"));
-    for name in [side("left"), side("right")] {
-        fold(part, &act(&name, vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text(&name), vec![below])]), &owner_proofs(), keys).expect("the act is held");
-    }
-    let saw_both = vec![id(&side("left")), id(&side("right"))];
-    fold(part, &act(&format!("proposal {n}"), vec![SlotWrite::set(MODEL, SettingPlace::Vault, &text("proposed"), saw_both)]), &unproved(), keys).expect("the act is held");
-}

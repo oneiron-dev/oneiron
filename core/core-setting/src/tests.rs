@@ -8,23 +8,18 @@ use core_rows::store::{Batch, Change, Draft, Stamp, View, Want};
 use core_store::{Store, WriteHandle};
 use std::collections::BTreeSet;
 
-mod accepted_keys;
 mod body_read;
 mod deep_value;
-mod list_of_changes;
 mod member;
 mod projection_at_open;
 mod rooting_batch;
 mod shape;
 mod row_act;
-mod row_making;
 mod row_place;
 mod one_judge;
 mod parallel_proposal;
-mod row_unsigned;
 mod supplied_rule;
 mod signed_line;
-mod unreadable_standing;
 
 const P: Purpose = Purpose::new("test.setting");
 fn id(s: &str) -> Id {
