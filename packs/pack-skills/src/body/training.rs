@@ -3,7 +3,7 @@
 //! from it, each by its content hash. None of the three writes: `skills.fork` saved the candidate before, and
 //! `train.test` measured both versions. The loop reads the output's row itself and scores it.
 
-use super::read::hash_bytes;
+use super::read::{hash_bytes, read as answer};
 use super::tree::PinnedFiles;
 use super::{Act, Version, decode, encode, no_such_skill, refuse, skill_key};
 use crate::experiment_forms::{
@@ -23,13 +23,6 @@ use core_pack_api::{ActInput, Answer, InnerCall};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::iter::successors;
-
-fn answer<T: Serialize>(told: &T) -> Result<Answer, Refusal> {
-    Ok(Answer {
-        output: encode(told),
-        ..Answer::default()
-    })
-}
 
 /// A version of the campaign's skill: its thing, or a fork that descends from it. A skill a person marked protected is
 /// no target, whichever of the two bears the mark and whenever it was made.

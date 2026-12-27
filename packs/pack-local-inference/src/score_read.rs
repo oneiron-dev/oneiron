@@ -211,7 +211,7 @@ pub fn yes_first(mut readout: Vec<f64>, plain_yes_no: bool, recipe_lists_no_firs
 pub fn reserve_tokens(prompt_bytes: &[usize], recipe_retries: bool) -> u64 {
     let calls = 1 + u64::from(recipe_retries);
     prompt_bytes.iter().fold(0_u64, |total, bytes| {
-        let bytes = u64::try_from(*bytes).unwrap_or(u64::MAX);
+        let bytes = *bytes as u64;
         total.saturating_add(bytes.saturating_add(1).saturating_mul(calls))
     })
 }

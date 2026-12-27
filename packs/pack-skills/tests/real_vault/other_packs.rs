@@ -1,5 +1,5 @@
 //! What other packs lean on, each proved with a stand-in pack that spells this pack's names and forms AGAIN, as a
-//! builder who reads only the published names would: a pack that ships a skill file, and a filler of `skills.rank`.
+//! builder who reads only the published names would: a pack that ships a skill file and one that relays saves and admits.
 
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::checkin::classes;
@@ -10,6 +10,18 @@ use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{ChangeHook, CompareRule, KeyDecl};
 use core_pack_api::rows::store::View;
 use proofs_host::{Build, Vault, decode, done};
+
+fn answered(call: InnerCall) -> Result<Answer, Refusal> {
+    match call {
+        InnerCall::Done(bytes) => Ok(Answer {
+            output: bytes,
+            ..Answer::default()
+        }),
+        InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
+        InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
+        InnerCall::Refused(refusal) => Err(refusal),
+    }
+}
 
 // ---- A pack that ships a skill file -----------------------------------------------------------------------------
 
@@ -60,12 +72,7 @@ impl CompiledBody for ShipperBody {
     fn call(&self, _name: &Name, _cx: &ActContext, _view: &dyn View, _input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
         let args = SaveArgsAgain { file: self.1.to_owned(), files: Vec::new(), protected: false, shipped_by: Some(SHIPPER) };
         let frame = ActInput { args: postcard::to_allocvec(&args).expect("plain data"), ..ActInput::default() }.encode();
-        match core.call_verb(&Name::new("skills.save"), &frame) {
-            InnerCall::Done(bytes) => Ok(Answer { output: bytes, ..Answer::default() }),
-            InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
-            InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
-            InnerCall::Refused(refusal) => Err(refusal),
-        }
+        answered(core.call_verb(&Name::new("skills.save"), &frame))
     }
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
@@ -107,12 +114,7 @@ impl CompiledBody for RelayBody {
         let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| Refusal::new(Name::new("relay.no_verb"), "no such verb"))?;
         let args = read_input(verb, &cx.place, input)?.args;
         let inner = if name == &RELAY_SAVE { verbs::SAVE } else { verbs::ADMIT };
-        match core.call_verb(&inner, &ActInput { args, ..ActInput::default() }.encode()) {
-            InnerCall::Done(bytes) => Ok(Answer { output: bytes, ..Answer::default() }),
-            InnerCall::Held(held) => Ok(Answer::waiting_on(held)),
-            InnerCall::DoneNotAtHand(_) => Ok(Answer::default()),
-            InnerCall::Refused(refusal) => Err(refusal),
-        }
+        answered(core.call_verb(&inner, &ActInput { args, ..ActInput::default() }.encode()))
     }
     fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
         Ok(Vec::new())
@@ -129,24 +131,6 @@ fn with_the_relay() -> Vault {
 fn clean_file(name: &str, version: &str) -> String {
     format!("---\nname: {name}\ndescription: Sorts new mail into three piles.\nversion: {version}\n---\n# {name}\nRead the newest ten.\n")
 }
-
-// ---- A filler of `skills.rank` ----------------------------------------------------------------------------------
-
-const RANKER: Name = Name::new("ranker");
-const RANKER_ENTRY: Name = Name::new("ranker.score");
-const RANKER_FORM: Name = Name::new("ranker.form.any");
-
-fn ranker() -> Declaration {
-    let mut d = Declaration::new(RANKER, Version::new(0, 1, 0));
-    d.body = BodyForm::Compiled;
-    d.ports_filled = vec![Name::new("skills.rank")];
-    d.verbs = vec![VerbDecl::read(RANKER_ENTRY, RANKER_FORM, RANKER_FORM).filling(Name::new("skills.rank"), Name::new("skills.rank.score"))];
-    d.grant_asked.powers = [RANKER_ENTRY].into_iter().collect();
-    d
-}
-
-
-// ---- A pack that hears a load ----------------------------------------------------------------------------------
 
 // Guards: code, a protected name or a shipped file handed in by a body waits as a candidate, never in use.
 #[test]

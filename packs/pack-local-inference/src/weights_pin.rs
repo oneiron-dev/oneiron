@@ -105,7 +105,7 @@ fn check_file(file: &PinnedFile) -> Result<(), PinRefusal> {
 }
 
 fn is_executable(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let name = path.rsplit('/').next().unwrap();
     name.rsplit_once('.').is_some_and(|(_, extension)| EXECUTABLE_EXTENSIONS.iter().any(|executable| extension.eq_ignore_ascii_case(executable)))
 }
 

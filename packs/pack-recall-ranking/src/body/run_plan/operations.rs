@@ -5,11 +5,10 @@ use super::{PROCESS, Placed, Run};
 use crate::blend_signals::recency;
 use crate::body::ask::{
     Candidate, TO_ANSWER_MS, as_they_occurred, cut_to_span, decay_of, fold_into_turns, is_late,
-    occurred, read_near_now, rows_under_ceiling, serve_in_budget, served_row, words_of,
+    read_near_now, rows_under_ceiling, serve_in_budget, served_row, words_of,
 };
-use crate::body::refused;
 use crate::effort_plan::NowAnchor;
-use crate::empty_reply::{DroppedFor, check_rows_distinct};
+use crate::empty_reply::DroppedFor;
 use crate::evidence_floors::{
     ANOMALOUS_REPEAT_RUN, AbstainQuestion, MIN_VECTOR_SCORE_GAP_RATIO, RawScore, ScoreSource,
     SpaceEvidence, reply_abstains, text_is_anomalous,
@@ -22,6 +21,7 @@ use crate::time_score::MAX_SEARCH_LIMIT;
 use crate::time_spread::spread_over_time;
 use crate::words;
 use core_pack_api::base::register::Refusal;
+use core_pack_api::rows::memory::occurred_of;
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -305,10 +305,6 @@ impl Run<'_> {
                 place.row = row;
             }
         }
-        // Rows and references agree: each key is served once.
-        let in_order: Vec<&RowKey> = order.iter().map(|m| &ranked[m.row].0.key).collect();
-        check_rows_distinct(in_order.iter())
-            .map_err(|_| refused(words::INPUT_REFUSED, "a row was ranked twice"))?;
         let mut ranked: Vec<Option<Placed>> = ranked.into_iter().map(|(p, _)| Some(p)).collect();
         let placed = order.iter().filter_map(|m| {
             let placed = ranked[m.row].take()?;
@@ -435,7 +431,7 @@ impl Run<'_> {
         }
         let clocks = |placed: &Placed| {
             let row = &set[&placed.key].row;
-            (occurred(&placed.key, row), row.stamp.when)
+            (occurred_of(&placed.key.table, row), row.stamp.when)
         };
         let clocks: Vec<_> = turns.iter().map(clocks).collect();
         let (order, stretches) = spread_over_time(&clocks, self.asked.args.window, most);
@@ -545,7 +541,6 @@ impl Run<'_> {
             let found = found
                 .into_iter()
                 .map(|(key, _, _, score)| Placed::new(key, score, None));
-            let found: Vec<Placed> = found.collect();
             placed.extend(found);
             self.packed = false;
         }

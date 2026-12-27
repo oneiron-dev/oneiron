@@ -22,7 +22,7 @@ pub struct PolicyRefused;
 impl AccessPolicy {
     pub fn checked(half_life_days: f64, floor: f32) -> Result<Self, PolicyRefused> {
         let half_life_secs = half_life_days * SECONDS_PER_DAY;
-        if !half_life_secs.is_finite() || half_life_secs <= 0.0 || !floor.is_finite() || !(0.0..=1.0).contains(&floor) {
+        if !half_life_secs.is_finite() || half_life_secs <= 0.0 || !(0.0..=1.0).contains(&floor) {
             return Err(PolicyRefused);
         }
         Ok(Self { half_life_secs, floor })

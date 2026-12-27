@@ -167,7 +167,7 @@ fn chat_line(message: &Message) -> ChatLine {
     };
     let text = |part: &Part| match part {
         Part::Text { text, .. } => text.clone(),
-        _ => String::new(),
+        _ => unreachable!("parts validated above"),
     };
     let content = message.parts.iter().map(text).collect();
     ChatLine { role, content }

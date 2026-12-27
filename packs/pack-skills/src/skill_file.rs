@@ -12,7 +12,7 @@
 //! Ceilings in code on what the file chooses: 1 MiB of file, 64 KiB of frontmatter, 4096 frontmatter lines, 1024
 //! needs of one kind, 512 bytes a need, and JSON nested at most 128 levels (serde_json's own recursion limit).
 
-use crate::fork_identity::{FrontmatterFault, instruction_body, source_frontmatter};
+use crate::fork_identity::{FrontmatterFault, source_frontmatter};
 use crate::needs::CapabilitySurface;
 use serde_json::{Map as JsonMap, Value as JsonValue};
 use std::collections::{BTreeMap, BTreeSet};
@@ -412,7 +412,7 @@ pub fn read_skill_file(text: &str) -> Result<SkillFile, SkillFileFault> {
     if (role == FileRole::Callable) != call.is_some() {
         return fault("a callable names its call, and only a callable does");
     }
-    if instruction_body(text).is_ok_and(|body| body.trim().is_empty()) {
+    if text[4 + front.len() + 5..].trim().is_empty() {
         return fault("SKILL.md has no instruction text below its frontmatter");
     }
     Ok(SkillFile {

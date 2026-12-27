@@ -241,7 +241,7 @@ impl<'a> Terms<'a> {
         });
         let rows: Vec<Ranked> = placed.collect();
         let cut = Operation::Cut {
-            rows: u32::try_from(rows.len()).ok(),
+            rows: Some(rows.len() as u32),
         };
         let said = told.reader_tokens.filter(|tokens| *tokens > 0);
         let tokens = Some(said.map_or(self.tokens, u64::from));

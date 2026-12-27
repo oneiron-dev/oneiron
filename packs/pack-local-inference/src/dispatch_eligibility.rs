@@ -138,8 +138,8 @@ impl<J> EligibleQueues<J> {
             }
         }
         let call = match oldest? {
-            (None, place, _) => self.unrouted.remove(place)?,
-            (Some(other), place, _) => self.workers[other].live.remove(place)?.0,
+            (None, place, _) => self.unrouted.remove(place).unwrap(),
+            (Some(other), place, _) => self.workers[other].live.remove(place).unwrap().0,
         };
         Some((call, ExecutionPick::Free))
     }

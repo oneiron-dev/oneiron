@@ -121,9 +121,11 @@ fn script_at(text: &str, at: usize) -> Option<(Option<Script>, usize)> {
 fn plain(c: char) -> char {
     match c {
         _ if c.is_ascii() => c.to_ascii_lowercase(),
-        '\u{ff01}'..='\u{ff5e}' => plain(char::from_u32(u32::from(c) - 0xfee0).unwrap_or(' ')),
+        '\u{ff01}'..='\u{ff5e}' => {
+            plain(char::from_u32(u32::from(c) - 0xfee0).expect("full-width ASCII"))
+        }
         'ς' => 'σ',
-        _ => c.to_lowercase().next().unwrap_or(c),
+        _ => c.to_lowercase().next().expect("nonempty lowercase mapping"),
     }
 }
 

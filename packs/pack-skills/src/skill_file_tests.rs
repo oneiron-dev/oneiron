@@ -168,10 +168,6 @@ fn the_refusals_after_the_lines_come_in_the_old_order() {
     assert_eq!(read_skill_file("---\nname: n\ndescription: d\n---\n \n"), Err(SkillFileFault("SKILL.md has no instruction text below its frontmatter")));
 }
 
-fn token() -> impl Strategy<Value = String> {
-    "[a-z][a-z0-9_-]{0,11}"
-}
-
 proptest! {
     /// Whatever a hint says, the file reads as it does without it: the hint steers nothing.
     #[test]

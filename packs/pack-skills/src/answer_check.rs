@@ -219,7 +219,7 @@ impl<R: Read> Input<R> {
                     }
                     _ => unit,
                 };
-                char::from_u32(point).ok_or(AnswerFault::NotJson)?
+                char::from_u32(point).expect("validated scalar")
             }
             _ => return Err(AnswerFault::NotJson),
         };
@@ -409,7 +409,7 @@ impl<'s, R: Read> Checker<'s, R> {
     /// The open container reads its next member, or closes.
     fn step(&mut self) -> Step<Option<bool>> {
         let byte = self.input.token()?;
-        let frame = self.stack.last_mut().ok_or(AnswerFault::NotJson)?;
+        let frame = self.stack.last_mut().expect("open container");
         let close = match frame.members {
             Members::Array(_) => b']',
             Members::Fields { .. } | Members::AnyKeys => b'}',
@@ -429,7 +429,7 @@ impl<'s, R: Read> Checker<'s, R> {
 
     /// One member of the open container; `first` is its first byte when the container already read it.
     fn member(&mut self, first: Option<u8>) -> Step<Option<bool>> {
-        let frame = self.stack.last_mut().ok_or(AnswerFault::NotJson)?;
+        let frame = self.stack.last_mut().expect("open container");
         let (child, value_first) = match &mut frame.members {
             Members::Array(item) => (*item, first),
             Members::Fields { names, active, .. } => {
@@ -488,7 +488,7 @@ impl<'s, R: Read> Checker<'s, R> {
     }
 
     fn close(&mut self) -> Step<bool> {
-        let frame = self.stack.pop().ok_or(AnswerFault::NotJson)?;
+        let frame = self.stack.pop().expect("open container");
         Ok(match frame.members {
             Members::Fields { field_matched, .. } => {
                 frame.matched && field_matched.into_iter().all(|ok| ok)

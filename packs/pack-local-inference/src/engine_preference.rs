@@ -56,7 +56,7 @@ pub fn timing_of(mut samples: Vec<f64>, max_window_tokens: usize) -> Option<Timi
     let count = samples.len();
     let at = |fraction: f64| {
         let rank = (fraction * count as f64).ceil() as usize;
-        samples[rank.clamp(1, count) - 1]
+        samples[rank - 1]
     };
     Some(Timing {
         mean_ms: samples.iter().sum::<f64>() / count as f64,

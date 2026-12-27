@@ -35,7 +35,6 @@ pub const FETCH_RETRY_LONGEST_SECS: i64 = 60;
 /// declaration pins this all-zero hash, which no build has: it says "no build", and nothing starts from it.
 pub const ORGAN_BUILD_NOT_BUILT: ContentHash = ContentHash([0; 32]);
 
-/// The pack's declaration.
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     // One supervised process on each machine (the owner's ruling of 3 Nov 2026).

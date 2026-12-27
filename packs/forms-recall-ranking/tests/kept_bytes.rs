@@ -28,7 +28,6 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::AskArgs, pack_recall_ranking::forms::AskArgs>(
         "AskArgs, before `spread_stretches`",
     );
-    // And a line "with" fields is the form as it has been sent since they came.
     kept.holds::<forms::AskArgs, pack_recall_ranking::forms::AskArgs>("AskArgs, with `inside`");
     kept.holds::<forms::AskArgs, pack_recall_ranking::forms::AskArgs>(
         "AskArgs, with `writer_classes` and `include_vectors`",

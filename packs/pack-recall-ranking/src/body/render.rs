@@ -41,9 +41,7 @@ pub fn rows_in_form(form: ReplyForm, rows: &[Served], texts: &[ServedText]) -> R
                     item.insert("whole".into(), whole.clone().into());
                 }
                 let group = by_kind.entry(row.kind.as_str().to_owned()).or_insert_with(|| serde_json::Value::Array(Vec::new()));
-                if let serde_json::Value::Array(items) = group {
-                    items.push(item.into());
-                }
+                group.as_array_mut().expect("groups are arrays").push(item.into());
             }
             out = serde_json::Value::Object(by_kind).to_string();
         }

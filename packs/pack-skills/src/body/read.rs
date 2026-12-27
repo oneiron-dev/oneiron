@@ -24,7 +24,7 @@ pub const LOADS_AT_MOST: usize = 4096;
 // CHOICE[skills-line]: the old code named no measure for the one line; four bytes a token is the plain estimate.
 const BYTES_PER_TOKEN: usize = 4;
 
-fn read<T: serde::Serialize>(output: &T) -> Result<Answer, Refusal> {
+pub(super) fn read<T: serde::Serialize>(output: &T) -> Result<Answer, Refusal> {
     Ok(Answer { output: encode(output), ..Answer::default() })
 }
 
@@ -230,7 +230,10 @@ pub(crate) fn call(act: &Act, args: CallArgs) -> Result<Answer, Refusal> {
     let source = String::from_utf8(file_at(act, version.id, &reference).ok_or_else(no_such_skill)??).map_err(|_| Refusal::new(words::NOT_CALLABLE, "the program is not UTF-8"))?;
     let script = callable_script(&given, &source).map_err(|_| unfit())?;
     // Foreign when it or any ancestor was taken from outside; an ancestor that is not shown fails the walk.
-    let ancestor = |version: &Version| Ancestor { imported: !matches!(version.meta.origin, Origin::Written | Origin::FromTalk), parent: version.seen().parent };
+    let ancestor = |version: &Version| Ancestor {
+        imported: !matches!(version.meta.origin, Origin::Written | Origin::FromTalk),
+        parent: version.parent(),
+    };
     let tier = callable_tier(&version.id, ancestor(&version), |id| act.stored(*id).map(|parent| ancestor(&parent)))
         .map_err(|fault| Refusal::new(words::NOT_CALLABLE, format!("the ancestry of this callable does not read: {fault:?}")))?;
     let tier = if tier == GuestTier::Foreign { Tier::Foreign } else { Tier::Native };

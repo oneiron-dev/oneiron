@@ -53,7 +53,7 @@ pub struct LaunchManifest<'a> {
 
 /// The manifest's exact bytes, whose SHA-256 the worker echoes.
 pub fn launch_manifest_bytes(manifest: &LaunchManifest<'_>) -> Vec<u8> {
-    serde_json::to_vec(manifest).unwrap_or_default()
+    serde_json::to_vec(manifest).expect("plain launch manifest")
 }
 
 /// A launch nonce from 16 random bytes the caller drew: 32 lowercase hex digits.
@@ -72,7 +72,7 @@ pub struct BuildSection<'a> {
 
 /// The build section's compact JSON.
 pub fn build_section_bytes(section: &BuildSection<'_>) -> Vec<u8> {
-    serde_json::to_vec(section).unwrap_or_default()
+    serde_json::to_vec(section).expect("plain build section")
 }
 
 /// Whether a native worker's hello agrees with the launch: it names an epoch (the one expected, when one is), the

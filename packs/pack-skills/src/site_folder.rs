@@ -68,7 +68,7 @@ impl SiteOrigin {
             return Err(OriginError::Scheme(scheme.to_owned()));
         }
         let host = url.host_str().filter(|host| !host.is_empty()).ok_or(OriginError::NoHost)?;
-        let port = url.port_or_known_default().ok_or_else(|| OriginError::Scheme(scheme.to_owned()))?;
+        let port = url.port_or_known_default().expect("HTTP(S) has a default port");
         Ok(Self { scheme: scheme.to_owned(), host: host.to_owned(), port })
     }
 }

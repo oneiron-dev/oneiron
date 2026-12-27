@@ -161,7 +161,6 @@ pub fn parse_bundle_manifest(bytes: &[u8]) -> Result<BundleManifest, ManifestRef
 
 impl BundleManifest {
     fn validate(&self) -> Result<(), ManifestRefusal> {
-        ensure(self.format_version == FORMAT_VERSION, "unsupported local oneironer manifest version")?;
         validate_labels(&self.ner_labels)?;
         let mut artifacts = vec![&self.trunk, &self.config, &self.tokenizer];
         artifacts.extend(self.mentions.as_ref().map(|head| &head.weights));

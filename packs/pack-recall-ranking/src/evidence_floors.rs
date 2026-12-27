@@ -43,7 +43,7 @@ impl EvidenceFloors {
     /// Both are cosine similarities: each must lie in `0..=1` and a strong match is no weaker than the
     /// floor. Anything else, or not a number, is refused, never clamped.
     pub fn checked(floor: f32, strong: f32) -> Result<Self, FloorsOutOfRange> {
-        let in_range = |value: f32| value.is_finite() && (0.0..=1.0).contains(&value);
+        let in_range = |value: f32| (0.0..=1.0).contains(&value);
         if !in_range(floor) || !in_range(strong) || floor > strong {
             return Err(FloorsOutOfRange { floor, strong });
         }

@@ -731,7 +731,7 @@ fn time_scoring(
 fn time_score(key: &RowKey, row: &Row, scoring: &TimeScoring) -> TimeScore<(Moment, RowKey)> {
     let learned_at = row.stamp.when.0 / 1000;
     let by_write = (row.stamp.when, key.clone());
-    let Some(holds) = occurred(key, row) else {
+    let Some(holds) = occurred_of(&key.table, row) else {
         let clocks = RowClocks {
             occurred_start: learned_at,
             occurred_end: learned_at,
@@ -757,12 +757,6 @@ fn time_score(key: &RowKey, row: &Row, scoring: &TimeScoring) -> TimeScore<(Mome
         },
         scoring,
     )
-}
-
-/// The occurred clock of a row: the time a claim says it holds, or the moment a record says it occurred. `None` for one
-/// that says none and for an entity.
-pub(super) fn occurred(key: &RowKey, row: &Row) -> Option<Window> {
-    occurred_of(&key.table, row)
 }
 
 /// The fields of a record or an entity; none for a row that has none.
@@ -815,7 +809,7 @@ pub(super) fn as_they_occurred<'r>(
 /// time a claim holds, or its end where it names no start), and when the vault wrote the version served.
 pub(super) fn times_of(key: &RowKey, row: &Row) -> (Option<Moment>, Moment) {
     (
-        occurred(key, row).and_then(|holds| holds.from.or(holds.until)),
+        occurred_of(&key.table, row).and_then(|holds| holds.from.or(holds.until)),
         row.stamp.when,
     )
 }
@@ -1028,13 +1022,6 @@ pub(super) fn turn_of(key: &RowKey, row: &Row) -> Option<RowKey> {
     Some(RowKey::new(TABLE_ENTITY, core_pack_api::base::hex::decode_vec(fields.get("turn")?)?))
 }
 
-/// Whether a served row is critical, offered first to the reader's budget (old `pipeline/criticality.rs`, FIX 9760:
-/// a claim whose predicate the vault's policy names critical). No read of the core answers it today (a claim's stake
-/// is not stored on it, RANK-N3): every row is ordinary until then.
-fn is_critical(_row: &Served) -> bool {
-    false
-}
-
 /// Cuts the served rows to the reader's budget in o200k_base tokens of their words (the old count,
 /// `oneiron-base/src/tokenizer.rs`): critical rows are offered first, then the rest, each in order; a row past what
 /// is left goes to `cut` and a later, shorter row may still fit (`budget_cut::select_critical_first`). The kept
@@ -1101,7 +1088,7 @@ pub(super) fn serve_in_budget(
     let mut passages = HashMap::new();
     let (cut, past_budget) = match (longest, tokens) {
         (0, 0) => (Vec::new(), BTreeSet::new()),
-        (0, _) => cut_to_reader_budget_until(served, (tokens, left), &is_critical, late),
+        (0, _) => cut_to_reader_budget_until(served, (tokens, left), &|_| false, late),
         _ => {
             let room = (tokens, left);
             cut_with_passages(served, room, longest, question, &parts, late, &mut passages)
@@ -1146,7 +1133,7 @@ fn cut_with_passages(
     let budget = if tokens == 0 { u64::MAX } else { tokens };
     let longest = longest.min(usize::try_from(budget).unwrap_or(usize::MAX));
     let asked = LazyCell::new(|| Asked::of(question));
-    cut_by_cost(served, (budget, left), &is_critical, |row, left| {
+    cut_by_cost(served, (budget, left), &|_| false, |row, left| {
         let said = parts.contains_key(&row.key);
         // No token is shorter than a byte: with no budget to spend, a row so short is not counted.
         if tokens == 0 && (said || row.text.len() <= longest) {

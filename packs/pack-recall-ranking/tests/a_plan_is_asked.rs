@@ -587,25 +587,13 @@ fn a_step_goes_on_by_the_plan_of_its_ask() {
             &format!("a heron, number {n}"),
         );
     }
-    let mut step = |handle: Option<Vec<u8>>, step: Step| -> Reply {
-        let args = postcard::to_allocvec(&StepArgs { handle, step }).expect("plain data");
-        let frame = ActInput {
-            place: Some(home()),
-            args,
-            ..ActInput::default()
-        };
-        match vault.call(None, verbs::STEP, frame, home()) {
-            CallAnswer::Done { output, .. } => decode(&output),
-            other => panic!("the step was not answered: {other:?}"),
-        }
-    };
     let one = by(
         "heron",
         words_alone(json!([{ "Blend": {} }, { "Cut": { "rows": 1 } }])),
     );
-    let first = step(None, Step::Search(one));
-    let second = step(first.handle.clone(), Step::Continue);
-    let third = step(second.handle.clone(), Step::Continue);
+    let first = step(&mut vault, None, Step::Search(one));
+    let second = step(&mut vault, first.handle.clone(), Step::Continue);
+    let third = step(&mut vault, second.handle.clone(), Step::Continue);
     let mut rows: Vec<&RowKey> = [&first, &second, &third]
         .into_iter()
         .flat_map(served)
@@ -615,7 +603,7 @@ fn a_step_goes_on_by_the_plan_of_its_ask() {
     assert_eq!(rows.len(), 3, "one row a step, none twice");
     assert_eq!(ran(&third).legs, [made(1, "recall.arm.words", 3)]);
     assert_eq!(
-        step(first.handle, Step::Widen).rows.len(),
+        step(&mut vault, first.handle, Step::Widen).rows.len(),
         2,
         "twice the plan's one"
     );

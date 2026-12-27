@@ -74,7 +74,7 @@ pub enum FrameRefusal {
 /// `frame` as its bytes on the wire: the length prefix, then the JSON.
 pub fn encode_frame(frame: &OutgoingFrame<'_>) -> serde_json::Result<Vec<u8>> {
     let payload = serde_json::to_vec(frame)?;
-    let length = u64::try_from(payload.len()).unwrap_or(u64::MAX);
+    let length = payload.len() as u64;
     let mut bytes = Vec::with_capacity(HEADER_BYTES + payload.len());
     bytes.extend_from_slice(&length.to_be_bytes());
     bytes.extend_from_slice(&payload);
@@ -134,7 +134,8 @@ pub fn generate_body(
         "params": params,
         "stream": stream,
     });
-    if let (Some(schedule), Some(fields)) = (schedule_fields, body.as_object_mut()) {
+    if let Some(schedule) = schedule_fields {
+        let fields = body.as_object_mut().expect("object literal");
         fields.extend(schedule);
     }
     body

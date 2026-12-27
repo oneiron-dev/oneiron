@@ -52,7 +52,6 @@ pub fn header(block: &[u8; BLOCK], at: u64) -> Result<UstarEntry, UstarRefusal> 
         return Err(malformed("not a POSIX ustar header"));
     }
     let stated = octal(&block[148..156]).ok_or_else(|| malformed("an unreadable checksum"))?;
-    // The checksum counts its own field as eight spaces.
     let sum: u64 = block[..148].iter().chain(&[b' '; 8]).chain(&block[156..]).map(|&byte| u64::from(byte)).sum();
     if sum != stated {
         return Err(malformed("a header checksum that does not match"));
@@ -103,7 +102,7 @@ fn entry_path(name: &str, at: u64) -> Result<String, UstarRefusal> {
     let mut parts: Vec<&str> = Vec::new();
     for component in Path::new(name).components() {
         match component {
-            Component::Normal(part) => parts.push(part.to_str().unwrap_or_default()),
+            Component::Normal(part) => parts.push(part.to_str().unwrap()),
             Component::RootDir | Component::Prefix(_) => return Err(UstarRefusal::AbsolutePath { path: name.to_owned() }),
             Component::ParentDir => return Err(UstarRefusal::ParentComponent { path: name.to_owned() }),
             Component::CurDir => return Err(UstarRefusal::Malformed { at, reason: "a name with a `.` component" }),

@@ -95,7 +95,7 @@ pub fn qualification_tone_pcm16() -> Vec<u8> {
     (0..samples)
         .flat_map(|index| {
             let wave = (2.0 * std::f64::consts::PI * MEDIA_PROBE_TONE_HZ * index as f64 / rate).sin() * MEDIA_PROBE_TONE_PEAK;
-            ((wave.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes()
+            ((wave * 32767.0) as i16).to_le_bytes()
         })
         .collect()
 }

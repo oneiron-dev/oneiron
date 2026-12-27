@@ -106,13 +106,9 @@ impl<C: Ord + Clone> ClassQueue<C> {
     /// was at the front, and the caller leaves the turns once it has no claim left.
     fn take(&mut self, id: u64, served: bool) -> bool {
         let Some(caller) = self.caller_of.remove(&id) else { return false };
-        let more = match self.by_caller.get_mut(&caller) {
-            Some(tickets) => {
-                tickets.remove(&id);
-                !tickets.is_empty()
-            }
-            None => false,
-        };
+        let tickets = self.by_caller.get_mut(&caller).unwrap();
+        tickets.remove(&id);
+        let more = !tickets.is_empty();
         if !more {
             self.by_caller.remove(&caller);
         }
