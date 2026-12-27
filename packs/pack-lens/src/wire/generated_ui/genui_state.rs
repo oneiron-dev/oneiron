@@ -637,6 +637,13 @@ pub fn validate_generated_ui_state_bindings(
     // stays declared and present, so a patch cannot remove it.
     for element in elements {
         if let LensAtom::Component(component) = element.atom {
+            for key in component.bindings.values() {
+                if state.get(key).is_none() {
+                    return Err(Error::InvalidConfig(
+                        "component $bind must reference a declared $state key".into(),
+                    ));
+                }
+            }
             super::genui_expr::check_prop_expressions(&component.props, state)?;
         }
     }

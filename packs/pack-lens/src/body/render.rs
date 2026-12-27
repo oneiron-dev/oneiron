@@ -43,10 +43,7 @@ pub(super) fn tree_refused(why: impl std::fmt::Display) -> Refusal {
     Refusal::new(words::TREE_REFUSED, why.to_string())
 }
 
-/// The ceilings of a surface, in code: a drawing asks the surface once for each atom, and the surface answers by a
-/// scan of what it lists, so what a caller may list is held. They keep the process alive and are no policy.
-const SURFACE_CEILING_PRIMITIVES: usize = 256;
-const SURFACE_CEILING_COMPONENTS: usize = 1024;
+use crate::wire::bounds::within;
 
 /// Lowers a FLAT render for a surface, in place: the lowering of a card put together from its parts, which has no
 /// tree to lower (a lens is lowered from its tree by the wire's own `render_for_surface`, with the same rules).
@@ -103,19 +100,41 @@ fn card_of(file: &LensFile, lens: GeneratedLens) -> Result<GeneratedUiCard, Refu
 }
 
 impl LensBody {
+    pub(super) fn execution_profiles(&self, cx: &ActContext, render: &mut GeneratedUiRender) {
+        let authority = std::cell::LazyCell::new(|| (self.authority)(cx));
+        for node in &mut render.nodes {
+            if let LensAtom::Component(component) = &mut node.atom
+                && let Some(request) = &mut component.execution
+            {
+                request.profile = Some(authority.resolve(
+                    request,
+                    &cx.settings,
+                    &Default::default(),
+                ));
+            }
+        }
+    }
+
     /// What the calling host says it can draw; no word: every atom of the kit. What it names is held to the
     /// bounds in force, as every part of the wire that comes in is.
     pub(super) fn surface_of(&self, cx: &ActContext, text: &str) -> Result<GeneratedUiSurfaceCapabilities, Refusal> {
-        if text.is_empty() {
-            return Ok(GeneratedUiSurfaceCapabilities::all_atom_kit());
-        }
-        file::under_the_ceiling("a surface", text.len())?;
-        let surface: GeneratedUiSurfaceCapabilities = serde_json::from_str(text).map_err(|why| Refusal::new(words::INPUT_UNREADABLE, format!("the surface does not read: {why}")))?;
-        if surface.primitives.len() > SURFACE_CEILING_PRIMITIVES || surface.components.len() > SURFACE_CEILING_COMPONENTS {
-            return Err(Refusal::new(words::OVER_BOUND, format!("a surface lists at most {SURFACE_CEILING_PRIMITIVES} primitives and {SURFACE_CEILING_COMPONENTS} components")));
-        }
-        crate::wire::bounds::check_wire_bounds(&surface, &self.bounds(cx)).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
-        Ok(surface)
+        let limits = self.bounds(cx);
+        within(keys::FILE_BYTES_MAX, limits.file_bytes_max, text.len())?;
+        let surface: GeneratedUiSurfaceCapabilities = if text.is_empty() {
+            GeneratedUiSurfaceCapabilities::all_atom_kit()
+        } else {
+            serde_json::from_str(text).map_err(|why| {
+                Refusal::new(
+                    words::INPUT_UNREADABLE,
+                    format!("the surface does not read: {why}"),
+                )
+            })?
+        };
+        limits.surface(surface.primitives.len(), surface.components.len())?;
+        limits
+            .check(&surface)
+            .map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
+        Ok(surface.with_limits(limits))
     }
 
     /// The version the filler of `lens.live` names for a slot at the place of the call; none when no filler is
@@ -176,9 +195,10 @@ impl LensBody {
         let surface = self.surface_of(cx, &args.surface)?;
         let fingerprint = checked.fingerprint;
         let card = card_of(&loaded.file, checked.lens)?;
-        let (render, lowered) = card
+        let (mut render, lowered) = card
             .render_for_surface_with_lowered(&surface)
             .map_err(tree_refused)?;
+        self.execution_profiles(cx, &mut render);
         // Every read the file names is called as the viewer. A read the viewer is refused gives no rows, and is counted.
         let mut withheld = 0;
         let mut reads = Vec::with_capacity(loaded.file.reads.len());

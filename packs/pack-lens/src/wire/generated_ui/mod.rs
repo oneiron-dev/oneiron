@@ -7,6 +7,12 @@
 //! Everything here is data the trusted renderer interprets. Turning a client
 //! action event into an approved host write is the job of the pack's body.
 
+mod genui_define;
+pub use genui_define::*;
+mod genui_drawing;
+pub use genui_drawing::*;
+mod genui_profile;
+pub use genui_profile::*;
 mod genui_app_catalog;
 mod genui_card;
 mod genui_catalog;
@@ -25,10 +31,11 @@ pub use self::genui_app_catalog::{
 };
 pub use self::genui_card::GeneratedUiCard;
 pub use self::genui_catalog::{
-    GeneratedUiPrebuilt, GeneratedUiPrimitive, GeneratedUiSummaryCardPrebuilt,
+    ComponentBindings, GeneratedUiPrebuilt, GeneratedUiPrimitive, GeneratedUiSummaryCardPrebuilt,
     GeneratedUiSurfaceCapabilities,
 };
-pub use self::genui_decode::{GeneratedUiDecoded, GeneratedUiFallback};
+pub(crate) use self::genui_decode::check_segment_header;
+pub use self::genui_decode::{GeneratedUiDecoded, GeneratedUiEditable, GeneratedUiFallback};
 pub use self::genui_envelope::{
     GENERATED_UI_SEGMENT_CONTENT_TYPE, GENERATED_UI_WIRE_VERSION, GeneratedLens,
     LENS_APPS_CONTRACT_VERSION, LensLoadAction, LensVersionStamp, lens_load_action,
@@ -39,7 +46,7 @@ pub use self::genui_fingerprint::{
     LensAtomInventoryChange, LensBehaviorDiff, LensBehaviorFingerprint, LensBehaviorHandle,
     LensHandleRoleChange,
 };
-pub use self::genui_json_patch::GeneratedUiJsonPatchOperation;
+pub use self::genui_json_patch::{GeneratedUiJsonPatchOperation, apply_json_patch_with_limits};
 pub use self::genui_render::{
     GeneratedUiCardElement, GeneratedUiCardStart, GeneratedUiCardStateUpdate, GeneratedUiDataModel,
     GeneratedUiNode, GeneratedUiRender, GeneratedUiSegment,

@@ -28,41 +28,60 @@ fn invalid(message: impl Into<String>) -> Error {
     Error::InvalidConfig(format!("generated-ui card_state_patch: {}", message.into()))
 }
 
-/// The most JSON values the `copy` operations of one patch may write, all
-/// copies counted together. A copy may take a value that holds earlier copies,
-/// so without it a patch of a few dozen operations doubles the document each
-/// time. A ceiling that keeps the process alive, set far above any card.
-const COPIED_VALUES_CEILING: usize = 1 << 20;
+use crate::wire::bounds::LensLimits;
 
-/// Applies every operation to `document`, or none: a failing operation
-/// leaves `document` as it was.
-pub(super) fn apply_json_patch(
+#[cfg(test)]
+fn apply_json_patch(
     document: &mut Value,
     operations: &[GeneratedUiJsonPatchOperation],
 ) -> Result<()> {
+    apply_json_patch_with_limits(document, operations, &LensLimits::SEED)
+}
+
+/// Charge writes (including values amplified by earlier operations) before cloning them.
+/// Never publish an intermediate document.
+pub fn apply_json_patch_with_limits(
+    document: &mut Value,
+    operations: &[GeneratedUiJsonPatchOperation],
+    limits: &LensLimits,
+) -> Result<()> {
+    if operations.len() > limits.patch_ops_max {
+        return Err(invalid(format!(
+            "at most {} operations ({})",
+            limits.patch_ops_max,
+            crate::keys::PATCH_OPS_MAX
+        )));
+    }
     let mut patched = document.clone();
-    let mut copy_budget = COPIED_VALUES_CEILING;
+    let mut copy_budget = limits.patch_copied_values_max;
+    let mut charge = |value: &Value| -> Result<()> {
+        copy_budget = spend_copy_budget(value, copy_budget, limits.patch_copied_values_max)?;
+        Ok(())
+    };
     for operation in operations {
         match operation {
             GeneratedUiJsonPatchOperation::Add { path, value } => {
+                charge(value)?;
                 add(&mut patched, path, value.clone())?;
             }
             GeneratedUiJsonPatchOperation::Remove { path } => {
                 remove(&mut patched, path)?;
             }
             GeneratedUiJsonPatchOperation::Replace { path, value } => {
+                charge(value)?;
                 *target_mut(&mut patched, path)? = value.clone();
             }
             GeneratedUiJsonPatchOperation::Move { from, path } => {
                 if path.starts_with(&format!("{from}/")) {
                     return Err(invalid("move may not put a value inside itself"));
                 }
+                charge(target(&patched, from)?)?;
                 let value = remove(&mut patched, from)?;
                 add(&mut patched, path, value)?;
             }
             GeneratedUiJsonPatchOperation::Copy { from, path } => {
                 let source = target(&patched, from)?;
-                copy_budget = spend_copy_budget(source, copy_budget)?;
+                charge(source)?;
                 let value = source.clone();
                 add(&mut patched, path, value)?;
             }
@@ -79,12 +98,12 @@ pub(super) fn apply_json_patch(
 
 /// What is left of `budget` after copying `value`, one per JSON value it holds;
 /// the walk stops at the ceiling, so it costs no more than the copy would.
-fn spend_copy_budget(value: &Value, mut budget: usize) -> Result<usize> {
+fn spend_copy_budget(value: &Value, mut budget: usize, limit: usize) -> Result<usize> {
     let mut stack = vec![value];
     while let Some(value) = stack.pop() {
         budget = budget.checked_sub(1).ok_or_else(|| {
             invalid(format!(
-                "copy operations may write at most {COPIED_VALUES_CEILING} JSON values in one patch"
+                "copy operations may write at most {limit} JSON values in one patch (lens.patch.copied_values_max)"
             ))
         })?;
         match value {
@@ -281,6 +300,7 @@ mod tests {
             .collect::<Vec<_>>();
         let error = apply_json_patch(&mut document, &doubling).unwrap_err();
         assert!(error.to_string().contains("copy operations may write at most 1048576 JSON values"));
+        assert!(error.to_string().contains("lens.patch.copied_values_max"));
         assert_eq!(document, json!({"a": [1, 2, 3, 4]}));
         apply_json_patch(&mut document, &[Op::Copy { from: "/a".into(), path: "/b".into() }]).unwrap();
         assert_eq!(document["b"], json!([1, 2, 3, 4]));

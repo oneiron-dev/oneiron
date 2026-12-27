@@ -12,7 +12,8 @@ mod versions;
 pub(crate) use versions::page_slots;
 
 use crate::declaration::declaration;
-use crate::wire::bounds::WireBounds;
+use crate::wire::bounds::LensLimits;
+use crate::wire::generated_ui::ExecutionAuthority;
 use crate::{keys, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -27,12 +28,27 @@ use serde::de::DeserializeOwned;
 pub struct LensBody {
     decl: Declaration,
     pin: Pin,
+    authority: Box<dyn Fn(&ActContext) -> ExecutionAuthority + Send + Sync>,
 }
 
 impl LensBody {
     pub fn new() -> LensBody {
         let decl = declaration();
-        LensBody { pin: decl.pin(), decl }
+        LensBody {
+            pin: decl.pin(),
+            decl,
+            authority: Box::new(|_| ExecutionAuthority::default()),
+        }
+    }
+
+    /// The host supplies current installed Grants and byte provenance for the
+    /// proved place and reader. Neither a surface nor an emitter contributes.
+    pub fn with_execution_authority(
+        mut self,
+        authority: impl Fn(&ActContext) -> ExecutionAuthority + Send + Sync + 'static,
+    ) -> Self {
+        self.authority = Box::new(authority);
+        self
     }
 
     /// The verb's own form: the frame read as the verb's declaration says, then its `args` as the form.
@@ -64,13 +80,8 @@ impl LensBody {
         }
     }
 
-    /// The three bounds of the wire, as the Settings in force give them.
-    fn bounds(&self, cx: &ActContext) -> WireBounds {
-        WireBounds {
-            text_max: self.most(cx, &keys::TEXT_MAX),
-            token_max: self.most(cx, &keys::TOKEN_MAX),
-            prop_expression_depth: self.most(cx, &keys::PROP_EXPRESSION_DEPTH),
-        }
+    fn bounds(&self, cx: &ActContext) -> LensLimits {
+        LensLimits::resolve(&cx.settings)
     }
 
     /// The guard before a secret leaving: on unless the value in force is a plain "off".

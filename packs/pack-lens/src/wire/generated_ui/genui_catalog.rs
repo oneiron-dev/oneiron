@@ -2,7 +2,7 @@
 //! The built-in primitive catalog, surface capability negotiation, and prebuilt card expansion.
 
 use super::genui_app_catalog::catalog_version_or_kit;
-use super::genui_expr::props_for_surface;
+use super::genui_expr::{negotiated_props, state_value_json};
 use super::{
     GeneratedUiCatalog, GeneratedUiCatalogDescriptor, GeneratedUiCatalogVersion,
     GeneratedUiComponentAtom, GeneratedUiComponentSchema, GeneratedUiExpressionProfile,
@@ -16,6 +16,7 @@ use crate::wire::validate::{validate_lens_tree, validate_required_lens_text};
 use crate::wire::wire_ids::LensAtomId;
 use crate::{Error, Result};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(
     Debug,
@@ -203,6 +204,13 @@ pub struct GeneratedUiSurfaceCapabilities {
     pub expressions: Option<GeneratedUiExpressionProfile>,
     #[serde(default)]
     pub stream: GeneratedUiStreamProfile,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub functions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<ComponentBindings>,
+    // Effective pack policy is never a client capability.
+    #[serde(skip)]
+    limits: crate::wire::bounds::LensLimits,
 }
 
 const fn lens_atom_kit_stamp() -> u16 {
@@ -227,6 +235,10 @@ struct GeneratedUiSurfaceCapabilitiesWire {
     expressions: Option<GeneratedUiExpressionProfile>,
     #[serde(default)]
     stream: GeneratedUiStreamProfile,
+    #[serde(default)]
+    functions: BTreeMap<String, String>,
+    #[serde(default)]
+    theme: Option<ComponentBindings>,
 }
 
 impl TryFrom<GeneratedUiSurfaceCapabilitiesWire> for GeneratedUiSurfaceCapabilities {
@@ -241,6 +253,9 @@ impl TryFrom<GeneratedUiSurfaceCapabilitiesWire> for GeneratedUiSurfaceCapabilit
             components: wire.components,
             expressions: wire.expressions,
             stream: wire.stream,
+            functions: wire.functions,
+            theme: wire.theme,
+            limits: crate::wire::bounds::LensLimits::SEED,
         })
     }
 }
@@ -260,16 +275,21 @@ impl GeneratedUiSurfaceCapabilities {
             components: Vec::new(),
             expressions: None,
             stream: GeneratedUiStreamProfile::default(),
+            functions: BTreeMap::new(),
+            theme: None,
+            limits: crate::wire::bounds::LensLimits::SEED,
         }
     }
 
     #[must_use]
     pub fn all_atom_kit() -> Self {
-        Self::new(
+        let mut surface = Self::new(
             GeneratedUiCatalog::LensAtomKit,
             LENS_ATOM_KIT_VERSION,
             GeneratedUiPrimitive::ALL.to_vec(),
-        )
+        );
+        surface.components = GeneratedUiCatalogDescriptor::lens_atom_kit().components;
+        surface
     }
 
     #[must_use]
@@ -320,15 +340,84 @@ impl GeneratedUiSurfaceCapabilities {
         component: &GeneratedUiComponentAtom,
         state: &GeneratedUiStateSnapshot,
     ) -> bool {
-        matches!(&self.catalog, GeneratedUiCatalog::App(name) if name == &component.catalog)
-            && self
-                .components
+        self.component_inputs(component, state).is_some()
+    }
+
+    pub(super) fn limits(&self) -> &crate::wire::bounds::LensLimits {
+        &self.limits
+    }
+
+    pub fn with_limits(mut self, limits: crate::wire::bounds::LensLimits) -> Self {
+        self.limits = limits;
+        self
+    }
+
+    /// Resolve only declared inputs. The final schema judges both bound and
+    /// calculated values, including the domain of a value after a state patch.
+    pub fn component_inputs(
+        &self,
+        component: &GeneratedUiComponentAtom,
+        state: &GeneratedUiStateSnapshot,
+    ) -> Option<serde_json::Value> {
+        if self.catalog.as_str() != component.catalog.as_str() {
+            return None;
+        }
+        let declared = self.components.iter().find(|d| d.name == component.name)?;
+        if !component.props.is_object() {
+            return None;
+        }
+        self.limits.check(component).ok()?;
+        let mut props = negotiated_props(
+            &component.props,
+            self.expressions.as_ref(),
+            state,
+            Some(self),
+        )?;
+        for (property, key) in &component.bindings {
+            if !props.is_object()
+                || declared.schema["properties"][property]["bindable"] != true
+                || props.get(property).is_some()
+            {
+                return None;
+            }
+            props.to_mut()[property] = state_value_json(state.get(key)?);
+        }
+        if self.catalog == GeneratedUiCatalog::LensAtomKit {
+            let native = super::genui_app_catalog::STOCK
                 .iter()
-                .find(|declared| declared.name == component.name)
-                .is_some_and(|declared| {
-                    props_for_surface(&component.props, self.expressions.as_ref(), state)
-                        .is_some_and(|props| declared.admits(&props))
-                })
+                .find(|d| d.name == component.name)?;
+            if self.max_catalog_version < GeneratedUiPrimitive::Component.minimum_catalog_version()
+                || self.catalog_version != GeneratedUiCatalogVersion::lens_atom_kit()
+                || native.schema != declared.schema
+                || !super::valid_native_data(component.name.as_str(), &props, &self.limits)
+            {
+                return None;
+            }
+        }
+        declared.admits(&props).then(|| props.into_owned())
+    }
+
+    /// The fourth theme slot is data, shared by primitives and components.
+    pub fn renderer_for(&self, slot: &str) -> Option<&str> {
+        let theme = self.theme.as_ref()?;
+        let pack = theme.components.get(slot).unwrap_or(&theme.component_pack);
+        crate::wire::validate::validate_lens_token("component pack", pack).ok()?;
+        Some(pack)
+    }
+
+    pub fn renderer_for_atom(&self, atom: &LensAtom) -> Option<&str> {
+        let slot = match atom {
+            LensAtom::Component(c) => {
+                if self.catalog.as_str() != c.catalog.as_str() {
+                    return None;
+                }
+                self.components.iter().find(|d| d.name == c.name)?.schema["component_slot"]
+                    .as_str()
+                    .unwrap_or(c.name.as_str())
+            }
+            other => other.primitive().as_str(),
+        };
+        self.renderer_for(slot)
     }
 }
 
@@ -452,4 +541,12 @@ mod tests {
         assert!(old_kit.supports(GeneratedUiPrimitive::Media));
         assert!(GeneratedUiSurfaceCapabilities::new(GeneratedUiCatalog::LensAtomKit, 0, Vec::new()).supports(GeneratedUiPrimitive::TextBlock));
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ComponentBindings {
+    pub component_pack: String,
+    #[serde(default)]
+    pub components: BTreeMap<String, String>,
 }

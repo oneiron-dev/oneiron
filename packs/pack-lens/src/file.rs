@@ -3,7 +3,7 @@
 
 use crate::forms::{AtomCount, Checked, LensFile, ReadDecl, ReadRole};
 use crate::wire::atom::{GENERATED_LENS_ATOM_KINDS, GeneratedUiResultSetSelectAll, LensText};
-use crate::wire::bounds::{WireBounds, check_wire_bounds};
+use crate::wire::bounds::{LensLimits, WireBounds, check_wire_bounds};
 use crate::wire::generated_ui::{GeneratedLens, LensBehaviorFingerprint, LensVersionStamp};
 use crate::wire::validate::validate_lens_token;
 use crate::wire::wire_ids::{LensHandleName, LensHandleRole};
@@ -140,17 +140,6 @@ fn mark_across_a_break(lower: &str) -> Option<(&'static str, String)> {
     anywhere.or_else(at_a_word).map(shown)
 }
 
-/// The ceilings of a file, in code: they keep the process alive and are no policy. A refusal names the one passed.
-const FILE_CEILING_BYTES: usize = 8 * 1024 * 1024;
-const FILE_CEILING_READS: usize = 4 * 1024;
-
-/// What a caller hands in is under the ceiling in code, or the refusal says which ceiling.
-pub(crate) fn under_the_ceiling(what: &str, bytes: usize) -> Result<(), Refusal> {
-    match bytes > FILE_CEILING_BYTES {
-        true => Err(Refusal::new(words::OVER_BOUND, format!("{what} of {bytes} bytes is over the ceiling of {FILE_CEILING_BYTES} bytes"))),
-        false => Ok(()),
-    }
-}
 
 /// The most bytes of an unknown atom's name that a refusal repeats.
 const NAME_SHOWN_BYTES: usize = 64;
@@ -268,20 +257,26 @@ pub(crate) fn reframe_literals(json: &mut Value, text_max: usize) -> Result<(), 
 
 /// Checks a file: its tree decodes as the closed set and is within the bounds, every handle an atom binds is a read
 /// the file names in the same role, and every command of a control is an action the file names.
-pub(crate) fn check(file: &LensFile, bounds: &WireBounds, refuse_addresses: bool) -> Result<CheckedFile, Refusal> {
+pub(crate) fn check(
+    file: &LensFile,
+    policy: impl Into<LensLimits>,
+    refuse_addresses: bool,
+) -> Result<CheckedFile, Refusal> {
+    let limits = policy.into();
+    let bounds = &limits.wire;
     let bytes = file.tree.len() + file.intent.len() + file.reads.iter().map(|read| read.args.len()).sum::<usize>() + file.actions.iter().map(|action| action.input.len()).sum::<usize>();
-    under_the_ceiling("a lens file", bytes)?;
-    if file.reads.len() + file.actions.len() > FILE_CEILING_READS {
-        return Err(Refusal::new(words::OVER_BOUND, format!("a lens file names more than {FILE_CEILING_READS} reads and actions")));
-    }
+    limits.file(bytes, file.reads.len() + file.actions.len())?;
     let mut json: Value = serde_json::from_str(&file.tree).map_err(|why| refused(format!("the tree is not JSON: {why}")))?;
     unknown_atom(&json)?;
     if refuse_addresses {
         address_in_leaf(&json)?;
     }
     reframe_literals(&mut json, bounds.text_max)?;
-    let lens: GeneratedLens = serde_json::from_value(json).map_err(|why| refused(why.to_string()))?;
-    check_wire_bounds(&lens, bounds).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
+    let lens: GeneratedLens =
+        serde_json::from_value(json).map_err(|why| refused(why.to_string()))?;
+    limits
+        .check(&lens)
+        .map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))?;
     token("the view of a slot", &file.slot.view, bounds)?;
 
     let mut declared: BTreeMap<&str, ReadRole> = BTreeMap::new();

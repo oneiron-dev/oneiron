@@ -23,13 +23,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use super::genui_decode::GeneratedUiSegmentHead;
-use super::genui_json_patch::{GeneratedUiJsonPatchOperation, apply_json_patch};
+use super::genui_json_patch::{GeneratedUiJsonPatchOperation, apply_json_patch_with_limits};
 use super::{
     GENERATED_UI_WIRE_VERSION, GeneratedUiCardStart, GeneratedUiCardStateUpdate,
     GeneratedUiCatalog, GeneratedUiCatalogVersion, GeneratedUiFallback, GeneratedUiNode,
     GeneratedUiRender, GeneratedUiSegment,
 };
 use crate::wire::atom::LensText;
+use crate::wire::bounds::LensLimits;
 use crate::wire::validate::validate_generated_ui_protocol_version;
 use crate::wire::wire_ids::{LensAtomId, LensRenderId};
 use crate::{Error, Result};
@@ -104,15 +105,64 @@ fn same_card(held: &LensRenderId, named: &LensRenderId) -> Result<()> {
     Ok(())
 }
 
+impl GeneratedUiSegment {
+    /// Add the retry identity without changing the legacy typed segment.
+    pub fn to_numbered_json_line(&self, generation: u64, sequence: u64) -> Result<String> {
+        #[derive(Serialize)]
+        struct Frame<'a> {
+            generation: u64,
+            sequence: u64,
+            #[serde(flatten)]
+            segment: &'a GeneratedUiSegment,
+        }
+        serde_json::to_string(&Frame {
+            generation,
+            sequence,
+            segment: self,
+        })
+        .map_err(|why| Error::InvalidConfig(format!("generated-ui segment: {why}")))
+    }
+}
+
+/// A refinement may add parts but cannot substitute a different tree for
+/// previously published IDs in the same generation.
+fn stable_parts(
+    root: &LensAtomId,
+    previous: &[GeneratedUiNode],
+    next: &GeneratedUiRender,
+) -> Result<()> {
+    let ids = next
+        .nodes
+        .iter()
+        .map(|node| &node.id)
+        .collect::<HashSet<_>>();
+    if root != &next.root || previous.iter().any(|node| !ids.contains(&node.id)) {
+        return Err(Error::InvalidConfig(
+            "refinement must preserve stable node ids".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl GeneratedUiRender {
     /// This render with `patch` applied, decoded and validated whole: a
     /// patched card meets every rule a complete one does, its actions
     /// included, and keeps its card id.
     pub fn apply_state_patch(&self, patch: &[GeneratedUiJsonPatchOperation]) -> Result<Self> {
+        self.apply_patch_with_limits(patch, &LensLimits::SEED)
+    }
+
+    pub fn apply_patch_with_limits(
+        &self,
+        patch: &[GeneratedUiJsonPatchOperation],
+        limits: &LensLimits,
+    ) -> Result<Self> {
         let mut document = patch_document(self)?;
-        apply_json_patch(&mut document, patch)?;
+        apply_json_patch_with_limits(&mut document, patch, limits)?;
         let patched = render_from_patch_document(document)?;
         same_card(&self.card_id, &patched.card_id)?;
+        stable_parts(&self.root, &self.nodes, &patched)?;
+        limits.check(&patched)?;
         Ok(patched)
     }
 }
@@ -222,7 +272,11 @@ pub enum GeneratedUiStreamOutcome {
 struct Arriving {
     start: GeneratedUiCardStart,
     nodes: Vec<GeneratedUiNode>,
-    ids: HashSet<String>,
+    ids: HashMap<LensAtomId, usize>,
+    parent_of: HashMap<LensAtomId, LensAtomId>,
+    waiting_for: HashMap<LensAtomId, usize>,
+    work_left: usize,
+    referenced: usize,
 }
 
 enum Phase {
@@ -232,13 +286,17 @@ enum Phase {
     Fallback(GeneratedUiFallback),
 }
 
-/// The most bytes of free text (lines that are no segment) one stream keeps: a ceiling in code that keeps the
-/// process alive, and no policy.
-pub const STREAM_TEXT_CEILING_BYTES: usize = 4 * 1024 * 1024;
+#[cfg(test)]
+const STREAM_TEXT_CEILING_BYTES: usize = 4 * 1024 * 1024;
 
 /// The incremental reader of one card's segment stream, under either
 /// profile.
 pub struct GeneratedUiStream {
+    limits: LensLimits,
+    // One reader per generation. Never infer retries from identical *unnumbered*
+    // patches: they are distinct operations on the legacy wire.
+    generation: Option<u64>,
+    accepted: Vec<String>,
     phase: Phase,
     text: String,
 }
@@ -252,7 +310,14 @@ impl Default for GeneratedUiStream {
 impl GeneratedUiStream {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_limits(LensLimits::SEED)
+    }
+
+    pub fn with_limits(limits: LensLimits) -> Self {
         Self {
+            limits,
+            generation: None,
+            accepted: Vec::new(),
             phase: Phase::Awaiting,
             text: String::new(),
         }
@@ -260,14 +325,30 @@ impl GeneratedUiStream {
 
     /// One typed segment, in stream order.
     pub fn push(&mut self, segment: GeneratedUiSegment) -> Result<()> {
+        if self.generation.is_some() {
+            return Err(Error::InvalidConfig("missing stream sequence".into()));
+        }
+        self.accept(segment)
+    }
+
+    fn accept(&mut self, segment: GeneratedUiSegment) -> Result<()> {
         segment.validate()?;
+        let available = match (&self.phase, &segment) {
+            (Phase::Arriving(tree), GeneratedUiSegment::CardElement(_)) => tree.work_left,
+            _ => self.limits.expression_work_max,
+        };
+        let work_left = self.limits.remaining_work(&segment, available)?;
         let next = match (&mut self.phase, segment) {
             (Phase::Fallback(_), _) => None,
             (Phase::Awaiting, GeneratedUiSegment::CardStart(start)) => {
                 Some(Phase::Arriving(Box::new(Arriving {
                     start,
                     nodes: Vec::new(),
-                    ids: HashSet::new(),
+                    ids: HashMap::new(),
+                    parent_of: HashMap::new(),
+                    waiting_for: HashMap::new(),
+                    work_left,
+                    referenced: 1,
                 })))
             }
             (Phase::Awaiting, _) => {
@@ -283,14 +364,17 @@ impl GeneratedUiStream {
             (Phase::Arriving(arriving), GeneratedUiSegment::CardElement(element)) => {
                 let element = *element;
                 arriving.element(element.card_id, element.node)?;
+                arriving.work_left = work_left;
                 None
             }
             (Phase::Arriving(arriving), GeneratedUiSegment::CardStateUpdate(update)) => {
-                Some(Phase::Complete(Box::new(arriving.complete(&update)?)))
+                let render = arriving.complete(&update)?;
+                Some(Phase::Complete(Box::new(render)))
             }
             (Phase::Arriving(arriving), GeneratedUiSegment::CardStateSnapshot(snapshot)) => {
                 let snapshot = *snapshot;
                 same_card(&arriving.start.card_id, &snapshot.card_id)?;
+                stable_parts(&arriving.start.root, &arriving.nodes, &snapshot.render)?;
                 Some(Phase::Complete(Box::new(snapshot.render)))
             }
             (Phase::Arriving(_), _) => {
@@ -316,13 +400,14 @@ impl GeneratedUiStream {
             }
             (Phase::Complete(render), GeneratedUiSegment::CardStatePatch(payload)) => {
                 same_card(&render.card_id, &payload.card_id)?;
-                let patched = render.apply_state_patch(&payload.patch)?;
+                let patched = render.apply_patch_with_limits(&payload.patch, &self.limits)?;
                 **render = patched;
                 None
             }
             (Phase::Complete(render), GeneratedUiSegment::CardStateSnapshot(snapshot)) => {
                 let snapshot = *snapshot;
                 same_card(&render.card_id, &snapshot.card_id)?;
+                stable_parts(&render.root, &render.nodes, &snapshot.render)?;
                 **render = snapshot.render;
                 None
             }
@@ -333,29 +418,42 @@ impl GeneratedUiStream {
         Ok(())
     }
 
+    pub(crate) fn next_sequence(&self) -> Option<usize> {
+        self.generation.map(|_| self.accepted.len())
+    }
+
     /// One whole line of the stream as it arrived. A segment of this build's
     /// protocol version is pushed typed; a `card_start` of another version
     /// turns the stream into its fallback text, and every later line is
     /// left unread; a line that is no segment is kept as free text.
     pub fn push_json(&mut self, line: &str) -> Result<()> {
-        if matches!(self.phase, Phase::Fallback(_)) {
+        let fallback = matches!(self.phase, Phase::Fallback(_));
+        if fallback && self.generation.is_none() {
             return Ok(());
         }
         // The first pass reads the segment name and the payload's version
         // and fallback text only; the rest of the line is skipped unread.
         let head = match serde_json::from_str::<GeneratedUiSegmentHead>(line) {
             Ok(head) if head.segment.is_some() => head,
+            _ if fallback => return Ok(()),
+            _ if line.trim_start().starts_with('{')
+                && (line.contains("\"segment\"")
+                    || line.contains("\"sequence\"")
+                    || line.contains("\"generation\"")) =>
+            {
+                return Err(Error::InvalidConfig("malformed stream segment".into()));
+            }
             _ => {
-                // The free text is held to a ceiling in code: lines that are no segment never grow without end.
+                let limit = self.limits.stream_text_bytes_max;
                 let separator = usize::from(!self.text.is_empty());
                 let next_len = self
                     .text
                     .len()
                     .saturating_add(separator)
                     .saturating_add(line.len());
-                if next_len > STREAM_TEXT_CEILING_BYTES {
+                if next_len > limit {
                     return Err(Error::InvalidConfig(format!(
-                        "generated-ui stream free text must be at most {STREAM_TEXT_CEILING_BYTES} bytes"
+                        "generated-ui stream free text must be at most {limit} bytes (lens.stream.text_bytes_max)"
                     )));
                 }
                 if !self.text.is_empty() {
@@ -365,23 +463,92 @@ impl GeneratedUiStream {
                 return Ok(());
             }
         };
-        if let Some(version) = head.payload.protocol_version()
+        let position = match (head.generation, head.sequence) {
+            (None, None) if self.generation.is_none() => None,
+            (Some(generation), Some(sequence)) => {
+                if self
+                    .generation
+                    .map_or(!matches!(self.phase, Phase::Awaiting), |g| g != generation)
+                {
+                    return Err(Error::InvalidConfig("different stream generation".into()));
+                }
+                let next = self.accepted.len() as u64;
+                if sequence < next {
+                    if self.accepted[sequence as usize] == line {
+                        return Ok(());
+                    }
+                    return Err(Error::InvalidConfig(format!(
+                        "conflicting duplicate sequence {sequence}"
+                    )));
+                }
+                if sequence != next {
+                    return Err(Error::InvalidConfig(format!(
+                        "sequence gap: expected {next}, received {sequence}"
+                    )));
+                }
+                Some(generation)
+            }
+            _ => {
+                return Err(Error::InvalidConfig(
+                    "missing generation or sequence".into(),
+                ));
+            }
+        };
+        if !fallback {
+            self.accept_frame(head, line)?;
+        }
+        if let Some(generation) = position {
+            self.generation = Some(generation);
+            self.accepted.push(line.to_owned());
+        }
+        Ok(())
+    }
+
+    fn accept_frame(&mut self, head: GeneratedUiSegmentHead, line: &str) -> Result<()> {
+        let kind = head.segment.as_deref().unwrap_or_default();
+        let start = kind == "card_start" && matches!(self.phase, Phase::Awaiting);
+        if !start
+            && let Some(version) = head.payload.protocol_version()
             && version != u64::from(GENERATED_UI_WIRE_VERSION)
         {
-            if matches!(self.phase, Phase::Awaiting)
-                && head.segment.as_deref() == Some("card_start")
-                && let Some(fallback) = head.payload.unsupported_fallback("card_start")?
-            {
-                self.phase = Phase::Fallback(fallback);
-                return Ok(());
-            }
             return Err(Error::InvalidConfig(format!(
                 "unsupported generated-ui wire version {version}"
             )));
         }
+        let mut unsupported = head.payload.unsupported_fallback(kind)?;
+        if kind == "card_state_snapshot" && unsupported.is_none() {
+            #[derive(Deserialize)]
+            struct Snapshot {
+                payload: SnapshotHead,
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct SnapshotHead {
+                card_id: LensRenderId,
+                render: super::genui_decode::GeneratedUiEnvelopeHead,
+            }
+            let snapshot = serde_json::from_str::<Snapshot>(line)
+                .map_err(|e| Error::InvalidConfig(format!("generated-ui snapshot: {e}")))?;
+            unsupported = snapshot.payload.render.unsupported_fallback("render")?;
+            let held = match &self.phase {
+                Phase::Complete(render) => &render.card_id,
+                Phase::Arriving(tree) => &tree.start.card_id,
+                _ => return Err(Error::InvalidConfig("snapshot before card_start".into())),
+            };
+            same_card(held, &snapshot.payload.card_id)?;
+        } else if unsupported.is_some() && !start {
+            return Err(Error::InvalidConfig(
+                "unsupported segment version in card".into(),
+            ));
+        }
+        if let Some(fallback) = unsupported {
+            self.limits.check(&fallback.fallback_text)?;
+            self.phase = Phase::Fallback(fallback);
+            return Ok(());
+        }
         let segment = serde_json::from_str::<GeneratedUiSegment>(line)
             .map_err(|error| Error::InvalidConfig(format!("generated-ui segment: {error}")))?;
-        self.push(segment)
+        self.accept(segment)
     }
 
     /// What the stream has made so far.
@@ -406,8 +573,8 @@ impl GeneratedUiStream {
                 "generated-ui segment stream must end with card_state_update".to_string(),
             )),
             Phase::Fallback(fallback) => Err(Error::InvalidConfig(format!(
-                "unsupported generated-ui wire version {}",
-                fallback.protocol_version
+                "generated-ui: {}",
+                fallback.reason
             ))),
         }
     }
@@ -427,11 +594,92 @@ impl Arriving {
                 "generated-ui card_element card_id must match card_start".to_string(),
             ));
         }
-        if !self.ids.insert(node.id.as_str().to_owned()) {
+        let mut children = HashSet::new();
+        if (node.id == self.start.root) != node.parent.is_none()
+            || node.parent.as_ref() == Some(&node.id)
+            || node.child_refs.len() >= self.start.node_count
+            || node
+                .child_refs
+                .iter()
+                .any(|id| id == &node.id || *id == self.start.root || !children.insert(id))
+        {
+            return Err(Error::InvalidConfig(
+                "invalid segment parent or child refs".into(),
+            ));
+        }
+        if self.ids.contains_key(&node.id) {
             return Err(Error::InvalidConfig(
                 "generated-ui flat nodes must not contain duplicate ids".to_string(),
             ));
         }
+        let mut arrived = 0;
+        for child in &node.child_refs {
+            if self.parent_of.contains_key(child) {
+                return Err(Error::InvalidConfig("duplicate child claim".into()));
+            }
+            if let Some(&index) = self.ids.get(child) {
+                if self.nodes[index].parent.as_ref() != Some(&node.id) {
+                    return Err(Error::InvalidConfig("conflicting child parent".into()));
+                }
+                arrived += 1;
+            }
+        }
+        let claimed = self.parent_of.get(&node.id);
+        let parent = node.parent.as_ref();
+        if (claimed.is_some() || parent.is_some_and(|id| self.ids.contains_key(id)))
+            && claimed != parent
+            || self.waiting_for.get(&node.id).copied().unwrap_or(0) != arrived
+        {
+            return Err(Error::InvalidConfig("conflicting segment parent".into()));
+        }
+        // Reserve a slot for every distinct reference, including the declared root.
+        let known = |id: &LensAtomId| {
+            id == &self.start.root
+                || self.ids.contains_key(id)
+                || self.parent_of.contains_key(id)
+                || self.waiting_for.contains_key(id)
+        };
+        if parent.is_some_and(|id| children.contains(id)) {
+            return Err(Error::InvalidConfig("cycle in segment tree".into()));
+        }
+        let extra = node
+            .child_refs
+            .iter()
+            .chain(parent)
+            .chain([&node.id])
+            .filter(|id| !known(id))
+            .count();
+        if self.referenced + extra > self.start.node_count {
+            return Err(Error::InvalidConfig(
+                "segment references exceed node count".into(),
+            ));
+        }
+        // Only a child already named in the tree could close a longer cycle.
+        if node.child_refs.iter().any(known) {
+            let mut cursor = parent;
+            while let Some(id) = cursor {
+                if children.contains(id) {
+                    return Err(Error::InvalidConfig("cycle in segment tree".into()));
+                }
+                cursor = self
+                    .ids
+                    .get(id)
+                    .and_then(|&i| self.nodes[i].parent.as_ref())
+                    .or_else(|| self.parent_of.get(id));
+            }
+        }
+        // Publish both sides of the relationship only after checking the entire element.
+        self.referenced += extra;
+        if let Some(parent) = parent
+            && !self.ids.contains_key(parent)
+        {
+            *self.waiting_for.entry(parent.clone()).or_default() += 1;
+        }
+        self.waiting_for.remove(&node.id);
+        for id in &node.child_refs {
+            self.parent_of.insert(id.clone(), node.id.clone());
+        }
+        self.ids.insert(node.id.clone(), self.nodes.len());
         self.nodes.push(node);
         Ok(())
     }
@@ -563,7 +811,12 @@ mod tests {
             stream.push_json(&line).expect("free text under the ceiling");
         }
         let refused = stream.push_json(&line).expect_err("free text at the ceiling");
-        assert_eq!(refused, Error::InvalidConfig(format!("generated-ui stream free text must be at most {STREAM_TEXT_CEILING_BYTES} bytes")));
+        assert_eq!(
+            refused,
+            Error::InvalidConfig(format!(
+                "generated-ui stream free text must be at most {STREAM_TEXT_CEILING_BYTES} bytes (lens.stream.text_bytes_max)"
+            ))
+        );
         assert!(matches!(stream.outcome(), GeneratedUiStreamOutcome::Text(text) if text.len() < STREAM_TEXT_CEILING_BYTES), "a refused line is not kept");
     }
 

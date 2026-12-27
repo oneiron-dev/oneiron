@@ -95,6 +95,17 @@ fn declared_verbs() -> Vec<VerbDecl> {
 
 fn declared_keys() -> Vec<KeyDecl> {
     let cap = |name: Name, today: i64| KeyDecl::new(name, Value::Int(today), Value::Int(0), CompareRule::SmallerIsStricter);
+    let limits = crate::wire::bounds::LensLimits::SEED;
+    let seeded = |name, n: usize| cap(name, n as i64).absent(AbsentEnd::Loosest, ValueType::Int);
+    let risky = |name, seed: &str, safe: &str| {
+        KeyDecl::new(
+            name,
+            Value::Text(seed.into()),
+            Value::Text(safe.into()),
+            CompareRule::NotComparable,
+        )
+        .risky()
+    };
     // A bound nobody set; a row that cannot be read stands at nought, the strictest.
     let not_set = |name: Name| {
         KeyDecl::new(
@@ -109,6 +120,29 @@ fn declared_keys() -> Vec<KeyDecl> {
         // The one guard: before a secret leaving. Only the Owner switches it off.
         KeyDecl::new(keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
         not_set(keys::TEXT_MAX),
+        seeded(keys::CARD_ROWS_MAX, limits.card_rows_max),
+        seeded(keys::CARD_BYTES_MAX, limits.card_bytes_max),
+        seeded(keys::FILE_BYTES_MAX, limits.file_bytes_max),
+        seeded(keys::FILE_READS_MAX, limits.file_reads_max),
+        seeded(keys::SURFACE_PRIMITIVES_MAX, limits.surface_primitives_max),
+        seeded(keys::SURFACE_COMPONENTS_MAX, limits.surface_components_max),
+        seeded(keys::STREAM_TEXT_BYTES_MAX, limits.stream_text_bytes_max),
+        seeded(
+            keys::PATCH_COPIED_VALUES_MAX,
+            limits.patch_copied_values_max,
+        ),
+        seeded(keys::PATCH_OPS_MAX, limits.patch_ops_max),
+        seeded(keys::DRAWING_NODES_MAX, limits.drawing_nodes_max),
+        seeded(keys::DRAWING_PATH_BYTES_MAX, limits.drawing_path_bytes_max),
+        seeded(keys::DRAWING_FILTERS_MAX, limits.drawing_filters_max),
+        seeded(keys::EXPRESSION_WORK_MAX, limits.expression_work_max),
+        risky(keys::ISLAND_NETWORK, "none", "none"),
+        risky(
+            keys::ISLAND_RUN_DEFAULT,
+            "run_if_vault_authored_or_f05_installed",
+            "run_button",
+        ),
+        risky(keys::TAINTED_ACTIONS, "confirm_in_s", "refuse"),
         not_set(keys::TOKEN_MAX),
         not_set(keys::PROP_EXPRESSION_DEPTH),
         cap(keys::LIST_PAGE_MAX, 200),

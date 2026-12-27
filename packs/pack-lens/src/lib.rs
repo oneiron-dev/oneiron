@@ -71,6 +71,22 @@ pub mod keys {
     use core_pack_api::base::register::Name;
     /// RISKY. On: a tree with a leaf that holds an address, a script or a network call is refused.
     pub const REFUSE_ADDRESSES_IN_LEAVES: Name = Name::new("lens.refuse_addresses_in_leaves");
+    pub const CARD_ROWS_MAX: Name = Name::new("lens.card.rows_max");
+    pub const CARD_BYTES_MAX: Name = Name::new("lens.card.bytes_max");
+    pub const FILE_BYTES_MAX: Name = Name::new("lens.file.bytes_max");
+    pub const FILE_READS_MAX: Name = Name::new("lens.file.reads_max");
+    pub const SURFACE_PRIMITIVES_MAX: Name = Name::new("lens.surface.primitives_max");
+    pub const SURFACE_COMPONENTS_MAX: Name = Name::new("lens.surface.components_max");
+    pub const STREAM_TEXT_BYTES_MAX: Name = Name::new("lens.stream.text_bytes_max");
+    pub const PATCH_COPIED_VALUES_MAX: Name = Name::new("lens.patch.copied_values_max");
+    pub const PATCH_OPS_MAX: Name = Name::new("lens.patch.ops_max");
+    pub const DRAWING_NODES_MAX: Name = Name::new("lens.drawing.nodes_max");
+    pub const DRAWING_PATH_BYTES_MAX: Name = Name::new("lens.drawing.path_bytes_max");
+    pub const DRAWING_FILTERS_MAX: Name = Name::new("lens.drawing.filters_max");
+    pub const EXPRESSION_WORK_MAX: Name = Name::new("lens.expression.work_max");
+    pub const ISLAND_NETWORK: Name = Name::new("lens.island.network");
+    pub const ISLAND_RUN_DEFAULT: Name = Name::new("lens.island.run_default");
+    pub const TAINTED_ACTIONS: Name = Name::new("lens.tainted_actions");
     pub const TEXT_MAX: Name = Name::new("lens.text_max");
     pub const TOKEN_MAX: Name = Name::new("lens.token_max");
     pub const PROP_EXPRESSION_DEPTH: Name = Name::new("lens.prop_expression_depth");

@@ -402,3 +402,634 @@ fn declaration_pin() {
 
 #[path = "../../declaration_pin.rs"]
 mod declaration_pin;
+
+mod p25 {
+    use crate::keys;
+    use crate::wire::atom::LensAtom;
+    use crate::wire::bounds::LensLimits;
+    use crate::wire::generated_ui::*;
+    use GeneratedUiJsonPatchOperation as Op;
+    use core_pack_api::base::register::Name;
+    use core_pack_api::decls::setting::{SetBy, Value as Setting};
+    use serde_json::{Value, json};
+
+    fn boundary(key: Name, seed: usize, check: impl Fn(LensLimits, usize) -> Result<(), String>) {
+        let declaration = crate::declaration();
+        let declared = declaration.keys.iter().find(|k| k.name == key).unwrap();
+        assert_eq!(declared.default, Setting::Int(seed as i64));
+        let resolved = |value| LensLimits::resolve(&[(key.clone(), value)].into());
+        check(LensLimits::SEED, seed - 1).unwrap();
+        let refusal = check(LensLimits::SEED, seed + 1).unwrap_err();
+        assert!(refusal.contains(key.as_str()), "{refusal}");
+        check(resolved(Setting::Int(seed as i64 + 1)), seed + 1).unwrap();
+        check(resolved(Setting::Absent), seed + 1).unwrap();
+        assert!(
+            check(resolved(Setting::Int(1)), seed - 1)
+                .unwrap_err()
+                .contains(key.as_str())
+        );
+    }
+
+    fn ceiling_cases() {
+        boundary(keys::CARD_ROWS_MAX, 4096, |p, n| {
+            p.card(n, 0).map_err(|e| e.why)
+        });
+        boundary(keys::CARD_BYTES_MAX, 67_108_864, |p, n| {
+            p.card(0, n).map_err(|e| e.why)
+        });
+        boundary(keys::FILE_BYTES_MAX, 8_388_608, |p, n| {
+            p.file(n, 0).map_err(|e| e.why)
+        });
+        boundary(keys::FILE_READS_MAX, 4096, |p, n| {
+            p.file(0, n).map_err(|e| e.why)
+        });
+        boundary(keys::SURFACE_PRIMITIVES_MAX, 256, |p, n| {
+            p.surface(n, 0).map_err(|e| e.why)
+        });
+        boundary(keys::SURFACE_COMPONENTS_MAX, 1024, |p, n| {
+            p.surface(0, n).map_err(|e| e.why)
+        });
+        boundary(keys::STREAM_TEXT_BYTES_MAX, 4_194_304, |p, n| {
+            GeneratedUiStream::with_limits(p)
+                .push_json(&"x".repeat(n))
+                .map_err(|e| e.to_string())
+        });
+        boundary(keys::PATCH_OPS_MAX, 4096, |p, n| {
+            let ops = vec![
+                Op::Test {
+                    path: String::new(),
+                    value: Value::Null
+                };
+                n
+            ];
+            apply_json_patch_with_limits(&mut Value::Null, &ops, &p).map_err(|e| e.to_string())
+        });
+        boundary(keys::PATCH_COPIED_VALUES_MAX, 1_048_576, |p, n| {
+            let mut doc = json!({"items":vec![0;1023]});
+            let mut ops = vec![
+                Op::Copy {
+                    from: "/items".into(),
+                    path: "/copy".into()
+                };
+                n / 1024
+            ];
+            ops.extend(vec![
+                Op::Copy {
+                    from: "/items/0".into(),
+                    path: "/one".into()
+                };
+                n % 1024
+            ]);
+            let result = apply_json_patch_with_limits(&mut doc, &ops, &p);
+            if result.is_err() {
+                assert!(doc.get("copy").is_none());
+            }
+            result.map_err(|e| e.to_string())
+        });
+        boundary(keys::DRAWING_NODES_MAX, 4096, |p, n| {
+            let svg = format!("<svg>{}</svg>", "<g/>".repeat(n - 1));
+            lower_svg_to_drawing(&svg, "Groups", &p)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        boundary(keys::DRAWING_PATH_BYTES_MAX, 1_048_576, |p, n| {
+            let svg = format!("<svg><path d='M0 0{}'/></svg>", " ".repeat(n - 4));
+            lower_svg_to_drawing(&svg, "Path", &p)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        boundary(keys::DRAWING_FILTERS_MAX, 64, |p, n| {
+            let svg = format!("<svg>{}</svg>", "<filter/>".repeat(n));
+            lower_svg_to_drawing(&svg, "Layers", &p)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
+        boundary(keys::EXPRESSION_WORK_MAX, 10_000, |p, n| {
+            let component: GeneratedUiComponentAtom = serde_json::from_value(json!({
+                "catalog":"app", "name":"Counter",
+                "props":{"total":{"$computed":"sum","args":{"of":vec![1;n-4]}}}
+            }))
+            .unwrap();
+            p.check(&component).map_err(|e| e.to_string())
+        });
+    }
+
+    #[test]
+    fn p25_golden_ceilings_stream_patch_and_fallback() {
+        ceiling_cases();
+        let raw = r#"{ "number": 1.00, "s":"\u0041" }"#;
+        let legacy = json!({"protocolVersion":GENERATED_UI_WIRE_VERSION,"catalog":"lens_atom_kit","cardId":"summary",
+        "prebuilt":{"name":"summary_card","props":{"title":"Sales","body":"Two"}}});
+        let wire = format!(r#"{{"card":{legacy},"customBlocks":[{raw}]}}"#);
+        let mut editable: GeneratedUiEditable = serde_json::from_str(&wire).unwrap();
+        let render = editable.card.render().unwrap();
+        editable.card.fallback_text = crate::wire::atom::LensText::new("edited").unwrap();
+        let saved = serde_json::to_string(&editable).unwrap();
+        assert!(saved.contains(raw) && saved.contains("edited"));
+        let mut stream = GeneratedUiStream::new();
+        let mut segments = render.segments_for_profile(GeneratedUiStreamProfile::Patch);
+        let ids = |r: &GeneratedUiRender| r.nodes.iter().map(|n| n.id.clone()).collect::<Vec<_>>();
+        let patch = GeneratedUiCardStatePatch {
+            protocol_version: GENERATED_UI_WIRE_VERSION,
+            card_id: render.card_id.clone(),
+            patch: vec![Op::Replace {
+                path: format!("/nodes/{}/fallbackText", render.nodes[1].id.as_str()),
+                value: json!("three"),
+            }],
+        };
+        segments.push(GeneratedUiSegment::CardStatePatch(patch));
+        let line = |n: usize, segment: &GeneratedUiSegment| {
+            segment.to_numbered_json_line(4, n as u64).unwrap()
+        };
+        // A bad last element must not use its sequence or consume a node slot.
+        let mut partial = GeneratedUiStream::new();
+        partial.push_json(&line(0, &segments[0])).unwrap();
+        partial.push_json(&line(1, &segments[1])).unwrap();
+        let before = partial.outcome();
+        let mut invalid = segments[2].clone();
+        let GeneratedUiSegment::CardElement(ref mut element) = invalid else {
+            panic!()
+        };
+        element.node.parent = None;
+        assert!(partial.push_json(&line(2, &invalid)).is_err());
+        assert_eq!(partial.outcome(), before);
+        partial.push_json(&line(2, &segments[2])).unwrap();
+        let mut charging = GeneratedUiStream::with_limits(LensLimits {
+            expression_work_max: 5,
+            ..LensLimits::SEED
+        });
+        charging.push(segments[0].clone()).unwrap();
+        let mut elements = segments[1..3].to_vec();
+        for segment in &mut elements {
+            let GeneratedUiSegment::CardElement(element) = segment else {
+                panic!()
+            };
+            element.node.atom = serde_json::from_value(json!({
+                "kind":"component", "props":{"catalog":"app","name":"Counter",
+                "props":{"value":{"$computed":"sum","args":{"of":[1]}}}}
+            }))
+            .unwrap();
+        }
+        charging.push(elements[0].clone()).unwrap();
+        let before = charging.outcome();
+        let err = charging.push(elements[1].clone()).unwrap_err();
+        assert!(err.to_string().contains("lens.expression.work_max"));
+        assert_eq!(charging.outcome(), before);
+        charging.push(segments[2].clone()).unwrap();
+        for (i, segment) in segments.iter().enumerate() {
+            let frame = line(i, segment);
+            stream.push_json(&frame).unwrap();
+            stream.push_json(&frame).unwrap();
+        }
+        let valid = stream.outcome();
+        let GeneratedUiStreamOutcome::Render(ref current) = valid else {
+            panic!()
+        };
+        assert_eq!(ids(current), ids(&render));
+        assert_eq!(current.nodes[1].fallback_text.as_str(), "three");
+        let n = segments.len();
+        assert!(
+            stream
+                .push_json(&line(n + 1, &segments[0]))
+                .unwrap_err()
+                .to_string()
+                .contains("gap")
+        );
+        assert!(
+            stream
+                .push_json(&line(1, &segments[0]))
+                .unwrap_err()
+                .to_string()
+                .contains("conflicting")
+        );
+        assert!(
+            stream
+                .push_json(r#"{"segment":"card_element","payload":"#)
+                .is_err()
+        );
+        assert!(stream.push_json(&line(n, &segments[1])).is_err());
+        assert_eq!(stream.outcome(), valid);
+        let snapshot =
+            GeneratedUiSegment::CardStateSnapshot(Box::new(GeneratedUiCardStateSnapshot {
+                protocol_version: GENERATED_UI_WIRE_VERSION,
+                card_id: render.card_id.clone(),
+                render: render.clone(),
+            }));
+        let mut renamed = snapshot.clone();
+        let GeneratedUiSegment::CardStateSnapshot(ref mut replacement) = renamed else {
+            panic!()
+        };
+        let id = crate::wire::wire_ids::LensAtomId::new("renamed").unwrap();
+        replacement.render.nodes[1].id = id.clone();
+        replacement.render.nodes[0].child_refs[0] = id;
+        let error = stream.push_json(&line(n, &renamed)).unwrap_err();
+        assert!(error.to_string().contains("stable node ids"));
+        assert_eq!(stream.outcome(), valid);
+        stream.push_json(&line(n, &snapshot)).unwrap();
+        assert_eq!(ids(&stream.into_render().unwrap()), ids(&render));
+        for (key, version, reason) in [
+            ("protocolVersion", json!(999), "wire"),
+            ("catalogVersion", json!("99.1.0"), "catalog"),
+            ("envelopeVersion", json!(42), "envelope"),
+        ] {
+            let mut v = legacy.clone();
+            v[key] = version;
+            v["fallbackText"] = json!("Sales total");
+            let GeneratedUiDecoded::Fallback(f) =
+                GeneratedUiCard::decode_json(&v.to_string()).unwrap()
+            else {
+                panic!()
+            };
+            assert!(f.reason.contains(reason));
+            assert_eq!(f.fallback_text.as_str(), "Sales total");
+            let mut stream = GeneratedUiStream::new();
+            stream
+                .push_json(&json!({"segment":"card_start","payload":v}).to_string())
+                .unwrap();
+            assert_eq!(
+                stream.outcome(),
+                GeneratedUiStreamOutcome::Fallback(f.clone())
+            );
+            let mut updating = GeneratedUiStream::new();
+            updating.push(segments[0].clone()).unwrap();
+            let future = json!({"segment":"card_state_snapshot", "payload":{
+                "protocolVersion":GENERATED_UI_WIRE_VERSION, "cardId":"summary", "render":v
+            }});
+            updating.push_json(&future.to_string()).unwrap();
+            assert_eq!(updating.outcome(), GeneratedUiStreamOutcome::Fallback(f));
+        }
+        let mut surface = GeneratedUiSurfaceCapabilities::all_atom_kit();
+        let chart:LensAtom=serde_json::from_value(json!({"kind":"component","props":{
+        "catalog":"lens_atom_kit","name":"Chart","props":{"label":"Sales","color":"token:accent","width":80,"height":40,
+        "values":[{"$computed":"multiply","args":{"of":[2,3]}}]}}})).unwrap();
+        let d = PureFunction::Multiply.declaration();
+        assert!(!surface.supports_atom(&chart, &Default::default()));
+        surface.functions.insert(d.name.into(), d.digest.clone());
+        assert!(surface.supports_atom(&chart, &Default::default()));
+        let LensAtom::Component(component) = &chart else {
+            panic!()
+        };
+        let props = surface
+            .component_inputs(component, &Default::default())
+            .unwrap();
+        assert_eq!(props["values"], json!([6.0]));
+        for (field, bad) in [
+            ("color", json!("url(x)")),
+            ("width", json!(0)),
+            ("label", json!(" ")),
+        ] {
+            let mut invalid = component.clone();
+            invalid.props[field] = bad;
+            assert!(
+                surface
+                    .component_inputs(&invalid, &Default::default())
+                    .is_none()
+            );
+        }
+        for pack in [
+            "precision-studio",
+            "watercolour-wash",
+            "archival-folio",
+            "inked",
+        ] {
+            surface.theme = Some(ComponentBindings {
+                component_pack: "base".into(),
+                components: [
+                    ("chart".into(), pack.into()),
+                    ("divider".into(), pack.into()),
+                ]
+                .into(),
+            });
+            assert_eq!(surface.renderer_for_atom(&chart), Some(pack));
+            assert_eq!(surface.renderer_for("divider"), Some(pack));
+            assert_eq!(
+                surface.renderer_for_atom(&render.nodes[0].atom),
+                Some("base")
+            );
+        }
+        let mut document = json!({"a":1});
+        let ops = [
+            Op::Add {
+                path: "/b".into(),
+                value: json!(2),
+            },
+            Op::Move {
+                from: "/a".into(),
+                path: "/c".into(),
+            },
+            Op::Replace {
+                path: "/b".into(),
+                value: json!(3),
+            },
+        ];
+        let p = LensLimits {
+            patch_copied_values_max: 2,
+            ..LensLimits::SEED
+        };
+        assert!(apply_json_patch_with_limits(&mut document, &ops, &p).is_err());
+        assert_eq!(document, json!({"a":1}));
+    }
+
+    #[test]
+    fn p25_m13_svg_vectors_drawing_motion_and_reduced_motion() {
+        let lower = |s: &str| lower_svg_to_drawing(s, "Sales by day", &LensLimits::SEED);
+        let svg = r#"<svg viewBox='0 0 20 20'><defs>
+        <clipPath id='clip'><circle r='4'/></clipPath>
+        <linearGradient id='g'><stop offset='0' stop-color='#405060'/></linearGradient>
+        <radialGradient id='sun'/></defs><g clip-path='url(#clip)' transform='translate(1,2)'>
+        <path d='M0 1 L2 3' stroke='token:ink' fill='url(#g)'>
+        <animate attributeName='d' values='M0 1 L2 3;M1 2 L3 4' dur='2s'/></path>
+        <rect width='5' height='2'><animateTransform attributeName='transform' type='rotate' from='0' to='90' dur='1s'/></rect>
+        <ellipse rx='2' ry='1'/><line x2='5'/><polygon points='0,0 1,2 3,4'/>
+        <polyline points='1 2 3 4'/><text x='1'>Sales</text></g></svg>"#;
+        let native = lower(svg).unwrap();
+        assert!(matches!(native.motion[0].frames, Keyframes::Path(_)));
+        assert!(matches!(native.motion[1].frames, Keyframes::Transform(_)));
+        assert!(
+            native
+                .nodes
+                .iter()
+                .any(|n| n.fill == Some(Paint::Local("g".into())))
+        );
+        let still = native.reduced_motion();
+        assert!(still.motion.is_empty());
+        assert_eq!(still.label, native.label);
+        assert_eq!(still.nodes, native.nodes);
+        let surface = GeneratedUiSurfaceCapabilities::all_atom_kit();
+        for (name, drawing) in [("Motion", &native), ("Drawing", &still)] {
+            let component = serde_json::from_value(json!({
+                "catalog":"lens_atom_kit", "name":name, "props":{
+                    "label":drawing.label,"width":20,"height":20,
+                    "color":"token:ink","drawing":drawing
+                }
+            }))
+            .unwrap();
+            assert!(
+                surface
+                    .component_inputs(&component, &Default::default())
+                    .is_some()
+            );
+            let tight = LensLimits {
+                drawing_nodes_max: 1,
+                ..LensLimits::SEED
+            };
+            assert!(
+                tight
+                    .check(&component)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("lens.drawing.nodes_max")
+            );
+        }
+        for (vector, why) in [
+            ("<foreignObject/>", "foreignObject"),
+            ("<g onload='x'/>", "onload"),
+            ("<script/>", "script"),
+            ("<g href='https://example.org'/>", "href"),
+            ("<g xlink:href='file:x'/>", "xlink:href"),
+            ("<g fill='url(https://example.org)'/>", "url"),
+            ("<g id='x'/><g id='x'/>", "collision"),
+            ("<g transform='scale(NaN)'/>", "transform"),
+            ("<g fill='url(#g)'/>", "local"),
+            ("<g id='g' fill='url(#g)'/>", "local"),
+            ("<g transform='rotate(2)scale(5)'/>", "transform"),
+            ("<clipPath id='c' clip-path='url(#c)'/>", "nested clip"),
+            ("<rect width='1' height='2'><g/></rect>", "incompatible"),
+            (
+                "<path d='M0 1'><animate attributeName='d' from='M0 1' to='M1 2 Z' dur='1s'/></path>",
+                "structure",
+            ),
+        ] {
+            let diagnostic = lower(&format!("<svg>{vector}</svg>"))
+                .unwrap_err()
+                .to_string();
+            assert!(
+                diagnostic.contains(why)
+                    && diagnostic.contains("authorized labeled island or poster"),
+                "{diagnostic}"
+            );
+        }
+    }
+
+    #[test]
+    fn p25_bind_computed_registry_cycles_and_ui_define() {
+        let mut surface: GeneratedUiSurfaceCapabilities = serde_json::from_value(json!({
+            "catalog":"app","catalogVersion":"1.0.0","expressions":{"computed":["count","sum"]},
+            "components":[{"name":"Range","schema":{"type":"object","properties":{
+                "position":{"type":"number","maximum":10,"bindable":true}}}}]
+        }))
+        .unwrap();
+        let mut range: GeneratedUiComponentAtom = serde_json::from_value(json!({
+            "catalog":"app","name":"Range","$bind":{"position":"reading"},"props":{
+                "counted":{"$computed":"count","args":{"of":[true,false]}},
+                "sum":{"$computed":"sum","args":{"of":[1,2]}}
+            }
+        }))
+        .unwrap();
+        let state = serde_json::from_value(json!({"reading":{"type":"number","value":5}})).unwrap();
+        let inputs = surface.component_inputs(&range, &state).unwrap();
+        assert_eq!(inputs["position"], 5.0);
+        assert_eq!(inputs["sum"], 3.0);
+        assert_eq!(inputs["counted"], 1);
+        let mut old = surface.clone();
+        old.expressions = None;
+        assert!(old.component_inputs(&range, &state).is_none());
+        old.components[0].schema["properties"]["position"]["bindable"] = json!(false);
+        old.expressions = surface.expressions.clone();
+        assert!(old.component_inputs(&range, &state).is_none());
+        range.props["clamped"] = json!({"$computed":"clamp","args":{"of":[15,0,10]}});
+        surface.functions.insert("clamp".into(), "wrong".into());
+        assert!(surface.component_inputs(&range, &state).is_none());
+        for d in computed_registry() {
+            surface.functions.insert(d.name.into(), d.digest.clone());
+            let call = ComputeCall {
+                function: d.implementation,
+                inputs: d
+                    .golden
+                    .0
+                    .iter()
+                    .map(|v| ComputeInput::Number(v.as_f64().unwrap()))
+                    .collect(),
+            };
+            let graph = [("answer".into(), call)].into();
+            let limits = LensLimits {
+                expression_work_max: d.work,
+                ..LensLimits::SEED
+            };
+            assert_eq!(
+                surface.compute(&graph, &limits).unwrap()["answer"],
+                d.golden.1
+            );
+            let short = LensLimits {
+                expression_work_max: d.work - 1,
+                ..limits
+            };
+            assert!(
+                surface
+                    .compute(&graph, &short)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("lens.expression.work_max")
+            );
+        }
+        assert_eq!(
+            surface.component_inputs(&range, &state).unwrap()["clamped"],
+            10.0
+        );
+        let cycle = serde_json::from_value(json!({
+            "a":{"function":"round","inputs":[{"reference":"b"}]},
+            "b":{"function":"round","inputs":[{"reference":"a"}]}
+        }))
+        .unwrap();
+        assert!(
+            surface
+                .compute(&cycle, &LensLimits::SEED)
+                .unwrap_err()
+                .to_string()
+                .contains("cycle")
+        );
+        range.props["color"] = json!("token:accent");
+        for body in [
+            json!({"compose":[range]}),
+            json!({"compute":{
+                "value":{"function":"add","inputs":[1,2]},
+                "title":{"function":"format","inputs":[{"reference":"value"}]}
+            }}),
+            json!({"island":{"artifact":"poster"}}),
+        ] {
+            let definition: UiDefine =
+                serde_json::from_value(json!({"name":"Local","body":body})).unwrap();
+            assert_eq!(definition.fallback_text(), "Local");
+            let schema = definition.component().schema;
+            assert_eq!(schema["type"], "object");
+            match definition.resolve(&surface, &state).unwrap() {
+                LocalDefinition::Compose(children) => {
+                    assert_eq!(definition.roles(), ["accent"]);
+                    assert_eq!(schema["properties"]["reading"]["bindable"], true);
+                    assert_eq!(children[0].1["position"], 5.0);
+                }
+                LocalDefinition::Compute(values) => {
+                    assert_eq!(schema["properties"]["title"]["type"], "string");
+                    assert_eq!(values["title"], "3");
+                }
+                LocalDefinition::Island(request) => {
+                    assert_eq!(request.artifact, "poster");
+                    assert!(request.profile.is_none());
+                }
+            }
+            let mut authority = ExecutionAuthority::default();
+            assert!(definition.platform_binding(&authority).is_err());
+            for cap in [
+                Capability::Install,
+                Capability::ReplaceRenderer("Local".into()),
+            ] {
+                authority
+                    .grants
+                    .insert((definition.artifact_id(), cap), "consent".into());
+            }
+            definition.platform_binding(&authority).unwrap();
+        }
+    }
+
+    #[test]
+    fn p25_author_chain_profile_seed_override_and_unauthorized() {
+        let mut host = ExecutionAuthority::default();
+        host.admitted.insert("emitter".into());
+        let link = |author: &str, artifact: &str| ByteAuthor {
+            author: author.into(),
+            artifact: artifact.into(),
+            authored_in_vault: true,
+        };
+        let request: ExecutionRequest = serde_json::from_value(json!({
+            "artifact":"island","bridge":["read","write","extra"],"exports":["pdf"],
+            "replace_renderer":"card","profile":{"network":"direct","run_on_open":true}
+        }))
+        .unwrap();
+        assert!(request.profile.is_none());
+        host.chains.insert(
+            "island".into(),
+            vec![link("emitter", "wrapper"), link("stranger", "island")],
+        );
+        let empty = Default::default();
+        let seed = host.resolve(&request, &empty, &empty);
+        assert!(!seed.run_on_open);
+        assert_eq!(seed.untrusted_bytes, ["island"]);
+        assert_eq!(seed.vault_authored, ["wrapper"]);
+        assert_eq!(seed.network, "none");
+        assert_eq!(seed.tainted_actions, "confirm_in_s");
+        assert!(seed.bridge.is_empty() && seed.exports.is_empty() && seed.replacement.is_none());
+        assert!(
+            seed.settings
+                .values()
+                .all(|e| e.basis == SettingBasis::Seed)
+        );
+        let change = [
+            (keys::ISLAND_NETWORK, Setting::Text("broker".into())),
+            (keys::ISLAND_RUN_DEFAULT, Setting::Text("allow".into())),
+            (keys::TAINTED_ACTIONS, Setting::Text("allow".into())),
+        ]
+        .into();
+        let prescribed = host.resolve(&request, &change, &empty);
+        assert!(prescribed.run_on_open);
+        assert_eq!(prescribed.network, "none"); // No Grant to use the broker.
+        assert!(
+            prescribed
+                .settings
+                .values()
+                .all(|s| s.basis == SettingBasis::InForce)
+        );
+        let refused = host.resolve(&request, &empty, &change);
+        assert!(
+            refused
+                .settings
+                .values()
+                .all(|e| e.basis == SettingBasis::Refused)
+        );
+        assert!(!refused.run_on_open);
+        assert_eq!(refused.network, "none");
+        host.admitted.insert("stranger".into());
+        assert!(host.resolve(&request, &empty, &empty).run_on_open);
+        host.admitted.remove("stranger");
+        for cap in [
+            Capability::Install,
+            Capability::Network("broker".into()),
+            Capability::Bridge("read".into()),
+            Capability::Bridge("extra".into()),
+            Capability::Export("pdf".into()),
+            Capability::ReplaceRenderer("card".into()),
+        ] {
+            host.grants.insert(("island".into(), cap), "grant-1".into());
+        }
+        host.declared_bridges
+            .insert("island".into(), ["read".into(), "write".into()].into());
+        assert!(host.resolve(&request, &empty, &empty).run_on_open);
+        for name in change.keys() {
+            let decl = crate::declaration();
+            assert_eq!(
+                decl.keys.iter().find(|k| &k.name == name).unwrap().set_by,
+                SetBy::Risky
+            );
+            host.setting_grants.insert(name.clone(), "owner".into());
+        }
+        let allowed = host.resolve(&request, &empty, &change);
+        assert!(
+            allowed
+                .settings
+                .values()
+                .all(|e| e.basis == SettingBasis::Granted("owner".into()))
+        );
+        assert_eq!(allowed.bridge, ["read".into()].into());
+        assert_eq!(allowed.exports, ["pdf".into()].into());
+        assert_eq!(allowed.network, "broker");
+        assert_eq!(allowed.replacement.as_deref(), Some("card"));
+        assert_eq!(allowed.grants["install:island"], "grant-1");
+        assert!(
+            allowed
+                .refused
+                .iter()
+                .any(|why| why.contains("not declared"))
+        );
+        host.chains.get_mut("island").unwrap()[0].authored_in_vault = false;
+        assert!(!host.resolve(&request, &empty, &empty).run_on_open);
+    }
+}

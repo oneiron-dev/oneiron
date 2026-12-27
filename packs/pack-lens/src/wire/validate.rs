@@ -223,3 +223,30 @@ fn normalize_lens_capability_name(value: &str) -> String {
 
     normalized
 }
+
+/// Count the syntax of expressions, including their predicates and argument lists,
+/// but not unrelated literal component data. Share one allowance across a card.
+pub(super) fn charge_prop_work(value: &serde_json::Value, left: &mut usize) -> Result<()> {
+    use serde_json::Value;
+    let mut pending = vec![(value, false)];
+    while let Some((value, inside)) = pending.pop() {
+        let expression = value
+            .as_object()
+            .is_some_and(|o| o.keys().any(|k| k.starts_with('$')));
+        let charge = inside || expression;
+        if charge {
+            *left = left.checked_sub(1).ok_or_else(|| {
+                Error::InvalidConfig(format!(
+                    "expression exceeds {}",
+                    crate::keys::EXPRESSION_WORK_MAX
+                ))
+            })?;
+        }
+        match value {
+            Value::Object(map) => pending.extend(map.values().map(|v| (v, charge))),
+            Value::Array(items) => pending.extend(items.iter().map(|v| (v, charge))),
+            _ => {}
+        }
+    }
+    Ok(())
+}

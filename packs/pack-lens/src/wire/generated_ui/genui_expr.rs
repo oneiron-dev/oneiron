@@ -82,6 +82,8 @@ pub enum GeneratedUiComputedFunction {
     Count,
     /// The sum of `args.of`, a list of numbers.
     Sum,
+    #[serde(untagged)]
+    Registered(super::PureFunction),
 }
 
 impl GeneratedUiComputedFunction {
@@ -89,9 +91,13 @@ impl GeneratedUiComputedFunction {
         match name.as_str() {
             Some("count") => Ok(Self::Count),
             Some("sum") => Ok(Self::Sum),
-            _ => Err(Error::InvalidConfig(format!(
-                "generated-ui $computed {name} is not a function of the engine's fixed set"
-            ))),
+            _ => serde_json::from_value(name.clone())
+                .map(Self::Registered)
+                .map_err(|_| {
+                    Error::InvalidConfig(format!(
+                        "generated-ui $computed {name} is not a function of the engine's fixed set"
+                    ))
+                }),
         }
     }
 
@@ -99,7 +105,7 @@ impl GeneratedUiComputedFunction {
     const fn argument_kind(self) -> PropKind {
         match self {
             Self::Count => PropKind::Bool,
-            Self::Sum => PropKind::Number,
+            Self::Sum | Self::Registered(_) => PropKind::Number,
         }
     }
 
@@ -112,6 +118,7 @@ impl GeneratedUiComputedFunction {
             ))
         };
         match self {
+            Self::Registered(function) => function.apply(values),
             Self::Count => {
                 let mut count = 0usize;
                 for value in values {
@@ -523,6 +530,11 @@ impl<'a> PropExpression<'a> {
                         "generated-ui $computed {function:?} takes exactly `args: {{\"of\": [...]}}`"
                     ))
                 })?;
+            if let GeneratedUiComputedFunction::Registered(op) = function
+                && op.declaration().parameters.len() != of.len()
+            {
+                return Err(Error::InvalidConfig("wrong $computed arity".into()));
+            }
             return Ok(Some(Self::Computed { function, of }));
         }
         if let Some(predicate) = object.get(COND_EXPRESSION) {
@@ -623,7 +635,7 @@ fn read_state<'s>(
     })
 }
 
-fn state_value_json(value: &SelfUiStateValue) -> Value {
+pub(super) fn state_value_json(value: &SelfUiStateValue) -> Value {
     match value {
         SelfUiStateValue::Bool(value) => Value::Bool(*value),
         SelfUiStateValue::Number(value) => {
@@ -730,6 +742,10 @@ fn prop_kind(value: &Value, state: &GeneratedUiStateSnapshot) -> Result<PropKind
     };
     match PropExpression::read(object)?.ok_or_else(not_plain)? {
         PropExpression::State(key) => read_state(state, &key).map(PropKind::of_state),
+        PropExpression::Computed {
+            function: GeneratedUiComputedFunction::Registered(op),
+            ..
+        } if op.declaration().result == super::FunctionType::Text => Ok(PropKind::Text),
         PropExpression::Computed { .. } => Ok(PropKind::Number),
         PropExpression::Template(_) => Ok(PropKind::Text),
         PropExpression::Cond {
@@ -772,15 +788,32 @@ fn resolve_prop(value: &Value, state: &GeneratedUiStateSnapshot) -> Result<Value
 /// are when they hold no expression; resolved when the surface declares the
 /// expression tier with every function they call; `None` when it cannot draw
 /// them, so the component lowers to text.
+#[cfg(test)]
 pub(super) fn props_for_surface<'a>(
     props: &'a Value,
     expressions: Option<&GeneratedUiExpressionProfile>,
     state: &GeneratedUiStateSnapshot,
 ) -> Option<Cow<'a, Value>> {
+    negotiated_props(props, expressions, state, None)
+}
+
+pub(super) fn negotiated_props<'a>(
+    props: &'a Value,
+    expressions: Option<&GeneratedUiExpressionProfile>,
+    state: &GeneratedUiStateSnapshot,
+    surface: Option<&super::GeneratedUiSurfaceCapabilities>,
+) -> Option<Cow<'a, Value>> {
     let mut holds_expressions = false;
     let resolvable = visit_expressions(props, 0, MAX_PROP_EXPRESSION_DEPTH, &mut |expression| {
         holds_expressions = true;
-        if expressions.is_some_and(|profile| profile.resolves(expression)) {
+        let supported = match expression {
+            PropExpression::Computed {
+                function: GeneratedUiComputedFunction::Registered(op),
+                ..
+            } => surface.is_some_and(|s| s.negotiates(*op)),
+            _ => expressions.is_some_and(|profile| profile.resolves(expression)),
+        };
+        if supported {
             Ok(())
         } else {
             Err(Error::InvalidConfig(

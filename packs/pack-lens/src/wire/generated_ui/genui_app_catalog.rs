@@ -234,9 +234,7 @@ impl GeneratedUiComponentSchema {
 pub struct GeneratedUiCatalogDescriptor {
     pub catalog: GeneratedUiCatalog,
     pub catalog_version: GeneratedUiCatalogVersion,
-    /// An app catalog's components. The built-in kit names none here: its
-    /// components are the engine's closed [`LensAtom`](crate::wire::LensAtom)
-    /// set, negotiated through a surface's `primitives`.
+    /// Component data is negotiated independently of the closed primitive inventory.
     #[serde(default)]
     pub components: Vec<GeneratedUiComponentSchema>,
 }
@@ -248,7 +246,7 @@ impl GeneratedUiCatalogDescriptor {
         Self {
             catalog: GeneratedUiCatalog::LensAtomKit,
             catalog_version: GeneratedUiCatalogVersion::lens_atom_kit(),
-            components: Vec::new(),
+            components: STOCK.clone(),
         }
     }
 }
@@ -276,17 +274,43 @@ pub struct GeneratedUiComponentAtom {
     /// card's `$state`, so the component sees plain values only.
     #[serde(default = "admit_any_props", serialize_with = "serialize_props")]
     pub props: serde_json::Value,
+    /// Custom inputs bind by schema property name. The ordinary node-level
+    /// SelfUiBinding stays a closed vocabulary for built-in controls.
+    #[serde(
+        rename = "$bind",
+        default,
+        skip_serializing_if = "std::collections::BTreeMap::is_empty"
+    )]
+    pub bindings: std::collections::BTreeMap<String, crate::wire::wire_ids::SelfUiStateKey>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub action: Option<SelfUiAction>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution: Option<super::ExecutionRequest>,
 }
 
 impl GeneratedUiComponentAtom {
     pub(in crate::wire) fn validate(&self) -> Result<()> {
         validate_prop_expressions(&self.props, WireBounds::CEILING.prop_expression_depth)?;
+        for property in self.bindings.keys() {
+            crate::wire::validate::validate_lens_token("component input", property)?;
+            if self.props.get(property).is_some() {
+                return Err(Error::InvalidConfig(
+                    "component $bind conflicts with a literal input".into(),
+                ));
+            }
+        }
         if !self.props.is_object() {
             return Err(Error::InvalidConfig(
                 "generated-ui component props must be a JSON object".to_string(),
             ));
+        }
+        if self.catalog.as_str() == LENS_ATOM_KIT_CATALOG
+            && matches!(self.name.as_str(), "Drawing" | "Motion")
+        {
+            // Geometry is typed data, never a deferred expression that could
+            // evade accounting until after the segment became visible.
+            let _: super::Drawing = serde::Deserialize::deserialize(&self.props["drawing"])
+                .map_err(|e| Error::InvalidConfig(format!("invalid drawing data: {e}")))?;
         }
         if let Some(action) = &self.action {
             action.validate()?;
@@ -340,9 +364,12 @@ mod tests {
             catalog_version_or_kit(&GeneratedUiCatalog::LensAtomKit, None).unwrap();
         assert_eq!(version.as_str(), LENS_ATOM_KIT_CATALOG_VERSION);
         assert_eq!(serde_json::to_value(&version).unwrap(), json!("3.0.0"));
+        let stock = GeneratedUiCatalogDescriptor::lens_atom_kit();
+        let names: Vec<_> = stock.components.iter().map(|c| c.name.as_str()).collect();
+        assert_eq!(names, ["Chart", "Drawing", "Motion"]);
         assert_eq!(
             serde_json::to_value(GeneratedUiCatalogDescriptor::lens_atom_kit()).unwrap(),
-            json!({"catalog": "lens_atom_kit", "catalogVersion": "3.0.0", "components": []})
+            json!({"catalog": "lens_atom_kit", "catalogVersion": "3.0.0", "components": stock_components()})
         );
     }
 
@@ -388,4 +415,48 @@ mod tests {
         check_wire_bounds(&GeneratedUiSurfaceCapabilities::text_only(), &built_in_bounds)
             .expect("built-in kit catalog passes");
     }
+}
+
+pub(super) static STOCK: std::sync::LazyLock<Vec<GeneratedUiComponentSchema>> =
+    std::sync::LazyLock::new(stock_components);
+
+fn stock_components() -> Vec<GeneratedUiComponentSchema> {
+    use serde_json::json;
+    let color = json!({"type":"string", "pattern":"^(token:[a-zA-Z0-9_.-]+|#[0-9a-fA-F]{6})$"});
+    let dimension = json!({"type":"number", "exclusiveMinimum":0});
+    let mut result = Vec::new();
+    for (name, slot, payload, data) in [
+        (
+            "Chart",
+            "chart",
+            "values",
+            json!({"type":"array","items":{"type":"number"},"minItems":1}),
+        ),
+        (
+            "Drawing",
+            "drawing",
+            "drawing",
+            json!({"type":"object","required":["nodes","label"]}),
+        ),
+        (
+            "Motion",
+            "motion",
+            "drawing",
+            json!({"type":"object","required":["nodes","motion","label"]}),
+        ),
+    ] {
+        let schema = json!({
+            "type":"object", "additionalProperties":false, "component_slot":slot,
+            "required":["label","width","height","color",payload],
+            "properties":{
+                "label":{"type":"string","pattern":"[^\\s]"}, "width":dimension, "height":dimension,
+                "color":color, (payload):data,
+            }
+        });
+        result.push(GeneratedUiComponentSchema {
+            name: GeneratedUiComponentName::new(name).unwrap(),
+            schema,
+        });
+    }
+    result
 }

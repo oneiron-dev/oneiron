@@ -7,14 +7,14 @@
 use super::render::{lower, tree_refused};
 use super::{LensBody, done, no_such, writer};
 use crate::forms::{CardArgs, CardEmitArgs, CardPatchArgs, CardPhase, CardRead, CardReadArgs, CardRespondArgs, CardState};
-use crate::wire::bounds::check_wire_bounds;
+use crate::wire::bounds::{LensLimits, within};
 use crate::wire::generated_ui::{
     GeneratedUiRender, GeneratedUiSegment, GeneratedUiStatePatch, GeneratedUiStateSnapshot,
     GeneratedUiStream, GeneratedUiStreamOutcome, LensElementRef, apply_generated_ui_state_patch,
     validate_generated_ui_state_bindings,
 };
 use crate::wire::validate::validate_lens_token;
-use crate::{kinds, words};
+use crate::{keys, kinds, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::store::{Draft, Row, RowKey, View};
@@ -84,21 +84,26 @@ impl CardChange {
     }
 }
 
-/// The ceilings of a card, in code: every write and every read of a card replays its rows, so what one card may
-/// hold is held. They keep the process alive and are no policy. An archive is taken at the ceiling too.
-const CARD_CEILING_ROWS: usize = 4 * 1024;
+#[cfg(test)]
+const CARD_CEILING_ROWS: usize = 4_096;
+#[cfg(test)]
 const CARD_CEILING_BYTES: usize = 64 * 1024 * 1024;
 
-/// One more part, patch or response keeps the card under its ceilings, or the refusal names the ceiling passed.
-fn under_the_card_ceiling(changes: &[Stored], more: &CardChange) -> Result<(), Refusal> {
-    let bytes = changes.iter().map(|stored| stored.change.bytes()).sum::<usize>() + more.bytes();
-    if changes.len() >= CARD_CEILING_ROWS {
-        return Err(Refusal::new(words::OVER_BOUND, format!("a card holds at most {CARD_CEILING_ROWS} rows (the ceiling in code CARD_CEILING_ROWS)")));
-    }
-    match bytes > CARD_CEILING_BYTES {
-        true => Err(Refusal::new(words::OVER_BOUND, format!("a card's parts and patches of {bytes} bytes are over the ceiling of {CARD_CEILING_BYTES} bytes (the ceiling in code CARD_CEILING_BYTES)"))),
-        false => Ok(()),
-    }
+/// An archive remains possible at the ceiling. Never charge its marker as content on replay.
+fn under_the_card_ceiling(
+    changes: &[Stored],
+    more: Option<&CardChange>,
+    limits: LensLimits,
+) -> Result<(), Refusal> {
+    let content = changes
+        .iter()
+        .map(|s| &s.change)
+        .chain(more)
+        .filter(|c| !matches!(c, CardChange::Archive));
+    let (rows, bytes) = content.fold((0, 0usize), |(n, total), c| {
+        (n + 1, total.saturating_add(c.bytes()))
+    });
+    limits.card(rows, bytes)
 }
 
 /// A card is ended by its emitter alone: an archive row of anyone else (written before this rule, or by another
@@ -137,17 +142,23 @@ fn not_the_emitter(why: &str) -> Refusal {
 /// other holder of the verb takes a slot of the card, replaces it or patches its tree. A part the stream refuses
 /// is left out too, as a patch that no longer fits is: two machines' rows meet as a set, and no row makes a card
 /// unreadable. A refused push leaves the stream as it was.
-fn stream_of(changes: &[Stored]) -> GeneratedUiStream {
-    let mut stream = GeneratedUiStream::new();
+fn stream_of(changes: &[Stored], limits: LensLimits) -> Result<GeneratedUiStream, Refusal> {
+    under_the_card_ceiling(changes, None, limits)?;
+    let mut stream = GeneratedUiStream::with_limits(limits);
     let emitter = emitter(changes);
     for stored in changes {
         if let CardChange::Part { segment, .. } = &stored.change
             && Some(stored.who) == emitter
         {
-            let _ = stream.push_json(segment);
+            if let Err(why) = stream.push_json(segment) {
+                // A policy change must be visible, not silently turn a stored card into a different one.
+                if why.to_string().contains("lens.") {
+                    return Err(Refusal::new(words::OVER_BOUND, why.to_string()));
+                }
+            }
         }
     }
-    stream
+    Ok(stream)
 }
 
 impl LensBody {
@@ -180,23 +191,63 @@ impl LensBody {
             if archived(&changes) {
                 return Err(no_such("open card"));
             }
-            under_the_card_ceiling(&changes, &change)?;
+            under_the_card_ceiling(&changes, Some(&change), self.bounds(cx))?;
         }
-        let stored = Stored { change, who: writer(cx, core).writer.id, read: changes.len() as u32, when: cx.at.0, key };
-        let form = CardRow { change: stored.change.clone(), read: stored.read };
-        let draft = Draft::in_form(RowKey::new(kinds::TABLE_CARD, stored.key.clone()), kinds::CARD, cx.place, &form).map_err(|_| tree_refused("the card's row does not encode"))?;
-        let batch = core.memory().put_table_row(view, self.kind(&kinds::CARD), &writer(cx, core), draft, std::slice::from_ref(turn))?;
+        let stored = Stored {
+            change,
+            who: writer(cx, core).writer.id,
+            read: u32::try_from(changes.len())
+                .ok()
+                .filter(|&n| n < u32::MAX)
+                .ok_or_else(|| tree_refused("card row count does not fit u32"))?,
+            when: cx.at.0,
+            key,
+        };
+        let form = CardRow {
+            change: stored.change.clone(),
+            read: stored.read,
+        };
+        let draft = Draft::in_form(
+            RowKey::new(kinds::TABLE_CARD, stored.key.clone()),
+            kinds::CARD,
+            cx.place,
+            &form,
+        )
+        .map_err(|_| tree_refused("the card's row does not encode"))?;
+        let batch = core.memory().put_table_row(
+            view,
+            self.kind(&kinds::CARD),
+            &writer(cx, core),
+            draft,
+            std::slice::from_ref(turn),
+        )?;
         changes.push(stored);
         done(&CardState { phase: phase_of(&changes, whole), rows: changes.len() as u32 }, batch)
     }
 
     fn within_bounds<T: Serialize>(&self, cx: &ActContext, value: &T) -> Result<(), Refusal> {
-        check_wire_bounds(value, &self.bounds(cx)).map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))
+        self.bounds(cx)
+            .check(value)
+            .map_err(|why| Refusal::new(words::OVER_BOUND, why.to_string()))
     }
 
-    pub(super) fn card_emit(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardEmitArgs) -> Result<Answer, Refusal> {
-        crate::file::under_the_ceiling("a part of a card", args.segment.len())?;
-        let mut json: serde_json::Value = serde_json::from_str(&args.segment).map_err(tree_refused)?;
+    pub(super) fn card_emit(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: CardEmitArgs,
+    ) -> Result<Answer, Refusal> {
+        within(
+            keys::FILE_BYTES_MAX,
+            self.bounds(cx).file_bytes_max,
+            args.segment.len(),
+        )?;
+        // Read the original header before JSON object normalization can hide
+        // duplicate sequence fields, even when we must reframe a long literal.
+        crate::wire::generated_ui::check_segment_header(&args.segment).map_err(tree_refused)?;
+        let mut json: serde_json::Value =
+            serde_json::from_str(&args.segment).map_err(tree_refused)?;
         if self.refuses_addresses(cx) {
             crate::file::address_in_leaf(&json)?;
         }
@@ -216,32 +267,70 @@ impl LensBody {
         if emitter(&changes).is_some_and(|emitter| emitter != writer(cx, core).writer.id) {
             return Err(not_the_emitter("a part of a card is taken only from the writer of the card's first card_start"));
         }
-        // One act writes one part: a second part under the same act would replace the row the first one wrote.
+        // The STREAM is asked before a row is written: the emitter's stored parts in their order, then this one. A
+        // part the stream refuses (a second `card_start`, a part out of order, a part of another card) is refused
+        // here and nothing is stored: one more row never makes a card unreadable, and none keeps it from being whole.
+        let mut stream = stream_of(&changes, self.bounds(cx))?;
+        let before = stream.next_sequence();
+        stream.push_json(&framed).map_err(tree_refused)?;
+        let duplicate = before.is_some() && before == stream.next_sequence();
+        let whole = stream.into_render().is_ok();
+        if duplicate {
+            let state = CardState {
+                phase: phase_of(&changes, whole),
+                rows: changes.len() as u32,
+            };
+            return done(&state, Default::default());
+        }
+        // Exact numbered retries above do not write. A different part cannot replace
+        // the first row under the same act, even if it has a valid next sequence.
         let key = self.card_row_key(cx, core, &args.turn, &card, false);
         if changes.iter().any(|stored| stored.key == key) {
             return Err(tree_refused("this act already wrote a part of the card"));
         }
-        // The STREAM is asked before a row is written: the emitter's stored parts in their order, then this one. A
-        // part the stream refuses (a second `card_start`, a part out of order, a part of another card) is refused
-        // here and nothing is stored: one more row never makes a card unreadable, and none keeps it from being whole.
-        let mut stream = stream_of(&changes);
-        stream.push_json(&framed).map_err(tree_refused)?;
-        let whole = stream.into_render().is_ok();
-        self.card_change(cx, view, core, &args.turn, &card, changes, whole, CardChange::Part { segment: framed, last: args.last })
+        self.card_change(
+            cx,
+            view,
+            core,
+            &args.turn,
+            &card,
+            changes,
+            whole,
+            CardChange::Part {
+                segment: framed,
+                last: args.last,
+            },
+        )
     }
 
-    pub(super) fn card_patch(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CardPatchArgs) -> Result<Answer, Refusal> {
-        crate::file::under_the_ceiling("a patch of a card", args.patch.len())?;
+    pub(super) fn card_patch(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        args: CardPatchArgs,
+    ) -> Result<Answer, Refusal> {
+        within(
+            keys::FILE_BYTES_MAX,
+            self.bounds(cx).file_bytes_max,
+            args.patch.len(),
+        )?;
         let json: serde_json::Value = serde_json::from_str(&args.patch).map_err(tree_refused)?;
         if self.refuses_addresses(cx) {
             crate::file::address_in_leaf(&json)?;
         }
-        let patch: Vec<GeneratedUiStatePatch> = serde_json::from_value(json).map_err(tree_refused)?;
+        let patch: Vec<GeneratedUiStatePatch> =
+            serde_json::from_value(json).map_err(tree_refused)?;
+        within(
+            keys::PATCH_OPS_MAX,
+            self.bounds(cx).patch_ops_max,
+            patch.len(),
+        )?;
         self.within_bounds(cx, &patch)?;
         // A patch is typed against the card's own `$state` schema and bound controls.
         validate_lens_token("the id of a card", &args.card).map_err(tree_refused)?;
         let changes = self.card_changes(cx, view, &args.turn, &args.card);
-        let (Drawn::Whole(render), initial_state) = draw(&changes)? else {
+        let (Drawn::Whole(render), initial_state) = draw(&changes, self.bounds(cx))? else {
             return Err(no_such("whole card"));
         };
         let initial_state = initial_state.as_ref().unwrap_or(&render.state);
@@ -269,7 +358,9 @@ impl LensBody {
         // any holder of the verb shuts out nobody.
         validate_lens_token("the id of a card", &args.card).map_err(tree_refused)?;
         let changes = self.card_changes(cx, view, &args.turn, &args.card);
-        let Drawn::Whole(render) = drawn(&changes)? else { return Err(no_such("whole card")) };
+        let Drawn::Whole(render) = draw(&changes, self.bounds(cx))?.0 else {
+            return Err(no_such("whole card"));
+        };
         if archived(&changes) {
             return Err(no_such("open card"));
         }
@@ -300,7 +391,7 @@ impl LensBody {
         }
         let surface = self.surface_of(cx, &args.surface)?;
         // A card that is whole is drawn lowered to the surface; a card not yet whole gives what its parts hold.
-        let card = drawn(&changes)?;
+        let card = draw(&changes, self.bounds(cx))?.0;
         let phase = phase_of(&changes, matches!(card, Drawn::Whole(_)));
         let (render, fingerprint, lowered) = match card {
             Drawn::Whole(mut render) => {
@@ -308,7 +399,12 @@ impl LensBody {
                 self.within_bounds(cx, &render)?;
                 let fingerprint = card_fingerprint(&render);
                 let lowered = lower(&mut render, &surface);
-                (serde_json::to_string(&render).map_err(tree_refused)?, Some(fingerprint), lowered)
+                self.execution_profiles(cx, &mut render);
+                (
+                    serde_json::to_string(&render).map_err(tree_refused)?,
+                    Some(fingerprint),
+                    lowered,
+                )
             }
             Drawn::Partial(text) => (text, None, 0),
         };
@@ -333,8 +429,11 @@ enum Drawn {
 
 /// Puts a card together from its changes: the parts through the wire's stream reader, then the patches.
 /// Returns the drawn card alongside its initial `$state` schema when any patch row was seen.
-fn draw(changes: &[Stored]) -> Result<(Drawn, Option<GeneratedUiStateSnapshot>), Refusal> {
-    Ok(match stream_of(changes).outcome() {
+fn draw(
+    changes: &[Stored],
+    limits: LensLimits,
+) -> Result<(Drawn, Option<GeneratedUiStateSnapshot>), Refusal> {
+    Ok(match stream_of(changes, limits)?.outcome() {
         GeneratedUiStreamOutcome::Render(mut render) => {
             let mut initial_state: Option<GeneratedUiStateSnapshot> = None;
             {
@@ -343,6 +442,7 @@ fn draw(changes: &[Stored]) -> Result<(Drawn, Option<GeneratedUiStateSnapshot>),
                     if let CardChange::Patch { patch } = &stored.change {
                         let patch: Vec<GeneratedUiStatePatch> =
                             serde_json::from_str(patch).map_err(tree_refused)?;
+                        within(keys::PATCH_OPS_MAX, limits.patch_ops_max, patch.len())?;
                         let schema = initial_state.get_or_insert_with(|| render.state.clone());
                         // A patch that no longer fits the state or its bound controls is left out.
                         if let Ok(state) =
@@ -375,8 +475,9 @@ fn draw(changes: &[Stored]) -> Result<(Drawn, Option<GeneratedUiStateSnapshot>),
 }
 
 /// Puts a card together from its changes: the parts through the wire's stream reader, then the patches.
+#[cfg(test)]
 fn drawn(changes: &[Stored]) -> Result<Drawn, Refusal> {
-    draw(changes).map(|(card, _)| card)
+    draw(changes, LensLimits::SEED).map(|(card, _)| card)
 }
 
 #[cfg(test)]
@@ -457,14 +558,35 @@ mod tests {
     fn a_card_at_its_ceiling_of_rows_or_bytes_takes_no_row_more_and_the_refusal_names_the_ceiling() {
         let part = |bytes: usize| CardChange::Part { segment: "x".repeat(bytes), last: false };
         let full = stored((0..CARD_CEILING_ROWS).map(|_| part(0)));
-        assert!(under_the_card_ceiling(&full[1..], &part(1)).is_ok());
-        let refusal = under_the_card_ceiling(&full, &part(1)).expect_err("a card at its ceiling of rows");
+        assert!(
+            under_the_card_ceiling(&full[1..], Some(&part(1)), super::LensLimits::SEED).is_ok()
+        );
+        let refusal = under_the_card_ceiling(&full, Some(&part(1)), super::LensLimits::SEED)
+            .expect_err("a card at its ceiling of rows");
         assert_eq!(refusal.word, crate::words::OVER_BOUND);
-        assert!(refusal.why.contains("CARD_CEILING_ROWS"), "{}", refusal.why);
+        assert!(
+            refusal.why.contains("lens.card.rows_max"),
+            "{}",
+            refusal.why
+        );
         let heavy = stored([part(CARD_CEILING_BYTES)]);
-        assert!(under_the_card_ceiling(&heavy, &CardChange::Patch { patch: String::new() }).is_ok());
-        let refusal = under_the_card_ceiling(&heavy, &part(1)).expect_err("a card at its ceiling of bytes");
-        assert!(refusal.why.contains("CARD_CEILING_BYTES"), "{}", refusal.why);
+        assert!(
+            under_the_card_ceiling(
+                &heavy,
+                Some(&CardChange::Patch {
+                    patch: String::new()
+                }),
+                super::LensLimits::SEED
+            )
+            .is_ok()
+        );
+        let refusal = under_the_card_ceiling(&heavy, Some(&part(1)), super::LensLimits::SEED)
+            .expect_err("a card at its ceiling of bytes");
+        assert!(
+            refusal.why.contains("lens.card.bytes_max"),
+            "{}",
+            refusal.why
+        );
     }
 
     #[test]

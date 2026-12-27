@@ -2,8 +2,8 @@
 //! The staged version boundary every generated-UI envelope crosses first
 //! (FIX 7967, 7970): the protocol version
 //! and the whole-card fallback are read before any typed tree or catalog
-//! decoding. That first pass reads those two members alone and skips every
-//! other value unread, at any depth. A version this build does not know
+//! decoding. That first pass reads only version fields, catalog name and
+//! fallback text. It skips every other value unread, at any depth. A version this build does not know
 //! yields its fallback text alone, its body never interpreted; a supported
 //! one is decoded from the same original text by its own typed decoder,
 //! with every structural error it had before.
@@ -11,7 +11,7 @@
 use std::fmt;
 
 use serde::de::{self, DeserializeOwned, IgnoredAny};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{GENERATED_UI_WIRE_VERSION, GeneratedUiCard, GeneratedUiRender};
 use crate::wire::atom::LensText;
@@ -24,6 +24,7 @@ use crate::{Error, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GeneratedUiFallback {
     pub protocol_version: u64,
+    pub reason: String,
     pub fallback_text: LensText,
 }
 
@@ -62,13 +63,16 @@ fn decode_staged<T: DeserializeOwned>(text: &str, kind: &str) -> Result<Generate
         .map_err(|error| Error::InvalidConfig(format!("generated-ui {kind}: {error}")))
 }
 
-/// What the first pass reads of an envelope: its `protocolVersion` and its
+/// What the first pass reads of an envelope: its versions, catalog and
 /// whole-card `fallbackText`. Every other member is skipped unread. A member
 /// of another shape, a repeated one, or a value that is no object reads as
 /// naming nothing more, for the typed decode to judge.
 #[derive(Debug, Default)]
 pub(super) struct GeneratedUiEnvelopeHead {
     protocol_version: Option<u64>,
+    catalog: Option<String>,
+    catalog_version: Option<String>,
+    envelope_version: Option<String>,
     fallback_text: Option<String>,
 }
 
@@ -80,12 +84,24 @@ impl GeneratedUiEnvelopeHead {
     /// The fallback of an envelope that names a protocol version other than
     /// this build's; `None` when it names this build's, or none.
     pub(super) fn unsupported_fallback(&self, kind: &str) -> Result<Option<GeneratedUiFallback>> {
-        let Some(protocol_version) = self.protocol_version else {
+        let current = u64::from(GENERATED_UI_WIRE_VERSION);
+        let protocol_version = self.protocol_version.unwrap_or(current);
+        let reason = if protocol_version != current {
+            format!("unsupported wire version {protocol_version}")
+        } else if let Some(version) = &self.envelope_version {
+            // The current envelope has no separate version member.
+            format!("unsupported envelope version {version}")
+        } else if let Some(version) = &self.catalog_version
+            && self
+                .catalog
+                .as_deref()
+                .is_none_or(|name| name == "lens_atom_kit")
+            && version != super::LENS_ATOM_KIT_CATALOG_VERSION
+        {
+            format!("unsupported catalog version {version}")
+        } else {
             return Ok(None);
         };
-        if protocol_version == u64::from(GENERATED_UI_WIRE_VERSION) {
-            return Ok(None);
-        }
         let fallback_text = self
             .fallback_text
             .clone()
@@ -93,7 +109,7 @@ impl GeneratedUiEnvelopeHead {
             .transpose()?
             .ok_or_else(|| {
                 Error::InvalidConfig(format!(
-                    "generated-ui {kind} of unsupported wire version {protocol_version} must carry its whole-card fallbackText"
+                    "generated-ui {kind} of {reason} must carry its whole-card fallbackText"
                 ))
             })?;
         validate_required_lens_text(
@@ -102,6 +118,7 @@ impl GeneratedUiEnvelopeHead {
         )?;
         Ok(Some(GeneratedUiFallback {
             protocol_version,
+            reason,
             fallback_text,
         }))
     }
@@ -116,6 +133,9 @@ impl<'de> Deserialize<'de> for GeneratedUiEnvelopeHead {
         #[serde(field_identifier, rename_all = "camelCase")]
         enum Field {
             ProtocolVersion,
+            Catalog,
+            CatalogVersion,
+            EnvelopeVersion,
             FallbackText,
             #[serde(other)]
             Other,
@@ -141,6 +161,22 @@ impl<'de> Deserialize<'de> for GeneratedUiEnvelopeHead {
                             let value = map.next_value::<HeadScalar>()?;
                             if let HeadScalar::Number(version) = value {
                                 head.protocol_version.get_or_insert(version);
+                            }
+                        }
+                        Field::Catalog | Field::CatalogVersion | Field::EnvelopeVersion => {
+                            let slot = match field {
+                                Field::Catalog => &mut head.catalog,
+                                Field::CatalogVersion => &mut head.catalog_version,
+                                _ => &mut head.envelope_version,
+                            };
+                            match map.next_value::<HeadScalar>()? {
+                                HeadScalar::Text(text) => {
+                                    slot.get_or_insert(text);
+                                }
+                                HeadScalar::Number(n) => {
+                                    slot.get_or_insert(n.to_string());
+                                }
+                                _ => {}
                             }
                         }
                         Field::FallbackText => {
@@ -199,8 +235,16 @@ impl<'de> Deserialize<'de> for GeneratedUiEnvelopeHead {
 /// skipped unread.
 #[derive(Debug, Default)]
 pub(super) struct GeneratedUiSegmentHead {
+    pub(super) generation: Option<u64>,
+    pub(super) sequence: Option<u64>,
     pub(super) segment: Option<String>,
     pub(super) payload: GeneratedUiEnvelopeHead,
+}
+
+pub(crate) fn check_segment_header(line: &str) -> Result<()> {
+    serde_json::from_str::<GeneratedUiSegmentHead>(line)
+        .map(|_| ())
+        .map_err(|e| Error::InvalidConfig(format!("generated-ui segment: {e}")))
 }
 
 impl<'de> Deserialize<'de> for GeneratedUiSegmentHead {
@@ -212,6 +256,9 @@ impl<'de> Deserialize<'de> for GeneratedUiSegmentHead {
         #[serde(field_identifier, rename_all = "camelCase")]
         enum Field {
             Segment,
+            Generation,
+            Sequence,
+            EnvelopeVersion,
             Payload,
             #[serde(other)]
             Other,
@@ -231,18 +278,48 @@ impl<'de> Deserialize<'de> for GeneratedUiSegmentHead {
                 A: de::MapAccess<'de>,
             {
                 let mut head = GeneratedUiSegmentHead::default();
+                let mut envelope = None;
+                let mut payload = false;
                 while let Some(field) = map.next_key::<Field>()? {
                     match field {
-                        Field::Segment => {
-                            if let HeadScalar::Text(segment) = map.next_value::<HeadScalar>()? {
-                                head.segment.get_or_insert(segment);
+                        Field::Sequence | Field::Generation => {
+                            let slot = match field {
+                                Field::Sequence => &mut head.sequence,
+                                _ => &mut head.generation,
+                            };
+                            if slot.replace(map.next_value()?).is_some() {
+                                return Err(de::Error::custom("duplicate stream position"));
                             }
                         }
-                        Field::Payload => head.payload = map.next_value()?,
+                        Field::Segment => {
+                            if head.segment.replace(map.next_value()?).is_some() {
+                                return Err(de::Error::duplicate_field("segment"));
+                            }
+                        }
+                        Field::EnvelopeVersion => {
+                            if envelope.is_some() {
+                                return Err(de::Error::duplicate_field("envelopeVersion"));
+                            }
+                            envelope = Some(match map.next_value::<HeadScalar>()? {
+                                HeadScalar::Text(s) => s,
+                                HeadScalar::Number(n) => n.to_string(),
+                                _ => return Err(de::Error::custom("invalid envelopeVersion")),
+                            });
+                        }
+                        Field::Payload => {
+                            if payload {
+                                return Err(de::Error::duplicate_field("payload"));
+                            }
+                            head.payload = map.next_value()?;
+                            payload = true;
+                        }
                         Field::Other => {
                             map.next_value::<IgnoredAny>()?;
                         }
                     }
+                }
+                if envelope.is_some() {
+                    head.payload.envelope_version = envelope;
                 }
                 Ok(head)
             }
@@ -365,4 +442,15 @@ mod tests {
         let blank = GeneratedUiRender::decode_json(r#"{"protocolVersion": 999, "fallbackText": " "}"#);
         assert!(blank.is_err());
     }
+}
+
+/// Editable transport: the typed card can change, but custom blocks must travel
+/// as raw JSON (including duplicate keys, spacing, escapes and numeric spelling).
+/// Blocks are never passed to a renderer or interpreted as capabilities.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct GeneratedUiEditable {
+    pub card: GeneratedUiCard,
+    #[serde(default)]
+    pub custom_blocks: Vec<Box<serde_json::value::RawValue>>,
 }
