@@ -291,7 +291,8 @@ fn weights_of(map: &BTreeMap<String, Value>) -> BlendWeights {
 
 /// The floors of the key: a pair under `<space>/<kind>`, one under `<space>` for every kind there, and one under
 /// `default` for every space with none of its own. `Err`: the entries that do not read as one of these, each by name. A
-/// pair out of range is never clamped, and no entry is left out in silence.
+/// pair out of range is never clamped. Hex space names ignore case; kind names do not. Two entries
+/// for the same key are refused rather than choosing one in map order.
 fn floors_of(map: &BTreeMap<String, Value>) -> Result<NoMatchFloors, String> {
     let mut floors = NoMatchFloors::default();
     let mut unread = Vec::new();
@@ -302,11 +303,15 @@ fn floors_of(map: &BTreeMap<String, Value>) -> Result<NoMatchFloors, String> {
         match (entry.split_once('/'), floors_in_hundredths(value)) {
             (None, Some(pair)) if entry == DEFAULT_ENTRY => floors.pair = Some(pair),
             (None, Some(pair)) if is_space(entry) => {
-                floors.by_space.insert(entry.clone(), pair);
+                if floors.by_space.insert(entry.to_ascii_lowercase(), pair).is_some() {
+                    unread.push(format!("{entry:?}"));
+                }
             }
             (Some((space, kind)), Some(pair)) if is_space(space) && is_kind(kind) => {
-                let of_space = floors.keyed.entry(space.to_owned()).or_default();
-                of_space.insert(kind.to_owned(), pair);
+                let of_space = floors.keyed.entry(space.to_ascii_lowercase()).or_default();
+                if of_space.insert(kind.to_owned(), pair).is_some() {
+                    unread.push(format!("{entry:?}"));
+                }
             }
             _ => unread.push(format!("{entry:?}")),
         }

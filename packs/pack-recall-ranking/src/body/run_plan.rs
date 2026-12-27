@@ -411,7 +411,11 @@ impl<'a> Run<'a> {
                 break;
             };
             let last = !matches!(decision.next, Next::Again { .. });
-            if self.operate(n, &decision.operations, last)? || decision.next == Next::Nothing {
+            if self.operate(n, &decision.operations, last)? {
+                return Ok(Some(self.abstained()));
+            }
+            if decision.next == Next::Nothing {
+                self.withheld.extend(self.set.keys().cloned());
                 return Ok(Some(self.abstained()));
             }
             let Next::Again { gather } = &decision.next else {
@@ -722,7 +726,6 @@ impl<'a> Run<'a> {
         let (cut, replaced_by) = said_of_cuts(cut);
         let mut withheld = self.withheld;
         withheld.retain(|key| !before.contains(key) && (rounds == 1 || !named.contains(key)));
-        let empty = empty_reason(!rows.is_empty(), None, self.ranked);
         let mark = match () {
             _ if self
                 .why
@@ -734,6 +737,13 @@ impl<'a> Run<'a> {
             _ if self.why.is_empty() && self.dropped.is_none() => Mark::Full,
             _ => Mark::Degraded,
         };
+        let only_floor =
+            self.ranked == 0 && cut.is_empty() && !withheld.is_empty() && mark != Mark::Partial;
+        let empty = empty_reason(
+            !rows.is_empty(),
+            only_floor.then_some(EmptyReason::BelowThreshold),
+            self.ranked,
+        );
         let form = self.asked.form;
         let reply = Reply {
             mark,
@@ -765,6 +775,11 @@ impl<'a> Run<'a> {
             true => (Mark::Partial, None),
             false => (Mark::Abstained, Some(Why::NoEvidence)),
         };
+        let empty = empty_reason(
+            false,
+            (!late).then_some(EmptyReason::BelowThreshold),
+            self.ranked,
+        );
         let told = self.why.into_iter().filter(|why| match why {
             Why::ReadCeiling { .. } => true,
             Why::Deadline { .. } => late,
@@ -780,7 +795,7 @@ impl<'a> Run<'a> {
             reads: self.reads,
             cut,
             withheld_by_floor: withheld as u32,
-            empty: Some(empty_of(EmptyReason::BelowThreshold, None)),
+            empty: empty.map(|reason| empty_of(reason, None)),
             replaced_by,
             ..Reply::default()
         };

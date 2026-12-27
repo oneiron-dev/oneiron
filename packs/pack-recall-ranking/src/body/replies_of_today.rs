@@ -106,7 +106,7 @@ pub(super) struct Vault {
     /// The vault has an embedder of its own, which makes the vector of a question.
     pub(super) embeds: bool,
     /// The time of the act each read takes, in microseconds.
-    a_read_takes: u64,
+    pub(super) a_read_takes: u64,
     /// Rows returned across pages, counting repeated reads of the same row.
     page_rows: Cell<usize>,
     /// Each read and the row it named; a read that names several is there once for each.
