@@ -260,6 +260,21 @@ pub(super) fn sources_of_words(act: &Act, entity: EntityId, places: &[core_pack_
     Ok(sources)
 }
 
+/// The visible forks that settle together. A shipped text's active fork is open but
+/// is the destination of a settlement, not one of its sources.
+pub(super) fn open_forks_of_proposal(
+    act: &Act,
+    entity: EntityId,
+    proposal: Id,
+) -> Result<Vec<ForkRow>, Refusal> {
+    let home = act.home(entity)?;
+    Ok(act
+        .forks_of(entity)?
+        .into_iter()
+        .filter(|f| f.proposal == proposal && f.state == ForkState::Open && f.fork != home)
+        .collect())
+}
+
 pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
     // The exact version of a fork this accept names, if it names one: else each fork as it stands.
     let mut exact: Option<DocumentCut> = None;
@@ -270,13 +285,7 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
             (fork.entity, vec![act.fork_row(fork)?], how, BTreeMap::new())
         }
         AcceptArgs::Proposal { entity, proposal, how, each } => {
-            // The forks of one proposal settle together: every open fork of it that this act is shown, save the one of a
-            // shipped text that is in force.
-            let home = act.home(entity)?;
-            let waits = |f: &ForkRow| f.state == ForkState::Open && f.fork != home;
-            let pending = act.forks_of(entity)?.into_iter();
-            let pending = pending.filter(|f| f.proposal == proposal && waits(f));
-            let pending: Vec<ForkRow> = pending.collect();
+            let pending = open_forks_of_proposal(act, entity, proposal)?;
             if pending.is_empty() {
                 return Err(Refusal::new(words::NO_SUCH_PROPOSAL, "the proposal has no open fork shown to this act"));
             }

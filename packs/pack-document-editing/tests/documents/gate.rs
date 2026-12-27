@@ -3,15 +3,24 @@
 //! Every text is read and written through the Gate's text door (run J3) on a page whose kind admits the documents
 //! pack's writers; the other sentences are in `text_door.rs`.
 
-use crate::{home, page, vault};
+use crate::{TEST, home, page, vault};
 use core_gate::types::HeldId;
 use core_gate::{CallAnswer, ReceiptEnd};
 use core_grant::Reach;
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
-use core_pack_api::document::{DocumentId};
-use pack_document_editing::forms::{AcceptArgs, AcceptHow, AnchorArgs, AnchorSeen, AnchoredEdit, DocumentSeen, EditArgs, Edited, ForkArgs, ForkState, Forked, Placement, ReadArgs};
-use pack_document_editing::{verbs};
+use core_pack_api::decls::setting::{SettingPlace, Value};
+use core_pack_api::document::DocumentId;
+use core_pack_api::rows::memory::EntityId;
+use core_pack_api::rows::store::View;
+use pack_document_editing::forms::{
+    AcceptArgs, AcceptHow, AnchorArgs, AnchorSeen, AnchoredEdit, BundleEntryV1, BundleForkAcceptV1,
+    BundlePayloadV1, BundleSettledV1, DocumentSeen, EditArgs, Edited, FileMode, ForkArgs, ForkFile,
+    ForkOf, ForkState, Forked, Placement, ReadArgs, RewriteArgs, Settled, ShippedFile,
+    StageBundleV1, Verdict,
+};
+use pack_document_editing::{PACK, keys, kinds, verbs, words};
 use proofs_host::{LetIn, Vault, refused};
 
 const TEXT: &str = "the heron stood in the shallows at dawn";
@@ -84,4 +93,154 @@ fn close_the_vault_while_an_accept_is_pending_after_a_reopen_and_a_tick_the_fork
     vault.close();
     vault.reopen();
     assert!(ran(&mut vault, &verbs::ACCEPT).is_empty() && vault.open_asks().is_empty(), "and not again after another reopen");
+}
+
+fn bundle_merging(entity: EntityId, forks: &[DocumentId]) -> StageBundleV1 {
+    StageBundleV1 {
+        schema_version: 1,
+        request_id: Id::of(TEST, &[b"request", &entity.id().to_stored()]),
+        change_id: Id::of(TEST, &[b"change"]),
+        parents: vec![],
+        predecessors: vec![],
+        entries: vec![BundleEntryV1 {
+            entity,
+            expected_head: None,
+            path_bytes: b"page".to_vec(),
+            mode: FileMode::File,
+            file_id: entity.id(),
+            previous_path_bytes: None,
+            payload: BundlePayloadV1::TextLayout {
+                text: None,
+                layout: vec![],
+            },
+        }],
+        fork_accepts: forks
+            .iter()
+            .map(|&fork| BundleForkAcceptV1 {
+                entity,
+                fork,
+                how: AcceptHow::Merge,
+                at: None,
+            })
+            .collect(),
+        checkpoint_unverified: false,
+        policy: None,
+    }
+}
+
+// Bundles exclude shipped files. Exercise the same proposal enumeration through accept,
+// with review of each fork on and a verdict only for the sibling of the active fork.
+fn shipped_home_is_not_pending(vault: &mut Vault) {
+    let place = core_vault::log::log_place();
+    let fork = |proposal| {
+        ForkOf::File(ForkFile {
+            file: ShippedFile {
+                pack: PACK,
+                path: "PACK.md".into(),
+            },
+            proposal,
+            reason: None,
+        })
+    };
+    let active: Forked = vault.owner(verbs::FORK, &fork(None), place);
+    let sibling: Forked = vault.owner(verbs::FORK, &fork(Some(active.proposal)), place);
+    let entity = active.fork.entity;
+    let bundle = bundle_merging(entity, &[active.fork]);
+    assert_eq!(
+        refused(vault.owner_answer(verbs::STAGE_BUNDLE, &bundle, place)).word,
+        words::NOT_SHOWN
+    );
+    let accept = AcceptArgs::Proposal {
+        entity,
+        proposal: active.proposal,
+        how: AcceptHow::Merge,
+        each: vec![(sibling.fork, Verdict::Accept(AcceptHow::Merge))],
+    };
+    let settled: Settled = vault.owner(verbs::ACCEPT, &accept, place);
+    assert_eq!(settled.forks.len(), 1);
+    assert_eq!(settled.forks[0].fork, sibling.fork);
+}
+
+#[test]
+fn bundle_rejects_partial_proposal_fork_coverage_with_zero_mutation() {
+    let mut vault = vault();
+    let document = page(&mut vault, "page", "middle");
+    let entity = document.entity;
+    let opener = vault.let_in_agent("author", Some(home()));
+    let tree = |vault: &mut Vault| {
+        let read = ReadArgs::Tree {
+            entity,
+            archived: true,
+        };
+        let DocumentSeen::Tree { head, forks, .. } = vault.owner(verbs::READ, &read, home()) else {
+            panic!("a tree")
+        };
+        (head, forks)
+    };
+    // A held rewrite returns a receipt after confirmation. Read its fork from the tree.
+    let mut rewrite = |text: &str, proposal| {
+        let args = RewriteArgs {
+            entity,
+            at: None,
+            text: text.into(),
+            proposal,
+            reason: None,
+            sources: vec![],
+        };
+        let call = vault.call_as(&opener.key, verbs::REWRITE, &args, home());
+        vault.done_or_confirmed(call, &verbs::REWRITE);
+        tree(&mut vault).1
+    };
+    let first = rewrite("left middle", None);
+    let fork_a = &first[0];
+    let both = rewrite("middle right", Some(fork_a.proposal));
+    let fork_b = both.iter().find(|f| f.fork != fork_a.fork).unwrap();
+    assert_eq!(fork_b.proposal, fork_a.proposal);
+    let pair = [fork_a.fork, fork_b.fork];
+    let status = |vault: &mut Vault| {
+        let (head, forks) = tree(vault);
+        let states = pair.map(|id| forks.iter().find(|f| f.fork == id).unwrap().state);
+        (head, states)
+    };
+    let partial = bundle_merging(entity, &[fork_a.fork]);
+    let reviewer = vault.owner_person();
+    for each in [false, true] {
+        vault.put_setting_at(
+            keys::REVIEW_EACH_FORK,
+            SettingPlace::Person(reviewer.0),
+            Value::Bool(each),
+        );
+        let refusal = refused(vault.owner_answer(verbs::STAGE_BUNDLE, &partial, home()));
+        assert_eq!(refusal.word, words::VERDICT_FOR_EACH_FORK);
+        let (head, states) = status(&mut vault);
+        assert_eq!(head, fork_a.base);
+        assert_eq!(states, [ForkState::Open; 2]);
+        // The table includes the bundle receipt as well as the entity's head moves.
+        let store = vault.host().gate().store.snapshot();
+        assert!(store.scan(&kinds::HEAD_MOVE, &[]).is_empty());
+    }
+
+    // Give the agent the bundle powers only now, so its own proposal is what stops it.
+    vault.name_agent(opener.person);
+    let power = core_pack_api::act_power_name(verbs::STAGE_BUNDLE.as_str()).unwrap();
+    vault.give(
+        Holder::person(opener.person),
+        None,
+        &[verbs::STAGE_BUNDLE, power],
+        Reach::At(home()),
+    );
+    let complete = bundle_merging(entity, &pair);
+    let own = vault.call_as(&opener.key, verbs::STAGE_BUNDLE, &complete, home());
+    let (refusal, _) = vault.settled(own).unwrap_err();
+    assert_eq!(refusal.word, words::OWN_PROPOSAL);
+
+    let bundle: BundleSettledV1 = vault.owner(verbs::STAGE_BUNDLE, &complete, home());
+    let (head, states) = status(&mut vault);
+    assert_eq!(states, [ForkState::Merged; 2]);
+    assert_ne!(head, fork_a.base);
+    assert_eq!(head.heads.len(), 1);
+    assert_eq!(bundle.settled_forks[1].head.as_ref(), Some(&head));
+    assert_eq!(text_of(&mut vault, document), "left middle right");
+
+    shipped_home_is_not_pending(&mut vault);
 }

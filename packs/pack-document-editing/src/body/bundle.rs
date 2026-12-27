@@ -150,29 +150,49 @@ fn edit_step(act: &Act, entry: &BundleEntryV1, head: &Head) -> Result<ImportStep
     })
 }
 
+/// Keep import order, but check coverage per proposal regardless of the reviewer's setting.
+fn checked_forks(act: &Act, accepts: &[BundleForkAcceptV1]) -> Result<Vec<ForkRow>, Refusal> {
+    let mut rows = Vec::with_capacity(accepts.len());
+    let mut named = BTreeMap::<_, BTreeSet<_>>::new();
+    for accept in accepts {
+        let row = act.fork_row(accept.fork)?;
+        if row.state != ForkState::Open || row.fork == act.home(accept.entity)? {
+            return Err(Refusal::new(
+                words::FORK_NOT_OPEN,
+                "a bundle can only join an open fork other than the active head",
+            ));
+        }
+        let group = named.entry((accept.entity, row.proposal)).or_default();
+        if group.is_empty() {
+            forks::verdict_is_not_the_openers(act, accept.entity, row.proposal)?;
+        }
+        group.insert(accept.fork);
+        rows.push(row);
+    }
+    for ((entity, proposal), group) in named {
+        let open = forks::open_forks_of_proposal(act, entity, proposal)?;
+        if open.iter().any(|f| !group.contains(&f.fork)) {
+            return Err(Refusal::new(
+                words::VERDICT_FOR_EACH_FORK,
+                "a bundle must settle every open fork of a proposal together",
+            ));
+        }
+    }
+    Ok(rows)
+}
+
 fn imports(
     act: &Act,
     args: &StageBundleV1,
     heads: &Heads,
     pin: &mut BundlePinV1,
 ) -> Result<(Imported, Batch, Vec<ForkRow>), Refusal> {
+    let rows = checked_forks(act, &args.fork_accepts)?;
     let mut steps = Vec::new();
     for entry in &args.entries {
         steps.push(edit_step(act, entry, &heads[&entry.entity])?);
     }
-    let mut rows = Vec::new();
-    let mut checked = BTreeSet::new();
     for accept in &args.fork_accepts {
-        let row = act.fork_row(accept.fork)?;
-        if row.state != ForkState::Open {
-            return Err(Refusal::new(
-                words::FORK_NOT_OPEN,
-                "a bundle fork is no longer open",
-            ));
-        }
-        if checked.insert((accept.entity, row.proposal)) {
-            forks::verdict_is_not_the_openers(act, accept.entity, row.proposal)?;
-        }
         let kind = heads[&accept.entity].kind.clone();
         let read = act.text(accept.fork, accept.at.as_ref().map(|at| &at.text))?;
         let layout = match accept.at.as_ref().and_then(|at| at.layout.clone()) {
@@ -192,7 +212,6 @@ fn imports(
                 at,
             },
         });
-        rows.push(row);
     }
     let (result, batch) = act.memory.import_batch(act.view, &act.writer(), steps)?;
     Ok((result, batch, rows))
