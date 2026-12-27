@@ -3205,6 +3205,103 @@ fn p03_paid_send_becoming_proposal_returns_line_hold_cleanly() {
     assert_eq!(call_script.sends(), 0);
 }
 
+#[test]
+fn p03_idempotent_send_retries_on_unverified_not_there_while_non_idempotent_asks() {
+    let idem_script = Script::new()
+        .on_send(vec![
+            SendOutcome::Unknown,
+            SendOutcome::Sent {
+                answer: framed(b"queued"),
+            },
+        ])
+        .on_look_up(vec![LookUp::NotThere]);
+    let mut g = gate(&idem_script);
+    let idem_req = OutsideRequest {
+        operation: Some(Name::new("mail.smtp.send_once")),
+        look_up: Some(true),
+        safe_to_repeat: Some(true),
+        ..request(b"idempotent")
+    };
+    journal_act(
+        &mut g,
+        &header("idem-not-there", MAIL_SEND_IDEMPOTENT, Origin::Host),
+        &[idem_req],
+        None,
+        &JournalFacts::default(),
+        100,
+    );
+    tick(&mut g, 1_000);
+    assert_eq!(
+        (idem_script.sends(), idem_script.look_ups()),
+        (1, 1),
+        "looked up first; one send in one tick"
+    );
+    assert_eq!(
+        intent(&g, key("idem-not-there", 0)).state,
+        IntentState::IntentWritten,
+        "unmetered idempotent send retries after unverified NotThere"
+    );
+    assert_eq!(asks(&g), 0, "idempotent retry opens no owner ask");
+
+    tick(&mut g, 2_000);
+    assert_eq!(idem_script.sends(), 2);
+    assert_eq!(
+        idem_script.sends_under(id("idem-not-there")),
+        2,
+        "retried cleanly under the same id"
+    );
+    assert_eq!(asks(&g), 0);
+    let row = intent(&g, key("idem-not-there", 0));
+    assert_eq!(
+        row.outcome,
+        Some(IntentOutcome::Sent {
+            answer: status_only(),
+        })
+    );
+    assert_eq!(row.tries, 2);
+
+    for (call, negative) in [
+        ("non-idem-not-there", LookUp::NotThere),
+        (
+            "non-idem-wrong-epoch",
+            LookUp::VerifiedNotThere {
+                operation: Name::new("mail.smtp.send"),
+                sender_epoch: 2,
+                late_arrival_excluded: true,
+            },
+        ),
+        (
+            "non-idem-late-not-excluded",
+            LookUp::VerifiedNotThere {
+                operation: Name::new("mail.smtp.send"),
+                sender_epoch: 1,
+                late_arrival_excluded: false,
+            },
+        ),
+    ] {
+        let non_idem_script = Script::new()
+            .on_send(vec![SendOutcome::Unknown])
+            .on_look_up(vec![negative]);
+        let mut g = gate(&non_idem_script);
+        journal_act(
+            &mut g,
+            &header(call, MAIL_SEND, Origin::Host),
+            &[verifiable_request(b"once")],
+            None,
+            &JournalFacts::default(),
+            100,
+        );
+        tick(&mut g, 1_000);
+        tick(&mut g, 2_000);
+        assert_eq!(non_idem_script.sends(), 1, "{call} must not retry");
+        assert_eq!(non_idem_script.look_ups(), 1, "{call} looked up once");
+        assert_eq!(asks(&g), 1, "{call} opens one owner ask");
+        let row = intent(&g, key(call, 0));
+        assert_eq!(row.state, IntentState::Unknown);
+        assert!(row.ask.is_some());
+    }
+}
+
 // Card T12 and the pack contract's answer form: what the far side's status says of an effect.
 mod doors;
 mod far_answer;

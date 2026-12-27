@@ -1532,7 +1532,10 @@ fn look_up(
             Ok(Next::Again)
         }
         // An answer nobody read (it was read above, by the sender's body) says nothing.
-        uncertain => {
+        LookUp::CannotTell
+        | LookUp::NotThere
+        | LookUp::VerifiedNotThere { .. }
+        | LookUp::Answered { .. } => {
             GATE_LIFE.go(S::Unknown, M::LookUp, S::Unknown)?;
             let view = gate.store.snapshot();
             let here = run_here(gate, times);
@@ -1572,15 +1575,7 @@ fn look_up(
             } else {
                 idempotent(gate, &row)
             };
-            let invalid_negative = matches!(
-                uncertain,
-                LookUp::NotThere | LookUp::VerifiedNotThere { .. }
-            );
-            if !missing_work
-                && can_repeat
-                && !invalid_negative
-                && super::check_sender(gate, &view, &row).is_ok()
-            {
+            if !missing_work && can_repeat && super::check_sender(gate, &view, &row).is_ok() {
                 // "A verb declared idempotent is sent again", under the same id.
                 GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
                 // TRIAL[gate-g7-2]: RN-4 blocks a next try after an unconfirmed one until a receipt or an Owner's write-off; GA-5 sends an idempotent verb again, so the look-up's "cannot tell" closes the try as Run's "check".

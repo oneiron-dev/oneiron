@@ -86,10 +86,13 @@ impl Reservation {
                         fingerprint(b"work", &(work, &row.verb))
                     }
                     Origin::Nested {
-                        carried: Some(lane),
+                        carried: Some(carried),
                         ordinal,
                         ..
-                    } => fingerprint(b"lane", &(lane.work, lane.step, ordinal, &row.verb)),
+                    } => fingerprint(
+                        b"carried",
+                        &(carried.work, carried.step, ordinal, &row.verb),
+                    ),
                     Origin::Nested { outer, ordinal, .. } => {
                         fingerprint(b"nested", &(outer, ordinal, &row.verb))
                     }
