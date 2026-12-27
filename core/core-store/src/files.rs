@@ -1044,3 +1044,27 @@ impl WorkspaceJournal {
         dir.sync_all()
     }
 }
+
+impl Drop for WorkspaceJournal {
+    fn drop(&mut self) {
+        // Unlock before closing so a transient dup in a forked child process holds nothing.
+        let _ = self._held.unlock();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WorkspaceJournal;
+
+    #[test]
+    fn workspace_journal_drop_unlocks_before_close_even_with_cloned_fd() {
+        let vault = tempfile::tempdir().unwrap();
+        let slot = core_base::Id::of(crate::tests::P, &[b"slot"]);
+        let journal = WorkspaceJournal::acquire(vault.path(), slot).unwrap();
+        let inherited = journal._held.try_clone().unwrap();
+        drop(journal);
+
+        let _reopened = WorkspaceJournal::acquire(vault.path(), slot).unwrap();
+        drop(inherited);
+    }
+}
