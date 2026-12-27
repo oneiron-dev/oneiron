@@ -132,3 +132,19 @@ fn lease_defaults_unified_after_p01() {
     assert_eq!(core_gate::tables::TRY_LEASE_DEFAULT_MS, LEASE_MS_DEFAULT);
     assert_eq!(TAKE_OVER_WAIT_MS_DEFAULT, 300_000);
 }
+
+/// Explicit boundary pins for `lease_ms_of` and `take_over_wait_ms_of` at 0, 1, -1, and i64 extremes.
+#[test]
+fn lease_and_take_over_wait_boundaries_pin_zero_one_and_negative() {
+    assert!(lease_ms_of(&Value::Int(0)).is_err(), "lease_ms_of must reject 0");
+    assert!(lease_ms_of(&Value::Int(-1)).is_err(), "lease_ms_of must reject -1");
+    assert!(lease_ms_of(&Value::Int(i64::MIN)).is_err(), "lease_ms_of must reject i64::MIN");
+    assert_eq!(lease_ms_of(&Value::Int(1)).ok(), Some(1));
+    assert_eq!(lease_ms_of(&Value::Int(i64::MAX)).ok(), Some(i64::MAX as u64));
+
+    assert_eq!(take_over_wait_ms_of(&Value::Int(0)).ok(), Some(0));
+    assert_eq!(take_over_wait_ms_of(&Value::Int(1)).ok(), Some(1));
+    assert_eq!(take_over_wait_ms_of(&Value::Int(i64::MAX)).ok(), Some(i64::MAX as u64));
+    assert!(take_over_wait_ms_of(&Value::Int(-1)).is_err(), "take_over_wait_ms_of must reject -1");
+    assert!(take_over_wait_ms_of(&Value::Int(i64::MIN)).is_err(), "take_over_wait_ms_of must reject i64::MIN");
+}
