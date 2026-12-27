@@ -642,7 +642,7 @@ impl Gate {
             }
             if let Some(bound) = row.bound {
                 bound
-                    .still_holds(&view, &row.request, &key.call)
+                    .still_holds_for(&view, &row.request, &key.call, row.bound_call.as_ref())
                     .map_err(|r| debt(r.why))?;
             }
             if row

@@ -33,6 +33,7 @@ fn fill(bound: Vec<(RowKey, Id)>) -> Origin {
         bound,
         read: Vec::new(),
         carried: None,
+        ordinal: 0,
     }
 }
 
@@ -106,6 +107,7 @@ fn a_called_verb_under_bound_fills_keeps_every_row_above_it_through_the_frozen_f
         bound: rows.clone(),
         read: Vec::new(),
         carried: None,
+        ordinal: 0,
     };
     let frozen = FrozenOrigin::freeze(&under);
     assert!(

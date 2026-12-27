@@ -56,6 +56,7 @@ macro_rules! slot_forward {
             // later try finds it, so a forward's answer is served to this step alone (DESIGN-READING line 9).
             let n = self.next.get();
             self.next.set(n.saturating_add(1));
+            let ordinal = self.take_ordinal();
             let call = CallId::of(&[
                 b"gate.forward",
                 &session.id.0.to_stored()[..],
@@ -78,7 +79,7 @@ macro_rules! slot_forward {
                 None,
                 None,
                 Some(at),
-                Some((carried, call)),
+                Some((carried, call, ordinal)),
             );
             if matches!(
                 answer,

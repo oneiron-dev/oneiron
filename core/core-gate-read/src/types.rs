@@ -112,7 +112,7 @@ pub enum Origin {
     /// verb is refused at this ONE door for nested calls (`gate.direct_only`). A forward is this origin with the
     /// mark on: it takes its call id, its hold and its kept answer from the nested machinery, under the session.
     // CHOICE[G34-origin]: the design's `Origin::Forwarded { session, step }` is `Origin::Nested { carried: Some(_) }`, so the mark travels down the one door for nested calls (DESIGN-READING line 1).
-    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8, audience: Vec<core_pack_api::Audience>, bound: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>, read: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>, carried: Option<CarriedBy> },
+    Nested { outer: CallId, chain: Vec<Holder>, fills: Option<Fill>, in_fill: u8, audience: Vec<core_pack_api::Audience>, bound: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>, read: Vec<(core_rows::store::RowKey, core_base::fingerprint::Id)>, carried: Option<CarriedBy>, ordinal: u32 },
     /// The core telling a pack the outcome of one of its effects outside (card T12): an act of the
     /// pack's own, under its own Grant, at the entry its verb declared. Only `tick` makes it.
     Outcome { pack: Name },

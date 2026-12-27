@@ -275,6 +275,8 @@ pub(crate) struct GateCalls<'g> {
     times: Times,
     /// The number of the next verb called from this body.
     next: Cell<u32>,
+    /// Deterministic per-body ordinal stamped onto every nested act (`Origin::Nested::ordinal`).
+    call_ordinal: Cell<u32>,
     /// The number of the next fill of each port operation called from this body ([`GateCalls::fill_slot`]).
     fill_slots: RefCell<std::collections::BTreeMap<PortCall, u32>>,
     named_taken: Cell<bool>,
@@ -416,6 +418,7 @@ impl<'g> GateCalls<'g> {
             place,
             times,
             next: Cell::new(0),
+            call_ordinal: Cell::new(0),
             fill_slots: RefCell::new(Default::default()),
             named_taken: Cell::new(false),
             walk_stopped: Cell::new(false),
@@ -738,6 +741,12 @@ impl<'g> GateCalls<'g> {
         }
     }
 
+    pub(super) fn take_ordinal(&self) -> u32 {
+        let n = self.call_ordinal.get();
+        self.call_ordinal.set(n.saturating_add(1));
+        n
+    }
+
     fn inner_call(&self, verb: &Name, input: &[u8]) -> CallId {
         let call = self.next_inner_call(verb, input);
         self.next.set(self.next.get().saturating_add(1));
@@ -835,12 +844,12 @@ impl<'g> GateCalls<'g> {
     /// operation (taken by every call of it, also one refused before a filler ran). Neither the filler named nor an earlier call of a verb moves it, so when the outer act runs again
     /// the same fill finds its first act; the slot is bound to that act's filler and request by the digest of its
     /// call (GA-3), and another binding is refused ([`super::words::FILL_CHANGED`]).
-    fn fill_slot(&self, line: &PortCall, request: &[u8]) -> CallId {
+    fn fill_slot(&self, line: &PortCall, request: &[u8]) -> (CallId, u32) {
         let mut slots = self.fill_slots.borrow_mut();
         let n = slots.entry(line.clone()).or_insert(0);
         let call = self.fill_slot_at(line, request, *n);
         *n = n.saturating_add(1);
-        call
+        (call, self.take_ordinal())
     }
 
     /// The slot of the `n`-th call of the operation `line` in this body, taken by no one ([`Self::fill_slot`] takes it).
@@ -1003,6 +1012,7 @@ impl<'g> GateCalls<'g> {
         chain: Vec<Holder>,
         fills: Option<PortCall>,
         bound: Option<(RowKey, core_base::fingerprint::Id)>,
+        ordinal: u32,
     ) -> Result<Origin, Refusal> {
         // An inner write can commit before the outer floor is checked. Its origin carries keys
         // and versions, not readers, so it cannot carry a held picture from the helper.
@@ -1060,6 +1070,7 @@ impl<'g> GateCalls<'g> {
             bound,
             read,
             carried,
+            ordinal,
         })
     }
 
@@ -1083,7 +1094,7 @@ impl<'g> GateCalls<'g> {
             chain.push(filler);
         }
         let origin = self
-            .nested_origin(gate, &entry, chain, Some(call.line()), None)
+            .nested_origin(gate, &entry, chain, Some(call.line()), None, 0)
             .map_err(|_| withheld)?;
         let req = CallReq {
             call: slot,
@@ -1213,10 +1224,12 @@ impl<'g> GateCalls<'g> {
     // CHOICE[G1-grant]: the first caller and every pack on the way STAY holders of the fill, each with its limits (the design's A16), and the filler is added. The entry's power is asked of the filler pack's own Grant alone (`judge::judge_fill_power`): what lets the others reach it is the port line (the caller's verb lists the operation, the entry fills it, the port's pack and the filler are in force), a leave for this ONE entry. It opens nothing else: the holders the calling act was judged under are asked again, at every judgement of the fill, for the power they called under (`types::OnTheWay`); the sights of every holder narrow the entry's view; and each onward call of its body, a verb or another port, is judged under all of them.
     /// Runs the filler's entry as an inner act of this one. The entry is handed the request as the arguments of a
     /// frame made here: no place, audience, payer, amount or recipient of the caller's reaches it.
+    #[allow(clippy::too_many_arguments)]
     fn fill(
         &self,
         call: &PortCall,
         slot: CallId,
+        ordinal: u32,
         filler: Holder,
         entry: &Name,
         request: &[u8],
@@ -1236,7 +1249,7 @@ impl<'g> GateCalls<'g> {
             entry,
             input,
             chain,
-            Some((call.line(), slot)),
+            Some((call.line(), slot, ordinal)),
             bound,
             at,
             None,
@@ -2086,7 +2099,7 @@ impl<'g> GateCalls<'g> {
         // Every call of a declared operation takes its number here, whether or not it is refused below: a call
         // refused at the door (its filler off, not a filler, none named) must not move the numbers of the calls
         // after it between two runs of one body, or a fill that landed would be done again under a new number.
-        let slot = self.fill_slot(&call.line(), request);
+        let (slot, ordinal) = self.fill_slot(&call.line(), request);
         let lent = || {
             Refusal::new(
                 super::words::NESTED_TOO_DEEP,
@@ -2156,6 +2169,7 @@ impl<'g> GateCalls<'g> {
                 return Ok(self.fill(
                     call,
                     slot,
+                    ordinal,
                     filler,
                     &entry,
                     request,

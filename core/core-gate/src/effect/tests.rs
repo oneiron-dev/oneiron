@@ -70,6 +70,8 @@ struct Script {
     echo_header: bool,
     /// Dispatch the request but leave the try running when the host stops.
     in_flight: bool,
+    /// Sends run beside the loop: `None` = `Beside::Open`, `Some(outcome)` = `Beside::Answered`.
+    beside: Mutex<std::collections::BTreeMap<Id, Option<SendOutcome>>>,
 }
 
 impl Script {
@@ -96,6 +98,18 @@ impl Script {
     fn look_ups(&self) -> usize {
         self.look_ups.lock().expect("the script's lock").len()
     }
+    fn hold_beside(&self, act: Id) {
+        self.beside
+            .lock()
+            .expect("the script's lock")
+            .insert(act, None);
+    }
+    fn finish_beside(&self, act: Id, outcome: SendOutcome) {
+        self.beside
+            .lock()
+            .expect("the script's lock")
+            .insert(act, Some(outcome));
+    }
     fn last_wire(&self) -> WireRequest {
         let sends = self.sends.lock().expect("the script's lock");
         WireRequest::read(&sends.last().expect("a send was made").1).expect("the port is handed a wire request")
@@ -106,8 +120,30 @@ struct ScriptedPort(Arc<Script>);
 
 impl OutsidePort for ScriptedPort {
     fn send_beside(&self, act: Id, request: &[u8]) -> Option<SendOutcome> {
+        let mut beside = self.0.beside.lock().expect("the script's lock");
+        if let Some(slot) = beside.get_mut(&act) {
+            if let Some(outcome) = slot.take() {
+                beside.remove(&act);
+                return Some(outcome);
+            }
+            drop(beside);
+            self.0
+                .sends
+                .lock()
+                .expect("the script's lock")
+                .push((act, request.to_vec()));
+            return None;
+        }
+        drop(beside);
         let answer = self.send(act, request);
         (!self.0.in_flight).then_some(answer)
+    }
+    fn beside(&self, act: Id) -> Beside {
+        match self.0.beside.lock().expect("the script's lock").get(&act) {
+            Some(None) => Beside::Open,
+            Some(Some(_)) => Beside::Answered,
+            None => Beside::No,
+        }
     }
     fn send(&self, act: Id, request: &[u8]) -> SendOutcome {
         self.0.sends.lock().expect("the script's lock").push((act, request.to_vec()));
@@ -1797,18 +1833,59 @@ fn check_reissue(acknowledged: bool, fresh: bool) {
         acknowledged,
         new_obligation,
     };
-    let answer = answer_send(&g, ask, choice).unwrap();
-    commit_rows(&mut g, answer, 300);
-    balances(&g, hold, &script, (500, 0, 0));
-    let resolved = route_settled(&mut g, ask.ask, times(301)).unwrap();
     if !fresh || !acknowledged {
+        let refused = answer_send(&g, ask, choice).unwrap_err();
+        assert_eq!(refused.word, words::REISSUE_REQUIRES_NEW_OBLIGATION);
+        assert_eq!(
+            core_checkin::read_ask(&g.store.snapshot(), ask.ask)
+                .unwrap()
+                .0
+                .state,
+            AskState::Open
+        );
+        balances(&g, hold, &script, (500, 0, 0));
+        // Also verify runtime defense-in-depth if answer_unknown_send was called directly:
+        let (ask_row, _) = core_checkin::read_ask(&g.store.snapshot(), ask.ask).unwrap();
+        let now = core_checkin::AnswererNow {
+            may_answer: true,
+            live_holders: [owner()].into_iter().collect(),
+        };
+        let given = core_checkin::AnswerGiven {
+            ask: ask.ask,
+            by: owner(),
+            reply: Reply::ApproveOnce,
+            proof: ProofKind::ConfirmByHand,
+            strength: core_people::Strength::Key,
+            effect: ask.effect,
+        };
+        let here = core_checkin::Here {
+            machine: ask_row.decides_on,
+            copy: ask_row.decides_on,
+            now: Moment(300),
+        };
+        let direct = core_checkin::ask::answer_unknown_send(
+            &g.store.snapshot(),
+            &given,
+            &now,
+            true,
+            choice,
+            &here,
+        )
+        .unwrap();
+        commit_rows(&mut g, direct.batch, 300);
+        let resolved = route_settled(&mut g, ask.ask, times(301)).unwrap();
         assert_eq!(
             resolved.unwrap_err().word,
             words::REISSUE_REQUIRES_NEW_OBLIGATION
         );
+        assert!(intent(&g, k).ask.is_none());
         balances(&g, hold, &script, (500, 0, 0));
         return;
     }
+    let answer = answer_send(&g, ask, choice).unwrap();
+    commit_rows(&mut g, answer, 300);
+    balances(&g, hold, &script, (500, 0, 0));
+    let resolved = route_settled(&mut g, ask.ask, times(301)).unwrap();
     resolved.unwrap();
     let view = g.store.snapshot();
     let work = core_run::read_work(&view, k.work()).unwrap();
@@ -1868,21 +1945,29 @@ fn p03_sealed_manifest_late_success_spurious_404_attestation_stale_port_and_reis
                 answer: generic.encode(),
             },
             LookUp::NotThere,
+            LookUp::CannotTell,
             miss(2, true),
+            LookUp::CannotTell,
             miss(1, false),
+            LookUp::CannotTell,
             verified_miss(),
         ]);
-    let (mut g, hold, ask) = unknown_send(&script, false);
-    answer_ask(&mut g, ask.ask, Reply::ApproveOnce, 300);
-    for at in 301..304 {
+    let (mut g, hold, mut ask) = unknown_send(&script, false);
+    for at in [301, 311, 321] {
+        answer_ask(&mut g, ask.ask, Reply::ApproveOnce, at - 1);
         let refused = route_settled(&mut g, ask.ask, times(at))
             .unwrap()
             .unwrap_err();
         assert_eq!(refused.word, words::SEND_OUTCOME_UNKNOWN);
-        assert_eq!(intent(&g, key("act", 0)).state, IntentState::Unknown);
+        let row = intent(&g, key("act", 0));
+        assert_eq!(row.state, IntentState::Unknown);
+        assert!(row.ask.is_none());
         balances(&g, hold, &script, (500, 0, 1));
+        tick(&mut g, at + 5);
+        ask = intent(&g, key("act", 0)).ask.expect("fresh ask opened");
     }
-    route_settled(&mut g, ask.ask, times(304)).unwrap().unwrap();
+    answer_ask(&mut g, ask.ask, Reply::ApproveOnce, 330);
+    route_settled(&mut g, ask.ask, times(331)).unwrap().unwrap();
     balances(&g, hold, &script, (500, 0, 1));
     tick(&mut g, 500);
     balances(&g, hold, &script, (0, 500, 2));
@@ -2076,6 +2161,1048 @@ fn p03_policy_seeds_authorized_overrides_and_unauthorized_attempts() {
     let zero = setting(&g, member, EFFECT_NOT_HERE_MAX_AGE_MS, Value::Int(0)).unwrap();
     commit_rows(&mut g, zero, 70);
     assert_eq!(max_parked_age(&g, &g.store.snapshot()), 1);
+}
+
+
+// ---------------------------------------------------------------------------------------------
+// Move-in P03 fix-hold acceptance tests
+// ---------------------------------------------------------------------------------------------
+
+fn open_p03_pack_gate(
+    decl: Declaration,
+    body: Arc<dyn core_pack_api::CompiledBody + Send + Sync>,
+    script: &Arc<Script>,
+) -> Gate {
+    use crate::open::{OpenArgs, Start, StoreAt};
+    let mut ports = Ports::default();
+    ports
+        .outside
+        .insert(SMTP, Arc::new(ScriptedPort(script.clone())));
+    let mut g = Gate::open(OpenArgs {
+        store: StoreAt::InMemory,
+        keystore: Keystore::in_memory(),
+        compiled: vec![decl.clone()],
+        bodies: vec![body],
+        ports,
+        start: Start::OwnersKey,
+        first_person: "Ann".into(),
+        times: times(1_000),
+    })
+    .expect("in-memory vault opens");
+    let vplace = crate::open::vault_place();
+    let (_, batch) =
+        core_pack::install(&g.store.snapshot(), &decl, vplace).expect("pack installs");
+    let actor = Holder::machine(g.machine);
+    let setup = |g: &mut Gate, batch: Batch, at: u64| {
+        let plan = CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"p03-pack-setup", &at.to_le_bytes()]),
+                verb: Name::new("test.p03_setup"),
+                actor,
+                for_whom: actor,
+                place: vplace,
+                under: Vec::new(),
+                origin: Origin::Host,
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        commit::commit_at(g, plan, times(at)).expect("setup commits");
+    };
+    setup(&mut g, batch, 1_100);
+    let verdict = core_pack::Verdict {
+        hash: decl.content_hash(),
+        passed: true,
+    };
+    let batch = core_pack::record_verdict(&g.store.snapshot(), &decl.name, verdict, vplace)
+        .expect("verdict lands");
+    setup(&mut g, batch, 1_101);
+    crate::open::rebuild_tables(&mut g, times(1_102)).expect("tables rebuild");
+    g
+}
+
+fn call_as_owner(
+    g: &mut Gate,
+    call_name: &str,
+    verb: Name,
+    input: Vec<u8>,
+    at: u64,
+) -> crate::types::CallAnswer {
+    let call = CallId::of(&[call_name.as_bytes()]);
+    let req = crate::types::CallReq {
+        call,
+        verb,
+        input,
+        presented: g
+            .present_signing_key(call, times(at))
+            .expect("owner key signs"),
+        for_whom: None,
+        place: crate::open::vault_place(),
+    };
+    g.call(req, times(at))
+}
+
+#[test]
+fn p03_two_nested_unbound_sends_in_one_outer_act_get_distinct_slots_and_replay_dedups() {
+    use crate::call::FrozenOrigin;
+    use crate::core_body::part_b::grant as grant_verbs;
+    use crate::types::{CallAnswer, CarriedBy};
+    use core_pack_api::{
+        ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, InnerCall,
+        Pin, PortCall, PortOperation, Reach, Undo,
+    };
+    use std::collections::BTreeMap;
+
+    const SEND_TWO: Name = Name::new("mail.send_two");
+    const SMTP_SEND: Name = Name::new("mail.smtp.send");
+    const SENT: Name = Name::new("mail.message_sent");
+
+    let mut decl = Declaration::new(MAIL, Version::new(1, 0, 0));
+    decl.body = BodyForm::Compiled;
+    decl.effects = vec![EffectDecl {
+        name: SENT,
+        guarded: false,
+    }];
+    let mk_verb = |name: Name| {
+        VerbDecl::write(
+            name,
+            Name::new("mail.message"),
+            Name::new("mail.sent"),
+            classes::OUTBOUND_SEND,
+            Undo::OneWay,
+            &[SENT],
+        )
+    };
+    decl.verbs = vec![mk_verb(MAIL_SEND).calling(SMTP, SMTP_SEND), mk_verb(SEND_TWO)];
+    let mut op = PortOperation::new(
+        SMTP_SEND,
+        Reach::EffectOutside,
+        Name::new("mail.message"),
+        Name::new("mail.sent"),
+    );
+    op.look_up = true;
+    decl.ports_offered =
+        vec![PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent")).with(op)];
+    decl.requests.shapes = vec![core_decls::secret::RequestShape {
+        host: "smtp.example".into(),
+        method: "POST".into(),
+        path: "/send".into(),
+        class: core_decls::secret::RequestClass::Send,
+    }];
+
+    struct TwoSendBody(Pin);
+    impl CompiledBody for TwoSendBody {
+        fn pin(&self) -> Pin {
+            self.0.clone()
+        }
+        fn call(
+            &self,
+            name: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if *name == SEND_TWO {
+                for msg in ["first-msg", "second-msg"] {
+                    match core.call_verb(&MAIL_SEND, &input_of(&msg.to_string())) {
+                        InnerCall::Done(_) => {}
+                        other => {
+                            return Err(Refusal::new(
+                                Name::new("test.unexpected_nested"),
+                                format!("nested call failed: {other:?}"),
+                            ));
+                        }
+                    }
+                }
+                return Ok(Answer {
+                    output: b"sent-two".to_vec(),
+                    ..Answer::default()
+                });
+            }
+            let act_in: ActInput = postcard::from_bytes(input)
+                .map_err(|_| Refusal::new(Name::new("mail.bad_input"), "bad frame"))?;
+            let text: String = postcard::from_bytes(&act_in.args)
+                .map_err(|_| Refusal::new(Name::new("mail.bad_input"), "bad text"))?;
+            let req = RequestFrame {
+                host: "smtp.example".into(),
+                method: "POST".into(),
+                path: "/send".into(),
+                body: text.into_bytes(),
+                ..RequestFrame::default()
+            };
+            let _ = core
+                .call_port(&PortCall::new(SMTP, SMTP_SEND), &req.encode(), None)
+                .journalled()?;
+            Ok(Answer {
+                output: b"queued".to_vec(),
+                ..Answer::default()
+            })
+        }
+        fn hook(
+            &self,
+            _hook: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _point: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    let script = Script::new();
+    let mut g = open_p03_pack_gate(decl.clone(), Arc::new(TwoSendBody(decl.pin())), &script);
+    let give = core_grant::fold::Give {
+        holder: crate::judge::pack_holder(&MAIL),
+        role: None,
+        powers: [MAIL_SEND].into_iter().collect(),
+        reach: core_grant::Reach::Vault,
+        kind: core_grant::GrantKind::Ordinary,
+        line_maxima: BTreeMap::new(),
+        widens: None,
+    };
+    assert!(matches!(
+        call_as_owner(&mut g, "grant-mail", grant_verbs::GIVE, input_of(&give), 1_200),
+        CallAnswer::Done { .. }
+    ));
+
+    // 1. One outer act makes TWO unbound `core.call_verb(&MAIL_SEND, ..)` calls: both reserve
+    //    distinct obligation slots without OBLIGATION_CONFLICT and both send.
+    let first_call = call_as_owner(&mut g, "outer-two", SEND_TWO, input_of(&()), 1_300);
+    assert!(
+        matches!(first_call, CallAnswer::Done { ref output, .. } if output == b"sent-two"),
+        "expected Done, got {first_call:?}"
+    );
+    let view = g.store.snapshot();
+    assert_eq!(view.scan(&crate::kinds::OBLIGATION, &[]).len(), 2);
+    assert_eq!(view.scan(&crate::kinds::TABLE_INTENT, &[]).len(), 2);
+    let report = g.tick(times(1_400), crate::tick::TickBudget::default());
+    assert!(report.refused.is_empty(), "{:?}", report.refused);
+    assert_eq!(script.sends(), 2);
+
+    // 2. Replaying the exact same outer act returns the kept answer and creates no new slots or sends.
+    let replay = call_as_owner(&mut g, "outer-two", SEND_TWO, input_of(&()), 1_500);
+    assert!(
+        matches!(replay, CallAnswer::Done { ref output, .. } if output == b"sent-two"),
+        "expected kept Done, got {replay:?}"
+    );
+    assert_eq!(g.store.snapshot().scan(&crate::kinds::OBLIGATION, &[]).len(), 2);
+    assert_eq!(script.sends(), 2);
+
+    // 3. Replaying the same outer CallId + ordinal 0 or 1 under another inner call id hits the same
+    //    obligation slots (refused with OBLIGATION_CONFLICT).
+    let outer_call = CallId::of(&[b"outer-two"]);
+    let nested_origin = |ordinal: u32, carried: Option<CarriedBy>| Origin::Nested {
+        outer: outer_call,
+        chain: Vec::new(),
+        fills: None,
+        in_fill: 0,
+        audience: Vec::new(),
+        bound: Vec::new(),
+        read: Vec::new(),
+        carried,
+        ordinal,
+    };
+    let owner_holder = Holder::person(g.first_person().unwrap().0);
+    for (ord, tag) in [(0, "replay-ord-0"), (1, "replay-ord-1")] {
+        let h = ActHeader {
+            call: CallId(id(tag)),
+            verb: MAIL_SEND,
+            actor: owner_holder,
+            for_whom: owner_holder,
+            place: crate::open::vault_place(),
+            under: Vec::new(),
+            origin: nested_origin(ord, None),
+            proved: None,
+        };
+        let conflict = journal(
+            &g.store.snapshot(),
+            &h,
+            &[request(b"different-replay")],
+            None,
+            times(1_550 + u64::from(ord)),
+        )
+        .unwrap_err();
+        assert_eq!(conflict.word, words::OBLIGATION_CONFLICT);
+    }
+
+    // 4. Freeze/thaw preserves non-zero `ordinal` on Origin::Nested.
+    let ord1 = nested_origin(1, None);
+    let frozen = FrozenOrigin::freeze(&ord1);
+    let bytes = postcard::to_allocvec(&frozen).expect("frozen origin encodes");
+    let thawed = postcard::from_bytes::<FrozenOrigin>(&bytes)
+        .expect("frozen origin decodes")
+        .thaw();
+    assert!(
+        matches!(thawed, Origin::Nested { outer, ordinal: 1, .. } if outer == outer_call),
+        "{thawed:?}"
+    );
+
+    // 5. Separately, two unbound sends inside ONE lane step (`Origin::Nested { carried: Some(lane), ordinal }`)
+    //    reserve two distinct obligation slots and both send without OBLIGATION_CONFLICT, while
+    //    replaying the same lane step + ordinal hits the same slot.
+    let lane_script = Script::new();
+    let mut lg = policy_gate(&lane_script);
+    let lane = CarriedBy {
+        session: core_pack_api::CarrySessionId(id("lane-session")),
+        bridge: Name::new("bridge"),
+        pin: decl.pin(),
+        step: CallId(id("lane-step")),
+        work: id("lane-work"),
+    };
+    let h0 = header("lane-send-0", MAIL_SEND, nested_origin(0, Some(lane.clone())));
+    let h1 = header("lane-send-1", MAIL_SEND, nested_origin(1, Some(lane.clone())));
+    journal_act(&mut lg, &h0, &[request(b"lane-A")], None, &JournalFacts::default(), 100);
+    journal_act(&mut lg, &h1, &[request(b"lane-B")], None, &JournalFacts::default(), 101);
+    assert_eq!(lg.store.snapshot().scan(&crate::kinds::OBLIGATION, &[]).len(), 2);
+    tick(&mut lg, 200);
+    assert_eq!(lane_script.sends(), 2);
+    let lane_replay = header("lane-replay-0", MAIL_SEND, nested_origin(0, Some(lane)));
+    let lane_conflict = journal(
+        &lg.store.snapshot(),
+        &lane_replay,
+        &[request(b"lane-A")],
+        None,
+        times(201),
+    )
+    .unwrap_err();
+    assert_eq!(lane_conflict.word, words::OBLIGATION_CONFLICT);
+}
+
+#[test]
+fn p03_sender_handoff_lets_in_flight_and_unknown_sends_finish_and_unstrands_unsent_slot() {
+    let script = Script::new().on_look_up(vec![
+        LookUp::Sent {
+            answer: framed(b"late arrival"),
+        },
+        LookUp::CannotTell,
+    ]);
+    let mut g = policy_gate(&script);
+    let me = g.machine;
+    let phone = id("phone-epoch-2");
+    profile(&mut g, me, crate::open::MadeWith::OwnersKey);
+
+    // 1. Already-left Beside::Open send in epoch 1 (with hold).
+    let hold_inflight = hold_for(&mut g, "inflight");
+    journal_act(
+        &mut g,
+        &header("inflight", MAIL_SEND, Origin::Host),
+        &[request(b"in flight")],
+        Some(hold_inflight),
+        &JournalFacts::default(),
+        100,
+    );
+    let inflight_key = key("inflight", 0);
+    script.hold_beside(inflight_key.sent_under());
+    let r1 = tick(&mut g, 110);
+    assert!(r1.waiting.contains(&inflight_key));
+    assert_eq!(script.sends_under(inflight_key.sent_under()), 1);
+    assert_eq!(hold_state(&g, &hold_inflight), HoldState::Held);
+
+    // 2. Two already-left IntentState::Unknown sends in epoch 1 (one collects late success, one opens ask).
+    let hold_late = hold_for(&mut g, "unknown-late");
+    journal_act(
+        &mut g,
+        &header("unknown-late", MAIL_SEND, Origin::Host),
+        &[verifiable_request(b"late")],
+        Some(hold_late),
+        &JournalFacts::default(),
+        120,
+    );
+    let mut row_late = intent(&g, key("unknown-late", 0));
+    row_late.state = IntentState::Unknown;
+    row_late.tries = 1;
+    commit_rows(&mut g, Batch::new().put(intent_draft(&row_late)), 121);
+
+    let hold_ask = hold_for(&mut g, "unknown-ask");
+    journal_act(
+        &mut g,
+        &header("unknown-ask", MAIL_SEND, Origin::Host),
+        &[verifiable_request(b"ask")],
+        Some(hold_ask),
+        &JournalFacts::default(),
+        122,
+    );
+    let mut row_ask = intent(&g, key("unknown-ask", 0));
+    row_ask.state = IntentState::Unknown;
+    row_ask.tries = 1;
+    commit_rows(&mut g, Batch::new().put(intent_draft(&row_ask)), 123);
+
+    // 3. Unsent intent (tries == 0) in epoch 1 with a Line hold and a shared Origin::Work slot.
+    let work_origin = Origin::Work {
+        pack: MAIL,
+        work: id("shared-handoff-work"),
+    };
+    let hold_unsent = hold_for(&mut g, "unsent");
+    journal_act(
+        &mut g,
+        &header("unsent", MAIL_SEND, work_origin.clone()),
+        &[request(b"not yet sent")],
+        Some(hold_unsent),
+        &JournalFacts::default(),
+        130,
+    );
+    let unsent_key = key("unsent", 0);
+    let unsent_slot = intent(&g, unsent_key).reservation.unwrap().obligation.id;
+    assert_eq!(hold_state(&g, &hold_unsent), HoldState::Held);
+
+    // Bump gate.effect.account_senders to epoch 2 (another machine).
+    let bump2 = setting(&g, person("owner"), ACCOUNT_SENDERS, sender_map(phone, 2)).unwrap();
+    commit_rows(&mut g, bump2, 150);
+
+    // Tick after epoch 2 handoff:
+    // - inflight stays waiting (Beside::Open) with no error;
+    // - unknown-late collects LookUp::Sent and settles hold_late;
+    // - unknown-ask opens an Owner ask (keeps hold_ask held);
+    // - unsent reports SENDER_EPOCH_STALE, sends nothing, closes before_send=true, gives back hold_unsent,
+    //   and deletes its unsent OBLIGATION slot.
+    let r2 = tick(&mut g, 200);
+    assert!(
+        r2.refused
+            .iter()
+            .any(|r| r.word == words::SENDER_EPOCH_STALE),
+        "expected SENDER_EPOCH_STALE in {:?}",
+        r2.refused
+    );
+    assert!(r2.waiting.contains(&inflight_key));
+    assert_eq!(intent(&g, key("unknown-late", 0)).state, IntentState::Closed);
+    assert!(matches!(
+        intent(&g, key("unknown-late", 0)).outcome,
+        Some(IntentOutcome::Sent { .. })
+    ));
+    assert_eq!(hold_state(&g, &hold_late), HoldState::Spent);
+
+    let ask_after = intent(&g, key("unknown-ask", 0));
+    assert_eq!(ask_after.state, IntentState::Unknown);
+    assert!(ask_after.ask.is_some());
+    assert_eq!(hold_state(&g, &hold_ask), HoldState::Held);
+
+    let unsent_after = intent(&g, unsent_key);
+    assert_eq!(unsent_after.state, IntentState::Closed);
+    assert!(matches!(
+        unsent_after.outcome,
+        Some(IntentOutcome::Failed {
+            word,
+            before_send: true,
+            ..
+        }) if word == words::SENDER_EPOCH_STALE
+    ));
+    assert_eq!(script.sends_under(unsent_key.sent_under()), 0);
+    assert_eq!(hold_state(&g, &hold_unsent), HoldState::GivenBack);
+    let unsent_line = core_line::read_hold(&g.store.snapshot(), &hold_unsent)
+        .unwrap()
+        .line;
+    let unsent_count = core_line::read_line_count(&g.store.snapshot(), &unsent_line).unwrap();
+    assert_eq!((unsent_count.held, unsent_count.spent), (0, 0));
+    assert!(
+        g.store
+            .snapshot()
+            .get(&RowKey::by_id(crate::kinds::OBLIGATION, unsent_slot))
+            .is_none(),
+        "unsent obligation slot must be deleted"
+    );
+
+    // Now the already-left Beside::Open send completes after epoch 2 and settles its hold.
+    script.finish_beside(
+        inflight_key.sent_under(),
+        SendOutcome::Sent {
+            answer: framed(b"finished after handoff"),
+        },
+    );
+    let r3 = tick(&mut g, 250);
+    assert!(r3.refused.is_empty(), "{:?}", r3.refused);
+    assert_eq!(intent(&g, inflight_key).state, IntentState::Closed);
+    assert!(matches!(
+        intent(&g, inflight_key).outcome,
+        Some(IntentOutcome::Sent { .. })
+    ));
+    assert_eq!(script.sends_under(inflight_key.sent_under()), 1);
+    assert_eq!(hold_state(&g, &hold_inflight), HoldState::Spent);
+
+    // New sender (epoch 3) can now reserve the freed obligation slot without OBLIGATION_CONFLICT and send.
+    let bump3 = setting(&g, person("owner"), ACCOUNT_SENDERS, sender_map(me, 3)).unwrap();
+    commit_rows(&mut g, bump3, 280);
+    let hold_retry = hold_for(&mut g, "retried");
+    journal_act(
+        &mut g,
+        &header("retried", MAIL_SEND, work_origin),
+        &[request(b"not yet sent")],
+        Some(hold_retry),
+        &JournalFacts::default(),
+        290,
+    );
+    assert_eq!(
+        intent(&g, key("retried", 0))
+            .reservation
+            .unwrap()
+            .obligation
+            .id,
+        unsent_slot
+    );
+    let r4 = tick(&mut g, 300);
+    assert!(r4.refused.is_empty(), "{:?}", r4.refused);
+    assert_eq!(script.sends_under(key("retried", 0).sent_under()), 1);
+    assert_eq!(hold_state(&g, &hold_retry), HoldState::Spent);
+}
+
+#[test]
+fn p03_risky_reissue_of_bound_send_succeeds_after_original_marked_outgoing_row() {
+    let outgoing_table = Name::new("mail.outgoing");
+    let put_outgoing = |g: &mut Gate, tag: &str, body: &[u8], at: u64| -> (RowKey, Id) {
+        let rk = RowKey::by_id(outgoing_table.clone(), id(tag));
+        let draft = Draft::of(rk.clone(), outgoing_table.clone(), place(), &body.to_vec());
+        commit_rows(g, Batch::new().put(draft), at);
+        let rev = g.store.snapshot().get(&rk).unwrap().version();
+        (rk, rev)
+    };
+    let bound_unknown = |script: &Arc<Script>, call_name: &str, out_tag: &str| {
+        let mut g = policy_gate(script);
+        let (rk, rev0) = put_outgoing(&mut g, out_tag, b"draft", 50);
+        let hold = hold_for(&mut g, call_name);
+        let mut send = verifiable_request(b"bound mail");
+        send.bound = Some(core_pack_api::BoundEnvelope {
+            row: rk.clone(),
+            revision: rev0,
+            recipients: Vec::new(),
+            account: id("mailbox"),
+            attachments: Vec::new(),
+        });
+        let h = header(call_name, MAIL_SEND, Origin::Host);
+        let view = g.store.snapshot();
+        // Original commit journals the intent AND marks the outgoing row `"sending"` in the same commit.
+        let sending_draft = Draft::of(
+            rk.clone(),
+            outgoing_table.clone(),
+            place(),
+            &b"sending".to_vec(),
+        );
+        let batch = journal_with(
+            &view,
+            &h,
+            &[send],
+            Some(hold),
+            &JournalFacts::default(),
+            times(100),
+        )
+        .unwrap()
+        .put(sending_draft);
+        let plan = CommitPlan {
+            header: h.clone(),
+            end: ReceiptEnd::IntentWritten,
+            word: None,
+            batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        commit::commit_call_at(&mut g, plan, times(100), id("bound req")).unwrap();
+        assert_ne!(g.store.snapshot().get(&rk).unwrap().version(), rev0);
+        crash_after_start(&mut g, key(call_name, 0), 150);
+        tick(&mut g, 200);
+        let ask = intent(&g, key(call_name, 0)).ask.expect("ask opened");
+        (g, hold, rk, ask)
+    };
+
+    // 1. Happy path: original act marked outgoing row "sending"; risky reissue preserves bound_call
+    //    and dispatches cleanly without ENVELOPE_CHANGED.
+    let script = Script::new();
+    let (mut g, hold, _rk, ask) = bound_unknown(&script, "orig-bound", "out-1");
+    let fresh = id("reissue-bound-1");
+    let choice = UnknownSendSettlement::RiskyReissue {
+        acknowledged: true,
+        new_obligation: fresh,
+    };
+    let ans = answer_send(&g, ask, choice).unwrap();
+    commit_rows(&mut g, ans, 300);
+    route_settled(&mut g, ask.ask, times(301)).unwrap().unwrap();
+    let reissued_call = CallId::of(&[b"risky reissue", &fresh.to_stored()]);
+    let reissued_key = IntentKey {
+        call: reissued_call,
+        number: 0,
+    };
+    assert_eq!(
+        intent(&g, reissued_key).bound_call,
+        Some(CallId(id("orig-bound")))
+    );
+    let r = tick(&mut g, 400);
+    assert!(r.refused.is_empty(), "{:?}", r.refused);
+    assert_eq!(script.sends_under(reissued_key.sent_under()), 1);
+    assert!(matches!(
+        intent(&g, reissued_key).outcome,
+        Some(IntentOutcome::Sent { .. })
+    ));
+    balances(&g, hold, &script, (500, 500, 1));
+
+    // 2. Third-party edit BEFORE reissue still blocks reissue with ENVELOPE_CHANGED (original.reissued stays None).
+    let script2 = Script::new();
+    let (mut g2, _hold2, rk2, ask2) = bound_unknown(&script2, "orig-bound-2", "out-2");
+    let tamper = Draft::of(rk2.clone(), outgoing_table.clone(), place(), &b"tampered".to_vec());
+    commit_rows(&mut g2, Batch::new().put(tamper), 250);
+    let fresh2 = id("reissue-bound-2");
+    let ans2 = answer_send(
+        &g2,
+        ask2,
+        UnknownSendSettlement::RiskyReissue {
+            acknowledged: true,
+            new_obligation: fresh2,
+        },
+    )
+    .unwrap();
+    commit_rows(&mut g2, ans2, 300);
+    let err2 = route_settled(&mut g2, ask2.ask, times(301))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(err2.word, words::ENVELOPE_CHANGED);
+    assert!(intent(&g2, key("orig-bound-2", 0)).reissued.is_none());
+    assert_eq!(script2.sends(), 0);
+
+    // 3. Third-party edit AFTER reissue, BEFORE dispatch still fails at dispatch with ENVELOPE_CHANGED.
+    let script3 = Script::new();
+    let (mut g3, hold3, rk3, ask3) = bound_unknown(&script3, "orig-bound-3", "out-3");
+    let fresh3 = id("reissue-bound-3");
+    let ans3 = answer_send(
+        &g3,
+        ask3,
+        UnknownSendSettlement::RiskyReissue {
+            acknowledged: true,
+            new_obligation: fresh3,
+        },
+    )
+    .unwrap();
+    commit_rows(&mut g3, ans3, 300);
+    route_settled(&mut g3, ask3.ask, times(301)).unwrap().unwrap();
+    let reissued_call3 = CallId::of(&[b"risky reissue", &fresh3.to_stored()]);
+    let reissued_key3 = IntentKey {
+        call: reissued_call3,
+        number: 0,
+    };
+    let tamper3 = Draft::of(rk3, outgoing_table, place(), &b"tampered-later".to_vec());
+    commit_rows(&mut g3, Batch::new().put(tamper3), 350);
+    let r3 = tick(&mut g3, 400);
+    assert!(
+        r3.refused
+            .iter()
+            .any(|r| r.word == words::ENVELOPE_CHANGED),
+        "{:?}",
+        r3.refused
+    );
+    assert_eq!(script3.sends(), 0);
+    assert!(matches!(
+        intent(&g3, reissued_key3).outcome,
+        Some(IntentOutcome::Failed {
+            word,
+            before_send: true,
+            ..
+        }) if word == words::ENVELOPE_CHANGED
+    ));
+    balances(&g3, hold3, &script3, (500, 0, 0));
+}
+
+#[test]
+fn p03_refused_unknown_send_decision_recovers_for_new_choice_and_holdless_reissue_works() {
+    // (a) checkin.answer rejects unacknowledged and reused new_obligation without settling the ask,
+    //     so the Owner can immediately submit a valid choice on the SAME open ask.
+    let script = Script::new().on_send(vec![SendOutcome::Unknown]);
+    let (mut g, hold, ask) = unknown_send(&script, false);
+    let k = key("act", 0);
+    let old_slot = intent(&g, k).reservation.unwrap().obligation.id;
+    for bad in [
+        UnknownSendSettlement::RiskyReissue {
+            acknowledged: false,
+            new_obligation: id("fresh-unused"),
+        },
+        UnknownSendSettlement::RiskyReissue {
+            acknowledged: true,
+            new_obligation: old_slot,
+        },
+    ] {
+        let refused = answer_send(&g, ask, bad).unwrap_err();
+        assert_eq!(refused.word, words::REISSUE_REQUIRES_NEW_OBLIGATION);
+        assert_eq!(
+            core_checkin::read_ask(&g.store.snapshot(), ask.ask)
+                .unwrap()
+                .0
+                .state,
+            AskState::Open
+        );
+    }
+    let valid_choice = UnknownSendSettlement::ConfirmedArrived {
+        attestation: owner(),
+    };
+    let ok_batch = answer_send(&g, ask, valid_choice).unwrap();
+    commit_rows(&mut g, ok_batch, 300);
+    route_settled(&mut g, ask.ask, times(301)).unwrap().unwrap();
+    balances(&g, hold, &script, (0, 500, 1));
+
+    // (b) Runtime SEND_OUTCOME_UNKNOWN refusal on plain ApproveOnce (VerifiedRetry) clears row.ask
+    //     and WORK_SETTLED (keeping row.state == Unknown and Line hold intact), so the next tick
+    //     opens a fresh ask and the Owner can settle via ConfirmedArrived, RiskyReissue, or LeaveUnresolved.
+    for (idx, follow_up) in [
+        UnknownSendSettlement::ConfirmedArrived {
+            attestation: owner(),
+        },
+        UnknownSendSettlement::RiskyReissue {
+            acknowledged: true,
+            new_obligation: id("recovered-reissue"),
+        },
+        UnknownSendSettlement::LeaveUnresolved,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let script = Script::new()
+            .on_send(vec![SendOutcome::Unknown])
+            .on_look_up(vec![
+                LookUp::CannotTell,
+                LookUp::NotThere,
+                LookUp::CannotTell,
+            ]);
+        let (mut g, hold, ask1) = unknown_send(&script, false);
+        answer_ask(&mut g, ask1.ask, Reply::ApproveOnce, 300);
+        let err = route_settled(&mut g, ask1.ask, times(301))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(err.word, words::SEND_OUTCOME_UNKNOWN);
+        let row = intent(&g, k);
+        assert_eq!(row.state, IntentState::Unknown);
+        assert!(row.ask.is_none());
+        assert!(
+            g.store
+                .snapshot()
+                .markers(&core_checkin::WORK_SETTLED)
+                .into_iter()
+                .all(|m| m.key != ask1.ask.0.to_stored())
+        );
+        balances(&g, hold, &script, (500, 0, 1));
+
+        tick(&mut g, 350);
+        let ask2 = intent(&g, k).ask.expect("fresh ask opened on next tick");
+        assert_ne!(ask2.ask, ask1.ask);
+        let reply = match follow_up {
+            UnknownSendSettlement::LeaveUnresolved => Reply::Deny,
+            _ => Reply::ApproveOnce,
+        };
+        let args = crate::core_body::part_b::checkin::AnswerWithUnknownSendArgs {
+            answer: crate::core_body::part_b::checkin::AnswerArgs {
+                ask: ask2.ask,
+                reply,
+                proof: ProofKind::ConfirmByHand,
+                effect: ask2.effect,
+            },
+            grant_target: None,
+            decision: follow_up,
+        };
+        let ans = run_body(
+            &g,
+            person("owner"),
+            crate::core_body::part_b::checkin::ANSWER,
+            &input_of(&args),
+            360,
+        )
+        .unwrap();
+        commit_rows(&mut g, ans, 360);
+        route_settled(&mut g, ask2.ask, times(361))
+            .unwrap()
+            .unwrap();
+        match idx {
+            0 => {
+                assert!(matches!(
+                    intent(&g, k).outcome,
+                    Some(IntentOutcome::Sent { .. })
+                ));
+                balances(&g, hold, &script, (0, 500, 1));
+            }
+            1 => {
+                assert_eq!(intent(&g, k).reissued, Some(id("recovered-reissue")));
+                balances(&g, hold, &script, (1000, 0, 1));
+                tick(&mut g, 400);
+                balances(&g, hold, &script, (500, 500, 2));
+            }
+            2 => {
+                assert_eq!(intent(&g, k).outcome, Some(IntentOutcome::NotConfirmed));
+                balances(&g, hold, &script, (500, 0, 1));
+            }
+            _ => unreachable!(),
+        }
+    }
+
+    // (c) A send with hold: None succeeds on acknowledged RiskyReissue with a fresh obligation.
+    let script_no_hold = Script::new().on_send(vec![SendOutcome::Unknown]);
+    let mut g_no_hold = policy_gate(&script_no_hold);
+    journal_act(
+        &mut g_no_hold,
+        &header("holdless", MAIL_SEND, Origin::Host),
+        &[verifiable_request(b"no-hold")],
+        None,
+        &JournalFacts::default(),
+        100,
+    );
+    tick(&mut g_no_hold, 200);
+    let hk = key("holdless", 0);
+    let h_ask = intent(&g_no_hold, hk).ask.expect("ask opened");
+    let fresh_holdless = id("holdless-reissue");
+    let ans = answer_send(
+        &g_no_hold,
+        h_ask,
+        UnknownSendSettlement::RiskyReissue {
+            acknowledged: true,
+            new_obligation: fresh_holdless,
+        },
+    )
+    .unwrap();
+    commit_rows(&mut g_no_hold, ans, 300);
+    route_settled(&mut g_no_hold, h_ask.ask, times(301))
+        .unwrap()
+        .unwrap();
+    let reissued_call = CallId::of(&[b"risky reissue", &fresh_holdless.to_stored()]);
+    let reissued_row = intent(
+        &g_no_hold,
+        IntentKey {
+            call: reissued_call,
+            number: 0,
+        },
+    );
+    assert_eq!(reissued_row.hold, None);
+    assert_eq!(
+        g_no_hold
+            .store
+            .snapshot()
+            .scan(&crate::kinds::OBLIGATION, &[])
+            .len(),
+        2
+    );
+    tick(&mut g_no_hold, 400);
+    assert_eq!(script_no_hold.sends(), 2);
+    assert!(
+        g_no_hold
+            .store
+            .snapshot()
+            .scan(&core_line::TABLE_HOLD, &[])
+            .is_empty()
+    );
+}
+
+#[test]
+fn p03_paid_send_becoming_proposal_returns_line_hold_cleanly() {
+    use crate::core_body::part_a::setting::{SET, SlotValue};
+    use crate::types::CallAnswer;
+    use core_pack_api::{
+        ActContext, ActInput, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, MoneyOut,
+        PayerLine, Pin, PortCall, PortOperation, Quote, Reach, Undo,
+    };
+
+    // (a) Direct journal path on a non-sender machine with a reserved Line hold returns the hold
+    //     atomically in the proposal commit while keeping the PROPOSAL row intact.
+    let script = Script::new();
+    let mut g = policy_gate(&script);
+    let me = g.machine;
+    let phone = id("sender-phone");
+    profile(&mut g, me, crate::open::MadeWith::OwnersKey);
+    let bump = setting(&g, person("owner"), ACCOUNT_SENDERS, sender_map(phone, 2)).unwrap();
+    commit_rows(&mut g, bump, 20);
+    let hold = hold_for(&mut g, "paid-proposal");
+    let line = core_line::read_hold(&g.store.snapshot(), &hold)
+        .unwrap()
+        .line;
+    assert_eq!(hold_state(&g, &hold), HoldState::Held);
+    assert_eq!(
+        core_line::read_line_count(&g.store.snapshot(), &line)
+            .unwrap()
+            .held,
+        500
+    );
+    journal_act(
+        &mut g,
+        &header("paid-proposal", MAIL_SEND, Origin::Host),
+        &[request(b"paid proposal body")],
+        Some(hold),
+        &JournalFacts::default(),
+        100,
+    );
+    let view = g.store.snapshot();
+    assert_eq!(view.scan(&crate::kinds::PROPOSAL, &[]).len(), 1);
+    assert!(view.scan(&crate::kinds::TABLE_INTENT, &[]).is_empty());
+    assert_eq!(hold_state(&g, &hold), HoldState::GivenBack);
+    let count = core_line::read_line_count(&view, &line).unwrap();
+    assert_eq!((count.held, count.spent), (0, 0));
+    assert_eq!(script.sends(), 0);
+
+    // (b) Full Gate::call path for a paid outbound verb becoming a PROPOSAL on a non-sender machine.
+    const PAID_SEND: Name = Name::new("mail.paid_send");
+    const SMTP_SEND: Name = Name::new("mail.smtp.send");
+    const SENT: Name = Name::new("mail.message_sent");
+    const USD: Name = Name::new("usd");
+
+    let mut decl = Declaration::new(MAIL, Version::new(1, 0, 0));
+    decl.body = BodyForm::Compiled;
+    decl.effects = vec![EffectDecl {
+        name: SENT,
+        guarded: false,
+    }];
+    let mut paid = VerbDecl::write(
+        PAID_SEND,
+        Name::new("mail.message"),
+        Name::new("mail.sent"),
+        classes::OUTBOUND_SEND,
+        Undo::OneWay,
+        &[SENT],
+    )
+    .calling(SMTP, SMTP_SEND);
+    paid.losses = vec![core_decls::setting::Loss::MoneyLeaving];
+    paid.money = Some(MoneyOut {
+        quote: Quote::Input { unit: USD },
+        payer: PayerLine::Input,
+    });
+    decl.verbs = vec![paid];
+    let op = PortOperation::new(
+        SMTP_SEND,
+        Reach::EffectOutside,
+        Name::new("mail.message"),
+        Name::new("mail.sent"),
+    );
+    decl.ports_offered =
+        vec![PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent")).with(op)];
+    decl.requests.shapes = vec![core_decls::secret::RequestShape {
+        host: "smtp.example".into(),
+        method: "POST".into(),
+        path: "/send".into(),
+        class: core_decls::secret::RequestClass::Send,
+    }];
+
+    struct PaidBody(Pin);
+    impl CompiledBody for PaidBody {
+        fn pin(&self) -> Pin {
+            self.0.clone()
+        }
+        fn call(
+            &self,
+            _name: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            let req = RequestFrame {
+                host: "smtp.example".into(),
+                method: "POST".into(),
+                path: "/send".into(),
+                body: b"paid via call".to_vec(),
+                ..RequestFrame::default()
+            };
+            let _ = core
+                .call_port(&PortCall::new(SMTP, SMTP_SEND), &req.encode(), None)
+                .journalled()?;
+            Ok(Answer {
+                output: b"proposed".to_vec(),
+                ..Answer::default()
+            })
+        }
+        fn hook(
+            &self,
+            _hook: &Name,
+            _cx: &ActContext,
+            _view: &dyn View,
+            _point: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            Ok(Vec::new())
+        }
+    }
+
+    let call_script = Script::new();
+    let mut cg = open_p03_pack_gate(decl.clone(), Arc::new(PaidBody(decl.pin())), &call_script);
+    let ann = cg.first_person().expect("first person");
+    let vplace = crate::open::vault_place();
+    let here = ThisMachine {
+        machine: MachineId(cg.machine),
+        machines: &cg.folded.machine,
+    };
+    let (call_line, line_batch) = core_line::open_line(
+        &cg.store.snapshot(),
+        &here,
+        &LineSpec {
+            payer: ann.0,
+            unit: Unit::new(UnitClass::Cash, USD),
+            place: vplace,
+            issuer: None,
+        },
+        id("call-paid-line"),
+    )
+    .expect("line opens");
+    let actor = Holder::machine(cg.machine);
+    commit::commit_at(
+        &mut cg,
+        CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"open-paid-line"]),
+                verb: Name::new("test.open_line"),
+                actor,
+                for_whom: actor,
+                place: vplace,
+                under: Vec::new(),
+                origin: Origin::Host,
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            batch: line_batch,
+            arrived: Vec::new(),
+            acts: Vec::new(),
+            clear: Vec::new(),
+            keep_answer: None,
+        },
+        times(1_200),
+    )
+    .expect("line commits");
+
+    // Reassign Ann's account sender to another machine so cg is a non-sender machine.
+    let desc = Value::Map(
+        [
+            ("machine".into(), Value::Text(phone.to_hex())),
+            ("epoch".into(), Value::Int(2)),
+        ]
+        .into(),
+    );
+    let senders_val = Value::Map([(ann.0.to_hex(), desc)].into());
+    let set_args = SlotValue {
+        key: ACCOUNT_SENDERS,
+        place: core_setting::SettingPlace::Vault,
+        value: senders_val,
+    };
+    assert!(matches!(
+        call_as_owner(&mut cg, "set-sender", SET, input_of(&set_args), 1_250),
+        CallAnswer::Done { .. }
+    ));
+
+    let paid_input = ActInput {
+        payer: Some(call_line.0),
+        amount: Some(500),
+        args: postcard::to_allocvec(&()).unwrap(),
+        ..ActInput::default()
+    }
+    .encode();
+    let ans = call_as_owner(&mut cg, "call-paid-proposal", PAID_SEND, paid_input, 1_300);
+    assert!(
+        matches!(ans, CallAnswer::Done { .. }),
+        "expected Done proposal commit, got {ans:?}"
+    );
+    let snap = cg.store.snapshot();
+    assert_eq!(snap.scan(&crate::kinds::PROPOSAL, &[]).len(), 1);
+    assert!(snap.scan(&crate::kinds::TABLE_INTENT, &[]).is_empty());
+    let call_hold = HeldFor::Act(CallId::of(&[b"call-paid-proposal"]).0).hold_id();
+    assert_eq!(
+        core_line::read_hold(&snap, &call_hold).unwrap().state,
+        HoldState::GivenBack
+    );
+    let call_count = core_line::read_line_count(&snap, &call_line).unwrap();
+    assert_eq!((call_count.held, call_count.spent), (0, 0));
+    assert_eq!(call_script.sends(), 0);
 }
 
 // Card T12 and the pack contract's answer form: what the far side's status says of an effect.

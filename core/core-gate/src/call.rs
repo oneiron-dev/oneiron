@@ -5892,6 +5892,7 @@ fn write(
         .filter(|a| a.call == f.call)
         .cloned();
     let mut quoted_hold = None;
+    let mut quoted_meter_batch = None;
     if let Some(active) = active_quote {
         match crate::meter::prepare_quoted_write(
             gate,
@@ -5905,7 +5906,7 @@ fn write(
             times,
         ) {
             Ok(Ok((meter_batch, meter_hold))) => {
-                batch = batch.and(meter_batch);
+                quoted_meter_batch = Some(meter_batch);
                 quoted_hold = meter_hold;
             }
             Ok(Err((block_batch, refusal))) => {
@@ -5923,6 +5924,9 @@ fn write(
         }
     }
     let (end, from, by, to) = if out.outside.is_empty() {
+        if let Some(meter_batch) = quoted_meter_batch {
+            batch = batch.and(meter_batch);
+        }
         (
             ReceiptEnd::Applied,
             ActState::Go,
@@ -5931,6 +5935,7 @@ fn write(
         )
     } else {
         let mut hold = quoted_hold.or(f.hold);
+        let mut nested_meter_batch = None;
         if quoted_hold.is_none()
             && let Some((meter_batch, meter_hold, beneficiary, extra_under)) =
                 match crate::meter::meter_nested_fill(
@@ -5953,7 +5958,7 @@ fn write(
                     header.under.push(g);
                 }
             }
-            batch = batch.and(meter_batch);
+            nested_meter_batch = Some(meter_batch);
         }
         // The seam's header names where the act came from: a resumed act is journalled under
         // `Origin::HeldResume`, the one origin `journal_with` binds a held act's answer for.
@@ -6023,7 +6028,37 @@ fn write(
             &facts,
             times,
         ) {
-            Ok(b) => batch = batch.and(b),
+            Ok(mut b) => {
+                if crate::effect::is_proposal_batch(&b) {
+                    if let Some(pre_hold) = f.hold
+                        && core_line::read_hold(&read.snapshot, &pre_hold)
+                            .is_some_and(|h| h.state == core_line::HoldState::Held)
+                        && !crate::effect::batch_touches_hold(&b, &pre_hold)
+                    {
+                        let here = ThisMachine {
+                            machine: MachineId(gate.machine),
+                            machines: &read.folded.machine,
+                        };
+                        if let Ok(give_back) = core_line::give_back(
+                            &read.snapshot,
+                            &here,
+                            &pre_hold,
+                            NotHappened::RefusedBeforeSent,
+                        ) {
+                            b = b.and(give_back);
+                        }
+                    }
+                    batch = batch.and(b);
+                } else {
+                    if let Some(meter_batch) = quoted_meter_batch {
+                        batch = batch.and(meter_batch);
+                    }
+                    if let Some(meter_batch) = nested_meter_batch {
+                        batch = batch.and(meter_batch);
+                    }
+                    batch = batch.and(b);
+                }
+            }
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
         }
         (

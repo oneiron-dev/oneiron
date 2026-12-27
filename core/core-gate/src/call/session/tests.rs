@@ -386,6 +386,7 @@ fn inner(gate: &Gate, outer: &Flight, call: &str, fill: bool) -> Flight {
         bound: Vec::new(),
         read: Vec::new(),
         carried: None,
+        ordinal: 0,
     };
     let actor = ProvedActor::Carried {
         outer: outer.call,

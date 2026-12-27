@@ -87,9 +87,12 @@ impl Reservation {
                     }
                     Origin::Nested {
                         carried: Some(lane),
+                        ordinal,
                         ..
-                    } => fingerprint(b"lane", &(lane.work, lane.step, &row.verb)),
-                    Origin::Nested { outer, .. } => fingerprint(b"nested", &(outer, &row.verb)),
+                    } => fingerprint(b"lane", &(lane.work, lane.step, ordinal, &row.verb)),
+                    Origin::Nested { outer, ordinal, .. } => {
+                        fingerprint(b"nested", &(outer, ordinal, &row.verb))
+                    }
                     // A standalone host act has no parent run. Its call names the run.
                     _ => fingerprint(b"act", &header.call),
                 };
@@ -238,7 +241,15 @@ pub(super) fn reserve(
     if accounts.values().any(|s| !local.accepts(*s)) {
         let key = RowKey::by_id(PROPOSAL, call.0);
         let draft = Draft::of(key.clone(), PROPOSAL, first.place, &manifest);
-        return Ok(Batch::new().expect(key, Expected::Absent).put(draft));
+        let mut proposal = Batch::new().expect(key, Expected::Absent).put(draft);
+        if let Some(hold) = first.hold
+            && core_line::read_hold(view, &hold)
+                .is_some_and(|h| h.state == core_line::HoldState::Held)
+            && let Some(give_back) = give_back_proposal_hold(view, &local, &hold)
+        {
+            proposal = proposal.and(give_back);
+        }
+        return Ok(proposal);
     }
     if duplicate {
         // The call's refusal path returns its own unneeded pre-hold, never the
@@ -288,6 +299,39 @@ pub(super) fn reserve(
     )))
 }
 
+fn give_back_proposal_hold(
+    view: &dyn View,
+    local: &super::LocalSender,
+    hold: &HoldId,
+) -> Option<core_rows::store::Batch> {
+    let machine_rows = view.scan(&core_machine::rows::TABLE_MACHINE, &[]);
+    let me = local.machine.or_else(|| {
+        if machine_rows.is_empty() && local.home {
+            let hold_row = core_line::read_hold_row(view, hold)?;
+            let count = core_line::read_count(view, &hold_row.line, hold_row.generation)?;
+            Some(count.issuer.0)
+        } else {
+            None
+        }
+    })?;
+    let machines = if machine_rows.is_empty() {
+        core_machine::MachinePart::one_machine(me)
+    } else {
+        let mut part = core_machine::MachinePart::default();
+        for (_, row) in &machine_rows {
+            if let Ok(m) = core_machine::rows::MachineRow::from_row(row) {
+                part.admit(m.record);
+            }
+        }
+        part
+    };
+    let here = core_line::ThisMachine {
+        machine: core_machine::MachineId(me),
+        machines: &machines,
+    };
+    core_line::give_back(view, &here, hold, core_line::NotHappened::RefusedBeforeSent).ok()
+}
+
 fn incomplete() -> Refusal {
     Refusal::new(
         words::MANIFEST_INCOMPLETE,
@@ -327,15 +371,30 @@ impl Manifest {
             .get(usize::from(row.key.number))
             .ok_or_else(mismatch)?;
         let obligation = expected.reservation.obligation;
-        let slot = view
-            .get(&slot_key(obligation.id))
-            .ok_or_else(incomplete)?
-            .read::<Slot>()
-            .ok_or_else(mismatch)?;
-        if slot.seal != seal
-            || slot.call != self.call
-            || slot.digest != obligation.digest
-            || slot.digest != contract_digest(row)
+        let freed_unsent = row.state == IntentState::Closed
+            && row.tries == 0
+            && matches!(
+                &row.outcome,
+                Some(IntentOutcome::Failed {
+                    before_send: true,
+                    word,
+                    ..
+                }) if *word == words::SENDER_EPOCH_STALE
+                    || *word == words::NOT_THE_ACCOUNT_SENDER
+                    || *word == words::SEND_NOT_THERE
+            );
+        let slot_ok = if freed_unsent {
+            true
+        } else {
+            let slot = view
+                .get(&slot_key(obligation.id))
+                .ok_or_else(incomplete)?
+                .read::<Slot>()
+                .ok_or_else(mismatch)?;
+            slot.seal == seal && slot.call == self.call && slot.digest == obligation.digest
+        };
+        if !slot_ok
+            || obligation.digest != contract_digest(row)
             || row.reservation != Some(expected.reservation)
             || expected.idempotent.is_some() && expected.idempotent != row.idempotent_outside
             || row.key != expected.key
@@ -617,6 +676,16 @@ pub struct IntentRow {
     /// A separate obligation was issued; this one may only take a late receipt.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reissued: Option<Id>,
+    /// The original act whose commit was permitted to advance a bound outgoing row, preserved across reissue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bound_call: Option<CallId>,
+    /// Number of refused unknown-send ask rounds cleared for recovery so each new ask gets a fresh AskId.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub ask_round: u32,
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
 }
 
 impl IntentRow {
@@ -671,20 +740,37 @@ impl Bound {
     /// At admission: the outgoing row is at the revision the envelope names, and the request leaves from its
     /// account. `Err`: what differs.
     pub fn admitted(&self, view: &dyn View, request: &[u8]) -> Result<(), Refusal> {
-        self.holds(view, request, None)
+        self.holds(view, request, None, None)
     }
     /// Before the request of the act `sending` leaves: the outgoing row is still the admitted one, and the request
     /// leaves from the admitted account. The act's own commit may have moved the row on (a pack writes "sending" on
     /// the row it sends): that commit expected the row at the admitted revision, so a row whose last write is a
     /// receipt of this act is the admitted row. A write by any other act is a changed envelope.
     pub fn still_holds(&self, view: &dyn View, request: &[u8], sending: &CallId) -> Result<(), Refusal> {
-        self.holds(view, request, Some(sending))
+        self.holds(view, request, Some(sending), None)
     }
-    fn holds(&self, view: &dyn View, request: &[u8], sending: Option<&CallId>) -> Result<(), Refusal> {
+    /// [`Self::still_holds`], also accepting a write by `bound_call` when a bound send was riskily reissued.
+    pub fn still_holds_for(
+        &self,
+        view: &dyn View,
+        request: &[u8],
+        sending: &CallId,
+        bound_call: Option<&CallId>,
+    ) -> Result<(), Refusal> {
+        self.holds(view, request, Some(sending), bound_call)
+    }
+    fn holds(
+        &self,
+        view: &dyn View,
+        request: &[u8],
+        sending: Option<&CallId>,
+        bound_call: Option<&CallId>,
+    ) -> Result<(), Refusal> {
         let changed = |what: &str| Err(Refusal::new(words::ENVELOPE_CHANGED, format!("the send was admitted with another envelope: {what}; it is not sent under that approval")));
         let Some(row) = view.get(&self.row) else { return changed("the outgoing row is gone") };
         let written_by = |act: &CallId| view.get(&crate::commit::receipt_key(&crate::types::ReceiptId(row.stamp.basis))).and_then(|r| r.read_in_form::<crate::types::Receipt>().ok()).is_some_and(|receipt| receipt.call == *act);
-        if row.version() != self.revision && !sending.is_some_and(written_by) {
+        let allowed_writer = sending.is_some_and(written_by) || bound_call.is_some_and(written_by);
+        if row.version() != self.revision && !allowed_writer {
             return changed("the outgoing row is no longer at the admitted revision");
         }
         let frame = request_frame(request);

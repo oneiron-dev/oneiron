@@ -86,6 +86,7 @@ fn flight(gate: &Gate, line: LineId, n: u8) -> Flight {
         bound: vec![],
         read: vec![],
         carried: None,
+        ordinal: 0,
     };
     let intent = IntentKey { call, number: 0 };
     let issued = Issued {

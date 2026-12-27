@@ -22,6 +22,7 @@ fn called(bound: Vec<(RowKey, Id)>, read: Vec<(RowKey, Id)>) -> Origin {
         bound,
         read,
         carried: None,
+        ordinal: 0,
     }
 }
 

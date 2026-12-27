@@ -173,6 +173,7 @@ impl GateCalls<'_> {
             self.blind_forward_target(verb, input, narrowing, &session, &active);
         let n = self.next.get();
         self.next.set(n.saturating_add(1));
+        let ordinal = self.take_ordinal();
         let step_tag = self.logical_step_tag(work);
         let call = CallId::of(&[
             b"gate.seat.forward",
@@ -194,6 +195,7 @@ impl GateCalls<'_> {
             at,
             carried,
             call,
+            ordinal,
             step_narrow_err,
         );
         InnerCall::DoneNotAtHand(AnswerNotAtHand::Withheld)
@@ -273,6 +275,7 @@ impl GateCalls<'_> {
         at: Place,
         carried: CarriedBy,
         call: CallId,
+        ordinal: u32,
         step_narrow_err: Option<Refusal>,
     ) {
         let (chain, of_first) = InnerCaller::from(vec![caller]).with_proof(self.of_first);
@@ -310,8 +313,9 @@ impl GateCalls<'_> {
             audience,
             bound,
             read,
+            ordinal,
             ..
-        }) = self.nested_origin(&gate, verb, chain, None, None)
+        }) = self.nested_origin(&gate, verb, chain, None, None, ordinal)
         else {
             return;
         };
@@ -324,6 +328,7 @@ impl GateCalls<'_> {
             bound,
             read,
             carried: Some(carried),
+            ordinal,
         };
         // Blind submission: target keeps its real Gate disposition and receipt; neither its
         // output, errors, view commits, nor read-inside metadata reach the seat filler.

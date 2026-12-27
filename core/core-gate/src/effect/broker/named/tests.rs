@@ -441,6 +441,8 @@ fn intent(verb: &Name, request: &[u8], hold: Option<HoldId>) -> IntentRow {
         reservation: None,
         not_here_since: None,
         reissued: None,
+        bound_call: None,
+        ask_round: 0,
     }
 }
 

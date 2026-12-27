@@ -413,6 +413,7 @@ mod tests {
                 step: outer,
                 work: id("work"),
             }),
+            ordinal: 0,
         };
         let actor = ProvedActor::Carried {
             outer,
@@ -486,6 +487,7 @@ mod tests {
             bound: vec![],
             read: vec![],
             carried: None,
+            ordinal: 0,
         };
         let program_req = CallReq {
             call: CallId::of(&[b"program-read-own"]),

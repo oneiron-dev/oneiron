@@ -307,6 +307,7 @@ fn header(row: &IntentRow) -> ActHeader {
                 bound: vec![],
                 read: vec![],
                 carried: None,
+                ordinal: 0,
             },
             None => Origin::Host,
         },

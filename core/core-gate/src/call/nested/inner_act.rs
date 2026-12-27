@@ -23,10 +23,10 @@ impl<'g> GateCalls<'g> {
         verb: &Name,
         input: Vec<u8>,
         caller: InnerCaller,
-        fills: Option<(PortCall, CallId)>,
+        fills: Option<(PortCall, CallId, u32)>,
         bound: Option<(RowKey, core_base::fingerprint::Id)>,
         at: Option<Place>,
-        forward: Option<(crate::types::CarriedBy, CallId)>,
+        forward: Option<(crate::types::CarriedBy, CallId, u32)>,
     ) -> Result<InnerActPrep, InnerCall> {
         if let Some(refusal) = view_read::refuses(self, verb) {
             return Err(InnerCall::Refused(refusal));
@@ -38,13 +38,22 @@ impl<'g> GateCalls<'g> {
             InnerCaller::Program(_) | InnerCaller::ArmersProgram(_) => false,
         };
         let (chain, of_first) = caller.with_proof(self.of_first);
-        let (fills, slot) = fills.unzip();
-        let (forward, forward_call) = forward.unzip();
+        let (fills, slot, fill_ordinal) = match fills {
+            Some((line, slot, ord)) => (Some(line), Some(slot), Some(ord)),
+            None => (None, None, None),
+        };
+        let (forward, forward_call, forward_ordinal) = match forward {
+            Some((carried, call, ord)) => (Some(carried), Some(call), Some(ord)),
+            None => (None, None, None),
+        };
         let forwarded = forward.is_some();
+        let (call_id, ordinal) = match (slot, forward_call) {
+            (Some(slot), _) => (slot, fill_ordinal.unwrap_or(0)),
+            (None, Some(forward_call)) => (forward_call, forward_ordinal.unwrap_or(0)),
+            (None, None) => (self.inner_call(verb, &input), self.take_ordinal()),
+        };
         let req = CallReq {
-            call: slot
-                .or(forward_call)
-                .unwrap_or_else(|| self.inner_call(verb, &input)),
+            call: call_id,
             verb: verb.clone(),
             input,
             // Not read: a nested call is proved by the outer act's holders (`judge::prove_actor`).
@@ -109,7 +118,7 @@ impl<'g> GateCalls<'g> {
             && self.header.act.verb == super::run_cut::spawn::DISPATCH_SPAWN)
             .then(|| Box::new((req.input.clone(), req.place, chain.clone())));
         let origin = match (
-            self.nested_origin(&gate, verb, chain, fills, bound),
+            self.nested_origin(&gate, verb, chain, fills, bound, ordinal),
             forward,
         ) {
             (
@@ -121,6 +130,7 @@ impl<'g> GateCalls<'g> {
                     audience,
                     bound,
                     read,
+                    ordinal,
                     ..
                 }),
                 Some(carried),
@@ -133,6 +143,7 @@ impl<'g> GateCalls<'g> {
                 bound,
                 read,
                 carried: Some(carried),
+                ordinal,
             },
             (Ok(origin), _) => origin,
             (Err(refusal), _) => return Err(InnerCall::Refused(refusal)),
@@ -306,10 +317,10 @@ impl<'g> GateCalls<'g> {
         verb: &Name,
         input: Vec<u8>,
         caller: impl Into<InnerCaller>,
-        fills: Option<(PortCall, CallId)>,
+        fills: Option<(PortCall, CallId, u32)>,
         bound: Option<(RowKey, core_base::fingerprint::Id)>,
         at: Option<Place>,
-        forward: Option<(crate::types::CarriedBy, CallId)>,
+        forward: Option<(crate::types::CarriedBy, CallId, u32)>,
     ) -> InnerCall {
         let prep =
             match self.prepare_inner_act(verb, input, caller.into(), fills, bound, at, forward) {

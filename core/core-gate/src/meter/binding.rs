@@ -870,6 +870,8 @@ mod tests {
             reservation: None,
             not_here_since: None,
             reissued: None,
+            bound_call: None,
+            ask_round: 0,
         }
     }
 

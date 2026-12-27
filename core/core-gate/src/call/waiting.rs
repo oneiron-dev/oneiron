@@ -702,7 +702,7 @@ fn keep_under(
     // MW-1: the awaited send is journalled in this, the commit that keeps the act waiting on it ("bind and journal"),
     // with the act's one hold; `tick` sends it after this commit (`effect::work`).
     // TRIAL[mw1-resumed-bind]: an act resumed from its own ask spends its answer above, before the send leaves, where an act that is not kept waiting binds it in the journal (C29); the journal is handed the act's own origin, so it binds nothing.
-    let mut journalled = match &awaited {
+    let (mut journalled, is_proposal) = match &awaited {
         Some(awaited) => match crate::effect::journal_with(
             view,
             &header,
@@ -711,13 +711,37 @@ fn keep_under(
             &awaited.facts,
             times,
         ) {
-            Ok(batch) => meter_batch.and(batch),
+            Ok(mut batch) if crate::effect::is_proposal_batch(&batch) => {
+                metered_awaited = false;
+                if let Some(pre_hold) = f.hold
+                    && core_line::read_hold(view, &pre_hold)
+                        .is_some_and(|h| h.state == core_line::HoldState::Held)
+                    && !crate::effect::batch_touches_hold(&batch, &pre_hold)
+                {
+                    let here = core_line::ThisMachine {
+                        machine: core_machine::MachineId(gate.machine),
+                        machines: &read.folded.machine,
+                    };
+                    if let Ok(give_back) = core_line::give_back(
+                        view,
+                        &here,
+                        &pre_hold,
+                        core_line::NotHappened::RefusedBeforeSent,
+                    ) {
+                        batch = batch.and(give_back);
+                    }
+                }
+                (batch, true)
+            }
+            Ok(batch) => (meter_batch.and(batch), false),
             Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
         },
-        None => Batch::new(),
+        None => (Batch::new(), false),
     };
     let proof = awaited.and_then(|a| a.proof);
-    if let Some(proof) = proof {
+    if let Some(proof) = proof
+        && !is_proposal
+    {
         let intent = crate::effect::IntentKey {
             call: f.call,
             number: 0,

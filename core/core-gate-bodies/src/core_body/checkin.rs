@@ -602,6 +602,24 @@ pub fn answer_proved(
                 "the live Owner must attest in person",
             ));
         }
+        if let UnknownSendSettlement::RiskyReissue {
+            acknowledged,
+            new_obligation,
+        } = decision
+            && (!acknowledged
+                || (ask.settlement.is_none()
+                    && view
+                        .get(&core_rows::store::RowKey::by_id(
+                            Name::new("gate.obligation"),
+                            new_obligation,
+                        ))
+                        .is_some()))
+        {
+            return Err(Refusal::new(
+                Name::new("gate.reissue_requires_new_obligation"),
+                "acknowledge the risk and name a fresh obligation",
+            ));
+        }
         core_checkin::ask::answer_unknown_send(view, &given, &now, is_owner, decision, &here)?
     } else {
         core_checkin::answer_for(view, &given, &now, is_owner, &here)?

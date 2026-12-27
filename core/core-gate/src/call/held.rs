@@ -238,6 +238,13 @@ pub enum FrozenOrigin {
         act: Box<FrozenOrigin>,
         power: Name,
     },
+    /// Deterministic per-body call ordinal (`Origin::Nested::ordinal`) when non-zero, so distinct
+    /// nested sends under one outer act or lane step keep distinct obligation slots across freeze/thaw.
+    /// Trailing positional variant: rows written before read unchanged (`ordinal == 0`).
+    CallOrdinal {
+        act: Box<FrozenOrigin>,
+        ordinal: u32,
+    },
 }
 
 /// Frozen opening-hold metadata extracted from [`FrozenOrigin::Opening`].
@@ -313,8 +320,12 @@ impl FrozenOrigin {
             _ => &[],
         };
         let act = bound.iter().fold(act, |fill, (row, revision)| FrozenOrigin::BoundFill { fill: Box::new(fill), row: row.clone(), revision: *revision });
-        match origin {
+        let act = match origin {
             Origin::Nested { read, .. } if !read.is_empty() => FrozenOrigin::ReadRows { act: Box::new(act), rows: read.clone() },
+            _ => act,
+        };
+        match origin {
+            Origin::Nested { ordinal, .. } if *ordinal != 0 => FrozenOrigin::CallOrdinal { act: Box::new(act), ordinal: *ordinal },
             _ => act,
         }
     }
@@ -325,22 +336,26 @@ impl FrozenOrigin {
         match self {
             FrozenOrigin::Host => Origin::Host,
             FrozenOrigin::Job { pack, job, work } => Origin::Job { pack: pack.clone(), job: job.clone(), work: *work },
-            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new(), carried: None },
-            FrozenOrigin::NestedCarrying { outer, chain, in_fill, audience } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: *in_fill, audience: audience.clone(), bound: Vec::new(), read: Vec::new(), carried: None },
+            FrozenOrigin::Nested { outer, chain } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: 0, audience: Vec::new(), bound: Vec::new(), read: Vec::new(), carried: None, ordinal: 0 },
+            FrozenOrigin::NestedCarrying { outer, chain, in_fill, audience } => Origin::Nested { outer: *outer, chain: chain.clone(), fills: None, in_fill: *in_fill, audience: audience.clone(), bound: Vec::new(), read: Vec::new(), carried: None, ordinal: 0 },
             FrozenOrigin::Fills { outer, chain, port, operation, by_pack, by_verb, depth, asked, power, reach, audience } => {
                 let on_the_way = crate::types::OnTheWay { asked: asked.clone(), power: power.clone(), reach: *reach };
                 let fill = crate::types::Fill { line: core_pack_api::PortCall::new(port.clone(), operation.clone()), by_pack: by_pack.clone(), by_verb: by_verb.clone(), depth: *depth, on_the_way };
-                Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone(), bound: Vec::new(), read: Vec::new(), carried: None }
+                Origin::Nested { outer: *outer, chain: chain.clone(), fills: Some(fill), in_fill: 0, audience: audience.clone(), bound: Vec::new(), read: Vec::new(), carried: None, ordinal: 0 }
             }
             FrozenOrigin::BoundFill { fill, row, revision } => match fill.thaw() {
-                Origin::Nested { outer, chain, fills, in_fill, audience, mut bound, read, carried } => {
+                Origin::Nested { outer, chain, fills, in_fill, audience, mut bound, read, carried, ordinal } => {
                     bound.push((row.clone(), *revision));
-                    Origin::Nested { outer, chain, fills, in_fill, audience, bound, read, carried }
+                    Origin::Nested { outer, chain, fills, in_fill, audience, bound, read, carried, ordinal }
                 }
                 other => other,
             },
             FrozenOrigin::ReadRows { act, rows } => match act.thaw() {
-                Origin::Nested { outer, chain, fills, in_fill, audience, bound, carried, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read: rows.clone(), carried },
+                Origin::Nested { outer, chain, fills, in_fill, audience, bound, carried, ordinal, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read: rows.clone(), carried, ordinal },
+                other => other,
+            },
+            FrozenOrigin::CallOrdinal { act, ordinal } => match act.thaw() {
+                Origin::Nested { outer, chain, fills, in_fill, audience, bound, read, carried, .. } => Origin::Nested { outer, chain, fills, in_fill, audience, bound, read, carried, ordinal: *ordinal },
                 other => other,
             },
             FrozenOrigin::NamedRows { act, .. } | FrozenOrigin::CalledBy { act, .. } | FrozenOrigin::CalleeRows { act, .. } => act.thaw(),
@@ -360,6 +375,7 @@ impl FrozenOrigin {
                     bound: rows,
                     read,
                     carried,
+                    ordinal,
                 } => Origin::Nested {
                     outer,
                     chain,
@@ -369,6 +385,7 @@ impl FrozenOrigin {
                     bound: rows,
                     read,
                     carried: bound.carried.clone().or(carried),
+                    ordinal,
                 },
                 other => other,
             },
@@ -400,7 +417,8 @@ impl FrozenOrigin {
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.called_by(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.called_by(),
             _ => None,
         }
     }
@@ -517,7 +535,8 @@ impl FrozenOrigin {
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.named_rows(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.named_rows(),
             _ => Vec::new(),
         }
     }
@@ -534,7 +553,8 @@ impl FrozenOrigin {
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.callee_rows(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.callee_rows(),
             _ => None,
         }
     }
@@ -573,7 +593,8 @@ impl FrozenOrigin {
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.outer(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.outer(),
             FrozenOrigin::ProgramOpening { act, outer, .. } => act.outer().or(Some(*outer)),
             FrozenOrigin::Host | FrozenOrigin::Job { .. } => None,
         }
@@ -594,7 +615,8 @@ impl FrozenOrigin {
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.job_work(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.job_work(),
             FrozenOrigin::Host
             | FrozenOrigin::Nested { .. }
             | FrozenOrigin::Fills { .. }
@@ -628,7 +650,8 @@ impl FrozenOrigin {
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.rows_stand(view),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.rows_stand(view),
             FrozenOrigin::RunBound { act, bound } => {
                 let subject_stands = match &bound.subject {
                     Some((row, Some(revision))) => {
@@ -660,7 +683,8 @@ impl FrozenOrigin {
             | FrozenOrigin::Opening { act, .. }
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.names_row(key),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.names_row(key),
             FrozenOrigin::RunBound { act, bound } => {
                 bound.subject.as_ref().is_some_and(|(row, _)| row == key) || act.names_row(key)
             }
@@ -696,7 +720,8 @@ impl FrozenOrigin {
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.scope(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.scope(),
             _ => None,
         }
     }
@@ -718,7 +743,8 @@ impl FrozenOrigin {
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.bound_rows(out),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.bound_rows(out),
             FrozenOrigin::RunBound { act, bound } => {
                 if let Some((row, Some(_))) = &bound.subject {
                     out.insert(row.clone());
@@ -782,7 +808,8 @@ impl FrozenOrigin {
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::RunBound { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.opening_meta(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.opening_meta(),
             _ => None,
         }
     }
@@ -830,7 +857,8 @@ impl FrozenOrigin {
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.program_opening_meta(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.program_opening_meta(),
             _ => None,
         }
     }
@@ -855,7 +883,8 @@ impl FrozenOrigin {
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.run_bound(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.run_bound(),
             _ => None,
         }
     }
@@ -880,7 +909,8 @@ impl FrozenOrigin {
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::RunBound { act, .. }
             | FrozenOrigin::HeardRows { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.power_hold_meta(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.power_hold_meta(),
             _ => None,
         }
     }
@@ -911,7 +941,8 @@ impl FrozenOrigin {
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::ActPower { act, .. } => act.heard_rows(),
+            | FrozenOrigin::ActPower { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.heard_rows(),
             _ => None,
         }
     }
@@ -939,7 +970,8 @@ impl FrozenOrigin {
             | FrozenOrigin::ProgramOpening { act, .. }
             | FrozenOrigin::PowerHold { act, .. }
             | FrozenOrigin::RunBound { act, .. }
-            | FrozenOrigin::HeardRows { act, .. } => act.act_power(),
+            | FrozenOrigin::HeardRows { act, .. }
+            | FrozenOrigin::CallOrdinal { act, .. } => act.act_power(),
             _ => None,
         }
     }

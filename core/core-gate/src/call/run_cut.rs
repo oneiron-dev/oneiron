@@ -2433,6 +2433,7 @@ mod tests {
                 step: CallId::of(&[b"step"]),
                 work: tid("carry-work"),
             }),
+            ordinal: 0,
         }
     }
 
@@ -2503,6 +2504,7 @@ mod tests {
                     bound: Vec::new(),
                     read: Vec::new(),
                     carried: None,
+                    ordinal: 0,
                 },
                 member_grant,
                 GrantBasis::Role {
@@ -2524,6 +2526,7 @@ mod tests {
                     bound: Vec::new(),
                     read: Vec::new(),
                     carried: None,
+                    ordinal: 0,
                 },
                 member_grant,
                 GrantBasis::Role {
@@ -2906,6 +2909,7 @@ mod tests {
             bound: Vec::new(),
             read: Vec::new(),
             carried: None,
+            ordinal: 0,
         };
         let pack_holder = core_decls::grant::pack_holder(&PACK);
         let allowed_fill = Allowed {

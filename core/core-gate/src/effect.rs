@@ -456,9 +456,9 @@ use core_decls::setting::Value;
 use core_rows::store::{Draft, RowKey};
 use rows::AccountSender;
 
-struct LocalSender {
-    machine: Option<Id>,
-    home: bool,
+pub(super) struct LocalSender {
+    pub(super) machine: Option<Id>,
+    pub(super) home: bool,
 }
 
 impl LocalSender {
@@ -783,6 +783,8 @@ pub(crate) fn journal_with(
             reservation: None,
             not_here_since: None,
             reissued: None,
+            bound_call: None,
+            ask_round: 0,
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
@@ -802,6 +804,21 @@ pub(crate) fn journal_with(
         act.push(row);
     }
     rows::reserve(view, &act, batch)
+}
+
+pub(crate) fn is_proposal_batch(batch: &Batch) -> bool {
+    batch.wants.iter().any(|w| {
+        matches!(w, core_rows::store::Want::Put(draft) if draft.kind == crate::kinds::PROPOSAL)
+    })
+}
+
+pub(crate) fn batch_touches_hold(batch: &Batch, hold: &core_line::HoldId) -> bool {
+    let key = core_line::hold_key(hold);
+    batch.wants.iter().any(|w| match w {
+        core_rows::store::Want::Put(draft) => draft.key == key,
+        core_rows::store::Want::Delete(k) => *k == key,
+        core_rows::store::Want::Owe { .. } => false,
+    })
 }
 
 /// The go of the held act's ask, bound to the act (Check-in's `bind`, expecting the ask as read).

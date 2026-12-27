@@ -708,7 +708,7 @@ pub(in crate::effect) fn access(gate: &Gate, row: &IntentRow, times: Times) -> R
     }
     call::nested::port_door_again(gate, &read, &wait.origin.thaw(), &verb.owner)?;
     if let Some(bound) = &row.bound {
-        bound.still_holds(view, &row.request, &row.key.call)?;
+        bound.still_holds_for(view, &row.request, &row.key.call, row.bound_call.as_ref())?;
     }
     commit::power_still_stands(&gate.folded, &row.under)?;
     if row.under.iter().any(|id| {
