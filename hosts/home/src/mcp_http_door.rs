@@ -3,6 +3,7 @@
 //!
 //! - Unset (`""`, default) -> nothing listens.
 //! - Non-loopback address -> refused (never calls `TcpListener::bind`).
+//! - Valid loopback address without `--seats` -> refused (never calls `TcpListener::bind`).
 //! - Valid loopback address -> binds that loopback TCP socket only, publishes `<keys>/mcp-http-door`
 //!   and `status["mcp_http_door"]`, reads live `talk.lead.defaults` (`mcp.http_*`) limits and
 //!   `<keys>/mcp-books.json` FRESH on every request, and dispatches every request through
@@ -50,7 +51,7 @@ impl RunningAcceptor {
 enum ListenState {
     /// Not yet settled (never reconciled, or last bind/setup failed transiently).
     Unsettled,
-    /// Settled without a listener (disabled/empty, syntactically invalid, or stopped).
+    /// Settled without a listener (disabled/empty, syntactically invalid, refused, or stopped).
     SettledInactive { configured: String },
     /// Bound and accepting on a validated loopback socket.
     Bound {
@@ -80,7 +81,7 @@ impl ListenState {
 
 struct Manager {
     owner_door: PathBuf,
-    seat_door: PathBuf,
+    seat_door: Option<PathBuf>,
     keys_dir: PathBuf,
     books_path: PathBuf,
     addr_file: PathBuf,
@@ -105,7 +106,7 @@ pub fn start(
         .unwrap_or_else(|| PathBuf::from("."));
     let books_path = mcp_books_in(&keys_dir);
     let addr_file = mcp_http_door_in(&keys_dir);
-    let seat_door = seats_door.unwrap_or(owner_door).to_path_buf();
+    let seat_door = seats_door.map(Path::to_path_buf);
     Box::new(Manager {
         owner_door: owner_door.to_path_buf(),
         seat_door,
@@ -175,12 +176,16 @@ impl Manager {
         }
     }
 
-    fn spawn_acceptor(&self, listener: TcpListener, actual: SocketAddr) -> RunningAcceptor {
+    fn spawn_acceptor(
+        &self,
+        listener: TcpListener,
+        actual: SocketAddr,
+        seat_door: PathBuf,
+    ) -> RunningAcceptor {
         let stop = Arc::new(AtomicBool::new(false));
         let accept_stop = Arc::clone(&stop);
         let conn_stop = Arc::clone(&self.conn_stop);
         let owner_door = self.owner_door.clone();
-        let seat_door = self.seat_door.clone();
         let keys_dir = self.keys_dir.clone();
         let books_path = self.books_path.clone();
         let forms = Arc::clone(&self.forms);
@@ -242,6 +247,13 @@ impl McpHttpController for Manager {
                 return;
             }
         };
+        let Some(seat_door) = self.seat_door.clone() else {
+            eprintln!("host.mcp_http: refused MCP HTTP listener without --seats door");
+            self.state = ListenState::SettledInactive {
+                configured: configured.to_owned(),
+            };
+            return;
+        };
         let listener = match self.bind_listener(parsed) {
             Ok(listener) => listener,
             Err(err) => {
@@ -272,7 +284,7 @@ impl McpHttpController for Manager {
             eprintln!("host.mcp_http: failed to configure nonblocking listener at {actual}: {err}");
             return;
         }
-        let acceptor = self.spawn_acceptor(listener, actual);
+        let acceptor = self.spawn_acceptor(listener, actual, seat_door);
         let bound = actual.to_string();
         self.write_addr_file(&bound);
         self.state = ListenState::Bound {
@@ -427,6 +439,7 @@ mod tests {
 
     fn start_with_binder(
         owner_door: &Path,
+        seats_door: Option<&Path>,
         binder: impl FnMut(SocketAddr) -> io::Result<TcpListener> + Send + 'static,
     ) -> Box<dyn McpHttpController> {
         let keys_dir = owner_door
@@ -435,7 +448,7 @@ mod tests {
             .unwrap_or_else(|| PathBuf::from("."));
         let books_path = mcp_books_in(&keys_dir);
         let addr_file = mcp_http_door_in(&keys_dir);
-        let seat_door = owner_door.to_path_buf();
+        let seat_door = seats_door.map(Path::to_path_buf);
         Box::new(Manager {
             owner_door: owner_door.to_path_buf(),
             seat_door,
@@ -455,6 +468,7 @@ mod tests {
     fn reconcile_retries_same_address_after_transient_bind_failure() {
         let dir = tempfile::tempdir().expect("tempdir");
         let owner_door = dir.path().join("owner.door");
+        let seats_door = dir.path().join("seats.door");
         let fail_next = Arc::new(AtomicBool::new(true));
         let bind_calls = Arc::new(AtomicUsize::new(0));
         let fail_flag = Arc::clone(&fail_next);
@@ -463,7 +477,7 @@ mod tests {
         // Inject deterministic transient AddrInUse failures without dropping and re-binding an OS
         // ephemeral port (which races against other concurrent processes on shared machines).
         // Successful attempts bind a real loopback socket via TcpListener::bind.
-        let mut manager = start_with_binder(&owner_door, move |addr| {
+        let mut manager = start_with_binder(&owner_door, Some(&seats_door), move |addr| {
             call_count.fetch_add(1, Ordering::SeqCst);
             if fail_flag.load(Ordering::SeqCst) {
                 return Err(io::Error::new(
@@ -548,10 +562,53 @@ mod tests {
         manager.shutdown();
 
         // Also exercise the default production start() factory on an ephemeral loopback port.
-        let mut default_manager = start(&owner_door, None, Arc::new(Forms::default()));
+        let mut default_manager = start(&owner_door, Some(&seats_door), Arc::new(Forms::default()));
         default_manager.reconcile("127.0.0.1:0");
         assert!(default_manager.bound().is_some());
         assert!(default_manager.initialized());
         default_manager.shutdown();
+    }
+
+    #[test]
+    fn refuses_to_bind_without_seats_door() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let owner_door = dir.path().join("owner.door");
+        let seats_door = dir.path().join("seats.door");
+        let bind_calls = Arc::new(AtomicUsize::new(0));
+        let call_count = Arc::clone(&bind_calls);
+
+        let mut manager = start_with_binder(&owner_door, None, move |addr| {
+            call_count.fetch_add(1, Ordering::SeqCst);
+            TcpListener::bind(addr)
+        });
+        manager.reconcile("127.0.0.1:0");
+        assert!(manager.bound().is_none());
+        assert!(manager.initialized());
+        assert!(!mcp_http_door_in(dir.path()).exists());
+        assert_eq!(bind_calls.load(Ordering::SeqCst), 0);
+        manager.shutdown();
+
+        let mut prod_none = start(&owner_door, None, Arc::new(Forms::default()));
+        prod_none.reconcile("127.0.0.1:0");
+        assert!(prod_none.bound().is_none());
+        assert!(prod_none.initialized());
+        assert!(!mcp_http_door_in(dir.path()).exists());
+        prod_none.shutdown();
+
+        let mut prod_seats = start(&owner_door, Some(&seats_door), Arc::new(Forms::default()));
+        prod_seats.reconcile("127.0.0.1:0");
+        let bound = prod_seats
+            .bound()
+            .expect("bound with explicit seats door")
+            .to_owned();
+        assert!(bound.starts_with("127.0.0.1:"), "{bound}");
+        assert!(prod_seats.initialized());
+        assert_eq!(
+            fs::read_to_string(mcp_http_door_in(dir.path()))
+                .expect("addr file")
+                .trim(),
+            bound
+        );
+        prod_seats.shutdown();
     }
 }
