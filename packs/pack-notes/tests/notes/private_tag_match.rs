@@ -1,11 +1,9 @@
 //! A writer finds their own locked notes by the private tags on them, and the shared search holds none of it.
 
-mod laboratory;
-
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::{Holder, Reach, powers};
-use laboratory::*;
+use crate::laboratory::*;
 use pack_notes::forms::{CreateArgs, FindArgs, NoteFound};
 use pack_notes::verbs;
 

@@ -7,5 +7,7 @@ mod laboratory;
 mod ergonomics;
 mod gate;
 mod locks;
+mod notes_read_row_key;
+mod private_tag_match;
 mod sealed_head;
 mod vectors;

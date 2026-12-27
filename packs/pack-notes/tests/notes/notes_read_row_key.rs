@@ -1,12 +1,10 @@
 //! Read answers carry each note's exact entity row key, and none of a note the caller may not see. The file holds a copy of
 //! the pack's pin, which the landing writes with the pin itself.
 
-mod laboratory;
-
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::rows::scope::Place;
-use laboratory::{Notes, Who, id, key, locked, note};
+use crate::laboratory::{Notes, Who, id, key, locked, note};
 use pack_notes::forms::*;
 use pack_notes::{declaration, verbs};
 
