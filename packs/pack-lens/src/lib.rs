@@ -69,6 +69,17 @@ pub mod port {
 /// Its Setting keys.
 pub mod keys {
     use core_pack_api::base::register::Name;
+    pub const THEME_WORN: Name = Name::new("lens.theme.worn");
+    pub const THEME_SEASONAL_MODE: Name = Name::new("lens.theme.seasonal_mode");
+    pub const THEME_SEASONAL_PIN: Name = Name::new("lens.theme.seasonal_pin");
+    pub const THEME_CALENDAR_LOCALE: Name = Name::new("lens.theme.calendar_locale");
+    pub const THEME_HEMISPHERE: Name = Name::new("lens.theme.hemisphere");
+    pub const THEME_CONTRAST_PROFILE: Name = Name::new("lens.theme.contrast_profile");
+    pub const THEME_QUIET_FOCUS: Name = Name::new("lens.theme.quiet_focus");
+    pub const THEME_REDUCED_MOTION: Name = Name::new("lens.theme.reduced_motion");
+    pub const THEME_SOUND_HAPTICS: Name = Name::new("lens.theme.sound_haptics");
+    pub const THEME_ORNAMENTS: Name = Name::new("lens.theme.ornaments");
+
     /// RISKY. On: a tree with a leaf that holds an address, a script or a network call is refused.
     pub const REFUSE_ADDRESSES_IN_LEAVES: Name = Name::new("lens.refuse_addresses_in_leaves");
     pub const CARD_ROWS_MAX: Name = Name::new("lens.card.rows_max");

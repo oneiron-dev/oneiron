@@ -29,6 +29,7 @@ pub struct LensBody {
     decl: Declaration,
     pin: Pin,
     authority: Box<dyn Fn(&ActContext) -> ExecutionAuthority + Send + Sync>,
+    themes: crate::wire::generated_ui::ThemeProvider,
 }
 
 impl LensBody {
@@ -38,7 +39,13 @@ impl LensBody {
             pin: decl.pin(),
             decl,
             authority: Box::new(|_| ExecutionAuthority::default()),
+            themes: Default::default(),
         }
+    }
+
+    pub fn with_theme_provider(mut self, provider: crate::wire::generated_ui::ThemeProvider) -> Self {
+        self.themes = provider;
+        self
     }
 
     /// The host supplies current installed Grants and byte provenance for the
@@ -135,6 +142,22 @@ fn no_such(what: &str) -> Refusal {
 }
 
 impl CompiledBody for LensBody {
+    fn select_power(
+        &self,
+        name: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _input: &[u8],
+        _pick: &dyn core_pack_api::PowerSelect,
+    ) -> Result<core_pack_api::PowerRequirement, Refusal> {
+        use core_pack_api::PowerRequirement;
+        Ok(if name == &verbs::RENDER {
+            PowerRequirement::optional_act_power()
+        } else {
+            PowerRequirement::ordinary()
+        })
+    }
+
     fn pin(&self) -> Pin {
         self.pin.clone()
     }
@@ -169,7 +192,8 @@ impl CompiledBody for LensBody {
         } else if name == &verbs::CARD_ARCHIVE {
             self.card_archive(cx, view, core, self.args(name, cx, input)?)
         } else if name == &verbs::CARD_READ {
-            self.card_read(cx, view, core, self.args(name, cx, input)?)
+            let answer = self.card_read(cx, view, core, self.args(name, cx, input)?)?;
+            self.theme_card(cx, answer)
         } else {
             Err(no_such_entry(name))
         }

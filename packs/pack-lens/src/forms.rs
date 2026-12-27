@@ -15,6 +15,8 @@ pub use forms_lens::{
     Proposed, ReadDecl, ReadRole, Slot,
 };
 
+pub use forms_lens::theme::*;
+
 /// The names of the forms, as the declaration gives them.
 pub mod names {
     use core_pack_api::base::register::Name;
@@ -158,6 +160,19 @@ pub struct Rendered {
     pub refs: Vec<AtomRef>,
     /// How many atoms were lowered to their fallback text for this surface.
     pub lowered: u32,
+}
+
+impl Rendered {
+    /// Only this payload goes to isolated components, not the host's
+    /// private view or any of the data reads alongside the drawing.
+    pub fn isolated_theme(&self) -> serde_json::Result<ThemeProjection> {
+        #[derive(Deserialize)]
+        struct Public {
+            #[serde(rename = "oneiron.theme")]
+            theme: ThemeProjection,
+        }
+        serde_json::from_str::<Public>(&self.render).map(|p| p.theme)
+    }
 }
 
 /// The reference of one atom of a rendering: which row it shows.

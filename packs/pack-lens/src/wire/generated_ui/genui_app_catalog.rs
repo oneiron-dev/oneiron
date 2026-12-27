@@ -239,6 +239,33 @@ pub struct GeneratedUiCatalogDescriptor {
     pub components: Vec<GeneratedUiComponentSchema>,
 }
 
+impl From<&crate::forms::ThemeComponents> for super::ComponentBindings {
+    fn from(slots: &crate::forms::ThemeComponents) -> Self {
+        let mut components = slots.extra.clone();
+        for (slot, pack) in [
+            ("chart", &slots.chart),
+            ("card", &slots.card),
+            ("divider", &slots.divider),
+            ("empty_state", &slots.empty_state),
+        ] {
+            if let Some(pack) = pack {
+                components.insert(slot.into(), pack.clone());
+            }
+        }
+        Self {
+            component_pack: slots.component_pack.clone(),
+            components,
+        }
+    }
+}
+
+impl super::GeneratedUiSurfaceCapabilities {
+    /// Replace, never merge, client-supplied bindings with the resolved slot.
+    pub fn apply_theme(&mut self, theme: &crate::forms::ThemeProjection) {
+        self.theme = Some((&theme.components).into());
+    }
+}
+
 impl GeneratedUiCatalogDescriptor {
     /// The built-in lens atom kit at [`LENS_ATOM_KIT_CATALOG_VERSION`].
     #[must_use]

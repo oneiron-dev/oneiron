@@ -41,7 +41,73 @@ pub struct GeneratedUiRender {
     pub lifecycle: GeneratedUiCardLifecycle,
 }
 
+/// A mounted drawing. Theme is presentation, outside the authored tree,
+/// action fingerprint, stream frames and interactive state. `oneiron.theme`
+/// alone goes across an isolation boundary.
+#[derive(Debug, Serialize)]
+pub struct ThemedRender {
+    #[serde(flatten)]
+    pub render: GeneratedUiRender,
+    #[serde(rename = "oneiron.theme")]
+    pub theme: crate::forms::ThemeProjection,
+    #[serde(rename = "privateTheme", skip_serializing_if = "Option::is_none")]
+    private: Option<super::PrivateTheme>,
+}
+
+impl ThemedRender {
+    pub fn mount_id(&self) -> &LensRenderId {
+        &self.render.card_id
+    }
+
+    pub fn block_anchors(&self) -> impl Iterator<Item = &LensAtomId> {
+        self.render.nodes.iter().map(|node| &node.id)
+    }
+
+    /// Catalog slot selection stays the same for primitives and components.
+    /// The surface can declare a slot but never choose the active pack.
+    pub fn renderer_for_atom<'a>(
+        &self,
+        surface: &'a mut super::GeneratedUiSurfaceCapabilities,
+        atom: &LensAtom,
+    ) -> Option<&'a str> {
+        surface.apply_theme(&self.theme);
+        surface.renderer_for_atom(atom)
+    }
+
+    pub fn change_theme(&mut self, next: super::ResolvedTheme) -> Option<super::ThemeChanged> {
+        let patch = super::ThemeChanged::between(&self.theme.tokens, &next.public.tokens);
+        self.theme = next.public;
+        self.private = next.private;
+        patch
+    }
+
+    /// Resolve data binding and validate the original inputs first. Freeze a
+    /// drawing only at presentation time so resuming needs no new card.
+    pub fn component_inputs(
+        &self,
+        surface: &super::GeneratedUiSurfaceCapabilities,
+        component: &super::GeneratedUiComponentAtom,
+    ) -> Option<serde_json::Value> {
+        let mut props = surface.component_inputs(component, &self.render.state)?;
+        if self.theme.frozen() && surface.catalog == GeneratedUiCatalog::LensAtomKit
+            && let Some(drawing) = props.get_mut("drawing")
+        {
+            let source: super::Drawing = serde_json::from_value(drawing.take()).ok()?;
+            *drawing = serde_json::to_value(source.reduced_motion()).ok()?;
+        }
+        Some(props)
+    }
+}
+
 impl GeneratedUiRender {
+    pub fn with_theme(self, theme: super::ResolvedTheme) -> ThemedRender {
+        ThemedRender {
+            render: self,
+            theme: theme.public,
+            private: theme.private,
+        }
+    }
+
     pub fn new(
         card_id: LensRenderId,
         catalog: GeneratedUiCatalog,
@@ -352,6 +418,11 @@ impl<'de> Deserialize<'de> for GeneratedUiRender {
             #[serde(rename = "$state", default)]
             state: GeneratedUiStateSnapshot,
             lifecycle: GeneratedUiCardLifecycle,
+            // A received projection is never authority to project it again.
+            #[serde(default, rename = "oneiron.theme")]
+            _theme: Option<de::IgnoredAny>,
+            #[serde(default, rename = "privateTheme")]
+            _private: Option<de::IgnoredAny>,
         }
 
         let wire = GeneratedUiRenderWire::deserialize(deserializer)?;

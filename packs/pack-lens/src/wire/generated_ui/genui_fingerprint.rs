@@ -24,7 +24,9 @@ pub struct LensBehaviorFingerprint {
     cases: BTreeMap<String, LensFixtureBehavior>,
 }
 
-/// The four semantic dimensions compared per fixture.
+/// The four semantic dimensions compared per fixture. Resolved theme
+/// tokens and motion preferences belong to the mount, not to this tree:
+/// changing them cannot invalidate an action or force a new mount.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct LensFixtureBehavior {
     atom_tree: Vec<LensAtomTreeEntry>,

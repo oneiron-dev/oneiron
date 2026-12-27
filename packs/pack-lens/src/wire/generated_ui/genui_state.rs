@@ -219,6 +219,34 @@ impl<'de> Deserialize<'de> for GeneratedUiStateSnapshot {
     }
 }
 
+/// An out-of-band renderer event, never an operation on `/$state/`.
+/// A null value removes a token, including a withdrawn component override.
+#[derive(Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "type", rename = "theme.changed")]
+pub struct ThemeChanged {
+    pub tokens: BTreeMap<String, Option<String>>,
+}
+
+impl ThemeChanged {
+    pub(super) fn between(
+        old: &BTreeMap<String, String>,
+        new: &BTreeMap<String, String>,
+    ) -> Option<Self> {
+        let mut tokens = BTreeMap::new();
+        for (key, value) in new {
+            if old.get(key) != Some(value) {
+                tokens.insert(key.clone(), Some(value.clone()));
+            }
+        }
+        for key in old.keys() {
+            if !new.contains_key(key) {
+                tokens.insert(key.clone(), None);
+            }
+        }
+        (!tokens.is_empty()).then_some(Self { tokens })
+    }
+}
+
 /// JSON-Pointer patch over `/$state/`. Paths are exact and never healed.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]

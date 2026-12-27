@@ -24,6 +24,9 @@ pub fn declaration() -> Declaration {
     d.effects = vec![EffectDecl { name: EFFECT_ROWS, guarded: false }];
     d.verbs = declared_verbs();
     d.keys = declared_keys();
+    // The optional, shut power unmasks the native viewer's private style and cast.
+    // It ships in no preset. The ordinary render power gives public tokens only.
+    d.act_powers = vec![core_pack_api::ActPowerDecl::shut(verbs::RENDER, Loss::SecretLeaving)];
     // One port, one operation, filled inside the vault by the pack `lens.live.filler` names.
     d.ports_offered = vec![PortDecl::new(port::LIVE, form::LIVE_REQUEST, form::LIVE_ANSWER)
         .with(PortOperation::new(port::LIVE_VERSION, Reach::Inside, form::LIVE_REQUEST, form::LIVE_ANSWER))];
@@ -116,7 +119,25 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .absent(AbsentEnd::Loosest, ValueType::Int)
     };
+    // One JSON specification holds the ordered deltas, not ten separately
+    // winning whole-theme values. Only a trusted setter can bind renderers.
+    let preference = |key, seed: Value| {
+        use core_pack_api::decls::setting::PlaceKind::{Machine, Person, Project, Vault};
+        KeyDecl::new(key, seed.clone(), seed, CompareRule::NotComparable)
+            .at(&[Vault, Project, Person, Machine])
+    };
+    let text = |key, seed: &str| preference(key, Value::Text(seed.into()));
     vec![
+        text(keys::THEME_WORN, "").risky(),
+        text(keys::THEME_SEASONAL_MODE, "auto_calendar"),
+        text(keys::THEME_SEASONAL_PIN, ""),
+        text(keys::THEME_CALENDAR_LOCALE, "en-US"),
+        text(keys::THEME_HEMISPHERE, "north"),
+        text(keys::THEME_CONTRAST_PROFILE, "standard"),
+        preference(keys::THEME_QUIET_FOCUS, Value::Bool(false)),
+        preference(keys::THEME_REDUCED_MOTION, Value::Bool(false)),
+        text(keys::THEME_SOUND_HAPTICS, "off"),
+        preference(keys::THEME_ORNAMENTS, Value::Bool(true)),
         // The one guard: before a secret leaving. Only the Owner switches it off.
         KeyDecl::new(keys::REFUSE_ADDRESSES_IN_LEAVES, Value::Bool(true), Value::Bool(true), CompareRule::TrueIsStricter).risky(),
         not_set(keys::TEXT_MAX),

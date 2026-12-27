@@ -14,6 +14,10 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use serde::{Deserialize, Serialize};
 
+/// Additive JSON contracts for GenUI themes; not part of a frozen lens file.
+pub mod theme;
+pub use theme::*;
+
 /// The kinds of row `lens` keeps.
 pub mod kinds {
     use core_pack_api::base::register::Name;

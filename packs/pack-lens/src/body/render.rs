@@ -100,6 +100,27 @@ fn card_of(file: &LensFile, lens: GeneratedLens) -> Result<GeneratedUiCard, Refu
 }
 
 impl LensBody {
+    /// Stored cards are shared, even when read by their writer. Add only the
+    /// public projection, after lowering and fingerprinting. Keep the original
+    /// node JSON verbatim (decoding it would discard proved execution profiles).
+    pub(super) fn theme_card(&self, cx: &ActContext, mut answer: Answer) -> Result<Answer, Refusal> {
+        use crate::forms::CardRead;
+        use serde_json::value::RawValue;
+        use std::collections::BTreeMap;
+
+        let mut card: CardRead = postcard::from_bytes(&answer.output).map_err(tree_refused)?;
+        if card.fingerprint.is_some() {
+            let theme = self.themes.resolve(&cx.settings, cx.at).map_err(tree_refused)?;
+            let projection = serde_json::value::to_raw_value(&theme.public).map_err(tree_refused)?;
+            let mut fields: BTreeMap<&str, &RawValue> =
+                serde_json::from_str(&card.render).map_err(tree_refused)?;
+            fields.insert("oneiron.theme", &projection);
+            card.render = serde_json::to_string(&fields).map_err(tree_refused)?;
+            answer.output = encode(&card);
+        }
+        Ok(answer)
+    }
+
     pub(super) fn execution_profiles(&self, cx: &ActContext, render: &mut GeneratedUiRender) {
         let authority = std::cell::LazyCell::new(|| (self.authority)(cx));
         for node in &mut render.nodes {
@@ -199,6 +220,17 @@ impl LensBody {
             .render_for_surface_with_lowered(&surface)
             .map_err(tree_refused)?;
         self.execution_profiles(cx, &mut render);
+        let isolated = render.catalog != crate::wire::generated_ui::GeneratedUiCatalog::LensAtomKit
+            || render.nodes.iter().any(|node| {
+                matches!(&node.atom, LensAtom::Component(c) if c.execution.is_some())
+            });
+        let theme = if isolated {
+            self.themes.resolve(&cx.settings, cx.at)
+        } else {
+            self.themes.native(cx, core)
+        }
+        .map_err(tree_refused)?;
+        let render = render.with_theme(theme);
         // Every read the file names is called as the viewer. A read the viewer is refused gives no rows, and is counted.
         let mut withheld = 0;
         let mut reads = Vec::with_capacity(loaded.file.reads.len());

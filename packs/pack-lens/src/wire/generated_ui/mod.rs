@@ -7,6 +7,16 @@
 //! Everything here is data the trusted renderer interprets. Turning a client
 //! action event into an approved host write is the job of the pack's body.
 
+mod theme;
+mod theme_projection;
+mod theme_provider;
+#[cfg(test)]
+mod theme_tests;
+
+pub use theme::*;
+pub use theme_projection::*;
+pub use theme_provider::*;
+
 mod genui_define;
 pub use genui_define::*;
 mod genui_drawing;
@@ -49,13 +59,13 @@ pub use self::genui_fingerprint::{
 pub use self::genui_json_patch::{GeneratedUiJsonPatchOperation, apply_json_patch_with_limits};
 pub use self::genui_render::{
     GeneratedUiCardElement, GeneratedUiCardStart, GeneratedUiCardStateUpdate, GeneratedUiDataModel,
-    GeneratedUiNode, GeneratedUiRender, GeneratedUiSegment,
+    GeneratedUiNode, GeneratedUiRender, GeneratedUiSegment, ThemedRender,
 };
 pub use self::genui_state::{
     GeneratedUiActionDeclaration, GeneratedUiActionEvent, GeneratedUiActionTier,
     GeneratedUiArchiveReason, GeneratedUiCardLifecycle, GeneratedUiCardPhase,
     GeneratedUiStatePatch, GeneratedUiStateSnapshot, SelfUiBindableProperty, SelfUiBinding,
-    SelfUiStateValue,
+    SelfUiStateValue, ThemeChanged,
 };
 pub use self::genui_state::{
     LensElementRef, apply_generated_ui_state_patch, validate_generated_ui_state_bindings,
