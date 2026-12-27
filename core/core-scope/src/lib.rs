@@ -334,7 +334,7 @@ impl OpenPoint {
         match self {
             Self::Checkin => "checkin",
             Self::MentionIntent => "mention.intent",
-            Self::PhoneReach => "phone.reach",
+            Self::PhoneReach => "direct.reach",
             Self::WakeAdmit => "wake.admit",
         }
     }
@@ -343,7 +343,7 @@ impl OpenPoint {
         match name {
             "checkin" => Some(Self::Checkin),
             "mention.intent" => Some(Self::MentionIntent),
-            "phone.reach" => Some(Self::PhoneReach),
+            "direct.reach" => Some(Self::PhoneReach),
             "wake.admit" => Some(Self::WakeAdmit),
             _ => None,
         }
@@ -478,7 +478,7 @@ pub enum OpenPointDecision {
 /// Handler function for an [`OpenPoint`].
 pub type OpenPointHandler = fn(&OpenPointContext) -> OpenPointDecision;
 
-/// Registry dispatching `checkin`, `mention.intent`, `phone.reach`, and `wake.admit` with
+/// Registry dispatching `checkin`, `mention.intent`, `direct.reach`, and `wake.admit` with
 /// area-filtered effective memberships, privacy-stripped circle labels, and live area Settings.
 #[derive(Clone, Default)]
 pub struct OpenPointRegistry {
@@ -704,6 +704,15 @@ mod tests {
     const P: Purpose = Purpose::new("test.scope");
     fn id(s: &str) -> Id {
         Id::of(P, &[s.as_bytes()])
+    }
+
+    #[test]
+    fn open_point_direct_reach_tag_round_trips() {
+        assert_eq!(OpenPoint::PhoneReach.as_str(), "direct.reach");
+        assert_eq!(OpenPoint::parse("direct.reach"), Some(OpenPoint::PhoneReach));
+        assert_eq!(OpenPoint::parse("checkin"), Some(OpenPoint::Checkin));
+        assert_eq!(OpenPoint::parse("mention.intent"), Some(OpenPoint::MentionIntent));
+        assert_eq!(OpenPoint::parse("wake.admit"), Some(OpenPoint::WakeAdmit));
     }
 
     #[test]
