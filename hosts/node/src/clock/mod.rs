@@ -1918,6 +1918,155 @@ mod hold_defect_tests {
         assert_eq!(reopened.events()[0]["session"], request.session);
     }
 
+    fn clock_at(ms: u64) -> Time {
+        Time {
+            elapsed_ms: ms,
+            wall_ms: ms,
+            boot_id: "boot".into(),
+        }
+    }
+
+    fn pre_lane_start(root: &Path, p: &Profile, ms: u64, receipt: &str) -> (Store, String) {
+        let world = p.place.world.to_hex();
+        record::create_dir(&root.join(&p.vault)).unwrap();
+        let mut old = Store::open_clock(root, &p.vault, &world, &p.room).unwrap();
+        let req = wake(DUE).request(p, false).unwrap();
+        assert_eq!(old.admit(&req, clock_at(ms)).unwrap(), Decision::Admit);
+        old.won(&req.session, 1, receipt, &req.reason).unwrap();
+        old.start(&req.session, clock_at(ms)).unwrap();
+        (old, req.session)
+    }
+
+    #[test]
+    fn pre_lane_mixed_journal_splits_cleanly_preserving_both_lanes_history_and_limits() {
+        for (b_first, refused) in [(false, false), (true, false), (false, true), (true, true)] {
+            let seat = Seat::new(DUE);
+            let root = seat.dir.path().join("store");
+            let a = &seat.profile;
+            let mut b = a.clone();
+            if refused {
+                b.room = proofs_host::seats::id("another room").to_hex();
+            } else {
+                b.lead = proofs_host::seats::id("another lead").to_hex();
+            }
+            let world = a.place.world.to_hex();
+            let (mut old, session) = pre_lane_start(&root, a, 1000, "win-a");
+            old.close(&session, "success", Some(0), None, Some(10))
+                .unwrap();
+            let boundary = old.events().len();
+            drop(old);
+            let (mut old, session) = pre_lane_start(&root, &b, 3000, "win-b");
+            if refused {
+                old.refuse(&session, Some(1), 10, 5000).unwrap();
+            }
+            let history = old.events().to_vec();
+            drop(old);
+
+            let open = || {
+                if b_first {
+                    let second = b.open_lane(&root).unwrap();
+                    (a.open_lane(&root).unwrap(), second)
+                } else {
+                    (a.open_lane(&root).unwrap(), b.open_lane(&root).unwrap())
+                }
+            };
+            let (mut first, mut second) = open();
+            for p in [a, &b] {
+                assert_eq!(p.open_lane(&root).unwrap_err(), ClockError::Busy);
+            }
+            assert_eq!(first.events(), &history[..boundary]);
+            assert_eq!(second.events(), &history[boundary..]);
+            assert_eq!(first.held(&a.lead).unwrap(), None);
+            let next = |p| Request {
+                per_hour: 1,
+                ..wake(DUE).request(p, false).unwrap()
+            };
+            // A is ready, but its start still counts. Only B can owe recovery.
+            assert_eq!(
+                first.admit(&next(a), clock_at(3100)).unwrap(),
+                Decision::Cap
+            );
+            if refused {
+                let held = second.held(&b.lead).unwrap().unwrap();
+                assert_eq!((held.session, held.reset_ms), (session, 5000));
+                assert!(second.would_admit(&next(&b), &clock_at(3100)).unwrap());
+            } else {
+                assert!(second.admit(&next(&b), clock_at(3100)).is_err());
+                assert!(second.recover(None).unwrap());
+                assert_eq!(second.events().last().unwrap()["outcome"], "unknown");
+                assert_eq!(
+                    second.admit(&next(&b), clock_at(3100)).unwrap(),
+                    Decision::Gap
+                );
+            }
+            drop((first, second));
+            let (first, second) = open();
+            assert_eq!(first.events().last().unwrap()["rule"], "cap");
+            assert_eq!(second.held(&b.lead).unwrap().is_some(), refused);
+            let all = record::read_events(&first.dir, &a.vault, &world).unwrap();
+            assert_eq!(all.len(), first.events().len() + second.events().len());
+        }
+    }
+
+    #[test]
+    fn split_retries_on_either_side_of_the_world_rewrite_keep_late_native_receipts() {
+        use record::{NativeState, NativeStep};
+
+        let seat = Seat::new(DUE);
+        let root = seat.dir.path().join("store");
+        let a = &seat.profile;
+        let b = Profile {
+            lead: proofs_host::seats::id("another lead").to_hex(),
+            ..a.clone()
+        };
+        let (mut old, session) = pre_lane_start(&root, a, 1000, "win");
+        let step = NativeStep {
+            vault: a.vault.clone(),
+            resident: a.lead.clone(),
+            session: session.clone(),
+            turn: Some("turn".into()),
+            order: None,
+            attempt: None,
+            ordinal: 1,
+            operation: "close".into(),
+            tool: None,
+            input: [1; 32],
+            policy: [2; 32],
+            call: "effect".into(),
+            after: None,
+        };
+        old.native_step(&step, None).unwrap();
+        old.close(&session, "unknown", None, None, None).unwrap();
+        let other = wake(DUE).request(&b, true).unwrap();
+        assert_eq!(old.admit(&other, clock_at(3000)).unwrap(), Decision::Busy);
+        let state = NativeState::Complete {
+            receipt: "posted".into(),
+        };
+        let observed = |kept: &NativeStep| Some((kept.clone(), state.clone()));
+        old.native_step(&step, Some(&observed)).unwrap();
+        let dir = old.dir.clone();
+        let count = old.events().len();
+        drop(old);
+
+        // Interrupt first the replacement of the mixed file, then the binding.
+        for stage in ["events.next", "first-lane.next"] {
+            let path = dir.join(stage);
+            fs::create_dir(&path).unwrap();
+            assert_eq!(b.open_lane(&root).unwrap_err(), ClockError::Unavailable);
+            assert!(!dir.join("first-lane").exists());
+            fs::remove_dir(path).unwrap();
+        }
+        let second = b.open_lane(&root).unwrap();
+        let mut first = a.open_lane(&root).unwrap();
+        assert_eq!(second.events().len(), 1);
+        assert_eq!(second.events()[0]["rule"], "busy");
+        assert_eq!(first.events().len() + second.events().len(), count);
+        assert_eq!(
+            first.native_fold(&a.lead, &session).unwrap(),
+            [(step, Some(state))]
+        );
+    }
+
     /// A runner that stands in the lead's folder of a [`Seat`]: it silences the door, asks the gate once whether its
     /// harness may run, and runs it where the gate lets it.
     const ASKS_TO_RUN: &str = r#"#!/bin/sh

@@ -6,7 +6,7 @@ use core_base::fingerprint::file_hash;
 use core_base::{Id, Purpose};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs::{self, DirBuilder, File};
 use std::io::{Error, ErrorKind, Result, Write};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
@@ -267,6 +267,15 @@ pub(super) fn read_events(dir: &Path, vault: &str, world: &str) -> Result<Vec<Va
 }
 
 impl Journal {
+    fn encode_lines(events: &[Value]) -> Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        for event in events {
+            serde_json::to_writer(&mut bytes, event)?;
+            bytes.push(b'\n');
+        }
+        Ok(bytes)
+    }
+
     fn lines(dir: &Path, vault: &str, world: &str) -> Result<Self> {
         use std::io::{BufRead, BufReader};
         let file = private_file(&dir.join("events.jsonl"))?;
@@ -299,6 +308,33 @@ fn lane(lead: &str, room: &str) -> Id {
     )
 }
 
+fn lane_dir(dir: &Path, key: Id) -> PathBuf {
+    dir.join(format!("lane-{}", key.to_hex()))
+}
+
+// A native receipt may arrive during a later turn. Its call, not the most
+// recent start in the room, identifies the resident whose step it records.
+fn event_lanes(events: &[Value]) -> impl Iterator<Item = Result<(&str, &str)>> {
+    let mut calls = HashMap::new();
+    events.iter().map(move |event| {
+        let room = event["room"].as_str().ok_or_else(invalid)?;
+        let lead = if event["kind"] != "native" {
+            event["lead"].as_str().ok_or_else(invalid)?
+        } else if let Some(step) = event.get("step") {
+            let resident = step["resident"].as_str().ok_or_else(invalid)?;
+            let call = step["call"].as_str().ok_or_else(invalid)?;
+            require(calls.insert(call, (resident, room)).is_none())?;
+            resident
+        } else {
+            let call = event["observed"].as_str().ok_or_else(invalid)?;
+            let &(resident, original) = calls.get(call).ok_or_else(invalid)?;
+            require(room == original)?;
+            resident
+        };
+        Ok((lead, room))
+    })
+}
+
 impl Store {
     // Keep the original directory (and its recovery evidence) for exactly one
     // lane. Other lanes have their own directory in it, never its lock.
@@ -322,7 +358,7 @@ impl Store {
             let setup = File::open(root.join(vault))?;
             setup.lock()?;
             if !binding.try_exists()? {
-                let store = Self::open_clock(root, vault, world, room)?;
+                let mut store = Self::open_clock(root, vault, world, room)?;
                 let first = store.bind_first(&binding, key)?;
                 if first == key {
                     return store.for_lane(lead, room);
@@ -335,33 +371,54 @@ impl Store {
         let dir = if key == first {
             dir
         } else {
-            dir.join(format!("lane-{}", key.to_hex()))
+            lane_dir(&dir, key)
         };
         Self::open_at(dir, vault, world, Some(room.into()))?.for_lane(lead, room)
     }
 
     fn for_lane(self, lead: &str, room: &str) -> Result<Self> {
         // A valid seal from another lane must not supply this one's recovery or limits.
-        for event in self.events() {
-            require(event["room"] == room)?;
-            require(event["kind"] == "native" || event["lead"] == lead)?;
+        for owner in event_lanes(self.events()) {
+            require(owner? == (lead, room))?;
         }
         Ok(self)
     }
 
-    fn bind_first(&self, binding: &Path, requested: Id) -> Result<Id> {
-        // An existing single-profile journal belongs to its writer, even
-        // when a different resident is the first to start after the upgrade.
-        let first = match self.events().first() {
-            Some(e) => lane(
-                e["lead"].as_str().ok_or_else(invalid)?,
-                e["room"].as_str().ok_or_else(invalid)?,
-            ),
-            None => requested,
-        };
+    fn bind_first(&mut self, binding: &Path, requested: Id) -> Result<Id> {
+        let mut keys = Vec::with_capacity(self.events().len());
+        for owner in event_lanes(self.events()) {
+            let (lead, room) = owner?;
+            keys.push(lane(lead, room));
+        }
+        let first = keys.first().copied().unwrap_or(requested);
+        if keys.iter().any(|&key| key != first) {
+            self.split_lanes(first, keys)?;
+        }
         let seal = file_hash(&first.to_stored());
-        self.publish_file(binding, &serde_json::to_vec(&first)?, Some(&seal))?;
+        self.lock
+            .publish_file(binding, &serde_json::to_vec(&first)?, Some(&seal))?;
         Ok(first)
+    }
+
+    fn split_lanes(&mut self, first: Id, keys: Vec<Id>) -> Result<()> {
+        let mut others = BTreeMap::<Id, Vec<Value>>::new();
+        let events = std::mem::take(&mut self.journal.events);
+        for (key, event) in keys.into_iter().zip(events) {
+            if key == first {
+                self.journal.events.push(event);
+            } else {
+                others.entry(key).or_default().push(event);
+            }
+        }
+        self.restore_phase()?;
+        // Until the world journal is replaced it can rebuild every other lane
+        // on retry. After that it names only the first, so retry just binds it.
+        for (key, events) in others {
+            let dir = lane_dir(&self.dir, key);
+            let (lock, _) = Slot::open(&dir)?;
+            lock.publish_lines(&dir.join("events.jsonl"), &events)?;
+        }
+        self.publish()
     }
 
     #[allow(dead_code)]
@@ -384,10 +441,8 @@ impl Store {
     fn open_at(dir: PathBuf, vault: &str, world: &str, room: Option<String>) -> Result<Self> {
         // The directory is both the stable lock inode and the establishment marker. Only
         // its creator may initialize; losing the published file never resets a budget.
-        let fresh = create_dir(&dir)?;
-        let lock = File::open(&dir)?;
-        lock.try_lock()?;
-        let lock = Arc::new(Slot(lock));
+        let (lock, fresh) = Slot::open(&dir)?;
+        let lock = Arc::new(lock);
         let journal = if fresh {
             Journal {
                 vault: vault.into(),
@@ -413,13 +468,18 @@ impl Store {
         if fresh {
             store.publish()?;
         }
-        store.phase = match store.last()["kind"].as_str() {
+        store.restore_phase()?;
+        Ok(store)
+    }
+
+    fn restore_phase(&mut self) -> Result<()> {
+        self.phase = match self.last()["kind"].as_str() {
             None | Some("end" | "refused") => Phase::Ready,
-            Some("uncertain") if store.last()["resolved"] == true => Phase::Ready,
+            Some("uncertain") if self.last()["resolved"] == true => Phase::Ready,
             Some("intent" | "won" | "retry" | "start" | "uncertain") => Phase::Interrupted,
             _ => return Err(invalid()),
         };
-        Ok(store)
+        Ok(())
     }
 
     fn path(&self) -> PathBuf {
@@ -434,12 +494,7 @@ impl Store {
         if self.room.is_none() {
             return Ok(serde_json::to_vec(&self.journal)?);
         }
-        let mut bytes = Vec::new();
-        for event in self.events() {
-            serde_json::to_writer(&mut bytes, event)?;
-            bytes.push(b'\n');
-        }
-        Ok(bytes)
+        Journal::encode_lines(self.events())
     }
 
     /// For the guard of a turn, which holds it until its child has ended.
@@ -479,9 +534,27 @@ impl Store {
     }
 
     fn publish(&mut self) -> Result<()> {
+        if self.room.is_some() {
+            self.journal.checksum = self.lock.publish_lines(&self.path(), self.events())?;
+            return Ok(());
+        }
         self.journal.checksum = file_hash(&serde_json::to_vec(self.events())?);
-        let seal = self.room.is_some().then_some(&self.journal.checksum);
-        self.publish_file(&self.path(), &self.encode()?, seal)
+        self.lock.publish_file(&self.path(), &self.encode()?, None)
+    }
+}
+
+impl Slot {
+    fn open(dir: &Path) -> Result<(Self, bool)> {
+        let fresh = create_dir(dir)?;
+        let lock = File::open(dir)?;
+        lock.try_lock()?;
+        Ok((Self(lock), fresh))
+    }
+
+    fn publish_lines(&self, path: &Path, events: &[Value]) -> Result<[u8; 32]> {
+        let seal = file_hash(&serde_json::to_vec(events)?);
+        self.publish_file(path, &Journal::encode_lines(events)?, Some(&seal))?;
+        Ok(seal)
     }
 
     fn publish_file(&self, path: &Path, bytes: &[u8], seal: Option<&[u8; 32]>) -> Result<()> {
@@ -500,9 +573,11 @@ impl Store {
         }
         file.sync_all()?;
         fs::rename(next, path)?;
-        self.lock.0.sync_all()
+        self.0.sync_all()
     }
+}
 
+impl Store {
     fn stamp(&mut self, event: &mut Value) -> Result<()> {
         if let Some(room) = &self.room {
             event["vault"] = json!(self.journal.vault);
