@@ -171,6 +171,7 @@ fn word_list_row(target: &RowKey, term: Id) -> (RowKey, Row) {
 struct FailFiles {
     inner: FolderFiles,
     fail_reads: Arc<AtomicUsize>,
+    read_only_journal: bool,
 }
 
 impl FailFiles {
@@ -178,6 +179,7 @@ impl FailFiles {
         Arc::new(Self {
             inner: FolderFiles::new(dir),
             fail_reads,
+            read_only_journal: false,
         })
     }
 }
@@ -237,12 +239,18 @@ impl StoreFiles for FailFiles {
         self.inner.follow(name)
     }
     fn append(&self, name: &str, bytes: &[u8]) -> io::Result<()> {
+        if self.read_only_journal && name == "oneiron.journal" {
+            return Err(ErrorKind::ReadOnlyFilesystem.into());
+        }
         self.inner.append(name, bytes)
     }
     fn flush(&self, name: &str) -> io::Result<()> {
         self.inner.flush(name)
     }
     fn cut(&self, name: &str, len: u64) -> io::Result<()> {
+        if self.read_only_journal && name == "oneiron.journal" {
+            return Err(ErrorKind::ReadOnlyFilesystem.into());
+        }
         self.inner.cut(name, len)
     }
     fn rename(&self, from: &str, to: &str) -> io::Result<()> {
@@ -1289,5 +1297,180 @@ fn at_a_full_place_with_many_page_files_an_erase_never_passes_the_room_and_compl
             Some(expected),
             "reopened surviving row {k:?}"
         );
+    }
+}
+
+mod crash_recovery {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    const JOURNAL: &str = "oneiron.journal";
+
+    // One small file of rows and no blobs: a cold open needs its index but
+    // reads the payload only when looking up the row (or replaying its update).
+    struct Image {
+        dir: tempfile::TempDir,
+        key: Arc<FileKey>,
+        page: PathBuf,
+        original: Row,
+    }
+
+    impl Image {
+        fn made() -> Self {
+            let dir = tempdir().unwrap();
+            let key = Arc::new(FileKey::generate());
+            let original = row(&NOTE, &mut Random(27), 128, 1);
+            let (store, mut w) = open(dir.path(), &key);
+            apply(&mut w, vec![put(&NOTE, 1, original.clone())]);
+            w.compact().unwrap();
+            drop((store, w));
+            let files = page_files(dir.path());
+            assert_eq!(files.len(), 1);
+            let page = dir.path().join(&files[0]);
+            Self {
+                dir,
+                key,
+                page,
+                original,
+            }
+        }
+
+        fn journal(&self) -> PathBuf {
+            self.dir.path().join(JOURNAL)
+        }
+
+        fn check_damage(&self) {
+            let journal = fs::read(self.journal()).unwrap();
+            let page = fs::read(&self.page).unwrap();
+            let err = Store::open(self.dir.path(), self.key.clone(), BUILD)
+                .err()
+                .expect("damaged store opened");
+            assert_eq!(err.word, words::DAMAGED, "{err}");
+            assert_eq!(fs::read(self.journal()).unwrap(), journal);
+            assert_eq!(fs::read(&self.page).unwrap(), page);
+        }
+
+        fn check_row(&self, seq: u64, expected: &Row) {
+            let (store, _w) = open(self.dir.path(), &self.key);
+            assert_eq!(store.durable_seq(), seq);
+            let view = store.snapshot();
+            assert_eq!(view.get(&row_key(&NOTE, 1)).as_ref(), Some(expected));
+            assert!(view.fault().is_none());
+        }
+    }
+
+    #[test]
+    fn a_zeroed_journal_head_beside_pages_is_not_a_new_store() {
+        let image = Image::made();
+        let head = fs::read(image.journal()).unwrap();
+        assert!(!head.is_empty());
+        fs::write(image.journal(), vec![0; head.len()]).unwrap();
+        image.check_damage();
+        fs::write(image.journal(), head).unwrap();
+        image.check_row(1, &image.original);
+    }
+
+    #[test]
+    fn a_single_byte_in_the_page_index_blocks_open_before_any_row_is_read() {
+        let image = Image::made();
+        let page = fs::read(&image.page).unwrap();
+        let (_, index) = page_span(&page);
+        assert!(index < page.len());
+        flip_byte(&image.page, index);
+        image.check_damage();
+        flip_byte(&image.page, index);
+        image.check_row(1, &image.original);
+    }
+
+    #[test]
+    fn replay_over_a_damaged_page_does_not_discard_the_replacement() {
+        let image = Image::made();
+        let replacement = row(&NOTE, &mut Random(28), 128, 2);
+        let (store, mut w) = open(image.dir.path(), &image.key);
+        apply(&mut w, vec![put(&NOTE, 1, replacement.clone())]);
+        assert!(w.log_bytes() > 0);
+        drop((store, w));
+        let at = corrupt_page_byte(&image.page);
+        image.check_damage();
+        flip_byte(&image.page, at);
+        image.check_row(2, &replacement);
+    }
+
+    #[test]
+    fn a_torn_overwrite_reopens_at_the_last_commit_not_the_older_snapshot() {
+        let image = Image::made();
+        let (store, mut w) = open(image.dir.path(), &image.key);
+        let stale = store.snapshot();
+        let current = row(&NOTE, &mut Random(29), 128, 2);
+        apply(&mut w, vec![put(&NOTE, 1, current.clone())]);
+        let prefix = fs::read(image.journal()).unwrap();
+        apply(
+            &mut w,
+            vec![Op::Delete {
+                key: row_key(&NOTE, 1),
+            }],
+        );
+        assert!(store.snapshot().get(&row_key(&NOTE, 1)).is_none());
+        assert_eq!(stale.get(&row_key(&NOTE, 1)), Some(image.original.clone()));
+        drop((stale, store, w));
+        let mut bytes = fs::read(image.journal()).unwrap();
+        assert!(bytes.len() > prefix.len() + 1);
+        bytes.pop();
+        fs::write(image.journal(), bytes).unwrap();
+        image.check_row(2, &current);
+        assert_eq!(fs::read(image.journal()).unwrap(), prefix);
+    }
+
+    // Fail only journal mutation at the StoreFiles boundary. chmod would let
+    // privileged test runners through and can fail before the operation under test.
+    fn read_only(dir: &Path) -> Arc<FailFiles> {
+        Arc::new(FailFiles {
+            inner: FolderFiles::new(dir),
+            fail_reads: Arc::new(AtomicUsize::new(0)),
+            read_only_journal: true,
+        })
+    }
+
+    #[test]
+    fn a_read_only_journal_refuses_tail_repair_without_losing_the_prefix() {
+        let image = Image::made();
+        let prefix = fs::read(image.journal()).unwrap();
+        let torn = [prefix.as_slice(), &[1, 2, 3]].concat();
+        fs::write(image.journal(), &torn).unwrap();
+        let err = Store::open_on(read_only(image.dir.path()), image.key.clone(), BUILD)
+            .err()
+            .expect("a writer must repair the tail");
+        assert_eq!(err.word, words::IO, "{err}");
+        assert!(err.why.contains("cut the journal"), "{err}");
+        assert_eq!(fs::read(image.journal()).unwrap(), torn);
+        image.check_row(1, &image.original);
+        assert_eq!(fs::read(image.journal()).unwrap(), prefix);
+    }
+
+    #[test]
+    fn a_read_only_append_stops_the_writer_and_publishes_no_change() {
+        let image = Image::made();
+        let head = fs::read(image.journal()).unwrap();
+        let (store, mut w) =
+            Store::open_on(read_only(image.dir.path()), image.key.clone(), BUILD).unwrap();
+        let delete = || Change {
+            expects: vec![],
+            ops: vec![Op::Delete {
+                key: row_key(&NOTE, 1),
+            }],
+        };
+        let err = w.apply(delete()).unwrap_err();
+        assert_eq!(err.word, words::IO, "{err}");
+        assert!(err.why.contains("append to the journal"), "{err}");
+        assert_eq!(w.apply(delete()).unwrap_err().word, words::STOPPED);
+        assert_eq!(store.durable_seq(), 1);
+        assert_eq!(
+            store.snapshot().get(&row_key(&NOTE, 1)),
+            Some(image.original.clone())
+        );
+        drop((store, w));
+        assert_eq!(fs::read(image.journal()).unwrap(), head);
+        image.check_row(1, &image.original);
     }
 }

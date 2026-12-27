@@ -1754,3 +1754,167 @@ fn p02_paired_home_reopen_with_saved_fence_or_open_try_stays_fenced() {
         assert!(home.may_act_now(at(102), None).is_ok());
     }
 }
+
+mod crash_recovery {
+    use super::*;
+    use core_store::{FolderFiles, StoreFiles, words as storage};
+    use std::fs;
+    use std::path::PathBuf;
+    use tempfile::{TempDir, tempdir};
+
+    struct Disk {
+        store: TempDir,
+        keys: TempDir,
+    }
+
+    impl Disk {
+        fn new() -> Self {
+            Self {
+                store: tempdir().unwrap(),
+                keys: tempdir().unwrap(),
+            }
+        }
+
+        fn args(&self, start: Start) -> OpenArgs {
+            let ks = Keystore::open(self.keys.path()).unwrap();
+            args(StoreAt::Folder(self.store.path().to_owned()), ks, start)
+        }
+
+        fn existing(&self) -> Result<Gate, Refusal> {
+            Gate::open_existing(self.args(Start::OwnersKey).into())
+        }
+
+        fn journal(&self) -> PathBuf {
+            self.store.path().join("oneiron.journal")
+        }
+    }
+
+    #[test]
+    fn a_torn_rooting_is_not_a_new_vault_and_only_a_normal_open_finishes_it() {
+        let d = Disk::new();
+        let gate = opened(Gate::open(d.args(Start::OwnersKey)));
+        let person = first_person(&gate);
+        assert!(gate.folded.rooted);
+        drop(gate);
+        let mut torn = fs::read(d.journal()).unwrap();
+        torn.pop().unwrap();
+        fs::write(d.journal(), &torn).unwrap();
+
+        // Store can trim the last record. Existing-only must neither root the
+        // surviving first commit nor silently admit an unrooted copy.
+        assert_eq!(refused(d.existing()).word, crate::words::CANNOT_OPEN);
+        let prefix = fs::read(d.journal()).unwrap();
+        assert!(torn.starts_with(&prefix) && prefix.len() < torn.len());
+        assert_eq!(refused(d.existing()).word, crate::words::CANNOT_OPEN);
+        assert_eq!(fs::read(d.journal()).unwrap(), prefix);
+
+        let repaired = opened(Gate::open(d.args(Start::OwnersKey)));
+        assert_eq!(first_person(&repaired), person);
+        assert!(repaired.folded.rooted);
+        let seq = repaired.seq();
+        drop(repaired);
+        let again = opened(d.existing());
+        assert_eq!(first_person(&again), person);
+        assert_eq!(again.seq(), seq);
+        let verbs: Vec<_> = receipts(&again).into_iter().map(|(_, r)| r.verb).collect();
+        assert_eq!(verbs.iter().filter(|v| **v == VERB_FIRST_COMMIT).count(), 1);
+        assert_eq!(verbs.iter().filter(|v| **v == VERB_ROOTING).count(), 1);
+    }
+
+    #[test]
+    fn an_incomplete_receipt_does_not_advance_the_fold_or_survive_a_retry() {
+        let d = Disk::new();
+        let mut gate = opened(Gate::open(d.args(Start::OwnersKey)));
+        let seq = gate.seq();
+        let before = receipts(&gate).len();
+        let prefix = fs::read(d.journal()).unwrap();
+        commit_rows(&mut gate, b"retry", Batch::new(), at(2000));
+        assert_eq!(receipts(&gate).len(), before + 1);
+        drop(gate);
+        let mut torn = fs::read(d.journal()).unwrap();
+        assert!(torn.starts_with(&prefix) && torn.len() > prefix.len() + 1);
+        torn.truncate(prefix.len() + (torn.len() - prefix.len()) / 2);
+        fs::write(d.journal(), torn).unwrap();
+
+        let mut gate = opened(d.existing());
+        assert_eq!(gate.seq(), seq);
+        assert_eq!(gate.folded.store_seq, seq);
+        assert_eq!(receipts(&gate).len(), before);
+        assert_eq!(fs::read(d.journal()).unwrap(), prefix);
+        commit_rows(&mut gate, b"retry", Batch::new(), at(2000));
+        drop(gate);
+        let gate = opened(d.existing());
+        assert_eq!(gate.seq(), seq + 1);
+        assert_eq!(receipts(&gate).len(), before + 1);
+    }
+
+    #[test]
+    fn a_bad_record_before_a_good_root_is_not_repaired_as_a_tail() {
+        let d = Disk::new();
+        let mut gate = opened(Gate::open(d.args(Start::NoRootYet)));
+        let first = fs::read(d.journal()).unwrap();
+        gate.root(Start::OwnersKey, at(2500)).unwrap();
+        let before = standing(&gate);
+        drop(gate);
+        let good = fs::read(d.journal()).unwrap();
+        assert!(good.starts_with(&first) && good.len() > first.len());
+        let mut bad = good.clone();
+        bad[first.len() - 1] ^= 1;
+        fs::write(d.journal(), &bad).unwrap();
+        let err = refused(d.existing());
+        assert_eq!(err.word, storage::DAMAGED, "{err}");
+        assert_eq!(fs::read(d.journal()).unwrap(), bad);
+        fs::write(d.journal(), good).unwrap();
+        assert_eq!(standing(&opened(d.existing())), before);
+    }
+
+    #[test]
+    fn a_corrupt_format_stamp_is_reported_without_restamping() {
+        let d = Disk::new();
+        let before = standing(&opened(Gate::open(d.args(Start::OwnersKey))));
+        let stamp = d.store.path().join("oneiron.format");
+        let good = fs::read(&stamp).unwrap();
+        let journal = fs::read(d.journal()).unwrap();
+        fs::write(&stamp, b"not this build\n").unwrap();
+        let err = refused(d.existing());
+        assert_eq!(err.word, storage::FORMAT_MISMATCH, "{err}");
+        assert_eq!(fs::read(&stamp).unwrap(), b"not this build\n");
+        assert_eq!(fs::read(d.journal()).unwrap(), journal);
+        fs::write(stamp, good).unwrap();
+        assert_eq!(standing(&opened(d.existing())), before);
+    }
+
+    #[test]
+    fn an_unreadable_journal_is_an_io_error_not_an_empty_store() {
+        let d = Disk::new();
+        let gate = opened(Gate::open(d.args(Start::OwnersKey)));
+        let person = first_person(&gate);
+        drop(gate);
+        let saved = d.store.path().join("saved");
+        fs::rename(d.journal(), &saved).unwrap();
+        fs::create_dir(d.journal()).unwrap();
+        let err = refused(d.existing());
+        assert_eq!(err.word, storage::IO, "{err}");
+        assert!(err.why.contains("journal"), "{err}");
+        fs::remove_dir(d.journal()).unwrap();
+        fs::rename(saved, d.journal()).unwrap();
+        assert_eq!(first_person(&opened(d.existing())), person);
+    }
+
+    #[test]
+    fn a_locked_open_cannot_trim_even_a_torn_header() {
+        let d = Disk::new();
+        let gate = opened(Gate::open(d.args(Start::OwnersKey)));
+        let seq = gate.seq();
+        drop(gate);
+        let prefix = fs::read(d.journal()).unwrap();
+        let torn = [prefix.as_slice(), &[1, 2, 3]].concat();
+        fs::write(d.journal(), &torn).unwrap();
+        let lock = FolderFiles::new(d.store.path()).lock_writer().unwrap();
+        assert_eq!(refused(d.existing()).word, storage::WRITER_LOCKED);
+        assert_eq!(fs::read(d.journal()).unwrap(), torn);
+        drop(lock);
+        assert_eq!(opened(d.existing()).seq(), seq);
+        assert_eq!(fs::read(d.journal()).unwrap(), prefix);
+    }
+}

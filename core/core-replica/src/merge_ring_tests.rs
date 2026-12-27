@@ -87,3 +87,178 @@ fn one_content_under_two_stamps_and_another_content_end_alike_on_two_machines_in
         }
     }
 }
+
+mod crash_recovery {
+    use super::*;
+    use crate::delete_order_tests::{mark, mark_unit, text};
+    use crate::receive::Outcome;
+    use crate::tests::{id, note_key, note_unit, register};
+    use core_rows::store::{Batch, storage_id_draft};
+    use core_secret::FileKey;
+    use core_store::Store;
+    use std::sync::Arc;
+
+    // Copy::new uses the in-memory engine. Give x the same first commit on
+    // disk, so dropping the receiving copy really discards all its caches.
+    struct Disk(tempfile::TempDir, Arc<FileKey>);
+
+    impl Disk {
+        fn new() -> Self {
+            Self(tempfile::tempdir().unwrap(), Arc::new(FileKey::generate()))
+        }
+
+        fn open(&self) -> Copy {
+            let (store, mut handle) =
+                Store::open(self.0.path(), self.1.clone(), "replica-test").unwrap();
+            let clock = store.durable_seq();
+            let kinds = register(true, false);
+            handle.set_kinds(&kinds).unwrap();
+            let mut x = Copy {
+                me: mid("x"),
+                store,
+                handle,
+                kinds,
+                clock,
+            };
+            if clock == 0 {
+                x.write(
+                    0,
+                    Batch::new().put(storage_id_draft(id("storage of x"), world("w1"))),
+                );
+            }
+            x
+        }
+    }
+
+    #[test]
+    fn a_resend_across_the_compaction_boundary_fills_only_the_missing_rows() {
+        let v = Vault::of(&["a", "x"]);
+        let units = [
+            note_unit("a", 10, "n1", "one"),
+            note_unit("a", 11, "n2", "two"),
+            note_unit("a", 12, "n3", "three"),
+        ];
+        let mut reference = Copy::new("x", true, false);
+        for u in &units {
+            assert_eq!(reference.take(&v, mid("a"), u).unwrap().0, Outcome::Applied);
+        }
+        let disk = Disk::new();
+        let mut x = disk.open();
+        x.take(&v, mid("a"), &units[0]).unwrap();
+        x.handle.compact().unwrap();
+        x.take(&v, mid("a"), &units[1]).unwrap();
+        drop(x);
+
+        let mut x = disk.open();
+        for (i, expected) in [
+            (1, Outcome::Unchanged),
+            (2, Outcome::Applied),
+            (0, Outcome::Unchanged),
+        ] {
+            assert_eq!(x.take(&v, mid("a"), &units[i]).unwrap(), (expected, vec![]));
+        }
+        drop(x);
+        let x = disk.open();
+        assert_eq!(x.travelling(), reference.travelling());
+        assert!(set_aside_rows(&x.view()).is_empty());
+    }
+
+    #[test]
+    fn replay_in_reverse_after_any_arrival_order_keeps_the_latest_stamp() {
+        let v = Vault::of(&["a", "x"]);
+        let units = [
+            note_unit("a", 10, "n1", "old"),
+            note_unit("a", 30, "n1", "newest"),
+            note_unit("a", 20, "n1", "middle"),
+        ];
+        for order in permutations(3) {
+            let mut x = Copy::new("x", true, false);
+            for &i in &order {
+                x.take(&v, mid("a"), &units[i]).unwrap();
+            }
+            assert_eq!(text(&x).as_deref(), Some("newest"), "order {order:?}");
+            let before = x.travelling();
+            for &i in order.iter().rev() {
+                assert_eq!(
+                    x.take(&v, mid("a"), &units[i]).unwrap(),
+                    (Outcome::Unchanged, vec![])
+                );
+            }
+            assert_eq!(x.travelling(), before);
+        }
+    }
+
+    #[test]
+    fn a_tied_stamp_converges_in_both_orders_and_replays_without_an_effect() {
+        let v = Vault::of(&["a", "b", "x"]);
+        let from = [mid("a"), mid("b")];
+        let units = [
+            note_unit("a", 10, "n1", "alpha"),
+            note_unit("b", 10, "n1", "beta"),
+        ];
+        for order in [[0, 1], [1, 0]] {
+            let mut x = Copy::new("x", true, false);
+            for i in order {
+                x.take(&v, from[i], &units[i]).unwrap();
+            }
+            let winner = x.view().get(&note_key("n1")).unwrap();
+            assert_eq!(winner.stamp.machine, from[0].0.max(from[1].0));
+            for i in order.into_iter().rev() {
+                assert_eq!(
+                    x.take(&v, from[i], &units[i]).unwrap().0,
+                    Outcome::Unchanged
+                );
+            }
+            assert_eq!(x.view().get(&note_key("n1")), Some(winner));
+        }
+    }
+
+    #[test]
+    fn replay_of_identity_conflicts_does_not_duplicate_the_rows_set_aside() {
+        let rows = ring();
+        let once = end("x", &rows, &[0, 1, 2]);
+        assert_eq!(once.0.as_ref(), Some(&rows[0]));
+        assert_eq!(once.1.len(), 2);
+        for order in permutations(3) {
+            let mut replay = order.clone();
+            replay.extend(order.iter().rev());
+            replay.extend(&order);
+            assert_eq!(end("y", &rows, &replay), once, "order {order:?}");
+        }
+    }
+
+    #[test]
+    fn a_reopened_delete_mark_rejects_late_copies_but_not_a_later_rewrite() {
+        let v = Vault::of(&["a", "x"]);
+        let disk = Disk::new();
+        let old = note_unit("a", 10, "n1", "old");
+        let deleted = mark_unit("a", 20, true);
+        let new = note_unit("a", 30, "n1", "new");
+        let mut x = disk.open();
+        x.take(&v, mid("a"), &old).unwrap();
+        x.take(&v, mid("a"), &deleted).unwrap();
+        let kept = mark(&x).unwrap();
+        x.handle.compact().unwrap();
+        drop(x);
+
+        let mut x = disk.open();
+        assert_eq!(text(&x), None);
+        assert_eq!(
+            x.take(&v, mid("a"), &old).unwrap_err().word,
+            core_memory::words::ROW_DELETED
+        );
+        assert_eq!(x.take(&v, mid("a"), &new).unwrap().0, Outcome::Applied);
+        assert_eq!(
+            x.take(&v, mid("a"), &deleted).unwrap().0,
+            Outcome::Unchanged
+        );
+        assert_eq!(
+            x.take(&v, mid("a"), &old).unwrap_err().word,
+            core_memory::words::ROW_DELETED
+        );
+        drop(x);
+        let x = disk.open();
+        assert_eq!(text(&x).as_deref(), Some("new"));
+        assert_eq!(mark(&x), Some(kept));
+    }
+}
