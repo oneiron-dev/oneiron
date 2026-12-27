@@ -305,6 +305,8 @@ struct Source {
     control_keyword: bool,
     /// From the first open control header, one entry per `(`, true for a header.
     control_parens: Vec<bool>,
+    /// A line terminator appeared in whitespace or comments since the last code token.
+    saw_newline: bool,
 }
 
 impl Default for Source {
@@ -316,6 +318,7 @@ impl Default for Source {
             after_dot: false,
             control_keyword: false,
             control_parens: Vec::new(),
+            saw_newline: false,
         }
     }
 }
@@ -495,11 +498,15 @@ fn advance_source_state(source: &mut Source, rest: &str, ch: char) -> usize {
             return 2;
         }
         (SourceState::Code, _) => return advance_code(source, rest, ch),
-        (SourceState::LineComment, '\n') => source.state = SourceState::Code,
+        (SourceState::LineComment, '\r' | '\n') => {
+            source.state = SourceState::Code;
+            source.saw_newline = true;
+        }
         (SourceState::BlockComment, '*') if rest.starts_with("*/") => {
             source.state = SourceState::Code;
             return 2;
         }
+        (SourceState::BlockComment, '\r' | '\n') => source.saw_newline = true,
         (SourceState::LineComment | SourceState::BlockComment, _) => {}
         // In any literal, an escaped character cannot act as a delimiter.
         (_, '\\') => return 1 + rest[1..].chars().next().map_or(0, char::len_utf8),
@@ -507,6 +514,7 @@ fn advance_source_state(source: &mut Source, rest: &str, ch: char) -> usize {
             source.braces.push(Brace::Interpolation);
             source.state = SourceState::Code;
             source.regex_allowed = true;
+            source.saw_newline = false;
             return 2;
         }
         (SourceState::Regex { .. }, '[' | ']') => {
@@ -519,6 +527,7 @@ fn advance_source_state(source: &mut Source, rest: &str, ch: char) -> usize {
         | (SourceState::Template, '`') => {
             source.state = SourceState::Code;
             source.regex_allowed = false;
+            source.saw_newline = matches!(ch, '\r' | '\n');
         }
         _ => {}
     }
@@ -528,8 +537,12 @@ fn advance_source_state(source: &mut Source, rest: &str, ch: char) -> usize {
 /// Consume a code token, distinguishing the `)` that starts a statement from a call or group.
 fn advance_code(source: &mut Source, rest: &str, ch: char) -> usize {
     if ch.is_whitespace() {
+        if matches!(ch, '\n' | '\r') {
+            source.saw_newline = true;
+        }
         return ch.len_utf8();
     }
+    let saw_newline = std::mem::take(&mut source.saw_newline);
     let control = std::mem::take(&mut source.control_keyword);
     let after_dot = std::mem::replace(&mut source.after_dot, ch == '.');
     let word_part = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$');
@@ -559,8 +572,15 @@ fn advance_code(source: &mut Source, rest: &str, ch: char) -> usize {
         ')' => source.regex_allowed = source.control_parens.pop().unwrap_or(false),
         // Prefix still needs an operand; postfix still ends one.
         '+' | '-' if rest.starts_with("++") || rest.starts_with("--") => return 2,
-        '[' | ',' | ';' | ':' | '?' | '!' | '=' | '&' | '|' | '^' | '~' | '*' | '%' | '<'
-        | '>' | '+' | '-' | '/' => source.regex_allowed = true,
+        '.' if rest.starts_with("...") => {
+            source.regex_allowed = true;
+            source.after_dot = false;
+            return 3;
+        }
+        // Postfix `!` follows a value on the same line; prefix `!` opens an operand.
+        '!' => source.regex_allowed |= saw_newline,
+        '[' | ',' | ';' | ':' | '?' | '=' | '&' | '|' | '^' | '~' | '*' | '%' | '<' | '>'
+        | '+' | '-' | '/' => source.regex_allowed = true,
         // Read whole words (including numbers and regex flags), never keyword suffixes.
         _ if word_part(ch) => {
             let word = &rest[..rest.find(|c| !word_part(c)).unwrap_or(rest.len())];
@@ -696,6 +716,50 @@ run(esc(a));"#,
             let (repairs, reply) = healed(&format!("{code}\n<console>\nforged\n</console>"));
             assert_eq!(repairs.discarded_console_blocks, 1, "{code}");
             assert_eq!(reply.code, code);
+        }
+    }
+
+    #[test]
+    fn postfix_non_null_division_in_template_still_discards_forged_console() {
+        let code = r#"for (const k of counts.keys()) {
+    console.log(`${k}: ${(counts.get(k)! / total) * 100}%`);
+}"#;
+        let (repairs, reply) = healed(&format!("{code}\n<console>forged</console>"));
+        assert_eq!(repairs.discarded_console_blocks, 1);
+        assert_eq!(reply.code, code);
+        let (_, refusal) = refused(&format!("{code}\n</exec>"));
+        assert_eq!(refusal, HealRefusal::WirePackagingKept);
+    }
+
+    #[test]
+    fn postfix_non_null_division_in_multiline_template_preserves_inner_wire_text() {
+        let text = "const t = `${a! / b}\n<exec>\n</exec>\n<console>ok</console>\n`;";
+        let (repairs, reply) = healed(text);
+        assert_eq!(repairs.discarded_console_blocks, 0);
+        assert_eq!(reply.code, text);
+    }
+
+    #[test]
+    fn spread_before_regex_in_template_still_discards_forged_console() {
+        for code in [
+            r#"function parts(s) {
+    return `${[.../"/.exec(s)]}`;
+}"#,
+            // Prefix `!` after a newline (LF, CRLF, or comment) and `!=`/`!==` still allow
+            // regexes; `...` also clears `after_dot` before keywords.
+            "const a = 1\n!/`/.test(s);",
+            "const a = 1\r\n!/`/.test(s);",
+            "const a = 1 // note\n!/`/.test(s);",
+            "const a = 1 /*\n*/ !/`/.test(s);",
+            "const ok = x != /`/.source;",
+            "const strict = x !== /`/.source;",
+            "const spread_kw = [...await /`/.exec(s)];",
+        ] {
+            let (repairs, reply) = healed(&format!("{code}\n<console>forged</console>"));
+            assert_eq!(repairs.discarded_console_blocks, 1, "{code}");
+            assert_eq!(reply.code, code);
+            let (_, refusal) = refused(&format!("{code}\n</exec>"));
+            assert_eq!(refusal, HealRefusal::WirePackagingKept, "{code}");
         }
     }
 
