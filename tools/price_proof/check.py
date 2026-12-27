@@ -1,28 +1,32 @@
 #!/usr/bin/env python3
-"""check.py: are the price and the money lines still proved for every input?
+"""check.py: are the price, money lines and policy decisions still proved for every input?
 
     python3 -I tools/price_proof/check.py
 
     price, room, fits   checked_ceiling, checked_room, fits_room        core/core-gate-read/src/quote.rs
     take, close         LineCount::with_hold, LineCount::closed         core/core-line/src/hold.rs
+    rank                pass_rank                                        core/core-grant/src/rows.rs
+    summary             summary_state                                    core/core-line/src/rows.rs
+    direction, loose    direction_from, Direction::is_loose             core/core-setting/src/compare.rs
+    band                is_valid_band                                    core/core-memory/src/word_band.rs
 
-It copies these functions and the types they use, byte for byte, into a crate with nothing else in it, and has Anneal check
+It copies the functions and type declarations verbatim (not serde derives on fieldless enums, see VARIANTS). Anneal checks
 the proof of each (price/, room/, ...) against the compiler's own intermediate code of that copy. The first run on a machine sets the
 verifier up (setup.sh). Nothing of the repository is written.
 
     --tree FOLDER   another copy of the repository (default: this one)
-    --only NAME     one of price, room, fits, take, close (repeatable)
+    --only NAME     one proof by name (repeatable; see --help)
     --work FOLDER   where the verifier lives and the runs go (default: price_proof in the user's cache folder)
     --out FOLDER    keep each receipt, the commits of the verifier (verifier.json), Anneal's own words, the source it judged,
                     and steps that moved
-    --write-steps   write the steps that pass for this source into <name>/Steps.lean of this tree
+    --write-steps   for the five arithmetic proofs, save regenerated steps that pass into <name>/Steps.lean
     --faults        the control: plant each fault of FAULTS in a copy; Lean must refuse every one (exit 0 then)
 
 Exit 0  PROVED        every function asked for.
 Exit 3  STEPS MOVED   the statement still holds, but the compiler's steps are not the ones written down: a harmless edit.
                       Run with --write-steps and hand in the changed Steps.lean.
 Exit 1  NOT PROVED    neither the steps written down nor new ones for this code prove the statement: read it as a changed
-                      price or a changed count until someone shows that it is not. With --faults: a fault was PROVED.
+                      answer until someone shows that it is not. With --faults: a fault was PROVED.
 Exit 2  NOT CHECKED   the check itself could not run. It says nothing about the code, and it is not a pass. With --faults: a
                       fault was NOT RUN, so nothing is known of the verifier.
 """
@@ -31,11 +35,32 @@ import argparse, concurrent.futures, json, os, pathlib, re, shutil, subprocess, 
 HERE = pathlib.Path(__file__).resolve().parent
 QUOTE, HOLD = "core/core-gate-read/src/quote.rs", "core/core-line/src/hold.rs"
 ROWS, LINE = "core/core-line/src/rows.rs", "core/core-line/src/line.rs"
+GRANT_ROWS, PASS, TYPES = "core/core-grant/src/rows.rs", "core/core-grant/src/pass.rs", "core/core-grant/src/types.rs"
+COMPARE, LINE_LIB = "core/core-setting/src/compare.rs", "core/core-line/src/lib.rs"
+BAND, SCOPE = "core/core-memory/src/word_band.rs", "core/core-rows/src/scope.rs"
 # the module of the copy: the items it holds, each with the file it comes from
 ITEMS = {
     "quote": [(QUOTE, "pub enum CeilingError"), (QUOTE, "pub fn checked_ceiling"), (QUOTE, "pub fn checked_room"), (QUOTE, "pub fn fits_room")],
     "hold": [(ROWS, "pub struct LineCount"), (LINE, "pub enum Cap"), (HOLD, "pub(crate) enum CountRefused"), (HOLD, "impl LineCount"),
              (HOLD, "pub(crate) fn charged_for")],
+    "passes": [(PASS, "pub enum PassState"), (GRANT_ROWS, "fn pass_rank")],
+    "summary": [(HOLD, "pub enum HoldStage"), (LINE_LIB, "pub enum HoldState"), (ROWS, "fn summary_state")],
+    "compare": [(COMPARE, "pub enum Direction"), (COMPARE, "fn direction_from"), (COMPARE, "impl Direction")],
+    "bands": [(SCOPE, "pub mod level"), (BAND, "pub fn is_valid_band")],
+}
+# The spec names these discriminants by position. Reject even a reordering, which could leave a match's
+# MIR unchanged despite changing the meaning of a tag. No payloads, explicit discriminants or cfg here.
+VARIANTS = {
+    "pub enum PassState": "None Live Bound Spent TakenBack Ended",
+    "pub enum HoldStage": "NoHold Held HeldOutcomeUnknown Spent GivenBack WrittenOff",
+    "pub enum HoldState": "Held Spent GivenBack",
+    "pub enum Direction": "Tightens Loosens Same CannotCompare Changed",
+}
+# Check where the names brought together for these matches come from in the real modules.
+MATCH_IMPORTS = {
+    GRANT_ROWS: ("use crate::pass::{Pass, PassState};",),
+    ROWS: ("use crate::hold::HoldStage;", "use crate::{HoldId, HoldState, HoldSummary, LineId, words};"),
+    BAND: ("use core_rows::scope::{Moment, Place, level};",),
 }
 # the proof: its function, and the lemmas it stands on
 PROOFS = {
@@ -44,6 +69,11 @@ PROOFS = {
     "fits": ("quote::fits_room", ["Lemmas", "Calls", "Memory"]),
     "take": ("hold::LineCount::with_hold", ["Lemmas", "Calls", "Memory"]),
     "close": ("hold::LineCount::closed", ["Lemmas", "Calls"]),
+    "rank": ("passes::pass_rank", ["Scalar"]),
+    "summary": ("summary::summary_state", ["Decisions"]),
+    "direction": ("compare::direction_from", ["Decisions"]),
+    "loose": ("compare::Direction::is_loose", ["Scalar"]),
+    "band": ("bands::is_valid_band", ["Scalar"]),
 }
 AXIOMS = {"propext", "Quot.sound", "Classical.choice"}  # Lean's own three; a proof here may stand on no other
 # (proof, what a reader calls it, the words of the source, the words planted)
@@ -59,6 +89,17 @@ FAULTS = [
     ("take", "the hold is not counted", "self.held = self.held.checked_add(amount)", "self.held = self.held.checked_add(0)"),
     ("close", "a cost above the hold is charged", "cost.unwrap_or(amount).min(amount)", "cost.unwrap_or(amount)"),
     ("close", "a cost that is not known is charged as nothing", "cost.unwrap_or(amount)", "cost.unwrap_or(0)"),
+    ("rank", "bound drops to live", "PassState::Bound => 2", "PassState::Bound => 1"),
+    ("rank", "terminal passes rank below bound", "PassState::Ended => 3", "PassState::Ended => 1"),
+    ("summary", "an unknown outcome appears given back", "HoldStage::HeldOutcomeUnknown | HoldStage::NoHold => HoldState::Held",
+     "HoldStage::NoHold => HoldState::Held,\n        HoldStage::HeldOutcomeUnknown => HoldState::GivenBack"),
+    ("summary", "a write-off appears spent", "HoldStage::WrittenOff => HoldState::GivenBack", "HoldStage::WrittenOff => HoldState::Spent"),
+    ("direction", "incomparable passes as same", "(false, false) => Direction::CannotCompare", "(false, false) => Direction::Same"),
+    ("direction", "a loosening passes as tightening", "(false, true) => Direction::Loosens", "(false, true) => Direction::Tightens"),
+    ("loose", "incomparable is treated as safe", " | Direction::CannotCompare", ""),
+    ("loose", "unordered change is treated as safe", " | Direction::Changed", ""),
+    ("band", "reserved byte four accepted", "level::RESTRICTED | level::SEALED", "level::RESTRICTED | 4 | level::SEALED"),
+    ("band", "sealed is rejected", " | level::SEALED", ""),
 ]
 
 
@@ -67,18 +108,26 @@ class NotChecked(Exception):
 
 
 def copy_items(tree, module):
-    """The items of one module, verbatim, each with the comments and attributes above it."""
+    """The items of one module, verbatim (for the fieldless enums see VARIANTS)."""
     parts, read = [], {}
     # The copy stands alone, so a name of the language must mean the same in both places.
-    names = "u64|u128|bool|Option|Result|Some|None|Ok|Err|Clone|Copy|Debug|PartialEq|Eq|Default|Self"
+    names = "u8|matches|u64|u128|bool|Option|Result|Some|None|Ok|Err|Clone|Copy|Debug|PartialEq|Eq|Default|Self"
     listed = (HERE / "paths").read_text().split()
-    for file, _ in ITEMS[module]:
+    sources = [file for file, _ in ITEMS[module]]
+    if GRANT_ROWS in sources:
+        sources.append(TYPES)  # scan the one wildcard import below as well
+    for file in sources:
         if file in read:
             continue
         if file not in listed:
             raise NotChecked(f"{file} is copied but not named in tools/price_proof/paths, so the job would not see an edit of it")
         read[file] = (tree / file).read_text()
+        for required in MATCH_IMPORTS.get(file, ()):
+            if required not in read[file].splitlines():
+                raise NotChecked(f"check the origin of the imported names in {file}: expected {required}")
         for told in re.findall(r"^(?:pub(?:\([^)]*\))?\s+)?(?:use\s[^;]*;|(?:type|mod|struct|enum|union|trait|fn|const|static)\s+\w+|macro_rules!\s*\w+)", read[file], re.M):
+            if file == GRANT_ROWS and told == "use crate::types::*;":
+                continue
             if re.search(rf"\*|\b({names})\b", told) or "macro_rules" in told:
                 raise NotChecked(f"{file} may give a name of the language another meaning, so a copy could mean something else: {told}")
     for file, item in ITEMS[module]:
@@ -90,8 +139,22 @@ def copy_items(tree, module):
         last = next((i for i in range(first, len(lines)) if lines[i] == "}"), None)
         if last is None:
             raise NotChecked(f"the end of `{item}` was not found in {file}")
-        while first and re.match(r"(//|#\[)", lines[first - 1]):
-            first -= 1
+        if item in VARIANTS:
+            # Copy the whole enum declaration verbatim, without the derive attribute: the standalone crate
+            # has no serde, and these matches use no trait. Refuse any other attributes or variant shapes.
+            derive = "#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]"
+            variants = [line.strip() for line in lines[first + 1:last] if not line.lstrip().startswith("//")]
+            if (lines[first] != item + " {" or not first or lines[first - 1] != derive
+                    or variants != [v + "," for v in VARIANTS[item].split()]):
+                raise NotChecked(f"check the definition and tag order of {item} in {file}")
+            i = first - 1
+            while i and (not lines[i - 1].strip() or lines[i - 1].lstrip().startswith("//")):
+                i -= 1
+            if i and lines[i - 1].lstrip().startswith("#["):
+                raise NotChecked(f"unexpected attribute on {item} in {file}")
+        else:
+            while first and re.match(r"(//|#\[)", lines[first - 1]):
+                first -= 1
         parts.append("\n".join(lines[first:last + 1]))
     return "\n\n".join(parts) + "\n"
 
@@ -147,6 +210,8 @@ class Run:
 
     def write_steps(self, tag):
         """New steps for this code. False when its shape is not one the generator knows."""
+        if self.name not in {"price", "room", "fits", "take", "close"}:
+            return False  # the small matches reduce directly in Lean; there is no generated walk
         done = subprocess.run([sys.executable, "-I", HERE / "write_steps.py", self.name, self.folder / tag, self.folder / "proof/Steps.lean"], capture_output=True, text=True)
         self.words += done.stderr
         return done.returncode == 0

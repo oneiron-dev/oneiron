@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# job.sh: the job that keeps the price and the money lines proved. It stands apart from a row's checks, and it never holds a row back.
+# job.sh: the job that keeps the price, money lines and policy matches proved. It stands apart from a row's checks, and it never holds a row back.
 #
 #   job.sh run    <clone> <branch> <state folder> <tell> [<its arguments> ...]
 #   job.sh status <clone> <branch> <state folder>
@@ -63,7 +63,7 @@ if [ "$code" != 0 ] && [ $((now - told)) -ge 86400 ]; then
   words=$state/last/check.txt; [ -s "$words" ] || words=$state/last/faults.txt
   case $code in
     3) what="the statements hold as they did, but a function compiles to other steps. Hand in the new ones: $state/last/<name>/Steps.lean goes to tools/price_proof/<name>/Steps.lean." ;;
-    1) what="a statement no longer holds for the price (quote.rs) or the money lines (hold.rs), or a function was built anew. Either a row repairs the proof, or it says that the answer changed on purpose and changes Spec.lean with it." ;;
+    1) what="a statement no longer holds for the price, money lines or policy matches, or a function was built anew. Either a row repairs the proof, or it says that the answer changed on purpose and changes Spec.lean with it." ;;
     5) what="a planted fault was PROVED: the fork of Anneal says yes to wrong code, so no word of it counts until a row repairs tools/price_proof/fork." ;;
     2) what="the check could not run, so nothing is known about the code. It is tried again by itself." ;;
   esac

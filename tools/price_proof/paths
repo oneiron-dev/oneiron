@@ -2,4 +2,11 @@ core/core-gate-read/src/quote.rs
 core/core-line/src/hold.rs
 core/core-line/src/rows.rs
 core/core-line/src/line.rs
+core/core-grant/src/pass.rs
+core/core-grant/src/rows.rs
+core/core-grant/src/types.rs
+core/core-setting/src/compare.rs
+core/core-line/src/lib.rs
+core/core-memory/src/word_band.rs
+core/core-rows/src/scope.rs
 tools/price_proof
