@@ -530,6 +530,21 @@ where
     }
 }
 
+/// The owner's decision about one specific unknown outbound send. Its effect and
+/// signer are proved by the ordinary Check-in settlement, not by these arguments.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum UnknownSendSettlement {
+    LeaveUnresolved,
+    ConfirmedArrived {
+        attestation: PersonId,
+    },
+    VerifiedRetry,
+    RiskyReissue {
+        acknowledged: bool,
+        new_obligation: Id,
+    },
+}
+
 /// One ask, as stored.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AskRow {
@@ -572,6 +587,8 @@ pub struct AskRow {
     /// `None` for ordinary Check-in asks and for older stored rows decoded before this field existed.
     #[serde(default, deserialize_with = "read_trailing_option")]
     pub power_ask: Option<PowerAsk>,
+    #[serde(default, deserialize_with = "read_trailing_option")]
+    pub unknown_send: Option<UnknownSendSettlement>,
 }
 
 impl AskRow {
@@ -1241,6 +1258,7 @@ fn file_ask(
         decides_on: here.machine,
         opened_at: now,
         power_ask,
+        unknown_send: None,
     };
     let mut batch = Batch::new();
 
@@ -1479,7 +1497,7 @@ pub fn answer(
     now_values: &AnswererNow,
     here: &Here,
 ) -> Result<AnswerOutcome, Refusal> {
-    answer_inner(view, given, now_values, None, None, here)
+    answer_inner(view, given, now_values, None, None, None, here)
 }
 
 /// [`answer`] with the live Owner verdict from Grant + People.
@@ -1490,7 +1508,7 @@ pub fn answer_for(
     is_owner: bool,
     here: &Here,
 ) -> Result<AnswerOutcome, Refusal> {
-    answer_inner(view, given, now_values, None, Some(is_owner), here)
+    answer_inner(view, given, now_values, None, Some(is_owner), None, here)
 }
 
 /// Unified settlement for both ordinary asks and missing-power proposals.
@@ -1506,7 +1524,7 @@ pub fn answer_with(
     power: Option<&PowerEvidence>,
     here: &Here,
 ) -> Result<AnswerOutcome, Refusal> {
-    answer_inner(view, given, now_values, power, None, here)
+    answer_inner(view, given, now_values, power, None, None, here)
 }
 
 /// [`answer_with`] with the live Owner verdict from Grant + People.
@@ -1518,7 +1536,27 @@ pub fn answer_with_owner(
     is_owner: bool,
     here: &Here,
 ) -> Result<AnswerOutcome, Refusal> {
-    answer_inner(view, given, now_values, power, Some(is_owner), here)
+    answer_inner(view, given, now_values, power, Some(is_owner), None, here)
+}
+
+/// Like answer_for, but the decision must be filed and replayed with this answer.
+pub fn answer_unknown_send(
+    view: &dyn View,
+    given: &AnswerGiven,
+    now_values: &AnswererNow,
+    is_owner: bool,
+    decision: UnknownSendSettlement,
+    here: &Here,
+) -> Result<AnswerOutcome, Refusal> {
+    answer_inner(
+        view,
+        given,
+        now_values,
+        None,
+        Some(is_owner),
+        Some(decision),
+        here,
+    )
 }
 
 fn answer_inner(
@@ -1527,6 +1565,7 @@ fn answer_inner(
     now_values: &AnswererNow,
     power: Option<&PowerEvidence>,
     is_owner: Option<bool>,
+    decision: Option<UnknownSendSettlement>,
     here: &Here,
 ) -> Result<AnswerOutcome, Refusal> {
     let (mut ask, prior) = read_ask(view, given.ask)?;
@@ -1546,6 +1585,29 @@ fn answer_inner(
         return Err(Refusal::new(
             words::PROOF_NOT_ACCEPTED,
             "ApproveAlways applies only to a missing-power ask",
+        ));
+    }
+    if let Some(decision) = decision {
+        let reply = match decision {
+            UnknownSendSettlement::LeaveUnresolved => Reply::Deny,
+            _ => Reply::ApproveOnce,
+        };
+        if ask.act.class != crate::classes::OUTBOUND_SEND
+            || ask.run.is_none()
+            || is_power
+            || given.reply != reply
+            || given.proof != ProofKind::ConfirmByHand
+        {
+            return Err(Refusal::new(
+                words::OTHER_EFFECT,
+                "not this outbound send decision",
+            ));
+        }
+    }
+    if ask.settlement.is_some() && ask.unknown_send != decision {
+        return Err(Refusal::new(
+            words::OTHER_EFFECT,
+            "the recorded send decision differs",
         ));
     }
     if let Some(first) = replay(&ask, given)? {
@@ -1626,6 +1688,7 @@ fn answer_inner(
             return keep_vote(view, ask, prior, now, quorum_met);
         }
     }
+    ask.unknown_send = decision;
     let mut batch = settle_answer(view, &mut ask, settlement)?;
     if !is_power && given.reply == Reply::StopAsking {
         batch = batch.and(write_standing_row(view, &ask, given.by)?);

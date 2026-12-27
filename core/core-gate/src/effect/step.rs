@@ -11,18 +11,19 @@
 //!   cleared; with the act's last intent also the hold settled or given back and the bound answer
 //!   spent (GA-1, GA-9, LN-3);
 //! - an unknown outcome: looked up by its id first; found: recorded; not there: back to "intent
-//!   written"; cannot tell: retry an idempotent send (across restarts only on a sole local
-//!   Home), else one ask to the owner.
+//!   written" only on a bound, final miss; cannot tell: retry an idempotent send (across
+//!   restarts only on a sole local Home), else one ask to the owner.
 //!
 //! At most one send of one intent in one tick.
 
 pub(super) mod named;
 pub(crate) use named::verified_limits;
 
+use super::UnknownSendSettlement;
 use super::broker;
 use super::rows::{
     AskRef, IntentKey, IntentOutcome, IntentRow, IntentState, KIND_SEND_WORK, PURPOSE_ASKED_EFFECT,
-    PURPOSE_SENDER, intent_draft, intents_of_act, marker_of, read_intent,
+    PURPOSE_SENDER, intent_draft, marker_of, read_intent,
 };
 use super::{Beside, EffectReport, LookUp, OutsidePort, SendOutcome, words};
 use crate::Gate;
@@ -390,8 +391,29 @@ pub(super) fn step(
             return Ok(());
         }
         let view = gate.store.snapshot();
-        let row = read_intent(&view, &key)?
+        let mut row = read_intent(&view, &key)?
             .ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "an open marker names no intent"))?;
+        super::check_sender(gate, &view, &row)?;
+        if row.key != key {
+            return Err(Refusal::new(words::MANIFEST_MISMATCH, "wrong transport id"));
+        }
+        if row.state == IntentState::Unknown && row.ask.is_some() {
+            report.waiting.push(key);
+            return Ok(());
+        }
+        if row.not_here_reported && gate.ports.outside.contains_key(&row.port) {
+            let parked = row.not_here_since.unwrap_or(row.written);
+            let age = t.recording.0.saturating_sub(parked.0);
+            // A reissued original only asks for a receipt, never another send.
+            if row.reissued.is_none() && age > super::max_parked_age(gate, &view) {
+                return stale_review(gate, row, age, t, report);
+            }
+            row.not_here_reported = false;
+            row.not_here_since = None;
+        }
+        if row.state == IntentState::IntentWritten && row.reservation.is_some() {
+            super::rows::check_dispatch(&view, &row)?;
+        }
         if row.state != IntentState::Closed {
             let is_duplex = core_pack_api::outside::duplex::Frame::has_tag(&row.request);
             let is_named =
@@ -958,6 +980,9 @@ fn send_on_started(
         report.refused.push(refusal);
         return Ok(Next::Stop);
     }
+    if !left {
+        super::check_sender(gate, &view, &row)?;
+    }
     let at = TryAt::Running {
         at: tr.reference(),
         holder,
@@ -1150,6 +1175,7 @@ fn far_sides_word(outcome: SendOutcome) -> SendOutcome {
         // An answer that is not the contract's form says nothing the Gate can read: it is no success. The request
         // left, so it is not failed either: unknown.
         None => SendOutcome::Unknown,
+        Some(404) => SendOutcome::Unknown,
         Some(status @ 400..=499) => SendOutcome::Failed {
             why: format!("the far side answered with status {status}"),
         },
@@ -1164,11 +1190,6 @@ fn unknown(
     times: Times,
     report: &mut EffectReport,
 ) -> Result<Next, Refusal> {
-    if row.ask.is_some() {
-        // GA-5: asked once; the intent waits for the answer and the hold stays held (LN-5).
-        report.waiting.push(row.key);
-        return Ok(Next::Stop);
-    }
     let Some(port) = gate.ports.outside.get(&row.port).cloned() else {
         return not_here(gate, row, times, report);
     };
@@ -1177,26 +1198,27 @@ fn unknown(
     look_up(gate, row, at, port, times, report)
 }
 
-/// "Unknown, and the effect is a send: look it up", then "cannot tell: send again; or ask".
-fn look_up(
+fn verified_negative(row: &IntentRow, found: &LookUp, epoch: u64) -> bool {
+    !row.never_sent_again
+        && row.look_up == Some(true)
+        && matches!(
+            found,
+            LookUp::VerifiedNotThere { operation, sender_epoch, late_arrival_excluded: true }
+                if row.operation.as_ref() == Some(operation) && *sender_epoch == epoch
+        )
+}
+
+fn lookup_verdict(
     gate: &mut Gate,
-    mut row: IntentRow,
-    at: TryAt,
+    row: &mut IntentRow,
     port: Port,
     times: Times,
     report: &mut EffectReport,
-) -> Result<Next, Refusal> {
-    if let Some(hold) = &row.hold {
-        // Line's row "held, the outcome is not known: (nothing)": the hold stays (LN-5).
-        let view = gate.store.snapshot();
-        if let Err(refusal) = core_line::on_unknown_outcome(&view, hold) {
-            report.refused.push(refusal);
-        }
-    }
+) -> LookUp {
     // Card T12: an operation declares whether the far side can be asked what became of a request, and the intent
     // froze that word at the bind. One that declares no look-up is not asked: nobody can tell. A request of the
     // Gate's own names no operation and is looked up as before.
-    let found = if row.look_up == Some(false) {
+    if row.look_up == Some(false) {
         LookUp::CannotTell
     } else {
         report.look_ups += 1;
@@ -1220,6 +1242,12 @@ fn look_up(
                     {
                         LookUp::CannotTell
                     }
+                    LookUp::Answered { answer } | LookUp::Sent { answer }
+                        if core_pack_api::FarAnswer::read(&answer)
+                            .is_some_and(|a| a.status == 404) =>
+                    {
+                        LookUp::NotThere
+                    }
                     LookUp::Answered { answer } => read_by_the_sender(gate, &row, &answer),
                     found => found,
                 }
@@ -1229,7 +1257,30 @@ fn look_up(
                 LookUp::CannotTell
             }
         }
-    };
+    }
+}
+
+/// "Unknown, and the effect is a send: look it up", then "cannot tell: send again; or ask".
+fn look_up(
+    gate: &mut Gate,
+    mut row: IntentRow,
+    at: TryAt,
+    port: Port,
+    times: Times,
+    report: &mut EffectReport,
+) -> Result<Next, Refusal> {
+    if let Some(hold) = &row.hold {
+        // Line's row "held, the outcome is not known: (nothing)": the hold stays (LN-5).
+        let view = gate.store.snapshot();
+        if let Err(refusal) = core_line::on_unknown_outcome(&view, hold) {
+            report.refused.push(refusal);
+        }
+    }
+    let found = lookup_verdict(gate, &mut row, port, times, report);
+    if row.reissued.is_some() && !matches!(found, LookUp::Sent { .. }) {
+        report.waiting.push(row.key);
+        return Ok(Next::Stop);
+    }
     if !matches!(found, LookUp::Sent { .. }) && is_metered(gate, &row) {
         return wait_for_proof(gate, row, times, report);
     }
@@ -1250,7 +1301,13 @@ fn look_up(
             report.receipts.push(receipt);
             Ok(Next::Stop)
         }
-        LookUp::NotThere => {
+        ref negative
+            if verified_negative(
+                &row,
+                negative,
+                super::check_sender(gate, &gate.store.snapshot(), &row)?,
+            ) =>
+        {
             GATE_LIFE.go(S::Unknown, M::LookUp, S::IntentWritten)?;
             let view = gate.store.snapshot();
             let batch = close_try(
@@ -1281,7 +1338,7 @@ fn look_up(
             Ok(Next::Again)
         }
         // An answer nobody read (it was read above, by the sender's body) says nothing.
-        LookUp::CannotTell | LookUp::Answered { .. } => {
+        uncertain => {
             GATE_LIFE.go(S::Unknown, M::LookUp, S::Unknown)?;
             let view = gate.store.snapshot();
             let here = run_here(gate, times);
@@ -1321,7 +1378,11 @@ fn look_up(
             } else {
                 idempotent(gate, &row)
             };
-            if !missing_work && can_repeat {
+            let invalid_negative = matches!(
+                uncertain,
+                LookUp::NotThere | LookUp::VerifiedNotThere { .. }
+            );
+            if !missing_work && can_repeat && !invalid_negative {
                 // "A verb declared idempotent is sent again", under the same id.
                 GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
                 // TRIAL[gate-g7-2]: RN-4 blocks a next try after an unconfirmed one until a receipt or an Owner's write-off; GA-5 sends an idempotent verb again, so the look-up's "cannot tell" closes the try as Run's "check".
@@ -1352,7 +1413,7 @@ fn look_up(
                 )?);
                 return Ok(Next::Again);
             }
-            // "For any other, the Gate opens a Check-in to the owner, once: send again, or leave it."
+            // The Gate opens one Check-in to the Owner for this unknown send.
             // TRIAL[gate-g7-6]: GATE_LIFE has no row for "the ask is open, the intent waits"; the open rides on the row "look it up: cannot tell", whose end is "unknown".
             let (ask, batch) = open_ask(gate, &view, &row, times)?;
             // A try of this process ends now, its outcome unknown; an unconfirmed one stays so (RN-4).
@@ -1500,6 +1561,41 @@ fn open_ask(
     ))
 }
 
+fn stale_review(
+    gate: &mut Gate,
+    mut row: IntentRow,
+    age: u64,
+    times: Times,
+    report: &mut EffectReport,
+) -> Result<(), Refusal> {
+    let view = gate.store.snapshot();
+    if row.state == IntentState::IntentWritten {
+        GATE_LIFE.go(S::IntentWritten, M::CrashAfterIntent, S::Unknown)?;
+    }
+    let (ask, batch) = open_ask(gate, &view, &row, times)?;
+    row.state = IntentState::Unknown;
+    row.ask = Some(ask);
+    report.refused.push(Refusal::new(
+        words::STALE_NOT_HERE_REVIEW,
+        format!(
+            "{} returned after {age} ms; review request {}",
+            row.port, row.key.number
+        ),
+    ));
+    let batch = batch.and(put_intent(gate, &row)?);
+    report.receipts.push(land(
+        gate,
+        &row,
+        ReceiptEnd::Held,
+        Some(words::STALE_NOT_HERE_REVIEW),
+        batch,
+        Vec::new(),
+        None,
+        times,
+    )?);
+    Ok(())
+}
+
 /// The port is not filled on this machine: the intent is left as it is, reported once.
 fn not_here(
     gate: &mut Gate,
@@ -1512,6 +1608,7 @@ fn not_here(
         return Ok(Next::Stop);
     }
     row.not_here_reported = true;
+    row.not_here_since = Some(times.recording);
     let batch = put_intent(gate, &row)?;
     report.receipts.push(land(
         gate,
@@ -1672,10 +1769,23 @@ pub(super) fn record(
     let mut clear = extra_clear;
     clear.extend(marker_of(&view, &row.key));
 
-    let act = intents_of_act(&view, &row.key.call)?;
-    let last = act
+    let act = match super::rows::verified_act(&view, &row.key.call) {
+        Ok(act) => act,
+        Err(r) => {
+            // Record what happened even on a partial replica. No money or
+            // bound answer moves on the evidence of a prefix.
+            report.refused.push(r);
+            Vec::new()
+        }
+    };
+    let last = act.get(usize::from(row.key.number)).is_some_and(|prior| {
+        prior.key == row.key
+            && prior.request_digest == row.request_digest
+            && prior.hold == row.hold
+            && prior.reservation == row.reservation
+    }) && act
         .iter()
-        .all(|o| o.key == row.key || o.state == IntentState::Closed);
+        .all(|o| o.key == row.key || (o.state == IntentState::Closed && o.outcome.is_some()));
     let mut keep = None;
     if last {
         let outcomes: Vec<(u16, IntentOutcome)> = act
@@ -1810,48 +1920,118 @@ pub(super) fn holds_go(ask: &AskRow) -> bool {
     }
 }
 
-/// The owner's answer to the ask about an unknown send: "send again" (a go, spent here) or "leave
-/// it" (closed as not confirmed; the hold stays held, LN-5).
+fn decision_for(ask: &AskRow) -> UnknownSendSettlement {
+    use UnknownSendSettlement::*;
+    if holds_go(ask) {
+        ask.unknown_send.unwrap_or(VerifiedRetry)
+    } else {
+        LeaveUnresolved
+    }
+}
+
+fn reissue_refusal() -> Refusal {
+    Refusal::new(
+        words::REISSUE_REQUIRES_NEW_OBLIGATION,
+        "acknowledge the risk and name a fresh obligation with its own hold",
+    )
+}
+
+/// A reissue has its own transport, obligation and hold. The original can
+/// still receive a positive result but can never take another try.
+fn reissue(
+    gate: &Gate,
+    view: &dyn View,
+    original: &mut IntentRow,
+    new_obligation: Id,
+    times: Times,
+) -> Result<Batch, Refusal> {
+    use super::rows::{reserve, slot_key};
+    let mut reservation = original.reservation.ok_or_else(reissue_refusal)?;
+    if original.never_sent_again
+        || original.reissued.is_some()
+        || new_obligation == reservation.obligation.id
+        || new_obligation == original.key.call.0
+        || view.get(&slot_key(new_obligation)).is_some()
+        || is_metered(gate, original)
+    {
+        return Err(reissue_refusal());
+    }
+    super::rows::verified_act(view, &original.key.call)?;
+    let call = CallId::of(&[b"risky reissue", &new_obligation.to_stored()]);
+    let key = IntentKey { call, number: 0 };
+    let old = original.hold.ok_or_else(reissue_refusal)?;
+    let (hold, batch) =
+        core_line::reserve_reissue(view, &this_machine(gate), &gate.tables.keys, &old, call.0)?;
+    reservation.obligation.id = new_obligation;
+    let row = IntentRow {
+        key,
+        work: key.work(),
+        state: IntentState::IntentWritten,
+        reservation: Some(reservation),
+        hold: Some(hold),
+        answer_bound: None,
+        ask: None,
+        again_by: None,
+        tries: 0,
+        used: None,
+        paid_charge: None,
+        not_here_reported: false,
+        not_here_since: None,
+        written: times.recording,
+        ..original.clone()
+    };
+    let batch = batch
+        .expect(key.row_key(), Expected::Absent)
+        .put(intent_draft(&row))
+        .owe(crate::kinds::WORK_INTENT_OPEN, key.bytes());
+    original.reissued = Some(new_obligation);
+    original.ask = None;
+    reserve(view, &[row], batch)
+}
+
 pub(super) fn settle_unknown(
     gate: &mut Gate,
     key: IntentKey,
-    send_again: bool,
+    decision: UnknownSendSettlement,
     times: Times,
 ) -> Result<Receipt, Refusal> {
+    use UnknownSendSettlement::*;
     let times = now(gate, times);
     let view = gate.store.snapshot();
     let mut row = read_intent(&view, &key)?
         .ok_or_else(|| Refusal::new(words::NO_SUCH_INTENT, "no intent under this key"))?;
-    let asked = match (row.state, row.ask) {
-        (IntentState::Unknown, Some(asked)) => asked,
-        _ => {
-            return Err(Refusal::new(
-                words::NOT_WAITING_FOR_AN_ASK,
-                "the intent waits for no ask",
-            ));
-        }
-    };
+    let asked = row.ask.ok_or_else(|| {
+        Refusal::new(words::NOT_WAITING_FOR_AN_ASK, "the intent waits for no ask")
+    })?;
     let (ask, _) = core_checkin::read_ask(&view, asked.ask)?;
     if ask.state.is_waiting() {
-        return Err(Refusal::new(
-            words::ASK_NOT_SETTLED,
-            "the ask about this send is not settled yet",
-        ));
+        return Err(Refusal::new(words::ASK_NOT_SETTLED, "the ask still waits"));
     }
-    let go = holds_go(&ask);
-    if go != send_again {
+    if row.state == IntentState::Closed
+        && ask.state == AskState::Spent
+        && matches!(decision, ConfirmedArrived { .. })
+        && ask.unknown_send == Some(decision)
+        && matches!(row.outcome, Some(IntentOutcome::Sent { .. }))
+        && let Some(stored) = view.get(&key.row_key())
+        && let Some(receipt) =
+            commit::read_receipt(&view, &crate::types::ReceiptId(stored.stamp.basis))
+    {
+        return Ok(receipt);
+    }
+    if row.state != IntentState::Unknown
+        || row.reissued.is_some()
+        || decision_for(&ask) != decision
+        || holds_go(&ask) == matches!(decision, LeaveUnresolved)
+        || asked.act != key.id()
+        || asked.effect != asked_effect(&row)
+    {
         return Err(Refusal::new(
             words::ASK_SETTLED_OTHERWISE,
-            "the ask's settlement says the other answer",
+            "the decision does not match",
         ));
     }
-    // The answering person, when a person answered (a deny or a go by hand).
-    let by: Option<Id> = ask
-        .settlement
-        .as_ref()
-        .and_then(|s| s.by.first())
-        .map(|p| p.0);
-    let settled: Vec<Marker> = view
+    let by = ask.settlement.as_ref().and_then(|s| s.by.first()).copied();
+    let settled = view
         .markers(&core_checkin::WORK_SETTLED)
         .into_iter()
         .filter(|m| m.key == asked.ask.0.to_stored())
@@ -1859,61 +2039,109 @@ pub(super) fn settle_unknown(
     let here = run_here(gate, times);
     let at = current_try(gate, &view, &row);
     let mut report = EffectReport::default();
-    if send_again {
-        GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
-        let mut batch = core_checkin::spend(
-            &view,
-            asked.ask,
-            asked.act,
-            asked.effect,
-            &checkin_here(gate, times),
-        )?;
-        let owner = by.ok_or_else(|| {
-            Refusal::new(
-                words::ASK_SETTLED_OTHERWISE,
-                "a go about an unknown send names nobody who answered",
-            )
-        })?;
-        // RN-4: an unconfirmed try blocks the next try until a receipt or an Owner's write-off;
-        // the owner's "send again" is that write-off.
-        if let TryAt::Unconfirmed(id) = at {
-            batch = batch.and(core_run::write_off(&view, &here, id, owner)?);
-        }
-        // Keep the spent ask as evidence until an eligible tick makes the next
-        // try. Settling the ask itself must not release or renew any work.
-        row.state = IntentState::IntentWritten;
-        row.again_by = Some(owner);
-        let batch = batch
-            .and(clear_retry_proof(&view, &row.key))
-            .and(put_intent(gate, &row)?);
-        return land(
+    if decision == LeaveUnresolved {
+        GATE_LIFE.go(S::Unknown, M::RecordOutcome, S::Closed)?;
+        let extra = match (at, by) {
+            (TryAt::Unconfirmed(id), Some(owner)) => {
+                core_run::write_off(&view, &here, id, owner.0)?
+            }
+            _ => Batch::new(),
+        };
+        row.ask = None;
+        return record(
             gate,
-            &row,
-            ReceiptEnd::IntentWritten,
-            None,
-            batch,
+            row,
+            TryAt::None,
+            IntentOutcome::NotConfirmed,
+            extra,
             settled,
-            None,
             times,
+            &mut report,
         );
     }
-    GATE_LIFE.go(S::Unknown, M::RecordOutcome, S::Closed)?;
-    // "Leave it": an Owner who said so writes the unconfirmed try off ("nothing is started again
-    // unless somebody asks again"); with nobody's answer (let go, withdrawn) it stays unconfirmed.
-    let extra = match (at, by) {
-        (TryAt::Unconfirmed(id), Some(owner)) => core_run::write_off(&view, &here, id, owner)?,
-        _ => Batch::new(),
-    };
-    row.ask = None;
-    record(
+    let owner = by
+        .filter(|p| gate.folded.owners().contains(p))
+        .ok_or_else(|| {
+            Refusal::new(
+                words::ARRIVAL_ATTESTATION_UNAUTHORIZED,
+                "a live Owner must decide",
+            )
+        })?;
+    let mut batch = core_checkin::spend(
+        &view,
+        asked.ask,
+        asked.act,
+        asked.effect,
+        &checkin_here(gate, times),
+    )?;
+    if let ConfirmedArrived { attestation } = decision {
+        if attestation != owner {
+            return Err(Refusal::new(
+                words::ARRIVAL_ATTESTATION_UNAUTHORIZED,
+                "the signer did not attest",
+            ));
+        }
+        GATE_LIFE.go(S::Unknown, M::RecordOutcome, S::Closed)?;
+        // An arrival is proved, but the far side supplied no response body.
+        let arrived = IntentOutcome::Sent { answer: Vec::new() };
+        return record(gate, row, at, arrived, batch, settled, times, &mut report);
+    }
+    let epoch = super::check_sender(gate, &view, &row)?;
+    // RN-4 ends a try, not a Line exposure. This batch only lands if the
+    // retry proof or the separate reservation below also succeeds.
+    if let TryAt::Unconfirmed(id) = at {
+        batch = batch.and(core_run::write_off(&view, &here, id, owner.0)?);
+    }
+    if let RiskyReissue {
+        acknowledged,
+        new_obligation,
+    } = decision
+    {
+        if !acknowledged {
+            return Err(reissue_refusal());
+        }
+        batch = batch.and(reissue(gate, &view, &mut row, new_obligation, times)?);
+    } else {
+        // A first send parked before enqueue has positive local evidence that
+        // it never left. A recovered send instead needs a current port proof.
+        let never_started = row.not_here_reported
+            && row.tries == 0
+            && core_run::read_work(&view, row.work).is_none();
+        if !never_started && row.idempotent_outside != Some(true) {
+            let port = gate.ports.outside.get(&row.port).cloned();
+            let proof = port.map(|p| lookup_verdict(gate, &mut row, p, times, &mut report));
+            if !proof
+                .as_ref()
+                .is_some_and(|p| verified_negative(&row, p, epoch))
+            {
+                return Err(Refusal::new(
+                    words::SEND_OUTCOME_UNKNOWN,
+                    "no verified negative or safe repeat contract",
+                ));
+            }
+        }
+        GATE_LIFE.go(S::Unknown, M::SendAgainOrAsk, S::IntentWritten)?;
+        row.state = IntentState::IntentWritten;
+        row.not_here_reported = false;
+        row.not_here_since = None;
+        if never_started {
+            row.ask = None;
+        } else {
+            row.again_by = Some(owner.0);
+        }
+    }
+    let batch = batch
+        .and(clear_retry_proof(&view, &row.key))
+        .and(put_intent(gate, &row)?);
+    land(
         gate,
-        row,
-        TryAt::None,
-        IntentOutcome::NotConfirmed,
-        extra,
+        &row,
+        ReceiptEnd::IntentWritten,
+        None,
+        batch,
         settled,
+        None,
         times,
-        &mut report,
     )
 }
 
@@ -1926,16 +2154,12 @@ pub(super) fn intent_of_ask(view: &dyn View, ask: &core_checkin::AskId) -> Optio
         .map(|row| row.key)
 }
 
-/// Whether a settled ask is a go, for `tick` to hand [`settle_unknown`] its `send_again`.
-pub(super) fn settled_go(
+pub(super) fn settled_decision(
     view: &dyn View,
     ask: &core_checkin::AskId,
-) -> Result<Option<bool>, Refusal> {
+) -> Result<Option<UnknownSendSettlement>, Refusal> {
     let (row, _) = core_checkin::read_ask(view, *ask)?;
-    if row.state.is_waiting() {
-        return Ok(None);
-    }
-    Ok(Some(holds_go(&row)))
+    Ok((!row.state.is_waiting()).then(|| decision_for(&row)))
 }
 
 fn egress_decision_batch(

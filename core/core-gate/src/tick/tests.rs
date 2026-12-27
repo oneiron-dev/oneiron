@@ -599,6 +599,7 @@ fn ask_row(ask: AskId, state: AskState, reply: Option<Reply>) -> AskRow {
         decides_on: id("machine"),
         opened_at: Moment(0),
         power_ask: None,
+        unknown_send: None,
     }
 }
 

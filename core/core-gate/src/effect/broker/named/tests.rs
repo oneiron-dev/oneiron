@@ -438,6 +438,9 @@ fn intent(verb: &Name, request: &[u8], hold: Option<HoldId>) -> IntentRow {
         read: Vec::new(),
         until: None,
         paid_charge: None,
+        reservation: None,
+        not_here_since: None,
+        reissued: None,
     }
 }
 

@@ -83,6 +83,10 @@ pub const KIND_CALL: Name = Name::new("gate.call");
 /// Intents of effects that leave the Store: bound, journalled, then their outcome (GA-5, GA-9).
 pub const TABLE_INTENT: Name = Name::new("gate.intent");
 pub const KIND_INTENT: Name = Name::new("gate.intent");
+pub const OBLIGATION: Name = Name::new("gate.obligation");
+pub const MANIFEST: Name = Name::new("gate.manifest");
+pub const ACCOUNT_SENDER: Name = Name::new("gate.account_sender");
+pub const PROPOSAL: Name = Name::new("gate.proposal");
 /// That a read outside left, by the act's id and the read's number (card T12): no content, never an order to send.
 pub const TABLE_READ_LEFT: Name = Name::new("gate.read_left");
 pub const KIND_READ_LEFT: Name = Name::new("gate.read_left");
@@ -214,6 +218,10 @@ pub fn kinds() -> Vec<KindDecl> {
         KindDecl::new(KIND_SEALED_IMAGE, TABLE_SEALED_IMAGE, Shape::Table)
             .stays_on_one_machine("the sealed image is handed to this machine's host alone, which takes it to the next home (card T26)"),
         KindDecl::new(KIND_INTENT, TABLE_INTENT, Shape::Table),
+        KindDecl::new(OBLIGATION, OBLIGATION, Shape::Table),
+        KindDecl::new(MANIFEST, MANIFEST, Shape::Table),
+        KindDecl::new(ACCOUNT_SENDER, ACCOUNT_SENDER, Shape::Table),
+        KindDecl::new(PROPOSAL, PROPOSAL, Shape::Table),
         KindDecl::new(KIND_HEARD, TABLE_HEARD, Shape::Table),
         KindDecl::new(KIND_READ_LEFT, TABLE_READ_LEFT, Shape::Table)
             .stays_on_one_machine("that a read left is a record of the machine it left from; nothing sends from it (card T12)"),

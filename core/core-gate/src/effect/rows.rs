@@ -36,6 +36,361 @@ pub const PURPOSE_SENDER: Purpose = Purpose::new("gate.sender");
 /// The kind of Run work that one intent is: its tries are its sends.
 pub const KIND_SEND_WORK: Name = Name::new("gate.send");
 
+
+/// Slot identity excludes the digest: different bytes for the same logical step
+/// are a reconciliation error, not permission to pay again.
+pub const PURPOSE_OBLIGATION: Purpose = Purpose::new("gate.effect.obligation");
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObligationKey {
+    pub id: Id,
+    pub digest: Id,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AccountSender {
+    /// None denotes Home, never "whichever machine is asking".
+    pub machine: Option<Id>,
+    pub epoch: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Reservation {
+    pub obligation: ObligationKey,
+    pub account: Id,
+    pub sender: AccountSender,
+}
+
+impl Reservation {
+    pub(super) fn for_request(
+        view: &dyn View,
+        header: &crate::types::ActHeader,
+        row: &IntentRow,
+    ) -> Result<Self, Refusal> {
+        use crate::types::Origin;
+        let id = match &row.bound {
+            Some(b) => fingerprint(b"bound", &(&b.row, b.revision, b.account)),
+            None => {
+                let step = match &header.origin {
+                    Origin::HeldResume(held) => {
+                        let task = row.answer_bound.and_then(|binding| {
+                            let (ask, _) = core_checkin::read_ask(view, binding.ask).ok()?;
+                            ask.slot.map(|slot| (ask.run, slot))
+                        });
+                        match task {
+                            Some(task) => fingerprint(b"task", &(task, &row.verb)),
+                            None => fingerprint(b"held", &held.0),
+                        }
+                    }
+                    Origin::Work { work, .. } | Origin::Job { work, .. } => {
+                        fingerprint(b"work", &(work, &row.verb))
+                    }
+                    Origin::Nested {
+                        carried: Some(lane),
+                        ..
+                    } => fingerprint(b"lane", &(lane.work, lane.step, &row.verb)),
+                    Origin::Nested { outer, .. } => fingerprint(b"nested", &(outer, &row.verb)),
+                    // A standalone host act has no parent run. Its call names the run.
+                    _ => fingerprint(b"act", &header.call),
+                };
+                fingerprint(b"step", &(step, row.key.number))
+            }
+        };
+        let account = account_of(row);
+        Ok(Self {
+            obligation: ObligationKey {
+                id,
+                digest: contract_digest(row),
+            },
+            account,
+            sender: super::account_sender(view, account)?,
+        })
+    }
+}
+
+pub(super) fn account_of(row: &IntentRow) -> Id {
+    row.bound
+        .as_ref()
+        .map(|bound| bound.account)
+        .or_else(|| {
+            request_frame(&row.request)?
+                .login
+                .map(|login| login.account)
+        })
+        .unwrap_or(row.for_whom.id)
+}
+
+fn fingerprint(domain: &[u8], value: &impl Serialize) -> Id {
+    let bytes = postcard::to_allocvec(value).expect("an obligation consists of plain data");
+    Id::of(PURPOSE_OBLIGATION, &[domain, &bytes])
+}
+
+fn contract_digest(row: &IntentRow) -> Id {
+    fingerprint(
+        b"contract",
+        &(
+            &row.verb,
+            &row.port,
+            &row.operation,
+            row.look_up,
+            row.never_sent_again,
+            &row.bound,
+            row.request_digest,
+        ),
+    )
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub(super) struct ExpectedRequest {
+    key: IntentKey,
+    request_digest: Id,
+    idempotent: Option<bool>,
+    reservation: Reservation,
+}
+
+#[derive(Serialize, Deserialize)]
+pub(super) struct Manifest {
+    pub call: CallId,
+    hold: Option<HoldId>,
+    paid_charge: Option<u64>,
+    expected_count: u16,
+    // prepare_named joins the issuer's reservation to this same commit after
+    // journal. Its only possible hold is the act's, and only for a paid attempt.
+    named_hold: Option<HoldId>,
+    requests: Vec<ExpectedRequest>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Slot {
+    call: CallId,
+    digest: Id,
+    seal: Id,
+}
+
+pub(super) fn slot_key(id: Id) -> RowKey {
+    RowKey::by_id(crate::kinds::OBLIGATION, id)
+}
+
+fn manifest_key(call: CallId) -> RowKey {
+    RowKey::by_id(crate::kinds::MANIFEST, call.0)
+}
+
+fn mismatch() -> Refusal {
+    Refusal::new(
+        words::MANIFEST_MISMATCH,
+        "the requests differ from the sealed manifest",
+    )
+}
+
+/// Reserve every slot and the ordered manifest in the intent commit. A proposal
+/// records only identities and digests: no content, work, or open marker.
+pub(super) fn reserve(
+    view: &dyn View,
+    act: &[IntentRow],
+    mut batch: core_rows::store::Batch,
+) -> Result<core_rows::store::Batch, Refusal> {
+    use crate::kinds::{MANIFEST, OBLIGATION, PROPOSAL};
+    use core_rows::store::{Batch, Expected};
+    let first = act.first().ok_or_else(mismatch)?;
+    let call = first.key.call;
+    let mut slots = std::collections::BTreeSet::new();
+    let mut requests = Vec::with_capacity(act.len());
+    let mut accounts = std::collections::BTreeMap::new();
+    let mut duplicate = false;
+    for row in act {
+        let reservation = row.reservation.ok_or_else(mismatch)?;
+        let obligation = reservation.obligation;
+        let conflict = || {
+            Refusal::new(
+                words::OBLIGATION_CONFLICT,
+                "the obligation already reserves a different request; reconcile before sending",
+            )
+        };
+        if !slots.insert(obligation.id) {
+            return Err(conflict());
+        }
+        if let Some(prior) = view.get(&slot_key(obligation.id)) {
+            let slot = prior.read::<Slot>().ok_or_else(conflict)?;
+            if slot.digest != obligation.digest {
+                return Err(conflict());
+            }
+            duplicate |= slot.call != call;
+        }
+        accounts.insert(reservation.account, reservation.sender);
+        requests.push(ExpectedRequest {
+            key: row.key,
+            request_digest: row.request_digest,
+            idempotent: row.idempotent_outside,
+            reservation,
+        });
+    }
+    let manifest = Manifest {
+        call,
+        hold: first.hold,
+        paid_charge: first.paid_charge,
+        expected_count: u16::try_from(act.len()).map_err(|_| mismatch())?,
+        named_hold: (first.hold.is_none()
+            && super::broker::named::is_named_or_duplex(&first.request))
+        .then(|| core_line::HeldFor::Act(call.0).hold_id()),
+        requests,
+    };
+    let local = super::local_sender(view);
+    if accounts.values().any(|s| !local.accepts(*s)) {
+        let key = RowKey::by_id(PROPOSAL, call.0);
+        let draft = Draft::of(key.clone(), PROPOSAL, first.place, &manifest);
+        return Ok(Batch::new().expect(key, Expected::Absent).put(draft));
+    }
+    if duplicate {
+        // The call's refusal path returns its own unneeded pre-hold, never the
+        // reservation of the call that won. Do not bind a second Check-in.
+        return Err(Refusal::new(
+            words::OBLIGATION_CONFLICT,
+            "already reserved by another act",
+        ));
+    }
+    // A replay of this transport is not a new reservation. Never write its
+    // slots or seal again. Pin the observed winner so a concurrent deletion
+    // cannot turn the journal's absent check into permission to restart it.
+    if let Some(sealed) = view.get(&manifest_key(call)) {
+        let previous = verified_act(view, &call)?;
+        for row in act {
+            let Some(prior) = previous.get(usize::from(row.key.number)) else {
+                return Err(mismatch());
+            };
+            if prior.reservation != row.reservation {
+                return Err(mismatch());
+            }
+            let key = row.key.row_key();
+            let winner = view.get(&key).ok_or_else(incomplete)?;
+            batch = batch.expect(key, Expected::Version(winner.version()));
+        }
+        return Ok(batch.expect(manifest_key(call), Expected::Version(sealed.version())));
+    }
+    batch = super::reserve_senders(view, accounts, batch)?;
+    let seal = fingerprint(b"manifest", &manifest);
+    for expected in &manifest.requests {
+        let ObligationKey { id, digest } = expected.reservation.obligation;
+        let key = slot_key(id);
+        let draft = Draft::of(
+            key.clone(),
+            OBLIGATION,
+            first.place,
+            &Slot { call, digest, seal },
+        );
+        batch = batch.expect(key, Expected::Absent).put(draft);
+    }
+    let key = manifest_key(call);
+    Ok(batch.expect(key.clone(), Expected::Absent).put(Draft::of(
+        key,
+        MANIFEST,
+        first.place,
+        &manifest,
+    )))
+}
+
+fn incomplete() -> Refusal {
+    Refusal::new(
+        words::MANIFEST_INCOMPLETE,
+        "not all of the sealed requests have arrived",
+    )
+}
+
+impl Manifest {
+    fn load(view: &dyn View, call: CallId) -> Result<Self, Refusal> {
+        let stored = view.get(&manifest_key(call)).ok_or_else(incomplete)?;
+        let manifest = stored.read::<Self>().ok_or_else(mismatch)?;
+        if manifest.call != call || manifest.requests.len() != usize::from(manifest.expected_count)
+        {
+            return Err(mismatch());
+        }
+        Ok(manifest)
+    }
+
+    fn hold(&self, view: &dyn View) -> Result<Option<HoldId>, Refusal> {
+        if let Some(held) = self.named_hold {
+            let attempt = super::step::named::Attempt::get(view, self.call.0)?;
+            Ok((attempt.amount > 0).then_some(held))
+        } else {
+            Ok(self.hold)
+        }
+    }
+
+    fn verify(
+        &self,
+        view: &dyn View,
+        seal: Id,
+        hold: Option<HoldId>,
+        row: &IntentRow,
+    ) -> Result<(), Refusal> {
+        let expected = self
+            .requests
+            .get(usize::from(row.key.number))
+            .ok_or_else(mismatch)?;
+        let obligation = expected.reservation.obligation;
+        let slot = view
+            .get(&slot_key(obligation.id))
+            .ok_or_else(incomplete)?
+            .read::<Slot>()
+            .ok_or_else(mismatch)?;
+        if slot.seal != seal
+            || slot.call != self.call
+            || slot.digest != obligation.digest
+            || slot.digest != contract_digest(row)
+            || row.reservation != Some(expected.reservation)
+            || expected.idempotent.is_some() && expected.idempotent != row.idempotent_outside
+            || row.key != expected.key
+            || row.key.call != self.call
+            || row.work != row.key.work()
+            || row.request_digest != expected.request_digest
+            || !row.request.is_empty()
+                && request_digest(&row.port, &row.request) != row.request_digest
+            || row.hold != hold
+            || row.paid_charge != self.paid_charge
+        {
+            return Err(mismatch());
+        }
+        Ok(())
+    }
+}
+
+/// The winning slot must still bind this very transport id and account.
+/// No scan of siblings is needed to dispatch one request.
+pub(super) fn check_dispatch(view: &dyn View, row: &IntentRow) -> Result<(), Refusal> {
+    let manifest = Manifest::load(view, row.key.call)?;
+    let seal = fingerprint(b"manifest", &manifest);
+    manifest.verify(view, seal, manifest.hold(view)?, row)
+}
+
+/// The same join at the issuer and the executor. A prefix is never evidence of
+/// completeness. Check physical storage order as well as the embedded keys.
+pub(super) fn verified_act(view: &dyn View, call: &CallId) -> Result<Vec<IntentRow>, Refusal> {
+    let manifest = Manifest::load(view, *call)?;
+    let act = view.scan(&TABLE_INTENT, &call.0.to_stored());
+    if act.len() != manifest.requests.len() || act.is_empty() {
+        return Err(incomplete());
+    }
+    let seal = fingerprint(b"manifest", &manifest);
+    let hold = manifest.hold(view)?;
+    let mut rows = Vec::with_capacity(act.len());
+    for (bytes, stored) in act {
+        let row = stored.read_in_form::<IntentRow>().map_err(|_| mismatch())?;
+        if row.key.bytes() != bytes || usize::from(row.key.number) != rows.len() {
+            return Err(mismatch());
+        }
+        manifest.verify(view, seal, hold, &row)?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+pub(crate) fn reservation_call(row: &core_rows::store::Row) -> Option<CallId> {
+    if row.kind == crate::kinds::MANIFEST {
+        row.read::<Manifest>().map(|m| m.call)
+    } else {
+        row.read::<Slot>().map(|s| s.call)
+    }
+}
+
 /// The key of one intent: the act it belongs to and the number of the request in that act.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 pub struct IntentKey {
@@ -254,6 +609,14 @@ pub struct IntentRow {
     /// the act fails without sending, the hold settles at this cost instead of the full hold.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub paid_charge: Option<u64>,
+    /// Absent on pre-manifest rows. The transport id does not confer sender authority.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation: Option<Reservation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_here_since: Option<Moment>,
+    /// A separate obligation was issued; this one may only take a late receipt.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reissued: Option<Id>,
 }
 
 impl IntentRow {
@@ -295,6 +658,12 @@ pub struct Bound {
     pub account: Id,
 }
 
+fn request_frame(request: &[u8]) -> Option<RequestFrame> {
+    RequestFrame::read(request)
+        .or_else(|| core_pack_api::outside::named::Frame::read(request).ok().map(|f| f.request))
+        .or_else(|| core_pack_api::outside::duplex::Frame::read(request).ok().map(|f| f.named.request))
+}
+
 impl Bound {
     pub fn of(envelope: &core_pack_api::BoundEnvelope) -> Bound {
         Bound { binding: envelope.binding(), row: envelope.row.clone(), revision: envelope.revision, account: envelope.account }
@@ -318,13 +687,7 @@ impl Bound {
         if row.version() != self.revision && !sending.is_some_and(written_by) {
             return changed("the outgoing row is no longer at the admitted revision");
         }
-        let frame = RequestFrame::read(request)
-            .or_else(|| core_pack_api::outside::named::Frame::read(request).ok().map(|f| f.request))
-            .or_else(|| {
-                core_pack_api::outside::duplex::Frame::read(request)
-                    .ok()
-                    .map(|f| f.named.request)
-            });
+        let frame = request_frame(request);
         match frame.and_then(|frame| frame.login) {
             Some(login) if login.account != self.account => changed("the request leaves from another account"),
             _ => Ok(()),

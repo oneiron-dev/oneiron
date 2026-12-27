@@ -606,11 +606,31 @@ fn ga_9_an_intent_found_after_a_crash_is_unknown_and_never_sent_by_itself() {
     assert_eq!((script.sends(), script.look_ups(), asks(&g)), (0, 1, 1), "asked once, and still never sent");
 }
 
+fn verifiable_request(body: &[u8]) -> OutsideRequest {
+    OutsideRequest {
+        operation: Some(Name::new("mail.smtp.send")),
+        look_up: Some(true),
+        safe_to_repeat: Some(false),
+        ..request(body)
+    }
+}
+
+fn verified_miss() -> LookUp {
+    LookUp::VerifiedNotThere {
+        operation: Name::new("mail.smtp.send"),
+        sender_epoch: 1,
+        late_arrival_excluded: true,
+    }
+}
+
 #[test]
 fn ga_9_after_a_crash_a_look_up_that_does_not_find_it_lets_the_one_send_go() {
-    let script = Script::new().on_look_up(vec![LookUp::NotThere]);
+    let script = Script::new().on_look_up(vec![verified_miss()]);
     let mut g = gate(&script);
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], None, &JournalFacts::default(), 100);
+    journal_act(
+        &mut g, &header("act", MAIL_SEND, Origin::Host), &[verifiable_request(b"hello")],
+        None, &JournalFacts::default(), 100,
+    );
     crash_after_start(&mut g, key("act", 0), 200);
     tick(&mut g, 1_000);
     assert_eq!((script.sends(), script.look_ups()), (1, 1), "not there: intent written, and sent");
@@ -622,14 +642,19 @@ fn ga_9_after_a_crash_a_look_up_that_does_not_find_it_lets_the_one_send_go() {
 /// Old-fix property GA19: a retry carries the binding the send was first made under, the same id and request.
 #[test]
 fn the_owners_send_again_after_an_unknown_sends_it_once_under_the_same_id() {
-    let script = Script::new();
+    let script = Script::new().on_look_up(vec![LookUp::CannotTell, verified_miss()]);
     let mut g = gate(&script);
     let hold = hold_for(&mut g, "act");
-    journal_act(&mut g, &header("act", MAIL_SEND, Origin::Host), &[request(b"hello")], Some(hold), &JournalFacts::default(), 100);
+    journal_act(
+        &mut g, &header("act", MAIL_SEND, Origin::Host), &[verifiable_request(b"hello")],
+        Some(hold), &JournalFacts::default(), 100,
+    );
     crash_after_start(&mut g, key("act", 0), 200);
     tick(&mut g, 1_000);
     let asked = intent(&g, key("act", 0)).ask.expect("the owner is asked");
-    let early = settle_unknown(&mut g, key("act", 0), true, times(1_100)).unwrap_err();
+    let early = settle_unknown(
+        &mut g, key("act", 0), UnknownSendSettlement::VerifiedRetry, times(1_100),
+    ).unwrap_err();
     assert_eq!(early.word, words::ASK_NOT_SETTLED);
     // The owner answers a day later: the executor's lease ran out meanwhile.
     let day = 86_400_000;
@@ -662,7 +687,11 @@ fn leave_it_closes_the_intent_as_not_confirmed_and_the_hold_stays_held() {
     tick(&mut g, 1_000);
     let asked = intent(&g, key("act", 0)).ask.expect("the owner is asked");
     answer_ask(&mut g, asked.ask, Reply::Deny, 1_200);
-    assert_eq!(settle_unknown(&mut g, key("act", 0), true, times(1_250)).unwrap_err().word, words::ASK_SETTLED_OTHERWISE);
+    assert_eq!(
+        settle_unknown(&mut g, key("act", 0), UnknownSendSettlement::VerifiedRetry, times(1_250))
+            .unwrap_err().word,
+        words::ASK_SETTLED_OTHERWISE,
+    );
     let receipt = route_settled(&mut g, asked.ask, times(1_300)).expect("the ask is an intent's").expect("settled");
     assert_eq!((receipt.end, receipt.word.clone()), (ReceiptEnd::OutcomeRecorded, Some(words::SEND_NOT_CONFIRMED)));
     assert_eq!(intent(&g, key("act", 0)).outcome, Some(IntentOutcome::NotConfirmed));
@@ -1333,7 +1362,7 @@ fn p02_fix_lookup_not_there_after_unknown_without_open_try_sends_again() {
         journal_act(
             &mut g,
             &header(label, MAIL_SEND, Origin::Host),
-            &[request(b"not there body")],
+            &[verifiable_request(b"not there body")],
             None,
             &JournalFacts::default(),
             100,
@@ -1349,7 +1378,7 @@ fn p02_fix_lookup_not_there_after_unknown_without_open_try_sends_again() {
         drop(g);
 
         let second_script = Script::new()
-            .on_look_up(vec![LookUp::NotThere])
+            .on_look_up(vec![verified_miss()])
             .on_send(vec![SendOutcome::Sent {
                 answer: framed(b"sent after not there"),
             }]);
@@ -1380,6 +1409,673 @@ fn p02_fix_lookup_not_there_after_unknown_without_open_try_sends_again() {
         assert_eq!(done.tries, 2);
         assert!(matches!(done.outcome, Some(IntentOutcome::Sent { .. })));
     }
+}
+
+
+// The effect laboratory with the Gate's actual risky keys and Line cap.
+fn policy_gate(script: &Arc<Script>) -> Gate {
+    let mut g = gate(script);
+    let declarations = [
+        crate::tables::account_senders_key(),
+        crate::tables::not_here_age_key(),
+        core_line::cap_key(),
+        crate::tables::keep_what_was_sent_key(),
+    ];
+    let keys = core_setting::KeyTable::build_with(
+        declarations.map(|decl| (core_pack::CORE, decl)),
+        [(core_pack::CORE, ACCOUNT_SENDERS, sender_rule())],
+    )
+    .unwrap();
+    let defaults = core_setting::first_commit(&keys);
+    Arc::make_mut(&mut g.tables).keys = keys;
+    commit_rows(&mut g, defaults, 1);
+    g
+}
+
+fn profile(g: &mut Gate, me: Id, made_with: crate::open::MadeWith) {
+    let local = crate::open::LocalRow {
+        storage: g.copy.storage,
+        made_with,
+        account: None,
+        machine: Some(me),
+        pairing: None,
+    };
+    let local = Draft::of(
+        RowKey::new(crate::kinds::TABLE_LOCAL, b"this_copy"),
+        crate::kinds::KIND_LOCAL,
+        place(),
+        &local,
+    );
+    commit_rows(g, Batch::new().put(local), 10);
+}
+
+fn balances(g: &Gate, hold: HoldId, script: &Script, expected: (u64, u64, usize)) {
+    let view = g.store.snapshot();
+    let line = core_line::read_hold(&view, &hold).unwrap().line;
+    let count = core_line::read_line_count(&view, &line).unwrap();
+    assert_eq!((count.held, count.spent, script.sends()), expected);
+}
+
+fn input_of(args: &impl serde::Serialize) -> Vec<u8> {
+    core_pack_api::ActInput {
+        args: postcard::to_allocvec(args).unwrap(),
+        ..Default::default()
+    }
+    .encode()
+}
+
+// Exercise the registered Setting and Check-in bodies with the lab's Grant fold.
+fn run_body(g: &Gate, who: Holder, verb: Name, input: &[u8], at: u64) -> Result<Batch, Refusal> {
+    let run = crate::core_body::all()
+        .into_iter()
+        .find(|v| v.decl.name == verb)
+        .unwrap()
+        .run;
+    let view = g.store.snapshot();
+    let cx = core_pack_api::ActContext {
+        actor: who,
+        for_whom: who,
+        place: place(),
+        settings: Default::default(),
+        at: Moment(at),
+        act: id("decision"),
+        scope: core_rows::scope::ScopeValue::nothing(who.id, Moment(at)),
+    };
+    let facts = crate::types::CoreFacts {
+        folded: &g.folded,
+        tables: &g.tables,
+        machine: g.machine,
+        copy: g.copy,
+        times: times(at),
+        signer: None,
+        large_bytes_of: &|key| view.blobs_of_row(key),
+        children_in_vault: &|key, field| core_memory::children_of(&view, key, field),
+        live_held_of: &|row| core_pack::catalogue::live_held(&view, row),
+        called_by: None,
+        parent_fields: &[],
+        grant_basis: core_decls::grant::GrantBasis::None,
+        heard_rows: None,
+    };
+    run(&cx, &view, input, &facts).map(|answer| answer.batch)
+}
+
+#[test]
+fn p03_one_intention_dedup_distinct_repeat_and_conflict_reconciliation() {
+    let script = Script::new();
+    let mut g = policy_gate(&script);
+    let hold = hold_for(&mut g, "laptop");
+    let outgoing = core_setting::default_row_key(&ACCOUNT_SENDERS);
+    let revision = g.store.snapshot().get(&outgoing).unwrap().version();
+    let mut send = request(b"approved");
+    send.bound = Some(core_pack_api::BoundEnvelope {
+        row: outgoing,
+        revision,
+        recipients: Vec::new(),
+        account: id("mailbox"),
+        attachments: Vec::new(),
+    });
+    let laptop = header("laptop", MAIL_SEND, Origin::Host);
+    let phone = header("phone", MAIL_SEND, Origin::Host);
+    let reqs = std::slice::from_ref(&send);
+    // A second copy submits the approval but cannot send. Its call and the
+    // laptop's call then race for this approval at the account sender.
+    let mut second = policy_gate(&script);
+    let device = id("phone machine");
+    second.machine = device;
+    second.copy.storage = id("phone storage");
+    profile(&mut second, device, crate::open::MadeWith::Joining);
+    journal_act(
+        &mut second,
+        &phone,
+        reqs,
+        None,
+        &JournalFacts::default(),
+        90,
+    );
+    tick(&mut second, 91);
+    let proposals = second.store.snapshot();
+    assert_eq!(proposals.scan(&crate::kinds::PROPOSAL, &[]).len(), 1);
+    assert!(proposals.scan(&crate::kinds::TABLE_INTENT, &[]).is_empty());
+    assert!(proposals.scan(&core_line::TABLE_HOLD, &[]).is_empty());
+    assert_eq!(script.sends(), 0);
+    let competing = journal(&g.store.snapshot(), &phone, reqs, None, times(99)).unwrap();
+    journal_act(
+        &mut g,
+        &laptop,
+        reqs,
+        Some(hold),
+        &JournalFacts::default(),
+        100,
+    );
+    let race = CommitPlan {
+        header: phone.clone(),
+        end: ReceiptEnd::IntentWritten,
+        word: None,
+        batch: competing,
+        arrived: vec![],
+        acts: vec![],
+        clear: vec![],
+        keep_answer: None,
+    };
+    assert_eq!(
+        commit::commit_at(&mut g, race, times(101))
+            .unwrap_err()
+            .word,
+        crate::words::STALE
+    );
+    balances(&g, hold, &script, (500, 0, 0));
+    let view = g.store.snapshot();
+    let mut changed = send.clone();
+    changed.request = frame(b"changed");
+    let conflict = journal(&view, &phone, &[changed], None, times(102)).unwrap_err();
+    assert_eq!(conflict.word, words::OBLIGATION_CONFLICT);
+    assert_eq!(view.scan(&crate::kinds::OBLIGATION, &[]).len(), 1);
+    assert_eq!(view.scan(&crate::kinds::TABLE_INTENT, &[]).len(), 1);
+    assert_eq!(view.scan(&core_line::TABLE_HOLD, &[]).len(), 1);
+    tick(&mut g, 200);
+    balances(&g, hold, &script, (0, 500, 1));
+    let replay = hold_move_for_act(&g, &g.store.snapshot(), &laptop.call)
+        .unwrap()
+        .unwrap();
+    assert!(replay.is_empty());
+    tick(&mut g, 201);
+    balances(&g, hold, &script, (0, 500, 1));
+
+    let run = |name| Origin::Work {
+        pack: MAIL,
+        work: id(name),
+    };
+    let tool = header("tool", MAIL_SEND, run("first"));
+    journal_act(
+        &mut g,
+        &tool,
+        &[request(b"A")],
+        None,
+        &JournalFacts::default(),
+        300,
+    );
+    let other = header("tool on phone", MAIL_SEND, run("first"));
+    let conflict = journal(
+        &g.store.snapshot(),
+        &other,
+        &[request(b"B")],
+        None,
+        times(301),
+    );
+    assert_eq!(conflict.unwrap_err().word, words::OBLIGATION_CONFLICT);
+    let repeat = header("repeat", MAIL_SEND, run("second"));
+    journal_act(
+        &mut g,
+        &repeat,
+        &[request(b"A")],
+        None,
+        &JournalFacts::default(),
+        302,
+    );
+    assert_eq!(
+        g.store
+            .snapshot()
+            .scan(&crate::kinds::OBLIGATION, &[])
+            .len(),
+        3
+    );
+    tick(&mut g, 400);
+    balances(&g, hold, &script, (0, 500, 3));
+}
+
+fn partial_manifest(fault: &str) {
+    let script = Script::new();
+    let mut g = gate(&script);
+    let hold = hold_for(&mut g, "pair");
+    let act = header("pair", MAIL_SEND, Origin::Host);
+    journal_act(
+        &mut g,
+        &act,
+        &[request(b"one"), request(b"two")],
+        Some(hold),
+        &JournalFacts::default(),
+        100,
+    );
+    let first = intent(&g, key("pair", 0));
+    let mut last = intent(&g, key("pair", 1));
+    let failed = IntentOutcome::Failed {
+        word: words::SEND_FAILED,
+        why: "not sent".into(),
+        before_send: true,
+    };
+    last.state = IntentState::Closed;
+    last.outcome = Some(failed.clone());
+    let mut draft = intent_draft(&last);
+    let overwrite = |row: &IntentRow| core_rows::form::encode(row).unwrap();
+    let batch = match fault {
+        "missing last" => Batch::new().delete(last.key.row_key()),
+        "legacy" => Batch::new()
+            .put(draft)
+            .delete(RowKey::by_id(crate::kinds::MANIFEST, act.call.0)),
+        "duplicate" => {
+            draft.key = key("pair", 2).row_key();
+            Batch::new().put(intent_draft(&last)).put(draft)
+        }
+        "reordered" => {
+            let mut left = intent_draft(&first);
+            std::mem::swap(&mut left.body, &mut draft.body);
+            Batch::new().put(left).put(draft)
+        }
+        "wrong digest" => {
+            last.request_digest = id("another");
+            draft.body = overwrite(&last);
+            Batch::new().put(draft)
+        }
+        _ => unreachable!(),
+    };
+    commit_rows(&mut g, batch, 101);
+    balances(&g, hold, &script, (500, 0, 0));
+    let mut report = EffectReport::default();
+    step::record(
+        &mut g,
+        first,
+        step::TryAt::None,
+        failed,
+        Batch::new(),
+        Vec::new(),
+        times(102),
+        &mut report,
+    )
+    .unwrap();
+    assert!(
+        report
+            .refused
+            .iter()
+            .any(|r| r.word == words::MANIFEST_INCOMPLETE || r.word == words::MANIFEST_MISMATCH),
+        "{fault}"
+    );
+    balances(&g, hold, &script, (500, 0, 0));
+    let arrived = hold_move_for_act(&g, &g.store.snapshot(), &act.call);
+    assert!(matches!(arrived, Ok(None)) || arrived.unwrap_err().word == words::MANIFEST_MISMATCH);
+    balances(&g, hold, &script, (500, 0, 0));
+}
+
+fn unknown_send(script: &Arc<Script>, crash: bool) -> (Gate, HoldId, AskRef) {
+    let mut g = policy_gate(script);
+    let hold = hold_for(&mut g, "act");
+    journal_act(
+        &mut g,
+        &header("act", MAIL_SEND, Origin::Host),
+        &[verifiable_request(b"send")],
+        Some(hold),
+        &JournalFacts::default(),
+        100,
+    );
+    balances(&g, hold, script, (500, 0, 0));
+    if crash {
+        crash_after_start(&mut g, key("act", 0), 150);
+    }
+    tick(&mut g, 200);
+    balances(&g, hold, script, (500, 0, if crash { 0 } else { 1 }));
+    let row = intent(&g, key("act", 0));
+    assert_eq!(row.state, IntentState::Unknown);
+    (g, hold, row.ask.expect("ask once"))
+}
+
+fn answer_send(g: &Gate, asked: AskRef, decision: UnknownSendSettlement) -> Result<Batch, Refusal> {
+    use crate::core_body::part_b::checkin::*;
+    let answer = AnswerArgs {
+        ask: asked.ask,
+        reply: Reply::ApproveOnce,
+        proof: ProofKind::ConfirmByHand,
+        effect: asked.effect,
+    };
+    let input = input_of(&AnswerWithUnknownSendArgs {
+        answer,
+        grant_target: None,
+        decision,
+    });
+    run_body(g, person("owner"), ANSWER, &input, 300)
+}
+
+fn check_attestation() {
+    use crate::core_body::part_b::checkin;
+    let script = Script::new().on_send(vec![SendOutcome::Unknown]);
+    let (mut g, hold, asked) = unknown_send(&script, false);
+    let k = key("act", 0);
+    let mut old = intent(&g, k);
+    old.reservation = None;
+    let bytes = core_rows::form::encode(&old).unwrap();
+    assert!(!contains(&bytes, b"reservation"));
+    assert_eq!(core_rows::form::decode::<IntentRow>(&bytes).unwrap(), old);
+    let (ask, _) = core_checkin::read_ask(&g.store.snapshot(), asked.ask).unwrap();
+    let mut legacy = postcard::to_allocvec(&ask).unwrap();
+    assert_eq!(legacy.pop(), Some(0));
+    assert_eq!(
+        postcard::from_bytes::<core_checkin::AskRow>(&legacy).unwrap(),
+        ask
+    );
+    for reply in [Reply::ApproveOnce, Reply::Deny] {
+        let args = checkin::AnswerArgs {
+            ask: asked.ask,
+            reply,
+            proof: ProofKind::ConfirmByHand,
+            effect: asked.effect,
+        };
+        assert_eq!(
+            checkin::decode_answer_args(&input_of(&args)).unwrap(),
+            (args, None)
+        );
+    }
+    let attest = |attestation| UnknownSendSettlement::ConfirmedArrived { attestation };
+    let bad = answer_send(&g, asked, attest(PersonId(id("stranger")))).unwrap_err();
+    assert_eq!(bad.word, words::ARRIVAL_ATTESTATION_UNAUTHORIZED);
+    balances(&g, hold, &script, (500, 0, 1));
+    let decision = attest(owner());
+    let answer = answer_send(&g, asked, decision).unwrap();
+    commit_rows(&mut g, answer, 300);
+    balances(&g, hold, &script, (500, 0, 1));
+    let receipt = route_settled(&mut g, asked.ask, times(301))
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        intent(&g, k).outcome,
+        Some(IntentOutcome::Sent { .. })
+    ));
+    balances(&g, hold, &script, (0, 500, 1));
+    assert!(answer_send(&g, asked, decision).unwrap().is_empty());
+    assert_eq!(
+        settle_unknown(&mut g, k, decision, times(302)).unwrap().id,
+        receipt.id
+    );
+    tick(&mut g, 400);
+    balances(&g, hold, &script, (0, 500, 1));
+}
+
+fn check_reissue(acknowledged: bool, fresh: bool) {
+    let script = Script::new();
+    let (mut g, hold, ask) = unknown_send(&script, true);
+    let k = key("act", 0);
+    let old = intent(&g, k).reservation.unwrap().obligation.id;
+    let new_obligation = if fresh { id("new exposure") } else { old };
+    let choice = UnknownSendSettlement::RiskyReissue {
+        acknowledged,
+        new_obligation,
+    };
+    let answer = answer_send(&g, ask, choice).unwrap();
+    commit_rows(&mut g, answer, 300);
+    balances(&g, hold, &script, (500, 0, 0));
+    let resolved = route_settled(&mut g, ask.ask, times(301)).unwrap();
+    if !fresh || !acknowledged {
+        assert_eq!(
+            resolved.unwrap_err().word,
+            words::REISSUE_REQUIRES_NEW_OBLIGATION
+        );
+        balances(&g, hold, &script, (500, 0, 0));
+        return;
+    }
+    resolved.unwrap();
+    let view = g.store.snapshot();
+    let work = core_run::read_work(&view, k.work()).unwrap();
+    assert_eq!(work.latest().unwrap().state, TryState::WrittenOff);
+    assert_eq!(view.scan(&core_line::TABLE_HOLD, &[]).len(), 2);
+    assert_eq!(view.scan(&crate::kinds::OBLIGATION, &[]).len(), 2);
+    balances(&g, hold, &script, (1000, 0, 0));
+    assert!(route_settled(&mut g, ask.ask, times(302)).is_none());
+    balances(&g, hold, &script, (1000, 0, 0));
+    tick(&mut g, 400);
+    assert_eq!(script.sends_under(k.sent_under()), 0);
+    balances(&g, hold, &script, (500, 500, 1));
+    script.on_look_up(vec![LookUp::Sent {
+        answer: framed(b"late success"),
+    }]);
+    tick(&mut g, 500);
+    balances(&g, hold, &script, (0, 1000, 1));
+    assert!(
+        hold_move_for_act(&g, &g.store.snapshot(), &k.call)
+            .unwrap()
+            .unwrap()
+            .is_empty()
+    );
+    tick(&mut g, 600);
+    balances(&g, hold, &script, (0, 1000, 1));
+}
+
+#[test]
+fn p03_sealed_manifest_late_success_spurious_404_attestation_stale_port_and_reissue() {
+    for fault in [
+        "missing last",
+        "legacy",
+        "duplicate",
+        "reordered",
+        "wrong digest",
+    ] {
+        partial_manifest(fault);
+    }
+    check_attestation();
+    check_reissue(false, true);
+    check_reissue(true, false);
+    check_reissue(true, true);
+
+    let generic = core_pack_api::FarAnswer {
+        status: 404,
+        ..Default::default()
+    };
+    let miss = |epoch, excluded| LookUp::VerifiedNotThere {
+        operation: Name::new("mail.smtp.send"),
+        sender_epoch: epoch,
+        late_arrival_excluded: excluded,
+    };
+    let script = Script::new()
+        .on_send(vec![SendOutcome::Unknown])
+        .on_look_up(vec![
+            LookUp::Answered {
+                answer: generic.encode(),
+            },
+            LookUp::NotThere,
+            miss(2, true),
+            miss(1, false),
+            verified_miss(),
+        ]);
+    let (mut g, hold, ask) = unknown_send(&script, false);
+    answer_ask(&mut g, ask.ask, Reply::ApproveOnce, 300);
+    for at in 301..304 {
+        let refused = route_settled(&mut g, ask.ask, times(at))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(refused.word, words::SEND_OUTCOME_UNKNOWN);
+        assert_eq!(intent(&g, key("act", 0)).state, IntentState::Unknown);
+        balances(&g, hold, &script, (500, 0, 1));
+    }
+    route_settled(&mut g, ask.ask, times(304)).unwrap().unwrap();
+    balances(&g, hold, &script, (500, 0, 1));
+    tick(&mut g, 500);
+    balances(&g, hold, &script, (0, 500, 2));
+    assert_eq!(script.sends_under(id("act")), 2);
+
+    let script = Script::new();
+    let mut g = policy_gate(&script);
+    let port = g.ports.outside.remove(&SMTP).unwrap();
+    let hold = hold_for(&mut g, "parked");
+    journal_act(
+        &mut g,
+        &header("parked", MAIL_SEND, Origin::Host),
+        &[request(b"parked")],
+        Some(hold),
+        &JournalFacts::default(),
+        100,
+    );
+    tick(&mut g, 200);
+    balances(&g, hold, &script, (500, 0, 0));
+    let change = setting(
+        &g,
+        person("owner"),
+        EFFECT_NOT_HERE_MAX_AGE_MS,
+        Value::Int(50),
+    )
+    .unwrap();
+    commit_rows(&mut g, change, 220);
+    tick(&mut g, 230);
+    g.ports.outside.insert(SMTP, port);
+    let review = tick(&mut g, 251);
+    assert!(
+        review
+            .refused
+            .iter()
+            .any(|r| r.word == words::STALE_NOT_HERE_REVIEW && r.why.contains("51 ms"))
+    );
+    let row = intent(&g, key("parked", 0));
+    assert_eq!(row.not_here_since, Some(Moment(200)));
+    assert_eq!(row.state, IntentState::Unknown);
+    balances(&g, hold, &script, (500, 0, 0));
+    tick(&mut g, 300);
+    assert_eq!(asks(&g), 1);
+    balances(&g, hold, &script, (500, 0, 0));
+    let review = row.ask.unwrap();
+    let answer = answer_send(&g, review, UnknownSendSettlement::VerifiedRetry).unwrap();
+    commit_rows(&mut g, answer, 301);
+    route_settled(&mut g, review.ask, times(302))
+        .unwrap()
+        .unwrap();
+    balances(&g, hold, &script, (500, 0, 0));
+    tick(&mut g, 303);
+    balances(&g, hold, &script, (0, 500, 1));
+}
+
+fn setting(g: &Gate, who: Holder, key: Name, value: Value) -> Result<Batch, Refusal> {
+    use crate::core_body::part_a::setting::{SET, SlotValue};
+    let args = SlotValue {
+        key,
+        place: core_setting::SettingPlace::Vault,
+        value,
+    };
+    run_body(g, who, SET, &input_of(&args), 100)
+}
+
+fn sender_map(machine: Id, epoch: i64) -> Value {
+    let descriptor = Value::Map(
+        [
+            ("machine".into(), Value::Text(machine.to_hex())),
+            ("epoch".into(), Value::Int(epoch)),
+        ]
+        .into(),
+    );
+    Value::Map([(id("ada").to_hex(), descriptor)].into())
+}
+
+#[test]
+fn p03_policy_seeds_authorized_overrides_and_unauthorized_attempts() {
+    let script = Script::new();
+    let mut g = policy_gate(&script);
+    let member = person("member");
+    g.folded
+        .people
+        .admit(PersonId(member.id), core_people::PersonKind::Human);
+    let me = g.machine;
+    let phone = id("phone");
+    let view = g.store.snapshot();
+    assert_eq!(max_parked_age(&g, &view), 600_000);
+    profile(&mut g, me, crate::open::MadeWith::OwnersKey);
+    let journal_one = |g: &mut Gate, call, at| {
+        journal_act(
+            g,
+            &header(call, MAIL_SEND, Origin::Host),
+            &[request(b"hello")],
+            None,
+            &JournalFacts::default(),
+            at,
+        )
+    };
+    journal_one(&mut g, "home", 11);
+    let home = intent(&g, key("home", 0));
+    let view = g.store.snapshot();
+    assert_eq!(check_sender(&g, &view, &home), Ok(1));
+    assert_eq!(view.scan(&crate::kinds::ACCOUNT_SENDER, &[]).len(), 1);
+    for (key, value) in [
+        (EFFECT_NOT_HERE_MAX_AGE_MS, Value::Int(90)),
+        (ACCOUNT_SENDERS, sender_map(phone, 2)),
+    ] {
+        let denied = setting(&g, member, key.clone(), value.clone()).unwrap_err();
+        assert_eq!(denied.word, core_setting::words::RISKY_NEEDS_OWNER);
+        assert!(
+            g.store
+                .snapshot()
+                .get(&core_setting::value_row_key(
+                    &key,
+                    &core_setting::SettingPlace::Vault,
+                ))
+                .is_none()
+        );
+        let change = setting(&g, person("owner"), key, value).unwrap();
+        assert_eq!(commit_rows(&mut g, change, 20).end, ReceiptEnd::Applied);
+    }
+    let view = g.store.snapshot();
+    assert_eq!(max_parked_age(&g, &view), 90);
+    assert_eq!(
+        account_sender(&view, id("ada")).unwrap().machine,
+        Some(phone)
+    );
+    assert_eq!(
+        check_sender(&g, &view, &home).unwrap_err().word,
+        words::SENDER_EPOCH_STALE
+    );
+    let mut claim = home.clone();
+    claim.reservation.as_mut().unwrap().sender = account_sender(&view, id("ada")).unwrap();
+    let refused = check_sender(&g, &view, &claim).unwrap_err();
+    assert_eq!(refused.word, words::NOT_THE_ACCOUNT_SENDER);
+    journal_one(&mut g, "proposal", 21);
+    let view = g.store.snapshot();
+    assert_eq!(view.scan(&crate::kinds::PROPOSAL, &[]).len(), 1);
+    assert!(read_intent(&view, &key("proposal", 0)).unwrap().is_none());
+    assert!(
+        tick(&mut g, 22)
+            .refused
+            .iter()
+            .any(|r| r.word == words::SENDER_EPOCH_STALE)
+    );
+    assert_eq!(script.sends(), 0);
+
+    let powers = [ACCOUNT_SENDERS, EFFECT_NOT_HERE_MAX_AGE_MS]
+        .iter()
+        .map(|k| core_grant::setting_key_power(k).unwrap())
+        .collect();
+    let give = core_grant::fold::Give::new(
+        member,
+        None,
+        powers,
+        core_grant::Reach::Vault,
+        core_grant::GrantKind::Ordinary,
+    );
+    let (part, rows) = core_grant::rows::apply_on_one_machine(
+        &view,
+        &g.folded.grant,
+        Some(owner()),
+        &core_grant::fold::act_kinds::GIVE,
+        &core_grant::fold::payload(&give),
+        id("grant"),
+        Moment(30),
+        &g.folded.people,
+        &core_grant::default_role_table(),
+        &core_scope::ParentChain::alone(place()),
+        &place(),
+    )
+    .unwrap();
+    g.folded.grant = part.into();
+    commit_rows(&mut g, rows, 30);
+    let stale = setting(&g, member, ACCOUNT_SENDERS, sender_map(me, 2)).unwrap_err();
+    assert_eq!(stale.word, words::SENDER_EPOCH_STALE);
+    for (key, value) in [
+        (EFFECT_NOT_HERE_MAX_AGE_MS, Value::Int(30)),
+        (ACCOUNT_SENDERS, sender_map(me, 3)),
+    ] {
+        let change = setting(&g, member, key, value).unwrap();
+        assert_eq!(commit_rows(&mut g, change, 40).end, ReceiptEnd::Applied);
+    }
+    journal_one(&mut g, "handed back", 50);
+    let view = g.store.snapshot();
+    assert_eq!(max_parked_age(&g, &view), 30);
+    let active = intent(&g, key("handed back", 0));
+    assert_eq!(check_sender(&g, &view, &active), Ok(3));
+    tick(&mut g, 60);
+    assert_eq!(script.sends(), 1);
+    let zero = setting(&g, member, EFFECT_NOT_HERE_MAX_AGE_MS, Value::Int(0)).unwrap();
+    commit_rows(&mut g, zero, 70);
+    assert_eq!(max_parked_age(&g, &g.store.snapshot()), 1);
 }
 
 // Card T12 and the pack contract's answer form: what the far side's status says of an effect.

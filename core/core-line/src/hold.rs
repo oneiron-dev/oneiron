@@ -118,6 +118,50 @@ pub fn hold(
     hold_within(view, here, request, cap, load_line(view, &request.line)?, maximum)
 }
 
+/// Reserve another exposure without releasing or replacing the unknown one.
+/// Both the original hold and the issuer's count must still be as read.
+pub fn reserve_reissue(
+    view: &dyn View,
+    here: &ThisMachine,
+    keys: &core_setting::KeyTable,
+    original: &HoldId,
+    act: Id,
+) -> Result<(HoldId, Batch), Refusal> {
+    let (seen, old) = load_hold(view, original)?;
+    if old.stage != HoldStage::Held {
+        return Err(Refusal::new(
+            words::NOT_HELD,
+            "the original exposure is no longer held",
+        ));
+    }
+    let held_for = HeldFor::Act(act);
+    if view.get(&hold_key(&held_for.hold_id())).is_some() {
+        return Err(Refusal::new(
+            words::ACT_HAS_A_HOLD,
+            "the new act already has a hold",
+        ));
+    }
+    let loaded = load_line(view, &old.line)?;
+    let cap = crate::cap_in_force(view, keys, &loaded.1)?;
+    let request = HoldRequest {
+        line: old.line,
+        unit: loaded.1.unit.clone(),
+        amount: old.amount,
+        held_for,
+    };
+    match hold_within(view, here, &request, cap, loaded, None)? {
+        HoldAnswer::Held { hold, batch } => Ok((
+            hold.hold,
+            batch.expect(hold_key(original), as_seen(Some(&seen))),
+        )),
+        HoldAnswer::Exists(_) => Err(already_closed()),
+        HoldAnswer::AskIssuer(_) => Err(Refusal::new(
+            words::NOT_THE_ISSUER,
+            "only the Line issuer can reserve the reissue",
+        )),
+    }
+}
+
 /// Holds the quoted amount on its line for `caller` (the table's first row). The payer is judged
 /// first ([`judge_payer`]) from the permission and the maxima the Gate hands in: a line of another
 /// payer whose permission does not stand answers [`CallerHoldAnswer::AskPayer`] and holds nothing; a

@@ -24,8 +24,7 @@
 //!   marker. `Some(..)`: the ask was the Gate's own ask about an unknown send and is settled here
 //!   ([`settle_unknown`]; the marker is cleared in that commit). `None`: not an intent's ask; hand
 //!   it to `call::resume_held` / `call::drop_held`.
-//! - [`settle_unknown`]`(gate, intent, send_again, times)`: the owner's answer, "send again" or
-//!   "leave it".
+//! - [`settle_unknown`]`(gate, intent, decision, times)`: the owner's proved decision.
 //! - [`outcomes_of`]`(view, call)`: the outcomes of an act's requests, for a host.
 //! - [`hold_move_for_act`]`(gate, view, call)`: for `receive` on a line's issuer, the hold's move
 //!   once an arrived act's intents all have outcomes (this machine settles only as the issuer).
@@ -51,6 +50,7 @@ mod step;
 #[cfg(test)]
 mod tests;
 
+pub use core_checkin::ask::UnknownSendSettlement;
 pub use paid::{FirstAnswer, PaidRead, paid_read_of};
 pub use rows::{
     AskRef, Bound, Carried, CarriedRow, IntentKey, IntentOutcome, IntentRow, IntentState, LoginUse, ReadLeft, RequestFrame, WireRequest, reads_left_of,
@@ -125,6 +125,13 @@ pub enum LookUp {
     /// The port's own question was answered "it is there": the answer that stands as the send's.
     Sent { answer: Vec<u8> },
     NotThere,
+    /// An operation-specific, definitive negative for this transport id. Unlike
+    /// NotThere (which can be an HTTP 404), this rules out later acceptance.
+    VerifiedNotThere {
+        operation: Name,
+        sender_epoch: u64,
+        late_arrival_excluded: bool,
+    },
     CannotTell,
     /// The far side's answer to the look-up's own request ([`WireRequest::is_look_up`]), whatever its status, in
     /// the pack contract's form (`core_pack_api::FarAnswer`, encoded). The port does not read it: the body of the
@@ -339,8 +346,33 @@ pub mod words {
     /// MW-1: an awaited send whose wait ran out (`gate.awaited_send_wait_ms`) before it left: nothing is sent.
     pub const SEND_PAST_DEADLINE: Name = Name::new("gate.send_past_deadline");
 
+    pub const OBLIGATION_CONFLICT: Name =
+        Name::new("gate.obligation_conflict");
+    pub const SENDER_EPOCH_STALE: Name =
+        Name::new("gate.sender_epoch_stale");
+    pub const NOT_THE_ACCOUNT_SENDER: Name =
+        Name::new("gate.not_the_account_sender");
+    pub const STALE_NOT_HERE_REVIEW: Name =
+        Name::new("gate.stale_not_here_review");
+    pub const ARRIVAL_ATTESTATION_UNAUTHORIZED: Name =
+        Name::new("gate.arrival_attestation_unauthorized");
+    pub const REISSUE_REQUIRES_NEW_OBLIGATION: Name =
+        Name::new("gate.reissue_requires_new_obligation");
+    pub const MANIFEST_INCOMPLETE: Name =
+        Name::new("gate.manifest_incomplete");
+    pub const MANIFEST_MISMATCH: Name =
+        Name::new("gate.manifest_mismatch");
+
     pub fn words() -> Vec<Name> {
         vec![
+            OBLIGATION_CONFLICT,
+            SENDER_EPOCH_STALE,
+            NOT_THE_ACCOUNT_SENDER,
+            STALE_NOT_HERE_REVIEW,
+            ARRIVAL_ATTESTATION_UNAUTHORIZED,
+            REISSUE_REQUIRES_NEW_OBLIGATION,
+            MANIFEST_INCOMPLETE,
+            MANIFEST_MISMATCH,
             SEND_FAILED,
             SEND_NOT_THERE,
             SEND_OUTCOME_UNKNOWN,
@@ -379,6 +411,7 @@ pub(crate) fn words() -> Vec<Name> {
 pub fn purposes() -> Vec<core_base::fingerprint::Purpose> {
     vec![
         rows::PURPOSE_INTENT,
+        rows::PURPOSE_OBLIGATION,
         rows::PURPOSE_SENT_UNDER,
         rows::PURPOSE_INTENT_REQUEST,
         rows::PURPOSE_ASKED_EFFECT,
@@ -415,6 +448,240 @@ pub struct JournalFacts {
     /// journalled effect of the act fails without sending.
     pub paid_charge: Option<u64>,
 }
+}
+
+
+use crate::tables::keys::{ACCOUNT_SENDERS, EFFECT_NOT_HERE_MAX_AGE_MS};
+use core_decls::setting::Value;
+use core_rows::store::{Draft, RowKey};
+use rows::AccountSender;
+
+struct LocalSender {
+    machine: Option<Id>,
+    home: bool,
+}
+
+impl LocalSender {
+    fn accepts(&self, sender: AccountSender) -> bool {
+        match sender.machine {
+            Some(machine) => self.machine == Some(machine),
+            None => self.home,
+        }
+    }
+}
+
+/// Journal has a Store view, not a caller-supplied machine. Use the same local
+/// identity as open. The first copy is Home until a folded Home pick replaces it.
+fn local_sender(view: &dyn View) -> LocalSender {
+    let copy = crate::open::read_local(view);
+    let machine = copy
+        .as_ref()
+        .and_then(|c| c.machine)
+        .or_else(|| {
+            crate::open::read_machine_key(view).map(|k| core_machine::MachineId::of_key(&k).0)
+        })
+        .or_else(|| copy.as_ref().map(|c| c.storage));
+    let pick = view
+        .scan(&core_machine::rows::TABLE_MACHINE, &[])
+        .into_iter()
+        .filter_map(|(_, row)| core_machine::rows::MachineRow::from_row(&row).ok())
+        .find(|m| m.home_pick);
+    let home = match pick {
+        Some(picked) => Some(picked.record.id.0) == machine,
+        None => copy.is_none_or(|c| c.made_with != crate::open::MadeWith::Joining),
+    };
+    LocalSender { machine, home }
+}
+
+fn stale_epoch() -> Refusal {
+    Refusal::new(
+        words::SENDER_EPOCH_STALE,
+        "expected this sender epoch or its successor",
+    )
+}
+
+fn not_sender() -> Refusal {
+    Refusal::new(
+        words::NOT_THE_ACCOUNT_SENDER,
+        "this machine cannot send for the account",
+    )
+}
+
+fn sender_descriptor(value: &Value) -> Result<AccountSender, Refusal> {
+    let desc = value.as_map().ok_or_else(not_sender)?;
+    let machine = desc
+        .get("machine")
+        .and_then(Value::as_text)
+        .and_then(core_base::hex::decode::<33>)
+        .and_then(|bytes| Id::from_stored(&bytes))
+        .ok_or_else(not_sender)?;
+    let epoch = desc
+        .get("epoch")
+        .and_then(Value::as_int)
+        .and_then(|epoch| u64::try_from(epoch).ok())
+        .ok_or_else(stale_epoch)?;
+    Ok(AccountSender {
+        machine: Some(machine),
+        epoch,
+    })
+}
+
+/// Checked on the Setting write and again on signed replay. Removing an
+/// entry cannot roll the epoch back to one; hand back to Home explicitly.
+pub(crate) fn sender_rule() -> core_setting::SuppliedRule {
+    core_setting::SuppliedRule {
+        no_wider: |a, b| a == b,
+        check_signed: None,
+        check: |before, after, _| {
+            let mut prior = std::collections::BTreeMap::new();
+            for value in before {
+                for (account, desc) in value.as_map().ok_or_else(not_sender)? {
+                    let old = sender_descriptor(desc)?;
+                    let entry = prior.entry(account).or_insert(old);
+                    if old.epoch > entry.epoch {
+                        *entry = old;
+                    }
+                }
+            }
+            if let Some(value) = after {
+                for (account, desc) in value.as_map().ok_or_else(not_sender)? {
+                    if core_base::hex::decode::<33>(account)
+                        .and_then(|b| Id::from_stored(&b))
+                        .is_none()
+                    {
+                        return Err(not_sender());
+                    }
+                    let next = sender_descriptor(desc)?;
+                    let old = prior.remove(account);
+                    if Some(next) != old && next.epoch != old.map_or(1, |s| s.epoch) + 1 {
+                        return Err(stale_epoch());
+                    }
+                }
+            }
+            if !prior.is_empty() {
+                return Err(stale_epoch());
+            }
+            Ok(())
+        },
+    }
+}
+
+/// The Setting door checks the Owner or a Grant naming the risky key. Its
+/// value maps full account hex to {machine: full machine hex, epoch: integer}.
+/// Only a settled value may advance the durable high-water mark.
+fn account_sender(view: &dyn View, account: Id) -> Result<AccountSender, Refusal> {
+    use core_decls::setting::SlotStanding;
+    use core_setting::{KeyTable, ReadAt, Source};
+    static KEYS: std::sync::OnceLock<KeyTable> = std::sync::OnceLock::new();
+    let keys = KEYS.get_or_init(|| {
+        KeyTable::build_with(
+            [(core_pack::CORE, crate::tables::account_senders_key())],
+            [(core_pack::CORE, ACCOUNT_SENDERS, sender_rule())],
+        )
+        .expect("the Gate's sender declaration is valid")
+    });
+    let policy = core_setting::value_in_force(view, keys, &ACCOUNT_SENDERS, &ReadAt::vault())?;
+    if matches!(
+        policy.standing,
+        SlotStanding::Conflict | SlotStanding::Unreadable
+    ) || matches!(policy.source, Source::Unreadable(_) | Source::Conflict)
+    {
+        return Err(not_sender());
+    }
+    let map = policy.value.as_map().ok_or_else(not_sender)?;
+    let initial = AccountSender {
+        machine: None,
+        epoch: 1,
+    };
+    let next = match map.get(&account.to_hex()) {
+        None => initial,
+        Some(value) => sender_descriptor(value)?,
+    };
+    let prior = match view.get(&RowKey::by_id(crate::kinds::ACCOUNT_SENDER, account)) {
+        Some(stored) => stored.read::<AccountSender>().ok_or_else(stale_epoch)?,
+        None => initial,
+    };
+    if next != prior && next.epoch <= prior.epoch {
+        return Err(stale_epoch());
+    }
+    Ok(next)
+}
+
+fn reserve_senders(
+    view: &dyn View,
+    accounts: std::collections::BTreeMap<Id, AccountSender>,
+    mut batch: Batch,
+) -> Result<Batch, Refusal> {
+    let policy = core_setting::value_row_key(&ACCOUNT_SENDERS, &core_setting::SettingPlace::Vault);
+    let seen = |key: &RowKey| {
+        view.get(key)
+            .map_or(Expected::Absent, |r| Expected::Version(r.version()))
+    };
+    batch = batch.expect(policy.clone(), seen(&policy));
+    for (account, sender) in accounts {
+        let key = RowKey::by_id(crate::kinds::ACCOUNT_SENDER, account);
+        batch = batch.expect(key.clone(), seen(&key));
+        if view.get(&key).and_then(|r| r.read::<AccountSender>()) != Some(sender) {
+            batch = batch.put(Draft::of(
+                key,
+                crate::kinds::ACCOUNT_SENDER,
+                crate::open::vault_place(),
+                &sender,
+            ));
+        }
+    }
+    Ok(batch)
+}
+
+fn check_sender(gate: &Gate, view: &dyn View, row: &IntentRow) -> Result<u64, Refusal> {
+    // Legacy intents predate any handoff, so they can only name epoch one.
+    let (account, sender) = match row.reservation {
+        Some(r) => (r.account, r.sender),
+        None => (
+            rows::account_of(row),
+            AccountSender {
+                machine: None,
+                epoch: 1,
+            },
+        ),
+    };
+    if account_sender(view, account)? != sender {
+        return Err(stale_epoch());
+    }
+    let machines = &gate.folded.machine;
+    let active = sender
+        .machine
+        .map(core_machine::MachineId)
+        .or_else(|| machines.effective_home());
+    if active != Some(core_machine::MachineId(gate.machine))
+        || sender.machine.is_some() && !machines.is_in(&core_machine::MachineId(gate.machine))
+    {
+        return Err(not_sender());
+    }
+    Ok(sender.epoch)
+}
+
+fn max_parked_age(gate: &Gate, view: &dyn View) -> u64 {
+    let at = core_setting::ReadAt {
+        machine: Some(gate.machine),
+        ..core_setting::ReadAt::vault()
+    };
+    use core_setting::{SlotStanding, Source};
+    core_setting::value_in_force(view, &gate.tables.keys, &EFFECT_NOT_HERE_MAX_AGE_MS, &at)
+        .ok()
+        .filter(|age| {
+            !matches!(
+                age.source,
+                Source::Unreadable(_) | Source::Conflict | Source::DefaultLost
+            ) && !matches!(
+                age.standing,
+                SlotStanding::Unreadable | SlotStanding::Conflict
+            )
+        })
+        .and_then(|age| age.value.as_int())
+        .and_then(|ms| u64::try_from(ms).ok())
+        .unwrap_or(1)
+        .max(1)
 }
 
 /// At admission: the recipients of a bound envelope are the addresses the act was judged for, every role, Bcc
@@ -473,9 +740,10 @@ pub(crate) fn journal_with(
     };
     // Card T12: the intent records which content of the sending pack was in force when it was bound.
     let sent_by = facts.pack.as_ref().and_then(|pack| core_pack::catalogue::read_row(view, pack).ok().flatten()).and_then(|(_, row)| row.pin_in_force());
+    let mut act = Vec::with_capacity(requests.len());
     for (number, request) in (0..count).zip(requests) {
         let key = IntentKey { call: header.call, number };
-        let row = IntentRow {
+        let mut row = IntentRow {
             key,
             verb: header.verb.clone(),
             actor: header.actor,
@@ -512,6 +780,9 @@ pub(crate) fn journal_with(
             read: facts.read.clone(),
             until: request.until,
             paid_charge: facts.paid_charge,
+            reservation: None,
+            not_here_since: None,
+            reissued: None,
         };
         // The envelope a send to people is admitted with is the one this commit sees: the outgoing row at the
         // revision the envelope names, expected again by the commit itself.
@@ -526,9 +797,11 @@ pub(crate) fn journal_with(
             bound.admitted(view, &row.request)?;
             batch = batch.expect(bound.row.clone(), Expected::Version(bound.revision));
         }
+        row.reservation = Some(rows::Reservation::for_request(view, header, &row)?);
         batch = batch.expect(key.row_key(), Expected::Absent).put(intent_draft(&row)).owe(WORK_INTENT_OPEN, key.bytes());
+        act.push(row);
     }
-    Ok(batch)
+    rows::reserve(view, &act, batch)
 }
 
 /// The go of the held act's ask, bound to the act (Check-in's `bind`, expecting the ask as read).
@@ -596,12 +869,14 @@ pub(crate) fn work_report(gate: &mut Gate, times: Times) -> EffectReport {
     report
 }
 
-/// The owner's answer about an unknown send: `send_again` (the ask holds a go: it is spent, an
-/// unconfirmed try is written off by that owner, the intent is "intent written" and the next
-/// `work` sends it under the same id) or not (closed as not confirmed; the hold stays held).
-/// `tick` reaches it through [`route_settled`].
-pub(crate) fn settle_unknown(gate: &mut Gate, intent: IntentKey, send_again: bool, times: Times) -> Result<Receipt, Refusal> {
-    step::settle_unknown(gate, intent, send_again, times)
+/// Apply the Check-in decision, never treating a bare go as proof of non-delivery.
+pub(crate) fn settle_unknown(
+    gate: &mut Gate,
+    intent: IntentKey,
+    decision: UnknownSendSettlement,
+    times: Times,
+) -> Result<Receipt, Refusal> {
+    step::settle_unknown(gate, intent, decision, times)
 }
 
 /// For `tick`, per `checkin.settled` marker: `Some` when the ask is the Gate's own about an unknown
@@ -610,8 +885,8 @@ pub(crate) fn settle_unknown(gate: &mut Gate, intent: IntentKey, send_again: boo
 pub(crate) fn route_settled(gate: &mut Gate, ask: AskId, times: Times) -> Option<Result<Receipt, Refusal>> {
     let view = gate.store.snapshot();
     let intent = step::intent_of_ask(&view, &ask)?;
-    Some(match step::settled_go(&view, &ask) {
-        Ok(Some(go)) => settle_unknown(gate, intent, go, times),
+    Some(match step::settled_decision(&view, &ask) {
+        Ok(Some(decision)) => settle_unknown(gate, intent, decision, times),
         Ok(None) => Err(Refusal::new(words::ASK_NOT_SETTLED, "the ask about this send still waits")),
         Err(refusal) => Err(refusal),
     })
@@ -621,7 +896,13 @@ pub(crate) fn route_settled(gate: &mut Gate, ask: AskId, times: Times) -> Option
 /// every intent of an act that arrived has an outcome, the move of the act's one hold (settle,
 /// give back, or nothing while one is not confirmed). `None`: no hold, or an intent still open.
 pub(crate) fn hold_move_for_act(gate: &Gate, view: &dyn View, call: &CallId) -> Result<Option<Batch>, Refusal> {
-    let act = rows::intents_of_act(view, call)?;
+    let act = match rows::verified_act(view, call) {
+        Err(r) if r.word == words::MANIFEST_INCOMPLETE => return Ok(None),
+        other => other?,
+    };
+    if act.iter().any(|r| r.state != IntentState::Closed) {
+        return Ok(None);
+    }
     let Some(hold) = act.first().and_then(|r| r.hold) else { return Ok(None) };
     let outcomes: Option<Vec<(u16, IntentOutcome)>> = act.iter().map(|r| r.outcome.clone().map(|o| (r.key.number, o))).collect();
     let paid_charge = act.iter().find_map(|r| r.paid_charge);

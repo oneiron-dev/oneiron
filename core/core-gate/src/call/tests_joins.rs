@@ -172,12 +172,13 @@ fn mail() -> Declaration {
     };
     // `mail.relay` calls no port itself: its body calls `mail.send`.
     d.verbs = vec![verb(MAIL_SEND).calling(SMTP, SMTP_SEND), verb(MAIL_RELAY)];
-    let send = core_pack_api::PortOperation::new(
+    let mut send = core_pack_api::PortOperation::new(
         SMTP_SEND,
         core_pack_api::Reach::EffectOutside,
         Name::new("mail.message"),
         Name::new("mail.sent"),
     );
+    send.look_up = true;
     d.ports_offered =
         vec![PortDecl::new(SMTP, Name::new("mail.message"), Name::new("mail.sent")).with(send)];
     // The one request its wire shapes: an effect outside leaves only under a row of its pack's declared requests.
@@ -893,6 +894,14 @@ fn the_owners_send_again_after_an_unknown_send_reaches_the_intent_through_tick()
 /// the intent through `tick` or straight through `effect::route_settled`.
 fn owners_send_again_after_an_unknown_send(through_tick: bool) {
     let script = Script::answering(vec![SendOutcome::Unknown]);
+    script.look_ups.lock().unwrap().extend([
+        LookUp::CannotTell,
+        LookUp::VerifiedNotThere {
+            operation: SMTP_SEND,
+            sender_epoch: 1,
+            late_arrival_excluded: true,
+        },
+    ]);
     let mut b = open_with_mail(&script);
     let (_, receipt) = done(send_mail(&mut b, "mail unknown", "maybe", at(2_000)));
     crate::effect::work(&mut b.gate, at(3_000));

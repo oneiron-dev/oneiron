@@ -54,7 +54,7 @@ pub use cut::{
 };
 pub use hold::{
     CallerHoldAnswer, HOLD_LIFE, HoldAnswer, HoldMove, HoldRequest, HoldStage, give_back, give_back_take, hold, hold_as, on_unknown_outcome, record_charge,
-    settle, settle_late, write_off,
+    reserve_reissue, settle, settle_late, write_off,
 };
 pub use issuer::{
     HandOnBasis, ISSUER_LIFE, IssuerIs, IssuerMove, IssuerRequest, IssuerStage, LineSpec, ThisMachine, check_issuer,

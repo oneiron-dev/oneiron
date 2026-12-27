@@ -97,6 +97,8 @@ pub mod ports {
 /// The Setting keys the Gate declares for notions that cannot name `KeyDecl`.
 pub mod keys {
     use core_base::register::Name;
+    pub const ACCOUNT_SENDERS: Name = Name::new("gate.effect.account_senders");
+    pub const EFFECT_NOT_HERE_MAX_AGE_MS: Name = Name::new("gate.effect.not_here.max_age_ms");
     /// How long an idle reader's cursor holds the feed, in milliseconds of the recording clock
     /// (`WriteHandle::prune_feed(now, retention)`; today `feeds.retention.idle_secs`).
     // TRIAL[gate-g2-3]: the Store's notes name the key `feeds.retention`, which is under no notion's name and `validate` refuses; declared as `store.feed_retention_ms`.
@@ -427,6 +429,7 @@ pub(crate) fn supplied_rules() -> Vec<(Name, Name, core_decls::setting::Supplied
     };
     rules.push((CORE, keys::TAKEOVER_MODE, mode));
     rules.push((CORE, keys::AWAY_GAP_MS, duration));
+    rules.push((CORE, keys::ACCOUNT_SENDERS, crate::effect::sender_rule()));
     rules
 }
 
@@ -710,11 +713,37 @@ fn pack_part() -> NotionPart {
     NotionPart { owner: core_pack::NOTION, part }
 }
 
+pub const EFFECT_NOT_HERE_MAX_AGE_DEFAULT_MS: i64 = 600_000;
+
+pub(crate) fn account_senders_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::ACCOUNT_SENDERS,
+        Value::Map(BTreeMap::new()),
+        Value::Map(BTreeMap::new()),
+        CompareRule::NotComparable,
+    )
+    .at(&[PlaceKind::Vault])
+    .risky()
+    .supplied_rule(keys::ACCOUNT_SENDERS)
+}
+
+pub(crate) fn not_here_age_key() -> KeyDecl {
+    KeyDecl::new(
+        keys::EFFECT_NOT_HERE_MAX_AGE_MS,
+        Value::Int(EFFECT_NOT_HERE_MAX_AGE_DEFAULT_MS),
+        Value::Int(1),
+        CompareRule::SmallerIsStricter,
+    )
+    .at(&[PlaceKind::Vault, PlaceKind::Machine])
+    .risky()
+}
+
 fn gate_part() -> NotionPart {
     let mut p = empty("gate");
     p.part.kinds = crate::kinds::kinds();
     // The undo-send window (`Undo::ByVerbWithin` names it): Setting declares the key, the Gate owns its name.
     p.part.keys = vec![core_setting::undo_send_window_key(), keep_what_was_sent_key(), awaited_send_wait_key()];
+    p.part.keys.extend([account_senders_key(), not_here_age_key()]);
     p.part.keys.extend(large_bytes_keys());
     // Need N4: the two effects a pack's verb lists to say that a model answers it, or that it compiles a kit.
     p.part.effects = vec![effect(effects::GATE), effect(core_pack_api::body::EFFECT_A_MODEL_ANSWERS), effect(core_pack_api::body::EFFECT_COMPILES_A_KIT)];

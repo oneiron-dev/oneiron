@@ -867,6 +867,9 @@ mod tests {
             read: vec![],
             until: None,
             paid_charge: None,
+            reservation: None,
+            not_here_since: None,
+            reissued: None,
         }
     }
 

@@ -2511,13 +2511,19 @@ fn after_commit(gate: &mut Gate, cx: &Receiving, thens: Vec<Then>, report: &mut 
 /// settled or given back (`effect::hold_move_for_act`), in a commit of its own. A machine that is
 /// not the line's issuer moves nothing (Line's `line.not_the_issuer`, not a refusal of the unit).
 fn move_holds_of_arrived_intents(gate: &mut Gate, cx: &Receiving, units: &[Unit], report: &mut ReceiveReport) {
+    // The last arrival may be the seal or one of its slots, not an outcome.
     let calls: BTreeSet<CallId> = units
         .iter()
         .filter_map(|u| match u {
-            Unit::Row(c) if c.key.table == crate::kinds::TABLE_INTENT => crate::effect::rows::IntentKey::from_bytes(&c.key.key),
+            Unit::Row(c) if c.key.table == crate::kinds::TABLE_INTENT => {
+                crate::effect::rows::IntentKey::from_bytes(&c.key.key).map(|k| k.call)
+            }
+            Unit::Row(c) if c.key.table == crate::kinds::MANIFEST
+                || c.key.table == crate::kinds::OBLIGATION => {
+                crate::effect::rows::reservation_call(&gate.store.snapshot().get(&c.key)?)
+            }
             _ => None,
         })
-        .map(|k| k.call)
         .collect();
     for call in calls {
         let snapshot = gate.store.snapshot();

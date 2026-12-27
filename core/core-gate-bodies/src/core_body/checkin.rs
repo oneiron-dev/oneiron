@@ -75,6 +75,15 @@ pub struct AnswerWithGrantArgs {
     pub grant_target: Option<core_gate_read::opening::GrantChangeTarget>,
 }
 
+/// A send decision extends the wire after the (empty) Grant target. Neither a
+/// legacy reply nor a Grant target has a decision suffix.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnswerWithUnknownSendArgs {
+    pub answer: AnswerArgs,
+    pub grant_target: Option<core_gate_read::opening::GrantChangeTarget>,
+    pub decision: core_checkin::ask::UnknownSendSettlement,
+}
+
 /// Decodes either plain [`AnswerArgs`] (default requester-at-this-reach target) or
 /// [`AnswerWithGrantArgs`] (explicit durable Grant target) from an `ActInput` frame.
 pub fn decode_answer_args(
@@ -83,6 +92,19 @@ pub fn decode_answer_args(
     (
         AnswerArgs,
         Option<core_gate_read::opening::GrantChangeTarget>,
+    ),
+    Refusal,
+> {
+    decode_answer_with_decision(input).map(|(answer, target, _)| (answer, target))
+}
+
+pub fn decode_answer_with_decision(
+    input: &[u8],
+) -> Result<
+    (
+        AnswerArgs,
+        Option<core_gate_read::opening::GrantChangeTarget>,
+        Option<core_checkin::ask::UnknownSendSettlement>,
     ),
     Refusal,
 > {
@@ -95,7 +117,7 @@ pub fn decode_answer_args(
     if let Ok((args, rest)) = postcard::take_from_bytes::<AnswerArgs>(&frame.args)
         && rest.is_empty()
     {
-        return Ok((args, None));
+        return Ok((args, None, None));
     }
     if let Ok((ext, rest)) = postcard::take_from_bytes::<AnswerWithGrantArgs>(&frame.args)
         && rest.is_empty()
@@ -108,7 +130,14 @@ pub fn decode_answer_args(
                 effect: ext.effect,
             },
             ext.grant_target,
+            None,
         ));
+    }
+    if let Ok((ext, rest)) = postcard::take_from_bytes::<AnswerWithUnknownSendArgs>(&frame.args)
+        && rest.is_empty()
+        && ext.grant_target.is_none()
+    {
+        return Ok((ext.answer, None, Some(ext.decision)));
     }
     Err(Refusal::new(
         core_gate_read::words::INPUT_UNREADABLE,
@@ -529,7 +558,7 @@ pub fn answer_proved(
     input: &[u8],
     facts: &CoreFacts<'_>,
 ) -> Result<CoreAnswer, Refusal> {
-    let (a, grant_target) = decode_answer_args(input)?;
+    let (a, grant_target, decision) = decode_answer_with_decision(input)?;
     if grant_target.is_some() {
         return Err(Refusal::new(
             core_checkin::words::OTHER_EFFECT,
@@ -562,7 +591,21 @@ pub fn answer_proved(
         strength,
         effect: a.effect,
     };
-    let outcome = core_checkin::answer_for(view, &given, &now, is_owner, &here(cx, facts))?;
+    let here = here(cx, facts);
+    let outcome = if let Some(decision) = decision {
+        use core_checkin::ask::UnknownSendSettlement;
+        if let UnknownSendSettlement::ConfirmedArrived { attestation } = decision
+            && (!is_owner || by != attestation)
+        {
+            return Err(Refusal::new(
+                Name::new("gate.arrival_attestation_unauthorized"),
+                "the live Owner must attest in person",
+            ));
+        }
+        core_checkin::ask::answer_unknown_send(view, &given, &now, is_owner, decision, &here)?
+    } else {
+        core_checkin::answer_for(view, &given, &now, is_owner, &here)?
+    };
     Ok(CoreAnswer {
         output: output(&outcome.settlement),
         batch: outcome.batch,
