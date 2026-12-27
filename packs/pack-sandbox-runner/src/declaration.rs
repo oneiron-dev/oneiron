@@ -7,7 +7,7 @@ use core_pack_api::decls::grant::roles::MEMBER;
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::{BodyForm, Declaration, FileDecl, RolePreset, VerbDecl, Version, Words};
 
-pub const VERSION: Version = Version::new(0, 2, 0);
+pub const VERSION: Version = Version::new(0, 3, 0);
 
 pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
