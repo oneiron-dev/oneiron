@@ -46,6 +46,6 @@ fn every_form_the_declaration_names_is_walked_once() {
     );
     assert_eq!(
         line,
-        "0.4.0 05b7c0b33dbad5908987d3ba131ac9b05675c842fbc8370014a833e93ce5d489"
+        "0.5.0 55f36dd5e40cfaa909ffc2a5544b88e2fdde58f600bd6ea1bf33ce0ae8cf42a2"
     );
 }

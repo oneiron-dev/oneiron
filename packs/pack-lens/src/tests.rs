@@ -397,7 +397,7 @@ mod slots_law {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.4.0 05b7c0b33dbad5908987d3ba131ac9b05675c842fbc8370014a833e93ce5d489");
+    declaration_pin::holds(&[crate::declaration()], "0.5.0 55f36dd5e40cfaa909ffc2a5544b88e2fdde58f600bd6ea1bf33ce0ae8cf42a2");
 }
 
 #[path = "../../declaration_pin.rs"]
