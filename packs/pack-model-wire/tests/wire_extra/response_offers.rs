@@ -13,7 +13,7 @@ use pack_model_wire::{Wire, body, declaration, socket_offers::load};
 use proofs_host::{Build, Service, SettingPlace, Vault, decode, done, refused, setting_key_power};
 use std::collections::BTreeMap;
 
-const DATA: &str = include_str!("../src/socket_offers.json");
+const DATA: &str = include_str!("../../src/socket_offers.json");
 
 #[test]
 fn offer_terms() {

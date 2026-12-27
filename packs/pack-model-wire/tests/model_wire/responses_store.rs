@@ -1,10 +1,7 @@
 //! The Gate supplies the caller, the filler and its settings. At the named port a
 //! test driver sends the exact request to a loopback peer and reads its SSE reply.
 
-#[path = "model_wire/caller.rs"]
-mod caller;
-
-use caller::{ATTEMPT, Attempt, home};
+use crate::caller::{self, ATTEMPT, Attempt, home};
 use core_gate::core_body::part_a::setting::{Change, READ, SET, ValueInForce};
 use core_grant::Reach;
 use core_pack_api::base::register::{Name, Refusal};
@@ -305,7 +302,7 @@ fn owner_storage() {
     assert_eq!(saved.value, Value::Bool(false));
     observe(&mut vault, &peer, &sender.key, false);
 
-    let text = include_str!("../PACK.md");
+    let text = include_str!("../../PACK.md");
     let pack = vault
         .host()
         .linked()
