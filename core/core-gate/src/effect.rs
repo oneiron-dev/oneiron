@@ -190,7 +190,7 @@ mod egress {
 
     struct AuthorityWatch {
         home: Option<core_machine::MachineId>,
-        store: core_store::Store,
+        store: Mutex<Option<core_store::Store>>,
         revisions: Vec<(RowKey, Option<Id>)>,
         snapshot_expires: Option<Moment>,
         snapshot_deadline: Option<Instant>,
@@ -216,6 +216,8 @@ mod egress {
 
         fn revoke(&self) {
             self.cancel.stop();
+            // A worker may keep the watch alive, but not the Store's writer lock.
+            let _ = self.store.lock().unwrap_or_else(|e| e.into_inner()).take();
             let grants = std::mem::take(&mut *self.grants.lock().unwrap());
             for grant in grants.into_iter().filter_map(|w| w.upgrade()) {
                 if !grant.finished.load(Ordering::Acquire) {
@@ -237,7 +239,13 @@ mod egress {
             }
             // Also check the live Store, including between a Setting commit and
             // the host-call notification. Never rely on the admission snapshot.
-            let view = self.store.snapshot();
+            let view = {
+                let store = self.store.lock().unwrap_or_else(|e| e.into_inner());
+                let Some(store) = store.as_ref() else {
+                    return false;
+                };
+                store.snapshot()
+            };
             if self
                 .revisions
                 .iter()
@@ -553,6 +561,12 @@ mod egress {
         pub(super) beside: std::collections::BTreeMap<Id, super::step::PendingSend>,
     }
 
+    impl Drop for SendFence {
+        fn drop(&mut self) {
+            self.revoke();
+        }
+    }
+
     impl SendFence {
         fn active_authorities(&self) -> Vec<Arc<AuthorityWatch>> {
             let mut list = self.authorities.lock().unwrap();
@@ -713,7 +727,7 @@ mod egress {
                 _ => {
                     let w = Arc::new(AuthorityWatch {
                         home,
-                        store: self.store.clone(),
+                        store: Mutex::new(Some(self.store.clone())),
                         revisions,
                         snapshot_expires,
                         snapshot_deadline,

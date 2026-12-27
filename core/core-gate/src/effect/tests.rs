@@ -606,6 +606,23 @@ fn ga_5_an_idempotent_verb_is_sent_again_under_the_same_id() {
 }
 
 #[test]
+fn p04_gate_drop_releases_store_writer_lock_while_worker_holds_permit_and_authority_guard() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let gate = open_disk_home(&dir, None, 1);
+    let permit = gate
+        .send_permit(id("slot"), 1, id("request"), 1, times(2), None, None)
+        .expect("send permit");
+    let guard = permit.authority();
+    assert!(permit.valid());
+
+    drop(gate);
+    let _reopened = open_disk_home(&dir, None, 3);
+    assert!(!permit.valid());
+    assert!(!permit.authority_valid());
+    assert!(!guard.valid());
+}
+
+#[test]
 fn p04_freeze_worker_epoch_rotation_stops_stale_writes() {
     use crate::{AuthorityInvalidation, AuthoritySnapshot, HomeLinkState};
     use std::sync::atomic::{AtomicBool, Ordering};
