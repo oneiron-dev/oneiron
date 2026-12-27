@@ -1,6 +1,6 @@
 # tools/price_proof: price, money lines and policy decisions for every input
 
-Five arithmetic functions and five policy decisions. This folder holds a proof of each, checked by the kernel of Lean 4, for every
+Five arithmetic functions and fifteen policy decisions. This folder holds a proof of each, checked by the kernel of Lean 4, for every
 input it can be given. None of them panics, and each always ends. `<name>/Spec.lean` is the statement, one page: read it and
 nothing else to know what is claimed.
 
@@ -16,6 +16,16 @@ nothing else to know what is claimed.
 | `direction` | `direction_from`, core/core-setting/src/compare.rs | both no-wider tests true means Same, only the forward one means Tightens, only the reverse one Loosens, neither CannotCompare |
 | `loose` | `Direction::is_loose`, the same file | only Tightens and Same are safe: Loosens, CannotCompare and Changed are loose |
 | `band` | `is_valid_band`, core/core-memory/src/word_band.rs | the stored sensitivity byte is valid exactly at 0, 1, 2, 3 and 255 (sealed); the whole gap is rejected |
+| `waiting` | `AskState::is_waiting`, core/core-checkin/src/ask.rs | exactly Open, Held and HeldByObjection still wait |
+| `closed` | `AskState::is_closed`, core/core-checkin/src/ask.rs | exactly LetGo, Withdrawn and Replaced are closed without a go; not the complement of waiting |
+| `go` | `Reply::is_go`, core/core-checkin/src/ask.rs | ApproveOnce, StopAsking and ApproveAlways count as a go; Deny does not |
+| `risky` | `RiskCause::is_risky`, core/core-checkin/src/ask.rs | RiskyPower and ProgramOwnProof carry the risk mark, ordinary MissingPower does not |
+| `erase` | `PresenceState::is_erase`, core/core-memory/src/life.rs | all five erase stages from EraseBegun to ErasedClosedWithRemovedMachine and no other state; neither Deleted nor Sealed counts |
+| `lower` | `CountsFor::lower`, core/core-setting/src/slot.rs | the more restrictive of both counts, from Full through SafeMove and Held to Proposal; either Proposal vetoes |
+| `identify` | `CircleAccess::may_identify`, core/core-setting/src/read.rs | both visibility and inspection are required to identify the source |
+| `disclosure` | `DisclosureProfile::is_no_wider_than`, core/core-scope/src/disclosure.rs | the exact order MeetAllReaders ≤ OwnerPresentTierB, including equality and rejecting the reverse widening |
+| `standing` | `standing`, core/core-gate-read/src/crypto_policy.rs | every slot standing survives the policy read conversion, including Conflict and Unreadable as distinct from Settled and Empty |
+| `peer` | `<BehindState as From<StoredBehind>>::from`, core/core-replica/src/behind.rs | decoding a stored replica state preserves NotFilled, Behind, CaughtUp and BehindErase distinctly |
 
 ## The one command
 
@@ -28,7 +38,7 @@ nothing else to know what is claimed.
 | 1 | NOT PROVED | no proof fits this code. Read it as a changed price or a changed count until someone shows that it is not |
 | 2 | NOT CHECKED | the check could not run. It is not a pass |
 
-`--faults` is the control: it plants 21 faults, each in a copy of its own, and Lean must refuse every one. A fault that was not run, or
+`--faults` is the control: it plants 41 faults, each in a copy of its own, and Lean must refuse every one. A fault that was not run, or
 that failed for another reason, counts as bad.
 
 It needs x86-64 Linux with glibc, `bwrap` (bubblewrap, with user namespaces), `git`, `curl`, `zstd`, `tar`, a C compiler for linking and
@@ -39,10 +49,16 @@ run side by side and take 6 GB of memory at the peak; `--jobs 1` runs them one a
 ## How it works
 
 `check.py` copies the functions and type declarations verbatim into a standalone crate. No rewritten match tables or Rust models.
-For four fieldless enum declarations it leaves off the outer `derive` attribute (the crate has no serde). The matches do not use
-derived traits. `VARIANTS` checks the attribute, variant names, shape and order before copying, since a name changing position can
-change the meaning of a number in the spec. The pass rows import `crate::types::*`: that module is also scanned for shadowing.
-`band` copies the entire `level` module from core/core-rows/src/scope.rs, not a second list of constants.
+For fieldless enums, `VARIANTS` checks outer derives, variant names, shape and order before copying: a reorder could change
+the meaning of a tag. The standalone crate has no serde. It omits the outer derives, retaining only `Default` for the verbatim
+`#[default]` on MeetAllReaders and `Clone, Copy` for the two casts in `lower`. `identify` also pins the order of the two bool
+fields. `identify` and `disclosure` copy just the relevant method inside its original impl header; sibling methods require
+workspace types. The `slot_rows` macro in slot.rs is checked verbatim before excluding it from the shadowing scan.
+
+`standing` checks the imports of SlotStanding and PolicyStanding and the latter's re-export by core-secret. `peer` checks the
+BehindState import and copies the complete `From<StoredBehind>` impl. The pass rows import `crate::types::*`: that module
+is also scanned for shadowing. `band` copies the entire `level` module from core/core-rows/src/scope.rs, not a second list of constants.
+
 [Anneal](https://github.com/google/anneal) (Google, alpha) takes the compiler's own intermediate code (MIR) of that copy into Lean and has the
 kernel check the proof against it. Anneal is a stranger's program: it runs in a box (`box.sh`) that sees no home, no key and, once
 it is set up, no network.
@@ -57,10 +73,11 @@ it is set up, no network.
 | `paths` | the files an edit of which is judged anew | a person; `check.py` refuses to copy from a file that is not in it |
 
 `write_steps.py` is not trusted: Lean checks every line it writes, and it cannot touch a statement. `--write-steps` applies only to
-the original five. For the new functions, Lean reduces the small matches directly against the captured body. `rank`, `loose` and
-`band` use the scalar profile (empty caller memory); `direction` and `summary` use v2 (all valid caller memories). The byte proof
-handles the entire reserved interval symbolically. The finite step counts are proof witnesses, not execution limits on callers.
-There is no automatic regeneration for these five: if a change breaks a walk, inspect `Steps.lean` and its spec.
+the original five. For the decisions, Lean reduces the small matches directly against the captured body. `rank`, `loose`,
+`band`, `waiting`, `closed`, `go`, `risky`, `erase` and `lower` use the scalar profile (empty caller memory). `direction`,
+`summary`, `identify`, `disclosure`, `standing` and `peer` use v2 (all valid caller memories). The byte proof handles the
+entire reserved interval symbolically. The finite step counts are proof witnesses, not execution limits on callers.
+There is no automatic regeneration for the decisions: if a change breaks a walk, inspect `Steps.lean` and its spec.
 
 ## The fork
 
@@ -107,8 +124,12 @@ The telling command gets the message as its last argument. The state folder hold
   this workspace's compiler and not about the shipped binary.
 - Anneal's model of Rust is alpha and has had no independent audit; its receipts name the assumptions. `fits` and `take` hold a closure that borrows
   a number, so the assumptions on memory are used there. The model has no rule on aliasing.
-- It says what the ten functions answer. It does not verify their callers. In particular, `rank` does not establish atomicity or
+- It says what the twenty functions answer. It does not verify their callers. In particular, `rank` does not establish atomicity or
   prove the rewrite itself. `summary` does not settle a hold. `direction` assumes the two order answers as inputs; neither it nor
   `loose` proves the comparator, electorate, quorum or grant check. `band` checks a byte, not an entire parser or its provenance.
+- The ask predicates do not prove who can answer, that a permission is spent once, or how a quorum is tallied. `lower`
+  combines two counts already assigned. `identify` takes two admission bits as given. `disclosure` orders two profiles;
+  it does not evaluate readers. `standing` translates the status, not the policy. `peer` decodes replica lag; neither it
+  nor `erase` proves reconciliation or physical deletion.
 - `take` and `close` are the arithmetic of one hold. A cap that is lowered later, a charge recorded by hand and a hold that is imported may leave a line over its
   cap, and are meant to. That two holds of one moment do not both land is the store's promise (it expects the version it has read), and is not proved here.

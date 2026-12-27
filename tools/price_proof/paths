@@ -9,4 +9,15 @@ core/core-setting/src/compare.rs
 core/core-line/src/lib.rs
 core/core-memory/src/word_band.rs
 core/core-rows/src/scope.rs
+core/core-checkin/src/ask.rs
+core/core-memory/src/life.rs
+core/core-setting/src/read.rs
+core/core-setting/src/slot.rs
+core/core-scope/src/disclosure.rs
+core/core-gate-read/src/crypto_policy.rs
+core/core-decls/src/setting.rs
+core/core-secret/src/policy.rs
+core/core-secret/src/lib.rs
+core/core-replica/src/behind.rs
+core/core-replica/src/life.rs
 tools/price_proof

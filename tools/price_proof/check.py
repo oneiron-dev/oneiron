@@ -9,6 +9,14 @@
     summary             summary_state                                    core/core-line/src/rows.rs
     direction, loose    direction_from, Direction::is_loose             core/core-setting/src/compare.rs
     band                is_valid_band                                    core/core-memory/src/word_band.rs
+    waiting, closed     AskState::is_waiting, AskState::is_closed       core/core-checkin/src/ask.rs
+    go, risky           Reply::is_go, RiskCause::is_risky               core/core-checkin/src/ask.rs
+    erase               PresenceState::is_erase                          core/core-memory/src/life.rs
+    lower               CountsFor::lower                                core/core-setting/src/slot.rs
+    identify            CircleAccess::may_identify                      core/core-setting/src/read.rs
+    disclosure          DisclosureProfile::is_no_wider_than             core/core-scope/src/disclosure.rs
+    standing            standing                                        core/core-gate-read/src/crypto_policy.rs
+    peer                From<StoredBehind> for BehindState              core/core-replica/src/behind.rs
 
 It copies the functions and type declarations verbatim (not serde derives on fieldless enums, see VARIANTS). Anneal checks
 the proof of each (price/, room/, ...) against the compiler's own intermediate code of that copy. The first run on a machine sets the
@@ -38,6 +46,17 @@ ROWS, LINE = "core/core-line/src/rows.rs", "core/core-line/src/line.rs"
 GRANT_ROWS, PASS, TYPES = "core/core-grant/src/rows.rs", "core/core-grant/src/pass.rs", "core/core-grant/src/types.rs"
 COMPARE, LINE_LIB = "core/core-setting/src/compare.rs", "core/core-line/src/lib.rs"
 BAND, SCOPE = "core/core-memory/src/word_band.rs", "core/core-rows/src/scope.rs"
+ASK = "core/core-checkin/src/ask.rs"
+LIFE = "core/core-memory/src/life.rs"
+READ = "core/core-setting/src/read.rs"
+SLOT = "core/core-setting/src/slot.rs"
+DISCLOSURE = "core/core-scope/src/disclosure.rs"
+POLICY_READ = "core/core-gate-read/src/crypto_policy.rs"
+SETTING = "core/core-decls/src/setting.rs"
+POLICY = "core/core-secret/src/policy.rs"
+SECRET_LIB = "core/core-secret/src/lib.rs"
+PEER = "core/core-replica/src/behind.rs"
+REPLICA_LIFE = "core/core-replica/src/life.rs"
 # the module of the copy: the items it holds, each with the file it comes from
 ITEMS = {
     "quote": [(QUOTE, "pub enum CeilingError"), (QUOTE, "pub fn checked_ceiling"), (QUOTE, "pub fn checked_room"), (QUOTE, "pub fn fits_room")],
@@ -47,6 +66,15 @@ ITEMS = {
     "summary": [(HOLD, "pub enum HoldStage"), (LINE_LIB, "pub enum HoldState"), (ROWS, "fn summary_state")],
     "compare": [(COMPARE, "pub enum Direction"), (COMPARE, "fn direction_from"), (COMPARE, "impl Direction")],
     "bands": [(SCOPE, "pub mod level"), (BAND, "pub fn is_valid_band")],
+    "asks": [(ASK, "pub enum AskState"), (ASK, "impl AskState")],
+    "replies": [(ASK, "pub enum Reply"), (ASK, "impl Reply")],
+    "risks": [(ASK, "pub enum RiskCause"), (ASK, "impl RiskCause")],
+    "presence": [(LIFE, "pub enum PresenceState"), (LIFE, "impl PresenceState")],
+    "counts": [(SLOT, "pub enum CountsFor"), (SLOT, "impl CountsFor")],
+    "circle": [(READ, "pub struct CircleAccess"), (READ, "impl CircleAccess")],
+    "profiles": [(DISCLOSURE, "pub enum DisclosureProfile"), (DISCLOSURE, "impl DisclosureProfile")],
+    "policy": [(SETTING, "pub enum SlotStanding"), (POLICY, "pub enum PolicyStanding"), (POLICY_READ, "fn standing")],
+    "peer": [(REPLICA_LIFE, "pub enum BehindState"), (PEER, "pub enum StoredBehind"), (PEER, "impl From<StoredBehind> for BehindState")],
 }
 # The spec names these discriminants by position. Reject even a reordering, which could leave a match's
 # MIR unchanged despite changing the meaning of a tag. No payloads, explicit discriminants or cfg here.
@@ -55,13 +83,40 @@ VARIANTS = {
     "pub enum HoldStage": "NoHold Held HeldOutcomeUnknown Spent GivenBack WrittenOff",
     "pub enum HoldState": "Held Spent GivenBack",
     "pub enum Direction": "Tightens Loosens Same CannotCompare Changed",
+    "pub enum AskState": "None Open Held Answered LetGo GoneAhead WindowPassed HeldByObjection Withdrawn Replaced Bound Spent",
+    "pub enum Reply": "ApproveOnce StopAsking Deny ApproveAlways",
+    "pub enum RiskCause": "RiskyPower MissingPower ProgramOwnProof",
+    "pub enum PresenceState": "Born Shown Archived Deleted EraseBegun ErasedSweepOwed ErasedCompleteOnMachine ErasedCompleteInVault ErasedClosedWithRemovedMachine Sealed",
+    "pub enum CountsFor": "Full SafeMove Held Proposal",
+    "pub enum DisclosureProfile": "MeetAllReaders OwnerPresentTierB",
+    "pub enum SlotStanding": "Empty Settled Pending Held Conflict Unreadable",
+    "pub enum PolicyStanding": "Empty Settled Pending Held Conflict Unreadable",
+    "pub enum BehindState": "NotFilled Behind CaughtUp BehindErase",
+    "pub enum StoredBehind": "NotFilled Behind CaughtUp BehindErase",
 }
 # Check where the names brought together for these matches come from in the real modules.
 MATCH_IMPORTS = {
     GRANT_ROWS: ("use crate::pass::{Pass, PassState};",),
     ROWS: ("use crate::hold::HoldStage;", "use crate::{HoldId, HoldState, HoldSummary, LineId, words};"),
     BAND: ("use core_rows::scope::{Moment, Place, level};",),
+    PEER: ("use crate::life::{BEHIND_LIFE, BehindMove, BehindState};",),
+    POLICY_READ: ("use core_decls::setting::{CompareRule, KeyDecl, PlaceKind, SetBy, SlotStanding, Value};",
+                  "use core_secret::{DualSuite, PolicyRead, PolicyStanding, Registration};"),
+    SECRET_LIB: ("pub mod policy;", "pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};"),
 }
+# The other methods need the rest of the workspace. Copy the impl header and the indicated method only.
+METHODS = {
+    "impl CircleAccess": "    pub fn may_identify(self) -> bool {",
+    "impl DisclosureProfile": "    pub const fn is_no_wider_than(self, other: Self) -> bool {",
+}
+# slot.rs has a local table-literal macro. Pin its entire definition: it expands only to an
+# expression in SLOT_LIFE and introduces no names. All other macro definitions remain rejected.
+SLOT_ROWS = """macro_rules! slot_rows {
+    ($( ($from:ident, $by:ident, [$($to:ident),+], $keeps:expr) ),* $(,)?) => {
+        &[ $( $( Row { from: SlotStanding::$from, by: SlotMove::$by, to: SlotStanding::$to, keeps: $keeps }, )+ )* ]
+    };
+}"""
+
 # the proof: its function, and the lemmas it stands on
 PROOFS = {
     "price": ("quote::checked_ceiling", ["Lemmas", "Rounding", "Calls"]),
@@ -74,6 +129,16 @@ PROOFS = {
     "direction": ("compare::direction_from", ["Decisions"]),
     "loose": ("compare::Direction::is_loose", ["Scalar"]),
     "band": ("bands::is_valid_band", ["Scalar"]),
+    "waiting": ("asks::AskState::is_waiting", ["Scalar"]),
+    "closed": ("asks::AskState::is_closed", ["Scalar"]),
+    "go": ("replies::Reply::is_go", ["Scalar"]),
+    "risky": ("risks::RiskCause::is_risky", ["Scalar"]),
+    "erase": ("presence::PresenceState::is_erase", ["Scalar"]),
+    "lower": ("counts::CountsFor::lower", ["Scalar"]),
+    "identify": ("circle::CircleAccess::may_identify", ["Decisions"]),
+    "disclosure": ("profiles::DisclosureProfile::is_no_wider_than", ["Decisions"]),
+    "standing": ("policy::standing", ["Decisions"]),
+    "peer": ("<peer::BehindState as core::convert::From<peer::StoredBehind>>::from", ["Decisions"]),
 }
 AXIOMS = {"propext", "Quot.sound", "Classical.choice"}  # Lean's own three; a proof here may stand on no other
 # (proof, what a reader calls it, the words of the source, the words planted)
@@ -100,11 +165,50 @@ FAULTS = [
     ("loose", "unordered change is treated as safe", " | Direction::Changed", ""),
     ("band", "reserved byte four accepted", "level::RESTRICTED | level::SEALED", "level::RESTRICTED | 4 | level::SEALED"),
     ("band", "sealed is rejected", " | level::SEALED", ""),
+    ("waiting", "a spent go can wait again", "AskState::Open |", "AskState::Spent | AskState::Open |"),
+    ("waiting", "an objection stops waiting", " | AskState::HeldByObjection", ""),
+    ("closed", "a replaced ask is not closed", " | AskState::Replaced", ""),
+    ("closed", "an answered ask is closed", "AskState::LetGo |", "AskState::Answered | AskState::LetGo |"),
+    ("go", "a denial counts as a go", "self, Reply::Deny", "self, Reply::ApproveAlways"),
+    ("go", "a standing approval is not a go", "self, Reply::Deny", "self, Reply::Deny | Reply::StopAsking"),
+    ("risky", "owner program proof loses its risk mark", " | RiskCause::ProgramOwnProof", ""),
+    ("risky", "ordinary missing power is marked risky", "RiskCause::RiskyPower |", "RiskCause::MissingPower | RiskCause::RiskyPower |"),
+    ("erase", "erase begun is not yet an erase", "PresenceState::EraseBegun\n                | PresenceState::ErasedSweepOwed",
+     "PresenceState::ErasedSweepOwed"),
+    ("erase", "ordinary deletion counts as erasure", "| PresenceState::ErasedClosedWithRemovedMachine",
+     "| PresenceState::ErasedClosedWithRemovedMachine | PresenceState::Deleted"),
+    ("lower", "the stronger contribution wins", "other as u8 > self as u8", "(other as u8) < self as u8"),
+    ("lower", "the second restriction is ignored", "{ other } else { self }", "{ self } else { self }"),
+    ("identify", "either grant alone identifies a source", "self.visibility && self.inspect", "self.visibility || self.inspect"),
+    ("identify", "inspection alone identifies a source", "self.visibility && self.inspect", "self.inspect"),
+    ("disclosure", "tier B widening is accepted", "(Self::OwnerPresentTierB, Self::OwnerPresentTierB)", "(Self::OwnerPresentTierB, _)"),
+    ("disclosure", "a tightening is rejected", "(Self::MeetAllReaders, _)", "(Self::MeetAllReaders, Self::MeetAllReaders)"),
+    ("standing", "a conflict looks settled", "SlotStanding::Conflict => PolicyStanding::Conflict",
+     "SlotStanding::Conflict => PolicyStanding::Settled"),
+    ("standing", "unreadable falls back to empty", "SlotStanding::Unreadable => PolicyStanding::Unreadable",
+     "SlotStanding::Unreadable => PolicyStanding::Empty"),
+    ("peer", "erase lag becomes ordinary lag", "StoredBehind::BehindErase => BehindState::BehindErase",
+     "StoredBehind::BehindErase => BehindState::Behind"),
+    ("peer", "an unfilled copy looks current", "StoredBehind::NotFilled => BehindState::NotFilled",
+     "StoredBehind::NotFilled => BehindState::CaughtUp"),
 ]
 
 
 class NotChecked(Exception):
     pass
+
+
+def module_of(function):
+    # Trait methods print as <module::Type as core::convert::From<...>>::from.
+    return function.removeprefix("<").split("::", 1)[0]
+
+
+def reject_attributes(lines, i, item, file):
+    # An attribute the standalone copy omits could change the meaning or availability of an item.
+    while i and (not lines[i - 1].strip() or lines[i - 1].lstrip().startswith("//")):
+        i -= 1
+    if i and lines[i - 1].lstrip().startswith("#["):
+        raise NotChecked(f"unexpected attribute on {item} in {file}")
 
 
 def copy_items(tree, module):
@@ -116,6 +220,10 @@ def copy_items(tree, module):
     sources = [file for file, _ in ITEMS[module]]
     if GRANT_ROWS in sources:
         sources.append(TYPES)  # scan the one wildcard import below as well
+    if POLICY_READ in sources:
+        sources.append(SECRET_LIB)  # re-export of PolicyStanding
+    if PEER in sources:
+        names += "|From"
     for file in sources:
         if file in read:
             continue
@@ -125,7 +233,12 @@ def copy_items(tree, module):
         for required in MATCH_IMPORTS.get(file, ()):
             if required not in read[file].splitlines():
                 raise NotChecked(f"check the origin of the imported names in {file}: expected {required}")
-        for told in re.findall(r"^(?:pub(?:\([^)]*\))?\s+)?(?:use\s[^;]*;|(?:type|mod|struct|enum|union|trait|fn|const|static)\s+\w+|macro_rules!\s*\w+)", read[file], re.M):
+        scan = read[file]
+        if file == SLOT:
+            if scan.count(SLOT_ROWS) != 1:
+                raise NotChecked(f"check the slot_rows macro in {file}")
+            scan = scan.replace(SLOT_ROWS, "")
+        for told in re.findall(r"^(?:pub(?:\([^)]*\))?\s+)?(?:use\s[^;]*;|(?:type|mod|struct|enum|union|trait|fn|const|static)\s+\w+|macro_rules!\s*\w+)", scan, re.M):
             if file == GRANT_ROWS and told == "use crate::types::*;":
                 continue
             if re.search(rf"\*|\b({names})\b", told) or "macro_rules" in told:
@@ -139,19 +252,45 @@ def copy_items(tree, module):
         last = next((i for i in range(first, len(lines)) if lines[i] == "}"), None)
         if last is None:
             raise NotChecked(f"the end of `{item}` was not found in {file}")
+        if item in METHODS:
+            starts = [i for i in range(first + 1, last) if lines[i] == METHODS[item]]
+            if len(starts) != 1 or lines[first] != item + " {":
+                raise NotChecked(f"check the method of {item} in {file}")
+            start = starts[0]
+            end = next((i for i in range(start, last) if lines[i] == "    }"), None)
+            if end is None:
+                raise NotChecked(f"unexpected method shape in {item} in {file}")
+            reject_attributes(lines, first, item, file)
+            reject_attributes(lines, start, METHODS[item], file)
+            parts.append("\n".join([lines[first], *lines[start:end + 1], lines[last]]))
+            continue
+        if item == "pub struct CircleAccess":
+            # Two bools of identical type: even a swap would change the interpretation of projections.
+            if lines[first - 1:last + 1] != ["#[derive(Clone, Copy, Default)]", item + " {",
+                                           "    pub visibility: bool,", "    pub inspect: bool,", "}"]:
+                raise NotChecked(f"check the field order of {item} in {file}")
+            reject_attributes(lines, first - 1, item, file)
         if item in VARIANTS:
-            # Copy the whole enum declaration verbatim, without the derive attribute: the standalone crate
-            # has no serde, and these matches use no trait. Refuse any other attributes or variant shapes.
+            # Copy the whole enum declaration verbatim, omitting the outer derive except where needed.
+            # The standalone crate has no serde. Refuse any other attributes or variant shapes.
             derive = "#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]"
+            expected = [v + "," for v in VARIANTS[item].split()]
+            keep = ""
+            if item in ("pub enum PolicyStanding", "pub enum BehindState"):
+                derive = "#[derive(Clone, Copy, Debug, PartialEq, Eq)]"
+            elif item == "pub enum DisclosureProfile":
+                derive = "#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, Serialize, Deserialize)]"
+                expected.insert(0, "#[default]")
+                keep = "#[derive(Default)]"  # required for the verbatim #[default] on MeetAllReaders
+            elif item == "pub enum CountsFor":
+                keep = "#[derive(Clone, Copy)]"  # lower uses each value after casting it
             variants = [line.strip() for line in lines[first + 1:last] if not line.lstrip().startswith("//")]
             if (lines[first] != item + " {" or not first or lines[first - 1] != derive
-                    or variants != [v + "," for v in VARIANTS[item].split()]):
+                    or variants != expected):
                 raise NotChecked(f"check the definition and tag order of {item} in {file}")
-            i = first - 1
-            while i and (not lines[i - 1].strip() or lines[i - 1].lstrip().startswith("//")):
-                i -= 1
-            if i and lines[i - 1].lstrip().startswith("#["):
-                raise NotChecked(f"unexpected attribute on {item} in {file}")
+            reject_attributes(lines, first - 1, item, file)
+            if keep:
+                lines[first] = keep + "\n" + lines[first]
         else:
             while first and re.match(r"(//|#\[)", lines[first - 1]):
                 first -= 1
@@ -165,7 +304,7 @@ class Run:
     def __init__(self, work, name, copied):
         self.name, self.work = name, work
         self.function, lemmas = PROOFS[name]
-        module = self.function.split("::")[0]
+        module = module_of(self.function)
         self.folder = pathlib.Path(tempfile.mkdtemp(prefix=f"{name}-", dir=work / "runs"))
         (self.folder / "src").mkdir()
         (self.folder / "src/lib.rs").write_text(f"pub mod {module};\n")
@@ -257,7 +396,7 @@ def main():
     verifier = json.loads((work / "verifier.json").read_text())
     print(f"verifier: fork {verifier['fork_commit']} on {verifier['upstream']} {verifier['upstream_commit']}", flush=True)
     names = args.only or list(PROOFS)
-    copies = {name: copy_items(args.tree, PROOFS[name][0].split("::")[0]) for name in names}
+    copies = {name: copy_items(args.tree, module_of(PROOFS[name][0])) for name in names}
     if args.faults:
         cases = []
         for name, label, was, planted in FAULTS:
