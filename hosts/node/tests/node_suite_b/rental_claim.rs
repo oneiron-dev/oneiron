@@ -8,7 +8,7 @@ use core_gate::core_body::part_b::grant::{GIVE, SHOW, Shown, TAKE_BACK};
 use core_gate::core_body::part_b::line::LineSeen;
 use core_gate::effect::{LookUp, OutsidePort, SendOutcome, WireRequest};
 use core_gate::meter::Stage;
-use core_gate::types::{CallAnswer, CallId, CallReq, HeldId, Times};
+use core_gate::types::{CallAnswer, CallId, CallReq, HeldId, ReceiptEnd, Times};
 use core_grant::fold::{Give, TakeBack};
 use core_grant::{GrantId, GrantKind, GrantState, Reach};
 use core_pack_api::base::fingerprint::{Id, Purpose, file_hash};
@@ -26,8 +26,8 @@ use core_pack_api::rows::store::{
 };
 use core_pack_api::{
     ActContext, ActInput, Answer, BodyForm, Callers, CompiledBody, CoreCalls, Declaration,
-    EffectDecl, FarAnswer, HookOutcome, HookPoint, OutcomeTold, OutsideOutcome, Pin, PortCall,
-    PortAnswer, PortDecl, PortOperation, Reach as PortReach, Undo, VerbDecl, Version,
+    EffectDecl, FarAnswer, HookOutcome, HookPoint, OutcomeTold, OutsideOutcome, Pin, PortAnswer,
+    PortCall, PortDecl, PortOperation, Reach as PortReach, Undo, VerbDecl, Version,
 };
 use host_node::rental::{self, Admitted, Attempt};
 use pack_budget_presets::policy;
@@ -1533,6 +1533,40 @@ fn asked_first() {
     assert_eq!(refusals, vec![words::ORDER_CLAIMED]);
     assert_eq!(rig.held(&bound, &offer), words::ORDER_CLAIMED);
     assert_eq!((rig.counted(), rig.sent()), ((0, 0), 0));
+}
+
+/// A sent create alone does not prove that the provider's word reached the box. The carrier's
+/// Check-in row must not leave that bookkeeping waiting for another yes.
+#[test]
+fn an_approved_rent_records_the_create_outcome() {
+    let (mut rig, bound) = asking("the provider's word");
+    let offer = rig.quote(&bound).unwrap();
+    let Admitted::Asked { held, attempt } = rig.admit(&bound, &offer) else {
+        panic!("the rent waits for an answer")
+    };
+    assert_eq!(rig.yes(held), Vec::<Name>::new());
+    let key = RowKey::by_id(kinds::BOX, attempt.box_id);
+    let made: BoxRow = rig.row(&key).expect("the approved box");
+    assert_eq!(made.up_told, Some(true));
+    assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 1));
+}
+
+/// An explicit Check-in on the provider's GPU write holds the delivery, not the create.
+#[test]
+fn a_held_create_outcome_stays_pending() {
+    let (mut rig, bound) = Rig::proposed("held delivery");
+    let provider = pack_holder(&Name::new(RENTER));
+    rig.vault
+        .always_ask_for_effect_of(gpu::effects::ROWS, provider.id);
+    let offer = rig.quote(&bound).unwrap();
+    let attempt = rig.claimed(&bound, &offer);
+    let receipts = rig.vault.ticks(4);
+    let told = receipts.iter().find(|r| r.verb == TOLD).unwrap();
+    assert_eq!(told.end, ReceiptEnd::Held);
+    let key = RowKey::by_id(kinds::BOX, attempt.box_id);
+    let made: BoxRow = rig.row(&key).expect("the claimed box");
+    assert_eq!(made.up_told, None);
+    assert_eq!((rig.counted(), rig.sent()), ((MAXIMUM, 0), 1));
 }
 
 /// What is authorised is one exact offer. A frame of the older form buys nothing, and a changed offer, a cheaper one
