@@ -216,7 +216,8 @@ impl Node {
                         .trim()
                         .parse()
                         .ok()?;
-                    free = free.min(limit.saturating_sub(used));
+                    let stat = fs::read_to_string(root.join("memory.stat")).ok();
+                    free = free.min(cgroup_available_ram(limit, used, stat.as_deref()));
                 }
             }
         }
@@ -246,6 +247,24 @@ impl Node {
             .ok()?;
         (pages("Pages free:")? + pages("Pages inactive:")?).checked_mul(size)
     }
+}
+
+#[cfg(any(test, not(target_os = "macos")))]
+fn cgroup_available_ram(limit: u64, used: u64, stat: Option<&str>) -> u64 {
+    let reclaimable = stat.and_then(|text| {
+        let mut bytes = 0u64;
+        for line in text.lines() {
+            let mut fields = line.split_ascii_whitespace();
+            if matches!(fields.next(), Some("inactive_file" | "slab_reclaimable")) {
+                bytes = bytes.saturating_add(fields.next()?.parse().ok()?);
+                if fields.next().is_some() {
+                    return None;
+                }
+            }
+        }
+        Some(bytes)
+    });
+    limit.saturating_sub(used.saturating_sub(reclaimable.unwrap_or(0)))
 }
 
 /// The `some` line's five-minute share of one pressure file, in thousandths of one.
@@ -327,6 +346,39 @@ pub(super) fn tells(last: Option<(Moment, bool)>, tick: Tick) -> bool {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    #[test]
+    fn p30_cgroup_available_ram_subtracts_reclaimable_page_cache() {
+        use crate::outside::process::tests::capacity;
+        use crate::pool::booking::{Compile, Decision, Policy, QUEUED, StartKind, place_compile};
+
+        let available = |stat| cgroup_available_ram(4 << 30, (4 << 30) - 1, stat);
+        let cache = available(Some("inactive_file 1073741824\nslab_reclaimable 536870912"));
+        let anon = available(Some("anon 4294967295\ninactive_file 0\nslab_reclaimable 0"));
+        assert_eq!(cache, (3 << 29) + 1);
+        assert_eq!(anon, 1);
+        assert_eq!(available(None), anon);
+        assert_eq!(
+            available(Some("inactive_file 100\nslab_reclaimable bad")),
+            anon
+        );
+        assert_eq!(available(Some("inactive_file 4294967296")), 4 << 30);
+
+        let mut job = Compile::local(StartKind::Pack, "cargo build", std::iter::empty()).unwrap();
+        job.need.ram = 1 << 29;
+        let admit = |ram| {
+            let mut report = capacity(Supply::Home);
+            report.quota.ram = ram;
+            let decision = Decision {
+                limits: Policy::default(),
+                concurrency: report.quota.tokens,
+                prefer: None,
+            };
+            place_compile(&job, decision, report.measured, vec![report], |_| false)
+        };
+        assert!(admit(cache).is_ok());
+        assert_eq!(admit(anon).unwrap_err().word, QUEUED);
+    }
 
     fn node(files: &[(&str, &str)]) -> (tempfile::TempDir, Node) {
         let dir = tempfile::tempdir().expect("a folder");

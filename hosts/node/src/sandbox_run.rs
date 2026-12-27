@@ -1611,7 +1611,7 @@ fn is_pid_gone_or_zombie(pid: u32) -> bool {
 }
 
 #[cfg(not(target_os = "macos"))]
-fn query_proc_linux(pid: i32) -> Option<ObservedProc> {
+pub(crate) fn query_proc_linux(pid: i32) -> Option<ObservedProc> {
     if pid <= 1 {
         return None;
     }
@@ -2294,8 +2294,10 @@ fn admitted_step(
 ) -> Result<Vec<u8>, Refusal> {
     let group = lease.process_id();
     let (_, mut slot) = LocalSlot::start(run, job, Policy::default(), || Ok(((), group)))?;
-    let (answer, wedged) = slot.watch(
+    let (answer, recovery) = slot.watch(
         group,
+        run,
+        &[],
         || {
             supervisor.revoke(&grant);
         },
@@ -2305,16 +2307,37 @@ fn admitted_step(
     // and reaps the contained unit before returning the slot.
     let _ = lease.reap();
     slot.reaped()?;
-    if wedged {
+    let Some(report) = recovery else {
+        return answer;
+    };
+    if report.terminated {
         return Err(Refusal::new(
             WEDGED,
-            format!(
-                "cancelled unit {}; checkpoint dirty workspace",
-                slot.slot.job.order
-            ),
+            format!("{}; cancelled unit {}", report.message, slot.slot.job.order),
         ));
     }
-    answer
+    let bytes = answer?;
+    let Ok(mut receipt) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(bytes);
+    };
+    if let Some(errors) = receipt["err"].as_array_mut() {
+        errors.push(json!(format!("{WEDGED}: {}", report.message)));
+    }
+    Ok(receipt.to_string().into_bytes())
+}
+
+pub(crate) fn shell_env(job: &Compile, pairs: &[&str]) -> Vec<String> {
+    let widths = job.widths(pairs.iter().filter_map(|s| s.split_once('=')));
+    let mut env: Vec<_> = pairs
+        .iter()
+        .filter(|s| {
+            !s.split_once('=')
+                .is_some_and(|(key, _)| widths.iter().any(|(name, _)| *name == key))
+        })
+        .map(|s| s.to_string())
+        .collect();
+    env.extend(widths.map(|(key, value)| format!("{key}={value}")));
+    env
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2519,8 +2542,7 @@ fn fenced_shell_carrying_inner(
         pairs.iter().filter_map(|pair| pair.split_once('=')),
     )
     .map_err(ShellRunError::Refused)?;
-    let jobs = format!("CARGO_BUILD_JOBS={}", job.need.tokens);
-    let tests = format!("RUST_TEST_THREADS={}", job.need.tokens);
+    let env = shell_env(&job, pairs);
     let keep = keep.to_string();
     let disclaimed = fence_record.tracking() == Some(UnfencedTracking::PublicAndResponsible);
     let message = disclaimed
@@ -2528,8 +2550,7 @@ fn fenced_shell_carrying_inner(
         .into_iter()
         .chain(live.then_some(LIVE_REQUEST_PREFIX))
         .chain([keep.as_str(), line])
-        .chain(pairs.iter().copied())
-        .chain([jobs.as_str(), tests.as_str()])
+        .chain(env.iter().map(String::as_str))
         .collect::<Vec<_>>()
         .join("\0");
     let answer = match admitted_step(lease, &supervisor, grant, run, job, message.as_bytes()) {

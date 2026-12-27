@@ -225,6 +225,27 @@ impl Compile {
         jobserver_width(&args.join(" "))
     }
 
+    /// Admission reserves the larger width, but each consumer keeps its own
+    /// (last explicit) limit. An absent variable uses the admitted width.
+    pub(crate) fn widths<'a>(
+        &self,
+        env: impl Iterator<Item = (&'a str, &'a str)>,
+    ) -> [(&'static str, String); 2] {
+        let tokens = self.need.tokens;
+        let mut limits = [("CARGO_BUILD_JOBS", tokens), ("RUST_TEST_THREADS", tokens)];
+        for (name, value) in env {
+            if let Some((_, limit)) = limits.iter_mut().find(|(key, _)| *key == name) {
+                *limit = value.parse::<u32>().unwrap_or(tokens).min(tokens);
+            }
+        }
+        limits.map(|(name, width)| (name, width.to_string()))
+    }
+
+    fn command_env(&self, command: &mut Command, pairs: &[(String, String)]) {
+        command.envs(pairs.iter().map(|(k, v)| (k, v)));
+        command.envs(self.widths(pairs.iter().map(|(k, v)| (k.as_str(), v.as_str()))));
+    }
+
     fn for_pack(asked: &Asked) -> Result<Self, Refusal> {
         Self::local(
             StartKind::Pack,
@@ -308,6 +329,46 @@ pub(crate) struct Progress {
 }
 
 #[cfg(target_os = "linux")]
+fn blocked_threads(dir: &Path, pending: &mut Vec<u32>, total: &mut Progress) -> Option<bool> {
+    let mut all_blocked = true;
+    let mut count = 0;
+    let mut expected = None;
+    for task in std::fs::read_dir(dir.join("task")).ok()? {
+        let path = task.ok()?.path();
+        let stat = std::fs::read_to_string(path.join("stat")).ok()?;
+        let channel = std::fs::read_to_string(path.join("wchan")).ok()?;
+        let tid: u64 = stat.split_ascii_whitespace().next()?.parse().ok()?;
+        let fields: Vec<_> = stat.rsplit_once(") ")?.1.split_ascii_whitespace().collect();
+        let number = |i: usize| fields.get(i)?.parse::<u64>().ok();
+        let threads = number(17)?;
+        if expected.replace(threads).is_some_and(|n| n != threads) {
+            return None;
+        }
+        count += 1;
+        total.cpu_ticks = total
+            .cpu_ticks
+            .checked_add(number(11)?)?
+            .checked_add(number(12)?)?;
+        total.workers = total.workers.wrapping_add(number(19)? ^ tid);
+        let state = *fields.first()?;
+        let waiting = state == "S"
+            && ["futex", "pipe_read", "pipe_write", "do_wait"]
+                .iter()
+                .any(|w| channel.contains(w));
+        if matches!(state, "T" | "t" | "D") || waiting {
+            total.blocked += 1;
+        } else {
+            all_blocked = false;
+        }
+        let children = std::fs::read_to_string(path.join("children")).ok()?;
+        for child in children.split_ascii_whitespace() {
+            pending.push(child.parse().ok()?);
+        }
+    }
+    (count == expected?).then_some(all_blocked)
+}
+
+#[cfg(target_os = "linux")]
 fn tree_progress(root: u32) -> Option<Progress> {
     let mut pending = vec![root];
     let mut seen = std::collections::BTreeSet::new();
@@ -318,14 +379,6 @@ fn tree_progress(root: u32) -> Option<Progress> {
             continue;
         }
         let dir = PathBuf::from(format!("/proc/{pid}"));
-        let stat = std::fs::read_to_string(dir.join("stat")).ok()?;
-        let fields: Vec<_> = stat.rsplit_once(") ")?.1.split_ascii_whitespace().collect();
-        let number = |i: usize| fields.get(i)?.parse::<u64>().ok();
-        total.cpu_ticks = total
-            .cpu_ticks
-            .checked_add(number(11)?)?
-            .checked_add(number(12)?)?;
-        total.workers = total.workers.wrapping_add(number(19)? ^ u64::from(pid));
         let io = std::fs::read_to_string(dir.join("io")).ok()?;
         let count = |key: &str| {
             io.lines()
@@ -344,23 +397,7 @@ fn tree_progress(root: u32) -> Option<Progress> {
             .jobserver_ops
             .checked_add(count("syscr:")?)?
             .checked_add(count("syscw:")?)?;
-        let channel = std::fs::read_to_string(dir.join("wchan")).ok()?;
-        if matches!(*fields.first()?, "T" | "t" | "D")
-            || ["futex", "pipe_read", "pipe_write", "do_wait"]
-                .iter()
-                .any(|w| channel.contains(w))
-        {
-            total.blocked += 1;
-        } else {
-            // A runnable task or a deliberate sleep is not a proved deadlock.
-            all_blocked = false;
-        }
-        for task in std::fs::read_dir(dir.join("task")).ok()? {
-            let children = std::fs::read_to_string(task.ok()?.path().join("children")).ok()?;
-            for child in children.split_ascii_whitespace() {
-                pending.push(child.parse().ok()?);
-            }
-        }
+        all_blocked &= blocked_threads(&dir, &mut pending, &mut total)?;
     }
     if !all_blocked {
         total.blocked = 0;
@@ -407,34 +444,93 @@ impl Stall {
     }
 }
 
+pub(crate) struct RecoveryReport {
+    pub terminated: bool,
+    pub message: String,
+}
+
+/// Publish a self-contained worktree snapshot in the host-private journal.
+/// Do not follow links, copy git's own database, or archive the rescue itself.
+fn checkpoint_worktree(run: &Path, hidden: &[PathBuf], archive: &Path) -> std::io::Result<()> {
+    use std::fs;
+    use std::io::Error;
+
+    let root = run.canonicalize()?;
+    let journal = archive.parent().expect("journal rescue path");
+    if hidden
+        .iter()
+        .map(PathBuf::as_path)
+        .chain([journal])
+        .any(|path| root.starts_with(path) || path.starts_with(&root))
+    {
+        return Err(Error::other("worktree overlaps private storage"));
+    }
+    let partial = archive.with_extension("partial");
+    let file = File::create_new(&partial)?;
+    let publish = || {
+        let status = Command::new("/usr/bin/tar")
+            .env_clear()
+            .current_dir(&root)
+            .args(["-cf", "-", "--exclude=.git", "."])
+            .stdin(Stdio::null())
+            .stdout(file.try_clone()?)
+            .stderr(Stdio::null())
+            .status()?;
+        if !status.success() {
+            return Err(Error::other(format!("worktree archive: {status}")));
+        }
+        file.sync_all()?;
+        fs::rename(&partial, archive)?;
+        File::open(journal)?.sync_all()
+    };
+    let result = publish();
+    if result.is_err() {
+        let _ = fs::remove_file(partial);
+    }
+    result
+}
+
 impl LocalSlot {
-    /// First preserve the diagnosis and the dirty-work checkpoint intent.
-    /// Workspace::checkpoint scans the bytes after the fence has reaped, not
-    /// while another process can still be writing them.
-    pub(crate) fn recover(
+    fn recover(
         &mut self,
         action: Recovery,
         sample: Progress,
+        checkpoint: impl FnOnce(&Path) -> std::io::Result<()>,
         stop: impl FnOnce(),
-    ) -> Result<(), Refusal> {
+    ) -> Result<RecoveryReport, Refusal> {
         self.slot.stalled = Some(sample);
         self.record(RecoveryStep::Inspect)?;
-        if action != Recovery::ObserveOnly {
-            self.record(RecoveryStep::Checkpoint)?;
-        }
-        if action == Recovery::InspectCheckpointTerminate {
+        let message = if action == Recovery::ObserveOnly {
+            "observed only".to_string()
+        } else {
+            let archive = self.rescue_path();
+            match checkpoint(&archive) {
+                Ok(()) => {
+                    self.record(RecoveryStep::Checkpoint)?;
+                    format!("checkpointed at {}", archive.display())
+                }
+                Err(error) => format!("checkpoint failed: {error}"),
+            }
+        };
+        let terminated = action == Recovery::InspectCheckpointTerminate;
+        if terminated {
             self.record(RecoveryStep::Terminate)?;
             stop();
         }
-        Ok(())
+        Ok(RecoveryReport {
+            terminated,
+            message,
+        })
     }
 
     pub(crate) fn watch<T>(
         &mut self,
         pid: u32,
+        run: &Path,
+        hidden: &[PathBuf],
         stop: impl FnOnce() + Send,
         wait: impl FnOnce() -> T,
-    ) -> (T, bool) {
+    ) -> (T, Option<RecoveryReport>) {
         let limits = self.slot.placement.limits;
         let interval = Duration::from_millis((limits.zero_ms / 4).max(1));
         let (done, end) = std::sync::mpsc::channel::<()>();
@@ -448,13 +544,19 @@ impl LocalSlot {
                     let now = start.elapsed().as_millis() as u64;
                     let sample = tree_progress(pid);
                     if let Some(action) = stall.observe(now, sample, limits) {
-                        return self
-                            .recover(action, sample.expect("observed tree"), stop)
-                            .is_ok()
-                            && action == Recovery::InspectCheckpointTerminate;
+                        let report = self.recover(
+                            action,
+                            sample.expect("observed tree"),
+                            |path| checkpoint_worktree(run, hidden, path),
+                            stop,
+                        );
+                        return Some(report.unwrap_or_else(|error| RecoveryReport {
+                            terminated: false,
+                            message: format!("recovery journal failed: {error}"),
+                        }));
                     }
                 }
-                false
+                None
             });
             let result = wait();
             drop(done);
@@ -508,7 +610,7 @@ impl ProcessPort {
                 Ok(((), std::process::id()))
             })
         });
-        let (_, slot) = match start {
+        let (_, mut slot) = match start {
             Ok(unit) => unit,
             Err(reason) => {
                 return SendOutcome::Failed {
@@ -895,7 +997,9 @@ impl OutsidePort for ProcessPort {
             }
         };
         let tree = if asked.tree { tree_of(&asked.worktree) } else { None };
-        let stamp = act.to_hex();
+        // Independent ports may run the same act concurrently. Output and
+        // scratch belong to this admission, not to every run of the act.
+        let stamp = compile.order.to_hex();
         let out_path = std::env::temp_dir().join(format!("host-node-program-{stamp}.out"));
         let err_path = std::env::temp_dir().join(format!("host-node-program-{stamp}.err"));
         let (out_file, err_file) = match (File::create(&out_path), File::create(&err_path)) {
@@ -997,9 +1101,7 @@ impl OutsidePort for ProcessPort {
         };
         command.current_dir(&asked.worktree).stdout(out_file).stderr(err_file);
         if !fenced {
-            for (name, value) in &asked.env {
-                command.env(name, value);
-            }
+            compile.command_env(&mut command, &asked.env);
             if let Some(this) = &this {
                 command.env("ONEIRON_PROGRAM", this);
             }
@@ -1007,11 +1109,6 @@ impl OutsidePort for ProcessPort {
         // The program leads a process group of its own, so that the whole of it can be ended at once.
         command.process_group(0);
         let started = Instant::now();
-        let tokens = compile.need.tokens;
-        if !fenced {
-            command.env("CARGO_BUILD_JOBS", tokens.to_string());
-            command.env("RUST_TEST_THREADS", tokens.to_string());
-        }
         let start = || {
             let child = command.spawn().map_err(|e| {
                 let how = if asked.owners {
@@ -1056,13 +1153,15 @@ impl OutsidePort for ProcessPort {
         let live = job.live.then(|| if fenced { err_path.clone() } else { out_path.clone() });
         self.runs.started(act, watcher.as_mut().ok().and_then(|w| w.stdin.take()), live);
         let group = child.id();
-        let wedged = if fenced {
+        let recovery = if fenced {
             // The sandbox supervisor observes and revokes the whole guest.
             wait_unreaped(group);
-            false
+            None
         } else {
             slot.watch(
                 group,
+                Path::new(&asked.worktree),
+                &self.confine.hidden_now(),
                 || super::native_stop::signal_group(group, libc::SIGKILL),
                 || wait_unreaped(group),
             )
@@ -1093,7 +1192,7 @@ impl OutsidePort for ProcessPort {
         if group_empty(group) {
             let _ = slot.reaped();
         }
-        let mut body = if ended.stopped || wedged {
+        let mut body = if ended.stopped || recovery.as_ref().is_some_and(|r| r.terminated) {
             // However the program took the signal, it did not end by itself: it has no exit code.
             let out = if !fenced {
                 last_lines(&out_path, asked.keep)
@@ -1126,9 +1225,15 @@ impl OutsidePort for ProcessPort {
         let _ = std::fs::remove_file(&out_path);
         let _ = std::fs::remove_file(&err_path);
         body["compile"] = serde_json::json!(&slot.slot);
-        if wedged {
-            body["err"] =
-                serde_json::json!([format!("{WEDGED}: checkpointed; cancelled group {group}")]);
+        if let Some(report) = recovery {
+            let mut message = format!("{WEDGED}: {}", report.message);
+            if report.terminated {
+                message.push_str(&format!("; cancelled group {group}"));
+            }
+            body["err"]
+                .as_array_mut()
+                .expect("program errors")
+                .insert(0, message.into());
         }
         sent(&body)
     }
@@ -1140,7 +1245,7 @@ impl OutsidePort for ProcessPort {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use core_base::fingerprint::Purpose;
     use serde_json::{Value, json};
@@ -1350,7 +1455,7 @@ mod tests {
         job
     }
 
-    fn capacity(supply: Supply) -> CapacityReport {
+    pub(in crate::outside) fn capacity(supply: Supply) -> CapacityReport {
         let local = supply == Supply::Home;
         CapacityReport {
             measured: Moment(100_000),
@@ -1463,6 +1568,80 @@ mod tests {
         };
         write(&mut book, batch);
         (quote, book)
+    }
+
+    #[test]
+    fn p30_explicit_rust_test_threads_and_cargo_build_jobs_are_never_widened() {
+        let job = Compile::local(StartKind::Pack, "cargo test -j8", std::iter::empty()).unwrap();
+        for (jobs, tests, expected) in [
+            ("8", "1", ["8", "1"]),
+            ("1", "8", ["1", "8"]),
+            ("12", "32", ["8", "8"]),
+        ] {
+            let pairs = [
+                ("CARGO_BUILD_JOBS".to_string(), jobs.to_string()),
+                ("RUST_TEST_THREADS".to_string(), tests.to_string()),
+            ];
+            let mut command = Command::new("sh");
+            job.command_env(&mut command, &pairs);
+            let shell = pairs.each_ref().map(|(k, v)| format!("{k}={v}"));
+            let env = crate::sandbox_run::shell_env(&job, &shell.each_ref().map(String::as_str));
+            for ((key, _), width) in pairs.iter().zip(expected) {
+                let actual = command
+                    .get_envs()
+                    .find(|(k, _)| *k == key.as_str())
+                    .unwrap();
+                assert_eq!(actual.1.unwrap(), width);
+                assert!(env.contains(&format!("{key}={width}")));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn p30_multithreaded_wait_on_active_worker_is_not_misclassified_as_wedged() {
+        use proofs_host::program::{Staying, wait_for};
+
+        let script = r#"
+import os, select, sys, threading
+
+def worker():
+    print(os.getpid(), flush=True)
+    select.select([sys.stdin], [], [])
+
+t = threading.Thread(target=worker)
+t.start()
+t.join()
+"#;
+        let mut child = Staying::started(
+            Command::new("python3")
+                .args(["-c", script])
+                .process_group(0),
+        );
+        let pid = child.hear().as_u64().unwrap() as u32;
+        let sample = wait_for("main waiting in join", || {
+            let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+            stat.rsplit_once(") ")?.1.starts_with("S ").then_some(())?;
+            tree_progress(pid)
+        });
+        assert_eq!(sample.blocked, 0);
+        let policy = Policy::default();
+        let mut stall = Stall::default();
+        for now in [0, policy.zero_ms, policy.zero_ms * 2] {
+            assert_eq!(stall.observe(now, Some(sample), policy), None);
+        }
+        crate::outside::native_stop::signal_group(pid, libc::SIGSTOP);
+        let frozen = wait_for("both threads stopped", || {
+            tree_progress(pid).filter(|p| p.blocked == 2)
+        });
+        assert_eq!(stall.observe(0, Some(frozen), policy), None);
+        assert_eq!(
+            stall.observe(policy.zero_ms, Some(frozen), policy),
+            Some(Recovery::InspectCheckpointTerminate)
+        );
+        crate::outside::native_stop::signal_group(pid, libc::SIGCONT);
+        child.let_go();
+        assert!(child.ended().status.success());
     }
 
     #[test]
@@ -1666,10 +1845,30 @@ mod tests {
         let action = stopped
             .observe(policy.zero_ms, Some(frozen_sample), policy)
             .unwrap();
-        unit.recover(action, frozen_sample, || {
-            crate::outside::native_stop::signal_group(pid, libc::SIGKILL)
-        })
-        .unwrap();
+        let archive = unit.rescue_path();
+        let report = unit
+            .recover(
+                action,
+                frozen_sample,
+                |path| {
+                    checkpoint_worktree(&src, &[], path)?;
+                    work.checkpoint()
+                },
+                || {
+                    let saved = Command::new("/usr/bin/tar")
+                        .arg("-xOf")
+                        .arg(&archive)
+                        .arg("./source")
+                        .output()
+                        .unwrap();
+                    assert!(saved.status.success());
+                    assert_eq!(saved.stdout, b"dirty");
+                    crate::outside::native_stop::signal_group(pid, libc::SIGKILL)
+                },
+            )
+            .unwrap();
+        assert!(report.terminated && report.message.contains("checkpointed"));
+        std::fs::remove_file(archive).unwrap();
         assert_eq!(
             unit.slot.recovery,
             [
@@ -1682,7 +1881,6 @@ mod tests {
         unit.reaped().unwrap();
         std::fs::write(src.join("done"), b"").unwrap();
         assert!(active.ended().status.success());
-        work.checkpoint().unwrap();
         assert_eq!(work.metadata().state, core_store::WorkspaceState::Dirty);
         drop(work);
         assert!(

@@ -207,6 +207,23 @@ struct Snapshot {
     volumes: BTreeMap<Id, VolumeLease>,
     #[serde(skip)]
     compiles: BTreeMap<Id, Slot>,
+    #[serde(skip)]
+    nested: BTreeMap<Id, Nested>,
+}
+
+/// The shell lends its tokens to its guests. Concurrent guests must fit together;
+/// the last verified exit restores the original width, even across a reopen.
+#[derive(Serialize, Deserialize)]
+struct Nested {
+    baseline: u32,
+    // Guest order -> (supervised group, width).
+    guests: BTreeMap<Id, (u32, u32)>,
+}
+
+impl Nested {
+    fn in_use(&self) -> u32 {
+        self.guests.values().map(|g| g.1).sum()
+    }
 }
 
 fn io(_: std::io::Error) -> Error {
@@ -226,7 +243,11 @@ impl Snapshot {
             let (volumes, tail) = postcard::take_from_bytes(rest).map_err(|_| Error::Io)?;
             snapshot.volumes = volumes;
             if !tail.is_empty() {
-                snapshot.compiles = postcard::from_bytes(tail).map_err(|_| Error::Io)?;
+                let (compiles, rest) = postcard::take_from_bytes(tail).map_err(|_| Error::Io)?;
+                snapshot.compiles = compiles;
+                if !rest.is_empty() {
+                    snapshot.nested = postcard::from_bytes(rest).map_err(|_| Error::Io)?;
+                }
             }
         }
         if fs::read(dir.join("owner")).map_err(io)? != snapshot.machine.id().to_stored() {
@@ -242,6 +263,9 @@ impl Snapshot {
         }
         if !self.compiles.is_empty() {
             body.extend(postcard::to_allocvec(&self.compiles).map_err(|_| Error::Io)?);
+            if !self.nested.is_empty() {
+                body.extend(postcard::to_allocvec(&self.nested).map_err(|_| Error::Io)?);
+            }
         }
         Ok(body)
     }
@@ -289,6 +313,7 @@ impl Journal {
                 jobs: BTreeMap::new(),
                 volumes: BTreeMap::new(),
                 compiles: BTreeMap::new(),
+                nested: BTreeMap::new(),
             },
         }
         .sync()?;
@@ -869,11 +894,88 @@ impl Journal {
     }
 }
 
+impl Snapshot {
+    fn parent(&self, mut pid: u32) -> Option<Slot> {
+        #[cfg(not(target_os = "macos"))]
+        use crate::sandbox_run::query_proc_linux as query;
+        #[cfg(target_os = "macos")]
+        use crate::sandbox_run::query_proc_macos as query;
+
+        if self.compiles.is_empty() {
+            return None;
+        }
+        let owner = |id| {
+            self.compiles
+                .values()
+                .find(|s| s.state == State::Running && s.group == Some(id))
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        while pid != 0 && seen.insert(pid) {
+            if let Some(slot) = owner(pid) {
+                return Some(slot.clone());
+            }
+            let process = query(pid as i32)?;
+            if let Some(slot) = owner(process.pgid as u32) {
+                return Some(slot.clone());
+            }
+            pid = process.ppid as u32;
+        }
+        None
+    }
+
+    fn release_guests(&mut self, reaped: Option<Id>) {
+        self.nested.retain(|order, lease| {
+            lease.guests.retain(|id, (group, _)| {
+                Some(*id) != reaped && !super::process::group_empty(*group)
+            });
+            if let Some(parent) = self.compiles.get_mut(order) {
+                parent.job.need.tokens = lease.baseline.max(lease.in_use());
+            }
+            !lease.guests.is_empty()
+        });
+    }
+}
+
+impl Locked<'_> {
+    fn inherit<T>(
+        &mut self,
+        mut parent: Slot,
+        job: &Compile,
+        report: CapacityReport,
+        start: impl FnOnce() -> Result<(T, u32), Refusal>,
+    ) -> Result<(T, Slot), Refusal> {
+        let order = parent.job.order;
+        let held = parent.job.need.tokens;
+        let used = self.snapshot.nested.get(&order).map_or(0, Nested::in_use);
+        let full = || Refusal::new(QUEUED, "nested jobserver demand exceeds available tokens");
+        let width = used
+            .checked_add(job.need.tokens)
+            .ok_or_else(full)?
+            .max(held);
+        let live = self.snapshot.remaining(report).ok_or_else(full)?;
+        let quota = live.quota.tokens.min(parent.placement.concurrency);
+        if quota.saturating_sub(live.reserved.tokens) < width - held {
+            return Err(full());
+        }
+        // Bind the supervised group under the lock. The guest's gate stays
+        // closed until the new reservation and its owner are durable.
+        let (value, group) = start()?;
+        let lease = self.snapshot.nested.entry(order).or_insert_with(|| Nested {
+            baseline: held,
+            guests: BTreeMap::new(),
+        });
+        lease.guests.insert(job.order, (group, job.need.tokens));
+        parent.job.need.tokens = width;
+        self.save_slot(&parent)?;
+        Ok((value, parent))
+    }
+}
+
 #[derive(Debug)]
 pub(crate) struct LocalSlot {
     journal: Journal,
     pub slot: Slot,
-    inherited: bool,
+    order: Id,
 }
 
 impl LocalSlot {
@@ -884,39 +986,57 @@ impl LocalSlot {
         start: impl FnOnce() -> Result<(T, u32), Refusal>,
     ) -> Result<(T, Self), Refusal> {
         let journal = Journal::local().map_err(unavailable)?;
+        Self::start_in(
+            journal,
+            std::process::id(),
+            job,
+            limits,
+            |peer, job| {
+                let bytes = job.order.to_stored();
+                let generation = u64::from_le_bytes(bytes[1..9].try_into().expect("id"));
+                super::local_scope::measure::Node::proc().compile_capacity(
+                    path,
+                    peer,
+                    job.order,
+                    generation,
+                    job.affinity,
+                )
+            },
+            start,
+        )
+    }
+
+    fn start_in<T>(
+        journal: Journal,
+        pid: u32,
+        job: Compile,
+        limits: Policy,
+        observe: impl FnOnce(Id, &Compile) -> Option<CapacityReport>,
+        start: impl FnOnce() -> Result<(T, u32), Refusal>,
+    ) -> Result<(T, Self), Refusal> {
         let mut lock = journal.lock().map_err(unavailable)?;
-        let pid = std::process::id();
-        lock.snapshot
-            .compiles
-            .retain(|_, slot| slot.group.is_none_or(|g| !super::process::group_empty(g)));
-        if let Some(parent) =
-            lock.snapshot.compiles.values().find(|s| {
-                s.group == Some(pid) && job.kind == crate::pool::booking::StartKind::Shell
-            })
+        let snapshot = &mut lock.snapshot;
+        snapshot.release_guests(None);
+        snapshot.compiles.retain(|order, slot| {
+            snapshot.nested.contains_key(order)
+                || slot.group.is_none_or(|g| !super::process::group_empty(g))
+        });
+        let report = observe(journal.machine.id(), &job)
+            .ok_or_else(|| Refusal::new(QUEUED, "cannot measure this build volume or host"))?;
+        if job.kind == crate::pool::booking::StartKind::Shell
+            && let Some(parent) = snapshot.parent(pid)
         {
-            if job.need.tokens > parent.job.need.tokens {
-                return Err(Refusal::new(
-                    QUEUED,
-                    "nested jobserver demand exceeds parent",
-                ));
-            }
-            let slot = parent.clone();
-            let (value, _) = start()?;
+            let (value, slot) = lock.inherit(parent, &job, report, start)?;
             drop(lock);
             return Ok((
                 value,
                 Self {
                     journal,
                     slot,
-                    inherited: true,
+                    order: job.order,
                 },
             ));
         }
-        let peer = journal.machine.id();
-        let generation = u64::from_le_bytes(job.order.to_stored()[1..9].try_into().expect("id"));
-        let report = super::local_scope::measure::Node::proc()
-            .compile_capacity(path, peer, job.order, generation, job.affinity)
-            .ok_or_else(|| Refusal::new(QUEUED, "cannot measure this build volume or host"))?;
         let decision = Decision {
             limits,
             concurrency: report.quota.tokens,
@@ -966,35 +1086,113 @@ impl LocalSlot {
             Self {
                 journal,
                 slot,
-                inherited: false,
+                order: job.order,
             },
         ))
     }
 
-    pub(crate) fn record(&mut self, step: RecoveryStep) -> Result<(), Refusal> {
+    pub(super) fn rescue_path(&self) -> PathBuf {
+        self.journal
+            .dir
+            .join(format!("rescue-{}.tar", self.order.to_hex()))
+    }
+
+    pub(super) fn record(&mut self, step: RecoveryStep) -> Result<(), Refusal> {
         let mut lock = self.journal.lock().map_err(unavailable)?;
-        self.slot.recovery.push(step);
-        if step == RecoveryStep::Terminate {
-            self.slot.state = State::Stopping;
+        // An outer monitor may still have the baseline slot in hand. Never
+        // overwrite a guest reservation or evidence with that stale copy.
+        let slot = lock
+            .snapshot
+            .compiles
+            .get_mut(&self.slot.job.order)
+            .ok_or_else(|| Refusal::new(QUEUED, "compile slot already reaped"))?;
+        slot.stalled = self.slot.stalled;
+        slot.recovery.push(step);
+        if step == RecoveryStep::Terminate && self.order == slot.job.order {
+            slot.state = State::Stopping;
         }
-        lock.save_slot(&self.slot)
+        self.slot = slot.clone();
+        lock.sync().map_err(unavailable)
     }
 
     /// Only the verified group exit (or the supervisor's reap) gives tokens
     /// back. Dropping the host handle on an unknown outcome does not.
-    pub(crate) fn reaped(&self) -> Result<(), Refusal> {
-        if self.inherited {
-            return Ok(());
-        }
+    pub(crate) fn reaped(&mut self) -> Result<(), Refusal> {
         let mut lock = self.journal.lock().map_err(unavailable)?;
-        if lock
-            .snapshot
-            .compiles
-            .remove(&self.slot.job.order)
-            .is_some()
+        let snapshot = &mut lock.snapshot;
+        snapshot.release_guests(Some(self.order));
+        if self.order == self.slot.job.order
+            && !snapshot.nested.contains_key(&self.order)
+            && let Some(slot) = snapshot.compiles.remove(&self.order)
         {
-            lock.sync().map_err(unavailable)?;
+            self.slot = slot;
         }
-        Ok(())
+        lock.sync().map_err(unavailable)
     }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn p30_nested_fenced_child_inherits_and_expands_parent_shell_slot_without_double_charge() {
+    use super::local_scope::measure::Supply;
+    use super::process::tests::capacity;
+    use crate::pool::booking::StartKind;
+    use proofs_host::Machine;
+    use proofs_host::models::id;
+    use proofs_host::program::Staying;
+    use std::os::unix::process::CommandExt;
+    use std::process::Command;
+
+    let disk = Machine::new();
+    let machine = MachineId(id("local"));
+    let journal = Journal::init(disk.folder(), machine).unwrap();
+    let admit = |pid, group, kind, line| {
+        let job = Compile::local(kind, line, std::iter::empty()).unwrap();
+        LocalSlot::start_in(
+            Journal::open(disk.folder(), machine).unwrap(),
+            pid,
+            job,
+            Policy::default(),
+            |_, job| {
+                let mut report = capacity(Supply::Home);
+                report.slot = job.order;
+                Some(report)
+            },
+            || Ok(((), group)),
+        )
+        .map(|(_, slot)| slot)
+    };
+    let mut shell = Staying::started(
+        Command::new("sh")
+            .args([
+                "-c",
+                "echo $$; sh -c 'echo $$; read done'; echo true; read end",
+            ])
+            .process_group(0),
+    );
+    let parent = shell.hear().as_u64().unwrap() as u32;
+    let child = shell.hear().as_u64().unwrap() as u32;
+    assert_ne!(parent, child);
+    let host = std::process::id();
+    let mut outer = admit(host, parent, StartKind::Pack, "sh land.sh").unwrap();
+    let mut concurrent = admit(host, host, StartKind::Pack, "cargo build").unwrap();
+    let nested = || admit(child, child, StartKind::Shell, "cargo test -j4");
+    assert_eq!(nested().unwrap_err().word, QUEUED);
+    concurrent.reaped().unwrap();
+    let mut guest = nested().unwrap();
+    assert_eq!(guest.slot.job.order, outer.slot.job.order);
+    let reserved = || {
+        let lock = journal.lock().unwrap();
+        let snapshot = &lock.snapshot;
+        assert_eq!(snapshot.compiles.len(), 1);
+        snapshot.compile_load(machine.id()).tokens
+    };
+    assert_eq!(reserved(), 4);
+    shell.tell("done");
+    assert_eq!(shell.hear(), true);
+    guest.reaped().unwrap();
+    assert_eq!(reserved(), 1);
+    shell.tell("end");
+    assert!(shell.ended().status.success());
+    outer.reaped().unwrap();
 }
