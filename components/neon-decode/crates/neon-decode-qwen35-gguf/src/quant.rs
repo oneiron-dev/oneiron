@@ -93,7 +93,20 @@ fn dequant_values(kind: u32, bytes: &[u8], dst: &mut [f32]) {
         }
         GGML_F16 => {
             for (d, s) in dst.iter_mut().zip(bytes.chunks_exact(2)) {
-                *d = f16_to_f32(u16::from_le_bytes([s[0], s[1]]));
+                // Widen independent lanes without the scalar subnormal shift loop.
+                let h = u16::from_le_bytes([s[0], s[1]]) as u32;
+                let sign = (h & 0x8000) << 16;
+                let mag = h & 0x7fff;
+                let bits = if mag < 0x0400 {
+                    // Each fraction unit is exactly 2^-24, including signed zero.
+                    (mag as f32 * (1.0 / 16_777_216.0)).to_bits()
+                } else {
+                    // Rebase normal exponents by 127-15. Map 31 to 255 for
+                    // infinities and NaNs, preserving every payload bit.
+                    let bias = if mag < 0x7c00 { 127 - 15 } else { 255 - 31 };
+                    (mag << 13) + (bias << 23)
+                };
+                *d = f32::from_bits(sign | bits);
             }
         }
         GGML_BF16 => {
@@ -397,6 +410,13 @@ mod tests {
         let raw: Vec<u8> = [0x3C00u16, 0xC000, 0x0001].iter().flat_map(|v| v.to_le_bytes()).collect();
         dequant(GGML_F16, &raw, &mut out).unwrap();
         assert_eq!(out, [1.0, -2.0, 1.0 / 16777216.0]);
+
+        let raw: Vec<u8> = (0..=u16::MAX).flat_map(u16::to_le_bytes).collect();
+        let mut row = vec![0.0; raw.len() / 2];
+        dequant(GGML_F16, &raw, &mut row).unwrap();
+        for (h, value) in (0..=u16::MAX).zip(row) {
+            assert_eq!(value.to_bits(), f16_to_f32(h).to_bits(), "half {h:#06x}");
+        }
 
         let mut out = [0.0f32; 3];
         let raw: Vec<u8> = [0x3F80u16, 0xBF80, 0x0001].iter().flat_map(|v| v.to_le_bytes()).collect();
