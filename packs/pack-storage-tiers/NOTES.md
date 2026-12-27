@@ -240,3 +240,8 @@ search fed all its peer had read, and no test read a row it did not return. The 
 - The walk that opens the seal of every page, and the page the Store builds (it reads `Gate::last_use_of` for each
   thing's `unused_ms`); a tier on another disk or on the home machine.
 - `storage.where`, the people's report (row `storage-where-tells-the-tiers-places-and-copies-of-a-thing`).
+
+## Five-Loss Guard List (break-to-prove)
+
+- **sole-copy data lost**: Irreplaceable data keeps a folder copy even when warm names memory alone. Guard: `tiers::tests::memory_only_warm_still_backs_irreplaceable_things_with_a_folder_copy`. Break: in `src/tiers.rs`, `pairs`, `if !pairs.iter().any(|pair| pair.spot == Spot::Folder) {` becomes `if false && !pairs.iter().any(|pair| pair.spot == Spot::Folder) {`.
+- **read/write beyond grant**: A pin in one world never moves a thing in a different world or at vault scope. Guard: `tests/who_names_the_tier.rs::a_pin_put_at_one_world_never_moves_a_thing_of_another_world_or_of_the_vault`. Break: in `src/pins.rs`, `covers`, `within(&thing.place, &placed.place) && subject_covers(&placed.pin.on, thing)` becomes `subject_covers(&placed.pin.on, thing)`.

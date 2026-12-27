@@ -295,3 +295,8 @@ here one act makes one port call and one stage per entry, so the act is bounded 
   goes with its erase, and this one is there to be read by others. So AN ERASE OF THE ORIGINAL DOES NOT REACH IT.
 - `VersionRow` and `version_key` moved to the crate `forms-artifacts`, for a pack that hears `artifacts.version`.
 - CHOICE[turn-file-names]: the row that asked for it gives the verb no name; this one stands in until one is ruled.
+
+## Five-Loss Guard List (break-to-prove)
+
+- **secret leaves**: Place membership alone never admits a reader to a private pointer. Guard: `serve_check::tests::a_private_pointer_serves_only_the_owner_proved_in_this_call`. Break: in `src/serve_check.rs`, `tier_admits`, `ServeTier::Private => reader.owner_proved,` becomes `ServeTier::Private => reader.owner_proved || reader.place_member,`.
+- **read/write beyond grant**: A reader asking for a pinned version cannot be served a different version under an accessible pointer. Guard: `serve_check::tests::a_pinned_version_is_served_only_under_a_pointer_that_pins_it`. Break: in `src/serve_check.rs`, `pointer_admitted`, `&& *asked != pinned` becomes `&& false && *asked != pinned`.
