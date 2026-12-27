@@ -453,6 +453,37 @@ pub(crate) fn end_idle(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal>
     }
 }
 
+fn framed_hand_over(
+    shown: Preview,
+    by: HandOver,
+) -> Result<(Vec<PartArgs>, Vec<PlacedView>), Refusal> {
+    if shown.pending && by == HandOver::Finish {
+        return Err(bad_frame());
+    }
+    let mut parts = Vec::new();
+    let mut views = Vec::new();
+    for segment in shown.segments {
+        if let Some(view) = segment.view {
+            views.push(PlacedView {
+                at: parts.len() as u32,
+                view,
+            });
+        }
+        parts.push(PartArgs {
+            text: segment.text,
+            quote: None,
+        });
+    }
+    // Cancel and idle keep the unfinished segment's prose, but not its unvalidated view.
+    if !shown.text.is_empty() {
+        parts.push(PartArgs {
+            text: shown.text,
+            quote: None,
+        });
+    }
+    Ok((parts, views))
+}
+
 /// The saved parts, in order, as the one text of the turn, and every row of the stream to drop with its write. A
 /// stream that saved no text writes no turn (old FIX 3152: a stream that never started leaves nothing). Either way
 /// the batch expects the stream's row at the version this act read: of two ends of one stream (two finishes, a
@@ -460,32 +491,18 @@ pub(crate) fn end_idle(call: &Call<'_>, input: &[u8]) -> Result<Answer, Refusal>
 /// part under. The turn is written at the stream ROW's own place (where `talk.stream.begin` was judged).
 fn end_stream(call: &Call<'_>, key: RowKey, stored: Row, row: StreamRow, by: HandOver) -> Result<Answer, Refusal> {
     let version = stored.version();
-    let mut views = Vec::new();
-    let mut parts = Vec::new();
-    let mut dropping = if row.framed {
+    let (mut parts, views, mut dropping) = if row.framed {
         let shown = preview(call, &key, row.parts)?;
-        if shown.pending && by == HandOver::Finish {
-            return Err(bad_frame());
-        }
-        for segment in shown.segments {
-            if let Some(view) = segment.view {
-                views.push(PlacedView {
-                    at: parts.len() as u32,
-                    view,
-                });
-            }
-            parts.push(PartArgs {
-                text: segment.text,
-                quote: None,
-            });
-        }
-        (0..row.parts).map(|order| part_key(&key, order)).collect()
+        let (parts, views) = framed_hand_over(shown, by)?;
+        let dropping = (0..row.parts).map(|order| part_key(&key, order)).collect();
+        (parts, views, dropping)
     } else {
         let (text, dropping) = saved_text(call, &key, &row)?;
+        let mut parts = Vec::new();
         if !text.is_empty() {
             parts.push(PartArgs { text, quote: None });
         }
-        dropping
+        (parts, Vec::new(), dropping)
     };
     if parts.is_empty() {
         return Ok(ended_with_no_turn(&key, version, dropping));
@@ -570,6 +587,64 @@ mod tests {
     use crate::turn_plan::{Limits, plan_post};
     use core_pack_api::rows::store::Want;
     use proptest::prelude::*;
+
+    #[test]
+    fn p24_framed_stream_idle_and_cancel_hand_over_keep_open_prose_without_view() {
+        let frame = |sequence, text: &str, fragment: &str, end| PartRow {
+            text: text.into(),
+            frame: Some(StreamFrame {
+                sequence,
+                view_fragment: fragment.into(),
+                end,
+            }),
+        };
+        let part = |text: &str| PartArgs {
+            text: text.into(),
+            quote: None,
+        };
+        let check = |frames: &[PartRow], expected: &[PartArgs], views: &[PlacedView]| {
+            let hand_over = |by| {
+                let mut shown = Preview::default();
+                for (sequence, row) in frames.iter().enumerate() {
+                    shown.push(row, sequence as u32).unwrap();
+                }
+                framed_hand_over(shown, by)
+            };
+            assert_eq!(
+                hand_over(HandOver::Finish).unwrap_err().word,
+                words::LINK_REFUSED
+            );
+            for by in [HandOver::Cancel, HandOver::IdleFiring] {
+                let (parts, placed) = hand_over(by).unwrap();
+                assert_eq!(parts, expected, "{by:?}");
+                assert_eq!(placed, views, "{by:?}");
+            }
+        };
+
+        check(
+            &[
+                frame(0, "a long answer ", "{partial", false),
+                frame(1, "keeps going", "junk", false),
+            ],
+            &[part("a long answer keeps going")],
+            &[],
+        );
+        let score = serde_json::json!({
+            "pack": "studio", "component": "score", "version": 1,
+            "blocks": [{"start": 0, "end": 5, "data": "staff"}]
+        })
+        .to_string();
+        let view = serde_json::from_str(&score).unwrap();
+        check(
+            &[
+                frame(0, "Score", &score, true),
+                frame(1, "Tail prose", "{partial", false),
+            ],
+            &[part("Score"), part("Tail prose")],
+            &[PlacedView { at: 0, view }],
+        );
+        check(&[frame(0, "", "{partial", false)], &[], &[]);
+    }
 
     proptest! {
         // A draft saved before begin resolved handles can still fail either way at hand-over.

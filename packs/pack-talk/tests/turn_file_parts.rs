@@ -914,6 +914,222 @@ fn framed_segments_reconnect_and_fall_back_in_message_order() {
     assert_eq!(texts, words);
 }
 
+fn frame(sequence: u32, text: &str, fragment: &str, end: bool) -> (String, StreamFrame) {
+    let frame = StreamFrame {
+        sequence,
+        view_fragment: fragment.into(),
+        end,
+    };
+    (text.into(), frame)
+}
+
+fn framed_stream(
+    lab: &mut Lab,
+    quote: Option<QuoteArgs>,
+    frames: impl IntoIterator<Item = (String, StreamFrame)>,
+) -> StreamEndArgs {
+    let begin = StreamBeginArgs {
+        placing: placing(lab.room.id, lab.page(None).head),
+        quote,
+    };
+    let StreamSeen { stream, .. } = lab.done(None, verbs::STREAM_BEGIN, &begin);
+    for (text, frame) in frames {
+        let input = StreamAppendInput {
+            stream,
+            text,
+            frame: Some(frame),
+        };
+        let _: StreamProgress = lab.done(None, verbs::STREAM_APPEND, &input);
+    }
+    StreamEndArgs { stream }
+}
+
+fn score_view() -> String {
+    json!({
+        "pack": "studio", "component": "score", "version": 1,
+        "blocks": [{"start": 0, "end": 5, "data": "staff"}]
+    })
+    .to_string()
+}
+
+fn assert_stream_gone(lab: &mut Lab) {
+    assert!(lab.rows(&kinds::STREAM).is_empty());
+    assert!(lab.rows(&kinds::STREAM_PART).is_empty());
+}
+
+fn read_incomplete(lab: &mut Lab, turn: Id, expected: &[&str]) -> RelayTurnRead {
+    let read = lab.read_turn(None, turn);
+    let turn = read.turn.as_ref().expect("the stream posted a turn");
+    assert_eq!(turn.end, End::Incomplete);
+    let texts: Vec<_> = turn
+        .messages
+        .iter()
+        .map(|m| m.text.as_deref().unwrap())
+        .collect();
+    assert_eq!(texts, expected);
+    read
+}
+
+#[test]
+fn p24_framed_stream_cancel_keeps_open_segment_prose_and_drops_unvalidated_view() {
+    use pack_talk::turn_messages::Presentation;
+    let mut lab = Lab::open();
+    let cancel = |lab: &mut Lab, end: StreamEndArgs| {
+        assert_eq!(
+            lab.refused(None, verbs::STREAM_FINISH, &end),
+            words::LINK_REFUSED
+        );
+        let ended: StreamEnded = lab.done(None, verbs::STREAM_CANCEL, &end);
+        assert_stream_gone(lab);
+        let posted = ended.posted.expect("cancel keeps saved prose");
+        assert_eq!(posted.end, End::Incomplete);
+        posted
+    };
+
+    let anchor = lab.post(None, lab.to(&[]), "anchor");
+    let quote = QuoteArgs {
+        message: anchor.messages[0],
+        start: 0,
+        end: 6,
+    };
+    let end = framed_stream(
+        &mut lab,
+        Some(quote),
+        [
+            frame(0, "a long answer ", "{\"bad", false),
+            frame(1, "keeps going", "not-json", false),
+        ],
+    );
+    let posted = cancel(&mut lab, end);
+    assert_eq!(posted.messages.len(), 1);
+    let read = read_incomplete(&mut lab, posted.turn, &["a long answer keeps going"]);
+    let turn = read.turn.as_ref().unwrap();
+    assert_eq!(turn.messages[0].row.quote, Some(quote));
+    assert!(lab.rows(&kinds::TURN_VIEW).is_empty());
+    let plain = read.transcript(|_| true);
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0].text, "a long answer keeps going");
+    assert!(matches!(plain[0].presentation, Presentation::Text));
+    let serialized = json!(plain).to_string();
+    assert!(!serialized.contains(r#"{\"bad"#));
+    assert!(!serialized.contains("not-json"));
+
+    let score = score_view();
+    let end = framed_stream(
+        &mut lab,
+        None,
+        [
+            frame(0, "Before", "", true),
+            frame(1, "Score", &score, true),
+            frame(2, "Tail ", "{\"broken", false),
+            frame(3, "words", "", false),
+        ],
+    );
+    let posted = cancel(&mut lab, end);
+    assert_eq!(posted.messages.len(), 3);
+    let expected = ["Before", "Score", "Tail words"];
+    let read = read_incomplete(&mut lab, posted.turn, &expected);
+    assert_eq!(lab.rows(&kinds::TURN_VIEW).len(), 1);
+    assert_eq!(
+        read.turn_files[0].views[0].row.messages,
+        [posted.messages[1]]
+    );
+    let rich = read.transcript(|v| v.pack == "studio" && v.version == 1);
+    assert_eq!(rich.len(), 3);
+    assert!(matches!(rich[0].presentation, Presentation::Text));
+    assert!(matches!(rich[1].presentation, Presentation::Render(_)));
+    assert!(matches!(rich[2].presentation, Presentation::Text));
+    let fallback = read.transcript(|_| false);
+    let words: Vec<_> = fallback.iter().map(|part| part.text).collect();
+    assert_eq!(words, expected);
+
+    let turns = lab.rows(&kinds::TURN).len();
+    let end = framed_stream(&mut lab, None, [frame(0, "", "{\"partial", false)]);
+    let ended: StreamEnded = lab.done(None, verbs::STREAM_CANCEL, &end);
+    assert_eq!(ended, StreamEnded { posted: None });
+    assert_eq!(lab.rows(&kinds::TURN).len(), turns);
+    assert_stream_gone(&mut lab);
+}
+
+#[test]
+fn p24_framed_stream_idle_firing_preserves_open_segment_prose_under_talk_n5() {
+    use pack_talk::turn_messages::Presentation;
+    let mut lab = Lab::open();
+    lab.set(keys::STREAM_IDLE_AFTER, 30.into());
+    let fire = |lab: &mut Lab| {
+        let tick = lab.vault.tick_after(31_000);
+        assert!(
+            tick.receipts
+                .iter()
+                .any(|r| r.verb == verbs::STREAM_END_IDLE)
+        );
+    };
+    let recover = |lab: &mut Lab, end: StreamEndArgs, count: usize| {
+        let streams = lab.rows(&kinds::STREAM);
+        let parts = lab.rows(&kinds::STREAM_PART);
+        let turns = lab.rows(&kinds::TURN).len();
+        assert_eq!(streams.len(), 1);
+        assert_eq!(parts.len(), count);
+        // TALK-N5: the pack job has no roster. A second firing proves it re-armed the deadline.
+        for _ in 0..2 {
+            fire(lab);
+            assert!(lab.rows(&kinds::STREAM).keys().eq(streams.keys()));
+            assert_eq!(lab.rows(&kinds::STREAM_PART), parts);
+            assert_eq!(lab.rows(&kinds::TURN).len(), turns);
+        }
+        let ended: StreamEnded = lab.done(None, verbs::STREAM_CANCEL, &end);
+        assert_stream_gone(lab);
+        let posted = ended.posted.expect("the writer can recover the saved text");
+        assert_eq!(posted.end, End::Incomplete);
+        posted.turn
+    };
+
+    let end = framed_stream(
+        &mut lab,
+        None,
+        [
+            frame(0, "before crash ", "{partial", false),
+            frame(1, "tail words", "", false),
+        ],
+    );
+    let turn = recover(&mut lab, end, 2);
+    let read = read_incomplete(&mut lab, turn, &["before crash tail words"]);
+    assert!(lab.rows(&kinds::TURN_VIEW).is_empty());
+    let plain = read.transcript(|_| true);
+    assert_eq!(plain.len(), 1);
+    assert_eq!(plain[0].text, "before crash tail words");
+    assert!(matches!(plain[0].presentation, Presentation::Text));
+
+    let score = score_view();
+    let end = framed_stream(
+        &mut lab,
+        None,
+        [
+            frame(0, "Score", &score, true),
+            frame(1, "Part ", "{\"bad", false),
+            frame(2, "two", "junk", false),
+        ],
+    );
+    let turn = recover(&mut lab, end, 3);
+    let read = read_incomplete(&mut lab, turn, &["Score", "Part two"]);
+    assert_eq!(lab.rows(&kinds::TURN_VIEW).len(), 1);
+    let score = read.turn.as_ref().unwrap().messages[0].message;
+    assert_eq!(read.turn_files[0].views[0].row.messages, [score]);
+    let rich = read.transcript(|v| v.pack == "studio" && v.version == 1);
+    assert_eq!(rich.len(), 2);
+    assert!(matches!(rich[0].presentation, Presentation::Render(_)));
+    assert!(matches!(rich[1].presentation, Presentation::Text));
+    let serialized = json!(rich).to_string();
+    assert!(!serialized.contains(r#"{\"bad"#));
+    assert!(!serialized.contains("junk"));
+
+    let turns = lab.rows(&kinds::TURN).len();
+    framed_stream(&mut lab, None, [frame(0, "", "{partial", false)]);
+    fire(&mut lab);
+    assert_stream_gone(&mut lab);
+    assert_eq!(lab.rows(&kinds::TURN).len(), turns);
+}
+
 #[test]
 fn a_block_comment_is_a_scoped_reply_and_keeps_no_copy_when_the_plan_goes() {
     use core_gate::core_body::part_a::scope::History;
