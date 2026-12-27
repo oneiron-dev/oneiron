@@ -132,8 +132,9 @@ fn pairs_of(kept: &LargeKept) -> Vec<CopyPair> {
     kept.copies.iter().map(|copy| copy.pair).collect()
 }
 
-/// What the pilot's journal store may hold of its files of pages: less than any page.
-const TINY_MEMORY: u64 = 1024;
+/// What the pilot's journal store may hold of its files of pages: less than any page (even a
+/// single-row body page is larger than 1 byte, so no page read stays cached).
+const TINY_MEMORY: u64 = 1;
 
 /// The engine on disk the run goes through: `STORE_PILOT_ENGINE=lmdb` (with the feature `lmdb`)
 /// for `Store::open_lmdb`; else the journal, `Store::open`.
@@ -459,6 +460,15 @@ impl Pilot {
     }
     fn log_bytes(&self) -> u64 {
         self.open.as_ref().expect("the pilot holds an open store between calls").1.log_bytes()
+    }
+    pub(crate) fn hold_pages_under(&mut self, bytes: Option<u64>) {
+        self.handle().hold_pages_under(bytes);
+    }
+    pub(crate) fn pages_held_count(&self) -> Option<u64> {
+        self.store().pages_held().map(|held| held.pages)
+    }
+    pub(crate) fn held_snapshots_len(&self) -> usize {
+        self.held.len()
     }
 
     /// Makes one call at the door, then compares the Store with the model.
@@ -2066,6 +2076,25 @@ impl Pilot {
                 continue;
             }
             let read = s.raw_rows().count();
+            if s.fault().is_none() {
+                for k in key_space() {
+                    let _ = s.get(&k);
+                    if s.fault().is_some() {
+                        break;
+                    }
+                }
+            }
+            if s.fault().is_none() {
+                for w in 0..2 {
+                    let _ = s.markers(&work(w));
+                    if s.fault().is_some() {
+                        break;
+                    }
+                }
+            }
+            if s.fault().is_none() {
+                let _ = s.raw_rows().count();
+            }
             match s.fault() {
                 None => still.push((s, m, earlier)),
                 Some(r) if r.word == words::MOMENT_GONE => {}
@@ -2101,7 +2130,11 @@ impl Pilot {
             }
             let want = if s.mode() == SnapshotMode::Shown { m.shown_rows() } else { m.rows.clone() };
             for k in key_space() {
-                if s.get(&k) != want.get(&k).cloned() {
+                let got = s.get(&k);
+                if let Some(refusal) = s.fault() {
+                    return Err(moment(format!("a read of it ended {refusal}")));
+                }
+                if got != want.get(&k).cloned() {
                     return Err(moment(format!("its get of {k:?} differs")));
                 }
             }
@@ -2111,6 +2144,9 @@ impl Pilot {
                 }
             }
             let markers: Vec<Marker> = (0..2).flat_map(|w| s.markers(&work(w))).collect();
+            if let Some(refusal) = s.fault() {
+                return Err(moment(format!("a read of it ended {refusal}")));
+            }
             self.marker_tokens(&markers, m, false).map_err(moment)?;
         }
         Ok(())

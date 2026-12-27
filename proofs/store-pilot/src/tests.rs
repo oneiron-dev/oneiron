@@ -605,3 +605,89 @@ fn a_copy_move_and_a_units_wake_stopped_after_each_step_then_an_open_hold_the_mo
     assert_eq!(t.text_alike, 0, "{t:?}");
     assert!(t.unit_wakes >= 7, "{t:?}");
 }
+
+/// Regression for the 10-call shrunk counterexample from `the_store_holds`:
+/// 1. Under the pilot's normal `TINY_MEMORY`, the exact 10-call sequence passes cleanly.
+/// 2. Even when the earlier open holds a 1024-byte page cache so the unlinked unit body page
+///    stays cached through `s.raw_rows()`, `held_let_go` exercises `s.get(&k)` across `key_space`
+///    and retires the earlier-open snapshot cleanly on `store.moment_gone`.
+/// 3. A same-open snapshot (no reopen) is never retired and keeps its full moment across
+///    `PackUnit` with zero `store.moment_gone`.
+#[test]
+fn an_earlier_open_snapshot_with_cached_body_evicted_after_pack_unit_retires_cleanly() {
+    let calls = [
+        Call::Apply(ChangePlan {
+            expects: vec![],
+            ops: vec![OpPlan::Put { key: 0, kind: 0, value: 0, place: 0 }],
+        }),
+        Call::ScanRange { table: 0, from: 0, to: Some(0), limit: 0, view: ScanView::Raw },
+        Call::Prune(PrunePlan { later: 7, retention: 6 }),
+        Call::ClearTaken { pick: 6, made_up: false },
+        Call::Scrub,
+        Call::PackUnit { step: None },
+        Call::CrashApply {
+            change: ChangePlan {
+                expects: vec![],
+                ops: vec![OpPlan::Put { key: 2, kind: 1, value: 2, place: 1 }],
+            },
+            step: 7,
+            proved: false,
+        },
+        Call::TakeSnapshot { shown: false },
+        Call::MoveTextTwo {
+            key: 1,
+            first: PackingPlan::Whole,
+            second: PackingPlan::Whole,
+            step: Some(4),
+        },
+        Call::PackUnit { step: None },
+    ];
+    // 1. Exact 10-call shrunk sequence under the pilot's default configuration.
+    run(&calls).unwrap_or_else(|e| panic!("default run: {e}"));
+
+    // 2. Exact 10-call sequence with a 1024-byte cache on the snapshot's open so the body page
+    //    is actually cached before Call 10 and evicted only when `held_let_go` probes `s.get`.
+    let mut cached = Pilot::new(Plan::default()).unwrap_or_else(|e| panic!("{e}"));
+    for c in &calls[..7] {
+        cached.step(c).unwrap_or_else(|e| panic!("cached setup: {e}"));
+    }
+    cached.hold_pages_under(Some(1024));
+    cached.step(&calls[7]).unwrap_or_else(|e| panic!("cached snapshot: {e}"));
+    if DiskEngine::chosen().keeps_pages() {
+        assert!(
+            cached.pages_held_count().is_some_and(|pages| pages > 0),
+            "expected the 1024-byte cache to retain the body page before reopen"
+        );
+    }
+    cached.step(&calls[8]).unwrap_or_else(|e| panic!("cached crash move: {e}"));
+    assert_eq!(cached.held_snapshots_len(), 1);
+    cached.step(&calls[9]).unwrap_or_else(|e| panic!("cached pack unit: {e}"));
+    if DiskEngine::chosen().keeps_pages() {
+        assert_eq!(
+            cached.held_snapshots_len(),
+            0,
+            "earlier-open snapshot with unlinked body must retire cleanly after PackUnit"
+        );
+    }
+
+    // 3. Same-open snapshot without reopen must stay held and keep its full moment across
+    //    PackUnit with zero `store.moment_gone`.
+    let same_open_calls = [
+        Call::Apply(change(vec![put(0, 0, 0)])),
+        Call::Scrub,
+        Call::PackUnit { step: None },
+        Call::Apply(change(vec![put(2, 1, 2)])),
+        Call::TakeSnapshot { shown: false },
+        Call::PackUnit { step: None },
+        Call::MoveText { key: 0, packing: None },
+    ];
+    let mut same_open = Pilot::new(Plan::default()).unwrap_or_else(|e| panic!("{e}"));
+    for c in &same_open_calls {
+        same_open.step(c).unwrap_or_else(|e| panic!("same-open: {e}"));
+    }
+    assert_eq!(
+        same_open.held_snapshots_len(),
+        1,
+        "same-open snapshot must stay held across PackUnit without retiring"
+    );
+}
