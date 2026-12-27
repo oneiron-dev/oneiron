@@ -299,3 +299,32 @@ impl<'de> Deserialize<'de> for FaceSeen {
         deserializer.deserialize_any(Either)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::Purpose;
+    use core_rows::form;
+
+    #[test]
+    fn face_fields_and_stored_forms_identify_the_same_face() {
+        for n in 0..2_500u32 {
+            let file = Id::of(Purpose::new("test.face"), &[&n.to_le_bytes()]);
+            let number = if n % 2 == 0 { n } else { u32::MAX - n / 2 };
+            let version = if n % 2 == 0 { u64::MAX - u64::from(n) } else { u64::from(n) };
+            for face in [Face::Number(number), Face::File { file, version }] {
+                let field = face.to_field();
+                let from_field = Face::from_field(&field).unwrap();
+                assert_eq!(from_field, face);
+                assert_eq!(from_field.to_field(), field);
+                let bytes = form::encode(&face).unwrap();
+                assert_eq!(form::decode::<Face>(&bytes), Ok(from_field));
+            }
+        }
+        assert_eq!(Face::from_field("4294967296"), None);
+        let file = Id::of(Purpose::new("test.face"), &[]).to_hex();
+        for version in ["0", "01", "18446744073709551616"] {
+            assert_eq!(Face::from_field(&format!("file:{file}:{version}")), None);
+        }
+    }
+}

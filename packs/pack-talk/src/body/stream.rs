@@ -788,3 +788,105 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod framed_partition_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    fn row(sequence: u32, text: &str, end: bool) -> PartRow {
+        PartRow {
+            text: text.into(),
+            frame: Some(StreamFrame { sequence, view_fragment: String::new(), end }),
+        }
+    }
+
+    fn preview_of(rows: &[PartRow]) -> Preview {
+        let mut shown = Preview::default();
+        for (sequence, part) in rows.iter().enumerate() {
+            shown.push(part, sequence as u32).expect("frames are built in sequence");
+        }
+        shown
+    }
+
+    // Cut only between Unicode scalars; mark the last frame of each complete segment.
+    fn framed_rows(segments: &[String], tail: &str, width: usize) -> Vec<PartRow> {
+        let mut rows = Vec::new();
+        for (text, complete) in segments.iter().map(|s| (s.as_str(), true)).chain([(tail, false)]) {
+            let mut rest = text;
+            while !rest.is_empty() {
+                let end = rest.char_indices().nth(width).map_or(rest.len(), |(n, _)| n);
+                let (part, next) = rest.split_at(end);
+                rows.push(row(rows.len() as u32, part, complete && next.is_empty()));
+                rest = next;
+            }
+        }
+        rows
+    }
+
+    proptest! {
+        // Reassembly must not depend on frame chunking: at `width`, and
+        // coalesced (64 exceeds every generated text), the preview agrees.
+        #[test]
+        fn framed_reassembly_is_independent_of_frame_chunking(
+            segments in prop::collection::vec("[a-zé茶🦀]{1,12}", 1..5),
+            tail in "[a-zé茶🦀]{0,12}",
+            width in 1usize..6usize,
+        ) {
+            let rows = framed_rows(&segments, &tail, width);
+            let shown = preview_of(&rows);
+            let coalesced = preview_of(&framed_rows(&segments, &tail, 64));
+            prop_assert_eq!(&shown.segments, &coalesced.segments);
+            prop_assert_eq!(shown.text.as_str(), coalesced.text.as_str());
+            prop_assert_eq!(shown.pending, coalesced.pending);
+            let expected_segments: Vec<StreamSegment> = segments
+                .iter()
+                .map(|text| StreamSegment { text: text.clone(), view: None })
+                .collect();
+            prop_assert_eq!(&shown.segments, &expected_segments);
+            prop_assert_eq!(shown.text.as_str(), tail.as_str());
+            prop_assert_eq!(shown.pending, !tail.is_empty());
+
+            let completed: Vec<PartArgs> = segments
+                .iter()
+                .map(|text| PartArgs { text: text.clone(), quote: None })
+                .collect();
+            let mut kept = completed.clone();
+            if !tail.is_empty() {
+                kept.push(PartArgs { text: tail.to_string(), quote: None });
+            }
+            // Cancel and idle keep completed segments plus unfinished prose.
+            for by in [HandOver::Cancel, HandOver::IdleFiring] {
+                let (parts, views) =
+                    framed_hand_over(preview_of(&rows), by).expect("unfinished prose keeps");
+                prop_assert_eq!(&parts, &kept);
+                prop_assert!(views.is_empty(), "prose frames carry no view");
+            }
+            // Finish needs every segment ended: a pending tail is refused.
+            let finished = framed_hand_over(preview_of(&rows), HandOver::Finish);
+            if tail.is_empty() {
+                let (parts, views) = finished.expect("all segments ended");
+                prop_assert_eq!(parts, completed);
+                prop_assert!(views.is_empty());
+            } else {
+                let refused = finished.expect_err("finish with a pending segment");
+                prop_assert_eq!(refused.word, words::LINK_REFUSED);
+            }
+        }
+
+        #[test]
+        fn a_frame_ahead_of_its_sequence_is_refused_and_prior_segments_stand(
+            text in "[a-zé茶🦀]{1,12}",
+            ahead in 1u32..8u32,
+        ) {
+            let mut shown = Preview::default();
+            shown.push(&row(0, &text, true), 0).expect("one complete segment");
+            let refused =
+                shown.push(&row(1 + ahead, "next", false), 1).expect_err("out of sequence");
+            prop_assert_eq!(refused.word, words::LINK_REFUSED);
+            prop_assert_eq!(shown.segments, vec![StreamSegment { text, view: None }]);
+            prop_assert_eq!(shown.text.as_str(), "");
+            prop_assert!(!shown.pending);
+        }
+    }
+}

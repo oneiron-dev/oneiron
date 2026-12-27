@@ -447,3 +447,52 @@ fn a_program_of_format_10_refuses_a_folder_this_build_wrote_and_its_own_folder_o
     assert!(store.now().image() == moment);
     assert_eq!(std::fs::read(&stamp_file).unwrap(), of_this_build.as_bytes());
 }
+
+mod frames {
+    use super::*;
+    use proofs_harness::proptest::{self, prelude::*};
+
+    proptest! {
+        #[test]
+        fn an_interrupted_append_preserves_the_preceding_frame(
+            first in prop::collection::vec(any::<u8>(), 1..64),
+            last in prop::collection::vec(any::<u8>(), 1..256),
+            cut in any::<proptest::sample::Index>(),
+        ) {
+            let mut log = frame_of(&first);
+            let boundary = log.len();
+            let frame = frame_of(&last);
+            let split = cut.index(frame.len());
+            log.extend_from_slice(&frame[..split]);
+            let Frame::Whole { sealed, end } = frame_at(&log, 0) else {
+                return Err(TestCaseError::fail("the first frame was complete"));
+            };
+            prop_assert_eq!(sealed, first.as_slice());
+            prop_assert_eq!(end, boundary);
+            prop_assert!(matches!(frame_at(&log, end), Frame::Torn));
+
+            log.extend_from_slice(&frame[split..]);
+            let Frame::Whole { sealed, end } = frame_at(&log, boundary) else {
+                return Err(TestCaseError::fail("the append is now complete"));
+            };
+            prop_assert_eq!(sealed, last.as_slice());
+            prop_assert_eq!(end, log.len());
+            prop_assert_eq!(frame_of(sealed), frame);
+        }
+    }
+
+    #[test]
+    fn a_damaged_record_is_a_discardable_tail_only_at_eof() {
+        let mut log = frame_of(b"first");
+        let at = log.len();
+        log.extend(frame_of(b"second"));
+        log[at + FRAME_HEAD] ^= 1;
+        let Frame::Damaged { end } = frame_at(&log, at) else {
+            panic!("the payload no longer matches its check");
+        };
+        assert_eq!(end, Some(log.len()));
+        assert!(is_tail(&log, at, end));
+        log.extend(frame_of(b"third"));
+        assert!(!is_tail(&log, at, end));
+    }
+}

@@ -941,6 +941,46 @@ mod tests {
     }
 
     #[test]
+    fn a_public_receiving_key_has_the_same_id_in_both_binary_forms() {
+        use core_rows::form;
+
+        let key = crate::Keystore::in_memory().receiving_key().unwrap();
+        let stored = form::encode(&key).unwrap();
+        let wire = postcard::to_allocvec(&key).unwrap();
+        for read in [
+            ReceivingKey::from_bytes(key.as_bytes()).unwrap(),
+            form::decode::<ReceivingKey>(&stored).unwrap(),
+            postcard::from_bytes::<ReceivingKey>(&wire).unwrap(),
+        ] {
+            assert_eq!(read.id(), key.id());
+            assert!(read == key);
+        }
+    }
+
+    #[test]
+    fn envelope_readers_agree_at_binary_length_boundaries() {
+        use core_rows::form;
+
+        let key = fresh_bytes32();
+        for len in [1, 31, 32, 33, 127, 128, 255, 256, 257, 16_383, 16_384] {
+            let envelope = seal_with(&key, A, b"test", &vec![42; len]);
+            let bytes = envelope.as_bytes();
+            assert_eq!(Envelope::from_borrowed(bytes).unwrap(), envelope);
+            assert_eq!(Envelope::from_bytes(bytes.to_vec()).unwrap(), envelope);
+
+            let stored = form::encode(&envelope).unwrap();
+            let read = form::decode::<Envelope>(&stored).unwrap();
+            assert_eq!(read.as_bytes(), bytes);
+            assert_eq!(form::encode(&read).unwrap(), stored);
+
+            let wire = postcard::to_allocvec(&envelope).unwrap();
+            let (read, rest) = postcard::take_from_bytes::<Envelope>(&wire).unwrap();
+            assert!(rest.is_empty());
+            assert_eq!(read.into_bytes(), bytes);
+        }
+    }
+
+    #[test]
     fn an_envelope_opens_only_with_its_key_purpose_and_binding() {
         let key = fresh_bytes32();
         let env = seal_with(&key, A, b"thing-1", b"value");

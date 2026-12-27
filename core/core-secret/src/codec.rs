@@ -144,3 +144,37 @@ macro_rules! one_binary {
     };
 }
 pub(crate) use one_binary;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_base::Purpose;
+
+    #[test]
+    fn a_counted_field_leaves_the_following_fields_intact() {
+        for n in 0..5_000u32 {
+            let payload = vec![n as u8; (n % 513) as usize];
+            let id = Id::of(Purpose::new("test.codec"), &[&payload]);
+            let fixed = [n as u8; 32];
+            let expected_len = 1 + 4 + payload.len() + 33 + 32 + 4;
+            let mut out = Writer::with_capacity(expected_len);
+            out.u8(1);
+            out.bytes(&payload);
+            out.id(&id);
+            out.bytes32(&fixed);
+            out.u32(n);
+            assert_eq!(out.buf.len(), expected_len);
+            assert_eq!(&out.buf[1..5], &(payload.len() as u32).to_le_bytes());
+
+            let mut input = Reader::new(&out.buf);
+            assert_eq!(input.u8(), Some(1));
+            assert_eq!(input.bytes(), Some(payload.as_slice()));
+            assert_eq!(input.id(), Some(id));
+            assert_eq!(input.bytes32(), Some(fixed));
+            assert!(!input.is_done());
+            assert_eq!(input.u32(), Some(n));
+            assert!(input.is_done());
+            assert_eq!(input.u8(), None);
+        }
+    }
+}

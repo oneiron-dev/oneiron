@@ -839,6 +839,47 @@ mod tests {
         );
     }
 
+    proptest::proptest! {
+        #[test]
+        fn whole_render_and_numbered_segments_project_the_same_tree(
+            children in 0usize..6, generation in proptest::prelude::any::<u64>(), label in "[a-zé茶]{1,16}",
+            patch in proptest::prelude::any::<bool>(),
+        ) {
+            use crate::wire::generated_ui::GeneratedUiDecoded;
+            use proptest::prop_assert_eq;
+
+            let mut render = wide_render(children);
+            render.fallback_text = text(&label);
+            render.nodes[0].fallback_text = text(&label);
+            let wire = serde_json::to_string(&render).unwrap();
+            let GeneratedUiDecoded::Supported(decoded) = GeneratedUiRender::decode_json(&wire).unwrap()
+            else {
+                return Err(proptest::test_runner::TestCaseError::fail("a current render must be supported"));
+            };
+            prop_assert_eq!(&decoded, &render);
+            prop_assert_eq!(serde_json::to_string(&decoded).unwrap(), wire);
+
+            let profile = if patch { GeneratedUiStreamProfile::Patch } else { GeneratedUiStreamProfile::FullModel };
+            let segments = render.segments_for_profile(profile);
+            prop_assert_eq!(segments.len(), render.nodes.len() + 2 + usize::from(patch));
+            prop_assert_eq!(matches!(segments.last(), Some(GeneratedUiSegment::CardReady(_))), patch);
+            let mut stream = GeneratedUiStream::new();
+            for (sequence, segment) in segments.iter().enumerate() {
+                let line = segment.to_json_line().unwrap();
+                let read: GeneratedUiSegment = serde_json::from_str(&line).unwrap();
+                prop_assert_eq!(&read, segment);
+                prop_assert_eq!(read.to_json_line().unwrap(), line);
+
+                // The transport can deliver an identical numbered frame twice.
+                let numbered = read.to_numbered_json_line(generation, sequence as u64).unwrap();
+                stream.push_json(&numbered).unwrap();
+                stream.push_json(&numbered).unwrap();
+                prop_assert_eq!(stream.next_sequence(), Some(sequence + 1));
+            }
+            prop_assert_eq!(stream.into_render().unwrap(), render);
+        }
+    }
+
     mod carry_state {
         //! A live re-render of the same card carries the replaced card's `$state` over, key by key, where the new
         //! render declares the key with the same kind and its `$bind`s accept the value; any other key keeps the

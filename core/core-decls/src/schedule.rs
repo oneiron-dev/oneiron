@@ -482,6 +482,46 @@ mod tests {
     }
 
     #[test]
+    fn stored_jobs_and_their_individual_fields_agree() {
+        for n in 0..5_000u64 {
+            // Cover both sides of MessagePack integer widths, including the full u64 range.
+            let period = match n / 5 {
+                0 => u64::MAX,
+                1 => u64::from(u32::MAX),
+                2 => u64::from(u32::MAX) + 1,
+                3 => 65_535,
+                4 => 65_536,
+                n => n - 4,
+            };
+            let mut job = match n % 5 {
+                0 => JobDecl::new(DIGEST, When::Every { period_ms: period }),
+                1 => JobDecl::new(DIGEST, When::Deadline),
+                2 => JobDecl::new(DIGEST, When::PerArming),
+                3 => JobDecl::new(DIGEST, When::Setting(Name::new("notes.cadence"))),
+                _ => JobDecl::hearing(DIGEST).in_stretches_of(n as u32),
+            };
+            if n & 1 != 0 {
+                let args = vec![ArgSource::Literal(period.to_le_bytes().to_vec()), ArgSource::Place];
+                job = job.calls(Name::new("dispatch.wake"), args);
+            }
+            if n & 2 != 0 {
+                job = job.switched_by(Name::new("notes.digest.on"));
+            }
+            if n & 4 != 0 {
+                job = job.at_its_subject();
+            }
+            let mut stored = form::encode(&job).unwrap();
+            let decoded = form::decode::<JobDecl>(&stored).unwrap();
+            assert_eq!(decoded, job);
+            assert_eq!(form::encode(&decoded).unwrap(), stored);
+            assert_eq!(form::field::<When>(&stored, "when").unwrap(), job.when);
+            stored.push(0);
+            assert_eq!(form::decode::<JobDecl>(&stored), Err(form::FormError::NotCanonical));
+            assert!(form::field::<When>(&stored, "when").is_err());
+        }
+    }
+
+    #[test]
     fn a_wall_time_trigger_is_added_last_so_no_stored_byte_of_an_older_trigger_moves() {
         use core_rows::scope::Place;
         use core_rows::store::{Draft, RowKey};

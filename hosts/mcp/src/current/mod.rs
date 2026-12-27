@@ -581,6 +581,45 @@ mod tests {
     }
 
     #[test]
+    fn stdio_preserves_ids_across_buffer_splits_and_request_revisions() {
+        use std::io::BufReader;
+
+        let server = server();
+        let notification = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        for n in 0..5_000u64 {
+            let id = format!("会話🦀\n\"\\{n}");
+            let ping = json!({"jsonrpc":"2.0", "id":id, "method":"ping"});
+            let current = request(n, "ping", "");
+            // No reply to the notification or blank line. The final request may end at EOF.
+            let input = format!("{current}\r\n\n{notification}\n{ping}");
+            let mut bytes = Vec::new();
+            let chunk = 1 + (n as usize % input.len());
+            server.serve(BufReader::with_capacity(chunk, input.as_bytes()), &mut bytes).unwrap();
+            let output = std::str::from_utf8(&bytes).unwrap();
+            assert!(output.ends_with('\n'));
+            let mut lines = output.lines().map(|line| serde_json::from_str::<Value>(line).unwrap());
+            let first = lines.next().unwrap();
+            assert_eq!(first["id"], n);
+            assert_eq!(first["error"]["code"], -32601); // No ping in the current revision.
+            assert_eq!(lines.next().unwrap(), json!({"jsonrpc":"2.0", "id":id, "result":{}}));
+            assert!(lines.next().is_none());
+        }
+    }
+
+    #[test]
+    fn a_bad_line_reports_its_own_error_and_the_next_line_still_answers() {
+        let input = "{\n[]\n{\"jsonrpc\":\"2.0\",\"id\":7,\"method\":\"ping\"}\n";
+        let mut output = Vec::new();
+        server().serve(input.as_bytes(), &mut output).unwrap();
+        let replies: Vec<Value> = std::str::from_utf8(&output).unwrap().lines()
+            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(replies.len(), 3);
+        assert_eq!(replies[0]["error"]["code"], -32700);
+        assert_eq!(replies[1]["error"]["code"], -32600);
+        assert_eq!(replies[2], json!({"jsonrpc":"2.0", "id":7, "result":{}}));
+    }
+
+    #[test]
     fn each_message_decides_its_own_revision_and_nothing_is_kept() {
         let (s, replies) = (server(), Replies::new(0));
         let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;

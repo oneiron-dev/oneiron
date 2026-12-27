@@ -78,6 +78,46 @@ proptest! {
     }
 }
 
+proptest! {
+    #[test]
+    fn stored_and_hex_ids_keep_order_and_hash_lookups(
+        left in any::<[u8; 32]>(), right in any::<[u8; 32]>(),
+    ) {
+        use core_base::{Id, hex};
+        use std::collections::HashMap;
+
+        let a = HeldId::of(&[&left]).id();
+        let b = HeldId::of(&[&right]).id();
+        prop_assert_eq!(a.cmp(&b), a.to_stored().cmp(&b.to_stored()));
+        prop_assert_eq!(a.cmp(&b), a.to_hex().cmp(&b.to_hex()));
+        let index = HashMap::from([(a, left)]);
+        let stored = hex::decode::<33>(&a.to_hex()).unwrap();
+        prop_assert_eq!(stored, a.to_stored());
+        let read = Id::from_stored(&stored).unwrap();
+        prop_assert_eq!(read, a);
+        prop_assert_eq!(index.get(&read), Some(&left));
+        prop_assert!(Id::from_stored(&stored[..32]).is_none());
+    }
+
+    #[test]
+    fn a_typed_record_has_one_encoding_and_consumes_the_whole_input(
+        parts in prop::collection::vec(prop::collection::vec(any::<u8>(), 0..16), 0..5),
+        fields in prop::collection::btree_map("[a-z]{1,6}", any::<i64>(), 0..6),
+    ) {
+        use core_base::fingerprint::{CanonicalReadError, canonical_bytes, read_canonical};
+        type Record = (HeldId, std::collections::BTreeMap<String, i64>);
+
+        let record = (HeldId::of(&as_slices(&parts)), fields);
+        let mut bytes = canonical_bytes(&record).unwrap();
+        let read = read_canonical::<Record>(&bytes).unwrap();
+        prop_assert_eq!(&read, &record);
+        prop_assert_eq!(&canonical_bytes(&read).unwrap(), &bytes);
+        prop_assert!(read_canonical::<Record>(&bytes[..bytes.len() - 1]).is_err());
+        bytes.push(0);
+        prop_assert_eq!(read_canonical::<Record>(&bytes), Err(CanonicalReadError::NotCanonical));
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Register
 // ---------------------------------------------------------------------------------------------

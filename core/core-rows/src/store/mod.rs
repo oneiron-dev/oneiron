@@ -811,3 +811,95 @@ mod tests {
         assert_eq!(ByteRange { from: 0, len: 4096 }, ByteRange { from: 0, len: 4096 });
     }
 }
+
+#[cfg(test)]
+mod row_forms {
+    use super::*;
+    use crate::scope::Axis;
+    use proptest::prelude::*;
+
+    fn id(seed: u64) -> Id {
+        Id::of(Purpose::new("test.rows.store"), &[&seed.to_be_bytes()])
+    }
+
+    fn axis() -> impl Strategy<Value = Axis> {
+        prop::option::of(0..4u64).prop_map(|n| n.map_or(Axis::Whole, |n| Axis::One(id(n))))
+    }
+
+    fn place() -> impl Strategy<Value = Place> {
+        (0..3u64, axis(), axis(), axis()).prop_map(|(world, facet, relationship, project)| {
+            Place { world: id(world), facet, relationship, project }
+        })
+    }
+
+    #[derive(Serialize, Deserialize)]
+    struct Positional(#[serde(with = "row_positional")] Row, u64);
+
+    #[derive(Serialize, Deserialize, Debug, PartialEq)]
+    struct Note {
+        title: String,
+        words: u32,
+    }
+
+    proptest! {
+        #[test]
+        fn stored_and_positional_rows_preserve_scope_stamp_and_readers(
+            place in place(), when in any::<u64>(), tail in any::<u64>(),
+            body in prop::collection::vec(any::<u8>(), 0..64), band in prop::option::of(0u8..4),
+        ) {
+            let stamp = Stamp { who: id(1), when: Moment(when), basis: id(2), machine: id(3) };
+            let row = Row::new(Name::new("notes.note"), place, stamp, body)
+                .with_readers(band.map(Readers::level));
+            let stored = row.to_stored();
+            let back = Row::from_stored(&stored).unwrap();
+            prop_assert_eq!(&back, &row);
+            prop_assert_eq!(back.version(), row.version());
+            prop_assert_eq!(back.to_stored(), stored);
+
+            // A field follows the positional row even when the row has no readers.
+            let wire = postcard::to_allocvec(&Positional(back, tail)).unwrap();
+            let (Positional(decoded, next), rest) = postcard::take_from_bytes(&wire).unwrap();
+            prop_assert!(rest.is_empty());
+            prop_assert_eq!(next, tail);
+            prop_assert_eq!(decoded, row);
+        }
+
+        #[test]
+        fn a_stamped_draft_keeps_its_subject_and_named_fields(
+            seed in any::<u64>(), place in place(), title in "[a-z é本]{0,16}", words in any::<u32>(),
+            suffix in prop::collection::vec(any::<u8>(), 0..12),
+        ) {
+            let kind = Name::new("notes.note");
+            let subject = id(seed);
+            let mut key = RowKey::by_id(kind.clone(), subject);
+            key.key.push(KEY_PART);
+            key.key.extend(suffix);
+            let body = Note { title, words };
+            let draft = Draft::in_form(key.clone(), kind, place, &body).unwrap();
+            let stamp = Stamp { who: id(1), when: Moment(seed), basis: id(2), machine: id(3) };
+            let (out_key, row) = draft.stamped(&stamp);
+            prop_assert!(key_in_parts(&out_key.key));
+            prop_assert_eq!(subject_of_key(&out_key.key), Some(subject));
+            prop_assert_eq!(out_key, key);
+            prop_assert_eq!(row.place, place);
+            prop_assert_eq!(row.stamp, stamp);
+            prop_assert_eq!(row.field_in_form::<u32>("words"), Ok(words));
+            prop_assert_eq!(row.field_in_form::<String>("title"), Ok(body.title.clone()));
+            prop_assert_eq!(row.read_in_form::<Note>(), Ok(body));
+        }
+
+        #[test]
+        fn scope_intersection_is_preserved_by_the_stored_form(a in place(), b in place()) {
+            let stored = crate::form::encode(&(a, b)).unwrap();
+            let (x, y): (Place, Place) = crate::form::decode(&stored).unwrap();
+            prop_assert_eq!(x.relation(&y), a.relation(&b));
+            prop_assert_eq!(x.stricter(&y), b.stricter(&a));
+            if let Some(s) = x.stricter(&y) {
+                prop_assert!(s.is_inside(&a) && s.is_inside(&b));
+            }
+            if a.is_inside(&b) {
+                prop_assert_eq!(x.stricter(&y), Some(a));
+            }
+        }
+    }
+}
