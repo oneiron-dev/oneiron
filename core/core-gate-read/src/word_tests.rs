@@ -14,10 +14,11 @@ use core_rows::memory::{
     WriterClass,
 };
 use core_rows::replica::CopyState;
-use core_rows::scope::{Moment, Place, ScopeValue, Sight, Window};
+use core_rows::scope::{Axis, Moment, Place, ScopeValue, Sight, Window, level};
 use core_rows::store::{Batch, Change, Draft, KindDecl, ReaderRule, RowKey, Shape, Stamp, View};
 use core_rows::words::Corpus;
 use core_store::{Store, WriteHandle};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 const NOTES: Name = Name::new("notes");
@@ -260,4 +261,155 @@ fn a_kept_corpus_ends_with_every_change_of_a_list() {
             }
         });
     }
+}
+
+#[test]
+fn act_memory_word_corpus_stats_narrows_caches_and_weighs() {
+    let mut v = Vault::new();
+    let world = place().world;
+    let proj_a = Place {
+        world,
+        facet: Axis::Whole,
+        relationship: Axis::Whole,
+        project: Axis::One(id("proj-a")),
+    };
+    let proj_b = Place {
+        world,
+        facet: Axis::Whole,
+        relationship: Axis::Whole,
+        project: Axis::One(id("proj-b")),
+    };
+    let hidden_place = Place::whole_world(id("hidden-world"));
+
+    let put_with = |v: &mut Vault,
+                    at: u64,
+                    at_place: Place,
+                    text: &str,
+                    fields: &[(&str, &str)],
+                    band: u8,
+                    from: Vec<RowKey>| {
+        let kind = v.tables.kinds.get(&NOTE).unwrap().clone();
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("author"),
+                class: WriterClass::Human,
+            },
+            at: Moment(at),
+        };
+        let fields: BTreeMap<String, String> = fields
+            .iter()
+            .map(|(k, val)| ((*k).to_string(), (*val).to_string()))
+            .collect();
+        let new = NewRecord {
+            place: at_place,
+            text: text.into(),
+            fields,
+            source: Source::UserStated,
+            level: band,
+            written_from: from,
+            origin: format!("stats-{at}").into_bytes(),
+            occurred: None,
+        };
+        let (rid, batch) = core_memory::put_record(&v.store.snapshot(), &kind, &cx, new).unwrap();
+        v.apply(at, batch);
+        RowKey::by_id(TABLE_RECORD, rid.0)
+    };
+
+    put_with(
+        &mut v,
+        10,
+        proj_a,
+        "alder note",
+        &[("doc_id", "H2")],
+        0,
+        vec![],
+    );
+    put_with(
+        &mut v,
+        20,
+        proj_b,
+        "alder cedar",
+        &[("project", "Atlas")],
+        0,
+        vec![],
+    );
+    let terms = vec![
+        "alder".to_string(),
+        "H2".to_string(),
+        "atlas".to_string(),
+        "secret".to_string(),
+    ];
+
+    // Inside-narrowed call first must not populate View::kept and must record weighed + searched.
+    let view = v.view(Window::ALWAYS);
+    let inside_a = view
+        .memory()
+        .word_corpus_stats(&view, &[TABLE_RECORD], &[proj_a], &terms)
+        .expect("ActMemory implements word_corpus_stats");
+    assert!(view.was_searched());
+    assert!(!view.weighed().is_empty());
+    assert!(
+        view.served()
+            .iter()
+            .all(|s| view.weighed().contains(&s.key)),
+        "every index row read by word_corpus_stats is weighed, not handed whole"
+    );
+    assert_eq!(inside_a.documents, 1);
+    assert_eq!(inside_a.term_df.get("alder"), Some(&1));
+    assert_eq!(inside_a.term_df.get("h2"), Some(&1));
+    assert_eq!(inside_a.term_df.get("atlas"), Some(&0));
+    assert_eq!(inside_a.term_df.get("secret"), Some(&0));
+    assert!(
+        view.kept(b"memory.index.words.corpus\0memory.record")
+            .is_none(),
+        "inside-narrowed call must not populate View::kept"
+    );
+
+    // Un-narrowed call sees both visible rows and populates View::kept.
+    let baseline = view
+        .memory()
+        .word_corpus_stats(&view, &[TABLE_RECORD], &[], &terms)
+        .unwrap();
+    assert_eq!(baseline.documents, 2);
+    assert_eq!(baseline.term_df.get("alder"), Some(&2));
+    assert_eq!(baseline.term_df.get("h2"), Some(&1));
+    assert_eq!(baseline.term_df.get("atlas"), Some(&1));
+    assert_eq!(baseline.term_df.get("secret"), Some(&0));
+    assert!(
+        view.kept(b"memory.index.words.corpus\0memory.record")
+            .is_some()
+    );
+
+    // Hidden, sealed, and derived-from-hidden rows leave NarrowedView stats bit-for-bit identical.
+    let hidden = put_with(
+        &mut v,
+        30,
+        hidden_place,
+        "alder secret",
+        &[("doc_id", "H2")],
+        0,
+        vec![],
+    );
+    put_with(
+        &mut v,
+        31,
+        proj_a,
+        "alder secret",
+        &[],
+        level::SEALED,
+        vec![],
+    );
+    put_with(&mut v, 32, proj_a, "alder secret", &[], 0, vec![hidden]);
+
+    let after_view = v.view(Window::ALWAYS);
+    let after = after_view
+        .memory()
+        .word_corpus_stats(&after_view, &[TABLE_RECORD], &[], &terms)
+        .unwrap();
+    assert_eq!(after, baseline);
+    let after_a = after_view
+        .memory()
+        .word_corpus_stats(&after_view, &[TABLE_RECORD], &[proj_a], &terms)
+        .unwrap();
+    assert_eq!(after_a, inside_a);
 }

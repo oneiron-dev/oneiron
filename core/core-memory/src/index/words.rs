@@ -19,6 +19,7 @@ use crate::lineage::SourceMark;
 use leaf_analyzer::analyzer::{AnalyzerChannel, AnalyzerContext, MultilingualAnalyzer};
 use core_base::fingerprint::{Id, Purpose};
 use core_base::register::Name;
+use core_rows::memory::WordCorpusStats;
 use core_rows::scope::{Moment, Place};
 use core_rows::store::{Row, RowKey, View};
 use serde::{Deserialize, Serialize};
@@ -364,4 +365,104 @@ pub(super) fn score(
             }
         }
     }
+}
+
+/// Maximum number of unique normalized terms counted by one [`corpus_stats`] call.
+const MAX_CORPUS_STATS_TERMS: usize = 256;
+
+/// Distinct admitted rows holding a posting for one analyzed `term` under `narrowing` and `tables`.
+/// Returns `(rows, whole)` where `whole` is false if the act's deadline cut the scan.
+fn term_admitted_rows(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    tables: &BTreeSet<Name>,
+    term: &str,
+) -> (BTreeSet<RowKey>, bool) {
+    let prefix = term_id(term).to_stored();
+    let mut whole = true;
+    let mut rows = BTreeSet::new();
+    let scanned = |take: &mut dyn FnMut(Posting) -> bool| {
+        whole = scan_by_table(view, &TABLE_POSTING, &prefix, tables, &mut |row| {
+            if let Some(posting) = row.body::<Posting>() {
+                take(posting);
+            }
+        });
+    };
+    super::judge_entries(view, narrowing, scanned, |posting: Posting, admitted| {
+        if admitted {
+            rows.insert(posting.of.row);
+        }
+    });
+    (rows, whole)
+}
+
+/// Visibility-narrowed corpus document count (`documents`) and per-term document frequencies
+/// (`term_df`).
+///
+/// Reuses [`corpus`] (preserving [`View::kept`] caching under `Narrowing::View`) when `inside`
+/// is empty. When `inside` is non-empty, applies [`Narrowing::Inside`] so only entries inside
+/// `inside` count and narrowed counts are never read from or written to [`View::kept`].
+pub(crate) fn corpus_stats(
+    view: &dyn View,
+    narrowing: Narrowing<'_>,
+    tables: &BTreeSet<Name>,
+    inside: &[Place],
+    terms: &[String],
+) -> WordCorpusStats {
+    let effective = narrowing.inside(inside);
+    let documents = corpus(view, effective, tables).documents;
+
+    let mut unique_terms: BTreeSet<String> = BTreeSet::new();
+    for term in terms {
+        let normalized = term.trim().to_lowercase();
+        if normalized.is_empty() {
+            continue;
+        }
+        if !unique_terms.contains(&normalized) {
+            if unique_terms.len() >= MAX_CORPUS_STATS_TERMS {
+                break;
+            }
+            unique_terms.insert(normalized);
+        }
+    }
+
+    let mut term_df = BTreeMap::new();
+    for key in unique_terms {
+        if view.past_deadline() {
+            break;
+        }
+        let tokens = tokenise(&key);
+        if tokens.is_empty() {
+            term_df.insert(key, 0);
+            continue;
+        }
+        let (df, whole) = if tokens.iter().any(|t| t == &key) {
+            let (rows, whole) = term_admitted_rows(view, effective, tables, &key);
+            (rows.len() as u64, whole)
+        } else {
+            let parts: BTreeSet<&str> = tokens.iter().map(String::as_str).collect();
+            let mut iter = parts.into_iter();
+            let first = iter.next().expect("non-empty tokens");
+            let (mut rows, mut whole) = term_admitted_rows(view, effective, tables, first);
+            for part in iter {
+                if rows.is_empty() || !whole {
+                    break;
+                }
+                if view.past_deadline() {
+                    whole = false;
+                    break;
+                }
+                let (next, w) = term_admitted_rows(view, effective, tables, part);
+                rows.retain(|row| next.contains(row));
+                whole = w;
+            }
+            (rows.len() as u64, whole)
+        };
+        term_df.insert(key, df);
+        if !whole {
+            break;
+        }
+    }
+
+    WordCorpusStats { documents, term_df }
 }

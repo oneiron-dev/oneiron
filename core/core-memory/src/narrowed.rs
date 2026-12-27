@@ -34,7 +34,9 @@ use crate::marks::presence_of_given;
 use crate::moves::claim_row;
 use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
-use crate::read::{Filter, Found, HitRead, HowFar, Seen, in_order, read_back, row_of_hit};
+use crate::read::{
+    Filter, Found, HitRead, HowFar, Seen, WordCorpusStats, in_order, read_back, row_of_hit,
+};
 use crate::shapes::{ClaimBody, ClaimId, RecordBody, RecordId, TABLE_CLAIM, TABLE_DOCUMENT, claim_key, is_content_table, level_of, record_key};
 use crate::{EntityBody, EntityId, TABLE_ENTITY};
 use core_base::fingerprint::Id;
@@ -82,7 +84,7 @@ impl ScopeSeal for ReaderScope {
 pub mod scoped {
     use super::{ReaderScope, opened};
     use crate::index::{Narrowing, Query};
-    use crate::read::{self, Filter, Found, Seen};
+    use crate::read::{self, Filter, Found, Seen, WordCorpusStats};
     use core_base::fingerprint::Id;
     use core_base::register::Name;
     use core_rows::scope::Place;
@@ -110,6 +112,17 @@ pub mod scoped {
     }
     pub fn plain_search(view: &dyn View, reader: &ReaderScope, query: &Query) -> Vec<Found> {
         opened(reader).map(|scope| read::plain_search(view, scope, query)).unwrap_or_default()
+    }
+    pub fn word_corpus_stats(
+        view: &dyn View,
+        reader: &ReaderScope,
+        tables: &[Name],
+        inside: &[Place],
+        terms: &[String],
+    ) -> WordCorpusStats {
+        opened(reader)
+            .map(|scope| read::word_corpus_stats(view, scope, tables, inside, terms))
+            .unwrap_or_default()
     }
     pub fn graph_walk(
         view: &dyn View,
@@ -282,6 +295,21 @@ pub fn plain_search(view: &dyn View, query: &Query) -> Vec<Found> {
         view.returns(&one.hit.row);
     }
     found
+}
+
+/// Visibility-narrowed corpus document count and per-term document frequencies over the index
+/// rows the view gives (`crate::index::corpus_stats_narrowed`), narrowed further to `inside`
+/// when non-empty. Every index row it reads is weighed (`View::weighs`), matching [`plain_search`].
+pub fn word_corpus_stats(
+    view: &dyn View,
+    tables: &[Name],
+    inside: &[Place],
+    terms: &[String],
+) -> WordCorpusStats {
+    view.weighs(true);
+    let stats = index::corpus_stats_narrowed(view, tables, inside, terms);
+    view.weighs(false);
+    stats
 }
 
 /// [`plain_search`] handed to `each` hit by hit, each row read back only when it is its turn, until `each` answers
@@ -713,6 +741,15 @@ impl core_rows::memory::MemoryCalls for ScopedMemory<'_> {
     fn plain_search(&self, view: &dyn View, query: &Query) -> Vec<Found> {
         scoped::plain_search(view, &self.reader, query)
     }
+    fn word_corpus_stats(
+        &self,
+        view: &dyn View,
+        tables: &[Name],
+        inside: &[Place],
+        terms: &[String],
+    ) -> Option<WordCorpusStats> {
+        Some(scoped::word_corpus_stats(view, &self.reader, tables, inside, terms))
+    }
     fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
         scoped::graph_walk(view, &self.reader, seeds, steps)
     }
@@ -856,6 +893,15 @@ impl core_rows::memory::MemoryCalls for NarrowedMemory {
     }
     fn search_each(&self, view: &dyn View, query: &Query, each: &mut dyn FnMut(Found) -> bool) {
         search_each(view, query, each)
+    }
+    fn word_corpus_stats(
+        &self,
+        view: &dyn View,
+        tables: &[Name],
+        inside: &[Place],
+        terms: &[String],
+    ) -> Option<WordCorpusStats> {
+        Some(word_corpus_stats(view, tables, inside, terms))
     }
     fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
         graph_walk(view, seeds, steps)

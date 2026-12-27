@@ -281,6 +281,31 @@ pub fn search_narrowed(view: &dyn View, query: &Query) -> Vec<Hit> {
     search_by(view, Narrowing::View, query, None)
 }
 
+/// Visibility-narrowed corpus document count and per-term document frequencies for `scope`,
+/// narrowed further to `inside` when non-empty.
+pub fn corpus_stats(
+    view: &dyn View,
+    scope: &ScopeValue,
+    tables: &[Name],
+    inside: &[Place],
+    terms: &[String],
+) -> core_rows::memory::WordCorpusStats {
+    let tables: BTreeSet<Name> = tables.iter().cloned().collect();
+    words::corpus_stats(view, Narrowing::Scope(scope), &tables, inside, terms)
+}
+
+/// Visibility-narrowed corpus document count and per-term document frequencies over the index
+/// rows a narrowed view gives (`Narrowing::View`), narrowed further to `inside` when non-empty.
+pub fn corpus_stats_narrowed(
+    view: &dyn View,
+    tables: &[Name],
+    inside: &[Place],
+    terms: &[String],
+) -> core_rows::memory::WordCorpusStats {
+    let tables: BTreeSet<Name> = tables.iter().cloned().collect();
+    words::corpus_stats(view, Narrowing::View, &tables, inside, terms)
+}
+
 /// As [`search`], with an optional prefix shortlist for the vector leg alone.
 pub fn search_with_funnel(
     view: &dyn View,
@@ -431,7 +456,7 @@ pub(crate) enum Narrowing<'a> {
 
 impl<'a> Narrowing<'a> {
     /// This narrowing, held to `places` also; where none is named, this narrowing as it is.
-    fn inside(&'a self, places: &'a [Place]) -> Narrowing<'a> {
+    pub(super) fn inside(&'a self, places: &'a [Place]) -> Narrowing<'a> {
         if places.is_empty() {
             *self
         } else {

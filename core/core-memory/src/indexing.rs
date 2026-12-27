@@ -38,10 +38,10 @@ pub(crate) fn index_into(
     ix: &mut Upkeep<'_>,
     kind: &KindDecl,
     doc: &IndexDoc,
-    predicate: Option<&Name>,
+    words: Option<&str>,
 ) {
     if enters_shared_index(kind) {
-        index_doc(ix, doc, &kind.indexed, predicate);
+        index_doc(ix, doc, &kind.indexed, words);
     } else {
         // Row hole-list-index: every entity is filed in the order by time; no view gives a body an entry of a held
         // row, and Memory reads each row an entry names back through the reader's view.
@@ -49,12 +49,12 @@ pub(crate) fn index_into(
     }
 }
 
-/// The Gate verifies a claim's vector text against its live value. Its predicate and the
-/// words of that predicate belong to the word index, not to the text sent to the embedder.
-fn index_doc(ix: &mut Upkeep<'_>, doc: &IndexDoc, indexed: &Indexed, predicate: Option<&Name>) {
-    if let (Some(predicate), Some(value)) = (predicate, &doc.text) {
-        let words = claim_text(predicate.as_str(), value);
-        ix.index_with_words(doc, indexed, Some(&words));
+/// The Gate verifies a record's or claim's vector text against its live body text
+/// (`RecordBody::text` / `ClaimBody::value`). Extra word-index text (allowlisted record fields,
+/// claim predicates) belongs to the word index, not to the text sent to the embedder.
+fn index_doc(ix: &mut Upkeep<'_>, doc: &IndexDoc, indexed: &Indexed, words: Option<&str>) {
+    if let Some(words) = words {
+        ix.index_with_words(doc, indexed, Some(words));
     } else {
         ix.index(doc, indexed);
     }
@@ -79,7 +79,11 @@ pub(crate) fn reindex_in_place(
     predicate: &Name,
 ) {
     if let Some(indexed) = indexed_before(view, &doc.row) {
-        index_doc(ix, doc, &indexed, Some(predicate));
+        let words = doc
+            .text
+            .as_deref()
+            .map(|value| claim_text(predicate.as_str(), value));
+        index_doc(ix, doc, &indexed, words.as_deref());
     }
 }
 
@@ -180,6 +184,39 @@ pub fn entity_words(body: &EntityBody, texts: impl IntoIterator<Item = String>) 
     parts.join(" ")
 }
 
+/// Human-visible identity fields of [`RecordBody::fields`] indexed into `TABLE_POSTING`.
+/// Non-allowlisted keys (such as `metadata`, `turn`, or compressed blobs) are never indexed.
+pub const RECORD_INDEXED_FIELDS: &[&str] = &[
+    "title",
+    "label",
+    "name",
+    "doc_id",
+    "qualified_id",
+    "doc_kind",
+    "project",
+    "world",
+    "status",
+];
+
+/// The words of a record's word-index entry, shared by write-time indexing and arrival/restore
+/// reindexing: `body.text` plus non-empty values for keys in [`RECORD_INDEXED_FIELDS`] only,
+/// in deterministic order, whitespace-separated.
+pub fn record_words(body: &RecordBody) -> String {
+    let mut parts: Vec<&str> = Vec::with_capacity(1 + RECORD_INDEXED_FIELDS.len());
+    if !body.text.trim().is_empty() {
+        parts.push(body.text.as_str());
+    }
+    for &field in RECORD_INDEXED_FIELDS {
+        if let Some(value) = body.fields.get(field) {
+            let value = value.trim();
+            if !value.is_empty() {
+                parts.push(value);
+            }
+        }
+    }
+    parts.join(" ")
+}
+
 /// What the word index is told of a claim: its predicate (plus its dotted, underscored or
 /// colon-separated parts where a predicate joins words without spaces, since UAX #29 keeps
 /// `a.b`, `a_b` and `a:b` as one token) and its value.
@@ -241,10 +278,11 @@ pub(crate) fn entity_sources(view: &dyn View, entity: EntityId, level: u8, own: 
 }
 
 /// What the index is told of a row of Memory that is stored here and shown, with the name of its
-/// kind and, for a claim, its predicate. `None` for a row that is not shown (archived, deleted,
-/// erasing, sealed), an unapproved claim, or a row of a pack's own table whose body Memory
-/// cannot read.
-pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDoc, Option<Name>)> {
+/// kind and, when its word-index text differs from its vector text (records with allowlisted
+/// fields, claims with predicates), the word-index text. `None` for a row that is not shown
+/// (archived, deleted, erasing, sealed), an unapproved claim, or a row of a pack's own table
+/// whose body Memory cannot read.
+pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDoc, Option<String>)> {
     let row = view.get(key)?;
     if presence(view, key) != Some(PresenceState::Shown) {
         return None;
@@ -252,17 +290,18 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
     let lineage = lineage_carried(view, key);
     let mut doc = IndexDoc::new(key.clone(), row.place, row.stamp.when, 0);
     doc.sources = lineage_marks(&lineage);
-    let mut predicate = None;
+    let mut words = None;
     let t = &key.table;
     if *t == TABLE_RECORD {
         let b = row.body::<RecordBody>()?;
+        words = Some(record_words(&b));
         (doc.level, doc.text) = (b.level, Some(b.text));
     } else if *t == TABLE_CLAIM {
         let b = row.body::<ClaimBody>()?;
         if b.approval != ApprovalState::Approved {
             return None;
         }
-        predicate = Some(b.predicate);
+        words = Some(claim_text(b.predicate.as_str(), &b.value));
         (doc.level, doc.text) = (b.level, Some(b.value));
     } else if *t == TABLE_ENTITY {
         let b = row.body::<EntityBody>()?;
@@ -284,7 +323,7 @@ pub(crate) fn stored_doc(view: &dyn View, key: &RowKey) -> Option<(Name, IndexDo
     } else {
         return None;
     }
-    Some((row.kind, doc, predicate))
+    Some((row.kind, doc, words))
 }
 
 /// Makes the index entries of a row that is already stored, from its key alone: a row that
@@ -337,13 +376,13 @@ fn document_row_entity(view: &dyn View, key: &RowKey) -> Option<EntityId> {
 /// Indexes one stored row as its kind declares when it is shown here and enters the shared index
 /// ([`enters_shared_index`]: a held row never does), else takes its entries out.
 fn index_stored(view: &dyn View, ix: &mut Upkeep<'_>, key: &RowKey, kinds: &Register<KindDecl>) {
-    let Some((kind, doc, predicate)) = stored_doc(view, key) else {
+    let Some((kind, doc, words)) = stored_doc(view, key) else {
         ix.remove(key);
         return;
     };
     match kinds.get(&kind) {
         Some(kind) if enters_shared_index(kind) => {
-            index_doc(ix, &doc, &kind.indexed, predicate.as_ref());
+            index_doc(ix, &doc, &kind.indexed, words.as_deref());
         }
         Some(_) => {
             ix.remove(key).order(&doc);

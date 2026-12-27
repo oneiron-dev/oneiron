@@ -121,7 +121,9 @@ pub use holders::{
     owner_access_key, owner_access_of, owner_access_step, owner_act_of_step, readers_only_named,
     row_named_by, row_of_holders_key, rows_with_holders, shown_ignoring_archive,
 };
-pub use indexing::{enters_shared_index, index_arrived, index_arrived_many};
+pub use indexing::{
+    RECORD_INDEXED_FIELDS, enters_shared_index, index_arrived, index_arrived_many, record_words,
+};
 pub use keys::{
     document_key_parts, entities_of_part, entity_of_document_key, erase_marker_key,
     row_of_archive_key, row_of_erase_marker, row_of_lineage_key, row_of_mark_key, row_of_side_key,
@@ -152,14 +154,15 @@ pub use moves::{
 };
 pub use narrowed::{ReaderScope, ScopeSeal};
 pub use read::{
-    ChainEnd, Cursor, Filter, Found, Seen, believed_about, claims_about, count_rows,
-    document_given_to_one_reader, erase_target, narrow_hits, plain_search, read_by_kind,
-    read_by_place, read_by_time, read_claim, read_document, read_document_acting_for_its_holder,
-    read_document_at, read_document_by_one_reader, read_document_for_its_caller, read_entity_seen,
-    read_named_text_by_each_reader, read_page, read_record, read_row,
-    read_row_acting_for_its_holder, read_row_by_one_reader, read_row_for_its_caller,
-    read_row_ignoring_archive, read_rows, readers_field_admits,
-    readers_field_admits_acting_for_its_holder, readers_field_admits_as, succession, write_target,
+    ChainEnd, Cursor, Filter, Found, Seen, WordCorpusStats, believed_about, claims_about,
+    count_rows, document_given_to_one_reader, erase_target, narrow_hits, plain_search,
+    read_by_kind, read_by_place, read_by_time, read_claim, read_document,
+    read_document_acting_for_its_holder, read_document_at, read_document_by_one_reader,
+    read_document_for_its_caller, read_entity_seen, read_named_text_by_each_reader, read_page,
+    read_record, read_row, read_row_acting_for_its_holder, read_row_by_one_reader,
+    read_row_for_its_caller, read_row_ignoring_archive, read_rows, readers_field_admits,
+    readers_field_admits_acting_for_its_holder, readers_field_admits_as, succession,
+    word_corpus_stats, write_target,
 };
 pub use shapes::{
     ClaimBody, ClaimId, DocumentEdit, EdgeBody, RecordBody, RecordId, Source, Stake, WriteContext,

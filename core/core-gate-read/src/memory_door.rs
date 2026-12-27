@@ -25,7 +25,8 @@ use core_rows::document::{DocumentId, DocumentRead, TextChange, Version};
 use core_rows::layout::{CutWritten, DocumentCut, DocumentEdits};
 use core_rows::memory::{
     ByClocks, ClaimId, EntityId, Hit, LayoutOn, MemoryCalls, NewClaim, NewEdge, NewEntity,
-    NewRecord, Query, RecordId, Source, SourcesOf, SourcesSeen, WriteContext, Writer, WriterClass,
+    NewRecord, Query, RecordId, Source, SourcesOf, SourcesSeen, WordCorpusStats, WriteContext,
+    Writer, WriterClass,
 };
 use core_rows::scope::Place;
 use core_rows::shipped::{ShippedBranch, ShippedRef, ShippedText};
@@ -1490,6 +1491,18 @@ impl MemoryCalls for ActMemory<'_> {
             return found;
         }
         narrowed::plain_search(view, query)
+    }
+    fn word_corpus_stats(
+        &self,
+        view: &dyn View,
+        tables: &[Name],
+        inside: &[Place],
+        terms: &[String],
+    ) -> Option<WordCorpusStats> {
+        self.0.note_searched();
+        let steps = self.0.steps();
+        let _span = steps.as_ref().and_then(|steps| steps.read_span_of(ReadKind::Words));
+        Some(narrowed::word_corpus_stats(view, tables, inside, terms))
     }
     fn graph_walk(&self, view: &dyn View, seeds: &[Id], steps: u32) -> Vec<(Id, f32)> {
         self.graph_walk_inside(view, &[], seeds, steps)

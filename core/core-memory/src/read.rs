@@ -19,7 +19,7 @@ use core_rows::scope::{Moment, Place, Window};
 use core_scope::ScopeValue;
 use core_rows::store::{KindDecl, ROWS_A_LOOK, Row, RowKey, View};
 
-pub use core_rows::memory::{Filter, Found, Seen};
+pub use core_rows::memory::{Filter, Found, Seen, WordCorpusStats};
 
 /// True when `scope` may be shown this row: it is shown (not archived, deleted or erased), the
 /// row's own place, moment and level are admitted, and so is every source. A sealed row goes to
@@ -620,6 +620,22 @@ pub fn plain_search(view: &dyn View, scope: &ScopeValue, query: &Query) -> Vec<F
         view.returns(&one.hit.row);
     }
     found
+}
+
+/// Visibility-narrowed corpus document count and per-term document frequencies for `scope`,
+/// narrowed further to `inside` when non-empty. Every index row it reads is weighed, never
+/// handed whole (`View::weighs`).
+pub fn word_corpus_stats(
+    view: &dyn View,
+    scope: &ScopeValue,
+    tables: &[Name],
+    inside: &[Place],
+    terms: &[String],
+) -> WordCorpusStats {
+    view.weighs(true);
+    let stats = index::corpus_stats(view, scope, tables, inside, terms);
+    view.weighs(false);
+    stats
 }
 
 /// The most rows asked for together ahead of their reads ([`View::ahead`]): one turn of [`read_back`].

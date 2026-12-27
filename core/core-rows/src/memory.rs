@@ -648,6 +648,14 @@ pub struct Found {
     pub row: Row,
 }
 
+/// Visibility-narrowed corpus document count and per-term document frequencies
+/// ([`MemoryCalls::word_corpus_stats`]).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct WordCorpusStats {
+    pub documents: u64,
+    pub term_df: BTreeMap<String, u64>,
+}
+
 /// A plain search.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Query {
@@ -971,6 +979,19 @@ pub trait MemoryCalls {
                 break;
             }
         }
+    }
+    /// Visibility-narrowed corpus document count and per-term document frequencies over `tables`
+    /// (empty: every indexed table), narrowed further to `inside` when non-empty. Every count obeys
+    /// the reader's view and lineage rules identically to [`MemoryCalls::plain_search`]: rows
+    /// outside the view or `inside` contribute 0. `None` from a Memory that keeps no word index.
+    fn word_corpus_stats(
+        &self,
+        _view: &dyn View,
+        _tables: &[Name],
+        _inside: &[Place],
+        _terms: &[String],
+    ) -> Option<WordCorpusStats> {
+        None
     }
     /// Row recall-walks-the-graph-from-seeds: the walk with restart over the graph index (the edges of a kind whose
     /// `Indexed::graph` is set), from the entities `seeds`, at most `steps` links deep, each edge followed both ways:

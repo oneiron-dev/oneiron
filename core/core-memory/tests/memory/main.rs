@@ -37,6 +37,7 @@ mod pages_after_a_key;
 mod project_erase_reach;
 mod paging;
 mod partition_erase;
+mod record_fields_and_corpus_stats;
 mod root_edited;
 mod rows;
 mod second_pass;
