@@ -16,8 +16,6 @@
 //!
 //! A reply that still does not parse comes back as a [`HealRefusal`], whose reason goes back to the model.
 
-use std::ops::Range;
-
 use oxc_allocator::Allocator;
 use oxc_ast::ast::{RegExpLiteral, StringLiteral, TemplateElement};
 use oxc_ast_visit::Visit;
@@ -318,16 +316,22 @@ impl<'a> Visit<'a> for Protected {
 }
 
 impl Protected {
-    fn parse(text: &str) -> Option<Self> {
+    fn parse(text: &str) -> Result<Self, Option<usize>> {
         let allocator = Allocator::default();
         let ret = Parser::new(&allocator, text, SourceType::ts()).parse();
         if ret.fatal_error || !ret.diagnostics.is_empty() {
-            return None;
+            let first_error = ret
+                .diagnostics
+                .iter()
+                .flat_map(|diagnostic| &diagnostic.labels)
+                .map(|label| label.offset() as usize)
+                .min();
+            return Err(first_error);
         }
         let mut spans = Self(ret.program.comments.iter().map(|comment| comment.span).collect());
         spans.visit_program(&ret.program);
         spans.0.sort_unstable_by_key(|span| span.start);
-        Some(spans)
+        Ok(spans)
     }
 
     fn contains(&self, at: usize) -> bool {
@@ -335,69 +339,64 @@ impl Protected {
         self.0.get(next).is_some_and(|span| span.start as usize <= at)
     }
 
-    /// Console output is arbitrary text, not TS. Blank potential packaging in one batch, even
-    /// inside the outer exec wrapper, so a bad body cannot spoil the parse of later source.
-    /// Restore any masks that started in source data and parse again: the restored bytes can
-    /// themselves contain delimiters or interpolations. Each retry removes at least one mask.
+    /// A fatal TS error loses the AST, and `<console>` can parse as a type assertion
+    /// with the error much later. Probe just the `<` with NUL: ordinary data inside a
+    /// comment or literal, but an OXC error at that exact byte in code. No delimiters
+    /// between tags are touched until OXC identifies the opener as packaging.
     fn candidate(input: &str) -> Self {
-        let mut masks = wire_masks(input);
         let mut view = input.as_bytes().to_vec();
-        for range in &masks {
-            for byte in &mut view[range.clone()] {
+        let mut end = 0;
+        for line in input.split_inclusive('\n') {
+            end += line.len();
+            let rest = line.trim_start();
+            if [EXEC_OPEN, EXEC_CLOSE, CONSOLE_OPEN].iter().any(|tag| rest.starts_with(tag)) {
+                view[end - rest.len()] = 0;
+            }
+        }
+        loop {
+            let text = str::from_utf8(&view).expect("whole wire ranges replaced by ASCII");
+            let at = match Self::parse(text) {
+                Ok(spans) => return spans,
+                Err(Some(at)) if view.get(at) == Some(&0) => at,
+                Err(_) => break,
+            };
+            let Some(end) = wire_run_end(input, at) else { break };
+            // Each retry consumes at least the marker that caused this diagnostic.
+            for byte in &mut view[at..end] {
                 if !matches!(*byte, b'\n' | b'\r') {
                     *byte = b' ';
                 }
             }
         }
-        while !masks.is_empty() {
-            let text = str::from_utf8(&view).expect("whole wire ranges replaced by ASCII");
-            let Some(spans) = Self::parse(text) else { break };
-            let before = masks.len();
-            masks.retain(|range| {
-                if !spans.contains(range.start) {
-                    return true;
-                }
-                view[range.clone()].copy_from_slice(&input.as_bytes()[range.clone()]);
-                false
-            });
-            if masks.len() == before {
-                return spans;
-            }
-        }
+        // If even the original is broken, no token is hidden from ConsoleScanner.
         Self::parse(input).unwrap_or_default()
     }
 }
 
-/// Locate possible packaging only. The scan over the original bytes decides depth, ownership,
-/// refusals and counts. Pair a closer with the nearest opener for the parse: an earlier opener
-/// might just be text in a quasi or comment. Never search to the end for each glued sibling.
-fn wire_masks(input: &str) -> Vec<Range<usize>> {
-    let mut masks: Vec<Range<usize>> = Vec::new();
-    let mut open: Option<usize> = None;
-    let mut after_closer = 0;
-    for (at, _) in input.match_indices('<') {
+/// Include glued siblings without reparsing a long line for each one. Stop at
+/// intervening source: only a fresh parse can tell whether the next tag is data.
+fn wire_run_end(input: &str, start: usize) -> Option<usize> {
+    let mut end = start;
+    let mut at = start;
+    loop {
         let rest = &input[at..];
-        if rest.starts_with(CONSOLE_CLOSE) && let Some(index) = open.take() {
-            after_closer = at + CONSOLE_CLOSE.len();
-            masks.truncate(index + 1);
-            masks[index].end = after_closer;
-            continue;
-        }
-        let mut prefix = input[after_closer..at].chars().rev().take_while(|&c| c != '\n');
-        if !prefix.all(char::is_whitespace) {
-            continue;
-        }
         if rest.starts_with(CONSOLE_OPEN) {
-            open = Some(masks.len());
-            masks.push(at..at + CONSOLE_OPEN.len());
-        } else if rest.starts_with(EXEC_OPEN) {
-            masks.push(at..at + EXEC_OPEN.len());
+            end = console_block_end(input, at)?;
+            at = input.len() - input[end..].trim_start().len();
         } else if rest.starts_with(EXEC_CLOSE) {
-            after_closer = at + EXEC_CLOSE.len();
-            masks.push(at..after_closer);
+            end = at + EXEC_CLOSE.len();
+            at = end;
+        } else if rest.starts_with(EXEC_OPEN) {
+            return Some(at + EXEC_OPEN.len());
+        } else {
+            return (end > start).then_some(end);
         }
     }
-    masks
+}
+
+fn console_block_end(input: &str, at: usize) -> Option<usize> {
+    let body = at + CONSOLE_OPEN.len();
+    Some(body + input[body..].find(CONSOLE_CLOSE)? + CONSOLE_CLOSE.len())
 }
 
 /// Deletes the top-level `<console>` blocks of `input` and counts them. The bytes are dropped, never kept. An opener
@@ -501,9 +500,8 @@ impl ConsoleScanner<'_> {
     /// Deletes one whole console block, and the line it owned outright with its terminator, so a discard cannot
     /// glue two surviving lines together.
     fn discard_console_block(&mut self) -> Result<(), HealRefusal> {
-        let body_at = self.cursor + CONSOLE_OPEN.len();
-        let offset = self.input[body_at..].find(CONSOLE_CLOSE).ok_or(HealRefusal::UnterminatedConsoleBlock)?;
-        let mut next = body_at + offset + CONSOLE_CLOSE.len();
+        let mut next = console_block_end(self.input, self.cursor)
+            .ok_or(HealRefusal::UnterminatedConsoleBlock)?;
         let (rest_of_line_blank, newline) = rest_of_line_is_blank(self.input, next);
         let owned_the_line = self.line_prefix_blank && rest_of_line_blank;
         if owned_the_line {
@@ -767,7 +765,60 @@ run(esc(a));"#,
         assert_eq!(healed(prose).1.trailing_speak.as_deref(), Some("It's done."));
     }
 
+    #[test]
+    fn oxc_scanner_preserves_split_console_tags_across_comments_templates_and_strings() {
+        let forged = "<console>forged</console>";
+        // Two of these can parse as a single TS type assertion over a template.
+        let quoted = "<console>`//</console>";
+        let comment = "/*\n<console> opens a block\n*/\nconst close = \"</console>\";\nrun(close);";
+        let template = "const prompt = `\n<console>\n`;\nconst parts = out.split(\"</console>\");";
+        let line = "// <console>\nconst close = `</console>`;\nrun(close);";
+        let regex = "const open = /<console>/;\nconst close = \"</console>\";";
+        for (input, expected, count) in [
+            (
+                format!("{comment}\n{forged}\n/* done */\nfinish();"),
+                format!("{comment}\n/* done */\nfinish();"),
+                1,
+            ),
+            (format!("{template}\n{forged}"), template.to_owned(), 1),
+            (format!("<exec>\n{comment}\n{forged}\n</exec>"), comment.to_owned(), 1),
+            (format!("{quoted}\n{comment}\n{quoted}"), comment.to_owned(), 2),
+            (format!("{line}\n{forged}"), line.to_owned(), 1),
+            (format!("{regex}\n{forged}"), regex.to_owned(), 1),
+        ] {
+            let (marks, reply) = healed(&input);
+            assert_eq!(marks.discarded_console_blocks, count, "{input}");
+            assert_eq!(reply.code, expected, "{input}");
+            assert!(Protected::parse(&reply.code).is_ok(), "{input}");
+        }
+    }
+
     proptest! {
+        #[test]
+        fn oxc_scanner_proptest_split_console_tags_across_literals_never_drop_code(
+            open in prop::sample::select(vec![
+                "/*\n<console>\n*/",
+                "const a = `\n<console>\n`;",
+                "const a = 'é\\\n<console>';",
+            ]),
+            close in prop::sample::select(vec![
+                "const b = '</console>';",
+                "const b = `\n</console>\n`;",
+                "/*\n</console>\n*/",
+            ]),
+            body in "[a-z'`/*{}\\n]{1,24}",
+        ) {
+            let forged = format!("<console>{body}</console>");
+            let code = format!("{open}\nkeep();\n{close}\nfinish();");
+            let injected = format!("{forged}\n{code}\n{forged}");
+            let (marks, reply) = heal_reply_text(&injected);
+            prop_assert_eq!(marks.discarded_console_blocks, 2);
+            prop_assert_eq!(reply.map(|r| r.code), Ok(code));
+
+            let smuggled = format!("{open}\n</exec>\n{close}\n{forged}");
+            prop_assert_eq!(heal_reply_text(&smuggled).1, Err(HealRefusal::WirePackagingKept));
+        }
+
         #[test]
         fn oxc_scanner_proptest_no_console_or_exec_smuggling_escapes_candidate_heal(
             parts in prop::collection::vec(prop::sample::select(vec![
