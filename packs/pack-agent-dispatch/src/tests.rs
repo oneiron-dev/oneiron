@@ -615,7 +615,7 @@ fn wakes_of_one_moment_and_of_later_moments_come_oldest_first_then_by_id() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.9.0 4db5571e12961256b68b59591543c8bc85e02346d3943851e7ed4fb45d0dd023",
+        "0.10.0 ee0c0305f4913f9a417cca9bb4c9712d71153d9f8dfe0c907d5befcbde2c5a7f",
     );
 }
 
