@@ -2,6 +2,9 @@
 //! host's in-program runner handed the test's own interpreter (HONEST MEASURE: the real interpreter is the pack
 //! `sandbox-runner`'s). The program's imports are verbs of the test client pack (`proofs-test-client`). ONE binary.
 
+mod caller_surface;
+mod run_id_view;
+mod stored_ends;
 mod calls_read;
 mod gate;
 mod mend;
