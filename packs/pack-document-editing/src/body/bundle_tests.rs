@@ -14,15 +14,15 @@ use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::BlobHash;
 use proofs_host::{Build, Vault, decode, done, refused};
 
-fn id(bytes: &[u8]) -> Id {
+pub(super) fn id(bytes: &[u8]) -> Id {
     Id::of(Purpose::new("documents.bundle_test"), &[bytes])
 }
 
-fn place() -> Place {
+pub(super) fn place() -> Place {
     Place::whole_world(id(b"world"))
 }
 
-fn vault() -> Vault {
+pub(super) fn vault() -> Vault {
     let build = Build::default()
         .with_pack(pages::declaration(), pages::body())
         .with_pack(crate::declaration(), crate::body());
@@ -43,7 +43,7 @@ fn read(v: &mut Vault, entity: EntityId) -> TextSeen {
     text
 }
 
-fn entry(v: &mut Vault, name: &str, text: &str) -> BundleEntryV1 {
+pub(super) fn entry(v: &mut Vault, name: &str, text: &str) -> BundleEntryV1 {
     let page = pages::PageArgs {
         name: name.into(),
         text: text.into(),
@@ -68,7 +68,7 @@ fn entry(v: &mut Vault, name: &str, text: &str) -> BundleEntryV1 {
     }
 }
 
-fn request(entries: Vec<BundleEntryV1>) -> StageBundleV1 {
+pub(super) fn request(entries: Vec<BundleEntryV1>) -> StageBundleV1 {
     StageBundleV1 {
         schema_version: 1,
         request_id: id(b"request"),

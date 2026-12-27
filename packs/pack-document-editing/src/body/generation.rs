@@ -270,7 +270,7 @@ impl Generation {
         for lease in &self.leases {
             let now = standing_symbol(act, lease.key)?;
             let standing = match (&lease.next.current, now) {
-                (Some(_), Some((row, symbol))) if symbol == lease.next => Some(row),
+                (_, Some((row, symbol))) if symbol == lease.next => Some(row),
                 (None, None) => None,
                 _ => return Err(stale()),
             };
@@ -377,4 +377,160 @@ pub(super) fn revision(
         Content::Blob(hash, _) => batch.use_blob(key, hash),
         _ => batch,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::body::bundle_tests::{entry, id, place, request, vault};
+    use crate::verbs;
+    use core_pack_api::rows::store::{Change, View};
+    use proofs_host::models::{Rows, stamp};
+    use proofs_host::{Vault, refused};
+
+    fn release(rename_to: Option<&str>) -> (Vault, StageBundleV1, UndoAcceptArgs, Generation) {
+        let mut v = vault();
+        let original = request(vec![entry(&mut v, "a", "one")]);
+        let _: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &original, place());
+        let mut args = original.clone();
+        args.request_id = id(b"release");
+        let file = &mut args.entries[0];
+        if let Some(path) = rename_to {
+            file.previous_path_bytes = Some(file.path_bytes.clone());
+            file.path_bytes = path.as_bytes().to_vec();
+        } else {
+            file.payload = BundlePayloadV1::Remove;
+        }
+        let answer: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &args, place());
+        let undo = UndoAcceptArgs {
+            entity: original.entries[0].entity,
+            head_move: answer.pin.head_move,
+        };
+        let rows = Rows(v.stored_rows().into_iter().collect());
+        let row = rows.get(&key(b"request/", args.request_id)).unwrap();
+        (v, original, undo, stored(row).unwrap())
+    }
+
+    fn seed(v: &mut Vault, batch: Batch) {
+        v.close();
+        {
+            let (_store, mut writer) = v.machine.closed_store_with_writer();
+            writer
+                .apply(Change::from_batch(batch, &stamp("legacy")))
+                .unwrap();
+        }
+        v.reopen();
+    }
+
+    // The old writer kept the release itself, with the generation saved in the lease.
+    fn legacy_rows(generation: &Generation) -> Batch {
+        let mut batch = Batch::new();
+        for lease in &generation.leases {
+            if lease.next.current.is_none() {
+                let fixed = key(b"symbol/", lease.key);
+                let row = draft(&kinds::HEAD_MOVE, fixed, &place(), &lease.next).unwrap();
+                batch = batch.put(row);
+            }
+        }
+        batch
+    }
+
+    #[test]
+    fn legacy_released_symbol_undo_restores_rename_and_remove() {
+        for rename_to in [Some("b"), None] {
+            let (mut v, mut original, undo, generation) = release(rename_to);
+            seed(&mut v, legacy_rows(&generation));
+            let _: Settled = v.owner(verbs::UNDO_ACCEPT, &undo, place());
+            let rows = Rows(v.rows_and_reopen().into_iter().collect());
+            for lease in &generation.leases {
+                assert!(rows.get(&key(b"symbol/", lease.key)).is_none());
+                let live = rows.scan(&kinds::HEAD_MOVE, &symbol_prefix(lease.key));
+                if lease.old.current.is_some() {
+                    assert_eq!(live.len(), 1);
+                    assert!(live[0].1.read_in_form::<Symbol>().unwrap() == lease.old);
+                } else {
+                    assert!(live.is_empty());
+                }
+            }
+            let restored = original.request_id;
+            original.request_id = id(b"use restored binding");
+            original.entries[0].expected_head = None;
+            let used: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &original, place());
+            assert!(used.receipt_covered);
+            assert_eq!(used.pin.symbol_leases.len(), 2);
+            for (_, previous) in used.pin.symbol_leases {
+                assert_eq!(previous, Some(restored));
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_released_symbol_undo_refuses_rebinding_or_a_later_release() {
+        for fixed in [true, false] {
+            let (mut v, _, undo, generation) = release(Some("b"));
+            let lease = generation
+                .leases
+                .iter()
+                .find(|l| l.next.current.is_none())
+                .unwrap();
+            let row_key = if fixed {
+                key(b"symbol/", lease.key)
+            } else {
+                key(&symbol_prefix(lease.key), id(b"later act"))
+            };
+            let mut rebound = lease.next.clone();
+            rebound.current = lease.old.current.clone();
+            let mut later = lease.next.clone();
+            later.generation = Some(id(b"later request"));
+            for symbol in [rebound, later] {
+                let row = draft(&kinds::HEAD_MOVE, row_key.clone(), &place(), &symbol).unwrap();
+                seed(&mut v, Batch::new().put(row));
+                assert_eq!(
+                    refused(v.owner_answer(verbs::UNDO_ACCEPT, &undo, place())).word,
+                    words::BASE_MOVED
+                );
+            }
+            // Without a standing row the released path really is free.
+            seed(&mut v, Batch::new().delete(row_key));
+            let _: Settled = v.owner(verbs::UNDO_ACCEPT, &undo, place());
+        }
+    }
+
+    #[test]
+    fn legacy_released_symbol_undo_still_requires_matching_live_rows() {
+        let (mut v, _, undo, generation) = release(Some("b"));
+        let live = generation
+            .leases
+            .iter()
+            .find(|l| l.next.current.is_some())
+            .unwrap();
+        let row_key = key(&symbol_prefix(live.key), generation.answer.pin.act);
+        let mut changed = live.next.clone();
+        changed.generation = Some(id(b"later request"));
+        let row = draft(&kinds::HEAD_MOVE, row_key.clone(), &place(), &changed).unwrap();
+        for batch in [Batch::new().put(row), Batch::new().delete(row_key)] {
+            seed(&mut v, batch);
+            assert_eq!(
+                refused(v.owner_answer(verbs::UNDO_ACCEPT, &undo, place())).word,
+                words::BASE_MOVED
+            );
+        }
+    }
+
+    #[test]
+    fn staging_over_a_legacy_released_symbol_replaces_the_fixed_key() {
+        let (mut v, mut original, _, generation) = release(None);
+        seed(&mut v, legacy_rows(&generation));
+        original.request_id = id(b"reuse");
+        let answer: BundleSettledV1 = v.owner(verbs::STAGE_BUNDLE, &original, place());
+        let rows = Rows(v.stored_rows().into_iter().collect());
+        assert_eq!(answer.pin.symbol_leases.len(), 2);
+        for (symbol, previous) in answer.pin.symbol_leases {
+            assert_eq!(previous, Some(generation.answer.request_id));
+            assert!(rows.get(&key(b"symbol/", symbol)).is_none());
+            let live = key(&symbol_prefix(symbol), answer.pin.act);
+            let now: Symbol = stored(rows.get(&live).unwrap()).unwrap();
+            assert_eq!(now.current.unwrap().request, original.request_id);
+        }
+    }
 }
