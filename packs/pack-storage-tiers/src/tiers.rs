@@ -291,4 +291,79 @@ mod tests {
             assert_eq!(tiers.pairs(name, true), [memory]);
         }
     }
+
+    #[test]
+    fn tiers_round_trip_through_the_setting_value_and_bad_values_read_as_none() {
+        use std::collections::BTreeMap;
+
+        let pair = |packing, spot| Pair { packing, spot };
+        let custom = Tiers {
+            list: vec![
+                Tier {
+                    name: "mine".into(),
+                    pairs: vec![
+                        pair(PLAIN, Spot::Memory),
+                        pair(zstd(-1, 0, true), Spot::Folder),
+                    ],
+                },
+                Tier {
+                    name: WARM.into(),
+                    pairs: vec![pair(zstd(0, 1, false), Spot::Folder)],
+                },
+                Tier {
+                    name: "deep".into(),
+                    pairs: vec![pair(zstd(19, 1024 * 1024, false), Spot::Memory)],
+                },
+            ],
+        };
+        for tiers in [Tiers::shipped(), custom, Tiers { list: Vec::new() }] {
+            let value = tiers.to_value();
+            assert_eq!(Tiers::of_value(&value), Some(tiers.clone()), "{tiers:?}");
+            assert_eq!(Tiers::in_force(Some(&value)), tiers);
+        }
+
+        let tier_value = |name: &str, pairs: Vec<Value>| {
+            Value::Map(BTreeMap::from([
+                ("name".to_owned(), Value::Text(name.to_owned())),
+                ("pairs".to_owned(), Value::List(pairs)),
+            ]))
+        };
+        let pair_value = |codec: &str, level: i64, piece_bytes: i64, place: &str| {
+            Value::Map(BTreeMap::from([
+                ("codec".to_owned(), Value::Text(codec.to_owned())),
+                ("level".to_owned(), Value::Int(level)),
+                ("piece_bytes".to_owned(), Value::Int(piece_bytes)),
+                ("one_unit".to_owned(), Value::Bool(false)),
+                ("place".to_owned(), Value::Text(place.to_owned())),
+            ]))
+        };
+        let good_pair = || pair_value("zstd", 3, 65_536, "folder");
+        let bad: Vec<Value> = vec![
+            Value::Text("hot".into()),
+            Value::List(vec![Value::Text("hot".into())]),
+            Value::List(vec![
+                tier_value("mine", vec![good_pair()]),
+                tier_value("mine", vec![good_pair()]),
+            ]),
+            Value::List(vec![tier_value("", vec![good_pair()])]),
+            Value::List(vec![tier_value("mine", Vec::new())]),
+            Value::List(vec![tier_value(
+                "mine",
+                vec![pair_value("zip", 3, 1, "folder")],
+            )]),
+            Value::List(vec![tier_value(
+                "mine",
+                vec![pair_value("none", 0, 0, "disk")],
+            )]),
+            Value::List(vec![tier_value(
+                "mine",
+                vec![pair_value("zstd", 3, -1, "folder")],
+            )]),
+        ];
+        for value in &bad {
+            assert_eq!(Tiers::of_value(value), None, "{value:?}");
+            assert_eq!(Tiers::in_force(Some(value)), Tiers::shipped(), "{value:?}");
+        }
+        assert_eq!(Tiers::in_force(None), Tiers::shipped());
+    }
 }

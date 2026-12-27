@@ -311,4 +311,35 @@ mod tests {
             assert_eq!(refusal.word, REQUIRED_LIST_UNREAD, "{text}");
         }
     }
+
+    #[test]
+    fn a_rule_faults_on_a_bad_digest_relative_paths_and_unplain_member_names() {
+        let good = rule(json!([{"name":"done"}]));
+        let mut texts = Vec::new();
+        for digest in ["A".repeat(64), "g".repeat(64), "0".repeat(65)] {
+            let mut bad = good.clone();
+            bad["client"]["sha256"] = json!(digest);
+            texts.push(json!([bad]).to_string());
+        }
+        for field in ["path", "door", "reader"] {
+            let mut bad = good.clone();
+            bad["client"][field] = json!("relative");
+            texts.push(json!([bad]).to_string());
+        }
+        let mut newline = good.clone();
+        newline["steps"] = json!([{"name":"names","inputs":["/names\nlist"]}]);
+        texts.push(json!([newline]).to_string());
+        let mut relative_input = good.clone();
+        relative_input["steps"] = json!([{"name":"done","inputs":["relative"]}]);
+        texts.push(json!([relative_input]).to_string());
+        for member in ["", "Two", "a/b", "a b"] {
+            let bad = rule(json!([{"name":"guard","members":[member]}]));
+            texts.push(json!([bad]).to_string());
+        }
+        texts.push(json!([rule(json!([{"name":""}]))]).to_string());
+        for text in &texts {
+            let refusal = Rule::of(text, place("here"), place("here")).unwrap_err();
+            assert_eq!(refusal.word, REQUIRED_LIST_UNREAD, "{text}");
+        }
+    }
 }

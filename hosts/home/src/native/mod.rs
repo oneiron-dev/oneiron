@@ -1727,6 +1727,75 @@ fn hand_over(
 mod tests {
     use super::*;
 
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn an_observation_keeps_the_longest_whole_character_prefix(
+            text in prop::collection::vec(any::<char>(), 0..32),
+            limit in 0..128usize,
+        ) {
+            let text: String = text.into_iter().collect();
+            let shown = within(&text, limit);
+            if limit >= text.len() {
+                prop_assert_eq!(shown, text);
+            } else {
+                let notice = format!(" [cut here: {} bytes in all]", text.len());
+                let prefix = shown.strip_suffix(&notice).unwrap();
+                prop_assert!(text.starts_with(prefix));
+                prop_assert!(prefix.len() <= limit);
+                let next = text[prefix.len()..].chars().next().unwrap();
+                prop_assert!(prefix.len() + next.len_utf8() > limit);
+            }
+        }
+
+        #[test]
+        fn an_edit_keeps_both_texts_and_only_belongs_to_the_edit_phase(
+            before in prop::collection::vec(any::<char>(), 0..24),
+            after in prop::collection::vec(any::<char>(), 0..24),
+        ) {
+            let before: String = before.into_iter().collect();
+            let after: String = after.into_iter().collect();
+            let input = json!({"op": "edit", "before": before, "after": after}).to_string();
+            let expected = Action::Edit { before, after };
+            prop_assert_eq!(action::decode(Phase::Edit, &input), Some(expected));
+            for other in [Phase::Claim, Phase::Plan, Phase::Check, Phase::HandIn, Phase::End] {
+                prop_assert_eq!(action::decode(other, &input), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_plan_takes_one_object_with_one_text_and_no_extra_fields() {
+        for input in [
+            r#"[{"op":"plan","text":"x"}]"#,
+            r#"{"op":"plan","text":"x","text":"y"}"#,
+            r#"{"op":"plan","op":"plan","text":"x"}"#,
+            r#"{"op":"plan","text":"x","after":"y"}"#,
+            r#"{"op":"plan","text":null}"#,
+            r#"{"op":"plan","text":"x"} {}"#,
+        ] {
+            assert_eq!(action::decode(Phase::Plan, input), None, "{input}");
+        }
+        assert_eq!(
+            action::decode(Phase::Plan, " \n{\"text\":\"x\",\"op\":\"plan\"}\r\n"),
+            Some(Action::Plan { text: "x".into() })
+        );
+    }
+
+    #[test]
+    fn a_zero_reply_cap_leaves_the_quarter_window_limit_in_force() {
+        for window in [0, 1, 3, 4, 5, 7, 8, u64::MAX] {
+            let quarter = reserve_of(window, 0);
+            assert!(quarter * 4 <= window && window - quarter * 4 < 4);
+            assert_eq!(reserve_of(window, u64::MAX), quarter);
+            assert_eq!(reserve_of(window, quarter + 1), quarter);
+            if quarter > 1 {
+                assert_eq!(reserve_of(window, quarter - 1), quarter - 1);
+            }
+        }
+    }
+
     #[test]
     fn web_looks_keep_their_verb_names_and_postcard_bytes() {
         assert_eq!(ports::SEARCH.as_str(), "web.search");

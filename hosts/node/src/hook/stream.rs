@@ -680,6 +680,39 @@ impl Policy {
 mod tests {
     use super::*;
 
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn a_search_keeps_the_words_and_a_bounded_count_even_at_saturation(
+            chars in prop::collection::vec(any::<char>(), 0..40),
+            count in any::<usize>(),
+        ) {
+            let words: String = chars.into_iter().collect();
+            let extra = 1 + NEWEST_KINDS.len();
+            let edge = (usize::MAX - extra) / 2;
+            for n in [0, count, edge, edge + 1, usize::MAX] {
+                let args: Value = serde_json::from_str(&find_args(&words, n)).unwrap();
+                let wide = 2 * n as u128 + extra as u128;
+                let expected = usize::try_from(wide).unwrap_or(usize::MAX);
+                let wanted = json!({"words": words, "kind": null, "count": expected});
+                prop_assert_eq!(args, wanted);
+            }
+        }
+    }
+
+    #[test]
+    fn only_a_positive_integer_setting_replaces_the_default_deadline() {
+        assert_eq!(deadline_ms(None), DEFAULT_MS);
+        for bad in [json!(0), json!(-1), json!(1.5), json!("1"), Value::Null] {
+            let setting = json!({"value": {"Int": bad}});
+            assert_eq!(deadline_ms(Some(&setting)), DEFAULT_MS, "{setting}");
+        }
+        for ms in [1, DEFAULT_MS + 1, i64::MAX as u64] {
+            assert_eq!(deadline_ms(Some(&json!({"value": {"Int": ms}}))), ms);
+        }
+    }
+
     #[test]
     fn the_threshold_a_person_set_reaches_the_judgment_while_the_judge_pack_is_active() {
         let asked = (ASK_UP, "setting.read", json!(ASK_UP).to_string());

@@ -89,6 +89,7 @@ pub fn check_reattach(asked: &ReattachAsked<'_>) -> Result<(), ReattachRefused> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn the_offer_count_is_at_least_one() {
@@ -109,5 +110,31 @@ mod tests {
         assert_eq!(check_reattach(&unread), Err(ReattachRefused::WordsDiffer));
         let masked = ReattachAsked { shown_at_both: false, ..asked };
         assert_eq!(check_reattach(&masked), Err(ReattachRefused::WordsDiffer));
+    }
+
+    proptest! {
+        #[test]
+        fn the_offer_limit_stops_the_search_at_the_last_listed_place(
+            value in prop_oneof![-2i64..14, any::<i64>(), Just(i64::from(u32::MAX))],
+            places in prop::collection::vec(0u32..100, 0..12),
+        ) {
+            let expected = if value < 1 {
+                Err(OfferCountRefused::BelowOne)
+            } else if value > i64::from(u32::MAX) {
+                Err(OfferCountRefused::AboveCeiling { ceiling: u32::MAX })
+            } else {
+                Ok(value as u32)
+            };
+            prop_assert_eq!(check_offer_count(value), expected);
+            let listed = offers_listed(Some(value));
+            prop_assert_eq!(listed, expected.unwrap_or(1) as usize);
+            prop_assert_eq!(offers_listed(None), 1);
+            let mut examined = 0;
+            let search = places.iter().copied().inspect(|_| examined += 1);
+            let offered = take_offers(search, listed);
+            let count = listed.min(places.len());
+            prop_assert_eq!(examined, count);
+            prop_assert_eq!(&offered[..], &places[..count]);
+        }
     }
 }

@@ -66,6 +66,7 @@ pub fn thread_briefing(head: &BriefingHead<'_>, transcript: &str, max_bytes: usi
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     #[test]
     fn the_transcript_joins_comments_by_one_line_break() {
@@ -83,5 +84,32 @@ mod tests {
         };
         let long = "x".repeat(100_000);
         assert!(thread_briefing(&head, &long, usize::MAX).ends_with(&long));
+    }
+
+    proptest! {
+        /// A briefing cut to `max_bytes` never runs past the bound, stays a prefix of the whole briefing
+        /// (cut only at a character edge), and is the whole briefing once the bound can hold it.
+        #[test]
+        fn a_briefing_never_exceeds_its_bound_and_stays_a_prefix_of_the_whole(
+            thread in "[a-zé東]{0,4}",
+            artifact in "[a-z]{0,4}",
+            task in "[a-z]{0,4}",
+            version in 0u64..4,
+            transcript_chars in prop::collection::vec(
+                prop::sample::select(vec!['a', 'b', 'é', '東', '🙂', '\n']),
+                0..40,
+            ),
+            max_bytes in 0usize..160,
+        ) {
+            let head = BriefingHead { thread: &thread, artifact: &artifact, version, task: &task };
+            let transcript: String = transcript_chars.into_iter().collect();
+            let whole = thread_briefing(&head, &transcript, usize::MAX);
+            let bounded = thread_briefing(&head, &transcript, max_bytes);
+            prop_assert!(bounded.len() <= max_bytes);
+            prop_assert!(whole.starts_with(&bounded));
+            if let Some(next) = whole[bounded.len()..].chars().next() {
+                prop_assert!(bounded.len() + next.len_utf8() > max_bytes);
+            }
+        }
     }
 }

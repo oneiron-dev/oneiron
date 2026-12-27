@@ -205,4 +205,33 @@ mod tests {
         assert_eq!(findings_of("verdict: land"), Some((Vec::new(), Some("land".to_string()))), "no finding: the verdict alone");
         assert_eq!(findings_of("It looks fine to me."), None, "an answer with neither line is not a reading");
     }
+
+    #[test]
+    fn findings_and_verdicts_read_line_by_line_over_cases_blanks_and_near_misses() {
+        let said = "FINDINGS: not a finding\n\
+                    * FINDING:  first: still broken  \n\
+                    -finding: second\n\
+                    finding:\n\
+                    a finding: not at the start\n\
+                    Verdict: hold\n\
+                    verdict: land it";
+        assert_eq!(
+            findings_of(said),
+            Some((
+                vec!["first: still broken".to_string(), "second".to_string()],
+                Some("land it".to_string())
+            )),
+            "the bullets and the word's case aside, an empty finding is dropped and the last verdict stands"
+        );
+        assert_eq!(
+            findings_of("finding:  \nplain words"),
+            None,
+            "an empty finding with no verdict is no reading"
+        );
+        assert_eq!(
+            findings_of("finding: only\nverdict:"),
+            Some((vec!["only".to_string()], Some(String::new()))),
+            "a verdict with no words after it still stands"
+        );
+    }
 }

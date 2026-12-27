@@ -197,4 +197,50 @@ mod tests {
         assert_eq!(reconciliation(None, Some(5)), None);
         assert_eq!(reconciliation(Some(2), None), None);
     }
+
+    #[test]
+    fn a_fork_parent_must_exist_and_same_bytes_short_circuit_only_without_a_fork() {
+        let head = Head { number: 3, content_hash: [7; 32] };
+        fn recorded(n: u64) -> bool { matches!(n, 1 | 2 | 3) }
+        // No fork and the head's own bytes: no new version, even at the top of the number range.
+        assert_eq!(
+            place_version(Some(&head), Some(5), None, &[7; 32], recorded),
+            Ok(Placement::SameAsHead { number: 3 })
+        );
+        assert_eq!(
+            place_version(Some(&head), Some(u64::MAX), None, &[7; 32], recorded),
+            Ok(Placement::SameAsHead { number: 3 })
+        );
+        // A fork is a new version even from the head's own bytes, parented on the fork parent;
+        // without a fork a new version is parented on the head.
+        assert_eq!(
+            place_version(Some(&head), Some(5), Some(2), &[7; 32], recorded),
+            Ok(Placement::Next { number: 6, parent: Some(2) })
+        );
+        assert_eq!(
+            place_version(Some(&head), Some(5), None, &[8; 32], recorded),
+            Ok(Placement::Next { number: 6, parent: Some(3) })
+        );
+        // The fork parent must be a recorded version, neither zero nor above the head.
+        for missing in [0, 4, u64::MAX] {
+            assert_eq!(
+                place_version(Some(&head), Some(5), Some(missing), &[8; 32], recorded),
+                Err(VersionRefused::ForkParentMissing),
+                "fork parent {missing}"
+            );
+        }
+        assert_eq!(
+            place_version(Some(&head), Some(5), Some(2), &[8; 32], |n| n != 2),
+            Err(VersionRefused::ForkParentMissing)
+        );
+        assert_eq!(
+            place_version(None, Some(5), Some(1), &[8; 32], recorded),
+            Err(VersionRefused::ForkParentMissing)
+        );
+        // A taken next number still refuses the upload once its fork parent checks out.
+        assert_eq!(
+            place_version(Some(&head), Some(5), Some(2), &[8; 32], |n| recorded(n) || n == 6),
+            Err(VersionRefused::NumberAlreadyRecorded)
+        );
+    }
 }

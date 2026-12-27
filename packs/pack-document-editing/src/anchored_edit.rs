@@ -226,6 +226,7 @@ pub fn whole_text_says_new(text: &str, base_text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     /// Every offset of a short text indexed.
     fn whole(text: &str) -> CharIndex<'_> {
@@ -280,5 +281,61 @@ mod tests {
         assert!(!ran, "a wait of 0 runs no diff");
         assert_eq!(route_whole_text(2000, |_| DiffRun::RanOut), WholeTextRoute::RewriteFork);
         assert_eq!(route_whole_text(2000, |wait| { assert_eq!(wait, 2000); DiffRun::Finished }), WholeTextRoute::MergeIntoHead);
+    }
+
+    proptest! {
+        #[test]
+        fn only_a_replace_requires_the_live_quote_and_can_be_a_noop(
+            before in "[a-zé😀 ]{0,12}",
+            current in "[a-z東🙂 ]{0,12}",
+            after in "[a-zé😀 ]{0,12}",
+        ) {
+            use EditPlacement::*;
+            let text = format!("{before}{current}{after}");
+            let live = whole(&text);
+            let start = before.chars().count();
+            let end = start + current.chars().count();
+            let seal = SealedQuote { text: &current, hash: &quote_hash(&current) };
+            let stale = SealedQuote { text: "!", hash: &quote_hash("!") };
+            let plan = |how, quote, replacement| {
+                plan_anchored_edit(how, (&7, &7), (start, end), quote, &live, replacement)
+            };
+            let replace = SplicePlan { delete: (start, end), insert_at: start, landed_at: Some(start) };
+            let unchanged = SplicePlan { landed_at: None, ..replace };
+            prop_assert_eq!(plan(ReplaceQuotedSpan, seal, "!"), Ok(replace));
+            prop_assert_eq!(plan(ReplaceQuotedSpan, seal, &current), Ok(unchanged));
+            prop_assert_eq!(plan(ReplaceQuotedSpan, stale, "!"), Err(AnchorRefusal::QuotedSpanChanged));
+            let insert = SplicePlan { delete: (end, end), insert_at: end, landed_at: Some(end) };
+            for how in [InsertAfterAnchor, AppendToSection] {
+                prop_assert_eq!(plan(how, stale, "!"), Ok(insert));
+            }
+        }
+
+        // Two inserts share a cursor: the later one lands first. A no-op has no landed span.
+        #[test]
+        fn landed_spans_track_a_replacement_and_two_inserts_at_one_cursor(
+            before in 0usize..10,
+            removed in 1usize..8,
+            kept in 0usize..8,
+            replaced_by in 0usize..8,
+            first in 0usize..8,
+            second in 0usize..8,
+        ) {
+            let end = before + removed;
+            let at = end + kept;
+            let replacement = SplicePlan {
+                delete: (before, end), insert_at: before, landed_at: Some(before),
+            };
+            let noop = SplicePlan { delete: (before, before), insert_at: before, landed_at: None };
+            let insert = SplicePlan { delete: (at, at), insert_at: at, landed_at: Some(at) };
+            let plans = [(replacement, replaced_by), (noop, 0), (insert, first), (insert, second)];
+            let here = before + replaced_by + kept;
+            let expected = vec![
+                Some((before, before + replaced_by)), None,
+                Some((here + second, here + second + first)),
+                Some((here, here + second)),
+            ];
+            prop_assert_eq!(landed_spans(&plans), expected);
+        }
     }
 }

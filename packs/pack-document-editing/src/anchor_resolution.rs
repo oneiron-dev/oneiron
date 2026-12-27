@@ -56,7 +56,8 @@ pub fn check_quote_at_version(
 #[cfg(test)]
 mod tests {
     use super::*;
-
+    use crate::anchored_edit::quote_hash;
+    use proptest::prelude::*;
 
     #[test]
     fn an_anchor_whose_text_is_gone_or_whose_cursors_are_lost_is_detached() {
@@ -64,5 +65,46 @@ mod tests {
         assert_eq!(resolve_anchor((&7, &7), None, "one two three", "two"), Ok(AnchorResolution::Detached));
         assert_eq!(resolve_anchor((&7, &7), Some((7, 4)), "one two three", "two"), Ok(AnchorResolution::Detached));
         assert_eq!(resolve_anchor((&7, &7), Some((4, 70)), "one two", "two"), Ok(AnchorResolution::Detached));
+    }
+
+    proptest! {
+        // Build the text around the quote instead of indexing into it with the code under test.
+        #[test]
+        fn a_live_anchor_follows_its_cursors_even_with_a_second_copy_of_the_quote(
+            before in "[a-zé😀 ]{0,12}",
+            quote in "[a-z東🙂 ]{1,12}",
+            after in "[a-zé😀 ]{0,12}",
+        ) {
+            let text = format!("{quote}/{before}{quote}{after}");
+            let start = quote.chars().count() + 1 + before.chars().count();
+            let end = start + quote.chars().count();
+            let span = Some((start, end));
+            let expected = AnchorResolution::Live { start, end, quote: quote.clone() };
+            prop_assert_eq!(resolve_anchor((&7, &7), span, &text, &quote), Ok(expected));
+            prop_assert_eq!(resolve_anchor((&9, &7), span, &text, &quote), Err(AnchorRefusal::AnotherDocument));
+            let changed = format!("{quote}/{before}!{quote}{after}");
+            prop_assert_eq!(resolve_anchor((&7, &7), span, &changed, &quote), Ok(AnchorResolution::Detached));
+        }
+
+        #[test]
+        fn a_quote_at_the_end_needs_its_text_hash_and_exact_scalar_offsets(
+            before in "[a-zé😀 ]{0,12}",
+            quote in "[a-z東🙂 ]{0,12}",
+        ) {
+            let text = format!("{before}{quote}");
+            let start = before.chars().count();
+            let end = text.chars().count();
+            let sealed = SealedQuote { text: &quote, hash: &quote_hash(&quote) };
+            let check = |span, seal| check_quote_at_version(&text, span, seal);
+            let wrong = Err(AnchorRefusal::QuoteNotAtVersion);
+            prop_assert_eq!(check((start, end), sealed), Ok(()));
+            prop_assert_eq!(check((start, end + 1), sealed), wrong);
+            prop_assert_eq!(check((end + 1, end), sealed), Err(AnchorRefusal::Drifted));
+            let other = quote_hash("!");
+            let bad_hash = SealedQuote { hash: &other, ..sealed };
+            let bad_text = SealedQuote { text: "!", ..sealed };
+            prop_assert_eq!(check((start, end), bad_hash), wrong);
+            prop_assert_eq!(check((start, end), bad_text), wrong);
+        }
     }
 }

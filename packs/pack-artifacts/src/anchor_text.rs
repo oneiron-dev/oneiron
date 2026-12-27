@@ -322,4 +322,35 @@ mod tests {
         assert_eq!(char_occurrences("éé", "", 16), vec![]);
         assert_eq!(char_occurrences("abc", "x", 16), vec![]);
     }
+
+    #[test]
+    fn every_char_span_of_a_mixed_width_text_reads_back_its_exact_slice() {
+        let text = "aé東b🙂";
+        let bounds: Vec<usize> =
+            text.char_indices().map(|(at, _)| at).chain(std::iter::once(text.len())).collect();
+        let chars: Vec<char> = text.chars().collect();
+        for start in 0..=chars.len() {
+            for end in 0..=chars.len() {
+                if start < end {
+                    assert_eq!(
+                        char_span_byte_range(text, start as u64, end as u64),
+                        Some(bounds[start]..bounds[end]),
+                        "{start}..{end}"
+                    );
+                    let expected: String = chars[start..end].iter().collect();
+                    assert_eq!(
+                        char_slice(text, start as u64, end as u64).as_deref(),
+                        Some(expected.as_str()),
+                        "{start}..{end}"
+                    );
+                } else {
+                    assert_eq!(char_span_byte_range(text, start as u64, end as u64), None, "{start}..{end}");
+                    assert_eq!(char_slice(text, start as u64, end as u64), None, "{start}..{end}");
+                }
+            }
+        }
+        // One past the last character is unreadable however the span starts.
+        assert_eq!(char_span_byte_range(text, 0, 6), None);
+        assert_eq!(char_span_byte_range(text, 5, 6), None);
+    }
 }

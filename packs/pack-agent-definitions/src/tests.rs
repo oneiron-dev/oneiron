@@ -2,11 +2,13 @@
 //! save widens or tightens (old `agent_def/widening.rs`, FIX 4472 and FIX 9558, as properties).
 
 use crate::body::{LinkDecision, decide_link};
-use crate::forms::{Bound, Definition, MadeAs, MadeSeen, SkillRef, VersionRef};
+use crate::forms::{
+    Bound, Definition, DefinitionWithEntries, EntryLabel, MadeAs, MadeSeen, SkillRef, VersionRef,
+};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::{Moment, Place};
 use crate::portable::{FETCHED_BYTES, read_portable};
-use crate::rules::{ceilings, check_fields, compare, models_within};
+use crate::rules::{ceilings, check_fields, check_version, compare, models_within};
 use crate::words;
 use core_pack_api::base::register::Name;
 use proptest::prelude::*;
@@ -133,6 +135,111 @@ proptest! {
             _ => prop_assert!(matches!(decision, LinkDecision::Conflict(_))),
         }
     }
+}
+
+proptest! {
+    // Three verbs, three places and the right to land writes. A bit gained or lost
+    // in any dimension must be visible even in a change that does both at once.
+    #[test]
+    fn bound_change_reports_gains_and_losses_independently(old in 0u8..128, new in 0u8..128) {
+        let definition = |bits: u8| {
+            let selected = |i: u8| bits & (1 << i) != 0;
+            let purpose = Purpose::new("agentdef.bound_test");
+            let bound = Bound {
+                verbs: (0u8..3).filter(|&i| selected(i))
+                    .map(|i| Name::parse(&format!("p.v{i}")).unwrap()).collect(),
+                places: (0u8..3).filter(|&i| selected(i + 3))
+                    .map(|i| Place::whole_world(Id::of(purpose, &[&[i]]))).collect(),
+                propose_only: !selected(6),
+            };
+            Definition { bound, ..named("a") }
+        };
+        let change = compare(Some(&definition(old)), &definition(new));
+        prop_assert_eq!(change.bound_widened, new & !old != 0);
+        prop_assert_eq!(change.tightened, old & !new != 0);
+        prop_assert!(!change.models_widened);
+    }
+
+    #[test]
+    fn a_bad_model_label_is_refused_at_its_position(
+        rows in prop::collection::vec(("[a-z][a-z0-9/.-]{0,6}", "[ -~]{0,8}[A-Za-z]"), 1..5),
+        index in any::<prop::sample::Index>(),
+        spoiled in 0u8..3,
+    ) {
+        let at = index.index(rows.len());
+        let mut definition = named("a");
+        let mut labels = Vec::new();
+        for (i, (model, when)) in rows.into_iter().enumerate() {
+            definition.models.push(model);
+            labels.push(EntryLabel { name: format!("m{i}"), when });
+        }
+        let fields = DefinitionWithEntries::labelled(definition.clone(), labels.clone()).unwrap();
+        prop_assert!(check_version(&fields).is_ok());
+        for (i, entry) in fields.model_entries().iter().enumerate() {
+            prop_assert_eq!(&entry.name, &labels[i].name);
+            prop_assert_eq!(&entry.when, &labels[i].when);
+            prop_assert_eq!(&entry.model, &definition.models[i]);
+        }
+        match spoiled {
+            0 => labels[at].when.clear(),
+            1 => labels[at].name.push(' '),
+            _ => definition.models[at].insert(0, '-'),
+        }
+        let bad = DefinitionWithEntries::labelled(definition, labels).unwrap();
+        let refusal = check_version(&bad).unwrap_err();
+        prop_assert_eq!(refusal.word, words::INPUT_UNREADABLE);
+        let location = format!("model_entries[{at}]:");
+        prop_assert!(refusal.why.contains(&location));
+    }
+}
+
+#[test]
+fn model_label_names_are_unique_and_limits_count_bytes() {
+    let label = |name: &str, when: &str| EntryLabel { name: name.into(), when: when.into() };
+    let checked = |labels: Vec<EntryLabel>| {
+        let models = vec!["heron".into(); labels.len()];
+        let fields = DefinitionWithEntries::labelled(Definition { models, ..named("a") }, labels);
+        check_version(&fields.unwrap())
+    };
+    let repeated = vec![label("one", "now"), label("two", "later"), label("one", "again")];
+    let refusal = checked(repeated).unwrap_err();
+    assert_eq!(refusal.word, words::INPUT_UNREADABLE);
+    assert!(refusal.why.contains("model_entries[2]"));
+
+    let name = "a".repeat(ceilings::NAME_BYTES);
+    let guidance = "é".repeat(ceilings::NAME_BYTES / 2);
+    checked(vec![label(&name, &guidance)]).unwrap();
+    for over in [label(&(name + "b"), "now"), label("a", &(guidance + "!"))] {
+        let refusal = checked(vec![over]).unwrap_err();
+        assert_eq!(refusal.word, words::OVER_CEILING);
+        assert!(refusal.why.contains("NAME_BYTES"));
+    }
+}
+
+#[test]
+fn portable_definitions_preserve_legacy_bytes_and_read_exactly_one_labelled_record() {
+    let old = Definition {
+        models: vec!["heron".into(), "egret".into()],
+        instructions: "Count carefully 🪶".into(),
+        ..named("Birds")
+    };
+    let legacy = postcard::to_allocvec(&old).unwrap();
+    let ids = DefinitionWithEntries::from(old.clone());
+    assert_eq!(postcard::to_allocvec(&ids).unwrap(), legacy);
+    assert_eq!(read_portable(&legacy).unwrap(), ids);
+
+    let labels = vec![
+        EntryLabel { name: "quick".into(), when: "short counts".into() },
+        EntryLabel { name: "deep".into(), when: "long counts".into() },
+    ];
+    let labelled = DefinitionWithEntries::labelled(old, labels).unwrap();
+    let mut bytes = postcard::to_allocvec(&labelled).unwrap();
+    assert!(bytes.starts_with(&legacy));
+    assert_eq!(read_portable(&bytes).unwrap(), labelled);
+    let short = &bytes[..bytes.len() - 1];
+    assert_eq!(read_portable(short).unwrap_err().word, words::INPUT_UNREADABLE);
+    bytes.push(0);
+    assert_eq!(read_portable(&bytes).unwrap_err().word, words::INPUT_UNREADABLE);
 }
 
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).

@@ -85,7 +85,8 @@ pub fn frees(page: &Asked, moves: &[Move]) -> Result<Vec<Freed>, Spot> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tiers::{HOT, WARM};
+    use crate::tiers::{COLD, HOT, PLAIN, WARM};
+    use core_pack_api::tier_of::Pair;
     use proofs_host::log_place;
     use proofs_host::tier_of::stand_in;
 
@@ -135,5 +136,57 @@ mod tests {
             spot: Spot::Folder,
             bytes: 5,
         }));
+    }
+
+    #[test]
+    fn moves_keep_the_pages_order_skip_the_unchanged_and_told_carries_them() {
+        let tiers = Tiers::shipped();
+        let place = log_place();
+        let hot = tiers.pairs(HOT, false);
+        let warm = tiers.pairs(WARM, false);
+        let stray = vec![Pair {
+            packing: PLAIN,
+            spot: Spot::Memory,
+        }];
+        let page = Asked {
+            things: vec![
+                stand_in("notes.record", "a", 10_000, 0, hot.clone(), place),
+                stand_in("notes.record", "b", 10_000, 0, warm.clone(), place),
+                stand_in("notes.record", "c", 10_000, 0, hot.clone(), place),
+                stand_in("notes.record", "d", 10_000, 0, stray, place),
+                stand_in("notes.record", "e", 1, 0, hot, place),
+            ],
+            ..Asked::default()
+        };
+        // `a` is named warm, `b` is already warm, `c` is named nothing and stays where it is, `d` is kept at no
+        // tier the Setting holds and is named nothing, so warm, and `e` is below the smallest bytes, so the
+        // policy's cold does not reach it.
+        let named = BTreeMap::from([(0, WARM.into()), (1, WARM.into()), (4, COLD.into())]);
+        let found = moves(&page, &tiers, &[], &named, 4096);
+        assert_eq!(
+            found,
+            vec![
+                Move {
+                    key: page.things[0].key.clone(),
+                    from: Some(HOT.into()),
+                    to: WARM.into(),
+                    pairs: warm.clone(),
+                },
+                Move {
+                    key: page.things[3].key.clone(),
+                    from: None,
+                    to: WARM.into(),
+                    pairs: warm,
+                },
+            ]
+        );
+        let told = told(&found);
+        assert_eq!(told.things.len(), found.len());
+        assert!(
+            told.things
+                .iter()
+                .zip(&found)
+                .all(|(told, moved)| told.key == moved.key && told.pairs == moved.pairs)
+        );
     }
 }

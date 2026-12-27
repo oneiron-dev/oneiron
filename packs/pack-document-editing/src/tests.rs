@@ -168,9 +168,10 @@ proptest! {
     #[test]
     fn the_offsets_of_a_read_answer_as_its_own_offset_for_every_cursor_and_none_for_a_place_it_lacks(ops in proptest::collection::vec((0u8..4, 0u32..64), 0..40)) {
         let mut places: Vec<CharId> = ops.iter().map(|(op, index)| CharId { op: OpId(Id::of(TEST, &[&[*op]])), index: *index }).collect();
-        places.dedup();
-        let unique: std::collections::BTreeSet<_> = places.iter().collect();
-        prop_assume!(unique.len() == places.len());
+        // Keep the first occurrence in read order, even when duplicates are far apart.
+        // Rejecting whole reads for those repeats exhausts the budget at 5,000 cases.
+        let mut seen = std::collections::BTreeSet::new();
+        places.retain(|place| seen.insert(*place));
         let read = DocumentRead { text: "x".repeat(places.len()), places, ..DocumentRead::default() };
         let lacking = TextCursor { after: Some(CharId { op: OpId(Id::of(TEST, &[b"no such operation"])), index: 0 }) };
         let cursors: Vec<TextCursor> = (0..=read.places.len() + 1).map(|at| read.cursor(at)).chain([lacking]).collect();
