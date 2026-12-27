@@ -289,6 +289,7 @@ impl Port for Watched {
 #[test]
 fn post_reaches_other_host_without_quiet_wait() {
     const POSTS: usize = 30;
+    const MAX_ATTEMPTS: usize = 300;
     let (mut a, mut b, peer) = pair();
     let me = MachineId(a.host().gate().machine());
     let reader = b.this_machine();
@@ -353,7 +354,7 @@ fn post_reaches_other_host_without_quiet_wait() {
             });
         }
         let mut late = Vec::new();
-        for n in 0.. {
+        for n in 0..MAX_ATTEMPTS {
             if late.len() == POSTS {
                 break;
             }
@@ -375,6 +376,13 @@ fn post_reaches_other_host_without_quiet_wait() {
                 late.push(waited || missed > came[found].at);
             }
         }
+        assert_eq!(
+            late.len(),
+            POSTS,
+            "after {MAX_ATTEMPTS} attempts: {} accepted, {} discarded",
+            late.len(),
+            MAX_ATTEMPTS - late.len()
+        );
         late
     });
     let late = late.into_iter().filter(|late| *late).count();

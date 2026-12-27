@@ -127,8 +127,12 @@ impl Home {
         let waiting = path.join(".oneiron/update-waiting");
         fs::create_dir_all(&bin).unwrap();
         fs::create_dir_all(&waiting).unwrap();
-        fs::write(bin.join("oneiron"), release("a")).unwrap();
-        fs::set_permissions(bin.join("oneiron"), Permissions::from_mode(0o755)).unwrap();
+        // Only the child opens A for writing, so no other test's fork can inherit a writer.
+        let install = "cat > oneiron.new && chmod 755 oneiron.new && mv oneiron.new oneiron";
+        lab::said(lab::fed(
+            Command::new("sh").current_dir(&bin).args(["-c", install]),
+            release("a").as_bytes(),
+        ));
         fs::write(waiting.join("oneiron"), release(role)).unwrap();
         fs::write(waiting.join("version.json"), r#"{"version":"2"}"#).unwrap();
         let mut home = Self {

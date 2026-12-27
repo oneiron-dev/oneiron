@@ -6,6 +6,7 @@ use proofs_host::program::{now_ms, wait_for, with};
 use serde_json::{Value, json};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
@@ -183,10 +184,19 @@ fn limits_and_deadline() {
         h.timer(1, &[]);
         h.limits(1, 10, deadline);
         let tree = wait_for("the tree", || h.trace("detached").into_iter().nth(n - 2));
+        let pid = tree["pid"].as_str().unwrap();
+        let procfs = Path::new("/proc");
         let alive = || {
-            Path::new("/proc")
-                .join(tree["pid"].as_str().unwrap())
-                .exists()
+            if procfs.is_dir() {
+                procfs.join(pid).exists()
+            } else {
+                Command::new("kill")
+                    .args(["-0", pid])
+                    .output()
+                    .expect("check the tree with kill -0")
+                    .status
+                    .success()
+            }
         };
         assert!(alive());
         let start = h.events("start")[n - 1]["elapsed_ms"].as_u64().unwrap();

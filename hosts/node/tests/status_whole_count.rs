@@ -6,6 +6,7 @@ use host_node::door;
 use proofs_host::program::{Home, program_is, shown, text, wait_for};
 use proofs_host::{Build, Vault, log_place};
 use serde_json::{Value, json};
+use std::sync::Barrier;
 use std::time::{Duration, Instant};
 
 /// A vault behind this crate's own program.
@@ -129,20 +130,35 @@ fn the_whole_count_is_asked_for_by_name() {
 /// second one meanwhile is refused.
 #[test]
 fn a_commit_that_came_in_while_the_rows_were_counted_is_told_and_not_counted() {
-    const PUTS: usize = 60;
+    const ROUNDS: usize = 6;
+    const BATCH: usize = 10;
+    const PUTS: usize = ROUNDS * BATCH;
     let home = home();
+    // Give even the first walk rows to digest, with origins distinct from the concurrent puts.
+    (PUTS..2 * PUTS).for_each(|n| put_record(&home, n));
     let before = whole_count(&home.door);
-    let ask = || door::ask(&home.door, "whole_count", &json!({})).expect("the door answers");
-    let answers: Vec<Value> = std::thread::scope(|scope| {
-        let puts = scope.spawn(|| (0..PUTS).for_each(|n| put_record(&home, n)));
-        let another = scope.spawn(|| (0..PUTS).map(|_| ask()).collect::<Vec<_>>());
-        let mut answers = Vec::new();
-        while !(puts.is_finished() && another.is_finished()) {
-            answers.push(ask());
-        }
-        answers.extend(another.join().expect("another asker"));
-        answers
-    });
+    let mut answers = Vec::new();
+    // Start together each round so no one thread can run through all its work ahead of the others.
+    for round in 0..ROUNDS {
+        let start = Barrier::new(3);
+        let ask = || {
+            start.wait();
+            (0..BATCH)
+                .map(|_| home.ask("whole_count", json!({})))
+                .collect::<Vec<_>>()
+        };
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                for n in 0..BATCH {
+                    put_record(&home, round * BATCH + n);
+                }
+            });
+            let another = scope.spawn(ask);
+            answers.extend(ask());
+            answers.extend(another.join().expect("another asker"));
+        });
+    }
     let (counted, refused): (Vec<_>, Vec<_>) =
         answers.iter().partition(|answer| answer["error"].is_null());
     let word = |answer: &&Value| answer["error"]["data"]["word"] == "host.whole_count_running";
