@@ -187,8 +187,12 @@ pub fn mix_logits_threaded(
         return Err("exact_memory: no logit is finite".into());
     }
     let m = f64::from(max);
-    scratch.clear();
-    scratch.resize(logits.len(), 0.0);
+    // The exp pass below writes every element, so a scratch of the right length needs no zero-fill
+    // (that fill is one 2 MiB memset per mixed token at the real vocabulary size).
+    if scratch.len() != logits.len() {
+        scratch.clear();
+        scratch.resize(logits.len(), 0.0);
+    }
     // p_model = e / sum. max over i of fl(e_i / sum) is fl(max e_i / sum): division by a positive number keeps
     // the order.
     let e_max = in_parts(threads, logits, scratch, |xs: &mut [f32], es: &mut [f64]| {

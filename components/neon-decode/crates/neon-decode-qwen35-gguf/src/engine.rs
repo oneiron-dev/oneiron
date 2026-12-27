@@ -111,10 +111,30 @@ impl Matrix {
     /// Writes columns `cols` of the rows of `panel` into `out`.
     fn expand(&self, data: &[u8], panel: usize, cols: Range<usize>, rows: &mut Vec<f32>, out: &mut [Column]) -> Result<()> {
         let n = cols.len();
-        rows.clear();
-        rows.resize(PANEL * n, 0.0);
-        let (skip, take) = (row_bytes(self.kind, cols.start)?, row_bytes(self.kind, n)?);
         let first = panel * PANEL;
+        // A full panel of complete GGML rows is one consecutive run of
+        // blocks. Validate it once. Aligned native floats need no staging.
+        if n == self.cols && first + PANEL <= self.rows {
+            let start = self.offset + first * self.row_bytes;
+            let bytes = data.get(start..start + PANEL * self.row_bytes).ok_or("truncated tensor span")?;
+            #[cfg(target_endian = "little")]
+            if self.kind == crate::quant::GGML_F32 {
+                // SAFETY: every bit pattern is a valid f32. align_to checks
+                // alignment, and the immutable view cannot outlive data.
+                let (before, floats, after) = unsafe { bytes.align_to::<f32>() };
+                if before.is_empty() && after.is_empty() {
+                    interleave(floats, out);
+                    return Ok(());
+                }
+            }
+            rows.resize(PANEL * n, 0.0);
+            dequant(self.kind, bytes, rows)?;
+            interleave(rows, out);
+            return Ok(());
+        }
+        rows.resize(PANEL * n, 0.0);
+        rows[(self.rows - first).min(PANEL) * n..].fill(0.0);
+        let (skip, take) = (row_bytes(self.kind, cols.start)?, row_bytes(self.kind, n)?);
         for (row, values) in (first..self.rows.min(first + PANEL)).zip(rows.chunks_exact_mut(n)) {
             let start = self.offset + row * self.row_bytes + skip;
             let bytes = data.get(start..start + take).ok_or("truncated tensor span")?;
@@ -143,6 +163,21 @@ impl Matrix {
         out.resize(tokens * self.rows, 0.0);
         if tokens == 0 {
             return Ok(());
+        }
+        // Decode: one contiguous input, no group interleaving, no partial
+        // panels of columns. Each row keeps its original f64 sum order.
+        if tokens == 1 {
+            if let Some(columns) = &self.packed {
+                s.x.clear();
+                s.x.extend(inputs.iter().copied().map(f64::from));
+                let wide = wide();
+                for (panel, dst) in columns.chunks_exact(cols).zip(out.chunks_mut(PANEL)) {
+                    let mut sums = [Sums([0.0; PANEL])];
+                    accumulate(wide, panel, &s.x, &mut sums);
+                    round(dst, &sums[0].0[..dst.len()]);
+                }
+                return Ok(());
+            }
         }
         // Each group of vectors is interleaved: element j of all, then j + 1.
         s.x.resize(inputs.len(), 0.0);
@@ -262,7 +297,7 @@ struct ValueRows {
 /// Lazily sized from the model hyperparameters on first use; reusing a
 /// cache with a model whose dimensions differ is an error. Clone it to
 /// branch a continuation from an earlier position.
-#[derive(Clone, Debug, Default)]
+#[derive(Default)]
 pub struct CpuCache {
     /// Next token position to process.
     pos: usize,
@@ -275,6 +310,44 @@ pub struct CpuCache {
     /// Per full-attention layer and KV head: rotated Q8_0 K and V.
     keys: Vec<Vec<KeyRows>>,
     values: Vec<Vec<ValueRows>>,
+    /// Reusable decode buffers, retained between forwards so a token does
+    /// not reallocate them. Not sequence state: every buffer is fully
+    /// rewritten before it is read (see `CpuPlan::forward`), so its
+    /// contents at rest are stale by design and never read as-is.
+    scratch: Scratch,
+    /// The `normed` buffer reused by every block (see `CpuPlan::block`).
+    normed: Vec<f32>,
+}
+
+/// Cloning branches the sequence state only. The scratch buffers are
+/// rewrite-before-read, so a branch starts with empty ones instead of
+/// copying stale activations that nothing may read.
+impl Clone for CpuCache {
+    fn clone(&self) -> Self {
+        Self {
+            pos: self.pos,
+            fingerprint: self.fingerprint.clone(),
+            conv_hist: self.conv_hist.clone(),
+            gdn_state: self.gdn_state.clone(),
+            keys: self.keys.clone(),
+            values: self.values.clone(),
+            scratch: Scratch::default(),
+            normed: Vec::new(),
+        }
+    }
+}
+
+impl std::fmt::Debug for CpuCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CpuCache")
+            .field("pos", &self.pos)
+            .field("fingerprint", &self.fingerprint)
+            .field("conv_hist", &self.conv_hist)
+            .field("gdn_state", &self.gdn_state)
+            .field("keys", &self.keys)
+            .field("values", &self.values)
+            .finish()
+    }
 }
 
 struct GdnPlan {
@@ -538,15 +611,15 @@ impl CpuPlan {
             return Err("qwen35 token or context out of range".into());
         }
         self.ensure_cache(cache)?;
-        let mut s = Scratch::default();
         for (at, block) in ids.chunks(TOKEN_BLOCK).enumerate() {
             let last = (at + 1) * TOKEN_BLOCK >= ids.len();
-            self.block(data, cache, block, last, &mut s)?;
+            self.block(data, cache, block, last)?;
             cache.pos += block.len();
         }
-        let hidden = rms_norm(&s.x, &self.out_norm, hp.eps);
+        let scratch = &mut cache.scratch;
+        rms_norm(&mut scratch.x, &self.out_norm, hp.eps);
         let mut logits = Vec::new();
-        self.head.mul(data, &hidden, &mut logits, &mut s.mul)?;
+        self.head.mul(data, &scratch.x, &mut logits, &mut scratch.mul)?;
         Ok(logits)
     }
 
@@ -571,7 +644,8 @@ impl CpuPlan {
 
     /// One block of tokens through all layers. Afterwards `s.x` holds the
     /// final hidden state of the block's last token when `last` is set.
-    fn block(&self, data: &[u8], cache: &mut CpuCache, ids: &[u32], last: bool, s: &mut Scratch) -> Result<()> {
+    fn block(&self, data: &[u8], cache: &mut CpuCache, ids: &[u32], last: bool) -> Result<()> {
+        let (s, normed) = (&mut cache.scratch, &mut cache.normed);
         let (hp, table) = (&self.hp, &self.embedding);
         let embd = hp.embd;
         s.x.resize(ids.len() * embd, 0.0);
@@ -583,8 +657,12 @@ impl CpuPlan {
             let bytes = data.get(start..start + table.row_bytes).ok_or("truncated tensor span")?;
             dequant(table.kind, bytes, x)?;
         }
+        // Residual stays live in `s.x`. The retained `normed` buffer is
+        // reused across layers, both pre-norms, blocks and tokens;
+        // `clone_from` rewrites every element before `rms_norm` reads it.
         for (il, layer) in self.layers.iter().enumerate() {
-            let normed = rms_norm(&s.x, &layer.norm, hp.eps);
+            normed.clone_from(&s.x);
+            rms_norm(normed.as_mut_slice(), &layer.norm, hp.eps);
             // Behind the last layer only the very last token is ever read.
             // The others still have to leave their state in it.
             let read = if il + 1 < self.layers.len() { 0 }
@@ -592,16 +670,17 @@ impl CpuPlan {
                 else { ids.len() };
             s.x.drain(..read * embd);
             match &layer.mixer {
-                Mixer::Gdn(p) => self.gdn(p, data, &mut cache.conv_hist[il], &mut cache.gdn_state[il], &normed, read, s)?,
-                Mixer::Attention(p) => self.attention(p, data, &mut cache.keys[il], &mut cache.values[il], &normed, cache.pos, read, s)?,
+                Mixer::Gdn(p) => self.gdn(p, data, &mut cache.conv_hist[il], &mut cache.gdn_state[il], normed.as_slice(), read, s)?,
+                Mixer::Attention(p) => self.attention(p, data, &mut cache.keys[il], &mut cache.values[il], normed.as_slice(), cache.pos, read, s)?,
             }
             if s.x.is_empty() {
                 break;
             }
             add_assign(&mut s.x, &s.mixed);
-            let normed = rms_norm(&s.x, &layer.post_norm, hp.eps);
-            layer.ffn_gate.mul(data, &normed, &mut s.a, &mut s.mul)?;
-            layer.ffn_up.mul(data, &normed, &mut s.b, &mut s.mul)?;
+            normed.clone_from(&s.x);
+            rms_norm(normed.as_mut_slice(), &layer.post_norm, hp.eps);
+            layer.ffn_gate.mul(data, normed.as_slice(), &mut s.a, &mut s.mul)?;
+            layer.ffn_up.mul(data, normed.as_slice(), &mut s.b, &mut s.mul)?;
             swiglu_mul(&mut s.a, &s.b, &mut s.exp);
             layer.ffn_down.mul(data, &s.a, &mut s.mixed, &mut s.mul)?;
             add_assign(&mut s.x, &s.mixed);
@@ -662,8 +741,8 @@ impl CpuPlan {
                         *o = sum as f32 * scale;
                     }
                     let at = (t - read) * hp.inner + hv * dv..(t - read) * hp.inner + (hv + 1) * dv;
-                    let normed = rms_norm(&s.head, &p.norm, hp.eps);
-                    for ((g, &n), &z) in s.gated[at.clone()].iter_mut().zip(&normed).zip(&s.b[at]) {
+                    rms_norm(&mut s.head, &p.norm, hp.eps);
+                    for ((g, &n), &z) in s.gated[at.clone()].iter_mut().zip(&s.head).zip(&s.b[at]) {
                         *g = n * z;
                     }
                 }
@@ -686,10 +765,11 @@ impl CpuPlan {
             self.rotary(first + t, &mut s.rotary);
             for head in 0..hp.kv_heads {
                 let at = t * dims.kv_dim + head * hd..t * dims.kv_dim + (head + 1) * hd;
-                let mut key = rms_norm(&s.a[at.clone()], &p.key_norm, hp.eps);
-                rotate(&mut key, &s.rotary);
-                hadamard_apply(&mut key, chunk_k);
-                keys[head].push(first + t, &key);
+                let key = &mut s.a[at.clone()];
+                rms_norm(key, &p.key_norm, hp.eps);
+                rotate(key, &s.rotary);
+                hadamard_apply(key, chunk_k);
+                keys[head].push(first + t, key);
                 let value = &mut s.b[at];
                 hadamard_apply(value, chunk_v);
                 values[head].push(value);
@@ -723,10 +803,11 @@ impl CpuPlan {
             for head in 0..hp.heads {
                 let at = (t - read) * dims.q_dim + head * hd..(t - read) * dims.q_dim + (head + 1) * hd;
                 let kv = attn_kv_head(head, hp.heads, hp.kv_heads);
-                let mut query = rms_norm(&s.a[at.clone()], &p.query_norm, hp.eps);
-                rotate(&mut query, &s.rotary);
-                hadamard_apply(&mut query, chunk_k);
-                keys[kv].score(&query, first + t + 1, scale, &mut s.scores);
+                let query = &mut s.a[at.clone()];
+                rms_norm(query, &p.query_norm, hp.eps);
+                rotate(query, &s.rotary);
+                hadamard_apply(query, chunk_k);
+                keys[kv].score(query, first + t + 1, scale, &mut s.scores);
                 softmax(&mut s.scores);
                 let out = &mut s.gated[at.clone()];
                 values[kv].blend(&s.scores, out);
@@ -786,13 +867,11 @@ struct Scratch {
 }
 
 /// RMSNorm of each row of `x`: `(x * scale) * w`, sum in `f64`.
-fn rms_norm(x: &[f32], w: &[f32], eps: f32) -> Vec<f32> {
-    let mut out = x.to_vec();
+fn rms_norm(out: &mut [f32], w: &[f32], eps: f32) {
     for row in out.chunks_exact_mut(w.len()) {
         let mean = (sum_of_squares(row) / row.len() as f64) as f32;
         norm_scale(row, 1.0f32 / (mean + eps).sqrt(), w);
     }
-    out
 }
 
 fn sum_of_squares(x: &[f32]) -> f64 {

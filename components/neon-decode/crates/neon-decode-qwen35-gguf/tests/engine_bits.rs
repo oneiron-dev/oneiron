@@ -44,6 +44,18 @@ fn split_and_fused_tensors() {
 }
 
 #[test]
+fn misaligned_gguf_matches_scalar() {
+    // GGUF offsets are aligned relative to the start of the input; its
+    // actual base need not be. Exercise the copy path with a partial LM panel.
+    let data = tiny::tiny();
+    let mut backing = vec![0; data.len() + 3];
+    let offset = (1 + 4 - (backing.as_ptr() as usize & 3)) & 3;
+    let unaligned = &mut backing[offset..offset + data.len()];
+    unaligned.copy_from_slice(&data);
+    compare(unaligned, &[3, 1, 1], "unaligned");
+}
+
+#[test]
 fn every_quantised_kind() {
     let (a, b) = tiny::mixed();
     compare(&a, &[9, 1, 1, 6], "mixed a");
@@ -131,4 +143,70 @@ fn packed_bytes_at_most_bound_and_bit_identity() {
         assert_bits(&plan.forward(&data, &mut cache, &prompt).unwrap(), &r_p, &format!("{label} prefill"));
         assert_bits(&plan.forward(&data, &mut cache, &step).unwrap(), &r_s, &format!("{label} decode"));
     }
+}
+
+#[test]
+fn reused_scratch_alternating_plans_and_block_sizes() {
+    // One cache, two plans in turn: the retained scratch buffers are sized
+    // by prompt blocks and then reused (shrunk, cleared, regrown) token by
+    // token, across a plan switch. Every step must still match the scalar
+    // reference bit for bit, which a single stale buffer element breaks.
+    let data = tiny::tiny();
+    let model = Model::parse(&data).unwrap();
+    let plan = CpuPlan::new(&model, &data).unwrap();
+    let (mut cache, mut reference) = (CpuCache::default(), ReferenceCache::default());
+    let blocks = [48usize, 1, 1, 2, 48, 1, 17, 1, 1];
+    let all = ids(blocks.iter().sum(), 31);
+    let mut at = 0;
+    for (step, &n) in blocks.iter().enumerate() {
+        let block = &all[at..at + n];
+        at += n;
+        let want = reference_forward(&model, &data, &mut reference, block).unwrap();
+        let got = if step % 2 == 0 {
+            plan.forward(&data, &mut cache, block).unwrap()
+        } else {
+            forward(&model, &data, &mut cache, block).unwrap()
+        };
+        assert_bits(&got, &want, &format!("reuse step {step}"));
+    }
+}
+
+#[test]
+fn reused_scratch_clone_reset_and_errors_match_reference() {
+    let data = tiny::tiny();
+    let model = Model::parse(&data).unwrap();
+    let plan = CpuPlan::new(&model, &data).unwrap();
+    let prompt = ids(41, 7);
+    let step = ids(1, 8);
+    let more = ids(9, 9);
+
+    // Warm a cache with a prompt block and single-token decode, then branch
+    // it: the clone starts from empty scratch and must regrow it, and the
+    // original must be unaffected by the branch.
+    let (mut cache, mut reference) = (CpuCache::default(), ReferenceCache::default());
+    plan.forward(&data, &mut cache, &prompt).unwrap();
+    reference_forward(&model, &data, &mut reference, &prompt).unwrap();
+    for _ in 0..3 {
+        let got = plan.forward(&data, &mut cache, &step).unwrap();
+        let want = reference_forward(&model, &data, &mut reference, &step).unwrap();
+        assert_bits(&got, &want, "warm decode");
+    }
+    let mut branch = cache.clone();
+    let want = reference_forward(&model, &data, &mut reference, &more).unwrap();
+    assert_bits(&plan.forward(&data, &mut branch, &more).unwrap(), &want, "branch regrows scratch");
+    assert_bits(&plan.forward(&data, &mut cache, &more).unwrap(), &want, "original after branch");
+
+    // Refused calls leave the reused cache usable and its state unchanged.
+    assert!(plan.forward(&data, &mut cache, &[]).is_err());
+    assert!(plan.forward(&data, &mut cache, &[tiny::VOCAB as u32]).is_err());
+    let got = plan.forward(&data, &mut cache, &step).unwrap();
+    let want = reference_forward(&model, &data, &mut reference, &step).unwrap();
+    assert_bits(&got, &want, "after errors");
+
+    // Reset by replacement (the startup-check pattern) starts clean.
+    cache = CpuCache::default();
+    let mut fresh_reference = ReferenceCache::default();
+    let got = plan.forward(&data, &mut cache, &prompt).unwrap();
+    let want = reference_forward(&model, &data, &mut fresh_reference, &prompt).unwrap();
+    assert_bits(&got, &want, "after reset");
 }
