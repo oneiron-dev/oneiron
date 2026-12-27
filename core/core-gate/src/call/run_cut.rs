@@ -4070,7 +4070,7 @@ mod tests {
                 if *name == V_ON_OUTCOME {
                     assert!(
                         view.get(&self.book_key).is_some(),
-                        "outcome callback reads carrier-stamped bookkeeping row"
+                        "outcome callback reads bookkeeping row"
                     );
                     let frame: ActInput = postcard::from_bytes(input).expect("decode ActInput");
                     let op = if frame.args.as_slice() == b"outbound" {
@@ -4360,8 +4360,9 @@ mod tests {
             gate.folded.store_seq = committed.seq;
         };
 
-        // Carrier has AlwaysAsk for REVERSIBLE_WORK and OUTBOUND_SEND;
-        // runner has NeverAsk on REVERSIBLE_WORK.
+        // Everyone has NeverAsk on OUTBOUND_SEND so `V_OUTBOUND`'s own base decision is Go
+        // without `carrier_p`; `carrier_p` keeps AlwaysAsk for REVERSIBLE_WORK and OUTBOUND_SEND
+        // under strictest-wins composition; `runner_p` has NeverAsk on REVERSIBLE_WORK.
         let mut mode_batch = Batch::new();
         for (class_name, whom, mode) in [
             (
@@ -4374,6 +4375,7 @@ mod tests {
                 Whom::Person(carrier_p),
                 Mode::AlwaysAsk,
             ),
+            (classes::OUTBOUND_SEND, Whom::Everyone, Mode::NeverAsk),
             (
                 classes::REVERSIBLE_WORK,
                 Whom::Person(runner_p),
@@ -4402,7 +4404,41 @@ mod tests {
         }
         apply_as(&mut gate, &mut seq, owner_p.0, mode_batch);
 
-        // Stamp the bookkeeping row as `carrier_p` (just like `rec-rent.book`).
+        // Control: stamp the bookkeeping row as `owner_p` (not AlwaysAsk on OUTBOUND_SEND) and
+        // prove `V_OUTBOUND`'s own base decision inside `Origin::Outcome` is Go without `carrier_p`.
+        apply_as(
+            &mut gate,
+            &mut seq,
+            owner_p.0,
+            Batch::new().put(Draft::of(book_key.clone(), BOOK_TABLE, world, &41u64)),
+        );
+        seq += 10;
+        let outcome_outbound_control = run_clearing(
+            &mut gate,
+            CallReq {
+                call: CallId::of(&[b"outcome-outbound-control"]),
+                verb: V_ON_OUTCOME,
+                input: ActInput {
+                    args: b"outbound".to_vec(),
+                    ..ActInput::default()
+                }
+                .encode(),
+                presented: Presented::OneMachine,
+                for_whom: None,
+                place: world,
+            },
+            Origin::Outcome { pack: OPACK },
+            Vec::new(),
+            at(seq),
+        );
+        match outcome_outbound_control {
+            CallAnswer::Done { output, .. } => assert_eq!(output, b"answered"),
+            other => panic!(
+                "OUTBOUND_SEND inside Origin::Outcome must go without carrier_p, got {other:?}"
+            ),
+        }
+
+        // Overwrite the bookkeeping row stamped as `carrier_p` (just like `rec-rent.book`).
         apply_as(
             &mut gate,
             &mut seq,
