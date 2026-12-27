@@ -92,8 +92,18 @@ impl GeneratedUiCard {
         &self,
         surface: &GeneratedUiSurfaceCapabilities,
     ) -> Result<GeneratedUiRender> {
+        self.render_for_surface_with_lowered(surface)
+            .map(|(render, _)| render)
+    }
+
+    /// Count each fallback as it is emitted, including controls stripped with a result set.
+    pub(crate) fn render_for_surface_with_lowered(
+        &self,
+        surface: &GeneratedUiSurfaceCapabilities,
+    ) -> Result<(GeneratedUiRender, u32)> {
         let root = self.tree.root();
         let stripped_controls = self.unsupported_result_set_controls(surface);
+        let mut lowered = 0;
         let mut nodes = Vec::new();
         let mut stack = vec![(root, None::<LensAtomId>)];
 
@@ -112,6 +122,7 @@ impl GeneratedUiCard {
                 atom: if supported {
                     node.atom.clone()
                 } else {
+                    lowered += 1;
                     fallback_text_atom(&node.fallback_text)
                 },
                 fallback_text: node.fallback_text.clone(),
@@ -147,7 +158,7 @@ impl GeneratedUiCard {
             .cloned()
             .collect();
 
-        GeneratedUiRender::interactive(
+        let render = GeneratedUiRender::interactive(
             self.card_id.clone(),
             surface.catalog.clone(),
             surface.catalog_version.clone(),
@@ -156,7 +167,8 @@ impl GeneratedUiCard {
             actions,
             self.state.clone(),
             GeneratedUiCardLifecycle::initial(),
-        )
+        )?;
+        Ok((render, lowered))
     }
 
     /// The elements of the controls whose actions a result set `surface`

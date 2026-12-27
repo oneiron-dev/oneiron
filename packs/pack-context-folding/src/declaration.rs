@@ -19,9 +19,10 @@ pub const VERSION: Version = Version::new(0, 6, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
-/// The writer's instructions as the pack ships them: the request is JSON (the span's turns, the pins, the note, the
-/// summary's budget); the reply is one JSON object with exactly `from`, `through` and `summary`. A request carries the
-/// words in force (`CoreCalls::text_in_force`).
+/// The writer's instructions as the pack ships them. The JSON request includes the span's turns,
+/// the pins and the summary budget, but not the agent's note. It uses the instructions in force
+/// (`CoreCalls::text_in_force`). The reply is one JSON object with exactly `from`, `through`
+/// and `summary`.
 pub const WRITER_TEXT: &str = include_str!("../WRITER.md");
 /// The path they are declared under.
 pub const WRITER_FILE: &str = "WRITER.md";
@@ -282,6 +283,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         ),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::FOLD_LIST),
         VerbDecl::read(verbs::DESCRIBE, form::FOLD_REF, form::FOLD_DESCRIPTION),
+        // `fold.output.read` is declared but deferred. The body does not dispatch it yet
+        // (it returns `NO_SUCH_ENTRY`), so the member preset leaves it out.
         VerbDecl::read(
             verbs::OUTPUT_READ,
             form::OUTPUT_READ_ARGS,

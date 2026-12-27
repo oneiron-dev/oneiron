@@ -4,9 +4,9 @@
 //! kind's defaults (FIX 2418), and the defaults in force for one note. Also ported from
 //! `crates/oneiron/src/note/kinds.rs` (registration and the listing) and
 //! `crates/oneiron/src/note/overrides.rs` (validate and apply).
-// CHOICE[NOTE-G1] the three keys of a kind are Maps by kind id at the vault until G80: the
-// defaults below are those Maps' default values; the spine builder reads the Setting and hands
-// the values in.
+// CHOICE[NOTE-G1]: each kind Setting can be set at the Vault or at the kind's Row.
+// Extraction, level and seal are individual Text values; the archive delay in days is an Int.
+// The body resolves these Settings against the kind's defaults below.
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;

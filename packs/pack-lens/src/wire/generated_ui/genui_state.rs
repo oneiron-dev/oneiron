@@ -340,9 +340,8 @@ fn serialize_state_patch_path<S: Serializer>(path: &str, serializer: S) -> std::
     serializer.serialize_newtype_struct(bounds::NEWTYPE_STATE_PATH, path)
 }
 
-/// Refuses a patch path longer than any pointer the key grammar admits while it is
-/// decoded, so the event stops at that patch instead of reading every later one.
-/// The grammar itself is still checked where the patch is applied.
+/// Decode the patch path as a string. The later Settings pass (`check_wire_bounds`)
+/// enforces its length limit after allocation. The grammar is checked on application.
 fn deserialize_state_patch_path<'de, D>(deserializer: D) -> std::result::Result<String, D::Error>
 where
     D: Deserializer<'de>,

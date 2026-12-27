@@ -121,7 +121,7 @@ pub const FILING_ROW: Name = Name::new("program.filing");
 /// the pack `documents`.
 pub const TEXT: Name = Name::new("program.text");
 
-/// The host's port a program is started through, and its two operations: a run, and a landing.
+/// The host's process port has five operations: `run`, `land`, `stop`, `output` and `digest`.
 pub const PORT: Name = Name::new("program.process");
 pub const PORT_RUN: Name = Name::new("program.process.run");
 /// THE LANDING SURVIVES A RESTART (row m3-landing-survives-restart): the landing program's own operation, declared

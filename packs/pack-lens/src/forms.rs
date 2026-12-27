@@ -151,8 +151,8 @@ pub struct Rendered {
     pub render: String,
     /// One answer per read the lens names, in the file's order: what the read verb answered THIS viewer.
     pub reads: Vec<ReadAnswer>,
-    /// How many READS of the lens gave this viewer no answer (refused, or waiting): counted, and their rows never
-    /// shown. It counts reads, not rows: the rows a read's own verb leaves out are that verb's to count.
+    /// Reads that returned `Refused` or `DoneNotAtHand`, not rows omitted by a read.
+    /// A held read suspends the whole drawing: there is no `Rendered` answer yet.
     pub withheld: u32,
     /// For the default view: the reference of every atom that shows a row, made from the row as this viewer read it.
     pub refs: Vec<AtomRef>,
@@ -173,7 +173,7 @@ pub struct AtomRef {
 pub struct ReadAnswer {
     pub handle: String,
     pub verb: Name,
-    /// The read verb's output, in that verb's own output form; none when the viewer was refused it (or it waits).
+    /// The read verb's output in its own form; `None` for `Refused` or `DoneNotAtHand`.
     pub output: Option<Vec<u8>>,
     /// The word the viewer's own call of the read was refused with, when it was.
     pub refused: Option<Name>,

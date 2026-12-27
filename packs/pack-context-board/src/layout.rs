@@ -47,7 +47,7 @@ pub struct SectionFold {
     /// The key's counts when the fold applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub baseline: Option<FoldBaseline>,
-    /// Each section's counts when the fold applied, by section name.
+    /// Counts by heading when the fold applied, summed across sections with the same name.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub section_baselines: BTreeMap<String, FoldBaseline>,
 }
@@ -59,7 +59,7 @@ pub struct FoldBaseline {
     pub counts: BTreeMap<String, u64>,
 }
 
-/// A folded key's live counts: the sum over its sections, and each section's own.
+/// A folded key's live counts: the sum over its sections, and the sum for each heading.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FoldCounts {
     pub total: FoldBaseline,
@@ -177,7 +177,7 @@ impl Layout {
         self
     }
     /// This layout with each fold that carries no baseline given the counts `counts` holds for its key: the key's
-    /// sum and each section's own.
+    /// sum and the sum for each heading.
     pub fn with_fold_baselines(mut self, counts: &BTreeMap<String, FoldCounts>) -> Layout {
         for (key, section) in &mut self.sections {
             if let Some(fold) = &mut section.fold
@@ -304,6 +304,14 @@ pub fn apply_layout(sections: &[Section], layout: &Layout, cap_tokens: usize, at
         board.sections = sections.to_vec();
         return board;
     }
+    // Count shared headings before drawing the first fold line. A sum over several
+    // sections cannot tell us how any one of them changed.
+    let mut occurrences = BTreeMap::new();
+    if layout.sections.values().any(|section| section.fold.is_some()) {
+        for section in sections.iter().filter(|section| !section.policy().pinned) {
+            *occurrences.entry(section.name()).or_insert(0usize) += 1;
+        }
+    }
     let mut remaining: BTreeMap<&str, usize> = BTreeMap::new();
     for section in sections {
         let key = section.layout_key();
@@ -331,10 +339,17 @@ pub fn apply_layout(sections: &[Section], layout: &Layout, cap_tokens: usize, at
                     counts.sections.insert(section.name().to_owned(), own);
                 }
             }
-            // Each section compares with its own counts when the fold applied; a section absent then had none.
-            // A baseline that names no section compares with the key's sum.
             let absent = FoldBaseline::default();
-            let baseline = if fold.section_baselines.is_empty() { fold.baseline.as_ref() } else { fold.baseline.as_ref().map(|_| fold.section_baselines.get(section.name()).unwrap_or(&absent)) };
+            let baseline = if occurrences[section.name()] > 1 {
+                None
+            } else if fold.section_baselines.is_empty() {
+                // Older folds kept only the key's sum.
+                fold.baseline.as_ref()
+            } else {
+                fold.baseline.as_ref().map(|_| {
+                    fold.section_baselines.get(section.name()).unwrap_or(&absent)
+                })
+            };
             board.sections.push(section.folded(fold_line(key, &summary, fold, baseline, attention_rows), &fold.keep));
             if !board.folded.iter().any(|folded| folded == key) {
                 board.folded.push(key.to_owned());

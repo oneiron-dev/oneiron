@@ -484,9 +484,9 @@ pub struct WriteOrder {
     pub versions: Vec<Id>,
     /// Whose kept frames of the folded turns the owed `board.frame.fold` folds: the one the ask was for.
     pub reader: Option<Id>,
-    /// The asks this fold answers: the landing deletes these and no ask made while it was in flight. The asks' note
-    /// is no part of the order: the land act reads it through each live ask's note row (the work's bytes travel and
-    /// carry keys and versions only).
+    /// The asks this fold answers. Land checks that each ask row still exists and deletes only
+    /// these asks, not those made in flight. The order carries no notes; land does not read them,
+    /// send them to the writer or put them on the stub.
     pub asks: Vec<RowKey>,
 }
 

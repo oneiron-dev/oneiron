@@ -106,8 +106,7 @@ pub struct GeneratedLens {
 impl GeneratedLens {
     /// Stamp the live pair, [`LensVersionStamp::current`]: a body built here was by
     /// construction compiled against the atom kit and the shell contracts this build
-    /// ships, so it is exactly what [`lens_load_action`] calls current and what
-    /// [`regenerate_lens`](crate::wire::regenerate_lens) accepts as a candidate for the requested target.
+    /// ships, so [`lens_load_action`] treats it as current against that same pair.
     ///
     /// Neither component is derived from the tree. The contained-atom minimum is a
     /// *floor* an envelope may not under-declare (see the tree validator below), never

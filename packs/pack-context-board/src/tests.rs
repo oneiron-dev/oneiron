@@ -212,6 +212,26 @@ fn a_fold_renders_one_line_beside_the_rows_it_keeps_and_a_pinned_section_and_an_
 }
 
 proptest! {
+    #[test]
+    fn duplicate_heading_sections_do_not_report_false_decrease_since_fold(rows in 1usize..12) {
+        let sections = [section("TASKS", rows, false), section("TASKS", rows, false)];
+        let staged = Layout::default().with_edit(&LayoutEdit::Fold {
+            section: "tasks".into(),
+            note: None,
+            keep: Vec::new(),
+        });
+        let activation = layout::apply_layout(&sections, &staged, 1_000, 3, &rules());
+        let active = staged.with_fold_baselines(&activation.fold_counts);
+        let fresh = layout::apply_layout(&sections, &active, 1_000, 3, &rules());
+        prop_assert_eq!(fresh.sections.len(), 2);
+        let unchanged = format!("TASKS {rows} · {rows} open ·");
+        for folded in fresh.sections {
+            prop_assert!(folded.is_folded());
+            let line = folded.header_line();
+            prop_assert!(line.starts_with(&unchanged), "{}", line);
+        }
+    }
+
     /// A share fits its sections: every section of the key together counts no more than the share, in order, each
     /// shows whole rows from the top or its count rows, and a section the share already holds is left as it was.
     #[test]

@@ -175,14 +175,10 @@ impl LensBody {
         let checked = self.checked_again(cx, &loaded)?;
         let surface = self.surface_of(cx, &args.surface)?;
         let fingerprint = checked.fingerprint;
-        // The one lowering of a tree is the wire's own; what it lowered is counted here from the same question.
         let card = card_of(&loaded.file, checked.lens)?;
-        let render = card.render_for_surface(&surface).map_err(tree_refused)?;
-        let (mut lowered, mut stack) = (0, vec![card.tree.root()]);
-        while let Some(node) = stack.pop() {
-            lowered += u32::from(!surface.supports_atom(&node.atom, &card.state));
-            stack.extend(&node.children);
-        }
+        let (render, lowered) = card
+            .render_for_surface_with_lowered(&surface)
+            .map_err(tree_refused)?;
         // Every read the file names is called as the viewer. A read the viewer is refused gives no rows, and is counted.
         let mut withheld = 0;
         let mut reads = Vec::with_capacity(loaded.file.reads.len());
@@ -230,4 +226,60 @@ impl LensBody {
         let declared = command.and_then(|command| loaded.file.actions.iter().find(|action| action.command == command)).ok_or_else(|| no_such("action"))?;
         done(&Action { verb: declared.verb.clone(), input: declared.input.clone() }, Batch::new())
     }
+}
+
+#[test]
+fn rendered_lowered_counts_coupled_actions_lowered_with_rejected_result_set() {
+    use crate::forms::{ActionDecl, Proposed, SlotsArgs};
+    use crate::verbs;
+    use crate::wire::atom::{
+        GeneratedUiResultSetAtom, GeneratedUiResultSetSelectAll, LensNode, LensText,
+    };
+    use crate::wire::generated_ui::GeneratedUiPrimitive;
+    use crate::wire::self_ui::{ButtonControl, SelfUiAction, SelfUiControl};
+    use crate::wire::wire_ids::{LensAtomId, SelfUiActionId, SelfUiControlId};
+    use core_pack_api::rows::scope::Place;
+    use proofs_host::{Build, Vault};
+
+    let command = SelfUiActionId::new("list_views").unwrap();
+    let set = GeneratedUiResultSetAtom {
+        rows: Vec::new(),
+        select_all: GeneratedUiResultSetSelectAll::Disabled {},
+        action_bar: vec![command.clone()],
+    };
+    let button = ButtonControl {
+        id: SelfUiControlId::new("list").unwrap(),
+        label: LensText::new("List views").unwrap(),
+        action: SelfUiAction { command: command.clone(), args: Vec::new() },
+    };
+    let mut root = LensNode::new(LensAtomId::new("views").unwrap(), LensAtom::ResultSet(set));
+    root.children.push(LensNode::new(
+        LensAtomId::new("button").unwrap(),
+        LensAtom::SelfUi(SelfUiControl::Button(button)),
+    ));
+    let file = LensFile {
+        slot: Slot { pack: crate::PACK, view: "views".into() },
+        tree: serde_json::to_string(&GeneratedLens::new(root).unwrap()).unwrap(),
+        reads: Vec::new(),
+        actions: vec![ActionDecl {
+            command: command.as_str().into(),
+            verb: verbs::SLOTS,
+            input: encode(&SlotsArgs::default()),
+        }],
+        intent: String::new(),
+    };
+    let mut vault = Vault::open(Build::default().with_pack(crate::declaration(), crate::body()));
+    vault.install(&crate::declaration());
+    let place = Place::whole_world(Id::of(crate::PURPOSE_REF, &[b"world"]));
+    let proposed: Proposed = vault.owner_at(verbs::PROPOSE, &file, place);
+    let mut surface = GeneratedUiSurfaceCapabilities::all_atom_kit();
+    surface.max_catalog_version = 2;
+    assert!(surface.supports(GeneratedUiPrimitive::SelfUi));
+    assert!(!surface.supports(GeneratedUiPrimitive::ResultSet));
+    let args = RenderArgs {
+        what: RenderWhat::Version(proposed.version),
+        surface: serde_json::to_string(&surface).unwrap(),
+    };
+    let drawn: Rendered = vault.owner(verbs::RENDER, &args, place);
+    assert_eq!(drawn.lowered, 2, "the result set and its button");
 }
