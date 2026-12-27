@@ -115,16 +115,8 @@ fn one(
                     core_run::may_act_here(&view, &here, home, None, pass.times.authority, None)
                         == Err(r)
                 }
-                // RN-9: a ready try with no holder has never belonged to a boot. Home can
-                // claim it for the first time if no other executor can take this kind over.
-                core_run::Home::ThisMachine => {
-                    !run.kind().may_be_taken_again
-                        && last_try.as_ref().is_some_and(|tr| {
-                            tr.state() == TryState::Ready && tr.holder().is_none() && !tr.started()
-                        })
-                        && gate.reconnect_state().reason
-                            == Some(crate::ReconnectBlockReason::RestartFenced)
-                }
+                // Even a first claim on Home must wait for replay of peer changes.
+                core_run::Home::ThisMachine => false,
             };
             if !local {
                 return Ok(true);

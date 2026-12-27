@@ -1400,6 +1400,7 @@ const TICK_PACK: Name = Name::new("ticktrial");
 const LOCAL_JOB: Name = Name::new("ticktrial.local");
 const HOME_JOB: Name = Name::new("ticktrial.home");
 const STEP: Name = Name::new("ticktrial.step");
+const ONCE: Name = Name::new("ticktrial.once");
 
 fn tick_pack() -> core_pack_api::Declaration {
     use core_decls::schedule::LapseAfter;
@@ -1418,19 +1419,23 @@ fn tick_pack() -> core_pack_api::Declaration {
     d.verbs = vec![
         VerbDecl::read(LOCAL_JOB, form.clone(), form.clone()),
         VerbDecl::read(HOME_JOB, form.clone(), form.clone()),
-        VerbDecl {
+    ];
+    for kind in [STEP, ONCE] {
+        d.verbs.push(VerbDecl {
             callers: Callers::CoreOnly,
             ..VerbDecl::write(
-                STEP,
+                kind,
                 form.clone(),
-                form,
+                form.clone(),
                 core_checkin::classes::STANDING_GRANT_WORK,
                 Undo::Unstated,
-                &[keep],
+                std::slice::from_ref(&keep),
             )
-        },
-    ];
-    d.grant_asked.powers.extend([LOCAL_JOB, HOME_JOB, STEP]);
+        });
+    }
+    d.grant_asked
+        .powers
+        .extend([LOCAL_JOB, HOME_JOB, STEP, ONCE]);
     d.jobs = vec![
         JobDecl::new(LOCAL_JOB, When::Deadline),
         JobDecl::new(HOME_JOB, When::Deadline)
@@ -1439,6 +1444,7 @@ fn tick_pack() -> core_pack_api::Declaration {
             .lapse_after(LapseAfter::Fixed { ms: 5 }),
     ];
     d.work.push(WorkDecl::new(STEP).may_be_taken_again(&[]));
+    d.work.push(WorkDecl::new(ONCE));
     d
 }
 
@@ -1457,7 +1463,7 @@ impl core_pack_api::CompiledBody for TickBody {
         input: &[u8],
         _core: &dyn core_pack_api::CoreCalls,
     ) -> Result<core_pack_api::Answer, Refusal> {
-        if *name == STEP {
+        if *name == STEP || *name == ONCE {
             core_pack_api::WorkTry::read(input)?;
         }
         Ok(core_pack_api::Answer::default())
@@ -1487,23 +1493,31 @@ fn open_tick_peer(dir: &tempfile::TempDir, at: u64) -> Gate {
     .unwrap()
 }
 
+fn open_tick_home(dir: &tempfile::TempDir, at: u64, start: Start) -> Gate {
+    OpenArgs::new(
+        StoreAt::Folder(dir.path().join("home")),
+        core_secret::Keystore::open(&dir.path().join("home-keys")).unwrap(),
+        times(at),
+    )
+    .start(start)
+    .first_person("Ada")
+    .compiled(vec![tick_pack()])
+    .bodies(vec![Arc::new(TickBody)])
+    .open()
+    .unwrap()
+}
+
 fn paired_tick_peer(dir: &tempfile::TempDir) -> Gate {
+    paired_tick_machines(dir).1
+}
+
+fn paired_tick_machines(dir: &tempfile::TempDir) -> (Gate, Gate) {
     use crate::core_body::part_b::machine::{
         REDEEM, ResidenceArgs, SET_RESIDENCE, SHOW_LINK, ShowLinkArgs,
     };
     use crate::{CallAnswer, CallReq};
 
-    let mut home = OpenArgs::new(
-        StoreAt::InMemory,
-        core_secret::Keystore::in_memory(),
-        times(1),
-    )
-    .start(Start::OwnersKey)
-    .first_person("Ada")
-    .compiled(vec![tick_pack()])
-    .bodies(vec![Arc::new(TickBody)])
-    .open()
-    .unwrap();
+    let mut home = open_tick_home(dir, 1, Start::OwnersKey);
     let owner = |g: &mut Gate, verb: Name, args: Vec<u8>, at| {
         let call = CallId(id(verb.as_str()));
         let req = CallReq {
@@ -1573,7 +1587,7 @@ fn paired_tick_peer(dir: &tempfile::TempDir) -> Gate {
         Some(MachineId(home.machine))
     );
     assert!(peer.may_act_now(times(10), None).is_err());
-    peer
+    (home, peer)
 }
 
 fn deadline(g: &mut Gate, job: Name, at: u64) -> DueKey {
@@ -1625,12 +1639,17 @@ fn p02_tick_every_machine_job_and_lapse_run_on_paired_non_home_copy() {
 }
 
 fn queue_step(g: &mut Gate, key: &str, at: u64) -> core_run::WorkId {
+    queue_tick_work(g, STEP, key, at)
+}
+
+fn queue_tick_work(g: &mut Gate, kind: Name, key: &str, at: u64) -> core_run::WorkId {
     let here = due::run_here(g, Moment(at));
+    let (pack, decl) = &g.tables.work[&kind];
     let new = core_run::NewPackWork {
-        pack: &TICK_PACK,
-        kind: &STEP,
-        may_be_taken_again: true,
-        tried_again_on: &[],
+        pack,
+        kind: &kind,
+        may_be_taken_again: decl.may_be_taken_again,
+        tried_again_on: &decl.tried_again_on,
         key: key.as_bytes(),
         bytes: &[],
         place: place(),
@@ -1693,5 +1712,47 @@ fn p02_tick_pack_work_left_behind_and_peer_owned_run_on_non_home_while_fenced_re
         let pending = core_run::open_try_of(&view, ready).unwrap();
         assert_eq!(pending.state(), TryState::Ready);
         assert_eq!(pending.number(), 1);
+    }
+}
+
+#[test]
+fn p02_fenced_paired_home_does_not_claim_ready_non_repeatable_pack_work_before_ready() {
+    use crate::{ReconnectBlockReason, ReconnectPhase};
+
+    let dir = tempfile::tempdir().unwrap();
+    let (mut home, peer) = paired_tick_machines(&dir);
+    let work = queue_tick_work(&mut home, ONCE, "not started", 20);
+    let ready = core_run::open_try_of(&home.store.snapshot(), work).unwrap();
+    assert_eq!(ready.state(), TryState::Ready);
+    assert!(ready.holder().is_none());
+    assert!(!ready.started());
+    assert_eq!(ready.number(), 1);
+    home.rotate_reconnect_fence(ReconnectBlockReason::RestartFenced);
+    drop(home);
+
+    let mut home = open_tick_home(&dir, 21, Start::NoRootYet);
+    assert!(home.copy.joined);
+    assert!(home.folded.machine.is_in(&MachineId(peer.machine)));
+    assert!(due::home_in_force(&home, &home.store.snapshot()));
+    assert!(home.verbs.get(&ONCE).is_some());
+    assert!(home.tables.work.contains_key(&ONCE));
+    let run = core_run::read_work(&home.store.snapshot(), work).unwrap();
+    assert!(!run.kind().may_be_taken_again);
+    let executor = run.executor().unwrap();
+    assert_eq!(executor.machine, MachineId(home.machine));
+
+    let state = home.reconnect_state();
+    assert_eq!(state.phase, ReconnectPhase::Fenced);
+    assert_eq!(state.reason, Some(ReconnectBlockReason::RestartFenced));
+    for at in [22, 40, 79] {
+        assert!(home.may_act_now(times(at), None).is_err());
+        assert!(executor.lease_live(Moment(at)));
+
+        let report = home.tick(times(at), TickBudget::default());
+        assert_eq!(home.reconnect_state().phase, ReconnectPhase::Fenced);
+        assert!(!report.receipts.iter().any(|r| r.verb == ONCE));
+        let view = home.store.snapshot();
+        assert!(core_run::read_pack_work(&view, work).is_some());
+        assert_eq!(core_run::open_try_of(&view, work).unwrap(), ready);
     }
 }
