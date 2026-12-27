@@ -4,13 +4,14 @@
 # the person whose key the kit makes. THE COMPANY IS HANDED ONLY ITS OWN KEYED DOOR: the seats' side of the vault's door
 # (`run --seats <path>`, a socket outside the keys folder), where a call is proved by the caller's own key or not carried;
 # nothing it is handed names the Owner's side, <keys>/door. Host A is the machine this runs on; host B is reached by ssh.
-#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity|codex|grok|sol] [--vault-host <ssh name>] <company>
+#   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh [--harness claude-code|antigravity|codex|grok|sol] [--vault-host <ssh name>]
+#       [--parent <project-id> | --project <existing-project-id>] [--tools <csv>] <company>
 #   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh --definition <REF> [--vault-host <ssh name>] <company>
 #   [M1_HOST_B=<ssh name>] bash tools/m2/attach.sh rekey <company>   (same as tools/m3/rekey_resident.sh <company>: re-keys an already-attached resident holding a shared copied key on A and B to a distinct key made on each host, and retires the old shared key; checked by tools/m3/resident_rekey_test.sh)
 # The vault is the trial vault of tools/m2/trial.sh (tools/m2/rehearse.sh sources this file and attaches to a throwaway
 # vault). With the Owner's key at A's door it:
 #   installs the packs notes and talk when their verbs are not in force (and waits for them on B);
-#   starts the company's own project, a child of the root project in the vault's own world (tools/m2/company_project.sh):
+#   starts the company's project under the root or --parent, or joins a non-root --project (tools/m2/company_project.sh):
 #   its place is the company's place, where the kinds plan, decision and result are registered (docs/ops/attach.md), and
 #   the room its start makes is the company's room, with the lead in it;
 #   makes the lead: a person of the kind agent, named as the company, the role member at the company's place and no
@@ -24,8 +25,10 @@
 # handed: the MCP config, the two hook lines with their four variables (a lane's builder, whose record names the table,
 # five: ONEIRON_TABLE too, row m3-kit-names-the-table), how the lead makes a request and its kinds and asks by one command, where
 # the answers reach it (row m3-lead-sees-answers-and-knows-requests), and the call the lead asks the Owner with. After
-# them it prints, and keeps apart in attach-<company>.owner.txt, what is for the holder of the vault's Owner key alone:
-# the two commands that list the room's open asks and answer one. A second run makes nothing and prints the same.
+# them it keeps apart in attach-<company>.owner.txt what is for the holder of the vault's Owner key alone: the two commands
+# that list the room's open asks and answer one. Without --parent, --project or --tools these are printed too, as before.
+# A second run makes nothing and prints the same.
+# --tools <csv> selects MCP verbs or packs (for example notes.list,recall.ask) without changing the seat's Grant.
 # --harness antigravity prints the company's lines as Antigravity reads them instead, each file ready to write into the
 # lead's workspace, and keeps them in attach-<company>.antigravity.txt: the plugin with the MCP server
 # (.agents/plugins/oneiron-vault/plugin.json and mcp_config.json) and .agents/hooks.json with the two hook lines
@@ -322,10 +325,14 @@ attach_acts() {
   local name=$1 k m enrol call enrol_b call_b rc asked ref
   KA=$FA/lead-$name; KB=$TB/lead-$name
   definition_ref "$@" || return 1
+  if [ -n "${M2_PARENT_PROJECT:-}${M2_EXISTING_PROJECT:-}" ]; then
+    [ -z "${M2_PARENT_PROJECT:-}" ] || [ -z "${M2_EXISTING_PROJECT:-}" ] || { WHY="choose --parent or --project, not both"; return 2; }
+    [ -z "$DEFINITION_REF${M2_ALSO_AT:-}" ] || { WHY="--parent and --project are for invited seats at one place only"; return 1; }
+  fi
   if [ -f "$FA/lead-$name.made" ]; then
     # attached leaves whatever no green attach put at hand, the REF just asked for too: it is put back, for the reprint is held to it
     ref=$DEFINITION_REF
-    attached "$name" && DEFINITION_REF=$ref && definition_reprint "$name" && speaks a 30 && { [ -n "$DEFINITION_ONE_KEY" ] || speaks b 60; } && definition_done "$name"; return
+    attached "$name" && home_matches "$PROJECT" "$COMPANY" && DEFINITION_REF=$ref && definition_reprint "$name" && speaks a 30 && { [ -n "$DEFINITION_ONE_KEY" ] || speaks b 60; } && definition_done "$name"; return
   fi
   { [ ! -e "$KA" ] || definition_key "$name" a; } && { on_b "[ ! -e $(printf %q "$KB") ]" || definition_key "$name" b; } \
     || { WHY="a half-made attachment of $name lies beside the vault (the key folder lead-$name, and no record lead-$name.made): an earlier run ended red; move the folder away on both machines, then attach"; definition_half "$name"; return 1; }
@@ -707,10 +714,12 @@ kit() {
   # rows given to the seat by name with the kit's lines alone; a company's kit has no table and no such variable. A
   # --table, or an ONEIRON_TABLE set at the hook's call after the kit's line, still wins
   [ ! -f "$FA/lead-$1.made" ] || table=$(sed -n 's/^table=//p' "$FA/lead-$1.made" | tail -n 1)
-  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" "$table" "${VAULT_HOST:-}" "$(cd "$M2_HERE/../m3" && pwd)/company_asks.sh" "$M2_HERE/session_event.py" <<'PY'
+  python3 -I - "$1" "$PA" "$KA" "$SEAT_A" "$COMPANY" "$ROOM" "$LEAD" "$OWNER" "$(uname -n)" "$M2_ANSWER" "$KB" "${M1_HOST_B:-this machine}" "${A_VAULT:0:12}" "$DOOR_A" "${2:-company}" "${HARNESS:-claude-code}" "$M2_ANTIGRAVITY_HOOK" "$exports" "$table" "${VAULT_HOST:-}" "$(cd "$M2_HERE/../m3" && pwd)/company_asks.sh" "$M2_HERE/session_event.py" "${M2_MCP_TOOLS:-}" <<'PY'
 import json, os, shlex, sys
-name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table, vault_host, asks, session_event = sys.argv[1:]
+name, program, key, seat, place, room, lead, owner, host, answer, key_b, host_b, vault, door, part, harness, adapter, exports, table, vault_host, asks, session_event, mcp_tools = sys.argv[1:]
 q = shlex.quote
+mcp_args = ["--as", key, "mcp"] + (["--tools", mcp_tools] if mcp_tools else [])
+remote_mcp = [q(program), *map(q, mcp_args)]
 # Caller names the actual model of this kit; not a request to choose or start one.
 model = os.environ.get("ONEIRON_MODEL") or "unknown"
 if not model.strip() or not model.isprintable(): model = "unknown"
@@ -774,7 +783,7 @@ env = {"ONEIRON_DOOR": seat, "ONEIRON_PLACE": place, "ONEIRON_REPLY_BUDGET": bud
 four = f"ONEIRON_DOOR={q(seat)} ONEIRON_AS={q(key)} ONEIRON_PLACE={q(place)} ONEIRON_ROOM={room} {seat_vars}" + (f" ONEIRON_TABLE={q(table)}" if table else "")
 variables = "the hooks' four variables:" if not table else ("the hooks' five variables (ONEIRON_TABLE: the place of the lane's table, where hook start reads the rows "
     "given to the seat by name; a --table, or an ONEIRON_TABLE set at the hook's call after this line, wins):")
-far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} {seat_vars} {q(program)} --as {q(key)} mcp"
+far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} {seat_vars} " + " ".join(remote_mcp)
 # THE DOOR'S START KEEPS ITS TURN ON ANY KIT (row m3-every-kit-door-start-keeps-its-turn; checked by
 # tools/m3/every_kit_door_start_keeps_its_turn.sh): a seat started bare (no wrapper, no hook) gets its start from the
 # kit's MCP server, whose start opens the turn in the room the server is told; so the entries of antigravity, codex and
@@ -783,7 +792,8 @@ far = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={bu
 # joins the turn the seat's hook start opened there, whatever the processes' kinship (checked by
 # tools/m3/door_start_joins_the_seats_open_turn.sh). A kit written before this row is mended by attaching again
 roomed = dict(env, ONEIRON_ROOM=room)
-far_roomed = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} ONEIRON_ROOM={q(room)} {seat_vars} {q(program)} --as {q(key)} mcp"
+local_entry = {"command": program, "args": mcp_args, "env": roomed}
+far_roomed = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUDGET={budget} ONEIRON_ROOM={q(room)} {seat_vars} " + " ".join(remote_mcp)
 # A START MARK IS KNOWN BY ITS SESSION'S NAME (row hole-start-mark-known-by-session-name; checked by
 # tools/m2/start_mark_known_by_session_name.sh): the ssh form's MCP entry (the company's and Antigravity's) and its two hook
 # lines carry the session's name the loop exports (ONEIRON_SESSION, a new one a turn, exported before hook line 1 and the
@@ -792,7 +802,7 @@ far_roomed = f"ONEIRON_DOOR={q(seat)} ONEIRON_PLACE={q(place)} ONEIRON_REPLY_BUD
 # name after the host; ssh joins the words after the host into the far command, as it did the one word before.
 named = '"${ONEIRON_SESSION:+ONEIRON_SESSION=$(printf %q "$ONEIRON_SESSION") }"'
 far_entry = {"command": "bash", "args": ["-c", 'exec "$0" "${@:1:3}" ${ONEIRON_SESSION:+"ONEIRON_SESSION=$(printf %q "$ONEIRON_SESSION")"} "${@:4}"', "ssh", "-o", "BatchMode=yes", host,
-                                         f"ONEIRON_DOOR={q(seat)}", f"ONEIRON_PLACE={q(place)}", f"ONEIRON_REPLY_BUDGET={budget}", f"ONEIRON_ROOM={q(room)}", seat_vars, q(program), "--as", q(key), "mcp"]}
+                                         f"ONEIRON_DOOR={q(seat)}", f"ONEIRON_PLACE={q(place)}", f"ONEIRON_REPLY_BUDGET={budget}", f"ONEIRON_ROOM={q(room)}", seat_vars, *remote_mcp]}
 assert " ".join(far_entry["args"][6:]) == far_roomed
 answer = answer.replace("@ROOM@", room).replace("@PERSON@", lead)
 ask = {"args": {"placing": {"room": room, "thread": None, "head": "HEAD", "answers": None, "addressed": [{"Person": owner}], "once_for": None,
@@ -803,7 +813,7 @@ company = [
     f"the company's place: {place}",
     f"the company's door on A: {seat} (the seats' side of the vault's door: it carries a call proved by the key in the lead's key folder, and no other; the company is handed no other socket)",
     "MCP config (Claude Code: .mcp.json; for Antigravity's files run the kit with --harness antigravity), for a harness on A (ONEIRON_REPLY_BUDGET: a tool reply longer than that many bytes comes in parts, the tool reply_more reads on; 0 turns it off):",
-    json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": roomed}}}),
+    json.dumps({"mcpServers": {"oneiron": local_entry}}),
     "MCP config for a harness on another machine (the server runs on A, through ssh):",
     json.dumps({"mcpServers": {"oneiron": far_entry}}),
     variables,
@@ -854,7 +864,7 @@ if harness == "antigravity":
         f"Antigravity: three files in the lead's workspace, each the one line after its path. The plugin, {at}/plugins/{plugin}/plugin.json:",
         json.dumps({"name": plugin, "version": "1.0.0", "description": f"The vault of {name} through its own keyed door, as its lead: notes (plan, decision, result), the room, the asks."}),
         f"{at}/plugins/{plugin}/mcp_config.json, for a harness on A (the lead sees the server as {plugin}_oneiron; a session allows its tools with the permission mcp({plugin}_oneiron/*); with the sandbox on, Antigravity starts it outside the sandbox). A headless session (agy -p) denies the tools unless its settings allow mcp({plugin}_oneiron/*):",
-        json.dumps({"mcpServers": {"oneiron": {"command": program, "args": ["--as", key, "mcp"], "env": roomed}}}),
+        json.dumps({"mcpServers": {"oneiron": local_entry}}),
         f"{at}/hooks.json, for a harness on A (PreInvocation: at the first model call of each prompt the vault's recall reaches the lead as a system message and the turn is opened in the room; Stop: the turn is kept in the room, with the notes the lead wrote in it):",
         hooks(here),
         f"{at}/plugins/{plugin}/mcp_config.json, for a harness on another machine (the server runs on A, through ssh):",
@@ -880,7 +890,7 @@ elif harness in ("codex", "grok"):
     # CODEX'S SHORT LIST (row m3-move-in-prints-the-ssh-form; q90 (3)): codex starts an MCP server with a short list of the
     # caller's variables (HOME, LOGNAME, PATH, SHELL, USER, LANG, LC_ALL, TERM, TMPDIR, TZ) and those its entry names in
     # env_vars; its ssh form names SSH_AUTH_SOCK, so a seat machine whose ssh key is held only in an agent reaches the host
-    entry = "mcp_servers.oneiron = " + toml({"command": program, "args": ["--as", key, "mcp"], "env": roomed} if not ssh else
+    entry = "mcp_servers.oneiron = " + toml(local_entry if not ssh else
                                             {"command": "ssh", "args": ssh[1:] + ["env " + far_roomed], **({"env_vars": ["SSH_AUTH_SOCK"]} if harness == "codex" else {})})
     script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", seat_of(own, hook_env))
     company = company[:3] + [
@@ -911,7 +921,7 @@ elif harness == "sol":
     # written before this row is mended by attaching again (the record stands; the kit is printed anew)
     told = {"ONEIRON_ROOM": room, **({"ONEIRON_TABLE": table} if table else {})}
     entry = {"mcpServers": {"oneiron": {"type": "stdio", "command": "/usr/bin/env",
-                                        "args": [f"{k}={v}" for k, v in dict(env, **told).items()] + [program, "--as", key, "mcp"]} if not ssh else
+                                        "args": [f"{k}={v}" for k, v in dict(env, **told).items()] + [program, *mcp_args]} if not ssh else
                             {"type": "stdio", "command": "ssh", "args": ssh[1:] + ["env " + " ".join(f"{k}={q(v)}" for k, v in told.items()) + " " + far]}}}
     script = WRAPPER.replace("@KIND@", harness).replace("@SEAT@", seat_of(own, hook_env))
     company = company[:3] + [
@@ -1065,21 +1075,34 @@ if [ "${1:-}" = rekey ]; then
   fi
   echo "rekey red: ${WHY:-no answer}"; exit 1
 fi
+attach_usage() { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
+M2_PARENT_PROJECT=""; M2_EXISTING_PROJECT=""; M2_MCP_TOOLS=""
 NAME=""; HARNESS=claude-code; VAULT_HOST=""; REF=()
 while [ $# -gt 0 ]; do
   case "$1" in
-    --harness) [ $# -ge 2 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; HARNESS=$2; shift 2 ;;
-    --definition) [ $# -ge 2 ] && [ -n "$2" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; REF=("$2"); shift 2 ;;
-    --vault-host) [ $# -ge 2 ] && [ -n "$2" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; VAULT_HOST=$2; shift 2 ;;
-    -*) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;;
-    *) [ -z "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }; NAME=$1; shift ;;
+    --parent|--project)
+      [[ -z "$M2_PARENT_PROJECT$M2_EXISTING_PROJECT" && -n "${2:-}" && "$2" != -* && "$2" != *[[:space:][:cntrl:]]* ]] || attach_usage
+      if [ "$1" = --parent ]; then M2_PARENT_PROJECT=$2; else M2_EXISTING_PROJECT=$2; fi
+      shift 2 ;;
+    --tools)
+      # MCP accepts up to 64 verb or pack Names (96 bytes each), never an option as a selector.
+      [[ -z "$M2_MCP_TOOLS" && ${2:-} =~ ^[a-z0-9_-]+([.,][a-z0-9_-]+)*$ && ,$2 != *,--* ]] || attach_usage
+      IFS=, read -r -a selectors <<< "$2"
+      [ "${#selectors[@]}" -le 64 ] || attach_usage
+      for selector in "${selectors[@]}"; do [ "${#selector}" -le 96 ] || attach_usage; done
+      M2_MCP_TOOLS=$2; shift 2 ;;
+    --harness) [ $# -ge 2 ] || attach_usage; HARNESS=$2; shift 2 ;;
+    --definition) [ $# -ge 2 ] && [ -n "$2" ] || attach_usage; REF=("$2"); shift 2 ;;
+    --vault-host) [ $# -ge 2 ] && [ -n "$2" ] || attach_usage; VAULT_HOST=$2; shift 2 ;;
+    -*) attach_usage ;;
+    *) [ -z "$NAME" ] || attach_usage; NAME=$1; shift ;;
   esac
 done
-case "$HARNESS" in claude-code) KEPT="" ;; antigravity|codex|grok|sol) KEPT=.$HARNESS ;; *) sed -n '2,${/^#/!q;p}' "$0"; exit 2 ;; esac
+case "$HARNESS" in claude-code) KEPT="" ;; antigravity|codex|grok|sol) KEPT=.$HARNESS ;; *) attach_usage ;; esac
 # the ssh form is the wrapper harnesses' (the other two kits print both forms already); kept apart from the host A form. The
 # seat of a definition is known once its lead is attached (definition_kept)
-case "$HARNESS:$VAULT_HOST" in *:) ;; codex:*|grok:*|sol:*) KEPT=$KEPT.ssh ;; *) [ "${#REF[@]}" -gt 0 ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; } ;; esac
-[ -n "$NAME" ] || { sed -n '2,${/^#/!q;p}' "$0"; exit 2; }
+case "$HARNESS:$VAULT_HOST" in *:) ;; codex:*|grok:*|sol:*) KEPT=$KEPT.ssh ;; *) [ "${#REF[@]}" -gt 0 ] || attach_usage ;; esac
+[ -n "$NAME" ] || attach_usage
 exec < /dev/null
 m1_config
 T=$(mktemp -d /tmp/m2-attach.XXXXXX)
@@ -1087,7 +1110,9 @@ trap 'rm -rf "$T"' EXIT
 WHY=""
 if trial_vault && attach "$NAME" "${REF[@]}" && definition_kept && no_key_refused a && no_key_refused b && kit "$NAME" > "$T/kit" && kit "$NAME" owner > "$T/kit.owner"; then
   ( umask 077; cp "$T/kit" "$FA/attach-$NAME$KEPT.txt"; cp "$T/kit.owner" "$FA/attach-$NAME.owner.txt" )
-  cat "$T/kit" "$T/kit.owner"
+  cat "$T/kit"
+  # Keep the Owner's commands in the separate file when printing a scoped kit. Preserve the original two-part print otherwise.
+  [ -n "$M2_PARENT_PROJECT$M2_EXISTING_PROJECT$M2_MCP_TOOLS" ] || cat "$T/kit.owner"
   and_b=" and of B's ($M1_HOST_B)"
   echo "attach green: the company $NAME is attached to the vault ${A_VAULT:0:12}: its lead ${LEAD:0:12} speaks with its own key at the seats' side of A's door${DEFINITION_ONE_KEY:-$and_b}, which carries no call without a key; its room is ${ROOM:0:12}; the company's lines above are kept in $FA/attach-$NAME$KEPT.txt (they name no socket of the Owner's) and the Owner's two commands in $FA/attach-$NAME.owner.txt${DEFINITION_ID:+; its lead is of the saved definition ${DEFINITION_ID:0:12}, version $DEFINITION_VERSION, for the seat $DEFINITION_SEAT}"
   exit 0
