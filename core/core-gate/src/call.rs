@@ -766,6 +766,9 @@ pub(crate) struct FromOuter {
     /// a pack's own work (`Waits::Go(GoBasis::StandingGrant)`). Never set for a forward, a caller
     /// program call (`call_as_caller`), or an armer's program call (`run_armers_program`).
     pub(crate) inside_own_work: bool,
+    /// True only when executing inside an `Origin::Outcome { .. }` callback (or a non-forwarded
+    /// chain call nested inside one). Never set for hearings, jobs, host calls, or forwards.
+    pub(crate) in_outcome: bool,
     /// The Owner's yes to an act further out that covers this one when it would ask (ruling R1, `held::Cover`).
     pub(crate) cover: Option<held::Cover>,
     /// This act would ask and its last judgement found it under `cover`: it is spent under the yes where it goes on,
@@ -2183,36 +2186,49 @@ pub(crate) fn judge_flight_or_shortfall(
             facts.run_proposal = run_proposal::is_forced_proposal(active, f, &judged);
             facts.never_answers = run_proposal::never_answers(read, active);
         }
-        let mut contrib_ledger = f.from_outer.contributors.clone();
-        if let Some(active) = &active_cut {
-            contrib_ledger.merge_from(&active.record.contributors);
-        }
-        contrib_ledger.merge_from(&run_cut::active_contributors_snapshot());
-        if let Some(heard) = &f.heard {
-            for h in &heard.rows {
-                let p = core_people::PersonId(h.writer);
-                contrib_ledger.record_admissible(
-                    h.writer,
-                    core_checkin::ContributorKind::TurnAuthor,
-                    Some(h.basis),
-                    read.folded.people.is_in(&p),
-                );
+        let outcome_standing_bookkeeping = f.from_outer.in_outcome
+            && facts.standing_grant
+            && f.heard.is_none()
+            && f.from_outer.heard_rows.is_none();
+        let human_owner_direct = is_human_owner_direct_act(read, f, &facts, active_cut.as_ref());
+        let contributors = if outcome_standing_bookkeeping {
+            Vec::new()
+        } else {
+            let mut contrib_ledger = f.from_outer.contributors.clone();
+            if let Some(active) = &active_cut {
+                contrib_ledger.merge_from(&active.record.contributors);
             }
-        }
-        if let Origin::Nested {
-            read: served_rows, ..
-        } = &f.origin
-        {
-            run_cut::collect_row_contributors(read, served_rows, &mut contrib_ledger);
-        }
-        let contrib_pairs: Vec<(core_people::PersonId, core_checkin::ContributorKind)> =
-            contrib_ledger
-                .contributors
-                .iter()
-                .map(|c| (core_people::PersonId(c.person), c.kind))
-                .collect();
-        let contributors =
-            judge::contributor_subjects_for(read, &facts, &judged.power, &contrib_pairs);
+            contrib_ledger.merge_from(&run_cut::active_contributors_snapshot());
+            if let Some(heard) = &f.heard {
+                for h in &heard.rows {
+                    let p = core_people::PersonId(h.writer);
+                    contrib_ledger.record_admissible(
+                        h.writer,
+                        core_checkin::ContributorKind::TurnAuthor,
+                        Some(h.basis),
+                        read.folded.people.is_in(&p),
+                    );
+                }
+            }
+            if let Origin::Nested {
+                read: served_rows, ..
+            } = &f.origin
+            {
+                run_cut::collect_row_contributors(read, served_rows, &mut contrib_ledger);
+            }
+            let contrib_pairs: Vec<(core_people::PersonId, core_checkin::ContributorKind)> =
+                contrib_ledger
+                    .contributors
+                    .iter()
+                    .map(|c| (core_people::PersonId(c.person), c.kind))
+                    .collect();
+            let mut subjects =
+                judge::contributor_subjects_for(read, &facts, &judged.power, &contrib_pairs);
+            if human_owner_direct {
+                subjects.retain(|c| c.person == facts.actor.person);
+            }
+            subjects
+        };
         // The door asks the port, and only when the mode composed (or a contributor's
         // `AskWhenUnsure`) reads its answer; the judgement takes the answer as a value.
         let wants_model = judge::reads_a_model(read, &facts, &judged.power)
@@ -2334,6 +2350,41 @@ fn is_a_packs_own_work(f: &Flight, firing: bool) -> bool {
                     ..
                 } if !chain.is_empty() && chain.iter().all(|h| h.kind == HolderKind::Pack)
             ))
+}
+
+/// True when this act is a direct, non-forwarded act of a proved human Owner (a host call or a
+/// pack-chain nested step directly inside one, with no active agent RunCut, no heard rows, and no
+/// other person/agent on the chain). Non-actor contributors must not hold a human Owner's own
+/// direct act; Owner-level guards, veto windows, and Check-in rows targeting the Owner still apply
+/// via `base` (`decide_with_guards`).
+fn is_human_owner_direct_act(
+    read: &ReadState,
+    f: &Flight,
+    facts: &judge::WaitFacts,
+    active_cut: Option<&run_cut::ActiveCut>,
+) -> bool {
+    if facts.actor.kind != core_people::PersonKind::Human
+        || active_cut.is_some()
+        || f.heard.is_some()
+        || f.from_outer.heard_rows.is_some()
+        || !f.actor.carries_owner_grade()
+        || f.for_whom.is_some_and(|h| h != f.actor.holder())
+        || !core_grant::is_owner(facts.actor.person, &read.folded.grant, &read.folded.people)
+    {
+        return false;
+    }
+    match &f.origin {
+        Origin::Host => true,
+        Origin::Nested {
+            carried: None,
+            chain,
+            ..
+        } => {
+            chain.first() == Some(&f.actor.holder())
+                && chain.iter().skip(1).all(|h| h.kind == HolderKind::Pack)
+        }
+        _ => false,
+    }
 }
 
 /// First effect `act` reaches that its pack declared guarded (`EffectDecl::guarded`), which
@@ -4394,6 +4445,7 @@ fn run_body_with_input(
             // Card T12: what the body's port calls are judged and recorded with: the operations the verb declared, the
             // route the act was judged on, the rows its view served so far, and the act as its commits name it.
             let own_work = matches!(judged.wait, Waits::Go(GoBasis::StandingGrant));
+            let in_outcome = matches!(f.origin, Origin::Outcome { .. }) || f.from_outer.in_outcome;
             // Who a fill started by this body asks again, and for what: the holders this act was judged under and its
             // power; an act that is itself a fill hands on what it was handed (its own power is its filler's alone).
             let on_the_way = match &f.origin {
@@ -4439,6 +4491,7 @@ fn run_body_with_input(
                 }),
                 gives: Box::new(|key| view.get(key).is_some()),
                 own_work,
+                in_outcome,
                 on_the_way,
                 audience,
                 memory: view.memory_admitting(crate::memory_door::ImportFacts {

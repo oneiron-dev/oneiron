@@ -561,13 +561,15 @@ pub fn decide_with_contributors(
         );
     }
 
-    let evaluated_subjects: Vec<PersonId> = match effective_basis {
-        ContributorBasis::ActingOnly => vec![input.actor.person],
-        ContributorBasis::Contributors => {
-            let mut evaluated_set = recorded_set;
-            evaluated_set.insert(input.actor.person);
-            evaluated_set.into_iter().collect()
-        }
+    let human_owner_direct = input.actor.is_owner && input.actor.kind == PersonKind::Human;
+    let ignore_non_actor = effective_basis == ContributorBasis::ActingOnly || human_owner_direct;
+
+    let evaluated_subjects: Vec<PersonId> = if ignore_non_actor {
+        vec![input.actor.person]
+    } else {
+        let mut evaluated_set = recorded_set;
+        evaluated_set.insert(input.actor.person);
+        evaluated_set.into_iter().collect()
     };
 
     let model_satisfies_unsure = model_may_satisfy_unsure(input, guards);
@@ -579,10 +581,10 @@ pub fn decide_with_contributors(
     let mut requires_always_ask = false;
 
     for subject in contributors {
-        if effective_basis == ContributorBasis::ActingOnly && subject.person != input.actor.person {
+        if ignore_non_actor && subject.person != input.actor.person {
             continue;
         }
-        let ask_trigger = if effective_basis == ContributorBasis::ActingOnly {
+        let ask_trigger = if ignore_non_actor {
             false
         } else {
             match subject.mode {
@@ -866,5 +868,213 @@ mod proposal_tests {
         assert_eq!(plan.silence, Silence::Hold);
         assert_eq!(plan.mode, Mode::AlwaysAsk);
         assert!(plan.bypassed_by.is_empty());
+    }
+
+    #[test]
+    fn p10_contributors_human_owner_direct_act_not_held_while_agent_still_asks() {
+        let classes = act_classes();
+        let class = classes.iter().find(|c| c.class == classes::REVERSIBLE_WORK);
+        let power_yes = Verdict::Yes(Allowed {
+            under: Vec::new(),
+            line_maxima: BTreeMap::new(),
+        });
+        let never_mode = ModeInForce {
+            mode: Mode::NeverAsk,
+            start: Start::NoDefault,
+            narrowed_by: Vec::new(),
+            bypassed_by: Vec::new(),
+            floor: false,
+            unreadable: false,
+            without_widening: None,
+        };
+        let always_mode = ModeInForce {
+            mode: Mode::AlwaysAsk,
+            ..never_mode.clone()
+        };
+        let write_act = base_act(false, &[]);
+        let guards = Guards::default();
+        let guest_p = PersonId::of(&[b"guest-contrib"]);
+        let guest_subject = ContributorSubject {
+            person: guest_p,
+            kind: ContributorKind::Human,
+            mode: Mode::AlwaysAsk,
+            rate_exceeded: true,
+            spend_exceeded: true,
+        };
+
+        // 1. Human Owner direct act with base == Go is NOT promoted by a guest contributor,
+        //    while recorded_contributors remains truthful.
+        let human_owner = Actor {
+            person: PersonId::of(&[b"human-owner"]),
+            kind: PersonKind::Human,
+            role: None,
+            is_owner: true,
+        };
+        let owner_in = DecideIn {
+            act: &write_act,
+            actor: &human_owner,
+            power: &power_yes,
+            mode: &never_mode,
+            class,
+            standing: None,
+            model: None,
+            live_owners: 1,
+            veto_window_ms: 0,
+        };
+        let (owner_dec, owner_ev) = decide_with_contributors(
+            &owner_in,
+            &guards,
+            ContributorBasis::Contributors,
+            false,
+            std::slice::from_ref(&guest_subject),
+        );
+        assert!(matches!(owner_dec, Decision::Go(_)), "got {owner_dec:?}");
+        assert_eq!(owner_ev.recorded_contributors, vec![guest_p]);
+        assert_eq!(owner_ev.evaluated_subjects, vec![human_owner.person]);
+        assert!(owner_ev.triggering_contributors.is_empty());
+        assert!(!owner_ev.triggered_by_ask);
+        assert!(!owner_ev.triggered_by_rate);
+        assert!(!owner_ev.triggered_by_spend);
+
+        // 2. Non-Owner agent runner AND AI Owner (is_owner: true, kind: Agent) MUST still be
+        //    promoted to AlwaysAsk / Hold by the exact same guest contributor.
+        let guest_ask_only = ContributorSubject {
+            person: guest_p,
+            kind: ContributorKind::Human,
+            mode: Mode::AlwaysAsk,
+            rate_exceeded: false,
+            spend_exceeded: false,
+        };
+        let non_owner_agent = Actor {
+            person: PersonId::of(&[b"agent-runner"]),
+            kind: PersonKind::Agent,
+            role: None,
+            is_owner: false,
+        };
+        let ai_owner = Actor {
+            person: PersonId::of(&[b"ai-owner"]),
+            kind: PersonKind::Agent,
+            role: None,
+            is_owner: true,
+        };
+        let non_owner_human = Actor {
+            person: PersonId::of(&[b"member-human"]),
+            kind: PersonKind::Human,
+            role: None,
+            is_owner: false,
+        };
+        for actor in [&non_owner_agent, &ai_owner, &non_owner_human] {
+            let act_in = DecideIn {
+                act: &write_act,
+                actor,
+                power: &power_yes,
+                mode: &never_mode,
+                class,
+                standing: None,
+                model: None,
+                live_owners: 1,
+                veto_window_ms: 0,
+            };
+            let (dec, ev) = decide_with_contributors(
+                &act_in,
+                &guards,
+                ContributorBasis::Contributors,
+                false,
+                std::slice::from_ref(&guest_ask_only),
+            );
+            let Decision::Ask(plan) = dec else {
+                panic!("actor {actor:?} must still ask on guest contributor, got {dec:?}");
+            };
+            assert_eq!(plan.mode, Mode::AlwaysAsk);
+            assert_eq!(plan.silence, Silence::Hold);
+            assert!(ev.triggered_by_ask);
+            assert_eq!(ev.triggering_contributors, vec![guest_p]);
+        }
+
+        // 3. Human Owner's own rate_exceeded and spend_exceeded remain enforced.
+        let owner_rate = ContributorSubject {
+            person: human_owner.person,
+            kind: ContributorKind::Human,
+            mode: Mode::NeverAsk,
+            rate_exceeded: true,
+            spend_exceeded: false,
+        };
+        let (rate_dec, rate_ev) = decide_with_contributors(
+            &owner_in,
+            &guards,
+            ContributorBasis::Contributors,
+            false,
+            &[guest_subject.clone(), owner_rate],
+        );
+        let Decision::Ask(rate_plan) = rate_dec else {
+            panic!("owner rate_exceeded must hold, got {rate_dec:?}");
+        };
+        assert_eq!(rate_plan.mode, Mode::AlwaysAsk);
+        assert_eq!(rate_plan.silence, Silence::Hold);
+        assert!(rate_ev.triggered_by_rate);
+        assert!(!rate_ev.triggered_by_ask);
+        assert_eq!(rate_ev.triggering_contributors, vec![human_owner.person]);
+
+        let owner_spend = ContributorSubject {
+            person: human_owner.person,
+            kind: ContributorKind::Human,
+            mode: Mode::NeverAsk,
+            rate_exceeded: false,
+            spend_exceeded: true,
+        };
+        let (spend_dec, spend_ev) = decide_with_contributors(
+            &owner_in,
+            &guards,
+            ContributorBasis::Contributors,
+            false,
+            &[guest_subject.clone(), owner_spend],
+        );
+        let Decision::Ask(spend_plan) = spend_dec else {
+            panic!("owner spend_exceeded must hold, got {spend_dec:?}");
+        };
+        assert_eq!(spend_plan.mode, Mode::AlwaysAsk);
+        assert_eq!(spend_plan.silence, Silence::Hold);
+        assert!(spend_ev.triggered_by_spend);
+        assert!(!spend_ev.triggered_by_ask);
+        assert_eq!(spend_ev.triggering_contributors, vec![human_owner.person]);
+
+        // 4. Human Owner's own base == Decision::Ask (mode row + Owner-level guard / veto window)
+        //    remains 100% enforced.
+        let owner_ask_in = DecideIn {
+            mode: &always_mode,
+            ..owner_in
+        };
+        let (base_ask_dec, _) = decide_with_contributors(
+            &owner_ask_in,
+            &guards,
+            ContributorBasis::Contributors,
+            false,
+            std::slice::from_ref(&guest_subject),
+        );
+        let Decision::Ask(base_plan) = base_ask_dec else {
+            panic!("owner base AlwaysAsk must remain enforced, got {base_ask_dec:?}");
+        };
+        assert_eq!(base_plan.mode, Mode::AlwaysAsk);
+        assert_eq!(base_plan.silence, Silence::Hold);
+
+        let guarded_act = base_act(false, &[effects::ERASE]);
+        let guarded_owner_in = DecideIn {
+            act: &guarded_act,
+            live_owners: 2,
+            veto_window_ms: 60_000,
+            ..owner_in
+        };
+        let (guarded_dec, _) = decide_with_contributors(
+            &guarded_owner_in,
+            &guards,
+            ContributorBasis::Contributors,
+            false,
+            std::slice::from_ref(&guest_subject),
+        );
+        let Decision::Ask(guarded_plan) = guarded_dec else {
+            panic!("owner guarded effect + veto window must stay Ask, got {guarded_dec:?}");
+        };
+        assert_eq!(guarded_plan.to, AskTo::OwnProof(human_owner.person));
+        assert_eq!(guarded_plan.proof.window_ms, Some(60_000));
     }
 }

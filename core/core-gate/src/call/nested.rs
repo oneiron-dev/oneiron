@@ -163,6 +163,9 @@ pub(crate) struct PortFacts<'g> {
     /// of an outcome or change, or a fill or plain nested call inside one): a fill or plain nested call it starts
     /// is judged by the same rule, on the called verb.
     pub own_work: bool,
+    /// True only when this act is an `Origin::Outcome { .. }` callback or a non-forwarded chain
+    /// call nested inside one.
+    pub in_outcome: bool,
     /// Who a fill started by this body asks again, and for what (`types::OnTheWay`).
     pub on_the_way: crate::types::OnTheWay,
     /// The act's audience and what it carried from further out, as ids: an inner act it starts keeps them (`Origin::Nested::audience`).

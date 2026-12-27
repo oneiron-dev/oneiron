@@ -3423,6 +3423,7 @@ mod tests {
             read: Box::new(Vec::new),
             gives: Box::new(|_| false),
             own_work: false,
+            in_outcome: false,
             on_the_way: OnTheWay {
                 asked: holders.to_vec(),
                 power: powers::WORK,
@@ -4020,5 +4021,566 @@ mod tests {
         assert!(ev_clean.triggering_contributors.is_empty());
         // Truthful evidence clearly distinguishes clean thread vs authorized `acting_only` override.
         assert_ne!(ev_clean, ev_override);
+    }
+
+    #[test]
+    fn p10_outcome_standing_grant_bookkeeping_not_held_while_outbound_still_asks() {
+        use crate::call::{judge_flight, run_clearing};
+        use crate::judge::{self, Waits};
+        use core_checkin::{
+            Author, Mode, ModeRow, Silence, Subject, Whom, classes, mode_row_id, mode_row_key,
+        };
+        use core_pack_api::{
+            Callers, PortAnswer, PortCall, PortDecl, PortOperation, Reach as PortReach,
+        };
+        use core_rows::store::{Change, KindDecl, Shape, Stamp};
+
+        const OPACK: Name = Name::new("outcomebook");
+        const BOOK_TABLE: Name = Name::new("outcomebook.book");
+        const O_EFFECT: Name = Name::new("outcomebook.rows");
+        const O_FORM: Name = Name::new("outcomebook.none");
+        const O_PORT: Name = Name::new("outcomebook.port");
+        const OP_BOOKKEEP: Name = Name::new("outcomebook.op_bookkeep");
+        const OP_OUTBOUND: Name = Name::new("outcomebook.op_outbound");
+        const V_ON_OUTCOME: Name = Name::new("outcomebook.on_outcome");
+        const V_BOOKKEEP: Name = Name::new("outcomebook.bookkeep");
+        const V_OUTBOUND: Name = Name::new("outcomebook.outbound");
+        const V_PLAIN: Name = Name::new("outcomebook.plain");
+
+        let book_key = RowKey::by_id(BOOK_TABLE, tid("outcome-book-row"));
+
+        struct OutcomeBookBody {
+            pin: Pin,
+            book_key: RowKey,
+        }
+
+        impl CompiledBody for OutcomeBookBody {
+            fn pin(&self) -> Pin {
+                self.pin.clone()
+            }
+
+            fn call(
+                &self,
+                name: &Name,
+                _cx: &ActContext,
+                view: &dyn View,
+                input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                if *name == V_ON_OUTCOME {
+                    assert!(
+                        view.get(&self.book_key).is_some(),
+                        "outcome callback reads carrier-stamped bookkeeping row"
+                    );
+                    let frame: ActInput = postcard::from_bytes(input).expect("decode ActInput");
+                    let op = if frame.args.as_slice() == b"outbound" {
+                        OP_OUTBOUND
+                    } else {
+                        OP_BOOKKEEP
+                    };
+                    let call = PortCall::new(O_PORT, op).filled_by(OPACK);
+                    return match core.call_port(&call, &[], None) {
+                        PortAnswer::Answered(_) => Ok(Answer {
+                            output: b"answered".to_vec(),
+                            ..Answer::default()
+                        }),
+                        PortAnswer::Held(_) => Err(Refusal::new(
+                            Name::new("outcomebook.port_held"),
+                            "nested port fill held",
+                        )),
+                        other => Err(Refusal::new(
+                            Name::new("outcomebook.unexpected"),
+                            format!("unexpected port answer: {other:?}"),
+                        )),
+                    };
+                }
+                Ok(Answer::default())
+            }
+
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+
+        let mut d = Declaration::new(OPACK, Version::new(0, 1, 0));
+        d.body = BodyForm::Compiled;
+        d.kinds = vec![KindDecl::new(BOOK_TABLE, BOOK_TABLE, Shape::Table)];
+        d.effects = vec![EffectDecl {
+            name: O_EFFECT,
+            guarded: false,
+        }];
+        d.ports_offered = vec![
+            PortDecl::new(O_PORT, O_FORM, O_FORM)
+                .with(PortOperation::new(
+                    OP_BOOKKEEP,
+                    PortReach::Inside,
+                    O_FORM,
+                    O_FORM,
+                ))
+                .with(PortOperation::new(
+                    OP_OUTBOUND,
+                    PortReach::Inside,
+                    O_FORM,
+                    O_FORM,
+                )),
+        ];
+        d.ports_filled = vec![O_PORT];
+        let v_on_outcome = VerbDecl {
+            callers: Callers::CoreOnly,
+            ..VerbDecl::write(
+                V_ON_OUTCOME,
+                O_FORM,
+                O_FORM,
+                classes::REVERSIBLE_WORK,
+                Undo::Unstated,
+                &[O_EFFECT],
+            )
+        }
+        .calling(O_PORT, OP_BOOKKEEP)
+        .calling(O_PORT, OP_OUTBOUND);
+        let v_bookkeep = VerbDecl::write(
+            V_BOOKKEEP,
+            O_FORM,
+            O_FORM,
+            classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[O_EFFECT],
+        )
+        .filling(O_PORT, OP_BOOKKEEP);
+        let v_outbound = VerbDecl::write(
+            V_OUTBOUND,
+            O_FORM,
+            O_FORM,
+            classes::OUTBOUND_SEND,
+            Undo::Unstated,
+            &[O_EFFECT],
+        )
+        .filling(O_PORT, OP_OUTBOUND);
+        let v_plain = VerbDecl::write(
+            V_PLAIN,
+            O_FORM,
+            O_FORM,
+            classes::REVERSIBLE_WORK,
+            Undo::Unstated,
+            &[O_EFFECT],
+        );
+        d.verbs = vec![v_on_outcome, v_bookkeep, v_outbound, v_plain];
+        d.grant_asked
+            .powers
+            .extend([V_ON_OUTCOME, V_BOOKKEEP, V_OUTBOUND, V_PLAIN]);
+
+        let body: Arc<dyn CompiledBody + Send + Sync> = Arc::new(OutcomeBookBody {
+            pin: d.pin(),
+            book_key: book_key.clone(),
+        });
+        let folder = tempfile::tempdir().expect("tempdir");
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::Folder(folder.path().join("vault")),
+            keystore: Keystore::open(&folder.path().join("keys")).expect("keystore"),
+            compiled: vec![d.clone()],
+            bodies: vec![body],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: at(1_000),
+        })
+        .expect("gate opens");
+        let owner_key = gate.signing_key.expect("owner key");
+        let mut seq = 2_000u64;
+        let world = vault_place();
+
+        seq += 10;
+        let t = at(seq);
+        let install_call = CallId::of(&[b"install-outcomebook"]);
+        let msg = gate.challenge_for(install_call, t).message();
+        let install_req = CallReq {
+            call: install_call,
+            verb: core_pack::verbs::INSTALL,
+            input: ActInput {
+                place: None,
+                args: d.encode(),
+                ..ActInput::default()
+            }
+            .encode(),
+            presented: Presented::Key {
+                key: gate.keystore.public(&owner_key).expect("pub"),
+                signature: gate
+                    .keystore
+                    .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                    .expect("sig"),
+            },
+            for_whom: None,
+            place: world,
+        };
+        assert!(matches!(gate.call(install_req, t), CallAnswer::Done { .. }));
+        seq += 10;
+        let _ = gate.tick(at(seq), TickBudget::default());
+        let owner_p = gate.folded.owners()[0];
+
+        let admit = |gate: &mut Gate, seq: &mut u64, kind: PersonKind, label: &str| -> PersonId {
+            let out = call_owner_settled(
+                gate,
+                owner_key,
+                seq,
+                INVITE,
+                &InviteArgs {
+                    kind,
+                    label: label.into(),
+                    lasts: 60_000,
+                    by_link: false,
+                    asks_account: false,
+                },
+                world,
+            );
+            let invited: Invited = postcard::from_bytes(&out).expect("invited");
+            call_owner_settled(
+                gate,
+                owner_key,
+                seq,
+                ACCEPT,
+                &InvitationArgs {
+                    invitation: invited.invitation,
+                },
+                world,
+            );
+            if kind == PersonKind::Agent {
+                let machine = MachineId(gate.machine());
+                call_owner_settled(
+                    gate,
+                    owner_key,
+                    seq,
+                    NAME_AGENT,
+                    &AgentNamed {
+                        agent: invited.person,
+                        machine,
+                        moved_from: None,
+                    },
+                    world,
+                );
+            }
+            invited.person
+        };
+
+        let carrier_p = admit(&mut gate, &mut seq, PersonKind::Human, "carrier");
+        let runner_p = admit(&mut gate, &mut seq, PersonKind::Agent, "agent-runner");
+        // Admit AI Owner with its own enrolled key so MAKE_OWNER succeeds.
+        let ai_owner_p = {
+            let out = call_owner_settled(
+                &mut gate,
+                owner_key,
+                &mut seq,
+                INVITE,
+                &InviteArgs {
+                    kind: PersonKind::Agent,
+                    label: "ai-owner".into(),
+                    lasts: 60_000,
+                    by_link: true,
+                    asks_account: false,
+                },
+                world,
+            );
+            let handed: HandedValue = postcard::from_bytes(&out).expect("handed invite");
+            let invited: Invited = postcard::from_bytes(&handed.answer).expect("invited");
+            let secret: [u8; 32] = handed.value.as_slice().try_into().expect("invite secret");
+            let mut keys = Keystore::in_memory();
+            let key = keys.generate();
+            seq += 10;
+            let ans = accept_on_own_proof(
+                &mut gate,
+                &keys,
+                &key,
+                invited.invitation,
+                secret,
+                "ai-owner",
+                world,
+                at(seq),
+            )
+            .expect("accept_on_own_proof");
+            assert!(
+                matches!(ans, CallAnswer::Done { .. }),
+                "join failed: {ans:?}"
+            );
+            let machine = MachineId(gate.machine());
+            call_owner_settled(
+                &mut gate,
+                owner_key,
+                &mut seq,
+                NAME_AGENT,
+                &AgentNamed {
+                    agent: invited.person,
+                    machine,
+                    moved_from: None,
+                },
+                world,
+            );
+            invited.person
+        };
+        call_owner_settled(
+            &mut gate,
+            owner_key,
+            &mut seq,
+            MAKE_OWNER,
+            &Holder::person(ai_owner_p),
+            world,
+        );
+        call_owner_settled(
+            &mut gate,
+            owner_key,
+            &mut seq,
+            GIVE,
+            &Give::new(
+                Holder::person(runner_p),
+                None,
+                [V_PLAIN].into_iter().collect(),
+                Reach::Vault,
+                GrantKind::Ordinary,
+            ),
+            world,
+        );
+
+        let apply_as = |gate: &mut Gate, seq: &mut u64, who: Id, batch: Batch| {
+            *seq += 10;
+            let stamp = Stamp {
+                who,
+                when: Moment(*seq),
+                basis: tid(&format!("ob-apply-{}", *seq)),
+                machine: gate.machine,
+            };
+            let committed = gate
+                .writer
+                .handle
+                .apply(Change::from_batch(batch, &stamp))
+                .expect("apply batch");
+            gate.folded.store_seq = committed.seq;
+        };
+
+        // Carrier has AlwaysAsk for REVERSIBLE_WORK and OUTBOUND_SEND;
+        // runner has NeverAsk on REVERSIBLE_WORK.
+        let mut mode_batch = Batch::new();
+        for (class_name, whom, mode) in [
+            (
+                classes::REVERSIBLE_WORK,
+                Whom::Person(carrier_p),
+                Mode::AlwaysAsk,
+            ),
+            (
+                classes::OUTBOUND_SEND,
+                Whom::Person(carrier_p),
+                Mode::AlwaysAsk,
+            ),
+            (
+                classes::REVERSIBLE_WORK,
+                Whom::Person(runner_p),
+                Mode::NeverAsk,
+            ),
+        ] {
+            let row = ModeRow {
+                id: mode_row_id(
+                    &Subject::Class(class_name.clone()),
+                    &Reach::Vault,
+                    &whom,
+                    &Author::PolicyHolder(owner_p),
+                ),
+                about: Subject::Class(class_name),
+                at: Reach::Vault,
+                whom,
+                mode,
+                author: Author::PolicyHolder(owner_p),
+            };
+            mode_batch = mode_batch.put(Draft::of(
+                mode_row_key(row.id),
+                core_checkin::KIND_MODE_ROW,
+                world,
+                &row,
+            ));
+        }
+        apply_as(&mut gate, &mut seq, owner_p.0, mode_batch);
+
+        // Stamp the bookkeeping row as `carrier_p` (just like `rec-rent.book`).
+        apply_as(
+            &mut gate,
+            &mut seq,
+            carrier_p.0,
+            Batch::new().put(Draft::of(book_key.clone(), BOOK_TABLE, world, &42u64)),
+        );
+        let book_ver = gate
+            .store
+            .snapshot()
+            .get(&book_key)
+            .expect("book row stored")
+            .version();
+
+        // 1. REAL Origin::Outcome -> reversible StandingGrant port fill succeeds without holding.
+        seq += 10;
+        let outcome_ok = run_clearing(
+            &mut gate,
+            CallReq {
+                call: CallId::of(&[b"outcome-bookkeep"]),
+                verb: V_ON_OUTCOME,
+                input: ActInput {
+                    args: b"bookkeep".to_vec(),
+                    ..ActInput::default()
+                }
+                .encode(),
+                presented: Presented::OneMachine,
+                for_whom: None,
+                place: world,
+            },
+            Origin::Outcome { pack: OPACK },
+            Vec::new(),
+            at(seq),
+        );
+        match outcome_ok {
+            CallAnswer::Done { output, .. } => assert_eq!(output, b"answered"),
+            other => {
+                panic!("Origin::Outcome standing-grant bookkeeping must succeed, got {other:?}")
+            }
+        }
+
+        // 2. REAL Origin::Outcome -> OUTBOUND_SEND port fill (facts.standing_grant == false)
+        //    with the same carrier-stamped row MUST STILL hold.
+        seq += 10;
+        let outcome_outbound = run_clearing(
+            &mut gate,
+            CallReq {
+                call: CallId::of(&[b"outcome-outbound"]),
+                verb: V_ON_OUTCOME,
+                input: ActInput {
+                    args: b"outbound".to_vec(),
+                    ..ActInput::default()
+                }
+                .encode(),
+                presented: Presented::OneMachine,
+                for_whom: None,
+                place: world,
+            },
+            Origin::Outcome { pack: OPACK },
+            Vec::new(),
+            at(seq),
+        );
+        match outcome_outbound {
+            CallAnswer::Refused { refusal, .. } => {
+                assert_eq!(refusal.word, Name::new("outcomebook.port_held"));
+            }
+            other => panic!("OUTBOUND_SEND inside Origin::Outcome must hold, got {other:?}"),
+        }
+
+        // 3. Non-outcome pack own work (`in_outcome: false`, `inside_own_work: true`,
+        //    `facts.standing_grant == true`) with the same carrier-stamped row MUST STILL hold.
+        seq += 10;
+        let read = gate.read_state(at(seq));
+        let pack_h = judge::pack_holder(&OPACK);
+        let nested_pack_origin = Origin::Nested {
+            outer: CallId::of(&[b"outer-pack-work"]),
+            chain: vec![pack_h],
+            fills: None,
+            in_fill: 0,
+            audience: Vec::new(),
+            bound: Vec::new(),
+            read: vec![(book_key.clone(), book_ver)],
+            carried: None,
+            ordinal: 0,
+        };
+        let pack_actor = ProvedActor::Carried {
+            outer: CallId::of(&[b"outer-pack-work"]),
+            first: pack_h,
+            chain: vec![pack_h],
+            owner_grade: false,
+            sign_in_alone: false,
+        };
+
+        let mut non_outcome_flight = make_flight(
+            &read,
+            &V_PLAIN,
+            nested_pack_origin.clone(),
+            pack_actor.clone(),
+            world,
+        );
+        non_outcome_flight.from_outer = FromOuter {
+            inside_own_work: true,
+            in_outcome: false,
+            ..FromOuter::default()
+        };
+        let non_outcome_judged =
+            judge_flight(&gate, &read, &non_outcome_flight, true).expect("judge non-outcome");
+        match non_outcome_judged.wait {
+            Waits::Ask { plan, .. } => {
+                assert_eq!(plan.mode, Mode::AlwaysAsk);
+                assert_eq!(plan.silence, Silence::Hold);
+            }
+            other => panic!("non-outcome pack work must still hold on carrier, got {other:?}"),
+        }
+
+        // 4. Hearing-attached rows (`heard_rows: Some(...)`) MUST STILL hold even if `in_outcome`
+        //    and `inside_own_work` are true.
+        let mut heard_flight = make_flight(&read, &V_PLAIN, nested_pack_origin, pack_actor, world);
+        heard_flight.from_outer = FromOuter {
+            inside_own_work: true,
+            in_outcome: true,
+            heard_rows: Some(Arc::new(Vec::new())),
+            ..FromOuter::default()
+        };
+        let heard_judged = judge_flight(&gate, &read, &heard_flight, true).expect("judge heard");
+        match heard_judged.wait {
+            Waits::Ask { plan, .. } => {
+                assert_eq!(plan.mode, Mode::AlwaysAsk);
+                assert_eq!(plan.silence, Silence::Hold);
+            }
+            other => panic!("heard_rows.is_some() must still hold on carrier, got {other:?}"),
+        }
+
+        // 5. Direct nested pack call by a human Owner (`owner_grade: true`, `carried: None`) goes,
+        //    while AI Owner (`PersonKind::Agent`) and non-Owner agent runner still hold on carrier.
+        let nested_for = |person: PersonId, owner_grade: bool| -> Flight {
+            let chain = vec![Holder::person(person), pack_h];
+            let origin = Origin::Nested {
+                outer: CallId::of(&[b"outer-person"]),
+                chain: chain.clone(),
+                fills: None,
+                in_fill: 0,
+                audience: Vec::new(),
+                bound: Vec::new(),
+                read: vec![(book_key.clone(), book_ver)],
+                carried: None,
+                ordinal: 0,
+            };
+            let actor = ProvedActor::Carried {
+                outer: CallId::of(&[b"outer-person"]),
+                first: Holder::person(person),
+                chain,
+                owner_grade,
+                sign_in_alone: false,
+            };
+            make_flight(&read, &V_PLAIN, origin, actor, world)
+        };
+
+        let owner_nested = nested_for(owner_p, true);
+        let owner_judged = judge_flight(&gate, &read, &owner_nested, true).expect("judge owner");
+        assert!(
+            matches!(owner_judged.wait, Waits::Go(_)),
+            "human Owner direct nested call must not be held by carrier, got {:?}",
+            owner_judged.wait
+        );
+
+        for (label, person, grade) in [
+            ("ai-owner", ai_owner_p, true),
+            ("agent-runner", runner_p, false),
+        ] {
+            let f = nested_for(person, grade);
+            let j = judge_flight(&gate, &read, &f, true).expect("judge agent");
+            match j.wait {
+                Waits::Ask { plan, .. } => {
+                    assert_eq!(plan.mode, Mode::AlwaysAsk, "{label}");
+                    assert_eq!(plan.silence, Silence::Hold, "{label}");
+                }
+                other => panic!("{label} nested call must still hold on carrier, got {other:?}"),
+            }
+        }
     }
 }

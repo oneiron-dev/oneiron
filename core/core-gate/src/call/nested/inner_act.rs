@@ -95,6 +95,7 @@ impl<'g> GateCalls<'g> {
         };
         let from_outer = super::FromOuter {
             inside_own_work: self.header.own_work && is_chain && !forwarded,
+            in_outcome: self.header.in_outcome && is_chain && !forwarded,
             cover: self.header.cover.clone(),
             by_pack: Some(self.pack.clone()),
             random: Some(self.random.0),
