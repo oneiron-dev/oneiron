@@ -2518,28 +2518,44 @@ pub fn verify_view_receipt_proof(
     verify_stored_receipt_proof_bytes(receipt, &bytes, pins, &ctx)
 }
 
-/// Scrubs derived `TABLE_RECEIPT_PLACE_OPENING`, `TABLE_RECEIPT_LINE_HERE`, travelling
-/// `TABLE_RECEIPT_LINE`, and any legacy `TABLE_RECEIPT_SIGNATURE` embedded place openings (and
-/// returns the affected `(ReceiptId, Place)` pairs for durable erasure recording) whenever rows
-/// named by receipt lines are erased.
+/// Scrubs travelling `TABLE_RECEIPT_LINE` (demoting erased lines into local-only
+/// `TABLE_RECEIPT_LINE_HERE` with their original stamp, place, body, and readers so GA26 local
+/// audit queries and time-windowed `receipt_as_seen` stay intact while erased keys never
+/// replicate), deletes derived `TABLE_RECEIPT_PLACE_OPENING`, scrubs any legacy
+/// `TABLE_RECEIPT_SIGNATURE` embedded place openings, and returns
+/// `(batch, preserved_local_lines, affected_places)`.
 pub(crate) fn scrub_erased_receipt_openings(
     view: &dyn View,
     erased: &[RowKey],
-) -> (core_rows::store::Batch, Vec<(ReceiptId, Place)>) {
+) -> (core_rows::store::Batch, Vec<Op>, Vec<(ReceiptId, Place)>) {
     if erased.is_empty() {
-        return (core_rows::store::Batch::new(), Vec::new());
+        return (core_rows::store::Batch::new(), Vec::new(), Vec::new());
     }
     let erased_set: BTreeSet<&RowKey> = erased.iter().collect();
     let mut affected: BTreeSet<(ReceiptId, Place)> = BTreeSet::new();
     let mut batch = core_rows::store::Batch::new();
-    for table in [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE] {
-        for (raw_key, row) in view.scan(&table, b"") {
-            if let Some(line) = row.read::<ReceiptLine>()
-                && erased_set.contains(&line.key)
-            {
-                affected.insert((line.receipt, row.place));
-                batch = batch.delete(RowKey::new(table.clone(), raw_key));
+    let mut preserved_local_lines: Vec<Op> = Vec::new();
+    for (raw_key, row) in view.scan(&TABLE_RECEIPT_LINE, b"") {
+        if let Some(line) = row.read::<ReceiptLine>()
+            && erased_set.contains(&line.key)
+        {
+            affected.insert((line.receipt, row.place));
+            batch = batch.delete(RowKey::new(TABLE_RECEIPT_LINE, raw_key.clone()));
+            let local_key = RowKey::new(TABLE_RECEIPT_LINE_HERE, raw_key);
+            if view.get(&local_key).is_none() {
+                preserved_local_lines.push(Op::Put {
+                    key: local_key,
+                    row: Row::new(KIND_RECEIPT_LINE_HERE, row.place, row.stamp, row.body)
+                        .with_readers(row.readers),
+                });
             }
+        }
+    }
+    for (_, row) in view.scan(&TABLE_RECEIPT_LINE_HERE, b"") {
+        if let Some(line) = row.read::<ReceiptLine>()
+            && erased_set.contains(&line.key)
+        {
+            affected.insert((line.receipt, row.place));
         }
     }
     let mut erased_by_receipt: BTreeMap<ReceiptId, BTreeSet<Place>> = BTreeMap::new();
@@ -2578,7 +2594,7 @@ pub(crate) fn scrub_erased_receipt_openings(
             }
         }
     }
-    (batch, affected.into_iter().collect())
+    (batch, preserved_local_lines, affected.into_iter().collect())
 }
 
 #[cfg(test)]

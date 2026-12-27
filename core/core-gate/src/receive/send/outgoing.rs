@@ -2736,4 +2736,589 @@ mod tests {
             MixedReceiptVerdict::IntentionallyUnreceipted(UnreceiptedReason::ExplicitPolicySkip)
         );
     }
+
+    #[test]
+    fn p19_erasure_scrubs_travelling_line_and_openings_while_preserving_ga26_local_audit_line() {
+        use crate::commit::{
+            GroupWriteRequest, MixedReceiptVerdict, ReceiptLine, ReplicaProofAvailability,
+            SlotOutcomeStatus, StoredReceiptProof, TABLE_RECEIPT_PLACE_OPENING,
+            TABLE_RECEIPT_SIGNATURE, WriteClass, commit_at, decode_stored_receipt_proof,
+            encode_stored_receipt_proof, read_receipt, read_stored_receipt_proof, receipt_as_seen,
+            scrub_erased_receipt_openings,
+        };
+        use crate::kinds::{
+            TABLE_RECEIPT, TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE, TABLE_RECEIPT_OF_ARRIVAL,
+        };
+        use crate::open::{OpenArgs, StoreAt, vault_place};
+        use crate::types::{ActHeader, CallId, CommitPlan, Origin, ReceiptEnd, Times};
+        use crate::view::Reader;
+        use core_base::fingerprint::{Id, Purpose};
+        use core_decls::grant::Holder;
+        use core_rows::scope::{Place, ScopeValue, Sight, Window};
+        use core_rows::store::{Expected, Row, View};
+
+        let p = Purpose::new("test.gate.p19.ga26_erasure_local_audit");
+        let at = |ms: u64| Times {
+            authority: Moment(ms),
+            recording: Moment(ms),
+        };
+        let secret_words = "the heron nests by the marsh";
+        let holds_words = |bytes: &[u8]| {
+            bytes
+                .windows(secret_words.len())
+                .any(|w| w == secret_words.as_bytes())
+        };
+        let disk = tempfile::tempdir().unwrap();
+        let data_dir = disk.path().join("data");
+        let keys_dir = disk.path().join("keys");
+
+        let (_owner, mut gate, peer_id) =
+            pair_on_disk_with_keys(&data_dir, &keys_dir, Reach::Vault);
+        crate::commit::p19_tests::enroll_machine_pq_pins(&mut gate, 100);
+
+        let place_keep = vault_place();
+        let place_erase = Place::whole_world(Id::of(p, &[b"ga26-world-erase"]));
+        let key_keep = RowKey::new(core_memory::TABLE_ENTITY, b"ga26-keep-row".to_vec());
+        let key_erase = RowKey::new(core_memory::TABLE_ENTITY, b"ga26-erase-row".to_vec());
+        let key_legacy_erase =
+            RowKey::new(core_memory::TABLE_ENTITY, b"ga26-legacy-erase-row".to_vec());
+
+        let actor = Holder::machine(gate.machine);
+        let multi_batch = Batch::new()
+            .expect(key_keep.clone(), Expected::Absent)
+            .put(Draft::new(
+                key_keep.clone(),
+                core_memory::KIND_CONTACT,
+                place_keep,
+                b"keep-body".to_vec(),
+            ))
+            .expect(key_erase.clone(), Expected::Absent)
+            .put(Draft::new(
+                key_erase.clone(),
+                core_memory::KIND_CONTACT,
+                place_erase,
+                secret_words.as_bytes().to_vec(),
+            ));
+        let multi_req = GroupWriteRequest {
+            logical_write_id: Id::of(p, &[b"ga26-multi-logical"]),
+            request_digest: Id::of(p, &[b"ga26-multi-req"]),
+            plan: CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[b"p19-ga26-multi"]),
+                    verb: Name::new("gate.page_data.put"),
+                    actor,
+                    for_whom: actor,
+                    place: place_keep,
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                batch: multi_batch,
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            write_class: WriteClass::PageData,
+            enqueued_at: at(1000),
+            payload_commitment: None,
+        };
+
+        let legacy_req = GroupWriteRequest {
+            logical_write_id: Id::of(p, &[b"ga26-legacy-logical"]),
+            request_digest: Id::of(p, &[b"ga26-legacy-req"]),
+            plan: CommitPlan {
+                header: ActHeader {
+                    call: CallId::of(&[b"p19-ga26-legacy"]),
+                    verb: Name::new("gate.page_data.put"),
+                    actor,
+                    for_whom: actor,
+                    place: place_erase,
+                    origin: Origin::Host,
+                    under: Vec::new(),
+                    proved: None,
+                },
+                end: ReceiptEnd::Applied,
+                word: None,
+                acts: Vec::new(),
+                arrived: Vec::new(),
+                batch: Batch::new()
+                    .expect(key_legacy_erase.clone(), Expected::Absent)
+                    .put(Draft::new(
+                        key_legacy_erase.clone(),
+                        core_memory::KIND_CONTACT,
+                        place_erase,
+                        secret_words.as_bytes().to_vec(),
+                    )),
+                clear: Vec::new(),
+                keep_answer: None,
+            },
+            write_class: WriteClass::PageData,
+            enqueued_at: at(1020),
+            payload_commitment: None,
+        };
+
+        gate.submit_group_write(multi_req).unwrap();
+        gate.submit_group_write(legacy_req).unwrap();
+        let flush = gate
+            .publish_push_release_barrier(at(1250))
+            .expect("multi-place batch flushes with archival seal");
+        let receipt = match &flush.outcomes[0].status {
+            SlotOutcomeStatus::Committed { receipt, .. } => receipt.clone(),
+            other => panic!("expected Committed slot 0, got {other:?}"),
+        };
+        let legacy_receipt = match &flush.outcomes[1].status {
+            SlotOutcomeStatus::Committed { receipt, .. } => receipt.clone(),
+            other => panic!("expected Committed slot 1, got {other:?}"),
+        };
+        let write_when = receipt.at;
+        let legacy_write_when = legacy_receipt.at;
+        assert!(write_when < Moment(2000), "original write precedes erase");
+        assert!(
+            legacy_write_when < Moment(2000),
+            "legacy write precedes erase"
+        );
+
+        // Positive controls + inject a legacy embedded opening on `legacy_receipt`.
+        {
+            let view = gate.store.snapshot();
+            assert!(
+                holds_words(&view.get(&key_erase).unwrap().body),
+                "control: erased row holds secret words prior to erase"
+            );
+            assert!(
+                view.scan(&TABLE_RECEIPT_LINE_HERE, &receipt.id.0.to_stored())
+                    .into_iter()
+                    .filter_map(|(_, r)| r.read::<ReceiptLine>())
+                    .all(|l| l.key != key_keep && l.key != key_erase),
+                "control: travelling lines start outside TABLE_RECEIPT_LINE_HERE"
+            );
+            let legacy_sig_key = RowKey::by_id(TABLE_RECEIPT_SIGNATURE, legacy_receipt.id.0);
+            let legacy_sig_row = view.get(&legacy_sig_key).unwrap();
+            let legacy_hydrated = read_stored_receipt_proof(&view, &legacy_receipt.id).unwrap();
+            let legacy_embedded_bytes = encode_stored_receipt_proof(&legacy_hydrated).unwrap();
+            drop(view);
+            let committed = gate
+                .writer
+                .handle
+                .apply(Change {
+                    expects: Vec::new(),
+                    ops: vec![core_rows::store::Op::Put {
+                        key: legacy_sig_key,
+                        row: Row::new(
+                            legacy_sig_row.kind,
+                            legacy_sig_row.place,
+                            legacy_sig_row.stamp,
+                            legacy_embedded_bytes,
+                        ),
+                    }],
+                })
+                .unwrap();
+            gate.folded.store_seq = committed.seq;
+        }
+
+        // 1. Erase `key_erase` via a real Mark::Erased commit at Moment(2000).
+        let erase_mark = core_memory::Mark::Erased {
+            at: Moment(2000),
+            case: key_erase.clone(),
+            stage: core_memory::PresenceState::ErasedCompleteOnMachine,
+            detail: None,
+            kind: Some(core_memory::KIND_CONTACT),
+        };
+        let erase_plan = CommitPlan {
+            header: ActHeader {
+                call: CallId::of(&[b"p19-ga26-erase-commit"]),
+                verb: Name::new("memory.erase"),
+                actor,
+                for_whom: actor,
+                place: place_erase,
+                origin: Origin::Host,
+                under: Vec::new(),
+                proved: None,
+            },
+            end: ReceiptEnd::Applied,
+            word: None,
+            acts: Vec::new(),
+            arrived: Vec::new(),
+            batch: Batch::new()
+                .put(Draft::of(
+                    core_memory::mark_key_of(&key_erase),
+                    core_memory::shapes::KIND_ERASE_MARK,
+                    place_erase,
+                    &erase_mark,
+                ))
+                .delete(key_erase.clone()),
+            clear: Vec::new(),
+            keep_answer: None,
+        };
+        let erase_done = commit_at(&mut gate, erase_plan, at(2000)).expect("erase commit lands");
+        assert!(
+            erase_done
+                .receipt
+                .changed
+                .iter()
+                .all(|k| k.table != TABLE_RECEIPT_LINE_HERE && k.table != TABLE_RECEIPT_LINE),
+            "demoted TABLE_RECEIPT_LINE_HERE rows must not enter the erase commit's receipt.changed"
+        );
+
+        // Immediately after Mark::Erased (before any scrub_erased_receipt_derivatives call):
+        // travelling line & opening for `receipt` are scrubbed while local audit line is demoted
+        // with its original write stamp intact.
+        {
+            let view = gate.store.snapshot();
+            let travelling: Vec<RowKey> = view
+                .scan(&TABLE_RECEIPT_LINE, &receipt.id.0.to_stored())
+                .into_iter()
+                .filter_map(|(_, r)| r.read::<ReceiptLine>().map(|l| l.key))
+                .collect();
+            assert_eq!(travelling, vec![key_keep.clone()]);
+            let local_audit: Vec<(Row, ReceiptLine)> = view
+                .scan(&TABLE_RECEIPT_LINE_HERE, &receipt.id.0.to_stored())
+                .into_iter()
+                .filter_map(|(_, r)| r.read::<ReceiptLine>().map(|l| (r, l)))
+                .filter(|(_, l)| l.key == key_erase)
+                .collect();
+            assert_eq!(local_audit.len(), 1);
+            assert_eq!(local_audit[0].0.stamp.when, write_when);
+            assert_eq!(local_audit[0].0.place, place_erase);
+            let local_read = read_receipt(&view, &receipt.id).expect("receipt readable");
+            assert!(local_read.changed.contains(&key_keep));
+            assert!(local_read.changed.contains(&key_erase));
+        }
+
+        // 2. Scrub `key_legacy_erase` via `scrub_erased_receipt_derivatives` at Moment(2050),
+        //    and also scrub any derivative lines from the erase commit itself for `key_erase`.
+        let legacy_scrubbed = gate
+            .scrub_erased_receipt_derivatives(&[key_legacy_erase.clone()], at(2050))
+            .expect("legacy derivative scrub succeeds");
+        assert!(
+            legacy_scrubbed >= 3,
+            "deleted travelling line, opening, and re-encoded legacy sig"
+        );
+        let _ = gate
+            .scrub_erased_receipt_derivatives(&[key_erase.clone()], at(2055))
+            .expect("derivative scrub for erased key succeeds");
+
+        // Idempotency before restart: re-running returns Ok(0) and produces empty batch/preserved
+        // while still reporting the affected (ReceiptId, Place) pairs.
+        assert_eq!(
+            gate.scrub_erased_receipt_derivatives(&[key_erase.clone()], at(2060))
+                .unwrap(),
+            0,
+            "repeat scrub_erased_receipt_derivatives for key_erase must be idempotent"
+        );
+        assert_eq!(
+            gate.scrub_erased_receipt_derivatives(&[key_legacy_erase.clone()], at(2061))
+                .unwrap(),
+            0,
+            "repeat scrub_erased_receipt_derivatives for key_legacy_erase must be idempotent"
+        );
+        {
+            let view = gate.store.snapshot();
+            let (batch, preserved, affected) = scrub_erased_receipt_openings(
+                &view,
+                &[key_erase.clone(), key_legacy_erase.clone()],
+            );
+            assert!(batch.wants.is_empty(), "idempotent scrub batch is empty");
+            assert!(
+                preserved.is_empty(),
+                "idempotent scrub preserved_local_lines is empty"
+            );
+            assert!(affected.contains(&(receipt.id, place_erase)));
+            assert!(affected.contains(&(legacy_receipt.id, place_erase)));
+        }
+
+        let receipt_tables = [
+            TABLE_RECEIPT,
+            TABLE_RECEIPT_OF_ARRIVAL,
+            TABLE_RECEIPT_LINE,
+            TABLE_RECEIPT_LINE_HERE,
+            TABLE_RECEIPT_SIGNATURE,
+            TABLE_RECEIPT_PLACE_OPENING,
+        ];
+
+        let verify_state = |g: &Gate, label: &str| {
+            let view = g.store.snapshot();
+            assert!(
+                g.is_place_erased_for_receipt(&receipt.id, &place_erase),
+                "{label}: erased place recorded for multi receipt"
+            );
+            assert!(
+                !g.is_place_erased_for_receipt(&receipt.id, &place_keep),
+                "{label}: kept place not marked erased"
+            );
+            assert!(
+                g.is_place_erased_for_receipt(&legacy_receipt.id, &place_erase),
+                "{label}: erased place recorded for legacy receipt"
+            );
+
+            // Travelling TABLE_RECEIPT_LINE omits both erased keys everywhere.
+            let multi_travelling: Vec<RowKey> = view
+                .scan(&TABLE_RECEIPT_LINE, &receipt.id.0.to_stored())
+                .into_iter()
+                .filter_map(|(_, r)| r.read::<ReceiptLine>().map(|l| l.key))
+                .collect();
+            assert_eq!(
+                multi_travelling,
+                vec![key_keep.clone()],
+                "{label}: travelling TABLE_RECEIPT_LINE keeps only non-erased key"
+            );
+            assert!(
+                view.scan(&TABLE_RECEIPT_LINE, &legacy_receipt.id.0.to_stored())
+                    .is_empty(),
+                "{label}: travelling TABLE_RECEIPT_LINE for legacy erased row deleted"
+            );
+            for (_, r) in view.scan(&TABLE_RECEIPT_LINE, b"") {
+                if let Some(line) = r.read::<ReceiptLine>() {
+                    assert_ne!(
+                        line.key, key_erase,
+                        "{label}: key_erase must never remain in travelling TABLE_RECEIPT_LINE"
+                    );
+                    assert_ne!(
+                        line.key, key_legacy_erase,
+                        "{label}: key_legacy_erase must never remain in travelling TABLE_RECEIPT_LINE"
+                    );
+                }
+            }
+
+            // Openings deleted and legacy embedded TABLE_RECEIPT_SIGNATURE opening scrubbed.
+            let opening_places: Vec<Place> = view
+                .scan(&TABLE_RECEIPT_PLACE_OPENING, &receipt.id.0.to_stored())
+                .into_iter()
+                .map(|(_, r)| r.place)
+                .collect();
+            assert_eq!(
+                opening_places,
+                vec![place_keep],
+                "{label}: erased place opening deleted"
+            );
+            assert!(
+                view.scan(
+                    &TABLE_RECEIPT_PLACE_OPENING,
+                    &legacy_receipt.id.0.to_stored()
+                )
+                .is_empty(),
+                "{label}: legacy erased place opening deleted"
+            );
+            let lsig = view
+                .get(&RowKey::by_id(TABLE_RECEIPT_SIGNATURE, legacy_receipt.id.0))
+                .expect("legacy sig row still present");
+            if let StoredReceiptProof::GroupBatchV2(rec) =
+                decode_stored_receipt_proof(&lsig.body).unwrap()
+            {
+                assert!(
+                    rec.proof.authorized_openings.is_empty(),
+                    "{label}: legacy embedded opening scrubbed from TABLE_RECEIPT_SIGNATURE"
+                );
+            } else {
+                panic!("{label}: expected GroupBatchV2");
+            }
+
+            // Demoted local-only TABLE_RECEIPT_LINE_HERE retains original write stamps.
+            let multi_local: Vec<(Row, ReceiptLine)> = view
+                .scan(&TABLE_RECEIPT_LINE_HERE, &receipt.id.0.to_stored())
+                .into_iter()
+                .filter_map(|(_, r)| r.read::<ReceiptLine>().map(|l| (r, l)))
+                .collect();
+            assert!(
+                multi_local
+                    .iter()
+                    .any(|(r, l)| l.key == key_erase && r.stamp.when == write_when),
+                "{label}: TABLE_RECEIPT_LINE_HERE preserves key_erase with original write stamp"
+            );
+            let legacy_local: Vec<(Row, ReceiptLine)> = view
+                .scan(&TABLE_RECEIPT_LINE_HERE, &legacy_receipt.id.0.to_stored())
+                .into_iter()
+                .filter_map(|(_, r)| r.read::<ReceiptLine>().map(|l| (r, l)))
+                .collect();
+            assert!(
+                legacy_local
+                    .iter()
+                    .any(|(r, l)| l.key == key_legacy_erase && r.stamp.when == legacy_write_when),
+                "{label}: TABLE_RECEIPT_LINE_HERE preserves key_legacy_erase with original write stamp"
+            );
+
+            // Outgoing::replica_proof_package omits erased key/opening and still verifies kept place.
+            let out = g.outgoing(peer_id, at(2200), None, None).unwrap();
+            let pkg = out
+                .replica_proof_package(g, &receipt.id)
+                .expect("replica proof package projects");
+            assert_eq!(
+                pkg.receipt.changed,
+                vec![key_keep.clone()],
+                "{label}: replica package receipt.changed omits erased key"
+            );
+            match &pkg.availability {
+                ReplicaProofAvailability::Available {
+                    authorized_openings,
+                    travelling_lines,
+                    ..
+                } => {
+                    assert_eq!(authorized_openings.len(), 1);
+                    assert_eq!(authorized_openings[0].place, place_keep);
+                    assert_eq!(travelling_lines.len(), 1);
+                    assert_eq!(travelling_lines[0].1.key, key_keep);
+                }
+                other => panic!("{label}: expected Available, got {other:?}"),
+            }
+            let pins = g.trusted_pin_directory();
+            let verdict = super::Outgoing::verify_replica_proof_package(
+                &pkg,
+                &pins,
+                g.group_policy_history(),
+                &|_| true,
+            );
+            assert_eq!(
+                verdict,
+                MixedReceiptVerdict::BatchV2Dual {
+                    suite: core_secret::DualSuite::Ed25519MlDsa87,
+                    policy_revision: 1,
+                    all_places_here: false,
+                },
+                "{label}: verify_replica_proof_package stays valid for remaining non-erased place"
+            );
+
+            // GA26 local audit: read_receipt still names erased row keys.
+            let local_multi = read_receipt(&view, &receipt.id).expect("multi receipt readable");
+            assert!(
+                local_multi.changed.contains(&key_keep) && local_multi.changed.contains(&key_erase),
+                "{label}: read_receipt still names both kept and erased row keys"
+            );
+            let local_legacy =
+                read_receipt(&view, &legacy_receipt.id).expect("legacy receipt readable");
+            assert!(
+                local_legacy.changed.contains(&key_legacy_erase),
+                "{label}: read_receipt still names legacy erased row key"
+            );
+
+            // GA26 time-windowed receipt_as_seen: reader window covers ONLY the original write
+            // moment (NOT the later erase/scrub moments) and STILL sees the erased keys.
+            let write_only_window = Window {
+                from: Some(write_when),
+                until: Some(Moment(write_when.0 + 1)),
+            };
+            assert!(write_only_window.contains(write_when));
+            assert!(!write_only_window.contains(Moment(2000)));
+            assert!(!write_only_window.contains(Moment(2050)));
+            let write_window_reader = Reader::Value(ScopeValue {
+                reader: Id::of(p, &[b"ga26-write-window-reader"]),
+                at: write_when,
+                sights: vec![
+                    Sight {
+                        place: place_keep,
+                        window: write_only_window,
+                        floor: 0,
+                    },
+                    Sight {
+                        place: place_erase,
+                        window: write_only_window,
+                        floor: 0,
+                    },
+                ],
+            });
+            let seen_multi = receipt_as_seen(&view, &receipt.id, &write_window_reader)
+                .expect("multi receipt visible");
+            assert!(
+                seen_multi.changed.contains(&key_keep) && seen_multi.changed.contains(&key_erase),
+                "{label}: write-window receipt_as_seen still names key_erase"
+            );
+            let legacy_only_window = Window {
+                from: Some(legacy_write_when),
+                until: Some(Moment(legacy_write_when.0 + 1)),
+            };
+            assert!(legacy_only_window.contains(legacy_write_when));
+            assert!(!legacy_only_window.contains(Moment(2050)));
+            let legacy_window_reader = Reader::Value(ScopeValue {
+                reader: Id::of(p, &[b"ga26-legacy-window-reader"]),
+                at: legacy_write_when,
+                sights: vec![Sight {
+                    place: place_erase,
+                    window: legacy_only_window,
+                    floor: 0,
+                }],
+            });
+            let seen_legacy = receipt_as_seen(&view, &legacy_receipt.id, &legacy_window_reader)
+                .expect("legacy receipt visible");
+            assert!(
+                seen_legacy.changed.contains(&key_legacy_erase),
+                "{label}: write-window receipt_as_seen still names key_legacy_erase"
+            );
+
+            // Control: a reader whose window covers only the later erase/scrub moments sees neither
+            // line, proving visibility is judged on the preserved original write stamp.
+            let erase_only_window = Window {
+                from: Some(Moment(2000)),
+                until: Some(Moment(2100)),
+            };
+            let erase_window_reader = Reader::Value(ScopeValue {
+                reader: Id::of(p, &[b"ga26-erase-window-reader"]),
+                at: Moment(2050),
+                sights: vec![
+                    Sight {
+                        place: place_keep,
+                        window: erase_only_window,
+                        floor: 0,
+                    },
+                    Sight {
+                        place: place_erase,
+                        window: erase_only_window,
+                        floor: 0,
+                    },
+                ],
+            });
+            assert!(
+                receipt_as_seen(&view, &receipt.id, &erase_window_reader)
+                    .unwrap()
+                    .changed
+                    .is_empty(),
+                "{label}: erase-only window must not see original write-stamped lines"
+            );
+            assert!(
+                receipt_as_seen(&view, &legacy_receipt.id, &erase_window_reader)
+                    .unwrap()
+                    .changed
+                    .is_empty(),
+                "{label}: erase-only window must not see legacy write-stamped line"
+            );
+
+            // Zero erased words in ANY gate receipt table.
+            for table in &receipt_tables {
+                for (_, row) in view.scan(table, b"") {
+                    assert!(
+                        !holds_words(&row.body),
+                        "{label}: no row in {table} may hold erased record words"
+                    );
+                }
+            }
+        };
+
+        // 3. Verify BEFORE restart.
+        verify_state(&gate, "before-restart");
+        drop(gate);
+
+        // 4. Reopen from disk and verify AFTER restart + post-restart idempotency.
+        let ks_reopened = core_secret::Keystore::open(&keys_dir).expect("reopen keystore");
+        let mut reopened = crate::open::OpenRequest::from(OpenArgs::new(
+            StoreAt::Folder(data_dir),
+            ks_reopened,
+            at(3000),
+        ))
+        .line_raise_allowed(true)
+        .open()
+        .expect("gate reopens cleanly");
+        verify_state(&reopened, "after-restart");
+        assert_eq!(
+            reopened
+                .scrub_erased_receipt_derivatives(
+                    &[key_erase.clone(), key_legacy_erase.clone()],
+                    at(3100),
+                )
+                .unwrap(),
+            0,
+            "post-restart repeat scrub_erased_receipt_derivatives must be idempotent"
+        );
+        verify_state(&reopened, "after-restart-rescrub");
+    }
 }

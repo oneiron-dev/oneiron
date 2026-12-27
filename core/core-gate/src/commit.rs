@@ -732,7 +732,7 @@ fn land_with_outcomes(
             core_replica::versions_beside::erased_with(&before, &erased, &already_deleted);
         batch = batch.and(erased_versions);
     }
-    let (erased_openings_batch, erased_receipt_places) =
+    let (erased_openings_batch, preserved_local_lines, erased_receipt_places) =
         receipt::scrub_erased_receipt_openings(&before, &erased);
     batch = batch.and(erased_openings_batch);
     // Objective 52: the last use of a row this commit erases or deletes goes with it, in the same commit; its use that
@@ -1089,6 +1089,7 @@ fn land_with_outcomes(
     ops.extend(run_measure_ops);
     ops.extend(text_witness_ops);
     ops.extend(proved_catalogue_ops);
+    ops.extend(preserved_local_lines);
     for (erased_rid, erased_place) in &erased_receipt_places {
         let marker = ErasedReceiptPlaceMarker {
             receipt_id: *erased_rid,

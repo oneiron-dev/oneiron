@@ -230,9 +230,10 @@ pub(super) fn compact_behind_the_last(gate: &mut Gate, pass: &mut Pass<'_>) {
     }
 }
 
-/// Scrubs receipt-line (`TABLE_RECEIPT_LINE_HERE` and travelling `TABLE_RECEIPT_LINE`),
-/// `TABLE_RECEIPT_PLACE_OPENING`, and legacy embedded `TABLE_RECEIPT_SIGNATURE` derivatives bound
-/// to `erased` rows, keeping non-erased v2 receipt proofs intact while persisting erased places.
+/// Scrubs travelling `TABLE_RECEIPT_LINE` (demoting erased lines into local-only
+/// `TABLE_RECEIPT_LINE_HERE` with original stamps intact), `TABLE_RECEIPT_PLACE_OPENING`, and
+/// legacy embedded `TABLE_RECEIPT_SIGNATURE` derivatives bound to `erased` rows, keeping
+/// non-erased v2 receipt proofs intact while persisting erased places.
 pub(crate) fn scrub_erased_derivatives(
     gate: &mut Gate,
     erased: &[RowKey],
@@ -242,12 +243,15 @@ pub(crate) fn scrub_erased_derivatives(
         return Ok(0);
     }
     let view = gate.store.snapshot();
-    let (batch, affected_places) = crate::commit::scrub_erased_receipt_openings(&view, erased);
+    let (batch, preserved_local_lines, affected_places) =
+        crate::commit::scrub_erased_receipt_openings(&view, erased);
     drop(view);
 
     let scrubbed = batch.wants.len();
-    if scrubbed > 0 {
-        let commit = CoreCommit::new(gate, WORK_PEER_RECEIPT_LINES, b"scrub_erased").batch(batch);
+    if scrubbed > 0 || !preserved_local_lines.is_empty() {
+        let mut commit =
+            CoreCommit::new(gate, WORK_PEER_RECEIPT_LINES, b"scrub_erased").batch(batch);
+        commit.arrived = preserved_local_lines;
         land(gate, commit, times)?;
     }
     if !affected_places.is_empty() {
