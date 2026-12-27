@@ -125,6 +125,78 @@ fn after_a_close_and_a_reopen_a_streams_finish_writes_its_turn_drops_its_rows_an
     assert_eq!(whole.messages.len(), 2);
 }
 
+#[test]
+fn framed_turn_limit_keeps_cancel_available_after_reconnect() {
+    let frame = |stream, sequence, text: &str, end| StreamAppendInput {
+        stream,
+        text: text.into(),
+        frame: Some(StreamFrame {
+            sequence,
+            view_fragment: String::new(),
+            end,
+        }),
+    };
+    let append = |lab: &mut Lab, input: &StreamAppendInput| -> StreamProgress {
+        lab.done(None, verbs::STREAM_APPEND, input)
+    };
+    let cancel = |lab: &mut Lab, stream, expected: &[&str]| {
+        let ended: StreamEnded = lab.done(None, verbs::STREAM_CANCEL, &StreamEndArgs { stream });
+        let posted = ended.posted.expect("cancel posts the saved prose");
+        assert_eq!(posted.messages.len(), expected.len());
+        let turn = lab.read_turn(None, posted.turn).turn.unwrap();
+        let texts: Vec<_> = turn
+            .messages
+            .iter()
+            .map(|m| m.text.as_deref().unwrap())
+            .collect();
+        assert_eq!(texts, expected);
+        for table in [kinds::STREAM, kinds::STREAM_PART] {
+            assert!(lab.rows(&table).is_empty(), "{table}");
+        }
+    };
+
+    let mut lab = a_room();
+    lab.set(pack_talk::keys::TURN_PARTS_MAX, 1.into());
+    let stream = begin(&mut lab);
+    append(&mut lab, &frame(stream, 0, "ke", false));
+    let last = frame(stream, 1, "pt", true);
+    append(&mut lab, &last);
+    let extra = frame(stream, 2, "extra", false);
+    assert_eq!(
+        lab.refused(None, verbs::STREAM_APPEND, &extra),
+        words::TOO_MANY
+    );
+    lab.vault.reopen();
+    let replay = append(&mut lab, &last);
+    assert_eq!((replay.parts, replay.segments.len()), (2, 1));
+    cancel(&mut lab, stream, &["kept"]);
+    assert_eq!(
+        lab.refused(None, verbs::STREAM_APPEND, &extra),
+        words::NO_SUCH_STREAM
+    );
+
+    lab.set(pack_talk::keys::TURN_PARTS_MAX, 2.into());
+    let pending = |lab: &mut Lab| {
+        let stream = begin(lab);
+        append(lab, &frame(stream, 0, "kept", true));
+        append(lab, &frame(stream, 1, "pend", false));
+        stream
+    };
+    let stream = pending(&mut lab);
+    let closed = append(&mut lab, &frame(stream, 2, "ing", true));
+    assert_eq!(closed.segments.len(), 2);
+    let over = frame(stream, 3, "over", false);
+    assert_eq!(
+        lab.refused(None, verbs::STREAM_APPEND, &over),
+        words::TOO_MANY
+    );
+    assert_eq!(finish(&mut lab, stream).messages.len(), 2);
+
+    let stream = pending(&mut lab);
+    lab.vault.reopen();
+    cancel(&mut lab, stream, &["kept", "pend"]);
+}
+
 /// While an answer once for all stands that the writer is not shown, a second is refused with a word that names no id;
 /// once that answer is erased, a second lands.
 #[test]

@@ -341,6 +341,16 @@ fn append_frame(
                 }));
             }
             shown.push(&incoming, row.parts)?;
+            // Reserve a part for the open segment: cancel and idle keep its unfinished prose.
+            let projected_parts = shown.segments.len() + usize::from(shown.pending);
+            let most = call.body.most(call.cx, &keys::TURN_PARTS_MAX)?;
+            if projected_parts > most {
+                return Err(kept::refused(turn_plan::PlanRefused::TooMany {
+                    key: keys::TURN_PARTS_MAX,
+                    most,
+                    what: "the parts of one post are",
+                }));
+            }
             let draft = Draft::in_form(part.clone(), kinds::STREAM_PART, stored.place, &incoming)
                 .map_err(|_| unreadable("the stream frame"))?;
             batch = batch.expect(part, Expected::Absent).put(draft);
