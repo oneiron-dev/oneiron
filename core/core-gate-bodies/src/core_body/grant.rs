@@ -1341,6 +1341,7 @@ mod tests {
                 live_held_of: &live_held_of,
                 grant_basis: core_decls::grant::GrantBasis::None,
                 heard_rows: None,
+                person_labels_of: &|_| None,
             };
             let mut settings = BTreeMap::new();
             settings.insert(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table());

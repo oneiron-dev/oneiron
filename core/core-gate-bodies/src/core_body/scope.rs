@@ -1520,7 +1520,6 @@ fn room_roster_seen(
 }
 
 fn build_scope_roster(
-    view: &dyn View,
     facts: &CoreFacts<'_>,
     query: &ScopeRosterQuery,
     private_thread: bool,
@@ -1534,14 +1533,12 @@ fn build_scope_roster(
             // A person People put out of the vault is in no room now, whatever the roster's own log still says.
             let person = core_people::PersonId(m.who);
             let in_vault = people.is_in(&person);
-            let label = if query.labels {
-                if let Some((row, member_aliases)) =
-                    core_people::person::read_person_with_aliases(view, &person)
-                {
+            let label = if query.labels && in_vault {
+                if let Some((shown_label, member_aliases)) = (facts.person_labels_of)(&person) {
                     for alias in member_aliases {
                         aliases.push((m.who, alias));
                     }
-                    (!row.label.is_empty()).then_some(row.label)
+                    shown_label
                 } else {
                     None
                 }
@@ -1641,7 +1638,7 @@ fn private_threads_of_room_at_place(
     let Some(seen) = threads_read_by(&threads, reader, &query.within) else {
         return Some(None);
     };
-    Some(Some(build_scope_roster(view, facts, query, true, seen)))
+    Some(Some(build_scope_roster(facts, query, true, seen)))
 }
 
 /// Need ROOM-N3 (Design 12:33 + 14:01): `scope.read_roster` asked from a hearing entry's act.
@@ -1815,13 +1812,7 @@ fn roster_seen(
         (None, None) => return None,
     };
     inside_act_place(cx, &place).ok()?;
-    Some(build_scope_roster(
-        view,
-        facts,
-        query,
-        private_thread,
-        seen?,
-    ))
+    Some(build_scope_roster(facts, query, private_thread, seen?))
 }
 
 fn read_rooms(
@@ -3121,6 +3112,190 @@ mod tests {
         assert_eq!(roster_labels.aliases, vec![(ana.id, "Ari".to_string())]);
         assert_eq!(roster_labels.member(&corrupt.id).unwrap().label, None);
         assert_eq!(roster_labels.aliases_of(&corrupt.id).count(), 0);
+    }
+
+    #[test]
+    fn read_roster_labels_reads_no_entity_view_and_skips_non_members_and_put_out() {
+        use core_decls::grant::Holder;
+        use core_pack_api::ActInput;
+        use core_rows::memory::TABLE_ENTITY;
+        use std::cell::RefCell;
+
+        struct RecordingView<V> {
+            inner: V,
+            entity_reads: RefCell<Vec<RowKey>>,
+        }
+        impl<V: View> View for RecordingView<V> {
+            fn get(&self, key: &RowKey) -> Option<Row> {
+                if key.table == TABLE_ENTITY {
+                    self.entity_reads.borrow_mut().push(key.clone());
+                }
+                self.inner.get(key)
+            }
+            fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+                if *table == TABLE_ENTITY {
+                    self.entity_reads
+                        .borrow_mut()
+                        .push(RowKey::new(table.clone(), prefix.to_vec()));
+                }
+                self.inner.scan(table, prefix)
+            }
+            fn scan_range(
+                &self,
+                table: &Name,
+                from: &[u8],
+                to: Option<&[u8]>,
+                limit: usize,
+            ) -> Vec<(Vec<u8>, Row)> {
+                if *table == TABLE_ENTITY {
+                    self.entity_reads
+                        .borrow_mut()
+                        .push(RowKey::new(table.clone(), from.to_vec()));
+                }
+                self.inner.scan_range(table, from, to, limit)
+            }
+            fn seq(&self) -> u64 {
+                self.inner.seq()
+            }
+        }
+
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let ana = b.person("ana", PersonKind::Human);
+        let put_out = b.person("put_out", PersonKind::Human);
+        let outsider = b.person("outsider", PersonKind::Human);
+
+        let put_person = |b: &mut Bench, who: Holder, label: &str, alias: &str| {
+            let pid = who.as_person().unwrap();
+            let row = core_people::person::PersonRow {
+                person: pid,
+                kind: PersonKind::Human,
+                standing: core_people::Standing::In,
+                label: label.into(),
+                first: false,
+                face: None,
+            };
+            b.apply(
+                owner.id,
+                Batch::new().put(core_people::person::person_draft(&row, world())),
+            )
+            .unwrap();
+            let add_alias = core_people::person::edit_aliases(
+                &b.view(),
+                &b.facts().folded.people,
+                pid,
+                &[alias.into()],
+                &[],
+                world(),
+            )
+            .unwrap();
+            b.apply(owner.id, add_alias).unwrap();
+        };
+        put_person(&mut b, ana, "Ariadne", "Ari");
+        put_person(&mut b, put_out, "Former", "OldName");
+        put_person(&mut b, outsider, "Outsider", "OutAlias");
+
+        let room: Id = output(&b.call(&MAKE_ROOM, ana, room_place(), &Nothing).unwrap());
+        b.call(
+            &ADD_TO_ROOM,
+            ana,
+            room_place(),
+            &RoomAdd {
+                room,
+                who: put_out.id,
+                history: History::Full,
+                role: None,
+            },
+        )
+        .unwrap();
+        let thread_place = Place {
+            relationship: Axis::One(id("private labels thread")),
+            ..world()
+        };
+        let thread: Id = output(&b.call(&START_THREAD, ana, thread_place, &room).unwrap());
+        b.call(
+            &ADD_TO_THREAD,
+            ana,
+            thread_place,
+            &ThreadAdd {
+                thread,
+                who: put_out.id,
+                history: History::Full,
+            },
+        )
+        .unwrap();
+
+        // Put `put_out` out of the vault while leaving their person row + alias stored.
+        b.folded.people.put_out(&put_out.as_person().unwrap());
+
+        for (at, of, expected_private) in [
+            (room_place(), room, false),
+            (thread_place, room, true),
+            (thread_place, thread, true),
+        ] {
+            let cx = ActContext {
+                actor: ana,
+                for_whom: ana,
+                place: at,
+                settings: [(core_grant::KEY_ROLE_TABLE, core_grant::default_role_table())]
+                    .into_iter()
+                    .collect(),
+                at: b.now(),
+                act: id("roster labels isolation probe"),
+                scope: core_rows::scope::ScopeValue::nothing(ana.id, b.now()),
+            };
+            let rec = RecordingView {
+                inner: b.view(),
+                entity_reads: RefCell::new(Vec::new()),
+            };
+            let queried = RefCell::new(Vec::new());
+            let base = b.facts();
+            let lookup = |person: &core_people::PersonId| {
+                queried.borrow_mut().push(*person);
+                (base.person_labels_of)(person)
+            };
+            let facts = CoreFacts {
+                person_labels_of: &lookup,
+                ..base
+            };
+            let input = ActInput {
+                args: postcard::to_allocvec(&ScopeRosterQuery {
+                    of,
+                    within: Window::ALWAYS,
+                    labels: true,
+                })
+                .unwrap(),
+                ..ActInput::default()
+            }
+            .encode();
+            let roster: ScopeRoster =
+                output::<Option<ScopeRoster>>(&read_roster(&cx, &rec, &input, &facts).unwrap())
+                    .expect("roster seen");
+            assert_eq!(roster.private_thread, expected_private);
+            assert!(
+                rec.entity_reads.borrow().is_empty(),
+                "labels: true must never read TABLE_ENTITY through view"
+            );
+            assert_eq!(
+                *queried.borrow(),
+                vec![ana.as_person().unwrap()],
+                "person_labels_of must only be called for proved in-vault members in seen"
+            );
+            assert_eq!(
+                roster.member(&ana.id).unwrap().label.as_deref(),
+                Some("Ariadne")
+            );
+            assert_eq!(roster.aliases, vec![(ana.id, "Ari".to_string())]);
+            let departed = roster
+                .member(&put_out.id)
+                .expect("put-out member history kept");
+            assert!(!departed.in_now);
+            assert_eq!(departed.label, None);
+            assert_eq!(roster.aliases_of(&put_out.id).count(), 0);
+            assert!(roster.member(&outsider.id).is_none());
+            assert_eq!(roster.aliases_of(&outsider.id).count(), 0);
+        }
     }
 
     #[test]

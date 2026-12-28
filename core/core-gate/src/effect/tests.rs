@@ -1912,6 +1912,7 @@ fn run_body(g: &Gate, who: Holder, verb: Name, input: &[u8], at: u64) -> Result<
         parent_fields: &[],
         grant_basis: core_decls::grant::GrantBasis::None,
         heard_rows: None,
+        person_labels_of: &|person| crate::types::person_labels_of(&view, person),
     };
     run(&cx, &view, input, &facts).map(|answer| answer.batch)
 }

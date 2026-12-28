@@ -203,6 +203,55 @@ pub struct CoreFacts<'a> {
     /// nested directly from an entry that hears rows, the kept rows of the stretch handed to THAT
     /// entry act. `None` for every other act.
     pub heard_rows: Option<&'a [HeardRow]>,
+    /// Narrow display-label + alias lookup for a single proved member of a room/private-thread
+    /// roster, read from the act's snapshot before narrowing so vault-root `TABLE_PEOPLE` rows
+    /// do not enter `InnerRead.sources` and trigger `scope.audience_wider` against scoped room
+    /// seats. Returns ONLY `(Option<String>, Vec<String>)` (non-empty shown label + aliases),
+    /// never private/contact/face/binding fields and never raw Row/RowKey/Place. Returns `None`
+    /// for missing, corrupt, erased, archived, or sealed rows. A pack's body is never handed
+    /// `CoreFacts`.
+    pub person_labels_of:
+        &'a dyn Fn(&core_people::PersonId) -> Option<(Option<String>, Vec<String>)>,
+}
+
+/// Narrow display-label + alias lookup for a single person from a pre-narrowing snapshot view.
+///
+/// Returns `None` when the person's entity row is missing, corrupt (fails `EntityBody` or
+/// `PersonRow` decode), deleted, erased, archived, sealed (by `EntityBody::level == level::SEALED`
+/// or by `Lineage::sealed`), restricted by a `readers` field, or carries an unreadable lineage or
+/// mark row. Returns ONLY `(Option<String>, Vec<String>)` (non-empty shown label + aliases), never
+/// private/contact/face/binding fields and never raw `Row`/`RowKey`/`Place`.
+pub fn person_labels_of(
+    view: &dyn View,
+    person: &core_people::PersonId,
+) -> Option<(Option<String>, Vec<String>)> {
+    let key = core_rows::store::RowKey::by_id(core_rows::memory::TABLE_ENTITY, person.0);
+    let row = view.get(&key)?;
+    if view.get(&core_memory::marks::mark_key_of(&key)).is_some() {
+        return None;
+    }
+    if core_memory::marks::is_archived(view, &key) {
+        return None;
+    }
+    match core_memory::lineage::lineage_held(view, &key) {
+        core_memory::lineage::Held::Ground => {}
+        core_memory::lineage::Held::Lineage(l) if l.sealed.is_none() => {}
+        core_memory::lineage::Held::Lineage(_) | core_memory::lineage::Held::Unreadable => {
+            return None;
+        }
+    }
+    if row.readers.is_some() {
+        return None;
+    }
+    let body = row.read::<core_rows::memory::EntityBody>()?;
+    if body.level >= core_rows::scope::level::SEALED {
+        return None;
+    }
+    let (person_row, aliases) = core_people::person::read_person_with_aliases(view, person)?;
+    Some((
+        (!person_row.label.is_empty()).then_some(person_row.label),
+        aliases,
+    ))
 }
 
 /// Need ROOM-N3 (Design 12:33 + 14:01): the room or private-thread roster a heard kept row
@@ -542,4 +591,214 @@ pub struct ReadState {
     pub copy: core_rows::replica::CopyState,
     pub machine: Id,
     pub times: Times,
+}
+
+
+#[cfg(test)]
+mod person_labels_tests {
+    use super::person_labels_of;
+    use core_base::fingerprint::{Id, Purpose};
+    use core_base::register::Name;
+    use core_memory::life::PresenceState;
+    use core_memory::lineage::{Lineage, SealCause, lineage_key};
+    use core_memory::marks::{ArchiveMark, Mark, archive_key_of, mark_key_of};
+    use core_people::person::{KIND_PERSON, PersonRow, edit_aliases, person_draft};
+    use core_people::{PeoplePart, PersonId, PersonKind, Standing};
+    use core_rows::memory::{
+        EntityBody, EntityId, KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, entity_draft,
+    };
+    use core_rows::readers::Readers;
+    use core_rows::scope::{Moment, Place, level};
+    use core_rows::store::{Batch, Change, Draft, RowKey, Stamp};
+    use core_store::Store;
+
+    fn pid(tag: &str) -> PersonId {
+        PersonId(Id::of(Purpose::new("test.person_labels"), &[tag.as_bytes()]))
+    }
+
+    fn world() -> Place {
+        Place::whole_world(Id::of(Purpose::new("test.person_labels"), &[b"world"]))
+    }
+
+    fn person_row(person: PersonId, label: &str) -> PersonRow {
+        PersonRow {
+            person,
+            kind: PersonKind::Human,
+            standing: Standing::In,
+            label: label.into(),
+            first: false,
+            face: None,
+        }
+    }
+
+    #[test]
+    fn person_labels_of_returns_only_shown_unsealed_label_and_aliases() {
+        let (store, mut handle) = Store::open_in_memory();
+        let stamp = Stamp {
+            who: pid("owner").0,
+            when: Moment(10),
+            basis: Id::of(Purpose::new("test.person_labels"), &[b"act"]),
+            machine: Id::of(Purpose::new("test.person_labels"), &[b"machine"]),
+        };
+        let apply = |handle: &mut core_store::WriteHandle, batch: Batch| {
+            handle.apply(Change::from_batch(batch, &stamp)).unwrap();
+        };
+
+        let live = pid("live");
+        let empty_label = pid("empty_label");
+        let missing = pid("missing");
+        let corrupt_bytes = pid("corrupt_bytes");
+        let wrong_kind = pid("wrong_kind");
+        let deleted = pid("deleted");
+        let erased = pid("erased");
+        let archived = pid("archived");
+        let sealed_level = pid("sealed_level");
+        let sealed_lineage = pid("sealed_lineage");
+        let bad_lineage = pid("bad_lineage");
+        let held_readers = pid("held_readers");
+
+        let mut part = PeoplePart::default();
+        for p in [
+            live,
+            empty_label,
+            deleted,
+            erased,
+            archived,
+            sealed_level,
+            sealed_lineage,
+            bad_lineage,
+            held_readers,
+        ] {
+            part.admit(p, PersonKind::Human);
+        }
+
+        let mut batch = Batch::new()
+            .put(person_draft(&person_row(live, "Ariadne"), world()))
+            .put(person_draft(&person_row(empty_label, ""), world()))
+            .put(Draft::new(
+                RowKey::by_id(TABLE_ENTITY, corrupt_bytes.0),
+                KIND_PERSON,
+                world(),
+                b"not-an-entity".to_vec(),
+            ))
+            .put(entity_draft(
+                EntityId(wrong_kind.0),
+                world(),
+                &EntityBody::new(Name::new("test.other"), "WrongKind"),
+            ))
+            .put(person_draft(&person_row(deleted, "Deleted"), world()))
+            .put(person_draft(&person_row(erased, "Erased"), world()))
+            .put(person_draft(&person_row(archived, "Archived"), world()))
+            .put(person_draft(
+                &person_row(sealed_lineage, "LineageSealed"),
+                world(),
+            ))
+            .put(person_draft(&person_row(bad_lineage, "BadLineage"), world()));
+
+        // Sealed by EntityBody::level == level::SEALED.
+        let mut sealed_body = EntityBody::new(KIND_PERSON, "SealedLevel")
+            .with("kind", "human")
+            .with("standing", "in");
+        sealed_body.level = level::SEALED;
+        batch = batch.put(entity_draft(EntityId(sealed_level.0), world(), &sealed_body));
+
+        // Restricted by a `readers` field.
+        batch = batch.put(
+            person_draft(&person_row(held_readers, "Held"), world())
+                .with_readers(Some(Readers::named([live.0]))),
+        );
+
+        // Marks, archive, sealed lineage, and unreadable lineage.
+        let deleted_key = RowKey::by_id(TABLE_ENTITY, deleted.0);
+        let erased_key = RowKey::by_id(TABLE_ENTITY, erased.0);
+        let archived_key = RowKey::by_id(TABLE_ENTITY, archived.0);
+        let sealed_lineage_key = RowKey::by_id(TABLE_ENTITY, sealed_lineage.0);
+        let bad_lineage_key = RowKey::by_id(TABLE_ENTITY, bad_lineage.0);
+
+        let sealed_lin = Lineage {
+            sealed: Some(SealCause::SourceRedacted),
+            ..Lineage::default()
+        };
+
+        batch = batch
+            .put(core_memory::stored::draft(
+                mark_key_of(&deleted_key),
+                core_memory::shapes::KIND_DELETE_MARK,
+                world(),
+                &Mark::Deleted {
+                    at: Moment(11),
+                    by_retention: false,
+                    parts: Vec::new(),
+                    kind: Some(KIND_PERSON),
+                },
+            ))
+            .put(core_memory::stored::draft(
+                mark_key_of(&erased_key),
+                core_memory::shapes::KIND_ERASE_MARK,
+                world(),
+                &Mark::Erased {
+                    at: Moment(11),
+                    case: erased_key.clone(),
+                    stage: PresenceState::EraseBegun,
+                    detail: None,
+                    kind: Some(KIND_PERSON),
+                },
+            ))
+            .put(core_memory::stored::draft(
+                archive_key_of(&archived_key),
+                KIND_ARCHIVE_MARK,
+                world(),
+                &ArchiveMark { at: Moment(11) },
+            ))
+            .put(core_memory::stored::draft(
+                lineage_key(&sealed_lineage_key),
+                KIND_LINEAGE,
+                world(),
+                &sealed_lin,
+            ))
+            .put(Draft::new(
+                lineage_key(&bad_lineage_key),
+                KIND_LINEAGE,
+                world(),
+                b"corrupt-lineage".to_vec(),
+            ));
+
+        apply(&mut handle, batch);
+
+        let snap = store.snapshot();
+        let add_live_alias =
+            edit_aliases(&snap, &part, live, &["Ari".into()], &[], world()).unwrap();
+        let add_empty_alias =
+            edit_aliases(&snap, &part, empty_label, &["Blank".into()], &[], world()).unwrap();
+        apply(&mut handle, add_live_alias);
+        apply(&mut handle, add_empty_alias);
+
+        let snap = store.snapshot();
+        assert_eq!(
+            person_labels_of(&snap, &live),
+            Some((Some("Ariadne".to_string()), vec!["Ari".to_string()]))
+        );
+        assert_eq!(
+            person_labels_of(&snap, &empty_label),
+            Some((None, vec!["Blank".to_string()]))
+        );
+        for rejected in [
+            missing,
+            corrupt_bytes,
+            wrong_kind,
+            deleted,
+            erased,
+            archived,
+            sealed_level,
+            sealed_lineage,
+            bad_lineage,
+            held_readers,
+        ] {
+            assert_eq!(
+                person_labels_of(&snap, &rejected),
+                None,
+                "expected None for rejected person row {rejected:?}"
+            );
+        }
+    }
 }

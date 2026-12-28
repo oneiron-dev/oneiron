@@ -409,6 +409,8 @@ pub(crate) mod testing {
         pub(crate) large_bytes:
             std::collections::BTreeMap<core_rows::store::RowKey, Vec<core_rows::store::BlobHash>>,
         large_bytes_of: Box<dyn Fn(&core_rows::store::RowKey) -> Vec<core_rows::store::BlobHash>>,
+        person_labels_of:
+            Box<dyn Fn(&core_people::PersonId) -> Option<(Option<String>, Vec<String>)>>,
         n: u64,
     }
 
@@ -424,6 +426,7 @@ pub(crate) mod testing {
             let tables = core_pack::put_together(declaration, &[])
                 .expect("the core's declaration for the tests puts together");
             let (store, handle) = Store::open_in_memory();
+            let store_for_labels = store.clone();
             let mut b = Bench {
                 store,
                 handle,
@@ -435,6 +438,9 @@ pub(crate) mod testing {
                 scope: None,
                 large_bytes: Default::default(),
                 large_bytes_of: Box::new(|_| Vec::new()),
+                person_labels_of: Box::new(move |person| {
+                    core_gate_read::types::person_labels_of(&store_for_labels.snapshot(), person)
+                }),
                 n: 1,
             };
             let defaults = core_setting::first_commit(&b.tables.keys);
@@ -598,6 +604,7 @@ pub(crate) mod testing {
                 live_held_of: &|_| Ok(std::collections::BTreeSet::new()),
                 grant_basis: core_decls::grant::GrantBasis::None,
                 heard_rows: None,
+                person_labels_of: &*self.person_labels_of,
             }
         }
 

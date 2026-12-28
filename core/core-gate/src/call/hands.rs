@@ -837,6 +837,7 @@ pub(super) fn run(
         parent_fields: &parent_fields,
         grant_basis: judged.power.grant_basis.clone(),
         heard_rows: None,
+        person_labels_of: &|person| crate::types::person_labels_of(&read.snapshot, person),
     };
     let input = &f.input;
     // Every row the step read through the view is recorded with the act, as a body's are.

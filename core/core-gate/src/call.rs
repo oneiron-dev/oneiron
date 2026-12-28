@@ -2545,6 +2545,7 @@ fn body_would_answer(
         parent_fields: &parent_fields,
         grant_basis: judged.power.grant_basis.clone(),
         heard_rows: None,
+        person_labels_of: &|person| crate::types::person_labels_of(&read.snapshot, person),
     };
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
     if opening_answer_preflight {
@@ -2656,6 +2657,7 @@ pub(super) fn act_facts(
             parent_fields: &parent_fields,
             grant_basis: judged.power.grant_basis.clone(),
             heard_rows: None,
+            person_labels_of: &|person| crate::types::person_labels_of(&read.snapshot, person),
         };
         let active_cut = run_cut::cut_for(read, f)?;
         let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
@@ -4338,6 +4340,7 @@ fn run_body_with_input(
                 parent_fields: &parent_fields,
                 grant_basis: judged.power.grant_basis.clone(),
                 heard_rows: f.effective_heard_rows(),
+                person_labels_of: &|person| crate::types::person_labels_of(&read.snapshot, person),
             };
             if let (Some(ms), Some(clock)) = (deadline_ms, gate.ports.step_clock()) {
                 let end = clock().saturating_add(ms.saturating_mul(1_000));

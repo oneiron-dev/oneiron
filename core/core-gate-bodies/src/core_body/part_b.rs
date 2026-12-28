@@ -430,11 +430,14 @@ pub(crate) mod testing {
         pub tables: Tables,
         pub machine: Id,
         pub at: u64,
+        person_labels_of:
+            Box<dyn Fn(&core_people::PersonId) -> Option<(Option<String>, Vec<String>)>>,
     }
 
     impl Bed {
         pub fn new() -> Bed {
             let (store, handle) = Store::open_in_memory();
+            let store_for_labels = store.clone();
             Bed {
                 store,
                 handle,
@@ -442,6 +445,9 @@ pub(crate) mod testing {
                 tables: tables(),
                 machine: id("machine one"),
                 at: 100,
+                person_labels_of: Box::new(move |person| {
+                    core_gate_read::types::person_labels_of(&store_for_labels.snapshot(), person)
+                }),
             }
         }
         /// A vault with no root whose first person (an Owner) is `ann`, as the first commit makes it.
@@ -486,6 +492,7 @@ pub(crate) mod testing {
                 live_held_of: &|_| Ok(std::collections::BTreeSet::new()),
                 grant_basis: core_decls::grant::GrantBasis::None,
                 heard_rows: None,
+                person_labels_of: &*self.person_labels_of,
             }
         }
         pub fn grant_basis(&self, actor: PersonId) -> core_decls::grant::GrantBasis {

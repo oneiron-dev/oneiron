@@ -918,6 +918,7 @@ mod tests {
             live_held_of: &|_| Ok(std::collections::BTreeSet::new()),
             grant_basis: core_decls::grant::GrantBasis::None,
             heard_rows: None,
+            person_labels_of: &|_| None,
         };
         let from_facts: Vec<ActPowerDescriptor> = facts.active_act_power_descriptors().collect();
         let from_folded: Vec<ActPowerDescriptor> =

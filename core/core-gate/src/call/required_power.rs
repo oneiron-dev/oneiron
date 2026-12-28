@@ -723,6 +723,7 @@ fn select_core_power(
         parent_fields: &parent_fields,
         grant_basis: GrantBasis::None,
         heard_rows: None,
+        person_labels_of: &|person| crate::types::person_labels_of(&read.snapshot, person),
     };
     if name.as_str().starts_with("scope.") {
         return crate::core_body::part_a::scope::select_scope_power(

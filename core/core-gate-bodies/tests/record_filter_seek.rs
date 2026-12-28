@@ -248,6 +248,7 @@ impl Bed {
             live_held_of: &|_| Ok(std::collections::BTreeSet::new()),
             grant_basis,
             heard_rows: None,
+            person_labels_of: &|_| None,
         };
         let frame = ActInput {
             args: postcard::to_allocvec(args).unwrap(),

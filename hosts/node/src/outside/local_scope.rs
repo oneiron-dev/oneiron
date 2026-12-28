@@ -4426,6 +4426,7 @@ fn room_has_lead(read: &ReadState, room: Id, place: Place, lead: Id) -> bool {
         live_held_of: &no_live_held,
         grant_basis: GrantBasis::None,
         heard_rows: None,
+        person_labels_of: &|_| None,
     };
     let Ok(ans) = (verb.run)(&cx, &read.snapshot, &input, &facts) else {
         return false;

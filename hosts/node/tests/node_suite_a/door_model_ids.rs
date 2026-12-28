@@ -400,6 +400,196 @@ fn talk_post_resolves_typed_person_short_id_and_ignores_prose_at_mention() {
     assert!(wakes.is_empty());
 }
 
+#[test]
+fn talk_post_typed_handle_succeeds_and_refuses_cleanly_in_room_with_scoped_seat() {
+    use core_gate::core_body::part_b::people::{RENAME, RenameArgs};
+    use core_pack_api::{READ_ROSTER, ScopeRoster, ScopeRosterQuery};
+    use core_rows::conversation::TurnBody;
+    use core_rows::scope::{Axis, Window};
+    use core_rows::store::View;
+    use pack_talk::kept_forms::{TurnKept, turn_row_key};
+    use pack_talk::turn_plan::PlanRefused;
+    use proofs_host::program::read;
+
+    let talk = pack_talk::declaration();
+    let build = Build::default()
+        .with_pack(talk.clone(), pack_talk::body())
+        .opening_with(|opening| opening.forms.push(pack_talk::forms));
+    let mut vault = Vault::open(build);
+
+    let nyx = vault.let_in_agent("Nyx", Some(place()));
+    let mate = vault.let_in("Mara", Some(place()));
+    let departed = vault.let_in("Former", Some(place()));
+    let outsider = vault.let_in("Outsider", Some(place()));
+
+    vault.install(&talk);
+    vault.never_ask_for_reversible_work();
+
+    // Rename Nyx -> NyxPrime (keeps "Nyx" as alias) and Former -> ExMember (keeps "Former" as alias).
+    for (person, label) in [(nyx.person, "NyxPrime"), (departed.person, "ExMember")] {
+        let ans = vault.owner_answer(
+            RENAME,
+            &RenameArgs {
+                person,
+                label: label.into(),
+            },
+            core_vault::log::log_place(),
+        );
+        vault.done_or_confirmed(ans, &RENAME);
+    }
+
+    let room = vault.make_room(place(), &[nyx.person, mate.person, departed.person]);
+    let other_place = Place {
+        relationship: Axis::One(EntityId::of(&[b"other room"]).0),
+        ..place()
+    };
+    let other_room = vault.make_room(other_place, &[outsider.person]);
+    vault.remove_person(departed.person);
+
+    let socket = door_in(&vault.machine.keys());
+    let listener = UnixListener::bind(&socket).unwrap();
+    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let door = socket.clone();
+    let client = std::thread::spawn(move || {
+        let post = |head: &Value, addressed: Value, text: &str| {
+            json!({"verb":"talk.turn.post", "place":place(), "args":{
+                "placing":{"room":room, "head":head, "addressed":addressed},
+                "parts":[{"text":text}], "end":"Complete"
+            }})
+        };
+        let result = std::panic::catch_unwind(|| {
+            let by_label = call(
+                &door,
+                post(&Value::Null, json!([{"Handle":"NyxPrime"}]), "By label"),
+            );
+            let head = &by_label["output"]["turn"];
+            let by_alias = call(&door, post(head, json!([{"Handle":"Nyx"}]), "By alias"));
+            let head = &by_alias["output"]["turn"];
+            let outsider_refused = ask(
+                &door,
+                "call",
+                &post(head, json!([{"Handle":"Outsider"}]), "Outsider"),
+            )
+            .unwrap();
+            let unknown_refused = ask(
+                &door,
+                "call",
+                &post(head, json!([{"Handle":"Ghost"}]), "Unknown"),
+            )
+            .unwrap();
+            let put_out_label_refused = ask(
+                &door,
+                "call",
+                &post(head, json!([{"Handle":"ExMember"}]), "Put out label"),
+            )
+            .unwrap();
+            let put_out_alias_refused = ask(
+                &door,
+                "call",
+                &post(head, json!([{"Handle":"Former"}]), "Put out alias"),
+            )
+            .unwrap();
+            (
+                by_label,
+                by_alias,
+                outsider_refused,
+                unknown_refused,
+                put_out_label_refused,
+                put_out_alias_refused,
+            )
+        });
+        ask(&door, "stop", &json!({})).unwrap();
+        result.unwrap()
+    });
+    {
+        let host = vault.host();
+        host.serve_listeners(&socket, None, vec![listener]).unwrap();
+    }
+    let (
+        by_label,
+        by_alias,
+        outsider_refused,
+        unknown_refused,
+        put_out_label_refused,
+        put_out_alias_refused,
+    ) = client.join().unwrap();
+
+    // Valid label and renamed alias succeed without scope.audience_wider and stamp addressed_to.
+    let view = vault.host().gate().store_snapshot();
+    for sent in [&by_label, &by_alias] {
+        let key = turn_row_key(room, read(&sent["output"]["turn"]));
+        let body: TurnBody = view.get(&key).unwrap().read_in_form().unwrap();
+        let kept: TurnKept = core_rows::form::decode(&body.kept).unwrap();
+        assert_eq!(kept.addressed_to, [nyx.person.0]);
+    }
+
+    // Outsider, unknown, and put-out handles refuse with talk.not_in_room, never scope.audience_wider.
+    for (handle, resp) in [
+        ("Outsider", &outsider_refused),
+        ("Ghost", &unknown_refused),
+        ("ExMember", &put_out_label_refused),
+        ("Former", &put_out_alias_refused),
+    ] {
+        let nobody = PlanRefused::HandleNamesNobody(handle.into());
+        let error = &resp["error"]["data"];
+        assert_eq!(error["word"], "talk.not_in_room", "{resp}");
+        assert_eq!(error["word"], nobody.word().as_str(), "{resp}");
+        assert_eq!(error["why"], nobody.reason(), "{resp}");
+    }
+
+    // Scoped agent reading its own room sees mates' labels/aliases, sees None/no aliases for the
+    // put-out member, and cannot read labels of non-roster people.
+    let owner_id = vault.owner_person();
+    let own_roster: Option<ScopeRoster> = vault.done_by(
+        Some(nyx.key),
+        READ_ROSTER,
+        &ScopeRosterQuery {
+            of: room,
+            within: Window::ALWAYS,
+            labels: true,
+        },
+        place(),
+    );
+    let own_roster = own_roster.expect("scoped agent sees its own room roster");
+    assert_eq!(
+        own_roster.member(&nyx.person.0).unwrap().label.as_deref(),
+        Some("NyxPrime")
+    );
+    assert!(
+        own_roster
+            .aliases
+            .contains(&(nyx.person.0, "Nyx".to_string()))
+    );
+    assert_eq!(
+        own_roster.member(&mate.person.0).unwrap().label.as_deref(),
+        Some("Mara")
+    );
+    assert!(own_roster.member(&owner_id.0).unwrap().label.is_some());
+    let departed_member = own_roster
+        .member(&departed.person.0)
+        .expect("put-out member remains in room history");
+    assert!(!departed_member.in_now);
+    assert_eq!(departed_member.label, None);
+    assert_eq!(own_roster.aliases_of(&departed.person.0).count(), 0);
+    assert!(own_roster.member(&outsider.person.0).is_none());
+    assert_eq!(own_roster.aliases_of(&outsider.person.0).count(), 0);
+
+    let other_roster: Option<ScopeRoster> = vault.done_by(
+        Some(nyx.key),
+        READ_ROSTER,
+        &ScopeRosterQuery {
+            of: other_room,
+            within: Window::ALWAYS,
+            labels: true,
+        },
+        other_place,
+    );
+    assert_eq!(
+        other_roster, None,
+        "scoped agent cannot read labels of a room it is not in"
+    );
+}
+
 /// Successive immutable snapshots published to an already walked set of forms.
 #[test]
 fn a_pair_arriving_after_binding_is_read_by_key() {

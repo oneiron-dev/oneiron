@@ -1775,6 +1775,7 @@ fn facts_with_tables<'a>(facts: &CoreFacts<'a>, tables: &'a core_pack::Tables) -
         live_held_of: facts.live_held_of,
         grant_basis: facts.grant_basis.clone(),
         heard_rows: facts.heard_rows,
+        person_labels_of: facts.person_labels_of,
     }
 }
 

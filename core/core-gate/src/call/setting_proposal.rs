@@ -258,6 +258,7 @@ pub(super) fn prepare_binding(
         parent_fields: &parent_fields,
         grant_basis: judged.power.grant_basis.clone(),
         heard_rows: None,
+        person_labels_of: &|person| crate::types::person_labels_of(&read.snapshot, person),
     };
     let active_cut = run_cut::cut_for(read, f)?;
     let view = run_cut::apply_sight(judged.view(read), active_cut.as_ref());
