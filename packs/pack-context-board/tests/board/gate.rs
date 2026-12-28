@@ -167,16 +167,16 @@ fn a_build_that_names_an_earlier_frame_answers_only_the_changed_lines_an_unknown
     assert_eq!(stale.word.as_str(), "board.stale_frame", "{stale}");
 }
 
-/// Ordinary numeric knob (`board.budget.total`, `SmallerIsStricter`, default `1_200`):
-/// an authorized holder loosens it to `5_000` (and moves looser/tighter in either direction without
-/// refusal or ask) at Project P with nothing set at the vault; reading and building a board at P
-/// receive `5_000`, while the vault and Project Q still read and build with the shipped default `1_200`.
+/// Retired preset-edit numeric knob (`board.budget.total`, `SmallerIsStricter`, `retired == true`,
+/// default `1_200`): retired keys edit presets without meeting (`!decl.values_meet()`), so an
+/// authorized holder sets `5_000` at Project P while vault and Project Q keep `1_200`, and an
+/// explicit `WriteMode::Pin` in `TABLE_SHAPE` overrides an equal-rank Value row until cleared.
 #[test]
 fn project_loosens_board_budget_total_past_shipped_default_while_vault_and_other_project_keep_default() {
-    use core_gate::core_body::part_a::setting::{READ, SET};
+    use core_gate::core_body::part_a::setting::{CLEAR, READ, SET};
     use core_gate::types::CallAnswer;
     use core_pack_api::decls::grant::Holder;
-    use core_pack_api::decls::setting::{SettingPlace, SlotValue, ValueInForce};
+    use core_pack_api::decls::setting::{SettingPlace, Slot, SlotValue, Source, ValueInForce};
     use core_pack_api::rows::scope::Axis;
 
     let mut vault = vault(&[(SHELF, Fills::Notes)]);
@@ -185,9 +185,8 @@ fn project_loosens_board_budget_total_past_shipped_default_while_vault_and_other
     let Axis::One(p_id) = p.project else {
         panic!("project P has a project id");
     };
+    let p_slot = SettingPlace::Project(p_id);
 
-    // An authorized non-Owner holder moves the ordinary ordered key looser and tighter at Project P
-    // without refusal or ask.
     let member = vault.let_in("member-p", Some(p));
     vault.give(
         Holder::person(member.person),
@@ -198,13 +197,13 @@ fn project_loosens_board_budget_total_past_shipped_default_while_vault_and_other
     for target in [5_000, 8_000, 5_000] {
         let slot = SlotValue {
             key: keys::BUDGET_TOTAL,
-            place: SettingPlace::Project(p_id),
+            place: p_slot,
             value: Value::Int(target),
         };
         let answer = vault.call_signed(&member.key, SET, &slot, p);
         assert!(
             matches!(answer, CallAnswer::Done { .. }),
-            "authorized holder moves board.budget.total to {target} at P without refusal or ask: {answer:?}"
+            "authorized holder moves retired board.budget.total to {target} at P: {answer:?}"
         );
     }
 
@@ -230,9 +229,181 @@ fn project_loosens_board_budget_total_past_shipped_default_while_vault_and_other
         &step("budget-q", Part::State, Some(SHELF)),
         q,
     );
-    assert_eq!(frame_p.budget_tokens, 5_000, "board build in P receives 5_000, not 1_200");
-    assert_eq!(frame_vault.budget_tokens, 1_200, "board build at vault keeps default 1_200");
-    assert_eq!(frame_q.budget_tokens, 1_200, "board build in Q keeps default 1_200");
+    assert_eq!(
+        frame_p.budget_tokens, 5_000,
+        "board build in P receives 5_000"
+    );
+    assert_eq!(
+        frame_vault.budget_tokens, 1_200,
+        "board build at vault keeps 1_200"
+    );
+    assert_eq!(frame_q.budget_tokens, 1_200, "board build in Q keeps 1_200");
+
+    // Pin in TABLE_SHAPE overrides equal-rank retired Value row at P and clear restores Value.
+    let pin = SlotValue::pin(keys::BUDGET_TOTAL, p_slot, Value::Int(6_000));
+    assert!(matches!(
+        vault.call_signed(&member.key, SET, &pin, p),
+        CallAnswer::Done { .. }
+    ));
+    let pinned_p: ValueInForce = vault.owner(READ, &keys::BUDGET_TOTAL, p);
+    assert_eq!(
+        (pinned_p.value, pinned_p.source),
+        (Value::Int(6_000), Source::Pin(p_slot))
+    );
+    assert!(matches!(
+        vault.call_signed(
+            &member.key,
+            CLEAR,
+            &Slot::pin(keys::BUDGET_TOTAL, p_slot),
+            p
+        ),
+        CallAnswer::Done { .. }
+    ));
+    let unpinned_p: ValueInForce = vault.owner(READ, &keys::BUDGET_TOTAL, p);
+    assert_eq!(
+        (unpinned_p.value, unpinned_p.source),
+        (Value::Int(5_000), Source::Row(p_slot))
+    );
+}
+
+/// Live ordered normal ceiling key (`board.context.ceiling`, `SmallerIsStricter`, `!retired`):
+/// 1. Ordinary child `WriteMode::Value` wider than Vault ceiling `1_200` stays clamped to `1_200`.
+/// 2. Explicit `WriteMode::Pin` by a `Reach::Vault` holder widens cleanly to `5_000` (`Source::Pin`)
+///    at Project P while vault and Project Q remain clamped to `1_200`.
+/// 3. A stricter Value row at P (`900`) narrows the active Pin (`Source::Row`), clearing that Value
+///    restores the Pin (`5_000`), and clearing the Pin restores the Vault ceiling (`1_200`).
+#[test]
+fn project_board_context_ceiling_clamps_ordinary_value_and_widens_only_via_pin() {
+    use core_gate::core_body::part_a::setting::{CLEAR, READ, SET};
+    use core_gate::types::CallAnswer;
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::decls::setting::{SettingPlace, Slot, SlotValue, Source, ValueInForce};
+    use core_pack_api::rows::scope::Axis;
+
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let p = vault.start_project("P", home().world);
+    let q = vault.start_project("Q", home().world);
+    let Axis::One(p_id) = p.project else {
+        panic!("project P has a project id");
+    };
+    let p_slot = SettingPlace::Project(p_id);
+
+    owner_sets(&mut vault, keys::CONTEXT_CEILING, Value::Int(1_200));
+
+    let member = vault.let_in("member-p", Some(p));
+    vault.give(
+        Holder::person(member.person),
+        None,
+        &[SET],
+        core_grant::Reach::Vault,
+    );
+
+    let ask_at = |v: &mut Vault, name: &str, tokens: u32, place| -> Frame {
+        let args = BuildArgs {
+            budget_tokens: Some(tokens),
+            ..step(name, Part::State, Some(SHELF))
+        };
+        v.owner(verbs::FRAME_BUILD, &args, place)
+    };
+
+    // 1. Ordinary WriteMode::Value wider than Vault ceiling (1_200) stays clamped to 1_200.
+    let ordinary = SlotValue {
+        key: keys::CONTEXT_CEILING,
+        place: p_slot,
+        value: Value::Int(5_000),
+    };
+    assert!(matches!(
+        vault.call_signed(&member.key, SET, &ordinary, p),
+        CallAnswer::Done { .. }
+    ));
+    let clamped_p: ValueInForce = vault.owner(READ, &keys::CONTEXT_CEILING, p);
+    assert_eq!(
+        (clamped_p.value, clamped_p.source),
+        (Value::Int(1_200), Source::Row(SettingPlace::Vault))
+    );
+    assert_eq!(
+        ask_at(&mut vault, "ceil-clamped", 6_000, p).budget_tokens,
+        1_200
+    );
+
+    // 2. Explicit WriteMode::Pin widens at P to 5_000 while Vault and Q stay at 1_200.
+    let pin = SlotValue::pin(keys::CONTEXT_CEILING, p_slot, Value::Int(5_000));
+    assert!(matches!(
+        vault.call_signed(&member.key, SET, &pin, p),
+        CallAnswer::Done { .. }
+    ));
+    let read_p: ValueInForce = vault.owner(READ, &keys::CONTEXT_CEILING, p);
+    let read_vault: ValueInForce = vault.owner(READ, &keys::CONTEXT_CEILING, home());
+    let read_q: ValueInForce = vault.owner(READ, &keys::CONTEXT_CEILING, q);
+    assert_eq!(
+        (read_p.value, read_p.source),
+        (Value::Int(5_000), Source::Pin(p_slot))
+    );
+    assert_eq!(read_vault.value, Value::Int(1_200));
+    assert_eq!(read_q.value, Value::Int(1_200));
+    assert_eq!(ask_at(&mut vault, "ceil-p", 6_000, p).budget_tokens, 5_000);
+    assert_eq!(
+        ask_at(&mut vault, "ceil-vault", 6_000, home()).budget_tokens,
+        1_200
+    );
+    assert_eq!(ask_at(&mut vault, "ceil-q", 6_000, q).budget_tokens, 1_200);
+
+    // 3. Stricter same-scope Value narrows Pin; clear Value restores Pin; clear Pin restores 1_200.
+    let tighter = SlotValue {
+        key: keys::CONTEXT_CEILING,
+        place: p_slot,
+        value: Value::Int(900),
+    };
+    assert!(matches!(
+        vault.call_signed(&member.key, SET, &tighter, p),
+        CallAnswer::Done { .. }
+    ));
+    let narrowed_p: ValueInForce = vault.owner(READ, &keys::CONTEXT_CEILING, p);
+    assert_eq!(
+        (narrowed_p.value, narrowed_p.source),
+        (Value::Int(900), Source::Row(p_slot))
+    );
+    assert_eq!(
+        ask_at(&mut vault, "ceil-narrowed", 6_000, p).budget_tokens,
+        900
+    );
+
+    assert!(matches!(
+        vault.call_signed(
+            &member.key,
+            CLEAR,
+            &Slot {
+                key: keys::CONTEXT_CEILING,
+                place: p_slot
+            },
+            p
+        ),
+        CallAnswer::Done { .. }
+    ));
+    let restored_pin: ValueInForce = vault.owner(READ, &keys::CONTEXT_CEILING, p);
+    assert_eq!(
+        (restored_pin.value, restored_pin.source),
+        (Value::Int(5_000), Source::Pin(p_slot))
+    );
+
+    assert!(matches!(
+        vault.call_signed(
+            &member.key,
+            CLEAR,
+            &Slot::pin(keys::CONTEXT_CEILING, p_slot),
+            p
+        ),
+        CallAnswer::Done { .. }
+    ));
+    let restored_p: ValueInForce = vault.owner(READ, &keys::CONTEXT_CEILING, p);
+    assert_eq!(
+        (restored_p.value, restored_p.source),
+        (Value::Int(1_200), Source::Row(SettingPlace::Vault))
+    );
+    assert_eq!(
+        ask_at(&mut vault, "ceil-restored", 6_000, p).budget_tokens,
+        1_200
+    );
 }
 
 /// A build of the shelf's section by a caller that asks for `tokens`.

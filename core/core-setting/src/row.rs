@@ -157,6 +157,16 @@ pub fn values_at_row(view: &dyn View, kind: &Name, row: &RowKey, made: Option<&I
     stored.filter(|slot| slot.place.row() == Some(id)).collect()
 }
 
+/// The Pin slots that hold a stored Pin at the row `row` of the kind `kind` as it was made.
+pub fn pins_at_row(view: &dyn View, kind: &Name, row: &RowKey, made: Option<&Id>) -> Vec<SlotId> {
+    let id = row_place_id(kind, row, made);
+    let stored = view
+        .scan(&TABLE_VALUE, PIN_PREFIX)
+        .into_iter()
+        .filter_map(|(key, _)| pin_of_row_key(&RowKey::new(TABLE_VALUE, key)));
+    stored.filter(|slot| slot.place.row() == Some(id)).collect()
+}
+
 /// How a row leaves, for [`end_values_at_row`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RowLeaves {
@@ -194,14 +204,50 @@ pub fn end_values_at_row(
     let clears: Vec<RowWrite> = signed.map_or(Vec::new(), |(part, made)| {
         let travels = |s: &SlotId| keys.get(&s.key).is_some_and(|d| d.sync != Sync::Install);
         let gives_a_value = |s: &SlotId| part.read(s, keys, &SlotRead::NoRow).is_some_and(|(read, _)| read != SlotRead::NoRow);
-        let at_row = part.slots().filter(|s| s.place.row() == Some(id) && travels(s) && gives_a_value(s));
-        at_row.filter_map(|s| RowWrite::naming(kind, row, made, SlotWrite::clear(s.key.clone(), s.place, part.heads(s)))).collect()
+        let gives_a_pin = |s: &SlotId| {
+            part.read_pin(s, keys)
+                .is_some_and(|(read, _)| read != SlotRead::NoRow)
+        };
+        let value_clears = part
+            .slots()
+            .filter(|s| s.place.row() == Some(id) && travels(s) && gives_a_value(s))
+            .filter_map(|s| {
+                let clear = SlotWrite::clear(s.key.clone(), s.place, part.heads(s));
+                RowWrite::naming(kind, row, made, clear)
+            });
+        let pin_clears = part
+            .pins()
+            .filter(|s| s.place.row() == Some(id) && travels(s) && gives_a_pin(s))
+            .filter_map(|s| {
+                let clear = SlotWrite::pin_clear(s.key.clone(), s.place, part.pin_heads(s));
+                RowWrite::naming(kind, row, made, clear)
+            });
+        value_clears.chain(pin_clears).collect()
     });
-    let cleared = |s: &SlotId| clears.iter().any(|c| c.write.key == s.key && c.write.place == s.place);
-    let batch = values_at_row(view, kind, row, made).iter().filter(|s| !cleared(s)).fold(Batch::new(), |batch, slot| {
-        let rk = value_row_key(&slot.key, &slot.place);
-        expect_as_seen(view, &rk, batch).delete(rk)
-    });
+    let cleared_value = |s: &SlotId| {
+        clears
+            .iter()
+            .any(|c| !c.write.value.is_pin() && c.write.key == s.key && c.write.place == s.place)
+    };
+    let cleared_pin = |s: &SlotId| {
+        clears
+            .iter()
+            .any(|c| c.write.value.is_pin() && c.write.key == s.key && c.write.place == s.place)
+    };
+    let batch = values_at_row(view, kind, row, made)
+        .iter()
+        .filter(|s| !cleared_value(s))
+        .fold(Batch::new(), |batch, slot| {
+            let rk = value_row_key(&slot.key, &slot.place);
+            expect_as_seen(view, &rk, batch).delete(rk)
+        });
+    let batch = pins_at_row(view, kind, row, made)
+        .iter()
+        .filter(|s| !cleared_pin(s))
+        .fold(batch, |batch, slot| {
+            let rk = pin_value_row_key(&slot.key, &slot.place);
+            expect_as_seen(view, &rk, batch).delete(rk)
+        });
     (batch, clears)
 }
 
@@ -410,6 +456,36 @@ pub fn slot_of_row_key(row_key: &RowKey) -> Option<SlotId> {
     Some(SlotId { key, place })
 }
 
+/// Disjoint keyspace prefix for explicit Pin rows inside [`TABLE_VALUE`] (and [`TABLE_SHAPE`] for
+/// retired keys). A [`Name`] never contains `0x00`, so Pin keys never collide with ordinary Value
+/// keys `name 0x00 ...` and `view.scan(&TABLE_VALUE, &key_prefix(key))` stays Value-only.
+pub(crate) const PIN_PREFIX: &[u8] = b"\0pin\0";
+
+/// The key of the Pin row of `setting.value` for one slot: `b"\0pin\0"` + [`value_row_key`].
+pub fn pin_value_row_key(key: &Name, place: &SettingPlace) -> RowKey {
+    let base = value_row_key(key, place);
+    let mut k = Vec::with_capacity(PIN_PREFIX.len() + base.key.len());
+    k.extend_from_slice(PIN_PREFIX);
+    k.extend_from_slice(&base.key);
+    RowKey::new(TABLE_VALUE, k)
+}
+
+/// The row the Pin of `decl` at a place is stored in: of `setting.value`, and for a retired key of
+/// `setting.shape`, under the same key.
+pub fn pin_row_key(decl: &KeyDecl, place: &SettingPlace) -> RowKey {
+    let row = pin_value_row_key(&decl.name, place);
+    if decl.retired { RowKey::new(TABLE_SHAPE, row.key) } else { row }
+}
+
+/// The slot a Pin row of `setting.value` or of `setting.shape` is for, read from its key.
+pub fn pin_of_row_key(row_key: &RowKey) -> Option<SlotId> {
+    if row_key.table != TABLE_VALUE && row_key.table != TABLE_SHAPE {
+        return None;
+    }
+    let rest = row_key.key.strip_prefix(PIN_PREFIX)?;
+    slot_of_row_key(&RowKey::new(row_key.table.clone(), rest.to_vec()))
+}
+
 pub fn default_row_key(key: &Name) -> RowKey {
     RowKey::new(TABLE_DEFAULT, key.as_str().as_bytes().to_vec())
 }
@@ -441,6 +517,28 @@ pub(crate) fn value_kind(decl: &KeyDecl) -> Name {
 /// that does not fit the key reads `Unreadable`.
 pub(crate) fn read_slot(view: &dyn View, decl: &KeyDecl, place: &SettingPlace) -> (SlotRead, SlotStanding) {
     let Some(row) = view.get(&slot_row_key(decl, place)) else {
+        return (SlotRead::NoRow, SlotStanding::Empty);
+    };
+    match row.read::<ValueRow>() {
+        Some(body) => {
+            let standing = body.standing;
+            match stored_value(body, &decl.name, place, Some(decl)) {
+                Some(v) => (SlotRead::Value(v), standing),
+                None => (SlotRead::Unreadable, SlotStanding::Unreadable),
+            }
+        }
+        None => (SlotRead::Unreadable, SlotStanding::Unreadable),
+    }
+}
+
+/// Reads the Pin row of one slot. A Pin row that does not decode, names another slot, or holds a
+/// value that does not fit the key reads `Unreadable` (`SG-2`).
+pub fn read_pin_slot(
+    view: &dyn View,
+    decl: &KeyDecl,
+    place: &SettingPlace,
+) -> (SlotRead, SlotStanding) {
+    let Some(row) = view.get(&pin_row_key(decl, place)) else {
         return (SlotRead::NoRow, SlotStanding::Empty);
     };
     match row.read::<ValueRow>() {
@@ -554,6 +652,27 @@ pub(crate) fn value_draft(decl: &KeyDecl, body: &ValueRow) -> Draft {
     Draft::of(slot_row_key(decl, &body.place), value_kind(decl), store_place(&body.place), body)
 }
 
+pub(crate) fn pin_draft(decl: &KeyDecl, body: &ValueRow) -> Draft {
+    Draft::of(pin_row_key(decl, &body.place), value_kind(decl), store_place(&body.place), body)
+}
+
+fn supplied_pin_check(
+    view: &dyn View,
+    keys: &KeyTable,
+    decl: &KeyDecl,
+    place: SettingPlace,
+    after: Option<&Value>,
+    signer: ChangeSigner,
+    folded: Option<&SettingPart>,
+) -> Result<(), Refusal> {
+    match folded {
+        Some(part) if decl.sync != Sync::Install => {
+            part.check_next_pin(&SlotId { key: decl.name.clone(), place }, keys, after, signer)
+        }
+        _ => crate::check_pin_change(view, keys, &decl.name, place, after, signer),
+    }
+}
+
 /// Sets a key's value at a place: a new row, or a new value in the row there.
 ///
 /// This is the write of a vault with no root, and of a `sync: install` key in any vault. In a
@@ -581,7 +700,12 @@ pub fn set_as(
     admit(decl, &place)?;
     fits(decl, &value)?;
     supplied_check(view, keys, decl, place, Some(&value), signer, folded)?;
-    let body = ValueRow { key: key.clone(), place, value: RowValue::Set(value), standing: SlotStanding::Settled };
+    let body = ValueRow {
+        key: key.clone(),
+        place,
+        value: RowValue::Set(value),
+        standing: SlotStanding::Settled,
+    };
     let draft = value_draft(decl, &body);
     Ok(expect_as_seen(view, &draft.key, Batch::new()).put(draft))
 }
@@ -598,6 +722,48 @@ pub fn clear_as(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlac
     admit(decl, &place)?;
     supplied_check(view, keys, decl, place, None, signer, folded)?;
     let rk = slot_row_key(decl, &place);
+    let present = view.get(&rk).is_some();
+    let batch = expect_as_seen(view, &rk, Batch::new());
+    Ok(if present { batch.delete(rk) } else { batch })
+}
+
+/// Writes an explicit Pin row for `key` at `place`, checked against the key's supplied rule.
+pub fn pin_as(
+    view: &dyn View,
+    keys: &KeyTable,
+    key: &Name,
+    place: SettingPlace,
+    value: Value,
+    signer: ChangeSigner,
+    folded: Option<&SettingPart>,
+) -> Result<Batch, Refusal> {
+    let decl = keys.require(key)?;
+    admit(decl, &place)?;
+    fits(decl, &value)?;
+    supplied_pin_check(view, keys, decl, place, Some(&value), signer, folded)?;
+    let body = ValueRow {
+        key: key.clone(),
+        place,
+        value: RowValue::Set(value),
+        standing: SlotStanding::Settled,
+    };
+    let draft = pin_draft(decl, &body);
+    Ok(expect_as_seen(view, &draft.key, Batch::new()).put(draft))
+}
+
+/// Clears an explicit Pin row for `key` at `place`.
+pub fn clear_pin_as(
+    view: &dyn View,
+    keys: &KeyTable,
+    key: &Name,
+    place: SettingPlace,
+    signer: ChangeSigner,
+    folded: Option<&SettingPart>,
+) -> Result<Batch, Refusal> {
+    let decl = keys.require(key)?;
+    admit(decl, &place)?;
+    supplied_pin_check(view, keys, decl, place, None, signer, folded)?;
+    let rk = pin_row_key(decl, &place);
     let present = view.get(&rk).is_some();
     let batch = expect_as_seen(view, &rk, Batch::new());
     Ok(if present { batch.delete(rk) } else { batch })

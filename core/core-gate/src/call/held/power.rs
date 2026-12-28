@@ -1031,7 +1031,7 @@ pub(crate) fn resumed_once_power(
         }],
         line_maxima: BTreeMap::new(),
     };
-    Ok(Some(Power::single_use_once(
+    let mut power = Power::single_use_once(
         meta.power,
         holder,
         input.place,
@@ -1046,7 +1046,9 @@ pub(crate) fn resumed_once_power(
             Some(core_machine::MachineId(read.machine)),
         ),
         held.ask.0,
-    )))
+    );
+    power.reach = meta.reach;
+    Ok(Some(power))
 }
 
 /// Commit-time GA-2 revalidation for a resumed direct `ApproveOnce` missing-power call:
@@ -1174,7 +1176,15 @@ fn verify_direct_once_basis(
     if *place != held.place || *place != ask.act.place {
         return Err(changed("the held act's effective place changed"));
     }
-    if normalize_reach(Reach::At(*place)) != meta.reach {
+    let is_setting_pin = opening::decode_canonical_act_input(&f.input)
+        .ok()
+        .is_some_and(|inp| judge::setting_pin_target(&verb.name, &inp.args).is_some());
+    let expected_reach = if is_setting_pin {
+        Reach::Vault
+    } else {
+        normalize_reach(Reach::At(*place))
+    };
+    if expected_reach != meta.reach {
         return Err(changed(
             "the held act's reach no longer matches its approved ask",
         ));

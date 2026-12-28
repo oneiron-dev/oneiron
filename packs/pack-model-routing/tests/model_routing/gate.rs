@@ -92,15 +92,18 @@ fn a_served_call_names_the_model_admitted_and_beside_it_the_model_the_provider_s
     assert!(rows_in_form::<Cooldown>(&mut vault, &kinds::COOLDOWN).is_empty(), "a part that failed starts no rest of the offer");
 }
 
-/// Ordinary `TrueIsStricter` boolean knob (`model.prefer_local`):
-/// vault sets `model.prefer_local = true`, Project P overrides it to `false` -> reading at P
-/// yields `false` (and `model.offers` keeps the remote offer first), while vault and Project Q
-/// read `true` (and `model.offers` moves the local offer first).
+/// Ordered normal `TrueIsStricter` boolean knob (`model.prefer_local`):
+/// 1. With vault `model.prefer_local = true`, an ordinary child `WriteMode::Value` (`false`) at
+///    Project P stays clamped to `true` (`Source::Row(Vault)`, local offer first).
+/// 2. Explicit `WriteMode::Pin` (`false`) at Project P widens cleanly (`Source::Pin(Project(P))`,
+///    remote offer first) while vault and Project Q keep `true` (local offer first).
+/// 3. A stricter same-scope `WriteMode::Value` (`true`) at P narrows the active Pin back to `true`,
+///    and clearing Value + clearing Pin restores the Vault ceiling `true`.
 #[test]
 fn project_overrides_vault_model_prefer_local_true_to_false_while_vault_and_other_project_keep_true() {
-    use core_gate::core_body::part_a::setting::READ;
+    use core_gate::core_body::part_a::setting::{CLEAR, READ};
     use core_gate::types::CallAnswer;
-    use core_pack_api::decls::setting::{SlotValue, ValueInForce};
+    use core_pack_api::decls::setting::{Slot, SlotValue, Source, ValueInForce};
     use core_pack_api::rows::scope::Axis;
 
     let mut vault = vault_with(&[
@@ -117,32 +120,7 @@ fn project_overrides_vault_model_prefer_local_true_to_false_while_vault_and_othe
     let Axis::One(p_id) = p.project else {
         panic!("project P has a project id");
     };
-
-    let vault_set = vault.set(None, keys::PREFER_LOCAL, Value::Bool(true));
-    assert!(
-        matches!(vault_set, CallAnswer::Done { .. }),
-        "vault sets model.prefer_local = true: {vault_set:?}"
-    );
-    let p_set = vault.owner_answer(
-        SET,
-        &SlotValue {
-            key: keys::PREFER_LOCAL,
-            place: SettingPlace::Project(p_id),
-            value: Value::Bool(false),
-        },
-        p,
-    );
-    assert!(
-        matches!(p_set, CallAnswer::Done { .. }),
-        "project P overrides model.prefer_local = false: {p_set:?}"
-    );
-
-    let read_p: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, p);
-    let read_vault: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, home());
-    let read_q: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, q);
-    assert_eq!(read_p.value, Value::Bool(false));
-    assert_eq!(read_vault.value, Value::Bool(true));
-    assert_eq!(read_q.value, Value::Bool(true));
+    let p_slot = SettingPlace::Project(p_id);
 
     let asked = OffersAsked {
         bind: Bind::Role("chat".to_string()),
@@ -152,6 +130,53 @@ fn project_overrides_vault_model_prefer_local_true_to_false_while_vault_and_othe
         let shown: OffersShown = vault.owner(verbs::OFFERS, &asked, place);
         shown.able.first().expect("an able offer").offer.clone()
     };
+
+    let vault_set = vault.set(None, keys::PREFER_LOCAL, Value::Bool(true));
+    assert!(
+        matches!(vault_set, CallAnswer::Done { .. }),
+        "vault sets model.prefer_local = true: {vault_set:?}"
+    );
+
+    // 1. Ordinary child WriteMode::Value = false stays clamped to Vault's true ceiling.
+    let p_set = vault.owner_answer(
+        SET,
+        &SlotValue {
+            key: keys::PREFER_LOCAL,
+            place: p_slot,
+            value: Value::Bool(false),
+        },
+        p,
+    );
+    assert!(matches!(p_set, CallAnswer::Done { .. }), "{p_set:?}");
+    let clamped_p: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, p);
+    assert_eq!(
+        (clamped_p.value, clamped_p.source),
+        (Value::Bool(true), Source::Row(SettingPlace::Vault))
+    );
+    assert_eq!(
+        first_offer(&mut vault, p),
+        offer_of("filler-b"),
+        "ordinary Value stays clamped to vault true"
+    );
+
+    // 2. Explicit WriteMode::Pin = false at Project P widens cleanly while vault & Q stay true.
+    let p_pin = vault.owner_answer(
+        SET,
+        &SlotValue::pin(keys::PREFER_LOCAL, p_slot, Value::Bool(false)),
+        p,
+    );
+    assert!(
+        matches!(p_pin, CallAnswer::Done { .. }),
+        "project P pins model.prefer_local = false: {p_pin:?}"
+    );
+
+    let read_p: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, p);
+    let read_vault: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, home());
+    let read_q: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, q);
+    assert_eq!((read_p.value, read_p.source), (Value::Bool(false), Source::Pin(p_slot)));
+    assert_eq!(read_vault.value, Value::Bool(true));
+    assert_eq!(read_q.value, Value::Bool(true));
+
     assert_eq!(
         first_offer(&mut vault, home()),
         offer_of("filler-b"),
@@ -165,8 +190,45 @@ fn project_overrides_vault_model_prefer_local_true_to_false_while_vault_and_othe
     assert_eq!(
         first_offer(&mut vault, p),
         offer_of("filler-a"),
-        "project P overrides prefer_local = false and keeps season order"
+        "project P pins prefer_local = false and keeps season order"
     );
+
+    // 3. A stricter same-scope Value row (true) narrows the active Pin; clearing Value and Pin
+    // restores the Vault ceiling.
+    assert!(matches!(
+        vault.owner_answer(
+            SET,
+            &SlotValue {
+                key: keys::PREFER_LOCAL,
+                place: p_slot,
+                value: Value::Bool(true),
+            },
+            p,
+        ),
+        CallAnswer::Done { .. }
+    ));
+    let narrowed_p: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, p);
+    assert_eq!((narrowed_p.value, narrowed_p.source), (Value::Bool(true), Source::Row(p_slot)));
+    assert_eq!(first_offer(&mut vault, p), offer_of("filler-b"));
+
+    assert!(matches!(
+        vault.owner_answer(CLEAR, &Slot { key: keys::PREFER_LOCAL, place: p_slot }, p),
+        CallAnswer::Done { .. }
+    ));
+    let unnarrowed_p: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, p);
+    assert_eq!(unnarrowed_p.source, Source::Pin(p_slot));
+    assert_eq!(first_offer(&mut vault, p), offer_of("filler-a"));
+
+    assert!(matches!(
+        vault.owner_answer(CLEAR, &Slot::pin(keys::PREFER_LOCAL, p_slot), p),
+        CallAnswer::Done { .. }
+    ));
+    let restored_p: ValueInForce = vault.owner(READ, &keys::PREFER_LOCAL, p);
+    assert_eq!(
+        (restored_p.value, restored_p.source),
+        (Value::Bool(true), Source::Row(SettingPlace::Vault))
+    );
+    assert_eq!(first_offer(&mut vault, p), offer_of("filler-b"));
 }
 
 // Loss guarded: an off-the-record call reaches a filler that keeps its answer.

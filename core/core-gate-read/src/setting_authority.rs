@@ -64,14 +64,28 @@ pub fn slot_suppression_reach(place: &SettingPlace, context_place: Option<Place>
 
 /// Positive write reach for ordinary `setting.set` Grants and direct-power `checkin.once_yes`.
 ///
-/// `SetBy::Risky` writes ALWAYS stay at `Reach::Vault`; non-risky writes use
+/// `SetBy::Risky` writes ALWAYS stay at `Reach::Vault`; non-risky ordinary value writes use
 /// [`slot_suppression_reach`].
 pub fn positive_write_reach(
     mark: Option<SetBy>,
     place: &SettingPlace,
     context_place: Option<Place>,
 ) -> Reach {
-    if mark == Some(SetBy::Risky) {
+    positive_write_reach_for(mark, place, context_place, false)
+}
+
+/// Positive write reach for `setting.set` Grants and direct-power `checkin.once_yes`, accounting
+/// for explicit [`core_decls::setting::WriteMode::Pin`] overrides.
+///
+/// Every Pin write/clear (both `SetBy::Normal` and `SetBy::Risky`) and every `SetBy::Risky` write
+/// ALWAYS stays at `Reach::Vault`.
+pub fn positive_write_reach_for(
+    mark: Option<SetBy>,
+    place: &SettingPlace,
+    context_place: Option<Place>,
+    is_pin: bool,
+) -> Reach {
+    if is_pin || mark == Some(SetBy::Risky) {
         return Reach::Vault;
     }
     slot_suppression_reach(place, context_place)
@@ -274,6 +288,96 @@ impl<'a> SettingAuthority<'a> {
         false
     }
 
+    /// True when a Pin write/clear of `(key, place)` under `act_kind` is suppressed by an active
+    /// Limit on `act_kind`, `setting.set`, or `setting.key.<key>` at EITHER `slot_suppression_reach`
+    /// (plus narrower `context_place` when requested) OR `Reach::Vault`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pin_write_suppressed(
+        &self,
+        holder: Holder,
+        act_kind: &Name,
+        key: &Name,
+        place: &SettingPlace,
+        context_place: Option<Place>,
+        check_narrower_context: bool,
+    ) -> bool {
+        if self.slot_write_suppressed(
+            holder,
+            act_kind,
+            key,
+            place,
+            context_place,
+            check_narrower_context,
+        ) {
+            return true;
+        }
+        let vault_chain = ParentChain::default();
+        let key_power = core_grant::judge::setting_key_power(key);
+        core_grant::judge::suppressed_at(
+            &self.folded.grant,
+            holder,
+            act_kind,
+            &Reach::Vault,
+            &vault_chain,
+            self.now,
+            self.at,
+        ) || (*act_kind != core_setting::ACT_SET
+            && core_grant::judge::suppressed_at(
+                &self.folded.grant,
+                holder,
+                &core_setting::ACT_SET,
+                &Reach::Vault,
+                &vault_chain,
+                self.now,
+                self.at,
+            ))
+            || key_power.as_ref().is_some_and(|power| {
+                core_grant::judge::suppressed_at(
+                    &self.folded.grant,
+                    holder,
+                    power,
+                    &Reach::Vault,
+                    &vault_chain,
+                    self.now,
+                    self.at,
+                )
+            })
+    }
+
+    /// Mode-aware suppression check: checks `pin_write_suppressed` when `is_pin`, else
+    /// `slot_write_suppressed`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_suppressed(
+        &self,
+        holder: Holder,
+        act_kind: &Name,
+        key: &Name,
+        place: &SettingPlace,
+        context_place: Option<Place>,
+        check_narrower_context: bool,
+        is_pin: bool,
+    ) -> bool {
+        if is_pin {
+            self.pin_write_suppressed(
+                holder,
+                act_kind,
+                key,
+                place,
+                context_place,
+                check_narrower_context,
+            )
+        } else {
+            self.slot_write_suppressed(
+                holder,
+                act_kind,
+                key,
+                place,
+                context_place,
+                check_narrower_context,
+            )
+        }
+    }
+
     /// True when `holder` is an unsuppressed Owner for `act_kind`.
     pub fn holder_is_owner_for_act(&self, holder: Holder, act_kind: &Name) -> bool {
         holder_is_owner_for_act(self.folded, holder, act_kind, self.now, self.at)
@@ -302,6 +406,31 @@ impl<'a> SettingAuthority<'a> {
             )
     }
 
+    /// Mode-aware Owner check: enforces suppression at both `slot_suppression_reach` and
+    /// `Reach::Vault` when `is_pin` is true.
+    #[allow(clippy::too_many_arguments)]
+    pub fn holder_is_owner_for_write(
+        &self,
+        holder: Holder,
+        act_kind: &Name,
+        key: &Name,
+        place: &SettingPlace,
+        context_place: Option<Place>,
+        check_narrower_context: bool,
+        is_pin: bool,
+    ) -> bool {
+        self.holder_is_owner_for_act(holder, act_kind)
+            && !self.write_suppressed(
+                holder,
+                act_kind,
+                key,
+                place,
+                context_place,
+                check_narrower_context,
+                is_pin,
+            )
+    }
+
     /// Collects Owner Grants naming unsuppressed keys across `writes` at `grant_reach`, including
     /// the legacy bare-key fallback (`TRIAL[join-setting-key-power]`).
     #[allow(clippy::too_many_arguments)]
@@ -317,17 +446,43 @@ impl<'a> SettingAuthority<'a> {
     where
         I: IntoIterator<Item = (&'k Name, &'k SettingPlace)>,
     {
+        self.owner_grants_for_writes_with_pins(
+            holder,
+            act_kind,
+            writes.into_iter().map(|(k, p)| (k, p, false)),
+            context_place,
+            check_narrower_context,
+            grant_reach,
+        )
+    }
+
+    /// Mode-aware [`Self::owner_grants_for_writes`]: checks Pin Limit suppression at both
+    /// `slot_suppression_reach` and `Reach::Vault` for any Pin write.
+    #[allow(clippy::too_many_arguments)]
+    pub fn owner_grants_for_writes_with_pins<'k, I>(
+        &self,
+        holder: Holder,
+        act_kind: &Name,
+        writes: I,
+        context_place: Option<Place>,
+        check_narrower_context: bool,
+        grant_reach: &Reach,
+    ) -> Vec<OwnerGrant>
+    where
+        I: IntoIterator<Item = (&'k Name, &'k SettingPlace, bool)>,
+    {
         let mut all_keys = BTreeSet::new();
         let mut suppressed_keys = BTreeSet::new();
-        for (key, place) in writes {
+        for (key, place, is_pin) in writes {
             all_keys.insert(key);
-            if self.slot_write_suppressed(
+            if self.write_suppressed(
                 holder,
                 act_kind,
                 key,
                 place,
                 context_place,
                 check_narrower_context,
+                is_pin,
             ) {
                 suppressed_keys.insert(key);
             }
@@ -420,6 +575,29 @@ impl<'a> SettingAuthority<'a> {
         )
     }
 
+    /// Mode-aware single-slot Owner Grant lookup.
+    #[allow(clippy::too_many_arguments)]
+    pub fn owner_grants_for_write(
+        &self,
+        holder: Holder,
+        act_kind: &Name,
+        key: &Name,
+        place: &SettingPlace,
+        context_place: Option<Place>,
+        check_narrower_context: bool,
+        grant_reach: &Reach,
+        is_pin: bool,
+    ) -> Vec<OwnerGrant> {
+        self.owner_grants_for_writes_with_pins(
+            holder,
+            act_kind,
+            [(key, place, is_pin)],
+            context_place,
+            check_narrower_context,
+            grant_reach,
+        )
+    }
+
     /// Judges ordinary standing `setting.set` Grant liveness at `reach`, rejecting proposal-only
     /// Grants.
     pub fn set_grant_at(&self, holder: Holder, reach: &Reach) -> SetGrantVerdict {
@@ -460,6 +638,32 @@ impl<'a> SettingAuthority<'a> {
     where
         I: IntoIterator<Item = (&'w Name, &'w SettingPlace)>,
     {
+        self.writes_grant_live_with_pins(
+            holder,
+            act_kind,
+            writes.into_iter().map(|(k, p)| (k, p, false)),
+            mark_of,
+            context_place,
+            check_narrower_context,
+        )
+    }
+
+    /// Mode-aware [`Self::writes_grant_live`]: every Pin write/clear requires live non-proposal
+    /// `setting.set` authority at `Reach::Vault` and zero active Limits at both
+    /// `slot_suppression_reach` and `Reach::Vault`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn writes_grant_live_with_pins<'w, I>(
+        &self,
+        holder: Holder,
+        act_kind: &Name,
+        writes: I,
+        mark_of: impl Fn(&Name) -> Option<SetBy>,
+        context_place: Option<Place>,
+        check_narrower_context: bool,
+    ) -> bool
+    where
+        I: IntoIterator<Item = (&'w Name, &'w SettingPlace, bool)>,
+    {
         if self.act_suppressed(holder, act_kind) {
             return false;
         }
@@ -471,19 +675,20 @@ impl<'a> SettingAuthority<'a> {
         };
         if *act_kind == core_setting::ACT_SET {
             let mut saw_any = false;
-            for (key, place) in writes {
+            for (key, place, is_pin) in writes {
                 saw_any = true;
-                if self.slot_write_suppressed(
+                if self.write_suppressed(
                     holder,
                     act_kind,
                     key,
                     place,
                     context_place,
                     check_narrower_context,
+                    is_pin,
                 ) {
                     return false;
                 }
-                let reach = positive_write_reach(mark_of(key), place, context_place);
+                let reach = positive_write_reach_for(mark_of(key), place, context_place, is_pin);
                 if !allowed_at(&reach) {
                     return false;
                 }
@@ -494,14 +699,15 @@ impl<'a> SettingAuthority<'a> {
             return allowed_at(&Reach::Vault);
         }
         if *act_kind == core_setting::ACT_BATCH {
-            for (key, place) in writes {
-                if self.slot_write_suppressed(
+            for (key, place, is_pin) in writes {
+                if self.write_suppressed(
                     holder,
                     act_kind,
                     key,
                     place,
                     context_place,
                     check_narrower_context,
+                    is_pin,
                 ) {
                     return false;
                 }
@@ -509,6 +715,33 @@ impl<'a> SettingAuthority<'a> {
             return allowed_at(&Reach::Vault);
         }
         allowed_at(&Reach::Vault)
+    }
+
+    /// True when `holder` holds an unsuppressed live non-proposal `setting.set` Grant at
+    /// `Reach::Vault` for a `SetBy::Normal` Pin write/clear at `(key, place)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn normal_pin_grant_live(
+        &self,
+        holder: Holder,
+        act_kind: &Name,
+        key: &Name,
+        place: &SettingPlace,
+        context_place: Option<Place>,
+        check_narrower_context: bool,
+    ) -> bool {
+        !self.act_suppressed(holder, act_kind)
+            && !self.pin_write_suppressed(
+                holder,
+                act_kind,
+                key,
+                place,
+                context_place,
+                check_narrower_context,
+            )
+            && matches!(
+                self.set_grant_at(holder, &Reach::Vault),
+                SetGrantVerdict::Allowed(_)
+            )
     }
 }
 

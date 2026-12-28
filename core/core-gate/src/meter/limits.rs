@@ -324,7 +324,9 @@ fn is_other_line_setting(r: &Restriction, line: LineId) -> bool {
         return false;
     }
     matches!(
-        core_setting::slot_of_row_key(&r.row).map(|s| s.place),
+        core_setting::slot_of_row_key(&r.row)
+            .or_else(|| core_setting::pin_of_row_key(&r.row))
+            .map(|s| s.place),
         Some(core_setting::SettingPlace::Item(id)) if id != line.0
     )
 }
@@ -698,7 +700,9 @@ fn parse_window_in_keys(
     if row_key.table != core_setting::TABLE_VALUE {
         return Err(unavailable());
     }
-    let slot = core_setting::slot_of_row_key(row_key).ok_or_else(unavailable)?;
+    let slot = core_setting::slot_of_row_key(row_key)
+        .or_else(|| core_setting::pin_of_row_key(row_key))
+        .ok_or_else(unavailable)?;
     if slot.key == core_line::KEY_CAP || slot.place != core_setting::SettingPlace::Item(line.0) {
         return Err(unavailable());
     }

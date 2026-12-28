@@ -10,7 +10,8 @@
 use crate::TABLE_VALUE;
 use crate::key::KeyTable;
 use crate::row::{
-    RowValue, SlotId, ValueRow, expect_as_seen, slot_of_row_key, slot_row_key, value_draft,
+    PIN_PREFIX, RowValue, SlotId, ValueRow, expect_as_seen, pin_draft, pin_of_row_key, pin_row_key,
+    slot_of_row_key, slot_row_key, value_draft,
 };
 use crate::slot::{SettingPart, SlotStanding};
 use core_base::register::Name;
@@ -32,7 +33,7 @@ pub fn moved_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable, roote
             .into_iter()
             .map(move |(key, row)| (decl, RowKey::new(TABLE_VALUE, key), row))
     });
-    left.fold(Batch::new(), |batch, (decl, old, row)| {
+    let batch = left.fold(Batch::new(), |batch, (decl, old, row)| {
         let Some(slot) = slot_of_row_key(&old) else {
             return batch;
         };
@@ -46,6 +47,27 @@ pub fn moved_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable, roote
             return batch;
         }
         expect_as_seen(view, &edit, batch).put(value_draft(decl, &as_it_reads(decl, slot, &row)))
+    });
+    let left_pins = keys.retired().flat_map(|decl| {
+        let of_key = [PIN_PREFIX, decl.name.as_str().as_bytes(), &[0]].concat();
+        view.scan(&TABLE_VALUE, &of_key)
+            .into_iter()
+            .map(move |(key, row)| (decl, RowKey::new(TABLE_VALUE, key), row))
+    });
+    left_pins.fold(batch, |batch, (decl, old, row)| {
+        let Some(slot) = pin_of_row_key(&old) else {
+            return batch;
+        };
+        let edit = pin_row_key(decl, &slot.place);
+        let later_edit = view
+            .get(&edit)
+            .is_some_and(|edit| edit.stamp.when >= row.stamp.when);
+        let from_the_fold = rooted && part.pins().any(|held| *held == slot);
+        let batch = expect_as_seen(view, &old, batch).delete(old);
+        if later_edit || from_the_fold {
+            return batch;
+        }
+        expect_as_seen(view, &edit, batch).put(pin_draft(decl, &as_it_reads(decl, slot, &row)))
     })
 }
 

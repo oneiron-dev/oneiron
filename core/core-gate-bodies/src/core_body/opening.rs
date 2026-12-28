@@ -919,17 +919,54 @@ pub fn once_target_digest_with(
             pins: verified.pins().to_vec(),
         }
     } else if *verb == part_a::setting::SET {
-        let a: part_a::setting::SlotValue = decode_exact(args)?;
-        OnceTarget::SettingSet {
-            key: a.key,
-            place: a.place,
-            value: core_setting::encode_value(&a.value),
+        let (a, proof, mode) = core_setting::decode_write_args::<part_a::setting::SlotValue>(args)
+            .map_err(|_| {
+                Refusal::new(
+                    core_gate_read::words::INPUT_UNREADABLE,
+                    "the attached target arguments do not decode",
+                )
+            })?;
+        if proof.is_some() {
+            return Err(Refusal::new(
+                core_gate_read::words::INPUT_UNREADABLE,
+                "governed setting writes do not use direct-power once-yes",
+            ));
+        }
+        match mode {
+            core_decls::setting::WriteMode::Value => OnceTarget::SettingSet {
+                key: a.key,
+                place: a.place,
+                value: core_setting::encode_value(&a.value),
+            },
+            core_decls::setting::WriteMode::Pin => OnceTarget::SettingPinSet {
+                key: a.key,
+                place: a.place,
+                value: core_setting::encode_value(&a.value),
+            },
         }
     } else if *verb == part_a::setting::CLEAR {
-        let a: part_a::setting::Slot = decode_exact(args)?;
-        OnceTarget::SettingClear {
-            key: a.key,
-            place: a.place,
+        let (a, proof, mode) = core_setting::decode_write_args::<part_a::setting::Slot>(args)
+            .map_err(|_| {
+                Refusal::new(
+                    core_gate_read::words::INPUT_UNREADABLE,
+                    "the attached target arguments do not decode",
+                )
+            })?;
+        if proof.is_some() {
+            return Err(Refusal::new(
+                core_gate_read::words::INPUT_UNREADABLE,
+                "governed setting writes do not use direct-power once-yes",
+            ));
+        }
+        match mode {
+            core_decls::setting::WriteMode::Value => OnceTarget::SettingClear {
+                key: a.key,
+                place: a.place,
+            },
+            core_decls::setting::WriteMode::Pin => OnceTarget::SettingPinClear {
+                key: a.key,
+                place: a.place,
+            },
         }
     } else {
         OnceTarget::Frame {

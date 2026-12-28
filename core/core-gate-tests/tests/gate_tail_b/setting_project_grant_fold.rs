@@ -1231,3 +1231,741 @@ fn nested_parent_grant_direct_and_role_negative_boundaries() {
         Value::Bool(true)
     );
 }
+
+// =========================================================================
+// Strict ordered ceilings & explicit WriteMode::Pin end-to-end Gate proofs
+// =========================================================================
+
+const PIN_PACK: Name = Name::new("pinset");
+const PIN_PING: Name = Name::new("pinset.ping");
+const ORDERED_NORMAL_KEY: Name = Name::new("pinset.budget");
+const ORDERED_RISKY_KEY: Name = Name::new("pinset.guard_cap");
+
+fn ordered_pin_pack() -> Pack {
+    let mut d = declared(PIN_PACK, &[PIN_PING]);
+    d.keys.push(
+        KeyDecl::new(
+            ORDERED_NORMAL_KEY,
+            Value::Int(1_200),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person]),
+    );
+    d.keys.push(
+        KeyDecl::new(
+            ORDERED_RISKY_KEY,
+            Value::Int(1_200),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[PlaceKind::Vault, PlaceKind::Project, PlaceKind::Person])
+        .risky(),
+    );
+    pack_of(d, |_| Ok(says(&())))
+}
+
+fn pin_rev(gate: &Gate, key: Name, place: SettingPlace) -> SlotRevision {
+    gate.folded
+        .setting
+        .pin_revision(&SlotId { key, place }, &gate.tables.keys)
+        .expect("pin revision")
+}
+
+#[test]
+fn strict_ordered_ceilings_and_project_holder_refused_pin_on_normal_and_risky_keys() {
+    let pack = ordered_pin_pack();
+    let mut lab = Lab::with_packs(vec![pack.clone()]);
+    let mut peer = lab.pair_in_full_with_packs(&[pack]);
+    lab.exchange(&mut peer);
+
+    let (proj_a, place_a) = lab.start_project("Project A", None);
+    let (proj_c, place_c) = lab.start_project_under("Child C", proj_a, None);
+    let slot_a = SettingPlace::Project(proj_a.0);
+    let slot_c = SettingPlace::Project(proj_c.0);
+
+    // Vault ceilings on both Normal and Risky ordered keys.
+    done(lab.call_at(
+        OWNER,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_NORMAL_KEY,
+            place: SettingPlace::Vault,
+            value: Value::Int(1_000),
+        },
+        vault_place(),
+    ));
+    done(lab.call_at(
+        OWNER,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_RISKY_KEY,
+            place: SettingPlace::Vault,
+            value: Value::Int(1_000),
+        },
+        vault_place(),
+    ));
+
+    // Bob holds ONLY a Project-A `setting.set` Grant (NOT Reach::Vault).
+    let bob = lab.let_in("Bob", &[]);
+    lab.give_at(bob.holder(), &[setting::SET], place_a);
+
+    // 1. Ordinary child Value writes wider than Vault/parent ceilings stay clamped on BOTH Normal
+    //    and Risky ordered keys.
+    done(lab.call_at(
+        &bob,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_NORMAL_KEY,
+            place: slot_a,
+            value: Value::Int(5_000),
+        },
+        place_a,
+    ));
+    let read_norm_a = read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (read_norm_a.value, read_norm_a.source),
+        (Value::Int(1_000), Source::Row(SettingPlace::Vault)),
+        "ordinary normal child Value stays clamped to Vault ceiling"
+    );
+
+    // Parent project A tightens to 700; child C ordinary Value 900 stays clamped to parent A (700).
+    done(lab.call_at(
+        OWNER,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_NORMAL_KEY,
+            place: slot_a,
+            value: Value::Int(700),
+        },
+        place_a,
+    ));
+    done(lab.call_at(
+        OWNER,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_NORMAL_KEY,
+            place: slot_c,
+            value: Value::Int(900),
+        },
+        place_c,
+    ));
+    let read_norm_c = read_in_force(&mut lab, place_c, ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (read_norm_c.value, read_norm_c.source),
+        (Value::Int(700), Source::Row(slot_a)),
+        "child Value 900 stays clamped to parent project ceiling 700"
+    );
+
+    // Risky ordered key: wider ordinary child Value stays clamped to Vault ceiling 1_000.
+    done(lab.call_at(
+        OWNER,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_RISKY_KEY,
+            place: slot_a,
+            value: Value::Int(5_000),
+        },
+        place_a,
+    ));
+    let read_risky_a = read_in_force(&mut lab, place_a, ORDERED_RISKY_KEY);
+    assert_eq!(
+        (read_risky_a.value, read_risky_a.source),
+        (Value::Int(1_000), Source::Row(SettingPlace::Vault))
+    );
+
+    // 2. Project-only `setting.set` holder is refused `MISSING_POWER` when trying to write OR
+    //    clear a Pin on BOTH Normal and Risky keys, leaving ceilings intact.
+    for key in [ORDERED_NORMAL_KEY, ORDERED_RISKY_KEY] {
+        let pin_set = SlotValue::pin(key.clone(), slot_a, Value::Int(8_000));
+        assert_eq!(
+            refused(lab.call_at(&bob, setting::SET, &pin_set, place_a)).word,
+            core_grant::words::MISSING_POWER,
+            "project-only holder must be refused MISSING_POWER on Pin set for {key}"
+        );
+        let pin_clear = Slot::pin(key.clone(), slot_a);
+        assert_eq!(
+            refused(lab.call_at(&bob, setting::CLEAR, &pin_clear, place_a)).word,
+            core_grant::words::MISSING_POWER,
+            "project-only holder must be refused MISSING_POWER on Pin clear for {key}"
+        );
+
+        // Direct signed PinSet by Project-only holder folds as Pending (no Pin row written).
+        let forged_pin = lab.sign(
+            &bob,
+            ACT_SET,
+            SettingActPayload {
+                writes: vec![SlotWrite::pin_set(
+                    key.clone(),
+                    slot_a,
+                    &Value::Int(8_000),
+                    Vec::new(),
+                )],
+            }
+            .encode(),
+            None,
+        );
+        assert_eq!(lab.receive(forged_pin), Verdict::Counted);
+        let rev = pin_rev(&lab.gate, key.clone(), slot_a);
+        assert_eq!(
+            rev.value, None,
+            "project-only signed Pin must not count for {key}"
+        );
+        assert_eq!(rev.standing, SlotStanding::Pending);
+    }
+
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY).value,
+        Value::Int(700)
+    );
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_RISKY_KEY).value,
+        Value::Int(1_000)
+    );
+
+    // Peer sync and reopen agree: Project-only signed Pins remain Pending and ceilings hold.
+    lab.exchange(&mut peer);
+    for key in [ORDERED_NORMAL_KEY, ORDERED_RISKY_KEY] {
+        let peer_pin = pin_rev(&peer, key.clone(), slot_a);
+        assert_eq!(
+            (peer_pin.value, peer_pin.standing),
+            (None, SlotStanding::Pending)
+        );
+    }
+    let mut lab = lab.reopen();
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY).value,
+        Value::Int(700)
+    );
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_RISKY_KEY).value,
+        Value::Int(1_000)
+    );
+}
+
+#[test]
+fn vault_holder_and_once_yes_normal_pin_narrowing_and_clear_restore_ceiling() {
+    let pack = ordered_pin_pack();
+    let mut lab = Lab::with_packs(vec![pack.clone()]);
+    let mut peer = lab.pair_in_full_with_packs(&[pack]);
+    lab.exchange(&mut peer);
+
+    let (proj_a, place_a) = lab.start_project("Project A", None);
+    let (_proj_b, place_b) = lab.start_project("Project B", None);
+    let (proj_c, place_c) = lab.start_project_under("Child C", proj_a, None);
+    let slot_a = SettingPlace::Project(proj_a.0);
+    let slot_c = SettingPlace::Project(proj_c.0);
+
+    done(lab.call_at(
+        OWNER,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_NORMAL_KEY,
+            place: SettingPlace::Vault,
+            value: Value::Int(1_000),
+        },
+        vault_place(),
+    ));
+
+    // Alice holds `setting.set` at Reach::Vault.
+    let alice = lab.let_in("Alice", &[]);
+    lab.give(alice.holder(), &[setting::SET]);
+
+    // 1. Alice writes a Normal Pin at Project A (5_000): widens A and child C (`Source::Pin`),
+    //    while Vault and Project B keep 1_000.
+    let pin_a = SlotValue::pin(ORDERED_NORMAL_KEY, slot_a, Value::Int(5_000));
+    let pin_change: Change = decode(&done(lab.call_at(&alice, setting::SET, &pin_a, place_a)).0);
+    assert!(pin_change.signed);
+    assert_eq!(pin_change.direction, core_setting::Direction::Loosens);
+
+    let read_a = read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY);
+    let read_c = read_in_force(&mut lab, place_c, ORDERED_NORMAL_KEY);
+    let read_b = read_in_force(&mut lab, place_b, ORDERED_NORMAL_KEY);
+    let read_v = read_in_force(&mut lab, vault_place(), ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (read_a.value, read_a.source),
+        (Value::Int(5_000), Source::Pin(slot_a))
+    );
+    assert_eq!(
+        (read_c.value, read_c.source),
+        (Value::Int(5_000), Source::Pin(slot_a))
+    );
+    assert_eq!(
+        (read_b.value, read_b.source),
+        (Value::Int(1_000), Source::Row(SettingPlace::Vault))
+    );
+    assert_eq!(
+        (read_v.value, read_v.source),
+        (Value::Int(1_000), Source::Row(SettingPlace::Vault))
+    );
+
+    // Sync to peer: peer reads identical Pin.
+    lab.exchange(&mut peer);
+    let peer_a = read_in_force_on(&mut lab, &mut peer, place_a, ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (peer_a.value, peer_a.source),
+        (Value::Int(5_000), Source::Pin(slot_a))
+    );
+
+    // 2. Stricter child Value (3_000 at C) and stricter same-scope Value (2_500 at A) narrow the Pin
+    //    (`Source::Row`), while clearing those Value rows restores the active Pin (`Source::Pin`).
+    done(lab.call_at(
+        &alice,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_NORMAL_KEY,
+            place: slot_c,
+            value: Value::Int(3_000),
+        },
+        place_c,
+    ));
+    let narrowed_c = read_in_force(&mut lab, place_c, ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (narrowed_c.value, narrowed_c.source),
+        (Value::Int(3_000), Source::Row(slot_c))
+    );
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY).source,
+        Source::Pin(slot_a)
+    );
+
+    done(lab.call_at(
+        &alice,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_NORMAL_KEY,
+            place: slot_a,
+            value: Value::Int(2_500),
+        },
+        place_a,
+    ));
+    let narrowed_a = read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (narrowed_a.value, narrowed_a.source),
+        (Value::Int(2_500), Source::Row(slot_a))
+    );
+    let narrowed_c2 = read_in_force(&mut lab, place_c, ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (narrowed_c2.value, narrowed_c2.source),
+        (Value::Int(2_500), Source::Row(slot_a))
+    );
+
+    done(lab.call_at(
+        &alice,
+        setting::CLEAR,
+        &Slot {
+            key: ORDERED_NORMAL_KEY,
+            place: slot_a,
+        },
+        place_a,
+    ));
+    done(lab.call_at(
+        &alice,
+        setting::CLEAR,
+        &Slot {
+            key: ORDERED_NORMAL_KEY,
+            place: slot_c,
+        },
+        place_c,
+    ));
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY).source,
+        Source::Pin(slot_a)
+    );
+
+    // 3. Clearing the Pin restores the Vault ceiling (1_000) locally, on peer, and across reopen.
+    done(lab.call_at(
+        &alice,
+        setting::CLEAR,
+        &Slot::pin(ORDERED_NORMAL_KEY, slot_a),
+        place_a,
+    ));
+    let restored = read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (restored.value, restored.source),
+        (Value::Int(1_000), Source::Row(SettingPlace::Vault))
+    );
+    lab.exchange(&mut peer);
+    assert_eq!(
+        read_in_force_on(&mut lab, &mut peer, place_a, ORDERED_NORMAL_KEY).value,
+        Value::Int(1_000)
+    );
+
+    // 4. Non-Vault holder (Bob, Project-A `setting.set` only) obtains a Reach::Vault
+    //    `checkin.once_yes` approved by the Owner to write a Normal Pin at Project A.
+    let bob = lab.let_in("Bob", &[]);
+    lab.give_at(bob.holder(), &[setting::SET], place_a);
+    let bob_pin = SlotValue::pin(ORDERED_NORMAL_KEY, slot_a, Value::Int(4_000));
+    assert_eq!(
+        refused(lab.call_at(&bob, setting::SET, &bob_pin, place_a)).word,
+        core_grant::words::MISSING_POWER
+    );
+    let (pin_req, _) = lab.hold_direct_power_at(&bob, setting::SET, &bob_pin, place_a);
+    let asked = lab.asked_for_verb(OWNER, &setting::SET);
+    assert_eq!(
+        asked.choices[0].choice,
+        core_gate_read::opening::OpeningChoice::ApproveOnce
+    );
+    done(lab.choose(
+        OWNER,
+        &asked,
+        core_gate_read::opening::OpeningChoice::ApproveOnce,
+    ));
+    assert!(lab.tick().refused.is_empty());
+    let (_, rec) = done(lab.tell(&bob, &pin_req));
+    assert_eq!(
+        lab.gate
+            .folded
+            .once_yes
+            .for_ask(&asked.ask)
+            .and_then(|e| e.spent_by),
+        Some(rec.acts[0].0),
+        "Reach::Vault checkin.once_yes must be spent by Bob's Normal Pin act"
+    );
+    let after_once = read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (&after_once.value, after_once.source),
+        (&Value::Int(4_000), Source::Pin(slot_a))
+    );
+    lab.exchange(&mut peer);
+    assert_eq!(
+        read_in_force_on(&mut lab, &mut peer, place_a, ORDERED_NORMAL_KEY),
+        after_once
+    );
+    let mut lab = lab.reopen();
+    let after_reopen = read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (after_reopen.value, after_reopen.source),
+        (Value::Int(4_000), Source::Pin(slot_a))
+    );
+}
+
+#[test]
+fn risky_pin_owner_and_exact_key_holder_requires_checkin_and_rejects_project_key_grant() {
+    use core_checkin::Reply;
+
+    let pack = ordered_pin_pack();
+    let mut lab = Lab::with_packs(vec![pack.clone()]);
+    let mut peer = lab.pair_in_full_with_packs(&[pack]);
+    lab.exchange(&mut peer);
+
+    let (proj_a, place_a) = lab.start_project("Project A", None);
+    let slot_a = SettingPlace::Project(proj_a.0);
+    let key_power = core_grant::judge::setting_key_power(&ORDERED_RISKY_KEY).expect("key power");
+
+    // Vault ceiling on Risky ordered key.
+    done(lab.call_at(
+        OWNER,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_RISKY_KEY,
+            place: SettingPlace::Vault,
+            value: Value::Int(1_000),
+        },
+        vault_place(),
+    ));
+
+    // 1. Owner writes and clears Risky Pin directly.
+    done(lab.call_at(
+        OWNER,
+        setting::SET,
+        &SlotValue::pin(ORDERED_RISKY_KEY, slot_a, Value::Int(6_000)),
+        place_a,
+    ));
+    let owner_pinned = read_in_force(&mut lab, place_a, ORDERED_RISKY_KEY);
+    assert_eq!(
+        (owner_pinned.value, owner_pinned.source),
+        (Value::Int(6_000), Source::Pin(slot_a))
+    );
+    done(lab.call_at(
+        OWNER,
+        setting::CLEAR,
+        &Slot::pin(ORDERED_RISKY_KEY, slot_a),
+        place_a,
+    ));
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_RISKY_KEY).value,
+        Value::Int(1_000)
+    );
+
+    // 2. Dave has `setting.set` at Reach::Vault, but `setting.key.<risky>` ONLY at Project A ->
+    //    must be refused RISKY_NEEDS_OWNER for a Risky Pin.
+    let dave = lab.let_in("Dave", &[]);
+    lab.give(dave.holder(), &[setting::SET]);
+    lab.give_at(dave.holder(), std::slice::from_ref(&key_power), place_a);
+    assert_eq!(
+        refused(lab.call_at(
+            &dave,
+            setting::SET,
+            &SlotValue::pin(ORDERED_RISKY_KEY, slot_a, Value::Int(6_000)),
+            place_a,
+        ))
+        .word,
+        core_setting::words::RISKY_NEEDS_OWNER
+    );
+
+    // 3. Eve has BOTH `setting.set` at Reach::Vault AND exact-key Owner Grant (`setting.key.<risky>`)
+    //    at Reach::Vault: writing AND clearing a Risky Pin MUST hold for Check-in (never silently
+    //    granted SecurityControlOff)!
+    let eve = lab.let_in("Eve", &[]);
+    lab.give(eve.holder(), &[setting::SET, key_power]);
+
+    let pin_set_frame = lab.frame(
+        &setting::SET,
+        encode(&SlotValue::pin(
+            ORDERED_RISKY_KEY,
+            slot_a,
+            Value::Int(6_000),
+        )),
+        place_a,
+    );
+    let pin_set_req = lab.request(setting::SET, pin_set_frame, place_a);
+    let (held_set, _) = held(lab.tell(&eve, &pin_set_req));
+    // While held, Vault ceiling 1_000 remains intact.
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_RISKY_KEY).value,
+        Value::Int(1_000)
+    );
+    done(lab.answer(OWNER, held_set, Reply::ApproveOnce));
+    assert!(lab.tick().refused.is_empty());
+    done(lab.tell(&eve, &pin_set_req));
+    let eve_pinned = read_in_force(&mut lab, place_a, ORDERED_RISKY_KEY);
+    assert_eq!(
+        (&eve_pinned.value, eve_pinned.source),
+        (&Value::Int(6_000), Source::Pin(slot_a))
+    );
+    lab.exchange(&mut peer);
+    assert_eq!(
+        read_in_force_on(&mut lab, &mut peer, place_a, ORDERED_RISKY_KEY),
+        eve_pinned
+    );
+
+    // Clearing a Risky Pin by Eve ALSO classifies as Direction::Loosens -> requires Check-in!
+    let pin_clear_frame = lab.frame(
+        &setting::CLEAR,
+        encode(&Slot::pin(ORDERED_RISKY_KEY, slot_a)),
+        place_a,
+    );
+    let pin_clear_req = lab.request(setting::CLEAR, pin_clear_frame, place_a);
+    let (held_clear, _) = held(lab.tell(&eve, &pin_clear_req));
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_RISKY_KEY).value,
+        Value::Int(6_000)
+    );
+    done(lab.answer(OWNER, held_clear, Reply::ApproveOnce));
+    assert!(lab.tick().refused.is_empty());
+    done(lab.tell(&eve, &pin_clear_req));
+    let restored = read_in_force(&mut lab, place_a, ORDERED_RISKY_KEY);
+    assert_eq!(
+        (restored.value, restored.source),
+        (Value::Int(1_000), Source::Row(SettingPlace::Vault))
+    );
+}
+
+#[test]
+fn pin_limits_suppress_live_and_fold_and_corrupt_pin_fails_closed() {
+    use core_base::fingerprint::{Id, Purpose};
+    use core_decls::grant::Holder;
+    use core_gate::core_body::part_b::grant::{BLOCK, RELEASE};
+    use core_grant::{Change as Edit, ChangeSet, Limit, LimitKind};
+    use core_rows::store::{Batch, Draft};
+
+    let pack = ordered_pin_pack();
+    let mut lab = Lab::with_packs(vec![pack]);
+    let (proj_a, place_a) = lab.start_project("Project A", None);
+    let slot_a = SettingPlace::Project(proj_a.0);
+
+    let norm_key_power =
+        core_grant::judge::setting_key_power(&ORDERED_NORMAL_KEY).expect("normal key power");
+    let risky_key_power =
+        core_grant::judge::setting_key_power(&ORDERED_RISKY_KEY).expect("risky key power");
+
+    done(lab.call_at(
+        OWNER,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_NORMAL_KEY,
+            place: SettingPlace::Vault,
+            value: Value::Int(1_000),
+        },
+        vault_place(),
+    ));
+    done(lab.call_at(
+        OWNER,
+        setting::SET,
+        &SlotValue {
+            key: ORDERED_RISKY_KEY,
+            place: SettingPlace::Vault,
+            value: Value::Int(1_000),
+        },
+        vault_place(),
+    ));
+
+    let alice = lab.let_in("Alice", &[]);
+    lab.give(alice.holder(), &[setting::SET]);
+
+    let eve = lab.let_in("Eve", &[]);
+    lab.give(eve.holder(), &[setting::SET, risky_key_power.clone()]);
+
+    let owner2_joined = lab.let_in("Owner2", &[]);
+    let owner2 = lab.owner_device(&owner2_joined);
+
+    let limit_purpose = Purpose::new("test.pin_limits");
+    let mut seq = 0u64;
+    let issue_limit =
+        |lab: &mut Lab, seq: &mut u64, subject: Holder, reach: Reach, kind: LimitKind| -> Id {
+            *seq += 1;
+            let change_set_id = Id::of(limit_purpose, &[b"limit", &seq.to_le_bytes()]);
+            let set = ChangeSet {
+                change_set_id,
+                authored_under: Some(lab.owner_grant()),
+                change: Edit::Block(Limit {
+                    subject,
+                    reach,
+                    kind,
+                    expires: None,
+                }),
+            };
+            lab.owner(BLOCK, &set);
+            lab.gate
+                .folded
+                .grant
+                .limits(subject)
+                .find(|l| l.change_set_id == change_set_id)
+                .expect("limit folded")
+                .id
+        };
+    let release_limit = |lab: &mut Lab, seq: &mut u64, limit: Id| {
+        *seq += 1;
+        let change_set_id = Id::of(limit_purpose, &[b"release", &seq.to_le_bytes()]);
+        let set = ChangeSet {
+            change_set_id,
+            authored_under: Some(lab.owner_grant()),
+            change: Edit::ReleaseLimit(limit),
+        };
+        lab.owner(RELEASE, &set);
+    };
+
+    // 1. All 3 Limit kinds (Deny, Restrict(ACT_SET), Restrict(setting.key.<key>)) at BOTH
+    //    slot_suppression_reach (Project A) AND Reach::Vault suppress Pin writes at BOTH live
+    //    preflight AND historical signed fold — for Alice (Normal), Eve (Risky), and Owner2!
+    let mut attempt_val = 2_000i64;
+    for (subject_name, dev, key, key_power) in [
+        ("alice-normal", &alice, ORDERED_NORMAL_KEY, &norm_key_power),
+        ("eve-risky", &eve, ORDERED_RISKY_KEY, &risky_key_power),
+        ("owner2-risky", &owner2, ORDERED_RISKY_KEY, &risky_key_power),
+    ] {
+        for reach in [Reach::At(place_a), Reach::Vault] {
+            for kind in [
+                LimitKind::Deny,
+                LimitKind::Restrict {
+                    removes: [ACT_SET].into(),
+                },
+                LimitKind::Restrict {
+                    removes: [key_power.clone()].into(),
+                },
+            ] {
+                attempt_val += 10;
+                let lim = issue_limit(&mut lab, &mut seq, dev.holder(), reach, kind.clone());
+
+                // Live preflight refuses (never lands, never holds).
+                let live_ans = lab.call_at(
+                    dev,
+                    setting::SET,
+                    &SlotValue::pin(key.clone(), slot_a, Value::Int(attempt_val)),
+                    place_a,
+                );
+                assert_eq!(
+                    refused(live_ans).word,
+                    core_grant::words::MISSING_POWER,
+                    "{subject_name} under {kind:?} @ {reach:?} must be refused at live preflight"
+                );
+                let live_clear = lab.call_at(
+                    dev,
+                    setting::CLEAR,
+                    &Slot::pin(key.clone(), slot_a),
+                    place_a,
+                );
+                assert_eq!(
+                    refused(live_clear).word,
+                    core_grant::words::MISSING_POWER,
+                    "{subject_name} clear under {kind:?} @ {reach:?} refused live"
+                );
+
+                // Direct signed PinSet folds as Pending (no Pin row written).
+                let direct = lab.sign(
+                    dev,
+                    ACT_SET,
+                    SettingActPayload {
+                        writes: vec![SlotWrite::pin_set(
+                            key.clone(),
+                            slot_a,
+                            &Value::Int(attempt_val),
+                            Vec::new(),
+                        )],
+                    }
+                    .encode(),
+                    None,
+                );
+                assert_eq!(lab.receive(direct), Verdict::Counted);
+                let rev = pin_rev(&lab.gate, key.clone(), slot_a);
+                assert_eq!(
+                    rev.value, None,
+                    "{subject_name} signed Pin under {kind:?} @ {reach:?} must not take effect"
+                );
+                assert_eq!(rev.standing, SlotStanding::Pending);
+                assert_eq!(
+                    read_in_force(&mut lab, place_a, key.clone()).value,
+                    Value::Int(1_000)
+                );
+
+                release_limit(&mut lab, &mut seq, lim);
+            }
+        }
+    }
+
+    // After Limits are released, Alice and Owner2 write Pins cleanly again.
+    done(lab.call_at(
+        &alice,
+        setting::SET,
+        &SlotValue::pin(ORDERED_NORMAL_KEY, slot_a, Value::Int(4_500)),
+        place_a,
+    ));
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY).value,
+        Value::Int(4_500)
+    );
+    done(lab.call_at(
+        &owner2,
+        setting::SET,
+        &SlotValue::pin(ORDERED_RISKY_KEY, slot_a, Value::Int(4_500)),
+        place_a,
+    ));
+    assert_eq!(
+        read_in_force(&mut lab, place_a, ORDERED_RISKY_KEY).value,
+        Value::Int(4_500)
+    );
+
+    // 2. Corrupt/unreadable Pin row fails closed to `strictest` (0) with Source::Unreadable
+    //    and SlotStanding::Unreadable (`SG-2`).
+    let corrupt_key = core_setting::pin_value_row_key(&ORDERED_NORMAL_KEY, &slot_a);
+    let corrupt_draft = Draft {
+        key: corrupt_key,
+        kind: core_setting::KIND_VALUE,
+        place: core_setting::store_place(&slot_a),
+        body: vec![0xff, 0x00, 0xde, 0xad],
+        readers: None,
+    };
+    lab.plant(Batch::new().put(corrupt_draft));
+
+    let fail_closed = read_in_force(&mut lab, place_a, ORDERED_NORMAL_KEY);
+    assert_eq!(
+        (fail_closed.value, fail_closed.source, fail_closed.standing),
+        (
+            Value::Int(0),
+            Source::Unreadable(Some(slot_a)),
+            SlotStanding::Unreadable
+        ),
+        "corrupt Pin row must fail closed to strictest (0) with Source::Unreadable"
+    );
+}

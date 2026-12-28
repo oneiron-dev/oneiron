@@ -7,11 +7,10 @@
 
 use crate::compare::meet_of;
 use crate::key::KeyTable;
-use crate::read::{InForce, ReadAt, read_mark, value_in_force};
+use crate::read::{InForce, ReadAt, value_in_force};
 use crate::row::{SettingPlace, SlotId, expect_as_seen, fits, store_place, value_row_key};
 use crate::{KIND_FIT, TABLE_FIT, Value, words};
 use core_base::register::{Name, Refusal};
-use core_decls::setting::SetBy;
 use core_rows::store::{Batch, Draft, RowKey, View};
 use serde::{Deserialize, Serialize};
 
@@ -43,7 +42,6 @@ pub fn record_fit(view: &dyn View, keys: &KeyTable, slot: SlotId, value: Value, 
 /// when there is no fit).
 pub fn fitted_value(view: &dyn View, keys: &KeyTable, key: &Name, place: SettingPlace, at: &ReadAt) -> Result<InForce, Refusal> {
     let decl = keys.require(key)?;
-    let mark = read_mark(view, decl);
     let in_force = value_in_force(view, keys, key, at)?;
     let slot = SlotId { key: key.clone(), place };
     let fit = view
@@ -51,7 +49,7 @@ pub fn fitted_value(view: &dyn View, keys: &KeyTable, key: &Name, place: Setting
         .and_then(|r| r.read_in_form::<FitRow>().ok())
         .filter(|f| f.slot == slot && f.runs > 0 && fits(decl, &f.value).is_ok());
     let Some(fit) = fit else { return Ok(in_force) };
-    let value = if mark == SetBy::Risky && decl.rule.has_meet() {
+    let value = if decl.values_meet() {
         meet_of(decl, &fit.value, &in_force.value).unwrap_or_else(|| decl.strictest.clone())
     } else {
         fit.value

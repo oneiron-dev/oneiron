@@ -257,7 +257,8 @@ impl SettingPart {
         let mark = self
             .mark_among(&write.key, at.ancestors)
             .unwrap_or(decl.set_by);
-        if mark != SetBy::Risky
+        if write.value.is_pin()
+            || mark != SetBy::Risky
             || !decl.admits(write.place.kind())
             || decl.sync != crate::Sync::Vault
         {

@@ -218,7 +218,7 @@ pub(crate) fn lease_ms(gate: &Gate) -> Result<u64, Refusal> {
                     format!("{key} at {place:?} is {:?}", value.standing),
                 ));
             }
-            if value.source == Source::Row(place) {
+            if value.source == Source::Row(place) || value.source == Source::Pin(place) {
                 return core_run::lease_ms_of(&value.value).map(Some);
             }
             Ok(None)

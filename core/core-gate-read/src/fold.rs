@@ -2066,7 +2066,15 @@ fn fold_setting(
     if signer_is_owner
         && let (Some(holder), Some(p)) = (holder, &payload)
         && p.writes.iter().any(|w| {
-            auth.slot_write_suppressed(holder, &act.body.kind, &w.key, &w.place, circle_area, false)
+            auth.write_suppressed(
+                holder,
+                &act.body.kind,
+                &w.key,
+                &w.place,
+                circle_area,
+                false,
+                w.value.is_pin(),
+            )
         })
     {
         signer_is_owner = false;
@@ -2075,10 +2083,12 @@ fn fold_setting(
     // evaluated through the shared SettingAuthority module (matching live preflight).
     let owner_grants: Vec<OwnerGrant> =
         if let (Some(holder), false, Some(p)) = (holder, signer_is_owner, &payload) {
-            auth.owner_grants_for_writes(
+            auth.owner_grants_for_writes_with_pins(
                 holder,
                 &act.body.kind,
-                p.writes.iter().map(|w| (&w.key, &w.place)),
+                p.writes
+                    .iter()
+                    .map(|w| (&w.key, &w.place, w.value.is_pin())),
                 circle_area,
                 false,
                 &Reach::Vault,
@@ -2093,23 +2103,25 @@ fn fold_setting(
     };
     // For a normal key the act counts by these proofs: the power is live for an Owner, for a signer whose non-proposal
     // standing Grant for `setting.set` at the act's parents covers the required reach of every write in the act
-    // (a normal key at `SettingPlace::Project(project)` is judged at that project's reach; every other place and every
-    // risky key stay judged at `Reach::Vault`), or under an unspent direct-power `checkin.once_yes` for that exact
-    // normal-key `setting.set` / `setting.clear` write. For a risky key Setting's rule decides strictly from the Owner
-    // and Grant facts against the key's mark among the act's own ancestors: neither a project Grant nor a once-yes
-    // ever elevates `signer_is_owner` or bypasses `SetBy::Risky`.
+    // (a normal ordinary Value write at `SettingPlace::Project(project)` is judged at that project's reach; every Pin
+    // write/clear, every other place, and every risky key stay judged at `Reach::Vault`), or under an unspent
+    // direct-power `checkin.once_yes` for that exact normal-key `setting.set` / `setting.clear` write (at `Reach::Vault`
+    // for Pins). For a risky key Setting's rule decides strictly from the Owner and Grant facts against the key's mark
+    // among the act's own ancestors: neither a project Grant nor a once-yes ever elevates `signer_is_owner` or bypasses
+    // `SetBy::Risky`.
     let setting_once = if act.body.kind == core_setting::ACT_SET
         && let Some(p) = &payload
         && let [write] = p.writes.as_slice()
         && write.place.row().is_none()
         && !holder.is_some_and(|h| {
-            auth.slot_write_suppressed(
+            auth.write_suppressed(
                 h,
                 &act.body.kind,
                 &write.key,
                 &write.place,
                 circle_area,
                 false,
+                write.value.is_pin(),
             )
         }) {
         let mark = mark_of(&write.key);
@@ -2132,9 +2144,30 @@ fn fold_setting(
                     }
                     .digest(),
                 ),
+                core_setting::Written::PinSet(bytes) => (
+                    Name::new("setting.set"),
+                    crate::opening::OnceTarget::SettingPinSet {
+                        key: write.key.clone(),
+                        place: write.place,
+                        value: bytes.clone(),
+                    }
+                    .digest(),
+                ),
+                core_setting::Written::PinClear => (
+                    Name::new("setting.clear"),
+                    crate::opening::OnceTarget::SettingPinClear {
+                        key: write.key.clone(),
+                        place: write.place,
+                    }
+                    .digest(),
+                ),
             };
-            let target_reach =
-                crate::setting_authority::positive_write_reach(mark, &write.place, circle_area);
+            let target_reach = crate::setting_authority::positive_write_reach_for(
+                mark,
+                &write.place,
+                circle_area,
+                write.value.is_pin(),
+            );
             once_yes::matching_direct_power_once_yes(
                 &f.once_yes,
                 f,
@@ -2155,13 +2188,14 @@ fn fold_setting(
     let power_live = signer_is_owner
         || setting_once.is_some()
         || signer_person(f, act).is_some_and(|person| {
-            auth.writes_grant_live(
+            auth.writes_grant_live_with_pins(
                 Holder::person(person),
                 &act.body.kind,
-                payload
-                    .as_ref()
-                    .into_iter()
-                    .flat_map(|p| p.writes.iter().map(|w| (&w.key, &w.place))),
+                payload.as_ref().into_iter().flat_map(|p| {
+                    p.writes
+                        .iter()
+                        .map(|w| (&w.key, &w.place, w.value.is_pin()))
+                }),
                 mark_of,
                 circle_area,
                 false,

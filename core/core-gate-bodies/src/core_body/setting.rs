@@ -164,7 +164,7 @@ pub struct Nothing;
 /// nested call (the packs' need TRAIN-N1): defined once there.
 pub use core_decls::setting::{
     SeatSlotChange, SeatSlotDone, SeatSlotPrevious, SeatSlotWrite, Slot, SlotRevision, SlotValue,
-    ValueInForce,
+    SlotValueWithMode, SlotWithMode, ValueInForce, WriteMode,
 };
 
 /// The input of `setting.read_at_row` and `setting.clear_at_row`: a key, and the row of a kind the key names; with
@@ -416,6 +416,7 @@ fn expect_as_seen(view: &dyn View, key: RowKey, batch: Batch) -> Batch {
 /// Grant refuses the act there. So this judgement is the second one, at the write, of the first holder only: it can
 /// refuse what the door let through (the mark moved, the Grant ended), and it is never the proof that the other holders
 /// may change the key. A caller that runs this body without the door has judged the actor and nobody else.
+#[allow(clippy::too_many_arguments)]
 fn may_change(
     cx: &ActContext,
     view: &dyn View,
@@ -424,19 +425,64 @@ fn may_change(
     key: &Name,
     place: &SettingPlace,
     is_row: bool,
+    mode: WriteMode,
 ) -> Result<(MayChange, Batch), Refusal> {
+    let is_pin = mode == WriteMode::Pin;
     let mark = mark_now(view, facts, key)?;
     let decl = facts.tables.keys.require(key)?;
     let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
-    let is_owner =
-        auth.holder_is_owner_for_slot(cx.actor, act_kind, key, place, Some(cx.place), true);
-    let grant_reach = if !is_row && facts.folded.rooted && decl.sync == Sync::Vault {
+    let is_owner = auth.holder_is_owner_for_write(
+        cx.actor,
+        act_kind,
+        key,
+        place,
+        Some(cx.place),
+        true,
+        is_pin,
+    );
+    if is_pin {
+        if auth.pin_write_suppressed(cx.actor, act_kind, key, place, Some(cx.place), true) {
+            return Err(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                format!("an active Limit suppresses Setting Pin changes on {key}"),
+            ));
+        }
+        if mark == SetBy::Normal {
+            let once_vault_ok = matches!(
+                facts.grant_basis(),
+                core_decls::grant::GrantBasis::Once { ask }
+                    if !facts.folded.rooted
+                        || facts
+                            .folded
+                            .once_yes
+                            .for_ask(&core_checkin::AskId(*ask))
+                            .is_some_and(|e| e.spent_by.is_none() && e.yes.reach == Reach::Vault)
+            );
+            let allowed = is_owner
+                || once_vault_ok
+                || auth.normal_pin_grant_live(
+                    cx.actor,
+                    act_kind,
+                    key,
+                    place,
+                    Some(cx.place),
+                    true,
+                );
+            if !allowed {
+                return Err(Refusal::new(
+                    core_grant::words::MISSING_POWER,
+                    format!("Setting Pin changes on {key} require Reach::Vault authority"),
+                ));
+            }
+        }
+    }
+    let grant_reach = if is_pin || (!is_row && facts.folded.rooted && decl.sync == Sync::Vault) {
         Reach::Vault
     } else {
         Reach::At(cx.place)
     };
     let owner_grants: Vec<OwnerGrant> = match mark {
-        SetBy::Risky if !is_owner => auth.owner_grants_for_slot(
+        SetBy::Risky if !is_owner => auth.owner_grants_for_write(
             cx.actor,
             act_kind,
             key,
@@ -444,6 +490,7 @@ fn may_change(
             Some(cx.place),
             true,
             &grant_reach,
+            is_pin,
         ),
         _ => Vec::new(),
     };
@@ -468,6 +515,7 @@ fn item_exists(view: &dyn View, key: &Name, place: &SettingPlace) -> Result<(), 
 
 /// A set (`value: Some`) or a clear (`None`) of one slot. `row`: the row the act names, for a slot at a row; such a
 /// change is a stored row of this machine in every vault and is never signed.
+#[allow(clippy::too_many_arguments)]
 fn change(
     cx: &ActContext,
     view: &dyn View,
@@ -477,6 +525,7 @@ fn change(
     value: Option<Value>,
     row: Option<&core_setting::RowPlace>,
     proof: Option<GovernanceProof>,
+    mode: WriteMode,
 ) -> Result<CoreAnswer, Refusal> {
     let context = slot_fits(cx, facts, &place, row)?;
     let keys = &facts.tables.keys;
@@ -486,8 +535,9 @@ fn change(
         return Err(Refusal::new(super::words::ADMISSION_NOT_OWN_ACT, format!("the key {key} admits an import and is set only in an act of the caller's own, not by the body of {pack}")));
     }
     // TRIAL[verbs-a-17]: the actor's children (the people it is the verified grantor of) are not handed to a body, so no row is ever the actor's child's here.
-    let class = context.classify_change(
-        view, keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref(),
+    let is_pin = mode == WriteMode::Pin;
+    let class = context.classify_change_with_mode(
+        view, keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref(), mode,
     )?;
     // A machine's level has Machine's guard on every path (RP-8): the picked home keeps everything, so a generic set
     // or clear of the level at its slot is judged as the verb `machine.set_residence` is. A clear returns to the default.
@@ -505,13 +555,14 @@ fn change(
     // In a rooted vault the check is asked of Setting's part of the folded state, on the values the fold of this act
     // will hand it: an act the fold would not count is refused here, before it is drafted and signed.
     let auth = SettingAuthority::live(facts.folded, view, facts.times.authority);
-    let owner = auth.holder_is_owner_for_slot(
+    let owner = auth.holder_is_owner_for_write(
         cx.actor,
         &core_setting::ACT_SET,
         &key,
         &place,
         Some(cx.place),
         true,
+        is_pin,
     );
     let signer = if owner {
         ChangeSigner::Owner
@@ -519,9 +570,19 @@ fn change(
         ChangeSigner::UnderGrant
     };
     let folded = facts.folded.rooted.then_some(&*facts.folded.setting).filter(|_| row.is_none());
-    let row_write = match &value {
-        Some(v) => core_setting::set_as(view, keys, &key, place, v.clone(), signer, folded)?,
-        None => core_setting::clear_as(view, keys, &key, place, signer, folded)?,
+    let row_write = match (mode, &value) {
+        (WriteMode::Value, Some(v)) => {
+            core_setting::set_as(view, keys, &key, place, v.clone(), signer, folded)?
+        }
+        (WriteMode::Value, None) => {
+            core_setting::clear_as(view, keys, &key, place, signer, folded)?
+        }
+        (WriteMode::Pin, Some(v)) => {
+            core_setting::pin_as(view, keys, &key, place, v.clone(), signer, folded)?
+        }
+        (WriteMode::Pin, None) => {
+            core_setting::clear_pin_as(view, keys, &key, place, signer, folded)?
+        }
     };
     // The mark of the key: who may change it. What the verdict relied on is expected by the commit on both paths.
     let slot = SlotId {
@@ -529,11 +590,20 @@ fn change(
         place,
     };
     let setting = &facts.folded.setting;
-    let write = || {
-        let seen = setting.heads(&slot);
-        match &value {
-            Some(v) => SlotWrite::set(key.clone(), place, v, seen),
-            None => SlotWrite::clear(key.clone(), place, seen),
+    let write = || match mode {
+        WriteMode::Value => {
+            let seen = setting.heads(&slot);
+            match &value {
+                Some(v) => SlotWrite::set(key.clone(), place, v, seen),
+                None => SlotWrite::clear(key.clone(), place, seen),
+            }
+        }
+        WriteMode::Pin => {
+            let seen = setting.pin_heads(&slot);
+            match &value {
+                Some(v) => SlotWrite::pin_set(key.clone(), place, v, seen),
+                None => SlotWrite::pin_clear(key.clone(), place, seen),
+            }
         }
     };
     let (verdict, relied_on) = if let Some(proof) = &proof {
@@ -580,7 +650,7 @@ fn change(
                 "this scoped slot needs its signed governance proof",
             ));
         }
-        may_change(cx, view, facts, &core_setting::ACT_SET, &key, &place, row.is_some())?
+        may_change(cx, view, facts, &core_setting::ACT_SET, &key, &place, row.is_some(), mode)?
     };
     if value.is_some() {
         item_exists(view, &key, &place)?;
@@ -590,7 +660,15 @@ fn change(
         MayChange::UnderOwnerGrant(id) => Some(id),
         MayChange::Ordinary | MayChange::Owner => None,
     };
-    let listed = |batch: Batch| core_setting::record_change(view, keys, batch, &key, core_setting::value_change(view, keys, &key, place, value.as_ref())?, under);
+    let listed = |batch: Batch| {
+        let of = match mode {
+            WriteMode::Value => {
+                core_setting::value_change(view, keys, &key, place, value.as_ref())?
+            }
+            WriteMode::Pin => core_setting::pin_change(view, keys, &key, place, value.as_ref())?,
+        };
+        core_setting::record_change(view, keys, batch, &key, of, under)
+    };
     // CHOICE[C49]: with no root a change is a row of this one machine; once rooted, a vault key changes only by a signed act.
     let signed = row.is_none() && facts.folded.rooted && keys.require(&key)?.sync == Sync::Vault;
     let out = Change { direction: class.direction, relation: class.relation, signed };
@@ -709,7 +787,16 @@ pub(crate) fn install_diff(
         .map(|(key, requested)| {
             let target = keys.require(key)?;
             let under =
-                match may_change(cx, view, facts, &core_setting::ACT_BATCH, key, &place, false)?.0 {
+                match may_change(
+                    cx,
+                    view,
+                    facts,
+                    &core_setting::ACT_BATCH,
+                    key,
+                    &place,
+                    false,
+                    WriteMode::Value,
+                )?.0 {
                 MayChange::UnderOwnerGrant(id) => Some(id),
                 MayChange::Owner => None,
                 MayChange::Ordinary => setting_grant,
@@ -810,6 +897,7 @@ pub(crate) fn install_change(
         line.after.clone(),
         None,
         None,
+        WriteMode::Value,
     )?;
     let target = facts.tables.keys.require(&line.key)?;
     out.batch = out.batch.expect(
@@ -834,6 +922,8 @@ pub(crate) fn install_change(
 pub enum Changed {
     /// The value at a slot of this key, set or cleared.
     Value(Name),
+    /// An explicit Pin override at a slot of this key, set or cleared.
+    Pin(Name),
     /// Every key in an approved install, including a reversal.
     Install(Vec<Name>),
     /// The mark, risky or normal, of this key.
@@ -868,6 +958,20 @@ pub fn changed_by(verb: &Name, args: &[u8]) -> Option<Changed> {
             decl.overrides().map(|(key, _)| key.clone()).collect(),
         ));
     }
+    if *verb == SET {
+        let (a, _, mode) = core_setting::decode_write_args::<SlotValue>(args).ok()?;
+        return Some(match mode {
+            WriteMode::Value => Changed::Value(a.key),
+            WriteMode::Pin => Changed::Pin(a.key),
+        });
+    }
+    if *verb == CLEAR {
+        let (a, _, mode) = core_setting::decode_write_args::<Slot>(args).ok()?;
+        return Some(match mode {
+            WriteMode::Value => Changed::Value(a.key),
+            WriteMode::Pin => Changed::Pin(a.key),
+        });
+    }
     let (_, mark, key_of) = CHANGERS.into_iter().find(|(v, _, _)| v == verb)?;
     key_of(args).map(|key| if mark { Changed::Mark(key) } else { Changed::Value(key) })
 }
@@ -882,9 +986,12 @@ pub fn changes_a_value(verb: &Name) -> bool {
 /// is "a security control switched off"; a tightening and a normal key's change reach nothing. The
 /// Gate asks it through [`crate::core_body::reaches`].
 pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<std::collections::BTreeSet<Name>, Refusal> {
-    let at_row = |at: RowSlot, value: Option<Value>| row_slot(cx, view, facts, SET, &at).map(|(_, slot)| (at.key, slot, value));
-    let (key, place, value) = if *verb == SET {
-        args::<SlotValue>(&set_decl(), cx, input).map(|a| (a.key, a.place, Some(a.value)))?
+    let at_row = |at: RowSlot, value: Option<Value>| {
+        row_slot(cx, view, facts, SET, &at).map(|(_, slot)| (at.key, slot, value, WriteMode::Value))
+    };
+    let (key, place, value, mode) = if *verb == SET {
+        value_args::<SlotValue>(&set_decl(), cx, input)
+            .map(|(a, _, mode)| (a.key, a.place, Some(a.value), mode))?
     } else if *verb == SET_AT_ROW {
         args::<RowSlotValue>(&set_at_row_decl(), cx, input).and_then(|a| at_row(a.at, Some(a.value)))?
     } else if *verb == CLEAR_AT_ROW {
@@ -907,6 +1014,7 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
             &KEY_MODEL_ROLES,
             &a.place,
             false,
+            WriteMode::Value,
         )?;
         let slot = SlotId { key: KEY_MODEL_ROLES, place: a.place };
         let part = live_setting(view, facts);
@@ -920,42 +1028,53 @@ pub(crate) fn change_reaches(verb: &Name, cx: &ActContext, view: &dyn View, inpu
         let Some((_, next_value, _)) = planned else {
             return Err(stale_seat_slot());
         };
-        (KEY_MODEL_ROLES, a.place, next_value)
+        (KEY_MODEL_ROLES, a.place, next_value, WriteMode::Value)
     } else {
-        args::<Slot>(&clear_decl(), cx, input).map(|a| (a.key, a.place, None))?
+        value_args::<Slot>(&clear_decl(), cx, input)
+            .map(|(a, _, mode)| (a.key, a.place, None, mode))?
     };
-    let class = context_for(cx, facts).classify_change(
-        view, &facts.tables.keys, &setting_actor(cx)?, &Kin::default(), &key, place, value.as_ref(),
+    let class = context_for(cx, facts).classify_change_with_mode(
+        view,
+        &facts.tables.keys,
+        &setting_actor(cx)?,
+        &Kin::default(),
+        &key,
+        place,
+        value.as_ref(),
+        mode,
     )?;
     Ok(core_checkin::setting_change_reaches(mark_now(view, facts, &key)?, class.direction))
 }
 
-/// Existing set and clear forms are unchanged. A scoped call supplies the pair
-/// (ordinary arguments, GovernanceProof); malformed extensions never fall back to Any.
-fn value_args<T: serde::de::DeserializeOwned>(
+/// Decodes `setting.set` / `setting.clear` arguments in all four canonical shapes:
+/// 1. bare `T` -> `(T, None, WriteMode::Value)`,
+/// 2. `(T, WriteMode)` -> `(T, None, mode)`,
+/// 3. `(T, GovernanceProof)` -> `(T, Some(proof), WriteMode::Value)`,
+/// 4. `(T, GovernanceProof, WriteMode)` -> `(T, Some(proof), mode)`.
+/// Any malformed or non-canonical trailing bytes are strictly refused.
+fn value_args<T: serde::Serialize + serde::de::DeserializeOwned>(
     decl: &VerbDecl,
     cx: &ActContext,
     input: &[u8],
-) -> Result<(T, Option<GovernanceProof>), Refusal> {
+) -> Result<(T, Option<GovernanceProof>, WriteMode), Refusal> {
     let bytes = super::frame_args(decl, cx, input)?;
-    let (args, tail) = postcard::take_from_bytes(&bytes)
-        .map_err(|_| Refusal::new(words::INPUT_UNREADABLE, "invalid setting arguments"))?;
-    if tail.is_empty() {
-        return Ok((args, None));
-    }
-    let proof = postcard::from_bytes(tail)
-        .map_err(|_| Refusal::new(core_setting::words::BOUND_REFUSED, "invalid delegation"))?;
-    Ok((args, Some(proof)))
+    core_setting::decode_write_args::<T>(&bytes).map_err(|err| {
+        if err.word == core_setting::words::ACT_UNREADABLE {
+            Refusal::new(words::INPUT_UNREADABLE, err.why)
+        } else {
+            err
+        }
+    })
 }
 
 fn set(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let (a, proof) = value_args::<SlotValue>(&set_decl(), cx, input)?;
-    change(cx, view, facts, a.key, a.place, Some(a.value), None, proof)
+    let (a, proof, mode) = value_args::<SlotValue>(&set_decl(), cx, input)?;
+    change(cx, view, facts, a.key, a.place, Some(a.value), None, proof, mode)
 }
 
 fn clear(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
-    let (a, proof) = value_args::<Slot>(&clear_decl(), cx, input)?;
-    change(cx, view, facts, a.key, a.place, None, None, proof)
+    let (a, proof, mode) = value_args::<Slot>(&clear_decl(), cx, input)?;
+    change(cx, view, facts, a.key, a.place, None, None, proof, mode)
 }
 
 fn read_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
@@ -984,13 +1103,14 @@ fn set_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<
         Some(a.value),
         Some(&row),
         None,
+        WriteMode::Value,
     )
 }
 
 fn clear_at_row(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'_>) -> Result<CoreAnswer, Refusal> {
     let a: RowSlot = args(&clear_at_row_decl(), cx, input)?;
     let (row, slot) = row_slot(cx, view, facts, SET, &a)?;
-    change(cx, view, facts, a.key, slot, None, Some(&row), None)
+    change(cx, view, facts, a.key, slot, None, Some(&row), None, WriteMode::Value)
 }
 
 /// The bound source row resolved during preflight of a row-scoped Setting proposal.
@@ -1025,10 +1145,22 @@ pub fn preflight_proposal(
     facts: &CoreFacts<'_>,
 ) -> Result<ProposalPreflight, Refusal> {
     let (key, slot, value, row_place, bound_row) = if *verb == SET {
-        let a: SlotValue = args(&set_decl(), cx, input)?;
+        let (a, proof, mode) = value_args::<SlotValue>(&set_decl(), cx, input)?;
+        if mode == WriteMode::Pin || proof.is_some() {
+            return Err(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                "Setting Pin overrides and governed edits cannot be proposed",
+            ));
+        }
         (a.key, a.place, Some(a.value), None, None)
     } else if *verb == CLEAR {
-        let a: Slot = args(&clear_decl(), cx, input)?;
+        let (a, proof, mode) = value_args::<Slot>(&clear_decl(), cx, input)?;
+        if mode == WriteMode::Pin || proof.is_some() {
+            return Err(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                "Setting Pin overrides and governed edits cannot be proposed",
+            ));
+        }
         (a.key, a.place, None, None, None)
     } else if *verb == SET_AT_ROW {
         let a: RowSlotValue = args(&set_at_row_decl(), cx, input)?;
@@ -1305,7 +1437,16 @@ pub fn prepare_seat_slot(
         None => core_setting::clear_as(view, keys, &key, a.place, signer, folded)?,
     };
     let (verdict, relied_on) =
-        may_change(cx, view, facts, &core_setting::ACT_SET, &key, &a.place, false)?;
+        may_change(
+            cx,
+            view,
+            facts,
+            &core_setting::ACT_SET,
+            &key,
+            &a.place,
+            false,
+            WriteMode::Value,
+        )?;
     let relied_on = expect_as_seen(view, core_setting::value_row_key(&key, &a.place), relied_on);
     let under = match verdict {
         MayChange::UnderOwnerGrant(id) => Some(id),
@@ -1389,7 +1530,16 @@ fn seat_slot(
         None => core_setting::clear_as(view, keys, &key, a.place, signer, None)?,
     };
     let (verdict, relied_on) =
-        may_change(cx, view, facts, &core_setting::ACT_SET, &key, &a.place, false)?;
+        may_change(
+            cx,
+            view,
+            facts,
+            &core_setting::ACT_SET,
+            &key,
+            &a.place,
+            false,
+            WriteMode::Value,
+        )?;
     let under = match verdict {
         MayChange::UnderOwnerGrant(id) => Some(id),
         MayChange::Ordinary | MayChange::Owner => None,
@@ -3286,6 +3436,71 @@ mod tests {
             .expect("released per-key Limit restores Owner in prepare_seat_slot");
         call_unrooted_seat(&b, SettingPlace::Project(proj_a), area_a, at_seat_released)
             .expect("released per-key Limit restores Owner in seat_slot");
+    }
+
+    #[test]
+    fn pin_write_mode_value_args_change_reaches_changed_by_and_preflight_proposal() {
+        let mut b = Bench::new();
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        b.call(&MOVE_MARK, owner, world(), &MarkMove { key: KEY_CAP, to: SetBy::Risky }).unwrap();
+        let place = world();
+        let pin_set = SlotValue::pin(KEY_CAP, SettingPlace::Vault, Value::Int(4));
+        let pin_clear = Slot::pin(KEY_CAP, SettingPlace::Vault);
+
+        // 1. changed_by distinguishes Value vs Pin.
+        let val_set = SlotValue {
+            key: KEY_CAP,
+            place: SettingPlace::Vault,
+            value: Value::Int(4),
+        };
+        assert_eq!(changed_by(&SET, &encode(&val_set)), Some(Changed::Value(KEY_CAP)));
+        assert_eq!(changed_by(&SET, &encode(&pin_set)), Some(Changed::Pin(KEY_CAP)));
+        assert_eq!(changed_by(&CLEAR, &encode(&pin_clear)), Some(Changed::Pin(KEY_CAP)));
+
+        // 2. change_reaches treats EVERY Pin set or clear as Direction::Loosens -> SecurityControlOff on Risky!
+        assert_eq!(
+            b.reaches(&SET, owner, place, &pin_set),
+            vec![core_checkin::effects::SECURITY_CONTROL_OFF],
+            "Risky Pin set classifies as Loosens and reaches SecurityControlOff"
+        );
+        assert_eq!(
+            b.reaches(&CLEAR, owner, place, &pin_clear),
+            vec![core_checkin::effects::SECURITY_CONTROL_OFF],
+            "a Risky Pin clear classifies as Loosens and reaches SecurityControlOff"
+        );
+
+        // 3. preflight_proposal strictly rejects WriteMode::Pin.
+        let set_v = verbs().into_iter().find(|v| v.decl.name == SET).unwrap();
+        let clear_v = verbs().into_iter().find(|v| v.decl.name == CLEAR).unwrap();
+        let (set_frame, set_cx) = b.framed(&set_v, owner, place, encode(&pin_set));
+        let (clear_frame, clear_cx) = b.framed(&clear_v, owner, place, encode(&pin_clear));
+        let snap = b.store.snapshot();
+        let facts = b.facts();
+        assert_eq!(
+            preflight_proposal(&SET, &set_cx, &snap, &set_frame, &facts)
+                .unwrap_err()
+                .word,
+            core_grant::words::MISSING_POWER
+        );
+        assert_eq!(
+            preflight_proposal(&CLEAR, &clear_cx, &snap, &clear_frame, &facts)
+                .unwrap_err()
+                .word,
+            core_grant::words::MISSING_POWER
+        );
+
+        // 4. Malformed / non-canonical trailing bytes are strictly refused (never fall back to Value).
+        let mut malformed = encode(&SlotValue {
+            key: KEY_CAP,
+            place: SettingPlace::Vault,
+            value: Value::Int(5),
+        });
+        malformed.push(0x02);
+        let (bad_frame, bad_cx) = b.framed(&set_v, owner, place, malformed.clone());
+        assert!(change_reaches(&SET, &bad_cx, &snap, &bad_frame, &facts).is_err());
+        drop(snap);
+        assert!(b.call_raw(&SET, owner, place, malformed).is_err());
     }
 }
 

@@ -682,6 +682,17 @@ pub enum Source {
     BrokenRule,
     /// A circle contributed but the reader may not inspect its identity.
     HiddenCircle,
+    /// An explicit Pin override at this place decided (ARCH-0086 `#the-read`).
+    Pin(SettingPlace),
+}
+
+/// Whether `setting.set` / `setting.clear` writes an ordinary value row or an explicit Pin
+/// override (ARCH-0086 `#the-read` / `#the-rule`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WriteMode {
+    #[default]
+    Value,
+    Pin,
 }
 
 /// The input of `setting.set`: a value of a key at a place. A body sends it as the arguments of an input frame
@@ -699,10 +710,53 @@ pub struct SlotValue {
 }
 
 /// One slot of a Setting: a key at a place. Input of `setting.clear` and `setting.read_slot`.
+impl SlotValue {
+    /// Pair this value write with an explicit [`WriteMode`] (wire-encoded identically to
+    /// `(SlotValue, WriteMode)`).
+    pub fn with_mode(self, mode: WriteMode) -> SlotValueWithMode {
+        SlotValueWithMode { slot: self, mode }
+    }
+
+    /// Construct a [`WriteMode::Pin`] value write.
+    pub fn pin(key: Name, place: SettingPlace, value: Value) -> SlotValueWithMode {
+        SlotValue { key, place, value }.with_mode(WriteMode::Pin)
+    }
+}
+
+/// Typed `setting.set` request carrying an explicit [`WriteMode`], wire-identical in postcard
+/// to `(SlotValue, WriteMode)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotValueWithMode {
+    pub slot: SlotValue,
+    pub mode: WriteMode,
+}
+
+/// One slot of a Setting: a key at a place. Input of `setting.clear` and `setting.read_slot`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Slot {
     pub key: Name,
     pub place: SettingPlace,
+}
+
+impl Slot {
+    /// Pair this clear request with an explicit [`WriteMode`] (wire-encoded identically to
+    /// `(Slot, WriteMode)`).
+    pub fn with_mode(self, mode: WriteMode) -> SlotWithMode {
+        SlotWithMode { slot: self, mode }
+    }
+
+    /// Construct a [`WriteMode::Pin`] clear request.
+    pub fn pin(key: Name, place: SettingPlace) -> SlotWithMode {
+        Slot { key, place }.with_mode(WriteMode::Pin)
+    }
+}
+
+/// Typed `setting.clear` request carrying an explicit [`WriteMode`], wire-identical in postcard
+/// to `(Slot, WriteMode)`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlotWithMode {
+    pub slot: Slot,
+    pub mode: WriteMode,
 }
 
 /// The output of `setting.read_slot`: one slot's own value (none when absent and inherited),
@@ -968,5 +1022,42 @@ mod tests {
             signed: true,
         };
         assert_eq!(decode::<SeatSlotDone>(&encode(&done).unwrap()).unwrap(), done);
+    }
+
+    #[test]
+    fn write_mode_wrappers_and_source_pin_round_trip() {
+        let place = SettingPlace::Project(Id::of(
+            core_base::fingerprint::Purpose::new("test.pin_wire"),
+            &[b"p1"],
+        ));
+        let sv = SlotValue {
+            key: Name::new("board.budget.total"),
+            place,
+            value: Value::Int(5_000),
+        };
+        let wrapped_set = sv.clone().with_mode(WriteMode::Pin);
+        assert_eq!(
+            SlotValue::pin(sv.key.clone(), sv.place, sv.value.clone()),
+            wrapped_set
+        );
+        assert_eq!(
+            decode::<SlotValueWithMode>(&encode(&wrapped_set).unwrap()).unwrap(),
+            wrapped_set
+        );
+        let slot = Slot {
+            key: sv.key.clone(),
+            place,
+        };
+        let wrapped_clear = slot.clone().with_mode(WriteMode::Pin);
+        assert_eq!(Slot::pin(slot.key.clone(), slot.place), wrapped_clear);
+        assert_eq!(
+            decode::<SlotWithMode>(&encode(&wrapped_clear).unwrap()).unwrap(),
+            wrapped_clear
+        );
+        assert_eq!(WriteMode::default(), WriteMode::Value);
+        assert_eq!(decode::<WriteMode>(&encode(&WriteMode::Pin).unwrap()).unwrap(), WriteMode::Pin);
+
+        let pin_src = Source::Pin(place);
+        assert_eq!(decode::<Source>(&encode(&pin_src).unwrap()).unwrap(), pin_src);
     }
 }

@@ -615,14 +615,20 @@ fn normal_setting_once_countable(
     args: &[u8],
 ) -> bool {
     use crate::core_body::part_a;
-    use core_decls::setting::{SetBy, Sync};
+    use core_decls::setting::{SetBy, Sync, WriteMode};
 
     let parsed = if *verb == part_a::setting::SET {
-        decode_exact_args::<part_a::setting::SlotValue>(args).map(|a| (a.key, a.place))
+        core_setting::decode_write_args::<part_a::setting::SlotValue>(args)
+            .ok()
+            .filter(|(_, proof, _)| proof.is_none())
+            .map(|(a, _, mode)| (a.key, a.place, mode))
     } else {
-        decode_exact_args::<part_a::setting::Slot>(args).map(|a| (a.key, a.place))
+        core_setting::decode_write_args::<part_a::setting::Slot>(args)
+            .ok()
+            .filter(|(_, proof, _)| proof.is_none())
+            .map(|(a, _, mode)| (a.key, a.place, mode))
     };
-    let Some((key, slot_place)) = parsed else {
+    let Some((key, slot_place, mode)) = parsed else {
         return false;
     };
     if slot_place.row().is_some() {
@@ -636,15 +642,19 @@ fn normal_setting_once_countable(
     {
         return false;
     }
-    if read.folded.rooted && decl.sync == Sync::Vault {
-        let target_reach = match slot_place {
-            core_setting::SettingPlace::Project(project) => {
-                core_decls::grant::Reach::At(core_rows::scope::Place {
-                    project: core_rows::scope::Axis::One(project),
-                    ..core_vault::log::log_place()
-                })
+    if mode == WriteMode::Pin || (read.folded.rooted && decl.sync == Sync::Vault) {
+        let target_reach = if mode == WriteMode::Pin {
+            core_decls::grant::Reach::Vault
+        } else {
+            match slot_place {
+                core_setting::SettingPlace::Project(project) => {
+                    core_decls::grant::Reach::At(core_rows::scope::Place {
+                        project: core_rows::scope::Axis::One(project),
+                        ..core_vault::log::log_place()
+                    })
+                }
+                _ => core_decls::grant::Reach::Vault,
             }
-            _ => core_decls::grant::Reach::Vault,
         };
         let Ok(chain) = crate::judge::parent_chain_of(read, &place) else {
             return false;

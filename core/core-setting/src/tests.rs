@@ -337,36 +337,176 @@ fn a_family_key_holds_one_value_per_item_and_each_items_row_meets_the_vaults() {
     const PER_LINE: Name = Name::new("test.line.cap_per_day");
     const LINE_MODEL: Name = Name::new("test.line.model");
     let mut all = decls();
-    all.push((CORE, KeyDecl::new(PER_LINE, Value::Int(10), Value::Int(0), CompareRule::SmallerIsStricter).at(&[Vault, Item])));
-    all.push((CORE, KeyDecl::new(LINE_MODEL, text("local"), text("none"), CompareRule::NotComparable).at(&[Vault, Item])));
+    all.push((
+        CORE,
+        KeyDecl::new(
+            PER_LINE,
+            Value::Int(10),
+            Value::Int(0),
+            CompareRule::SmallerIsStricter,
+        )
+        .at(&[Vault, Item]),
+    ));
+    all.push((
+        CORE,
+        KeyDecl::new(
+            LINE_MODEL,
+            text("local"),
+            text("none"),
+            CompareRule::NotComparable,
+        )
+        .at(&[Vault, Item]),
+    ));
     let keys = KeyTable::build(all).unwrap();
     let (store, mut w) = Store::open_in_memory();
     apply(&mut w, first_commit(&keys), "first commit");
     let (a, b) = (id("line a"), id("line b"));
     let after = store.snapshot().seq();
-    set_now(&store, &mut w, &keys, &PER_LINE, SettingPlace::Item(a), Value::Int(4));
-    let entry = store.feed_since(after).pop().unwrap();
-    assert_eq!(slot_of_row_key(&entry.key), Some(SlotId { key: PER_LINE, place: SettingPlace::Item(a) }));
-    assert_eq!(SettingPlace::Item(a).location(id("world")), core_rows::scope::Location::Vault);
-    let in_a = read(&store, &keys, &PER_LINE, &ReadAt::item(a));
-    assert_eq!((in_a.value, in_a.source), (Value::Int(4), Source::Row(SettingPlace::Item(a))));
-    assert_eq!(read(&store, &keys, &PER_LINE, &ReadAt::item(b)).value, Value::Int(10), "another item reads the vault's");
-    set_now(&store, &mut w, &keys, &PER_LINE, SettingPlace::Vault, Value::Int(2));
-    assert_eq!(
-        read(&store, &keys, &PER_LINE, &ReadAt::item(a)).value,
+    set_now(
+        &store,
+        &mut w,
+        &keys,
+        &PER_LINE,
+        SettingPlace::Item(a),
         Value::Int(4),
-        "an ordinary key's item row wins over the vault's"
+    );
+    let entry = store.feed_since(after).pop().unwrap();
+    assert_eq!(
+        slot_of_row_key(&entry.key),
+        Some(SlotId {
+            key: PER_LINE,
+            place: SettingPlace::Item(a)
+        })
+    );
+    assert_eq!(
+        SettingPlace::Item(a).location(id("world")),
+        core_rows::scope::Location::Vault
+    );
+    let in_a = read(&store, &keys, &PER_LINE, &ReadAt::item(a));
+    assert_eq!(
+        (in_a.value, in_a.source),
+        (Value::Int(4), Source::Row(SettingPlace::Item(a)))
+    );
+    assert_eq!(
+        read(&store, &keys, &PER_LINE, &ReadAt::item(b)).value,
+        Value::Int(10),
+        "another item reads the vault's"
+    );
+    set_now(
+        &store,
+        &mut w,
+        &keys,
+        &PER_LINE,
+        SettingPlace::Vault,
+        Value::Int(2),
+    );
+    // Strict ordered ceiling: an ordinary item Value row (4) stays clamped to the stricter Vault ceiling (2).
+    let clamped = read(&store, &keys, &PER_LINE, &ReadAt::item(a));
+    assert_eq!(
+        (clamped.value, clamped.source),
+        (Value::Int(2), Source::Row(SettingPlace::Vault)),
+        "ordinary item Value row stays clamped to the vault's stricter ceiling"
     );
     assert_eq!(
         read(&store, &keys, &PER_LINE, &ReadAt::item(b)).value,
         Value::Int(2),
         "an item with no row still reads the vault's"
     );
-    set_now(&store, &mut w, &keys, &LINE_MODEL, SettingPlace::Item(b), text("remote"));
-    assert_eq!(read(&store, &keys, &LINE_MODEL, &ReadAt::item(b)).value, text("remote"), "no order: the item's own row decides");
-    assert_eq!(read(&store, &keys, &LINE_MODEL, &ReadAt::item(a)).value, text("local"));
-    let not_admitted = set(&store.snapshot(), &keys, &CAP, SettingPlace::Item(a), Value::Int(1)).unwrap_err();
-    assert_eq!(not_admitted.word, words::PLACE_NOT_ADMITTED, "a key that declares no item holds no value per item");
+    // Explicit Pin at item a widens cleanly past the vault ceiling; a stricter Value row at item a
+    // still narrows the Pin; clearing the Pin restores the vault ceiling.
+    apply(
+        &mut w,
+        pin_as(
+            &store.snapshot(),
+            &keys,
+            &PER_LINE,
+            SettingPlace::Item(a),
+            Value::Int(4),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap(),
+        "pin item a",
+    );
+    let pinned = read(&store, &keys, &PER_LINE, &ReadAt::item(a));
+    assert_eq!(
+        (pinned.value, pinned.source),
+        (Value::Int(4), Source::Pin(SettingPlace::Item(a)))
+    );
+    assert_eq!(
+        read(&store, &keys, &PER_LINE, &ReadAt::item(b)).value,
+        Value::Int(2),
+        "another item stays clamped"
+    );
+    set_now(
+        &store,
+        &mut w,
+        &keys,
+        &PER_LINE,
+        SettingPlace::Item(a),
+        Value::Int(3),
+    );
+    let narrowed = read(&store, &keys, &PER_LINE, &ReadAt::item(a));
+    assert_eq!(
+        (narrowed.value, narrowed.source),
+        (Value::Int(3), Source::Row(SettingPlace::Item(a)))
+    );
+    apply(
+        &mut w,
+        clear(&store.snapshot(), &keys, &PER_LINE, SettingPlace::Item(a)).unwrap(),
+        "clear item a value",
+    );
+    assert_eq!(
+        read(&store, &keys, &PER_LINE, &ReadAt::item(a)).source,
+        Source::Pin(SettingPlace::Item(a))
+    );
+    apply(
+        &mut w,
+        clear_pin_as(
+            &store.snapshot(),
+            &keys,
+            &PER_LINE,
+            SettingPlace::Item(a),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap(),
+        "clear item a pin",
+    );
+    assert_eq!(
+        read(&store, &keys, &PER_LINE, &ReadAt::item(a)).value,
+        Value::Int(2)
+    );
+    set_now(
+        &store,
+        &mut w,
+        &keys,
+        &LINE_MODEL,
+        SettingPlace::Item(b),
+        text("remote"),
+    );
+    assert_eq!(
+        read(&store, &keys, &LINE_MODEL, &ReadAt::item(b)).value,
+        text("remote"),
+        "no order: the item's own row decides"
+    );
+    assert_eq!(
+        read(&store, &keys, &LINE_MODEL, &ReadAt::item(a)).value,
+        text("local")
+    );
+    let not_admitted = set(
+        &store.snapshot(),
+        &keys,
+        &CAP,
+        SettingPlace::Item(a),
+        Value::Int(1),
+    )
+    .unwrap_err();
+    assert_eq!(
+        not_admitted.word,
+        words::PLACE_NOT_ADMITTED,
+        "a key that declares no item holds no value per item"
+    );
 }
 
 #[test]
@@ -891,18 +1031,89 @@ fn a_packs_proposed_default_waits_for_the_owner_or_a_pack_trust_grant_for_its_cl
 #[test]
 fn a_fitted_value_is_kept_per_slot_and_never_widens_the_value_in_force() {
     let (store, mut w, keys) = opened();
-    let in_a = SlotId { key: CAP, place: project("a") };
-    apply(&mut w, record_fit(&store.snapshot(), &keys, in_a.clone(), Value::Int(4), 3).unwrap(), "a fit in project a");
+    let in_a = SlotId {
+        key: CAP,
+        place: project("a"),
+    };
+    apply(
+        &mut w,
+        record_fit(&store.snapshot(), &keys, in_a.clone(), Value::Int(4), 3).unwrap(),
+        "a fit in project a",
+    );
     let reader = at(&[(0, "a")]);
-    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(4));
-    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, SettingPlace::Vault, &ReadAt::vault()).unwrap().value, Value::Int(10), "never the vault's");
-    apply(&mut w, record_fit(&store.snapshot(), &keys, in_a.clone(), Value::Int(50), 3).unwrap(), "a wider fit");
     assert_eq!(
         fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader)
             .unwrap()
             .value,
-        Value::Int(50),
-        "an ordinary key's fit stands"
+        Value::Int(4)
+    );
+    assert_eq!(
+        fitted_value(
+            &store.snapshot(),
+            &keys,
+            &CAP,
+            SettingPlace::Vault,
+            &ReadAt::vault()
+        )
+        .unwrap()
+        .value,
+        Value::Int(10),
+        "never the vault's"
+    );
+    apply(
+        &mut w,
+        record_fit(&store.snapshot(), &keys, in_a.clone(), Value::Int(50), 3).unwrap(),
+        "a wider fit",
+    );
+    // Strict ordered ceilings: on ANY ordered key (Normal or Risky), a fit never widens past the ceiling.
+    assert_eq!(
+        fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader)
+            .unwrap()
+            .value,
+        Value::Int(10),
+        "an ordered normal key's fit stays clamped to the ceiling"
+    );
+    // An explicit Pin widens the ceiling, allowing fits up to the Pin; clearing the Pin restores the ceiling.
+    apply(
+        &mut w,
+        pin_as(
+            &store.snapshot(),
+            &keys,
+            &CAP,
+            project("a"),
+            Value::Int(30),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap(),
+        "pin project a",
+    );
+    assert_eq!(
+        fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader)
+            .unwrap()
+            .value,
+        Value::Int(30),
+        "fit clamps to the widened Pin ceiling"
+    );
+    apply(
+        &mut w,
+        clear_pin_as(
+            &store.snapshot(),
+            &keys,
+            &CAP,
+            project("a"),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap(),
+        "clear pin project a",
+    );
+    assert_eq!(
+        fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader)
+            .unwrap()
+            .value,
+        Value::Int(10),
+        "clearing the Pin restores the default ceiling"
     );
     apply(
         &mut w,
@@ -916,12 +1127,53 @@ fn a_fitted_value_is_kept_per_slot_and_never_widens_the_value_in_force() {
         Value::Int(10),
         "a risky key's fit never widens"
     );
-    apply(&mut w, record_fit(&store.snapshot(), &keys, in_a, Value::Int(1), 0).unwrap(), "no runs of its own");
-    assert_eq!(fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader).unwrap().value, Value::Int(10));
-    let model = SlotId { key: MODEL, place: SettingPlace::Vault };
-    apply(&mut w, record_fit(&store.snapshot(), &keys, model, text("small"), 2).unwrap(), "a fit with no order");
-    assert_eq!(fitted_value(&store.snapshot(), &keys, &MODEL, SettingPlace::Vault, &ReadAt::vault()).unwrap().value, text("small"));
-    assert_eq!(record_fit(&store.snapshot(), &keys, SlotId { key: CAP, place: SettingPlace::Vault }, text("x"), 1).unwrap_err().word, words::WRONG_TYPE);
+    apply(
+        &mut w,
+        record_fit(&store.snapshot(), &keys, in_a, Value::Int(1), 0).unwrap(),
+        "no runs of its own",
+    );
+    assert_eq!(
+        fitted_value(&store.snapshot(), &keys, &CAP, project("a"), &reader)
+            .unwrap()
+            .value,
+        Value::Int(10)
+    );
+    let model = SlotId {
+        key: MODEL,
+        place: SettingPlace::Vault,
+    };
+    apply(
+        &mut w,
+        record_fit(&store.snapshot(), &keys, model, text("small"), 2).unwrap(),
+        "a fit with no order",
+    );
+    assert_eq!(
+        fitted_value(
+            &store.snapshot(),
+            &keys,
+            &MODEL,
+            SettingPlace::Vault,
+            &ReadAt::vault()
+        )
+        .unwrap()
+        .value,
+        text("small")
+    );
+    assert_eq!(
+        record_fit(
+            &store.snapshot(),
+            &keys,
+            SlotId {
+                key: CAP,
+                place: SettingPlace::Vault
+            },
+            text("x"),
+            1
+        )
+        .unwrap_err()
+        .word,
+        words::WRONG_TYPE
+    );
 }
 
 /// The vault's list of changes (draft.md chapter 2, item 4): a change of a value and a move of a mark each leave one
@@ -1064,9 +1316,21 @@ fn setting_place_circle_preserves_existing_bytes_and_meets_strictest() {
         row: None,
     };
     assert!(slot_fits(&act, &Circle(a)));
-    assert!(!slot_fits(&ActAt { place: &store_place(&Project(a)), ..act }, &Circle(a)));
+    assert!(!slot_fits(
+        &ActAt {
+            place: &store_place(&Project(a)),
+            ..act
+        },
+        &Circle(a)
+    ));
     let slot = slot_of_row_key(&value_row_key(&CAP, &Circle(a))).unwrap();
-    assert_eq!(slot, SlotId { key: CAP, place: Circle(a) });
+    assert_eq!(
+        slot,
+        SlotId {
+            key: CAP,
+            place: Circle(a)
+        }
+    );
     let refused = set(&store.snapshot(), &original, &CAP, Circle(a), Value::Int(7));
     assert_eq!(refused.unwrap_err().word, words::PLACE_NOT_ADMITTED);
 
@@ -1080,22 +1344,94 @@ fn setting_place_circle_preserves_existing_bytes_and_meets_strictest() {
     .unwrap();
     for (circle, cap, wait, mode) in [(a, 7, 50, "x"), (b, 4, 30, "y"), (general, 2, 90, "z")] {
         set_now(&store, &mut w, &keys, &CAP, Circle(circle), Value::Int(cap));
-        set_now(&store, &mut w, &keys, &WAIT, Circle(circle), Value::Int(wait));
+        set_now(
+            &store,
+            &mut w,
+            &keys,
+            &WAIT,
+            Circle(circle),
+            Value::Int(wait),
+        );
         set_now(&store, &mut w, &keys, &MODEL, Circle(circle), text(mode));
     }
     let view = store.snapshot();
     let at = ReadAt::vault();
     let read = |key: &Name, area: &[Id]| {
-        at.value_in_force(&view, &keys, key, area, &[general]).unwrap()
+        at.value_in_force(&view, &keys, key, area, &[general])
+            .unwrap()
     };
     let cap = read(&CAP, &[a, b]);
-    assert_eq!((cap.value, cap.source), (Value::Int(4), Source::Row(Circle(b))));
+    assert_eq!(
+        (cap.value, cap.source),
+        (Value::Int(4), Source::Row(Circle(b)))
+    );
     assert_eq!(read(&CAP, &[b, a]).value, Value::Int(4));
     assert_eq!(read(&CAP, &[id("unset")]).value, Value::Int(2));
-    assert_eq!(read(&WAIT, &[a, b]).value, Value::Int(50));
+    // WAIT (LargerIsStricter, default 60, SetBy::Normal): ordinary circle Values 50 & 30 stay
+    // clamped to the stricter default 60; explicit Pins widen to meet(50, 30) = 50.
+    let wait_clamped = read(&WAIT, &[a, b]);
+    assert_eq!(
+        (wait_clamped.value, wait_clamped.source),
+        (Value::Int(60), Source::Default)
+    );
     let mode = read(&MODEL, &[a, b]);
-    assert_eq!((mode.source, mode.standing), (Source::Conflict, SlotStanding::Conflict));
+    assert_eq!(
+        (mode.source, mode.standing),
+        (Source::Conflict, SlotStanding::Conflict)
+    );
     assert_eq!(mode.value, text("none"));
+
+    for (circle, wait) in [(a, 50), (b, 30)] {
+        let batch = pin_as(
+            &store.snapshot(),
+            &keys,
+            &WAIT,
+            Circle(circle),
+            Value::Int(wait),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap();
+        apply(&mut w, batch, "pin wait at circle");
+    }
+    let view = store.snapshot();
+    let wait_pinned = at
+        .value_in_force(&view, &keys, &WAIT, &[a, b], &[general])
+        .unwrap();
+    assert_eq!(
+        (wait_pinned.value, wait_pinned.source),
+        (Value::Int(50), Source::Pin(Circle(a)))
+    );
+    // A stricter same-scope Value narrows the active Pin; clearing restores the default ceiling 60.
+    set_now(&store, &mut w, &keys, &WAIT, Circle(a), Value::Int(55));
+    let view = store.snapshot();
+    let wait_narrowed = at
+        .value_in_force(&view, &keys, &WAIT, &[a, b], &[general])
+        .unwrap();
+    assert_eq!(
+        (wait_narrowed.value, wait_narrowed.source),
+        (Value::Int(55), Source::Row(Circle(a)))
+    );
+    for circle in [a, b] {
+        let batch = clear_pin_as(
+            &store.snapshot(),
+            &keys,
+            &WAIT,
+            Circle(circle),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap();
+        apply(&mut w, batch, "clear wait pin");
+    }
+    let view = store.snapshot();
+    let wait_restored = at
+        .value_in_force(&view, &keys, &WAIT, &[a, b], &[general])
+        .unwrap();
+    assert_eq!(
+        (wait_restored.value, wait_restored.source),
+        (Value::Int(60), Source::Default)
+    );
 }
 
 #[test]
@@ -2040,6 +2376,252 @@ fn p07_omitted_subject_on_circle_key_reads_at_person_not_actor() {
         .unwrap();
     assert_eq!(read_acting.effective.value, Value::Int(40));
     assert_eq!(read_acting.effective.source, Source::Row(agent_at_row));
+}
+
+#[test]
+fn pin_wire_storage_fold_rooting_unordered_and_decode_args() {
+    use core_rows::act::FoldRule;
+
+    // 1. decode_write_args: all 4 canonical shapes + strict refusal of malformed/non-canonical tails.
+    let place = project("p1");
+    let sv = SlotValue {
+        key: CAP,
+        place,
+        value: Value::Int(42),
+    };
+    let slot = Slot { key: CAP, place };
+    let proof = GovernanceProof::Vote { version: id("v1") };
+
+    assert_eq!(
+        decode_write_args::<SlotValue>(&postcard::to_allocvec(&sv).unwrap()).unwrap(),
+        (sv.clone(), None, WriteMode::Value)
+    );
+    let sv_pin_bytes = postcard::to_allocvec(&sv.clone().with_mode(WriteMode::Pin)).unwrap();
+    assert_eq!(
+        decode_write_args::<SlotValue>(&sv_pin_bytes).unwrap(),
+        (sv.clone(), None, WriteMode::Pin)
+    );
+    let sv_val_bytes = postcard::to_allocvec(&(sv.clone(), WriteMode::Value)).unwrap();
+    assert_eq!(
+        decode_write_args::<SlotValue>(&sv_val_bytes).unwrap(),
+        (sv.clone(), None, WriteMode::Value)
+    );
+    let sv_proof_bytes = postcard::to_allocvec(&(sv.clone(), proof.clone())).unwrap();
+    assert_eq!(
+        decode_write_args::<SlotValue>(&sv_proof_bytes).unwrap(),
+        (sv.clone(), Some(proof.clone()), WriteMode::Value)
+    );
+    let sv_both_bytes =
+        postcard::to_allocvec(&(sv.clone(), proof.clone(), WriteMode::Pin)).unwrap();
+    assert_eq!(
+        decode_write_args::<SlotValue>(&sv_both_bytes).unwrap(),
+        (sv.clone(), Some(proof.clone()), WriteMode::Pin)
+    );
+    let slot_pin_bytes = postcard::to_allocvec(&slot.clone().with_mode(WriteMode::Pin)).unwrap();
+    assert_eq!(
+        decode_write_args::<Slot>(&slot_pin_bytes).unwrap(),
+        (slot.clone(), None, WriteMode::Pin)
+    );
+    // Malformed / non-canonical trailing bytes must be strictly refused (never fall back to Value).
+    let base = postcard::to_allocvec(&sv).unwrap();
+    for bad_tail in [
+        vec![2u8],
+        vec![0x80, 0x00],
+        vec![0, 0],
+        vec![1, 0],
+        vec![0xff, 0xff],
+    ] {
+        let mut bytes = base.clone();
+        bytes.extend_from_slice(&bad_tail);
+        assert!(
+            decode_write_args::<SlotValue>(&bytes).is_err(),
+            "bad tail {bad_tail:?}"
+        );
+    }
+
+    // 2. Pin keyspace is disjoint from Value keyspace and coexists independently.
+    let vkey = value_row_key(&CAP, &place);
+    let pkey = pin_value_row_key(&CAP, &place);
+    assert_ne!(vkey, pkey);
+    assert_eq!(slot_of_row_key(&pkey), None);
+    assert_eq!(pin_of_row_key(&vkey), None);
+    assert_eq!(pin_of_row_key(&pkey), Some(SlotId { key: CAP, place }));
+
+    // 3. Unordered key: narrowest Pin wins over wider rows and over Value at equal rank;
+    // disagreeing Pins at equal rank conflict fail-closed.
+    let (store, mut w, keys) = opened();
+    set_now(
+        &store,
+        &mut w,
+        &keys,
+        &MODEL,
+        SettingPlace::Vault,
+        text("vault"),
+    );
+    set_now(&store, &mut w, &keys, &MODEL, project("p1"), text("p1-val"));
+    let p1_pin = pin_as(
+        &store.snapshot(),
+        &keys,
+        &MODEL,
+        project("p1"),
+        text("p1-pin"),
+        ChangeSigner::Owner,
+        None,
+    )
+    .unwrap();
+    apply(&mut w, p1_pin, "pin model p1");
+    let at_p1 = read(&store, &keys, &MODEL, &at(&[(0, "p1")]));
+    assert_eq!(
+        (at_p1.value, at_p1.source),
+        (text("p1-pin"), Source::Pin(project("p1")))
+    );
+    set_now(&store, &mut w, &keys, &MODEL, project("c1"), text("c1-val"));
+    let at_c1 = read(&store, &keys, &MODEL, &at(&[(0, "c1"), (1, "p1")]));
+    assert_eq!(
+        (at_c1.value, at_c1.source),
+        (text("c1-val"), Source::Row(project("c1")))
+    );
+    let p2_pin = pin_as(
+        &store.snapshot(),
+        &keys,
+        &MODEL,
+        project("p2"),
+        text("p2-pin"),
+        ChangeSigner::Owner,
+        None,
+    )
+    .unwrap();
+    apply(&mut w, p2_pin, "pin model p2");
+    let conflict = read(
+        &store,
+        &keys,
+        &MODEL,
+        &at(&[(0, "c2"), (1, "p1"), (1, "p2")]),
+    );
+    assert_eq!(
+        (conflict.value, conflict.source, conflict.standing),
+        (text("none"), Source::Conflict, SlotStanding::Conflict)
+    );
+
+    // 4. Rooting + SettingPart independent pins/slots + projection + from_rows.
+    set_now(&store, &mut w, &keys, &CAP, project("p1"), Value::Int(5));
+    let cap_pin = pin_as(
+        &store.snapshot(),
+        &keys,
+        &CAP,
+        project("p1"),
+        Value::Int(25),
+        ChangeSigner::Owner,
+        None,
+    )
+    .unwrap();
+    apply(&mut w, cap_pin, "pin cap p1");
+    let root = rooting_payload(&store.snapshot(), &keys);
+    assert!(
+        root.writes
+            .iter()
+            .any(|w| w.key == CAP && w.place == project("p1") && !w.value.is_pin())
+    );
+    assert!(
+        root.writes
+            .iter()
+            .any(|w| w.key == CAP && w.place == project("p1") && w.value.is_pin())
+    );
+    let mut part = SettingPart::new();
+    let proofs = owner_proofs();
+    let empty_anc = BTreeSet::new();
+    let empty_rows = std::collections::BTreeMap::new();
+    let handed = SettingHanded {
+        keys: &keys,
+        proofs: &proofs,
+        signer_is_owner: true,
+        owner_grants: &[],
+        ancestors: &empty_anc,
+        rows: &empty_rows,
+        rootings_batch: true,
+    };
+    SettingFold
+        .fold_act(
+            &mut part,
+            &parts("root-batch", ACT_BATCH, root.encode()),
+            &handed,
+        )
+        .unwrap();
+    let slot_id = SlotId {
+        key: CAP,
+        place: project("p1"),
+    };
+    assert_eq!(
+        part.read(&slot_id, &keys, &SlotRead::NoRow),
+        Some((SlotRead::Value(Value::Int(5)), SlotStanding::Settled))
+    );
+    assert_eq!(
+        part.read_pin(&slot_id, &keys),
+        Some((SlotRead::Value(Value::Int(25)), SlotStanding::Settled))
+    );
+    // Pin with power_live == false on own Person slot still folds as Proposal (ARCH-0086:518).
+    let no_power = ActProofs {
+        decider: Some(Actor::Person(id("ana"))),
+        power_live: false,
+        doubt: Doubt::None,
+        kin: Kin::default(),
+    };
+    let no_power_handed = SettingHanded {
+        keys: &keys,
+        proofs: &no_power,
+        signer_is_owner: false,
+        owner_grants: &[],
+        ancestors: &empty_anc,
+        rows: &empty_rows,
+        rootings_batch: false,
+    };
+    let own_pin = SlotWrite::pin_set(
+        CAP,
+        SettingPlace::Person(id("ana")),
+        &Value::Int(999),
+        vec![],
+    );
+    let own_payload = SettingActPayload {
+        writes: vec![own_pin],
+    }
+    .encode();
+    SettingFold
+        .fold_act(
+            &mut part,
+            &parts("own-pin-no-power", ACT_SET, own_payload),
+            &no_power_handed,
+        )
+        .unwrap();
+    assert_eq!(
+        part.read_pin(
+            &SlotId {
+                key: CAP,
+                place: SettingPlace::Person(id("ana"))
+            },
+            &keys
+        ),
+        Some((SlotRead::NoRow, SlotStanding::Pending)),
+        "a Pin on own Person slot without power_live must fold as Pending, never SafeMove"
+    );
+
+    // 5. Corrupt Pin row fails closed to strictest (SG-2).
+    let bad_pin = Draft {
+        key: pin_value_row_key(&CAP, &project("p1")),
+        kind: KIND_VALUE,
+        place: store_place(&project("p1")),
+        body: vec![0xff],
+        readers: None,
+    };
+    apply(&mut w, Batch::new().put(bad_pin), "corrupt pin");
+    let fail_closed = read(&store, &keys, &CAP, &at(&[(0, "p1")]));
+    assert_eq!(
+        (fail_closed.value, fail_closed.source, fail_closed.standing),
+        (
+            Value::Int(0),
+            Source::Unreadable(Some(project("p1"))),
+            SlotStanding::Unreadable
+        )
+    );
 }
 
 mod replay_properties {

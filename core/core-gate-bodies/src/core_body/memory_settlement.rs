@@ -194,7 +194,9 @@ impl<'a, 'f> Lane<'a, 'f> {
         )
         .map_err(|_| refuse(SETTING_UNREADABLE))?;
         match setting.source {
-            core_setting::Source::Default | core_setting::Source::Row(_) => Ok(setting.value),
+            core_setting::Source::Default
+            | core_setting::Source::Row(_)
+            | core_setting::Source::Pin(_) => Ok(setting.value),
             _ => Err(refuse(SETTING_UNREADABLE)),
         }
     }

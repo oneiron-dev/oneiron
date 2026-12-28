@@ -2540,7 +2540,17 @@ fn body_would_answer(
     // Only a key this machine signs with: an act that a key on the caller's own device must sign cannot be signed
     // at the resume of a wait (no running call hands the act in), so the body refuses it here, before the ask.
     // TRIAL[cw2-g8-sign-before-the-hold]: it goes when the signature is taken before the hold.
-    let signer = sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public);
+    // Setting Pins resume through q58 (SIGN_THIS_FIRST on the caller's device), so a proved person
+    // holding their own device key must enter Check-in rather than refusing NO_KEY_HERE before the ask.
+    let is_setting_pin = matches!(
+        crate::core_body::part_a::setting::changed_by(&judged.verb.name, &judged.input.args),
+        Some(crate::core_body::part_a::setting::Changed::Pin(_))
+    );
+    let signer = if is_setting_pin {
+        sign::acting_key(gate, read, &judged.actor)
+    } else {
+        sign::signer_for(gate, &read.folded, &judged.actor).map(|(_, public)| public)
+    };
     let active_cut = run_cut::cut_for(read, f)?;
     let parent_fields = crate::tables::parent_fields(gate, &read.tables);
     let core = CoreFacts {
@@ -2725,6 +2735,19 @@ pub(super) fn act_facts(
                 facts.granted.insert(GuardedEffect::SecurityControlOff);
             }
         }
+        Some(Changed::Pin(key)) => {
+            // Explicit Pin override on a Risky key: an unsuppressed exact-key Owner Grant holder at
+            // Reach::Vault must STILL obtain Check-in approval — never silently grant
+            // GuardedEffect::SecurityControlOff.
+            let (_, slot_place) = judge::setting_pin_target(&judged.verb.name, &judged.input.args)
+                .ok_or_else(|| {
+                    Refusal::new(
+                        crate::words::INPUT_UNREADABLE,
+                        "invalid Setting Pin arguments",
+                    )
+                })?;
+            let _ = judge::may_change_pin_key(read, &f.actor, &judged.power, &key, &slot_place)?;
+        }
         Some(Changed::Install(keys)) => {
             // One effect may cover several keys. Never let a Grant on the first stand
             // in for another key (including after a hold or a change of authority).
@@ -2838,7 +2861,7 @@ fn sudo_used(
     let risky = match changed_by(&judged.verb.name, &judged.input.args)
         .filter(|_| matches!(f.row.body, VerbBody::Core(_)))
     {
-        Some(Changed::Value(key)) => {
+        Some(Changed::Value(key) | Changed::Pin(key)) => {
             judge::mark_of_key(read, &key)? == core_decls::setting::SetBy::Risky
         }
         Some(Changed::Install(keys)) => {
@@ -7114,10 +7137,16 @@ pub fn hold_direct_for_power(
     };
     let requester = proved.person;
     let request = commit::request_digest(&req, &actor.holder());
-    let eff_place = judge::read_input(&row.entry.decl, &req)
-        .map(|inp| inp.place)
-        .unwrap_or(req.place);
-    let reach = core_gate_read::opening::normalize_reach(core_decls::grant::Reach::At(eff_place));
+    let eff_input = judge::read_input(&row.entry.decl, &req).ok();
+    let eff_place = eff_input.as_ref().map(|inp| inp.place).unwrap_or(req.place);
+    let is_setting_pin = eff_input
+        .as_ref()
+        .is_some_and(|inp| judge::setting_pin_target(&req.verb, &inp.args).is_some());
+    let reach = if is_setting_pin {
+        core_decls::grant::Reach::Vault
+    } else {
+        core_gate_read::opening::normalize_reach(core_decls::grant::Reach::At(eff_place))
+    };
     let decl = &row.entry.decl;
     let risky = decl.effects.iter().any(|e| {
         GuardedEffect::of_name(e).is_some()

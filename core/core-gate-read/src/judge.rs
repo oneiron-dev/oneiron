@@ -954,13 +954,62 @@ fn judge_power_of_call_inner(
     let power = match holder_itself_standing(read, verb, actor, for_whom, &input.args) {
         Some(holder) => own_grant_given_up(read, verb, holder, &input.place)?,
         None => {
-            let ordinary = judge_power(read, verb, actor, for_whom, &input.place);
-            if setting_proposal::is_setting_value_verb_name(&verb.name) {
-                setting_proposal::judge_call(read, verb, actor, for_whom, input, ordinary)?
-            } else if verb.name == BIND_COMPANION || verb.name == UNBIND_COMPANION {
-                ordinary.map_err(may_not_bind_companion)?
+            if setting_proposal::is_setting_value_verb(read, verb)
+                && let Some((key, slot_place)) = setting_pin_target(&verb.name, &input.args)
+            {
+                let power = judge_power_under(
+                    read,
+                    verb,
+                    &verb.power,
+                    Reach::Vault,
+                    actor,
+                    for_whom,
+                    &input.place,
+                )?;
+                if power.is_proposal_grant() {
+                    return Err(Refusal::new(
+                        core_grant::words::MISSING_POWER,
+                        "a proposal Grant never authorizes a Setting Pin override",
+                    ));
+                }
+                let auth = crate::setting_authority::SettingAuthority::live(
+                    &read.folded,
+                    &read.snapshot,
+                    read.times.authority,
+                );
+                if power.holders.iter().any(|h| {
+                    auth.pin_write_suppressed(
+                        *h,
+                        &core_setting::ACT_SET,
+                        &key,
+                        &slot_place,
+                        Some(input.place),
+                        true,
+                    )
+                }) {
+                    return Err(Refusal::new(
+                        core_grant::words::MISSING_POWER,
+                        format!("an active Limit suppresses Setting Pin changes on {key}"),
+                    ));
+                }
+                if matches!(slot_place, core_setting::SettingPlace::Circle(_)) {
+                    let context = setting_proposal::setting_context(
+                        &read.folded,
+                        input.place,
+                        actor.holder().person_id(),
+                    );
+                    setting_proposal::check_circle(&context, &read.tables.keys, &key, &slot_place)?;
+                }
+                power
             } else {
-                ordinary?
+                let ordinary = judge_power(read, verb, actor, for_whom, &input.place);
+                if setting_proposal::is_setting_value_verb_name(&verb.name) {
+                    setting_proposal::judge_call(read, verb, actor, for_whom, input, ordinary)?
+                } else if verb.name == BIND_COMPANION || verb.name == UNBIND_COMPANION {
+                    ordinary.map_err(may_not_bind_companion)?
+                } else {
+                    ordinary?
+                }
             }
         }
     };
@@ -2825,6 +2874,121 @@ pub fn may_change_key(
     if mark == core_decls::setting::SetBy::Risky {
         more_than_a_sign_in(read, actor)?;
     }
+    Ok(may)
+}
+
+/// Decodes `(key, place)` when `verb` is `setting.set` or `setting.clear` and `args` carries
+/// [`core_decls::setting::WriteMode::Pin`].
+pub fn setting_pin_target(verb: &Name, args: &[u8]) -> Option<(Name, core_setting::SettingPlace)> {
+    use core_decls::setting::{Slot, SlotValue, WriteMode};
+    if *verb == setting_proposal::SETTING_SET {
+        let (a, _, mode) = core_setting::decode_write_args::<SlotValue>(args).ok()?;
+        (mode == WriteMode::Pin).then_some((a.key, a.place))
+    } else if *verb == setting_proposal::SETTING_CLEAR {
+        let (a, _, mode) = core_setting::decode_write_args::<Slot>(args).ok()?;
+        (mode == WriteMode::Pin).then_some((a.key, a.place))
+    } else {
+        None
+    }
+}
+
+/// Authority check for an explicit [`core_decls::setting::WriteMode::Pin`] write/clear at the
+/// Gate door:
+/// - Enforces Limit suppression at both `slot_suppression_reach` and `Reach::Vault` via
+///   [`crate::setting_authority::SettingAuthority`].
+/// - For `SetBy::Risky`, requires an unsuppressed Owner (with Card T23 `more_than_a_sign_in`) OR
+///   an unsuppressed exact-key Owner Grant (`setting.key.<key>`) at `Reach::Vault` (never a
+///   Project-scoped exact-key Grant and never a scoped governance shortcut).
+pub fn may_change_pin_key(
+    read: &ReadState,
+    actor: &ProvedActor,
+    power: &Power,
+    key: &Name,
+    slot_place: &core_setting::SettingPlace,
+) -> Result<core_setting::MayChange, Refusal> {
+    let mark = mark_of_key(read, key)?;
+    let auth = crate::setting_authority::SettingAuthority::live(
+        &read.folded,
+        &read.snapshot,
+        read.times.authority,
+    );
+    if power.holders.iter().any(|h| {
+        auth.pin_write_suppressed(
+            *h,
+            &core_setting::ACT_SET,
+            key,
+            slot_place,
+            Some(power.place),
+            true,
+        )
+    }) {
+        return Err(Refusal::new(
+            core_grant::words::MISSING_POWER,
+            format!("an active Limit suppresses Setting Pin changes on {key}"),
+        ));
+    }
+    if mark != core_decls::setting::SetBy::Risky {
+        return Ok(core_setting::MayChange::Ordinary);
+    }
+    let owner_proved = proved_owner(read, actor)
+        && !auth.pin_write_suppressed(
+            actor.holder(),
+            &core_setting::ACT_SET,
+            key,
+            slot_place,
+            Some(power.place),
+            true,
+        );
+    let may = if owner_proved {
+        core_setting::MayChange::Owner
+    } else {
+        let (grant, people) = (&read.folded.grant, &read.folded.people);
+        let under = |holder: &Holder| {
+            let owner_grants = auth.owner_grants_for_write(
+                *holder,
+                &core_setting::ACT_SET,
+                key,
+                slot_place,
+                Some(power.place),
+                true,
+                &Reach::Vault,
+                true,
+            );
+            core_setting::may_change(
+                key,
+                mark,
+                &core_setting::Caller {
+                    is_owner: false,
+                    owner_grants: &owner_grants,
+                },
+            )
+        };
+        let actor_holder = actor.holder();
+        let owner_on_the_way =
+            |h: &Holder| h.as_person().is_some_and(|p| is_owner(p, grant, people));
+        let first_is_proved = matches!(
+            actor,
+            ProvedActor::Carried {
+                owner_grade: true,
+                ..
+            }
+        ) && owner_on_the_way(&actor_holder);
+        let mut judged: Vec<Holder> = power
+            .holders
+            .iter()
+            .filter(|h| **h != actor_holder && !owner_on_the_way(h))
+            .copied()
+            .collect();
+        if !first_is_proved || judged.is_empty() {
+            judged.insert(0, actor_holder);
+        }
+        let first = under(&judged[0])?;
+        judged[1..]
+            .iter()
+            .try_for_each(|holder| under(holder).map(|_| ()))?;
+        first
+    };
+    more_than_a_sign_in(read, actor)?;
     Ok(may)
 }
 

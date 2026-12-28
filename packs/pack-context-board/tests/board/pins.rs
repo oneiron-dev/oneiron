@@ -218,12 +218,24 @@ fn how_many_words_a_pin_shows_is_set_at_a_vault_a_project_or_a_person_and_0_show
     assert_eq!(none.state_text, whole.state_text.replace(words, ""));
     assert!(pins(&none).lines[0].verbs.is_empty() && none.cut == Cut::default());
 
+    // Ordinary Value rows wider than the Vault ceiling (0) stay clamped to 0.
+    let project_slot = SettingPlace::Project(project_id);
     let eleven = setting::SlotValue {
         key: keys::PINS_TEXT_BYTES,
-        place: SettingPlace::Project(project_id),
+        place: project_slot,
         value: Value::Int(11),
     };
     let set = vault.owner_answer(setting::SET, &eleven, project);
+    vault.done_or_confirmed(set, &setting::SET);
+    let clamped = frame(&mut vault, "clamped", project, None);
+    assert_eq!(
+        line(&clamped, &rows[1]),
+        format!("{} reason=\"goats\"", handle(&rows[1]))
+    );
+
+    // Explicit Pin widens at Project scope while clear restores the Vault ceiling (0).
+    let pin_eleven = setting::SlotValue::pin(keys::PINS_TEXT_BYTES, project_slot, Value::Int(11));
+    let set = vault.owner_answer(setting::SET, &pin_eleven, project);
     vault.done_or_confirmed(set, &setting::SET);
     let some = frame(&mut vault, "some", project, None);
     let expected = format!("{} text=\"the gate…\" reason=\"goats\"", handle(&rows[1]));
@@ -233,8 +245,20 @@ fn how_many_words_a_pin_shows_is_set_at_a_vault_a_project_or_a_person_and_0_show
 
     let owner = SettingPlace::Person(vault.owner_person().0);
     vault.put_setting_at(keys::PINS_TEXT_BYTES, owner, Value::Int(1_000));
+    let still_none = frame(&mut vault, "still-none", home(), None);
+    assert_eq!(still_none.state_text, none.state_text);
+
+    let pin_whole = setting::SlotValue::pin(keys::PINS_TEXT_BYTES, owner, Value::Int(1_000));
+    let set = vault.owner_answer(setting::SET, &pin_whole, home());
+    vault.done_or_confirmed(set, &setting::SET);
     let again = frame(&mut vault, "again", home(), None);
     assert_eq!(again.state_text, whole.state_text);
+
+    let clear_pin = setting::Slot::pin(keys::PINS_TEXT_BYTES, owner);
+    let cleared = vault.owner_answer(setting::CLEAR, &clear_pin, home());
+    vault.done_or_confirmed(cleared, &setting::CLEAR);
+    let restored = frame(&mut vault, "restored", home(), None);
+    assert_eq!(restored.state_text, none.state_text);
 }
 
 /// Proof (vi), and what an erase of a row that an edit was written from takes.

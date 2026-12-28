@@ -47,7 +47,9 @@ pub(super) fn owed(view: &dyn View, tables: &Tables, batch: &Batch, arrived: &[O
         if key.table != TABLE_VALUE {
             continue;
         }
-        let Some(slot) = slot_of_row_key(key) else { continue };
+        let Some(slot) = slot_of_row_key(key).or_else(|| core_setting::pin_of_row_key(key)) else {
+            continue;
+        };
         let Some(decl) = tables.keys.get(&slot.key) else { continue };
         if decl.on_change.is_empty() {
             continue;

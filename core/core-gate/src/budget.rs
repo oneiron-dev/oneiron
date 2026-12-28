@@ -458,7 +458,7 @@ pub(crate) fn check_reply(read: &ReadState, cx: &ActContext, input: &[u8]) -> Re
 /// Admissions already sampled their winning population; no settlement that merely
 /// moves held to spent is an upward step.
 fn is_window_slot(gate: &Gate, k: &RowKey) -> Option<LineId> {
-    let slot = core_setting::slot_of_row_key(k)?;
+    let slot = core_setting::slot_of_row_key(k).or_else(|| core_setting::pin_of_row_key(k))?;
     if slot.key == core_line::KEY_CAP {
         return None;
     }
@@ -473,7 +473,9 @@ fn is_window_slot(gate: &Gate, k: &RowKey) -> Option<LineId> {
 
 fn relevant(gate: &Gate, k: &RowKey) -> bool {
     k.table == core_line::TABLE_COUNT
-        || core_setting::slot_of_row_key(k).is_some_and(|s| s.key == core_line::KEY_CAP)
+        || core_setting::slot_of_row_key(k)
+            .or_else(|| core_setting::pin_of_row_key(k))
+            .is_some_and(|s| s.key == core_line::KEY_CAP)
         || is_window_slot(gate, k).is_some()
 }
 
@@ -537,7 +539,10 @@ fn affected(
             windows.push((id, k.clone()));
             continue;
         }
-        match core_setting::slot_of_row_key(k).map(|s| s.place) {
+        match core_setting::slot_of_row_key(k)
+            .or_else(|| core_setting::pin_of_row_key(k))
+            .map(|s| s.place)
+        {
             Some(SettingPlace::Vault) => all_lines = true,
             Some(SettingPlace::Item(id)) => {
                 lines.insert(LineId(id));

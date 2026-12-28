@@ -1044,6 +1044,15 @@ pub enum OnceTarget {
         key: Name,
         place: core_setting::SettingPlace,
     },
+    SettingPinSet {
+        key: Name,
+        place: core_setting::SettingPlace,
+        value: Vec<u8>,
+    },
+    SettingPinClear {
+        key: Name,
+        place: core_setting::SettingPlace,
+    },
     /// Any write verb that does not emit a fold-power-checked authority-log act (compiled pack
     /// writes and store-only core writes).
     Frame {
@@ -1293,6 +1302,17 @@ impl OnceTarget {
             }
             Self::SettingClear { key, place } => {
                 fp.part(b"setting.clear.v1");
+                fp.part(key.as_str().as_bytes());
+                encode_setting_place(&mut fp, *place);
+            }
+            Self::SettingPinSet { key, place, value } => {
+                fp.part(b"setting.pin_set.v1");
+                fp.part(key.as_str().as_bytes());
+                encode_setting_place(&mut fp, *place);
+                fp.part(value);
+            }
+            Self::SettingPinClear { key, place } => {
+                fp.part(b"setting.pin_clear.v1");
                 fp.part(key.as_str().as_bytes());
                 encode_setting_place(&mut fp, *place);
             }

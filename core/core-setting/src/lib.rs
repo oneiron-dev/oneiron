@@ -59,8 +59,9 @@ pub use body_read::{
     value_with_origin,
 };
 pub use change::{
-    Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, check_change, classify_change, classify_default,
-    classify_default_change, classify_move, record_change, relation, value_change,
+    Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, check_change,
+    check_pin_change, classify_change, classify_default, classify_default_change, classify_move,
+    classify_pin_change, decode_write_args, pin_change, record_change, relation, value_change,
 };
 pub use compare::{
     Direction, ValueBoundRules, direction, direction_under, meet, meet_of, no_wider, no_wider_of,
@@ -69,9 +70,10 @@ pub use compare::{
 /// A supplied rule as used for comparison, from [`KeyTable::supplied`].
 pub use core_decls::setting::SuppliedRule as SuppliedOrder;
 pub use core_decls::setting::{
-    AbsentEnd, AcrossKeys, Carrier, ChangeHook, ChangeSigner, CompareRule, KeyDecl, Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys,
-    Combination, SetBy, SubjectRole, SuppliedRule, Sync, VALUE_DEPTH_LIMIT, Value, ValueBound,
-    ValueType, WorkBound,
+    AbsentEnd, AcrossKeys, Carrier, ChangeHook, ChangeSigner, Combination, CompareRule, KeyDecl,
+    Loss, PlaceKind, RefusesWork, Restore, RuleAcrossKeys, SetBy, Slot, SlotValue,
+    SlotValueWithMode, SlotWithMode, SubjectRole, SuppliedRule, Sync, VALUE_DEPTH_LIMIT, Value,
+    ValueBound, ValueType, WorkBound, WriteMode,
 };
 pub use fit::{FitRow, fit_row_key, fitted_value, record_fit};
 pub use key::{KeyDeclRules, KeyTable};
@@ -90,17 +92,21 @@ pub use read::{
     value_in_force,
 };
 pub use row::{
-    CircleRecord,
-    AcceptedKeys, ActAt, DefaultRead, DefaultRow, RowLeaves, RowPlace, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, accept_default,
-    accepted_key_row_key, accepted_row_key, check_pack_install, clear, clear_as, default_row_key, end_values_at_row, first_commit, keys_new_in_build, read_default,
-    row_place, row_place_id, set, set_as, slot_at_row, slot_fits, slot_of_row_key, slot_row_key, store_place, value_row_key, values_at_row,
+    AcceptedKeys, ActAt, CircleRecord, DefaultRead, DefaultRow, RowLeaves, RowPlace, RowValue,
+    SettingPlace, SlotId, SlotRead, ValueRow, accept_default, accepted_key_row_key,
+    accepted_row_key, check_pack_install, clear, clear_as, clear_pin_as, default_row_key,
+    end_values_at_row, first_commit, keys_new_in_build, pin_as, pin_of_row_key, pin_row_key,
+    pin_value_row_key, pins_at_row, read_default, read_pin_slot, row_place, row_place_id, set,
+    set_as, slot_at_row, slot_fits, slot_of_row_key, slot_row_key, store_place, value_row_key,
+    values_at_row,
 };
 pub use shape::{KIND_SHAPE, TABLE_SHAPE, moved_at_open};
 pub use rules::{AcrossKeysRules, values_under_rules};
 pub use slot::{
-    ACT_BATCH, ACT_KINDS, ACT_SET, ACT_SET_AT_ROW, ActProofs, CountsFor, Doubt, RowWrite, SLOT_LIFE, SettingActPayload,
-    SettingPart, SlotMove, SlotStanding, SlotWrite, Written, counts_for, encode_value, projection, projection_at_open,
-    recount, rooting_payload, rooting_row_writes, row_named,
+    ACT_BATCH, ACT_KINDS, ACT_SET, ACT_SET_AT_ROW, ActProofs, CountsFor, Doubt, RowWrite,
+    SLOT_LIFE, SettingActPayload, SettingPart, SlotMove, SlotStanding, SlotWrite, Written,
+    counts_for, encode_value, pin_counts_for, projection, projection_at_open, recount,
+    rooting_payload, rooting_row_writes, row_named,
 };
 
 use core_base::register::{Invariant, Name};

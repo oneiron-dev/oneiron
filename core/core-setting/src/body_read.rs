@@ -6,7 +6,7 @@
 
 use crate::key::KeyTable;
 use crate::read::{InForce, ReadAt, Source, places_that_decide, read_mark, value_in_force};
-use crate::row::{SettingPlace, SlotId};
+use crate::row::{SettingPlace, SlotId, SlotRead, read_pin_slot};
 use crate::slot::SettingPart;
 use crate::words;
 use core_base::fingerprint::Id;
@@ -85,7 +85,16 @@ pub fn value_with_origin(view: &dyn View, part: &SettingPart, keys: &KeyTable, o
     let decl = own_key(keys, owner, key)?;
     let in_force = value_in_force(view, keys, key, at)?;
     let acts = match in_force.source {
-        Source::Row(place) | Source::Unreadable(Some(place)) if rooted => part.heads(&SlotId { key: key.clone(), place }),
+        Source::Row(place) if rooted => part.heads(&SlotId { key: key.clone(), place }),
+        Source::Pin(place) if rooted => part.pin_heads(&SlotId { key: key.clone(), place }),
+        Source::Unreadable(Some(place)) if rooted => {
+            let slot = SlotId { key: key.clone(), place };
+            if read_pin_slot(view, decl, &place).0 == SlotRead::Unreadable {
+                part.pin_heads(&slot)
+            } else {
+                part.heads(&slot)
+            }
+        }
         _ => Vec::new(),
     };
     let mark = if rooted { part.mark(key).unwrap_or(decl.set_by) } else { read_mark(view, decl) };
@@ -98,14 +107,23 @@ pub fn value_with_origin(view: &dyn View, part: &SettingPart, keys: &KeyTable, o
 pub fn value_with_contributors(view: &dyn View, part: &SettingPart, keys: &KeyTable, owner: &Name, key: &Name, at: &ReadAt, rooted: bool) -> Result<(Origin, Vec<(SettingPlace, Vec<Id>)>), Refusal> {
     let decl = own_key(keys, owner, key)?;
     let origin = value_with_origin(view, part, keys, owner, key, at, rooted)?;
+    let pin_decided = matches!(origin.in_force.source, Source::Pin(_))
+        || matches!(
+            origin.in_force.source,
+            Source::Unreadable(Some(p)) if read_pin_slot(view, decl, &p).0 == SlotRead::Unreadable
+        );
     let acts = |place: SettingPlace| {
-        if rooted {
-            part.heads(&SlotId {
-                key: key.clone(),
-                place,
-            })
+        if !rooted {
+            return Vec::new();
+        }
+        let slot = SlotId {
+            key: key.clone(),
+            place,
+        };
+        if pin_decided {
+            part.pin_heads(&slot)
         } else {
-            Vec::new()
+            part.heads(&slot)
         }
     };
     let by = places_that_decide(view, decl, at, &origin.in_force)

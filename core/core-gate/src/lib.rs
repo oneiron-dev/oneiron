@@ -965,6 +965,20 @@ pub fn effective_setting_value(
     }
     let rev = match in_force.source {
         core_decls::setting::Source::Row(sp) => setting_rule_revision(read, key, sp),
+        core_decls::setting::Source::Pin(sp) => {
+            use core_rows::store::View;
+            if read.folded.rooted {
+                let heads = read.folded.setting.pin_heads(&core_setting::SlotId {
+                    key: key.clone(),
+                    place: sp,
+                });
+                (heads.len() == 1).then(|| heads[0])
+            } else {
+                read.snapshot
+                    .get(&core_setting::pin_value_row_key(key, &sp))
+                    .map(|r| r.version())
+            }
+        }
         _ => None,
     };
     Some((in_force.value, rev))

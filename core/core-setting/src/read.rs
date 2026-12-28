@@ -12,7 +12,9 @@ use crate::compare::meet_many;
 use core_decls::setting::{KeyDecl, PlaceKind, SetBy};
 use crate::key::KeyTable;
 use crate::mark::{MarkRow, RelaxedRisky, mark_row_key, relaxation};
-use crate::row::{DefaultRead, RowPlace, SettingPlace, SlotRead, read_default, read_slot};
+use crate::row::{
+    DefaultRead, RowPlace, SettingPlace, SlotRead, read_default, read_pin_slot, read_slot,
+};
 use crate::slot::SlotStanding;
 use crate::{SuppliedOrder, Value};
 use core_base::fingerprint::Id;
@@ -174,7 +176,9 @@ impl<'a> ReadContext<'a> {
             return source;
         }
         match source {
-            Source::Row(SettingPlace::Circle(_)) => Source::HiddenCircle,
+            Source::Row(SettingPlace::Circle(_)) | Source::Pin(SettingPlace::Circle(_)) => {
+                Source::HiddenCircle
+            }
             Source::Unreadable(Some(SettingPlace::Circle(_))) => Source::Unreadable(None),
             other => other,
         }
@@ -248,16 +252,26 @@ fn places_along(decl: &KeyDecl, at: &ReadAt) -> Vec<(Rank, SettingPlace)> {
     out
 }
 
+/// Full scope rank including Vault strictly wider than every `below` rank (including circles).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum ScopeRank {
+    Below(Rank),
+    Vault,
+}
+
 /// The value in force of `key` for a reader `at`, from one view (one moment, SG-3).
 ///
-/// - A risky key (`mark_in_force == SetBy::Risky`) with an order: the strictest wins. The start is
-///   the vault's row, else the accepted default; every row below the vault meets it, along every
-///   parent line.
-/// - An ordinary key (`mark_in_force == SetBy::Normal`), or a key with no order: the narrowest
-///   rank that holds a row decides, else the vault's row, else the accepted default.
-/// - A missing row below the vault is no bound of its own; at the vault it reads as the accepted
-///   default; a lost or unreadable default reads as the strictest; a row that cannot be read
-///   counts as the strictest value (SG-2), never as "no limit".
+/// - Any key with an order (`decl.values_meet()`, regardless of `SetBy::Normal` vs `SetBy::Risky`):
+///   strict ordered ceilings apply across all scopes (`ARCH-0086` `#the-read` and `#the-rule`).
+///   When no Pin stands on the scope chain, `start` (the vault's row, else the accepted default)
+///   meets every value row below the vault. When one or more Pins stand on the chain, the narrowest
+///   Pin rank `R_pin` sets `start` (meeting tying Pins at `R_pin`), releasing all value rows
+///   strictly wider than `R_pin`, and meets `start` with every value row at rank `<= R_pin`.
+/// - A key with no order (`!decl.values_meet()`): narrowest Pin wins over wider rows and over a
+///   value row at equal rank, else narrowest value row, else vault/default.
+/// - Any unreadable Pin on the chain, or any unreadable participating value row (or vault/default
+///   when unpinned), fails closed to `strictest` with `Source::Unreadable(...)` and
+///   `SlotStanding::Unreadable` (`SG-2`).
 pub fn value_in_force(view: &dyn View, keys: &KeyTable, key: &Name, at: &ReadAt) -> Result<InForce, Refusal> {
     at.value_in_force(view, keys, key, &[], &[])
 }
@@ -274,19 +288,42 @@ impl ReadAt {
         general_circles: &[Id],
     ) -> Result<InForce, Refusal> {
         let decl = keys.require(key)?;
-        let mark = read_mark(view, decl);
         let slot = |place: &SettingPlace| read_slot(view, decl, place);
+        let pin = |place: &SettingPlace| read_pin_slot(view, decl, place);
         let scopes = [area_circles, general_circles];
         // A bare ReadAt supplies neither an audience nor a contributing row.
         if matches!(decl.subject, Some(SubjectRole::Audience | SubjectRole::Contributor)) {
             let at = ReadAt { person: None, ..self.clone() };
-            return Ok(walk(decl, mark, &at, &[], slot, read_default(view, decl)));
+            return Ok(walk(decl, &at, &[], slot, pin, read_default(view, decl)));
         }
-        Ok(walk(decl, mark, self, &scopes, slot, read_default(view, decl)))
+        Ok(walk(decl, self, &scopes, slot, pin, read_default(view, decl)))
     }
 }
 
 type Candidate = (Rank, SettingPlace, SlotRead, SlotStanding);
+
+fn first_unreadable_pin(
+    pins_below: &[Candidate],
+    vault_pin: &(SlotRead, SlotStanding),
+) -> Option<SettingPlace> {
+    pins_below
+        .iter()
+        .find(|(_, _, read, _)| *read == SlotRead::Unreadable)
+        .map(|(_, place, _, _)| *place)
+        .or_else(|| (vault_pin.0 == SlotRead::Unreadable).then_some(SettingPlace::Vault))
+}
+
+fn narrowest_pin_rank(
+    pins_below: &[Candidate],
+    vault_pin: &(SlotRead, SlotStanding),
+) -> Option<ScopeRank> {
+    pins_below
+        .iter()
+        .filter(|(_, _, read, _)| *read != SlotRead::NoRow)
+        .map(|(rank, ..)| ScopeRank::Below(*rank))
+        .min()
+        .or_else(|| (vault_pin.0 != SlotRead::NoRow).then_some(ScopeRank::Vault))
+}
 
 impl ReadContext<'_> {
     /// Filter by area and by actual roster membership before even reading a slot.
@@ -352,15 +389,21 @@ impl ReadContext<'_> {
             person: self.subject(decl, at),
             ..at.clone()
         };
-        let mark = read_mark(view, decl);
         let mut places = places_along(decl, &at);
         if decl.admits(PlaceKind::Circle) {
             places.extend(self.circles(&at));
         }
         let mut rows: Vec<Candidate> = places
-            .into_iter()
-            .filter_map(|(rank, place)| {
+            .iter()
+            .filter_map(|&(rank, place)| {
                 let (read, standing) = read_slot(view, decl, &place);
+                (read != SlotRead::NoRow).then_some((rank, place, read, standing))
+            })
+            .collect();
+        let pin_rows: Vec<Candidate> = places
+            .iter()
+            .filter_map(|&(rank, place)| {
+                let (read, standing) = read_pin_slot(view, decl, &place);
                 (read != SlotRead::NoRow).then_some((rank, place, read, standing))
             })
             .collect();
@@ -369,43 +412,144 @@ impl ReadContext<'_> {
         } else {
             (SlotRead::NoRow, SlotStanding::Empty)
         };
-        let bounded = decl.values_meet()
-            && (mark == SetBy::Risky
-                || decl.admits(PlaceKind::Circle)
-                || decl.combination.is_some());
-        if !bounded && let Some((first, ..)) = rows.first().cloned() {
-            // SG-2: wider unreadable bounds still decide an ordered preference.
-            rows.retain(|r| r.0 == first || decl.values_meet() && r.2 == SlotRead::Unreadable);
-        }
-        let mut sources: Vec<_> = rows
-            .iter()
-            .map(|(_, place, read, _)| {
-                self.redact(if *read == SlotRead::Unreadable {
-                    Source::Unreadable(Some(*place))
-                } else {
-                    Source::Row(*place)
-                })
-            })
-            .collect();
+        let vault_pin = if decl.admits(PlaceKind::Vault) {
+            read_pin_slot(view, decl, &SettingPlace::Vault)
+        } else {
+            (SlotRead::NoRow, SlotStanding::Empty)
+        };
         let default = read_default(view, decl);
-        let use_start = rows.is_empty()
-            || bounded && (vault.0 != SlotRead::NoRow || mark == SetBy::Risky)
-            || decl.values_meet() && vault.0 == SlotRead::Unreadable;
-        if use_start {
-            sources.push(resolve(decl, mark, &[], vault.clone(), default.clone()).source);
+        let bounded = decl.values_meet();
+
+        // SG-2: any unreadable Pin on the scope chain fails closed immediately.
+        if let Some(place) = first_unreadable_pin(&pin_rows, &vault_pin) {
+            let src = self.redact(Source::Unreadable(Some(place)));
+            return Ok(Explanation {
+                effective: InForce {
+                    value: decl.strictest.clone(),
+                    source: src,
+                    standing: SlotStanding::Unreadable,
+                },
+                area: self.area,
+                sources: vec![src],
+                conflict: None,
+                alternative: active_combiner(view, keys, decl),
+            });
         }
+
+        let r_pin = narrowest_pin_rank(&pin_rows, &vault_pin);
+        let mut sources = Vec::new();
+        let effective_vault = if bounded {
+            if let Some(rp) = r_pin {
+                rows.retain(|r| ScopeRank::Below(r.0) <= rp);
+                match rp {
+                    ScopeRank::Below(rank) => {
+                        for (_, place, _, _) in pin_rows.iter().filter(|r| r.0 == rank) {
+                            sources.push(self.redact(Source::Pin(*place)));
+                        }
+                    }
+                    ScopeRank::Vault => {
+                        sources.push(self.redact(Source::Pin(SettingPlace::Vault)));
+                    }
+                }
+                for (_, place, read, _) in &rows {
+                    sources.push(self.redact(if *read == SlotRead::Unreadable {
+                        Source::Unreadable(Some(*place))
+                    } else {
+                        Source::Row(*place)
+                    }));
+                }
+                if rp == ScopeRank::Vault {
+                    if vault.0 != SlotRead::NoRow {
+                        sources.push(self.redact(if vault.0 == SlotRead::Unreadable {
+                            Source::Unreadable(Some(SettingPlace::Vault))
+                        } else {
+                            Source::Row(SettingPlace::Vault)
+                        }));
+                    }
+                    vault
+                } else {
+                    (SlotRead::NoRow, SlotStanding::Empty)
+                }
+            } else {
+                for (_, place, read, _) in &rows {
+                    sources.push(self.redact(if *read == SlotRead::Unreadable {
+                        Source::Unreadable(Some(*place))
+                    } else {
+                        Source::Row(*place)
+                    }));
+                }
+                sources.push(
+                    resolve(
+                        decl,
+                        &[],
+                        vault.clone(),
+                        &[],
+                        (SlotRead::NoRow, SlotStanding::Empty),
+                        default.clone(),
+                    )
+                    .source,
+                );
+                vault
+            }
+        } else {
+            let min_val = rows
+                .first()
+                .map(|r| ScopeRank::Below(r.0))
+                .or_else(|| (vault.0 != SlotRead::NoRow).then_some(ScopeRank::Vault));
+            if let Some(rp) = r_pin
+                && min_val.is_none_or(|rv| rp <= rv)
+            {
+                match rp {
+                    ScopeRank::Below(rank) => {
+                        for (_, place, _, _) in pin_rows.iter().filter(|r| r.0 == rank) {
+                            sources.push(self.redact(Source::Pin(*place)));
+                        }
+                    }
+                    ScopeRank::Vault => {
+                        sources.push(self.redact(Source::Pin(SettingPlace::Vault)));
+                    }
+                }
+            } else {
+                if let Some((first, ..)) = rows.first().cloned() {
+                    rows.retain(|r| r.0 == first);
+                }
+                for (_, place, read, _) in &rows {
+                    sources.push(self.redact(if *read == SlotRead::Unreadable {
+                        Source::Unreadable(Some(*place))
+                    } else {
+                        Source::Row(*place)
+                    }));
+                }
+                if rows.is_empty() {
+                    sources.push(
+                        resolve(
+                            decl,
+                            &[],
+                            vault.clone(),
+                            &[],
+                            (SlotRead::NoRow, SlotStanding::Empty),
+                            default.clone(),
+                        )
+                        .source,
+                    );
+                }
+            }
+            vault
+        };
+
         let alternative = active_combiner(view, keys, decl);
         let mut effective = if bounded {
             resolve_bounds(
                 decl,
                 &mut rows,
-                vault,
+                &pin_rows,
+                effective_vault,
+                vault_pin,
                 default,
-                use_start,
                 alternative.is_some(),
             )
         } else {
-            resolve(decl, mark, &rows, vault, default)
+            resolve(decl, &rows, effective_vault, &pin_rows, vault_pin, default)
         };
         effective.source = if effective.standing == SlotStanding::Conflict {
             Source::Conflict
@@ -413,7 +557,15 @@ impl ReadContext<'_> {
             self.redact(effective.source)
         };
         let conflict = (effective.standing == SlotStanding::Conflict && !bounded).then(|| {
-            let conflict_rank = rows.first().map(|r| r.0);
+            let conflict_rank = match r_pin {
+                Some(ScopeRank::Below(rank))
+                    if rows.first().is_none_or(|r| rank <= r.0) =>
+                {
+                    Some(rank)
+                }
+                Some(ScopeRank::Vault) if rows.is_empty() => None,
+                _ => rows.first().map(|r| r.0),
+            };
             let for_scope = match (conflict_rank, self.area.project) {
                 (None | Some(5..), Axis::One(project)) if decl.admits(PlaceKind::Project) => {
                     Some(SettingPlace::Project(project))
@@ -454,14 +606,15 @@ fn active_combiner(view: &dyn View, keys: &KeyTable, decl: &KeyDecl) -> Option<N
 }
 
 /// A governed alternative picks a least restrictive *existing* peer, never an
-/// arbitrary winner among incomparable peers. Then the ordinary strict walk
-/// imposes all ceilings, even on a normal key. An unreadable row never opts out.
+/// arbitrary winner among incomparable peers. Then the strict ordered walk
+/// imposes all ceilings (respecting active Pins). An unreadable row never opts out.
 fn resolve_bounds(
     decl: &KeyDecl,
     rows: &mut [Candidate],
+    pins_below: &[Candidate],
     vault: (SlotRead, SlotStanding),
+    vault_pin: (SlotRead, SlotStanding),
     default: DefaultRead,
-    use_start: bool,
     alternative: bool,
 ) -> InForce {
     let non_merge = matches!(decl.combination, Some(Combination::OrderedNeverMerged));
@@ -497,39 +650,39 @@ fn resolve_bounds(
             standing: SlotStanding::Conflict,
         };
     }
-    if use_start {
-        return resolve(decl, SetBy::Risky, rows, vault, default);
-    }
-    // A normal key's unanswered default is a fallback, not an ancestor row.
-    let seed = rows
-        .iter()
-        .find_map(|r| r.2.as_value(decl))
-        .expect("a deciding row");
-    resolve(decl, SetBy::Risky, rows, vault, DefaultRead::Accepted(seed))
+    resolve(decl, rows, vault, pins_below, vault_pin, default)
 }
 
 fn walk(
     decl: &KeyDecl,
-    mark: SetBy,
     at: &ReadAt,
     circle_scopes: &[&[Id]],
     slot: impl Fn(&SettingPlace) -> (SlotRead, SlotStanding),
+    pin_slot: impl Fn(&SettingPlace) -> (SlotRead, SlotStanding),
     default: DefaultRead,
 ) -> InForce {
-    let mut below: Vec<(Rank, SettingPlace, SlotRead, SlotStanding)> = places_along(decl, at)
-        .into_iter()
-        .map(|(rank, place)| {
+    let places = places_along(decl, at);
+    let mut below: Vec<Candidate> = places
+        .iter()
+        .map(|&(rank, place)| {
             let (read, standing) = slot(&place);
             (rank, place, read, standing)
         })
         .collect();
-    // A nearer preference already decides. Risky bounds still meet along the entire walk.
+    let mut pins_below: Vec<Candidate> = places
+        .iter()
+        .filter_map(|&(rank, place)| {
+            let (read, standing) = pin_slot(&place);
+            (read != SlotRead::NoRow).then_some((rank, place, read, standing))
+        })
+        .collect();
     if circle_scopes.iter().any(|ids| !ids.is_empty())
         && decl.admits(PlaceKind::Circle)
-        && ((mark == SetBy::Risky && decl.values_meet())
-            || below.iter().all(|r| r.2 == SlotRead::NoRow))
+        && (decl.values_meet()
+            || (below.iter().all(|r| r.2 == SlotRead::NoRow) && pins_below.is_empty()))
     {
-        let before = below.len();
+        let before_v = below.len();
+        let before_p = pins_below.len();
         for scope in circle_scopes {
             // Stable evidence even when memberships arrive in another order or overlap.
             for id in scope.iter().copied().collect::<BTreeSet<_>>() {
@@ -538,141 +691,379 @@ fn walk(
                 if read != SlotRead::NoRow {
                     below.push((Rank::MAX, place, read, standing));
                 }
+                let (pread, pstanding) = pin_slot(&place);
+                if pread != SlotRead::NoRow {
+                    pins_below.push((Rank::MAX, place, pread, pstanding));
+                }
             }
-            if below.len() != before {
+            if below.len() != before_v || pins_below.len() != before_p {
                 break;
             }
         }
     }
-    let vault = if decl.admits(PlaceKind::Vault) {
-        slot(&SettingPlace::Vault)
+    let (vault, vault_pin) = if decl.admits(PlaceKind::Vault) {
+        (slot(&SettingPlace::Vault), pin_slot(&SettingPlace::Vault))
     } else {
-        (SlotRead::NoRow, SlotStanding::Empty)
+        (
+            (SlotRead::NoRow, SlotStanding::Empty),
+            (SlotRead::NoRow, SlotStanding::Empty),
+        )
     };
-    resolve(decl, mark, &below, vault, default)
+    resolve(decl, &below, vault, &pins_below, vault_pin, default)
 }
 
-/// The pure walk behind [`value_in_force`]: rows below the vault narrowest first, the vault's
-/// row, the accepted default, and the key's mark in force.
+/// The pure walk behind [`value_in_force`]: value rows below the vault narrowest first, the
+/// vault's value row, Pin rows below the vault narrowest first, the vault's Pin row, and the
+/// accepted default. Ordered keys enforce strict ordered ceilings regardless of `SetBy`.
 pub(crate) fn resolve(
     decl: &KeyDecl,
-    mark: SetBy,
-    below: &[(Rank, SettingPlace, SlotRead, SlotStanding)],
+    below: &[Candidate],
     vault: (SlotRead, SlotStanding),
+    pins_below: &[Candidate],
+    vault_pin: (SlotRead, SlotStanding),
     default: DefaultRead,
 ) -> InForce {
     let strictest = || decl.strictest.clone();
-    // A row that cannot be read counts as the strictest value (SG-2).
     let as_value = |read: &SlotRead| read.as_value(decl);
-    let first_unreadable = below
-        .iter()
-        .map(|(_, place, read, _)| (Some(*place), read))
-        .chain(std::iter::once((Some(SettingPlace::Vault), &vault.0)))
-        .find(|(_, read)| **read == SlotRead::Unreadable)
-        .map(|(place, _)| place);
 
-    // The start: the vault's row, else the accepted default.
-    let (start, start_source, start_standing) = match (&vault.0, &default) {
-        (SlotRead::Value(v), _) => (v.clone(), Source::Row(SettingPlace::Vault), vault.1),
-        (SlotRead::Unreadable, _) => {
-            (strictest(), Source::Unreadable(Some(SettingPlace::Vault)), SlotStanding::Unreadable)
+    // SG-2: any unreadable Pin row on the scope chain fails closed immediately.
+    if let Some(place) = first_unreadable_pin(pins_below, &vault_pin) {
+        return InForce {
+            value: strictest(),
+            source: Source::Unreadable(Some(place)),
+            standing: SlotStanding::Unreadable,
+        };
+    }
+
+    if decl.values_meet() {
+        if let Some(r_pin) = narrowest_pin_rank(pins_below, &vault_pin) {
+            // Collect all Pins tying at narrowest Pin rank `r_pin`.
+            let tying_pins: Vec<(SettingPlace, &SlotRead, SlotStanding)> = match r_pin {
+                ScopeRank::Below(rank) => pins_below
+                    .iter()
+                    .filter(|(r, _, read, _)| *r == rank && *read != SlotRead::NoRow)
+                    .map(|(_, place, read, standing)| (*place, read, *standing))
+                    .collect(),
+                ScopeRank::Vault => vec![(SettingPlace::Vault, &vault_pin.0, vault_pin.1)],
+            };
+            let start = meet_many(
+                decl,
+                tying_pins.iter().filter_map(|(_, read, _)| as_value(read)),
+                &strictest(),
+            )
+            .unwrap_or_else(strictest);
+            let start_standing = tying_pins
+                .iter()
+                .fold(SlotStanding::Empty, |w, r| w.worse(r.2));
+            let pin_decider = tying_pins
+                .iter()
+                .find(|(_, read, _)| {
+                    as_value(read).is_some_and(|v| {
+                        crate::compare::direction_under(decl, None, &v, &start)
+                            == crate::Direction::Same
+                    })
+                })
+                .map_or(tying_pins[0].0, |r| r.0);
+            let start_source = Source::Pin(pin_decider);
+
+            // Participating Value rows: at rank <= r_pin (narrowest first, including same scope).
+            let mut participating: Vec<(SettingPlace, &SlotRead, SlotStanding)> = below
+                .iter()
+                .filter(|(rank, _, read, _)| {
+                    *read != SlotRead::NoRow && ScopeRank::Below(*rank) <= r_pin
+                })
+                .map(|(_, place, read, standing)| (*place, read, *standing))
+                .collect();
+            if r_pin == ScopeRank::Vault && vault.0 != SlotRead::NoRow {
+                participating.push((SettingPlace::Vault, &vault.0, vault.1));
+            }
+            if let Some((place, _, _)) = participating
+                .iter()
+                .find(|(_, read, _)| **read == SlotRead::Unreadable)
+            {
+                return InForce {
+                    value: strictest(),
+                    source: Source::Unreadable(Some(*place)),
+                    standing: SlotStanding::Unreadable,
+                };
+            }
+            let part_vals = participating.iter().filter_map(|(_, read, _)| as_value(read));
+            let value = meet_many(
+                decl,
+                std::iter::once(start.clone()).chain(part_vals),
+                &strictest(),
+            )
+            .unwrap_or_else(strictest);
+            let standing = participating
+                .iter()
+                .fold(start_standing, |w, (_, _, s)| w.worse(*s));
+            let narrowed = crate::compare::direction_under(decl, None, &start, &value)
+                != crate::Direction::Same;
+            let source = if narrowed {
+                let exact = participating.iter().find(|(_, read, _)| {
+                    as_value(read).is_some_and(|v| {
+                        crate::compare::direction_under(decl, None, &v, &value)
+                            == crate::Direction::Same
+                    })
+                });
+                let narrowed_by = exact.or_else(|| {
+                    participating.iter().find(|(_, read, _)| {
+                        as_value(read).is_some_and(|v| {
+                            let met = crate::compare::meet_of(decl, &start, &v)
+                                .unwrap_or_else(strictest);
+                            crate::compare::direction_under(decl, None, &start, &met)
+                                != crate::Direction::Same
+                        })
+                    })
+                });
+                narrowed_by
+                    .or_else(|| participating.first())
+                    .map_or(start_source, |(place, _, _)| Source::Row(*place))
+            } else {
+                start_source
+            };
+            return InForce {
+                value,
+                source,
+                standing,
+            };
         }
-        (SlotRead::NoRow, DefaultRead::Accepted(d)) => (d.clone(), Source::Default, SlotStanding::Settled),
-        (SlotRead::NoRow, DefaultRead::Lost) => (strictest(), Source::DefaultLost, SlotStanding::Settled),
-        (SlotRead::NoRow, DefaultRead::Unreadable) => (strictest(), Source::Unreadable(None), SlotStanding::Unreadable),
-    };
 
-    if mark == SetBy::Risky && decl.values_meet() {
+        // Unpinned ordered key: Vault Value row (else accepted Default) meets every Value row
+        // below Vault, regardless of SetBy::Normal vs SetBy::Risky.
+        let first_unreadable = below
+            .iter()
+            .map(|(_, place, read, _)| (Some(*place), read))
+            .chain(std::iter::once((Some(SettingPlace::Vault), &vault.0)))
+            .find(|(_, read)| **read == SlotRead::Unreadable)
+            .map(|(place, _)| place)
+            .or_else(|| {
+                (vault.0 == SlotRead::NoRow && default == DefaultRead::Unreadable).then_some(None)
+            });
+        if let Some(place) = first_unreadable {
+            return InForce {
+                value: strictest(),
+                source: Source::Unreadable(place),
+                standing: SlotStanding::Unreadable,
+            };
+        }
+        let (start, start_source, start_standing) = match (&vault.0, &default) {
+            (SlotRead::Value(v), _) => (v.clone(), Source::Row(SettingPlace::Vault), vault.1),
+            (SlotRead::NoRow, DefaultRead::Accepted(d)) => {
+                (d.clone(), Source::Default, SlotStanding::Settled)
+            }
+            (SlotRead::NoRow, DefaultRead::Lost) => {
+                (strictest(), Source::DefaultLost, SlotStanding::Settled)
+            }
+            (SlotRead::Unreadable, _) | (SlotRead::NoRow, DefaultRead::Unreadable) => {
+                unreachable!("unreadable vault/default handled above")
+            }
+        };
         let rows_below = below.iter().filter_map(|(_, _, read, _)| as_value(read));
         let value = meet_many(decl, std::iter::once(start.clone()).chain(rows_below), &strictest())
             .unwrap_or_else(strictest);
-        if let Some(place) = first_unreadable {
-            return InForce { value, source: Source::Unreadable(place), standing: SlotStanding::Unreadable };
-        }
-        // Every row takes part in the meet: the read's standing is the worst of them.
-        let standing = below.iter().filter(|r| r.2 != SlotRead::NoRow).fold(start_standing, |w, r| w.worse(r.3));
-        // The narrowest row that gives the value decides; else the start.
+        let standing = below
+            .iter()
+            .filter(|r| r.2 != SlotRead::NoRow)
+            .fold(start_standing, |w, r| w.worse(r.3));
         let decider = below.iter().find(|(_, _, read, _)| {
-            as_value(read).is_some_and(|v| crate::compare::direction_under(decl, None, &v, &value) == crate::Direction::Same)
+            as_value(read).is_some_and(|v| {
+                crate::compare::direction_under(decl, None, &v, &value) == crate::Direction::Same
+            })
         });
         let source = decider.map_or(start_source, |(_, place, _, _)| Source::Row(*place));
-        return InForce { value, source, standing };
+        return InForce {
+            value,
+            source,
+            standing,
+        };
     }
 
-    // Nearest wins among readable preferences, not over an unreadable bound.
-    // Without a meet, only an unreadable row of the deciding rank counts.
-    if decl.values_meet() && let Some(place) = first_unreadable {
-        return InForce { value: strictest(), source: Source::Unreadable(place), standing: SlotStanding::Unreadable };
-    }
-
-    // Ordinary key, or a key with no order: the narrowest rank that holds a row decides.
-    let mut ranks: BTreeMap<Rank, Vec<(SettingPlace, &SlotRead, SlotStanding)>> = BTreeMap::new();
-    for (rank, place, read, standing) in below {
+    // Unordered key (`!decl.values_meet()`): narrowest Pin wins over wider rows (and over a Value
+    // row at equal rank; disagreeing Pins at equal rank yield Conflict / strictest), else narrowest
+    // Value row, else Vault / Default.
+    let mut pin_ranks: BTreeMap<ScopeRank, Vec<(SettingPlace, &SlotRead, SlotStanding)>> =
+        BTreeMap::new();
+    for (rank, place, read, standing) in pins_below {
         if *read != SlotRead::NoRow {
-            ranks.entry(*rank).or_default().push((*place, read, *standing));
+            pin_ranks
+                .entry(ScopeRank::Below(*rank))
+                .or_default()
+                .push((*place, read, *standing));
         }
     }
-    let Some((_, rows)) = ranks.into_iter().next() else {
-        return InForce { value: start, source: start_source, standing: start_standing };
-    };
-    let (place, read, _) = rows[0];
-    if let Some((place, _, _)) = rows.iter().find(|(_, r, _)| **r == SlotRead::Unreadable) {
-        return InForce { value: strictest(), source: Source::Unreadable(Some(*place)), standing: SlotStanding::Unreadable };
+    if vault_pin.0 != SlotRead::NoRow {
+        pin_ranks
+            .entry(ScopeRank::Vault)
+            .or_default()
+            .push((SettingPlace::Vault, &vault_pin.0, vault_pin.1));
     }
-    // The rows of the deciding rank take part: the read's standing is the worst of them.
-    let standing = rows.iter().fold(SlotStanding::Empty, |w, r| w.worse(r.2));
-    // Ordinary bounds meet only among the circles of the deciding scope, not with the
-    // vault or default. A composite meet names the first contributor if none gives it alone.
-    if matches!(place, SettingPlace::Circle(_)) && decl.values_meet() {
-        let values = rows.iter().filter_map(|(_, read, _)| as_value(read));
-        let value = meet_many(decl, values, &decl.strictest).unwrap_or_else(strictest);
-        let decider = rows.iter().find(|(_, read, _)| {
-            matches!(read, SlotRead::Value(v) if crate::direction_under(decl, None, v, &value)
-                == crate::Direction::Same)
-        });
-        let source = Source::Row(decider.map_or(place, |row| row.0));
-        return InForce { value, source, standing };
+
+    let mut val_ranks: BTreeMap<ScopeRank, Vec<(SettingPlace, &SlotRead, SlotStanding)>> =
+        BTreeMap::new();
+    for (rank, place, read, standing) in below {
+        if *read != SlotRead::NoRow {
+            val_ranks
+                .entry(ScopeRank::Below(*rank))
+                .or_default()
+                .push((*place, read, *standing));
+        }
     }
-    // Disagreeing parents, or circles with unordered preferences, stay a conflict.
-    if rows.iter().any(|(_, other, _)| *other != read) {
-        return InForce { value: strictest(), source: Source::Conflict, standing: SlotStanding::Conflict };
+    if vault.0 != SlotRead::NoRow {
+        val_ranks
+            .entry(ScopeRank::Vault)
+            .or_default()
+            .push((SettingPlace::Vault, &vault.0, vault.1));
     }
-    InForce { value: as_value(read).unwrap_or_else(strictest), source: Source::Row(place), standing }
+
+    let first_pin = pin_ranks.into_iter().next();
+    let first_val = val_ranks.into_iter().next();
+
+    if let Some((rp, rows)) = first_pin
+        && first_val.as_ref().is_none_or(|(rv, _)| rp <= *rv)
+    {
+        let (place, read, _) = rows[0];
+        let standing = rows.iter().fold(SlotStanding::Empty, |w, r| w.worse(r.2));
+        if rows.iter().any(|(_, other, _)| *other != read) {
+            return InForce {
+                value: strictest(),
+                source: Source::Conflict,
+                standing: SlotStanding::Conflict,
+            };
+        }
+        return InForce {
+            value: as_value(read).unwrap_or_else(strictest),
+            source: Source::Pin(place),
+            standing,
+        };
+    }
+
+    if let Some((_, rows)) = first_val {
+        let (place, read, _) = rows[0];
+        if let Some((place, _, _)) = rows.iter().find(|(_, r, _)| **r == SlotRead::Unreadable) {
+            return InForce {
+                value: strictest(),
+                source: Source::Unreadable(Some(*place)),
+                standing: SlotStanding::Unreadable,
+            };
+        }
+        let standing = rows.iter().fold(SlotStanding::Empty, |w, r| w.worse(r.2));
+        if rows.iter().any(|(_, other, _)| *other != read) {
+            return InForce {
+                value: strictest(),
+                source: Source::Conflict,
+                standing: SlotStanding::Conflict,
+            };
+        }
+        return InForce {
+            value: as_value(read).unwrap_or_else(strictest),
+            source: Source::Row(place),
+            standing,
+        };
+    }
+
+    match default {
+        DefaultRead::Accepted(d) => InForce {
+            value: d,
+            source: Source::Default,
+            standing: SlotStanding::Settled,
+        },
+        DefaultRead::Lost => InForce {
+            value: strictest(),
+            source: Source::DefaultLost,
+            standing: SlotStanding::Settled,
+        },
+        DefaultRead::Unreadable => InForce {
+            value: strictest(),
+            source: Source::Unreadable(None),
+            standing: SlotStanding::Unreadable,
+        },
+    }
 }
 
-/// The places whose own value gives `in_force`, the narrowest first and the vault last: where the strictest wins, every
-/// place that gives it; else those of the rank that decided. Where no single place gives
-/// it (two sets that meet in a third), every place with a value. Empty where no stored value decided.
+/// The places whose own value (or Pin) gives `in_force`, narrowest first and vault last.
 pub(crate) fn places_that_decide(view: &dyn View, decl: &KeyDecl, at: &ReadAt, in_force: &InForce) -> Vec<SettingPlace> {
-    let decided = match in_force.source {
-        Source::Row(place) | Source::Unreadable(Some(place)) => place,
-        _ => return Vec::new(),
-    };
-    let vault = decl.admits(PlaceKind::Vault).then_some((Rank::MAX, SettingPlace::Vault));
-    let along: Vec<(Rank, SettingPlace, SlotRead)> =
+    let vault_entry = decl
+        .admits(PlaceKind::Vault)
+        .then_some((ScopeRank::Vault, SettingPlace::Vault));
+    let chain = || {
         places_along(decl, at)
             .into_iter()
-            .chain(vault)
-            .map(|(rank, place)| (rank, place, read_slot(view, decl, &place).0))
-            .filter(|(_, _, read)| *read != SlotRead::NoRow)
-            .collect();
-    let rank = along.iter().find(|(_, place, _)| *place == decided).map(|(rank, _, _)| *rank);
+            .map(|(r, p)| (ScopeRank::Below(r), p))
+            .chain(vault_entry)
+    };
     let gives = |read: &SlotRead| {
         read.as_value(decl).is_some_and(|value| {
             crate::compare::direction_under(decl, None, &value, &in_force.value)
                 == crate::Direction::Same
         })
     };
-    let strictest_wins = read_mark(view, decl) == SetBy::Risky && decl.values_meet();
-    let deciding = along.iter().filter(|(own, _, read)| {
-        if strictest_wins {
-            gives(read)
-        } else {
-            Some(*own) == rank
+    match in_force.source {
+        Source::Pin(decided) => {
+            let pins: Vec<(ScopeRank, SettingPlace, SlotRead)> = chain()
+                .map(|(rank, place)| (rank, place, read_pin_slot(view, decl, &place).0))
+                .filter(|(_, _, read)| *read != SlotRead::NoRow)
+                .collect();
+            let rank = pins
+                .iter()
+                .find(|(_, place, _)| *place == decided)
+                .map(|(rank, _, _)| *rank);
+            let at_rank: Vec<_> = pins
+                .iter()
+                .filter(|(own, _, _)| Some(*own) == rank)
+                .collect();
+            let deciding: Vec<SettingPlace> = at_rank
+                .iter()
+                .filter(|(_, _, read)| gives(read))
+                .map(|(_, place, _)| *place)
+                .collect();
+            if deciding.is_empty() {
+                let fallback: Vec<SettingPlace> =
+                    at_rank.into_iter().map(|(_, place, _)| *place).collect();
+                if fallback.is_empty() { vec![decided] } else { fallback }
+            } else {
+                deciding
+            }
         }
-    });
-    let deciding: Vec<SettingPlace> = deciding.map(|(_, place, _)| *place).collect();
-    if deciding.is_empty() { along.into_iter().map(|(_, place, _)| place).collect() } else { deciding }
+        Source::Unreadable(Some(decided))
+            if read_pin_slot(view, decl, &decided).0 == SlotRead::Unreadable =>
+        {
+            vec![decided]
+        }
+        Source::Row(decided) | Source::Unreadable(Some(decided)) => {
+            let r_pin = chain()
+                .filter(|(_, place)| read_pin_slot(view, decl, place).0 != SlotRead::NoRow)
+                .map(|(rank, _)| rank)
+                .min();
+            let along: Vec<(ScopeRank, SettingPlace, SlotRead)> = chain()
+                .filter(|(rank, _)| !decl.values_meet() || r_pin.is_none_or(|rp| *rank <= rp))
+                .map(|(rank, place)| (rank, place, read_slot(view, decl, &place).0))
+                .filter(|(_, _, read)| *read != SlotRead::NoRow)
+                .collect();
+            let rank = along
+                .iter()
+                .find(|(_, place, _)| *place == decided)
+                .map(|(rank, _, _)| *rank);
+            let strictest_wins = decl.values_meet();
+            let deciding: Vec<SettingPlace> = along
+                .iter()
+                .filter(|(own, _, read)| {
+                    if strictest_wins {
+                        gives(read)
+                    } else {
+                        Some(*own) == rank
+                    }
+                })
+                .map(|(_, place, _)| *place)
+                .collect();
+            if deciding.is_empty() {
+                along.into_iter().map(|(_, place, _)| place).collect()
+            } else {
+                deciding
+            }
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// The mark in force of a key: the Owner's last move, else the declared mark. A row that cannot be read reads

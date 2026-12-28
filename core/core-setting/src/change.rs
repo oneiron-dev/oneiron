@@ -12,7 +12,8 @@ use core_decls::setting::{ChangeSigner, KeyDecl, SuppliedRule};
 use crate::key::KeyTable;
 use crate::mark::mark_row_key;
 use crate::row::{
-    DefaultRead, SettingPlace, SlotRead, read_default, read_slot, slot_row_key, store_place,
+    DefaultRead, SettingPlace, SlotRead, read_default, read_pin_slot, read_slot, slot_row_key,
+    store_place,
 };
 use crate::slot::SlotStanding;
 use crate::{KIND_CHANGE, TABLE_CHANGE, Value, words};
@@ -55,7 +56,7 @@ pub(crate) fn admit_bound(
         // Removing a local bound can expose a wider inherited value now or later.
         Written::Clear if *bound == ValueBound::Any => return Ok(()),
         Written::Clear if write.place == SettingPlace::Vault => decl.default.clone(),
-        Written::Clear => return Err(bound_refused()),
+        Written::Clear | Written::PinSet(_) | Written::PinClear => return Err(bound_refused()),
     };
     let current = before
         .as_value(decl)
@@ -192,6 +193,23 @@ pub fn check_change(view: &dyn View, keys: &KeyTable, key: &Name, place: Setting
     (rule.check)(&before, after, signer)
 }
 
+/// Supplied-rule check for a Pin write against the existing Pin row (unrooted / install-synced).
+pub fn check_pin_change(
+    view: &dyn View,
+    keys: &KeyTable,
+    key: &Name,
+    place: SettingPlace,
+    after: Option<&Value>,
+    signer: ChangeSigner,
+) -> Result<(), Refusal> {
+    let decl = keys.require(key)?;
+    let Some(rule) = keys.supplied(key) else { return Ok(()) };
+    let (row, standing) = read_pin_slot(view, decl, &place);
+    let row = if standing == SlotStanding::Conflict { SlotRead::Unreadable } else { row };
+    let before: Vec<Value> = row.as_value(decl).into_iter().collect();
+    (rule.check)(&before, after, signer)
+}
+
 impl crate::ReadContext<'_> {
     pub fn classify_change(
         &self,
@@ -203,6 +221,32 @@ impl crate::ReadContext<'_> {
         place: SettingPlace,
         after: Option<&Value>,
     ) -> Result<MoveClass, Refusal> {
+        self.classify_change_with_mode(
+            view,
+            keys,
+            actor,
+            kin,
+            key,
+            place,
+            after,
+            core_decls::setting::WriteMode::Value,
+        )
+    }
+
+    /// Classifies a value or Pin set/clear. Every Pin set or Pin clear classifies as
+    /// [`Direction::Loosens`] (`ARCH-0086:518`: "Any move of a pin — safe when: never").
+    #[allow(clippy::too_many_arguments)]
+    pub fn classify_change_with_mode(
+        &self,
+        view: &dyn View,
+        keys: &KeyTable,
+        actor: &Actor,
+        kin: &Kin,
+        key: &Name,
+        place: SettingPlace,
+        after: Option<&Value>,
+        mode: core_decls::setting::WriteMode,
+    ) -> Result<MoveClass, Refusal> {
         if matches!(place, SettingPlace::Circle(_))
             && (!matches!(actor, Actor::Person(id) if self.actor == Some(*id))
                 || !self.circle_fits(&place)
@@ -210,8 +254,37 @@ impl crate::ReadContext<'_> {
         {
             return Err(Refusal::new(words::PLACE_NOT_ADMITTED, "not an active circle here"));
         }
-        classify_row(view, keys, actor, kin, key, place, after)
+        match mode {
+            core_decls::setting::WriteMode::Value => {
+                classify_row(view, keys, actor, kin, key, place, after)
+            }
+            core_decls::setting::WriteMode::Pin => {
+                let _ = keys.require(key)?;
+                Ok(MoveClass {
+                    direction: Direction::Loosens,
+                    relation: relation(actor, &SlotRef::Value { key: key.clone(), place }, kin),
+                })
+            }
+        }
     }
+}
+
+/// Classifies a Pin set or clear (`ARCH-0086:518`: always [`Direction::Loosens`]).
+pub fn classify_pin_change(
+    keys: &KeyTable,
+    actor: &Actor,
+    kin: &Kin,
+    key: &Name,
+    place: SettingPlace,
+) -> Result<MoveClass, Refusal> {
+    if matches!(place, SettingPlace::Circle(_)) {
+        return Err(Refusal::new(words::PLACE_NOT_ADMITTED, "a circle needs a read context"));
+    }
+    let _ = keys.require(key)?;
+    Ok(MoveClass {
+        direction: Direction::Loosens,
+        relation: relation(actor, &SlotRef::Value { key: key.clone(), place }, kin),
+    })
 }
 
 /// Classifies a set or a clear of a value row against the rows of one view: the Gate's one call
@@ -330,4 +403,65 @@ pub(crate) fn change_of(decl: &KeyDecl, supplied: Option<&SuppliedRule>, place: 
         d => d,
     };
     ChangeOf::Value { place, from: before.as_value(decl), to: after.cloned(), direction }
+}
+
+/// The list-of-changes entry for a Pin set (`after: Some`) or Pin clear (`after: None`).
+/// Every Pin move classifies as [`Direction::Loosens`] (`ARCH-0086:518`).
+pub fn pin_change(
+    view: &dyn View,
+    keys: &KeyTable,
+    key: &Name,
+    place: SettingPlace,
+    after: Option<&Value>,
+) -> Result<ChangeOf, Refusal> {
+    let decl = keys.require(key)?;
+    let (before, _) = read_pin_slot(view, decl, &place);
+    Ok(ChangeOf::Value {
+        place,
+        from: before.as_value(decl),
+        to: after.cloned(),
+        direction: Direction::Loosens,
+    })
+}
+
+/// Canonical exact-length decoder for `setting.set` (`T = SlotValue`) and `setting.clear`
+/// (`T = Slot`) arguments supporting:
+/// 1. bare `T` -> `(T, None, WriteMode::Value)`,
+/// 2. `(T, WriteMode)` -> `(T, None, mode)` (1-byte canonical `WriteMode`),
+/// 3. `(T, GovernanceProof)` -> `(T, Some(proof), WriteMode::Value)`,
+/// 4. `(T, GovernanceProof, WriteMode)` -> `(T, Some(proof), mode)`.
+///
+/// Any malformed or non-canonical trailing bytes are strictly refused (never falling back to
+/// `WriteMode::Value`).
+pub fn decode_write_args<T: Serialize + for<'de> Deserialize<'de>>(
+    bytes: &[u8],
+) -> Result<(T, Option<crate::GovernanceProof>, core_decls::setting::WriteMode), Refusal> {
+    use core_decls::setting::WriteMode;
+    let (args, tail) = postcard::take_from_bytes::<T>(bytes)
+        .map_err(|_| Refusal::new(words::ACT_UNREADABLE, "invalid setting arguments"))?;
+    if tail.is_empty() {
+        return Ok((args, None, WriteMode::Value));
+    }
+    if let Ok((mode, rest)) = postcard::take_from_bytes::<WriteMode>(tail)
+        && rest.is_empty()
+        && postcard::to_allocvec(&mode).ok().as_deref() == Some(tail)
+    {
+        return Ok((args, None, mode));
+    }
+    let (proof, rest) = postcard::take_from_bytes::<crate::GovernanceProof>(tail)
+        .map_err(|_| Refusal::new(words::BOUND_REFUSED, "invalid delegation or write mode"))?;
+    if rest.is_empty() {
+        if postcard::to_allocvec(&proof).ok().as_deref() != Some(tail) {
+            return Err(Refusal::new(words::BOUND_REFUSED, "non-canonical delegation"));
+        }
+        return Ok((args, Some(proof), WriteMode::Value));
+    }
+    let (mode, rem) = postcard::take_from_bytes::<WriteMode>(rest)
+        .map_err(|_| Refusal::new(words::BOUND_REFUSED, "invalid write mode"))?;
+    if !rem.is_empty()
+        || postcard::to_allocvec(&(&proof, mode)).ok().as_deref() != Some(tail)
+    {
+        return Err(Refusal::new(words::BOUND_REFUSED, "non-canonical setting arguments"));
+    }
+    Ok((args, Some(proof), mode))
 }

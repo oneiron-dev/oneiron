@@ -655,7 +655,8 @@ fn the_two_keys_are_settings_at_a_machine() {
     // The keys sit at a machine and nowhere else.
     let at_vault = core_setting::set(&w.store.snapshot(), &keys, &KEY_RESIDENCE, SettingPlace::Vault, Value::Int(3));
     assert!(at_vault.is_err());
-    // An ordinary key with an order still resolves by nearest rank: the machine's own row wins over the default.
+    // Strict ordered ceilings apply to ordinary ordered keys too: the machine's ordinary Value row (6)
+    // stays clamped to the stricter default (2), while an explicit Pin widens to 6 and clearing restores 2.
     let ordered = KeyTable::build(
         [core_decls::setting::KeyDecl::new(KEY_RESIDENCE, Value::Int(2), Value::Int(1), core_decls::setting::CompareRule::SmallerIsStricter)
             .at(&[core_decls::setting::PlaceKind::Machine])]
@@ -663,8 +664,45 @@ fn the_two_keys_are_settings_at_a_machine() {
         .map(|k| (Name::new("machine"), k)),
     )
     .unwrap();
-    let met = value_in_force(&w.store.snapshot(), &ordered, &KEY_RESIDENCE, &at(laptop)).unwrap().value;
-    assert_eq!(met, Value::Int(6), "an ordinary ordered key reads the machine's own row");
+    let met = value_in_force(&w.store.snapshot(), &ordered, &KEY_RESIDENCE, &at(laptop)).unwrap();
+    assert_eq!(
+        met.value,
+        Value::Int(2),
+        "ordinary ordered Value row stays clamped to the stricter default"
+    );
+    let pin = core_setting::pin_as(
+        &w.store.snapshot(),
+        &ordered,
+        &KEY_RESIDENCE,
+        SettingPlace::Machine(laptop.0),
+        Value::Int(6),
+        core_decls::setting::ChangeSigner::Owner,
+        None,
+    )
+    .unwrap();
+    apply(&mut w.wh, pin).unwrap();
+    let pinned =
+        value_in_force(&w.store.snapshot(), &ordered, &KEY_RESIDENCE, &at(laptop)).unwrap();
+    assert_eq!(
+        (pinned.value, pinned.source),
+        (
+            Value::Int(6),
+            core_setting::Source::Pin(SettingPlace::Machine(laptop.0))
+        )
+    );
+    let unpin = core_setting::clear_pin_as(
+        &w.store.snapshot(),
+        &ordered,
+        &KEY_RESIDENCE,
+        SettingPlace::Machine(laptop.0),
+        core_decls::setting::ChangeSigner::Owner,
+        None,
+    )
+    .unwrap();
+    apply(&mut w.wh, unpin).unwrap();
+    let restored =
+        value_in_force(&w.store.snapshot(), &ordered, &KEY_RESIDENCE, &at(laptop)).unwrap();
+    assert_eq!(restored.value, Value::Int(2));
     // The home pick's value is written from Machine's part.
     let (at_home, picked) = (SettingPlace::Machine(w.home.0), w.part.home() == Some(w.home));
     let (snapshot, pick) = (w.store.snapshot(), Value::Bool(picked));

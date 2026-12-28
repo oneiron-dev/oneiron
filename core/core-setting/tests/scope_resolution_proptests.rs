@@ -242,9 +242,20 @@ proptest! {
         parent in proptest::option::of(1i64..10_000),
         child in proptest::option::of(1i64..10_000),
         person in proptest::option::of(1i64..10_000),
+        pin_c in proptest::option::of(1i64..10_000),
     ) {
         let keys = keys();
-        let mut rows = Vec::new();
+        let (store, mut writer) = Store::open_in_memory();
+        let stamp = Stamp {
+            who: id("owner"),
+            when: Moment(1),
+            basis: id("set"),
+            machine: id("machine"),
+        };
+        let apply = |writer: &mut core_store::WriteHandle, batch| {
+            writer.apply(Change::from_batch(batch, &stamp)).unwrap();
+        };
+        apply(&mut writer, first_commit(&keys));
         for (place, value) in [
             (SettingPlace::Vault, vault),
             (project("P"), parent),
@@ -252,26 +263,69 @@ proptest! {
             (SettingPlace::Person(id("ana")), person),
         ] {
             if let Some(v) = value {
-                rows.push((NORMAL_CAP, place, Value::Int(v)));
-                rows.push((RISKY_CAP, place, Value::Int(v)));
+                let n = set(&store.snapshot(), &keys, &NORMAL_CAP, place, Value::Int(v)).unwrap();
+                let r = set(&store.snapshot(), &keys, &RISKY_CAP, place, Value::Int(v)).unwrap();
+                apply(&mut writer, n);
+                apply(&mut writer, r);
             }
         }
-        let view = snapshot(&keys, rows);
+        let view = store.snapshot();
         let reader = ReadAt {
             person: Some(id("ana")),
             ..at(&[(0, "C"), (1, "P")])
         };
         let start = vault.unwrap_or(DEFAULT_CAP);
-        let normal = value_in_force(&view, &keys, &NORMAL_CAP, &reader).unwrap();
-        let nearest = person.or(child).or(parent).unwrap_or(start);
-        prop_assert_eq!(normal.value, Value::Int(nearest));
-
-        let risky_read = value_in_force(&view, &keys, &RISKY_CAP, &reader).unwrap();
         let bounds = [Some(start), parent, child, person].into_iter().flatten();
-        prop_assert_eq!(&risky_read.value, &Value::Int(bounds.clone().min().unwrap()));
-        let decl = keys.require(&RISKY_CAP).unwrap();
+        let expected_meet = bounds.clone().min().unwrap();
+
+        // 1. Without Pins: BOTH Normal and Risky ordered keys enforce the exact same strict meet.
+        let normal = value_in_force(&view, &keys, &NORMAL_CAP, &reader).unwrap();
+        let risky_read = value_in_force(&view, &keys, &RISKY_CAP, &reader).unwrap();
+        prop_assert_eq!(&normal.value, &Value::Int(expected_meet));
+        prop_assert_eq!(&risky_read.value, &Value::Int(expected_meet));
+        let decl = keys.require(&NORMAL_CAP).unwrap();
         for v in bounds.map(Value::Int) {
-            prop_assert!(no_wider_of(decl, &risky_read.value, &v));
+            prop_assert!(no_wider_of(decl, &normal.value, &v));
+        }
+
+        // 2. With explicit Pin at child C: releases Vault and parent P, meets with C and Person;
+        // clearing the Pin restores the strict ceiling.
+        if let Some(pv) = pin_c {
+            apply(
+                &mut writer,
+                core_setting::pin_as(
+                    &store.snapshot(),
+                    &keys,
+                    &NORMAL_CAP,
+                    project("C"),
+                    Value::Int(pv),
+                    core_decls::setting::ChangeSigner::Owner,
+                    None,
+                )
+                .unwrap(),
+            );
+            let pinned = value_in_force(&store.snapshot(), &keys, &NORMAL_CAP, &reader).unwrap();
+            let expected_pinned = [Some(pv), child, person].into_iter().flatten().min().unwrap();
+            prop_assert_eq!(pinned.value, Value::Int(expected_pinned));
+            if expected_pinned == pv {
+                prop_assert_eq!(pinned.source, Source::Pin(project("C")));
+            } else {
+                prop_assert!(matches!(pinned.source, Source::Row(_)));
+            }
+            apply(
+                &mut writer,
+                core_setting::clear_pin_as(
+                    &store.snapshot(),
+                    &keys,
+                    &NORMAL_CAP,
+                    project("C"),
+                    core_decls::setting::ChangeSigner::Owner,
+                    None,
+                )
+                .unwrap(),
+            );
+            let restored = value_in_force(&store.snapshot(), &keys, &NORMAL_CAP, &reader).unwrap();
+            prop_assert_eq!(restored.value, Value::Int(expected_meet));
         }
     }
 

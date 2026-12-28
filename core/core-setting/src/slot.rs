@@ -19,7 +19,8 @@ use crate::key::KeyTable;
 use crate::read::read_mark;
 use crate::row::{
     DefaultRead, RowValue, SettingPlace, SlotId, SlotRead, ValueRow, default_after_open, expect_as_seen, read_accepted, read_default,
-    row_place_id, slot_of_row_key, slot_row_key, stored_value, value_draft, value_row_key,
+    pin_draft, pin_of_row_key, pin_row_key, pin_value_row_key, row_place_id, slot_of_row_key,
+    slot_row_key, stored_value, value_draft, value_row_key,
 };
 use crate::shape::TABLE_SHAPE;
 use crate::{TABLE_VALUE, Value, words};
@@ -96,6 +97,17 @@ pub const ACT_KINDS: &[Name] = &[ACT_SET, ACT_BATCH, crate::mark::ACT_MOVE_MARK,
 pub enum Written {
     Set(Vec<u8>),
     Clear,
+    /// Write an explicit Pin override row (`ARCH-0086`).
+    PinSet(Vec<u8>),
+    /// Clear an explicit Pin override row (`ARCH-0086`).
+    PinClear,
+}
+
+impl Written {
+    /// True when this write sets or clears a Pin override rather than an ordinary Value row.
+    pub fn is_pin(&self) -> bool {
+        matches!(self, Written::PinSet(_) | Written::PinClear)
+    }
 }
 
 /// One row of a signed Setting act: the slot in clear, the value, and the heads of the slot the
@@ -119,6 +131,12 @@ impl SlotWrite {
     }
     pub fn clear(key: Name, place: SettingPlace, seen: Vec<Id>) -> SlotWrite {
         SlotWrite { key, place, value: Written::Clear, seen }
+    }
+    pub fn pin_set(key: Name, place: SettingPlace, value: &Value, seen: Vec<Id>) -> SlotWrite {
+        SlotWrite { key, place, value: Written::PinSet(encode_value(value)), seen }
+    }
+    pub fn pin_clear(key: Name, place: SettingPlace, seen: Vec<Id>) -> SlotWrite {
+        SlotWrite { key, place, value: Written::PinClear, seen }
     }
 }
 
@@ -181,8 +199,10 @@ impl SettingActPayload {
         let on_the_key = writes.into_iter().filter(|w| w.key == *key);
         on_the_key
             .filter_map(|w| match w.value {
-                Written::Set(bytes) => postcard::from_bytes::<Value>(&bytes).ok(),
-                Written::Clear => None,
+                Written::Set(bytes) | Written::PinSet(bytes) => {
+                    postcard::from_bytes::<Value>(&bytes).ok()
+                }
+                Written::Clear | Written::PinClear => None,
             })
             .collect()
     }
@@ -316,6 +336,16 @@ pub fn counts_for(proofs: &ActProofs, slot: &SlotRef) -> CountsFor {
     }
 }
 
+/// What one Pin write counts for on this machine (`ARCH-0086:518`: "Any move of a pin — safe when:
+/// never"). A Pin NEVER counts via `SafeMove` or `Held` — only `Full` with live authority and no
+/// doubt, else `Proposal` (`Pending`).
+pub fn pin_counts_for(proofs: &ActProofs) -> CountsFor {
+    match (&proofs.decider, proofs.power_live, proofs.doubt) {
+        (Some(_), true, Doubt::None) => CountsFor::Full,
+        _ => CountsFor::Proposal,
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 enum ActValue {
     Bytes(Vec<u8>),
@@ -379,6 +409,9 @@ pub struct SettingPart {
     pub(crate) governance: BTreeMap<SlotId, Vec<(Id, Option<crate::GovernanceReviewPayload>)>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub(crate) votes: BTreeMap<Id, (Id, Id)>,
+    /// Explicit Pin overrides, independent of ordinary `slots` (`ARCH-0086`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pins: BTreeMap<SlotId, Slot>,
 }
 
 impl SettingPart {
@@ -391,9 +424,15 @@ impl SettingPart {
         self.slots.keys()
     }
 
-    /// True when some slot holds the act.
+    /// The Pin slots that hold at least one act.
+    pub fn pins(&self) -> impl Iterator<Item = &SlotId> {
+        self.pins.keys()
+    }
+
+    /// True when some value or Pin slot holds the act.
     pub fn holds(&self, act: &Id) -> bool {
         self.slots.values().any(|s| s.acts.contains_key(act))
+            || self.pins.values().any(|s| s.acts.contains_key(act))
     }
 
     /// True when this slot holds at least one act.
@@ -401,9 +440,19 @@ impl SettingPart {
         self.slots.get(slot).is_some_and(|s| !s.acts.is_empty())
     }
 
+    /// True when this Pin slot holds at least one act.
+    pub fn has_pin_slot(&self, slot: &SlotId) -> bool {
+        self.pins.get(slot).is_some_and(|s| !s.acts.is_empty())
+    }
+
     /// The heads of a slot: the acts no later act on it saw.
     pub fn heads(&self, slot: &SlotId) -> Vec<Id> {
         self.slots.get(slot).map(Slot::heads).unwrap_or_default()
+    }
+
+    /// The heads of a Pin slot: the Pin acts no later Pin act on it saw.
+    pub fn pin_heads(&self, slot: &SlotId) -> Vec<Id> {
+        self.pins.get(slot).map(Slot::heads).unwrap_or_default()
     }
 
     /// Reads `slot` considering ONLY the acts in `ancestors` (deterministic replay at an act's
@@ -475,6 +524,58 @@ impl SettingPart {
         self.slots
             .get(slot)
             .map_or((empty.clone(), SlotStanding::Empty), |s| s.read(decl, None, empty, &slot.place))
+    }
+
+    /// What a Pin slot gives and its standing. An empty Pin slot always gives `SlotRead::NoRow`
+    /// (never the default). `None` for a key this build does not know.
+    pub fn read_pin(&self, slot: &SlotId, keys: &KeyTable) -> Option<(SlotRead, SlotStanding)> {
+        let decl = keys.get(&slot.key)?;
+        let rule = keys.supplied(&slot.key);
+        Some(self.pins.get(slot).map_or(
+            (SlotRead::NoRow, SlotStanding::Empty),
+            |s| s.read(decl, rule, &SlotRead::NoRow, &slot.place),
+        ))
+    }
+
+    /// Reads one Pin slot's own value, standing, and canonical sorted signed heads.
+    pub fn pin_revision(&self, slot: &SlotId, keys: &KeyTable) -> Result<SlotRevision, Refusal> {
+        let decl = keys.require(&slot.key)?;
+        if !decl.admits(slot.place.kind()) {
+            return Err(Refusal::new(
+                words::PLACE_NOT_ADMITTED,
+                format!(
+                    "the setting key {} admits no value at a {:?}",
+                    decl.name,
+                    slot.place.kind()
+                ),
+            ));
+        }
+        let (read, standing) = self
+            .pins
+            .get(slot)
+            .map_or((SlotRead::NoRow, SlotStanding::Empty), |s| {
+                s.read(decl, keys.supplied(&slot.key), &SlotRead::NoRow, &slot.place)
+            });
+        let value = match read {
+            SlotRead::NoRow => None,
+            SlotRead::Value(v) => Some(v),
+            SlotRead::Unreadable => {
+                return Err(Refusal::new(
+                    words::ACT_UNREADABLE,
+                    format!("pin slot {:?} for {} is unreadable", slot.place, slot.key),
+                ));
+            }
+        };
+        let mut heads = self.pin_heads(slot);
+        heads.sort();
+        heads.dedup();
+        Ok(SlotRevision {
+            key: slot.key.clone(),
+            place: slot.place,
+            value,
+            standing,
+            heads,
+        })
     }
 
     /// Reads one slot's own value (none when absent and inherited), its standing, and its current
@@ -623,6 +724,29 @@ impl SettingPart {
         (rule.check)(&before, after, signer)
     }
 
+    /// Supplied-rule check for a Pin write against the Pin slot's current heads.
+    pub fn check_next_pin(
+        &self,
+        slot: &SlotId,
+        keys: &KeyTable,
+        after: Option<&Value>,
+        signer: ChangeSigner,
+    ) -> Result<(), Refusal> {
+        let Some(rule) = keys.supplied(&slot.key) else { return Ok(()) };
+        let Some(decl) = keys.get(&slot.key) else { return Ok(()) };
+        let before = self
+            .pins
+            .get(slot)
+            .map(|held| {
+                let judged = held.judged(decl, rule);
+                let seen = self.pin_heads(slot);
+                let through = replaced_through(&judged.kept, &judged.refused, seen.iter());
+                judged.kept.replaced_by(decl, &through).0
+            })
+            .unwrap_or_default();
+        (rule.check)(&before, after, signer)
+    }
+
     /// THE ONE READ of the counted values an act REPLACED, through refused acts: the latest acts of the slot that the
     /// act names as `seen` or was written after (`ancestors`, as the Gate proved its ancestry), taken as the check of
     /// the key's owning notion leaves those acts (a refused act stands for the counting acts it saw; a proposal beside
@@ -653,7 +777,13 @@ impl SettingPart {
     pub fn from_rows(view: &dyn View) -> SettingPart {
         let mut part = SettingPart::default();
         for (row_key, row) in stored_rows(view) {
-            let Some(slot) = slot_of_row_key(&row_key) else { continue };
+            let (slot, is_pin) = if let Some(slot) = slot_of_row_key(&row_key) {
+                (slot, false)
+            } else if let Some(slot) = pin_of_row_key(&row_key) {
+                (slot, true)
+            } else {
+                continue;
+            };
             // The same check as the read: a row whose standing says it cannot be read is imported as unreadable, never
             // as its bytes (SG-2); whether the value fits its key is judged when the slot is read.
             let value = match row.read::<ValueRow>().and_then(|b| stored_value(b, &slot.key, &slot.place, None)) {
@@ -661,7 +791,8 @@ impl SettingPart {
                 None => ActValue::Unreadable,
             };
             let act = SlotAct { seen: Vec::new(), value, counts: CountsFor::Full, signer: None, also_saw: Vec::new(), rooting: false, line: None, asks: None };
-            part.slots.entry(slot).or_default().acts.insert(row.stamp.basis, act);
+            let target = if is_pin { &mut part.pins } else { &mut part.slots };
+            target.entry(slot).or_default().acts.insert(row.stamp.basis, act);
         }
         crate::mark::marks_from_rows(view, &mut part);
         part
@@ -1143,7 +1274,7 @@ pub(crate) fn fold_act_per_key(
     }
     let mut slots_written = BTreeSet::new();
     for w in &writes {
-        if !slots_written.insert((w.key.clone(), w.place)) {
+        if !slots_written.insert((w.key.clone(), w.place, w.value.is_pin())) {
             return Err(unreadable_act("an act writes each slot once"));
         }
         if matches!(w.place, SettingPlace::Circle(_)) && !keys.require(&w.key)?.admits(w.place.kind()) {
@@ -1158,6 +1289,7 @@ pub(crate) fn fold_act_per_key(
     }
     let mut next = part.clone();
     for w in writes {
+        let is_pin = w.value.is_pin();
         let slot_id = SlotId { key: w.key.clone(), place: w.place };
         let counts = match by_key(&w.key, &w.place) {
             // Need G80: a write at a row is held only from an act that names the row in clear, and only for the row
@@ -1166,11 +1298,19 @@ pub(crate) fn fold_act_per_key(
             // it and `projection`, which writes the fold's slots alone, never deletes or rewrites its row.
             CountsBy::NotHeld => continue,
             _ if w.place.row().is_some() && *act.kind != ACT_SET_AT_ROW => continue,
+            CountsBy::Proofs if is_pin => pin_counts_for(proofs),
             CountsBy::Proofs => counts_for(proofs, &SlotRef::Value { key: w.key.clone(), place: w.place }),
             CountsBy::Proposal => CountsFor::Proposal,
+            CountsBy::Full if is_pin => {
+                pin_counts_for(&ActProofs { power_live: true, ..proofs.clone() })
+            }
             CountsBy::Full => counts_for(&ActProofs { power_live: true, ..proofs.clone() }, &SlotRef::Value { key: w.key.clone(), place: w.place }),
         };
-        let slot = next.slots.entry(slot_id).or_default();
+        let slot = if is_pin {
+            next.pins.entry(slot_id).or_default()
+        } else {
+            next.slots.entry(slot_id).or_default()
+        };
         if slot.acts.contains_key(&act.id) {
             continue;
         }
@@ -1181,8 +1321,8 @@ pub(crate) fn fold_act_per_key(
             (slot.standing(d, rule, &w.place), counted.heads(), counted.acts.keys().copied().collect::<BTreeSet<Id>>())
         });
         let value = match w.value {
-            Written::Set(bytes) => ActValue::Bytes(bytes),
-            Written::Clear => ActValue::Clear,
+            Written::Set(bytes) | Written::PinSet(bytes) => ActValue::Bytes(bytes),
+            Written::Clear | Written::PinClear => ActValue::Clear,
         };
         // The signer is kept for every signed act of a key that names a rule, of a risky key (it is the Owner's or
         // under a Grant of his; kept so that a key that gains a rule in a later build has its earlier acts checked, and
@@ -1250,6 +1390,30 @@ pub fn recount(part: &mut SettingPart, act: &Id, proofs: &ActProofs, keys: &KeyT
             }
         }
     }
+    for (slot_id, slot) in next.pins.iter_mut() {
+        if !slot.acts.contains_key(act) {
+            continue;
+        }
+        found = true;
+        let decl = keys.get(&slot_id.key);
+        let rule = keys.supplied(&slot_id.key);
+        let before = decl.map(|d| slot.standing(d, rule, &slot_id.place));
+        let counts = pin_counts_for(proofs);
+        if let Some(held) = slot.acts.get_mut(act) {
+            held.counts = if slot_id.place.row().is_some() {
+                held.counts.lower(counts)
+            } else {
+                counts
+            };
+        }
+        if let (Some(decl), Some(from)) = (decl, before) {
+            let counted = slot.counted(decl, rule);
+            if counted.acts.contains_key(act) {
+                let to = counted.read_counted(decl, &SlotRead::NoRow, &slot_id.place).1;
+                SLOT_LIFE.go(from, SlotMove::Recount, to)?;
+            }
+        }
+    }
     if !found {
         return Err(Refusal::new(words::ACT_NOT_HELD, "no slot holds that act"));
     }
@@ -1299,10 +1463,37 @@ fn stored_values<'a>(view: &'a dyn View, keys: &'a KeyTable) -> impl Iterator<It
     })
 }
 
-/// The write the rooting signs for each stored value of a key that travels.
-fn rooting_writes<'a>(view: &'a dyn View, keys: &'a KeyTable) -> impl Iterator<Item = SlotWrite> + 'a {
+/// The stored Pins of the keys of this build that travel: each with its slot, its key and what it
+/// reads as (a corrupt Pin row reads unreadable, `SG-2`).
+fn stored_pins<'a>(
+    view: &'a dyn View,
+    keys: &'a KeyTable,
+) -> impl Iterator<Item = (SlotId, &'a KeyDecl, SlotRead)> + 'a {
+    stored_rows(view).filter_map(move |(row_key, row)| {
+        let slot = pin_of_row_key(&row_key)?;
+        let decl = keys
+            .get(&slot.key)
+            .filter(|d| d.sync != Sync::Install && pin_row_key(d, &slot.place) == row_key)?;
+        let value = row
+            .read::<ValueRow>()
+            .and_then(|b| stored_value(b, &slot.key, &slot.place, Some(decl)));
+        Some((slot, decl, value.map_or(SlotRead::Unreadable, SlotRead::Value)))
+    })
+}
+
+/// The write the rooting signs for each stored value and Pin of a key that travels.
+fn rooting_writes<'a>(
+    view: &'a dyn View,
+    keys: &'a KeyTable,
+) -> impl Iterator<Item = SlotWrite> + 'a {
     // TRIAL[setting-8]: an unreadable row is signed as the key's strictest value, the value it reads as, so the rooting loosens nothing.
-    stored_values(view, keys).filter_map(|(slot, decl, read)| Some(SlotWrite::set(slot.key, slot.place, &read.as_value(decl)?, Vec::new())))
+    let values = stored_values(view, keys).filter_map(|(slot, decl, read)| {
+        Some(SlotWrite::set(slot.key, slot.place, &read.as_value(decl)?, Vec::new()))
+    });
+    let pins = stored_pins(view, keys).filter_map(|(slot, decl, read)| {
+        Some(SlotWrite::pin_set(slot.key, slot.place, &read.as_value(decl)?, Vec::new()))
+    });
+    values.chain(pins)
 }
 
 /// The rows of `setting.value` as the fold gives them, for every slot of a `sync: vault` key the
@@ -1356,6 +1547,35 @@ pub fn projection_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable, 
             batch = removal(batch, value_row_key(&slot.key, &slot.place), &slot.key, of);
         }
     }
+    let unbacked_pin = |(slot, decl, _): &(SlotId, &KeyDecl, SlotRead)| {
+        !decl.retired && slot.place.row().is_none() && !part.pins.contains_key(slot)
+    };
+    for (slot, decl, stored) in stored_pins(view, keys).filter(unbacked_pin) {
+        let of = change_of(
+            decl,
+            keys.supplied(&slot.key),
+            SettingPlace::Vault,
+            &stored,
+            None,
+            &default_of(decl),
+        );
+        let stays = stored == SlotRead::Unreadable
+            || match &of {
+                ChangeOf::Value {
+                    direction: Direction::Loosens | Direction::CannotCompare,
+                    ..
+                } => true,
+                ChangeOf::Value {
+                    direction: Direction::Changed,
+                    from,
+                    ..
+                } => from.as_ref() == Some(&decl.strictest),
+                _ => false,
+            };
+        if !stays {
+            batch = removal(batch, pin_value_row_key(&slot.key, &slot.place), &slot.key, of);
+        }
+    }
     for decl in keys.iter() {
         let (key, stored) = (crate::mark::mark_row_key(&decl.name), read_mark(view, decl));
         let stricter = stored == SetBy::Risky && decl.set_by == SetBy::Normal;
@@ -1387,7 +1607,12 @@ fn projection_over(view: &dyn View, part: &SettingPart, keys: &KeyTable, default
         };
         let want = match read {
             SlotRead::NoRow => None,
-            SlotRead::Value(v) => Some(ValueRow { key: slot_id.key.clone(), place: slot_id.place, value: RowValue::Set(v), standing }),
+            SlotRead::Value(v) => Some(ValueRow {
+                key: slot_id.key.clone(),
+                place: slot_id.place,
+                value: RowValue::Set(v),
+                standing,
+            }),
             SlotRead::Unreadable => Some(ValueRow {
                 key: slot_id.key.clone(),
                 place: slot_id.place,
@@ -1403,6 +1628,38 @@ fn projection_over(view: &dyn View, part: &SettingPart, keys: &KeyTable, default
             (None, true) => batch = expect_as_seen(view, &rk, batch).delete(rk),
             (Some(body), _) if now_body.as_ref() == Some(body) => {}
             (Some(body), _) => batch = expect_as_seen(view, &rk, batch).put(value_draft(decl, body)),
+        }
+    }
+    for (slot_id, slot) in &part.pins {
+        let Some(decl) = keys.get(&slot_id.key) else { continue };
+        if decl.sync == Sync::Install {
+            continue;
+        }
+        let slot = slot.counted(decl, keys.supplied(&slot_id.key));
+        let (read, standing) = slot.read_counted(decl, &SlotRead::NoRow, &slot_id.place);
+        let want = match read {
+            SlotRead::NoRow => None,
+            SlotRead::Value(v) => Some(ValueRow {
+                key: slot_id.key.clone(),
+                place: slot_id.place,
+                value: RowValue::Set(v),
+                standing,
+            }),
+            SlotRead::Unreadable => Some(ValueRow {
+                key: slot_id.key.clone(),
+                place: slot_id.place,
+                value: RowValue::Unreadable,
+                standing: SlotStanding::Unreadable,
+            }),
+        };
+        let rk = pin_row_key(decl, &slot_id.place);
+        let now = view.get(&rk);
+        let now_body = now.as_ref().and_then(|r| r.read::<ValueRow>());
+        match (&want, now.is_some()) {
+            (None, false) => {}
+            (None, true) => batch = expect_as_seen(view, &rk, batch).delete(rk),
+            (Some(body), _) if now_body.as_ref() == Some(body) => {}
+            (Some(body), _) => batch = expect_as_seen(view, &rk, batch).put(pin_draft(decl, body)),
         }
     }
     batch

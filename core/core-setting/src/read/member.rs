@@ -22,8 +22,7 @@ impl ReadAt {
                 format!("{key} is not an unordered map"),
             ));
         }
-        let slot = |place: &SettingPlace| {
-            let (read, standing) = read_slot(view, decl, place);
+        let project = |(read, standing): (SlotRead, SlotStanding)| {
             let projected = match read {
                 SlotRead::Value(_) if standing == SlotStanding::Conflict => {
                     // Even an empty strictest map here is not an invitation to walk on.
@@ -36,12 +35,14 @@ impl ReadAt {
             };
             (projected, standing)
         };
+        let slot = |place: &SettingPlace| project(read_slot(view, decl, place));
+        let pin = |place: &SettingPlace| project(read_pin_slot(view, decl, place));
         let default = match read_default(view, decl) {
             DefaultRead::Accepted(Value::Map(mut map)) => {
                 DefaultRead::Accepted(map.remove(member).unwrap_or(Value::Absent))
             }
             other => other,
         };
-        Ok(walk(decl, read_mark(view, decl), self, &[], slot, default))
+        Ok(walk(decl, self, &[], slot, pin, default))
     }
 }
