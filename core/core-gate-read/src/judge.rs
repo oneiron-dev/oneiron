@@ -4774,6 +4774,43 @@ impl Judged {
     }
 }
 
+/// True when the meet of every act holder reader, every audience reader, and every launch-time
+/// frozen reader of `run_sight` holds at least one sight overlapping `place` (and, when
+/// `run_sight` carries an explicit place cut, overlapping at least one cut place as a triple
+/// intersection `sight.place ∩ place ∩ outer`), valued over `place.world`.
+pub fn effective_readers_cover_place_under_sight(
+    readers: &[Reader],
+    audience: &[Reader],
+    run_sight: Option<&crate::view::run_sight::RunSight>,
+    place: &Place,
+) -> bool {
+    let Some((caller, rest)) = readers.split_first() else {
+        return false;
+    };
+    let worlds = BTreeSet::from([place.world]);
+    let extra = run_sight.map_or(0, |rs| rs.frozen_readers.len());
+    let mut others = Vec::with_capacity(rest.len() + audience.len() + extra);
+    for r in rest.iter().chain(audience.iter()) {
+        others.push(r.value_over(&worlds));
+    }
+    if let Some(rs) = run_sight {
+        for fr in &rs.frozen_readers {
+            others.push(fr.value_over(&worlds));
+        }
+    }
+    let met = core_scope::reader::met_into_one(&caller.value_over(&worlds), &others);
+    match run_sight.and_then(|rs| rs.places.as_ref()) {
+        None => met.sights.iter().any(|s| s.place.stricter(place).is_some()),
+        Some(allowed) => met.sights.iter().any(|s| {
+            s.place.stricter(place).is_some_and(|overlap| {
+                allowed
+                    .iter()
+                    .any(|outer| overlap.stricter(outer).is_some())
+            })
+        }),
+    }
+}
+
 /// True when the meet of every act holder reader and every audience reader holds at least one
 /// sight overlapping `place` (`stricter(place).is_some()`), valued over `place.world`.
 pub fn effective_readers_cover_place(
@@ -4781,17 +4818,7 @@ pub fn effective_readers_cover_place(
     audience: &[Reader],
     place: &Place,
 ) -> bool {
-    let Some((caller, rest)) = readers.split_first() else {
-        return false;
-    };
-    let worlds = BTreeSet::from([place.world]);
-    let others: Vec<ScopeValue> = rest
-        .iter()
-        .chain(audience.iter())
-        .map(|r| r.value_over(&worlds))
-        .collect();
-    let met = core_scope::reader::met_into_one(&caller.value_over(&worlds), &others);
-    met.sights.iter().any(|s| s.place.stricter(place).is_some())
+    effective_readers_cover_place_under_sight(readers, audience, None, place)
 }
 
 /// Runs (a) to (i) in order for one call and gives the facts as one value. `model` is the port of
@@ -9447,5 +9474,228 @@ mod tests {
         let refusal_beta = judged(&read_subplace, &req_beta)
             .expect_err("sibling subplace without read sight must refuse");
         assert_eq!(refusal_beta.word, core_grant::words::MISSING_POWER);
+    }
+
+    #[test]
+    fn effective_readers_cover_place_under_sight_enforces_cut_places_and_frozen_readers() {
+        use crate::view::run_sight::{FrozenReader, RunSight};
+
+        let w_a = world("a");
+        let w_b = world("b");
+        let proj_alpha = Place {
+            project: core_rows::scope::Axis::One(id("sight-proj-alpha")),
+            ..w_a
+        };
+        let proj_beta = Place {
+            project: core_rows::scope::Axis::One(id("sight-proj-beta")),
+            ..w_a
+        };
+        let facet_f1 = Place {
+            facet: core_rows::scope::Axis::One(id("sight-facet-f1")),
+            ..w_a
+        };
+        let owner = Reader::Everything {
+            reader: id("sight-owner"),
+            at: Moment(100),
+        };
+        let make_reader = |name: &str, place: Place| {
+            Reader::Value(core_scope::reader::reader_scope(
+                id(name),
+                Moment(100),
+                ProvedReader::Sights(&[Sight {
+                    place,
+                    window: Window::ALWAYS,
+                    floor: level::RESTRICTED,
+                }]),
+            ))
+        };
+        let world_a_reader = make_reader("world-a-reader", w_a);
+        let alpha_reader = make_reader("alpha-reader", proj_alpha);
+        let beta_reader = make_reader("beta-reader", proj_beta);
+        let f1_reader = make_reader("f1-reader", facet_f1);
+        let blind_reader = Reader::Value(ScopeValue::nothing(id("sight-blind"), Moment(100)));
+
+        let make_sight = |places: Option<BTreeSet<Place>>, frozen: &[&Reader]| RunSight {
+            places,
+            frozen_readers: frozen
+                .iter()
+                .map(|r| FrozenReader::from_reader(r, Vec::new()))
+                .collect(),
+            incarnation: id("sight-incarnation"),
+            case_sources: None,
+        };
+
+        // 1. `run_sight = None` preserves existing behavior (including empty readers & audience meet).
+        assert!(!effective_readers_cover_place_under_sight(
+            &[],
+            &[],
+            None,
+            &w_a
+        ));
+        assert!(effective_readers_cover_place_under_sight(
+            &[alpha_reader.clone()],
+            &[],
+            None,
+            &proj_alpha
+        ));
+        assert!(effective_readers_cover_place_under_sight(
+            &[alpha_reader.clone()],
+            &[],
+            None,
+            &w_a
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[alpha_reader.clone()],
+            &[],
+            None,
+            &proj_beta
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[owner.clone()],
+            &[beta_reader.clone()],
+            None,
+            &proj_alpha
+        ));
+        assert_eq!(
+            effective_readers_cover_place(&[world_a_reader.clone()], &[], &proj_beta),
+            effective_readers_cover_place_under_sight(
+                &[world_a_reader.clone()],
+                &[],
+                None,
+                &proj_beta
+            )
+        );
+
+        // 2. `run_sight.places = Some({alpha})` admits `alpha`, rejects disjoint `beta`,
+        //    rejects `Some(empty)`, and enforces triple intersection `s.place ∩ place ∩ outer`.
+        let cut_alpha = make_sight(Some(BTreeSet::from([proj_alpha])), &[]);
+        assert!(effective_readers_cover_place_under_sight(
+            &[owner.clone()],
+            &[],
+            Some(&cut_alpha),
+            &proj_alpha
+        ));
+        assert!(effective_readers_cover_place_under_sight(
+            &[world_a_reader.clone()],
+            &[],
+            Some(&cut_alpha),
+            &proj_alpha
+        ));
+        assert!(effective_readers_cover_place_under_sight(
+            &[alpha_reader.clone()],
+            &[],
+            Some(&cut_alpha),
+            &w_a
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[owner.clone()],
+            &[],
+            Some(&cut_alpha),
+            &proj_beta
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[world_a_reader.clone()],
+            &[],
+            Some(&cut_alpha),
+            &proj_beta
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[owner.clone()],
+            &[],
+            Some(&cut_alpha),
+            &w_b
+        ));
+        // Empty `Some(BTreeSet::new())` rejects every place, even for Owner.
+        let cut_empty = make_sight(Some(BTreeSet::new()), &[]);
+        assert!(!effective_readers_cover_place_under_sight(
+            &[owner.clone()],
+            &[],
+            Some(&cut_empty),
+            &proj_alpha
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[owner.clone()],
+            &[],
+            Some(&cut_empty),
+            &w_a
+        ));
+        // Empty triple intersection: live reader covers `beta`, `place = world`, cut is `{alpha}`.
+        // Pairwise `beta ∩ world` and `world ∩ alpha` are non-empty, yet `beta ∩ world ∩ alpha = ∅`.
+        assert!(!effective_readers_cover_place_under_sight(
+            &[beta_reader.clone()],
+            &[],
+            Some(&cut_alpha),
+            &w_a
+        ));
+        // Non-empty cross-axis triple intersection: `facet_f1 ∩ world ∩ proj_alpha != ∅`.
+        assert!(effective_readers_cover_place_under_sight(
+            &[f1_reader],
+            &[],
+            Some(&cut_alpha),
+            &w_a
+        ));
+
+        // 3. `run_sight.places = None` with launch-time `frozen_readers` covering only `alpha`
+        //    rejects `beta` even when live readers cover `world` / `beta` (or Owner).
+        let frozen_alpha = make_sight(None, &[&alpha_reader]);
+        assert!(effective_readers_cover_place_under_sight(
+            &[world_a_reader.clone()],
+            &[],
+            Some(&frozen_alpha),
+            &proj_alpha
+        ));
+        assert!(effective_readers_cover_place_under_sight(
+            &[owner.clone()],
+            &[],
+            Some(&frozen_alpha),
+            &w_a
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[world_a_reader.clone()],
+            &[],
+            Some(&frozen_alpha),
+            &proj_beta
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[beta_reader.clone()],
+            &[],
+            Some(&frozen_alpha),
+            &proj_beta
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[owner.clone()],
+            &[],
+            Some(&frozen_alpha),
+            &proj_beta
+        ));
+        assert!(!effective_readers_cover_place_under_sight(
+            &[owner.clone()],
+            &[],
+            Some(&frozen_alpha),
+            &w_b
+        ));
+        // Live `beta` met with frozen `alpha` has empty meet even at `w_a`.
+        assert!(!effective_readers_cover_place_under_sight(
+            &[beta_reader.clone()],
+            &[],
+            Some(&frozen_alpha),
+            &w_a
+        ));
+        // Multiple frozen readers are all met: adding a blind frozen reader rejects everything.
+        let frozen_with_blind = make_sight(None, &[&alpha_reader, &blind_reader]);
+        assert!(!effective_readers_cover_place_under_sight(
+            &[owner.clone()],
+            &[],
+            Some(&frozen_with_blind),
+            &proj_alpha
+        ));
+        // Combined frozen reader (`beta`) and cut places (`alpha`) reject `w_a` (empty triple overlap).
+        let frozen_beta_cut_alpha = make_sight(Some(BTreeSet::from([proj_alpha])), &[&beta_reader]);
+        assert!(!effective_readers_cover_place_under_sight(
+            &[owner],
+            &[],
+            Some(&frozen_beta_cut_alpha),
+            &w_a
+        ));
     }
 }

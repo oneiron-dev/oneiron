@@ -2126,13 +2126,20 @@ pub(crate) fn judge_flight_or_shortfall(
         .entry
         .marks
         .contains(&core_pack_api::VerbMark::RequiresReadSight)
-        && !judge::effective_readers_cover_place(&readers, &audience.readers, &input.place)
     {
-        return Err(Refusal::new(
-            core_grant::words::MISSING_POWER,
-            "the readers of this act lack read sight at its place",
-        )
-        .into());
+        let run_sight = active_cut.as_ref().map(run_cut::ActiveCut::run_sight);
+        if !judge::effective_readers_cover_place_under_sight(
+            &readers,
+            &audience.readers,
+            run_sight.as_ref(),
+            &input.place,
+        ) {
+            return Err(Refusal::new(
+                core_grant::words::MISSING_POWER,
+                "the readers of this act lack read sight at its place",
+            )
+            .into());
+        }
     }
     let money = judge::money(read, &verb, &input_for_money, &f.actor, &power)?;
     if let Origin::Nested {
@@ -4656,6 +4663,7 @@ fn run_body_with_input(
                 proved_destination_places.push(judged.input.place);
             }
             let people_read = std::cell::OnceCell::new();
+            let cover_run_sight = std::cell::OnceCell::new();
             let ports = Box::new(nested::PortFacts {
                 act: f.header(judged.input.place, judged.under()),
                 clock_enrolled: wake_clock_enrolled(cx.place, &cx.settings),
@@ -4724,9 +4732,12 @@ fn run_body_with_input(
                     )
                 }),
                 readers_cover_place: Box::new(|place| {
-                    judge::effective_readers_cover_place(
+                    let run_sight = cover_run_sight
+                        .get_or_init(|| active_cut.as_ref().map(run_cut::ActiveCut::run_sight));
+                    judge::effective_readers_cover_place_under_sight(
                         &judged.readers,
                         &judged.audience.readers,
+                        run_sight.as_ref(),
                         place,
                     )
                 }),

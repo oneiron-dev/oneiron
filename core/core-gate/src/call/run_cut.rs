@@ -5225,4 +5225,643 @@ mod tests {
             child_rec.contributors
         );
     }
+
+    #[test]
+    fn run_cut_requires_read_sight_and_readers_cover_place_enforce_cut_places_and_frozen_readers() {
+        use crate::call::{Flight, judge_flight_or_shortfall, required_power, run_body_with_input};
+        use crate::tick::{CoreCommit, land};
+        use core_decls::grant::powers;
+        use core_pack_api::{PowerRequirement, PowerSelect, VerbMark};
+        use core_rows::scope::Axis;
+        use std::sync::{Arc, Mutex};
+
+        const SPACK: Name = Name::new("runcutsight");
+        const V_SIGHT: Name = Name::new("runcutsight.sight");
+        const V_FACT_PLAIN: Name = Name::new("runcutsight.fact_plain");
+        const V_FACT_SIGHT: Name = Name::new("runcutsight.fact_sight");
+        const V_SELECT: Name = Name::new("runcutsight.select");
+        const S_FORM: Name = Name::new("runcutsight.form");
+
+        let world = Place::whole_world(tid("sight-world"));
+        let alpha = Place {
+            facet: Axis::One(tid("sight-alpha")),
+            ..world
+        };
+        let beta = Place {
+            facet: Axis::One(tid("sight-beta")),
+            ..world
+        };
+
+        #[derive(Default)]
+        struct SightObs {
+            port_cover: Vec<(bool, bool)>,
+            selector_fact_plain: Vec<Option<(bool, bool)>>,
+            selector_fact_sight: Vec<bool>,
+        }
+
+        struct SightBody {
+            pin: Pin,
+            alpha: Place,
+            beta: Place,
+            obs: Arc<Mutex<SightObs>>,
+        }
+
+        impl CompiledBody for SightBody {
+            fn pin(&self) -> Pin {
+                self.pin.clone()
+            }
+
+            fn call(
+                &self,
+                name: &Name,
+                _cx: &ActContext,
+                _view: &dyn View,
+                _input: &[u8],
+                core: &dyn CoreCalls,
+            ) -> Result<Answer, Refusal> {
+                if *name == V_SIGHT {
+                    let cov = (
+                        core.readers_cover_place(&self.alpha),
+                        core.readers_cover_place(&self.beta),
+                    );
+                    self.obs.lock().unwrap().port_cover.push(cov);
+                    return Ok(Answer::default());
+                }
+                if *name == V_FACT_PLAIN {
+                    let cov = [
+                        u8::from(core.readers_cover_place(&self.alpha)),
+                        u8::from(core.readers_cover_place(&self.beta)),
+                    ];
+                    return Ok(Answer {
+                        output: cov.to_vec(),
+                        ..Answer::default()
+                    });
+                }
+                if *name == V_FACT_SIGHT {
+                    return Ok(Answer {
+                        output: vec![1],
+                        ..Answer::default()
+                    });
+                }
+                if *name == V_SELECT {
+                    return Ok(Answer::default());
+                }
+                Err(Refusal::new(
+                    Name::new("runcutsight.unknown"),
+                    "unknown verb",
+                ))
+            }
+
+            fn select_power(
+                &self,
+                name: &Name,
+                _cx: &ActContext,
+                _view: &dyn View,
+                _input: &[u8],
+                pick: &dyn PowerSelect,
+            ) -> Result<PowerRequirement, Refusal> {
+                if *name == V_SELECT {
+                    let plain = pick.read_declared_fact(&V_FACT_PLAIN, &[]).map(|res| {
+                        let (bytes, _) = res.expect("fact_plain read succeeds");
+                        (bytes[0] != 0, bytes[1] != 0)
+                    });
+                    let sight_ok = pick.read_declared_fact(&V_FACT_SIGHT, &[]).is_some();
+                    let mut obs = self.obs.lock().unwrap();
+                    obs.selector_fact_plain.push(plain);
+                    obs.selector_fact_sight.push(sight_ok);
+                }
+                Ok(PowerRequirement::act_power())
+            }
+
+            fn hook(
+                &self,
+                _: &Name,
+                _: &ActContext,
+                _: &dyn View,
+                _: &HookPoint,
+            ) -> Result<Vec<HookOutcome>, Refusal> {
+                Ok(Vec::new())
+            }
+        }
+
+        let mut decl = Declaration::new(SPACK, Version::new(1, 0, 0));
+        decl.body = BodyForm::Compiled;
+        decl.verbs = vec![
+            VerbDecl::read(V_SIGHT, S_FORM, S_FORM),
+            VerbDecl::read(V_FACT_PLAIN, S_FORM, S_FORM),
+            VerbDecl::read(V_FACT_SIGHT, S_FORM, S_FORM),
+            VerbDecl::read(V_SELECT, S_FORM, S_FORM),
+        ];
+        decl.verb_marks = vec![
+            (V_SIGHT, VerbMark::RequiresReadSight),
+            (V_FACT_SIGHT, VerbMark::RequiresReadSight),
+        ];
+        decl.act_powers = vec![ActPowerDecl::open(V_SELECT)];
+
+        let obs = Arc::new(Mutex::new(SightObs::default()));
+        let body = Arc::new(SightBody {
+            pin: decl.pin(),
+            alpha,
+            beta,
+            obs: obs.clone(),
+        });
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::Folder(dir.path().join("vault")),
+            keystore: Keystore::open(&dir.path().join("keys")).expect("keystore"),
+            compiled: vec![decl.clone()],
+            bodies: vec![body],
+            ports: Ports::default(),
+            start: Start::OwnersKey,
+            first_person: "Owner".into(),
+            times: at(1_000),
+        })
+        .expect("gate opens");
+        let owner_key = gate.signing_key.expect("owner key");
+        let owner_p = gate.folded.owners()[0];
+        let mut seq = 1_100u64;
+
+        // Install pack.
+        seq += 10;
+        let t = at(seq);
+        let install_cid = CallId::of(&[b"runcutsight-install"]);
+        let msg = gate.challenge_for(install_cid, t).message();
+        let inst = gate.call(
+            CallReq {
+                call: install_cid,
+                verb: core_pack::verbs::INSTALL,
+                input: ActInput {
+                    args: decl.encode(),
+                    ..ActInput::default()
+                }
+                .encode(),
+                presented: Presented::Key {
+                    key: gate.keystore.public(&owner_key).expect("pub"),
+                    signature: gate
+                        .keystore
+                        .sign(&owner_key, core_people::proof::PURPOSE_CALLER_PROOF, &msg)
+                        .expect("sig"),
+                },
+                for_whom: None,
+                place: vault_place(),
+            },
+            t,
+        );
+        assert!(matches!(inst, CallAnswer::Done { .. }), "install: {inst:?}");
+        for _ in 0..2 {
+            seq += 10;
+            gate.tick(at(seq), TickBudget::default());
+        }
+
+        let admit_agent = |gate: &mut Gate, seq: &mut u64, label: &str| -> PersonId {
+            let out = call_owner_settled(
+                gate,
+                owner_key,
+                seq,
+                INVITE,
+                &InviteArgs {
+                    kind: PersonKind::Agent,
+                    label: label.into(),
+                    lasts: 60_000,
+                    by_link: false,
+                    asks_account: false,
+                },
+                vault_place(),
+            );
+            let invited: Invited = postcard::from_bytes(&out).expect("invited");
+            call_owner_settled(
+                gate,
+                owner_key,
+                seq,
+                ACCEPT,
+                &InvitationArgs {
+                    invitation: invited.invitation,
+                },
+                vault_place(),
+            );
+            let machine = MachineId(gate.machine());
+            call_owner_settled(
+                gate,
+                owner_key,
+                seq,
+                NAME_AGENT,
+                &AgentNamed {
+                    agent: invited.person,
+                    machine,
+                    moved_from: None,
+                },
+                vault_place(),
+            );
+            invited.person
+        };
+
+        let give_powers =
+            |gate: &mut Gate, seq: &mut u64, person: PersonId, granted: &[Name], reach: Reach| {
+                call_owner_settled(
+                    gate,
+                    owner_key,
+                    seq,
+                    GIVE,
+                    &Give::new(
+                        Holder::person(person),
+                        None,
+                        granted.iter().cloned().collect(),
+                        reach,
+                        GrantKind::Ordinary,
+                    ),
+                    vault_place(),
+                );
+            };
+
+        let select_act_power = act_power_name(V_SELECT.as_str()).expect("select act power");
+        let verb_powers = [
+            V_SIGHT,
+            V_FACT_PLAIN,
+            V_FACT_SIGHT,
+            V_SELECT,
+            select_act_power,
+        ];
+
+        let nested_flight = |read: &ReadState,
+                             tag: &str,
+                             verb: &Name,
+                             agent: PersonId,
+                             place: Place,
+                             cut_ref: Option<RunCutRef>|
+         -> Flight {
+            let agent_h = Holder::person(agent);
+            let origin = Origin::Nested {
+                outer: CallId(tid(tag)),
+                chain: vec![agent_h],
+                fills: None,
+                in_fill: 0,
+                audience: Vec::new(),
+                bound: Vec::new(),
+                read: Vec::new(),
+                carried: None,
+                ordinal: 0,
+            };
+            let mut f = make_flight(read, verb, origin, carried_actor(agent_h), place);
+            f.call = CallId(tid(tag));
+            f.request = tid(tag);
+            f.from_outer.run_cut = cut_ref;
+            f
+        };
+
+        let open_running_cut = |gate: &mut Gate,
+                                seq: &mut u64,
+                                label: &str,
+                                agent: PersonId,
+                                launch_place: Place,
+                                cut: RunCut|
+         -> RunCutRef {
+            *seq += 10;
+            let t = at(*seq);
+            let read = gate.read_state(t);
+            let opening_act = tid(&format!("act-{label}"));
+            let work = core_run::pack_work_id(&SPACK, &V_SIGHT, label.as_bytes());
+            let binding = binding_id(work, opening_act);
+            let here = crate::open::run_here(gate, t);
+            let cut_batch = open_cut(
+                &read,
+                OpenCutArgs {
+                    work,
+                    opening_act,
+                    opening_request: tid(&format!("req-{label}")),
+                    pack: &SPACK,
+                    work_kind: &V_SIGHT,
+                    launch_place,
+                    starter: Holder::person(owner_p),
+                    agent: agent.0,
+                    session: None,
+                    cut,
+                    powers: None,
+                    seat: None,
+                    run_id_override: None,
+                    spawn: None,
+                    preserve_child_agent: false,
+                    parent: None,
+                    prior: None,
+                    hold_ceiling: None,
+                },
+            )
+            .expect("open_cut");
+            let enq_batch = core_run::NewPackWork {
+                pack: &SPACK,
+                kind: &V_SIGHT,
+                may_be_taken_again: false,
+                tried_again_on: &[],
+                key: label.as_bytes(),
+                bytes: &[],
+                place: launch_place,
+                started_under: core_run::StartedUnder {
+                    act: opening_act,
+                    grant: None,
+                },
+                asker: None,
+                started_by: Some(Holder::person(owner_p)),
+            }
+            .enqueue_about_with_cut(&read.snapshot, &here, &[], Some(binding), 60_000)
+            .expect("enqueue_about_with_cut");
+            let mut commit_enq = CoreCommit::new(
+                gate,
+                Name::new("test.sight_cut_enq"),
+                format!("enq-{label}").as_bytes(),
+            )
+            .batch(cut_batch.and(enq_batch));
+            commit_enq.actor = Holder::person(owner_p);
+            commit_enq.place = launch_place;
+            land(gate, commit_enq, at(*seq + 2)).expect("land cut enqueue");
+
+            *seq += 10;
+            let t2 = at(*seq);
+            let snap_after = gate.store.snapshot();
+            let try_id = core_run::open_try_of(&snap_after, work)
+                .expect("ready try")
+                .id();
+            let claim_batch = core_run::claim_and_start(
+                &snap_after,
+                &crate::open::run_here(gate, t2),
+                try_id,
+                core_run::Holder::worker(MachineId(gate.machine), agent.0, gate.boot),
+                60_000,
+                true,
+                None,
+            )
+            .expect("claim_and_start");
+            let mut commit_start = CoreCommit::new(
+                gate,
+                Name::new("test.sight_cut_start"),
+                format!("start-{label}").as_bytes(),
+            )
+            .batch(claim_batch);
+            commit_start.actor = Holder::person(owner_p);
+            commit_start.place = launch_place;
+            land(gate, commit_start, at(*seq + 2)).expect("land cut start");
+
+            RunCutRef {
+                work: work.0,
+                opening_act,
+                binding,
+            }
+        };
+
+        // --- Part 1: Active RunCut with `cut.places = Some({alpha})` where live readers hold
+        // `memory.read` at both `alpha` and `beta` (via `world`). ---
+        let agent_places = admit_agent(&mut gate, &mut seq, "agent-places");
+        give_powers(
+            &mut gate,
+            &mut seq,
+            agent_places,
+            &verb_powers,
+            Reach::At(world),
+        );
+        give_powers(
+            &mut gate,
+            &mut seq,
+            agent_places,
+            &[powers::READ],
+            Reach::At(world),
+        );
+
+        let cut_ref_places = open_running_cut(
+            &mut gate,
+            &mut seq,
+            "places",
+            agent_places,
+            alpha,
+            RunCut {
+                places: Some(BTreeSet::from([alpha])),
+                ..RunCut::default()
+            },
+        );
+
+        seq += 10;
+        let read_a = gate.read_state(at(seq));
+        let f_sight_a = nested_flight(
+            &read_a,
+            "sight-places-alpha",
+            &V_SIGHT,
+            agent_places,
+            alpha,
+            Some(cut_ref_places),
+        );
+        let j_sight_a = judge_flight_or_shortfall(&gate, &read_a, &f_sight_a, false)
+            .ok()
+            .expect("V_SIGHT at alpha under cut.places={alpha} succeeds");
+        run_body_with_input(&mut gate, &f_sight_a, &j_sight_a, at(seq), &f_sight_a.input)
+            .expect("V_SIGHT body runs under cut.places={alpha}");
+        assert_eq!(
+            obs.lock().unwrap().port_cover.pop(),
+            Some((true, false)),
+            "PortFacts::readers_cover_place must return true at alpha and false at beta under cut.places={{alpha}}"
+        );
+
+        // Selector path (`PurePowerSelect::read_declared_fact` & `ReadOnlyFactCore::readers_cover_place`)
+        // under `cut.places = Some({alpha})`: at `alpha`, fact_sight is admitted and fact_plain sees (true, false).
+        let f_sel_a = nested_flight(
+            &read_a,
+            "sel-places-alpha",
+            &V_SELECT,
+            agent_places,
+            alpha,
+            Some(cut_ref_places),
+        );
+        assert!(
+            judge_flight_or_shortfall(&gate, &read_a, &f_sel_a, false).is_ok(),
+            "V_SELECT at alpha under cut.places={{alpha}} succeeds"
+        );
+        assert_eq!(
+            obs.lock().unwrap().selector_fact_plain.pop(),
+            Some(Some((true, false)))
+        );
+        assert_eq!(obs.lock().unwrap().selector_fact_sight.pop(), Some(true));
+
+        // Selector path framed at `beta` under `cut.places = Some({alpha})`:
+        // `PurePowerSelect::read_declared_fact` refuses `RequiresReadSight` V_FACT_SIGHT (`None`),
+        // while `ReadOnlyFactCore::readers_cover_place` still returns (true, false).
+        let active_places = resolve_ref(&read_a, &cut_ref_places).expect("resolve cut_ref_places");
+        let f_sel_beta_places = nested_flight(
+            &read_a,
+            "sel-places-beta",
+            &V_SELECT,
+            agent_places,
+            beta,
+            Some(cut_ref_places),
+        );
+        let v_select_decl = f_sel_beta_places.row.entry.decl.clone();
+        let input_beta = judge::read_input(&v_select_decl, &f_sel_beta_places.as_request())
+            .expect("read input beta");
+        let _ = required_power::judge_power_for_flight(
+            &gate,
+            &read_a,
+            &f_sel_beta_places,
+            &v_select_decl,
+            &input_beta,
+            Some(&active_places),
+        );
+        assert_eq!(
+            obs.lock().unwrap().selector_fact_plain.pop(),
+            Some(Some((true, false)))
+        );
+        assert_eq!(
+            obs.lock().unwrap().selector_fact_sight.pop(),
+            Some(false),
+            "PurePowerSelect::read_declared_fact must reject RequiresReadSight at beta under cut.places={{alpha}}"
+        );
+
+        // --- Part 2: Active RunCut with `cut.places = None` and launch-time `frozen_readers`
+        // covering ONLY `alpha`; AFTER launch, live readers gain `memory.read` at `beta`! ---
+        let agent_frozen = admit_agent(&mut gate, &mut seq, "agent-frozen");
+        give_powers(
+            &mut gate,
+            &mut seq,
+            agent_frozen,
+            &verb_powers,
+            Reach::At(world),
+        );
+        give_powers(
+            &mut gate,
+            &mut seq,
+            agent_frozen,
+            &[powers::READ],
+            Reach::At(alpha),
+        );
+
+        let cut_ref_frozen = open_running_cut(
+            &mut gate,
+            &mut seq,
+            "frozen",
+            agent_frozen,
+            world,
+            RunCut::default(),
+        );
+
+        // Grant post-launch live `memory.read` at `beta`!
+        give_powers(
+            &mut gate,
+            &mut seq,
+            agent_frozen,
+            &[powers::READ],
+            Reach::At(beta),
+        );
+
+        seq += 10;
+        let read_b = gate.read_state(at(seq));
+
+        // Control: WITHOUT `run_cut`, post-launch live `memory.read` at `beta` lets V_SIGHT succeed
+        // and `PortFacts::readers_cover_place` sees (true, true).
+        let f_beta_plain = nested_flight(
+            &read_b,
+            "sight-frozen-ctrl-beta",
+            &V_SIGHT,
+            agent_frozen,
+            beta,
+            None,
+        );
+        let j_beta_plain = judge_flight_or_shortfall(&gate, &read_b, &f_beta_plain, false)
+            .ok()
+            .expect("control V_SIGHT at beta without run_cut succeeds");
+        run_body_with_input(
+            &mut gate,
+            &f_beta_plain,
+            &j_beta_plain,
+            at(seq),
+            &f_beta_plain.input,
+        )
+        .expect("control V_SIGHT body runs");
+        assert_eq!(obs.lock().unwrap().port_cover.pop(), Some((true, true)));
+
+        // WITH `cut_ref_frozen` (`cut.places = None`, launch-time `frozen_readers` only cover `alpha`):
+        // V_SIGHT (`RequiresReadSight`) framed at `beta` MUST refuse with `grant.missing_power`!
+        let f_beta_frozen = nested_flight(
+            &read_b,
+            "sight-frozen-beta",
+            &V_SIGHT,
+            agent_frozen,
+            beta,
+            Some(cut_ref_frozen),
+        );
+        match judge_flight_or_shortfall(&gate, &read_b, &f_beta_frozen, false) {
+            Err(required_power::JudgePowerOutcome::Refused(r)) => {
+                assert_eq!(r.word, core_grant::words::MISSING_POWER);
+                assert_eq!(
+                    r.why,
+                    "the readers of this act lack read sight at its place"
+                );
+            }
+            Ok(_) => panic!(
+                "RequiresReadSight at beta under launch-time frozen_readers(alpha) must refuse even after post-launch memory.read grant at beta"
+            ),
+            Err(required_power::JudgePowerOutcome::Shortfall(s)) => {
+                panic!(
+                    "expected Refused(grant.missing_power), got Shortfall({:?})",
+                    s.refusal
+                );
+            }
+            Err(required_power::JudgePowerOutcome::Power(_)) => unreachable!(),
+        }
+
+        // Framed at `alpha` WITH `cut_ref_frozen`, V_SIGHT succeeds and `PortFacts::readers_cover_place`
+        // still enforces launch-time `frozen_readers`: alpha=true, beta=false.
+        let f_alpha_frozen = nested_flight(
+            &read_b,
+            "sight-frozen-alpha",
+            &V_SIGHT,
+            agent_frozen,
+            alpha,
+            Some(cut_ref_frozen),
+        );
+        let j_alpha_frozen = judge_flight_or_shortfall(&gate, &read_b, &f_alpha_frozen, false)
+            .ok()
+            .expect("V_SIGHT at alpha under frozen_readers(alpha) succeeds");
+        run_body_with_input(
+            &mut gate,
+            &f_alpha_frozen,
+            &j_alpha_frozen,
+            at(seq),
+            &f_alpha_frozen.input,
+        )
+        .expect("V_SIGHT at alpha body runs");
+        assert_eq!(obs.lock().unwrap().port_cover.pop(), Some((true, false)));
+
+        // Selector path (`PurePowerSelect::read_declared_fact` & `ReadOnlyFactCore::readers_cover_place`)
+        // at `beta`: WITHOUT `run_cut` fact_sight=true & fact_plain=(true, true);
+        // WITH `cut_ref_frozen` fact_sight=false & fact_plain=(true, false).
+        let f_sel_ctrl = nested_flight(
+            &read_b,
+            "sel-frozen-ctrl-beta",
+            &V_SELECT,
+            agent_frozen,
+            beta,
+            None,
+        );
+        assert!(judge_flight_or_shortfall(&gate, &read_b, &f_sel_ctrl, false).is_ok());
+        assert_eq!(
+            obs.lock().unwrap().selector_fact_plain.pop(),
+            Some(Some((true, true)))
+        );
+        assert_eq!(obs.lock().unwrap().selector_fact_sight.pop(), Some(true));
+
+        let f_sel_frozen = nested_flight(
+            &read_b,
+            "sel-frozen-beta",
+            &V_SELECT,
+            agent_frozen,
+            beta,
+            Some(cut_ref_frozen),
+        );
+        assert!(judge_flight_or_shortfall(&gate, &read_b, &f_sel_frozen, false).is_ok());
+        assert_eq!(
+            obs.lock().unwrap().selector_fact_plain.pop(),
+            Some(Some((true, false))),
+            "ReadOnlyFactCore::readers_cover_place must enforce launch-time frozen_readers"
+        );
+        assert_eq!(
+            obs.lock().unwrap().selector_fact_sight.pop(),
+            Some(false),
+            "PurePowerSelect::read_declared_fact must reject RequiresReadSight at beta under launch-time frozen_readers(alpha)"
+        );
+    }
 }

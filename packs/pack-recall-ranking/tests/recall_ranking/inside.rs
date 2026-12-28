@@ -640,3 +640,193 @@ fn recall_ask_required_places_enforces_all_semantics_and_audience_meet() {
         .collect();
     assert_eq!(step_keys, BTreeSet::from([r_alpha, r_alpha_2]));
 }
+
+/// `recall.step` (`Step::Widen`) with a saved plan and unauthorized `required_places` refuses
+/// uniformly with `grant.missing_power` BEFORE calling `find(view, core, *version)` or performing
+/// any Store/record read.
+#[test]
+fn widen_with_saved_plan_refuses_unauthorized_required_places_before_reading_store() {
+    use core_pack_api::rows::store::{Row, View};
+    use pack_recall_ranking::forms::{PlanSaveArgs, PlanSaved};
+    use pack_recall_ranking::plan::{Plan, PlanAsked};
+    use proofs_host::{Steps, refused_with_receipt};
+    use std::sync::{Arc, Mutex};
+
+    struct CountingView<'a> {
+        inner: &'a dyn View,
+        gets: Arc<Mutex<Vec<RowKey>>>,
+        scans: Arc<Mutex<Vec<Name>>>,
+    }
+
+    impl View for CountingView<'_> {
+        fn get(&self, key: &RowKey) -> Option<Row> {
+            self.gets.lock().unwrap().push(key.clone());
+            self.inner.get(key)
+        }
+
+        fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+            self.scans.lock().unwrap().push(table.clone());
+            self.inner.scan(table, prefix)
+        }
+
+        fn seq(&self) -> u64 {
+            self.inner.seq()
+        }
+    }
+
+    let steps = Steps::default();
+    let mut vault = opened_with_links_behind(&steps);
+    let _r_alpha = record_at(&mut vault, "widen-a1", "heron in alpha", alpha());
+    let r_elsewhere = record_at(
+        &mut vault,
+        "widen-e1",
+        "heron in another world",
+        elsewhere(),
+    );
+    let denied_empty = Place {
+        facet: Axis::One(id("widen-denied-empty")),
+        ..home()
+    };
+
+    // Save a real plan at `alpha()` so a member with read sight at `alpha()` COULD read the saved
+    // plan's index and `TABLE_RECORD` rows if `widen` reached `of_saved` / `find` before refusing.
+    let plan: Plan = serde_json::from_value(json!({
+        "name": "widen_saved_plan",
+        "rounds": [{
+            "gather": [{ "read": "recall.arm.words" }],
+            "process": { "Fixed": { "operations": [{ "Cut": { "rows": 1 } }], "next": "Return" } }
+        }]
+    }))
+    .expect("saved plan reads");
+    let saved: PlanSaved =
+        vault.owner_at(verbs::PLAN_SAVE, &PlanSaveArgs { id: None, plan }, alpha());
+
+    // Owner creates real `recall.step` handles pinned to the saved plan version carrying
+    // `required_places = [elsewhere()]` (populated unauthorized world) and `[denied_empty]`
+    // (empty unauthorized facet).
+    let make_handle = |vault: &mut Vault, target: Place| -> Vec<u8> {
+        let ask_args = AskArgs {
+            plan: Some(PlanAsked::Saved {
+                plan: saved.saved.plan,
+                version: None,
+            }),
+            required_places: vec![target],
+            ..light("heron")
+        };
+        let reply: Reply = vault.owner_at(
+            verbs::STEP,
+            &StepArgs {
+                handle: None,
+                step: Step::Search(ask_args),
+            },
+            alpha(),
+        );
+        assert_eq!(reply.plan_version, Some(saved.saved.version));
+        reply.handle.expect("search step returns handle")
+    };
+    let handle_elsewhere = make_handle(&mut vault, elsewhere());
+    let handle_empty = make_handle(&mut vault, denied_empty);
+
+    // Admit a member who holds `recall.step` and `memory.read` ONLY at `alpha()` (so the frame
+    // check at `alpha()` passes, the saved plan at `alpha()` is readable, and `elsewhere()` /
+    // `denied_empty` are unauthorized).
+    let member = vault.let_in("member-widen-order", None);
+    let holder = Holder::person(member.person);
+    vault.give(
+        holder,
+        None,
+        &[verbs::STEP, powers::READ],
+        Reach::At(alpha()),
+    );
+
+    let watch_next_step = |steps: &Steps| -> (Arc<Mutex<Vec<RowKey>>>, Arc<Mutex<Vec<Name>>>) {
+        let gets = Arc::new(Mutex::new(Vec::new()));
+        let scans = Arc::new(Mutex::new(Vec::new()));
+        let g = gets.clone();
+        let s = scans.clone();
+        steps.next(verbs::STEP, move |call| {
+            let watched = CountingView {
+                inner: call.view,
+                gets: g,
+                scans: s,
+            };
+            call.answer_over(&watched)
+        });
+        (gets, scans)
+    };
+
+    // 1. Unauthorized `required_places = [elsewhere()]`: refuses uniformly with zero Store reads.
+    let (gets_pop, scans_pop) = watch_next_step(&steps);
+    let (refusal_pop, receipt_pop) = refused_with_receipt(vault.call_at(
+        Some(member),
+        verbs::STEP,
+        &StepArgs {
+            handle: Some(handle_elsewhere.clone()),
+            step: Step::Widen,
+        },
+        alpha(),
+    ));
+    assert_eq!(refusal_pop.word, Name::new("grant.missing_power"));
+    assert_eq!(
+        refusal_pop.why,
+        "this reader may not read a required target place"
+    );
+    assert!(
+        gets_pop.lock().unwrap().is_empty(),
+        "Step::Widen must perform zero View::get reads (including saved plan TABLE_RECORD) before refusing unauthorized required_places, saw {:?}",
+        *gets_pop.lock().unwrap()
+    );
+    assert!(
+        scans_pop.lock().unwrap().is_empty(),
+        "Step::Widen must perform zero View::scan reads before refusing unauthorized required_places, saw {:?}",
+        *scans_pop.lock().unwrap()
+    );
+    if let Some(receipt) = receipt_pop {
+        assert_eq!(receipt.word, Some(Name::new("grant.missing_power")));
+        assert!(receipt.changed.is_empty());
+        assert!(receipt.versions_beside.is_empty());
+    }
+
+    // 2. Unauthorized `required_places = [denied_empty]`: byte-identical refusal, zero Store reads.
+    let (gets_empty, scans_empty) = watch_next_step(&steps);
+    let (refusal_empty, _) = refused_with_receipt(vault.call_at(
+        Some(member),
+        verbs::STEP,
+        &StepArgs {
+            handle: Some(handle_empty),
+            step: Step::Widen,
+        },
+        alpha(),
+    ));
+    assert_eq!(
+        postcard::to_allocvec(&refusal_pop).expect("refusal encodes"),
+        postcard::to_allocvec(&refusal_empty).expect("refusal encodes")
+    );
+    assert!(gets_empty.lock().unwrap().is_empty());
+    assert!(scans_empty.lock().unwrap().is_empty());
+
+    // 3. Positive control: Owner (who holds read sight at `elsewhere()`) runs `Step::Widen` with
+    //    the exact same handle, succeeds, and reads the saved plan's `TABLE_RECORD` row.
+    let (gets_owner, _) = watch_next_step(&steps);
+    let owner_reply: Reply = vault.owner_at(
+        verbs::STEP,
+        &StepArgs {
+            handle: Some(handle_elsewhere),
+            step: Step::Widen,
+        },
+        alpha(),
+    );
+    assert_eq!(owner_reply.mark, Mark::Full);
+    assert_eq!(
+        owner_reply
+            .rows
+            .into_iter()
+            .map(|r| r.key)
+            .collect::<Vec<_>>(),
+        vec![r_elsewhere]
+    );
+    assert!(
+        gets_owner.lock().unwrap().contains(&saved.saved.row),
+        "positive control must observe the saved plan TABLE_RECORD read when authorized"
+    );
+}

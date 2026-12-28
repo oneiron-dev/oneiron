@@ -1378,11 +1378,17 @@ impl PowerSelect for PurePowerSelect<'_> {
             .iter()
             .map(|h| judge::scope_of(self.read, h, self.role_table))
             .collect();
+        let run_sight = self.active_cut.map(run_cut::ActiveCut::run_sight);
         if target
             .entry
             .marks
             .contains(&core_pack_api::VerbMark::RequiresReadSight)
-            && !judge::effective_readers_cover_place(&readers, &[], &self.f.place)
+            && !judge::effective_readers_cover_place_under_sight(
+                &readers,
+                &[],
+                run_sight.as_ref(),
+                &self.f.place,
+            )
         {
             return None;
         }
@@ -1419,6 +1425,7 @@ impl PowerSelect for PurePowerSelect<'_> {
                 inner: target_view.memory(),
             },
             readers,
+            run_sight,
         };
         let recording = RecordingView {
             inner: &target_view,
@@ -1618,6 +1625,7 @@ struct ReadOnlyFactCore<'a> {
     read: &'a ReadState,
     memory: ReadOnlyMemory<'a>,
     readers: Vec<crate::view::Reader>,
+    run_sight: Option<crate::view::run_sight::RunSight>,
 }
 
 impl CoreCalls for ReadOnlyFactCore<'_> {
@@ -1671,7 +1679,12 @@ impl CoreCalls for ReadOnlyFactCore<'_> {
         )
     }
     fn readers_cover_place(&self, place: &Place) -> bool {
-        judge::effective_readers_cover_place(&self.readers, &[], place)
+        judge::effective_readers_cover_place_under_sight(
+            &self.readers,
+            &[],
+            self.run_sight.as_ref(),
+            place,
+        )
     }
 }
 

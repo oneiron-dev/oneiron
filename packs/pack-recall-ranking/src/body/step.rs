@@ -231,6 +231,8 @@ fn widen(
     h: Handle,
 ) -> Result<Reply, Refusal> {
     let (ask, passed_over, chosen_by) = h.opened();
+    check_places(&ask.required_places)?;
+    check_required_places(core, &ask.required_places)?;
     let of_saved = |version: &Id| Some(find(view, core, *version).ok()?.plan.rows());
     // The rows its plan says, where that is not the effort's own.
     let of_plan = match (&ask.plan, &chosen_by) {
