@@ -57,18 +57,28 @@ fn code(text: &str) -> Option<&str> {
     (!rest.starts_with(word)).then_some(&text[..family.len() + number.len()])
 }
 
-fn scan(mut text: &str, parse: fn(&str) -> Option<&str>) -> impl Iterator<Item = &str> {
+fn scan(mut text: &str, parse: fn(&str) -> Option<&str>) -> impl Iterator<Item = (usize, &str)> {
+    let len = text.len();
     std::iter::from_fn(move || {
         let (suffix, hit) = starts(text).find_map(|s| parse(s).map(|hit| (s, hit)))?;
         text = &suffix[hit.len()..];
-        Some(hit)
+        Some((len - suffix.len(), hit))
     })
 }
 
+fn scanned_codes(text: &str) -> impl Iterator<Item = (usize, String, usize)> {
+    scan(text, code).map(|(from, id)| {
+        let normalized = id.to_ascii_lowercase().replace('_', "-");
+        (from, normalized, from + id.len())
+    })
+}
+
+pub(super) fn code_spans(text: &str) -> Vec<(usize, String, usize)> {
+    scanned_codes(text).collect()
+}
+
 pub(super) fn codes(text: &str) -> BTreeSet<String> {
-    scan(text, code)
-        .map(|id| id.to_ascii_lowercase().replace('_', "-"))
-        .collect()
+    scanned_codes(text).map(|(_, id, _)| id).collect()
 }
 
 /// Read only a repeated family or a bare right endpoint. A different family never supplies digits.
@@ -157,5 +167,5 @@ fn required(text: &str) -> Option<&str> {
 }
 
 pub(super) fn required_keys(text: &str) -> Vec<&str> {
-    scan(text, required).collect()
+    scan(text, required).map(|(_, key)| key).collect()
 }

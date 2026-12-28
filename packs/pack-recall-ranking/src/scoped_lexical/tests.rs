@@ -74,6 +74,54 @@ fn input(question: String, texts: Vec<String>) -> ProgramAsked {
 }
 
 #[test]
+fn passage_bounds_anchors_winning_body_code_when_window_exceeds_part_limit() {
+    let mut block = step();
+    // Only the code scanner can match the identifier, not the two ordinary terms.
+    block
+        .values
+        .get_mut("stop_words")
+        .unwrap()
+        .push_str(" adr 0042");
+    let padding = "préambule ".repeat(100);
+    let text = format!("Introduction\n## Notes\n{padding}ADR-0042 {padding}harbor");
+    let told = input("adr_0042 harbor".into(), vec![text]);
+    let decision = blocks::decide(&block, &told).unwrap();
+    let Some(Operation::Order { rows }) = decision.operations.first() else {
+        panic!("expected a ranked passage")
+    };
+    let span = rows[0].span.unwrap().of(&told.rows[0].text).unwrap();
+    assert!(span.len() <= 1024 && span.contains("ADR-0042"));
+}
+
+#[test]
+fn corpus_idf_uses_visible_corpus_stats_preventing_small_pool_abstention_collapse() {
+    let config = super::ScopedLexical::of(&step()).unwrap();
+    let mut told = input(
+        "cobalt silver copper zinc nickel".into(),
+        vec!["blue".into(), "green".into(), "red".into()],
+    );
+    told.rows[0].fields.insert("title".into(), "Cobalt".into());
+    let docs: Vec<_> = told.rows.iter().map(super::Document::of).collect();
+    let query = super::Query::new(&told.question, &config);
+    let i = query.terms["cobalt"];
+    let stats = super::WordCorpusStats {
+        documents: 100,
+        term_df: [("cobalt".into(), 1)].into(),
+    };
+    let local = super::Corpus::new(&docs, &query, &config, None);
+    let visible = super::Corpus::new(&docs, &query, &config, Some(&stats));
+    assert_eq!(visible.average, 2.0);
+    assert_eq!(visible.idf[i], (99.5_f64 / 1.5).ln_1p());
+    assert!(local.idf[i] < 3.0 && visible.idf[i] >= 3.0);
+    // One term out of five fails coverage, so only rare title evidence can support the row.
+    assert_eq!(config.decide(&told, &[]).next, Next::Nothing);
+    assert_eq!(
+        config.decide_with_stats(&told, &[], Some(&stats)).next,
+        Next::Return
+    );
+}
+
+#[test]
 fn a_visible_source_can_supply_coverage_but_only_within_the_mate_cut() {
     let mut block = step();
     block.values.insert("title_weight".into(), "4".into());

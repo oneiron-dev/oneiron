@@ -31,6 +31,7 @@ use crate::plan::{BlockStep, Decision, Next, Operation, ProgramAsked, Ranked, Ro
 use crate::scoped_lexical::ScopedLexical;
 use crate::shown_more::Links;
 use core_pack_api::base::register::Name;
+use core_pack_api::rows::memory::WordCorpusStats;
 use std::collections::{BTreeMap, HashSet};
 use std::ops::RangeInclusive;
 
@@ -64,6 +65,15 @@ pub(crate) fn decide_with_links(
     } else {
         Ok(Terms::of(step)?.decide(told))
     }
+}
+
+pub(crate) fn decide_scoped_lexical(
+    step: &BlockStep,
+    told: &ProgramAsked,
+    links: &[Links],
+    stats: Option<&WordCorpusStats>,
+) -> Result<Decision, String> {
+    Ok(ScopedLexical::of(step)?.decide_with_stats(told, links, stats))
 }
 
 /// Both blocks leave the final token budget to the pack, after choosing a row order.

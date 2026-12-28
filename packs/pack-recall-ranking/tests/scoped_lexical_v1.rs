@@ -152,6 +152,44 @@ fn scoped_lexical_v1_strict_view_non_interference_ignores_unreadable_rows() {
 }
 
 #[test]
+fn scoped_lexical_v1_visible_corpus_idf_end_to_end_and_view_non_interference() {
+    let mut vault = opened();
+    // Only two word hits plus at most twenty time hits enter the candidate pool.
+    for i in 0..34 {
+        record(&mut vault, &format!("filler-{i}"), "routine notes");
+    }
+    let body = format!("# Cobalt\n{}dispatch", "background ".repeat(100));
+    let rare = record(&mut vault, "rule", &body);
+    let other = record(&mut vault, "note", "Notes\nsilver");
+    let reader = vault.let_in("member-c", Some(home()));
+    let args = query("cobalt silver copper zinc nickel");
+    let before = ask_by(&mut vault, Some(reader.key), &args);
+    assert_eq!(before.mark, Mark::Full);
+    assert_eq!(before.rows.len(), 2);
+    assert_eq!(before.rows[0].key, rare);
+    assert_eq!(before.rows[1].key, other);
+    assert!(matches!(
+        before.served_as.as_ref().unwrap().texts[0],
+        ServedText::Passage { .. }
+    ));
+
+    for i in 0..5 {
+        record_at(&mut vault, &format!("hidden-{i}"), "Cobalt", elsewhere());
+    }
+    let after = ask_by(&mut vault, Some(reader.key), &args);
+    assert_eq!(before.mark, after.mark);
+    assert_eq!(before.empty, after.empty);
+    assert_eq!(before.served_as, after.served_as);
+    assert_eq!(before.rows.len(), after.rows.len());
+    for (a, b) in before.rows.iter().zip(&after.rows) {
+        assert_eq!(
+            (&a.key, a.score.to_bits(), &a.text),
+            (&b.key, b.score.to_bits(), &b.text)
+        );
+    }
+}
+
+#[test]
 fn scoped_lexical_v1_ranks_doc_id_codes_bounded_ranges_and_project_identity() {
     let mut vault = opened();
     let title = "Specification ADR-0042";

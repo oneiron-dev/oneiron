@@ -12,6 +12,7 @@ use crate::blocks::{NUMBER_AT_MOST, Said, ordered};
 use crate::plan::{BlockStep, Decision, Next, ProgramAsked, Ranked, RowAsked, Span};
 use crate::shown_more::Links;
 use codes::{codes, referenced_codes, required_keys};
+use core_pack_api::rows::memory::WordCorpusStats;
 use graph::Graph;
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -245,12 +246,18 @@ struct Counts {
 struct Corpus {
     rows: Vec<Counts>,
     idf: Vec<f64>,
+    passage_idf: Vec<f64>,
     average: f64,
 }
 
 impl Corpus {
-    fn new(docs: &[Document], query: &Query, config: &ScopedLexical) -> Self {
-        let mut df = vec![0; query.terms.len()];
+    fn new(
+        docs: &[Document],
+        query: &Query,
+        config: &ScopedLexical,
+        stats: Option<&WordCorpusStats>,
+    ) -> Self {
+        let mut local_df = vec![0u64; query.terms.len()];
         let mut total = 0;
         let mut rows = Vec::with_capacity(docs.len());
         for doc in docs {
@@ -266,20 +273,34 @@ impl Corpus {
             }
             total += counts.length;
             for &i in counts.frequency.keys() {
-                df[i] += 1;
+                local_df[i] += 1;
             }
             rows.push(counts);
         }
-        let n = docs.len() as f64;
-        let idf = df
-            .into_iter()
-            .map(|d| {
-                let d = d as f64;
-                ((n - d + 0.5) / (d + 0.5)).ln_1p()
-            })
+        // Lengths are known only for the rows shown, even when IDF sees a wider corpus.
+        let average = (total as f64 / (docs.len() as f64).max(1.0)).max(1.0);
+        let weight = |n: f64, d: f64| ((n - d + 0.5) / (d + 0.5)).ln_1p();
+        // The whole-window passage bonus stays local to the pool. BM25, titles and
+        // the choice of which bytes to retain use the visible corpus when available.
+        let passage_idf: Vec<_> = local_df
+            .iter()
+            .map(|&d| weight(docs.len() as f64, d as f64))
             .collect();
-        let average = (total as f64 / n.max(1.0)).max(1.0);
-        Self { rows, idf, average }
+        let mut idf = passage_idf.clone();
+        if let Some(s) = stats.filter(|s| s.documents >= docs.len() as u64) {
+            let n = s.documents as f64;
+            for (word, &i) in &query.terms {
+                let raw_df = s.term_df.get(word).copied().unwrap_or(0);
+                let d = raw_df.max(local_df[i]).min(s.documents) as f64;
+                idf[i] = weight(n, d);
+            }
+        }
+        Self {
+            rows,
+            idf,
+            passage_idf,
+            average,
+        }
     }
 
     fn bm25(&self, index: usize, config: &ScopedLexical) -> f64 {
@@ -451,7 +472,20 @@ fn keys_present(question: &str, docs: &[Document], ranked: &[(usize, f64)]) -> b
 }
 
 impl ScopedLexical {
+    pub(crate) fn query_terms(&self, question: &str) -> Vec<String> {
+        Query::new(question, self).terms.into_keys().collect()
+    }
+
     pub(crate) fn decide(&self, told: &ProgramAsked, links: &[Links]) -> Decision {
+        self.decide_with_stats(told, links, None)
+    }
+
+    pub(crate) fn decide_with_stats(
+        &self,
+        told: &ProgramAsked,
+        links: &[Links],
+        stats: Option<&WordCorpusStats>,
+    ) -> Decision {
         if told.question.trim().is_empty() {
             let count = told.rows.len().min(self.rows);
             let rows = told
@@ -469,7 +503,7 @@ impl ScopedLexical {
         }
         let docs: Vec<_> = told.rows.iter().map(Document::of).collect();
         let query = Query::new(&told.question, self);
-        let corpus = Corpus::new(&docs, &query, self);
+        let corpus = Corpus::new(&docs, &query, self, stats);
         let scorer = Scorer {
             config: self,
             query: &query,

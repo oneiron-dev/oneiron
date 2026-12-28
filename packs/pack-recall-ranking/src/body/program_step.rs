@@ -10,6 +10,7 @@ use super::run_plan::{PROCESS, Run};
 use crate::plan::{
     BlockStep, Decision, Found, More, Next, ProgramAsked, ProgramStep, RowAsked, ShownMore,
 };
+use crate::scoped_lexical::ScopedLexical;
 use crate::shown_more::{AskedAndMore, InSpace, Links, Similarities, Vectors};
 use crate::{blocks, words};
 use core_pack_api::base::Id;
@@ -90,7 +91,19 @@ impl Run<'_> {
         let decision = if step.name == blocks::SCOPED_LEXICAL {
             let shown = self.shown_keys(&told);
             let links = self.links(&shown, shown.len());
-            blocks::decide_with_links(step, &told, &links)
+            let stats = if told.question.trim().is_empty() {
+                None
+            } else {
+                let config = ScopedLexical::of(step).map_err(|_| words::PLAN_UNFIT)?;
+                let terms = config.query_terms(&told.question);
+                self.asked.core.memory().word_corpus_stats(
+                    self.asked.view,
+                    &[],
+                    self.asked.counts_inside,
+                    &terms,
+                )
+            };
+            blocks::decide_scoped_lexical(step, &told, &links, stats.as_ref())
         } else {
             blocks::decide(step, &told)
         };
