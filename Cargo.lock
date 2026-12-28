@@ -2446,12 +2446,18 @@ dependencies = [
 name = "host-mcp"
 version = "0.0.1"
 dependencies = [
+ "base64 0.22.1",
  "blake3",
+ "getrandom 0.2.17",
  "host-door-client",
  "host-node",
  "proofs-host",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
+ "webpki-roots",
+ "zeroize",
 ]
 
 [[package]]

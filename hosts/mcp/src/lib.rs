@@ -90,6 +90,7 @@ mod board;
 mod current;
 pub mod http;
 mod model_reply;
+pub mod oauth;
 mod projection;
 
 use host_door_client::{self as door, OwnKey};

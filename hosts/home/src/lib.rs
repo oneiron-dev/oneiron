@@ -20,6 +20,7 @@ mod inference;
 pub mod linked;
 mod mcp_books;
 mod mcp_http_door;
+mod mcp_oauth;
 #[cfg(target_os = "linux")]
 mod native;
 mod resident_command;
@@ -84,6 +85,9 @@ pub fn run_with(
         return code;
     }
     if let Some(code) = mcp_books::command(&args) {
+        return code;
+    }
+    if let Some(code) = mcp_oauth::command(&args) {
         return code;
     }
     if let Some(code) = session_out::command(&args) {

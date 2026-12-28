@@ -9,11 +9,17 @@ publish.workspace = true
 layer = "host"
 
 [dependencies]
+base64 = "=0.22.1"
 blake3 = { workspace = true }
+getrandom = { workspace = true }
 host-door-client = { workspace = true }
 host-node = { workspace = true }
+ring = "0.17"
+rustls = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+webpki-roots = { workspace = true }
+zeroize = { workspace = true }
 
 [dev-dependencies]
 proofs-host = { workspace = true }
