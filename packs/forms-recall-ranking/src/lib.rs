@@ -168,6 +168,13 @@ then {
     /// `Some(true)`: with each served row the vector the vault keeps of it (`Reply::vectors`), in each step that goes on
     /// from this ask too. `None` (the tail not sent) or `Some(false)`: none is read.
     pub include_vectors: Option<bool>,
+    /// Explicit typed target places that every reader of this ask must hold live read sight over
+    /// (strict `All` semantics). When non-empty, any uncovered place refuses the ask uniformly
+    /// (`grant.missing_power`) before any Store content read, and effective search places narrow
+    /// to `required_places` (or its pairwise `stricter` intersection with `inside` when `inside`
+    /// is non-empty). Empty (the tail not sent): `inside` and `recall.inside_default` behave
+    /// unchanged.
+    pub required_places: Vec<Place>,
 }
 }
 

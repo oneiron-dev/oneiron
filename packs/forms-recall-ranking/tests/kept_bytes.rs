@@ -32,6 +32,9 @@ fn kept_bytes_read_and_write_the_same() {
     kept.holds::<forms::AskArgs, pack_recall_ranking::forms::AskArgs>(
         "AskArgs, with `writer_classes` and `include_vectors`",
     );
+    kept.holds::<forms::AskArgs, pack_recall_ranking::forms::AskArgs>(
+        "AskArgs, with required_places",
+    );
     kept.holds::<Vec<forms::Clock>, Vec<pack_recall_ranking::forms::Clock>>("Clock, every case");
     kept.holds::<forms::Cut, pack_recall_ranking::forms::Cut>("Cut");
     kept.holds::<Vec<forms::CutWhy>, Vec<pack_recall_ranking::forms::CutWhy>>("CutWhy, every case");

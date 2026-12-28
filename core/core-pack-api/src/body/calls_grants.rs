@@ -79,6 +79,12 @@ macro_rules! methods {
             let _ = (file, version);
             None
         }
+        /// True when the meet of this act's live holder readers and audience readers holds read
+        /// sight overlapping `place` (evaluated over `place.world`, supporting cross-world
+        /// targets). Fail-closed default (`false`) for cores that do not carry live Gate readers.
+        fn readers_cover_place(&self, _place: &Place) -> bool {
+            false
+        }
     };
 }
 pub(super) use methods;

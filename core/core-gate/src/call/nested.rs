@@ -193,6 +193,9 @@ pub(crate) struct PortFacts<'g> {
     /// The declared file pack's reader rules and read power, for the act's holders and this
     /// pack. Every admitted read is served into the act's own view.
     pub artifact_file_place: Box<dyn Fn(core_base::fingerprint::Id, u64) -> Option<Place> + 'g>,
+    /// Whether the meet of this act's live holder readers and audience readers overlaps `place`
+    /// (`judge::effective_readers_cover_place`).
+    pub readers_cover_place: Box<dyn Fn(&Place) -> bool + 'g>,
 }
 
 /// Whether the sending pack, or the pack that offers the port, lists this operation in `Declaration::never_sent_again`
@@ -2020,6 +2023,8 @@ impl CoreCalls for GateCalls<'_> {
     calls_grants::slot_is_companion_of_for_whom!();
 
     calls_grants::slot_artifact_file_place!();
+
+    calls_grants::slot_readers_cover_place!();
 
     calls_models::slot_models_of_persons_acts!();
 

@@ -1041,3 +1041,14 @@ fn payer_line_of_place_if_present_reads_without_input_payer_and_rejects_explicit
     };
     assert!(read_input(&verb, &place, &bad.encode()).is_err());
 }
+
+#[test]
+fn requires_read_sight_mark_and_default_readers_cover_place_fail_closed() {
+    let mut decl = golden_declaration();
+    decl.verb_marks = vec![(n("mail.list"), VerbMark::RequiresReadSight)];
+    let back = Declaration::decode_pinned(&decl.encode(), &decl.content_hash())
+        .expect("declaration with RequiresReadSight round-trips");
+    assert_eq!(back.verb_marks, vec![(n("mail.list"), VerbMark::RequiresReadSight)]);
+    let core = TestCore::default();
+    assert!(!core.readers_cover_place(&Place::whole_world(id("home"))));
+}

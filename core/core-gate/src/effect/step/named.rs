@@ -21,10 +21,14 @@ use serde::{Deserialize, Serialize};
 struct ReadOnly<'a> {
     memory: crate::memory_door::ActMemory<'a>,
     read: &'a ReadState,
+    reader: crate::view::Reader,
 }
 impl CoreCalls for ReadOnly<'_> {
     fn owners(&self) -> Result<Vec<Id>, Refusal> {
         Ok(self.read.folded.owners().iter().map(|p| p.0).collect())
+    }
+    fn readers_cover_place(&self, place: &Place) -> bool {
+        judge::effective_readers_cover_place(std::slice::from_ref(&self.reader), &[], place)
     }
     fn memory(&self) -> &dyn core_rows::memory::MemoryCalls {
         &self.memory
@@ -74,7 +78,7 @@ pub(crate) fn verified_limits(
     let view = crate::view::NarrowedView::new(
         read,
         crate::view::BodyOf::Pack(verb.owner.clone()),
-        reader,
+        reader.clone(),
         vec![],
     )
     .kept_rows_from(place);
@@ -100,6 +104,7 @@ pub(crate) fn verified_limits(
     let calls = ReadOnly {
         memory: view.memory(),
         read,
+        reader,
     };
     let mut answer = body.call(
         &name,

@@ -3,18 +3,20 @@
 
 use crate::set_up::*;
 use core_gate::core_body::part_a::memory::{SEARCH, SearchHit, SearchQuery};
-use core_pack_api::ActInput;
+use core_gate::core_body::part_b::grant::{GrantKind, TAKE_BACK, TakeBack};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::Name;
+use core_pack_api::decls::grant::{Holder, powers};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::{Axis, Place, Window};
 use core_pack_api::rows::store::RowKey;
+use core_pack_api::{ActInput, Audience};
 use core_secret::KeyHandle;
 use pack_recall_ranking::effort_plan::Effort;
-use pack_recall_ranking::forms::{AskArgs, Reply, Step, StepArgs, TimeWindow};
+use pack_recall_ranking::forms::{AskArgs, Mark, Reply, Step, StepArgs, TimeWindow};
 use pack_recall_ranking::{keys, verbs};
 use proofs_host::linking_pack::{link, node};
-use proofs_host::{Vault, decode, done};
+use proofs_host::{Reach, Vault, decode, done, log_place, refused};
 use serde_json::json;
 use std::collections::BTreeSet;
 
@@ -281,4 +283,360 @@ fn a_loop_of_steps_stays_inside_the_places_its_search_named() {
     let (inside, handle) = step(handle, Step::Drill { row: of_best });
     let (beyond, _) = step(handle, Step::Drill { row: of_outside });
     assert_eq!((inside, beyond), (vec![best], vec![]));
+}
+
+/// Holding `recall.ask` / `recall.step` without live read sight at `input.place` must refuse with
+/// `grant.missing_power` rather than answering an empty `Mark::Full` / `no_data`.
+#[test]
+fn recall_ask_refuses_frame_place_when_memory_read_revoked() {
+    let mut vault = opened();
+    let kept = record_at(&mut vault, "r1", "a heron by the weir", home());
+    let member = vault.let_in("member-revoked", None);
+    let holder = Holder::person(member.person);
+    vault.give(holder, None, &[verbs::ASK, verbs::STEP], Reach::At(home()));
+    let read_grant = vault.give_of_kind(
+        holder,
+        None,
+        &[powers::READ],
+        Reach::At(home()),
+        GrantKind::Ordinary,
+    );
+
+    // While `memory.read` stands, both `recall.ask` and `recall.step` succeed.
+    let before = ask_by(&mut vault, Some(member.key), &light("heron"));
+    assert_eq!(before.mark, Mark::Full);
+    assert_eq!(before.rows.len(), 1);
+    assert_eq!(before.rows[0].key, kept);
+
+    let step_search = StepArgs {
+        handle: None,
+        step: Step::Search(light("heron")),
+    };
+    let step_frame = ActInput {
+        place: Some(home()),
+        args: postcard::to_allocvec(&step_search).expect("plain data"),
+        ..ActInput::default()
+    };
+    let step_before: Reply = decode(
+        &done(
+            vault.call(Some(member.key), verbs::STEP, step_frame.clone(), home()),
+            &verbs::STEP,
+        )
+        .0,
+    );
+    assert!(step_before.handle.is_some());
+
+    // Revoke `memory.read`; member still holds `recall.ask` and `recall.step` at `home()`.
+    let take_back = vault.owner_answer(TAKE_BACK, &TakeBack { grant: read_grant }, log_place());
+    vault.done_or_confirmed(take_back, &TAKE_BACK);
+
+    let ask_refusal = refused(ask_answer(
+        &mut vault,
+        Some(member.key),
+        &light("heron"),
+        home(),
+    ));
+    assert_eq!(ask_refusal.word, Name::new("grant.missing_power"));
+    assert_eq!(
+        ask_refusal.why,
+        "the readers of this act lack read sight at its place"
+    );
+
+    let step_refusal = refused(vault.call(Some(member.key), verbs::STEP, step_frame, home()));
+    assert_eq!(step_refusal.word, Name::new("grant.missing_power"));
+    assert_eq!(
+        step_refusal.why,
+        "the readers of this act lack read sight at its place"
+    );
+
+    let cont = StepArgs {
+        handle: step_before.handle,
+        step: Step::Continue,
+    };
+    let cont_frame = ActInput {
+        place: Some(home()),
+        args: postcard::to_allocvec(&cont).expect("plain data"),
+        ..ActInput::default()
+    };
+    let cont_refusal = refused(vault.call(Some(member.key), verbs::STEP, cont_frame, home()));
+    assert_eq!(cont_refusal.word, Name::new("grant.missing_power"));
+}
+
+/// Populated, empty, and nonexistent unauthorized Places produce byte-identical `grant.missing_power`
+/// refusals at both the frame-place boundary and `AskArgs::required_places` (zero existence oracle).
+#[test]
+fn recall_ask_refuses_unauthorized_frame_place_uniformly_without_existence_oracle() {
+    let mut vault = opened();
+    let allowed = Place {
+        facet: Axis::One(id("allowed-facet")),
+        ..home()
+    };
+    let populated = Place {
+        facet: Axis::One(id("populated-secret-facet")),
+        ..home()
+    };
+    let empty = Place {
+        facet: Axis::One(id("empty-secret-facet")),
+        ..home()
+    };
+    let nonexistent = Place {
+        facet: Axis::One(id("never-touched-facet")),
+        ..home()
+    };
+    let nonexistent_world = Place::whole_world(id("never-touched-world"));
+    let nonexistent_project = Place {
+        facet: Axis::One(id("never-touched-facet-2")),
+        project: Axis::One(id("never-touched-project")),
+        ..home()
+    };
+
+    record_at(&mut vault, "a1", "heron in allowed", allowed);
+    record_at(&mut vault, "p1", "heron in populated secret", populated);
+
+    // Member holds `recall.ask` across the whole world, but `memory.read` ONLY at `allowed`.
+    let member = vault.let_in("member-oracle", None);
+    let holder = Holder::person(member.person);
+    vault.give(holder, None, &[verbs::ASK], Reach::At(home()));
+    vault.give(holder, None, &[powers::READ], Reach::At(allowed));
+
+    // 1. Frame-place refusal uniformity across populated / empty / nonexistent places.
+    let frame_refusals = [populated, empty, nonexistent].map(|place| {
+        let r = refused(ask_answer(
+            &mut vault,
+            Some(member.key),
+            &light("heron"),
+            place,
+        ));
+        assert_eq!(r.word, Name::new("grant.missing_power"));
+        postcard::to_allocvec(&r).expect("refusal encodes")
+    });
+    assert_eq!(frame_refusals[0], frame_refusals[1]);
+    assert_eq!(frame_refusals[1], frame_refusals[2]);
+
+    // 2. `required_places` refusal uniformity across populated, empty, nonexistent facet,
+    //    nonexistent world, and nonexistent project when framed at authorized `allowed`.
+    let req_refusals = [
+        populated,
+        empty,
+        nonexistent,
+        nonexistent_world,
+        nonexistent_project,
+    ]
+    .map(|place| {
+        let args = AskArgs {
+            required_places: vec![place],
+            ..light("heron")
+        };
+        let r = refused(ask_answer(&mut vault, Some(member.key), &args, allowed));
+        assert_eq!(r.word, Name::new("grant.missing_power"));
+        assert_eq!(r.why, "this reader may not read a required target place");
+        postcard::to_allocvec(&r).expect("refusal encodes")
+    });
+    for refusal_bytes in &req_refusals[1..] {
+        assert_eq!(&req_refusals[0], refusal_bytes);
+    }
+}
+
+/// A member holding `recall.ask` at the world and `memory.read` (or a project roster seat) at one
+/// subproject succeeds when framed at the world (narrowed to that subproject), and is refused when
+/// framed at a sibling subproject.
+#[test]
+fn recall_ask_allows_world_frame_when_member_reads_subproject() {
+    let mut vault = opened();
+    let proj_alpha = vault.start_project("subproject-alpha", home().world);
+    let proj_beta = vault.start_project("subproject-beta", home().world);
+    let r_alpha = record_at(&mut vault, "pa1", "heron in alpha project", proj_alpha);
+    let r_beta = record_at(&mut vault, "pb1", "heron in beta project", proj_beta);
+
+    let member = vault.let_in("member-subproj", None);
+    let holder = Holder::person(member.person);
+    vault.give(holder, None, &[verbs::ASK], Reach::At(home()));
+    vault.give(holder, None, &[powers::READ], Reach::At(proj_alpha));
+
+    // Framed at the enclosing world: read sight overlaps `home()`, succeeds narrowed to `proj_alpha`.
+    let reply = ask_by(&mut vault, Some(member.key), &light("heron"));
+    assert_eq!(reply.mark, Mark::Full);
+    assert!(
+        reply.rows.iter().all(|row| row.place == proj_alpha),
+        "every served row must stay inside proj_alpha: {:?}",
+        reply.rows
+    );
+    let keys: Vec<RowKey> = reply.rows.into_iter().map(|row| row.key).collect();
+    assert!(keys.contains(&r_alpha));
+    assert!(!keys.contains(&r_beta));
+
+    // Framed directly at sibling subproject `proj_beta`: no overlapping read sight -> refused.
+    let refusal = refused(ask_answer(
+        &mut vault,
+        Some(member.key),
+        &light("heron"),
+        proj_beta,
+    ));
+    assert_eq!(refusal.word, Name::new("grant.missing_power"));
+
+    // A project roster member with `recall.ask` at the world retains valid read sight via `scope_of`.
+    let roster_member = vault.let_in("roster-subproj", None);
+    vault.give(
+        Holder::person(roster_member.person),
+        None,
+        &[verbs::ASK],
+        Reach::At(home()),
+    );
+    vault.seat_on_project(proj_alpha, roster_member.person);
+    let roster_reply = ask_by(&mut vault, Some(roster_member.key), &light("heron"));
+    assert_eq!(roster_reply.mark, Mark::Full);
+    assert!(
+        roster_reply.rows.iter().all(|row| row.place == proj_alpha),
+        "roster member rows must stay inside proj_alpha: {:?}",
+        roster_reply.rows
+    );
+    let roster_keys: Vec<RowKey> = roster_reply.rows.into_iter().map(|row| row.key).collect();
+    assert!(roster_keys.contains(&r_alpha));
+    assert!(!roster_keys.contains(&r_beta));
+    let roster_refusal = refused(ask_answer(
+        &mut vault,
+        Some(roster_member.key),
+        &light("heron"),
+        proj_beta,
+    ));
+    assert_eq!(roster_refusal.word, Name::new("grant.missing_power"));
+}
+
+/// `AskArgs::required_places` enforces strict `All` semantics, live audience meet, cross-world
+/// Owner/Admin authorization without `recall.inside_default = frame_place` shrinkage, result
+/// narrowing, disjoint `required_places` + `inside` authorized emptiness, and `recall.step` handle
+/// preservation.
+#[test]
+fn recall_ask_required_places_enforces_all_semantics_and_audience_meet() {
+    let mut vault = opened();
+    let r_alpha = record_at(&mut vault, "a1", "heron in alpha", alpha());
+    let r_beta = record_at(&mut vault, "b1", "heron in beta", beta());
+    let r_elsewhere = record_at(&mut vault, "e1", "heron in another world", elsewhere());
+    let denied_empty = Place {
+        facet: Axis::One(id("denied-empty")),
+        ..home()
+    };
+
+    let member_alpha = vault.let_in("member-alpha", Some(alpha()));
+    let member_beta = vault.let_in("member-beta", Some(beta()));
+
+    // 1. Strict `All` semantics: `[allowed, denied]` refuses uniformly regardless of denied content.
+    let all_populated = AskArgs {
+        required_places: vec![alpha(), beta()],
+        ..light("heron")
+    };
+    let all_empty = AskArgs {
+        required_places: vec![alpha(), denied_empty],
+        ..light("heron")
+    };
+    let r1 = refused(ask_answer(
+        &mut vault,
+        Some(member_alpha.key),
+        &all_populated,
+        alpha(),
+    ));
+    let r2 = refused(ask_answer(
+        &mut vault,
+        Some(member_alpha.key),
+        &all_empty,
+        alpha(),
+    ));
+    assert_eq!(r1.word, Name::new("grant.missing_power"));
+    assert_eq!(
+        postcard::to_allocvec(&r1).expect("refusal encodes"),
+        postcard::to_allocvec(&r2).expect("refusal encodes")
+    );
+
+    // 2. Audience meet: Owner framed at `home()` with `member_beta` in audience overlaps `home()`
+    // at `beta()`, so the frame check passes, while `required_places: [alpha()]` (or `[denied_empty]`)
+    // is refused uniformly because the met readers lack sight at `alpha()`.
+    let call_with_audience = |vault: &mut Vault, frame_place: Place, args: &AskArgs| {
+        let frame = ActInput {
+            place: Some(frame_place),
+            audience: vec![Audience::Person(member_beta.person.0)],
+            args: postcard::to_allocvec(args).expect("plain data"),
+            ..ActInput::default()
+        };
+        vault.call(None, verbs::ASK, frame, frame_place)
+    };
+    let aud_allowed_pop = AskArgs {
+        required_places: vec![alpha()],
+        ..light("heron")
+    };
+    let aud_denied_empty = AskArgs {
+        required_places: vec![denied_empty],
+        ..light("heron")
+    };
+    let ar1 = refused(call_with_audience(&mut vault, home(), &aud_allowed_pop));
+    let ar2 = refused(call_with_audience(&mut vault, home(), &aud_denied_empty));
+    assert_eq!(ar1.word, Name::new("grant.missing_power"));
+    assert_eq!(ar1.why, "this reader may not read a required target place");
+    assert_eq!(
+        postcard::to_allocvec(&ar1).expect("refusal encodes"),
+        postcard::to_allocvec(&ar2).expect("refusal encodes")
+    );
+    // Framing directly at `alpha()` with unauthorized audience refuses at the Gate frame boundary.
+    let frame_aud = refused(call_with_audience(&mut vault, alpha(), &light("heron")));
+    assert_eq!(frame_aud.word, Name::new("grant.missing_power"));
+
+    // 3. Owner cross-world `[home(), elsewhere()]` succeeds even under `recall.inside_default = frame_place`.
+    vault.put_setting(keys::INSIDE_DEFAULT, Value::Name(Name::new("frame_place")));
+    let cross_world = AskArgs {
+        required_places: vec![home(), elsewhere()],
+        ..light("heron")
+    };
+    let cross_reply = ask(&mut vault, &cross_world);
+    assert_eq!(cross_reply.mark, Mark::Full);
+    let cross_keys: BTreeSet<RowKey> = cross_reply.rows.into_iter().map(|r| r.key).collect();
+    assert_eq!(
+        cross_keys,
+        BTreeSet::from([r_alpha.clone(), r_beta.clone(), r_elsewhere.clone()])
+    );
+
+    // 4. `[alpha()]` narrows results to `alpha()` alone.
+    let narrowed_reply = ask(
+        &mut vault,
+        &AskArgs {
+            required_places: vec![alpha()],
+            ..light("heron")
+        },
+    );
+    assert_eq!(narrowed_reply.mark, Mark::Full);
+    let narrowed_keys: Vec<RowKey> = narrowed_reply.rows.into_iter().map(|r| r.key).collect();
+    assert_eq!(narrowed_keys, vec![r_alpha.clone()]);
+
+    // 5. Disjoint `required_places` + `inside` returns authorized empty without leaking rows.
+    let disjoint_reply = ask(
+        &mut vault,
+        &AskArgs {
+            required_places: vec![alpha()],
+            inside: vec![beta()],
+            ..light("heron")
+        },
+    );
+    assert_eq!(disjoint_reply.mark, Mark::Full);
+    assert!(disjoint_reply.rows.is_empty());
+    assert_eq!(
+        disjoint_reply.empty.as_ref().map(|e| e.reason.as_str()),
+        Some("no_data")
+    );
+
+    // 6. `recall.step` persists `required_places` across `Search` -> `Continue` and narrows to it.
+    let r_alpha_2 = record_at(&mut vault, "a2", "heron beside alpha", alpha());
+    let step_search = AskArgs {
+        rows: Some(1),
+        required_places: vec![alpha()],
+        ..light("heron")
+    };
+    let first = step(&mut vault, None, Step::Search(step_search));
+    let second = step(&mut vault, first.handle.clone(), Step::Continue);
+    let third = step(&mut vault, second.handle.clone(), Step::Continue);
+    let step_keys: BTreeSet<RowKey> = first
+        .rows
+        .into_iter()
+        .chain(second.rows)
+        .chain(third.rows)
+        .map(|r| r.key)
+        .collect();
+    assert_eq!(step_keys, BTreeSet::from([r_alpha, r_alpha_2]));
 }

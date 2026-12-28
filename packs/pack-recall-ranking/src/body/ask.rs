@@ -189,6 +189,7 @@ pub(super) fn ask_with_rows_past_budget(
     chosen_by: &ChosenBy,
 ) -> Result<(Reply, BTreeSet<RowKey>), Refusal> {
     check_ceilings(args)?;
+    check_required_places(core, &args.required_places)?;
     let keys = Keys::read(&cx.settings);
     let asked = args.effort.as_deref().map(asked_effort).transpose()?;
     let form = match &args.form {
@@ -205,6 +206,23 @@ pub(super) fn ask_with_rows_past_budget(
     let (effort, deadline) = resolve_effort_and_deadline(asked, args.deadline_ms, keys.effort_default, CALL_DEADLINE_MS, DEFAULT_DEADLINE_MS)
         .map_err(|_| refused(words::INPUT_REFUSED, "a deadline of 0 ms: no read could answer by it; name 1 ms or more, or none for the default"))?;
     let named_deadline = core.reads_end_by(args.deadline_ms);
+    let Some(effective_places) =
+        effective_places_asked(&args.required_places, &args.inside, cx, &keys)?
+    else {
+        let text = form
+            .map(|form| super::render::rows_in_form(form, &[], &[]))
+            .transpose()?;
+        return Ok((
+            Reply {
+                mark: Mark::Full,
+                effort: effort.name().into(),
+                text,
+                empty: Some(empty_of(EmptyReason::NoData, None)),
+                ..Reply::default()
+            },
+            BTreeSet::new(),
+        ));
+    };
     let (plan, mut ran) = plan_of(view, core, args, (&keys, effort), chosen_by)?;
     // `recall.reader_budget` is `none`: no ranked search, no run, whatever number the caller names (the Owner's
     // Setting says skip). Else the caller's number wins over the Setting's.
@@ -215,7 +233,7 @@ pub(super) fn ask_with_rows_past_budget(
     keys.floors()?;
     let kinds = kinds_asked(&args.kinds);
     let embedded = RefCell::default();
-    let inside = places_asked(&args.inside, cx, &keys);
+    let inside = effective_places.as_ref();
     let asked = Ask {
         cx,
         view,
@@ -265,6 +283,67 @@ pub(super) fn places_asked<'p>(named: &'p [Place], cx: &'p ActContext, keys: &Ke
         return std::slice::from_ref(&cx.place);
     }
     named
+}
+
+/// Fail-closed authorization check for explicit `required_places` (strict `All` semantics).
+/// Uniform refusal without echoing place IDs and before any Store content reads.
+pub(super) fn check_required_places(
+    core: &dyn CoreCalls,
+    required_places: &[Place],
+) -> Result<(), Refusal> {
+    if !required_places.is_empty()
+        && !required_places.iter().all(|p| core.readers_cover_place(p))
+    {
+        return Err(Refusal::new(
+            Name::new("grant.missing_power"),
+            "this reader may not read a required target place",
+        ));
+    }
+    Ok(())
+}
+
+/// Effective search places combining opt-in `required_places` with `inside` and `recall.inside_default`.
+/// - When `required_places` is empty, preserves `places_asked(inside, cx, keys)` unchanged.
+/// - When `required_places` is non-empty and `inside` is empty, uses `required_places` directly
+///   (deduplicated) without shrinking via `recall.inside_default = frame_place`.
+/// - When both are non-empty, returns their deduplicated pairwise `Place::stricter` intersection,
+///   or `Ok(None)` when disjoint.
+pub(super) fn effective_places_asked<'p>(
+    required_places: &'p [Place],
+    inside: &'p [Place],
+    cx: &'p ActContext,
+    keys: &Keys,
+) -> Result<Option<std::borrow::Cow<'p, [Place]>>, Refusal> {
+    if required_places.is_empty() {
+        return Ok(Some(std::borrow::Cow::Borrowed(places_asked(
+            inside, cx, keys,
+        ))));
+    }
+    if inside.is_empty() {
+        let mut unique = Vec::with_capacity(required_places.len());
+        let mut seen = BTreeSet::new();
+        for &place in required_places {
+            if seen.insert(place) {
+                unique.push(place);
+            }
+        }
+        return Ok(Some(std::borrow::Cow::Owned(unique)));
+    }
+    let mut shared = Vec::new();
+    let mut seen = BTreeSet::new();
+    for r in required_places {
+        for i in inside {
+            if let Some(met) = r.stricter(i)
+                && seen.insert(met)
+            {
+                shared.push(met);
+                if shared.len() > PLACES_AT_MOST {
+                    return over("the places named", PLACES_AT_MOST);
+                }
+            }
+        }
+    }
+    Ok((!shared.is_empty()).then_some(std::borrow::Cow::Owned(shared)))
 }
 
 /// The effort a word asks for.
@@ -368,6 +447,7 @@ pub(super) fn check_ceilings(args: &AskArgs) -> Result<(), Refusal> {
         return over("the vector's dimensions", VECTOR_DIMENSIONS_AT_MOST);
     }
     check_places(&args.inside)?;
+    check_places(&args.required_places)?;
     if args.writer_classes.as_ref().is_some_and(|classes| classes.len() > KINDS_AT_MOST) {
         return over("the writer classes named", KINDS_AT_MOST);
     }
@@ -1266,4 +1346,80 @@ pub(super) fn empty_of(reason: EmptyReason, dropped: Option<DroppedFor>) -> Empt
         EmptyReason::SkippedByReader => "skipped_by_reader",
     };
     Empty { reason: name.into(), hint: empty_hint(reason, dropped).into() }
+}
+
+#[cfg(test)]
+mod required_places_props {
+    use super::*;
+    use core_pack_api::base::fingerprint::Purpose;
+    use core_pack_api::decls::grant::Holder;
+    use core_pack_api::rows::scope::{Axis, ScopeValue};
+    use proptest::prelude::*;
+
+    fn test_id(tag: u8) -> Id {
+        Id::of(Purpose::new("recall.required_places_prop"), &[&[tag]])
+    }
+
+    fn arb_axis() -> impl Strategy<Value = Axis> {
+        prop_oneof![Just(Axis::Whole), (0u8..3).prop_map(|n| Axis::One(test_id(10 + n)))]
+    }
+
+    fn arb_place() -> impl Strategy<Value = Place> {
+        ((0u8..2), arb_axis(), arb_axis(), arb_axis()).prop_map(|(w, f, r, p)| Place {
+            world: test_id(w),
+            facet: f,
+            relationship: r,
+            project: p,
+        })
+    }
+
+    proptest! {
+        #[test]
+        fn effective_places_matches_set_intersection_and_never_widens(
+            required in proptest::collection::vec(arb_place(), 1..6),
+            inside in proptest::collection::vec(arb_place(), 0..6),
+            frame in arb_place(),
+            candidate in arb_place(),
+            inside_frame_place in any::<bool>(),
+        ) {
+            let cx = ActContext {
+                actor: Holder::person(test_id(42)),
+                for_whom: Holder::person(test_id(42)),
+                place: frame,
+                settings: Default::default(),
+                at: Moment(1),
+                act: test_id(99),
+                scope: ScopeValue::nothing(test_id(99), Moment(1)),
+            };
+            let mut keys = Keys::read(&cx.settings);
+            keys.inside_frame_place = inside_frame_place;
+
+            let got = effective_places_asked(&required, &inside, &cx, &keys)
+                .expect("small sets stay within ceiling");
+            let expected_admits = candidate.is_inside_one_of(&required)
+                && (inside.is_empty() || candidate.is_inside_one_of(&inside));
+            match got {
+                None => {
+                    prop_assert!(!inside.is_empty());
+                    prop_assert!(!expected_admits);
+                }
+                Some(places) => {
+                    let unique: BTreeSet<Place> = places.iter().copied().collect();
+                    prop_assert_eq!(
+                        unique.len(),
+                        places.len(),
+                        "effective places are deduplicated"
+                    );
+                    prop_assert!(!places.is_empty());
+                    prop_assert_eq!(candidate.is_inside_one_of(&places), expected_admits);
+                    for p in places.iter() {
+                        prop_assert!(p.is_inside_one_of(&required));
+                        if !inside.is_empty() {
+                            prop_assert!(p.is_inside_one_of(&inside));
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

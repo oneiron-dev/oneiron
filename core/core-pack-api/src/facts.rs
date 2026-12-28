@@ -22,6 +22,10 @@ pub enum VerbMark {
     /// It runs an armer's pinned program for a firing of a `runs_armers_program` job
     /// (`CoreCalls::run_armers_program`). Must also be listed in `Declaration::runs_caller_program`.
     RunsArmersProgram,
+    /// Its readers (every holder on the way and every audience reader, met into one) must hold
+    /// live read sight overlapping the act's place (`Place::stricter`), or the Gate refuses the
+    /// act with `grant.missing_power` at judging before any Store content reads.
+    RequiresReadSight,
 }
 
 /// What a pack says of a kind of its own ([`crate::Declaration::kind_marks`]).

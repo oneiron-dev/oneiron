@@ -3444,6 +3444,16 @@ mod tests {
             pricing: None,
             pack_holds_people_read: Box::new(|| false),
             artifact_file_place: Box::new(|_, _| None),
+            readers_cover_place: Box::new(move |place| {
+                judge::effective_readers_cover_place(
+                    &[crate::view::Reader::Everything {
+                        reader: owner_p.0,
+                        at: Moment(fixture.seq),
+                    }],
+                    &[],
+                    place,
+                )
+            }),
         });
         let mut leaf = root_rec.clone();
         let (child_batch, calls_ledger) = {

@@ -2107,7 +2107,7 @@ pub(crate) fn judge_flight_or_shortfall(
     } else {
         judge::readers_of(read, &outer_named, &power.role_table, &gate.public_places)
     };
-    let readers = power
+    let readers: Vec<crate::view::Reader> = power
         .holders
         .iter()
         .map(|h| judge::scope_of(read, h, &power.role_table))
@@ -2122,6 +2122,18 @@ pub(crate) fn judge_flight_or_shortfall(
         None,
         &gate.public_places,
     )?;
+    if f.row
+        .entry
+        .marks
+        .contains(&core_pack_api::VerbMark::RequiresReadSight)
+        && !judge::effective_readers_cover_place(&readers, &audience.readers, &input.place)
+    {
+        return Err(Refusal::new(
+            core_grant::words::MISSING_POWER,
+            "the readers of this act lack read sight at its place",
+        )
+        .into());
+    }
     let money = judge::money(read, &verb, &input_for_money, &f.actor, &power)?;
     if let Origin::Nested {
         carried: Some(carried),
@@ -4686,6 +4698,13 @@ fn run_body_with_input(
                         &view,
                         file,
                         version,
+                    )
+                }),
+                readers_cover_place: Box::new(|place| {
+                    judge::effective_readers_cover_place(
+                        &judged.readers,
+                        &judged.audience.readers,
+                        place,
                     )
                 }),
             });

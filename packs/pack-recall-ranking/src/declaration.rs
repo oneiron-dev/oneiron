@@ -16,7 +16,10 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::powers::READ;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
-use core_pack_api::{BodyForm, Declaration, FileDecl, PlaceFrom, RolePreset, ShownTo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, FileDecl, PlaceFrom, RolePreset, ShownTo, VerbDecl, VerbMark, Version,
+    Words,
+};
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
@@ -58,6 +61,10 @@ pub fn declaration() -> Declaration {
     let mut d = Declaration::new(PACK, VERSION);
     d.body = BodyForm::Compiled;
     d.verbs = declared_verbs();
+    d.verb_marks = vec![
+        (verbs::ASK, VerbMark::RequiresReadSight),
+        (verbs::STEP, VerbMark::RequiresReadSight),
+    ];
     // A plan names another pack's read, and holds programs: both are asked as the asker, never under this pack's Grant.
     // In a run the experiment loop makes, the asker is everybody on its way, this pack too (`grant_asked`, below).
     d.runs_caller_program = vec![verbs::ASK, verbs::STEP, verbs::PLAN_RUN];

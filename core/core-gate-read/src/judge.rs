@@ -4610,6 +4610,26 @@ impl Judged {
     }
 }
 
+/// True when the meet of every act holder reader and every audience reader holds at least one
+/// sight overlapping `place` (`stricter(place).is_some()`), valued over `place.world`.
+pub fn effective_readers_cover_place(
+    readers: &[Reader],
+    audience: &[Reader],
+    place: &Place,
+) -> bool {
+    let Some((caller, rest)) = readers.split_first() else {
+        return false;
+    };
+    let worlds = BTreeSet::from([place.world]);
+    let others: Vec<ScopeValue> = rest
+        .iter()
+        .chain(audience.iter())
+        .map(|r| r.value_over(&worlds))
+        .collect();
+    let met = core_scope::reader::met_into_one(&caller.value_over(&worlds), &others);
+    met.sights.iter().any(|s| s.place.stricter(place).is_some())
+}
+
 /// Runs (a) to (i) in order for one call and gives the facts as one value. `model` is the port of
 /// the model that says sure or unsure (`None`: the port is empty, so it asks); `route` is the route
 /// a call that leaves would take; `public` the places whose public rows anyone may be shown.
@@ -4664,6 +4684,17 @@ pub fn judge_call_with_contributors(
         .map(|h| scope_of(read, h, &power.role_table))
         .collect();
     let audience = audience_and_route(read, &verb, &input, &power.role_table, route, public)?;
+    if row
+        .entry
+        .marks
+        .contains(&core_pack_api::VerbMark::RequiresReadSight)
+        && !effective_readers_cover_place(&readers, &audience.readers, &input.place)
+    {
+        return refuse(
+            core_grant::words::MISSING_POWER,
+            "the readers of this act lack read sight at its place",
+        );
+    }
     let facts = wait_facts_reaching(
         read,
         req.call,
@@ -9118,5 +9149,139 @@ mod tests {
                 .is_err(),
             "Audience::bind_with_read under owner_present_tier_b STILL refuses Tier A row"
         );
+    }
+
+    #[test]
+    fn effective_readers_cover_place_and_requires_read_sight_refusal() {
+        let w_a = world("a");
+        let w_b = world("b");
+        let proj_alpha = Place {
+            project: core_rows::scope::Axis::One(id("proj-alpha")),
+            ..w_a
+        };
+        let proj_beta = Place {
+            project: core_rows::scope::Axis::One(id("proj-beta")),
+            ..w_a
+        };
+        let owner = Reader::Everything {
+            reader: id("owner"),
+            at: Moment(100),
+        };
+        let admin = Reader::EveryWorld {
+            reader: id("admin"),
+            at: Moment(100),
+        };
+        let alpha_reader = Reader::Value(core_scope::reader::reader_scope(
+            id("bob"),
+            Moment(100),
+            ProvedReader::Sights(&[Sight {
+                place: proj_alpha,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }]),
+        ));
+        let beta_reader = Reader::Value(core_scope::reader::reader_scope(
+            id("cy"),
+            Moment(100),
+            ProvedReader::Sights(&[Sight {
+                place: proj_beta,
+                window: Window::ALWAYS,
+                floor: level::RESTRICTED,
+            }]),
+        ));
+        let blind_reader = Reader::Value(ScopeValue::nothing(id("blind"), Moment(100)));
+
+        // Fail closed on empty readers.
+        assert!(!effective_readers_cover_place(&[], &[], &w_a));
+        // Overlap semantics: subproject sight covers its enclosing world, not a sibling project.
+        assert!(effective_readers_cover_place(
+            &[alpha_reader.clone()],
+            &[],
+            &w_a
+        ));
+        assert!(effective_readers_cover_place(
+            &[alpha_reader.clone()],
+            &[],
+            &proj_alpha
+        ));
+        assert!(!effective_readers_cover_place(
+            &[alpha_reader.clone()],
+            &[],
+            &proj_beta
+        ));
+        assert!(!effective_readers_cover_place(
+            &[alpha_reader.clone()],
+            &[],
+            &w_b
+        ));
+        // Cross-world readers cover any world when unmet by narrower audience.
+        assert!(effective_readers_cover_place(&[owner.clone()], &[], &w_b));
+        assert!(effective_readers_cover_place(&[admin], &[], &w_b));
+        // Audience meet monotonically narrows: adding a disjoint or blind audience refuses.
+        assert!(!effective_readers_cover_place(
+            &[owner.clone()],
+            &[beta_reader],
+            &proj_alpha
+        ));
+        assert!(!effective_readers_cover_place(
+            &[owner],
+            &[blind_reader],
+            &w_a
+        ));
+
+        // Gate judging enforces VerbMark::RequiresReadSight before any Store content reads.
+        let mut v = vault();
+        let mut rows = BTreeMap::new();
+        for d in v.tables.verbs.iter() {
+            let mut entry = d.what.clone();
+            if d.name == n("notes.list") {
+                entry
+                    .marks
+                    .insert(core_pack_api::VerbMark::RequiresReadSight);
+            }
+            rows.insert(
+                d.name.clone(),
+                VerbRow {
+                    entry,
+                    owner: d.owner.clone(),
+                    body: VerbBody::NotHere,
+                },
+            );
+        }
+        v.verbs = Arc::new(VerbTable::from_rows(rows));
+
+        let mut p = People::new(&["ann", "bob"], &[]);
+        let bob = p.holder("bob");
+        p.give(bob, &[n("notes.list")], Reach::At(w_a));
+        let read_without_sight = read_state(&v, &p, MachinePart::default(), true);
+        let req_world = request(&p, "bob", "notes.list", ActInput::default());
+        let refusal = judged(&read_without_sight, &req_world)
+            .expect_err("RequiresReadSight must refuse caller without memory.read sight");
+        assert_eq!(refusal.word, core_grant::words::MISSING_POWER);
+        assert_eq!(
+            refusal.why,
+            "the readers of this act lack read sight at its place"
+        );
+
+        // Holding memory.read at a narrower subplace allows framing at the enclosing world, not a sibling.
+        let sub_alpha = Place {
+            facet: core_rows::scope::Axis::One(id("sub-alpha")),
+            ..w_a
+        };
+        let sub_beta = Place {
+            facet: core_rows::scope::Axis::One(id("sub-beta")),
+            ..w_a
+        };
+        p.give(bob, &[powers::READ], Reach::At(sub_alpha));
+        let read_subplace = read_state(&v, &p, MachinePart::default(), true);
+        assert!(
+            judged(&read_subplace, &req_world).is_ok(),
+            "subplace read sight overlaps enclosing world frame"
+        );
+        let mut req_beta = request(&p, "bob", "notes.list", ActInput::default());
+        req_beta.place = sub_beta;
+        let refusal_beta = judged(&read_subplace, &req_beta)
+            .expect_err("sibling subplace without read sight must refuse");
+        assert_eq!(refusal_beta.word, core_grant::words::MISSING_POWER);
     }
 }

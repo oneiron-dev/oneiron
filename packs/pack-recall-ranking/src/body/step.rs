@@ -3,15 +3,16 @@
 //! reader lost since is not served, and a forged handle reaches nothing a fresh ask would not.
 
 use super::ask::{
-    Skip, ask_with_rows_past_budget, cut_of_the_gate, empty_of, is_by, passes_status_gate,
-    places_asked, said_of_cuts, status_gate, times_of, vectors_of, words_of,
+    Skip, ask_with_rows_past_budget, check_places, check_required_places, cut_of_the_gate,
+    effective_places_asked, empty_of, is_by, passes_status_gate, said_of_cuts, status_gate,
+    times_of, vectors_of, words_of,
 };
 use super::plan_of::{ChosenBy, OfSetting, plan_handed_in};
 use super::plan_versions::find;
 use super::run_plan::ROWS_AT_FIRST;
 use super::{Keys, refused};
 use crate::document_ladder::{LadderRef, parse_ladder_ref};
-use crate::empty_reply::empty_reason;
+use crate::empty_reply::{EmptyReason, empty_reason};
 use crate::forms::{AskArgs, CutWhy, Mark, Read, Reply, Served, Step, StepArgs, Why};
 use crate::forms::{ReadMade, TimeWindow, ends_in_a_tail, read_tail};
 use crate::plan::{Plan, PlanAsked, PlanRan};
@@ -55,11 +56,13 @@ struct Handle {
     writer_classes: Option<Vec<WriterClass>>,
     #[serde(default, deserialize_with = "read_tail")]
     include_vectors: Option<bool>,
+    #[serde(default, deserialize_with = "read_tail")]
+    required_places: Vec<Place>,
 }
 
 ends_in_a_tail!(
     Handle { ask, passed_over } then
-    spread_stretches, plan, of_setting, inside, writer_classes, include_vectors
+    spread_stretches, plan, of_setting, inside, writer_classes, include_vectors, required_places
 );
 
 /// An ask where more bytes follow it: a tail is read only at the end of all.
@@ -88,6 +91,8 @@ struct AskWithoutItsTail {
     writer_classes: Option<Vec<WriterClass>>,
     #[serde(skip)]
     include_vectors: Option<bool>,
+    #[serde(skip)]
+    required_places: Vec<Place>,
 }
 
 impl Handle {
@@ -101,6 +106,7 @@ impl Handle {
         let inside = std::mem::take(&mut ask.inside);
         let writer_classes = ask.writer_classes.take();
         let include_vectors = ask.include_vectors.take();
+        let required_places = std::mem::take(&mut ask.required_places);
         Handle {
             ask,
             passed_over,
@@ -110,6 +116,7 @@ impl Handle {
             inside,
             writer_classes,
             include_vectors,
+            required_places,
         }
     }
 
@@ -124,6 +131,7 @@ impl Handle {
             inside,
             writer_classes,
             include_vectors,
+            required_places,
         } = self;
         let ask = AskArgs {
             spread_stretches,
@@ -131,6 +139,7 @@ impl Handle {
             inside,
             writer_classes,
             include_vectors,
+            required_places,
             ..ask
         };
         (ask, passed_over, ChosenBy::Search(of_setting))
@@ -160,9 +169,11 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
             if let Some(row) = row_of(reference) {
                 // The reference names the row by itself; a handle, where one is given, goes on with the loop.
                 let h = args.handle.is_some().then(handle).transpose()?;
-                return open_whole(view, core, &row, h);
+                return open_whole(cx, view, core, &row, h);
             }
             let h = handle()?;
+            check_places(&h.required_places)?;
+            check_required_places(core, &h.required_places)?;
             let mut reply = Reply { mark: Mark::Degraded, why: vec![Why::ReadNotMade { read: Read::Ladder, need: "NEW".into() }], ..Reply::default() };
             reply.handle = Some(encode(&h)?);
             return Ok(reply);
@@ -273,10 +284,41 @@ fn row_of(reference: &str) -> Option<RowKey> {
 /// One row with its whole words, as the reader is given them now, whatever its budget. A row that is erased, that never
 /// was, that the reader is not shown or that no writer the search was for wrote is served as nothing, and the answer does
 /// not say which it is; a claim the status gate keeps out goes to `cut`, as in a drill.
-fn open_whole(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, h: Option<Handle>) -> Result<Reply, Refusal> {
+fn open_whole(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    key: &RowKey,
+    h: Option<Handle>,
+) -> Result<Reply, Refusal> {
+    let required_scope = if let Some(h) = h.as_ref().filter(|h| !h.required_places.is_empty()) {
+        check_places(&h.required_places)?;
+        check_required_places(core, &h.required_places)?;
+        let keys = Keys::read(&cx.settings);
+        let Some(effective) = effective_places_asked(&h.required_places, &h.inside, cx, &keys)?
+        else {
+            let reads = vec![ReadMade { read: Read::Ladder, hits: 0 }];
+            let handle = Some(encode(h)?);
+            return Ok(Reply {
+                mark: Mark::Full,
+                empty: Some(empty_of(EmptyReason::NoData, None)),
+                reads,
+                handle,
+                ..Reply::default()
+            });
+        };
+        Some(effective.into_owned())
+    } else {
+        None
+    };
     let mut gated = BTreeMap::new();
     let writers = h.as_ref().map(Handle::writers).unwrap_or_default();
     let row = core.memory().read_row(view, key);
+    let row = row.filter(|row| {
+        required_scope
+            .as_deref()
+            .is_none_or(|places| row.place.is_inside_one_of(places))
+    });
     let row = row.filter(|_| is_by(writers, core, view, key));
     let row = row.filter(|row| passes_status_gate(key, row, &mut gated));
     let whole = |row: Row| Served {
@@ -317,8 +359,20 @@ fn unranked(view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row) -> S
 /// decode, is counted and named nowhere. A source outside the places the ask is held to ([`places_asked`]), or that no
 /// writer the search was for wrote, is not served and named nowhere either.
 fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &RowKey, h: Handle) -> Result<Reply, Refusal> {
+    check_places(&h.required_places)?;
+    check_required_places(core, &h.required_places)?;
     let keys = Keys::read(&cx.settings);
-    let inside = places_asked(&h.inside, cx, &keys);
+    let Some(inside) = effective_places_asked(&h.required_places, &h.inside, cx, &keys)? else {
+        let reads = vec![crate::forms::ReadMade { read: Read::Sources, hits: 0 }];
+        let handle = Some(encode(&h)?);
+        return Ok(Reply {
+            mark: Mark::Full,
+            empty: Some(empty_of(EmptyReason::NoData, None)),
+            reads,
+            handle,
+            ..Reply::default()
+        });
+    };
     let memory = core.memory();
     let sources = memory.sources_of(view, row).unwrap_or_default();
     let mut gated = std::collections::BTreeMap::new();
@@ -327,7 +381,7 @@ fn drill(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, row: &RowKey, h
         .iter()
         .filter_map(|key| {
             let source = memory.read_row(view, key)?;
-            let is_asked = source.place.is_inside_one_of(inside);
+            let is_asked = source.place.is_inside_one_of(&inside);
             if !is_asked || !is_by(h.writers(), core, view, key) {
                 return None;
             }

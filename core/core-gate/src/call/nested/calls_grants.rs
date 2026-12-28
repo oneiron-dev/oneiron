@@ -165,3 +165,15 @@ macro_rules! slot_artifact_file_place {
     };
 }
 pub(super) use slot_artifact_file_place;
+
+macro_rules! slot_readers_cover_place {
+    () => {
+        fn readers_cover_place(&self, place: &core_rows::scope::Place) -> bool {
+            if self.stopped.borrow().is_some() {
+                return false;
+            }
+            (self.header.readers_cover_place)(place)
+        }
+    };
+}
+pub(super) use slot_readers_cover_place;
