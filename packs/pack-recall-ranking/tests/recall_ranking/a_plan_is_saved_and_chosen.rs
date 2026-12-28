@@ -333,6 +333,76 @@ fn a_saved_plan_is_a_candidate_of_no_ask() {
 }
 
 #[test]
+fn effort_plans_setting_activates_shipped_block_plan_without_codemode() {
+    let mut vault = opened();
+    let key = record(&mut vault, "r1", "a heron by the weir");
+    let entry = Value::Text("shipped:scoped_lexical_v1".into());
+    let plans = Value::Map([("light".into(), entry)].into());
+    vault.put_setting(keys::EFFORT_PLANS, plans);
+
+    let reply = ask(&mut vault, &light("heron"));
+    assert_eq!(reply.mark, Mark::Full, "{reply:?}");
+    assert_eq!(reply.rows[0].key, key);
+    let ran = reply.plan.expect("the shipped block ran");
+    assert_eq!(ran.name, "scoped_lexical_v1");
+    assert_eq!((ran.version, reply.plan_version), (None, None));
+    assert!(ran.not_run.is_empty());
+    assert_eq!(ran.legs[0].hits, 1);
+}
+
+#[test]
+fn effort_plans_unknown_shipped_name_degrades_cleanly_to_effort_default() {
+    let mut vault = opened();
+    let key = record(&mut vault, "r1", "a heron by the weir");
+    let own = ask(&mut vault, &heron());
+    let entry = "shipped:no_such";
+    vault.put_setting(keys::EFFORT_PLANS, at_medium(entry.into()));
+
+    let reply = ask(&mut vault, &heron());
+    assert_eq!(reply.mark, Mark::Degraded);
+    assert_eq!(reply.rows[0].key, key);
+    assert_eq!(reply.reads, own.reads);
+    let ran = reply.plan.expect("the reply says why the plan did not run");
+    assert_eq!(ran.name, entry);
+    let why = NotRun {
+        round: 0,
+        step: keys::EFFORT_PLANS.as_str().into(),
+        word: words::NO_SUCH_PLAN,
+    };
+    assert_eq!(ran.not_run, [why]);
+}
+
+#[test]
+fn recall_step_continue_and_widen_stay_on_shipped_setting_plan() {
+    let mut vault = opened();
+    record(&mut vault, "r1", "heron at the mill");
+    record(&mut vault, "r2", "heron by the weir");
+    record_at(&mut vault, "r3", "heron", elsewhere());
+    let args = AskArgs {
+        rows: Some(1),
+        inside: vec![home()],
+        ..heron()
+    };
+    let plans = at_medium("shipped:scoped_lexical_v1".into());
+    vault.put_setting(keys::EFFORT_PLANS, plans);
+    let first = stepped(&mut vault, None, Step::Search(args.clone()));
+
+    vault.put_setting(keys::EFFORT_PLANS, at_medium("shipped:unicode_v3".into()));
+    let next = stepped(&mut vault, first.handle.clone(), Step::Continue);
+    let wider = stepped(&mut vault, next.handle.clone(), Step::Widen);
+    for (reply, rows) in [(&first, 1), (&next, 1), (&wider, 2)] {
+        let ran = reply.plan.as_ref().expect("the search chose a plan");
+        assert_eq!(ran.name, "scoped_lexical_v1");
+        assert_eq!(reply.mark, Mark::Full, "{reply:?}");
+        assert_eq!(reply.rows.len(), rows);
+        assert!(reply.rows.iter().all(|row| row.place == home()));
+    }
+    assert_ne!(first.rows[0].key, next.rows[0].key);
+    let anew = stepped(&mut vault, None, Step::Search(args));
+    assert_eq!(anew.plan.unwrap().name, "unicode_v3");
+}
+
+#[test]
 fn the_steps_of_a_loop_stay_on_the_version_its_search_ran_by() {
     let mut vault = opened();
     for n in ["r1", "r2", "r3"] {

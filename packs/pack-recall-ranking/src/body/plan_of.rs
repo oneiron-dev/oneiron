@@ -2,7 +2,7 @@
 
 use super::arms::own_words_hold;
 use super::ask::{check_named, check_places};
-use super::plan_versions::{Found, find, of_entry};
+use super::plan_versions::{Found, SHIPPED_PREFIX, find, of_entry};
 use super::program_step::may_run_programs;
 use super::{Keys, refused};
 use crate::blocks;
@@ -28,24 +28,28 @@ pub(super) enum ChosenBy {
     Search(Option<OfSetting>),
 }
 
-/// What `recall.effort.plans` chose for the search of a loop.
+/// The plan held for later steps when the caller named none, including a shipped default.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub(super) enum OfSetting {
     /// The version the search ran by.
     Ran(Id),
     /// The entry whose plan the asker was not given, and why: the effort's own answered.
     NotGiven(String, Name),
+    /// The shipped plan the search ran by, which has no saved version.
+    Shipped(String),
 }
 
 impl OfSetting {
-    /// As the reply of that search tells it. `None`: that Setting names no plan for the effort.
+    /// As the reply of that search tells it. `None`: the effort answered on its own.
     pub(super) fn told_by(reply: &Reply) -> Option<OfSetting> {
         if let Some(version) = reply.plan_version {
             return Some(OfSetting::Ran(version));
         }
         let told = reply.plan.as_ref()?;
-        let why = told.not_run.iter().find(|not_run| not_run.round == 0)?;
-        Some(OfSetting::NotGiven(told.name.clone(), why.word.clone()))
+        if let Some(why) = told.not_run.iter().find(|not_run| not_run.round == 0) {
+            return Some(OfSetting::NotGiven(told.name.clone(), why.word.clone()));
+        }
+        plan::shipped(&told.name).map(|_| OfSetting::Shipped(told.name.clone()))
     }
 }
 
@@ -84,21 +88,29 @@ pub(super) fn plan_of<'a>(
         }
         (Some(asked), _) => {
             let plan = plan_handed_in(args).ok_or_else(|| {
+                let (last, others) = plan::SHIPPED_NAMES.split_last().expect("shipped plans");
                 let why = format!(
-                    "{asked:?}: no plan is shipped under this name: exact, unicode_v3, \
-                     scoped_lexical_v1 and medium are"
+                    "{asked:?}: no plan is shipped under this name: {} and {last} are",
+                    others.join(", ")
                 );
                 refused(words::INPUT_REFUSED, why)
             })?;
             return to_run(Cow::Borrowed(plan), None);
         }
         (None, ChosenBy::Setting) => match keys.saved_plan(effort) {
+            Some(entry) if entry.starts_with(SHIPPED_PREFIX) => {
+                let name = &entry[SHIPPED_PREFIX.len()..];
+                return shipped_by_setting(name);
+            }
             Some(entry) => (entry.to_owned(), of_entry(view, core, entry)),
             None => {
                 let plan = by_default(core, args, effort).map(Cow::Borrowed);
                 return plan.map_or(Ok((None, None)), |plan| to_run(plan, None));
             }
         },
+        (None, ChosenBy::Search(Some(OfSetting::Shipped(name)))) => {
+            return shipped_by_setting(name);
+        }
         (None, ChosenBy::Search(Some(OfSetting::Ran(version)))) => {
             (version.to_hex(), find(view, core, *version))
         }
@@ -118,6 +130,15 @@ fn by_default(core: &dyn CoreCalls, args: &AskArgs, effort: Effort) -> Option<&'
     let plan = plan::without_vectors(effort)?;
     let reads_by_a_vector = args.vector.is_some() || core.has_embedder();
     (!reads_by_a_vector && may_run_programs(core)).then_some(plan)
+}
+
+/// A shipped choice at search time or on a later step, independent of the saved-plan index.
+fn shipped_by_setting(name: &str) -> Result<Chosen<'static>, Refusal> {
+    let Some(plan) = plan::shipped(name) else {
+        let entry = format!("{SHIPPED_PREFIX}{name}");
+        return Ok((None, Some(not_given(entry, words::NO_SUCH_PLAN))));
+    };
+    to_run(Cow::Borrowed(plan), None)
 }
 
 /// A saved plan, held to what one handed in with the call is held to.

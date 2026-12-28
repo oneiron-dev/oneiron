@@ -105,6 +105,9 @@ static SCOPED_LEXICAL_V1: LazyLock<Plan> = LazyLock::new(|| {
         .expect("a shipped plan reads: a test holds it")
 });
 
+/// The names accepted by [`shipped`].
+pub const SHIPPED_NAMES: &[&str] = &["exact", "unicode_v3", "scoped_lexical_v1", "medium"];
+
 /// The plans shipped by name, including `medium`, the one effort asked by name too.
 pub fn shipped(name: &str) -> Option<&'static Plan> {
     let plans = [

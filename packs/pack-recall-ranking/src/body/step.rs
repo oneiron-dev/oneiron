@@ -226,6 +226,9 @@ fn widen(
         (Some(PlanAsked::Saved { plan, .. }), _) => of_saved(plan),
         (Some(_), _) => plan_handed_in(&ask).map(Plan::rows),
         (None, ChosenBy::Search(Some(OfSetting::Ran(version)))) => of_saved(version),
+        (None, ChosenBy::Search(Some(OfSetting::Shipped(name)))) => {
+            crate::plan::shipped(name).map(Plan::rows)
+        }
         (None, _) => None,
     };
     let keys = Keys::read(&cx.settings);

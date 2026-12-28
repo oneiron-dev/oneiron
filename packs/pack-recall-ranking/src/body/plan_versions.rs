@@ -68,7 +68,10 @@ pub(super) fn find(view: &dyn View, core: &dyn CoreCalls, id: Id) -> Result<Foun
     Ok(Found { plan, text, kept })
 }
 
-/// The version an entry of `recall.effort.plans` names: `<plan id>` the plan's newest, `<plan id>/<version id>` that one.
+/// Entries with this prefix name shipped plans, never ids in the saved-plan index.
+pub(super) const SHIPPED_PREFIX: &str = "shipped:";
+
+/// A saved entry: `<plan id>` names the newest version, `<plan id>/<version id>` that one.
 pub(super) fn of_entry(
     view: &dyn View,
     core: &dyn CoreCalls,
