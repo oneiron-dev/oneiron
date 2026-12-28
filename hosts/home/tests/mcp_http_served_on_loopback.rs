@@ -1945,3 +1945,624 @@ fn two_requests_of_one_seat_at_once_keep_both_cursors() {
         assert!(note_text.contains(&format!("-TAIL-{i}")));
     }
 }
+
+#[test]
+fn public_endpoint_config_and_path_scoped_prm_and_host_pinning() {
+    let home = Home::with(&["notes"]);
+    home.never_ask();
+
+    let books_path = door::mcp_books_in(&home.machine.keys());
+    let public_url = "https://mcp.example.test/mcp";
+    let public_host = "mcp.example.test";
+    let issuer = "https://issuer.example.test";
+
+    // Before books exist: `list` returns clean JSON and `public-endpoint` refuses cleanly.
+    let pre_list = mcp_books_ok_in(&home, None, &["list"], None);
+    assert_eq!(pre_list["issuer"], Value::Null);
+    assert_eq!(pre_list["entries"], json!([]));
+    let pre_set = mcp_books_run_in(&home, None, &["public-endpoint", public_url], None);
+    assert!(!pre_set.status.success());
+    assert!(!books_path.exists());
+
+    // Set up a keyed seat, one note, books issuer + bearer, and a live loopback HTTP door.
+    let alice = home.seat("alice");
+    home.give(alice.holder(), &["memory.read", "notes.list"]);
+    home.note(
+        "observation",
+        "PublicDoorNote",
+        "served through explicit public https endpoint",
+        &[],
+    );
+
+    configure_issuer(&home, issuer, SCOPE_MCP);
+    let bearer = "bearer-public-endpoint-808";
+    add_bearer(
+        &home,
+        issuer,
+        "alice",
+        SCOPE_MCP,
+        &alice,
+        &home.place,
+        bearer,
+    );
+    let door_addr = bind_loopback_door(&home);
+    let loopback_host = door_addr.to_string();
+
+    // Configure canonical https:// public_endpoint on the live running home (no restart).
+    let set_out = mcp_books_ok_in(&home, None, &["public-endpoint", public_url], None);
+    assert_eq!(set_out["public_endpoint"], json!(public_url));
+    assert_eq!(
+        fs::metadata(&books_path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+    let listed = mcp_books_ok_in(&home, None, &["list"], None);
+    assert_eq!(listed["public_endpoint"], json!(public_url));
+
+    // Both root and RFC 9728 §3.1 path-scoped PRM return 200 with identical JSON.
+    let meta_root = raw_http(
+        door_addr,
+        "GET",
+        "/.well-known/oauth-protected-resource",
+        &[("Host", public_host), ("Accept", "application/json")],
+        "",
+    )
+    .expect("root PRM GET");
+    assert_eq!(meta_root.status, 200, "{}", meta_root.body);
+    let meta_root_json = meta_root.json();
+    assert_eq!(meta_root_json["resource"], json!(public_url));
+    assert_eq!(meta_root_json["authorization_servers"], json!([issuer]));
+    assert_eq!(
+        meta_root_json["bearer_methods_supported"],
+        json!(["header"])
+    );
+    assert_eq!(meta_root_json["scopes_supported"], json!([SCOPE_MCP]));
+
+    let meta_scoped = raw_http(
+        door_addr,
+        "GET",
+        "/.well-known/oauth-protected-resource/mcp",
+        &[("Host", public_host), ("Accept", "application/json")],
+        "",
+    )
+    .expect("path-scoped PRM GET");
+    assert_eq!(meta_scoped.status, 200, "{}", meta_scoped.body);
+    assert_eq!(meta_scoped.json(), meta_root_json);
+
+    let meta_post = raw_http(
+        door_addr,
+        "POST",
+        "/.well-known/oauth-protected-resource/mcp",
+        &[("Host", public_host), ("Content-Length", "0")],
+        "",
+    )
+    .expect("path-scoped PRM POST");
+    assert_eq!(meta_post.status, 405, "{}", meta_post.body);
+    assert_eq!(meta_post.header("Allow"), Some("GET"));
+
+    let meta_query = raw_http(
+        door_addr,
+        "GET",
+        "/.well-known/oauth-protected-resource/mcp?x=1",
+        &[("Host", public_host)],
+        "",
+    )
+    .expect("path-scoped PRM query");
+    assert_eq!(meta_query.status, 404, "{}", meta_query.body);
+
+    // Exact Host pinning and total blindness to untrusted X-Forwarded-* / Forwarded headers.
+    for (target, bad_headers) in [
+        (
+            "/.well-known/oauth-protected-resource",
+            vec![
+                ("Host", loopback_host.as_str()),
+                ("X-Forwarded-Host", public_host),
+                ("X-Forwarded-Proto", "https"),
+            ],
+        ),
+        (
+            "/.well-known/oauth-protected-resource/mcp",
+            vec![
+                ("Host", loopback_host.as_str()),
+                ("X-Forwarded-Host", public_host),
+                ("X-Forwarded-Proto", "https"),
+            ],
+        ),
+        (
+            "/.well-known/oauth-protected-resource",
+            vec![("Host", "evil.test"), ("X-Forwarded-Host", public_host)],
+        ),
+        (
+            "/.well-known/oauth-protected-resource",
+            vec![("Host", "mcp.example.test:443")],
+        ),
+        (
+            "/.well-known/oauth-protected-resource/mcp",
+            vec![("Host", "mcp.example.test:443")],
+        ),
+    ] {
+        let bad = raw_http(door_addr, "GET", target, &bad_headers, "").expect("bad Host GET");
+        assert_eq!(
+            bad.status, 400,
+            "{target} {bad_headers:?} must fail closed: {}",
+            bad.body
+        );
+    }
+
+    // Unauthenticated POST /mcp returns 401 pointing at path-scoped HTTPS resource_metadata.
+    let list_body = current_msg(1, "tools/list", json!({}));
+    let unauth = raw_http(
+        door_addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Host", public_host),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &list_body,
+    )
+    .expect("unauthenticated POST /mcp");
+    assert_eq!(unauth.status, 401, "{}", unauth.body);
+    let expected_challenge = format!(
+        r#"Bearer resource_metadata="https://{public_host}/.well-known/oauth-protected-resource/mcp", scope="{SCOPE_MCP}""#
+    );
+    assert_eq!(
+        unauth.header("WWW-Authenticate"),
+        Some(expected_challenge.as_str())
+    );
+
+    // Authenticated POST /mcp succeeds with exact public Host and RFC 8707 audience bound to public_url.
+    let auth_header = format!("Bearer {bearer}");
+    let notes_call = call_tool_msg(2, "notes_list", json!({}));
+    let authed = raw_http(
+        door_addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Host", public_host),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+            ("Authorization", &auth_header),
+        ],
+        &notes_call,
+    )
+    .expect("authenticated POST /mcp");
+    assert_eq!(authed.status, 200, "{}", authed.body);
+    assert!(
+        !format!("{:?}{}", authed.headers, authed.body).contains(bearer),
+        "response must never leak raw bearer"
+    );
+    let authed_json = authed.json();
+    assert_eq!(
+        authed_json["result"]["isError"],
+        json!(false),
+        "{authed_json}"
+    );
+    assert!(
+        authed.body.contains("PublicDoorNote"),
+        "expected authenticated seat to read its note: {}",
+        authed.body
+    );
+    let loaded_books = Books::load(&books_path).expect("reload books");
+    assert_eq!(loaded_books.endpoint_for(door_addr), public_url);
+    let token = loaded_books
+        .lookup_token(issuer, bearer, &loaded_books.endpoint_for(door_addr))
+        .expect("token lookup");
+    assert_eq!(token.audience, public_url);
+
+    // POST /mcp with explicit :443 or loopback Host + X-Forwarded-* is still refused with 400.
+    for bad_post_headers in [
+        vec![
+            ("Host", "mcp.example.test:443"),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+            ("Authorization", auth_header.as_str()),
+        ],
+        vec![
+            ("Host", loopback_host.as_str()),
+            ("X-Forwarded-Host", public_host),
+            ("X-Forwarded-Proto", "https"),
+            ("Forwarded", "host=mcp.example.test;proto=https"),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+            ("Authorization", auth_header.as_str()),
+        ],
+    ] {
+        let refused =
+            raw_http(door_addr, "POST", "/mcp", &bad_post_headers, &notes_call).expect("bad POST");
+        assert_eq!(
+            refused.status, 400,
+            "{bad_post_headers:?}: {}",
+            refused.body
+        );
+    }
+
+    // Invalid public-endpoint values are rejected by both CLI (zero disk mutation) and Books::validate.
+    let before_bytes = fs::read(&books_path).expect("snapshot books bytes");
+    for invalid in [
+        "http://mcp.example.test/mcp",
+        "https://mcp.example.test/mcp?x=1",
+        "https://mcp.example.test/.well-known/x",
+        "https://user@mcp.example.test/mcp",
+        "https://mcp.example.test/../mcp",
+    ] {
+        let out = mcp_books_run_in(&home, None, &["public-endpoint", invalid], None);
+        assert!(
+            !out.status.success(),
+            "CLI must reject invalid public-endpoint {invalid:?}"
+        );
+        let mut candidate = loaded_books.clone();
+        candidate.public_endpoint = Some(invalid.to_string());
+        assert!(
+            candidate.validate().is_err(),
+            "Books::validate must reject {invalid:?}"
+        );
+    }
+    assert_eq!(
+        fs::read(&books_path).expect("books bytes after invalid CLI calls"),
+        before_bytes,
+        "invalid CLI public-endpoint calls must leave mcp-books.json untouched"
+    );
+
+    // Clearing reverts immediately on the very next request with zero restart.
+    let clear_out = mcp_books_ok_in(&home, None, &["public-endpoint", "--clear"], None);
+    assert_eq!(clear_out["public_endpoint"], Value::Null);
+    let cleared_list = mcp_books_ok_in(&home, None, &["list"], None);
+    assert!(cleared_list.get("public_endpoint").is_none());
+
+    let stale_host = raw_http(
+        door_addr,
+        "GET",
+        "/.well-known/oauth-protected-resource",
+        &[("Host", public_host)],
+        "",
+    )
+    .expect("old public host after clear");
+    assert_eq!(stale_host.status, 400, "{}", stale_host.body);
+
+    let reverted_meta = raw_http(
+        door_addr,
+        "GET",
+        "/.well-known/oauth-protected-resource",
+        &[("Host", &loopback_host)],
+        "",
+    )
+    .expect("loopback PRM after clear");
+    assert_eq!(reverted_meta.status, 200, "{}", reverted_meta.body);
+    let expected_loopback_ep = format!("http://{door_addr}/mcp");
+    assert_eq!(
+        reverted_meta.json()["resource"],
+        json!(expected_loopback_ep)
+    );
+
+    let reverted_scoped = raw_http(
+        door_addr,
+        "GET",
+        "/.well-known/oauth-protected-resource/mcp",
+        &[("Host", &loopback_host)],
+        "",
+    )
+    .expect("loopback path-scoped PRM after clear");
+    assert_eq!(reverted_scoped.status, 200, "{}", reverted_scoped.body);
+    assert_eq!(reverted_scoped.json(), reverted_meta.json());
+
+    let reverted_unauth = raw_http(
+        door_addr,
+        "POST",
+        "/mcp",
+        &[
+            ("Host", &loopback_host),
+            ("Content-Type", "application/json"),
+            ("Accept", "application/json"),
+        ],
+        &list_body,
+    )
+    .expect("reverted unauth POST");
+    assert_eq!(reverted_unauth.status, 401, "{}", reverted_unauth.body);
+    let expected_lo_challenge = format!(
+        r#"Bearer resource_metadata="http://{door_addr}/.well-known/oauth-protected-resource", scope="{SCOPE_MCP}""#
+    );
+    assert_eq!(
+        reverted_unauth.header("WWW-Authenticate"),
+        Some(expected_lo_challenge.as_str())
+    );
+
+    let reverted_authed = post_direct(
+        door_addr,
+        bearer,
+        &[],
+        &call_tool_msg(3, "notes_list", json!({})),
+    )
+    .expect("reverted authenticated POST");
+    assert_eq!(reverted_authed.status, 200, "{}", reverted_authed.body);
+    assert_eq!(
+        reverted_authed.json()["result"]["isError"],
+        json!(false),
+        "{}",
+        reverted_authed.body
+    );
+    assert!(reverted_authed.body.contains("PublicDoorNote"));
+}
+
+#[test]
+fn seat_projection_tools_budget_and_live_refresh() {
+    let home = Home::with(&["notes", "artifacts"]);
+    home.never_ask();
+
+    let books_path = door::mcp_books_in(&home.machine.keys());
+    let issuer = "https://issuer.example.test";
+    let bearer = "bearer-seat-projection-909";
+
+    let alice = home.seat("alice");
+    home.give(
+        alice.holder(),
+        &["memory.read", "notes.list", "notes.create"],
+    );
+    configure_issuer(&home, issuer, SCOPE_MCP);
+
+    let folder = alice.folder.to_str().expect("seat folder utf8");
+    let place_json = home.place.to_string();
+    let added = mcp_books_ok_in(
+        &home,
+        None,
+        &[
+            "add",
+            "--issuer",
+            issuer,
+            "--subject",
+            "alice",
+            "--scope",
+            SCOPE_MCP,
+            "--as",
+            folder,
+            "--place",
+            &place_json,
+            "--bearer-stdin",
+            "--tools",
+            "notes.list,notes.create,artifacts.publish",
+            "--reply-budget",
+            "16000",
+            "--reply-view",
+            "whole",
+        ],
+        Some(bearer.as_bytes()),
+    );
+    assert!(
+        !added.to_string().contains(bearer),
+        "mcp-books add output must never leak raw bearer"
+    );
+    assert_eq!(
+        added["tools"],
+        json!(["notes.list", "notes.create", "artifacts.publish"])
+    );
+    assert_eq!(added["reply_budget"], json!(16_000));
+    assert_eq!(added["reply_view"], json!("whole"));
+
+    let listed = mcp_books_ok_in(&home, None, &["list"], None);
+    assert!(
+        !listed.to_string().contains(bearer),
+        "mcp-books list output must never leak raw bearer"
+    );
+    assert_eq!(listed["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        listed["entries"][0]["tools"],
+        json!(["notes.list", "notes.create", "artifacts.publish"])
+    );
+    assert_eq!(listed["entries"][0]["reply_budget"], json!(16_000));
+    assert_eq!(listed["entries"][0]["reply_view"], json!("whole"));
+
+    // Invalid CLI flags exit 2 without mutating mcp-books.json.
+    let before_bytes = fs::read(&books_path).expect("snapshot books bytes");
+    let invalid_invocations: Vec<Vec<&str>> = vec![
+        vec!["--tools", "--full"],
+        vec!["--tools", ""],
+        vec!["--tools", "notes.list,"],
+        vec!["--tools", "notes.list,notes.list"],
+        vec!["--reply-budget", "0"],
+        vec!["--reply-budget", "1048577"],
+        vec!["--reply-view", "bogus"],
+    ];
+    for extra in invalid_invocations {
+        let mut args = vec![
+            "add",
+            "--issuer",
+            issuer,
+            "--subject",
+            "alice-bad",
+            "--scope",
+            SCOPE_MCP,
+            "--as",
+            folder,
+            "--place",
+            &place_json,
+            "--bearer-stdin",
+        ];
+        args.extend(extra.iter().copied());
+        let out = mcp_books_run_in(&home, None, &args, Some(b"bearer-unused-invalid-1"));
+        assert_eq!(
+            out.status.code(),
+            Some(2),
+            "invalid CLI flags {extra:?} must exit 2: stdout={} stderr={}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr),
+        );
+    }
+    assert_eq!(
+        fs::read(&books_path).expect("books bytes after invalid CLI calls"),
+        before_bytes,
+        "invalid CLI flags must leave mcp-books.json untouched"
+    );
+
+    let door_addr = bind_loopback_door(&home);
+
+    // Authenticated tools/list exposes ONLY the granted subset of configured tools (+ reply_more).
+    let list_reply = post_direct(
+        door_addr,
+        bearer,
+        &[],
+        &current_msg(1, "tools/list", json!({})),
+    )
+    .expect("tools/list over HTTP");
+    assert_eq!(list_reply.status, 200, "{}", list_reply.body);
+    let list_json = list_reply.json();
+    let tools = list_json["result"]["tools"]
+        .as_array()
+        .expect("tools array");
+    let names: BTreeSet<&str> = tools
+        .iter()
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        names,
+        BTreeSet::from(["notes_create", "notes_list", "reply_more"]),
+        "tools/list must intersect configured tools with live Gate grants: {list_json}"
+    );
+    let more_desc = tools
+        .iter()
+        .find(|t| t["name"] == json!("reply_more"))
+        .and_then(|t| t["description"].as_str())
+        .expect("reply_more description");
+    assert!(
+        more_desc.contains("16000 bytes"),
+        "reply_more description must reflect configured 16000-byte reply_budget: {more_desc}"
+    );
+
+    // Authenticated tools/call for granted notes_create succeeds (using seat reply_view whole).
+    let create_args = with(
+        &note(
+            "observation",
+            "ProjectedNote",
+            "Created over scoped HTTP",
+            &[],
+        ),
+        json!({"source": "Observed"}),
+    );
+    let create_reply = post_direct(
+        door_addr,
+        bearer,
+        &[],
+        &current_msg(
+            2,
+            "tools/call",
+            json!({"name": "notes_create", "arguments": {"args": create_args}}),
+        ),
+    )
+    .expect("notes_create over HTTP");
+    assert_eq!(create_reply.status, 200, "{}", create_reply.body);
+    let create_json = create_reply.json();
+    assert_eq!(
+        create_json["result"]["isError"],
+        json!(false),
+        "{create_json}"
+    );
+
+    let notes_list_reply = post_direct(
+        door_addr,
+        bearer,
+        &[],
+        &current_msg(
+            3,
+            "tools/call",
+            json!({"name": "notes_list", "arguments": {"args": {}}}),
+        ),
+    )
+    .expect("notes_list over HTTP");
+    assert_eq!(notes_list_reply.status, 200, "{}", notes_list_reply.body);
+    let notes_list_json = notes_list_reply.json();
+    assert_eq!(
+        notes_list_json["result"]["isError"],
+        json!(false),
+        "{notes_list_json}"
+    );
+    assert!(
+        notes_list_reply.body.contains("ProjectedNote"),
+        "created note must appear in notes_list: {}",
+        notes_list_reply.body
+    );
+
+    // Calling ungranted artifacts_publish is refused by the Gate even though listed in tools.
+    let publish_args = json!({
+        "artifact": {"table": "artifacts.file", "key": [1, 2, 3, 4]},
+        "version": 1,
+        "pointer": "Published",
+        "tier": "PlaceMembers",
+    });
+    let denied_publish = post_direct(
+        door_addr,
+        bearer,
+        &[],
+        &current_msg(
+            4,
+            "tools/call",
+            json!({"name": "artifacts_publish", "arguments": {"args": publish_args}}),
+        ),
+    )
+    .expect("ungranted artifacts_publish over HTTP");
+    assert_eq!(denied_publish.status, 200, "{}", denied_publish.body);
+    let denied_json = denied_publish.json();
+    assert_eq!(
+        denied_json["result"]["isError"],
+        json!(true),
+        "ungranted artifacts_publish must be refused: {denied_json}"
+    );
+    assert!(
+        denied_json.to_string().contains("grant.missing_power"),
+        "ungranted artifacts_publish must fail with grant.missing_power: {denied_json}"
+    );
+
+    // Calling start_map remains blocked at the HTTP boundary (403).
+    let blocked_start_map = post_direct(
+        door_addr,
+        bearer,
+        &[],
+        &current_msg(
+            5,
+            "tools/call",
+            json!({"name": "start_map", "arguments": {}}),
+        ),
+    )
+    .expect("start_map over HTTP");
+    assert_eq!(
+        blocked_start_map.status, 403,
+        "start_map must remain blocked over HTTP: {}",
+        blocked_start_map.body
+    );
+
+    // Narrowing tools (and updating reply_budget) on disk takes effect on the very next HTTP
+    // tools/list WITHOUT restarting oneiron run.
+    let mut books = Books::load(&books_path).expect("load books for live edit");
+    books.entries[0].tools = Some(vec!["notes.list".into()]);
+    books.entries[0].reply_budget = Some(10_000);
+    books.save_atomic(&books_path).expect("save narrowed books");
+
+    let refreshed_reply = post_direct(
+        door_addr,
+        bearer,
+        &[],
+        &current_msg(6, "tools/list", json!({})),
+    )
+    .expect("refreshed tools/list over HTTP");
+    assert_eq!(refreshed_reply.status, 200, "{}", refreshed_reply.body);
+    let refreshed_json = refreshed_reply.json();
+    let refreshed_tools = refreshed_json["result"]["tools"]
+        .as_array()
+        .expect("refreshed tools array");
+    let refreshed_names: BTreeSet<&str> = refreshed_tools
+        .iter()
+        .filter_map(|t| t.get("name").and_then(Value::as_str))
+        .collect();
+    assert_eq!(
+        refreshed_names,
+        BTreeSet::from(["notes_list", "reply_more"]),
+        "narrowed tools must take effect immediately without restart: {refreshed_json}"
+    );
+    let refreshed_more_desc = refreshed_tools
+        .iter()
+        .find(|t| t["name"] == json!("reply_more"))
+        .and_then(|t| t["description"].as_str())
+        .expect("refreshed reply_more description");
+    assert!(
+        refreshed_more_desc.contains("10000 bytes"),
+        "refreshed reply_more description must reflect updated 10000-byte reply_budget: {refreshed_more_desc}"
+    );
+}

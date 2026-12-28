@@ -3,7 +3,8 @@
 //! old-style `initialize` clients ("served, never refused").
 
 use super::access::{
-    Access, AdmittedSeat, CanonicalUrl, Configured, Denied, bind_seat, trim_ows, verify_token,
+    Access, AdmittedSeat, CanonicalUrl, Configured, Denied, RESOURCE_METADATA_WELL_KNOWN,
+    bind_seat, trim_ows, verify_token,
 };
 use super::{JsonError, Request, Response, parse_json_unique};
 use crate::{PROTOCOL_VERSIONS, Server};
@@ -49,7 +50,7 @@ fn route(
 ) -> Result<Response, Denied> {
     let headers = parse_headers(request.headers, request.body.len())?;
     let (path, query) = parse_target(request.target)?;
-    if path == host.metadata.path && query.is_none() && request.method == "GET" {
+    if is_metadata_path(host, path) && query.is_none() && request.method == "GET" {
         check_place(host, &host.metadata, &headers)?;
         if !request.body.is_empty() {
             return Err(Denied::BadRequest);
@@ -60,7 +61,7 @@ fn route(
         check_place(host, &host.endpoint, &headers)?;
         return route_endpoint(host, request, query, &headers, now, access, mode);
     }
-    if path == host.metadata.path {
+    if is_metadata_path(host, path) {
         check_place(host, &host.metadata, &headers)?;
         return Err(if query.is_some() {
             Denied::NotFound
@@ -77,6 +78,15 @@ fn route(
         return Err(Denied::ForbiddenOrigin);
     }
     Err(Denied::NotFound)
+}
+
+fn is_metadata_path(host: &Configured<'_>, path: &str) -> bool {
+    path == host.metadata.path
+        || path == RESOURCE_METADATA_WELL_KNOWN
+        || (host.endpoint.path != "/"
+            && path
+                .strip_prefix(RESOURCE_METADATA_WELL_KNOWN)
+                .is_some_and(|suffix| suffix == host.endpoint.path))
 }
 
 fn check_place(

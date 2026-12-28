@@ -7,13 +7,16 @@
 //!   comparison; zero credential or revocation caching across requests.
 
 use super::access::{
-    Access, Configured, Resource, Seat, Token, parse_origin, parse_url, valid_scope, valid_subject,
+    Access, CanonicalUrl, Configured, RESOURCE_METADATA_WELL_KNOWN, Resource, Scheme, Seat, Token,
+    parse_origin, parse_url, valid_scope, valid_subject,
 };
 use super::parse_json_unique;
-use crate::{DEFAULT_BUDGET, Replies, Server};
+use crate::model_reply::View;
+use crate::{DEFAULT_BUDGET, Replies, Server, validate_exposed_tool_names};
 use host_door_client::OwnKey;
 use host_node::forms::Forms;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::fs::{self, OpenOptions};
@@ -32,6 +35,9 @@ pub const BOOKS_VERSION: u32 = 1;
 
 /// Default required scope when creating a new books file without `--scope`.
 pub const DEFAULT_SCOPE: &str = "mcp";
+
+/// Upper cap (1 MiB) on per-seat HTTP reply byte budgets; `0` is refused over HTTP.
+pub const MAX_HTTP_REPLY_BUDGET: usize = 1_048_576;
 
 /// Cap on idle per-seat `Replies` paging buffers retained across requests.
 const MAX_REPLY_BUFFERS: usize = 256;
@@ -154,6 +160,12 @@ pub struct SeatEntry {
     pub revoked: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_budget: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_view: Option<String>,
 }
 
 /// Host-kept MCP HTTP books stored in `<keys>/mcp-books.json` (mode `0o600`).
@@ -165,6 +177,8 @@ pub struct Books {
     pub scope: String,
     #[serde(default)]
     pub origins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_endpoint: Option<String>,
     #[serde(default)]
     pub entries: Vec<SeatEntry>,
 }
@@ -177,6 +191,7 @@ impl Books {
             issuer,
             scope,
             origins,
+            public_endpoint: None,
             entries: Vec::new(),
         };
         books.validate()?;
@@ -220,8 +235,15 @@ impl Books {
                 )));
             }
         }
+        if let Some(ref endpoint) = self.public_endpoint {
+            validate_public_endpoint(endpoint)?;
+        }
         let mut seen_digests = BTreeSet::new();
         let mut seat_bindings: BTreeMap<(&str, &str, &str), (&Path, &str)> = BTreeMap::new();
+        let mut active_projections: BTreeMap<
+            (&str, &str, &str),
+            (Option<&[String]>, Option<usize>, Option<&str>),
+        > = BTreeMap::new();
         for entry in &self.entries {
             validate_entry(entry)?;
             if !seen_digests.insert(entry.digest) {
@@ -243,6 +265,22 @@ impl Books {
                 }
             } else {
                 seat_bindings.insert(key, target);
+            }
+            if !entry.revoked {
+                let projection = (
+                    entry.tools.as_deref(),
+                    entry.reply_budget,
+                    entry.reply_view.as_deref(),
+                );
+                if let Some(&existing) = active_projections.get(&key) {
+                    if existing != projection {
+                        return Err(invalid_data(
+                            "books file binds one active (issuer, subject, scope) to conflicting projection settings",
+                        ));
+                    }
+                } else {
+                    active_projections.insert(key, projection);
+                }
             }
         }
         Ok(())
@@ -327,6 +365,18 @@ impl Books {
         Ok(())
     }
 
+    /// Update or clear the optional public `https://` endpoint URL, validating before mutating.
+    pub fn set_public_endpoint(&mut self, public_endpoint: Option<String>) -> io::Result<()> {
+        if let Some(ref endpoint) = public_endpoint {
+            validate_public_endpoint(endpoint)?;
+        }
+        let mut next = self.clone();
+        next.public_endpoint = public_endpoint;
+        next.validate()?;
+        *self = next;
+        Ok(())
+    }
+
     /// Add one validated seat entry. Refuses relative key folders, duplicate digests, conflicting
     /// seat bindings, or a key folder pointing at the vault's Owner keys directory. Canonicalizes
     /// existing absolute key folders so two spellings of one folder store the same path.
@@ -384,12 +434,38 @@ impl Books {
         revoked
     }
 
+    /// Effective canonical MCP endpoint URL for one bound loopback socket address.
+    pub fn endpoint_for(&self, bound: SocketAddr) -> String {
+        self.public_endpoint
+            .clone()
+            .unwrap_or_else(|| format!("http://{bound}/mcp"))
+    }
+
     /// Build and strictly validate the loopback [`Resource`] for one bound socket address.
     pub fn resource_for(&self, bound: SocketAddr) -> io::Result<Resource> {
         self.validate()?;
+        let (endpoint, metadata_url) = match &self.public_endpoint {
+            None => (
+                format!("http://{bound}/mcp"),
+                format!("http://{bound}{RESOURCE_METADATA_WELL_KNOWN}"),
+            ),
+            Some(endpoint) => {
+                let parsed = parse_public_endpoint(endpoint)?;
+                let auth = parsed.authority.canonical();
+                let metadata_url = if parsed.path == "/" {
+                    format!("https://{auth}{RESOURCE_METADATA_WELL_KNOWN}")
+                } else {
+                    format!(
+                        "https://{auth}{RESOURCE_METADATA_WELL_KNOWN}{}",
+                        parsed.path
+                    )
+                };
+                (endpoint.clone(), metadata_url)
+            }
+        };
         let resource = Resource {
-            endpoint: format!("http://{bound}/mcp"),
-            metadata_url: format!("http://{bound}/.well-known/oauth-protected-resource"),
+            endpoint,
+            metadata_url,
             origins: self.origins.clone(),
             issuer: self.issuer.clone(),
             scope: self.scope.clone(),
@@ -444,6 +520,9 @@ impl Books {
                 if let Some(prev) = found {
                     if !same_folder(&prev.key_folder, &entry.key_folder)
                         || prev.place != entry.place
+                        || prev.tools != entry.tools
+                        || prev.reply_budget != entry.reply_budget
+                        || prev.reply_view != entry.reply_view
                     {
                         return None;
                     }
@@ -454,6 +533,44 @@ impl Books {
         }
         found
     }
+}
+
+fn parse_public_endpoint(raw: &str) -> io::Result<CanonicalUrl> {
+    let parsed = parse_url(raw, false).ok_or_else(|| {
+        invalid_data(
+            "books public_endpoint must be a valid canonical https:// URL with an explicit path",
+        )
+    })?;
+    if parsed.scheme != Scheme::Https {
+        return Err(invalid_data("books public_endpoint must use https://"));
+    }
+    if parsed.path.is_empty() || !parsed.path.starts_with('/') {
+        return Err(invalid_data(
+            "books public_endpoint must include a path starting with '/'",
+        ));
+    }
+    if parsed.path.contains("//") {
+        return Err(invalid_data(
+            "books public_endpoint path must not contain empty segments ('//')",
+        ));
+    }
+    if parsed.path != "/" && parsed.path.ends_with('/') {
+        return Err(invalid_data(
+            "books public_endpoint path must not end with '/' unless it is '/'",
+        ));
+    }
+    if parsed.path == "/.well-known" || parsed.path.starts_with("/.well-known/") {
+        return Err(invalid_data(
+            "books public_endpoint path must not overlap /.well-known",
+        ));
+    }
+    Ok(parsed)
+}
+
+/// Validates an explicit canonical `https://` public endpoint URL for [`Books`].
+pub fn validate_public_endpoint(raw: &str) -> io::Result<()> {
+    parse_public_endpoint(raw)?;
+    Ok(())
 }
 
 /// Validates every field of one [`SeatEntry`].
@@ -488,7 +605,43 @@ pub fn validate_entry(entry: &SeatEntry) -> io::Result<()> {
             "seat entry place must be a non-empty JSON object",
         ));
     }
+    if let Some(ref tools) = entry.tools {
+        if tools.is_empty() {
+            return Err(invalid_data("seat entry tools must not be empty"));
+        }
+        validate_exposed_tool_names(tools)
+            .map_err(|why| invalid_data(format!("seat entry tools invalid: {why}")))?;
+        let mut seen_tools = BTreeSet::new();
+        for tool in tools {
+            if !seen_tools.insert(tool.as_str()) {
+                return Err(invalid_data(format!(
+                    "seat entry tools contains duplicate selector {tool:?}"
+                )));
+            }
+        }
+    }
+    if let Some(bytes) = entry.reply_budget
+        && !(1..=MAX_HTTP_REPLY_BUDGET).contains(&bytes)
+    {
+        return Err(invalid_data(format!(
+            "seat entry reply_budget must be in 1..={MAX_HTTP_REPLY_BUDGET} bytes (got {bytes})"
+        )));
+    }
+    if let Some(ref view) = entry.reply_view
+        && parse_http_reply_view(view).is_none()
+    {
+        return Err(invalid_data(format!(
+            "seat entry reply_view must be \"model\" or \"whole\" (got {view:?})"
+        )));
+    }
     Ok(())
+}
+
+fn parse_http_reply_view(raw: &str) -> Option<View> {
+    if !matches!(raw, "model" | "whole") {
+        return None;
+    }
+    View::named(raw)
 }
 
 /// Resolve and canonicalize a seat key folder path as opened by the caller, returning its
@@ -528,6 +681,11 @@ fn same_folder(a: &Path, b: &Path) -> bool {
     }
 }
 
+enum EndpointSource {
+    Fixed(String),
+    FromBooks(SocketAddr),
+}
+
 /// Per-request [`Access`] backed by fresh disk reads of `<keys>/mcp-books.json`.
 /// Never caches bearers, digests, revoked flags, or seat keys across requests.
 pub struct BooksAccess {
@@ -535,7 +693,7 @@ pub struct BooksAccess {
     owner_keys_dir: PathBuf,
     seat_door: PathBuf,
     forms: Forms,
-    endpoint: String,
+    endpoint: EndpointSource,
     replies_pool: Arc<Mutex<BTreeMap<(String, String, String), Replies>>>,
     active: Option<Seat>,
 }
@@ -554,7 +712,26 @@ impl BooksAccess {
             owner_keys_dir,
             seat_door,
             forms,
-            endpoint,
+            endpoint: EndpointSource::Fixed(endpoint),
+            replies_pool,
+            active: None,
+        }
+    }
+
+    pub fn new_for_bound(
+        books_path: PathBuf,
+        owner_keys_dir: PathBuf,
+        seat_door: PathBuf,
+        forms: Forms,
+        bound: SocketAddr,
+        replies_pool: Arc<Mutex<BTreeMap<(String, String, String), Replies>>>,
+    ) -> Self {
+        Self {
+            books_path,
+            owner_keys_dir,
+            seat_door,
+            forms,
+            endpoint: EndpointSource::FromBooks(bound),
             replies_pool,
             active: None,
         }
@@ -565,7 +742,11 @@ impl Access for BooksAccess {
     fn lookup(&mut self, issuer: &str, bearer: &str) -> Option<Token> {
         self.active = None;
         let books = Books::load(&self.books_path).ok()?;
-        let token = books.lookup_token(issuer, bearer, &self.endpoint)?;
+        let endpoint = match &self.endpoint {
+            EndpointSource::Fixed(endpoint) => Cow::Borrowed(endpoint.as_str()),
+            EndpointSource::FromBooks(bound) => Cow::Owned(books.endpoint_for(*bound)),
+        };
+        let token = books.lookup_token(issuer, bearer, &endpoint)?;
         if token.revoked {
             // Drop any in-memory page buffer for a seat that has no remaining active bearer.
             for scope in &token.scopes {
@@ -597,33 +778,48 @@ impl Access for BooksAccess {
             entry.subject.clone(),
             entry.scope.clone(),
         );
+        let budget = entry.reply_budget.unwrap_or(DEFAULT_BUDGET);
+        let tools_slice = entry.tools.as_deref().unwrap_or(&[]);
+        let view = entry
+            .reply_view
+            .as_deref()
+            .and_then(parse_http_reply_view)
+            .unwrap_or_default();
         let replies = {
             let mut pool = self
                 .replies_pool
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            if let Some(existing) = pool.get(&seat_key) {
+            if let Some(existing) = pool.get(&seat_key)
+                && existing.budget == budget
+                && existing.exposed_tools() == tools_slice
+                && existing.view() == view
+            {
                 existing.touch();
                 existing.shared()
             } else {
                 // Evict the least-recently-used idle buffer (falling back to overall LRU if every
-                // pooled entry has an in-flight handle) so an admitted seat is always pooled within
-                // `MAX_REPLY_BUFFERS` and never issues an unresolvable continuation cursor.
-                while pool.len() >= MAX_REPLY_BUFFERS {
-                    let victim = pool
-                        .iter()
-                        .filter(|(_, r)| r.is_idle())
-                        .min_by_key(|(_, r)| r.last_used())
-                        .or_else(|| pool.iter().min_by_key(|(_, r)| r.last_used()))
-                        .map(|(k, _)| k.clone());
-                    match victim {
-                        Some(key) => {
-                            pool.remove(&key);
+                // pooled entry has an in-flight handle) only when inserting a new key at cap.
+                if !pool.contains_key(&seat_key) {
+                    while pool.len() >= MAX_REPLY_BUFFERS {
+                        let victim = pool
+                            .iter()
+                            .filter(|(_, r)| r.is_idle())
+                            .min_by_key(|(_, r)| r.last_used())
+                            .or_else(|| pool.iter().min_by_key(|(_, r)| r.last_used()))
+                            .map(|(k, _)| k.clone());
+                        match victim {
+                            Some(key) => {
+                                pool.remove(&key);
+                            }
+                            None => break,
                         }
-                        None => break,
                     }
                 }
-                let fresh = Replies::new(DEFAULT_BUDGET);
+                let mut fresh = Replies::new(budget).with_view(view);
+                if !tools_slice.is_empty() {
+                    fresh = fresh.with_exposed_tools(tools_slice);
+                }
                 pool.insert(seat_key, fresh.shared());
                 fresh
             }
@@ -685,6 +881,9 @@ mod tests {
             place: r#"{"world":"w1"}"#.into(),
             revoked: false,
             expires_at: None,
+            tools: None,
+            reply_budget: None,
+            reply_view: None,
         }
     }
 
@@ -1163,6 +1362,562 @@ mod tests {
             assert_eq!(next["isError"], serde_json::json!(false), "{next}");
             assert!(next["content"][0]["text"].as_str().unwrap().contains('z'));
         }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn public_endpoint_validation_backward_compat_and_resource_derivation() {
+        let dir = temp_dir("public-endpoint");
+        let books_path = dir.join("mcp-books.json");
+        let bound: SocketAddr = "127.0.0.1:41234".parse().unwrap();
+
+        // Version 1 file without `public_endpoint` loads with None and keeps exact loopback URLs.
+        fs::write(
+            &books_path,
+            r#"{"version":1,"issuer":"https://front.example.test","scope":"mcp","origins":[],"entries":[]}"#,
+        )
+        .unwrap();
+        let mut books = Books::load(&books_path).unwrap();
+        assert_eq!(books.public_endpoint, None);
+        assert_eq!(books.endpoint_for(bound), "http://127.0.0.1:41234/mcp");
+        let lo_res = books.resource_for(bound).unwrap();
+        assert_eq!(lo_res.endpoint, "http://127.0.0.1:41234/mcp");
+        assert_eq!(
+            lo_res.metadata_url,
+            "http://127.0.0.1:41234/.well-known/oauth-protected-resource"
+        );
+        let serialized = serde_json::to_string(&books).unwrap();
+        assert!(!serialized.contains("public_endpoint"));
+
+        // Setting a canonical path-scoped https:// public endpoint derives RFC 9728 §3.1 metadata_url.
+        books
+            .set_public_endpoint(Some("https://mcp.example.test/mcp".into()))
+            .unwrap();
+        assert_eq!(books.endpoint_for(bound), "https://mcp.example.test/mcp");
+        let pub_res = books.resource_for(bound).unwrap();
+        assert_eq!(pub_res.endpoint, "https://mcp.example.test/mcp");
+        assert_eq!(
+            pub_res.metadata_url,
+            "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"
+        );
+        books.save_atomic(&books_path).unwrap();
+        assert_eq!(
+            Books::load(&books_path).unwrap().public_endpoint.as_deref(),
+            Some("https://mcp.example.test/mcp")
+        );
+
+        // Root path "/" maps to root /.well-known/oauth-protected-resource (no trailing slash).
+        books
+            .set_public_endpoint(Some("https://mcp.example.test/".into()))
+            .unwrap();
+        let root_res = books.resource_for(bound).unwrap();
+        assert_eq!(root_res.endpoint, "https://mcp.example.test/");
+        assert_eq!(
+            root_res.metadata_url,
+            "https://mcp.example.test/.well-known/oauth-protected-resource"
+        );
+
+        // Explicit port and nested path keep exact canonical authority and suffixed metadata path.
+        books
+            .set_public_endpoint(Some("https://MCP.Example.Test:8443/api/v1/mcp".into()))
+            .unwrap();
+        let nested_res = books.resource_for(bound).unwrap();
+        assert_eq!(
+            nested_res.endpoint,
+            "https://MCP.Example.Test:8443/api/v1/mcp"
+        );
+        assert_eq!(
+            nested_res.metadata_url,
+            "https://mcp.example.test:8443/.well-known/oauth-protected-resource/api/v1/mcp"
+        );
+
+        // Invalid public_endpoint values fail validation and never mutate the existing value.
+        let before = books.public_endpoint.clone();
+        for bad in [
+            "",
+            "https://mcp.example.test",
+            "http://mcp.example.test/mcp",
+            "https://mcp.example.test/mcp?x=1",
+            "https://mcp.example.test/mcp#frag",
+            "https://user@mcp.example.test/mcp",
+            "https://*.example.test/mcp",
+            "https://mcp.example.test/a b",
+            r#"https://mcp.example.test/"mcp""#,
+            "https://mcp.example.test/./mcp",
+            "https://mcp.example.test/../mcp",
+            "https://mcp.example.test/mcp/",
+            "https://mcp.example.test//",
+            "https://mcp.example.test//mcp",
+            "https://mcp.example.test/.well-known",
+            "https://mcp.example.test/.well-known/x",
+        ] {
+            assert!(
+                validate_public_endpoint(bad).is_err(),
+                "validate_public_endpoint must reject {bad:?}"
+            );
+            assert!(
+                books.set_public_endpoint(Some(bad.into())).is_err(),
+                "set_public_endpoint must reject {bad:?}"
+            );
+            assert_eq!(books.public_endpoint, before);
+            let mut mutated = books.clone();
+            mutated.public_endpoint = Some(bad.into());
+            assert!(
+                mutated.validate().is_err(),
+                "Books::validate must reject {bad:?}"
+            );
+        }
+
+        // Clearing reverts to loopback behavior.
+        books.set_public_endpoint(None).unwrap();
+        assert_eq!(books.endpoint_for(bound), "http://127.0.0.1:41234/mcp");
+        assert_eq!(
+            books.resource_for(bound).unwrap().metadata_url,
+            "http://127.0.0.1:41234/.well-known/oauth-protected-resource"
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn books_access_new_for_bound_reads_public_endpoint_fresh_per_request() {
+        let dir = temp_dir("bound-fresh");
+        let keys_dir = dir.join("owner-keys");
+        let seat_dir = dir.join("seat-alice");
+        fs::create_dir_all(&keys_dir).unwrap();
+        fs::create_dir_all(&seat_dir).unwrap();
+
+        let books_path = keys_dir.join("mcp-books.json");
+        let issuer = "https://front.example.test";
+        let bearer = "tok-bound-fresh-1";
+        let bound: SocketAddr = "127.0.0.1:41235".parse().unwrap();
+
+        let mut books = Books::new(issuer.into(), DEFAULT_SCOPE.into(), vec![]).unwrap();
+        books
+            .add_entry(
+                sample_entry(issuer, bearer, "alice", DEFAULT_SCOPE, seat_dir),
+                Some(&keys_dir),
+            )
+            .unwrap();
+        books.save_atomic(&books_path).unwrap();
+
+        let pool = Arc::new(Mutex::new(BTreeMap::new()));
+        let mut access = BooksAccess::new_for_bound(
+            books_path.clone(),
+            keys_dir,
+            dir.join("door"),
+            Forms::default(),
+            bound,
+            pool,
+        );
+
+        // Initially loopback audience.
+        let tok_lo = access.lookup(issuer, bearer).expect("loopback token");
+        assert_eq!(tok_lo.audience, "http://127.0.0.1:41235/mcp");
+
+        // Switch to public_endpoint on disk: same BooksAccess sees https:// audience immediately.
+        books
+            .set_public_endpoint(Some("https://mcp.example.test/mcp".into()))
+            .unwrap();
+        books.save_atomic(&books_path).unwrap();
+        let tok_pub = access.lookup(issuer, bearer).expect("public token");
+        assert_eq!(tok_pub.audience, "https://mcp.example.test/mcp");
+
+        // Clear public_endpoint on disk: same BooksAccess immediately reverts to loopback audience.
+        books.set_public_endpoint(None).unwrap();
+        books.save_atomic(&books_path).unwrap();
+        let tok_cleared = access.lookup(issuer, bearer).expect("cleared token");
+        assert_eq!(tok_cleared.audience, "http://127.0.0.1:41235/mcp");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn seat_entry_projection_fields_backward_compat_and_validation() {
+        let dir = temp_dir("projection-validation");
+        let keys_dir = dir.join("owner-keys");
+        let seat_dir = dir.join("seat-alice");
+        let other_dir = dir.join("seat-other");
+        for d in [&keys_dir, &seat_dir, &other_dir] {
+            fs::create_dir_all(d).unwrap();
+        }
+        let books_path = keys_dir.join("mcp-books.json");
+        let issuer = "https://front.example.test";
+        let digest_legacy = BearerDigest::for_bearer(issuer, "tok-legacy-1").to_hex();
+
+        // Legacy version 1 entry without tools/reply_budget/reply_view loads cleanly with None.
+        let legacy_json = serde_json::json!({
+            "version": 1,
+            "issuer": issuer,
+            "scope": DEFAULT_SCOPE,
+            "origins": [],
+            "entries": [{
+                "digest": digest_legacy,
+                "issuer": issuer,
+                "subject": "alice",
+                "scope": DEFAULT_SCOPE,
+                "key_folder": seat_dir,
+                "place": r#"{"world":"w1"}"#,
+                "revoked": false
+            }]
+        });
+        fs::write(
+            &books_path,
+            serde_json::to_vec_pretty(&legacy_json).unwrap(),
+        )
+        .unwrap();
+        let loaded = Books::load(&books_path).unwrap();
+        assert_eq!(loaded.entries.len(), 1);
+        assert_eq!(loaded.entries[0].tools, None);
+        assert_eq!(loaded.entries[0].reply_budget, None);
+        assert_eq!(loaded.entries[0].reply_view, None);
+        let serialized = serde_json::to_string(&loaded).unwrap();
+        assert!(!serialized.contains("\"tools\""));
+        assert!(!serialized.contains("\"reply_budget\""));
+        assert!(!serialized.contains("\"reply_view\""));
+
+        // Valid projection configs (including boundary budgets and 64 distinct selectors) succeed.
+        let base = sample_entry(
+            issuer,
+            "tok-valid-1",
+            "alice",
+            DEFAULT_SCOPE,
+            seat_dir.clone(),
+        );
+        let sixty_four: Vec<String> = (0..crate::MAX_EXPOSED_TOOLS)
+            .map(|i| format!("notes.verb_{i}"))
+            .collect();
+        for (tools, budget, view) in [
+            (
+                Some(vec!["notes.list".into(), "notes.create".into()]),
+                Some(16_000),
+                Some("whole".into()),
+            ),
+            (Some(sixty_four.clone()), Some(1), Some("model".into())),
+            (None, Some(MAX_HTTP_REPLY_BUDGET), None),
+        ] {
+            let mut ok_entry = base.clone();
+            ok_entry.tools = tools;
+            ok_entry.reply_budget = budget;
+            ok_entry.reply_view = view;
+            validate_entry(&ok_entry).expect("valid projection entry");
+        }
+
+        // Reject invalid tools, budgets, and views via both validate_entry and Books::validate.
+        let mut sixty_five = sixty_four;
+        sixty_five.push("notes.verb_overflow".into());
+        let bad_cases: Vec<(&str, Box<dyn Fn(&mut SeatEntry)>)> = vec![
+            ("empty tools vec", Box::new(|e| e.tools = Some(vec![]))),
+            (
+                "--full flag in tools",
+                Box::new(|e| e.tools = Some(vec!["--full".into()])),
+            ),
+            (
+                "invalid verb with space",
+                Box::new(|e| e.tools = Some(vec!["bad verb".into()])),
+            ),
+            (
+                "leading whitespace in tool",
+                Box::new(|e| e.tools = Some(vec![" notes.list".into()])),
+            ),
+            (
+                "duplicate tool selector",
+                Box::new(|e| e.tools = Some(vec!["notes.list".into(), "notes.list".into()])),
+            ),
+            (
+                "more than MAX_EXPOSED_TOOLS selectors",
+                Box::new(move |e| e.tools = Some(sixty_five.clone())),
+            ),
+            ("zero reply_budget", Box::new(|e| e.reply_budget = Some(0))),
+            (
+                "reply_budget above MAX_HTTP_REPLY_BUDGET",
+                Box::new(|e| e.reply_budget = Some(MAX_HTTP_REPLY_BUDGET + 1)),
+            ),
+            (
+                "invalid reply_view",
+                Box::new(|e| e.reply_view = Some("invalid".into())),
+            ),
+            (
+                "non-canonical reply_view full",
+                Box::new(|e| e.reply_view = Some("full".into())),
+            ),
+        ];
+        for (label, mutate) in bad_cases {
+            let mut bad = base.clone();
+            mutate(&mut bad);
+            assert!(
+                validate_entry(&bad).is_err(),
+                "validate_entry must reject {label}"
+            );
+            let mut books = Books::new(issuer.into(), DEFAULT_SCOPE.into(), vec![]).unwrap();
+            books.entries.push(bad);
+            assert!(
+                books.validate().is_err(),
+                "Books::validate must reject {label}"
+            );
+        }
+
+        // Conflicting active projection configs for one (issuer, subject, scope) are refused.
+        let mut books = Books::new(issuer.into(), DEFAULT_SCOPE.into(), vec![]).unwrap();
+        let mut active_a = sample_entry(issuer, "tok-a", "alice", DEFAULT_SCOPE, seat_dir.clone());
+        active_a.tools = Some(vec!["notes.list".into()]);
+        active_a.reply_budget = Some(16_000);
+        active_a.reply_view = Some("whole".into());
+        books.add_entry(active_a.clone(), Some(&keys_dir)).unwrap();
+
+        // A second active entry with IDENTICAL projection settings is allowed.
+        let mut active_same =
+            sample_entry(issuer, "tok-same", "alice", DEFAULT_SCOPE, seat_dir.clone());
+        active_same.tools = active_a.tools.clone();
+        active_same.reply_budget = active_a.reply_budget;
+        active_same.reply_view = active_a.reply_view.clone();
+        books.add_entry(active_same, Some(&keys_dir)).unwrap();
+
+        for (label, mutate) in [
+            (
+                "conflicting tools",
+                Box::new(|e: &mut SeatEntry| e.tools = Some(vec!["notes.create".into()]))
+                    as Box<dyn Fn(&mut SeatEntry)>,
+            ),
+            (
+                "conflicting reply_budget",
+                Box::new(|e: &mut SeatEntry| e.reply_budget = Some(12_000)),
+            ),
+            (
+                "conflicting reply_view",
+                Box::new(|e: &mut SeatEntry| e.reply_view = Some("model".into())),
+            ),
+        ] {
+            let mut conflict = sample_entry(
+                issuer,
+                "tok-conflict",
+                "alice",
+                DEFAULT_SCOPE,
+                seat_dir.clone(),
+            );
+            conflict.tools = active_a.tools.clone();
+            conflict.reply_budget = active_a.reply_budget;
+            conflict.reply_view = active_a.reply_view.clone();
+            mutate(&mut conflict);
+            assert!(
+                books.add_entry(conflict.clone(), Some(&keys_dir)).is_err(),
+                "Books::add_entry must reject {label}"
+            );
+            let mut raw = books.clone();
+            raw.entries.push(conflict);
+            assert!(
+                raw.validate().is_err(),
+                "Books::validate must reject {label}"
+            );
+            assert!(
+                raw.resolve_seat_entry(issuer, "alice", DEFAULT_SCOPE)
+                    .is_none(),
+                "Books::resolve_seat_entry must refuse {label}"
+            );
+        }
+
+        // Revoking prior entries and adding a replacement active entry with updated projection
+        // settings succeeds cleanly, while differing key_folder/place stays refused.
+        let revoked_digests = books.revoke_by_subject(Some(issuer), "alice", Some(DEFAULT_SCOPE));
+        assert_eq!(revoked_digests.len(), 2);
+
+        let mut wrong_seat = sample_entry(
+            issuer,
+            "tok-wrong-seat",
+            "alice",
+            DEFAULT_SCOPE,
+            other_dir.clone(),
+        );
+        wrong_seat.tools = Some(vec!["notes.list".into(), "notes.create".into()]);
+        assert!(
+            books.add_entry(wrong_seat, Some(&keys_dir)).is_err(),
+            "revoked entry must still pin (key_folder, place) consistency"
+        );
+
+        let mut replacement = sample_entry(
+            issuer,
+            "tok-replacement",
+            "alice",
+            DEFAULT_SCOPE,
+            seat_dir.clone(),
+        );
+        replacement.tools = Some(vec!["notes.list".into(), "notes.create".into()]);
+        replacement.reply_budget = Some(24_000);
+        replacement.reply_view = Some("model".into());
+        books.add_entry(replacement, Some(&keys_dir)).unwrap();
+        books.save_atomic(&books_path).unwrap();
+
+        let reloaded = Books::load(&books_path).unwrap();
+        let resolved = reloaded
+            .resolve_seat_entry(issuer, "alice", DEFAULT_SCOPE)
+            .expect("replacement active entry resolves");
+        assert_eq!(
+            resolved.tools.as_deref(),
+            Some(&["notes.list".to_string(), "notes.create".to_string()][..])
+        );
+        assert_eq!(resolved.reply_budget, Some(24_000));
+        assert_eq!(resolved.reply_view.as_deref(), Some("model"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn books_access_refreshes_replies_on_seat_projection_edit() {
+        let dir = temp_dir("projection-refresh");
+        let keys_dir = dir.join("owner-keys");
+        let seat_dir = dir.join("seat-alice");
+        fs::create_dir_all(&keys_dir).unwrap();
+        fs::create_dir_all(&seat_dir).unwrap();
+        let _ = OwnKey::make(&seat_dir).unwrap();
+        let books_path = keys_dir.join("mcp-books.json");
+
+        let issuer = "https://front.example.test";
+        let mut books = Books::new(issuer.into(), DEFAULT_SCOPE.into(), vec![]).unwrap();
+        let mut entry = sample_entry(issuer, "tok-refresh-1", "alice", DEFAULT_SCOPE, seat_dir);
+        entry.tools = Some(vec!["notes.list".into(), "notes.create".into()]);
+        entry.reply_budget = Some(12_000);
+        entry.reply_view = Some("model".into());
+        books.add_entry(entry, Some(&keys_dir)).unwrap();
+        books.save_atomic(&books_path).unwrap();
+
+        let pool = Arc::new(Mutex::new(BTreeMap::new()));
+        let make_access = || {
+            BooksAccess::new(
+                books_path.clone(),
+                keys_dir.clone(),
+                dir.join("seats"),
+                Forms::walked(&[]),
+                "http://127.0.0.1:41236/mcp".into(),
+                Arc::clone(&pool),
+            )
+        };
+        let extract_cursor = |res: &serde_json::Value| -> String {
+            let line = res["content"][0]["text"]
+                .as_str()
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap();
+            line.split_whitespace()
+                .find(|w| w.contains('@'))
+                .unwrap()
+                .trim_end_matches(|c: char| {
+                    !c.is_ascii_alphanumeric() && c != '-' && c != '@' && c != '_'
+                })
+                .to_string()
+        };
+
+        // First call initializes Replies with configured projection/budget/view and holds a page.
+        let cursor_v1 = {
+            let mut a = make_access();
+            let s = a.seat(issuer, "alice", DEFAULT_SCOPE).expect("seat v1");
+            assert_eq!(s.replies.budget, 12_000);
+            assert_eq!(
+                s.replies.exposed_tools(),
+                &["notes.list".to_string(), "notes.create".to_string()]
+            );
+            assert_eq!(s.replies.view(), View::Model);
+            assert_eq!(s.replies.door_start(), crate::DoorStart::Off);
+            let long = serde_json::json!({
+                "content": [{"type": "text", "text": format!("PAGE1-{}", "a".repeat(15_000))}],
+                "isError": false
+            });
+            extract_cursor(&s.replies.budgeted(&serde_json::json!(1), long))
+        };
+
+        // Unchanged config on disk reuses the pooled Replies (held page cursor still resolves).
+        {
+            let mut a = make_access();
+            let s = a.seat(issuer, "alice", DEFAULT_SCOPE).expect("seat reuse");
+            assert_eq!(s.replies.budget, 12_000);
+            assert_eq!(
+                s.replies.exposed_tools(),
+                &["notes.list".to_string(), "notes.create".to_string()]
+            );
+            assert_eq!(s.replies.view(), View::Model);
+            let next = s.replies.more(&serde_json::json!(2), &cursor_v1);
+            assert_eq!(next["isError"], serde_json::json!(false), "{next}");
+            assert!(next["content"][0]["text"].as_str().unwrap().contains('a'));
+        }
+        assert_eq!(pool.lock().unwrap().len(), 1);
+
+        // Editing `tools` on disk refreshes Replies on the very next call (and drops stale pages).
+        books.entries[0].tools = Some(vec!["notes.list".into()]);
+        books.save_atomic(&books_path).unwrap();
+        let cursor_v2 = {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "alice", DEFAULT_SCOPE)
+                .expect("seat after tools edit");
+            assert_eq!(s.replies.budget, 12_000);
+            assert_eq!(s.replies.exposed_tools(), &["notes.list".to_string()]);
+            assert_eq!(s.replies.view(), View::Model);
+            let stale = s.replies.more(&serde_json::json!(3), &cursor_v1);
+            assert_eq!(stale["isError"], serde_json::json!(true), "{stale}");
+            let long = serde_json::json!({
+                "content": [{"type": "text", "text": format!("PAGE2-{}", "b".repeat(15_000))}],
+                "isError": false
+            });
+            extract_cursor(&s.replies.budgeted(&serde_json::json!(4), long))
+        };
+        assert_eq!(pool.lock().unwrap().len(), 1);
+
+        // Unchanged again reuses the refreshed Replies.
+        {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "alice", DEFAULT_SCOPE)
+                .expect("seat v2 reuse");
+            let next = s.replies.more(&serde_json::json!(5), &cursor_v2);
+            assert_eq!(next["isError"], serde_json::json!(false), "{next}");
+            assert!(next["content"][0]["text"].as_str().unwrap().contains('b'));
+        }
+
+        // Editing `reply_budget` on disk refreshes Replies immediately.
+        books.entries[0].reply_budget = Some(24_000);
+        books.save_atomic(&books_path).unwrap();
+        {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "alice", DEFAULT_SCOPE)
+                .expect("seat after budget edit");
+            assert_eq!(s.replies.budget, 24_000);
+            assert_eq!(s.replies.exposed_tools(), &["notes.list".to_string()]);
+            assert_eq!(s.replies.view(), View::Model);
+            let stale = s.replies.more(&serde_json::json!(6), &cursor_v2);
+            assert_eq!(stale["isError"], serde_json::json!(true), "{stale}");
+        }
+
+        // Editing `reply_view` on disk refreshes Replies immediately.
+        books.entries[0].reply_view = Some("whole".into());
+        books.save_atomic(&books_path).unwrap();
+        {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "alice", DEFAULT_SCOPE)
+                .expect("seat after view edit");
+            assert_eq!(s.replies.budget, 24_000);
+            assert_eq!(s.replies.exposed_tools(), &["notes.list".to_string()]);
+            assert_eq!(s.replies.view(), View::Whole);
+        }
+
+        // Clearing all three reverts to defaults immediately without restarting.
+        books.entries[0].tools = None;
+        books.entries[0].reply_budget = None;
+        books.entries[0].reply_view = None;
+        books.save_atomic(&books_path).unwrap();
+        {
+            let mut a = make_access();
+            let s = a
+                .seat(issuer, "alice", DEFAULT_SCOPE)
+                .expect("seat after clearing");
+            assert_eq!(s.replies.budget, DEFAULT_BUDGET);
+            assert!(s.replies.exposed_tools().is_empty());
+            assert_eq!(s.replies.view(), View::Model);
+            assert_eq!(s.replies.door_start(), crate::DoorStart::Off);
+        }
+        assert_eq!(pool.lock().unwrap().len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -73,6 +73,14 @@ pub(super) struct Authority {
 }
 
 impl Authority {
+    /// Canonical lowercase `host` or `host:port` serialization of this authority.
+    pub(super) fn canonical(&self) -> String {
+        match self.port {
+            Some(port) => format!("{}:{port}", self.host),
+            None => self.host.clone(),
+        }
+    }
+
     /// Whether this authority explicitly binds the configured loopback address and port (either
     /// the exact loopback IP literal or `localhost`, with matching port).
     pub(super) fn matches_loopback(&self, configured: SocketAddr) -> bool {
@@ -180,9 +188,11 @@ impl<'a> Configured<'a> {
     }
 
     /// Strict startup validation for the loopback HTTP POST server:
-    /// - `endpoint` uses `http://`, binds the exact configured loopback address/port (or
-    ///   `localhost:<port>`), and uses a non-well-known path;
-    /// - `metadata_url` uses the exact same `http://` scheme and authority at the standard RFC 9728
+    /// - `configured` is an explicit loopback IP and non-zero port;
+    /// - `endpoint` and `metadata_url` share the same scheme and exact authority, using either
+    ///   `http://` bound to the exact configured loopback address/port (or `localhost:<port>`), or
+    ///   an explicitly configured public `https://` endpoint behind a loopback proxy/tunnel;
+    /// - `endpoint` uses a non-well-known path and `metadata_url` uses the standard RFC 9728
     ///   address (`/.well-known/oauth-protected-resource` or
     ///   `/.well-known/oauth-protected-resource<endpoint_path>`);
     /// - `origins` contains only exact origins (no `*` wildcard, no malformed origin).
@@ -204,11 +214,18 @@ impl<'a> Configured<'a> {
         if !valid_scope(&host.scope) {
             return Err("invalid scope".into());
         }
-        if endpoint.scheme != Scheme::Http || metadata.scheme != Scheme::Http {
-            return Err("loopback HTTP server requires http:// endpoint and metadata_url".into());
+        if endpoint.scheme != metadata.scheme {
+            return Err("metadata_url scheme must match endpoint scheme".into());
         }
-        if !endpoint.authority.matches_loopback(configured) {
-            return Err("endpoint authority does not match the configured loopback address".into());
+        match endpoint.scheme {
+            Scheme::Http => {
+                if !endpoint.authority.matches_loopback(configured) {
+                    return Err(
+                        "endpoint authority does not match the configured loopback address".into(),
+                    );
+                }
+            }
+            Scheme::Https => {}
         }
         if metadata.authority != endpoint.authority {
             return Err("metadata_url authority must match endpoint authority".into());

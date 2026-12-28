@@ -1,7 +1,8 @@
 //! Owner command line for the host-kept MCP HTTP books (`<keys>/mcp-books.json`):
 //!
 //! - `oneiron mcp-books issuer <url> [--scope <scope>] [--origin <origin>]... [--clear-origins] [--keys <dir> | --books <file>]`
-//! - `oneiron mcp-books add [--issuer <url>] --subject <subject> --scope <scope> --as <key-folder> --place <place-json> (--bearer-stdin | --digest <64-hex>) [--expires-at <unix-secs>] [--keys <dir> | --books <file>]`
+//! - `oneiron mcp-books public-endpoint (<https-url> | --clear) [--keys <dir> | --books <file>]`
+//! - `oneiron mcp-books add [--issuer <url>] --subject <subject> --scope <scope> --as <key-folder> --place <place-json> (--bearer-stdin | --digest <64-hex>) [--expires-at <unix-secs>] [--tools <csv>] [--reply-budget <bytes>] [--reply-view <model|whole>] [--keys <dir> | --books <file>]`
 //! - `oneiron mcp-books list [--keys <dir> | --books <file>]`
 //! - `oneiron mcp-books revoke (--digest <64-hex> | --bearer-stdin [--issuer <url>] | --subject <subject> [--issuer <url>] [--scope <scope>]) [--keys <dir> | --books <file>]`
 //!
@@ -10,11 +11,13 @@
 //! and never written to the books file, standard output, or standard error.
 
 use host_mcp::http::books::{
-    BOOKS_VERSION, BearerDigest, Books, DEFAULT_SCOPE, SeatEntry, canonical_key_folder,
-    canonical_place_json, valid_bearer,
+    BOOKS_VERSION, BearerDigest, Books, DEFAULT_SCOPE, MAX_HTTP_REPLY_BUDGET, SeatEntry,
+    canonical_key_folder, canonical_place_json, valid_bearer, validate_public_endpoint,
 };
+use host_mcp::validate_exposed_tool_names;
 use host_node::door::{self, OwnKey, mcp_books_in};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::io::{self, ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,9 +25,12 @@ use std::process::ExitCode;
 const USAGE: &str = concat!(
     "usage: oneiron mcp-books issuer <url> [--scope <scope>] [--origin <origin>]... ",
     "[--clear-origins] [--keys <dir> | --books <file>]\n",
+    "       oneiron mcp-books public-endpoint (<https-url> | --clear) ",
+    "[--keys <dir> | --books <file>]\n",
     "       oneiron mcp-books add [--issuer <url>] --subject <subject> --scope <scope> ",
     "--as <key-folder> --place <place-json> (--bearer-stdin | --digest <64-hex>) ",
-    "[--expires-at <unix-secs>] [--keys <dir> | --books <file>]\n",
+    "[--expires-at <unix-secs>] [--tools <csv>] [--reply-budget <bytes>] ",
+    "[--reply-view <model|whole>] [--keys <dir> | --books <file>]\n",
     "       oneiron mcp-books list [--keys <dir> | --books <file>]\n",
     "       oneiron mcp-books revoke (--digest <64-hex> | --bearer-stdin [--issuer <url>] ",
     "| --subject <subject> [--issuer <url>] [--scope <scope>]) ",
@@ -39,6 +45,7 @@ pub fn command(args: &[String]) -> Option<ExitCode> {
     let words: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
     let outcome = match words.as_slice() {
         ["issuer", rest @ ..] => issuer_command(rest),
+        ["public-endpoint", rest @ ..] => public_endpoint_command(rest),
         ["add", rest @ ..] => add_command(rest),
         ["list", rest @ ..] => list_command(rest),
         ["revoke", rest @ ..] => revoke_command(rest),
@@ -210,6 +217,97 @@ fn issuer_command(words: &[&str]) -> Result<Value, CommandError> {
     }))
 }
 
+fn public_endpoint_command(mut rest: &[&str]) -> Result<Value, CommandError> {
+    let mut url: Option<String> = None;
+    let mut clear = false;
+    let mut target = BooksTarget::default();
+    while !rest.is_empty() {
+        match rest {
+            ["--clear", after @ ..] => {
+                if clear {
+                    return Err(CommandError::usage(USAGE));
+                }
+                clear = true;
+                rest = after;
+            }
+            ["--keys", val, after @ ..] => {
+                target.keys_dir = Some(PathBuf::from(val));
+                rest = after;
+            }
+            ["--books", val, after @ ..] => {
+                target.books_file = Some(PathBuf::from(val));
+                rest = after;
+            }
+            [arg, after @ ..] if !arg.starts_with('-') && url.is_none() => {
+                url = Some((*arg).to_string());
+                rest = after;
+            }
+            _ => return Err(CommandError::usage(USAGE)),
+        }
+    }
+    if clear == url.is_some() {
+        return Err(CommandError::usage(
+            "mcp-books public-endpoint: specify exactly one of <https-url> or --clear",
+        ));
+    }
+    if let Some(ref raw) = url {
+        validate_public_endpoint(raw)
+            .map_err(|e| CommandError::usage(format!("mcp-books public-endpoint: {e}")))?;
+    }
+    let (books_path, _) = target.resolve()?;
+    let updated = Books::with_lock(&books_path, || {
+        let mut books = match Books::load(&books_path) {
+            Ok(existing) => existing,
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Err(io::Error::new(
+                    ErrorKind::NotFound,
+                    "books file is not initialized yet; run `oneiron mcp-books issuer` first",
+                ));
+            }
+            Err(e) => return Err(e),
+        };
+        books.set_public_endpoint(url.clone())?;
+        books.save_atomic(&books_path)?;
+        Ok(books)
+    })
+    .map_err(|e| CommandError::failed(format!("mcp-books public-endpoint: {e}")))?;
+
+    Ok(json!({
+        "issuer": updated.issuer,
+        "scope": updated.scope,
+        "origins": updated.origins,
+        "public_endpoint": updated.public_endpoint,
+        "entries": updated.entries.len(),
+    }))
+}
+
+fn parse_tools_csv(raw: &str) -> Result<Vec<String>, CommandError> {
+    if raw.trim().is_empty() {
+        return Err(CommandError::usage(
+            "mcp-books add: --tools must be a non-empty comma-separated list of verb or pack names",
+        ));
+    }
+    let mut tools = Vec::new();
+    let mut seen = BTreeSet::new();
+    for segment in raw.split(',') {
+        let item = segment.trim();
+        if item.is_empty() {
+            return Err(CommandError::usage(
+                "mcp-books add: --tools must not contain empty items",
+            ));
+        }
+        if !seen.insert(item) {
+            return Err(CommandError::usage(format!(
+                "mcp-books add: --tools contains duplicate selector {item:?}"
+            )));
+        }
+        tools.push(item.to_string());
+    }
+    validate_exposed_tool_names(&tools)
+        .map_err(|why| CommandError::usage(format!("mcp-books add: {why}")))?;
+    Ok(tools)
+}
+
 fn add_command(mut rest: &[&str]) -> Result<Value, CommandError> {
     let mut issuer: Option<String> = None;
     let mut subject: Option<String> = None;
@@ -219,6 +317,9 @@ fn add_command(mut rest: &[&str]) -> Result<Value, CommandError> {
     let mut bearer_stdin = false;
     let mut digest_hex: Option<String> = None;
     let mut expires_at: Option<u64> = None;
+    let mut tools: Option<Vec<String>> = None;
+    let mut reply_budget: Option<usize> = None;
+    let mut reply_view: Option<String> = None;
     let mut target = BooksTarget::default();
 
     while !rest.is_empty() {
@@ -256,6 +357,38 @@ fn add_command(mut rest: &[&str]) -> Result<Value, CommandError> {
                     CommandError::usage("mcp-books add: --expires-at must be a Unix second integer")
                 })?;
                 expires_at = Some(parsed);
+                rest = after;
+            }
+            ["--tools", val, after @ ..] => {
+                if tools.is_some() {
+                    return Err(CommandError::usage(
+                        "mcp-books add: --tools may only be specified once",
+                    ));
+                }
+                tools = Some(parse_tools_csv(val)?);
+                rest = after;
+            }
+            ["--reply-budget", val, after @ ..] => {
+                let parsed = val.parse::<usize>().map_err(|_| {
+                    CommandError::usage(format!(
+                        "mcp-books add: --reply-budget must be an integer in 1..={MAX_HTTP_REPLY_BUDGET}"
+                    ))
+                })?;
+                if !(1..=MAX_HTTP_REPLY_BUDGET).contains(&parsed) {
+                    return Err(CommandError::usage(format!(
+                        "mcp-books add: --reply-budget must be in 1..={MAX_HTTP_REPLY_BUDGET} bytes"
+                    )));
+                }
+                reply_budget = Some(parsed);
+                rest = after;
+            }
+            ["--reply-view", val, after @ ..] => {
+                if !matches!(*val, "model" | "whole") {
+                    return Err(CommandError::usage(
+                        "mcp-books add: --reply-view must be \"model\" or \"whole\"",
+                    ));
+                }
+                reply_view = Some((*val).to_string());
                 rest = after;
             }
             ["--keys", val, after @ ..] => {
@@ -320,6 +453,9 @@ fn add_command(mut rest: &[&str]) -> Result<Value, CommandError> {
         place: canonical_place,
         revoked: false,
         expires_at,
+        tools,
+        reply_budget,
+        reply_view,
     };
 
     let added = Books::with_lock(&books_path, || {

@@ -2000,4 +2000,253 @@ mod tests {
         assert_eq!(te_and_cl.status, 400, "{}", te_and_cl.body);
         assert_eq!((spy.lookups, spy.seat_calls), (0, 0));
     }
+
+    #[test]
+    fn path_scoped_and_root_prm_both_serve_identical_metadata_and_enforce_host_and_method() {
+        let mut scoped_host = resource();
+        scoped_host.metadata_url =
+            "https://mcp.example.test/.well-known/oauth-protected-resource/mcp".into();
+        let root_meta_host = resource();
+
+        for host in [&scoped_host, &root_meta_host] {
+            let mut spy = SpyAccess::with_token_and_seat(None, None);
+            let root = handle(
+                host,
+                Request {
+                    method: "GET",
+                    target: "/.well-known/oauth-protected-resource",
+                    headers: &[("Host", "mcp.example.test"), ("Accept", "application/json")],
+                    body: "",
+                },
+                NOW,
+                &mut spy,
+            );
+            let scoped = handle(
+                host,
+                Request {
+                    method: "GET",
+                    target: "/.well-known/oauth-protected-resource/mcp",
+                    headers: &[("Host", "mcp.example.test"), ("Accept", "application/json")],
+                    body: "",
+                },
+                NOW,
+                &mut spy,
+            );
+            assert_eq!(root.status, 200, "{}", root.body);
+            assert_eq!(scoped.status, 200, "{}", scoped.body);
+            assert_eq!(root.body, scoped.body);
+            let parsed: Value = serde_json::from_str(&scoped.body).unwrap();
+            assert_eq!(parsed["resource"], host.endpoint);
+            assert_eq!(parsed["authorization_servers"], json!([host.issuer]));
+            assert_eq!(parsed["bearer_methods_supported"], json!(["header"]));
+            assert_eq!(parsed["scopes_supported"], json!(["notes.read"]));
+
+            for meta_path in [
+                "/.well-known/oauth-protected-resource",
+                "/.well-known/oauth-protected-resource/mcp",
+            ] {
+                let post_meta = handle(
+                    host,
+                    Request {
+                        method: "POST",
+                        target: meta_path,
+                        headers: &[("Host", "mcp.example.test")],
+                        body: "",
+                    },
+                    NOW,
+                    &mut spy,
+                );
+                assert_eq!(post_meta.status, 405, "{meta_path}: {}", post_meta.body);
+                assert_eq!(header(&post_meta, "Allow"), Some("GET"));
+
+                let query_target = format!("{meta_path}?x=1");
+                let query_meta = handle(
+                    host,
+                    Request {
+                        method: "GET",
+                        target: &query_target,
+                        headers: &[("Host", "mcp.example.test")],
+                        body: "",
+                    },
+                    NOW,
+                    &mut spy,
+                );
+                assert_eq!(query_meta.status, 404, "{query_target}");
+
+                let body_meta = handle(
+                    host,
+                    Request {
+                        method: "GET",
+                        target: meta_path,
+                        headers: &[("Host", "mcp.example.test")],
+                        body: "x",
+                    },
+                    NOW,
+                    &mut spy,
+                );
+                assert_eq!(body_meta.status, 400, "{meta_path} with body");
+
+                // Exact Host pinning & forwarded-header blindness on both root and path-scoped PRM.
+                for bad_headers in [
+                    &[
+                        ("Host", "mcp.example.test:443"),
+                        ("X-Forwarded-Host", "mcp.example.test"),
+                        ("X-Forwarded-Proto", "https"),
+                    ][..],
+                    &[
+                        ("Host", "evil.test"),
+                        ("X-Forwarded-Host", "mcp.example.test"),
+                        ("Forwarded", "host=mcp.example.test;proto=https"),
+                    ][..],
+                ] {
+                    let bad = handle(
+                        host,
+                        Request {
+                            method: "GET",
+                            target: meta_path,
+                            headers: bad_headers,
+                            body: "",
+                        },
+                        NOW,
+                        &mut spy,
+                    );
+                    assert_eq!(bad.status, 400, "{meta_path} {bad_headers:?}: {}", bad.body);
+                }
+            }
+
+            let wrong_suffix = handle(
+                host,
+                Request {
+                    method: "GET",
+                    target: "/.well-known/oauth-protected-resource/other",
+                    headers: &[("Host", "mcp.example.test")],
+                    body: "",
+                },
+                NOW,
+                &mut spy,
+            );
+            assert_eq!(wrong_suffix.status, 404);
+            assert_eq!((spy.lookups, spy.seat_calls), (0, 0));
+        }
+
+        // When endpoint path is "/", only root PRM matches (not "/.well-known/oauth-protected-resource/").
+        let mut root_ep = resource();
+        root_ep.endpoint = "https://mcp.example.test/".into();
+        let mut spy = SpyAccess::with_token_and_seat(None, None);
+        let ok = handle(
+            &root_ep,
+            Request {
+                method: "GET",
+                target: "/.well-known/oauth-protected-resource",
+                headers: &[("Host", "mcp.example.test")],
+                body: "",
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(ok.status, 200);
+        let trailing = handle(
+            &root_ep,
+            Request {
+                method: "GET",
+                target: "/.well-known/oauth-protected-resource/",
+                headers: &[("Host", "mcp.example.test")],
+                body: "",
+            },
+            NOW,
+            &mut spy,
+        );
+        assert_eq!(trailing.status, 404);
+    }
+
+    #[test]
+    fn parse_strict_loopback_admits_public_https_and_keeps_http_loopback_pinned() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let bound = listener.local_addr().unwrap();
+        let https_res = Resource {
+            endpoint: "https://mcp.example.test/mcp".into(),
+            metadata_url: "https://mcp.example.test/.well-known/oauth-protected-resource/mcp"
+                .into(),
+            origins: vec!["https://client.example.test".into()],
+            issuer: "https://issuer.example.test".into(),
+            scope: "mcp".into(),
+        };
+
+        // Explicit public https:// endpoint behind loopback listener succeeds.
+        assert!(
+            LoopbackServer::new(bound, listener.try_clone().unwrap(), https_res.clone()).is_ok()
+        );
+
+        // Root https:// endpoint and explicit-port nested https:// endpoint succeed.
+        let root_https = Resource {
+            endpoint: "https://mcp.example.test/".into(),
+            metadata_url: "https://mcp.example.test/.well-known/oauth-protected-resource".into(),
+            ..https_res.clone()
+        };
+        assert!(LoopbackServer::new(bound, listener.try_clone().unwrap(), root_https).is_ok());
+
+        let port_https = Resource {
+            endpoint: "https://mcp.example.test:8443/api/mcp".into(),
+            metadata_url:
+                "https://mcp.example.test:8443/.well-known/oauth-protected-resource/api/mcp".into(),
+            ..https_res.clone()
+        };
+        assert!(LoopbackServer::new(bound, listener.try_clone().unwrap(), port_https).is_ok());
+
+        // Non-loopback http:// remains strictly refused.
+        let non_loopback_http = Resource {
+            endpoint: "http://mcp.example.test/mcp".into(),
+            metadata_url: "http://mcp.example.test/.well-known/oauth-protected-resource/mcp".into(),
+            ..https_res.clone()
+        };
+        assert!(
+            LoopbackServer::new(bound, listener.try_clone().unwrap(), non_loopback_http).is_err()
+        );
+
+        // Mixed schemes or mismatched authority (including explicit :443 vs omitted) are refused.
+        let mixed_scheme = Resource {
+            metadata_url: "http://mcp.example.test/.well-known/oauth-protected-resource/mcp".into(),
+            ..https_res.clone()
+        };
+        assert!(LoopbackServer::new(bound, listener.try_clone().unwrap(), mixed_scheme).is_err());
+
+        let port_mismatch = Resource {
+            metadata_url: "https://mcp.example.test:443/.well-known/oauth-protected-resource/mcp"
+                .into(),
+            ..https_res.clone()
+        };
+        assert!(LoopbackServer::new(bound, listener.try_clone().unwrap(), port_mismatch).is_err());
+
+        // Non-loopback configured addr and port 0 remain refused even with valid https:// Resource.
+        assert!(
+            LoopbackServer::new(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), bound.port()),
+                listener.try_clone().unwrap(),
+                https_res.clone(),
+            )
+            .is_err()
+        );
+        assert!(
+            LoopbackServer::new(
+                SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+                listener.try_clone().unwrap(),
+                https_res.clone(),
+            )
+            .is_err()
+        );
+
+        // /.well-known overlap and wildcard origin remain refused with https://.
+        let well_known_ep = Resource {
+            endpoint: "https://mcp.example.test/.well-known/x".into(),
+            metadata_url: "https://mcp.example.test/.well-known/oauth-protected-resource".into(),
+            ..https_res.clone()
+        };
+        assert!(LoopbackServer::new(bound, listener.try_clone().unwrap(), well_known_ep).is_err());
+
+        let mut wild_origin = https_res;
+        wild_origin.origins = vec!["*".into()];
+        assert!(LoopbackServer::new(bound, listener, wild_origin).is_err());
+    }
 }

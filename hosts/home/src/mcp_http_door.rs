@@ -342,7 +342,6 @@ fn accept_loop(
     replies_pool: RepliesPool,
     workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
 ) {
-    let endpoint = format!("http://{actual}/mcp");
     while !accept_stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, peer)) => {
@@ -356,17 +355,16 @@ fn accept_loop(
                 let keys_dir = keys_dir.clone();
                 let books_path = books_path.clone();
                 let forms = (*forms).clone();
-                let endpoint = endpoint.clone();
                 let replies_pool = Arc::clone(&replies_pool);
                 let conn_stop = Arc::clone(&conn_stop);
                 let handle = thread::spawn(move || {
                     let limits = read_live_limits(&owner_door);
-                    let mut access = BooksAccess::new(
+                    let mut access = BooksAccess::new_for_bound(
                         books_path.clone(),
                         keys_dir,
                         seat_door,
                         forms,
-                        endpoint,
+                        actual,
                         replies_pool,
                     );
                     serve_verified_stream(

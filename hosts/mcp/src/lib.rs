@@ -557,6 +557,25 @@ pub const DOOR_START: &str = "THE START AT THE DOOR";
 /// reply's own), for a harness that hands its agent the structured copy alone (row m3-sol-door-start-keeps-its-turn).
 pub const START_FIELD: &str = "start_at_the_door";
 
+/// Validate a list of exposed tool selectors (dotted verb names or pack prefixes).
+pub fn validate_exposed_tool_names(names: &[String]) -> Result<(), String> {
+    if names.len() > MAX_EXPOSED_TOOLS {
+        return Err(format!("--tools takes at most {MAX_EXPOSED_TOOLS} names"));
+    }
+    for name in names {
+        if name.is_empty()
+            || name.trim() != name
+            || name.starts_with("--")
+            || host_node::forms::form_name(name).is_none()
+        {
+            return Err(format!(
+                "--tools expects comma-separated verb or pack names, not {name:?}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 impl Replies {
     pub fn new(budget: usize) -> Replies {
         // this process's own mark in every cursor, so a cursor of another run of the server names nothing here
@@ -654,6 +673,12 @@ impl Replies {
         self
     }
 
+    /// Set the default reply view for calls that name none.
+    pub(crate) fn with_view(mut self, view: View) -> Self {
+        self.view = view;
+        self
+    }
+
     /// Request individual tools for dotted verb names or whole packs (one name per item).
     /// An empty selection restores the compact list. `tools/list` rejects an invalid selection
     /// or more than [`MAX_EXPOSED_TOOLS`] selectors or granted matches; grants can change.
@@ -666,22 +691,20 @@ impl Replies {
         self
     }
 
+    pub(crate) fn exposed_tools(&self) -> &[String] {
+        &self.exposed_tools
+    }
+
+    pub(crate) fn view(&self) -> View {
+        self.view
+    }
+
     fn has_exposed_tools(&self) -> bool {
         !self.exposed_tools.is_empty()
     }
 
     fn validate_exposed_tools(&self) -> Result<(), String> {
-        if self.exposed_tools.len() > MAX_EXPOSED_TOOLS {
-            return Err(format!("--tools takes at most {MAX_EXPOSED_TOOLS} names"));
-        }
-        for name in self.exposed_tools.iter() {
-            if name.starts_with("--") || host_node::forms::form_name(name).is_none() {
-                return Err(format!(
-                    "--tools expects comma-separated verb or pack names, not {name:?}"
-                ));
-            }
-        }
-        Ok(())
+        validate_exposed_tool_names(&self.exposed_tools)
     }
 
     /// The session the door's own start names: this process's.
