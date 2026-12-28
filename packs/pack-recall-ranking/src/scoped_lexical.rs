@@ -9,11 +9,13 @@ mod passage;
 mod tests;
 
 use crate::blocks::{NUMBER_AT_MOST, Said, ordered};
-use crate::plan::{BlockStep, Decision, Next, ProgramAsked, Ranked, RowAsked, Span};
+use crate::plan::{
+    BlockStep, Decision, Leg, Next, Operation, ProgramAsked, Ranked, RowAsked, Span,
+};
 use crate::shown_more::Links;
 use codes::{codes, referenced_codes, required_keys};
 use core_pack_api::rows::memory::WordCorpusStats;
-use graph::Graph;
+use graph::{Graph, LinkIndex, split_link_tokens};
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -51,6 +53,9 @@ pub(crate) struct ScopedLexical {
     part: usize,
     tokens: u64,
     stop_words: BTreeSet<String>,
+    allow_text_mentions: bool,
+    hop_seeds: usize,
+    hop_rows: usize,
 }
 
 impl ScopedLexical {
@@ -101,6 +106,9 @@ impl ScopedLexical {
             part: said.count("part", 0..=u32::MAX)?,
             tokens: said.count("tokens", 0..=u32::MAX)? as u64,
             stop_words: words(said.text("stop_words")?),
+            allow_text_mentions: said.optional_bool("allow_text_mentions", true)?,
+            hop_seeds: said.optional_count("hop_seeds", 0..=64, 0)?,
+            hop_rows: said.optional_count("hop_rows", 0..=200, 0)?,
         };
         said.finish()?;
         Ok(config)
@@ -131,6 +139,7 @@ fn heading(line: &str) -> Option<&str> {
 struct Document<'a> {
     row: &'a RowAsked,
     id: &'a str,
+    qualified_id: &'a str,
     kind: &'a str,
     title: Cow<'a, str>,
     primary: &'a str,
@@ -146,6 +155,12 @@ impl<'a> Document<'a> {
                 .find(|value| !value.trim().is_empty())
         };
         let id = field(&["doc_id", "qualified_id", "id"]).unwrap_or_default();
+        let qualified_id = row
+            .fields
+            .get("qualified_id")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_default();
         let kind = field(&["doc_kind", "type", "entity_kind"])
             .unwrap_or_else(|| row.kind.as_str().rsplit('.').next().unwrap_or_default());
         let project = field(&["project"]).filter(|_| kind.eq_ignore_ascii_case("project"));
@@ -167,6 +182,7 @@ impl<'a> Document<'a> {
         Self {
             row,
             id,
+            qualified_id,
             kind,
             title,
             primary: project.unwrap_or(id),
@@ -514,7 +530,14 @@ impl ScopedLexical {
             .enumerate()
             .map(|(i, doc)| scorer.evidence(i, doc))
             .collect();
-        let graph = Graph::new(&docs, links);
+        if told.round == 1
+            && self.hop_seeds > 0
+            && self.hop_rows > 0
+            && let Some(hop) = self.round1_hop(&docs, &evidence)
+        {
+            return hop;
+        }
+        let graph = Graph::new(&docs, links, self.allow_text_mentions);
         let ranked = scorer.ranked(&docs, &graph, &evidence);
         if self.abstain_enabled
             && (!scorer.supported(&ranked, &graph, &evidence)
@@ -532,5 +555,141 @@ impl ScopedLexical {
             span: evidence[i].span,
         });
         ordered(told, self.tokens, rows.collect())
+    }
+}
+
+const HOP_LINK_FIELDS: [&str; 4] = ["links", "references", "links_to", "backlinks"];
+const HOP_TOKEN_BYTES_AT_MOST: usize = 256;
+const HOP_QUESTION_BYTES_AT_MOST: usize = 8192;
+
+fn is_hop_link_id(token: &str) -> bool {
+    !token.is_empty()
+        && token.len() <= HOP_TOKEN_BYTES_AT_MOST
+        && token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'/' | b'-'))
+}
+
+fn seed_link_tokens(row: &RowAsked) -> impl Iterator<Item = &str> {
+    HOP_LINK_FIELDS
+        .into_iter()
+        .filter_map(move |field| row.fields.get(field))
+        .flat_map(|value| split_link_tokens(value))
+        .filter(|raw| is_hop_link_id(raw))
+}
+
+fn round1_order(docs: &[Document], evidence: &[Evidence], top_seeds: &[usize]) -> Vec<Ranked> {
+    let mut in_top = vec![false; docs.len()];
+    let mut order = Vec::with_capacity(docs.len());
+    for &i in top_seeds {
+        in_top[i] = true;
+        order.push(Ranked {
+            row: docs[i].row.n,
+            score: evidence[i].fused as f32,
+            at: None,
+            span: None,
+        });
+    }
+    for (i, doc) in docs.iter().enumerate() {
+        if !in_top[i] {
+            order.push(Ranked {
+                row: doc.row.n,
+                score: 0.0,
+                at: None,
+                span: None,
+            });
+        }
+    }
+    order
+}
+
+fn hop_legs(hop_rows: u32, missing_link_ids: Vec<String>) -> Vec<Leg> {
+    let mut legs = vec![
+        Leg {
+            read: crate::arms::SOURCES,
+            named: "s".into(),
+            rows: Some(hop_rows),
+            ..Leg::from(crate::arms::SOURCES)
+        },
+        Leg {
+            read: crate::arms::WALK,
+            named: "g".into(),
+            rows: Some(hop_rows),
+            with: BTreeMap::from([("links".into(), "1".into())]),
+            ..Leg::from(crate::arms::WALK)
+        },
+    ];
+    if !missing_link_ids.is_empty() {
+        legs.push(Leg {
+            read: crate::arms::WORDS,
+            named: "h".into(),
+            question: Some(missing_link_ids.join(" ")),
+            rows: Some(hop_rows),
+            ..Leg::from(crate::arms::WORDS)
+        });
+    }
+    legs
+}
+
+impl ScopedLexical {
+    fn missing_link_ids(&self, docs: &[Document], top_seeds: &[usize]) -> Vec<String> {
+        let has_links = top_seeds.iter().any(|&i| {
+            HOP_LINK_FIELDS
+                .iter()
+                .any(|field| docs[i].row.fields.contains_key(*field))
+        });
+        if !has_links {
+            return Vec::new();
+        }
+        let index = LinkIndex::new(docs);
+        let mut missing = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut joined_bytes = 0usize;
+        let candidates = top_seeds.iter().flat_map(|&i| {
+            let row = docs[i].row;
+            seed_link_tokens(row).map(move |raw| (row.place, raw))
+        });
+        for (place, raw) in candidates {
+            let tok = raw.to_ascii_lowercase();
+            if !index.resolve(place, &tok).is_empty() || !seen.insert(tok) {
+                continue;
+            }
+            let added = raw.len() + usize::from(!missing.is_empty());
+            if joined_bytes + added > HOP_QUESTION_BYTES_AT_MOST {
+                break;
+            }
+            joined_bytes += added;
+            missing.push(raw.to_owned());
+            if missing.len() == self.hop_rows {
+                break;
+            }
+        }
+        missing
+    }
+
+    fn round1_hop(&self, docs: &[Document], evidence: &[Evidence]) -> Option<Decision> {
+        let mut top_seeds: Vec<usize> = evidence
+            .iter()
+            .enumerate()
+            .filter_map(|(i, ev)| (ev.fused.is_finite() && ev.fused > 0.0).then_some(i))
+            .collect();
+        if top_seeds.is_empty() {
+            return None;
+        }
+        top_seeds.sort_by(|&i, &j| {
+            evidence[j]
+                .fused
+                .total_cmp(&evidence[i].fused)
+                .then_with(|| docs[i].row.n.cmp(&docs[j].row.n))
+        });
+        top_seeds.truncate(self.hop_seeds);
+
+        let missing = self.missing_link_ids(docs, &top_seeds);
+        let order = round1_order(docs, evidence, &top_seeds);
+        let legs = hop_legs(self.hop_rows as u32, missing);
+        Some(Decision {
+            operations: vec![Operation::Order { rows: order }],
+            next: Next::Again { gather: Some(legs) },
+        })
     }
 }

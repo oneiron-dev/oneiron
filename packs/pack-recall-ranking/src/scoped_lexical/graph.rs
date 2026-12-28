@@ -2,11 +2,74 @@
 //! for provenance, explicit links and document mentions, never across those sources.
 
 use super::{Document, Links};
+use core_pack_api::rows::scope::Place;
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Graph {
     pub(super) recip: Vec<BTreeSet<usize>>,
     pub(super) superseded: Vec<bool>,
+}
+
+/// Deterministic visible-only link target resolver: exact lowercase `qualified_id`, then
+/// same-`Place` lowercase `doc.id`, then globally unique bare `doc.id`.
+pub(super) struct LinkIndex {
+    by_qualified: BTreeMap<String, Vec<usize>>,
+    by_place_id: BTreeMap<(Place, String), Vec<usize>>,
+    by_bare: BTreeMap<String, Vec<usize>>,
+}
+
+impl LinkIndex {
+    pub(super) fn new(docs: &[Document]) -> Self {
+        let mut by_qualified: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        let mut by_place_id: BTreeMap<(Place, String), Vec<usize>> = BTreeMap::new();
+        let mut by_bare: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+        for (i, doc) in docs.iter().enumerate() {
+            if !doc.qualified_id.is_empty() {
+                by_qualified
+                    .entry(doc.qualified_id.to_lowercase())
+                    .or_default()
+                    .push(i);
+            }
+            if !doc.id.is_empty() {
+                let id = doc.id.to_lowercase();
+                by_place_id
+                    .entry((doc.row.place, id.clone()))
+                    .or_default()
+                    .push(i);
+                by_bare.entry(id).or_default().push(i);
+            }
+        }
+        Self {
+            by_qualified,
+            by_place_id,
+            by_bare,
+        }
+    }
+
+    pub(super) fn resolve(&self, place: Place, tok: &str) -> &[usize] {
+        if tok.is_empty() {
+            return &[];
+        }
+        if let Some(targets) = self.by_qualified.get(tok) {
+            return targets;
+        }
+        if let Some(targets) = self.by_place_id.get(&(place, tok.to_owned())) {
+            return targets;
+        }
+        if let Some(targets) = self.by_bare.get(tok)
+            && targets.len() == 1
+        {
+            return targets;
+        }
+        &[]
+    }
+}
+
+pub(super) fn split_link_tokens(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(|c: char| c.is_whitespace() || matches!(c, ',' | ';'))
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
 }
 
 fn retired(doc: &Document) -> bool {
@@ -30,14 +93,16 @@ fn mentions(text: &str, id: &str) -> bool {
 }
 
 impl Graph {
-    pub(super) fn new(docs: &[Document], links: &[Links]) -> Self {
+    pub(super) fn new(docs: &[Document], links: &[Links], allow_text_mentions: bool) -> Self {
         let mut graph = Self {
             recip: vec![BTreeSet::new(); docs.len()],
             superseded: docs.iter().map(retired).collect(),
         };
         graph.provenance(docs, links);
         graph.fields(docs);
-        graph.mentions(docs);
+        if allow_text_mentions {
+            graph.mentions(docs);
+        }
         graph
     }
 
@@ -72,12 +137,16 @@ impl Graph {
     }
 
     fn fields(&mut self, docs: &[Document]) {
-        let mut ids: BTreeMap<String, Vec<usize>> = BTreeMap::new();
-        for (i, doc) in docs.iter().enumerate() {
-            if !doc.id.is_empty() {
-                ids.entry(doc.id.to_lowercase()).or_default().push(i);
-            }
+        const EXPLICIT_FIELDS: [&str; 5] =
+            ["links", "references", "links_to", "backlinks", "supersedes"];
+        if !docs.iter().any(|doc| {
+            EXPLICIT_FIELDS
+                .iter()
+                .any(|field| doc.row.fields.contains_key(*field))
+        }) {
+            return;
         }
+        let index = LinkIndex::new(docs);
         let mut forward = BTreeSet::new();
         let mut back = BTreeSet::new();
         for (i, doc) in docs.iter().enumerate() {
@@ -86,10 +155,11 @@ impl Graph {
                     .fields
                     .get(name)
                     .into_iter()
-                    .flat_map(|s| s.split(|c: char| c.is_whitespace() || matches!(c, ',' | ';')))
-                    .filter_map(|s| ids.get(&s.to_lowercase()))
-                    .flatten()
-                    .copied()
+                    .flat_map(|s| split_link_tokens(s))
+                    .flat_map(|raw| {
+                        let tok = raw.to_lowercase();
+                        index.resolve(doc.row.place, &tok).iter().copied()
+                    })
             };
             for field in ["links", "references", "links_to"] {
                 forward.extend(targets(field).map(|j| (i, j)));

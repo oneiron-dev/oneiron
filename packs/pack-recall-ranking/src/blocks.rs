@@ -176,6 +176,16 @@ struct Terms<'a> {
     tokens: u64,
 }
 
+fn parse_count(name: &str, text: &str, within: RangeInclusive<u32>) -> Result<usize, String> {
+    let count = text.parse::<u32>().ok();
+    let count = count.filter(|count| within.contains(count));
+    let count = count.and_then(|count| usize::try_from(count).ok());
+    count.ok_or_else(|| {
+        let (from, to) = (within.start(), within.end());
+        format!("{name} is a whole number from {from} to {to}, not {text:?}")
+    })
+}
+
 /// The values a plan says, each taken out as it is read: one that is left is none of the block's.
 pub(crate) struct Said<'a> {
     block: &'a Name,
@@ -231,13 +241,28 @@ impl<'a> Said<'a> {
         within: RangeInclusive<u32>,
     ) -> Result<usize, String> {
         let text = self.text(name)?;
-        let count = text.parse::<u32>().ok();
-        let count = count.filter(|count| within.contains(count));
-        let count = count.and_then(|count| usize::try_from(count).ok());
-        count.ok_or_else(|| {
-            let (from, to) = (within.start(), within.end());
-            format!("{name} is a whole number from {from} to {to}, not {text:?}")
-        })
+        parse_count(name, text, within)
+    }
+
+    pub(crate) fn optional_count(
+        &mut self,
+        name: &str,
+        within: RangeInclusive<u32>,
+        default: usize,
+    ) -> Result<usize, String> {
+        match self.values.remove(name) {
+            None => Ok(default),
+            Some(text) => parse_count(name, text, within),
+        }
+    }
+
+    pub(crate) fn optional_bool(&mut self, name: &str, default: bool) -> Result<bool, String> {
+        match self.values.remove(name) {
+            None => Ok(default),
+            Some(text) => text
+                .parse()
+                .map_err(|_| format!("{name} must be true or false, not {text:?}")),
+        }
     }
 
     /// The count of this name and the one that stands in its place for Han and kana.
@@ -305,7 +330,10 @@ impl<'a> Terms<'a> {
         // Each row keeps only the term positions. A question with no terms still scores names and legs.
         let width = sought.of_each[0].max(1);
         let mut positions = vec![Stands::default(); told.rows.len() * width];
-        let held: Vec<_> = told.rows.iter().zip(positions.chunks_mut(width))
+        let held: Vec<_> = told
+            .rows
+            .iter()
+            .zip(positions.chunks_mut(width))
             .map(|(row, slot)| Held::of(&row.text, &sought, &mut scratch, slot))
             .collect();
         let rarity = rarity_of(&held, sought.of_each[0]);

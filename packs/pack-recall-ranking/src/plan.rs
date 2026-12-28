@@ -2,7 +2,7 @@
 //! found. A plan is a list of rounds. In each, GATHER makes its legs, whose finds join the set by union; then PROCESS
 //! answers two things: the operations on the set, and what comes next.
 //!
-//! The five efforts are plans too (`plans/*.json`, [`of_effort`]). The three plans shipped beside
+//! The five efforts are plans too (`plans/*.json`, [`of_effort`]). The four plans shipped beside
 //! them and `medium` are asked by name ([`shipped`]). A number not said is the Setting's.
 //! No plan holds or names what its asker may see: the act's view is the core's, and every row a leg names is read again
 //! through it. A step known in advance is data; one that has to think is a small program ([`ProgramStep`]) or a block the
@@ -105,8 +105,20 @@ static SCOPED_LEXICAL_V1: LazyLock<Plan> = LazyLock::new(|| {
         .expect("a shipped plan reads: a test holds it")
 });
 
+/// An opt-in 2-round visibility-checked multi-hop lexical plan over the rows gathered for this reader.
+static SCOPED_LEXICAL_V2: LazyLock<Plan> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("plans/scoped_lexical_v2.json"))
+        .expect("a shipped plan reads: a test holds it")
+});
+
 /// The names accepted by [`shipped`].
-pub const SHIPPED_NAMES: &[&str] = &["exact", "unicode_v3", "scoped_lexical_v1", "medium"];
+pub const SHIPPED_NAMES: &[&str] = &[
+    "exact",
+    "unicode_v3",
+    "scoped_lexical_v1",
+    "scoped_lexical_v2",
+    "medium",
+];
 
 /// The plans shipped by name, including `medium`, the one effort asked by name too.
 pub fn shipped(name: &str) -> Option<&'static Plan> {
@@ -114,6 +126,7 @@ pub fn shipped(name: &str) -> Option<&'static Plan> {
         &*EXACT,
         &*UNICODE_V3,
         &*SCOPED_LEXICAL_V1,
+        &*SCOPED_LEXICAL_V2,
         of_effort(Effort::Medium),
     ];
     plans.into_iter().find(|plan| plan.name == name)
@@ -321,5 +334,41 @@ mod tests {
         let plan = read(&format!(r#"{{"name": "p", "rounds": [{fixed}]}}"#));
         let why = plan.check().expect_err("it does not hold together");
         assert!(why.starts_with("round 1: a fixed process"), "{why}");
+    }
+
+    /// `scoped_lexical_v2` is shipped beside `scoped_lexical_v1` with the same round-1 legs and a valid block.
+    #[test]
+    fn scoped_lexical_v2_is_shipped_with_its_round1_legs_and_block() {
+        let plan = shipped("scoped_lexical_v2").expect("it is shipped");
+        assert_eq!(plan.check(), Ok(()));
+        assert!(SHIPPED_NAMES.contains(&"scoped_lexical_v2"));
+        let [round] = plan.rounds.as_slice() else {
+            panic!("one round: {plan:?}")
+        };
+        let leg = |leg: &Leg| (leg.name().to_owned(), leg.read.clone(), leg.rows);
+        let legs: Vec<_> = round.gather.iter().map(leg).collect();
+        assert_eq!(
+            legs,
+            [
+                ("w".into(), arms::WORDS, Some(200)),
+                ("t".into(), arms::TIME, Some(20)),
+            ]
+        );
+        let Process::Block(block) = &round.process else {
+            panic!("a block: {round:?}")
+        };
+        assert_eq!(
+            (block.characters, crate::blocks::check(block)),
+            (65_536, Ok(()))
+        );
+        assert_eq!(
+            block.values.get("allow_text_mentions").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            block.values.get("hop_seeds").map(String::as_str),
+            Some("15")
+        );
+        assert_eq!(block.values.get("hop_rows").map(String::as_str), Some("60"));
     }
 }
