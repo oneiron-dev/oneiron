@@ -458,10 +458,10 @@ pub(crate) fn corpus_stats(
             }
             (rows.len() as u64, whole)
         };
-        term_df.insert(key, df);
         if !whole {
             break;
         }
+        term_df.insert(key, df);
     }
 
     WordCorpusStats { documents, term_df }

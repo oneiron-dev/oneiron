@@ -634,3 +634,304 @@ fn word_corpus_stats_respects_inside_narrowing() {
     assert_eq!(capped.term_df.len(), 256, "unique terms are capped at 256");
     assert_eq!(spy.weigh_depth.get(), 0);
 }
+
+/// A deterministic `View` over `Snapshot` that controls `View::past_deadline` and
+/// `View::scan_in_time` directly by `TABLE_POSTING` scan count (zero wall-clock sleeps).
+struct DeadlineView<'a> {
+    inner: &'a Snapshot,
+    posting_scans: Cell<usize>,
+    cut_posting_scan: Option<(usize, usize)>,
+    deadline_after_posting_scans: Option<usize>,
+    cut: Cell<bool>,
+}
+
+impl<'a> DeadlineView<'a> {
+    fn cut_on_posting_scan(inner: &'a Snapshot, scan_num: usize, max_rows: usize) -> Self {
+        Self {
+            inner,
+            posting_scans: Cell::new(0),
+            cut_posting_scan: Some((scan_num, max_rows)),
+            deadline_after_posting_scans: None,
+            cut: Cell::new(false),
+        }
+    }
+
+    fn deadline_after_posting_scans(inner: &'a Snapshot, scans: usize) -> Self {
+        Self {
+            inner,
+            posting_scans: Cell::new(0),
+            cut_posting_scan: None,
+            deadline_after_posting_scans: Some(scans),
+            cut: Cell::new(false),
+        }
+    }
+}
+
+impl View for DeadlineView<'_> {
+    fn past_deadline(&self) -> bool {
+        if self
+            .deadline_after_posting_scans
+            .is_some_and(|after| self.posting_scans.get() >= after)
+        {
+            self.cut.set(true);
+        }
+        self.cut.get()
+    }
+
+    fn scan_in_time(&self, table: &Name, prefix: &[u8], each: &mut dyn FnMut(Row)) -> bool {
+        if *table == TABLE_POSTING {
+            let scan_num = self.posting_scans.get() + 1;
+            self.posting_scans.set(scan_num);
+            let rows = self.inner.scan(table, prefix);
+            if let Some(max_rows) = self
+                .cut_posting_scan
+                .and_then(|(cut_at, max_rows)| (scan_num == cut_at).then_some(max_rows))
+            {
+                for (_, row) in rows.into_iter().take(max_rows) {
+                    each(row);
+                }
+                self.cut.set(true);
+                return false;
+            }
+            for (_, row) in rows {
+                each(row);
+            }
+            return true;
+        }
+        for (_, row) in self.inner.scan(table, prefix) {
+            each(row);
+        }
+        true
+    }
+
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        self.inner.get(key)
+    }
+
+    fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        self.inner.scan(table, prefix)
+    }
+
+    fn seq(&self) -> u64 {
+        self.inner.seq()
+    }
+}
+
+#[test]
+fn word_corpus_stats_omits_single_token_term_when_scan_cut_by_deadline() {
+    let mut v = Vault::new();
+    put_rec(
+        &mut v,
+        10,
+        whole(),
+        "alpha beta gamma",
+        &[],
+        0,
+        vec![],
+        "act-10/d1",
+    );
+    put_rec(
+        &mut v,
+        11,
+        whole(),
+        "alpha beta gamma",
+        &[],
+        0,
+        vec![],
+        "act-11/d2",
+    );
+    put_rec(
+        &mut v,
+        12,
+        whole(),
+        "beta gamma",
+        &[],
+        0,
+        vec![],
+        "act-12/d3",
+    );
+
+    let snap = v.view();
+    let reader = everyone();
+    let query_terms = terms(&["alpha", "beta", "gamma"]);
+
+    // Baseline without deadline confirms all three terms have exact counts.
+    let baseline = word_corpus_stats(&snap, &reader, &[TABLE_RECORD], &[], &query_terms);
+    assert_eq!(baseline.documents, 3);
+    assert_eq!(baseline.term_df.get("alpha"), Some(&2));
+    assert_eq!(baseline.term_df.get("beta"), Some(&3));
+    assert_eq!(baseline.term_df.get("gamma"), Some(&3));
+
+    // Cut the second posting scan ("beta") mid-scan at both 0 and 1 rows.
+    for max_rows in [0, 1] {
+        let scoped_view = DeadlineView::cut_on_posting_scan(&snap, 2, max_rows);
+        let scoped = word_corpus_stats(&scoped_view, &reader, &[TABLE_RECORD], &[], &query_terms);
+        assert_eq!(scoped.documents, 3);
+        assert_eq!(
+            scoped.term_df.get("alpha"),
+            Some(&2),
+            "prior completed term must stay exact"
+        );
+        assert!(
+            !scoped.term_df.contains_key("beta"),
+            "single-token term cut at {max_rows} rows must be omitted, not recorded as partial"
+        );
+        assert!(
+            !scoped.term_df.contains_key("gamma"),
+            "subsequent term after deadline cut must be omitted"
+        );
+        assert_eq!(scoped.term_df.len(), 1);
+        assert!(scoped_view.cut.get());
+        assert_eq!(scoped_view.posting_scans.get(), 2);
+
+        let narrowed_view = DeadlineView::cut_on_posting_scan(&snap, 2, max_rows);
+        let narrowed = NarrowedMemory
+            .word_corpus_stats(&narrowed_view, &[TABLE_RECORD], &[], &query_terms)
+            .expect("NarrowedMemory provides word_corpus_stats");
+        assert_eq!(narrowed, scoped);
+        assert!(narrowed_view.cut.get());
+        assert_eq!(narrowed_view.posting_scans.get(), 2);
+    }
+}
+
+#[test]
+fn word_corpus_stats_omits_multi_token_term_when_deadline_fires_between_parts() {
+    let mut v = Vault::new();
+    // "fence" matches two documents that do NOT contain "first", and "first" matches a
+    // third document that does NOT contain "fence", so true DF("fence-first") == 0.
+    put_rec(
+        &mut v,
+        10,
+        whole(),
+        "alpha fence only",
+        &[],
+        0,
+        vec![],
+        "act-10/d1",
+    );
+    put_rec(
+        &mut v,
+        11,
+        whole(),
+        "fence alone",
+        &[],
+        0,
+        vec![],
+        "act-11/d2",
+    );
+    put_rec(
+        &mut v,
+        12,
+        whole(),
+        "first zeta",
+        &[],
+        0,
+        vec![],
+        "act-12/d3",
+    );
+
+    let snap = v.view();
+    let reader = everyone();
+    let query_terms = terms(&["alpha", "fence-first", "zeta"]);
+
+    // Baseline without deadline confirms true DF("fence-first") is 0.
+    let baseline = word_corpus_stats(&snap, &reader, &[TABLE_RECORD], &[], &query_terms);
+    assert_eq!(baseline.documents, 3);
+    assert_eq!(baseline.term_df.get("alpha"), Some(&1));
+    assert_eq!(baseline.term_df.get("fence-first"), Some(&0));
+    assert_eq!(baseline.term_df.get("zeta"), Some(&1));
+
+    // Scan 1 completes "alpha"; scan 2 completes the first part ("fence") of "fence-first"
+    // with 2 rows, then past_deadline() fires before scanning the second part ("first").
+    let scoped_view = DeadlineView::deadline_after_posting_scans(&snap, 2);
+    let scoped = word_corpus_stats(&scoped_view, &reader, &[TABLE_RECORD], &[], &query_terms);
+    assert_eq!(scoped.documents, 3);
+    assert_eq!(scoped.term_df.get("alpha"), Some(&1));
+    assert!(
+        !scoped.term_df.contains_key("fence-first"),
+        "multi-token term cut between parts must be omitted, never recorded as first part's count"
+    );
+    assert!(!scoped.term_df.contains_key("zeta"));
+    assert_eq!(scoped.term_df.len(), 1);
+    assert!(scoped_view.cut.get());
+    assert_eq!(scoped_view.posting_scans.get(), 2);
+
+    let narrowed_view = DeadlineView::deadline_after_posting_scans(&snap, 2);
+    let narrowed = NarrowedMemory
+        .word_corpus_stats(&narrowed_view, &[TABLE_RECORD], &[], &query_terms)
+        .expect("NarrowedMemory provides word_corpus_stats");
+    assert_eq!(narrowed, scoped);
+    assert!(narrowed_view.cut.get());
+    assert_eq!(narrowed_view.posting_scans.get(), 2);
+}
+
+#[test]
+fn word_corpus_stats_omits_multi_token_term_when_second_part_scan_is_cut() {
+    let mut v = Vault::new();
+    // All three documents hold both "fence" and "first", so true DF("fence-first") == 3.
+    put_rec(
+        &mut v,
+        10,
+        whole(),
+        "alpha note",
+        &[("title", "Fence-first")],
+        0,
+        vec![],
+        "act-10/d1",
+    );
+    put_rec(
+        &mut v,
+        11,
+        whole(),
+        "middle note",
+        &[("title", "Fence-first")],
+        0,
+        vec![],
+        "act-11/d2",
+    );
+    put_rec(
+        &mut v,
+        12,
+        whole(),
+        "zeta note",
+        &[("title", "Fence-first")],
+        0,
+        vec![],
+        "act-12/d3",
+    );
+
+    let snap = v.view();
+    let reader = everyone();
+    let query_terms = terms(&["alpha", "fence-first", "zeta"]);
+
+    // Baseline without deadline confirms true DF("fence-first") is 3.
+    let baseline = word_corpus_stats(&snap, &reader, &[TABLE_RECORD], &[], &query_terms);
+    assert_eq!(baseline.documents, 3);
+    assert_eq!(baseline.term_df.get("alpha"), Some(&1));
+    assert_eq!(baseline.term_df.get("fence-first"), Some(&3));
+    assert_eq!(baseline.term_df.get("zeta"), Some(&1));
+
+    // Scan 1 completes "alpha"; scan 2 completes "fence" (3 rows); scan 3 cuts "first" mid-scan.
+    for max_rows in [0, 1] {
+        let scoped_view = DeadlineView::cut_on_posting_scan(&snap, 3, max_rows);
+        let scoped = word_corpus_stats(&scoped_view, &reader, &[TABLE_RECORD], &[], &query_terms);
+        assert_eq!(scoped.documents, 3);
+        assert_eq!(scoped.term_df.get("alpha"), Some(&1));
+        assert!(
+            !scoped.term_df.contains_key("fence-first"),
+            "multi-token term whose second part was cut at {max_rows} rows must be omitted"
+        );
+        assert!(!scoped.term_df.contains_key("zeta"));
+        assert_eq!(scoped.term_df.len(), 1);
+        assert!(scoped_view.cut.get());
+        assert_eq!(scoped_view.posting_scans.get(), 3);
+
+        let narrowed_view = DeadlineView::cut_on_posting_scan(&snap, 3, max_rows);
+        let narrowed = NarrowedMemory
+            .word_corpus_stats(&narrowed_view, &[TABLE_RECORD], &[], &query_terms)
+            .expect("NarrowedMemory provides word_corpus_stats");
+        assert_eq!(narrowed, scoped);
+        assert!(narrowed_view.cut.get());
+        assert_eq!(narrowed_view.posting_scans.get(), 3);
+    }
+}
