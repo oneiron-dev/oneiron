@@ -3,6 +3,7 @@
 //! leaves for it. No row is written by hand, and no test says that a box is placed.
 
 use core_base::hex;
+use core_checkin::Reply;
 use core_gate::core_body::part_a::scope;
 use core_gate::core_body::part_b::grant::{GIVE, SHOW, Shown, TAKE_BACK};
 use core_gate::core_body::part_b::line::LineSeen;
@@ -1535,8 +1536,8 @@ fn asked_first() {
     assert_eq!((rig.counted(), rig.sent()), ((0, 0), 0));
 }
 
-/// A sent create alone does not prove that the provider's word reached the box. The carrier's
-/// Check-in row must not leave that bookkeeping waiting for another yes.
+/// After approval of `gpu.box.rent` and `rec-rent.up`, `rec-rent.told` must deliver the create
+/// outcome through `RENT_UP_TOLD` without opening another Check-in ask.
 #[test]
 fn an_approved_rent_records_the_create_outcome() {
     let (mut rig, bound) = asking("the provider's word");
@@ -1544,7 +1545,33 @@ fn an_approved_rent_records_the_create_outcome() {
     let Admitted::Asked { held, attempt } = rig.admit(&bound, &offer) else {
         panic!("the rent waits for an answer")
     };
-    assert_eq!(rig.yes(held), Vec::<Name>::new());
+    rig.vault.answer_the_ask_of(held);
+    let (_, refusals) = rig.vault.ticks_and_refusals(4);
+    assert!(refusals.is_empty(), "unexpected refusals: {refusals:?}");
+
+    let asks = rig.vault.open_asks();
+    assert_eq!(asks.len(), 1, "expected only rec-rent.up: {asks:?}");
+    assert_eq!(asks[0].verb, Some(Name::new("rec-rent.up")));
+    let answer = rig.vault.answer_ask_with(&asks[0], Reply::ApproveOnce);
+    assert!(matches!(answer, CallAnswer::Done { .. }), "{answer:?}");
+
+    let (receipts, refusals) = rig.vault.ticks_and_refusals(8);
+    assert!(refusals.is_empty(), "unexpected refusals: {refusals:?}");
+    assert!(
+        rig.vault.open_asks().is_empty(),
+        "RENT_UP_TOLD delivery must not leave another open ask: {:?}",
+        rig.vault.open_asks()
+    );
+    assert!(
+        receipts
+            .iter()
+            .any(|r| r.verb == TOLD && r.end != ReceiptEnd::Held)
+    );
+    assert!(
+        !receipts
+            .iter()
+            .any(|r| r.verb == TOLD && r.end == ReceiptEnd::Held)
+    );
     let key = RowKey::by_id(kinds::BOX, attempt.box_id);
     let made: BoxRow = rig.row(&key).expect("the approved box");
     assert_eq!(made.up_told, Some(true));
