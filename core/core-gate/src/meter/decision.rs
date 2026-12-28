@@ -164,16 +164,21 @@ pub(crate) fn policy_stamp(gate: &Gate, view: &dyn View, line: Option<LineId>) -
         &core_line::KEY_CAP,
         &core_setting::SettingPlace::Vault,
     ));
+    push_setting(core_setting::pin_value_row_key(
+        &core_line::KEY_CAP,
+        &core_setting::SettingPlace::Vault,
+    ));
     if let Some(line_id) = line {
-        push_setting(core_setting::value_row_key(
+        let cap_place = core_line::cap_place(&line_id);
+        push_setting(core_setting::value_row_key(&core_line::KEY_CAP, &cap_place));
+        push_setting(core_setting::pin_value_row_key(
             &core_line::KEY_CAP,
-            &core_line::cap_place(&line_id),
+            &cap_place,
         ));
         for name in limits::window_keys(gate) {
-            push_setting(core_setting::value_row_key(
-                name,
-                &core_setting::SettingPlace::Item(line_id.0),
-            ));
+            let item_place = core_setting::SettingPlace::Item(line_id.0);
+            push_setting(core_setting::value_row_key(name, &item_place));
+            push_setting(core_setting::pin_value_row_key(name, &item_place));
         }
     }
     let digest = Id::of(PURPOSE_EGRESS_POLICY_DIGEST, &[&material]);

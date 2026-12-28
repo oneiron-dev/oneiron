@@ -326,9 +326,25 @@ fn read_item(cx: &ActContext, view: &dyn View, input: &[u8], facts: &CoreFacts<'
 /// The item a read at an item names, for one key. An item's row beyond the caller's reach is, for Setting's reader,
 /// not there (`WithinReach`): the read answers as for an item that has no row, the same value and the same source.
 /// An item's row sits at the level of the whole vault, so the reach is Grant's answer there and never the place of the call.
-fn item_within_reach(cx: &ActContext, view: &dyn View, facts: &CoreFacts<'_>, key: &Name, item: core_base::fingerprint::Id) -> Option<core_base::fingerprint::Id> {
-    let row = core_setting::value_row_key(key, &SettingPlace::Item(item));
-    (view.get(&row).is_none() || crate::core_body::within_reach(cx, view, facts, powers::READ).get(&row).is_some()).then_some(item)
+fn item_within_reach(
+    cx: &ActContext,
+    view: &dyn View,
+    facts: &CoreFacts<'_>,
+    key: &Name,
+    item: core_base::fingerprint::Id,
+) -> Option<core_base::fingerprint::Id> {
+    let place = SettingPlace::Item(item);
+    let value_row = core_setting::value_row_key(key, &place);
+    let pin_row = core_setting::pin_value_row_key(key, &place);
+    let has_value = view.get(&value_row).is_some();
+    let has_pin = view.get(&pin_row).is_some();
+    if !has_value && !has_pin {
+        return Some(item);
+    }
+    let reach = crate::core_body::within_reach(cx, view, facts, powers::READ);
+    let value_ok = !has_value || reach.get(&value_row).is_some();
+    let pin_ok = !has_pin || reach.get(&pin_row).is_some();
+    (value_ok && pin_ok).then_some(item)
 }
 
 fn read_one(
@@ -660,14 +676,15 @@ fn change(
         MayChange::UnderOwnerGrant(id) => Some(id),
         MayChange::Ordinary | MayChange::Owner => None,
     };
-    let listed = |batch: Batch| {
-        let of = match mode {
-            WriteMode::Value => {
-                core_setting::value_change(view, keys, &key, place, value.as_ref())?
-            }
-            WriteMode::Pin => core_setting::pin_change(view, keys, &key, place, value.as_ref())?,
-        };
-        core_setting::record_change(view, keys, batch, &key, of, under)
+    let listed = |batch: Batch| match mode {
+        WriteMode::Value => {
+            let of = core_setting::value_change(view, keys, &key, place, value.as_ref())?;
+            core_setting::record_change(view, keys, batch, &key, of, under)
+        }
+        WriteMode::Pin => {
+            let of = core_setting::pin_change(view, keys, &key, place, value.as_ref())?;
+            core_setting::record_pin_change(view, keys, batch, &key, of, under)
+        }
     };
     // CHOICE[C49]: with no root a change is a row of this one machine; once rooted, a vault key changes only by a signed act.
     let signed = row.is_none() && facts.folded.rooted && keys.require(&key)?.sync == Sync::Vault;
@@ -1795,6 +1812,64 @@ mod tests {
             let within = read(owner, world(), item);
             assert!(within.is_ok() && within != out_of_reach, "{verb} answers within reach");
             assert_eq!(read(owner, elsewhere, item), within, "{verb}: the Owner's Grant reaches the item's row from anywhere");
+        }
+    }
+
+    #[test]
+    fn an_items_pin_only_setting_out_of_reach_is_read_exactly_as_an_item_with_no_row() {
+        use core_decls::setting::{CompareRule, KeyDecl, PlaceKind};
+        const KEY_ITEM: Name = Name::new("setting.trial_item_pin_cap");
+        let mut declaration = super::super::testing::core_declaration();
+        declaration.keys.push(
+            KeyDecl::new(
+                KEY_ITEM,
+                Value::Int(10),
+                Value::Int(0),
+                CompareRule::SmallerIsStricter,
+            )
+            .at(&[PlaceKind::Vault, PlaceKind::Item]),
+        );
+        let mut b = Bench::of(&declaration);
+        let owner = b.person("owner", PersonKind::Human);
+        b.owner(owner);
+        let reader = b.person("reader", PersonKind::Human);
+        let (item, no_such) = (id("a pinned item"), id("no such item"));
+        let place = SettingPlace::Item(item);
+        b.call(&SET, owner, world(), &SlotValue::pin(KEY_ITEM, place, Value::Int(4)))
+            .unwrap();
+        assert!(b.view().get(&core_setting::value_row_key(&KEY_ITEM, &place)).is_none());
+        assert!(b.view().get(&core_setting::pin_value_row_key(&KEY_ITEM, &place)).is_some());
+
+        let elsewhere = core_rows::scope::Place::whole_world(id("another world"));
+        for verb in [READ_ITEM, LIST_ITEM] {
+            let mut call = |who, call_place, item: core_base::fingerprint::Id| {
+                if verb == READ_ITEM {
+                    b.call(&verb, who, call_place, &ItemKey { key: KEY_ITEM, item })
+                } else {
+                    b.call(&verb, who, call_place, &item)
+                }
+            };
+            let out_of_reach = call(reader, elsewhere, item).map(|a| a.output);
+            let missing = call(reader, elsewhere, no_such).map(|a| a.output);
+            assert_eq!(out_of_reach, missing, "{verb}: pin-only out of reach equals no row");
+
+            let within_ans = call(owner, world(), item).unwrap();
+            assert_ne!(Ok(within_ans.output.clone()), out_of_reach);
+            assert_eq!(
+                call(owner, elsewhere, item).unwrap().output,
+                within_ans.output,
+                "{verb}: the Owner's Grant reaches the item's pin row from anywhere"
+            );
+            let entry = if verb == READ_ITEM {
+                output::<ValueInForce>(&within_ans)
+            } else {
+                output::<Vec<ValueInForce>>(&within_ans)
+                    .into_iter()
+                    .find(|v| v.key == KEY_ITEM)
+                    .expect("key listed")
+            };
+            assert_eq!(entry.value, Value::Int(4));
+            assert_eq!(entry.source, core_setting::Source::Pin(place));
         }
     }
 

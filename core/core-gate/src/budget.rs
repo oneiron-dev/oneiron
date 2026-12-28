@@ -34,17 +34,21 @@ pub(crate) fn pin(view: &dyn View, k: RowKey) -> Batch {
 }
 
 fn fence(gate: &Gate, view: &dyn View, line: LineId) -> Batch {
-    use core_setting::{SettingPlace, default_row_key, value_row_key};
+    use core_setting::{SettingPlace, default_row_key, pin_value_row_key, value_row_key};
     let cap = &core_line::KEY_CAP;
+    let cap_place = core_line::cap_place(&line);
     let mut checks = pin(view, core_line::line_key(&line))
         .and(pin(view, value_row_key(cap, &SettingPlace::Vault)))
-        .and(pin(view, value_row_key(cap, &core_line::cap_place(&line))))
+        .and(pin(view, pin_value_row_key(cap, &SettingPlace::Vault)))
+        .and(pin(view, value_row_key(cap, &cap_place)))
+        .and(pin(view, pin_value_row_key(cap, &cap_place)))
         .and(pin(view, default_row_key(cap)))
         .and(pin(view, meter::periods_key(line)));
     for name in meter::window_keys(gate) {
         let place = core_setting::SettingPlace::Item(line.0);
         checks = checks
             .and(pin(view, value_row_key(name, &place)))
+            .and(pin(view, pin_value_row_key(name, &place)))
             .and(pin(view, core_setting::mark_row_key(name)));
     }
     for (k, v) in view.scan(&core_line::TABLE_COUNT, &line.0.to_stored()) {
@@ -1333,6 +1337,202 @@ mod tests {
             core_line::read_line_count(&after, &line).unwrap().held,
             0,
             "it holds nothing"
+        );
+    }
+
+    #[test]
+    fn budget_fence_pins_cap_and_window_pin_rows() {
+        use core_decls::setting::{ChangeSigner, CompareRule, KeyDecl, PlaceKind, Value};
+        use core_rows::store::{Change, Stamp};
+        use core_setting::SettingPlace;
+
+        const WIN_KEY: Name = Name::new("gate.trial_window");
+        let times = Times {
+            recording: Moment(1000),
+            authority: Moment(1000),
+        };
+        let mut gate = Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: core_secret::Keystore::in_memory(),
+            compiled: vec![],
+            bodies: vec![],
+            ports: Default::default(),
+            start: Start::NoRootYet,
+            first_person: "Anne".into(),
+            times,
+        })
+        .unwrap();
+        let mut decl = crate::tables::core_decl().unwrap();
+        decl.keys.push(
+            KeyDecl::new(
+                WIN_KEY,
+                Value::Map(Default::default()),
+                Value::Map(Default::default()),
+                CompareRule::NotComparable,
+            )
+            .at(&[PlaceKind::Item])
+            .risky(),
+        );
+        gate.tables = std::sync::Arc::new(crate::tables::put_together(&decl, &[]).unwrap());
+        let land_batch = |gate: &mut Gate, subject: &[u8], batch: Batch, ms: u64| {
+            let commit = CoreCommit::new(gate, EVENT, subject).batch(batch);
+            land(
+                gate,
+                commit,
+                Times {
+                    recording: Moment(ms),
+                    authority: Moment(ms),
+                },
+            )
+            .unwrap();
+        };
+        let init_win =
+            core_setting::keys_new_in_build(&gate.store.snapshot(), &gate.tables.keys).unwrap();
+        land_batch(&mut gate, b"init-win", init_win, 1000);
+
+        let place = core_vault::log::log_place();
+        let unit = core_line::Unit::new(core_line::UnitClass::Cash, Name::new("test.usd"));
+        let machine = gate.machine;
+        let spec = core_line::LineSpec {
+            payer: machine,
+            issuer: Some(core_machine::MachineId(machine)),
+            place,
+            unit,
+        };
+        let here = crate::effect::this_machine(&gate);
+        let (line, open) =
+            core_line::open_line(&gate.store.snapshot(), &here, &spec, machine).unwrap();
+        let set_cap = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &core_line::KEY_CAP,
+            core_line::cap_place(&line),
+            Value::Int(9),
+        )
+        .unwrap();
+        land_batch(&mut gate, b"open-line", open.and(set_cap), 1000);
+
+        let (v0, d0) = meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line));
+        assert_eq!(
+            meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line)),
+            (v0, d0),
+            "digest stays identical without Pins"
+        );
+
+        let apply_fenced = |gate: &mut Gate, fenced: Batch, ms: u64| {
+            let stamp = Stamp {
+                who: machine,
+                when: Moment(ms),
+                basis: Id::of(PURPOSE, &[&ms.to_le_bytes()]),
+                machine,
+            };
+            gate.writer.handle.apply(Change::from_batch(fenced, &stamp))
+        };
+
+        // 1. Concurrent Vault KEY_CAP Pin mutation trips fence (store.stale) and changes digest.
+        let fenced_vault = fence(&gate, &gate.store.snapshot(), line);
+        let pin_vault = core_setting::pin_as(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &core_line::KEY_CAP,
+            SettingPlace::Vault,
+            Value::Int(8),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap();
+        land_batch(&mut gate, b"pin-vault-cap", pin_vault, 1001);
+        assert_eq!(
+            apply_fenced(&mut gate, fenced_vault, 1002)
+                .unwrap_err()
+                .word,
+            core_rows::store::words::STALE
+        );
+        let (_, d1) = meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line));
+        assert_ne!(d1, d0);
+
+        // 2. Concurrent Item KEY_CAP Pin mutation trips fence (store.stale) and changes digest.
+        let fenced_item = fence(&gate, &gate.store.snapshot(), line);
+        let pin_item = core_setting::pin_as(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &core_line::KEY_CAP,
+            core_line::cap_place(&line),
+            Value::Int(6),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap();
+        land_batch(&mut gate, b"pin-item-cap", pin_item, 1003);
+        assert_eq!(
+            apply_fenced(&mut gate, fenced_item, 1004).unwrap_err().word,
+            core_rows::store::words::STALE
+        );
+        let (_, d2) = meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line));
+        assert_ne!(d2, d1);
+
+        // 3. Concurrent window key Pin mutation at Item(line.0) trips fence and changes digest.
+        let fenced_win = fence(&gate, &gate.store.snapshot(), line);
+        let mut win_map = std::collections::BTreeMap::new();
+        win_map.insert("from".to_string(), Value::Int(1000));
+        win_map.insert("until".to_string(), Value::Int(2000));
+        win_map.insert("cap".to_string(), Value::Int(4));
+        win_map.insert("provider".to_string(), Value::Text("recording".into()));
+        let pin_win = core_setting::pin_as(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &WIN_KEY,
+            SettingPlace::Item(line.0),
+            Value::Map(win_map),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap();
+        land_batch(&mut gate, b"pin-item-win", pin_win, 1005);
+        assert_eq!(
+            apply_fenced(&mut gate, fenced_win, 1006).unwrap_err().word,
+            core_rows::store::words::STALE
+        );
+        let (_, d3) = meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line));
+        assert_ne!(d3, d2);
+
+        // Clearing all Pins restores the exact no-Pin policy digest.
+        let clear_all = core_setting::clear_pin_as(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &core_line::KEY_CAP,
+            SettingPlace::Vault,
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap()
+        .and(
+            core_setting::clear_pin_as(
+                &gate.store.snapshot(),
+                &gate.tables.keys,
+                &core_line::KEY_CAP,
+                core_line::cap_place(&line),
+                ChangeSigner::Owner,
+                None,
+            )
+            .unwrap(),
+        )
+        .and(
+            core_setting::clear_pin_as(
+                &gate.store.snapshot(),
+                &gate.tables.keys,
+                &WIN_KEY,
+                SettingPlace::Item(line.0),
+                ChangeSigner::Owner,
+                None,
+            )
+            .unwrap(),
+        );
+        land_batch(&mut gate, b"clear-pins", clear_all, 1007);
+        assert_eq!(
+            meter::decision::policy_stamp(&gate, &gate.store.snapshot(), Some(line)),
+            (v0, d0),
+            "no-Pin policy digest is byte-identical"
         );
     }
 }

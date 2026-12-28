@@ -197,7 +197,9 @@ pub(crate) fn bound_in_force(gate: &Gate, key: &Name) -> Result<Option<u64>, Ref
 /// neither a stamp nor the order in which the acts arrived can choose the lease.
 pub(crate) fn lease_ms(gate: &Gate) -> Result<u64, Refusal> {
     use core_rows::store::View;
-    use core_setting::{ReadAt, SettingPlace, SlotStanding, Source, value_row_key};
+    use core_setting::{
+        ReadAt, SettingPlace, SlotStanding, Source, pin_value_row_key, value_row_key,
+    };
     let view = gate.store.snapshot();
     let keys = &gate.tables.keys;
     let mut lease = core_run::LEASE_MS_DEFAULT as u64;
@@ -208,7 +210,9 @@ pub(crate) fn lease_ms(gate: &Gate) -> Result<u64, Refusal> {
             ..ReadAt::vault()
         };
         let explicit = |key: Name| -> Result<Option<u64>, Refusal> {
-            if view.get(&value_row_key(&key, &place)).is_none() {
+            if view.get(&value_row_key(&key, &place)).is_none()
+                && view.get(&pin_value_row_key(&key, &place)).is_none()
+            {
                 return Ok(None);
             }
             let value = core_setting::value_in_force(&view, keys, &key, &at)?;
@@ -622,4 +626,159 @@ pub fn land(gate: &mut Gate, c: CoreCommit, times: Times) -> Result<CommitDone, 
         None => commit::commit_at(gate, plan, times),
     }
 }
+}
+
+#[cfg(test)]
+mod lease_pin_tests {
+    use super::*;
+    use crate::open::{OpenArgs, Start, StoreAt};
+    use crate::types::Ports;
+    use core_decls::setting::{ChangeSigner, Value};
+    use core_rows::store::{Draft, View};
+    use core_setting::{SettingPlace, pin_value_row_key, value_row_key};
+
+    fn open_gate() -> Gate {
+        let times = Times {
+            recording: Moment(1000),
+            authority: Moment(1000),
+        };
+        Gate::open(OpenArgs {
+            store: StoreAt::InMemory,
+            keystore: core_secret::Keystore::in_memory(),
+            compiled: Vec::new(),
+            bodies: Vec::new(),
+            ports: Ports::default(),
+            start: Start::NoRootYet,
+            first_person: "Anne".into(),
+            times,
+        })
+        .unwrap()
+    }
+
+    fn apply_batch(gate: &mut Gate, subject: &[u8], at: u64, batch: Batch) {
+        let times = Times {
+            recording: Moment(at),
+            authority: Moment(at),
+        };
+        land(gate, CoreCommit::new(gate, VERB_TICK, subject).batch(batch), times).unwrap();
+    }
+
+    #[test]
+    fn lease_ms_honors_pin_only_override_and_fails_closed_on_unreadable_pin() {
+        let mut gate = open_gate();
+        let machine_place = SettingPlace::Machine(gate.machine);
+        let new_key = lease_key();
+        let old_key = crate::tables::keys::TRY_LEASE_MS;
+
+        assert_eq!(lease_ms(&gate).unwrap(), core_run::LEASE_MS_DEFAULT as u64);
+
+        // 1. Pin-only run.lease_ms at Vault is returned.
+        let batch = core_setting::pin_as(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &new_key,
+            SettingPlace::Vault,
+            Value::Int(45_000),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap();
+        apply_batch(&mut gate, b"vault-pin", 1001, batch);
+        let snap = gate.store.snapshot();
+        assert!(snap.get(&value_row_key(&new_key, &SettingPlace::Vault)).is_none());
+        assert!(snap.get(&pin_value_row_key(&new_key, &SettingPlace::Vault)).is_some());
+        drop(snap);
+        assert_eq!(lease_ms(&gate).unwrap(), 45_000);
+
+        // 2. Pin-only run.lease_ms at Machine overrides Vault Pin and Vault Value.
+        let batch = core_setting::pin_as(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &new_key,
+            machine_place,
+            Value::Int(30_000),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap();
+        apply_batch(&mut gate, b"machine-pin", 1002, batch);
+        assert_eq!(lease_ms(&gate).unwrap(), 30_000);
+
+        let clear_vpin = core_setting::clear_pin_as(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &new_key,
+            SettingPlace::Vault,
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap();
+        let set_vval = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &new_key,
+            SettingPlace::Vault,
+            Value::Int(55_000),
+        )
+        .unwrap();
+        apply_batch(&mut gate, b"vault-val", 1003, clear_vpin.and(set_vval));
+        assert_eq!(lease_ms(&gate).unwrap(), 30_000);
+
+        // 3. Conflicting run.lease_ms and run.try_lease_ms involving a Pin returns SETTING_UNREADABLE.
+        let conflict_pin = core_setting::pin_as(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &old_key,
+            machine_place,
+            Value::Int(25_000),
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap();
+        apply_batch(&mut gate, b"conflict-old-pin", 1004, conflict_pin);
+        assert_eq!(lease_ms(&gate).unwrap_err().word, words::SETTING_UNREADABLE);
+
+        let clear_old_pin = core_setting::clear_pin_as(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &old_key,
+            machine_place,
+            ChangeSigner::Owner,
+            None,
+        )
+        .unwrap();
+        let conflict_old_val = core_setting::set(
+            &gate.store.snapshot(),
+            &gate.tables.keys,
+            &old_key,
+            machine_place,
+            Value::Int(25_000),
+        )
+        .unwrap();
+        apply_batch(&mut gate, b"conflict-old-val", 1005, clear_old_pin.and(conflict_old_val));
+        assert_eq!(lease_ms(&gate).unwrap_err().word, words::SETTING_UNREADABLE);
+
+        // 4. Corrupt/unreadable Pin-only run.lease_ms at Vault returns SETTING_UNREADABLE.
+        let mut vault_corrupt = open_gate();
+        let draft = Draft::new(
+            pin_value_row_key(&new_key, &SettingPlace::Vault),
+            core_setting::KIND_VALUE,
+            core_setting::store_place(&SettingPlace::Vault),
+            b"corrupt-vault-pin".to_vec(),
+        );
+        apply_batch(&mut vault_corrupt, b"corrupt-vault", 1006, Batch::new().put(draft));
+        assert_eq!(lease_ms(&vault_corrupt).unwrap_err().word, words::SETTING_UNREADABLE);
+
+        // 5. Corrupt/unreadable Pin-only run.lease_ms at Machine returns SETTING_UNREADABLE.
+        let mut machine_corrupt = open_gate();
+        let m_place = SettingPlace::Machine(machine_corrupt.machine);
+        let draft = Draft::new(
+            pin_value_row_key(&new_key, &m_place),
+            core_setting::KIND_VALUE,
+            core_setting::store_place(&m_place),
+            b"corrupt-machine-pin".to_vec(),
+        );
+        apply_batch(&mut machine_corrupt, b"corrupt-machine", 1007, Batch::new().put(draft));
+        assert_eq!(lease_ms(&machine_corrupt).unwrap_err().word, words::SETTING_UNREADABLE);
+    }
 }

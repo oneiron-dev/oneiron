@@ -9,10 +9,13 @@
 //! one batch act for the rows it holds ([`rooting_payload`]). In a rooted vault the rows of a
 //! `sync: vault` key are a view of the fold, written by the Gate from [`projection`].
 
-use crate::change::{Actor, ChangeOf, Kin, RowRelation, SlotRef, change_of, record_change, relation};
-use crate::compare::{Direction, meet_many, value_fits};
+use crate::change::{
+    Actor, ChangeOf, Kin, RowRelation, SlotRef, change_of, record_change, record_pin_change,
+    relation,
+};
+use crate::compare::{Direction, direction_under, meet_many, value_fits};
 use core_decls::setting::{
-    ChangeSigner, KEY_MODEL_ROLES, KeyDecl, SeatSlotChange, SeatSlotPrevious, SetBy,
+    ChangeSigner, CompareRule, KEY_MODEL_ROLES, KeyDecl, SeatSlotChange, SeatSlotPrevious, SetBy,
     SlotRevision, SuppliedRule, Sync, ValueType,
 };
 use crate::key::KeyTable;
@@ -1547,33 +1550,45 @@ pub fn projection_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable, 
             batch = removal(batch, value_row_key(&slot.key, &slot.place), &slot.key, of);
         }
     }
+    let pin_removal = |batch: Batch, row: RowKey, key: &Name, of: ChangeOf| match record_pin_change(
+        view,
+        keys,
+        Batch::new(),
+        key,
+        of,
+        None,
+    ) {
+        Ok(entry) => expect_as_seen(view, &row, batch).and(entry).delete(row),
+        Err(_) => batch,
+    };
     let unbacked_pin = |(slot, decl, _): &(SlotId, &KeyDecl, SlotRead)| {
         !decl.retired && slot.place.row().is_none() && !part.pins.contains_key(slot)
     };
     for (slot, decl, stored) in stored_pins(view, keys).filter(unbacked_pin) {
-        let of = change_of(
+        let SlotRead::Value(pin_val) = stored else {
+            // An unreadable unbacked Pin stays (SG-2, fails closed).
+            continue;
+        };
+        if let Some(direction) = unbacked_pin_removal_direction(
+            part,
             decl,
             keys.supplied(&slot.key),
-            SettingPlace::Vault,
-            &stored,
-            None,
+            &slot,
+            &pin_val,
             &default_of(decl),
-        );
-        let stays = stored == SlotRead::Unreadable
-            || match &of {
-                ChangeOf::Value {
-                    direction: Direction::Loosens | Direction::CannotCompare,
-                    ..
-                } => true,
-                ChangeOf::Value {
-                    direction: Direction::Changed,
-                    from,
-                    ..
-                } => from.as_ref() == Some(&decl.strictest),
-                _ => false,
+        ) {
+            let of = ChangeOf::Value {
+                place: slot.place,
+                from: Some(pin_val),
+                to: None,
+                direction,
             };
-        if !stays {
-            batch = removal(batch, pin_value_row_key(&slot.key, &slot.place), &slot.key, of);
+            batch = pin_removal(
+                batch,
+                pin_value_row_key(&slot.key, &slot.place),
+                &slot.key,
+                of,
+            );
         }
     }
     for decl in keys.iter() {
@@ -1584,6 +1599,71 @@ pub fn projection_at_open(view: &dyn View, part: &SettingPart, keys: &KeyTable, 
         }
     }
     batch
+}
+
+/// Returns `None` when a readable unbacked Pin must stay, or `Some(direction)` when removing it
+/// cannot loosen past the guaranteed floor (or is required so the Pin cannot widen past a signed
+/// ceiling).
+fn unbacked_pin_removal_direction(
+    part: &SettingPart,
+    decl: &KeyDecl,
+    supplied: Option<&SuppliedRule>,
+    slot: &SlotId,
+    pin_val: &Value,
+    default: &DefaultRead,
+) -> Option<Direction> {
+    if decl.rule == CompareRule::NotComparable {
+        return (*pin_val != decl.strictest).then_some(Direction::Changed);
+    }
+    let default_val = match default {
+        DefaultRead::Accepted(d) => d.clone(),
+        DefaultRead::Lost | DefaultRead::Unreadable => decl.strictest.clone(),
+    };
+    let mut saw_tightens = false;
+    let mut saw_cannot_compare = false;
+    let mut saw_guaranteed_same = false;
+    let mut check = |baseline: &Value, guaranteed: bool| match direction_under(
+        decl, supplied, pin_val, baseline,
+    ) {
+        Direction::Tightens => saw_tightens = true,
+        Direction::CannotCompare => saw_cannot_compare = true,
+        Direction::Same if guaranteed => saw_guaranteed_same = true,
+        Direction::Same | Direction::Loosens | Direction::Changed => {}
+    };
+    check(&default_val, true);
+    let includes_projects = matches!(
+        slot.place,
+        SettingPlace::Project(_) | SettingPlace::Person(_) | SettingPlace::Circle(_)
+    );
+    for (s_id, s_slot) in part.slots.iter().chain(part.pins.iter()) {
+        if s_id.key != slot.key {
+            continue;
+        }
+        let guaranteed = s_id.place == SettingPlace::Vault || s_id.place == slot.place;
+        let governs =
+            guaranteed || (includes_projects && matches!(s_id.place, SettingPlace::Project(_)));
+        if !governs {
+            continue;
+        }
+        let (read, _) = s_slot
+            .counted(decl, supplied)
+            .read_counted(decl, &SlotRead::NoRow, &s_id.place);
+        let baseline = match read {
+            SlotRead::NoRow => continue,
+            SlotRead::Value(v) => v,
+            SlotRead::Unreadable => decl.strictest.clone(),
+        };
+        check(&baseline, guaranteed);
+    }
+    if saw_tightens {
+        Some(Direction::Tightens)
+    } else if saw_cannot_compare {
+        Some(Direction::CannotCompare)
+    } else if saw_guaranteed_same {
+        Some(Direction::Same)
+    } else {
+        None
+    }
 }
 
 fn projection_over(view: &dyn View, part: &SettingPart, keys: &KeyTable, default_of: &dyn Fn(&KeyDecl) -> DefaultRead) -> Batch {

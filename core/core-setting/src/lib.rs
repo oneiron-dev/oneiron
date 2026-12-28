@@ -61,7 +61,8 @@ pub use body_read::{
 pub use change::{
     Actor, ChangeOf, ChangeRow, Kin, MoveClass, RowRelation, SlotRef, check_change,
     check_pin_change, classify_change, classify_default, classify_default_change, classify_move,
-    classify_pin_change, decode_write_args, pin_change, record_change, relation, value_change,
+    classify_pin_change, decode_write_args, pin_change, record_change, record_pin_change,
+    relation, value_change,
 };
 pub use compare::{
     Direction, ValueBoundRules, direction, direction_under, meet, meet_of, no_wider, no_wider_of,

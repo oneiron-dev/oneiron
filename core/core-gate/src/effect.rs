@@ -624,7 +624,7 @@ mod egress {
             within_ms: Option<u64>,
             running: Option<&core_run::TryRow>,
         ) -> Result<SendPermit, Refusal> {
-            use core_setting::{SettingPlace, value_row_key};
+            use core_setting::{SettingPlace, pin_value_row_key, value_row_key};
             if self
                 .home_authority
                 .invalidated
@@ -694,9 +694,13 @@ mod egress {
                 request,
                 expires,
             };
-            let mut keys = vec![value_row_key(&ACCOUNT_SENDERS, &SettingPlace::Vault)];
+            let mut keys = vec![
+                value_row_key(&ACCOUNT_SENDERS, &SettingPlace::Vault),
+                pin_value_row_key(&ACCOUNT_SENDERS, &SettingPlace::Vault),
+            ];
             for place in [SettingPlace::Vault, SettingPlace::Machine(self.machine)] {
                 keys.push(value_row_key(&crate::tables::keys::TAKEOVER_MODE, &place));
+                keys.push(pin_value_row_key(&crate::tables::keys::TAKEOVER_MODE, &place));
             }
             let view = self.store.snapshot();
             let revisions: Vec<(RowKey, Option<Id>)> = keys

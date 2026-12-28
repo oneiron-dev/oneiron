@@ -12,8 +12,8 @@ use core_decls::setting::{ChangeSigner, KeyDecl, SuppliedRule};
 use crate::key::KeyTable;
 use crate::mark::mark_row_key;
 use crate::row::{
-    DefaultRead, SettingPlace, SlotRead, read_default, read_pin_slot, read_slot, slot_row_key,
-    store_place,
+    DefaultRead, SettingPlace, SlotRead, pin_row_key, read_default, read_pin_slot, read_slot,
+    slot_row_key, store_place,
 };
 use crate::slot::SlotStanding;
 use crate::{KIND_CHANGE, TABLE_CHANGE, Value, words};
@@ -363,16 +363,62 @@ pub(crate) const PURPOSE_CHANGE: Purpose = Purpose::new("setting.change");
 /// again from the same row, judged on the same view, is the same entry (SG17). A change from no row has no row to be
 /// named from, and a second one to the same value (set, cleared, set again) would take the name of the first: an
 /// entry takes the first name of its change that is free in the view, so it replaces none.
-pub fn record_change(view: &dyn View, keys: &KeyTable, batch: Batch, key: &Name, of: ChangeOf, under: Option<Id>) -> Result<Batch, Refusal> {
+pub fn record_change(
+    view: &dyn View,
+    keys: &KeyTable,
+    batch: Batch,
+    key: &Name,
+    of: ChangeOf,
+    under: Option<Id>,
+) -> Result<Batch, Refusal> {
+    record_change_with_key(view, keys, batch, key, of, under, false)
+}
+
+/// Like [`record_change`], but derives the `TABLE_CHANGE` row key and prior version from the Pin
+/// slot row key ([`pin_row_key`]) so Pin entries never collide with Value entries at the same
+/// `(key, place)`.
+pub fn record_pin_change(
+    view: &dyn View,
+    keys: &KeyTable,
+    batch: Batch,
+    key: &Name,
+    of: ChangeOf,
+    under: Option<Id>,
+) -> Result<Batch, Refusal> {
+    record_change_with_key(view, keys, batch, key, of, under, true)
+}
+
+fn record_change_with_key(
+    view: &dyn View,
+    keys: &KeyTable,
+    batch: Batch,
+    key: &Name,
+    of: ChangeOf,
+    under: Option<Id>,
+    is_pin: bool,
+) -> Result<Batch, Refusal> {
     let decl = keys.require(key)?;
     let (row_key, to) = match &of {
-        ChangeOf::Value { place, to, .. } => (slot_row_key(decl, place), encode(to)),
+        ChangeOf::Value { place, to, .. } => {
+            let rk = if is_pin {
+                pin_row_key(decl, place)
+            } else {
+                slot_row_key(decl, place)
+            };
+            (rk, encode(to))
+        }
         ChangeOf::Mark { to, .. } => (mark_row_key(key), encode(to)),
     };
     let to = to.map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))?;
     let prior = view.get(&row_key).map(|r| r.version().to_stored());
     let named = |again: u32| {
-        let (again, mut parts) = (again.to_be_bytes(), vec![row_key.table.as_str().as_bytes(), &row_key.key[..], prior.as_ref().map_or(&b"none"[..], |p| &p[..]), &to[..]]);
+        let again = again.to_be_bytes();
+        let mut parts = vec![
+            row_key.table.as_str().as_bytes(),
+            &row_key.key[..],
+            prior.as_ref().map_or(&b"none"[..], |p| &p[..]),
+            &to[..],
+        ];
         // The first entry of a change keeps the name it had before the entries were counted.
         parts.extend((again != [0; 4]).then_some(&again[..]));
         RowKey::new(TABLE_CHANGE, Id::of(PURPOSE_CHANGE, &parts).to_stored().to_vec())
@@ -384,7 +430,12 @@ pub fn record_change(view: &dyn View, keys: &KeyTable, batch: Batch, key: &Name,
         }
         rk = named(again);
     }
-    let draft = Draft::in_form(rk, KIND_CHANGE, store_place(&SettingPlace::Vault), &ChangeRow { key: key.clone(), of, under })
+    let row = ChangeRow {
+        key: key.clone(),
+        of,
+        under,
+    };
+    let draft = Draft::in_form(rk, KIND_CHANGE, store_place(&SettingPlace::Vault), &row)
         .map_err(|e| Refusal::new(words::DECLARATION_INVALID, e.to_string()))?;
     Ok(batch.put(draft))
 }
