@@ -533,7 +533,9 @@ fn an_alias_shows_no_people_row_a_post_or_a_read_was_not_shown_before() {
         &served_of(&mut lab, &roster_receipt),
     );
 
-    // 4. Positive control: a post addressing by handle DOES record Ariadne's People row in `served`.
+    // 4. A post addressing by handle resolves Ariadne via `scope.read_roster(labels: true)`
+    // (folded People labels), so it records the room's roster row without reading People rows
+    // through the metered view (`Measurement.served`).
     let by_handle_placing = TurnPlacing {
         addressed: vec![Addressed::Handle("Ari".into())],
         ..placing(lab.room.id, plain.head)
@@ -543,10 +545,17 @@ fn an_alias_shows_no_people_row_a_post_or_a_read_was_not_shown_before() {
         verbs::TURN_POST,
         &turn(by_handle_placing, "by handle"),
     );
-    let (_, by_handle_receipt) = done(by_handle_ans, &verbs::TURN_POST);
+    let (by_handle_bytes, by_handle_receipt) = done(by_handle_ans, &verbs::TURN_POST);
+    let by_handle: Posted = decode(&by_handle_bytes);
+    assert_eq!(
+        addressed_of(&mut lab, writer, &by_handle),
+        vec![ariadne.person.0],
+        "post by handle resolves Ariadne from folded roster labels"
+    );
     let handle_served = served_of(&mut lab, &by_handle_receipt);
+    assert_no_people_rows("post by handle", &handle_served);
     assert!(
-        handle_served.contains(&RowKey::by_id(TABLE_ENTITY, ariadne.person.0)),
-        "post by handle reads Ariadne's People row: {handle_served:?}"
+        handle_served.iter().any(|k| k.table.as_str() == "scope.room"),
+        "post by handle reads the room's scope.room row: {handle_served:?}"
     );
 }
