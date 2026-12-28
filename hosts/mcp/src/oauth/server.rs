@@ -1179,8 +1179,10 @@ impl OAuthService {
                     reply_view: seat.reply_view.clone(),
                 };
 
-                // Atomically revoke old access token AND add new access token inside one Books lock.
-                Books::with_lock(&books_path, || {
+                // Atomically verify the family's active access token is still present and NOT
+                // externally revoked in `mcp-books.json` (e.g. via `oneiron mcp-books revoke`),
+                // then revoke the old access token and add the rotated one inside one Books lock.
+                let externally_revoked = Books::with_lock(&books_path, || {
                     let mut live_books = Books::load(&books_path)?;
                     if live_books.issuer != self.config.public_issuer.raw
                         || live_books.scope != fam.scope
@@ -1189,11 +1191,29 @@ impl OAuthService {
                             "books issuer or scope changed during refresh",
                         ));
                     }
+                    let active_ok = live_books
+                        .entries
+                        .iter()
+                        .find(|entry| entry.digest.ct_eq(&old_access_digest))
+                        .is_some_and(|entry| !entry.revoked && entry.subject == fam.subject);
+                    if !active_ok {
+                        return Ok(true);
+                    }
                     live_books.revoke_by_digest(&old_access_digest);
                     live_books.add_entry(new_entry, Some(&self.config.keys_dir))?;
                     live_books.save_atomic(&books_path)?;
-                    Ok(())
+                    Ok(false)
                 })?;
+
+                if externally_revoked {
+                    state.families[idx].revoked = true;
+                    state.save_atomic(&state_path)?;
+                    return Ok(Err(error_json(
+                        400,
+                        "invalid_grant",
+                        "token family was revoked",
+                    )));
+                }
 
                 let live_fam = &mut state.families[idx];
                 live_fam.retired_refresh_digests.push(old_refresh_digest);

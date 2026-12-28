@@ -740,7 +740,7 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
     );
 
     // 9. Mint grant 3 and verify live grant.take_back + oneiron mcp-books revoke take effect immediately.
-    let (access_4, _refresh_4) = mint_grant(
+    let (access_4, refresh_4) = mint_grant(
         &home,
         oauth_addr,
         &client_id,
@@ -781,6 +781,32 @@ fn oauth_end_to_end_with_live_mcp_http_door() {
         after_books_revoke
             .header("WWW-Authenticate")
             .is_some_and(|w| w.contains("invalid_token"))
+    );
+
+    let refresh_after_books_revoke = raw_http(
+        oauth_addr,
+        "POST",
+        "/oauth/token",
+        &[
+            ("Host", PUBLIC_HOST),
+            ("Content-Type", "application/x-www-form-urlencoded"),
+        ],
+        &form_encode(&[
+            ("grant_type", "refresh_token"),
+            ("refresh_token", &refresh_4),
+            ("client_id", &client_id),
+            ("resource", PUBLIC_ENDPOINT),
+        ]),
+    )
+    .expect("POST /oauth/token after mcp-books revoke");
+    assert_eq!(
+        refresh_after_books_revoke.status, 400,
+        "refresh must be refused after oneiron mcp-books revoke: {}",
+        refresh_after_books_revoke.body
+    );
+    assert_eq!(
+        refresh_after_books_revoke.json()["error"],
+        json!("invalid_grant")
     );
 
     // 10. Scan <keys>/mcp-books.json and all <keys>/mcp-oauth-*.json on disk: zero raw secrets & mode 0o600.

@@ -1429,6 +1429,141 @@ fn refresh_rotation_reuse_family_revocation_and_isolation() {
 }
 
 #[test]
+fn refresh_rejected_after_external_books_revocation_or_entry_removal() {
+    let bx = TestBox::new("refresh-ext-rev");
+    bx.register_alice();
+    let svc = bx.make_service();
+    let now = 1_750_000_000u64;
+    let client_id = register_public_client(&svc, now);
+
+    let post_refresh = |token: &str, ts: u64| {
+        svc.handle(
+            Request {
+                method: "POST",
+                target: "/oauth/token",
+                headers: &[
+                    ("Host", PUBLIC_HOST),
+                    ("Content-Type", "application/x-www-form-urlencoded"),
+                ],
+                body: &form_encode(&[
+                    ("grant_type", "refresh_token"),
+                    ("refresh_token", token),
+                    ("client_id", &client_id),
+                    ("resource", PUBLIC_RESOURCE),
+                ]),
+            },
+            ts,
+        )
+    };
+
+    // Mint three independent families for alice: A, B, and C.
+    let (_, _, access_a, refresh_a) = approve_and_exchange(
+        &svc,
+        &client_id,
+        "verifier-ext-a-with-plenty-of-unreserved-chars-01234567890",
+        "state-ext-a",
+        now + 1,
+    );
+    let (_, _, access_b, refresh_b) = approve_and_exchange(
+        &svc,
+        &client_id,
+        "verifier-ext-b-with-plenty-of-unreserved-chars-01234567890",
+        "state-ext-b",
+        now + 3,
+    );
+    let (_, _, access_c, refresh_c) = approve_and_exchange(
+        &svc,
+        &client_id,
+        "verifier-ext-c-with-plenty-of-unreserved-chars-01234567890",
+        "state-ext-c",
+        now + 5,
+    );
+
+    // 1. Natural access-token expiry (entry.revoked == false, past access TTL but within refresh TTL)
+    //    MUST still rotate cleanly.
+    let after_access_expiry = now + DEFAULT_ACCESS_TTL_SECS + 60;
+    let rot_c = post_refresh(&refresh_c, after_access_expiry);
+    assert_eq!(rot_c.status, 200, "{}", rot_c.body);
+    let rot_c_json = resp_json(&rot_c);
+    let access_c2 = rot_c_json["access_token"].as_str().unwrap().to_string();
+    let refresh_c2 = rot_c_json["refresh_token"].as_str().unwrap().to_string();
+    let _ = access_c;
+
+    // 2. External revoke by digest (simulating `oneiron mcp-books revoke --digest ...`)
+    //    on Family B blocks Family B's refresh permanently without affecting Family A or C.
+    let books_path = mcp_books_in(&bx.keys_dir);
+    let digest_b = crate::http::books::BearerDigest::for_bearer(PUBLIC_ISSUER, &access_b);
+    Books::with_lock(&books_path, || {
+        let mut books = Books::load(&books_path)?;
+        assert!(books.revoke_by_digest(&digest_b));
+        books.save_atomic(&books_path)?;
+        Ok(())
+    })
+    .unwrap();
+    let count_before_b = Books::load(&books_path).unwrap().entries.len();
+
+    let rej_b1 = post_refresh(&refresh_b, after_access_expiry + 1);
+    assert_eq!(rej_b1.status, 400, "{}", rej_b1.body);
+    assert_eq!(resp_json(&rej_b1)["error"], json!("invalid_grant"));
+    assert_eq!(
+        Books::load(&books_path).unwrap().entries.len(),
+        count_before_b,
+        "rejected refresh must not add a new SeatEntry to mcp-books.json"
+    );
+    let state_after_b = OAuthState::load_or_empty(&oauth_state_in(&bx.keys_dir)).unwrap();
+    assert!(
+        state_after_b
+            .families
+            .iter()
+            .any(|f| f.active_access_digest.ct_eq(&digest_b) && f.revoked),
+        "externally revoked family must be permanently marked revoked in mcp-oauth-state.json"
+    );
+    let rej_b2 = post_refresh(&refresh_b, after_access_expiry + 2);
+    assert_eq!(rej_b2.status, 400, "{}", rej_b2.body);
+    assert_eq!(resp_json(&rej_b2)["error"], json!("invalid_grant"));
+
+    // 3. External revoke by subject (simulating `oneiron mcp-books revoke --subject alice`)
+    //    blocks Family A's refresh and leaves zero unrevoked entries for alice.
+    Books::with_lock(&books_path, || {
+        let mut books = Books::load(&books_path)?;
+        assert!(!books.revoke_by_subject(None, "alice", None).is_empty());
+        books.save_atomic(&books_path)?;
+        Ok(())
+    })
+    .unwrap();
+    let count_before_a = Books::load(&books_path).unwrap().entries.len();
+    let rej_a = post_refresh(&refresh_a, after_access_expiry + 3);
+    assert_eq!(rej_a.status, 400, "{}", rej_a.body);
+    assert_eq!(resp_json(&rej_a)["error"], json!("invalid_grant"));
+    let books_after_a = Books::load(&books_path).unwrap();
+    assert_eq!(books_after_a.entries.len(), count_before_a);
+    assert!(
+        books_after_a.entries.iter().all(|e| e.revoked),
+        "no unrevoked entry may be minted after subject revocation"
+    );
+    let _ = access_a;
+
+    // 4. Absent active access entry in mcp-books.json also fails closed on refresh.
+    let digest_c2 = crate::http::books::BearerDigest::for_bearer(PUBLIC_ISSUER, &access_c2);
+    Books::with_lock(&books_path, || {
+        let mut books = Books::load(&books_path)?;
+        books.entries.retain(|e| !e.digest.ct_eq(&digest_c2));
+        books.save_atomic(&books_path)?;
+        Ok(())
+    })
+    .unwrap();
+    let count_before_c = Books::load(&books_path).unwrap().entries.len();
+    let rej_c = post_refresh(&refresh_c2, after_access_expiry + 4);
+    assert_eq!(rej_c.status, 400, "{}", rej_c.body);
+    assert_eq!(resp_json(&rej_c)["error"], json!("invalid_grant"));
+    assert_eq!(
+        Books::load(&books_path).unwrap().entries.len(),
+        count_before_c,
+        "refresh with absent active access entry must fail closed without minting"
+    );
+}
+
+#[test]
 fn loopback_bind_and_wire_framing_cl_te_refusal() {
     let bx = TestBox::new("wire");
     let svc = Arc::new(bx.make_service());
