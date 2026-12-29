@@ -379,7 +379,7 @@ fn static_receipt_fails_closed_on_detector_error_and_fetched_matches_agentdef_by
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.3.0 2f4392fdd636ba96a7c882607765a27c725758db0205b6a9e8b7475bc9069790");
+    declaration_pin::holds(&[crate::declaration()], "0.4.0 9a5832dc3a411cc1545812ad6876eca33bd616ff52215c6cd4d4da222377ba3c");
 }
 
 #[path = "../../declaration_pin.rs"]
