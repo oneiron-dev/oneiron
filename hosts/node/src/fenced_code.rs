@@ -8,10 +8,10 @@
 //! caller (code mode's body, through the Gate) answers it in the next step. A name the start does not import traps
 //! the guest in the runner (`IMPORT_NOT_NAMED`), never here.
 //!
-//! What it does NOT do: count fuel or time (the process's limits bound it, and the run's own deadline where one is
-//! set), hand the program its input (code mode's `GuestInput`), or turn an import's text into the verb's form: an
-//! import's arguments are the bytes the program passes (a text as its UTF-8, any other value as its JSON), its answer
-//! the bytes as text.
+//! `INPUT` holds the caller's bytes. Each step spends fuel on Python trace events, not on the
+//! exchange with the host. The run's deadline, where set, still bounds the time of a step.
+//! An import's arguments are the bytes the program passes (a text as UTF-8, any other value as
+//! JSON), not converted to the verb's form. Its answer is the bytes as text.
 
 #[cfg(not(target_os = "macos"))]
 use crate::child::LANDLOCK_RUN_FENCE;
@@ -41,24 +41,44 @@ pub(crate) const GUEST_STEP: Duration = Duration::MAX;
 /// The interpreter of the guests.
 pub const PYTHON: &str = "/usr/bin/python3";
 
-/// The driver the interpreter runs: it reads frames as the supervisor writes them (a length, a flag, then a tag of 16
-/// bytes and the message) and answers each with one frame of the same tag. The first message is the program; it runs
-/// with every name it uses bound to an import of that name, so that a call of a dotted name answers its step and
+/// The driver reads and writes the supervisor's frames (a length, a flag, then the data).
+/// Each message starts with a 16-byte tag, echoed in the answer. The first message carries the
+/// program and input. Unknown names become imports, so a call of a dotted name answers its step and
 /// waits on the next one. An uncaught error answers what its traceback ends with, as Python words it: the line of the
 /// error, not where it was, and any notes on it after that; its type alone where no memory is left to word it. It is
 /// told whole, in parts that each fit a frame (a character is at most 12 bytes of JSON) and are asked for one by one;
 /// half a surrogate pair in it is spelled out.
 const DRIVER: &str = r#"import sys, json, io, builtins
 frame_in, frame_out = sys.stdin.buffer, sys.stdout.buffer
-def ask():
-    n = int.from_bytes(frame_in.read(5)[:4], 'little')
-    m = frame_in.read(n)
-    return m[:16], json.loads(m[16:].decode())
-def answer(tag, msg):
-    out = json.dumps(msg).encode()
-    frame_out.write((len(tag) + len(out)).to_bytes(4, 'little') + b'\0' + tag + out)
-    frame_out.flush()
 state = {}
+def ask():
+    data = bytearray()
+    while True:
+        header = frame_in.read(5)
+        data.extend(frame_in.read(int.from_bytes(header[:4], 'little')))
+        if not header[4]:
+            break
+    msg = json.loads(data[16:])
+    state.update(tag=data[:16], fuel=msg.get('fuel', 0), fuel_used=0)
+    return msg
+def answer(msg):
+    msg['fuel_used'] = state['fuel_used']
+    out = state['tag'] + json.dumps(msg).encode()
+    size = first['frame_bytes']
+    for start in range(0, len(out), size):
+        part = out[start:start + size]
+        more = start + size < len(out)
+        frame_out.write(len(part).to_bytes(4, 'little') + bytes([more]) + part)
+    frame_out.flush()
+class OutOfFuel(BaseException):
+    pass
+def trace(frame, event, arg):
+    if frame.f_globals is globals():
+        return None  # The driver's own calls are not guest work.
+    if state['fuel_used'] >= state['fuel']:
+        raise OutOfFuel()
+    state['fuel_used'] += 1
+    return trace
 class Held(Exception):
     pass
 class Refused(Exception):
@@ -73,8 +93,12 @@ class Import:
     def __call__(self, *args):
         a = args[0] if len(args) == 1 else list(args)
         b = a if isinstance(a, bytes) else a.encode() if isinstance(a, str) else json.dumps(a).encode()
-        answer(state['tag'], {'import': self._name, 'args': b.hex()})
-        state['tag'], got = ask()
+        sys.settrace(None)
+        try:
+            answer({'import': self._name, 'args': b.hex()})
+            got = ask()
+        finally:
+            sys.settrace(trace)
         if 'held' in got:
             raise Held()
         if 'answered' in got:
@@ -86,20 +110,25 @@ def names(code):
         if hasattr(c, 'co_names'):
             found |= names(c)
     return found
-state['tag'], first = ask()
+first = ask()
 printed = io.StringIO()
 try:
     code = compile(first['code'], 'program.py', 'exec')
     scope = {n: Import(n) for n in names(code) if not hasattr(builtins, n)}
     scope['Held'] = Held
+    scope['INPUT'] = bytes.fromhex(first.get('input', ''))
     real, sys.stdout = sys.stdout, printed
     try:
+        sys.settrace(trace)
         exec(code, scope)
     finally:
+        sys.settrace(None)
         sys.stdout = real
-    answer(state['tag'], {'done': printed.getvalue().encode().hex()})
+    answer({'done': printed.getvalue().encode().hex()})
+except OutOfFuel:
+    answer({'out_of_fuel': True})
 except Held:
-    answer(state['tag'], {'held': True})
+    answer({'held': True})
 except BaseException as e:
     sys.stdout = sys.__stdout__
     try:
@@ -110,10 +139,10 @@ except BaseException as e:
         said = type(e).__name__
     said, at = said.encode('utf-8', 'backslashreplace').decode(), 0
     while len(said) - at > 5000:
-        answer(state['tag'], {'trapped': said[at:at + 5000], 'more': True})
+        answer({'trapped': said[at:at + 5000], 'more': True})
         at += 5000
-        state['tag'], _ = ask()
-    answer(state['tag'], {'trapped': said[at:]})
+        ask()
+    answer({'trapped': said[at:]})
 "#;
 
 /// The fence code mode's starts are run behind: python3 behind the Landlock fence with a run's folder.
@@ -183,7 +212,13 @@ fn budget() -> ChildBudget {
 }
 
 impl InProgramFence for FencedPython {
-    fn load(&self, code: &[u8], _input: &[u8], _fuel: &mut u64) -> Result<Box<dyn InProgramGuest>, Name> {
+    // No guest code runs here. The first step supplies its fuel just like a resume.
+    fn load(
+        &self,
+        code: &[u8],
+        input: &[u8],
+        _fuel: &mut u64,
+    ) -> Result<Box<dyn InProgramGuest>, Name> {
         let code = std::str::from_utf8(code).map_err(|_| GUEST_TRAPPED)?;
         let run = self.folder().map_err(|_| FENCE_NOT_PROVED)?;
         // Proved with this run's folder in place on Linux; Seatbelt (or visible unproven badge) on macOS.
@@ -211,7 +246,11 @@ impl InProgramFence for FencedPython {
             budget: budget(),
         };
         let lease = supervisor.start(&spec).map_err(|refusal| refusal.word)?;
-        let first = Some(json!({"code": code}));
+        let first = Some(json!({
+            "code": code,
+            "input": hex(input),
+            "frame_bytes": spec.budget.frame_bytes,
+        }));
         Ok(Box::new(FencedGuest { lease, first, said: None }))
     }
 }
@@ -247,8 +286,11 @@ impl FencedGuest {
 }
 
 impl InProgramGuest for FencedGuest {
-    fn step(&mut self, answer: Option<ImportAnswer>, _fuel: &mut u64) -> GuestStep {
-        let message = match (self.first.take(), answer) {
+    fn step(&mut self, answer: Option<ImportAnswer>, fuel: &mut u64) -> GuestStep {
+        if *fuel == 0 {
+            return GuestStep::OutOfFuel;
+        }
+        let mut message = match (self.first.take(), answer) {
             (Some(first), _) => first,
             (None, Some(ImportAnswer::Answered { output })) => json!({"answered": hex(&output)}),
             (None, Some(answer)) if answer == ImportAnswer::held() => json!({"held": true}),
@@ -258,11 +300,14 @@ impl InProgramGuest for FencedGuest {
             (None, Some(ImportAnswer::Refused { word })) => json!({"refused": word.as_str()}),
             (None, None) => return GuestStep::Trapped { word: GUEST_TRAPPED },
         };
-        let Some(step) = self.ask(&message) else {
-            return GuestStep::Trapped {
-                word: GUEST_TRAPPED,
-            };
-        };
+        message["fuel"] = json!(*fuel);
+        let step = self.ask(&message).unwrap_or_default();
+        let used = step["fuel_used"].as_u64().unwrap_or(0).max(1);
+        *fuel = fuel.saturating_sub(used);
+        if step["out_of_fuel"] == true {
+            *fuel = 0;
+            return GuestStep::OutOfFuel;
+        }
         if step["held"] == true {
             return GuestStep::Trapped {
                 word: core_pack_api::runner::IMPORT_HELD,
@@ -297,4 +342,59 @@ fn unhex(text: &str) -> Option<Vec<u8>> {
         return None;
     }
     (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2)?, 16).ok()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use core_pack_api::runner::with_run_deadline;
+    use proofs_host::Machine;
+
+    #[test]
+    fn fenced_python_delivers_input_bytes_to_guest() {
+        let machine = Machine::new();
+        let python =
+            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
+                .unwrap();
+        // Hex plus the message header crosses a frame boundary in both directions.
+        let repeats = budget().frame_bytes as usize / 8;
+        let input = b"\x00\xce\xbb\xff".repeat(repeats);
+        let initial_fuel = 50;
+        let mut fuel = initial_fuel;
+        let mut guest = python
+            .load(b"print(INPUT.hex(), end='')", &input, &mut fuel)
+            .unwrap();
+        let GuestStep::Done { output } = guest.step(None, &mut fuel) else {
+            panic!("the program should print the input bytes");
+        };
+        assert!(output == b"00cebbff".repeat(repeats));
+        assert!(fuel < initial_fuel);
+    }
+
+    #[test]
+    fn fenced_python_enforces_fuel_budget_and_traps_out_of_fuel() {
+        let machine = Machine::new();
+        let python =
+            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
+                .unwrap();
+        let code = b"notes.find('x')\nwhile True:\n    pass";
+        let mut fuel = 50;
+        let mut guest = python.load(code, b"", &mut fuel).unwrap();
+        assert_eq!(guest.step(None, &mut 0), GuestStep::OutOfFuel);
+        assert_eq!(
+            guest.step(None, &mut fuel),
+            GuestStep::Import {
+                import: Name::new("notes.find"),
+                args: b"x".to_vec(),
+            }
+        );
+        assert!(fuel < 50);
+        let answer = ImportAnswer::Answered { output: vec![] };
+        fuel = 50;
+        // A broken trace must fail the test rather than leave the loop running forever.
+        let step = with_run_deadline(5_000, || guest.step(Some(answer), &mut fuel));
+        assert_eq!(step, GuestStep::OutOfFuel);
+        assert_eq!(fuel, 0);
+        assert_eq!(guest.step(None, &mut fuel), GuestStep::OutOfFuel);
+    }
 }
