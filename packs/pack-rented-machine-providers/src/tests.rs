@@ -730,7 +730,7 @@ fn a_box_is_not_created_when_the_provider_cannot_enforce_the_asked_end() {
 fn declaration_pin() {
     declaration_pin::holds(
         &crate::declarations(),
-        "0.4.0 33a4fb6125ac99a6f8acd99853106202532649ade405b3863a9c07d8ca6b675f",
+        "0.5.0 597a8261e9c1ece5a1cd531e8ba13b0c53cbd499181529722e083b38e47a16e3",
     );
 }
 
