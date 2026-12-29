@@ -198,3 +198,48 @@ impl KeptView for ByWord {
 proofs_harness::join!(
     h5_an_index_the_store_keeps_is_the_fold_of_its_table: fold_stored::equals::<ByWord>()
 );
+
+proptest! {
+    #[test]
+    fn even_empty_index_reads_trace_exactly_the_filed_keys_requested(
+        point in prop::collection::vec(any::<u8>(), 0..16),
+        probe in prop::collection::vec(any::<u8>(), 0..16),
+    ) {
+        let disk = ByWord::start();
+        let mut view = disk.store.snapshot();
+        let trace = Arc::new(std::sync::Mutex::new(ReadTrace::default()));
+        view.attach_trace(trace.clone());
+        view.indexed(&BY_WORD, &point).unwrap();
+        view.indexed_range(&BY_WORD.name, b"a", Some(b"c"), 1, true).unwrap();
+        view.indexed_entries(&BY_WORD, (b"z", b"row"), None, 1).unwrap();
+        let read = trace.lock().unwrap();
+        prop_assert!(!read.whole && !read.tables.contains(&T));
+        let covered = |key: &[u8]| read.indexed_ranges.iter().any(|(name, lo, hi)| {
+            *name == BY_WORD.name
+                && key >= lo.as_slice()
+                && hi.as_deref().is_none_or(|end| key < end)
+        });
+        let past = [point.as_slice(), &[0]].concat();
+        for key in [point.as_slice(), &past, &probe, b"a", b"b", b"c", b"z"] {
+            let between = (b"a".as_slice()..b"c".as_slice()).contains(&key);
+            let expected = key == point.as_slice() || between || key >= b"z".as_slice();
+            prop_assert_eq!(covered(key), expected);
+        }
+    }
+}
+
+#[test]
+fn a_129th_distinct_index_range_spills_to_the_underlying_table() {
+    let disk = ByWord::start();
+    let mut view = disk.store.snapshot();
+    let trace = Arc::new(std::sync::Mutex::new(ReadTrace::default()));
+    view.attach_trace(trace.clone());
+    for key in (0..128u8).chain([0]) {
+        view.indexed(&BY_WORD, &[key]).unwrap();
+    }
+    assert_eq!(trace.lock().unwrap().indexed_ranges.len(), 128);
+    view.indexed(&BY_WORD, &[128]).unwrap();
+    let read = trace.lock().unwrap();
+    assert!(read.tables.contains(&T));
+    assert!(read.indexed_ranges.len() <= 128);
+}

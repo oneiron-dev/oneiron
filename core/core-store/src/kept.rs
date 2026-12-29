@@ -4,7 +4,7 @@
 //! search here, so a search does not sum every word document of the vault at each call).
 
 use core_base::register::Name;
-use core_rows::store::RowKey;
+use core_rows::store::{RowIndex, RowKey};
 use std::any::Any;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -72,15 +72,19 @@ const MAX_TRACE_KEYS: usize = 512;
 const MAX_TRACE_PREFIXES: usize = 128;
 const MAX_TRACE_RANGES: usize = 128;
 
-/// Coarse read footprint recorded when a [`crate::Snapshot`] has a trace attached.
+/// Read footprint recorded when a [`crate::Snapshot`] has a trace attached.
 ///
-/// Captures point keys (including misses), prefix scans, bounded range scans, whole-table scans,
+/// Captures point keys (including misses), prefixes, row and index ranges, whole-table scans,
 /// and full-store reads so a subscription knows which committed rows can alter its answer.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadTrace {
     pub keys: BTreeSet<RowKey>,
     pub prefixes: BTreeSet<(Name, Vec<u8>)>,
     pub ranges: BTreeSet<(Name, Vec<u8>, Option<Vec<u8>>)>,
+    /// Half-open intervals of filed keys, by index name (not table name).
+    pub indexed_ranges: BTreeSet<(Name, Vec<u8>, Option<Vec<u8>>)>,
+    /// The fallback for a reader that cannot derive an index's keys from a feed item.
+    pub index_tables: BTreeMap<Name, Name>,
     pub tables: BTreeSet<Name>,
     pub whole: bool,
 }
@@ -120,6 +124,22 @@ impl ReadTrace {
             .insert((table.clone(), from.to_vec(), to.map(Vec::from)));
     }
 
+    pub fn trace_indexed_range(&mut self, index: &RowIndex, lo: &[u8], hi: Option<&[u8]>) {
+        if self.whole || self.tables.contains(&index.table) {
+            return;
+        }
+        let range = (index.name.clone(), lo.to_vec(), hi.map(Vec::from));
+        if self.indexed_ranges.len() >= MAX_TRACE_RANGES && !self.indexed_ranges.contains(&range) {
+            self.note_table(&index.table);
+            return;
+        }
+        if self.indexed_ranges.insert(range) {
+            self.index_tables
+                .entry(index.name.clone())
+                .or_insert_with(|| index.table.clone());
+        }
+    }
+
     pub fn note_table(&mut self, table: &Name) {
         if self.whole {
             return;
@@ -128,6 +148,9 @@ impl ReadTrace {
             self.keys.retain(|k| &k.table != table);
             self.prefixes.retain(|(t, _)| t != table);
             self.ranges.retain(|(t, _, _)| t != table);
+            self.indexed_ranges
+                .retain(|(name, _, _)| self.index_tables.get(name) != Some(table));
+            self.index_tables.retain(|_, t| t != table);
         }
     }
 
@@ -136,6 +159,8 @@ impl ReadTrace {
         self.keys.clear();
         self.prefixes.clear();
         self.ranges.clear();
+        self.indexed_ranges.clear();
+        self.index_tables.clear();
         self.tables.clear();
     }
 }

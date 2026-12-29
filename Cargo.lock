@@ -661,8 +661,11 @@ dependencies = [
  "core-setting",
  "core-store",
  "core-vault",
+ "pack-notes",
+ "pack-tasks",
  "postcard",
  "proofs-harness",
+ "proofs-host",
  "serde",
  "tempfile",
 ]

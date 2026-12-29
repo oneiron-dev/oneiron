@@ -41,5 +41,8 @@ postcard = { workspace = true }
 opened_for_its_tests = []
 
 [dev-dependencies]
+pack-notes = { path = "../../packs/pack-notes" }
+pack-tasks = { path = "../../packs/pack-tasks" }
 proofs-harness = { workspace = true }
+proofs-host = { workspace = true }
 tempfile = { workspace = true }

@@ -287,7 +287,7 @@ fn filed_by_kind(row: &Row) -> std::collections::BTreeSet<Vec<u8>> {
 }
 
 /// The index of `table` by kind, where Memory keeps one.
-fn by_kind(table: &Name) -> Option<core_rows::store::RowIndex> {
+pub fn by_kind(table: &Name) -> Option<core_rows::store::RowIndex> {
     [ENTITY_BY_KIND, RECORD_BY_KIND].into_iter().find(|index| index.table == *table)
 }
 

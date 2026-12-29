@@ -993,7 +993,9 @@ impl View for Snapshot {
         }
         let _span = self.read_span();
         self.note(&index.table);
-        self.trace_table(&index.table);
+        if let Some(trace) = &self.trace {
+            hold(trace).trace_indexed_range(index, key, Some(&[key, &[0]].concat()));
+        }
         let first: Filed = (index.name.clone(), key.to_vec(), Vec::new());
         let ours = |(name, filed, _): &Filed| *name == index.name && filed.as_slice() == key;
         let filed = self
@@ -1024,7 +1026,9 @@ impl View for Snapshot {
         }
         let _span = self.read_span();
         self.note(&index.table);
-        self.trace_table(&index.table);
+        if let Some(trace) = &self.trace {
+            hold(trace).trace_indexed_range(index, lo, hi);
+        }
         let bound = |key: &[u8]| (name.clone(), key.to_vec(), Vec::new());
         let first = bound(lo);
         let mut end = hi.map(bound);
@@ -1063,7 +1067,9 @@ impl View for Snapshot {
         }
         let _span = self.read_span();
         self.note(&index.table);
-        self.trace_table(&index.table);
+        if let Some(trace) = &self.trace {
+            hold(trace).trace_indexed_range(index, from.0, to);
+        }
         let first: Filed = (index.name.clone(), from.0.to_vec(), from.1.to_vec());
         let end: Option<Filed> = to.map(|to| (index.name.clone(), to.to_vec(), Vec::new()));
         let mut entries = self.filed_between(&first, end.as_ref());

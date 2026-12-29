@@ -343,6 +343,45 @@ impl Vault {
     // Calls
     // -----------------------------------------------------------------------------------------
 
+    /// Run subscription reads as a bound device (None: the Owner) on the first machine.
+    /// The host only lends its Gate for immutable reads. As for signing a project birth,
+    /// close it while using the machine's own folders, then give it back the vault.
+    pub fn with_subscriber<T>(
+        &mut self,
+        who: Option<&KeyHandle>,
+        read: impl FnOnce(&mut core_gate::Gate, &core_gate::call::BoundKey, core_gate::Times) -> T,
+    ) -> T {
+        use core_gate::open::{OpenArgs, Start, StoreAt};
+        use core_gate::types::Clock;
+
+        assert!(!self.joining && !self.hosted);
+        self.close();
+        let answer = {
+            let _guard = crate::NO_STARTED_PROCESS_RUNS.read().unwrap_or_else(|e| e.into_inner());
+            let keys = crate::keystore_again(&self.machine.keys());
+            let opened = self.machine.clock.now();
+            let mut gate = OpenArgs::new(StoreAt::Folder(self.machine.data()), keys, opened)
+                .start(Start::OwnersKey)
+                .compiled(self.build.compiled.clone())
+                .bodies(self.build.bodies.clone())
+                .open()
+                .expect("open the subscription's Gate");
+            // A handshake must be newer than the last open.
+            let call = self.step();
+            let times = self.machine.clock.now();
+            let proof = match who {
+                Some(key) => self
+                    .device_keys()
+                    .proof(key, &gate.challenge_for(call, times).message()),
+                None => gate.present_signing_key(call, times).expect("Owner's key"),
+            };
+            let bound = gate.bind_key(call, &proof, times).expect("bind the caller");
+            read(&mut gate, &bound, times)
+        };
+        self.reopen();
+        answer
+    }
+
     /// One call, the Gate's answer as it is. `who` is `None` for the key this machine signs with (the Owner's on
     /// the vault's first machine, the machine's own on a paired one; on a hosted vault the Owner's sign-in), or the
     /// key of a person on the device ([`Vault::let_in`]).

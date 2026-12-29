@@ -2241,7 +2241,7 @@ impl NarrowedView {
         after: Option<&[u8]>,
         limit: usize,
     ) -> Vec<core_rows::memory::Seen> {
-        self.page(table, &|row| filter.selects(row), prefix, after, limit)
+        self.page(table, filter, None, prefix, after, limit)
     }
 
     /// `MemoryCalls::read_by_clocks`: the rows of a content table `filter` and `by` select, cut at `limit` (0: no
@@ -2254,10 +2254,10 @@ impl NarrowedView {
         by: &core_rows::memory::ByClocks,
         limit: usize,
     ) -> Vec<core_rows::memory::Seen> {
-        let selects = |row: &Row| filter.selects(row) && by.selects(table, row);
         if !by.last_written_first {
-            return self.page(table, &selects, b"", None, limit);
+            return self.page(table, filter, Some(by), b"", None, limit);
         }
+        let selects = |row: &Row| filter.selects(row) && by.selects(table, row);
         if !content(table) {
             return Vec::new();
         }
@@ -2326,11 +2326,12 @@ impl NarrowedView {
         shown.take(cut).collect()
     }
 
-    /// The page of [`Self::read_rows_after`], of the rows `selects` says yes to.
+    /// The page of [`Self::read_rows_after`], optionally narrowed by clocks as well.
     fn page(
         &self,
         table: &Name,
-        selects: &dyn Fn(&Row) -> bool,
+        filter: &core_rows::memory::Filter,
+        by: Option<&core_rows::memory::ByClocks>,
         prefix: &[u8],
         after: Option<&[u8]>,
         limit: usize,
@@ -2345,15 +2346,30 @@ impl NarrowedView {
             .filter(|past| past.as_slice() > prefix)
             .unwrap_or_else(|| prefix.to_vec());
         let to = prefix_end(prefix);
+        // A single kind's entries are already in row-key order. Use the same cursor and
+        // visibility checks, but let the snapshot trace only that kind, even on a miss.
+        let indexed = match (prefix, filter.kinds.as_slice()) {
+            ([], [kind]) => core_memory::read::by_kind(table).map(|index| {
+                let key = kind.as_str().as_bytes();
+                (index, key, next_key(key))
+            }),
+            _ => None,
+        };
+        let window_from = |cursor: &[u8], size| {
+            let base = self.base.borrow();
+            if let Some((index, key, end)) = &indexed
+                && let Some(rows) = base.indexed_entries(index, (key, cursor), Some(end), size)
+            {
+                return rows.into_iter().map(|(_, k, row)| (k, row)).collect();
+            }
+            base.scan_range(table, cursor, to.as_deref(), size)
+        };
         let mut window = if limit == 0 { usize::MAX } else { limit };
         let mut out: Vec<(RowKey, Row)> = Vec::new();
         let mut looked = 0;
         while out.len() < cut {
             let at_once = self.at_once(window);
-            let rows = self
-                .base
-                .borrow()
-                .scan_range(table, &cursor, to.as_deref(), at_once);
+            let rows = window_from(&cursor, at_once);
             let Some(last) = rows.last().map(|(k, _)| k.clone()) else {
                 break;
             };
@@ -2366,7 +2382,7 @@ impl NarrowedView {
                     return self.hand_out(out);
                 }
                 looked += 1;
-                if !selects(&row) {
+                if !filter.selects(&row) || by.is_some_and(|clock| !clock.selects(table, &row)) {
                     continue;
                 }
                 let key = RowKey::new(table.clone(), k);

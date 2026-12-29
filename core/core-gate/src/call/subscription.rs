@@ -58,7 +58,6 @@ pub fn is_structural_table(table: &Name) -> bool {
             | "project.card"
             | "project.revision"
             | "memory.holders"
-            | "memory.owner_access"
             | "memory.erased_by_key"
             | "memory.erase_swept"
             | "memory.archived"
@@ -94,13 +93,24 @@ fn place_may_overlap(read_place: Option<Place>, row_place: Place) -> bool {
     read_place == log || row_place == log || read_place.stricter(&row_place).is_some()
 }
 
-/// Coarse dependency footprint captured during one zero-write subscription evaluation.
+/// These two indexes file each row under its kind's bytes alone. The feed carries that kind
+/// even for deletes and for the removal half of a change of kind.
+fn is_kind_index(name: &Name, table: &Name) -> bool {
+    core_memory::read::by_kind(table).is_some_and(|index| index.name == *name)
+}
+
+fn in_range(key: &[u8], lo: &[u8], hi: Option<&[u8]>) -> bool {
+    key >= lo && hi.is_none_or(|end| key < end)
+}
+
+/// Dependency footprint captured during one zero-write subscription evaluation.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ReadDeps {
     pub place: Option<Place>,
     pub keys: BTreeSet<RowKey>,
     pub prefixes: BTreeSet<(Name, Vec<u8>)>,
     pub ranges: BTreeSet<(Name, Vec<u8>, Option<Vec<u8>>)>,
+    pub indexed_ranges: BTreeSet<(Name, Vec<u8>, Option<Vec<u8>>)>,
     pub tables: BTreeSet<Name>,
     pub whole: bool,
     pub refused: bool,
@@ -129,11 +139,19 @@ impl ReadDeps {
         for key in read_inside {
             t.note_key(key);
         }
+        // Resolve opaque indexes once, not on each feed item. A put may remove an old
+        // index key that cannot be recovered even by fetching the new row.
+        for (name, table) in t.index_tables {
+            if !is_kind_index(&name, &table) {
+                t.tables.insert(table);
+            }
+        }
         Self {
             place,
             keys: t.keys,
             prefixes: t.prefixes,
             ranges: t.ranges,
+            indexed_ranges: t.indexed_ranges,
             tables: t.tables,
             whole: t.whole,
             refused,
@@ -156,12 +174,16 @@ impl ReadDeps {
         {
             return true;
         }
-        if self.ranges.iter().any(|(table, lo, hi)| {
-            table == &key.table
-                && key.key.as_slice() >= lo.as_slice()
-                && hi
-                    .as_ref()
-                    .is_none_or(|hi| key.key.as_slice() < hi.as_slice())
+        if self
+            .ranges
+            .iter()
+            .any(|(table, lo, hi)| table == &key.table && in_range(&key.key, lo, hi.as_deref()))
+        {
+            return true;
+        }
+        if self.indexed_ranges.iter().any(|(name, lo, hi)| {
+            is_kind_index(name, &key.table)
+                && in_range(item.entry.kind.as_str().as_bytes(), lo, hi.as_deref())
         }) {
             return true;
         }
