@@ -11,6 +11,7 @@ layer = "pack"
 
 [dependencies]
 core-pack-api = { workspace = true }
+forms-artifacts = { path = "../forms-artifacts" }
 forms-lens = { path = "../forms-lens" }
 serde = { workspace = true }
 postcard = { workspace = true }
@@ -34,6 +35,7 @@ core-setting = { workspace = true }
 core-store = { workspace = true }
 core-vault = { workspace = true }
 host-node = { workspace = true }
+pack-artifacts = { path = "../pack-artifacts" }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
 # The rows the tests draw and refer to are notes: the small pack that has landed.

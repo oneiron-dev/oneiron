@@ -1,6 +1,7 @@
 //! The body: one entry per verb. It writes nothing itself: it answers output bytes and a batch of the rows it wants
 //! changed. Every power was judged before it runs; it asks nobody.
 
+mod artifacts;
 mod cards;
 mod default_view;
 mod refs;
@@ -195,7 +196,7 @@ impl CompiledBody for LensBody {
             let answer = self.card_read(cx, view, core, self.args(name, cx, input)?)?;
             self.theme_card(cx, answer)
         } else {
-            Err(no_such_entry(name))
+            self.fill_artifact(name, cx, view, input, core)
         }
     }
 

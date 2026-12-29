@@ -22,11 +22,11 @@ const FIELD_PACK: &str = "slot.pack";
 const FIELD_VIEW: &str = "slot.view";
 const FIELD_FINGERPRINT: &str = "fingerprint";
 
-fn of_slot(entity: &EntityBody, slot: &Slot) -> bool {
+pub(super) fn of_slot(entity: &EntityBody, slot: &Slot) -> bool {
     entity.fields.get(FIELD_PACK).map(String::as_str) == Some(slot.pack.as_str()) && entity.fields.get(FIELD_VIEW) == Some(&slot.view)
 }
 
-fn slot_of(entity: &EntityBody) -> Option<Slot> {
+pub(super) fn slot_of(entity: &EntityBody) -> Option<Slot> {
     Some(Slot {
         pack: Name::parse(entity.fields.get(FIELD_PACK)?).ok()?,
         view: entity.fields.get(FIELD_VIEW)?.clone(),

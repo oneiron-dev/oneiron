@@ -1,5 +1,5 @@
 //! The pack's input and output forms: the arguments inside the core's frame and the output bytes of each verb, and
-//! the request and the answer of the port `lens.live`. All are encoded with postcard, fields in the order written
+//! the ports `lens.live` and `artifacts.kind`. All are encoded with postcard, fields in the order written
 //! here. Where a field holds a tree, a render or a surface it holds the JSON TEXT of the wire's type ([`crate::wire`]):
 //! the wire is JSON, and a host reads it as such.
 
@@ -16,6 +16,24 @@ pub use forms_lens::{
 };
 
 pub use forms_lens::theme::*;
+
+pub use forms_artifacts::{
+    ArtifactAsked, Carried, CarryAsked, FileMade, Pinned, Unit, VersionAsked, VersionSeen,
+};
+
+// Only the tree entry operation still lives in pack-artifacts rather than forms-artifacts.
+// Keep its two postcard forms in the publisher's field order.
+#[derive(Serialize, Deserialize)]
+pub struct EntryAsked {
+    pub artifact: RowKey,
+    pub version: u64,
+    pub path: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct EntryMade {
+    pub bytes: Vec<u8>,
+}
 
 /// The names of the forms, as the declaration gives them.
 pub mod names {
@@ -47,6 +65,16 @@ pub mod names {
     pub const CARD_READ: Name = Name::new("lens.form.card_read");
     pub const LIVE_REQUEST: Name = Name::new("lens.form.live_request");
     pub const LIVE_ANSWER: Name = Name::new("lens.form.live_answer");
+    pub const ARTIFACT_ASKED: Name = Name::new("artifacts.form.artifact_asked");
+    pub const VERSION_ASKED: Name = Name::new("artifacts.form.version_asked");
+    pub const VERSIONS: Name = Name::new("artifacts.form.versions");
+    pub const UNITS: Name = Name::new("artifacts.form.units");
+    pub const CARRY_ASKED: Name = Name::new("artifacts.form.carry_asked");
+    pub const CARRIED: Name = Name::new("artifacts.form.carried");
+    pub const FILE_MADE: Name = Name::new("artifacts.form.file_made");
+    pub const PINNED: Name = Name::new("artifacts.form.pinned");
+    pub const ENTRY_ASKED: Name = Name::new("artifacts.form.entry_asked");
+    pub const ENTRY_MADE: Name = Name::new("artifacts.form.entry_made");
 }
 
 /// The input of `lens.withdraw`: one version by its id.
@@ -221,7 +249,9 @@ pub enum Locator {
     Whole,
     /// Bytes `from..to` of the row's text, on character boundaries.
     TextSpan { from: u64, to: u64 },
-    /// A locator in a form of the row's own kind (a span of time of an artifact): the form's name and its bytes.
+    /// A range in the row's own kind: `form` is the kind name and `bytes` is a postcard
+    /// pair of `u64` byte offsets as in `TextSpan`. It addresses the document, claim value,
+    /// or record, turn or message text. `from..to` must be nonempty and on UTF-8 boundaries.
     InForm { form: Name, bytes: Vec<u8> },
 }
 
@@ -365,6 +395,16 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<CardRead>(names::CARD_READ);
     w.form::<LiveRequest>(names::LIVE_REQUEST);
     w.form::<LiveAnswer>(names::LIVE_ANSWER);
+    w.form::<ArtifactAsked>(names::ARTIFACT_ASKED);
+    w.form::<VersionAsked>(names::VERSION_ASKED);
+    w.form::<Vec<VersionSeen>>(names::VERSIONS);
+    w.form::<Vec<Unit>>(names::UNITS);
+    w.form::<CarryAsked>(names::CARRY_ASKED);
+    w.form::<Carried>(names::CARRIED);
+    w.form::<FileMade>(names::FILE_MADE);
+    w.form::<Pinned>(names::PINNED);
+    w.form::<EntryAsked>(names::ENTRY_ASKED);
+    w.form::<EntryMade>(names::ENTRY_MADE);
 }
 
 #[cfg(test)]

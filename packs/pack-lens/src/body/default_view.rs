@@ -3,84 +3,174 @@
 //! in steps. Every atom that shows a row carries a reference made here from the row as it was read.
 
 use super::LensBody;
+use super::refs::{Content, Read};
 use crate::file::cut;
 use crate::forms::{AtomRef, LensFile, LensRef, Locator, Slot};
 use crate::keys;
-use crate::wire::atom::{CollectionAtom, LedgerCell, LedgerRowAtom, LensAtom, LensNode, LensText, SectionAtom, ThreadEntryAtom};
+use crate::wire::atom::{
+    CollectionAtom, LedgerCell, LedgerRowAtom, LensAtom, LensNode, LensText, SectionAtom,
+    ThreadEntryAtom,
+};
 use crate::wire::generated_ui::GeneratedLens;
 use crate::wire::wire_ids::LensAtomId;
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::rows::memory::{EntityBody, EntityId, RecordBody, TABLE_ENTITY, TABLE_RECORD};
-use core_pack_api::rows::store::{Row, RowKey, View};
+use core_pack_api::rows::conversation::{TABLE_MESSAGE, TABLE_TURN};
+use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD};
+use core_pack_api::rows::store::{RowKey, View};
 use core_pack_api::{ActContext, CoreCalls};
 
 impl LensBody {
-    /// Every row of a table that Memory shows this act inside the place of the call, read in steps of
-    /// `lens.default.read_step` keys: a longer list is read in more steps, it is not cut.
-    fn shown_rows(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, table: &Name) -> Vec<(RowKey, Row)> {
+    /// Scan for keys in steps. Only a successful reference read supplies a row to draw.
+    fn shown_rows<'a>(
+        &'a self,
+        cx: &'a ActContext,
+        view: &'a dyn View,
+        core: &'a dyn CoreCalls,
+        table: &'a Name,
+    ) -> impl Iterator<Item = (RowKey, Read)> + 'a {
         let step = self.number(cx, &keys::DEFAULT_READ_STEP).max(1);
-        let (mut rows, mut from) = (Vec::new(), Vec::new());
-        loop {
-            let stretch = view.scan_range(table, &from, None, step);
-            let Some((last, _)) = stretch.last() else { break };
-            // The next step starts right after the last key of this one.
-            from = [last.as_slice(), &[0]].concat();
-            let whole = stretch.len() == step;
-            for (key, _) in stretch {
-                let key = RowKey::new(table.clone(), key);
-                if let Some(row) = core.memory().read_row(view, &key).filter(|row| row.place.is_inside(&cx.place)) {
-                    rows.push((key, row));
-                }
+        let mut from = Some(Vec::new());
+        std::iter::from_fn(move || {
+            let page = view.scan_range(table, &from.take()?, None, step);
+            if page.len() == step {
+                let mut next = page.last()?.0.clone();
+                next.push(0);
+                from = Some(next);
             }
-            if !whole {
-                break;
+            Some(page)
+        })
+        .flatten()
+        .filter_map(move |(key, row)| {
+            // This pack's own versions are not vault content for the default view.
+            if row.kind == crate::kinds::LENS {
+                return None;
             }
-        }
-        rows
+            let key = RowKey::new(table.clone(), key);
+            let read = self.read_for_ref(cx, view, core, &key)?;
+            Some((key, read))
+        })
     }
 
-    /// The default view of a slot, for this viewer: the file, and the reference of every atom that shows a row.
-    pub(super) fn default_view(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, slot: &Slot) -> Result<(LensFile, Vec<AtomRef>), Refusal> {
+    pub(super) fn default_view(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        slot: &Slot,
+    ) -> Result<(LensFile, Vec<AtomRef>), Refusal> {
         let bounds = self.bounds(cx);
         let refused = |why: crate::Error| super::render::tree_refused(why);
         let text = |words: &str| LensText::new(cut(words, bounds.text_max)).map_err(refused);
-        let (lines, line_bytes, excerpt) = (self.number(cx, &keys::DEFAULT_DOSSIER_LINES), self.number(cx, &keys::DEFAULT_DOSSIER_LINE_BYTES), self.number(cx, &keys::DEFAULT_EXCERPT_BYTES));
-        let mut root = LensNode::new(LensAtomId::new("default-vault").map_err(refused)?, LensAtom::Sheet(CollectionAtom { title: text(&slot.view)?, rows: Vec::new() }));
+        let lines = self.number(cx, &keys::DEFAULT_DOSSIER_LINES);
+        let line_bytes = self.number(cx, &keys::DEFAULT_DOSSIER_LINE_BYTES);
+        let excerpt = self.number(cx, &keys::DEFAULT_EXCERPT_BYTES);
+        let mut root = LensNode::new(
+            LensAtomId::new("default-vault").map_err(refused)?,
+            LensAtom::Sheet(CollectionAtom {
+                title: text(&slot.view)?,
+                rows: Vec::new(),
+            }),
+        );
         let mut refs = Vec::new();
-        // An atom that shows a row is tied to it by a reference made as `lens.ref.make` makes one.
-        let mut shows = |node: LensNode, row: &RowKey, root: &mut LensNode| {
-            if let Some(pinned) = self.read_for_ref(cx, view, core, row).and_then(|read| super::refs::pin(row, &Locator::Whole, &read)) {
-                refs.push(AtomRef { atom: node.id.as_str().to_string(), reference: LensRef { row: row.clone(), locator: Locator::Whole, pinned } });
-            }
+        let mut shows = |node: LensNode, reference: LensRef| {
+            refs.push(AtomRef {
+                atom: node.id.as_str().to_string(),
+                reference,
+            });
             root.children.push(node);
         };
-        // The ledger: one row for each entity; the dossier: the first lines of each entity's document.
-        for (index, (key, row)) in self.shown_rows(cx, view, core, &TABLE_ENTITY).into_iter().enumerate() {
-            // A lens version is no content of the vault's: this pack's own kind is left out of the view.
-            if row.kind == crate::kinds::LENS {
+        // The ledger and dossier share the same read and pin.
+        for (index, (key, read)) in self.shown_rows(cx, view, core, &TABLE_ENTITY).enumerate() {
+            let Content::Document {
+                label,
+                text: document,
+            } = &read.content
+            else {
                 continue;
-            }
-            let (Some(entity), Some(id)) = (row.read::<EntityBody>(), Id::from_stored(&key.key)) else { continue };
-            let Some(document) = core.memory().read_document(view, EntityId(id)) else { continue };
-            let cells = vec![LedgerCell { label: text("name")?, value: text(&entity.label)? }, LedgerCell { label: text("kind")?, value: text(entity.kind.as_str())? }];
-            let ledger = LensNode::new(LensAtomId::new(format!("default-vault-ledger-{index}")).map_err(refused)?, LensAtom::LedgerRow(LedgerRowAtom { cells, status: None, seal: None }));
-            shows(ledger, &key, &mut root);
+            };
+            let pinned = read.whole_pin(&key);
+            let reference = LensRef {
+                row: key,
+                locator: Locator::Whole,
+                pinned,
+            };
+            let cells = vec![
+                LedgerCell {
+                    label: text("name")?,
+                    value: text(label)?,
+                },
+                LedgerCell {
+                    label: text("kind")?,
+                    value: text(read.kind.as_str())?,
+                },
+            ];
+            let ledger = LensNode::new(
+                LensAtomId::new(format!("default-vault-ledger-{index}")).map_err(refused)?,
+                LensAtom::LedgerRow(LedgerRowAtom {
+                    cells,
+                    status: None,
+                    seal: None,
+                }),
+            );
+            shows(ledger, reference.clone());
             if !document.is_empty() {
-                let section = SectionAtom { title: text(&entity.label)?, lines: document.lines().take(lines).map(|line| text(cut(line, line_bytes))).collect::<Result<_, _>>()? };
-                let dossier = LensNode::new(LensAtomId::new(format!("default-vault-dossier-{index}")).map_err(refused)?, LensAtom::DossierSection(section));
-                shows(dossier, &key, &mut root);
+                let section = SectionAtom {
+                    title: text(label)?,
+                    lines: document
+                        .lines()
+                        .take(lines)
+                        .map(|line| text(cut(line, line_bytes)))
+                        .collect::<Result<_, _>>()?,
+                };
+                let dossier = LensNode::new(
+                    LensAtomId::new(format!("default-vault-dossier-{index}")).map_err(refused)?,
+                    LensAtom::DossierSection(section),
+                );
+                shows(dossier, reference);
             }
         }
-        // The thread: one entry for each record, with an excerpt of its text.
-        for (index, (key, row)) in self.shown_rows(cx, view, core, &TABLE_RECORD).into_iter().enumerate() {
-            let Some(record) = row.read::<RecordBody>() else { continue };
-            let entry = ThreadEntryAtom { author: text(&record.writer.id.short())?, body: text(cut(&record.text, excerpt))?, timestamp: None, seal: None };
-            let node = LensNode::new(LensAtomId::new(format!("default-vault-thread-{index}")).map_err(refused)?, LensAtom::ThreadEntry(entry));
-            shows(node, &key, &mut root);
+        let tables = [TABLE_RECORD, TABLE_CLAIM, TABLE_TURN, TABLE_MESSAGE];
+        let entries = tables
+            .iter()
+            .flat_map(|table| self.shown_rows(cx, view, core, table));
+        for (index, (key, read)) in entries.enumerate() {
+            let Content::Entry {
+                author,
+                text: words,
+            } = &read.content
+            else {
+                continue;
+            };
+            let entry = ThreadEntryAtom {
+                author: text(&author.short())?,
+                body: text(cut(words, excerpt))?,
+                timestamp: None,
+                seal: None,
+            };
+            let node = LensNode::new(
+                LensAtomId::new(format!("default-vault-thread-{index}")).map_err(refused)?,
+                LensAtom::ThreadEntry(entry),
+            );
+            let pinned = read.whole_pin(&key);
+            shows(
+                node,
+                LensRef {
+                    row: key,
+                    locator: Locator::Whole,
+                    pinned,
+                },
+            );
         }
-        let tree = serde_json::to_string(&GeneratedLens::new(root).map_err(refused)?).map_err(super::render::tree_refused)?;
-        Ok((LensFile { slot: slot.clone(), tree, reads: Vec::new(), actions: Vec::new(), intent: String::new() }, refs))
+        let tree = serde_json::to_string(&GeneratedLens::new(root).map_err(refused)?)
+            .map_err(super::render::tree_refused)?;
+        let file = LensFile {
+            slot: slot.clone(),
+            tree,
+            reads: Vec::new(),
+            actions: Vec::new(),
+            intent: String::new(),
+        };
+        Ok((file, refs))
     }
 }
 

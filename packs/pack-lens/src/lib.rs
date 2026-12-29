@@ -6,7 +6,7 @@
 //! A host adds the pack with [`declaration`] and [`body`]. Every name the pack declares is a constant of this file.
 //! - [`wire`]: the closed atom kit and the generated-ui protocol (JSON), as other packs compile their lens files
 //!   against it; pure, values in and values out.
-//! - [`forms`]: the input and output forms of the verbs and of the port `lens.live` (postcard).
+//! - [`forms`]: the input and output forms of the verbs, `lens.live` and `artifacts.kind` (postcard).
 
 mod body;
 pub mod builtin;
@@ -56,6 +56,17 @@ pub mod verbs {
     pub const CARD_RESPOND: Name = Name::new("lens.card.respond");
     pub const CARD_ARCHIVE: Name = Name::new("lens.card.archive");
     pub const CARD_READ: Name = Name::new("lens.card.read");
+}
+
+/// Core-only read entries for the six operations of `artifacts.kind`.
+pub mod fills {
+    use core_pack_api::base::register::Name;
+    pub const VERSIONS: Name = Name::new("lens.fill.versions");
+    pub const UNITS: Name = Name::new("lens.fill.units");
+    pub const CARRY: Name = Name::new("lens.fill.carry");
+    pub const FILE: Name = Name::new("lens.fill.file");
+    pub const PIN: Name = Name::new("lens.fill.pin");
+    pub const ENTRY: Name = Name::new("lens.fill.entry");
 }
 
 /// The port another pack fills: which version of a slot is live.
@@ -140,7 +151,7 @@ pub mod words {
     pub const INPUT_UNREADABLE: Name = Name::new("lens.input_unreadable");
     /// No such version, slot, card or action at the call's place.
     pub const NO_SUCH: Name = Name::new("lens.no_such");
-    /// The body was called with a name that is not one of its verbs.
+    /// No such verb or file entry.
     pub const NO_SUCH_ENTRY: Name = Name::new("lens.no_such_entry");
     /// The version is live for its slot and is not withdrawn.
     pub const VERSION_LIVE: Name = Name::new("lens.version_live");

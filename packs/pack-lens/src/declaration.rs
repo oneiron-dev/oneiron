@@ -1,14 +1,17 @@
 //! The declaration of the lens pack: everything the core carries it by. Data only.
 
 use crate::forms::names as form;
-use crate::{EFFECT_ROWS, PACK, keys, kinds, port, verbs, words};
+use crate::{EFFECT_ROWS, PACK, fills, keys, kinds, port, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, Loss, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY};
 use core_pack_api::rows::store::{DocumentForm, Indexed, KindDecl, ReaderRule, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, PlaceFrom, PortDecl, PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, FileDecl, PlaceFrom, PortDecl, PortOperation, Reach,
+    RolePreset, ShownTo, Undo, VerbDecl, Version, Words,
+};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 5, 0);
@@ -27,7 +30,7 @@ pub fn declaration() -> Declaration {
     // The optional, shut power unmasks the native viewer's private style and cast.
     // It ships in no preset. The ordinary render power gives public tokens only.
     d.act_powers = vec![core_pack_api::ActPowerDecl::shut(verbs::RENDER, Loss::SecretLeaving)];
-    // One port, one operation, filled inside the vault by the pack `lens.live.filler` names.
+    // One offered port, filled inside the vault by the pack `lens.live.filler` names.
     d.ports_offered = vec![PortDecl::new(port::LIVE, form::LIVE_REQUEST, form::LIVE_ANSWER)
         .with(PortOperation::new(port::LIVE_VERSION, Reach::Inside, form::LIVE_REQUEST, form::LIVE_ANSWER))];
     d.words = Words {
@@ -36,11 +39,16 @@ pub fn declaration() -> Declaration {
         error_words: words::ERRORS.to_vec(),
         role_presets: role_presets(),
     };
-    // A read a lens names is called as the viewer, and the Gate judges an inner act under every holder on the way,
-    // this pack too. So the pack asks for Memory's read power and nothing else: a lens over the core's Memory reads is
-    // then carried, and never wider than the viewer's own Grant. A read verb under another power is refused until the
-    // core judges a carried read as its caller's alone (CORE-CHANGE-REQUESTS.md, LENS-N1).
-    d.grant_asked = GrantAsked { powers: [core_pack_api::decls::grant::powers::READ].into_iter().collect() };
+    // Only the core calls the fillers. Their powers belong to the pack, not the role presets.
+    // Memory narrows both a fill and a render's nested reads by the pack's own Grant too.
+    d.ports_filled = vec![ARTIFACTS_KIND];
+    let entries = fill_entries();
+    d.grant_asked.powers = entries
+        .iter()
+        .map(|entry| entry.power.clone())
+        .chain([core_pack_api::decls::grant::powers::READ])
+        .collect();
+    d.verbs.extend(entries);
     // The text for models, and every lens file the pack ships: a slot with no live version draws those bytes.
     d.files = std::iter::once(FileDecl::of("PACK.md", PACK_TEXT)).chain(crate::builtin::SHIPPED.iter().map(|file| FileDecl::of(file.path, file.bytes))).collect();
     d
@@ -56,6 +64,52 @@ fn declared_kinds() -> Vec<KindDecl> {
     // A card's rows name their turn as their source: its readers are the turn's, and they go with the turn.
     let card = KindDecl::new(kinds::CARD, kinds::TABLE_CARD, Shape::Table).read_by(ReaderRule::ReadersOfSources);
     vec![lens, card]
+}
+
+const ARTIFACTS_KIND: Name = Name::new("artifacts.kind");
+
+fn fill_entries() -> [VerbDecl; 6] {
+    let fill = |entry, operation, input, output| {
+        VerbDecl::read(entry, input, output).filling(ARTIFACTS_KIND, operation)
+    };
+    [
+        fill(
+            fills::VERSIONS,
+            Name::new("artifacts.kind.versions"),
+            form::ARTIFACT_ASKED,
+            form::VERSIONS,
+        ),
+        fill(
+            fills::UNITS,
+            Name::new("artifacts.kind.units"),
+            form::VERSION_ASKED,
+            form::UNITS,
+        ),
+        fill(
+            fills::CARRY,
+            Name::new("artifacts.kind.carry"),
+            form::CARRY_ASKED,
+            form::CARRIED,
+        ),
+        fill(
+            fills::FILE,
+            Name::new("artifacts.kind.file"),
+            form::VERSION_ASKED,
+            form::FILE_MADE,
+        ),
+        fill(
+            fills::PIN,
+            Name::new("artifacts.kind.pin"),
+            form::VERSION_ASKED,
+            form::PINNED,
+        ),
+        fill(
+            fills::ENTRY,
+            Name::new("artifacts.kind.entry"),
+            form::ENTRY_ASKED,
+            form::ENTRY_MADE,
+        ),
+    ]
 }
 
 fn declared_verbs() -> Vec<VerbDecl> {
