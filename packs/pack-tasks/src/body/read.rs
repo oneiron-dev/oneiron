@@ -307,7 +307,13 @@ impl Act<'_> {
         if args.ready_only {
             return self.ready_page(args.after, count, next_up);
         }
-        let walked = self.walk_where(args.after, ceilings::TASKS_READ, |_| true, wanted);
+        // Without a filter Memory can cut the page itself, with one row of lookahead.
+        let filtered = args.asked.is_some()
+            || args.origin.is_some()
+            || args.role.is_some()
+            || args.live_only;
+        let most = if filtered { ceilings::TASKS_READ } else { count };
+        let walked = self.walk_where(args.after, most, |_| true, wanted);
         let states = Self::states(&walked.tasks);
         let seen: Vec<(u32, TaskSeen)> = walked.tasks.iter().take(count).map(|task| (0, self.seen(task, false, &states))).collect();
         // Cut at the count: the next call goes on after the last task given; else after the last row walked.

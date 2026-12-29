@@ -16,7 +16,7 @@ use core_pack_api::base::hex;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::pack_holder;
 use core_pack_api::rows::memory::{EntityBody, EntityId, Filter, TABLE_ENTITY};
-use core_pack_api::rows::scope::{Moment, Place};
+use core_pack_api::rows::scope::{Axis, Moment, Place};
 use core_pack_api::rows::store::{Draft, Row, RowKey};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -39,8 +39,6 @@ pub mod ceilings {
     pub const TASKS_READ: usize = 4_096;
     /// The most tasks a tree and a section of the board load at a place; the answer then says where it was cut.
     pub const TASKS_WALKED: usize = 65_536;
-    /// The most tasks of a place one walk that goes on after a cursor asks Memory for.
-    pub const ROWS_WALKED: usize = 1_048_576;
     /// The most check-ins of one habit a streak is made from; past it the answer says the streak is partial.
     pub const CHECKINS_READ: usize = 65_536;
     pub const TREE_DEPTH: u32 = 64;
@@ -414,7 +412,10 @@ impl Loaded {
     /// What a page of tasks says of one that has a short name.
     pub fn task_short_name(&self) -> Option<TaskShortName> {
         let short_name = self.meta.short_name.clone()?;
-        Some(TaskShortName { task: self.id, short_name })
+        Some(TaskShortName {
+            task: self.id,
+            short_name,
+        })
     }
 }
 
@@ -587,6 +588,16 @@ impl Act<'_> {
     }
 
     pub(super) fn load_after(&self, task: Id, puts: &[&Draft]) -> Option<Loaded> {
+        self.load_with_leads(task, puts, &mut BTreeMap::new())
+    }
+
+    /// A walk asks once per project, never once per task and never across acts.
+    fn load_with_leads(
+        &self,
+        task: Id,
+        puts: &[&Draft],
+        leads: &mut BTreeMap<Id, Option<Id>>,
+    ) -> Option<Loaded> {
         let rows = TaskRows { act: self, puts };
         let row = rows
             .get(&task_key(task))
@@ -718,11 +729,16 @@ impl Act<'_> {
             reports.iter().map(|(seen, _)| seen.clone()).collect(),
         );
         let closed = state::closed_tries(&results_seen, &reports_seen);
-        // NEED[roster]: the project's lead is no value a body can read, so nobody assigns beside the owner.
+        let lead = match row.place.project {
+            Axis::One(project) => *leads
+                .entry(project)
+                .or_insert_with(|| self.project_lead(row.place)),
+            Axis::Whole => None,
+        };
         // Only the fold sees earlier eligibility. Admission always uses the current gate.
         let pauses = Pauses::read(task, &facts, &fact_bases, &reports, &report_bases)?;
         let rules = FoldRules {
-            lead: None,
+            lead,
             open_to_take: meta.open_to_take
                 || !pauses.history.is_empty()
                 || recorded_take(&facts, &fact_bases),
@@ -804,8 +820,6 @@ impl Act<'_> {
     /// (row m3-seat-answered-while-six-others-call: `tasks.questions` read every fact, result, report and answer of
     /// the 2000 rows of a table to keep its asks): neither held nor counted unreadable. Only for a `keep` that turns
     /// down every task `first` does, so the tasks held are the same.
-    // NEED[TASK-READ-AFTER]: Memory's filtered read takes no cursor, so a walk that goes on after one asks for the
-    // tasks of the place from the first and passes those before the cursor unloaded.
     pub fn walk_where(
         &self,
         after: Option<Id>,
@@ -818,39 +832,36 @@ impl Act<'_> {
             inside: Some(self.cx.place),
             ..Filter::default()
         };
-        let most = if after.is_some() {
-            ceilings::ROWS_WALKED
-        } else {
-            tasks_most + 1
-        };
-        let rows = self
-            .core
-            .memory()
-            .read_rows(self.view, &TABLE_ENTITY, &filter, most);
-        let after = after.map(|after| after.to_stored().to_vec());
-        let mut keys = rows
-            .iter()
-            .map(|seen| &seen.key)
-            .filter(|key| after.as_ref().is_none_or(|after| key.key > *after));
+        // A cursor is an exclusive key bound, even if that task has since been erased.
+        let after = after.map(|id| id.to_stored());
+        let page = self.core.memory().read_rows_after(
+            self.view,
+            &TABLE_ENTITY,
+            &filter,
+            b"",
+            after.as_ref().map(|key| key.as_slice()),
+            tasks_most + 1,
+        );
+        let mut leads = BTreeMap::new();
         let mut walked = Walked::default();
         let mut last = None;
-        for key in keys.by_ref().take(tasks_most) {
-            last = task_of_key(key);
-            let passed = last
-                .and_then(|task| self.task_row(task))
-                .and_then(|row| row.read::<EntityBody>())
+        for seen in page.iter().take(tasks_most) {
+            last = task_of_key(&seen.key);
+            let passed = seen
+                .row
+                .read::<EntityBody>()
                 .and_then(|body| Meta::read(&body.fields))
                 .is_some_and(|meta| !first(&meta));
             if passed {
                 continue;
             }
-            match last.and_then(|task| self.try_load(task)) {
+            match last.and_then(|task| self.load_with_leads(task, &[], &mut leads)) {
                 Some(task) if keep(&task) => walked.tasks.push(task),
                 Some(_) => {}
                 None => walked.unreadable += 1,
             }
         }
-        walked.next = last.filter(|_| keys.next().is_some());
+        walked.next = last.filter(|_| page.len() > tasks_most);
         walked
     }
 

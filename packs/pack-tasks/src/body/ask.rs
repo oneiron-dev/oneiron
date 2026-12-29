@@ -16,9 +16,45 @@ use core_pack_api::rows::memory::EntityId;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::TABLE_ENTITY;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Expected, RowKey};
 
+impl Loaded {
+    /// Only the asker gets the menu, and only the recorded cutoff proves that no answer came.
+    pub(super) fn lapsed_consult(&self, reader: Id) -> bool {
+        self.state == TaskState::Settled
+            && self.standing.owner == Some(reader)
+            && self.meta.ask.as_ref().is_some_and(|spec| spec.consult)
+            && matches!(self.settled, Some((Settled::NoAnswer, _)))
+    }
+}
+
 impl Act<'_> {
+    /// A reminder is a notice on the reader's board, not another settlement or a new ask.
+    /// Read the recipient's delay against the original ask, even after a reopen.
+    pub(super) fn reminder(&self, task: &Loaded, reader: Id) -> Option<Moment> {
+        let spec = task.meta.ask.as_ref()?;
+        if task.state != TaskState::Asked
+            || !ask_rule::may_answer(spec, reader)
+            || task.answers.iter().any(|(word, _)| word.by == reader)
+            || spec.until.is_some_and(|until| until <= self.cx.at)
+        {
+            return None;
+        }
+        let delay = self.cx.settings.get(&keys::ASK_REMIND_AFTER)?.as_int()?;
+        if delay <= 0 {
+            return None;
+        }
+        let start = super::newest::made(task)?.at;
+        let due = Moment(start.0.checked_add(delay as u64)?);
+        (due <= self.cx.at).then_some(due)
+    }
+
+    pub(super) fn recovery(&self) -> Vec<consult::Recovery> {
+        let value = self.cx.settings.get(&keys::CONSULT_EXPIRY_RECOVERY);
+        consult::menu(value.unwrap_or(&Value::Absent))
+    }
+
     /// The guard on an ask's text, while the risky key `tasks.ask.secret_label_guard` is on.
     fn guard(&self, spec: &AskSpec) -> Result<(), Refusal> {
         if !self.cx.settings.get(&keys::ASK_SECRET_LABEL_GUARD).and_then(Value::as_bool).unwrap_or(true) {

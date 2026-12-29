@@ -20,7 +20,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::memory::{EntityId, NewEntity, Source, WriteContext, Writer, WriterClass};
-use core_pack_api::rows::scope::{Place, level};
+use core_pack_api::rows::scope::{Axis, Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey};
 use core_pack_api::{Answer, armed_about};
 
@@ -88,8 +88,6 @@ impl Act<'_> {
     /// changed brief is a NEW REVISION, appended to the entity's document (Memory's edit replaces the document
     /// whole, and every edit goes with the entity's erase); the line and the priority are replaced in place. The
     /// answer is the task and the newest revision's number, never words.
-    // CHOICE[TASK-G5]: the task's owner alone, until a power over one's own rows exists (the project's lead with
-    // him when the roster can be read: TASK-ROSTER).
     pub fn revise(&self, args: ReviseArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         let short_name = task.meta.short_name.clone();
@@ -106,7 +104,11 @@ impl Act<'_> {
         steering: bool,
         short_name: Option<String>,
     ) -> Result<(Revised, Batch), Refusal> {
-        let by_the_tracker = if steering { false } else { self.owner_or_tracker(task)? };
+        let by_the_tracker = if steering {
+            false
+        } else {
+            self.manager_or_tracker(task)?
+        };
         if !by_the_tracker && args.open_to_take == Some(true) {
             task.unpaused()?;
         }
@@ -120,7 +122,12 @@ impl Act<'_> {
         // and status as mirror fields in the tracker's own rows ("Preserve execution spec", old
         // `task_verb/linear_store.rs` `apply_issue_fields`): the tracker's body revises the line, nothing else.
         if by_the_tracker && (ReviseArgs { line: None, expected: None, ..args.clone() }) != ReviseArgs::of(args.task) {
-            return Err(refuse(words::NOT_OWNER, "a tracker revises a task's line only: its description, priority and status are mirror fields the tracker keeps in its own rows, and only the task's owner revises the brief or the priority"));
+            return Err(refuse(
+                words::NOT_OWNER,
+                "a tracker revises a task's line only: its description, priority and status are \
+                 mirror fields the tracker keeps in its own rows, and only the task's owner or \
+                 project lead revises the brief or the priority",
+            ));
         }
         if matches!(task.meta.role, Role::Ask | Role::Checkin) {
             return Err(refuse(words::NOT_IN_THAT_STATE, "an ask's words are its form and a check-in has no brief: neither is revised"));
@@ -151,7 +158,6 @@ impl Act<'_> {
             ask_when: args.ask_when.unwrap_or_else(|| held.ask_when.clone()),
         };
         let priority = args.priority.or(task.meta.priority);
-        // The wiring (what it waits on, whether it is open to take): the owner's alone, as the brief is.
         let waits_on = args.waits_on.unwrap_or_else(|| task.meta.waits_on.clone());
         self.fits("what it waits on", waits_on.len(), ceilings::WAITS_ON)?;
         let open_to_take = args.open_to_take.unwrap_or(task.meta.open_to_take);
@@ -189,25 +195,28 @@ impl Act<'_> {
         }
     }
 
-    // CHOICE[TASK-G5]: until a power over one's own rows exists, the body refuses the owner's moves to all but the
-    // task's owner. CHOICE[S3-Q2]: answer A also lets the project's lead; the lead is no value a body can read yet.
+    /// The project lead shares assign, revise and cancel, not every owner-only move.
+    fn manager(&self, task: &Loaded) -> Result<(), Refusal> {
+        if task.rules.lead == Some(self.me()) || task.standing.owner == Some(self.me()) {
+            return Ok(());
+        }
+        Err(refuse(
+            words::NOT_OWNER,
+            "only the task's owner or the project's lead makes this move",
+        ))
+    }
+
     fn owner_only(&self, task: &Loaded) -> Result<(), Refusal> {
         if task.standing.owner == Some(self.me()) { Ok(()) } else { Err(refuse(words::NOT_OWNER, "only the task's owner makes this move")) }
     }
 
-    /// `tasks.revise`: the task's owner, or the BODY of the one pack the risky key `tasks.tracker.filler` names, as
-    /// the Gate proved it (`calling_pack`; section 2, "a change from outside": the line, from the tracker's title).
-    /// No other pack's body, and nobody through the door. True when the tracker's body is the caller. A tracker ends
-    /// no task: `tasks.cancel` and `tasks.finish` keep the owner's and the holder's checks (old
-    /// `task_verb/linear_store.rs`: inbound status "never authors Working or Terminal").
-    fn owner_or_tracker(&self, task: &Loaded) -> Result<bool, Refusal> {
+    /// The tracker may still edit only the line, even in an act of the owner or lead.
+    fn manager_or_tracker(&self, task: &Loaded) -> Result<bool, Refusal> {
         if self.by_the_tracker() {
             return Ok(true);
         }
-        if task.standing.owner == Some(self.me()) {
-            return Ok(false);
-        }
-        Err(refuse(words::NOT_OWNER, format!("only the task's owner, or the body of the pack the key {} names, makes this move", keys::TRACKER_FILLER)))
+        self.manager(task)?;
+        Ok(false)
     }
 
     /// The caller is the body of the pack the risky key `tasks.tracker.filler` names. Such a body reaches only
@@ -395,9 +404,18 @@ impl Act<'_> {
             let open = self.cx.settings.get(&keys::OPEN_TO_TAKE);
             !args.watch && open.map_or(default, |open| open.as_bool().unwrap_or(false))
         });
-        // NEED[roster]: the partner of a task a person leads (the key `tasks.partner`: the person's companion, else
-        // the project's lead) is no value a body can read, so no partner is written.
+        let partner = match self.cx.settings.get(&keys::PARTNER) {
+            Some(Value::Text(word)) => word.as_str(),
+            _ => crate::declaration::defaults::PARTNER,
+        };
+        let lead = || self.project_lead(self.cx.place);
+        let partner = match partner {
+            "companion" => self.core.companion_of(self.me()).or_else(lead),
+            "lead" => lead(),
+            _ => None,
+        };
         let meta = Meta {
+            partner,
             parent: args.parent,
             waits_on: args.waits_on,
             due: args.due,
@@ -467,7 +485,7 @@ impl Act<'_> {
 
     pub fn assign(&self, verb: &Name, args: AssignArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
-        self.owner_only(&task)?;
+        self.manager(&task)?;
         task.unpaused()?;
         self.no_watcher(&task, verb)?;
         if task.state == TaskState::Forked {
@@ -1266,14 +1284,26 @@ impl Act<'_> {
         if self.core.memory().writer().map(|writer| writer.class) != Some(WriterClass::Agent) {
             return Err(refuse(words::REFUSAL_NOT_ALLOWED, format!("only an agent that runs a task refuses it through its dial: a person gives the task back ({}) or declines it ({})", verbs::GIVE_BACK, verbs::DECLINE)));
         }
-        // The dial: a level the key holds wins; its default word says "by the kind of vault", which reads as no
-        // level set. NEED[TASK-VAULT-KIND]: the kind of the vault and the domain of a task are no values a body
-        // reads, so the default is taken as a work vault's and a logistics task's: voice.
         let set = match self.cx.settings.get(&keys::REFUSAL) {
             Some(Value::Text(word)) => RefusalLevel::from_word(word),
             _ => None,
         };
-        let level = refusal::resolve(set, VaultKind::Work, RefusalDomain::Logistics);
+        let level = match set {
+            Some(level) => level,
+            None => {
+                // As in Vault's end rule, a personal vault has one Owner. The bond is
+                // the task's relationship, even if the call came from a wider place.
+                let vault = match self.core.owners()?.as_slice() {
+                    [_] => VaultKind::Personal,
+                    _ => VaultKind::Work,
+                };
+                let domain = match task.place.relationship {
+                    Axis::One(_) => RefusalDomain::Bond,
+                    Axis::Whole => RefusalDomain::Logistics,
+                };
+                refusal::default_refusal(vault, domain)
+            }
+        };
         let objected = task.reports.iter().any(|(seen, _)| seen.attempt == Some(holder.attempt) && seen.kind == ReportKind::Objected);
         match refusal::judge(level, objected) {
             RefusalOutcome::NotAllowed => Err(refuse(words::REFUSAL_NOT_ALLOWED, format!("the refusal dial is at {}: the key {} lets the holder object or refuse", level.word(), keys::REFUSAL))),
@@ -1358,7 +1388,7 @@ impl Act<'_> {
     pub fn cancel(&self, verb: &Name, args: NoteArgs, forced: bool) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
         if !forced {
-            self.owner_only(&task)?;
+            self.manager(&task)?;
         }
         if task.state.is_end() {
             return Err(refuse(words::NOT_IN_THAT_STATE, format!("the task reads as {}, and {verb} is no move from there", task.state.word())));

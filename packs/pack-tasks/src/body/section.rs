@@ -2,7 +2,8 @@
 //! reader's tasks, their state, what each waits on) and the board draws them; a task that does not read is left
 //! out and hides no other. The port's forms are the pack `board`'s, from the crate of its published forms (`forms-board`).
 
-use super::rows::{Loaded, task_key};
+use super::roster::Roster;
+use super::rows::{Loaded, task_key, task_of_key};
 use super::{Act, done};
 use crate::state::TaskState;
 use crate::tree::Role;
@@ -11,8 +12,9 @@ use core_pack_api::ActInput;
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::decls::people::PersonKind;
 use core_pack_api::rows::store::Batch;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 pub use forms_board::{
     ActorClass, Cell, CellValue, Count, Part, SectionAnswer, SectionLayoutState, SectionRequest,
     TypedRow, WhoFilter,
@@ -23,13 +25,47 @@ const WAITS_SHOWN: usize = 4;
 /// The most rows a count names as needing attention.
 const ATTENTION_ROWS: usize = 8;
 
-impl Act<'_> {
-    /// True when the task is one of `person`'s: it owns it, is assigned to it, is one of the two a fork names,
-    /// holds it, or is asked by it.
-    fn is_of(task: &Loaded, person: Id) -> bool {
-        let standing = &task.standing;
-        standing.owner == Some(person) || standing.assignee == Some(person) || standing.fork.is_some_and(|(one, other)| one == person || other == person) || standing.holder.is_some_and(|holder| holder.by == person) || task.meta.ask.as_ref().is_some_and(|spec| spec.who.contains(&person))
+/// Resolve the requested roster once for the whole section, not once per task.
+enum Who {
+    Mine,
+    Actor(Id),
+    Class(ActorClass, BTreeMap<Id, PersonKind>),
+    Group(BTreeSet<Id>),
+}
+
+impl Who {
+    fn includes(&self, actor: Id) -> bool {
+        match self {
+            Self::Mine => true, // The section already contains only the reader's tasks.
+            Self::Actor(id) => actor == *id,
+            Self::Group(group) => group.contains(&actor),
+            Self::Class(class, people) => {
+                let kind = match people.get(&actor) {
+                    Some(PersonKind::Human) => ActorClass::Human,
+                    Some(PersonKind::Agent) => ActorClass::Agent,
+                    None => ActorClass::System,
+                };
+                kind == *class
+            }
+        }
     }
+}
+
+/// All filters use the same roles as Mine, including both sides of a fork and each addressee.
+fn actors(task: &Loaded) -> impl Iterator<Item = Id> + '_ {
+    let standing = &task.standing;
+    let fork = standing.fork.into_iter().flat_map(|(one, other)| [one, other]);
+    let asked = task.meta.ask.iter().flat_map(|spec| spec.who.iter().copied());
+    standing
+        .owner
+        .into_iter()
+        .chain(standing.assignee)
+        .chain(fork)
+        .chain(standing.holder.map(|holder| holder.by))
+        .chain(asked)
+}
+
+impl Act<'_> {
 
     /// The verbs of this pack the reader may call with the row, by the task's state and the reader's part in it.
     fn verbs_for(task: &Loaded, reader: Id) -> Vec<Name> {
@@ -83,6 +119,13 @@ impl Act<'_> {
         if waits.len() > WAITS_SHOWN {
             cells.push(cell("waits_on_more", CellValue::Int((waits.len() - WAITS_SHOWN) as i64)));
         }
+        if let Some(due) = self.reminder(task, reader) {
+            cells.push(cell("remind_after", CellValue::At(due)));
+        }
+        if task.lapsed_consult(reader) {
+            let menu: Vec<_> = self.recovery().iter().map(|choice| choice.word()).collect();
+            cells.push(cell("expiry_recovery", CellValue::Text(menu.join(","))));
+        }
         let pinned = task.standing.holder.is_some_and(|holder| holder.by == reader);
         TypedRow { key: task_key(task.id), cells, verbs: Self::verbs_for(task, reader), pinned }
     }
@@ -97,18 +140,33 @@ impl Act<'_> {
         }
         let reader = self.cx.for_whom.id;
         let layout = &request.layout;
-        // A filter of the board that this pack does not read is refused, never read as "everyone". `Mine` is the
-        // section itself: it holds the reader's own tasks and no others.
-        if let Some(WhoFilter::Class(_) | WhoFilter::Group(_)) = layout.who {
-            return Err(super::refuse(crate::words::NOT_BUILT, "the TASKS section filters by one person or by the reader: a filter by class or by group is not built"));
-        }
-        // Only the reader's live tasks are held: the walk passes every task of the place, so none is hidden
-        // behind ended ones.
+        let who = match layout.who {
+            None | Some(WhoFilter::Mine) => Who::Mine,
+            Some(WhoFilter::Actor(id)) => Who::Actor(id),
+            Some(WhoFilter::Class(class)) => match self.people()? {
+                Roster::Ready(people) => Who::Class(class, people),
+                Roster::Held(held) => return Ok(Answer::waiting_on(held)),
+            },
+            Some(WhoFilter::Group(id)) => match self.group(id)? {
+                Roster::Ready(group) => Who::Group(group),
+                Roster::Held(held) => return Ok(Answer::waiting_on(held)),
+            },
+        };
+        let after = request
+            .after
+            .as_ref()
+            .map(|key| task_of_key(key).ok_or_else(unreadable))
+            .transpose()?;
+        // Counts cover the reader's section before filters and the window. A lapsed
+        // consult still has a choice for its asker despite the settlement.
         let walked = self.walk_where(
             None,
             super::rows::ceilings::TASKS_WALKED,
             |_| true,
-            |task| !task.state.is_end() && Self::is_of(task, reader),
+            |task| {
+                (!task.state.is_end() && actors(task).any(|id| id == reader))
+                    || task.lapsed_consult(reader)
+            },
         );
         let (tasks, cut_after) = (walked.tasks, walked.next);
         let states = Self::states(&tasks);
@@ -122,16 +180,18 @@ impl Act<'_> {
         // The walk was cut at its ceiling: said as a count of its own, which names the last task walked. The tasks
         // behind it are in no row and no count of this answer.
         counts.extend(cut_after.map(|last| Count { label: "cut_after".to_string(), count: super::rows::ceilings::TASKS_WALKED as u64, rows: vec![task_key(last)] }));
-        let shown = tasks.iter().filter(|task| {
-            let who = match layout.who {
-                Some(WhoFilter::Actor(actor)) => Self::is_of(task, actor),
-                Some(WhoFilter::Mine) | None => true,
-                Some(WhoFilter::Class(_) | WhoFilter::Group(_)) => false,
-            };
-            who && (layout.status.is_empty() || layout.status.iter().any(|status| status == task.state.word())) && (!layout.folded || layout.keep.contains(&task_key(task.id)))
-        });
-        // The section's own order is the order of the tasks' keys; a window starts after the row named.
-        let rows = shown.filter(|task| request.after.as_ref().is_none_or(|after| task_key(task.id).key > after.key)).take(request.rows_max as usize).map(|task| self.typed_row(task, reader, &states)).collect();
+        let rows = tasks
+            .iter()
+            .filter(|task| after.is_none_or(|id| task.id.to_stored() > id.to_stored()))
+            .filter(|task| !layout.folded || layout.keep.contains(&task_key(task.id)))
+            .filter(|task| {
+                layout.status.is_empty()
+                    || layout.status.iter().any(|status| status == task.state.word())
+            })
+            .filter(|task| actors(task).any(|actor| who.includes(actor)))
+            .take(request.rows_max as usize)
+            .map(|task| self.typed_row(task, reader, &states))
+            .collect();
         done(&SectionAnswer { rows, total, counts }, Batch::new())
     }
 }
