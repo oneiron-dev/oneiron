@@ -8,6 +8,7 @@ use crate::forms::*;
 use crate::serve_check::export_presentation_well_formed;
 use crate::version_numbering::{Head, Placement, check_named_version, place_version};
 use crate::{keys, kinds, port, purposes, receipts, tables, words};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -103,14 +104,41 @@ impl Act<'_> {
         Ok(done(&units, Batch::new()))
     }
 
-    /// `artifacts.read`: a stretch of one version. A plain file's bytes are this pack's own rows'; another kind's
-    /// filler answers its file whole, and the hash answered is the hash of that file.
+    /// `artifacts.read`: a stretch of one version. Both sources use the same wire encoding.
     pub(super) fn read(&self, asked: ReadAsked) -> Result<Answer, Refusal> {
         let artifact = self.artifact(&asked.artifact)?;
+        let base64 = match asked.encoding.as_deref() {
+            None | Some("raw") => false,
+            Some("base64") => true,
+            Some(_) => return Err(refuse(words::INVALID_ENCODING, "expected raw or base64")),
+        };
+        let mut read = self.read_range(artifact, asked)?;
+        if base64 {
+            read.bytes_b64 = Some(STANDARD.encode(&read.bytes));
+            read.bytes = Vec::new();
+        }
+        Ok(done(&read, Batch::new()))
+    }
+
+    /// A plain file's bytes are this pack's own rows'; another kind's filler answers its file whole.
+    fn read_range(&self, artifact: Row, asked: ReadAsked) -> Result<BytesRead, Refusal> {
         if let Some(file) = file_of(&asked.artifact).filter(|_| is_file(&artifact)) {
             let (version, _) = self.version_named(file, asked.version)?;
-            let bytes = self.core.read_blob(self.view, &version_key(file, version.number), &version.hash, stretch(version.bytes, asked.from, asked.len)?)?;
-            return Ok(done(&BytesRead { version: version.number, hash: version.hash, total: version.bytes, name: version.name, media_type: version.media_type, bytes }, Batch::new()));
+            let bytes = self.core.read_blob(
+                self.view,
+                &version_key(file, version.number),
+                &version.hash,
+                stretch(version.bytes, asked.from, asked.len)?,
+            )?;
+            return Ok(BytesRead {
+                version: version.number,
+                hash: version.hash,
+                total: version.bytes,
+                name: version.name,
+                media_type: version.media_type,
+                bytes,
+                bytes_b64: None,
+            });
         }
         let versions: Vec<VersionSeen> = self.ask(&artifact, port::VERSIONS, &ArtifactAsked { artifact: asked.artifact.clone() })?;
         let version = versions.iter().rev().filter(|version| !version.archived).find(|version| asked.version.is_none_or(|number| number == version.number));
@@ -120,7 +148,15 @@ impl Act<'_> {
         let range = stretch(total, asked.from, asked.len)?;
         let bytes = file.bytes[range.from as usize..(range.from + range.len) as usize].to_vec();
         // The hash answered is of the file handed out, not what the filler says of the version: a reader can check it.
-        Ok(done(&BytesRead { version: version.number, hash: BlobHash::of(&file.bytes), total, name: file.name, media_type: file.media_type, bytes }, Batch::new()))
+        Ok(BytesRead {
+            version: version.number,
+            hash: BlobHash::of(&file.bytes),
+            total,
+            name: file.name,
+            media_type: file.media_type,
+            bytes,
+            bytes_b64: None,
+        })
     }
 
     /// `artifacts.upload`: a new file, or a new version of one.

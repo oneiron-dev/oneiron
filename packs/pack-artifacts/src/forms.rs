@@ -49,6 +49,16 @@ pub mod names {
     pub const FILES: Name = Name::new("artifacts.form.files");
     pub const READ_ASKED: Name = Name::new("artifacts.form.read_asked");
     pub const BYTES_READ: Name = Name::new("artifacts.form.bytes_read");
+    pub const DATA_SET_ARGS: Name = Name::new("artifacts.form.data_set_args");
+    pub const DATA_SLOT_SEEN: Name = Name::new("artifacts.form.data_slot_seen");
+    pub const DATA_GET_ARGS: Name = Name::new("artifacts.form.data_get_args");
+    pub const DATA_SLOT_FOUND: Name = Name::new("artifacts.form.data_slot_found");
+    pub const DATA_LIST_ARGS: Name = Name::new("artifacts.form.data_list_args");
+    pub const DATA_SLOT_LIST: Name = Name::new("artifacts.form.data_slot_list");
+    pub const BROADCAST_ARGS: Name = Name::new("artifacts.form.broadcast_args");
+    pub const BROADCAST_ACK: Name = Name::new("artifacts.form.broadcast_ack");
+    pub const PRESENCE_ARGS: Name = Name::new("artifacts.form.presence_args");
+    pub const PRESENCE_READ: Name = Name::new("artifacts.form.presence_read");
     pub const THREADS: Name = Name::new("artifacts.form.threads");
     pub const UPLOAD: Name = Name::new("artifacts.form.upload");
     pub const UPLOADED: Name = Name::new("artifacts.form.uploaded");
@@ -121,6 +131,13 @@ pub struct ReadAsked {
     pub version: Option<u64>,
     pub from: u64,
     pub len: Option<u64>,
+    /// Omitted on the original wire. Postcard needs an explicit tail reader at end of input.
+    #[serde(default)]
+    #[serde(
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "core_pack_api::room_binding::read_tail"
+    )]
+    pub encoding: Option<String>,
 }
 
 /// What `artifacts.read` and `artifacts.serve` answer: the stretch, and what names the whole.
@@ -133,6 +150,84 @@ pub struct BytesRead {
     pub name: String,
     pub media_type: String,
     pub bytes: Vec<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(deserialize_with = "core_pack_api::room_binding::read_tail")]
+    pub bytes_b64: Option<String>,
+}
+
+/// `artifacts.data.set`: compare with revision zero to create only, or omit for an unconditional set.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataSetArgs {
+    pub artifact: RowKey,
+    pub slot: String,
+    pub value_json: String,
+    pub expect_rev: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataGetArgs {
+    pub artifact: RowKey,
+    pub slot: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataListArgs {
+    pub artifact: RowKey,
+}
+
+/// The current value of a slot, both in its row and as returned to a reader.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataSlotSeen {
+    pub artifact: RowKey,
+    pub slot: String,
+    pub rev: u64,
+    pub updated_at: Moment,
+    pub updated_by: Id,
+    pub value_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DataSlotList {
+    pub slots: Vec<DataSlotSeen>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BroadcastArgs {
+    pub artifact: RowKey,
+    pub channel: String,
+    pub payload_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BroadcastAck {
+    pub artifact: RowKey,
+    pub channel: String,
+    pub seq: u64,
+    pub at: Moment,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresenceArgs {
+    pub artifact: RowKey,
+    pub channel: Option<String>,
+    /// Only signals strictly newer than this sequence number.
+    pub since_seq: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EphemeralSignal {
+    pub artifact: RowKey,
+    pub channel: String,
+    pub seq: u64,
+    pub at: Moment,
+    pub payload_json: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresenceRead {
+    pub signals: Vec<EphemeralSignal>,
+    /// Latest sequence for this artifact at the call's place, even when the filter matches nothing.
+    pub latest_seq: u64,
 }
 
 /// `artifacts.upload`: a new file (`file` none) or a new version of one. Bytes equal to the head's are no new
@@ -485,6 +580,16 @@ pub fn walk<W: core_pack_api::FormWalker>(w: &mut W) {
     w.form::<Vec<FileSeen>>(names::FILES);
     w.form::<ReadAsked>(names::READ_ASKED);
     w.form::<BytesRead>(names::BYTES_READ);
+    w.form::<DataSetArgs>(names::DATA_SET_ARGS);
+    w.form::<DataSlotSeen>(names::DATA_SLOT_SEEN);
+    w.form::<DataGetArgs>(names::DATA_GET_ARGS);
+    w.form::<Option<DataSlotSeen>>(names::DATA_SLOT_FOUND);
+    w.form::<DataListArgs>(names::DATA_LIST_ARGS);
+    w.form::<DataSlotList>(names::DATA_SLOT_LIST);
+    w.form::<BroadcastArgs>(names::BROADCAST_ARGS);
+    w.form::<BroadcastAck>(names::BROADCAST_ACK);
+    w.form::<PresenceArgs>(names::PRESENCE_ARGS);
+    w.form::<PresenceRead>(names::PRESENCE_READ);
     w.form::<Vec<ThreadSeen>>(names::THREADS);
     w.form::<Upload>(names::UPLOAD);
     w.form::<Uploaded>(names::UPLOADED);

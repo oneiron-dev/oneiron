@@ -2,6 +2,7 @@
 //! and inside the act's place; every row it writes hangs on that row and is written at that row's place.
 
 pub(crate) mod files;
+mod live;
 pub(crate) mod pointers;
 pub(crate) mod threads;
 
@@ -16,11 +17,17 @@ use core_pack_api::{ActContext, Answer, CompiledBody, CoreCalls, Declaration, Ho
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
-pub struct ArtifactsBody(Declaration);
+pub struct ArtifactsBody {
+    declaration: Declaration,
+    signals: std::sync::Mutex<live::Signals>,
+}
 
 impl ArtifactsBody {
     pub fn new() -> ArtifactsBody {
-        ArtifactsBody(crate::declaration())
+        ArtifactsBody {
+            declaration: crate::declaration(),
+            signals: Default::default(),
+        }
     }
 }
 
@@ -73,7 +80,12 @@ pub(crate) struct Act<'a> {
 
 impl Act<'_> {
     pub fn kind(&self, name: &Name) -> &KindDecl {
-        self.body.0.kinds.iter().find(|kind| &kind.name == name).expect("a kind this pack declares")
+        self.body
+            .declaration
+            .kinds
+            .iter()
+            .find(|kind| &kind.name == name)
+            .expect("a kind this pack declares")
     }
 
     /// All page derivatives are source-bound, including a delivery written in
@@ -187,11 +199,18 @@ impl Act<'_> {
 
 impl CompiledBody for ArtifactsBody {
     fn pin(&self) -> Pin {
-        self.0.pin()
+        self.declaration.pin()
     }
 
     fn call(&self, name: &Name, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let verb = self.0.verbs.iter().find(|verb| &verb.name == name).ok_or_else(|| refuse(words::NO_SUCH_ENTRY, format!("the artifacts pack has no entry {name}")))?;
+        let verb = self
+            .declaration
+            .verbs
+            .iter()
+            .find(|verb| &verb.name == name)
+            .ok_or_else(|| {
+                refuse(words::NO_SUCH_ENTRY, format!("the artifacts pack has no entry {name}"))
+            })?;
         let frame = read_input(verb, &cx.place, input)?;
         let act = Act { body: self, cx, view, core };
         let args = frame.args.as_slice();
@@ -217,6 +236,16 @@ impl CompiledBody for ArtifactsBody {
             act.versions(decode(args, "the artifact asked")?)
         } else if name == &verbs::READ {
             act.read(decode(args, "the read asked")?)
+        } else if name == &verbs::DATA_SET {
+            act.data_set(decode(args, "the slot update")?)
+        } else if name == &verbs::DATA_GET {
+            act.data_get(decode(args, "the slot asked")?)
+        } else if name == &verbs::DATA_LIST {
+            act.data_list(decode(args, "the slots asked")?)
+        } else if name == &verbs::BROADCAST {
+            act.broadcast(decode(args, "the broadcast")?)
+        } else if name == &verbs::PRESENCE {
+            act.presence(decode(args, "the signals asked")?)
         } else if name == &verbs::UNITS {
             act.units(decode(args, "the version asked")?)
         } else if name == &verbs::UPLOAD {

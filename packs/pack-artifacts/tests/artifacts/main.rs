@@ -48,7 +48,17 @@ pub fn uploaded(vault: &mut Vault, file: Option<Id>, text: &str) -> (RowKey, Upl
 
 /// The whole bytes of one version, as `artifacts.read` gives them to the Owner.
 pub fn read_whole(vault: &mut Vault, artifact: &RowKey, version: Option<u64>) -> BytesRead {
-    vault.owner(verbs::READ, &ReadAsked { artifact: artifact.clone(), version, from: 0, len: None }, home())
+    vault.owner(
+        verbs::READ,
+        &ReadAsked {
+            artifact: artifact.clone(),
+            version,
+            from: 0,
+            len: None,
+            encoding: None,
+        },
+        home(),
+    )
 }
 
 /// The frame of a call with these arguments and nothing else.

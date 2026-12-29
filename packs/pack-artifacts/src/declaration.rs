@@ -71,6 +71,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         kinds::REVIEW_DELIVERY,
         kinds::VERSION,
         kinds::NUMBERING,
+        kinds::DATA_SLOT,
         kinds::THREAD,
         kinds::COMMENT,
         kinds::POINTER,
@@ -89,6 +90,7 @@ fn declared_kinds() -> Vec<KindDecl> {
         derived(kinds::REVIEW_DELIVERY, kinds::REVIEW_DELIVERY).both_stand(),
         derived(kinds::VERSION, tables::VERSION).both_stand(),
         derived(kinds::NUMBERING, tables::VERSION),
+        derived(kinds::DATA_SLOT, tables::DATA_SLOT).both_stand(),
         derived(kinds::THREAD, tables::THREAD).both_stand(),
         derived(kinds::COMMENT, tables::COMMENT).both_stand(),
         // A pointer is given to the artifact's readers; the body judges its tier at every serve (a private pointer
@@ -173,6 +175,19 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl::read(verbs::VERSIONS, form::ARTIFACT_ASKED, form::VERSIONS).calling(port::KIND, port::VERSIONS),
         VerbDecl::read(verbs::READ, form::READ_ASKED, form::BYTES_READ).calling(port::KIND, port::VERSIONS).calling(port::KIND, port::FILE),
         VerbDecl::read(verbs::UNITS, form::VERSION_ASKED, form::UNITS).calling(port::KIND, port::UNITS),
+        work(
+            verbs::DATA_SET,
+            form::DATA_SET_ARGS,
+            form::DATA_SLOT_SEEN,
+            Undo::Unstated,
+        ),
+        VerbDecl::read(verbs::DATA_GET, form::DATA_GET_ARGS, form::DATA_SLOT_FOUND),
+        VerbDecl::read(verbs::DATA_LIST, form::DATA_LIST_ARGS, form::DATA_SLOT_LIST),
+        VerbDecl {
+            answer_not_kept: true,
+            ..VerbDecl::read(verbs::BROADCAST, form::BROADCAST_ARGS, form::BROADCAST_ACK)
+        },
+        VerbDecl::read(verbs::PRESENCE, form::PRESENCE_ARGS, form::PRESENCE_READ),
         VerbDecl::read(verbs::THREADS, form::ARTIFACT_ASKED, form::THREADS),
         VerbDecl::read(verbs::THREAD_BRIEF, form::THREAD_NAMED, form::BRIEFING),
         // An upload that says what it was made from asks the kind's filler whether that version stands.
@@ -253,8 +268,8 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// A member reads, writes and reviews; a delegate (the resident agent's role) and a guest read. The publish, the repoint and the
-/// unpublish are given by name.
+/// All three roles read. Members and delegates update slots and broadcast; members also write
+/// files and review. Publish, repoint and unpublish are given by name.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [
         verbs::REVISION,
@@ -263,6 +278,9 @@ fn role_presets() -> Vec<RolePreset> {
         verbs::LIST,
         verbs::VERSIONS,
         verbs::READ,
+        verbs::DATA_GET,
+        verbs::DATA_LIST,
+        verbs::PRESENCE,
         verbs::UNITS,
         verbs::THREADS,
         verbs::THREAD_BRIEF,
@@ -288,9 +306,16 @@ fn role_presets() -> Vec<RolePreset> {
         verbs::THREAD_ASSIGN,
         verbs::THREAD_CARRY,
     ];
+    let live = reads.iter().cloned().chain([verbs::DATA_SET, verbs::BROADCAST]);
     vec![
-        RolePreset { role: MEMBER, powers: reads.iter().cloned().chain(writes).collect() },
-        RolePreset { role: DELEGATE, powers: reads.to_vec() },
+        RolePreset {
+            role: MEMBER,
+            powers: live.clone().chain(writes).collect(),
+        },
+        RolePreset {
+            role: DELEGATE,
+            powers: live.collect(),
+        },
         RolePreset { role: GUEST, powers: reads.to_vec() },
     ]
 }

@@ -523,6 +523,7 @@ fn taking_the_part_out_ends_the_showing_and_leaves_the_file() {
         version: None,
         from: 0,
         len: None,
+        encoding: None,
     };
     let kept: BytesRead = lab.done(Some(cy.key), pack_artifacts::verbs::READ, &kept);
     assert_eq!((kept.version, &kept.bytes[..]), (1, PICTURE));

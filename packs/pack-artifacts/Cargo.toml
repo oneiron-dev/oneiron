@@ -15,7 +15,9 @@ layer = "pack"
 core-pack-api = { workspace = true }
 forms-artifacts = { path = "../forms-artifacts" }
 serde = { workspace = true }
+serde_json = { workspace = true }
 postcard = { workspace = true }
+base64 = "=0.22.1"
 # The diff the old anchor carry called (crates/oneiron/Cargo.toml, `similar = "2.7"`); only its slice diff is used.
 similar = { version = "2.7.0", default-features = false }
 
@@ -29,4 +31,3 @@ core-vault = { workspace = true }
 host-node = { workspace = true }
 proofs-host = { workspace = true }
 proptest = { workspace = true }
-serde_json = { workspace = true }

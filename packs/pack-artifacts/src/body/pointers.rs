@@ -304,11 +304,21 @@ impl Act<'_> {
                 version: Some(latest_clean.version),
                 from: asked.from,
                 len: asked.len,
+                encoding: None,
             });
         }
         let key = pointer_key(&asked.artifact, asked.pointer);
         let bytes = self.core.read_blob(self.view, &key, &pointer.hash, stretch(pointer.bytes, asked.from, asked.len)?).map_err(not_here)?;
-        Ok(done(&BytesRead { version: pointer.version, hash: pointer.hash, total: pointer.bytes, name: pointer.name, media_type: pointer.media_type, bytes }, Batch::new()))
+        let read = BytesRead {
+            version: pointer.version,
+            hash: pointer.hash,
+            total: pointer.bytes,
+            name: pointer.name,
+            media_type: pointer.media_type,
+            bytes,
+            bytes_b64: None,
+        };
+        Ok(done(&read, Batch::new()))
     }
 }
 
@@ -440,6 +450,7 @@ impl Act<'_> {
             version: Some(version),
             from: 0,
             len: None,
+            encoding: None,
         })
     }
 }

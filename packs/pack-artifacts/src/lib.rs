@@ -41,11 +41,13 @@ pub const PACK: Name = Name::new("artifacts");
 /// Its kinds of row.
 pub mod kinds {
     pub use forms_artifacts::kinds::*;
+    pub const DATA_SLOT: super::Name = super::Name::new("artifacts.data_slot");
     pub const REVIEW_DELIVERY: super::Name = super::verbs::REVIEW_BATCH_DELIVER;
 }
 
 /// Its tables: each kind above but the file (an Entity of Memory's) lives in a table of the pack's own.
 pub mod tables {
+    pub use super::kinds::DATA_SLOT;
     pub use forms_artifacts::kinds::{COMMENT, POINTER, THREAD, VERSION};
 }
 
@@ -63,6 +65,11 @@ pub mod verbs {
     pub const LIST: Name = Name::new("artifacts.list");
     pub const VERSIONS: Name = Name::new("artifacts.versions");
     pub const READ: Name = Name::new("artifacts.read");
+    pub const DATA_SET: Name = Name::new("artifacts.data.set");
+    pub const DATA_GET: Name = Name::new("artifacts.data.get");
+    pub const DATA_LIST: Name = Name::new("artifacts.data.list");
+    pub const BROADCAST: Name = Name::new("artifacts.broadcast");
+    pub const PRESENCE: Name = Name::new("artifacts.presence");
     /// The units of one version with their locators: the address of each part, as the kind's filler answers it.
     pub const UNITS: Name = Name::new("artifacts.units");
     pub const THREADS: Name = Name::new("artifacts.threads");
@@ -184,6 +191,7 @@ pub mod receipts {
     pub const DELIVERED: Name = Name::new("artifacts.delivered");
     pub const REPLAYED: Name = Name::new("artifacts.replayed");
     pub const UPLOADED: Name = Name::new("artifacts.uploaded");
+    pub const DATA_SET: Name = Name::new("artifacts.data_set");
     pub const EXPORTED: Name = Name::new("artifacts.exported");
     pub const COMMENTED: Name = Name::new("artifacts.commented");
     pub const RESOLVED: Name = Name::new("artifacts.resolved");
@@ -196,6 +204,7 @@ pub mod receipts {
 
     pub const ALL: &[Name] = &[
         UPLOADED,
+        DATA_SET,
         EXPORTED,
         COMMENTED,
         RESOLVED,
@@ -230,6 +239,9 @@ pub mod words {
     pub const NO_SUCH_ENTRY: Name = Name::new("artifacts.no_such_entry");
     /// No artifact at that key that this act is shown at its place.
     pub const NO_SUCH_ARTIFACT: Name = Name::new("artifacts.no_such_artifact");
+    pub const SLOT_CONFLICT: Name = Name::new("artifacts.slot_conflict");
+    pub const SLOT_INVALID: Name = Name::new("artifacts.slot_invalid");
+    pub const INVALID_ENCODING: Name = Name::new("artifacts.invalid_encoding");
     /// The version named is 0, was never recorded, or is archived.
     pub const NO_SUCH_VERSION: Name = Name::new("artifacts.no_such_version");
     /// No thread or comment with that id on the artifact.
@@ -262,6 +274,9 @@ pub mod words {
         UNREADABLE,
         NO_SUCH_ENTRY,
         NO_SUCH_ARTIFACT,
+        SLOT_CONFLICT,
+        SLOT_INVALID,
+        INVALID_ENCODING,
         NO_SUCH_VERSION,
         NO_SUCH_THREAD,
         NO_FILLER,
