@@ -351,12 +351,16 @@ impl SlateBody {
     /// The text into rows by the grammar, staged for the Owner beside the block in force: a proposal changes no
     /// enforcement (the old `lifecycle/charter_ops.rs`). The proposal's text and rows wait in the staged block; the
     /// entity's document is the text last stamped and this verb never writes it.
-    // SLATE-CR-5: a body cannot ask whether `agent` is an agent the act's view gives; the proposal is a row at the
-    // caller's own place and nothing reads it before the yes.
     // SLATE-CR-6: a body learns its entity's id only from a put, so each compile puts the entity again, unchanged.
     fn charter_compile(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: CharterArgs) -> Result<Answer, Refusal> {
         if args.text.len() > bounds::CHARTER_BYTES || args.text.lines().count() > bounds::CHARTER_LINES {
             return Err(Refusal::new(words::TOO_LARGE, format!("a charter has at most {} bytes and {} lines", bounds::CHARTER_BYTES, bounds::CHARTER_LINES)));
+        }
+        if !core.person_is_live_agent(args.agent) {
+            return Err(Refusal::new(
+                words::CHARTER_UNREADABLE,
+                "a charter must name a live agent of the vault",
+            ));
         }
         let compiled = charter::compile(&args.text).map_err(|i| Refusal::new(words::CHARTER_UNREADABLE, format!("line {}: {}", i.line, i.why)))?;
         let by_agent = as_agent(cx) || core.memory().writer().is_some_and(|w| w.class != WriterClass::Human);

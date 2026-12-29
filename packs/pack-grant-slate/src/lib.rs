@@ -92,7 +92,7 @@ pub mod words {
     pub const NO_THING: Name = Name::new("slate.no_thing");
     /// An edit names a thing the slate has no row for.
     pub const NO_SUCH_ROW: Name = Name::new("slate.no_such_row");
-    /// A line of a charter's text is outside the grammar.
+    /// The charter names no live agent of the vault, or a line is outside the grammar.
     pub const CHARTER_UNREADABLE: Name = Name::new("slate.charter_unreadable");
     /// The body was called by a name that is not one of its entries.
     pub const NO_SUCH_ENTRY: Name = Name::new("slate.no_such_entry");

@@ -7,7 +7,10 @@ use core_pack_api::decls::checkin::classes::{DELETE_ITEMS, REVERSIBLE_WORK};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, Loss, PlaceKind, Value};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_ENTITY, TABLE_RECORD};
 use core_pack_api::rows::store::{DocumentForm, KindDecl, Shape};
-use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, Version, Words};
+use core_pack_api::{
+    BodyForm, Declaration, EffectDecl, FileDecl, RolePreset, Undo, VerbDecl, VerbMark, Version,
+    Words,
+};
 
 /// The version of this pack's declaration.
 pub const VERSION: Version = Version::new(0, 3, 0);
@@ -28,6 +31,7 @@ pub fn declaration() -> Declaration {
     d.kinds = declared_kinds();
     d.effects = vec![EffectDecl { name: EFFECT_SLATE_ROWS, guarded: false }];
     d.verbs = declared_verbs();
+    d.verb_marks = vec![(verbs::CHARTER_COMPILE, VerbMark::AsksLiveAgent)];
     d.keys = declared_keys();
     d.words = Words {
         purposes: Vec::new(),

@@ -65,13 +65,37 @@ fn edit_by_another_hand(vault: &mut Vault, charter: Id) {
     done(vault.owner_frame(EDIT_DOCUMENT, frame, home()), &EDIT_DOCUMENT);
 }
 
+#[test]
+fn slate_charter_compile_rejects_non_agent_and_accepts_live_agent() {
+    let mut vault = with_slate();
+    let text = "never delete\n";
+    let human = vault.let_in("Human", Some(home())).person.0;
+    for agent in [human, Id::of(TEST, &[b"unknown"])] {
+        let args = CharterArgs {
+            agent,
+            text: text.into(),
+        };
+        let answer = vault.owner_answer(verbs::CHARTER_COMPILE, &args, home());
+        assert_eq!(
+            proofs_host::refused(answer).word,
+            pack_grant_slate::words::CHARTER_UNREADABLE,
+        );
+    }
+
+    let agent = vault.let_in_agent("Agent", Some(home())).person.0;
+    let compiled = compile(&mut vault, agent, text);
+    let seen = charter_of(&mut vault, compiled.charter);
+    assert_eq!(seen.agent, agent);
+    assert_eq!(seen.staged_text.as_deref(), Some(text));
+}
+
 /// Sentence 5: a compile stages a proposal and nothing is in force; the yes that names the charter and both
 /// reviewed hashes stamps it; a change of the charter's document by another hand breaks the stamp (FIX 8753: the
 /// stamp binds the document as it reads now).
 #[test]
 fn a_charter_is_staged_the_yes_stamps_it_and_a_change_of_its_document_by_another_hand_breaks_the_stamp() {
     let mut vault = with_slate();
-    let agent = Id::of(TEST, &[b"own agent"]);
+    let agent = vault.let_in_agent("Agent", Some(home())).person.0;
     let first = compile(&mut vault, agent, "never delete\ncap 10 sends per day on email\n");
     assert_eq!(first.rows, 2);
     let seen = charter_of(&mut vault, first.charter);
@@ -159,7 +183,7 @@ fn an_accept_with_the_rows_hash_from_before_an_edit_is_refused() {
 #[test]
 fn a_charter_changed_between_the_review_and_the_yes_is_not_stamped() {
     let mut vault = with_slate();
-    let agent = Id::of(TEST, &[b"own agent"]);
+    let agent = vault.let_in_agent("Agent", Some(home())).person.0;
     let reviewed_one = compile(&mut vault, agent, "never delete\n");
     let slate = agent_slate(&mut vault, agent);
     compile(&mut vault, agent, "never delete\nnever send\n");
@@ -179,7 +203,7 @@ fn charter_compile_and_stamp_hash_agree_on_cr_before_crlf() {
     ));
 
     let mut vault = with_slate();
-    let agent = Id::of(TEST, &[b"own agent cr-crlf"]);
+    let agent = vault.let_in_agent("Agent", Some(home())).person.0;
     let staged = compile(&mut vault, agent, text);
     assert_eq!(staged.text_hash, compiled.text_hash);
     let slate = agent_slate(&mut vault, agent);
