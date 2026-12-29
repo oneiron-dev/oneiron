@@ -1175,8 +1175,8 @@ fn classify_blob_taint_distinguishes_clean_live_base64_pattern_and_stale() {
         BlobTaint::Clean,
     );
 
-    // Missing custody record -> TaintedStale.
-    assert_eq!(ks.classify_blob_taint(verbatim.as_bytes(), &[], None), BlobTaint::TaintedStale);
+    // Missing custody record fails closed to TaintedLive.
+    assert_eq!(ks.classify_blob_taint(verbatim.as_bytes(), &[], None), BlobTaint::TaintedLive);
 
     // Rotate rec from v1 -> v2: v2 is TaintedLive, v1 (verbatim and base64) is TaintedStale.
     let (rotated, _) =
@@ -1193,29 +1193,216 @@ fn classify_blob_taint_distinguishes_clean_live_base64_pattern_and_stale() {
     assert_eq!(ks.classify_blob_taint(wrapped.as_bytes(), &custody, None), BlobTaint::TaintedStale);
     assert_eq!(ks.classify_blob_taint(tb.as_bytes(), &custody, None), BlobTaint::TaintedStale);
 
-    // Severity order: TaintedStale > TaintedLive > Clean, regardless of order or raw pattern.
+    // Severity order: TaintedLive > TaintedStale > Clean, regardless of order or raw pattern.
     let live_then_stale = format!("{v2} then {v1}");
     let stale_then_live = format!("{v1} then {v2}");
     let pat_and_stale = format!("{pat} and {v1}");
     assert_eq!(
         ks.classify_blob_taint(live_then_stale.as_bytes(), &custody, None),
-        BlobTaint::TaintedStale,
+        BlobTaint::TaintedLive,
     );
     assert_eq!(
         ks.classify_blob_taint(stale_then_live.as_bytes(), &custody, None),
-        BlobTaint::TaintedStale,
+        BlobTaint::TaintedLive,
     );
     assert_eq!(
         ks.classify_blob_taint(pat_and_stale.as_bytes(), &custody, None),
-        BlobTaint::TaintedStale,
+        BlobTaint::TaintedLive,
     );
 
-    // Unopenable current version on a rotated secret fails closed to TaintedStale.
+    // Unopenable current version on a rotated secret fails closed to TaintedLive.
     let mut unopenable = rotated.clone();
     unopenable.versions.last_mut().expect("v2").sealed = None;
     assert_eq!(
         ks.classify_blob_taint(cur.as_bytes(), &[unopenable], None),
+        BlobTaint::TaintedLive,
+    );
+}
+
+#[test]
+fn classify_blob_taint_live_dominates_stale_shared_and_unopenable() {
+    let mut ks = Keystore::in_memory();
+    let wrap_b64 = |raw: &str| {
+        let b64 = encode_b64_standard(raw.as_bytes());
+        format!("blk:{}\n {} ", &b64[..12], &b64[12..])
+    };
+
+    let v1 = "custodied-old-alpha-0123456789abcdef";
+    let v2 = "custodied-live-bravo-9876543210fedcba";
+    let taken_val = "taken-back-gamma-1122334455667788";
+    let shared_tb_val = "shared-taken-delta-2233445566778899";
+    let shared_rot_val = "shared-rotated-epsilon-3344556677889900";
+    let pending_val = "pending-deposit-zeta-4455667788990011";
+
+    let rec = keep(&mut ks, v1, false);
+    let (rotated, _) =
+        rotate(&mut ks, &rec, SecretValue::from_text(v2), id("owner"), Moment(20))
+            .expect("rotate");
+    let rec_taken = keep(&mut ks, taken_val, false);
+    let closed_taken = take_back(&rec_taken, &[], id("owner")).expect("take back");
+
+    let shared_tb_a = keep(&mut ks, shared_tb_val, false);
+    let shared_tb_b = keep(&mut ks, shared_tb_val, false);
+    assert_ne!(shared_tb_a.id, shared_tb_b.id);
+    let closed_tb_a = take_back(&shared_tb_a, &[], id("owner")).expect("take back shared a");
+    let closed_tb_b = take_back(&shared_tb_b, &[], id("owner")).expect("take back shared b");
+
+    let shared_rot_a = keep(&mut ks, shared_rot_val, false);
+    let shared_rot_b = keep(&mut ks, shared_rot_val, false);
+    assert_ne!(shared_rot_a.id, shared_rot_b.id);
+    let (rot_a, _) = rotate(
+        &mut ks,
+        &shared_rot_a,
+        SecretValue::from_text("shared-rot-next-a-5566778899001122"),
+        id("owner"),
+        Moment(21),
+    )
+    .expect("rotate shared a");
+    let (rot_b, _) = rotate(
+        &mut ks,
+        &shared_rot_b,
+        SecretValue::from_text("shared-rot-next-b-6677889900112233"),
+        id("owner"),
+        Moment(22),
+    )
+    .expect("rotate shared b");
+
+    let _pending = deposit(&mut ks, SecretValue::from_text(pending_val), None).expect("deposit");
+
+    let base_custody = vec![rotated.clone(), closed_taken.record.clone()];
+    let v1_b64 = encode_b64_standard(v1.as_bytes());
+    let v2_b64 = encode_b64_standard(v2.as_bytes());
+    let v1_wrapped = wrap_b64(v1);
+    let v2_wrapped = wrap_b64(v2);
+
+    // 1. Mixed stale + live secret in both orders (verbatim, base64 core, wrapped base64 core).
+    for mixed in [
+        format!("{v1} then {v2}"),
+        format!("{v2} then {v1}"),
+        format!("{v1} then {v2_b64}"),
+        format!("{v1} then {v2_wrapped}"),
+        format!("{v2_wrapped} then {v1}"),
+        format!("{v1_b64} then {v2_b64}"),
+        format!("{v2_b64} then {v1_b64}"),
+        format!("{v1_b64} then {v2_wrapped}"),
+        format!("{v1_wrapped} then {v2_wrapped}"),
+        format!("{v2_wrapped} then {v1_wrapped}"),
+    ] {
+        assert_eq!(
+            ks.classify_blob_taint(mixed.as_bytes(), &base_custody, None),
+            BlobTaint::TaintedLive,
+        );
+    }
+
+    // 2. Mixed stale secret + raw secret pattern (OpenAI, AWS, GitHub).
+    let openai_pat = fake_openai_key('p');
+    let aws_pat = format!("AKIA{}", "D4F6".repeat(4));
+    let gh_pat = format!("ghp_{}", "A1b2".repeat(9));
+    for mixed in [
+        format!("{v1} and {openai_pat}"),
+        format!("{openai_pat} and {v1}"),
+        format!("{v1_wrapped} and {openai_pat}"),
+        format!("{v1} and {aws_pat}"),
+        format!("{v1} and {gh_pat}"),
+    ] {
+        assert_eq!(
+            ks.classify_blob_taint(mixed.as_bytes(), &base_custody, None),
+            BlobTaint::TaintedLive,
+        );
+    }
+    assert_eq!(
+        ks.classify_blob_taint(
+            format!("{v1} and {openai_pat}").as_bytes(),
+            &base_custody,
+            Some(&OPENAI_KEY),
+        ),
         BlobTaint::TaintedStale,
+    );
+
+    // 3. Shared-value secret: live Kept holder dominates TakenBack / rotated-away in both orders.
+    let shared_tb_wrapped = wrap_b64(shared_tb_val);
+    let shared_rot_wrapped = wrap_b64(shared_rot_val);
+    for live_dominates_custody in [
+        vec![closed_tb_a.record.clone(), shared_tb_b.clone()],
+        vec![shared_tb_a.clone(), closed_tb_b.record.clone()],
+    ] {
+        assert_eq!(
+            ks.classify_blob_taint(shared_tb_val.as_bytes(), &live_dominates_custody, None),
+            BlobTaint::TaintedLive,
+        );
+        assert_eq!(
+            ks.classify_blob_taint(shared_tb_wrapped.as_bytes(), &live_dominates_custody, None),
+            BlobTaint::TaintedLive,
+        );
+    }
+    assert_eq!(
+        ks.classify_blob_taint(
+            shared_tb_val.as_bytes(),
+            &[closed_tb_a.record.clone(), closed_tb_b.record.clone()],
+            None,
+        ),
+        BlobTaint::TaintedStale,
+    );
+    for live_dominates_custody in [
+        vec![rot_a.clone(), shared_rot_b.clone()],
+        vec![shared_rot_a.clone(), rot_b.clone()],
+    ] {
+        assert_eq!(
+            ks.classify_blob_taint(shared_rot_val.as_bytes(), &live_dominates_custody, None),
+            BlobTaint::TaintedLive,
+        );
+        assert_eq!(
+            ks.classify_blob_taint(shared_rot_wrapped.as_bytes(), &live_dominates_custody, None),
+            BlobTaint::TaintedLive,
+        );
+    }
+    assert_eq!(
+        ks.classify_blob_taint(shared_rot_val.as_bytes(), &[rot_a, rot_b], None),
+        BlobTaint::TaintedStale,
+    );
+
+    // 4. Missing custody holder (empty slice, partial shared custody, unsettled pending deposit).
+    assert_eq!(ks.classify_blob_taint(v1.as_bytes(), &[], None), BlobTaint::TaintedLive);
+    assert_eq!(ks.classify_blob_taint(v1_wrapped.as_bytes(), &[], None), BlobTaint::TaintedLive);
+    assert_eq!(
+        ks.classify_blob_taint(shared_tb_val.as_bytes(), &[closed_tb_a.record.clone()], None),
+        BlobTaint::TaintedLive,
+    );
+    assert_eq!(
+        ks.classify_blob_taint(shared_tb_val.as_bytes(), &[closed_tb_b.record.clone()], None),
+        BlobTaint::TaintedLive,
+    );
+    assert_eq!(
+        ks.classify_blob_taint(pending_val.as_bytes(), &base_custody, None),
+        BlobTaint::TaintedLive,
+    );
+
+    // 5. Unopenable current version (sealed = None) or empty versions on a Kept record.
+    let mut unopenable = rotated.clone();
+    unopenable.versions.last_mut().expect("v2").sealed = None;
+    for blob in [v2.as_bytes(), v1.as_bytes(), v1_wrapped.as_bytes()] {
+        assert_eq!(
+            ks.classify_blob_taint(blob, std::slice::from_ref(&unopenable), None),
+            BlobTaint::TaintedLive,
+        );
+    }
+    let mut empty_versions = rotated;
+    empty_versions.versions.clear();
+    assert_eq!(
+        ks.classify_blob_taint(v1.as_bytes(), &[empty_versions], None),
+        BlobTaint::TaintedLive,
+    );
+
+    // 6. Stale-only blobs stay TaintedStale and clean bytes stay Clean.
+    for stale in [v1.as_bytes(), v1_b64.as_bytes(), v1_wrapped.as_bytes(), taken_val.as_bytes()] {
+        assert_eq!(
+            ks.classify_blob_taint(stale, &base_custody, None),
+            BlobTaint::TaintedStale,
+        );
+    }
+    assert_eq!(
+        ks.classify_blob_taint(b"plain benign document bytes", &base_custody, None),
+        BlobTaint::Clean,
     );
 }
 

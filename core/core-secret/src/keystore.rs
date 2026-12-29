@@ -57,7 +57,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
 /// Classification of a blob's secret taint, carrying no secret bytes, ids or handles.
-/// Severity order: `TaintedStale > TaintedLive > Clean`.
+/// Severity order: `TaintedLive > TaintedStale > Clean`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlobTaint {
     Clean,
@@ -68,8 +68,8 @@ pub enum BlobTaint {
 impl BlobTaint {
     fn max_severity(self, other: Self) -> Self {
         match (self, other) {
-            (Self::TaintedStale, _) | (_, Self::TaintedStale) => Self::TaintedStale,
             (Self::TaintedLive, _) | (_, Self::TaintedLive) => Self::TaintedLive,
+            (Self::TaintedStale, _) | (_, Self::TaintedStale) => Self::TaintedStale,
             (Self::Clean, Self::Clean) => Self::Clean,
         }
     }
@@ -1626,7 +1626,7 @@ impl Keystore {
 
     /// Classifies `bytes` for secret taint against the known-value index, remembered base64 cores
     /// (verbatim and blank-stripped), custody records, and the stored-form pattern scan.
-    /// Severity order: `TaintedStale > TaintedLive > Clean`. Returns no secret bytes or ids.
+    /// Severity order: `TaintedLive > TaintedStale > Clean`. Returns no secret bytes or ids.
     pub fn classify_blob_taint(
         &self,
         bytes: &[u8],
@@ -1652,8 +1652,8 @@ impl Keystore {
                             &by_id,
                             &mut current_fps,
                         ));
-                        if worst == BlobTaint::TaintedStale {
-                            return BlobTaint::TaintedStale;
+                        if worst == BlobTaint::TaintedLive {
+                            return BlobTaint::TaintedLive;
                         }
                     }
                 }
@@ -1661,8 +1661,8 @@ impl Keystore {
             let core_lengths = self.remembered_core_lengths();
             if !core_lengths.is_empty() {
                 self.classify_cores(bytes, &core_lengths, &by_id, &mut current_fps, &mut worst);
-                if worst == BlobTaint::TaintedStale {
-                    return BlobTaint::TaintedStale;
+                if worst == BlobTaint::TaintedLive {
+                    return BlobTaint::TaintedLive;
                 }
                 if bytes.iter().any(|&b| blank(b)) {
                     // Sized once: a buffer that grows leaves an unwiped copy behind.
@@ -1676,13 +1676,13 @@ impl Keystore {
                         &mut worst,
                     );
                     wipe_vec(&mut compact);
-                    if worst == BlobTaint::TaintedStale {
-                        return BlobTaint::TaintedStale;
+                    if worst == BlobTaint::TaintedLive {
+                        return BlobTaint::TaintedLive;
                     }
                 }
             }
         }
-        if worst == BlobTaint::Clean
+        if worst != BlobTaint::TaintedLive
             && crate::scan::first_pattern_in_stored(bytes, allowed_pattern).is_some()
         {
             return BlobTaint::TaintedLive;
@@ -1712,7 +1712,7 @@ impl Keystore {
                         by_id,
                         current_fps,
                     ));
-                    if *worst == BlobTaint::TaintedStale {
+                    if *worst == BlobTaint::TaintedLive {
                         return;
                     }
                 }
@@ -1732,7 +1732,7 @@ impl Keystore {
         let mut worst = BlobTaint::Clean;
         for secret_id in entry.holders.keys() {
             let taint = match by_id.get(secret_id) {
-                None => BlobTaint::TaintedStale,
+                None => BlobTaint::TaintedLive,
                 Some(record) if record.state != ValueState::Kept => BlobTaint::TaintedStale,
                 Some(record) if record.versions.len() == 1 => BlobTaint::TaintedLive,
                 Some(record) if record.versions.len() > 1 => {
@@ -1745,17 +1745,17 @@ impl Keystore {
                                 computed
                             })
                     });
-                    if current_fp == Some(*fp) {
-                        BlobTaint::TaintedLive
-                    } else {
+                    if current_fp.is_some_and(|cur| cur != *fp) {
                         BlobTaint::TaintedStale
+                    } else {
+                        BlobTaint::TaintedLive
                     }
                 }
-                Some(_) => BlobTaint::TaintedStale,
+                Some(_) => BlobTaint::TaintedLive,
             };
             worst = worst.max_severity(taint);
-            if worst == BlobTaint::TaintedStale {
-                return BlobTaint::TaintedStale;
+            if worst == BlobTaint::TaintedLive {
+                return BlobTaint::TaintedLive;
             }
         }
         worst
