@@ -136,8 +136,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
         &[effects::LEASE_ROWS],
     );
     let look_up = snapshot(look_up).filling(rent::PORT, rent::LOOK_UP);
-    // The outcome of a create or an end: only the core calls it; it records the created pod id or
-    // clears the in-flight end marker on the lease row.
+    // Only the core calls the outcome. It tells gpu-jobs about creates and clears the in-flight
+    // marker for ends.
     let outcome = VerbDecl::write(
         verbs::OUTCOME,
         form::OUTCOME_TOLD,
@@ -149,7 +149,8 @@ fn declared_verbs() -> Vec<VerbDecl> {
     let outcome = VerbDecl {
         callers: Callers::CoreOnly,
         ..outcome
-    };
+    }
+    .calling(rent::PORT, rent::UP_TOLD);
     vec![quote, up, down, look_up, outcome, guard(), statement()]
 }
 

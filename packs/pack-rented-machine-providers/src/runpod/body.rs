@@ -8,7 +8,7 @@ use super::wire::{self, Create, Ledger, Limits, Listing, Pod, Snapshot, Wanted};
 use super::{PACK, keys, kinds, ports, purposes, verbs, words};
 use crate::gce::body::FAR_SIDE_ANSWERED_4XX;
 use crate::rent_port as rent;
-use crate::rent_port::{RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp};
+use crate::rent_port::{RentDown, RentLookUp, RentQuoteAsk, RentState, RentTerms, RentUp, UpTold};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
@@ -989,9 +989,44 @@ fn look_up(
     Ok(out)
 }
 
+/// RunPod's wire proves creation by a matching pod id. It has no refusal that proves the
+/// absence of a pod, so only a refusal before the send can release the booking.
+fn told_create(lease: &mut LeaseRow, outcome: &OutsideOutcome) -> UpTold {
+    let doubt = || (false, true, words::CREATE_NOT_CONFIRMED.to_string());
+    let (sent, not_confirmed, word) = match outcome {
+        OutsideOutcome::Sent { answer } => {
+            let (account, post_key) = (lease.account.to_hex(), lease.key.to_hex());
+            let made =
+                FarAnswer::read(answer).and_then(|far| wire::created(&far, &account, &post_key));
+            if let Some(resource) = made {
+                lease.resource = Some(resource);
+                (true, false, String::new())
+            } else {
+                doubt()
+            }
+        }
+        OutsideOutcome::Failed { word } if word == &FAR_SIDE_ANSWERED_4XX => {
+            (false, true, word.to_string())
+        }
+        OutsideOutcome::Failed { word } => (false, false, word.to_string()),
+        OutsideOutcome::NotConfirmed => doubt(),
+    };
+    UpTold {
+        key: lease.key,
+        sent,
+        word,
+        not_confirmed,
+    }
+}
+
 /// Records the outcome of a create or end request on its lease row. Never sends a second DELETE
 /// after an accepted or unconfirmed DELETE, and never marks a pod gone on `{accepted: true}`.
-fn outcome(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Result<Answer, Refusal> {
+fn outcome(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    told: OutcomeTold,
+) -> Result<Answer, Refusal> {
     let id = request_id(&told.act, told.request);
     let ours = |(row, lease): &(Row, LeaseRow)| {
         row.place.is_inside(&cx.place) && (lease.create == id || lease.end == Some(id))
@@ -1003,20 +1038,14 @@ fn outcome(cx: &ActContext, view: &dyn View, told: OutcomeTold) -> Result<Answer
     let mut settled = lease.clone();
     let mut disarm = false;
     if settled.create == id {
-        let (account, post_key) = (settled.account.to_hex(), settled.key.to_hex());
-        match &told.outcome {
-            OutsideOutcome::Sent { answer } => {
-                let made = FarAnswer::read(answer)
-                    .and_then(|far| wire::created(&far, &account, &post_key));
-                settled.resource = made.or(settled.resource);
-            }
-            OutsideOutcome::Failed { word } if word != &FAR_SIDE_ANSWERED_4XX => {
-                settled.open = false;
-                settled.gone = true;
-                settled.measured = Some(0);
-                disarm = true;
-            }
-            OutsideOutcome::Failed { .. } | OutsideOutcome::NotConfirmed => {}
+        let up = told_create(&mut settled, &told.outcome);
+        let call = PortCall::new(rent::PORT, rent::UP_TOLD).filled_by(rent::OFFERER);
+        core.call_port(&call, &encode(&up), None).answered()?;
+        if !up.sent && !up.not_confirmed {
+            settled.open = false;
+            settled.gone = true;
+            settled.measured = Some(0);
+            disarm = true;
         }
     } else {
         settled.end = None;
@@ -1144,7 +1173,7 @@ impl CompiledBody for RunpodBody {
             n if n == &verbs::UP => up(cx, view, core, start()?),
             n if n == &verbs::DOWN => down(cx, view, core, end_ask()?),
             n if n == &verbs::LOOK_UP => look_up(cx, view, core, look()?),
-            n if n == &verbs::OUTCOME => outcome(cx, view, read(&args, "the outcome told")?),
+            n if n == &verbs::OUTCOME => outcome(cx, view, core, read(&args, "the outcome told")?),
             n if n == &verbs::STATEMENT => statement(cx, view, core, &args),
             _ => Err(no_verb()),
         }

@@ -534,6 +534,31 @@ fn installed_forms() {
 }
 
 #[test]
+fn nebius_outcome_treats_gate_send_failed_as_not_confirmed() {
+    use core_pack_api::OutsideOutcome;
+
+    let mut rig = Rig::new(policy());
+    let key = id("nebius create");
+    let offer = rig.quote(H);
+    done(rig.up(key, &offer), &UP);
+    let host = rig.host.as_ref().unwrap();
+    for (word, not_confirmed) in [
+        (core_gate::effect::words::SEND_FAILED, true),
+        (core_secret::words::PAID_WITHOUT_HOLD, false),
+    ] {
+        let expected = UpTold {
+            key,
+            sent: false,
+            word: word.to_string(),
+            not_confirmed,
+        };
+        let failure = OutsideOutcome::Failed { word };
+        let (told, _) = paid_call::create_outcome(host, &spot::body(), failure);
+        assert_eq!(told, expected);
+    }
+}
+
+#[test]
 fn band_and_max() {
     let mut rig = Rig::new(policy());
     let key = id("rent");

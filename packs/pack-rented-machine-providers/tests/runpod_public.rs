@@ -238,8 +238,13 @@ impl Bench {
         self.quote("", 40 * 1024, 1).unwrap()
     }
 
-    /// A create is paid for: the whole span at the quoted rate is reserved for it, as the offerer counts it.
     fn up(&mut self, key: &str, terms: &RentTerms, run_ms: u64) -> Result<(), Word> {
+        let answer = self.submit_up(key, terms, run_ms);
+        self.ended(answer).map(drop)
+    }
+
+    /// A create is paid for: the whole span at the quoted rate is reserved for it, as the offerer counts it.
+    fn submit_up(&mut self, key: &str, terms: &RentTerms, run_ms: u64) -> CallAnswer {
         let span_ms = wire::OVERHEAD_MS + run_ms;
         let ask = RentUp {
             key: id(key),
@@ -260,7 +265,7 @@ impl Bench {
         self.v.close();
         let answer = paid_call(&self.v, ports, self.line, amount, call, CALL_UP, input);
         self.v.reopen();
-        self.ended(answer).map(drop)
+        answer
     }
 
     fn look_up(&mut self, key: &str, account: &str) -> Result<RentState, Word> {
@@ -372,6 +377,68 @@ fn installed_forms() {
     ] {
         assert_eq!(refused(answer).word, word);
     }
+}
+
+#[test]
+fn runpod_outcome_calls_up_told_for_sent_failed_and_unconfirmed_creates() {
+    use core_gate::effect::words::SEND_FAILED;
+    use core_pack_api::rows::store::Want;
+    use core_pack_api::{ArmMove, FarAnswer, OutsideOutcome};
+    use core_secret::words::PAID_WITHOUT_HOLD;
+    use pack_rented_machine_providers::runpod::forms::LeaseRow;
+    use proofs_host::models::stamp;
+
+    let mut b = Bench::new();
+    let terms = b.quoted();
+    let key = id("runpod create");
+    let pending = b.submit_up("runpod create", &terms, HALF_HOUR);
+    let body = runpod::body();
+    let mut report = |outcome| paid_call::create_outcome(b.v.host(), &body, outcome);
+    let failed = |word| OutsideOutcome::Failed { word };
+    let (told, answer) = report(failed(PAID_WITHOUT_HOLD));
+    assert_eq!(told.key, key);
+    assert_eq!((told.sent, told.not_confirmed), (false, false));
+    assert_eq!(told.word, PAID_WITHOUT_HOLD.to_string());
+    let [Want::Put(draft)] = answer.batch.wants.as_slice() else {
+        panic!("a pre-send refusal closes the lease")
+    };
+    let (about, row) = draft.clone().stamped(&stamp("refused"));
+    let lease = row.read_in_form::<LeaseRow>().unwrap();
+    assert_eq!(lease.key, key);
+    assert!(!lease.open && lease.gone && lease.measured == Some(0));
+    let disarm = ArmMove::Disarm {
+        job: verbs::GUARD,
+        about,
+    };
+    assert_eq!(answer.arms, [disarm]);
+
+    let sent = |status| OutsideOutcome::Sent {
+        answer: FarAnswer {
+            status,
+            body: b"{}".to_vec(),
+            ..Default::default()
+        }
+        .encode(),
+    };
+    for (outcome, word) in [
+        (failed(SEND_FAILED), SEND_FAILED),
+        (OutsideOutcome::NotConfirmed, words::CREATE_NOT_CONFIRMED),
+        (sent(409), words::CREATE_NOT_CONFIRMED),
+        (sent(200), words::CREATE_NOT_CONFIRMED),
+    ] {
+        let (told, answer) = report(outcome);
+        assert_eq!(told.key, key);
+        assert_eq!((told.sent, told.not_confirmed), (false, true));
+        assert_eq!(told.word, word.to_string());
+        assert!(answer.batch.is_empty(), "the open lease stays unresolved");
+        assert!(answer.arms.is_empty(), "the guard stays armed");
+    }
+
+    // Let the actual POST complete through the Gate and the installed offerer.
+    b.ended(pending).unwrap();
+    let heard = calling_pack::heard(&key);
+    assert_eq!(heard.len(), 1);
+    assert!(heard[0].sent && !heard[0].not_confirmed && heard[0].word.is_empty());
 }
 
 #[test]

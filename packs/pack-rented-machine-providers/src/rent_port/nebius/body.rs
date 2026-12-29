@@ -5,6 +5,7 @@ use super::wire::{self, Class, Confirmation, Disk, Pod, Snapshot};
 use super::{
     BOOK, D, L, MAX_NEW, MAX_OPEN, PACK, POLICY, Q, STATEMENT, Statement, TOLD, U, refuse,
 };
+use crate::gce::body::FAR_SIDE_ANSWERED_4XX;
 use crate::rent_port::{self as rent, RentDown, RentLookUp, RentState, UpTold};
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::base::register::{Name, Refusal};
@@ -845,6 +846,9 @@ impl Booking {
     ) -> Result<(), Refusal> {
         let sent = self.confirm_create(&outcome);
         let (word, not_confirmed) = match outcome {
+            OutsideOutcome::Failed { word } if word == FAR_SIDE_ANSWERED_4XX => {
+                (word.to_string(), true)
+            }
             OutsideOutcome::Failed { word } => (word.to_string(), false),
             _ if sent => (String::new(), false),
             _ => ("create not confirmed".into(), true),

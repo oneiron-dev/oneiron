@@ -9,8 +9,10 @@ use core_gate::{Gate, Ports};
 use core_line::{HeldFor, HoldRequest, IssuerRequest, LineId};
 use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::Moment;
+use core_pack_api::{Answer, CompiledBody, OutsideOutcome};
 use core_secret::Keystore;
-use proofs_host::Vault;
+use pack_rented_machine_providers::rent_port as rent;
+use proofs_host::{Host, Vault};
 
 /// The Owner's call of `verb` at the place of his `line`, with `amount` reserved on it for this
 /// one act. A host reserves but has no call under a reservation, so the CLOSED vault's own Gate
@@ -70,4 +72,43 @@ pub fn paid_call(
     };
     let admission = gate.reserve_metered(&request, &quote, times).unwrap();
     gate.call_metered(request, &quote, &admission, times)
+}
+
+/// Try a possible outcome against the pending create before the first tick. BodyAlone stands
+/// in for the offerer, recording the port call without committing the provider's answer.
+pub fn create_outcome(
+    host: &Host,
+    body: &dyn CompiledBody,
+    outcome: OutsideOutcome,
+) -> (rent::UpTold, Answer) {
+    use core_gate::effect::IntentRow;
+    use core_pack_api::rows::store::View;
+    use core_pack_api::{OutcomeTold, PortAnswer, PortCall};
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode};
+
+    let view = host.gate().store_snapshot();
+    let intent = view
+        .scan(&core_gate::kinds::TABLE_INTENT, b"")
+        .into_iter()
+        .map(|(_, row)| row.read_in_form::<IntentRow>().unwrap())
+        .find(|intent| intent.outcome.is_none())
+        .expect("pending create");
+    let told = OutcomeTold {
+        act: intent.key.call.0,
+        request: intent.key.number.into(),
+        port: intent.port,
+        outcome,
+    };
+    let verb = intent.told.unwrap().entry;
+    let cx = call_of_a_person(intent.place, intent.written.0, Default::default());
+    let core = BodyAlone::new(body, cx, Rows::default(), [PortAnswer::Answered(vec![])]);
+    let input = proofs_host::frame(encode(&told));
+    let answer = body.call(&verb, &core.cx, &view, &input, &core).unwrap();
+    let calls = core.ports.into_inner();
+    let [(call, request, _)] = calls.as_slice() else {
+        panic!("expected one up_told call")
+    };
+    let up_told = PortCall::new(rent::PORT, rent::UP_TOLD).filled_by(rent::OFFERER);
+    assert_eq!(call, &up_told);
+    (rent::read_whole(request).unwrap(), answer)
 }
