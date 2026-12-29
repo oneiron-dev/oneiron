@@ -75,7 +75,38 @@ fn strength(view: &dyn View, claim: &RowKey, place: Place, stamp: Stamp) -> [Op;
 }
 
 #[test]
+fn consolidate_health_write_invalidates_kept_count_and_recomputes() {
+    let mut vault = vault();
+    let a = home();
+    let ana = entity(&mut vault, "ana", a);
+    claim(&mut vault, ana, "tea", Source::UserStated, &[], "one", a);
+    let before: Health = vault.owner(verbs::HEALTH, &(), a);
+    assert_eq!(
+        before,
+        Health {
+            believed: 1,
+            ..Health::default()
+        }
+    );
+
+    claim(&mut vault, ana, "water", Source::UserStated, &[], "two", a);
+    let after: Health = vault.owner(verbs::HEALTH, &(), a);
+    assert_eq!(
+        after,
+        Health {
+            believed: 2,
+            ..before
+        }
+    );
+}
+
+#[test]
 fn consolidate_health_50k_store_runs_under_20ms() {
+    #[cfg(not(debug_assertions))]
+    const LIMIT_MS: f64 = 20.0;
+    #[cfg(debug_assertions)]
+    const LIMIT_MS: f64 = 2000.0;
+
     let mut vault = vault();
     let a = vault.start_project("A", home().world);
     let b = vault.start_project("B", home().world);
@@ -88,6 +119,12 @@ fn consolidate_health_50k_store_runs_under_20ms() {
     // Last uses are coalesced within a day. Make even fresh rows old enough to
     // expose a use, but short of the quiet threshold.
     vault.machine.later(DAY + 1);
+    // Use a fresh subject so stating a claim never reads the old seeded claims
+    // or advances their last uses.
+    let sam = entity(&mut vault, "sam", a);
+    // Include the claim writer's own reads in the last-use baseline without
+    // adding to A's counts. Its later uses coalesce within the same day.
+    claim(&mut vault, ben, "tea", Source::UserStated, &[], "seed", b);
     let mut expected_use = Vec::new();
     vault.close();
     let uses = {
@@ -152,29 +189,43 @@ fn consolidate_health_50k_store_runs_under_20ms() {
         seeded.scan(&TABLE_LAST_USE, b"")
     };
     vault.reopen();
-    let expected = Health {
+    let mut expected = Health {
         believed: 4000,
         quiet: 2000,
         strength_rows: 4000,
         ..Health::default()
     };
     for who in [Some(agent.key), None] {
-        let warm: Health = vault.done_by(who, verbs::HEALTH, &(), a);
-        assert_eq!(warm, expected);
-        let mut elapsed = [0.0; 5];
-        for sample in &mut elapsed {
+        let mut last: Health = vault.done_by(who, verbs::HEALTH, &(), a);
+        assert_eq!(last, expected);
+        let timed_health = |vault: &mut Vault, sample: &mut f64| {
             let start = Instant::now();
             let health: Health = vault.done_by(who, verbs::HEALTH, &(), a);
             *sample = start.elapsed().as_secs_f64() * 1000.0;
-            assert_eq!(health, expected);
+            health
+        };
+
+        // Invalidate the kept count outside the timer. Each new claim is
+        // believed but neither quiet nor scored by upkeep yet.
+        let mut uncached = [0.0; 5];
+        for sample in &mut uncached {
+            let origin = format!("sample-{}", expected.believed);
+            claim(&mut vault, sam, "tea", Source::UserStated, &[], &origin, a);
+            expected.believed += 1;
+            last = timed_health(&mut vault, sample);
+            assert_eq!(last, expected);
         }
-        elapsed.sort_by(f64::total_cmp);
-        let p50 = elapsed[2];
-        println!("consolidate_health_50k_p50_ms={p50}");
-        #[cfg(not(debug_assertions))]
-        assert!(p50 < 20.0, "{elapsed:?}");
-        #[cfg(debug_assertions)]
-        assert!(p50 < 2000.0, "{elapsed:?}");
+        let mut replay = [0.0; 5];
+        for sample in &mut replay {
+            assert_eq!(timed_health(&mut vault, sample), last);
+        }
+
+        uncached.sort_by(f64::total_cmp);
+        replay.sort_by(f64::total_cmp);
+        println!("consolidate_health_50k_uncached_p50_ms={}", uncached[2]);
+        println!("consolidate_health_50k_replay_p50_ms={}", replay[2]);
+        assert!(uncached[2] < LIMIT_MS, "uncached: {uncached:?}");
+        assert!(replay[2] < LIMIT_MS, "replay: {replay:?}");
     }
     for (key, written) in expected_use {
         assert_eq!(vault.last_use_of(&key), Some(written), "{key:?}");
