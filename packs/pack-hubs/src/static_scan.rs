@@ -3,7 +3,9 @@
 //! pass whose receipt is a signal. It flags known bad shapes; it never declares bytes safe, so its verdict is
 //! `Suspicious` or `Unknown`, never `Clean`, and it never mints `Critical` or `Prohibited`.
 
-use crate::signal::{ScanCompleteness, ScanRisk, ScanVerdict, SignalReceipt, ScanGovernance};
+use crate::signal::{ScanCompleteness, ScanGovernance, ScanRisk, ScanVerdict, SignalReceipt};
+use serde_json::{Map as JsonMap, Value as JsonValue};
+use std::collections::BTreeSet;
 
 /// The provider of the static pass over a skill package. Versioned in the word: a pass with other checks is
 /// another provider, whose records stand beside these.
@@ -18,6 +20,193 @@ pub struct DeclaredSurface {
     pub bins: usize,
     pub mcp: usize,
     pub allowed_tools: usize,
+}
+
+const FRONTMATTER_MAX_BYTES: usize = 64 * 1024;
+const FRONTMATTER_LINES_CEILING: usize = 4096;
+
+/// Parses a `SKILL.md`'s declared capability surface (`requires-env`, `requires-bins`,
+/// `requires-mcp`, `allowed-tools`, and `metadata.requires` blocks) from YAML frontmatter.
+/// Returns an empty surface when no valid frontmatter is present.
+#[must_use]
+pub fn parse_declared_surface(bytes: &[u8]) -> DeclaredSurface {
+    let Ok(text) = std::str::from_utf8(bytes) else {
+        return DeclaredSurface::default();
+    };
+    let Some(front) = extract_frontmatter(text) else {
+        return DeclaredSurface::default();
+    };
+    let (mut env, mut bins, mut mcp, mut allowed_tools) = (
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+        BTreeSet::new(),
+    );
+    let (mut metadata_block, mut requires_block) = (false, false);
+    for raw_line in front.lines().take(FRONTMATTER_LINES_CEILING) {
+        let line = raw_line.strip_suffix('\r').unwrap_or(raw_line);
+        if line.trim().is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if requires_block {
+            if let Some(req) = line
+                .strip_prefix("    ")
+                .filter(|s| !s.starts_with(char::is_whitespace))
+            {
+                if let Some((kind, value)) = req.split_once(':') {
+                    let entries = parse_capability_list(value.trim());
+                    add_requirement_strings(kind.trim(), entries, &mut env, &mut bins, &mut mcp);
+                }
+                continue;
+            }
+        }
+        requires_block = false;
+        if line.starts_with(char::is_whitespace) {
+            if metadata_block {
+                if let Some(nested) = line
+                    .strip_prefix("  ")
+                    .filter(|s| !s.starts_with(char::is_whitespace))
+                {
+                    if let Some((key, value)) = nested.split_once(':') {
+                        let key = key.trim();
+                        let value = value.trim();
+                        if key == "requires" && value.is_empty() {
+                            requires_block = true;
+                        } else if value.starts_with('{')
+                            && let Ok(JsonValue::Object(vendor)) =
+                                serde_json::from_str::<JsonValue>(value)
+                        {
+                            let mut map = JsonMap::new();
+                            map.insert(key.to_owned(), JsonValue::Object(vendor));
+                            extract_metadata_requires(&map, &mut env, &mut bins, &mut mcp);
+                        }
+                    }
+                }
+            }
+            continue;
+        }
+        metadata_block = false;
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match key.trim() {
+            "allowed-tools" => allowed_tools.extend(parse_capability_list(value)),
+            "requires-bins" => bins.extend(parse_capability_list(value)),
+            "requires-env" => env.extend(parse_capability_list(value)),
+            "requires-mcp" => mcp.extend(parse_capability_list(value)),
+            "metadata" if value.is_empty() => metadata_block = true,
+            "metadata" => {
+                if let Ok(JsonValue::Object(map)) = serde_json::from_str::<JsonValue>(value) {
+                    extract_metadata_requires(&map, &mut env, &mut bins, &mut mcp);
+                }
+            }
+            _ => {}
+        }
+    }
+    DeclaredSurface {
+        env: env.len(),
+        bins: bins.len(),
+        mcp: mcp.len(),
+        allowed_tools: allowed_tools.len(),
+    }
+}
+
+fn extract_frontmatter(text: &str) -> Option<&str> {
+    let front = text
+        .strip_prefix("---\n")
+        .or_else(|| text.strip_prefix("---\r\n"))?;
+    let end = front
+        .find("\n---\n")
+        .or_else(|| front.find("\n---\r\n"))
+        .or_else(|| front.strip_suffix("\n---").map(|rest| rest.len()))?;
+    if end > FRONTMATTER_MAX_BYTES {
+        return None;
+    }
+    Some(&front[..end])
+}
+
+fn parse_capability_list(value: &str) -> Vec<String> {
+    if value.starts_with('[') {
+        return serde_json::from_str::<Vec<String>>(value)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|entry| !entry.is_empty())
+            .collect();
+    }
+    let unquoted = if value.starts_with('"') {
+        serde_json::from_str::<String>(value).unwrap_or_default()
+    } else if let Some(inner) = value
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        inner.replace("''", "'")
+    } else {
+        value.to_owned()
+    };
+    let (mut entries, mut entry, mut depth) = (Vec::new(), String::new(), 0usize);
+    for c in unquoted.chars() {
+        match c {
+            ',' | ' ' | '\t' if depth == 0 => {
+                if !entry.is_empty() {
+                    entries.push(std::mem::take(&mut entry));
+                }
+            }
+            '(' => {
+                depth += 1;
+                entry.push(c);
+            }
+            ')' => {
+                depth = depth.saturating_sub(1);
+                entry.push(c);
+            }
+            _ => entry.push(c),
+        }
+    }
+    if !entry.is_empty() {
+        entries.push(entry);
+    }
+    entries
+}
+
+fn extract_metadata_requires(
+    metadata: &JsonMap<String, JsonValue>,
+    env: &mut BTreeSet<String>,
+    bins: &mut BTreeSet<String>,
+    mcp: &mut BTreeSet<String>,
+) {
+    let vendors = metadata.values().filter_map(|v| v.as_object()?.get("requires"));
+    for block in metadata.get("requires").into_iter().chain(vendors) {
+        let Some(block) = block.as_object() else {
+            continue;
+        };
+        for (kind, entries) in block {
+            let Some(arr) = entries.as_array() else {
+                continue;
+            };
+            let strings = arr
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            add_requirement_strings(kind, strings, env, bins, mcp);
+        }
+    }
+}
+
+fn add_requirement_strings(
+    kind: &str,
+    entries: impl IntoIterator<Item = String>,
+    env: &mut BTreeSet<String>,
+    bins: &mut BTreeSet<String>,
+    mcp: &mut BTreeSet<String>,
+) {
+    match kind {
+        "bins" | "anyBins" => bins.extend(entries),
+        "env" => env.extend(entries),
+        "mcp" => mcp.extend(entries),
+        _ => {}
+    }
 }
 
 /// The scan budget IS the admission envelope: the values of `hubs.package.file_max_bytes` and

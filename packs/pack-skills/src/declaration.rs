@@ -3,7 +3,10 @@
 use crate::experiment_forms as target;
 use crate::forms::names as form;
 use crate::training_forms;
-use crate::{EFFECT_SKILL_ROWS, HOOK_ASK_ON_MORE_NEEDS, NO_FILLER, PACK, fit_kinds, keys, kinds, port, receipt_words, verbs, words};
+use crate::{
+    EFFECT_SKILL_ROWS, HOOK_ASK_ON_MORE_NEEDS, HUB_TAKER, HUB_TAKER_TAKE, NO_FILLER, PACK,
+    fit_kinds, keys, kinds, port, receipt_words, verbs, words,
+};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::decls::grant::roles;
@@ -43,13 +46,14 @@ pub fn declaration() -> Declaration {
     // pack's own Grant: its own power, the core's read power, which the board's rules for a filler ask the filler to
     // hold itself, and the two reads of the training pack by which the answer of a trained version is found: every
     // holder on the way of a nested call holds its power.
-    d.ports_filled = vec![crate::board_section::PORT, target::PORT];
+    d.ports_filled = vec![crate::board_section::PORT, target::PORT, HUB_TAKER];
     d.grant_asked = GrantAsked {
         powers: [
             verbs::BOARD_SECTION,
             verbs::TARGET_MAKE,
             verbs::TARGET_RUN,
             verbs::TARGET_COMPARE,
+            verbs::TAKE_FETCHED,
             core_pack_api::decls::grant::powers::READ,
             training_forms::LIST,
             training_forms::READ,
@@ -107,6 +111,14 @@ fn declared_verbs() -> Vec<VerbDecl> {
         VerbDecl { answer_not_kept: true, ..write(verbs::LOAD, form::LOAD_ARGS, form::LOADED, Undo::OneWay) },
         VerbDecl { answer_not_kept: true, ..write(verbs::SAVE, form::SAVE_ARGS, form::SAVED, by(verbs::ARCHIVE)) },
         VerbDecl { answer_not_kept: true, ..write(verbs::FORK, form::FORK_ARGS, form::SAVED, by(verbs::ARCHIVE)) },
+        // The entry that fills `hubs.taker` / `hubs.taker.take` for fetched skills.
+        write(
+            verbs::TAKE_FETCHED,
+            form::FETCHED,
+            form::TAKEN,
+            by(verbs::ARCHIVE),
+        )
+        .filling(HUB_TAKER, HUB_TAKER_TAKE),
         moved(verbs::ADMIT, verbs::REVERT),
         moved(verbs::REJECT, verbs::RESTORE),
         moved(verbs::REVERT, verbs::ADMIT),

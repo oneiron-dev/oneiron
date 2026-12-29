@@ -7,6 +7,8 @@ mod tree;
 mod write;
 
 pub use write::content_hash;
+#[cfg(test)]
+pub(crate) use write::scan_born;
 
 use crate::forms::{Needs, Origin, Role, SkillSeen, SkillState, StateRow};
 use crate::needs::CapabilitySurface;
@@ -380,6 +382,18 @@ impl CompiledBody for SkillsBody {
             write::save(&act, decode(&args, "the arguments of skills.save")?)
         } else if name == &verbs::FORK {
             write::fork(&act, decode(&args, "the arguments of skills.fork")?)
+        } else if name == &verbs::TAKE_FETCHED {
+            let fetched = postcard::take_from_bytes::<crate::forms::Fetched>(&args)
+                .ok()
+                .filter(|(_, rest)| rest.is_empty())
+                .map(|(value, _)| value)
+                .ok_or_else(|| {
+                    Refusal::new(
+                        words::INPUT_UNREADABLE,
+                        "the request of hubs.taker.take does not read as its form",
+                    )
+                })?;
+            write::take_fetched(&act, fetched)
         } else {
             write::life_move(&act, name, decode(&args, "the version named")?)
         }

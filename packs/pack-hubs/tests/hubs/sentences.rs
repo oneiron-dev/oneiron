@@ -2,7 +2,7 @@
 //! that cannot pass on the core as it is has no test here: NOTES.md says which, with the need's id.
 
 use crate::harness::*;
-use crate::{keeper, market};
+use crate::{keeper, market, saver};
 use core_gate::types::CallAnswer;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::setting::Value;
@@ -173,4 +173,349 @@ fn a_person_with_no_grant_reads_no_hub_origin_or_signal_and_a_member_reads_them_
     for (verb, refused) in [(verbs::LIST, vault.call_as(&neighbour.key, verbs::LIST, &Nothing {}, home())), (verbs::ORIGIN, vault.call_as(&neighbour.key, verbs::ORIGIN, &package, home())), (verbs::SIGNALS, vault.call_as(&neighbour.key, verbs::SIGNALS, &package, home()))] {
         assert!(matches!(refused, CallAnswer::Refused { .. }), "the neighbour does not read {verb} here: {refused:?}");
     }
+}
+
+/// Proves `hubs.scan` dispatches through `hubs.scanner.scan` (`verbs::STATIC_SCAN`), parses
+/// `SKILL.md`'s declared surface, detects secret patterns (`sk-...`) via `core.first_secret_pattern`
+/// returning a non-clean/discouraged signal, respects `request.kind`, and marks clean scans
+/// `ScanCompleteness::Complete`.
+#[test]
+fn hubs_scan_uses_core_secret_detector_and_scanner_port() {
+    use core_pack_api::base::register::Refusal;
+    use core_pack_api::rows::store::View;
+    use core_pack_api::{
+        ActContext, Answer, CompiledBody, CoreCalls, HookOutcome, HookPoint, Pin, PortCall,
+    };
+    use pack_hubs::{ADVISORY_HOST, declaration, ports};
+    use proofs_host::{Build, Route, Service};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. Declaration: `hubs.scan` declares `.calling(ports::SCANNER, ports::SCANNER_SCAN)`.
+    let decl = declaration();
+    let scan_verb = decl
+        .verbs
+        .iter()
+        .find(|v| v.name == verbs::SCAN)
+        .expect("hubs.scan declared");
+    assert!(
+        scan_verb
+            .ports
+            .contains(&PortCall::new(ports::SCANNER, ports::SCANNER_SCAN)),
+        "hubs.scan must declare calling hubs.scanner.scan: {:?}",
+        scan_verb.ports
+    );
+
+    // 2. Real vault observing every `hubs.static_scan` port dispatch through the Gate.
+    struct ObservedHubs {
+        inner: pack_hubs::HubsBody,
+        static_scan_calls: Arc<AtomicUsize>,
+    }
+    impl CompiledBody for ObservedHubs {
+        fn pin(&self) -> Pin {
+            self.inner.pin()
+        }
+        fn call(
+            &self,
+            name: &Name,
+            cx: &ActContext,
+            view: &dyn View,
+            input: &[u8],
+            core: &dyn CoreCalls,
+        ) -> Result<Answer, Refusal> {
+            if name == &verbs::STATIC_SCAN {
+                self.static_scan_calls.fetch_add(1, Ordering::SeqCst);
+            }
+            self.inner.call(name, cx, view, input, core)
+        }
+        fn reads_input(&self, verb: &Name, input: &[u8]) -> bool {
+            self.inner.reads_input(verb, input)
+        }
+        fn hook(
+            &self,
+            hook: &Name,
+            cx: &ActContext,
+            view: &dyn View,
+            point: &HookPoint,
+        ) -> Result<Vec<HookOutcome>, Refusal> {
+            self.inner.hook(hook, cx, view, point)
+        }
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let shelf = market::Shelf::default();
+    let market_service = market::service(&shelf);
+    let advisory = Service::start(vec![Route::new("POST", "/v1/querybatch", |_| {
+        proofs_host::Answer::new(200, r#"{"results":[]}"#)
+    })]);
+    let (market_decl, market_body) = market::market();
+    let (saver_decl, saver_body) = saver::saver();
+    let observed = ObservedHubs {
+        inner: pack_hubs::body(),
+        static_scan_calls: calls.clone(),
+    };
+    let build = Build::default()
+        .with_pack(decl.clone(), observed)
+        .with_pack(market_decl.clone(), market_body)
+        .with_pack(saver_decl.clone(), saver_body)
+        .reaching(market::HOST_A, &market_service)
+        .reaching(ADVISORY_HOST, &advisory);
+    let mut vault = proofs_host::Vault::open(build);
+    for d in [decl, market_decl, saver_decl] {
+        vault.install(&d);
+    }
+
+    // 3. Clean skill package fetched and scanned via `hubs.scan` -> dispatches through
+    //    `hubs.scanner.scan` and records `ScanCompleteness::Complete` with `ScanRisk::None`.
+    let clean_skill = concat!(
+        "---\n",
+        "name: heron-clean\n",
+        "description: Clean skill.\n",
+        "version: 1.0.0\n",
+        "---\n",
+        "# Clean\n",
+        "Count herons.\n",
+    );
+    let clean_files = vec![PackageFile {
+        path: "SKILL.md".into(),
+        content: clean_skill.as_bytes().to_vec(),
+    }];
+    let clean_hash = hash_of(&clean_files);
+    shelf
+        .lock()
+        .expect("shelf")
+        .insert("skills/clean".into(), ("rev-1".into(), clean_files));
+    let hub_put = HubPut {
+        name: HUB_NAME.into(),
+        kind: HubKind::HttpIndex,
+        endpoint: endpoint(market::HOST_A),
+        trust: HubTrust::Community,
+        filler: Some(market::PACK),
+    };
+    let hub = vault.owner::<_, HubDone>(verbs::PUT, &hub_put, home()).hub;
+    let follow_clean = RefSet {
+        hub,
+        ref_string: "skills/clean".into(),
+        pin: HubPin::ContentHash(clean_hash.clone()),
+        policy: HubSyncPolicy::ContentHashFrozen,
+        take_updates: false,
+        kind: Name::new("skills.skill"),
+        taker: Name::new("skills"),
+    };
+    vault.owner::<_, HubDone>(verbs::REF_SET, &follow_clean, home());
+    let fetch_clean = RefArgs {
+        hub,
+        ref_string: "skills/clean".into(),
+    };
+    vault.owner::<_, PackageDone>(verbs::FETCH, &fetch_clean, home());
+    assert_eq!(calls.load(Ordering::SeqCst), 0);
+    let scan_arg = package_of(hub, "skills/clean", &clean_hash);
+    let scan_ans = vault.owner_answer(verbs::SCAN, &scan_arg, home());
+    vault.done_or_confirmed(scan_ans, &verbs::SCAN);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "hubs.scan must dispatch through hubs.scanner.scan"
+    );
+    let signals: Vec<Signal> = vault.owner(
+        verbs::SIGNALS,
+        &PackageArgs {
+            content_hash: clean_hash,
+        },
+        home(),
+    );
+    let static_sig = signals
+        .iter()
+        .find(|s| s.provider == "oneiron.static.v1")
+        .expect("skill static signal");
+    assert_eq!(
+        (
+            static_sig.verdict,
+            static_sig.risk,
+            static_sig.completeness,
+            static_sig.governance,
+        ),
+        (
+            ScanVerdict::Unknown,
+            ScanRisk::None,
+            ScanCompleteness::Complete,
+            ScanGovernance::Recommended,
+        )
+    );
+
+    // 4. Skill package declaring `requires-env` parses DeclaredSurface from SKILL.md -> Medium.
+    let env_skill = concat!(
+        "---\n",
+        "name: heron-env\n",
+        "description: Needs an env var.\n",
+        "version: 1.0.0\n",
+        "requires-env: [\"HERON_TOKEN\"]\n",
+        "---\n",
+        "# Env\n",
+        "Read the env.\n",
+    );
+    let env_files = vec![PackageFile {
+        path: "SKILL.md".into(),
+        content: env_skill.as_bytes().to_vec(),
+    }];
+    let env_hash = hash_of(&env_files);
+    shelf
+        .lock()
+        .expect("shelf")
+        .insert("skills/env".into(), ("rev-1".into(), env_files));
+    let follow_env = RefSet {
+        hub,
+        ref_string: "skills/env".into(),
+        pin: HubPin::ContentHash(env_hash.clone()),
+        policy: HubSyncPolicy::ContentHashFrozen,
+        take_updates: false,
+        kind: Name::new("skills.skill"),
+        taker: Name::new("skills"),
+    };
+    vault.owner::<_, HubDone>(verbs::REF_SET, &follow_env, home());
+    let fetch_env = RefArgs {
+        hub,
+        ref_string: "skills/env".into(),
+    };
+    vault.owner::<_, PackageDone>(verbs::FETCH, &fetch_env, home());
+    let scan_env_arg = package_of(hub, "skills/env", &env_hash);
+    let scan_ans = vault.owner_answer(verbs::SCAN, &scan_env_arg, home());
+    vault.done_or_confirmed(scan_ans, &verbs::SCAN);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let env_signals: Vec<Signal> = vault.owner(
+        verbs::SIGNALS,
+        &PackageArgs {
+            content_hash: env_hash,
+        },
+        home(),
+    );
+    let env_sig = env_signals
+        .iter()
+        .find(|s| s.provider == "oneiron.static.v1")
+        .expect("env skill static signal");
+    assert_eq!(
+        (env_sig.verdict, env_sig.risk, env_sig.completeness),
+        (
+            ScanVerdict::Unknown,
+            ScanRisk::Medium,
+            ScanCompleteness::Complete,
+        )
+    );
+
+    // 5. Through `hubs.scanner.scan` (`saver.scan_saved`), a secret pattern (`sk-...`) is caught
+    //    by `core.first_secret_pattern` and returns Suspicious/High/Discouraged (never Clean),
+    //    while respecting `request.kind` (skill vs agentdef.definition).
+    let secret = format!("sk-{}", "a1B2c3D4".repeat(6));
+    let leaky_skill = format!(
+        "---\nname: leaky\ndescription: Carries a key.\nversion: 1.0.0\n---\nUse {secret}\n"
+    );
+    let leaky_sig: Signal = vault.owner(
+        saver::SCAN_SAVED,
+        &ScanRequest {
+            kind: Name::new("skills.skill"),
+            files: vec![PackageFile {
+                path: "SKILL.md".into(),
+                content: leaky_skill.into_bytes(),
+            }],
+        },
+        home(),
+    );
+    assert_eq!(leaky_sig.provider, "oneiron.static.v1");
+    assert_ne!(leaky_sig.verdict, ScanVerdict::Clean);
+    assert_eq!(
+        (
+            leaky_sig.verdict,
+            leaky_sig.risk,
+            leaky_sig.governance,
+            leaky_sig.completeness,
+        ),
+        (
+            ScanVerdict::Suspicious,
+            ScanRisk::High,
+            ScanGovernance::Discouraged,
+            ScanCompleteness::Complete,
+        )
+    );
+
+    // Secret in a side file of a skill is also caught.
+    let side_sig: Signal = vault.owner(
+        saver::SCAN_SAVED,
+        &ScanRequest {
+            kind: Name::new("skills.skill"),
+            files: vec![
+                PackageFile {
+                    path: "SKILL.md".into(),
+                    content: clean_skill.as_bytes().to_vec(),
+                },
+                PackageFile {
+                    path: "notes/key.txt".into(),
+                    content: format!("token {secret}\n").into_bytes(),
+                },
+            ],
+        },
+        home(),
+    );
+    assert_eq!(
+        (side_sig.verdict, side_sig.risk, side_sig.governance),
+        (
+            ScanVerdict::Suspicious,
+            ScanRisk::High,
+            ScanGovernance::Discouraged,
+        )
+    );
+
+    // Non-skill kind (`agentdef.definition`) uses `oneiron.static.pack.v1` and catches secrets.
+    let def_clean: Signal = vault.owner(
+        saver::SCAN_SAVED,
+        &ScanRequest {
+            kind: Name::new("agentdef.definition"),
+            files: vec![PackageFile {
+                path: "SKILL.md".into(),
+                content: clean_skill.as_bytes().to_vec(),
+            }],
+        },
+        home(),
+    );
+    assert_eq!(
+        (
+            def_clean.provider.as_str(),
+            def_clean.verdict,
+            def_clean.risk,
+            def_clean.completeness,
+        ),
+        (
+            "oneiron.static.pack.v1",
+            ScanVerdict::Unknown,
+            ScanRisk::None,
+            ScanCompleteness::Complete,
+        )
+    );
+
+    let def_leaky: Signal = vault.owner(
+        saver::SCAN_SAVED,
+        &ScanRequest {
+            kind: Name::new("agentdef.definition"),
+            files: vec![PackageFile {
+                path: "definition.bin".into(),
+                content: format!("key={secret}").into_bytes(),
+            }],
+        },
+        home(),
+    );
+    assert_eq!(
+        (
+            def_leaky.provider.as_str(),
+            def_leaky.verdict,
+            def_leaky.risk,
+            def_leaky.governance,
+            def_leaky.completeness,
+        ),
+        (
+            "oneiron.static.pack.v1",
+            ScanVerdict::Suspicious,
+            ScanRisk::High,
+            ScanGovernance::Discouraged,
+            ScanCompleteness::Complete,
+        )
+    );
 }

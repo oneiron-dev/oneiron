@@ -241,6 +241,70 @@ mod hook_bench {
     }
 }
 
+/// Fail-closed secret scanning: when `core.first_secret_pattern` errors, `scan_born` returns a failing
+/// `StaticScan` that yields `FitOutcome::NoFit` (never `Clean`), even if a standing hub scan said `Clean`.
+#[test]
+fn scan_born_fails_closed_when_secret_detector_errors() {
+    use crate::fit_rule::{
+        FitInput, FitKind, FitOutcome, ScanGovernance, ScanRisk, ScanVerdict, StaticScan,
+        fit_package,
+    };
+    use crate::needs::CapabilitySurface;
+    use core_pack_api::base::register::{Name, Refusal};
+    use core_pack_api::rows::memory::MemoryCalls;
+    use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
+    use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+
+    struct BrokenCore;
+    impl CoreCalls for BrokenCore {
+        fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
+            unreachable!()
+        }
+        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            unreachable!()
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            unreachable!()
+        }
+        fn read_blob(
+            &self,
+            _: &dyn View,
+            _: &RowKey,
+            _: &BlobHash,
+            _: ByteRange,
+        ) -> Result<Vec<u8>, Refusal> {
+            unreachable!()
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            unreachable!()
+        }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+    }
+
+    let fake_clean = Some(StaticScan {
+        verdict: ScanVerdict::Clean,
+        risk: ScanRisk::None,
+        governance: ScanGovernance::Recommended,
+    });
+    let scan = crate::body::scan_born(&BrokenCore, TRIAGE, &[], fake_clean);
+    assert_ne!(scan.verdict, ScanVerdict::Clean);
+    assert!(scan.risk >= ScanRisk::High);
+    let decision = fit_package(&FitInput {
+        kind: FitKind::RuleFit,
+        file_paths: &[],
+        surface: &CapabilitySurface::default(),
+        scan: &scan,
+        caller_holds: &|_| true,
+        advisory_ids: &[],
+        advisory_ask: false,
+        analysis_bytes: 512,
+        hold_code: false,
+    });
+    assert_eq!(decision.outcome, FitOutcome::NoFit);
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

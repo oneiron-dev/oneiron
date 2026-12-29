@@ -10,7 +10,10 @@ use super::tree::{self, PinnedFiles};
 use super::{Act, Meta, Version, encode, file_key, hex, in_use, load_key, no_such_skill, refuse, skill_key, state_key, surface_of, version_at, versions_at};
 use crate::fit_rule::{FitInput, FitKind, FitOutcome, ScanGovernance, ScanRisk, ScanVerdict, StaticScan, fit_package};
 use crate::fork_identity::fork_instruction_text;
-use crate::forms::{FilePart, FileRow, ForkArgs, LoadArgs, LoadSeen, Loaded, Moved, Needs, Origin, Role, SaveArgs, Saved, SkillState, StateRow, VersionArgs};
+use crate::forms::{
+    ExpectedPackage, Fetched, FilePart, FileRow, ForkArgs, LoadArgs, LoadSeen, Loaded, Moved,
+    Needs, Origin, Role, SaveArgs, Saved, SkillState, StateRow, Taken, VersionArgs,
+};
 use crate::life::{self, Move};
 use crate::needs::{admit_widens_needs, permission_labels};
 use crate::skill_file::{FileRole, read_skill_file};
@@ -21,7 +24,9 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{EntityId, NewEntity, NewRecord, RecordId, Source, WriteContext, WriterClass, record_key};
 use core_pack_api::rows::scope::{Place, level};
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
-use core_pack_api::{ActContext, Answer, ContentHash, Declaration, HookOutcome, HookPoint};
+use core_pack_api::{
+    ActContext, Answer, ContentHash, CoreCalls, Declaration, HookOutcome, HookPoint,
+};
 
 /// Ceilings of a package, in code: the old bounds of a hub's package, and a count that keeps a save bounded.
 pub const FILES_CEILING: usize = 256;
@@ -29,10 +34,70 @@ pub const PATH_MAX_BYTES: usize = 1024;
 pub const FILE_PART_MAX_BYTES: usize = 16 * 1024 * 1024;
 pub const PACKAGE_MAX_BYTES: usize = 32 * 1024 * 1024;
 
-/// The scan a birth hands the fit step today: none ran. The static scan of taken bytes is the hub's
-/// (`// NAMES[hubs]`), and the scan of a file's content for a string shaped like a secret is the core's own
-/// write-time scan, which no call of the contract gives a body yet (need SKILL-N4 in `CORE-CHANGE-REQUESTS.md`).
-const NO_SCAN: StaticScan = StaticScan { verdict: ScanVerdict::Clean, risk: ScanRisk::None, governance: ScanGovernance::Recommended };
+fn worse_verdict(a: ScanVerdict, b: ScanVerdict) -> ScanVerdict {
+    let rank = |verdict: ScanVerdict| match verdict {
+        ScanVerdict::Clean => 0,
+        ScanVerdict::Unknown => 1,
+        ScanVerdict::Suspicious => 2,
+        ScanVerdict::Malicious => 3,
+    };
+    if rank(a) >= rank(b) { a } else { b }
+}
+
+fn worse_governance(a: ScanGovernance, b: ScanGovernance) -> ScanGovernance {
+    let rank = |governance: ScanGovernance| match governance {
+        ScanGovernance::Recommended => 0,
+        ScanGovernance::Discouraged => 1,
+        ScanGovernance::Prohibited => 2,
+    };
+    if rank(a) >= rank(b) { a } else { b }
+}
+
+/// Scans `SKILL.md` and every file beside it with `core.first_secret_pattern` (failing closed on any
+/// error from the detector) and combines the result with any standing hub scan so a clean or absent
+/// hub scan never bypasses secret detection.
+pub(crate) fn scan_born(
+    core: &dyn CoreCalls,
+    text: &str,
+    files: &[FilePart],
+    standing: Option<StaticScan>,
+) -> StaticScan {
+    let secret_hit = std::iter::once(text.as_bytes())
+        .chain(files.iter().map(|part| part.bytes.as_slice()))
+        .any(|bytes| !matches!(core.first_secret_pattern(bytes), Ok(None)));
+    let local = if secret_hit {
+        StaticScan {
+            verdict: ScanVerdict::Suspicious,
+            risk: ScanRisk::High,
+            governance: ScanGovernance::Discouraged,
+        }
+    } else {
+        StaticScan {
+            verdict: ScanVerdict::Unknown,
+            risk: ScanRisk::None,
+            governance: ScanGovernance::Recommended,
+        }
+    };
+    match standing {
+        Some(prior) => StaticScan {
+            verdict: worse_verdict(local.verdict, prior.verdict),
+            risk: local.risk.max(prior.risk),
+            governance: worse_governance(local.governance, prior.governance),
+        },
+        None => local,
+    }
+}
+
+fn taken_state(state: SkillState) -> Name {
+    match state {
+        SkillState::Candidate => receipt_words::CANDIDATE,
+        SkillState::InUse => receipt_words::ADMITTED,
+        SkillState::Replaced => Name::new("skills.replaced"),
+        SkillState::Archived => receipt_words::ARCHIVED,
+        SkillState::Rejected => receipt_words::REJECTED,
+        SkillState::Stale => receipt_words::STALE,
+    }
+}
 
 fn done<T: serde::Serialize>(output: &T, batch: Batch, word: Name) -> Result<Answer, Refusal> {
     Ok(Answer { output: encode(output), batch, ..Answer::default() }.ending_in(word))
@@ -109,6 +174,9 @@ struct Birth {
     mark: Option<bool>,
     origin: Origin,
     parent: Option<Id>,
+    standing_scan: Option<StaticScan>,
+    advisory_ids: Vec<String>,
+    expected: Option<ExpectedPackage>,
 }
 
 /// `skills.save`.
@@ -120,7 +188,20 @@ pub(crate) fn save(act: &Act, args: SaveArgs) -> Result<Answer, Refusal> {
         _ => Origin::Written,
     };
     // A name's tier is a person's mark: `protected` from any other proved writer marks nothing.
-    birth(act, Birth { text: args.file, files: args.files, mark: (args.protected && act.by_a_person()).then_some(true), origin, parent: None })
+    let (saved, batch, word) = birth(
+        act,
+        Birth {
+            text: args.file,
+            files: args.files,
+            mark: (args.protected && act.by_a_person()).then_some(true),
+            origin,
+            parent: None,
+            standing_scan: None,
+            advisory_ids: Vec::new(),
+            expected: None,
+        },
+    )?;
+    done(&saved, batch, word)
 }
 
 /// `skills.fork`: the parent's pinned files, or the ones handed in for them, under a name and a version of the
@@ -142,10 +223,66 @@ pub(crate) fn fork(act: &Act, args: ForkArgs) -> Result<Answer, Refusal> {
     let text = fork_instruction_text(&text, &args.name, &args.version, &parent.surface())
         .or_else(|_| refuse(words::FILE_UNREADABLE, "the frontmatter of the fork's SKILL.md does not read"))?;
     // The fork keeps the tier of its parent's name: a protected skill's fork is protected.
-    birth(act, Birth { text, files, mark: parent.tier, origin: Origin::Written, parent: Some(parent.id) })
+    let (saved, batch, word) = birth(
+        act,
+        Birth {
+            text,
+            files,
+            mark: parent.tier,
+            origin: Origin::Written,
+            parent: Some(parent.id),
+            standing_scan: None,
+            advisory_ids: Vec::new(),
+            expected: None,
+        },
+    )?;
+    done(&saved, batch, word)
 }
 
-fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
+/// The entry filling `hubs.taker` / `hubs.taker.take`: checks kind, UTF-8, expected index metadata drift,
+/// runs secret scanning combined with any standing hub scan, threads advisories into `fit_package`, and
+/// returns `Taken { version, state }`.
+pub(crate) fn take_fetched(act: &Act, args: Fetched) -> Result<Answer, Refusal> {
+    if args.kind != kinds::SKILL {
+        return refuse(
+            words::INPUT_UNREADABLE,
+            format!("the taker of skills takes {}, not {}", kinds::SKILL, args.kind),
+        );
+    }
+    let text = String::from_utf8(args.bytes)
+        .or_else(|_| refuse(words::FILE_UNREADABLE, "fetched SKILL.md is not valid UTF-8"))?;
+    let files: Vec<FilePart> = args
+        .files
+        .into_iter()
+        .map(|file| FilePart {
+            path: file.path,
+            bytes: file.content,
+        })
+        .collect();
+    let (saved, batch, word) = birth(
+        act,
+        Birth {
+            text,
+            files,
+            mark: None,
+            origin: Origin::FromHub { hub_ref: args.hub_ref },
+            parent: None,
+            standing_scan: args.scan,
+            advisory_ids: args.advisory_ids,
+            expected: args.expected,
+        },
+    )?;
+    done(
+        &Taken {
+            version: saved.skill,
+            state: taken_state(saved.state),
+        },
+        batch,
+        word,
+    )
+}
+
+fn birth(act: &Act, born: Birth) -> Result<(Saved, Batch, Name), Refusal> {
     let cx = act.cx;
     let file = read_skill_file(&born.text).map_err(|fault| Refusal::new(words::FILE_UNREADABLE, fault.0))?;
     check_files(&born.files)?;
@@ -155,15 +292,25 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         return refuse(words::FILE_UNREADABLE, "call reference must name a UTF-8 file in the exact skill tree");
     }
     let hash = content_hash(&born.text, &born.files);
+    let version = file.version.clone().unwrap_or_else(|| hash[..16].to_owned());
+    if let Some(expected) = &born.expected
+        && (expected.name != file.name
+            || expected.description != file.description
+            || expected.version.as_deref().is_some_and(|v| v != version))
+    {
+        return refuse(
+            words::FILE_UNREADABLE,
+            "package identity or index metadata drift",
+        );
+    }
     let versions = versions_at(act.view, &cx.place);
     let here: Vec<&Version> = versions.iter().filter(|version| version.name == file.name && version.row.place == cx.place).collect();
     // An exact duplicate writes nothing.
     if let Some(same) = here.iter().find(|version| version.meta.hash == hash) {
         let saved = Saved { skill: same.id, hash, state: same.state.state, wrote: false, hits: same.state.hits };
-        return done(&saved, Batch::new(), receipt_words::DUPLICATE);
+        return Ok((saved, Batch::new(), receipt_words::DUPLICATE));
     }
     let head = in_use(&versions, &file.name, &cx.place);
-    let version = file.version.clone().unwrap_or_else(|| hash[..16].to_owned());
     // The same name and version label with other bytes is refused, whatever state the version of that label is in
     // (the design's install rule; the old supersede door refused it against the version in use).
     if here.iter().any(|held| held.meta.version == version) {
@@ -185,20 +332,24 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         _ => FitKind::OwnerAsked,
     };
     let bound = act.bound(&keys::FIT_ANALYSIS_BYTES);
+    let scan = scan_born(act.core, &born.text, &born.files, born.standing_scan);
+    let scan_hit = scan.verdict == ScanVerdict::Malicious
+        || scan.risk >= ScanRisk::High
+        || scan.governance == ScanGovernance::Prohibited;
     let fit = fit_package(&FitInput {
         kind,
         file_paths: &paths,
         surface: &surface,
-        scan: &NO_SCAN,
+        scan: &scan,
         caller_holds: &holds,
-        advisory_ids: &[],
+        advisory_ids: &born.advisory_ids,
         advisory_ask: act.flag(&keys::FIT_ADVISORY_ASK),
         analysis_bytes: bound,
         hold_code,
     });
     // The owner's S44: code a person saves comes into use at once with a warning, unless the hold is on.
     let code = file.role == FileRole::Callable || paths.iter().any(|path| path.starts_with("scripts/"));
-    let ready = fit.outcome == FitOutcome::Ready && !(code && hold_code);
+    let ready = !scan_hit && fit.outcome == FitOutcome::Ready && !(code && hold_code);
     // A name's tier is a person's mark: a save may set it, and no save clears it.
     let protected = here.iter().filter_map(|version| version.tier).chain(born.mark).max();
     // Another pack's body inside a person's act brings into use what nothing hit, when it carries no code and the
@@ -209,7 +360,13 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
     let state = life::born(by_a_person || a_body_may, ready);
     let hits = u32::from(!ready);
     // The reason kept with the decision, in the old order: a rule hit, then code that waits, then the fit's own.
-    let analysis = if fit.outcome == FitOutcome::Ready && !ready {
+    let analysis = if scan_hit && fit.outcome == FitOutcome::Ready {
+        let hit = format!(
+            "a scan rule hit ({:?} verdict, {:?} risk, {:?} governance); it does not install",
+            scan.verdict, scan.risk, scan.governance
+        );
+        hit.chars().take(bound).collect()
+    } else if fit.outcome == FitOutcome::Ready && !ready {
         let held = format!("it carries code; code stays a candidate while {} is on", keys::HOLD_CODE_UNTIL_ITS_TESTS_PASS);
         held.chars().take(bound).collect()
     } else if code && state == SkillState::InUse {
@@ -275,7 +432,7 @@ fn birth(act: &Act, born: Birth) -> Result<Answer, Refusal> {
         (_, 0) => receipt_words::CANDIDATE,
         _ => receipt_words::CANDIDATE_ON_HIT,
     };
-    done(&Saved { skill: id, hash, state, wrote: true, hits }, batch, word)
+    Ok((Saved { skill: id, hash, state, wrote: true, hits }, batch, word))
 }
 
 /// The source label Memory judges for the proved writer's class.

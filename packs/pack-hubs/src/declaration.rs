@@ -103,7 +103,15 @@ fn declared_verbs() -> Vec<VerbDecl> {
     static_scan.callers = Callers::CoreOnly;
     // A signal is a record of what a scanner said: no verb takes it back. The lookup sends the names and versions
     // of the package's dependencies to the advisory service: a secret leaving, under a guarded effect.
-    let mut scan = write(verbs::SCAN, form::PACKAGE_OF_REF, form::SCANNED, Undo::Unstated, &[effects::ROWS, effects::ADVISORY_REQUEST]).calling(ports::SCANNER, ports::SCANNER_ADVISORY);
+    let mut scan = write(
+        verbs::SCAN,
+        form::PACKAGE_OF_REF,
+        form::SCANNED,
+        Undo::Unstated,
+        &[effects::ROWS, effects::ADVISORY_REQUEST],
+    )
+    .calling(ports::SCANNER, ports::SCANNER_SCAN)
+    .calling(ports::SCANNER, ports::SCANNER_ADVISORY);
     scan.losses = vec![Loss::SecretLeaving];
     // A search hands the words a person typed to the hub's transport, which asks a hub outside: a secret leaving,
     // under a guarded effect, and its listing is answered once and kept nowhere. No verb takes sent words back.

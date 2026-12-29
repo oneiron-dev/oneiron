@@ -178,7 +178,7 @@ impl CompiledBody for HubsBody {
             Asked::Origin(args) => self.origins(cx, view, args),
             Asked::Scan(args) => self.scan(cx, view, core, args),
             Asked::Signals(args) => self.signals(cx, view, args),
-            Asked::StaticScan(args) => self.static_scan_entry(cx, args),
+            Asked::StaticScan(args) => self.static_scan_entry(cx, core, args),
             Asked::Take(args) => self.take(cx, view, core, args),
             Asked::UpdateCheck(args) => self.update_check(cx, view, core, args),
             Asked::UpdateJob => self.update_job(cx, view, core),

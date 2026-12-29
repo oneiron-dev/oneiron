@@ -17,8 +17,9 @@ use core_pack_api::{
 use core_vault::log::log_place;
 use pack_agent_definitions::forms::{
     AdmitArgs, Admitted, Bound, Definition, DefinitionListed, DefinitionSeen,
-    DefinitionWithEntries, EntryLabel, FETCHED_KIND, Fetched, ForkArgs, GetArgs, ListArgs,
-    SaveArgs, Saved, SwitchArgs, Switched, TAKEN_STATE_OFF, Taken, VersionRef, names,
+    DefinitionWithEntries, EntryLabel, ExpectedPackage, FETCHED_KIND, Fetched, ForkArgs, GetArgs,
+    HubTrust, ListArgs, PackageFile, SaveArgs, Saved, ScanGovernance, ScanRisk, ScanVerdict,
+    StaticScan, SwitchArgs, Switched, TAKEN_STATE_OFF, Taken, VersionRef, names,
 };
 use pack_agent_definitions::{
     HUB_TAKER, HUB_TAKER_TAKE, PACK, VERSION, body, declaration, verbs, version_key, words,
@@ -321,6 +322,13 @@ fn forks_and_taken_bytes_keep_the_list() {
         let fetched = Fetched {
             kind: FETCHED_KIND,
             bytes,
+            files: Vec::new(),
+            content_hash: String::new(),
+            hub_ref: String::new(),
+            trust: HubTrust::Community,
+            scan: None,
+            advisory_ids: Vec::new(),
+            expected: None,
         };
         v.0.owner_answer(HAND_OVER, &fetched, home())
     };
@@ -730,4 +738,225 @@ fn old_callers_are_answered_at_the_door() {
     }
     let broken = tell(&[old, vec![1]].concat());
     assert_eq!(word(&broken), words::INPUT_UNREADABLE.as_str());
+}
+
+/// Proves `pack-agent-definitions`'s `hubs.taker.take` entry decodes canonical 9-field `Fetched` bytes
+/// (matching `pack-hubs` byte-for-byte), refuses stale 2-field payloads, refuses metadata drift against
+/// `expected`, refuses definitions containing a secret pattern or a failing standing scan, and lands a
+/// clean definition inert in `TAKEN_STATE_OFF` (`off`).
+#[test]
+fn agentdef_hubs_taker_decodes_nine_field_fetched_and_checks_drift() {
+    let mut v = Vault::new();
+
+    // Exact wire mirror of `pack_hubs::forms::Fetched` (9 fields in canonical order).
+    #[derive(Serialize)]
+    struct HubsWireFile {
+        path: String,
+        content: Vec<u8>,
+    }
+    #[derive(Serialize)]
+    enum HubsWireTrust {
+        Verified,
+        Community,
+        Untrusted,
+    }
+    #[derive(Serialize)]
+    enum HubsWireVerdict {
+        Clean,
+        Suspicious,
+        Malicious,
+        Unknown,
+    }
+    #[derive(Serialize)]
+    enum HubsWireRisk {
+        None,
+        Low,
+        Medium,
+        High,
+        Critical,
+    }
+    #[derive(Serialize)]
+    enum HubsWireGov {
+        Recommended,
+        Discouraged,
+        Prohibited,
+    }
+    #[derive(Serialize)]
+    struct HubsWireScan {
+        verdict: HubsWireVerdict,
+        risk: HubsWireRisk,
+        governance: HubsWireGov,
+    }
+    #[derive(Serialize)]
+    struct HubsWireFetched {
+        kind: Name,
+        bytes: Vec<u8>,
+        files: Vec<HubsWireFile>,
+        content_hash: String,
+        hub_ref: String,
+        trust: HubsWireTrust,
+        scan: Option<HubsWireScan>,
+        advisory_ids: Vec<String>,
+        expected: Option<ExpectedPackage>,
+    }
+
+    let clean_def = Definition {
+        name: "Otter watcher".into(),
+        description: "Watches the river bank".into(),
+        instructions: "Count the otters at dusk.".into(),
+        skills: Vec::new(),
+        connectors: Vec::new(),
+        models: vec!["fixture-ink".into()],
+        voice: None,
+        persona_hole: None,
+        seat: None,
+        bound: Bound::default(),
+        dials: Vec::new(),
+    };
+    let clean_portable = bytes(&DefinitionWithEntries::from(clean_def.clone()));
+
+    let canonical_wire = HubsWireFetched {
+        kind: FETCHED_KIND,
+        bytes: clean_portable.clone(),
+        files: vec![HubsWireFile {
+            path: "notes.txt".into(),
+            content: b"river log".to_vec(),
+        }],
+        content_hash: "c".repeat(64),
+        hub_ref: "quill:agents/otter-watcher".into(),
+        trust: HubsWireTrust::Verified,
+        scan: Some(HubsWireScan {
+            verdict: HubsWireVerdict::Unknown,
+            risk: HubsWireRisk::None,
+            governance: HubsWireGov::Recommended,
+        }),
+        advisory_ids: vec!["GHSA-0001".into()],
+        expected: Some(ExpectedPackage {
+            name: "Otter watcher".into(),
+            description: "Watches the river bank".into(),
+            version: Some("1.0.0".into()),
+        }),
+    };
+    let wire_bytes = postcard::to_allocvec(&canonical_wire).expect("wire encodes");
+    let decoded: Fetched =
+        postcard::from_bytes(&wire_bytes).expect("9-field Fetched decodes canonical wire");
+    assert_eq!(
+        postcard::to_allocvec(&decoded).expect("re-encodes"),
+        wire_bytes
+    );
+
+    // 1. Stale 2-field payload is refused.
+    let stale_two_field = (FETCHED_KIND, clean_portable.clone());
+    assert_eq!(
+        refused(v.0.owner_answer(HAND_OVER, &stale_two_field, home())).word,
+        words::INPUT_UNREADABLE
+    );
+
+    // 2. Wrong kind is refused.
+    let mut wrong_kind = decoded.clone();
+    wrong_kind.kind = Name::new("skills.skill");
+    assert_eq!(
+        refused(v.0.owner_answer(HAND_OVER, &wrong_kind, home())).word,
+        words::INPUT_UNREADABLE
+    );
+
+    // 3. Metadata drift against `expected` (name, description, empty version) is refused.
+    for drifted in [
+        ExpectedPackage {
+            name: "Wrong watcher".into(),
+            description: "Watches the river bank".into(),
+            version: Some("1.0.0".into()),
+        },
+        ExpectedPackage {
+            name: "Otter watcher".into(),
+            description: "Wrong description".into(),
+            version: Some("1.0.0".into()),
+        },
+        ExpectedPackage {
+            name: "Otter watcher".into(),
+            description: "Watches the river bank".into(),
+            version: Some("".into()),
+        },
+    ] {
+        let mut req = decoded.clone();
+        req.expected = Some(drifted);
+        let r = refused(v.0.owner_answer(HAND_OVER, &req, home()));
+        assert_eq!(r.word, words::INPUT_UNREADABLE);
+        assert!(r.why.contains("drift"), "expected drift refusal: {}", r.why);
+    }
+
+    // 4. Secret pattern in definition bytes or side files is refused (even when hub scan claims Clean or None).
+    let secret = format!("sk-{}", "a1B2c3D4".repeat(6));
+    let leaky_def = Definition {
+        instructions: format!("Use key {secret}"),
+        ..clean_def.clone()
+    };
+    let mut secret_in_def = decoded.clone();
+    secret_in_def.bytes = bytes(&DefinitionWithEntries::from(leaky_def));
+    secret_in_def.scan = Some(StaticScan {
+        verdict: ScanVerdict::Clean,
+        risk: ScanRisk::None,
+        governance: ScanGovernance::Recommended,
+    });
+    let r = refused(v.0.owner_answer(HAND_OVER, &secret_in_def, home()));
+    assert_eq!(r.word, words::INPUT_UNREADABLE);
+    assert!(
+        r.why.contains("secret"),
+        "expected secret refusal: {}",
+        r.why
+    );
+
+    let mut secret_in_side = decoded.clone();
+    secret_in_side.files = vec![PackageFile {
+        path: "secret.txt".into(),
+        content: format!("token {secret}").into_bytes(),
+    }];
+    let r = refused(v.0.owner_answer(HAND_OVER, &secret_in_side, home()));
+    assert_eq!(r.word, words::INPUT_UNREADABLE);
+    assert!(
+        r.why.contains("secret"),
+        "expected secret refusal: {}",
+        r.why
+    );
+
+    // 5. Failing standing hub scan (Suspicious/High or Malicious/Prohibited) is refused.
+    for bad_scan in [
+        StaticScan {
+            verdict: ScanVerdict::Suspicious,
+            risk: ScanRisk::High,
+            governance: ScanGovernance::Discouraged,
+        },
+        StaticScan {
+            verdict: ScanVerdict::Malicious,
+            risk: ScanRisk::Critical,
+            governance: ScanGovernance::Prohibited,
+        },
+    ] {
+        let mut req = decoded.clone();
+        req.scan = Some(bad_scan);
+        let r = refused(v.0.owner_answer(HAND_OVER, &req, home()));
+        assert_eq!(r.word, words::INPUT_UNREADABLE);
+        assert!(r.why.contains("scan"), "expected scan refusal: {}", r.why);
+    }
+
+    assert!(
+        v.list().is_empty(),
+        "none of the refused takes may write a definition"
+    );
+
+    // 6. Clean canonical 9-field payload lands inert in `TAKEN_STATE_OFF` (`off`).
+    let taken: Taken = decode(
+        &done(
+            v.0.owner_answer(HAND_OVER, &canonical_wire, home()),
+            &HAND_OVER,
+        )
+        .0,
+    );
+    assert_eq!(taken.state, TAKEN_STATE_OFF);
+    let listed = v.list();
+    assert_eq!(listed.len(), 1);
+    assert!(!listed[0].on, "taken definition must land off (inert)");
+    assert_eq!(listed[0].name, "Otter watcher");
+    let seen = v.get(listed[0].newest.definition, None);
+    assert_eq!(seen.fields, DefinitionWithEntries::from(clean_def));
 }

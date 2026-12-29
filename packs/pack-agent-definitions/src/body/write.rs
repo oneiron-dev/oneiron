@@ -21,7 +21,8 @@ use super::{
 use crate::definition_forms::{Patch, SaveInput};
 use crate::forms::{
     Definition, DefinitionWithEntries, FETCHED_KIND, Fetched, ForkArgs, SaveArgs, Saved,
-    SwitchArgs, Switched, TAKEN_STATE_OFF, Taken, VersionRef, version_origin,
+    ScanGovernance, ScanRisk, ScanVerdict, SwitchArgs, Switched, TAKEN_STATE_OFF, Taken,
+    VersionRef, version_origin,
 };
 use crate::rules::tree::malformed;
 use crate::rules::{check_version, compare, models_within};
@@ -452,8 +453,60 @@ impl AgentDefinitionsBody {
                 ),
             ));
         }
+        if let Some(scan) = args.scan
+            && (matches!(
+                scan.verdict,
+                ScanVerdict::Malicious | ScanVerdict::Suspicious
+            ) || scan.risk >= ScanRisk::High
+                || scan.governance == ScanGovernance::Prohibited)
+        {
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                format!(
+                    "fetched definition refused by scan ({:?} verdict, {:?} risk, {:?} governance)",
+                    scan.verdict, scan.risk, scan.governance
+                ),
+            ));
+        }
+        let check_secret = |bytes: &[u8]| -> Result<(), Refusal> {
+            match core.first_secret_pattern(bytes) {
+                Ok(None) => Ok(()),
+                Ok(Some(pattern)) => Err(Refusal::new(
+                    words::INPUT_UNREADABLE,
+                    format!("fetched definition contains a secret pattern ({pattern})"),
+                )),
+                Err(_) => Err(Refusal::new(
+                    words::INPUT_UNREADABLE,
+                    "secret scan unavailable; refusing fetched definition fail-closed",
+                )),
+            }
+        };
+        check_secret(&args.bytes)?;
+        for file in &args.files {
+            check_secret(&file.content)?;
+        }
         let fields = crate::portable::read_portable(&args.bytes)?;
         check_version(&fields)?;
+        for text in [
+            fields.name.as_bytes(),
+            fields.description.as_bytes(),
+            fields.instructions.as_bytes(),
+        ] {
+            check_secret(text)?;
+        }
+        if let Some(expected) = &args.expected
+            && (expected.name != fields.name
+                || expected.description != fields.description
+                || expected
+                    .version
+                    .as_deref()
+                    .is_some_and(|v| v.trim().is_empty()))
+        {
+            return Err(Refusal::new(
+                words::INPUT_UNREADABLE,
+                "package identity or index metadata drift",
+            ));
+        }
         let content = Content::of_text(fields.into_parts());
         let new = New {
             sheet: Sheet::whole(&content),

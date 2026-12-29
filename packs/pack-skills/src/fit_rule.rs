@@ -7,6 +7,7 @@
 //! `skills.fit.analysis_bytes` where it is set, and whatever does not fit is counted, never dropped silently.
 
 use crate::needs::{CapabilitySurface, permission_labels};
+use serde::{Deserialize, Serialize};
 
 /// Which fit an install runs (`skills.fit.kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -31,7 +32,7 @@ pub enum FitOutcome {
 }
 
 /// The static scan's verdict of the taken bytes. // NAMES[hubs]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScanVerdict {
     Clean,
     Suspicious,
@@ -40,7 +41,7 @@ pub enum ScanVerdict {
 }
 
 /// The static scan's risk, in rising order. // NAMES[hubs]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum ScanRisk {
     None,
     Low,
@@ -50,7 +51,7 @@ pub enum ScanRisk {
 }
 
 /// The hub's governance of the skill. // NAMES[hubs]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ScanGovernance {
     Recommended,
     Discouraged,
@@ -58,7 +59,7 @@ pub enum ScanGovernance {
 }
 
 /// What the static scan found in the bytes. // NAMES[hubs]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StaticScan {
     pub verdict: ScanVerdict,
     pub risk: ScanRisk,

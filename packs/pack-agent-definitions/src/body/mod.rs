@@ -241,8 +241,12 @@ impl AgentDefinitionsBody {
         let decl = decl.ok_or_else(|| no_such_entry(verb))?;
         let frame = read_input(decl, &cx.place, input)?;
         match postcard::take_from_bytes(&frame.args) {
-            // A save's fields end in an optional part: what stands behind it is a broken one, not a later field.
-            Ok((args, rest)) if rest.is_empty() || verb != &verbs::SAVE => Ok(args),
+            // A save's fields end in an optional part and `take_fetched` takes the exact 9-field `Fetched` form.
+            Ok((args, rest))
+                if rest.is_empty() || (verb != &verbs::SAVE && verb != &verbs::TAKE_FETCHED) =>
+            {
+                Ok(args)
+            }
             _ => {
                 let why = format!("the arguments of {verb} do not read as its input form");
                 Err(Refusal::new(words::INPUT_UNREADABLE, why))

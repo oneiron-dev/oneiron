@@ -5,11 +5,12 @@
 
 use super::hub_rows::hub_shown;
 use super::package::{bounds, check_pin, checked_package, files_of, package_shown};
-use super::scan::{SKILL_RECORD, input_digest, keep, seconds, standing, static_receipt};
+use super::scan::{
+    SKILL_RECORD, input_digest, keep, seconds, standing, static_provider, static_receipt,
+};
 use super::{HubsBody, done, draft, encode, exactly, invalid, origin_prefix, own_row, own_rows, ref_key, stored};
 use crate::forms::{Fetched, HubTrust, OriginHolder, OriginKept, PackageOfRef, RefRow, StaticScan, TakeDone, Taken};
 use crate::signal::static_scan_is_current;
-use crate::static_scan::{STATIC_PACK_SCAN_PROVIDER, STATIC_SCAN_PROVIDER};
 use crate::{keys, kinds, ports, receipt_words, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
@@ -112,11 +113,20 @@ impl HubsBody {
 
         // The scan before a take (`hubs.scan.on_take`): the static pass, unless its word for these bytes stands.
         let mut signals = standing(view, cx, content_hash);
-        let provider = if files.iter().any(|file| file.path == SKILL_RECORD) { STATIC_SCAN_PROVIDER } else { STATIC_PACK_SCAN_PROVIDER };
+        let provider = static_provider(&package.kind);
         let scan_on = !matches!(cx.settings.get(&keys::SCAN_ON_TAKE), Some(Value::Bool(false)));
         let receipts: Vec<_> = signals.iter().map(|row| row.receipt()).collect();
         if scan_on && !static_scan_is_current(&receipts, provider, Some(&input_digest(&files))) {
-            let (with_signal, kept) = keep(view, cx, row.place, content_hash, static_receipt(&files, &bounds(cx), seconds(cx)), Vec::new(), batch)?;
+            let receipt = static_receipt(core, &package.kind, &files, &bounds(cx), seconds(cx));
+            let (with_signal, kept) = keep(
+                view,
+                cx,
+                row.place,
+                content_hash,
+                receipt,
+                Vec::new(),
+                batch,
+            )?;
             batch = with_signal;
             if let Some(kept) = kept {
                 signals.retain(|row| row.signal.provider != kept.signal.provider);

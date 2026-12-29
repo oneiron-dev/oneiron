@@ -250,6 +250,131 @@ fn a_package_one_file_past_the_old_cap_of_4096_files_is_kept_under_the_default_b
     assert!(checked_package(files, &lowered).unwrap_err().to_string().contains("hubs.package.max_files"));
 }
 
+/// Fail-closed secret detector (`Err(_)` -> High/Suspicious/Discouraged + Partial), surface
+/// parsing from `SKILL.md` frontmatter, and byte-for-byte postcard identity between
+/// `pack-hubs::forms::Fetched` and `pack-agent-definitions::forms::Fetched`.
+#[test]
+fn static_receipt_fails_closed_on_detector_error_and_fetched_matches_agentdef_bytes() {
+    use crate::body::scan::static_receipt;
+    use crate::skill_archive::PackageBounds;
+    use crate::static_scan::{DeclaredSurface, parse_declared_surface};
+    use core_pack_api::base::register::Refusal;
+    use core_pack_api::rows::memory::MemoryCalls;
+    use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
+    use core_pack_api::{BoundEnvelope, CoreCalls, InnerCall, PortAnswer, PortCall};
+
+    struct BrokenScanner;
+    impl CoreCalls for BrokenScanner {
+        fn call_verb(&self, _: &Name, _: &[u8]) -> InnerCall {
+            unreachable!()
+        }
+        fn call_port(&self, _: &PortCall, _: &[u8], _: Option<&BoundEnvelope>) -> PortAnswer {
+            unreachable!()
+        }
+        fn stage_blob(&self, _: &[u8]) -> Result<BlobHash, Refusal> {
+            unreachable!()
+        }
+        fn read_blob(
+            &self,
+            _: &dyn View,
+            _: &RowKey,
+            _: &BlobHash,
+            _: ByteRange,
+        ) -> Result<Vec<u8>, Refusal> {
+            unreachable!()
+        }
+        fn memory(&self) -> &dyn MemoryCalls {
+            unreachable!()
+        }
+        fn fill_outcome(&self, _: &PortCall) -> Option<PortAnswer> {
+            None
+        }
+    }
+
+    let skill_md = concat!(
+        "---\n",
+        "name: surface-test\n",
+        "description: Declares needs.\n",
+        "allowed-tools: [\"mail.read\", \"mail.list\"]\n",
+        "requires-bins: jq\n",
+        "metadata:\n",
+        "  requires:\n",
+        "    env: [\"API_KEY\"]\n",
+        "    anyBins: [\"git\", \"jq\"]\n",
+        "    mcp: [\"github\"]\n",
+        "---\n",
+        "# Body\n",
+    );
+    assert_eq!(
+        parse_declared_surface(skill_md.as_bytes()),
+        DeclaredSurface {
+            env: 1,
+            bins: 2,
+            mcp: 1,
+            allowed_tools: 2,
+        }
+    );
+
+    let files = [PackageFile {
+        path: "SKILL.md".into(),
+        content: skill_md.as_bytes().to_vec(),
+    }];
+    let receipt = static_receipt(
+        &BrokenScanner,
+        &Name::new("skills.skill"),
+        &files,
+        &PackageBounds::DEFAULT,
+        42,
+    );
+    assert_eq!(
+        (
+            receipt.verdict,
+            receipt.risk,
+            receipt.governance,
+            receipt.completeness,
+        ),
+        (
+            ScanVerdict::Suspicious,
+            ScanRisk::High,
+            ScanGovernance::Discouraged,
+            ScanCompleteness::Partial,
+        )
+    );
+
+    let hub_fetched = Fetched {
+        kind: Name::new("agentdef.definition"),
+        bytes: b"payload".to_vec(),
+        files: vec![PackageFile {
+            path: "extra.txt".into(),
+            content: b"side".to_vec(),
+        }],
+        content_hash: "b".repeat(64),
+        hub_ref: "shelf:agents/otter".into(),
+        trust: HubTrust::Verified,
+        scan: Some(StaticScan {
+            verdict: ScanVerdict::Unknown,
+            risk: ScanRisk::Low,
+            governance: ScanGovernance::Recommended,
+        }),
+        advisory_ids: vec!["GHSA-1111".into(), "GHSA-2222".into()],
+        expected: Some(ExpectedPackage {
+            name: "Otter".into(),
+            description: "Watches otters".into(),
+            version: Some("1.0.0".into()),
+        }),
+    };
+    let hub_bytes = postcard::to_allocvec(&hub_fetched).expect("hub Fetched encodes");
+    let adef_decoded: pack_agent_definitions::forms::Fetched =
+        postcard::from_bytes(&hub_bytes).expect("agentdef decodes canonical 9-field Fetched");
+    assert_eq!(
+        postcard::to_allocvec(&adef_decoded).expect("agentdef re-encodes"),
+        hub_bytes
+    );
+    assert_eq!(adef_decoded.expected, hub_fetched.expected);
+    assert_eq!(adef_decoded.advisory_ids, hub_fetched.advisory_ids);
+    assert_eq!(adef_decoded.hub_ref, hub_fetched.hub_ref);
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

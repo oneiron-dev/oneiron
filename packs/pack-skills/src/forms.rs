@@ -1,8 +1,10 @@
 //! The pack's input and output forms (the arguments inside the core's frame and each verb's output, encoded with
 //! postcard), the forms of the port `skills.rank`, and the stored forms of its own rows.
 
+pub use crate::fit_rule::{ScanGovernance, ScanRisk, ScanVerdict, StaticScan};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+pub use core_pack_api::declaration::ExpectedPackage;
 use core_pack_api::rows::scope::Moment;
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +40,9 @@ pub mod names {
     pub const SECTION_ANSWER: Name = Name::new("skills.form.section_answer");
     pub const RANK_REQUEST: Name = Name::new("skills.form.rank_request");
     pub const RANK_ANSWER: Name = Name::new("skills.form.rank_answer");
+    /// The port `hubs.taker`: fetched bytes of a skill in, new version and state out.
+    pub const FETCHED: Name = Name::new("hubs.form.fetched");
+    pub const TAKEN: Name = Name::new("hubs.form.taken");
 }
 
 /// `skills.list`: the versions shown at the call's place. `name`: only that skill's; `states` empty: in use only.
@@ -209,4 +214,40 @@ pub struct FileRow {
     pub path: String,
     pub len: u64,
     pub hash: String,
+}
+
+/// One file of a fetched package: its path inside the tree and its bytes (canonical `hubs.taker` wire form).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageFile {
+    pub path: String,
+    pub content: Vec<u8>,
+}
+
+/// The label an Owner gave a hub (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HubTrust {
+    Verified,
+    Community,
+    Untrusted,
+}
+
+/// The request of `hubs.taker.take`: canonical 9-field fetched package form matching `pack-hubs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fetched {
+    pub kind: Name,
+    pub bytes: Vec<u8>,
+    pub files: Vec<PackageFile>,
+    pub content_hash: String,
+    pub hub_ref: String,
+    pub trust: HubTrust,
+    pub scan: Option<StaticScan>,
+    pub advisory_ids: Vec<String>,
+    pub expected: Option<ExpectedPackage>,
+}
+
+/// The answer of `hubs.taker.take`: the taker's new version and the state it landed in.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Taken {
+    pub version: Id,
+    pub state: Name,
 }

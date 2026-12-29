@@ -5,8 +5,8 @@
 
 use super::package::{bounds, checked_package, files_of, package_shown};
 use super::{
-    HubsBody, bound, cap, done, draft, encode, invalid, key_of_this_act, own_rows, signal_prefix,
-    stored, under_hash,
+    HubsBody, bound, cap, done, draft, encode, exactly, invalid, key_of_this_act, own_rows,
+    signal_prefix, stored, under_hash,
 };
 use crate::advisory::{ADVISORY_PROVIDER, DependencyCoordinate, advisory_outcome, advisory_request_bodies, dependency_inventory, read_advisory_answer};
 use crate::declaration::defaults;
@@ -14,15 +14,29 @@ use crate::forms::{PackageArgs, PackageFile, PackageOfRef, ScanRequest, Scanned,
 use crate::ref_policy::check_content_hash_hex;
 use crate::signal::{ScanCompleteness, SignalReceipt, SignalStanding, check_provider, receipt_for_keeping, standing_after, static_input_digest};
 use crate::skill_archive::PackageBounds;
-use crate::static_scan::{DeclaredSurface, ScanBudget, static_pack_scan, static_skill_scan};
-use crate::{ADVISORY_HOST, ADVISORY_PATH, keys, kinds, ports, words};
-use core_pack_api::base::register::Refusal;
+use crate::static_scan::{
+    DeclaredSurface, STATIC_PACK_SCAN_PROVIDER, STATIC_SCAN_PROVIDER, ScanBudget,
+    parse_declared_surface, static_pack_scan, static_skill_scan,
+};
+use crate::{ADVISORY_HOST, ADVISORY_PATH, PACK, keys, kinds, ports, words};
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, FarAnswer, PortCall, RequestFrame};
 
 /// The record of a skill package: the file the static pass reads as the skill's own text.
 pub(super) const SKILL_RECORD: &str = "SKILL.md";
+/// The kind of a skill package; any other kind is scanned as a pack/definition tree.
+pub(super) const KIND_SKILL: Name = Name::new("skills.skill");
+
+/// The static-pass provider selected for `kind`.
+pub(super) fn static_provider(kind: &Name) -> &'static str {
+    if *kind == KIND_SKILL {
+        STATIC_SCAN_PROVIDER
+    } else {
+        STATIC_PACK_SCAN_PROVIDER
+    }
+}
 
 /// The act's moment in seconds since 1 January 1970: the unit of a signal's scan time.
 pub(super) fn seconds(cx: &ActContext) -> u64 {
@@ -35,19 +49,63 @@ pub(super) fn input_digest(files: &[PackageFile]) -> String {
     static_input_digest(&parts)
 }
 
-/// The static pass over a package's files. A package with `SKILL.md` at its root is read as a skill, any other
-/// as a pack tree. The credential detector the old pass leaned on is the core's write-time scan, and no call of
-/// the contract hands it to a body yet (need HUB-N1): until it does the pass checks no credential, and says so
-/// in the signal itself: its scan is partial, never complete.
-pub(super) fn static_receipt(files: &[PackageFile], bounds: &PackageBounds, scanned_at: u64) -> SignalReceipt {
+/// The static pass over a package's files, backed by `core.first_secret_pattern` (fail closed on error).
+/// Skills (`skills.skill`) parse their declared surface from `SKILL.md` and run `static_skill_scan`;
+/// other kinds run `static_pack_scan`. Completeness is `Complete` when the static pass and core secret
+/// detector ran cleanly, and `Partial` only when incomplete or the detector errored.
+pub(crate) fn static_receipt(
+    core: &dyn CoreCalls,
+    kind: &Name,
+    files: &[PackageFile],
+    bounds: &PackageBounds,
+    scanned_at: u64,
+) -> SignalReceipt {
     let contents: Vec<&[u8]> = files.iter().map(|file| file.content.as_slice()).collect();
-    let no_detector = |_: &[u8]| false;
-    let budget = ScanBudget { file_max_bytes: bounds.file_max_bytes, package_max_bytes: bounds.max_bytes };
-    let mut receipt = match files.iter().find(|file| file.path == SKILL_RECORD) {
-        Some(record) => static_skill_scan(&contents, &record.content, DeclaredSurface::default(), budget, scanned_at, no_detector),
-        None => static_pack_scan(&contents, scanned_at, no_detector),
+    let detector_failed = std::cell::Cell::new(false);
+    let carries_credential = |bytes: &[u8]| match core.first_secret_pattern(bytes) {
+        Ok(Some(_)) => true,
+        Ok(None) => false,
+        Err(_) => {
+            detector_failed.set(true);
+            true
+        }
     };
-    receipt.completeness = ScanCompleteness::Partial;
+    let budget = ScanBudget {
+        file_max_bytes: bounds.file_max_bytes,
+        package_max_bytes: bounds.max_bytes,
+    };
+    let mut receipt = if *kind == KIND_SKILL {
+        match files.iter().find(|file| file.path == SKILL_RECORD) {
+            Some(record) => {
+                let surface = parse_declared_surface(&record.content);
+                static_skill_scan(
+                    &contents,
+                    &record.content,
+                    surface,
+                    budget,
+                    scanned_at,
+                    carries_credential,
+                )
+            }
+            None => {
+                let mut r = static_skill_scan(
+                    &contents,
+                    &[],
+                    DeclaredSurface::default(),
+                    budget,
+                    scanned_at,
+                    carries_credential,
+                );
+                r.completeness = ScanCompleteness::Partial;
+                r
+            }
+        }
+    } else {
+        static_pack_scan(&contents, scanned_at, carries_credential)
+    };
+    if detector_failed.get() {
+        receipt.completeness = ScanCompleteness::Partial;
+    }
     receipt.static_input_digest = Some(input_digest(files));
     receipt
 }
@@ -113,7 +171,42 @@ impl HubsBody {
         let (key, package_row, package) = package_shown(view, cx, &args)?;
         let files = files_of(view, core, &key, &package)?;
         let mut providers: std::collections::BTreeSet<String> = standing(view, cx, &args.content_hash).into_iter().map(|row| row.signal.provider).collect();
-        let (mut batch, kept) = keep(view, cx, package_row.place, &args.content_hash, static_receipt(&files, &bounds(cx), seconds(cx)), Vec::new(), Batch::new())?;
+        let scan_request = ScanRequest {
+            kind: package.kind.clone(),
+            files: files.clone(),
+        };
+        let scan_answer = core
+            .call_port(
+                &PortCall::new(ports::SCANNER, ports::SCANNER_SCAN).filled_by(PACK),
+                &encode(&scan_request),
+                None,
+            )
+            .answered()?;
+        let signal: Signal = exactly(&scan_answer).ok_or_else(|| {
+            Refusal::new(
+                words::UNREADABLE,
+                "the scanner's answer does not read as a signal",
+            )
+        })?;
+        let receipt = SignalReceipt {
+            provider: signal.provider,
+            scanned_at: signal.scanned_at,
+            verdict: signal.verdict,
+            risk: signal.risk,
+            completeness: signal.completeness,
+            governance: signal.governance,
+            scanned_at_declared: None,
+            static_input_digest: Some(input_digest(&files)),
+        };
+        let (mut batch, kept) = keep(
+            view,
+            cx,
+            package_row.place,
+            &args.content_hash,
+            receipt,
+            signal.advisory_ids,
+            Batch::new(),
+        )?;
         providers.extend(kept.map(|row| row.signal.provider));
 
         let listed: Vec<(&str, &[u8])> = files.iter().map(|file| (file.path.as_str(), file.content.as_slice())).collect();
@@ -152,10 +245,19 @@ impl HubsBody {
 
     /// The entry that fills `hubs.scanner` / `hubs.scanner.scan`: the static pass over the files it is handed,
     /// under the bounds of a package. It names no hub and no hash, keeps nothing and may run twice.
-    pub(super) fn static_scan_entry(&self, cx: &ActContext, request: ScanRequest) -> Result<Answer, Refusal> {
+    pub(super) fn static_scan_entry(
+        &self,
+        cx: &ActContext,
+        core: &dyn CoreCalls,
+        request: ScanRequest,
+    ) -> Result<Answer, Refusal> {
         let bounds = bounds(cx);
         let (files, _) = checked_package(request.files, &bounds)?;
-        let signal = SignalRow::of(static_receipt(&files, &bounds, seconds(cx)), Vec::new()).signal;
+        let signal = SignalRow::of(
+            static_receipt(core, &request.kind, &files, &bounds, seconds(cx)),
+            Vec::new(),
+        )
+        .signal;
         Ok(Answer { output: encode(&signal), ..Answer::default() })
     }
 }

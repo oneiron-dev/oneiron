@@ -69,7 +69,13 @@ pub mod verbs {
     pub const TARGET_MAKE: Name = Name::new("skills.target.make");
     pub const TARGET_RUN: Name = Name::new("skills.target.run");
     pub const TARGET_COMPARE: Name = Name::new("skills.target.compare");
+    /// The entry that fills `hubs.taker` / `hubs.taker.take` for a fetched skill; only the core calls it.
+    pub const TAKE_FETCHED: Name = Name::new("skills.take_fetched");
 }
+
+/// The port of `hubs` this pack fills, and its operation.
+pub const HUB_TAKER: Name = Name::new("hubs.taker");
+pub const HUB_TAKER_TAKE: Name = Name::new("hubs.taker.take");
 
 /// The port this pack offers: a filler scores the skills `skills.find` found.
 pub mod port {

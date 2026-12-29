@@ -13,6 +13,7 @@
 use core_pack_api::ContentHash;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
+pub use core_pack_api::declaration::ExpectedPackage;
 pub use forms_agentdef::{
     Bound, Definition, DefinitionListed, DefinitionSeen, DialValue, GetArgs, ListArgs, MadeAs,
     MadeFromArgs, MadeSeen, SeatOf, SeatOfArgs, SkillRef, VersionRef,
@@ -393,13 +394,69 @@ pub struct BindArgs {
     pub version: u32,
 }
 
-// NAMES[hubs]: the input of `hubs.taker` ("fetched bytes of one kind") and its output ("the taker's new version and
-// its state"), as the brief of `hubs` gives them; compared byte for byte with the published names in a later run.
-/// What `hubs.take` hands the taker.
+/// One file of a fetched package: its path inside the tree and its bytes (canonical `hubs.taker` wire form).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackageFile {
+    pub path: String,
+    pub content: Vec<u8>,
+}
+
+/// The label an Owner gave a hub (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum HubTrust {
+    Verified,
+    Community,
+    Untrusted,
+}
+
+/// The static scan's verdict of the fetched bytes (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScanVerdict {
+    Clean,
+    Suspicious,
+    Malicious,
+    Unknown,
+}
+
+/// The static scan's risk, in rising order (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum ScanRisk {
+    None,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+/// The hub's governance of the package (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScanGovernance {
+    Recommended,
+    Discouraged,
+    Prohibited,
+}
+
+/// What the static pass says of a package: three of a signal's axes (canonical `hubs.taker` wire form).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StaticScan {
+    pub verdict: ScanVerdict,
+    pub risk: ScanRisk,
+    pub governance: ScanGovernance,
+}
+
+/// What `hubs.take` hands the taker: the canonical 9-field form of `hubs.taker.take`, matching `pack-hubs`
+/// byte-for-byte in postcard encoding.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Fetched {
     pub kind: Name,
     pub bytes: Vec<u8>,
+    pub files: Vec<PackageFile>,
+    pub content_hash: String,
+    pub hub_ref: String,
+    pub trust: HubTrust,
+    pub scan: Option<StaticScan>,
+    pub advisory_ids: Vec<String>,
+    pub expected: Option<ExpectedPackage>,
 }
 
 /// What the taker answers: its new version and its state.
