@@ -63,11 +63,11 @@ use pack_gpu_jobs::fleet::snapshot::{Load, Sample, Snapshot, Stamp};
 use pack_gpu_jobs::fleet::switch as gpu_switch;
 use pack_gpu_jobs::fleet::{self, STALE_AFTER_MS};
 use pack_gpu_jobs::forms::{
-    AttemptPhase, AttemptRef, AttemptRow, CancelRow, ChargeRef, End as GpuEnd, EndEvidence, Finish,
-    JobTicket, NETWORK_NONE, OrderRow, OrderState, OrderStateRow, OutputStored, PlacementRow,
-    RanOn, RunningHere, ScopeFacts, ScopeKey, ScopeLaunch, ScopeLookedUp, ScopeOutput,
-    ScopeOutputAsk, ScopeSignal, ScopeState, ScopeStop, ScopeTold, StopKind, Wait, WorkloadPin,
-    WorkloadRow,
+    AttemptPhase, AttemptRef, AttemptRow, CancelRow, ChargeRef, CheckpointSeen, End as GpuEnd,
+    EndEvidence, Finish, JobTicket, NETWORK_NONE, OrderRow, OrderState, OrderStateRow,
+    OutputStored, PlacementRow, RanOn, RunningHere, ScopeFacts, ScopeKey, ScopeLaunch,
+    ScopeLookedUp, ScopeOutput, ScopeOutputAsk, ScopeSignal, ScopeState, ScopeStop, ScopeTold,
+    Signal, StopKind, Wait, WorkloadPin, WorkloadRow,
 };
 use pack_gpu_jobs::{
     fit, jobs as gpu_jobs, keys as gpu_keys, kinds as gpu_kinds, pin as gpu_pin, scope_bounds,
@@ -97,7 +97,8 @@ const METER_UNAVAILABLE: Name = Name::new("gate.meter_unavailable");
 const METER_NO_ROOM: Name = Name::new("gate.meter_no_room");
 const TABLE_GATE_METER: Name = Name::new("gate.meter");
 const RECEIPTS_VERSION_V1: u32 = 1;
-const RECEIPTS_VERSION: u32 = 2;
+const RECEIPTS_VERSION_V2: u32 = 2;
+const RECEIPTS_VERSION: u32 = 3;
 const MIB: u64 = 1_048_576;
 
 /// Local bounded unit descriptor carried inside `WorkloadPin.spec`.
@@ -418,12 +419,15 @@ struct LegacyAttemptMetaV1 {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-struct LegacyDurableStateV1 {
+struct LegacyDurableState<M> {
     version: u32,
     receipts: BTreeMap<(Id, String, Id), Vec<u8>>,
     by_request: BTreeMap<(Id, u32), Vec<u8>>,
-    attempts: BTreeMap<Id, LegacyAttemptMetaV1>,
+    attempts: BTreeMap<Id, M>,
 }
+
+type LegacyDurableStateV1 = LegacyDurableState<LegacyAttemptMetaV1>;
+type LegacyDurableStateV2 = LegacyDurableState<AttemptMeta>;
 
 impl From<LegacyDurableStateV1> for DurableState {
     fn from(legacy: LegacyDurableStateV1) -> Self {
@@ -431,6 +435,7 @@ impl From<LegacyDurableStateV1> for DurableState {
             version: RECEIPTS_VERSION,
             receipts: legacy.receipts,
             by_request: legacy.by_request,
+            signals: BTreeMap::new(),
             attempts: legacy
                 .attempts
                 .into_iter()
@@ -476,6 +481,9 @@ struct DurableState {
     receipts: BTreeMap<(Id, String, Id), Vec<u8>>,
     by_request: BTreeMap<(Id, u32), Vec<u8>>,
     attempts: BTreeMap<Id, AttemptMeta>,
+    /// Only delivered signals, by attempt and act. A receipt alone may say the unit was gone.
+    #[serde(default)]
+    signals: BTreeMap<(Id, Id), (Moment, Signal)>,
 }
 
 impl Default for DurableState {
@@ -485,6 +493,7 @@ impl Default for DurableState {
             receipts: BTreeMap::new(),
             by_request: BTreeMap::new(),
             attempts: BTreeMap::new(),
+            signals: BTreeMap::new(),
         }
     }
 }
@@ -513,22 +522,31 @@ impl DurableState {
                 "corrupt local-scope receipts: checksum mismatch",
             ));
         }
-        let (version, _) = postcard::take_from_bytes::<u32>(body)
-            .map_err(|_| invalid_scope("corrupt local-scope receipts: malformed postcard"))?;
+        let malformed = || invalid_scope("corrupt local-scope receipts: malformed postcard");
+        let (version, _) = postcard::take_from_bytes::<u32>(body).map_err(|_| malformed())?;
         match version {
-            RECEIPTS_VERSION => decode_exact::<Self>(body)
-                .ok_or_else(|| invalid_scope("corrupt local-scope receipts: malformed postcard")),
-            RECEIPTS_VERSION_V1 => {
+            RECEIPTS_VERSION => decode_exact::<Self>(body).ok_or_else(malformed),
+            RECEIPTS_VERSION_V1 | RECEIPTS_VERSION_V2 => {
+                // Postcard has no field names: serde(default) alone cannot read a missing tail.
+                // V2 and the later V1 files both had detached attempts but no signals.
+                if let Some(old) = decode_exact::<LegacyDurableStateV2>(body) {
+                    return Ok(Self {
+                        receipts: old.receipts,
+                        by_request: old.by_request,
+                        attempts: old.attempts,
+                        ..Self::default()
+                    });
+                }
+                if version == RECEIPTS_VERSION_V2 {
+                    return Err(malformed());
+                }
                 if let Some(mut state) = decode_exact::<Self>(body) {
                     state.version = RECEIPTS_VERSION;
                     return Ok(state);
                 }
-                if let Some(legacy) = decode_exact::<LegacyDurableStateV1>(body) {
-                    return Ok(Self::from(legacy));
-                }
-                Err(invalid_scope(
-                    "corrupt local-scope receipts: malformed postcard",
-                ))
+                decode_exact::<LegacyDurableStateV1>(body)
+                    .map(Self::from)
+                    .ok_or_else(malformed)
             }
             other => Err(invalid_scope(format!(
                 "unsupported local-scope receipts version {other}"
@@ -1684,11 +1702,13 @@ impl LocalScopePort {
             let watch = card_watch(&self.scope.state);
             training::look_at_cards(&self.scope.state, key, now.0, &watch);
         }
-        // The unit has no way to tell of a checkpoint yet, so the scope tells of none.
-        let told = rt.stops.get(&key).map(|put| ScopeTold {
-            stop: Some(put.kind),
-            checkpoint: None,
-        });
+        let stop = rt.stops.get(&key).map(|put| put.kind);
+        let checkpoint = match state {
+            ScopeState::NotKnown => None,
+            _ => completed_checkpoint(&self.scope.scratch, key),
+        };
+        let told =
+            (stop.is_some() || checkpoint.is_some()).then_some(ScopeTold { stop, checkpoint });
         let so_far = match state {
             ScopeState::Running { .. } => outputs_so_far(rt, &self.scope.scratch, key),
             _ => None,
@@ -1764,7 +1784,7 @@ impl LocalScopePort {
             act: wire.act,
             number: u32::from(wire.number),
         };
-        let Some(ScopeSignal { key, .. }) = decode_exact::<ScopeSignal>(&wire.payload) else {
+        let Some(ScopeSignal { key, signal }) = decode_exact::<ScopeSignal>(&wire.payload) else {
             return SendOutcome::Failed {
                 why: "malformed ScopeSignal payload".into(),
             };
@@ -1775,20 +1795,43 @@ impl LocalScopePort {
                 why: "local scope is not bound".into(),
             };
         };
+        let receipt_key = (key, "signal".to_string(), wire.act);
+        if let Some(saved) = rt.durable.receipts.get(&receipt_key) {
+            return SendOutcome::Sent {
+                answer: saved.clone(),
+            };
+        }
         let _ = recover_missing_attempt(rt, key);
-        let state = observe_scope_state(
-            rt,
-            self.backend.as_ref(),
-            &self.scope.state,
-            &self.scope.mirror,
-            &self.scope.scratch,
-            key,
-            None,
-        );
+        let committed = job_journal::committed(&rt.journal_dir, key);
+        let state = match &committed {
+            Ok(Some(record)) => observe_scope_state(
+                rt,
+                self.backend.as_ref(),
+                &self.scope.state,
+                &self.scope.mirror,
+                &self.scope.scratch,
+                key,
+                Some(record),
+            ),
+            Ok(None) => ScopeState::NotKnown,
+            Err(_) => ScopeState::CannotTell,
+        };
+        // Observing the unit can itself close a previously running journal entry.
+        if let Ok(Some(record)) = committed
+            && record.state != JournalState::Closed
+            && !matches!(state, ScopeState::Ended { .. } | ScopeState::NotKnown)
+        {
+            let scratch = self.scope.scratch.join(key.to_hex());
+            let at = self.clock.now().authority;
+            if let Err(e) = deliver_signal(&scratch, wire.act, at, signal) {
+                return SendOutcome::Failed {
+                    why: format!("cannot deliver local scope signal: {e}"),
+                };
+            }
+            rt.durable.signals.insert((key, wire.act), (at, signal));
+        }
         let ans = far_answer(200, encode(&state));
-        rt.durable
-            .receipts
-            .insert((key, "signal".to_string(), wire.act), ans.clone());
+        rt.durable.receipts.insert(receipt_key, ans.clone());
         rt.durable
             .by_request
             .insert((req_key.act, req_key.number), ans.clone());
@@ -3136,6 +3179,54 @@ fn scan_detached_outputs(
         verdict_line,
         completion.reported_model,
     ))
+}
+
+/// Publish only the latest signal. The host owns the new file, but the unit runs as
+/// another user, so it must be readable inside the unit's private scratch directory.
+fn deliver_signal(scratch: &Path, act: Id, at: Moment, signal: Signal) -> std::io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let control = match signal {
+        Signal::Checkpoint(percent) => serde_json::json!({
+            "act": act, "at_ms": at.0, "kind": "checkpoint", "percent": percent
+        }),
+        Signal::Warning => serde_json::json!({"act": act, "at_ms": at.0, "kind": "warning"}),
+    };
+    ensure_protected_dir(scratch).map_err(std::io::Error::other)?;
+    // Never open an existing scratch file for writing, even a staging file.
+    let mut nonce = [0; 16];
+    getrandom::getrandom(&mut nonce).map_err(|e| std::io::Error::other(e.to_string()))?;
+    let temp = scratch.join(format!(
+        ".oneiron-signal-{}.tmp",
+        core_base::hex::encode(&nonce)
+    ));
+    let mut file = File::create_new(&temp)?;
+    let result = file
+        .write_all(control.to_string().as_bytes())
+        .and_then(|_| file.set_permissions(fs::Permissions::from_mode(0o444)))
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::rename(&temp, scratch.join("oneiron-signal.json")));
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
+    }
+    result
+}
+
+/// The unit publishes the completed digest and time together, not on receiving the request.
+fn completed_checkpoint(scratch: &Path, key: Id) -> Option<CheckpointSeen> {
+    let marker = Path::new(&key.to_hex()).join("oneiron-checkpoint.json");
+    let (dir, leaf) = walk_no_symlink(scratch, &marker)?;
+    let (file, stat) = open_regular_at(&dir, leaf)?;
+    // Bound the read of a unit-controlled file and reject a changing length.
+    let len = u64::try_from(stat.st_size).ok()?;
+    if len > 4_096 {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    if file.take(len + 1).read_to_end(&mut bytes).ok()? as u64 != len {
+        return None;
+    }
+    serde_json::from_slice(&bytes).ok()
 }
 
 fn observe_scope_state(
@@ -5336,6 +5427,156 @@ mod tests {
             .iter()
             .map(|plan| plan.request.bounds.device.as_deref());
         assert_eq!(given.collect::<Vec<_>>(), [Some("nvidia1"); 2]);
+    }
+
+    fn scope_wire(act: Id, path: &str, payload: Vec<u8>) -> WireRequest {
+        WireRequest {
+            act,
+            number: 0,
+            destination: HOST_PORT.into(),
+            method: "POST".into(),
+            path: path.into(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            header: None,
+            payload,
+            is_look_up: false,
+            within_ms: None,
+        }
+    }
+
+    #[test]
+    fn local_scope_handle_signal_delivers_checkpoint_and_warning_to_live_unit() {
+        let root = tempfile::tempdir().unwrap();
+        let (port, unit) = scope_on(root.path(), two_cards());
+        ensure_protected_dir(&port.scope.state).unwrap();
+        let key = tid("signalled");
+        let running: ScopeState = answered(launch(&port, key, &[]));
+        assert!(matches!(running, ScopeState::Running { .. }));
+
+        // A running attempt may have been launched before signals were recorded.
+        let saved = DurableState::load(&port.scope.state).unwrap();
+        let old = LegacyDurableStateV2 {
+            version: RECEIPTS_VERSION_V2,
+            receipts: saved.receipts,
+            by_request: saved.by_request,
+            attempts: saved.attempts,
+        };
+        let restored = loaded(&port.scope.state, &old).unwrap();
+        assert_eq!(restored.attempts, old.attempts);
+        port.lock_runtime().as_mut().unwrap().durable = restored;
+
+        let send = |key, act, signal| {
+            let payload = encode(&ScopeSignal { key, signal });
+            port.handle_signal(&scope_wire(act, "/scope/signal", payload))
+        };
+        let control = |key: Id| {
+            port.scope
+                .scratch
+                .join(key.to_hex())
+                .join("oneiron-signal.json")
+        };
+        let read = |file: File| serde_json::from_reader::<_, serde_json::Value>(file).unwrap();
+        let latest = || read(File::open(control(key)).unwrap());
+        let checkpoint = tid("checkpoint");
+        let first = send(key, checkpoint, Signal::Checkpoint(75));
+        assert_eq!(answered::<ScopeState>(first.clone()), running);
+        let request = latest();
+        assert_eq!(request["act"], checkpoint.to_hex());
+        assert_eq!(request["at_ms"], 1_000);
+        assert_eq!(request["kind"], "checkpoint");
+        assert_eq!(request["percent"], 75);
+
+        let open = File::open(control(key)).unwrap();
+        let warning = tid("warning");
+        let second = send(key, warning, Signal::Warning);
+        assert_eq!(answered::<ScopeState>(second), running);
+        assert_eq!(
+            read(open),
+            request,
+            "an open reader keeps the whole first signal"
+        );
+        let warned = latest();
+        assert_eq!(warned["act"], warning.to_hex());
+        assert_eq!(warned["kind"], "warning");
+        assert!(warned.get("percent").is_none());
+
+        let saved = DurableState::load(&port.scope.state).unwrap();
+        assert_eq!(saved.signals[&(key, checkpoint)].1, Signal::Checkpoint(75));
+        assert_eq!(saved.signals[&(key, warning)].1, Signal::Warning);
+        port.lock_runtime().as_mut().unwrap().durable = saved;
+        assert_eq!(send(key, checkpoint, Signal::Checkpoint(75)), first);
+        assert_eq!(
+            latest(),
+            warned,
+            "replay must not replace the newer warning"
+        );
+
+        let unknown = tid("unknown");
+        let missing = send(unknown, tid("missing"), Signal::Warning);
+        assert_eq!(answered::<ScopeState>(missing), ScopeState::NotKnown);
+        assert!(!control(unknown).exists());
+
+        unit.end(key, Cause::Exited, Some(0), 10);
+        let closed: ScopeLookedUp = answered(port.handle_look_up(&encode(&ScopeKey { key })));
+        assert!(matches!(closed.state, ScopeState::Ended { .. }));
+        fs::remove_file(control(key)).unwrap();
+        assert_eq!(send(key, checkpoint, Signal::Checkpoint(75)), first);
+        let late = send(key, tid("late"), Signal::Warning);
+        assert_eq!(answered::<ScopeState>(late), closed.state);
+        assert!(!control(key).exists());
+    }
+
+    #[test]
+    fn local_scope_handle_look_up_reports_complete_checkpoint_in_scope_told() {
+        let root = tempfile::tempdir().unwrap();
+        let (port, _) = scope_on(root.path(), two_cards());
+        let key = tid("resumable");
+        let running: ScopeState = answered(launch(&port, key, &[]));
+        assert!(matches!(running, ScopeState::Running { .. }));
+        let told = || {
+            let seen: ScopeLookedUp = answered(port.handle_look_up(&encode(&ScopeKey { key })));
+            seen.told
+        };
+        assert_eq!(told(), None);
+        let marker = port
+            .scope
+            .scratch
+            .join(key.to_hex())
+            .join("oneiron-checkpoint.json");
+        let complete = CheckpointSeen {
+            digest: BlobHash::of(b"complete checkpoint"),
+            at: Moment(1_000),
+        };
+        fs::write(&marker, serde_json::to_vec(&complete).unwrap()).unwrap();
+        let checkpoint = Some(complete);
+        assert_eq!(
+            told(),
+            Some(ScopeTold {
+                stop: None,
+                checkpoint
+            })
+        );
+
+        let stop = Some(StopKind::Graceful);
+        let wire = scope_wire(
+            tid("stop"),
+            "/scope/stop",
+            encode(&ScopeStop { key, kind: stop }),
+        );
+        let stopping: ScopeState = answered(port.handle_stop(&wire));
+        assert_eq!(stopping, ScopeState::Stopping);
+        assert_eq!(told(), Some(ScopeTold { stop, checkpoint }));
+        for partial in [r#"{"at":1000}"#, r#"{"digest":["#] {
+            fs::write(&marker, partial).unwrap();
+            assert_eq!(
+                told(),
+                Some(ScopeTold {
+                    stop,
+                    checkpoint: None
+                })
+            );
+        }
     }
 
     /// Guards against a run whose only copy goes with its box: what it writes is told as it stands, before its end.
