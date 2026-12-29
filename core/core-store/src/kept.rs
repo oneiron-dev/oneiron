@@ -6,7 +6,7 @@
 use core_base::register::Name;
 use core_rows::store::{RowIndex, RowKey};
 use std::any::Any;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 
