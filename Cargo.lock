@@ -2389,6 +2389,7 @@ dependencies = [
  "pack-agent-definitions",
  "pack-agent-dispatch",
  "pack-agent-loop",
+ "pack-app-runtime",
  "pack-artifacts",
  "pack-budget-presets",
  "pack-claim-extraction",
@@ -3988,6 +3989,20 @@ dependencies = [
  "postcard",
  "proofs-host",
  "proptest",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "pack-app-runtime"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-memory",
+ "core-pack-api",
+ "core-secret",
+ "postcard",
+ "proofs-host",
  "serde",
  "serde_json",
 ]

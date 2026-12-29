@@ -40,6 +40,7 @@ host-node = { workspace = true }
 pack-agent-definitions = { path = "../../packs/pack-agent-definitions" }
 pack-agent-dispatch = { path = "../../packs/pack-agent-dispatch" }
 pack-agent-loop = { path = "../../packs/pack-agent-loop" }
+pack-app-runtime = { path = "../../packs/pack-app-runtime" }
 pack-artifacts = { path = "../../packs/pack-artifacts" }
 pack-budget-presets = { path = "../../packs/pack-budget-presets" }
 pack-context-board = { path = "../../packs/pack-context-board" }

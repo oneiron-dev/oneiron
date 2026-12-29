@@ -211,6 +211,11 @@ fn rest_of_the_tree() -> Linked {
             pack_document_editing::forms,
         )
         .pack(
+            pack_app_runtime::declaration(),
+            pack_app_runtime::body(),
+            pack_app_runtime::forms,
+        )
+        .pack(
             pack_entity_resolution::declaration(),
             pack_entity_resolution::body(),
             no_forms,
