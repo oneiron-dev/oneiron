@@ -332,7 +332,39 @@ fn isolated_command(program: &Path) -> Command {
     cmd
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn isolated_command(program: &Path) -> Command {
+    let mut cmd = Command::new(program);
+    let mark_fds = || {
+        let mut rl = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: rl is writable; the fcntl operations below take only scalar arguments.
+        if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut rl) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for fd in 3..rl.rlim_cur.min(65_536) as i32 {
+            let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+            if flags < 0 {
+                let err = io::Error::last_os_error();
+                if err.raw_os_error() == Some(libc::EBADF) {
+                    continue;
+                }
+                return Err(err);
+            }
+            if unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0 {
+                return Err(io::Error::last_os_error());
+            }
+        }
+        Ok(())
+    };
+    // SAFETY: after fork the callback uses only getrlimit, fcntl and errno.
+    unsafe { cmd.pre_exec(mark_fds) };
+    cmd
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn isolated_command(program: &Path) -> Command {
     Command::new(program)
 }

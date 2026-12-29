@@ -405,7 +405,159 @@ fn tree_progress(root: u32) -> Option<Progress> {
     Some(total)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy)]
+struct ProcessProgressSample {
+    progress: Progress,
+    expected_threads: u64,
+    runnable: u64,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn fold_tree_progress(samples: &[ProcessProgressSample]) -> Option<Progress> {
+    if samples.is_empty() {
+        return None;
+    }
+    let mut total = Progress::default();
+    let mut all_blocked = true;
+    for sample in samples {
+        let p = sample.progress;
+        if sample.expected_threads == 0
+            || p.blocked.checked_add(sample.runnable)? != sample.expected_threads
+        {
+            return None;
+        }
+        total.cpu_ticks = total.cpu_ticks.checked_add(p.cpu_ticks)?;
+        total.io_bytes = total.io_bytes.checked_add(p.io_bytes)?;
+        total.jobserver_ops = total.jobserver_ops.checked_add(p.jobserver_ops)?;
+        total.workers = total.workers.checked_add(p.workers)?;
+        total.blocked = total.blocked.checked_add(p.blocked)?;
+        all_blocked &= sample.runnable == 0;
+    }
+    if !all_blocked {
+        total.blocked = 0;
+    }
+    Some(total)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_threads(pid: i32, count: i32) -> Option<Vec<u64>> {
+    // sys/proc_info.h: PROC_PIDLISTTHREADS returns handles for PROC_PIDTHREADINFO.
+    const PROC_PIDLISTTHREADS: i32 = 6;
+    // Leave one extra slot so a growing list cannot look complete by filling the buffer.
+    let width = size_of::<u64>() as i32;
+    let capacity = count.checked_add(1)?;
+    let bytes = capacity.checked_mul(width)?;
+    let mut ids = vec![0u64; usize::try_from(capacity).ok()?];
+    // SAFETY: ids has room for `bytes` bytes of aligned thread handles.
+    let n =
+        unsafe { libc::proc_pidinfo(pid, PROC_PIDLISTTHREADS, 0, ids.as_mut_ptr().cast(), bytes) };
+    if n <= 0 || n != bytes - width {
+        return None;
+    }
+    ids.truncate(count as usize);
+    ids.sort_unstable();
+    if ids.windows(2).any(|pair| pair[0] == pair[1]) {
+        return None;
+    }
+    Some(ids)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_process_sample(pid: i32) -> Option<ProcessProgressSample> {
+    // SAFETY: both structures contain only integer fields. Each call receives the
+    // matching flavor and writable storage; accept only a full, successful read.
+    let (task, usage) = unsafe {
+        let mut task: libc::proc_taskinfo = std::mem::zeroed();
+        let size = size_of::<libc::proc_taskinfo>() as i32;
+        if libc::proc_pidinfo(pid, libc::PROC_PIDTASKINFO, 0, (&raw mut task).cast(), size) != size
+        {
+            return None;
+        }
+        let mut usage: libc::rusage_info_v2 = std::mem::zeroed();
+        if libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V2, (&raw mut usage).cast()) != 0 {
+            return None;
+        }
+        (task, usage)
+    };
+    let mut progress = Progress {
+        cpu_ticks: task.pti_total_user.checked_add(task.pti_total_system)?,
+        io_bytes: usage
+            .ri_diskio_bytesread
+            .checked_add(usage.ri_diskio_byteswritten)?,
+        // Darwin counts all Unix calls, including pipe operations that never reach disk.
+        jobserver_ops: u64::try_from(task.pti_syscalls_unix).ok()?,
+        // As on Linux, track worker identity, not just the number still present.
+        workers: usage.ri_proc_start_abstime ^ pid as u64,
+        blocked: 0,
+    };
+    let expected_threads = u64::try_from(task.pti_threadnum).ok()?;
+    let mut runnable = 0;
+    for tid in macos_threads(pid, task.pti_threadnum)? {
+        // SAFETY: proc_threadinfo contains only integers and the buffer is its exact size.
+        let mut thread: libc::proc_threadinfo = unsafe { std::mem::zeroed() };
+        let size = size_of::<libc::proc_threadinfo>() as i32;
+        let n = unsafe {
+            libc::proc_pidinfo(
+                pid,
+                libc::PROC_PIDTHREADINFO,
+                tid,
+                (&raw mut thread).cast(),
+                size,
+            )
+        };
+        if n != size {
+            return None;
+        }
+        progress.workers = progress.workers.checked_add(tid)?;
+        match thread.pth_run_state {
+            libc::TH_STATE_WAITING | libc::TH_STATE_STOPPED => progress.blocked += 1,
+            libc::TH_STATE_RUNNING => runnable += 1,
+            _ => return None,
+        }
+    }
+    Some(ProcessProgressSample {
+        progress,
+        expected_threads,
+        runnable,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn tree_progress(root: u32) -> Option<Progress> {
+    let mut pending = vec![i32::try_from(root).ok()?];
+    let mut seen = std::collections::BTreeSet::new();
+    let mut samples = Vec::new();
+    let mut children = vec![0i32; 64];
+    while let Some(pid) = pending.pop() {
+        if pid <= 0 || !seen.insert(pid) {
+            return None;
+        }
+        samples.push(macos_process_sample(pid)?);
+        loop {
+            let bytes = i32::try_from(std::mem::size_of_val(children.as_slice())).ok()?;
+            // SAFETY: __error points to this thread's errno. The buffer size is in
+            // bytes, but libproc returns a PID count, possibly zero even on error.
+            let n = unsafe {
+                *libc::__error() = 0;
+                let n = libc::proc_listchildpids(pid, children.as_mut_ptr().cast(), bytes);
+                if n == 0 && *libc::__error() != 0 {
+                    return None;
+                }
+                usize::try_from(n).ok()?
+            };
+            if n < children.len() {
+                pending.extend_from_slice(&children[..n]);
+                break;
+            }
+            // A full buffer might have omitted a child. Retry before trusting it.
+            children.resize(children.len().checked_mul(2)?, 0);
+        }
+    }
+    fold_tree_progress(&samples)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn tree_progress(_: u32) -> Option<Progress> {
     // No complete tree I/O observation: do not diagnose by time alone.
     None
@@ -1595,6 +1747,48 @@ pub(super) mod tests {
                 assert!(env.contains(&format!("{key}={width}")));
             }
         }
+    }
+
+    #[test]
+    fn process_tree_progress_fold_preserves_blocked_only_when_every_worker_blocked() {
+        let parent = ProcessProgressSample {
+            progress: Progress {
+                cpu_ticks: 7,
+                io_bytes: 12,
+                jobserver_ops: 2,
+                workers: 43,
+                blocked: 1,
+            },
+            expected_threads: 1,
+            runnable: 0,
+        };
+        let mut child = ProcessProgressSample {
+            progress: Progress {
+                cpu_ticks: 5,
+                io_bytes: 22,
+                jobserver_ops: 4,
+                workers: 90,
+                blocked: 2,
+            },
+            expected_threads: 2,
+            runnable: 0,
+        };
+        let mut total = Progress {
+            cpu_ticks: 12,
+            io_bytes: 34,
+            jobserver_ops: 6,
+            workers: 133,
+            blocked: 3,
+        };
+        assert_eq!(fold_tree_progress(&[parent, child]), Some(total));
+        child.progress.blocked -= 1;
+        assert_eq!(fold_tree_progress(&[parent, child]), None);
+        child.runnable = 1;
+        total.blocked = 0;
+        assert_eq!(fold_tree_progress(&[child, parent]), Some(total));
+        child.progress.io_bytes = u64::MAX;
+        assert_eq!(fold_tree_progress(&[parent, child]), None);
+        assert_eq!(fold_tree_progress(&[]), None);
     }
 
     #[cfg(target_os = "linux")]

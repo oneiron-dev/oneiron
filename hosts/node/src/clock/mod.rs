@@ -825,11 +825,95 @@ fn time() -> io::Result<Time> {
     })
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_boot_id(
+    uuid_bytes: Option<&[u8]>,
+    boottime: Option<(i64, i32)>,
+) -> io::Result<String> {
+    if let Some(uuid) = uuid_bytes.and_then(|bytes| std::str::from_utf8(bytes).ok()) {
+        let uuid = uuid.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+        if !uuid.is_empty() && !uuid.contains('\0') {
+            return Ok(uuid.to_owned());
+        }
+    }
+    match boottime {
+        Some((sec, usec)) if sec > 0 && (0..1_000_000).contains(&usec) => {
+            Ok(format!("{sec}.{usec}"))
+        }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "missing boot id",
+        )),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_boot_id() -> io::Result<String> {
+    let mut uuid = [0u8; 37]; // UUID and terminating NUL
+    let mut len = uuid.len();
+    // SAFETY: the name is terminated and len gives the size of the writable buffer.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.bootsessionuuid".as_ptr(),
+            uuid.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc == 0
+        && let Ok(id) = parse_macos_boot_id(uuid.get(..len), None)
+    {
+        return Ok(id);
+    }
+
+    let mut boot = libc::timeval {
+        tv_sec: 0,
+        tv_usec: 0,
+    };
+    let mut len = size_of::<libc::timeval>();
+    // SAFETY: kern.boottime writes a timeval; no new value is supplied.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.boottime".as_ptr(),
+            (&raw mut boot).cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let boottime = (len == size_of::<libc::timeval>()).then_some((boot.tv_sec, boot.tv_usec));
+    parse_macos_boot_id(None, boottime)
+}
+
+#[cfg(target_os = "macos")]
+fn time() -> io::Result<Time> {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: ts is writable for the duration of the clock read.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let wall = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    Ok(Time {
+        elapsed_ms: (ts.tv_sec * 1000 + ts.tv_nsec / 1_000_000) as u64,
+        wall_ms: wall.as_millis() as u64,
+        boot_id: macos_boot_id()?,
+    })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn time() -> io::Result<Time> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "clock requires Linux",
+        "clock requires Linux or macOS",
     ))
 }
 
@@ -1520,7 +1604,7 @@ fn runner() -> io::Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn runner() -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -1531,7 +1615,7 @@ fn runner() -> io::Result<()> {
 fn stopping() -> bool {
     STOP.load(Ordering::Acquire) || native::host_stopping()
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 extern "C" fn stop(_: i32) {
     STOP.store(true, Ordering::Release);
 }
@@ -1551,54 +1635,49 @@ fn is_socket_fd(fd: i32) -> bool {
     unsafe { getsockopt(fd, SOL_SOCKET, SO_TYPE, &mut kind, &mut len) == 0 && kind == SOCK_STREAM }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn listen_for_stop() -> ClockResult<()> {
+    STOP.store(false, Ordering::Release);
+    for sig in [libc::SIGINT, libc::SIGTERM] {
+        // SAFETY: the static C handler performs only a lock-free store.
+        if unsafe { libc::signal(sig, stop as *const () as libc::sighandler_t) } == libc::SIG_ERR {
+            return Err(Unavailable);
+        }
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn foreground(path: &Path) -> ClockResult<()> {
+    #[cfg(target_os = "linux")]
     if std::process::id() == 2
         && env::var_os(RUNNER).as_deref() == Some("3".as_ref())
         && is_socket_fd(3)
     {
         return Ok(runner()?);
     }
-    STOP.store(false, Ordering::Release);
-    unsafe extern "C" {
-        fn signal(sig: i32, handler: usize) -> usize;
-    }
-    for sig in [2, 15] {
-        // SAFETY: SIGINT and SIGTERM, static C handler with only a lock-free store.
-        if unsafe { signal(sig, stop as *const () as usize) } == usize::MAX {
-            return Err(Unavailable);
-        }
-    }
+    listen_for_stop()?;
     let profile = read_profile(path)?;
     valid(profile.native.is_none())?;
     profile.serve(path)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn foreground(_path: &Path) -> ClockResult<()> {
     let _ = runner;
     Err(Unavailable)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn foreground_native(path: &Path, mut host: native::NativeHost<'_>) -> ClockResult<()> {
-    STOP.store(false, Ordering::Release);
-    unsafe extern "C" {
-        fn signal(sig: i32, handler: usize) -> usize;
-    }
-    for sig in [2, 15] {
-        // SAFETY: SIGINT and SIGTERM, static C handler with only a lock-free store.
-        if unsafe { signal(sig, stop as *const () as usize) } == usize::MAX {
-            return Err(Unavailable);
-        }
-    }
+    listen_for_stop()?;
     let _stop_guard = native::HostStopGuard::push(host.stop.clone());
     let profile = read_profile(path)?;
     valid(profile.native.is_some() && profile.entries.as_deref().is_some_and(|e| !e.is_empty()))?;
     profile.serve_with(path, Some(&mut host))
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn foreground_native(_path: &Path, _host: native::NativeHost<'_>) -> ClockResult<()> {
     Err(Unavailable)
 }
@@ -1632,6 +1711,27 @@ pub fn main_with_native(args: &[&str], host: Option<native::NativeHost<'_>>) -> 
     };
     eprintln!("{word}");
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+#[test]
+fn clock_macos_boot_id_helper_prefers_session_uuid_and_falls_back_to_boottime() {
+    let boot = Some((1_700_000_000, 42));
+    let uuid = b" 7f680050-c218-4fd3-9808-21a4db1060ac\n\0";
+    assert_eq!(
+        parse_macos_boot_id(Some(uuid), boot).unwrap(),
+        "7f680050-c218-4fd3-9808-21a4db1060ac"
+    );
+    for missing in [
+        None,
+        Some(&b""[..]),
+        Some(&b" \0\n"[..]),
+        Some(&b"\xff"[..]),
+    ] {
+        assert_eq!(parse_macos_boot_id(missing, boot).unwrap(), "1700000000.42");
+        assert!(parse_macos_boot_id(missing, None).is_err());
+    }
+    assert!(parse_macos_boot_id(None, Some((0, 0))).is_err());
 }
 
 #[cfg(test)]

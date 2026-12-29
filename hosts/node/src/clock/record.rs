@@ -201,12 +201,36 @@ fn save_checksum(file: &File, hash: &[u8; 32]) -> Result<()> {
     Ok(())
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn save_checksum(file: &File, hash: &[u8; 32]) -> Result<()> {
+    // SAFETY: live descriptor, terminated attribute name and 32 readable bytes.
+    let rc = unsafe {
+        libc::fsetxattr(
+            file.as_raw_fd(),
+            HASH.as_ptr(),
+            hash.as_ptr().cast(),
+            hash.len(),
+            0,
+            0,
+        )
+    };
+    if rc < 0 {
+        return Err(Error::last_os_error());
+    }
+    Ok(())
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn save_checksum(_file: &File, _hash: &[u8; 32]) -> Result<()> {
     Err(Error::new(
         ErrorKind::Unsupported,
-        "clock journal requires Linux",
+        "clock journal requires Linux or macOS",
     ))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos", test))]
+fn validate_checksum_len(n: isize) -> Result<()> {
+    require(n == 32)
 }
 
 #[cfg(target_os = "linux")]
@@ -224,15 +248,33 @@ fn checksum(file: &File) -> Result<[u8; 32]> {
             hash.len(),
         )
     };
-    require(n == 32)?;
+    validate_checksum_len(n)?;
     Ok(hash)
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+fn checksum(file: &File) -> Result<[u8; 32]> {
+    let mut hash = [0; 32];
+    // SAFETY: live descriptor and name, with room for the indicated bytes.
+    let n = unsafe {
+        libc::fgetxattr(
+            file.as_raw_fd(),
+            HASH.as_ptr(),
+            hash.as_mut_ptr().cast(),
+            hash.len(),
+            0,
+            0,
+        )
+    };
+    validate_checksum_len(n)?;
+    Ok(hash)
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn checksum(_file: &File) -> Result<[u8; 32]> {
     Err(Error::new(
         ErrorKind::Unsupported,
-        "clock journal requires Linux",
+        "clock journal requires Linux or macOS",
     ))
 }
 
@@ -1027,4 +1069,43 @@ impl Store {
             eligible_ms,
         }))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn clock_record_checksum_length_validation_and_roundtrip() -> Result<()> {
+    for n in [-1, 0, 31, 33] {
+        assert_eq!(
+            validate_checksum_len(n).unwrap_err().kind(),
+            ErrorKind::InvalidData
+        );
+    }
+    validate_checksum_len(32)?;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    {
+        let machine = proofs_host::Machine::new();
+        let dir = machine.folder();
+        let file = File::options()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(dir.join("events.jsonl"))?;
+        let mut hash = file_hash(b"[]");
+        if let Err(err) = save_checksum(&file, &hash) {
+            let code = err.raw_os_error();
+            if code == Some(libc::EOPNOTSUPP) || code == Some(libc::ENOTSUP) {
+                return Ok(());
+            }
+            return Err(err);
+        }
+        assert_eq!(checksum(&file)?, hash);
+        assert!(Journal::lines(dir, "vault", "world")?.events.is_empty());
+        hash[0] ^= 1;
+        save_checksum(&file, &hash)?;
+        let err = Journal::lines(dir, "vault", "world").unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidData);
+    }
+    Ok(())
 }
