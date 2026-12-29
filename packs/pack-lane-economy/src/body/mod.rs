@@ -493,7 +493,7 @@ impl LaneBody {
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
         let lane = self.lane(cx)?;
-        if let Some(held) = arms::family_is_a_project(core, args.family)? {
+        if let Some(held) = arms::family_is_a_project(core, cx.place, args.family)? {
             return Ok(Answer::waiting_on(held));
         }
         let now = self.period_at(cx, view, &lane, cx.at, Some(core))?;

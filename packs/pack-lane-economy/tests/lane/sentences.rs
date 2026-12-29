@@ -41,8 +41,8 @@ fn family(n: u8) -> Id {
 }
 
 /// The Owner starts family `n` as a project of its own: what the lane writes about the family names that project.
-fn start_family(vault: &mut Vault, n: u8) -> Id {
-    let place = vault.start_project(&format!("family {n}"), world());
+fn start_family(vault: &mut Vault, parent: Place, n: u8) -> Id {
+    let place = vault.start_child_project(&format!("family {n}"), parent, world());
     let Axis::One(project) = place.project else { panic!("a family is a project") };
     FAMILIES.with(|families| families.borrow_mut().insert(n, project));
     FAMILY_PLACES.with(|places| places.borrow_mut().insert(n, place));
@@ -83,7 +83,7 @@ fn a_lane() -> (Vault, Place) {
     let lane = vault.start_project("the lane", world());
     make_it_a_lane(&mut vault, lane);
     for n in [1, 2] {
-        start_family(&mut vault, n);
+        start_family(&mut vault, lane, n);
     }
     (vault, lane)
 }
@@ -328,6 +328,84 @@ fn the_leads_verdict_is_one_write_a_hold_keeps_the_rung_open_once_a_kill_scores_
     let open: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs { family: None, open_only: true }, lane);
     assert_eq!(open.len(), 1);
     assert_eq!((open[0].arm, open[0].row.supersedes, open[0].row.first_allowance.clone()), (rerun.arm, Some(first), None));
+}
+
+#[test]
+fn lane_seat_put_rejects_sibling_or_unrelated_project_ancestors() {
+    let (mut vault, lane) = a_lane();
+    set_at(&mut vault, lane, keys::SEAT_CAP, Value::Int(3));
+    let sibling = vault.start_project("another lane", world());
+    let unrelated = vault.start_child_project("other family", sibling, world());
+    let child = FAMILY_PLACES.with(|places| places.borrow()[&1]);
+    let grandchild = vault.start_child_project("subfamily", child, world());
+    let seat = |place: Place| {
+        let Axis::One(family) = place.project else {
+            panic!("expected a project")
+        };
+        SeatArgs {
+            family,
+            track: Track::Demand,
+        }
+    };
+    for outside in [sibling, unrelated] {
+        let answer = vault.owner_answer(verbs::SEAT, &seat(outside), lane);
+        assert_eq!(refused(answer).word, words::FAMILY_NOT_UNDER_LANE);
+    }
+    for inside in [lane, child, grandchild] {
+        let _: SeatOutcome = vault.owner(verbs::SEAT, &seat(inside), lane);
+    }
+}
+
+#[test]
+fn lane_arm_admit_assigns_deterministic_cohort_in_two_rule_period() {
+    use pack_lane_economy::cohort::{BLOCK_ARMS, cohort_rule};
+
+    let (mut vault, lane) = a_lane();
+    set_at(
+        &mut vault,
+        lane,
+        keys::RULE,
+        Value::List(vec![
+            Value::Name(Name::new("payoff")),
+            Value::Name(Name::new("even")),
+        ]),
+    );
+    set_at(&mut vault, lane, keys::PINNED_SEAT_CAP, Value::Int(1));
+    set_at(
+        &mut vault,
+        lane,
+        keys::FLOOR_ARMS,
+        Value::Int(i64::from(BLOCK_ARMS)),
+    );
+    let seats = [(family(1), Track::Demand), (family(2), Track::Interest)];
+    for (family, track) in seats {
+        let _: SeatOutcome = vault.owner(verbs::SEAT, &SeatArgs { family, track }, lane);
+    }
+
+    // Interleave the two tracks. Each must fill its own block in admission order.
+    let mut admitted = Vec::new();
+    for position in 0..BLOCK_ARMS {
+        for (family, track) in seats {
+            let args = AdmitArgs {
+                family,
+                contract_sha256: format!("{position:064x}"),
+                ..admit_args(None)
+            };
+            let outcome: ArmOutcome = vault.owner(verbs::ADMIT, &args, lane);
+            admitted.push((outcome.arm, track, position));
+        }
+    }
+    let arms: Vec<ArmSeen> = vault.owner(verbs::ARM_LIST, &ArmListArgs::default(), lane);
+    vault.tick_after(DAY_MS);
+    let seen: LaneSeen = vault.owner(verbs::GET, &Nothing {}, lane);
+    let period = seen.period.expect("the minted period").row;
+    let seed = period.cohort_seed.expect("the ended period reveals its seed");
+    for (id, track, position) in admitted {
+        let arm = arms.iter().find(|a| a.arm == id).expect("the admitted arm");
+        let expected = cohort_rule(&period.division.policy.rules, Some(&seed), track, position)
+            .expect("each position in the block has a rule");
+        assert_eq!(arm.row.cohort, Some(expected), "{track:?} at {position}");
+    }
 }
 
 /// The division's rule for two rules in force: the market pool is halved, and the period's seed is drawn at its

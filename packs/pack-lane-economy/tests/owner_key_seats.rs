@@ -18,17 +18,23 @@ use proofs_host::{Build, SettingPlace, Vault, refused};
 const TEST: Purpose = Purpose::new("lane.owner_key_seats_test");
 const PARENT_CHAIN: Name = Name::new("project.read_parent_chain");
 
-fn project(v: &mut Vault, label: &str) -> (Id, Place) {
-    let place = v.start_project(label, Id::of(TEST, &[b"world"]));
+thread_local! {
+    // Openings passes the vault and call number, but not the lane, to the seat builder.
+    static LANE: std::cell::Cell<Option<Place>> = const { std::cell::Cell::new(None) };
+}
+
+fn project_id(place: Place) -> Id {
     let Axis::One(project) = place.project else {
         panic!("a project: {place:?}")
     };
-    (project, place)
+    project
 }
 
 /// A lane whose every demand or interest seat is over its cap.
 fn lane(v: &mut Vault, allowance: i64) -> Place {
-    let (lane, place) = project(v, "compute lane");
+    let place = v.start_project("compute lane", Id::of(TEST, &[b"world"]));
+    LANE.set(Some(place));
+    let lane = project_id(place);
     for (key, value) in [
         (keys::PERIOD, Value::Int(86_400)),
         (keys::ALLOWANCE, Value::Int(allowance)),
@@ -56,7 +62,9 @@ fn lane(v: &mut Vault, allowance: i64) -> Place {
 }
 
 fn seat(v: &mut Vault, track: Track, n: u32) -> SeatArgs {
-    let family = project(v, &format!("family {track:?} {n}")).0;
+    let lane = LANE.get().expect("the lane is set up before its seats");
+    let child = v.start_child_project(&format!("family {track:?} {n}"), lane, lane.world);
+    let family = project_id(child);
     SeatArgs { family, track }
 }
 

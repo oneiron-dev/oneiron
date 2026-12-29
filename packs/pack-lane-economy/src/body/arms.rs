@@ -20,7 +20,7 @@ use crate::room::{AllowanceHold, DrawAsk, DrawPurpose, PeriodRoom, SpendRow, pla
 use crate::{PACK, jobs, keys, kinds, purposes, receipts, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
-use core_pack_api::rows::scope::Moment;
+use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Row, RowKey, View};
 use core_pack_api::{ActContext, Answer, CoreCalls, armed_about};
 
@@ -172,9 +172,15 @@ impl LaneBody {
             &now.row.division,
             rows::<SeatRow>(view, cx, &kinds::SEAT, lane.id)?,
         );
-        let seat = seats.iter().map(|(_, _, seat)| &seat.terms).find(|terms| {
-            terms.family == args.family && live(terms, period.policy.new_idea_periods, now.index)
-        });
+        // Seat keys start with the family id, so the rows are already in family order.
+        let seat_of = |family: Id| {
+            seats
+                .binary_search_by_key(&family, |(_, _, row)| row.terms.family)
+                .ok()
+                .map(|i| &seats[i].2.terms)
+        };
+        let seat = seat_of(args.family)
+            .filter(|terms| live(terms, period.policy.new_idea_periods, now.index));
         // The same ask: every field of it as the open arm keeps it. It answers that arm under any act.
         let same_ask = |id: &Id| {
             arms.iter().any(|(key, _, row)| {
@@ -197,7 +203,7 @@ impl LaneBody {
                     && args.runner.is_none_or(|runner| runner == row.runner)
             })
         };
-        let (holds_first, cohort) =
+        let (holds_first, inherited_cohort) =
             match arm::admit_plan(&ask, &family_arms, seat.is_some(), target, same_ask)
                 .map_err(refused)?
             {
@@ -270,6 +276,27 @@ impl LaneBody {
                 })
             }
             _ => None,
+        };
+        // Each fresh admit takes one position in its period and track, even if it later
+        // closes. Re-runs keep the original cohort and take no new position.
+        let cohort = match (holds_first, seat, now.row.cohort_seed.as_ref()) {
+            (true, Some(seat), Some(seed)) => {
+                let prior = arms
+                    .iter()
+                    .filter(|(_, _, arm)| arm.period == now.index && arm.first_allowance.is_some())
+                    .filter(|(_, _, arm)| {
+                        seat_of(arm.family).is_some_and(|terms| terms.track == seat.track)
+                    })
+                    .count();
+                let position = u32::try_from(prior).map_err(|_| {
+                    Refusal::new(
+                        words::ADMIT_REFUSED,
+                        "no cohort position remains on this track",
+                    )
+                })?;
+                crate::cohort::cohort_rule(&period.policy.rules, Some(seed), seat.track, position)
+            }
+            _ => inherited_cohort,
         };
         let row = ArmRow {
             family: args.family,
@@ -746,22 +773,20 @@ fn lead_of_project(cx: &ActContext, core: &dyn CoreCalls) -> Result<LeadRead, Re
 /// The part of `project.read_parent_chain`'s answer this pack reads: `ParentChain { ancestors: Vec<(distance, Place)> }`.
 #[derive(serde::Deserialize)]
 struct ParentChainRead {
-    _ancestors: Vec<(u32, core_pack_api::rows::scope::Place)>,
+    ancestors: Vec<(u32, Place)>,
 }
 
-/// A seat's family must be a project: read through `project.read_parent_chain`, an id that names no project the
-/// lane can read is refused with a word of its own. `Some(held)`: the read waits.
-// NEED LANE-N3: the ruling also refuses a project that is not UNDER the lane's project (its chain does not hold the
-// lane at a distance of one or more); proofs-host starts every project under the root, so no door can seat a child
-// family, and that half would turn every door that seats a family red: until a child can be started, a sibling seats.
+/// The chain includes the family itself at distance zero. A seat requires the lane's exact
+/// project place somewhere in that chain. `Some(held)`: the read waits.
 pub(crate) fn family_is_a_project(
     core: &dyn CoreCalls,
+    lane: Place,
     family: Id,
 ) -> Result<Option<core_pack_api::HeldAct>, Refusal> {
-    let not_a_project = || {
+    let not_under_lane = || {
         Refusal::new(
             words::FAMILY_NOT_UNDER_LANE,
-            "the family names no project this lane can read: a family is a project under the lane's project",
+            "the family's readable parent chain must include the lane's project",
         )
     };
     let frame = core_pack_api::ActInput {
@@ -769,12 +794,17 @@ pub(crate) fn family_is_a_project(
         ..Default::default()
     };
     match core.call_verb(&crate::PROJECT_READ_PARENT_CHAIN, &frame.encode()) {
-        core_pack_api::InnerCall::Done(output) => postcard::from_bytes::<ParentChainRead>(&output)
-            .map(|_| None)
-            .map_err(|_| unreadable("the family's parent chain")),
+        core_pack_api::InnerCall::Done(output) => {
+            let chain: ParentChainRead = postcard::from_bytes(&output)
+                .map_err(|_| unreadable("the family's parent chain"))?;
+            if !chain.ancestors.iter().any(|(_, place)| *place == lane) {
+                return Err(not_under_lane());
+            }
+            Ok(None)
+        }
         core_pack_api::InnerCall::Held(held) => Ok(Some(held)),
         core_pack_api::InnerCall::Refused(_) | core_pack_api::InnerCall::DoneNotAtHand(_) => {
-            Err(not_a_project())
+            Err(not_under_lane())
         }
     }
 }
