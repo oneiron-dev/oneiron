@@ -149,6 +149,49 @@ fn value_at_steps<'v>(value: &'v Value, steps: &[Step]) -> Option<&'v Value> {
     steps.iter().try_fold(value, value_at)
 }
 
+/// Only skip items whose type and every alternative are primitive. Even a mistyped
+/// object or list then has no properties or child schemas for `stray` to follow.
+fn schema_is_pure_primitive(schema: &Value) -> bool {
+    const MAX_UNION_DEPTH: u8 = 16;
+
+    fn primitive(kind: &Value) -> bool {
+        matches!(
+            kind.as_str(),
+            Some("integer" | "number" | "string" | "boolean" | "null")
+        )
+    }
+
+    fn check(schema: &Value, remaining: u8) -> bool {
+        let Some(fields) = schema.as_object() else {
+            return false;
+        };
+        let mut typed = false;
+        for (key, value) in fields {
+            let pure = match key.as_str() {
+                "type" => match value {
+                    Value::Array(types) => !types.is_empty() && types.iter().all(primitive),
+                    _ => primitive(value),
+                },
+                "anyOf" | "oneOf" => value.as_array().is_some_and(|branches| {
+                    remaining > 0
+                        && !branches.is_empty()
+                        && branches.iter().all(|b| check(b, remaining - 1))
+                }),
+                "properties" | "additionalProperties" | "patternProperties" | "items"
+                | "prefixItems" | "$ref" | "allOf" | "not" | "if" | "then" | "else" => return false,
+                _ => continue,
+            };
+            if !pure {
+                return false;
+            }
+            typed = true;
+        }
+        typed
+    }
+
+    check(schema, MAX_UNION_DEPTH)
+}
+
 /// The first field of `value` that the form of `schema` does not have where it stands (a struct's, never a map's
 /// entry): the path of the object that holds it, its name, and the fields that object takes. A place whose schema
 /// does not say its fields (a value of any shape, a type inside itself) is not looked into.
@@ -175,6 +218,12 @@ pub fn stray(value: &Value, schema: &Value) -> Option<(String, String, Vec<Strin
                 None
             }
             Value::Array(items) => {
+                if schema.get("prefixItems").is_none()
+                    && let Some(item_schema) = schema.get("items")
+                    && schema_is_pure_primitive(item_schema)
+                {
+                    return None;
+                }
                 for (at, item) in items.iter().enumerate() {
                     let Some(below) = down(schema, value, &Step::Item(at)) else { continue };
                     steps.push(Step::Item(at));
@@ -213,5 +262,57 @@ mod tests {
         assert_eq!((at.as_str(), name.as_str()), ("after", "seq"));
         let map = json!({"type": "object", "properties": {"by": {"type": "object", "additionalProperties": {"type": "integer"}}, "any": {}}, "required": []});
         assert_eq!(stray(&json!({"by": {"anything": 1}, "any": {"x": {"y": 1}}}), &map), None);
+    }
+
+    #[test]
+    fn stray_short_circuits_large_primitive_byte_array_and_still_catches_sibling_stray() {
+        let schema = json!({
+            "type": "object",
+            "properties": {
+                "bytes": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 0, "maximum": 255}
+                },
+                "meta": {"type": "object", "properties": {"name": {"type": "string"}}}
+            }
+        });
+        let mut value = json!({"bytes": vec![42u8; 262_144], "meta": {"name": "file"}});
+        assert_eq!(stray(&value, &schema), None);
+        value["meta"]["extra"] = json!(1);
+        assert_eq!(
+            stray(&value, &schema),
+            Some(("meta".into(), "extra".into(), vec!["name".into()]))
+        );
+
+        // A wrong item type is for deserialization, not a stray field.
+        let bytes = &schema["properties"]["bytes"];
+        assert_eq!(stray(&json!([{"bogus": 1}]), bytes), None);
+        let labels = json!({
+            "type": "array",
+            "items": {"anyOf": [{"type": "string"}, {"type": "null"}]}
+        });
+        assert_eq!(stray(&json!(["a", null]), &labels), None);
+    }
+
+    #[test]
+    fn stray_still_walks_object_and_nested_array_items_and_prefix_items() {
+        let object = json!({"type": "object", "properties": {"id": {"type": "integer"}}});
+        let objects = json!({"type": "array", "items": object});
+        let nullable = json!({"type": "array", "items": {"anyOf": [object, {"type": "null"}]}});
+        let nested = json!({"type": "array", "items": objects});
+        let tuple = json!({"type": "array", "prefixItems": [{"type": "integer"}, object]});
+        let bad = json!({"id": 1, "extra": true});
+        for (schema, value, path) in [
+            (objects, json!([bad]), "[0]"),
+            (nullable, json!([null, bad]), "[1]"),
+            (nested, json!([[bad]]), "[0][0]"),
+            (tuple, json!([1, bad]), "[1]"),
+        ] {
+            assert_eq!(
+                stray(&value, &schema),
+                Some((path.into(), "extra".into(), vec!["id".into()])),
+                "{schema}"
+            );
+        }
     }
 }
