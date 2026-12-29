@@ -16,6 +16,37 @@ fn held(turn: &RowKey, model: &str) -> TurnArgs {
     TurnArgs { turn: turn.clone(), held: Some(HeldTags { model: model.into(), answer: SPANS.into(), sent: None }) }
 }
 
+#[test]
+fn tag_turn_by_human_stamps_human_writer_class() {
+    use core_pack_api::rows::memory::{RecordBody, WriterClass};
+    use pack_tagging::forms::observation_key;
+
+    let mut vault = vault();
+    let agent = vault.let_in_agent("Scribe", Some(home()));
+    vault.name_agent(agent.person);
+    let first = turn(&mut vault, "t1", None, WORDS);
+    let second = turn(&mut vault, "t2", None, WORDS);
+    vault.tick_after(1_000);
+
+    let calls = [
+        (&first, None, WriterClass::Human),
+        (&second, Some(agent.key), WriterClass::Agent),
+    ];
+    for (turn, who, _) in calls {
+        let tags = held(turn, "import-tagger-v0");
+        let saved: TurnOutput = vault.done_by(who, verbs::TURN, &tags, home());
+        assert_eq!(saved.outcome, Outcome::Saved);
+    }
+
+    let rows = vault.stored_rows();
+    for (turn, _, class) in calls {
+        let key = observation_key(turn, 0);
+        let (_, row) = rows.iter().find(|(k, _)| *k == key).expect("stored observation");
+        let record: RecordBody = row.read().expect("an observation record");
+        assert_eq!(record.writer.class, class);
+    }
+}
+
 /// A second reading refused for good is not lost: the firing leaves its row as refused, with which reading it
 /// was and its later turns; the first reading's observation stands, current; the next run of `tag.remark` arms
 /// the row again, and the second reading's observation stands by one more call.

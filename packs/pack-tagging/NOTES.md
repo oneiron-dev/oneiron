@@ -384,3 +384,7 @@ Open:
   firing does not END with a state of its own for it; it is tried again by the back-off, 300 s apart at most,
   and refused each time. `model.answer_kept` was not met: the pack makes no call off the record.
 - As before: the walk after an erase, the cursor of `tag.remark`, the LOW lines of the fourth reading.
+
+## Five-Loss Guard List (break-to-prove)
+
+- **read/write beyond grant**: `tag.turn` records the caller's proved writer class, so a human's observation is not attributed to an agent. Guard: `tests/tagging/main.rs::rules::tag_turn_by_human_stamps_human_writer_class`. Break: in `src/body.rs`, `Act::writer`, `self.core.memory().writer()` becomes `None::<Writer>`.

@@ -46,6 +46,25 @@ fn the_declaration_validates_its_pin_is_stable_and_every_key_is_normal() {
     assert!(decl.keys.iter().all(|key| key.clone().risky() != *key), "no key of this pack stands before one of the four losses");
 }
 
+#[test]
+fn tag_body_unknown_hook_returns_no_such_entry() {
+    use core_pack_api::base::register::Name;
+    use core_pack_api::{HookPoint, Phase};
+    use proofs_host::models::{Rows, call_of_a_person};
+
+    let cx = call_of_a_person(core_vault::log::log_place(), 1, Default::default());
+    let point = HookPoint {
+        verb: crate::verbs::TURN,
+        phase: Phase::Before,
+        args: Vec::new(),
+        result: None,
+    };
+    let hook = Name::new("tag.unknown");
+    let refusal = body().hook(&hook, &cx, &Rows::default(), &point).unwrap_err();
+    assert_eq!(refusal.word, crate::words::NO_SUCH_ENTRY);
+    assert_eq!(refusal.why, "the tagging pack declares no hook tag.unknown");
+}
+
 /// One word of 1 to 12 letters, some of them of two bytes, so a byte offset can fall inside a character.
 fn word() -> impl Strategy<Value = String> {
     proptest::collection::vec(prop_oneof![Just('a'), Just('z'), Just('é'), Just('ß')], 1..12).prop_map(|chars| chars.into_iter().collect())

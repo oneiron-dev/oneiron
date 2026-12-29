@@ -188,8 +188,17 @@ impl CompiledBody for TagBody {
         }
     }
 
-    fn hook(&self, _hook: &Name, _cx: &ActContext, _view: &dyn View, _point: &HookPoint) -> Result<Vec<HookOutcome>, Refusal> {
-        Ok(Vec::new())
+    fn hook(
+        &self,
+        hook: &Name,
+        _cx: &ActContext,
+        _view: &dyn View,
+        _point: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Err(Refusal::new(
+            words::NO_SUCH_ENTRY,
+            format!("the tagging pack declares no hook {hook}"),
+        ))
     }
 }
 
@@ -241,7 +250,13 @@ impl Act<'_> {
     }
 
     fn writer(&self) -> WriteContext {
-        WriteContext { writer: Writer { id: self.cx.actor.id, class: WriterClass::Agent }, at: self.cx.at }
+        WriteContext {
+            writer: self.core.memory().writer().unwrap_or(Writer {
+                id: self.cx.actor.id,
+                class: WriterClass::Agent,
+            }),
+            at: self.cx.at,
+        }
     }
 
     /// The fingerprint of the decode parameters in force: the label map and the window, as the old envelope's.
@@ -486,24 +501,36 @@ impl Act<'_> {
             let before = self.view.get(&own_key(kinds::CURRENT, turn));
             let before = before.and_then(|row| row.read_in_form::<Current>().ok());
             let made = before.filter(|_| numbered).map_or(0, |before| before.made + 1);
+            let write = self.writer();
             let new = NewRecord {
                 place: shown.turn.place,
                 text: serde_json::to_string(&observation).expect("plain data"),
                 fields: [("turn".to_string(), to_hex(&turn.key))].into_iter().collect(),
-                source: Source::Inferred,
+                // The pack's own job writes as Outside: its record is the tagger's output.
+                source: match write.writer.class {
+                    WriterClass::Human | WriterClass::Agent => Source::Inferred,
+                    _ => Source::ToolOutput,
+                },
                 level: shown.level(),
                 written_from: shown.sources(),
                 origin: if numbered { observation_origin(turn, made).to_vec() } else { self.cx.act.to_stored().to_vec() },
                 occurred: None,
             };
-            let (record, put) = memory.put_record(self.view, self.kind(&kinds::OBSERVATION), &self.writer(), new)?;
+            let (record, put) =
+                memory.put_record(self.view, self.kind(&kinds::OBSERVATION), &write, new)?;
             let names = Current { record: record_key(record), made };
             let (key, place) = (own_key(kinds::CURRENT, turn), shown.turn.place);
             let current = Draft::in_form(key, kinds::CURRENT, place, &names).expect("plain data");
             // The row that names it is written from the turn alone: a key, read by the turn's readers, while the
             // record keeps its own readers (every source). It must outlive an erase of other talk the tagger was
             // shown: Memory lets no row be made again at an erased key, and the turn is read again then.
-            batch = batch.and(put).and(memory.put_table_row(self.view, self.kind(&kinds::CURRENT), &self.writer(), current, std::slice::from_ref(turn))?);
+            batch = batch.and(put).and(memory.put_table_row(
+                self.view,
+                self.kind(&kinds::CURRENT),
+                &write,
+                current,
+                std::slice::from_ref(turn),
+            )?);
             Outcome::Saved
         };
         let batch = self.without(self.settled(batch, turn, ArmedState::TaggedByHand)?, kinds::PASSED_OVER, turn);
