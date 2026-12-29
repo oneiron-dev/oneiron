@@ -44,9 +44,18 @@ pub fn label_at(label: &str, version: u64) -> String {
     if version == 2 { format!("{label} v2") } else { label.to_owned() }
 }
 
+/// Marker whose prefix goes into `manifest.json` while the full label goes into `src/handler.js`.
+pub const HANDLER_ONLY: &str = " handler-only:";
+
 /// The entries of a tree sketch, each path with its bytes: a manifest that names the handler, and the handler.
 pub fn tree_of(label: &str) -> Vec<(String, Vec<u8>)> {
-    let mut entries: Vec<(String, Vec<u8>)> = vec![("manifest.json".into(), format!("{{\"handler\":\"src/handler.js\",\"of\":\"{label}\"}}").into_bytes()), ("src/handler.js".into(), format!("export default () => \"{label}\";").into_bytes())];
+    let manifest_of = label.split_once(HANDLER_ONLY).map_or(label, |(head, _)| head);
+    let manifest = format!("{{\"handler\":\"src/handler.js\",\"of\":\"{manifest_of}\"}}");
+    let handler = format!("export default () => \"{label}\";");
+    let mut entries: Vec<(String, Vec<u8>)> = vec![
+        ("manifest.json".into(), manifest.into_bytes()),
+        ("src/handler.js".into(), handler.into_bytes()),
+    ];
     if let Some(bytes) = [(PATH_AT_THE_BOUND, 4096), (PATH_PAST_THE_BOUND, 4097)].into_iter().find(|(word, _)| label.contains(word)).map(|(_, bytes)| bytes) {
         entries.push(("p".repeat(bytes), b"an entry at a long path".to_vec()));
     }

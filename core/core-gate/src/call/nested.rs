@@ -2030,6 +2030,10 @@ impl CoreCalls for GateCalls<'_> {
 
     calls_scan::slot_first_secret_pattern!();
 
+    calls_scan::slot_bytes_taint!();
+
+    calls_scan::slot_blob_taint!();
+
     calls_caller::slot_calling_pack!();
 
     calls_work::slot_run_of_act!();

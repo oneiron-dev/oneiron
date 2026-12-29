@@ -159,24 +159,32 @@ pub enum TaintState {
 /// Why a publish was refused for its export's taint.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaintRefused {
+    /// The export is live-tainted: fails closed until outbound masking is built.
+    TaintedLive,
     /// The export is stale-tainted and the stale-publish policy does not permit it.
     TaintedStale,
 }
 
-/// The stamp a publish's pointer carries: none for a clean or live-tainted export; for a stale-tainted one, the stamp
-/// while the stale-publish policy permits it, else a refusal.
+/// The stamp a publish's pointer carries: none for a clean export; live-tainted fails closed;
+/// for a stale-tainted one, the stamp while the stale-publish policy permits it, else a refusal.
 pub fn publish_taint_stamp(state: TaintState, stale_publish_allowed: bool) -> Result<bool, TaintRefused> {
     match state {
-        TaintState::Clean | TaintState::TaintedLive => Ok(false),
+        TaintState::Clean => Ok(false),
+        TaintState::TaintedLive => Err(TaintRefused::TaintedLive),
         TaintState::TaintedStale if stale_publish_allowed => Ok(true),
         TaintState::TaintedStale => Err(TaintRefused::TaintedStale),
     }
 }
 
-/// Whether a serve passes the export's taint, read again at the serve before any byte (FIX 9574): a stale-tainted
-/// export serves only under its pointer's stamp, and only while the stale-publish policy still permits it.
+/// Whether a serve passes the export's taint, read again at the serve before any byte (FIX 9574):
+/// a clean export serves; a live-tainted export fails closed; a stale-tainted export serves only
+/// under its pointer's stamp, and only while the stale-publish policy still permits it.
 pub fn serve_passes_taint(state: TaintState, pointer_stamped: bool, stale_publish_allowed: bool) -> bool {
-    state != TaintState::TaintedStale || (pointer_stamped && stale_publish_allowed)
+    match state {
+        TaintState::Clean => true,
+        TaintState::TaintedLive => false,
+        TaintState::TaintedStale => pointer_stamped && stale_publish_allowed,
+    }
 }
 
 /// The most bytes of a path one serve reads: a ceiling that keeps the process alive, not a policy. A path a tree
@@ -319,7 +327,15 @@ mod tests {
     #[test]
     fn a_stale_taint_publishes_with_a_stamp_only_while_the_policy_permits() {
         assert_eq!(publish_taint_stamp(TaintState::Clean, false), Ok(false));
-        assert_eq!(publish_taint_stamp(TaintState::TaintedLive, false), Ok(false));
+        assert_eq!(publish_taint_stamp(TaintState::Clean, true), Ok(false));
+        assert_eq!(
+            publish_taint_stamp(TaintState::TaintedLive, false),
+            Err(TaintRefused::TaintedLive),
+        );
+        assert_eq!(
+            publish_taint_stamp(TaintState::TaintedLive, true),
+            Err(TaintRefused::TaintedLive),
+        );
         assert_eq!(publish_taint_stamp(TaintState::TaintedStale, true), Ok(true));
         assert_eq!(publish_taint_stamp(TaintState::TaintedStale, false), Err(TaintRefused::TaintedStale));
     }
@@ -328,7 +344,8 @@ mod tests {
     fn a_stale_taint_is_read_again_at_every_serve() {
         // FIX 9574: the export's taint is read again in the serve's own view, before any byte.
         assert!(serve_passes_taint(TaintState::Clean, false, false));
-        assert!(serve_passes_taint(TaintState::TaintedLive, false, false));
+        assert!(!serve_passes_taint(TaintState::TaintedLive, false, false));
+        assert!(!serve_passes_taint(TaintState::TaintedLive, true, true));
         assert!(serve_passes_taint(TaintState::TaintedStale, true, true));
         // The policy was narrowed after the publish: the stamp no longer serves.
         assert!(!serve_passes_taint(TaintState::TaintedStale, true, false));

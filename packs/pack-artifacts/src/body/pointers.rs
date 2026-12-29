@@ -9,13 +9,17 @@ use super::files::stretch;
 use super::{Act, done, refuse, under};
 use crate::declaration::{TIER_NAMED, TIER_PLACE_MEMBERS, TIER_PRIVATE};
 use crate::forms::*;
-use crate::serve_check::{PINNED_PATH_MAX_BYTES, PointerName, ReaderProof, ServeSelector, ServeTier, TREE_ENTRIES_MAX, check_artifact_path, export_path_answers, export_presentation_well_formed, pointer_admitted, tier_admits};
+use crate::serve_check::{
+    PINNED_PATH_MAX_BYTES, PointerName, ReaderProof, ServeSelector, ServeTier, TREE_ENTRIES_MAX,
+    TaintState, check_artifact_path, export_path_answers, export_presentation_well_formed,
+    pointer_admitted, publish_taint_stamp, serve_passes_taint, tier_admits,
+};
 use crate::{keys, kinds, port, receipts, tables, words};
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::store::{Batch, BlobHash, Draft, Expected, Row, RowKey};
-use core_pack_api::{Answer, Audience};
+use core_pack_api::{Answer, Audience, BlobTaint};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
@@ -32,6 +36,9 @@ pub struct PointerRow {
     pub publisher: Id,
     /// The people of the tier `Named`.
     pub named: Vec<Id>,
+    /// Stamped when published while stale-tainted under `artifacts.publish.allow_stale_taint`.
+    #[serde(default)]
+    pub taint_stamped: bool,
 }
 
 impl PointerRow {
@@ -91,6 +98,18 @@ fn no_tree_entry() -> Refusal {
     refuse(words::NO_TREE_ENTRY, "no entry at that path of a tree this caller may read")
 }
 
+fn secret_tainted() -> Refusal {
+    refuse(words::SECRET_TAINTED, "the artifact holds secret-tainted bytes")
+}
+
+fn taint_state(taint: BlobTaint) -> TaintState {
+    match taint {
+        BlobTaint::Clean => TaintState::Clean,
+        BlobTaint::TaintedLive => TaintState::TaintedLive,
+        BlobTaint::TaintedStale => TaintState::TaintedStale,
+    }
+}
+
 /// The pinned bytes are here in the row's list and not (yet) on this machine: one word of this pack's. Any other
 /// refusal is the core's own.
 fn not_here(refusal: Refusal) -> Refusal {
@@ -144,6 +163,25 @@ impl Act<'_> {
         }
     }
 
+    /// Whether `artifacts.publish.allow_stale_taint` is explicitly enabled in the current Settings.
+    fn stale_publish_allowed(&self) -> bool {
+        matches!(self.cx.settings.get(&keys::PUBLISH_ALLOW_STALE_TAINT), Some(Value::Bool(true)))
+    }
+
+    /// Re-checks whole-blob secret taint on `(row, hash)` before returning any bytes.
+    fn check_serve_taint(
+        &self,
+        row: &RowKey,
+        hash: &BlobHash,
+        pointer_stamped: bool,
+    ) -> Result<(), Refusal> {
+        let taint = self.core.blob_taint(self.view, row, hash).map_err(not_here)?;
+        if !serve_passes_taint(taint_state(taint), pointer_stamped, self.stale_publish_allowed()) {
+            return Err(secret_tainted());
+        }
+        Ok(())
+    }
+
     /// The row of a pointer to `version`: the kind's filler says what is pinned and makes the file; the bytes
     /// pinned are the bytes staged for the pointer's row, or nothing is written.
     fn pin(&self, artifact: &RowKey, row: &Row, version: u64, pointer: Pointer, tier: Tier, publisher: Id, named: Vec<Id>) -> Result<Batch, Refusal> {
@@ -157,19 +195,54 @@ impl Act<'_> {
         let asked = VersionAsked { artifact: artifact.clone(), version };
         let (hash, bytes) = match self.ask(row, port::PIN, &asked)? {
             Pinned::File { hash, bytes } => (hash, bytes),
-            Pinned::Tree { entries } => return self.pin_tree(artifact, row, &asked, entries, pointer, PointerRow { version, hash: BlobHash::of(&[]), bytes: 0, name: String::new(), media_type: String::new(), tier, publisher, named }),
+            Pinned::Tree { entries } => {
+                let row_body = PointerRow {
+                    version,
+                    hash: BlobHash::of(&[]),
+                    bytes: 0,
+                    name: String::new(),
+                    media_type: String::new(),
+                    tier,
+                    publisher,
+                    named,
+                    taint_stamped: false,
+                };
+                return self.pin_tree(artifact, row, &asked, entries, pointer, row_body);
+            }
         };
         let file: FileMade = self.ask(row, port::FILE, &asked)?;
+        let mismatch = || {
+            refuse(
+                words::FILLER_UNREADABLE,
+                "the file the filler made is not the one it pins",
+            )
+        };
+        if BlobHash::of(&file.bytes) != hash || file.bytes.len() as u64 != bytes {
+            return Err(mismatch());
+        }
+        let taint = self.core.bytes_taint(&file.bytes)?;
+        let taint_stamped = publish_taint_stamp(taint_state(taint), self.stale_publish_allowed())
+            .map_err(|_| secret_tainted())?;
         let staged = self.core.stage_blob(&file.bytes)?;
-        if staged != hash || file.bytes.len() as u64 != bytes {
-            return Err(refuse(words::FILLER_UNREADABLE, "the file the filler made is not the one it pins"));
+        if staged != hash {
+            return Err(mismatch());
         }
         let bound = |key| self.most(key);
         if !export_presentation_well_formed(&file.name, &file.media_type, bound(&keys::EXPORT_NAME_MAX_BYTES), bound(&keys::EXPORT_MEDIA_TYPE_MAX_BYTES)) {
             return Err(refuse(words::FORM_REFUSED, format!("a pinned file's name and media type are not empty and within {} and {}", keys::EXPORT_NAME_MAX_BYTES, keys::EXPORT_MEDIA_TYPE_MAX_BYTES)));
         }
         let key = pointer_key(artifact, pointer);
-        let body = PointerRow { version, hash, bytes, name: file.name, media_type: file.media_type, tier, publisher, named };
+        let body = PointerRow {
+            version,
+            hash,
+            bytes,
+            name: file.name,
+            media_type: file.media_type,
+            tier,
+            publisher,
+            named,
+            taint_stamped,
+        };
         let draft = Draft::in_form(key.clone(), kinds::POINTER, row.place, &body).map_err(|_| refuse(words::UNREADABLE, "a row of this pack does not take its form"))?;
         // Written from the version it pins (a plain file's) or from the artifact (another kind's): it is read by
         // that row's readers, and an erase of the version or of the artifact takes the pointer and its pinned bytes.
@@ -196,14 +269,28 @@ impl Act<'_> {
         if entries.len() > TREE_ENTRIES_MAX {
             return Err(refuse(words::OVER_CEILING, format!("one pinned tree names at most {TREE_ENTRIES_MAX} entries (the ceiling TREE_ENTRIES_MAX)")));
         }
+        let stale_allowed = self.stale_publish_allowed();
         let mut paths = BTreeSet::new();
         for entry in &entries {
             if check_artifact_path(&entry.path).is_err() || entry.path.len() > PINNED_PATH_MAX_BYTES || !paths.insert(entry.path.as_str()) {
                 return Err(refuse(words::FILLER_UNREADABLE, format!("the tree the filler pins names a path that is not relative and normalized within {PINNED_PATH_MAX_BYTES} bytes, or one path twice")));
             }
             let made: EntryMade = self.ask(row, port::ENTRY, &EntryAsked { artifact: artifact.clone(), version: asked.version, path: entry.path.clone() })?;
-            if self.core.stage_blob(&made.bytes)? != entry.hash || made.bytes.len() as u64 != entry.bytes {
-                return Err(refuse(words::FILLER_UNREADABLE, "an entry the filler made is not the one its tree pins"));
+            let entry_mismatch = || {
+                refuse(
+                    words::FILLER_UNREADABLE,
+                    "an entry the filler made is not the one its tree pins",
+                )
+            };
+            if BlobHash::of(&made.bytes) != entry.hash || made.bytes.len() as u64 != entry.bytes {
+                return Err(entry_mismatch());
+            }
+            let taint = taint_state(self.core.bytes_taint(&made.bytes)?);
+            let stamped =
+                publish_taint_stamp(taint, stale_allowed).map_err(|_| secret_tainted())?;
+            body.taint_stamped |= stamped;
+            if self.core.stage_blob(&made.bytes)? != entry.hash {
+                return Err(entry_mismatch());
             }
             body.bytes = body.bytes.saturating_add(entry.bytes);
         }
@@ -299,6 +386,12 @@ impl Act<'_> {
             && self.manifest(file, pointer.version).is_ok()
         {
             let latest_clean = self.page_latest_clean_read(file)?;
+            let (version, _) = self.version_named(file, Some(latest_clean.version))?;
+            self.check_serve_taint(
+                &super::version_key(file, latest_clean.version),
+                &version.hash,
+                pointer.taint_stamped,
+            )?;
             return self.read(ReadAsked {
                 artifact: asked.artifact,
                 version: Some(latest_clean.version),
@@ -308,6 +401,7 @@ impl Act<'_> {
             });
         }
         let key = pointer_key(&asked.artifact, asked.pointer);
+        self.check_serve_taint(&key, &pointer.hash, pointer.taint_stamped)?;
         let bytes = self.core.read_blob(self.view, &key, &pointer.hash, stretch(pointer.bytes, asked.from, asked.len)?).map_err(not_here)?;
         let read = BytesRead {
             version: pointer.version,
@@ -342,13 +436,24 @@ impl Act<'_> {
         let judged = |name: PointerName| {
             let (row, _) = self.pointer(&asked.artifact, pointer_of(name))?;
             let other_version = matches!(asked.at, TreeAt::Version(version) if version != row.version);
-            let tree = if other_version || !self.lets_through(&row) { None } else { Some(self.tree(&asked.artifact, pointer_of(name), &row)?) };
+            let tree = if other_version || !self.lets_through(&row) {
+                None
+            } else {
+                Some((self.tree(&asked.artifact, pointer_of(name), &row)?, row.taint_stamped))
+            };
             Some((row.version, tree))
         };
-        let (name, version, tree) = pointer_admitted(&selector, judged).ok_or_else(no_tree_entry)?;
+        let (name, version, (tree, taint_stamped)) =
+            pointer_admitted(&selector, judged).ok_or_else(no_tree_entry)?;
         let found = tree.entries.binary_search_by(|entry| entry.path.as_str().cmp(asked.path.as_str())).map_err(|_| no_tree_entry())?;
         let entry = &tree.entries[found];
-        let bytes = self.core.read_blob(self.view, &tree_key(&asked.artifact, pointer_of(name)), &entry.hash, stretch(entry.bytes, asked.from, asked.len)?).map_err(not_here)?;
+        let tree_row = tree_key(&asked.artifact, pointer_of(name));
+        self.check_serve_taint(&tree_row, &entry.hash, taint_stamped)?;
+        let range = stretch(entry.bytes, asked.from, asked.len)?;
+        let bytes = self
+            .core
+            .read_blob(self.view, &tree_row, &entry.hash, range)
+            .map_err(not_here)?;
         Ok(done(&EntryRead { version, path: entry.path.clone(), hash: entry.hash, total: entry.bytes, bytes }, Batch::new()))
     }
 

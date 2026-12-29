@@ -36,6 +36,7 @@ pub use presence::{
 };
 
 use crate::codec::{Reader, Writer};
+use crate::custody::{CustodyRecord, ValueState};
 use crate::envelope::{
     Envelope, ReceivingKey, Secret32, fill_random, open_for_machine, open_with, seal_with, wipe,
     wipe_vec,
@@ -44,7 +45,7 @@ use crate::{
     KeyHandle, PublicKey, SecretId, Signature, WrapKeyHandle, public_of, sign_with, words,
 };
 use core_base::fingerprint::{Id, Purpose};
-use core_base::register::Refusal;
+use core_base::register::{Name, Refusal};
 use leaf_keystore::PresenceGate;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -54,6 +55,25 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 #[cfg(test)]
 use std::sync::atomic::AtomicUsize;
+
+/// Classification of a blob's secret taint, carrying no secret bytes, ids or handles.
+/// Severity order: `TaintedStale > TaintedLive > Clean`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BlobTaint {
+    Clean,
+    TaintedLive,
+    TaintedStale,
+}
+
+impl BlobTaint {
+    fn max_severity(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::TaintedStale, _) | (_, Self::TaintedStale) => Self::TaintedStale,
+            (Self::TaintedLive, _) | (_, Self::TaintedLive) => Self::TaintedLive,
+            (Self::Clean, Self::Clean) => Self::Clean,
+        }
+    }
+}
 
 /// The purpose of a known value's fingerprint, keyed by the index key.
 pub const PURPOSE_KNOWN_VALUE: Purpose = Purpose::new("secret.known_value");
@@ -135,8 +155,14 @@ impl KnownPrefixes {
 
     /// The entry whose remembered fingerprints hold `fp`.
     fn entry_holding(&self, fp: &[u8; 32]) -> Option<Id> {
-        let mut entries = self.0.iter();
-        entries.find_map(|(entry, p)| p.binary_search(fp).is_ok().then_some(*entry))
+        self.entries_holding(fp).next()
+    }
+
+    /// Every entry whose remembered fingerprints hold `fp`.
+    fn entries_holding<'a>(&'a self, fp: &'a [u8; 32]) -> impl Iterator<Item = Id> + 'a {
+        self.0
+            .iter()
+            .filter_map(move |(entry, p)| p.binary_search(fp).is_ok().then_some(*entry))
     }
 }
 
@@ -1596,6 +1622,143 @@ impl Keystore {
     /// True when the index of known values holds an entry.
     pub(crate) fn knows_a_value(&self) -> bool {
         !self.known.is_empty()
+    }
+
+    /// Classifies `bytes` for secret taint against the known-value index, remembered base64 cores
+    /// (verbatim and blank-stripped), custody records, and the stored-form pattern scan.
+    /// Severity order: `TaintedStale > TaintedLive > Clean`. Returns no secret bytes or ids.
+    pub fn classify_blob_taint(
+        &self,
+        bytes: &[u8],
+        custody: &[CustodyRecord],
+        allowed_pattern: Option<&Name>,
+    ) -> BlobTaint {
+        let mut worst = BlobTaint::Clean;
+        if !self.known.is_empty() {
+            let by_id: BTreeMap<SecretId, &CustodyRecord> =
+                custody.iter().map(|record| (record.id, record)).collect();
+            let mut current_fps: BTreeMap<SecretId, Option<Id>> = BTreeMap::new();
+            let lengths: BTreeSet<usize> = self.known.values().map(|k| k.len as usize).collect();
+            for &len in &lengths {
+                if len == 0 || bytes.len() < len {
+                    continue;
+                }
+                for window in bytes.windows(len) {
+                    if let Some(fp) = self.fingerprint(window)
+                        && self.known.contains_key(&fp)
+                    {
+                        worst = worst.max_severity(self.classify_known_entry(
+                            &fp,
+                            &by_id,
+                            &mut current_fps,
+                        ));
+                        if worst == BlobTaint::TaintedStale {
+                            return BlobTaint::TaintedStale;
+                        }
+                    }
+                }
+            }
+            let core_lengths = self.remembered_core_lengths();
+            if !core_lengths.is_empty() {
+                self.classify_cores(bytes, &core_lengths, &by_id, &mut current_fps, &mut worst);
+                if worst == BlobTaint::TaintedStale {
+                    return BlobTaint::TaintedStale;
+                }
+                if bytes.iter().any(|&b| blank(b)) {
+                    // Sized once: a buffer that grows leaves an unwiped copy behind.
+                    let mut compact = Vec::with_capacity(bytes.len());
+                    compact.extend(bytes.iter().filter(|&&b| !blank(b)));
+                    self.classify_cores(
+                        &compact,
+                        &core_lengths,
+                        &by_id,
+                        &mut current_fps,
+                        &mut worst,
+                    );
+                    wipe_vec(&mut compact);
+                    if worst == BlobTaint::TaintedStale {
+                        return BlobTaint::TaintedStale;
+                    }
+                }
+            }
+        }
+        if worst == BlobTaint::Clean
+            && crate::scan::first_pattern_in_stored(bytes, allowed_pattern).is_some()
+        {
+            return BlobTaint::TaintedLive;
+        }
+        worst
+    }
+
+    fn classify_cores(
+        &self,
+        bytes: &[u8],
+        lengths: &BTreeSet<usize>,
+        by_id: &BTreeMap<SecretId, &CustodyRecord>,
+        current_fps: &mut BTreeMap<SecretId, Option<Id>>,
+        worst: &mut BlobTaint,
+    ) {
+        for &len in lengths {
+            if len == 0 || bytes.len() < len {
+                continue;
+            }
+            for window in bytes.windows(len) {
+                let Some(core_fp) = self.prefix_fingerprint(FRAME_CORE, window) else {
+                    continue;
+                };
+                for owning_fp in self.prefixes.entries_holding(&core_fp) {
+                    *worst = worst.max_severity(self.classify_known_entry(
+                        &owning_fp,
+                        by_id,
+                        current_fps,
+                    ));
+                    if *worst == BlobTaint::TaintedStale {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    fn classify_known_entry(
+        &self,
+        fp: &Id,
+        by_id: &BTreeMap<SecretId, &CustodyRecord>,
+        current_fps: &mut BTreeMap<SecretId, Option<Id>>,
+    ) -> BlobTaint {
+        let Some(entry) = self.known.get(fp) else {
+            return BlobTaint::Clean;
+        };
+        let mut worst = BlobTaint::Clean;
+        for secret_id in entry.holders.keys() {
+            let taint = match by_id.get(secret_id) {
+                None => BlobTaint::TaintedStale,
+                Some(record) if record.state != ValueState::Kept => BlobTaint::TaintedStale,
+                Some(record) if record.versions.len() == 1 => BlobTaint::TaintedLive,
+                Some(record) if record.versions.len() > 1 => {
+                    let current_fp = *current_fps.entry(*secret_id).or_insert_with(|| {
+                        crate::custody::open_version(self, record, record.version())
+                            .ok()
+                            .and_then(|mut current| {
+                                let computed = self.fingerprint(&current);
+                                wipe_vec(&mut current);
+                                computed
+                            })
+                    });
+                    if current_fp == Some(*fp) {
+                        BlobTaint::TaintedLive
+                    } else {
+                        BlobTaint::TaintedStale
+                    }
+                }
+                Some(_) => BlobTaint::TaintedStale,
+            };
+            worst = worst.max_severity(taint);
+            if worst == BlobTaint::TaintedStale {
+                return BlobTaint::TaintedStale;
+            }
+        }
+        worst
     }
 
     /// True when a value this keystore knows stands at any byte of `bytes`, or a base64 core of one

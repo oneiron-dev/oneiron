@@ -105,7 +105,9 @@ pub use keystore::presence::{
 pub use keystore::witness::{
     CommitWitness, CommitWitnessKey, PURPOSE_COMMIT_WITNESS, WitnessedCommit,
 };
-pub use keystore::{FILE_SEAL_FORMAT, FileKey, Keystore, LocalUnlockError, PurposeSigner};
+pub use keystore::{
+    BlobTaint, FILE_SEAL_FORMAT, FileKey, Keystore, LocalUnlockError, PurposeSigner,
+};
 pub use policy::{CapsuleClass, PolicyRead, PolicyStanding, WaitsFor, class_of};
 /// The id and the facts of an algorithm of the catalogue, through the one door to the leaf: a crate above Secret names
 /// `core_secret::AlgorithmId` (`AlgorithmId::X25519`, `AlgorithmId::ML_KEM_1024`, ...) and never the leaf.

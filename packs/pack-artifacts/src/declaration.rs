@@ -250,6 +250,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         flag(keys::FOLLOW_LATEST_CIRCLE, true),
         flag(keys::EXTERNAL_FOLLOW_LIVE, false),
         flag(keys::REVIEW_ALLOW_TYPO_RECONFIRM, true),
+        flag(keys::PUBLISH_ALLOW_STALE_TAINT, false),
         KeyDecl::new(
             keys::REVIEW_SETTLE_MODE,
             Value::Text("live".into()),

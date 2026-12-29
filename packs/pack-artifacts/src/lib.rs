@@ -143,6 +143,8 @@ pub mod keys {
     pub const KIND_FILLERS: Name = Name::new("artifacts.kind.fillers");
     /// The tier a new pointer starts at when the publish names none.
     pub const PUBLISH_TIER: Name = Name::new("artifacts.publish.tier");
+    /// On: allows publishing and serving stale-tainted artifacts under a stamped pointer. Risky.
+    pub const PUBLISH_ALLOW_STALE_TAINT: Name = Name::new("artifacts.publish.allow_stale_taint");
     /// On: a publish to the public tier asks a human for that one artifact. Risky.
     pub const PUBLIC_NEEDS_A_PERSON: Name = Name::new("artifacts.public.needs_a_person");
     /// How many places a detached comment is offered. Not set by default: every place.
@@ -269,6 +271,8 @@ pub mod words {
     /// No entry at that path of a tree this caller may read: the path is not in the tree, the tree or its pointer
     /// is not there or not let through to this caller, or the artifact is not there. One answer for all.
     pub const NO_TREE_ENTRY: Name = Name::new("artifacts.no_tree_entry");
+    /// The published or served artifact holds secret-tainted bytes disallowed by taint policy.
+    pub const SECRET_TAINTED: Name = Name::new("artifacts.secret_tainted");
 
     pub const ALL: &[Name] = &[
         UNREADABLE,
@@ -290,6 +294,7 @@ pub mod words {
         CARRY_REFUSED,
         OVER_CEILING,
         NO_TREE_ENTRY,
+        SECRET_TAINTED,
         STALE_REVIEW,
         REVIEW_REFUSED,
         NOT_CLEAN,

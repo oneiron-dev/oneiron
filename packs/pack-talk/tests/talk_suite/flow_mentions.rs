@@ -6,9 +6,8 @@
 //! `resolve_addressed_with_aliases` / `resolve_addressed` / `plan_post` / `check_ask`
 //! in pack-talk, `serve_check` in pack-artifacts, and `Floor` in core-gate.
 //!
-//! Current-behaviour note: the taint test below characterizes today's helpers on
-//! purpose. `TaintedLive` passes both helpers today; this is not a Pages read-taint
-//! policy. Revisit this expectation if the helper contract changes.
+//! Current-behaviour note: the taint test below checks the fail-closed `TaintedLive`
+//! contract on `publish_taint_stamp` and `serve_passes_taint`.
 
 use core_gate::effect::plain_read::Floor;
 use core_pack_api::base::fingerprint::{Id, Purpose};
@@ -424,8 +423,8 @@ proptest! {
         }
     }
 
-    /// CHARACTERIZATION of current helpers: only stale taint is gated. Live taint
-    /// publishes unstamped and serves. See the file header before changing this.
+    /// Live taint fails closed at both publish and serve; stale taint publishes stamped
+    /// only while allowed and serves only when stamped and still allowed.
     #[test]
     fn current_taint_helpers_gate_only_stale(
         state in flow_taint(),
@@ -433,15 +432,18 @@ proptest! {
         allowed in any::<bool>(),
     ) {
         let want_stamp = match state {
-            TaintState::Clean | TaintState::TaintedLive => Ok(false),
+            TaintState::Clean => Ok(false),
+            TaintState::TaintedLive => Err(TaintRefused::TaintedLive),
             TaintState::TaintedStale if allowed => Ok(true),
             TaintState::TaintedStale => Err(TaintRefused::TaintedStale),
         };
+        let want_serve = match state {
+            TaintState::Clean => true,
+            TaintState::TaintedLive => false,
+            TaintState::TaintedStale => stamped && allowed,
+        };
         prop_assert_eq!(publish_taint_stamp(state, allowed), want_stamp);
-        prop_assert_eq!(
-            serve_passes_taint(state, stamped, allowed),
-            state != TaintState::TaintedStale || (stamped && allowed),
-        );
+        prop_assert_eq!(serve_passes_taint(state, stamped, allowed), want_serve);
     }
 
     /// A link token matches only its own secret, in either hex case, at full length.

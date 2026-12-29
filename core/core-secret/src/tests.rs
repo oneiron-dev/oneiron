@@ -1130,6 +1130,95 @@ fn listed_secret_projects_every_placement_kind_and_never_carries_value_or_key_by
     assert_eq!(ListedSecret::from(&record).version, 0);
 }
 
+fn encode_b64_standard(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 { TABLE[((n >> 6) & 63) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { TABLE[(n & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+#[test]
+fn classify_blob_taint_distinguishes_clean_live_base64_pattern_and_stale() {
+    let mut ks = Keystore::in_memory();
+    let v1 = "custodied-secret-v1-alpha-0123456789";
+    let v2 = "custodied-secret-v2-bravo-9876543210";
+    let taken_val = "taken-back-secret-gamma-112233445566";
+    let rec = keep(&mut ks, v1, false);
+    let rec_taken = keep(&mut ks, taken_val, false);
+    let custody = vec![rec.clone(), rec_taken.clone()];
+
+    // Clean bytes.
+    assert_eq!(ks.classify_blob_taint(b"plain document bytes", &custody, None), BlobTaint::Clean);
+
+    // Current kept secret: verbatim, base64 core, and blank-wrapped base64 core -> TaintedLive.
+    let verbatim = format!("prefix-{v1}-suffix");
+    assert_eq!(ks.classify_blob_taint(verbatim.as_bytes(), &custody, None), BlobTaint::TaintedLive);
+    let b64 = encode_b64_standard(v1.as_bytes());
+    let wrapped = format!("wrap:{}\n {} ", &b64[..12], &b64[12..]);
+    assert_eq!(ks.classify_blob_taint(b64.as_bytes(), &custody, None), BlobTaint::TaintedLive);
+    assert_eq!(ks.classify_blob_taint(wrapped.as_bytes(), &custody, None), BlobTaint::TaintedLive);
+
+    // Raw secret pattern respects allowed_pattern.
+    let pat = fake_openai_key('q');
+    assert_eq!(ks.classify_blob_taint(pat.as_bytes(), &custody, None), BlobTaint::TaintedLive);
+    assert_eq!(
+        ks.classify_blob_taint(pat.as_bytes(), &custody, Some(&OPENAI_KEY)),
+        BlobTaint::Clean,
+    );
+
+    // Missing custody record -> TaintedStale.
+    assert_eq!(ks.classify_blob_taint(verbatim.as_bytes(), &[], None), BlobTaint::TaintedStale);
+
+    // Rotate rec from v1 -> v2: v2 is TaintedLive, v1 (verbatim and base64) is TaintedStale.
+    let (rotated, _) =
+        rotate(&mut ks, &rec, SecretValue::from_text(v2), id("owner"), Moment(20))
+            .expect("rotate");
+    let closed = take_back(&rec_taken, &[], id("owner")).expect("take back");
+    let custody = vec![rotated.clone(), closed.record.clone()];
+
+    let cur = format!("cur:{v2}");
+    let old = format!("old:{v1}");
+    let tb = format!("tb:{taken_val}");
+    assert_eq!(ks.classify_blob_taint(cur.as_bytes(), &custody, None), BlobTaint::TaintedLive);
+    assert_eq!(ks.classify_blob_taint(old.as_bytes(), &custody, None), BlobTaint::TaintedStale);
+    assert_eq!(ks.classify_blob_taint(wrapped.as_bytes(), &custody, None), BlobTaint::TaintedStale);
+    assert_eq!(ks.classify_blob_taint(tb.as_bytes(), &custody, None), BlobTaint::TaintedStale);
+
+    // Severity order: TaintedStale > TaintedLive > Clean, regardless of order or raw pattern.
+    let live_then_stale = format!("{v2} then {v1}");
+    let stale_then_live = format!("{v1} then {v2}");
+    let pat_and_stale = format!("{pat} and {v1}");
+    assert_eq!(
+        ks.classify_blob_taint(live_then_stale.as_bytes(), &custody, None),
+        BlobTaint::TaintedStale,
+    );
+    assert_eq!(
+        ks.classify_blob_taint(stale_then_live.as_bytes(), &custody, None),
+        BlobTaint::TaintedStale,
+    );
+    assert_eq!(
+        ks.classify_blob_taint(pat_and_stale.as_bytes(), &custody, None),
+        BlobTaint::TaintedStale,
+    );
+
+    // Unopenable current version on a rotated secret fails closed to TaintedStale.
+    let mut unopenable = rotated.clone();
+    unopenable.versions.last_mut().expect("v2").sealed = None;
+    assert_eq!(
+        ks.classify_blob_taint(cur.as_bytes(), &[unopenable], None),
+        BlobTaint::TaintedStale,
+    );
+}
+
 /// The encryption switch, piece 6, the part that lives in Secret: the algorithm id, the split of the receiving key, key handles.
 mod part_keys;
 /// The small guards of the Five-Loss Guard List that stand nowhere else.

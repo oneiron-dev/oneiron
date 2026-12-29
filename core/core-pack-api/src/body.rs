@@ -14,6 +14,7 @@ pub use calls_agent::{
     AgentRun, AppliedView, BOARD_LAYOUT, ChangeSaid, ChildChange, ChildContext, ChildLayout,
     LayoutSeed, NextLayout, board_layout_key,
 };
+pub use calls_scan::BlobTaint;
 pub use calls_text::{TextBranch, TextInForce};
 pub use calls_view::{ServedLink, ViewRead};
 
