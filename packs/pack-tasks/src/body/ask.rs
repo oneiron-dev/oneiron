@@ -3,7 +3,7 @@
 //! none; the cutoff is one armed job for the ask's own "until". No answer allows an effect.
 
 use super::rows::{Loaded, Meta, act_row_id, id_key, settlement_key, task_key};
-use super::{Act, done, refuse};
+use super::{Act, Reading, done, refuse};
 use crate::ask_rule::{self, ASK_LIMITS, AskSpec, Decide, Settled, WordSeen};
 use crate::facts::Fact;
 use crate::forms::{AnswerArgs, AnswerRow, Answered, AskArgs, Asked, ConsultArgs, KeyedAskArgs, KeyedAsked, Moved, SettlementRow, TaskRef};
@@ -75,7 +75,9 @@ impl Act<'_> {
         let keyed = caller_key.map(|key| self.keyed_ask_origin(key));
         // Memory's rule for an entity's id: its kind and its origin (`EntityId::of`), as pack-agent-definitions reads it.
         if let Some(origin) = &keyed
-            && let Some(standing) = self.try_load(EntityId::of(&[kinds::TASK.as_str().as_bytes(), origin]).0)
+            && let Some(standing) = ready!(self.try_load(EntityId::of(&[
+                kinds::TASK.as_str().as_bytes(), origin,
+            ]).0))
         {
             return done(&KeyedAsked { asked: Asked { ask: standing.id, state: standing.state }, already_stood: true }, Batch::new());
         }
@@ -85,7 +87,7 @@ impl Act<'_> {
         if spec.until.is_some_and(|until| until <= self.cx.at) {
             return Err(refuse(words::ASK_MALFORMED, "an ask's until must be in the future"));
         }
-        let parent = parent.map(|parent| self.load(parent)).transpose()?;
+        let parent = ready!(parent.map(|parent| self.load(parent)).transpose());
         if let Some(parent) = &parent {
             // The holder of a task asks for it, or its owner.
             if parent.standing.holder.map(|holder| holder.by) != Some(self.me()) && parent.standing.owner != Some(self.me()) {
@@ -107,7 +109,7 @@ impl Act<'_> {
         // The second guard: should the id rule copied above ever miss Memory's, a keyed ask that stands is still
         // answered here, before its row is written again in place.
         if keyed.is_some()
-            && let Some(standing) = self.try_load(ask)
+            && let Some(standing) = ready!(self.try_load(ask))
         {
             return done(&KeyedAsked { asked: Asked { ask: standing.id, state: standing.state }, already_stood: true }, Batch::new());
         }
@@ -138,11 +140,11 @@ impl Act<'_> {
         self.put_ask(args.task, consult::spec_of(args.what, args.who, args.until), args.context, Some(parties), None)
     }
 
-    pub(super) fn open_ask(&self, id: Id) -> Result<(Loaded, AskSpec), Refusal> {
+    pub(super) fn open_ask(&self, id: Id) -> Reading<(Loaded, AskSpec)> {
         let ask = self.load(id)?;
         match (ask.meta.role, ask.meta.ask.clone()) {
             (Role::Ask, Some(spec)) => Ok((ask, spec)),
-            _ => Err(refuse(words::NO_SUCH_TASK, "no ask with that id at this place")),
+            _ => Err(refuse(words::NO_SUCH_TASK, "no ask with that id at this place").into()),
         }
     }
 
@@ -167,7 +169,7 @@ impl Act<'_> {
     /// settlement (and one stamped after "until") is kept and changes nothing.
     pub fn answer(&self, args: AnswerArgs) -> Result<Answer, Refusal> {
         self.fits("the evidence", args.evidence.len(), consult::MAX_REFS)?;
-        let (ask, spec) = self.open_ask(args.ask)?;
+        let (ask, spec) = ready!(self.open_ask(args.ask));
         // CHOICE[TASK-G5]: until a power over one's own rows exists, the body lets through only those the ask names.
         // For a consult the one named is the party its asker's fact proves (`Act::try_load`), never the entity's field.
         if !ask_rule::may_answer(&spec, self.me()) {
@@ -214,7 +216,7 @@ impl Act<'_> {
 
     /// `tasks.ask.withdraw`: the asker cancels the ask before it settled.
     pub fn withdraw(&self, args: TaskRef) -> Result<Answer, Refusal> {
-        let (ask, spec) = self.open_ask(args.task)?;
+        let (ask, spec) = ready!(self.open_ask(args.task));
         if ask.standing.owner != Some(self.me()) {
             return Err(refuse(words::NOT_OWNER, "only the asker withdraws an ask"));
         }
@@ -231,7 +233,7 @@ impl Act<'_> {
     /// second firing, and a firing for an ask whose settlement stands (written here or arrived from another
     /// machine), writes nothing.
     pub fn cutoff(&self, input: &[u8]) -> Result<Answer, Refusal> {
-        let ask = self.own_job_task(&jobs::ASK_CUTOFF, input)?;
+        let ask = ready!(self.own_job_task(&jobs::ASK_CUTOFF, input));
         let due = ask.and_then(|ask| ask.meta.ask.clone().map(|spec| (ask, spec))).filter(|(ask, spec)| ask.settled.is_none() && spec.until.is_some_and(|until| until <= self.cx.at));
         let Some((ask, spec)) = due else { return done(&false, Batch::new()) };
         // Withdrawn before "until": nothing settles.

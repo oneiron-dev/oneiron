@@ -2,7 +2,7 @@
 //! carried segment adds to a caller's batch under a guard of the whole table. No peer is called here.
 
 use super::rows::{Loaded, ceilings, entry_key, part_key, settlement_key, task_of_part_key};
-use super::{Act, done, refuse};
+use super::{Act, Reading, done, refuse};
 use crate::forms::{ListArgs, ListArgsFirst, ListSeen, Steered, TaskRef, TriesArgs};
 use crate::table::{Entry, EntryCursor, EntryPage, EntryRow, Event, TableCut};
 use crate::{kinds, purposes, words};
@@ -262,7 +262,7 @@ impl Act<'_> {
     /// `T`'s local read: the same authorized read for a list, a peer's stamp and
     /// a guard. A restricted reader cannot tell an invisible task from an absent
     /// one, so only the Owner's view of the whole place is read.
-    pub(super) fn local_table(&self) -> Result<Table, Refusal> {
+    pub(super) fn local_table(&self) -> Reading<Table> {
         // The actor can be an Owner even when a nested call or an audience
         // narrows the view. Require sight over the entire place and history,
         // through the highest band available to a peer pack.
@@ -275,7 +275,8 @@ impl Act<'_> {
             return Err(refuse(
                 words::NOT_OWNER,
                 "a table cut requires the vault Owner's view",
-            ));
+            )
+            .into());
         }
         let mut table = Table {
             place: self.cx.place,
@@ -289,7 +290,7 @@ impl Act<'_> {
                 continue;
             }
             let task = Id::from_stored(&key).ok_or_else(incomplete)?;
-            let loaded = self.checked_task(task, &row).ok_or_else(incomplete)?;
+            let loaded = self.checked_task(task, &row).ok_or_else(incomplete)??;
             self.record_brief(&mut table, &loaded)?;
             table.record(RowKey::new(TABLE_ENTITY, key), &row);
             table.edits += u64::from(loaded.meta.edits);
@@ -358,7 +359,7 @@ impl Act<'_> {
     pub(super) fn table_list(&self, raw: &[u8]) -> Result<Answer, Refusal> {
         let (args, cut, stamp_only, newest_first) = list_request(raw)?;
         if !cut && !stamp_only {
-            return done(&self.list(args, newest_first)?, Batch::new());
+            return done(&ready!(self.list(args, newest_first)), Batch::new());
         }
         if args.asked.is_some()
             || args.origin.is_some()
@@ -371,7 +372,7 @@ impl Act<'_> {
                 "a cut is for the unfiltered table",
             ));
         }
-        let cut = self.local_table()?.cut();
+        let cut = ready!(self.local_table()).cut();
         if stamp_only {
             let stamp = ListSeen {
                 cut: Some(cut),
@@ -380,7 +381,7 @@ impl Act<'_> {
             return done(&stamp, Batch::new());
         }
         // The ordinary page, read in the same view, with the cut.
-        let page = self.list(args, newest_first)?;
+        let page = ready!(self.list(args, newest_first));
         let page = ListSeen {
             cut: Some(cut),
             ..page
@@ -432,11 +433,11 @@ impl Act<'_> {
         source: Id,
         events: Vec<Event>,
     ) -> Result<Answer, Refusal> {
-        let task = self.load(id)?;
+        let task = ready!(self.load(id));
         if task.place != self.cx.place {
             return Err(refuse(words::NO_SUCH_TASK, "no task at this exact place"));
         }
-        let table = self.local_table()?;
+        let table = ready!(self.local_table());
         if table.cut() != expected {
             return Err(refuse(
                 words::MOVED_SINCE_READ,

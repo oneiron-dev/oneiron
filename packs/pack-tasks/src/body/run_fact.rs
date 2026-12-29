@@ -1,8 +1,8 @@
 //! Observe the proposed standing, not the verb or the last row in the batch.
 //! The Gate alone can make this observation and its sources stand together.
 
-use super::Act;
 use super::rows::{Loaded, task_of_key, task_of_part_key};
+use super::{Act, Reading};
 use crate::facts::Holder;
 use crate::state::TaskState;
 use crate::{PACK, kinds};
@@ -63,7 +63,7 @@ fn mark(task: Id, after: Option<&Loaded>) -> TaskFact {
 }
 
 impl Act<'_> {
-    pub(super) fn note_run_facts(&self, batch: &Batch) {
+    pub(super) fn note_run_facts(&self, batch: &Batch) -> Reading<()> {
         let mut tasks: BTreeMap<Id, Vec<&Draft>> = BTreeMap::new();
         for want in &batch.wants {
             let Want::Put(draft) = want else { continue };
@@ -74,9 +74,10 @@ impl Act<'_> {
         // Even a failed read must invalidate any previous standing, not skip
         // the task or turn the proposed move into a refusal.
         for (task, puts) in tasks {
-            let after = self.load_after(task, &puts);
+            let after = self.load_after(task, &puts)?;
             self.core
                 .note_run_fact(ProducerFact::Task(mark(task, after.as_ref())));
         }
+        Ok(())
     }
 }

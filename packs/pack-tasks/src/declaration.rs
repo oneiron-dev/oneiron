@@ -63,6 +63,8 @@ pub fn declaration() -> Declaration {
     // The Grant the pack asks for itself: its three jobs, its entry for the board, and the read of the rows they read.
     d.ports_filled = vec![ports::BOARD_SECTION];
     d.grant_asked = GrantAsked { powers: [jobs::ASK_CUTOFF, jobs::WATCH, jobs::TRACKER_TELL, verbs::BOARD_SECTION, powers::READ, crate::HAND_IN_CUT].into_iter().collect() };
+    // The companion of the task's maker is the default partner.
+    d.grant_asked.powers.insert(Name::new("people.read"));
     // A reviewer's wake is the pack's own act; held, it is asked of the holders of the power, then of the Owners.
     d.grant_asked.powers.insert(crate::DISPATCH_WAKE);
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];

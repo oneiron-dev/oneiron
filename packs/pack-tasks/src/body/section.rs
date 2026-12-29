@@ -4,7 +4,7 @@
 
 use super::roster::Roster;
 use super::rows::{Loaded, task_key, task_of_key};
-use super::{Act, done};
+use super::{Act, Reading, done};
 use crate::state::TaskState;
 use crate::tree::Role;
 use crate::verbs;
@@ -96,8 +96,8 @@ impl Act<'_> {
         names
     }
 
-    fn typed_row(&self, task: &Loaded, reader: Id, states: &BTreeMap<Id, TaskState>) -> TypedRow {
-        let seen = self.seen(task, false, states);
+    fn typed_row(&self, task: &Loaded, reader: Id, states: &BTreeMap<Id, TaskState>) -> Reading<TypedRow> {
+        let seen = self.seen(task, false, states)?;
         let cell = |label: &str, value: CellValue| Cell { label: label.to_string(), value };
         let mut cells = vec![cell("role", CellValue::Text(task.meta.role.word().to_string())), cell("state", CellValue::Text(task.state.word().to_string())), cell("line", CellValue::Text(task.line.clone())), cell("ready", CellValue::Flag(seen.ready))];
         cells.extend(seen.due.map(|due| cell("due", CellValue::At(due))));
@@ -127,7 +127,7 @@ impl Act<'_> {
             cells.push(cell("expiry_recovery", CellValue::Text(menu.join(","))));
         }
         let pinned = task.standing.holder.is_some_and(|holder| holder.by == reader);
-        TypedRow { key: task_key(task.id), cells, verbs: Self::verbs_for(task, reader), pinned }
+        Ok(TypedRow { key: task_key(task.id), cells, verbs: Self::verbs_for(task, reader), pinned })
     }
 
     /// The entry `tasks.board_section`: a read. The reader is the one the act is for; the place is the act's.
@@ -159,15 +159,15 @@ impl Act<'_> {
             .transpose()?;
         // Counts cover the reader's section before filters and the window. A lapsed
         // consult still has a choice for its asker despite the settlement.
-        let walked = self.walk_where(
+        let walked = ready!(self.walk_where(
             None,
             super::rows::ceilings::TASKS_WALKED,
             |_| true,
             |task| {
-                (!task.state.is_end() && actors(task).any(|id| id == reader))
-                    || task.lapsed_consult(reader)
+                Ok((!task.state.is_end() && actors(task).any(|id| id == reader))
+                    || task.lapsed_consult(reader))
             },
-        );
+        ));
         let (tasks, cut_after) = (walked.tasks, walked.next);
         let states = Self::states(&tasks);
         let total = tasks.len() as u64;
@@ -191,7 +191,8 @@ impl Act<'_> {
             .filter(|task| actors(task).any(|actor| who.includes(actor)))
             .take(request.rows_max as usize)
             .map(|task| self.typed_row(task, reader, &states))
-            .collect();
+            .collect::<Reading<Vec<_>>>();
+        let rows = ready!(rows);
         done(&SectionAnswer { rows, total, counts }, Batch::new())
     }
 }

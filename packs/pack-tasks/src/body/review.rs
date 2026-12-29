@@ -6,7 +6,7 @@
 //! no word of theirs it waits, or the pack's own job accepts it after the time the task names.
 
 use super::rows::{Loaded, ceilings, id_key, task_key, task_of_part_key};
-use super::{Act, done, refuse};
+use super::{Act, Reading, done, refuse};
 use crate::facts::{Fact, Holder};
 use crate::forms::{FinishArgs, ReportRow, ReviewSeen, TaskReview, TaskWait, WaitSeen};
 use crate::state::{ReportKind, ReportSeen, TaskState};
@@ -65,6 +65,11 @@ impl Loaded {
             let seen = self.facts.iter().find(|seen| seen.id == given)?;
             match seen.fact {
                 Fact::Assigned {
+                    replaces: Some(before),
+                    sets_aside: Some(_),
+                    ..
+                }
+                | Fact::LeadAssigned {
                     replaces: Some(before),
                     sets_aside: Some(_),
                     ..
@@ -271,10 +276,7 @@ impl Act<'_> {
     /// that names a time, the line that is written beside that report, at the task's place, and when the rule accepts
     /// the result: `tasks.watch` is armed about that line. (This entry acts at the vault's level, where a job is armed
     /// about a row the act itself puts. The finish does not arm it: a holder's run may arm nothing.)
-    pub(super) fn ask_reviewers(
-        &self,
-        heard: &[HeardChange],
-    ) -> Result<Vec<(Draft, Moment)>, Refusal> {
+    pub(super) fn ask_reviewers(&self, heard: &[HeardChange]) -> Reading<Vec<(Draft, Moment)>> {
         let mut timed = Vec::new();
         let written = |change: &&HeardChange| {
             change.kind == kinds::REPORT
@@ -289,8 +291,10 @@ impl Act<'_> {
             }) {
                 continue;
             }
-            let Some(task) = task_of_part_key(&change.key.key).and_then(|task| self.try_load(task))
-            else {
+            let Some(id) = task_of_part_key(&change.key.key) else {
+                continue;
+            };
+            let Some(task) = self.try_load(id)? else {
                 continue;
             };
             // A result that waits no more, or that was handed on since, asks nobody by this report.

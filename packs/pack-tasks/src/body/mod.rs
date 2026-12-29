@@ -1,6 +1,17 @@
 //! The pack's compiled body: one entry per verb and job, by name. A body does not write (it answers a batch),
 //! judges no permission (the Gate did) and starts nothing (a deadline is an armed job).
 
+// A seat read can suspend even a nested operation, such as resolving a dependency.
+// Only the verb boundary turns that interruption into a waiting answer.
+macro_rules! ready {
+    ($read:expr) => {
+        match $read {
+            Ok(value) => value,
+            Err(stop) => return stop.answer(),
+        }
+    };
+}
+
 mod ask;
 mod by_origin;
 mod exit;
@@ -31,6 +42,30 @@ use core_pack_api::{
 };
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+
+type Reading<T> = Result<T, Stop>;
+
+// A checked move remaps a local read failure to "moved", never a roster refusal.
+pub(crate) enum Stop {
+    Local(Refusal),
+    Seats(Refusal),
+    Held(core_pack_api::HeldAct),
+}
+
+impl From<Refusal> for Stop {
+    fn from(reason: Refusal) -> Self {
+        Self::Local(reason)
+    }
+}
+
+impl Stop {
+    fn answer(self) -> Result<Answer, Refusal> {
+        match self {
+            Self::Held(held) => Ok(Answer::waiting_on(held)),
+            Self::Local(reason) | Self::Seats(reason) => Err(reason),
+        }
+    }
+}
 
 pub struct TasksBody {
     declaration: Declaration,
@@ -142,7 +177,7 @@ impl CompiledBody for TasksBody {
         };
         let answer = act.proposal(name, input)?;
         if answer.waits_on.is_none() {
-            act.note_run_facts(&answer.batch);
+            ready!(act.note_run_facts(&answer.batch));
         }
         Ok(answer)
     }

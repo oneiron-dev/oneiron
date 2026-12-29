@@ -2,7 +2,7 @@
 //! The Gate holds its single writer across the scoped read and commit. No
 //! cut or claim survives the act, and neither read proposes a product write.
 
-use super::{Act, refuse};
+use super::{Act, Reading, refuse};
 use crate::forms::{
     CHECK, CreateArgs, CreateArgsFirst, ExpectedState, FinishArgs, NoteArgs, PauseArgs,
     ReviewedCreateArgs, SteerAction, SteerArgs, TableCut, TaskRef, Verdict,
@@ -81,8 +81,14 @@ impl Act<'_> {
         &self,
         expected: ExpectedState,
         target: Option<Id>,
-    ) -> Result<Option<(Proof, u64)>, Refusal> {
-        let cut = self.local_table().map_err(|_| moved())?.cut();
+    ) -> Reading<Option<(Proof, u64)>> {
+        let cut = self
+            .local_table()
+            .map_err(|stop| match stop {
+                super::Stop::Local(_) => moved().into(),
+                other => other,
+            })?
+            .cut();
         self.compare_with_cut(cut, expected, target)
     }
 
@@ -91,23 +97,26 @@ impl Act<'_> {
         cut: TableCut,
         expected: ExpectedState,
         target: Option<Id>,
-    ) -> Result<Option<(Proof, u64)>, Refusal> {
+    ) -> Reading<Option<(Proof, u64)>> {
         if cut != expected.tasks {
-            return Err(moved());
+            return Err(moved().into());
         }
         let task = target
-            .map(|id| self.load(id).map_err(|_| moved()))
+            .map(|id| {
+                self.try_load(id)?
+                    .ok_or_else(|| super::Stop::Local(moved()))
+            })
             .transpose()?;
         if task
             .as_ref()
             .is_some_and(|task| task.place != self.cx.place || task.standing.fork.is_some())
         {
-            return Err(moved());
+            return Err(moved().into());
         }
         let holder = task.as_ref().and_then(|task| task.standing.holder);
         if holder.map(|h| h.by) != expected.holder || holder.map(|h| h.attempt) != expected.attempt
         {
-            return Err(moved());
+            return Err(moved().into());
         }
         let work = target.map(|task| task.to_hex());
         let frame = ActInput {
@@ -115,13 +124,13 @@ impl Act<'_> {
             ..ActInput::default()
         };
         let InnerCall::Done(bytes) = self.core.call_verb(&HAND_IN_CUT, &frame.encode()) else {
-            return Err(moved());
+            return Err(moved().into());
         };
         let Ok((seen, [])) = postcard::take_from_bytes::<PeerCut>(&bytes) else {
-            return Err(moved());
+            return Err(moved().into());
         };
         if seen.cut != expected.program || seen.history.is_some() != target.is_some() {
-            return Err(moved());
+            return Err(moved().into());
         }
         let history = seen.history.unwrap_or_default();
         let mut ids = BTreeSet::new();
@@ -132,7 +141,7 @@ impl Act<'_> {
                 || !proof.work.trim().eq_ignore_ascii_case(&proof.task.to_hex())
                 || !ids.insert(proof.id)
             {
-                return Err(moved());
+                return Err(moved().into());
             }
         }
         // A slot can outlive its try. A new try by the same person does
@@ -156,13 +165,13 @@ impl Act<'_> {
                 {
                     Some((proof, seq))
                 } else {
-                    return Err(moved());
+                    return Err(moved().into());
                 }
             }
-            _ => return Err(moved()),
+            _ => return Err(moved().into()),
         };
         if standing.as_ref().map(|(proof, _)| proof.id) != expected.hand_in {
-            return Err(moved());
+            return Err(moved().into());
         }
         Ok(standing)
     }
@@ -170,7 +179,7 @@ impl Act<'_> {
     pub(super) fn take_request(&self, mut bytes: &[u8]) -> Result<Answer, Refusal> {
         let args: TaskRef = take(&mut bytes)?;
         if let Some(expected) = check(bytes)? {
-            self.compare(expected, Some(args.task))?;
+            ready!(self.compare(expected, Some(args.task)));
         }
         self.accept(&verbs::TAKE, args, true)
     }
@@ -187,7 +196,7 @@ impl Act<'_> {
             args.short_name = legacy_option(&mut bytes)?;
         }
         if let Some(expected) = check(bytes)? {
-            self.compare(expected, None)?;
+            ready!(self.compare(expected, None));
         }
         self.create(args)
     }
@@ -199,7 +208,7 @@ impl Act<'_> {
             attempt: legacy_option(&mut bytes)?,
         };
         if let Some(expected) = check::<ExpectedState>(bytes)? {
-            self.compare(expected, Some(args.task))?;
+            ready!(self.compare(expected, Some(args.task)));
             if args.attempt.is_some() && args.attempt != expected.attempt {
                 return Err(moved());
             }
@@ -210,7 +219,7 @@ impl Act<'_> {
     pub(super) fn pause_request(&self, mut bytes: &[u8]) -> Result<Answer, Refusal> {
         let mut args: PauseArgs = take(&mut bytes)?;
         if let Some(expected) = check::<ExpectedState>(bytes)? {
-            let standing = self.compare(expected, Some(args.task))?;
+            let standing = ready!(self.compare(expected, Some(args.task)));
             if Some(args.attempt) != expected.attempt
                 || standing
                     .as_ref()
@@ -231,7 +240,7 @@ impl Act<'_> {
     pub(super) fn finish_request(&self, mut bytes: &[u8]) -> Result<Answer, Refusal> {
         let mut args: FinishArgs = take(&mut bytes)?;
         if let Some((expected, verdict)) = check::<(ExpectedState, Option<Verdict>)>(bytes)? {
-            let (proof, seq) = self.compare(expected, Some(args.task))?.ok_or_else(moved)?;
+            let (proof, seq) = ready!(self.compare(expected, Some(args.task))).ok_or_else(moved)?;
             if args.attempt != Some(proof.attempt) {
                 return Err(moved());
             }
@@ -264,7 +273,7 @@ impl Act<'_> {
         &self,
         expected: ExpectedState,
         action: SteerAction,
-    ) -> Result<SteerArgs, Refusal> {
+    ) -> Reading<SteerArgs> {
         use SteerAction as A;
         use SteerArgs as S;
         let target = match &action {
@@ -326,7 +335,7 @@ impl Act<'_> {
                 events,
             } => {
                 if inner != expected.tasks {
-                    return Err(moved());
+                    return Err(moved().into());
                 }
                 S::Carry {
                     task,

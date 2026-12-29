@@ -5,7 +5,7 @@ use super::newest::made;
 use super::rows::{Loaded, ceilings, part_key, task_key};
 use crate::forms::DispatchSeen;
 use crate::kinds;
-use super::{Act, done, refuse};
+use super::{Act, Reading, done, refuse};
 use crate::facts::{Fact, FactSeen, TryDisposition};
 use crate::forms::{
     ListArgs, ListSeen, QuestionAnswer, QuestionSeen, QuestionsArgs, QuestionsSeen, ResultEntry,
@@ -44,8 +44,9 @@ fn current_gift(task: &Loaded) -> Option<(Id, Id, Id)> {
 
 impl Act<'_> {
     pub fn get(&self, args: TaskRef) -> Result<Answer, Refusal> {
-        let task = self.load(args.task)?;
-        let mut answer = done(&self.seen(&task, true, &BTreeMap::new()), Batch::new())?;
+        let task = ready!(self.load(args.task));
+        let seen = ready!(self.seen(&task, true, &BTreeMap::new()));
+        let mut answer = done(&seen, Batch::new())?;
         // A task that names a reviewer or has a short name says so after the landed form; any other answer ends where
         // that form ends.
         if let Some(review) = task.review() {
@@ -67,8 +68,9 @@ impl Act<'_> {
         if tail != [1] {
             return self.get(args);
         }
-        let task = self.load(args.task)?;
-        let mut answer = done(&self.seen(&task, true, &BTreeMap::new()), Batch::new())?;
+        let task = ready!(self.load(args.task));
+        let seen = ready!(self.seen(&task, true, &BTreeMap::new()));
+        let mut answer = done(&seen, Batch::new())?;
         let view = postcard::to_allocvec(&self.dispatch_view(&task)).expect("plain dispatch data");
         let length = u32::try_from(view.len())
             .map_err(|_| refuse(words::ROW_UNREADABLE, "dispatch projection too large"))?;
@@ -122,7 +124,7 @@ impl Act<'_> {
     /// `tasks.tries`: every try of a task and how each ended. A try ends in its holder's newest result, else in the
     /// give-back or the refusal that names it, else it is set aside when the fold closed it; else it is open.
     pub fn tries(&self, args: crate::forms::TriesArgs) -> Result<Answer, Refusal> {
-        let task = self.load(args.task)?;
+        let task = ready!(self.load(args.task));
         let (entries, next) = self.entry_page(&task, args.page)?;
         let closing = task.closing().filter(|(seen, _)| seen.attempt.is_none());
         let tries = task.standing.tries.iter().map(|holder| {
@@ -156,8 +158,12 @@ impl Act<'_> {
                     .iter()
                     .filter_map(|fact| match &fact.fact {
                         Fact::Reopened { by, sets_aside } if *by == fact.written_by && *sets_aside == seen.id => Some(SetAsideSeen { by: *by, at: fact.at, why: words_of_act(&task, fact) }),
-                        // A redo's reason, when its owner gave one (row tasks-repeat-shows-result-and-check).
-                        Fact::Assigned { by, sets_aside: Some(aside), .. } if *aside == seen.id => Some(SetAsideSeen { by: *by, at: fact.at, why: words_of_act(&task, fact) }),
+                        // A redo's reason, when its writer gave one.
+                        Fact::Assigned { by, sets_aside: Some(aside), .. }
+                        | Fact::LeadAssigned { by, sets_aside: Some(aside), .. }
+                            if *by == fact.written_by && *aside == seen.id => {
+                            Some(SetAsideSeen { by: *by, at: fact.at, why: words_of_act(&task, fact) })
+                        }
                         _ => None,
                     })
                     .min_by_key(|aside| aside.at);
@@ -233,10 +239,18 @@ impl Act<'_> {
         let (mut questions, mut from) = (Vec::new(), None);
         loop {
             // A task that is no ask is passed over on its own row, its parts unread (`keep` turns it down).
-            let walked = self.walk_where(from, ceilings::TASKS_READ, |meta| meta.role == Role::Ask && meta.ask.is_some(), keep);
+            let walked = ready!(self.walk_where(
+                from,
+                ceilings::TASKS_READ,
+                |meta| meta.role == Role::Ask && meta.ask.is_some(),
+                |task| Ok(keep(task)),
+            ));
             for ask in &walked.tasks {
                 let Some(spec) = &ask.meta.ask else { continue };
-                let row = ask.meta.parent.and_then(|parent| self.try_load(parent));
+                let row = match ask.meta.parent {
+                    Some(parent) => ready!(self.try_load(parent)),
+                    None => None,
+                };
                 let asked = made(ask);
                 let answer = ask.closing().map(|(seen, row)| QuestionAnswer { text: row.text.clone(), by: row.by, at: seen.at });
                 questions.push(QuestionSeen {
@@ -273,7 +287,7 @@ impl Act<'_> {
     /// from the row after `after`. One call loads at most the ceiling of tasks; `more` with `next` says where the
     /// next call goes on, so a live task is never hidden behind ended ones. `newest_first` gives the same tasks in the
     /// order they were made ([`Act::newest_page`]).
-    pub fn list(&self, args: ListArgs, newest_first: bool) -> Result<ListSeen, Refusal> {
+    pub fn list(&self, args: ListArgs, newest_first: bool) -> Reading<ListSeen> {
         let default = self.cx.settings.get(&keys::LIST_DEFAULT_COUNT).and_then(Value::as_int).unwrap_or(crate::declaration::defaults::LIST_DEFAULT_COUNT).clamp(1, ceilings::TASKS_READ as i64) as usize;
         let count = if args.count == 0 { default } else { (args.count as usize).min(ceilings::TASKS_READ) };
         let wanted = |task: &Loaded| {
@@ -293,14 +307,11 @@ impl Act<'_> {
         };
         if newest_first {
             // What is next is read as `ready_page` reads it: open to take, with a result on everything it waits on.
-            let ready = |task: &Loaded| {
-                next_up(task) && self.seen(task, false, &BTreeMap::new()).ready
-            };
             return self.newest_page(args.after, count, |task| {
                 if args.ready_only {
-                    ready(task)
+                    Ok(next_up(task) && self.seen(task, false, &BTreeMap::new())?.ready)
                 } else {
-                    wanted(task)
+                    Ok(wanted(task))
                 }
             });
         }
@@ -313,9 +324,12 @@ impl Act<'_> {
             || args.role.is_some()
             || args.live_only;
         let most = if filtered { ceilings::TASKS_READ } else { count };
-        let walked = self.walk_where(args.after, most, |_| true, wanted);
+        let walked = self.walk_where(args.after, most, |_| true, |task| Ok(wanted(task)))?;
         let states = Self::states(&walked.tasks);
-        let seen: Vec<(u32, TaskSeen)> = walked.tasks.iter().take(count).map(|task| (0, self.seen(task, false, &states))).collect();
+        let mut seen = Vec::new();
+        for task in walked.tasks.iter().take(count) {
+            seen.push((0, self.seen(task, false, &states)?));
+        }
         // Cut at the count: the next call goes on after the last task given; else after the last row walked.
         let next = if walked.tasks.len() > seen.len() { seen.last().map(|(_, last)| last.task) } else { walked.next };
         let waits = walked.tasks.iter().take(count).filter_map(Loaded::task_wait).collect();
@@ -329,10 +343,11 @@ impl Act<'_> {
     /// and not one walk's. A page is cut as a room's read is: `next` names its last task when more ready tasks
     /// follow, and a call with that `after` goes on after it in this order (a task taken since keeps its place in
     /// the order: its priority and id are read again).
-    fn ready_page(&self, after: Option<Id>, count: usize, keep: impl Fn(&Loaded) -> bool) -> Result<ListSeen, Refusal> {
+    fn ready_page(&self, after: Option<Id>, count: usize, keep: impl Fn(&Loaded) -> bool) -> Reading<ListSeen> {
         let (mut open, mut unreadable, mut from) = (Vec::new(), 0, None);
         loop {
-            let walked = self.walk_where(from, ceilings::TASKS_READ, |_| true, &keep);
+            let walked =
+                self.walk_where(from, ceilings::TASKS_READ, |_| true, |task| Ok(keep(task)))?;
             unreadable += walked.unreadable;
             open.extend(walked.tasks);
             match walked.next {
@@ -342,12 +357,21 @@ impl Act<'_> {
         }
         let states = Self::states(&open);
         let order = |task: &Loaded| Self::order_key(task.meta.priority, task.id);
-        let mut ready: Vec<(&Loaded, TaskSeen)> = open.iter().map(|task| (task, self.seen(task, false, &states))).filter(|(_, seen)| seen.state == TaskState::Open && seen.ready).collect();
+        let mut ready = Vec::new();
+        for task in &open {
+            let seen = self.seen(task, false, &states)?;
+            if seen.state == TaskState::Open && seen.ready {
+                ready.push((task, seen));
+            }
+        }
         ready.sort_by_key(|(task, _)| order(*task));
         let start = match after {
             None => 0,
             Some(after) => {
-                let at = open.iter().find(|task| task.id == after).map(order).or_else(|| self.try_load(after).map(|task| order(&task)));
+                let at = match open.iter().find(|task| task.id == after) {
+                    Some(task) => Some(order(task)),
+                    None => self.try_load(after)?.map(|task| order(&task)),
+                };
                 let at = at.ok_or_else(|| refuse(words::INPUT_UNREADABLE, "the `after` of a ready read names no task of this place the reader is shown"))?;
                 ready.partition_point(|(task, _)| order(*task) <= at)
             }
@@ -365,7 +389,12 @@ impl Act<'_> {
     /// `after`. A part of a ROOTED tree that does not hold the root (a later part) gives the part's tasks under that
     /// root, each at its depth under the root.
     pub fn tree(&self, args: TreeArgs) -> Result<Answer, Refusal> {
-        let walked = self.walk_where(args.after, ceilings::TASKS_WALKED, |_| true, |_| true);
+        let walked = ready!(self.walk_where(
+            args.after,
+            ceilings::TASKS_WALKED,
+            |_| true,
+            |_| Ok(true),
+        ));
         let (tasks, next, unreadable) = (walked.tasks, walked.next, walked.unreadable);
         let states = Self::states(&tasks);
         let depth_most = if args.depth == 0 { ceilings::TREE_DEPTH } else { args.depth.min(ceilings::TREE_DEPTH) };
@@ -380,30 +409,44 @@ impl Act<'_> {
         // How deep under the root a task of this part hangs: its parents are climbed, one outside the part read once
         // through this act's view, as far as the depth asked. `None`: it does not hang under the root.
         let mut parents: BTreeMap<Id, Option<Id>> = BTreeMap::new();
-        let mut depth_under = |root: Id, mut at: Id| -> Option<u32> {
+        let mut depth_under = |root: Id, mut at: Id| -> Reading<Option<u32>> {
             for depth in 1..=depth_most {
-                at = match by_id.get(&at) {
+                let parent = match by_id.get(&at) {
                     Some(task) => task.meta.parent,
-                    None => *parents.entry(at).or_insert_with(|| self.try_load(at).and_then(|task| task.meta.parent)),
-                }?;
+                    None => match parents.entry(at) {
+                        std::collections::btree_map::Entry::Occupied(e) => *e.get(),
+                        std::collections::btree_map::Entry::Vacant(e) => {
+                            *e.insert(self.try_load(at)?.and_then(|task| task.meta.parent))
+                        }
+                    },
+                };
+                let Some(parent) = parent else { return Ok(None) };
+                at = parent;
                 if at == root {
-                    return Some(depth);
+                    return Ok(Some(depth));
                 }
             }
-            None
+            Ok(None)
         };
         let mut stack: Vec<(u32, Id)> = match args.root {
             // The root, where this part holds it, and every task of the part that hangs under the root by a parent
             // the part does not hold (the root or a task between them was in another part).
             Some(root) => {
-                let root = self.load(root)?.id;
-                children.get(&None).into_iter().flatten().rev().filter(|top| **top != root).filter_map(|top| Some((depth_under(root, *top)?, *top))).chain([(0, root)]).collect()
+                let root = ready!(self.load(root)).id;
+                let mut roots = Vec::new();
+                for &top in children.get(&None).into_iter().flatten().rev() {
+                    if top != root && let Some(depth) = ready!(depth_under(root, top)) {
+                        roots.push((depth, top));
+                    }
+                }
+                roots.push((0, root));
+                roots
             }
             None => children.get(&None).into_iter().flatten().rev().map(|id| (0, *id)).collect(),
         };
         while let Some((depth, id)) = stack.pop() {
             let Some(task) = by_id.get(&id) else { continue };
-            out.push((depth, self.seen(task, false, &states)));
+            out.push((depth, ready!(self.seen(task, false, &states))));
             waits.extend(task.task_wait());
             short_names.extend(task.task_short_name());
             if depth < depth_most && out.len() < ceilings::TASKS_WALKED {

@@ -3,7 +3,7 @@
 //! `tasks.tracker.filler` names. With no filler named nothing is told: tasks live in the vault only.
 
 use super::rows::{task_of_key, task_of_part_key};
-use super::{Act, done, refuse};
+use super::{Act, Reading, done, refuse};
 use crate::forms::{TrackerChanged, TrackerHow};
 use crate::{PACK, jobs, kinds, ports, words};
 use core_pack_api::base::fingerprint::Id;
@@ -18,8 +18,8 @@ impl Act<'_> {
             return Err(refuse(words::NO_SUCH_ENTRY, format!("{} is run by the pack's own hearing job alone", jobs::TRACKER_TELL)));
         }
         let heard = HeardChanges::read(input)?;
-        let timed = self.ask_reviewers(&heard.changes)?;
-        let mut answer = done(&self.tell_the_tracker(&heard.changes), Batch::new())?;
+        let timed = ready!(self.ask_reviewers(&heard.changes));
+        let mut answer = done(&ready!(self.tell_the_tracker(&heard.changes)), Batch::new())?;
         for (line, at) in timed {
             answer = answer.arming(jobs::WATCH, line.key.clone(), at);
             answer.batch = std::mem::take(&mut answer.batch).put(line);
@@ -28,8 +28,8 @@ impl Act<'_> {
     }
 
     /// How many tasks the filler was told of. With no filler there is nobody to tell.
-    fn tell_the_tracker(&self, heard: &[HeardChange]) -> u32 {
-        let Some(filler) = self.tracker_filler() else { return 0 };
+    fn tell_the_tracker(&self, heard: &[HeardChange]) -> Reading<u32> {
+        let Some(filler) = self.tracker_filler() else { return Ok(0) };
         // The tasks the stretch is about, each once: the task of a fact or a result is the first id of its key. A
         // report is heard for the reviewers alone.
         let mut tasks: BTreeMap<Id, bool> = BTreeMap::new();
@@ -42,8 +42,12 @@ impl Act<'_> {
         let mut told = 0u32;
         for (task, gone) in tasks {
             // A task that is gone, or that this act's view does not give, is told as gone: no word of it leaves.
-            let loaded = if gone { None } else { self.try_load(task) };
-            let (place, seen) = (loaded.as_ref().map(|task| task.place), loaded.as_ref().map(|task| self.seen(task, true, &BTreeMap::new())));
+            let loaded = if gone { None } else { self.try_load(task)? };
+            let place = loaded.as_ref().map(|task| task.place);
+            let seen = loaded
+                .as_ref()
+                .map(|task| self.seen(task, true, &BTreeMap::new()))
+                .transpose()?;
             // The edit number the tracker names in its revise (`ReviseArgs::expected`): it learns it here.
             let edits = loaded.as_ref().map_or(0, |task| task.meta.edits);
             let request = TrackerChanged { task, how: if seen.is_some() { TrackerHow::Changed } else { TrackerHow::Gone }, seen, place, edits };
@@ -61,6 +65,6 @@ impl Act<'_> {
                 told += 1;
             }
         }
-        told
+        Ok(told)
     }
 }

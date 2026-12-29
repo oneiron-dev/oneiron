@@ -1,6 +1,6 @@
 //! Task admission and the board both read live rosters through the Gate.
 
-use super::{Act, refuse};
+use super::{Act, Reading, Stop, refuse};
 use crate::words;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
@@ -141,20 +141,35 @@ impl Act<'_> {
     }
 
     /// Only a lead proved by the task's own project can act beside its owner.
-    pub(super) fn project_lead(&self, place: Place) -> Option<Id> {
+    pub(super) fn project_lead(&self, place: Place) -> Result<Roster<Option<Id>>, Refusal> {
         let Axis::One(project) = place.project else {
-            return None;
+            return Ok(Roster::Ready(None));
         };
-        match self.project_seats(project) {
-            Ok(Roster::Ready(Some(seats))) => seats.lead,
-            _ => None,
+        match self.project_seats(project)? {
+            Roster::Ready(seats) => Ok(Roster::Ready(seats.and_then(|s| s.lead))),
+            Roster::Held(held) => Ok(Roster::Held(held)),
+        }
+    }
+
+    pub(super) fn read_lead(&self, place: Place) -> Reading<Option<Id>> {
+        match self.project_lead(place).map_err(Stop::Seats)? {
+            Roster::Ready(lead) => Ok(lead),
+            Roster::Held(held) => Err(Stop::Held(held)),
         }
     }
 
     /// A held read suspends the whole move, including any earlier drafts in a dispatch.
     pub(super) fn check_roster(&self, place: Place, who: Id) -> Result<Option<HeldAct>, Refusal> {
+        match self.eligible(place, who)? {
+            Roster::Ready(_) => Ok(None),
+            Roster::Held(held) => Ok(Some(held)),
+        }
+    }
+
+    /// Keep the lead from the same seats that proved the assignee eligible for a redo.
+    pub(super) fn eligible(&self, place: Place, who: Id) -> Result<Roster<Option<Id>>, Refusal> {
         let Axis::One(project) = place.project else {
-            return Ok(None);
+            return Ok(Roster::Ready(None));
         };
         let seats = match self.project_seats(project)? {
             Roster::Ready(Some(seats)) => seats,
@@ -164,10 +179,10 @@ impl Act<'_> {
                     "the project's roster does not read",
                 ));
             }
-            Roster::Held(held) => return Ok(Some(held)),
+            Roster::Held(held) => return Ok(Roster::Held(held)),
         };
         if seats.lead == Some(who) || seats.board.contains(&who) || seats.members.contains(&who) {
-            return Ok(None);
+            return Ok(Roster::Ready(seats.lead));
         }
         Err(refuse(
             words::NOT_ON_ROSTER,

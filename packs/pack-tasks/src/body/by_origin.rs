@@ -31,12 +31,12 @@ impl Act<'_> {
             };
             let mut from = None;
             loop {
-                let walked = there.walk_where(
+                let walked = ready!(there.walk_where(
                     from,
                     ceilings::TASKS_READ,
                     |meta| meta.origin.is_some(),
-                    |task| task.meta.origin.is_some(),
-                );
+                    |task| Ok(task.meta.origin.is_some()),
+                ));
                 unreadable += walked.unreadable;
                 tasks.extend(
                     walked

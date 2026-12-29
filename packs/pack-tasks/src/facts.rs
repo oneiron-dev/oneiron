@@ -71,6 +71,14 @@ pub enum Fact {
         session_id: String,
         via: String,
     },
+    /// The writer was proved to be the project's lead at assignment, not at read time.
+    /// Appended at tag 14; the slot and redo links are the same as Assigned's.
+    LeadAssigned {
+        to: Id,
+        by: Id,
+        replaces: Option<Id>,
+        sets_aside: Option<Id>,
+    },
 }
 
 /// A fact as it is stored: its row's own id, who the Gate stamped as its writer, and when.
@@ -141,7 +149,7 @@ pub struct Standing {
 /// What the fold is told beside the facts: values the body read, never a name inside a fact.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct FoldRules {
-    /// The project's lead, who may assign beside the owner.
+    /// The project's lead, for legacy assignments that carry no proof of that role.
     pub lead: Option<Id>,
     /// The task is open to take: an Assigned fact whose writer names ITSELF counts (a take). An owner's Assigned
     /// for the same assignment stands over it.
@@ -199,6 +207,9 @@ pub fn fold(facts: &[FactSeen], closed_tries: &BTreeSet<Id>, given_back: &BTreeS
             .iter()
             .filter_map(|seen| match &seen.fact {
                 Fact::Assigned { to, by, replaces, .. } if *by == seen.written_by && (manages(*by) || (rules.open_to_take && to == by)) => Some((seen.id, *to, *replaces, manages(*by), since_reopen(seen))),
+                Fact::LeadAssigned { to, by, replaces, .. } if *by == seen.written_by => {
+                    Some((seen.id, *to, *replaces, true, since_reopen(seen)))
+                }
                 // A dispatch: the Gate admitted its writer to the giving of the place's rows, as the fold cannot read a
                 // Grant (a cancel counts from any proved writer for the same reason: its verb is judged at the act).
                 Fact::Given { to, by } if *by == seen.written_by => Some((seen.id, *to, None, true, since_reopen(seen))),

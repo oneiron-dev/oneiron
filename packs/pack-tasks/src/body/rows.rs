@@ -2,7 +2,7 @@
 //! row is drafted. One place for each.
 
 use super::pauses::Pauses;
-use super::{Act, refuse};
+use super::{Act, Reading, refuse};
 use crate::facts::{self, Fact, FactSeen, FoldRules, Standing};
 use crate::forms::{
     AcceptedSeen, AnswerRow, AskSeen, AskSpec, Brief, FactRow, ReportRow, ResultRow, ResultSeen,
@@ -332,7 +332,11 @@ impl Loaded {
             .facts
             .iter()
             .filter_map(|seen| {
-                matches!(seen.fact, Fact::Assigned { .. } | Fact::Given { .. }).then_some(seen.id)
+                matches!(
+                    seen.fact,
+                    Fact::Assigned { .. } | Fact::LeadAssigned { .. } | Fact::Given { .. }
+                )
+                .then_some(seen.id)
             })
             .collect();
         let mut referenced = self
@@ -350,6 +354,11 @@ impl Loaded {
                     sets_aside: result, ..
                 } => results.contains(result),
                 Fact::Assigned {
+                    replaces,
+                    sets_aside,
+                    ..
+                }
+                | Fact::LeadAssigned {
                     replaces,
                     sets_aside,
                     ..
@@ -433,7 +442,11 @@ pub(super) fn set_aside(facts: &[FactSeen]) -> BTreeSet<Id> {
     facts
         .iter()
         .filter_map(|seen| match &seen.fact {
-            Fact::Assigned { sets_aside, .. } => *sets_aside,
+            Fact::Assigned { by, sets_aside, .. } | Fact::LeadAssigned { by, sets_aside, .. }
+                if *by == seen.written_by =>
+            {
+                *sets_aside
+            }
             // A steering reopen (row m3-steer-table-inside), from its proved writer.
             Fact::Reopened { by, sets_aside } if *by == seen.written_by => Some(*sets_aside),
             _ => None,
@@ -441,21 +454,35 @@ pub(super) fn set_aside(facts: &[FactSeen]) -> BTreeSet<Id> {
         .collect()
 }
 
-/// A take writes the self-assignment and the acceptance in one act. The gate can
-/// subsequently close, but that pair still proves it was open for the take.
-fn recorded_take(facts: &[FactSeen], bases: &BTreeMap<Id, Id>) -> bool {
-    facts.iter().any(|assigned| {
+/// A self-assignment accepted in the same act proves a take, not a lead's
+/// assignment. Only an unproved non-owner assignment needs the live lead.
+fn assignment_rules(
+    facts: &[FactSeen],
+    bases: &BTreeMap<Id, Id>,
+    owner: Option<Id>,
+) -> (bool, bool) {
+    let mut took = false;
+    let mut needs_lead = false;
+    for assigned in facts {
         let Fact::Assigned { to, by, .. } = assigned.fact else {
-            return false;
+            continue;
         };
-        to == by
-            && by == assigned.written_by
+        if by != assigned.written_by {
+            continue;
+        }
+        if to == by
             && facts.iter().any(|accepted| {
                 matches!(accepted.fact, Fact::Accepted { by: who, .. } if who == by)
                     && accepted.written_by == by
                     && bases[&accepted.id] == bases[&assigned.id]
             })
-    })
+        {
+            took = true;
+        } else if owner.is_some_and(|owner| owner != by) {
+            needs_lead = true;
+        }
+    }
+    (took, needs_lead)
 }
 
 /// A task read needs the writer and moment, not a manufactured store stamp.
@@ -566,8 +593,8 @@ impl Act<'_> {
     /// Reads one task inside the call's place. A task that is not there, is outside the place or is not shown to
     /// this act's reader answers as one that does not exist; one that stands and whose rows do not read is refused
     /// as unreadable, never read as a task with fewer rows.
-    pub fn load(&self, task: Id) -> Result<Loaded, Refusal> {
-        self.try_load(task)
+    pub fn load(&self, task: Id) -> Reading<Loaded> {
+        self.try_load(task)?
             .ok_or_else(|| match self.task_row(task) {
                 Some(_) => refuse(
                     words::ROW_UNREADABLE,
@@ -575,6 +602,7 @@ impl Act<'_> {
                 ),
                 None => refuse(words::NO_SUCH_TASK, "no task with that id at this place"),
             })
+            .map_err(Into::into)
     }
 
     fn task_row(&self, task: Id) -> Option<Row> {
@@ -583,12 +611,13 @@ impl Act<'_> {
         })
     }
 
-    pub fn try_load(&self, task: Id) -> Option<Loaded> {
+    pub fn try_load(&self, task: Id) -> Reading<Option<Loaded>> {
         self.load_after(task, &[])
     }
 
-    pub(super) fn load_after(&self, task: Id, puts: &[&Draft]) -> Option<Loaded> {
+    pub(super) fn load_after(&self, task: Id, puts: &[&Draft]) -> Reading<Option<Loaded>> {
         self.load_with_leads(task, puts, &mut BTreeMap::new())
+            .transpose()
     }
 
     /// A walk asks once per project, never once per task and never across acts.
@@ -597,7 +626,7 @@ impl Act<'_> {
         task: Id,
         puts: &[&Draft],
         leads: &mut BTreeMap<Id, Option<Id>>,
-    ) -> Option<Loaded> {
+    ) -> Option<Reading<Loaded>> {
         let rows = TaskRows { act: self, puts };
         let row = rows
             .get(&task_key(task))
@@ -729,19 +758,27 @@ impl Act<'_> {
             reports.iter().map(|(seen, _)| seen.clone()).collect(),
         );
         let closed = state::closed_tries(&results_seen, &reports_seen);
+        let (took, needs_lead) = assignment_rules(&facts, &fact_bases, owner);
         let lead = match row.place.project {
-            Axis::One(project) => *leads
-                .entry(project)
-                .or_insert_with(|| self.project_lead(row.place)),
-            Axis::Whole => None,
+            Axis::One(project) if needs_lead && meta.role != Role::Ask => {
+                if let Some(lead) = leads.get(&project) {
+                    *lead
+                } else {
+                    let lead = match self.read_lead(row.place) {
+                        Ok(lead) => lead,
+                        Err(stop) => return Some(Err(stop)),
+                    };
+                    leads.insert(project, lead);
+                    lead
+                }
+            }
+            _ => None,
         };
         // Only the fold sees earlier eligibility. Admission always uses the current gate.
         let pauses = Pauses::read(task, &facts, &fact_bases, &reports, &report_bases)?;
         let rules = FoldRules {
             lead,
-            open_to_take: meta.open_to_take
-                || !pauses.history.is_empty()
-                || recorded_take(&facts, &fact_bases),
+            open_to_take: meta.open_to_take || !pauses.history.is_empty() || took,
             is_ask: meta.role == Role::Ask,
         };
         let standing = facts::fold(
@@ -770,7 +807,7 @@ impl Act<'_> {
             &set_aside,
             settled.is_some(),
         );
-        Some(Loaded {
+        Some(Ok(Loaded {
             id: task,
             place: row.place,
             line: body.label,
@@ -788,12 +825,12 @@ impl Act<'_> {
             rules,
             standing,
             state,
-        })
+        }))
     }
 
     /// A cut cannot tolerate the lossy defaults used for display by `Meta::read`.
     /// Check the original fields before a consult overlays its current assignee.
-    pub(super) fn checked_task(&self, task: Id, row: &Row) -> Option<Loaded> {
+    pub(super) fn checked_task(&self, task: Id, row: &Row) -> Option<Reading<Loaded>> {
         let (body, []) = postcard::take_from_bytes::<EntityBody>(&row.body).ok()? else {
             return None;
         };
@@ -805,9 +842,11 @@ impl Act<'_> {
         if (meta.role == Role::Ask) != meta.ask.is_some() {
             return None;
         }
-        let loaded = self.try_load(task)?;
-        loaded.standing.owner?;
-        loaded.parts_complete().then_some(loaded)
+        let loaded = self.try_load(task).transpose()?;
+        match loaded {
+            Ok(task) if task.standing.owner.is_none() || !task.parts_complete() => None,
+            other => Some(other),
+        }
     }
 
     /// The tasks at the call's place that this act's view gives, in the order of their keys, from the row after
@@ -825,8 +864,8 @@ impl Act<'_> {
         after: Option<Id>,
         tasks_most: usize,
         first: impl Fn(&Meta) -> bool,
-        keep: impl Fn(&Loaded) -> bool,
-    ) -> Walked {
+        keep: impl Fn(&Loaded) -> Reading<bool>,
+    ) -> Reading<Walked> {
         let filter = Filter {
             kinds: vec![kinds::TASK],
             inside: Some(self.cx.place),
@@ -855,14 +894,17 @@ impl Act<'_> {
             if passed {
                 continue;
             }
-            match last.and_then(|task| self.load_with_leads(task, &[], &mut leads)) {
-                Some(task) if keep(&task) => walked.tasks.push(task),
+            match last
+                .and_then(|task| self.load_with_leads(task, &[], &mut leads))
+                .transpose()?
+            {
+                Some(task) if keep(&task)? => walked.tasks.push(task),
                 Some(_) => {}
                 None => walked.unreadable += 1,
             }
         }
         walked.next = last.filter(|_| page.len() > tasks_most);
-        walked
+        Ok(walked)
     }
 
     /// One task as a read gives it. `states`: the states of the tasks at hand, for "ready"; a task it waits on
@@ -872,18 +914,14 @@ impl Act<'_> {
         task: &Loaded,
         with_brief: bool,
         states: &BTreeMap<Id, TaskState>,
-    ) -> TaskSeen {
-        let waits: Vec<Option<TaskState>> = task
-            .meta
-            .waits_on
-            .iter()
-            .map(|on| {
-                states
-                    .get(on)
-                    .copied()
-                    .or_else(|| self.try_load(*on).map(|on| on.state))
-            })
-            .collect();
+    ) -> Reading<TaskSeen> {
+        let mut waits = Vec::with_capacity(task.meta.waits_on.len());
+        for on in &task.meta.waits_on {
+            waits.push(match states.get(on) {
+                Some(state) => Some(*state),
+                None => self.try_load(*on)?.map(|on| on.state),
+            });
+        }
         let closing = task.closing();
         let result = closing.map(|(seen, row)| ResultSeen {
             outcome: row.outcome,
@@ -920,7 +958,7 @@ impl Act<'_> {
                 settlement: task.settled.as_ref().map(|(how, _)| how.clone()),
             }
         });
-        TaskSeen {
+        Ok(TaskSeen {
             task: task.id,
             line: task.line.clone(),
             role: task.meta.role,
@@ -946,7 +984,7 @@ impl Act<'_> {
             done_at: (task.state == TaskState::Done)
                 .then(|| closing.map(|(seen, _)| seen.at))
                 .flatten(),
-        }
+        })
     }
 
     /// Every revision of a task's brief, the first one first, read from the entity's document through this act's

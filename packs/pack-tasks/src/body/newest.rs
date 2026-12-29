@@ -2,12 +2,11 @@
 //! for is walked and ordered before the page is cut, so the first page holds the newest of the place, not of one walk.
 
 use super::rows::{Loaded, ceilings};
-use super::{Act, refuse};
+use super::{Act, Reading, refuse};
 use crate::facts::{Fact, FactSeen};
 use crate::forms::ListSeen;
 use crate::words;
 use core_pack_api::base::fingerprint::Id;
-use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Moment;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
@@ -42,12 +41,12 @@ impl Act<'_> {
         &self,
         after: Option<Id>,
         count: usize,
-        keep: impl Fn(&Loaded) -> bool,
-    ) -> Result<ListSeen, Refusal> {
+        keep: impl Fn(&Loaded) -> Reading<bool>,
+    ) -> Reading<ListSeen> {
         let (mut ordered, mut states) = (Vec::new(), BTreeMap::new());
         let (mut unreadable, mut from) = (0, None);
         loop {
-            let walked = self.walk_where(from, ceilings::TASKS_READ, |_| true, &keep);
+            let walked = self.walk_where(from, ceilings::TASKS_READ, |_| true, &keep)?;
             unreadable += walked.unreadable;
             ordered.extend(walked.tasks.iter().map(order));
             states.extend(Self::states(&walked.tasks));
@@ -59,7 +58,7 @@ impl Act<'_> {
         ordered.sort_unstable();
         let after = match after {
             None => None,
-            Some(after) => Some(self.try_load(after).map(|task| order(&task)).ok_or_else(|| {
+            Some(after) => Some(self.try_load(after)?.map(|task| order(&task)).ok_or_else(|| {
                 refuse(
                     words::INPUT_UNREADABLE,
                     "the `after` of a newest-first read names no task of this place the reader is shown",
@@ -70,11 +69,11 @@ impl Act<'_> {
         let next =
             (given.end < ordered.len() && !given.is_empty()).then(|| ordered[given.end - 1].1);
         let (mut tasks, mut waits, mut short_names) = (Vec::new(), Vec::new(), Vec::new());
-        for task in ordered[given]
-            .iter()
-            .filter_map(|(_, task)| self.try_load(*task))
-        {
-            tasks.push((0, self.seen(&task, false, &states)));
+        for (_, id) in &ordered[given] {
+            let Some(task) = self.try_load(*id)? else {
+                continue;
+            };
+            tasks.push((0, self.seen(&task, false, &states)?));
             waits.extend(task.task_wait());
             short_names.extend(task.task_short_name());
         }

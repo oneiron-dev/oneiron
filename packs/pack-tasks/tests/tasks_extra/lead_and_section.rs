@@ -1,4 +1,4 @@
-//! Project authority, task pages and the reader's TASKS section, through a rooted vault.
+// Project authority, task pages and the reader's TASKS section, through a rooted vault.
 
 #[path = "../laboratory/mod.rs"]
 mod laboratory;
@@ -268,4 +268,126 @@ fn tasks_board_section_honors_who_filters_and_ask_consult_recovery() {
     let _: Answered = t.call(None, verbs::ANSWER, &says(asked.ask, "yes", vec![], None));
     let section: SectionAnswer = t.call(None, FRAME_PEEK, &request);
     assert!(!section.rows.iter().any(|row| row.key == key(asked.ask)));
+}
+
+#[path = "../laboratory/seats.rs"]
+mod seats;
+
+#[test]
+fn lead_assignment_survives_lead_change_and_clear() {
+    let (mut t, place, lead, mira, pip) = seats::garden();
+    let next = t.v.let_in("Bea", Some(place));
+    let made: Created =
+        t.v.done_by(Some(mira.key), verbs::CREATE, &open("plant peas"), place);
+    let task = made.task;
+    let give = AssignArgs {
+        task,
+        to: who(&pip),
+    };
+    let _: Moved = t.v.done_by(Some(lead.key), verbs::ASSIGN, &give, place);
+    let taken: Moved = t.v.done_by(Some(pip.key), verbs::ACCEPT, &of(task), place);
+    let members = [mira.person, pip.person];
+    for replacement in [Some(next.person), None] {
+        t.v.set_project_seats(place, &members, replacement);
+        let seen: TaskSeen = t.v.owner(verbs::GET, &of(task), place);
+        assert_eq!(
+            (seen.assignee, seen.holder),
+            (Some(who(&pip)), Some(who(&pip)))
+        );
+        assert_eq!(
+            (seen.state, seen.attempt),
+            (TaskState::Taken, taken.attempt)
+        );
+    }
+    let finish = result(task, taken.attempt, "planted");
+    let done: Moved = t.v.done_by(Some(pip.key), verbs::FINISH, &finish, place);
+    assert_eq!(done.state, TaskState::Done);
+    for replacement in [Some(next.person), None] {
+        t.v.set_project_seats(place, &members, replacement);
+        let seen: TaskSeen = t.v.owner(verbs::GET, &of(task), place);
+        assert_eq!(seen.state, TaskState::Done);
+        assert_eq!(seen.result.unwrap().attempt, taken.attempt);
+    }
+}
+
+#[test]
+fn held_or_refused_seats_never_silently_drop_lead_authority() {
+    use core_pack_api::HeldAct;
+    use core_pack_api::base::register::{Name, Refusal};
+
+    let (mut t, place, lead, mira, pip) = seats::garden();
+    let made: Created =
+        t.v.done_by(Some(mira.key), verbs::CREATE, &open("plant peas"), place);
+    let task = made.task;
+    let give = AssignArgs {
+        task,
+        to: who(&pip),
+    };
+    let revise = ReviseArgs {
+        line: Some("plant early".into()),
+        ..ReviseArgs::of(task)
+    };
+    let held = HeldAct(id("seats"));
+    let reason = Refusal::new(core_grant::words::MISSING_POWER, "no seats for this reader");
+    let blocked = |rows: &seats::Replay, verb: Name, args: Vec<u8>| {
+        let answer = rows
+            .call(lead, verb.clone(), args.clone(), PortAnswer::Held(held))
+            .unwrap();
+        assert_eq!(answer.waits_on, Some(held), "{verb}");
+        assert!(answer.batch.wants.is_empty());
+        let refusal = rows.call(lead, verb, args, PortAnswer::Refused(reason.clone()));
+        assert_eq!(refusal.unwrap_err(), reason);
+    };
+    let before = seats::Replay::new(&mut t, place);
+    blocked(&before, verbs::ASSIGN, bytes(&give));
+    blocked(&before, verbs::REVISE, bytes(&revise));
+    blocked(&before, verbs::CANCEL, bytes(&note(task, "too late")));
+    blocked(&before, verbs::CREATE, bytes(&open("needs a partner")));
+    let owner = before.call(
+        mira,
+        verbs::CANCEL,
+        bytes(&note(task, "")),
+        PortAnswer::Held(held),
+    );
+    assert_eq!(owner.unwrap().waits_on, None);
+
+    let _: Moved = t.v.done_by(Some(lead.key), verbs::ASSIGN, &give, place);
+    let mut rows = seats::Replay::new(&mut t, place);
+    let seen = rows
+        .call(mira, verbs::GET, bytes(&of(task)), PortAnswer::Held(held))
+        .unwrap();
+    assert_eq!(decode::<TaskSeen>(&seen.output).assignee, Some(who(&pip)));
+    rows.as_legacy(task);
+    blocked(&rows, verbs::GET, bytes(&of(task)));
+    let seats = Some((
+        Some(who(&lead)),
+        Vec::<Id>::new(),
+        vec![who(&pip)],
+        Vec::<Id>::new(),
+    ));
+    let seen = rows
+        .call(
+            mira,
+            verbs::GET,
+            bytes(&of(task)),
+            PortAnswer::Answered(bytes(&seats)),
+        )
+        .unwrap();
+    assert_eq!(decode::<TaskSeen>(&seen.output).assignee, Some(who(&pip)));
+}
+
+#[test]
+fn normal_install_grants_people_read_for_companion_partner() {
+    let (mut t, place, _, mira, pip) = seats::garden();
+    let bind = BindCompanionArgs {
+        agent: pip.person,
+        behind: mira.person,
+    };
+    let answer =
+        t.v.owner_answer(BIND_COMPANION, &bind, core_vault::log::log_place());
+    t.v.done_or_confirmed(answer, &BIND_COMPANION);
+    let made: Created =
+        t.v.done_by(Some(pip.key), verbs::CREATE, &open("water peas"), place);
+    let seen: TaskSeen = t.v.owner(verbs::GET, &of(made.task), place);
+    assert_eq!(seen.partner, Some(who(&mira)));
 }

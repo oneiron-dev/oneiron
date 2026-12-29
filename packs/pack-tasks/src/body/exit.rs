@@ -2,7 +2,7 @@
 
 use super::expected::moved;
 use super::rows::{entry_key, settlement_key, task_of_part_key};
-use super::{Act, refuse};
+use super::{Act, Reading, refuse};
 use crate::facts::Fact;
 use crate::forms::{PauseHandedInArgs, TaskRef, TriesSeen, TriesWire};
 use crate::state::{ReportKind, TaskState};
@@ -45,7 +45,7 @@ impl Act<'_> {
                 "handed-in pause requires a positive hand-in ordinal",
             ));
         }
-        let task = self.ordinary_task(args.task)?;
+        let task = ready!(self.ordinary_task(args.task));
         if task.place != self.cx.place {
             return Err(refuse(words::NO_SUCH_TASK, "no task at this exact place"));
         }
@@ -85,10 +85,9 @@ impl Act<'_> {
                 "expected an open gate and one live try",
             ));
         }
-        let cut = self.place_table_cut()?;
-        let (proof, seq) = self
-            .compare_with_cut(cut, args.expected, Some(args.task))?
-            .ok_or_else(moved)?;
+        let cut = ready!(self.place_table_cut());
+        let (proof, seq) =
+            ready!(self.compare_with_cut(cut, args.expected, Some(args.task))).ok_or_else(moved)?;
         if Some(args.attempt) != args.expected.attempt
             || proof.attempt != holder.attempt
             || proof.holder != holder.by
@@ -126,7 +125,7 @@ impl Act<'_> {
 
     /// Computes the exact-place table cut `T` for an authorized caller with whole-place sight.
     /// Matches `body::table::Table::cut` byte-for-byte without weakening Owner-only `tasks.list`.
-    fn place_table_cut(&self) -> Result<TableCut, Refusal> {
+    fn place_table_cut(&self) -> Reading<TableCut> {
         const DOCUMENT: Name = Name::new("memory.document");
         let whole_place = self.cx.scope.sights.iter().any(|sight| {
             self.cx.place.is_inside(&sight.place)
@@ -134,7 +133,7 @@ impl Act<'_> {
                 && sight.floor >= level::RESTRICTED
         });
         if !whole_place {
-            return Err(moved());
+            return Err(moved().into());
         }
         let mut versions: BTreeMap<RowKey, (Id, Id)> = BTreeMap::new();
         let mut edits = 0u64;
@@ -144,7 +143,7 @@ impl Act<'_> {
                 continue;
             }
             let task = Id::from_stored(&key).ok_or_else(moved)?;
-            let loaded = self.checked_task(task, &row).ok_or_else(moved)?;
+            let loaded = self.checked_task(task, &row).ok_or_else(moved)??;
             let head = DocumentId::head(EntityId(loaded.id));
             let document = self
                 .core
@@ -152,7 +151,7 @@ impl Act<'_> {
                 .read_at(self.view, head, None)
                 .ok_or_else(moved)?;
             if !document.waiting.is_empty() || !document.skipped.is_empty() {
-                return Err(moved());
+                return Err(moved().into());
             }
             let briefs = crate::revisions::read(&document.text);
             let whole: String = briefs
@@ -161,11 +160,11 @@ impl Act<'_> {
                 .map(|(brief, n)| crate::revisions::block(n, brief))
                 .collect();
             if whole != document.text {
-                return Err(moved());
+                return Err(moved().into());
             }
             for (dkey, drow) in self.view.scan(&DOCUMENT, &loaded.id.to_stored()) {
                 if briefs.is_empty() || drow.place != loaded.place || drow.body.is_empty() {
-                    return Err(moved());
+                    return Err(moved().into());
                 }
                 versions.insert(
                     RowKey::new(DOCUMENT, dkey),
@@ -188,7 +187,7 @@ impl Act<'_> {
                 let history = histories.get_mut(&task).ok_or_else(moved)?;
                 let rkey = RowKey::new(kind.clone(), key);
                 if row.kind != kind || (kind == kinds::SETTLEMENT && rkey != settlement_key(task)) {
-                    return Err(moved());
+                    return Err(moved().into());
                 }
                 if kind == kinds::ENTRY {
                     let entry = row.read_in_form::<EntryRow>().map_err(|_| moved())?;
@@ -196,7 +195,7 @@ impl Act<'_> {
                         || entry.task != task
                         || rkey != entry_key(task, entry.event.seq)
                     {
-                        return Err(moved());
+                        return Err(moved().into());
                     }
                     history.push((entry, row.stamp.basis));
                 }
@@ -214,11 +213,11 @@ impl Act<'_> {
                         || base.checked_add(offset) != Some(row.event.seq)
                         || row.source != source
                     {
-                        return Err(moved());
+                        return Err(moved().into());
                     }
                 }
                 if targets.insert(source, task).is_some() {
-                    return Err(moved());
+                    return Err(moved().into());
                 }
             }
         }
@@ -239,13 +238,16 @@ impl Act<'_> {
     /// `handed_in_pauses` and `accepted` compatibly when present.
     pub(super) fn exit_tries(&self, raw: &[u8]) -> Result<Answer, Refusal> {
         let mut answer = self.table_tries(raw)?;
+        if answer.waits_on.is_some() {
+            return Ok(answer);
+        }
         let (args, _) = postcard::take_from_bytes::<TaskRef>(raw).map_err(|_| {
             refuse(
                 words::INPUT_UNREADABLE,
                 "the arguments of tasks.tries do not read as its input form",
             )
         })?;
-        let task = self.load(args.task)?;
+        let task = ready!(self.load(args.task));
         if task.pauses.handed_in.is_empty() && task.accepted.is_empty() {
             return Ok(answer);
         }

@@ -6,14 +6,19 @@ use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes;
 use core_pack_api::{CompiledBody, Declaration, NameTable, NameTables};
 
-/// The names the core owns that the pack uses: Check-in's classes and Grant's read power.
+/// The names the core owns that the pack uses, including the read powers of Memory and People.
 struct TheCore;
 
 impl NameTables for TheCore {
     fn holds(&self, table: NameTable, name: &Name) -> bool {
         match table {
             NameTable::CheckinClass => classes::ALL.contains(name),
-            NameTable::Power => name == &core_pack_api::decls::grant::powers::READ || name == &HAND_IN_CUT || name == &DISPATCH_WAKE,
+            NameTable::Power => {
+                name == &core_pack_api::decls::grant::powers::READ
+                    || name == &core_gate::core_body::part_b::people::READ
+                    || name == &HAND_IN_CUT
+                    || name == &DISPATCH_WAKE
+            }
             // The board's port, which the pack `board` offers when it is installed.
             NameTable::Port => name == &ports::BOARD_SECTION,
             _ => false,
