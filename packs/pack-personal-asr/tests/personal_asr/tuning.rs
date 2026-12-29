@@ -247,6 +247,74 @@ fn s2_another_member_who_binds_their_role_to_this_packs_offer_is_never_served_by
     assert!(theirs.adapters.is_empty(), "the member reads none of the Owner's adapters or numbers");
 }
 
+/// The only workload in `serving` before the first run is the configured template.
+fn trainer_ref(vault: &mut Vault) -> WorkloadRef {
+    let (key, _) = rows_in(vault, &pack_gpu_jobs::kinds::WORKLOAD)
+        .pop()
+        .expect("the pinned trainer");
+    WorkloadRef {
+        workload: Id::from_stored(&key.key).expect("workload id"),
+    }
+}
+
+#[test]
+fn asr_tune_pins_per_run_workload_spec_with_base_rank_and_clips() {
+    use pack_gpu_jobs::forms::{OrderRef, OrderSeen, WorkloadSeen};
+    use pack_gpu_jobs::verbs::{ORDER_READ, WORKLOAD_READ};
+    use pack_personal_asr::forms::AsrTuneSpec;
+    use pack_personal_asr::rows::{ClipRow, SPLITS_VERSION};
+
+    let mut vault = serving();
+    let template = trainer_ref(&mut vault);
+    super::set_own(&mut vault, None, keys::BASE, Value::Text("personal-base".into()));
+    super::set_own(&mut vault, None, keys::TUNE_RANK, Value::Int(8));
+    let train = a_clip_in(&mut vault, place(), Split::Train, "train");
+    let label = ClipCorrectArgs { clip: train, text: "my training words".into() };
+    let _: ClipCorrected = vault.owner(verbs::CLIP_CORRECT, &label, place());
+    let held_out = a_corrected_clip(&mut vault, place(), Split::HeldOut, "held-out");
+    let _ = a_clip_in(&mut vault, place(), Split::Train, "unlabelled");
+
+    let asked: TuneAsked = vault.owner(verbs::TUNE, &(), place());
+    let order: OrderSeen = vault.owner(ORDER_READ, &OrderRef { order: asked.order }, place());
+    let run = WorkloadRef { workload: order.row.workload };
+    assert_ne!(run, template);
+    let seen: WorkloadSeen = vault.owner(WORKLOAD_READ, &run, place());
+    let pin = seen.row.pin;
+    assert_eq!(pin.scope_form, scope::SCOPE_FORM);
+    assert_eq!(pin.request, trainer().request);
+    assert_eq!(order.row.request, pin.request);
+    let spec: AsrTuneSpec = postcard::from_bytes(&pin.spec).expect("the run's trainer spec");
+    assert_eq!(spec.trainer_workload, template.workload);
+    assert_eq!(spec.base, "personal-base");
+    assert_eq!(spec.rank, Some(8));
+    assert_eq!(spec.splits_version, SPLITS_VERSION);
+    assert!(spec.clips.iter().all(|c| c.clip != held_out));
+    assert_eq!(spec.clips.len(), 1);
+    let clip = &spec.clips[0];
+    assert_eq!(clip.clip, train);
+    assert_eq!(clip.label, label.text);
+    let kept = rows_in(&mut vault, &kinds::CLIP)
+        .into_iter()
+        .filter_map(|(_, row)| row.read_in_form::<ClipRow>().ok())
+        .find(|c| c.clip == train)
+        .expect("the training clip");
+    assert_eq!(spec.train_ms, kept.length_ms);
+    assert_eq!(clip.audio, kept.audio);
+    assert_eq!(clip.media_type, kept.media_type);
+}
+
+#[test]
+fn a_withdrawn_trainer_allows_no_new_pin_or_order() {
+    let mut vault = serving();
+    let template = trainer_ref(&mut vault);
+    let _: WorkloadRef = vault.owner(pack_gpu_jobs::verbs::WORKLOAD_WITHDRAW, &template, place());
+    let _ = a_corrected_clip(&mut vault, place(), Split::Train, "train");
+    let refusal = refused(vault.owner_answer(verbs::TUNE, &(), place()));
+    assert_eq!(refusal.word, pack_gpu_jobs::words::WORKLOAD_WITHDRAWN);
+    assert_eq!(rows_in(&mut vault, &pack_gpu_jobs::kinds::WORKLOAD).len(), 1);
+    assert!(rows_in(&mut vault, &pack_gpu_jobs::kinds::ORDER).is_empty());
+}
+
 /// `asr.tune.min_minutes` says when a run is DUE, to the hourly job alone. With nothing set a person's own call gets
 /// the run it asks for, of seconds of corrected speech; with none at all it is refused, since there is nothing to
 /// train on. The job orders none under the bar, and one at it (the Owner's row says that such an order never asks).

@@ -55,6 +55,7 @@ pub fn declaration() -> Declaration {
     d.grant_asked = GrantAsked {
         powers: [
             verbs::LABEL_OWED, verbs::TUNE_DUE, verbs::RUN_SETTLE, verbs::SLOT_SERVE, verbs::SLOT_DESCRIBE, other::OFFERS, other::ATTEMPT_FREE_UNKEPT,
+            other::GPU_WORKLOAD_READ, other::GPU_WORKLOAD_PIN,
             other::GPU_ORDER_PLACE, other::GPU_ORDER_READ, other::GPU_OUTPUT_READ,
         ]
         .into_iter()

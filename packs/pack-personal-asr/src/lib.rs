@@ -101,7 +101,10 @@ pub mod other {
     pub const ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     /// The hub's fill turn of a place: named in `ActInput::binds` by a call that may be held (its section 0a).
     pub const FILL_TURN: Name = Name::new("model.fill");
-    // NAMES[gpu-jobs]: one order a run, its read and its outputs.
+    // NAMES[gpu-jobs]: one pinned trainer and order per run, the order's read and its outputs.
+    pub const GPU_WORKLOAD_READ: Name = Name::new("gpu.workload.read");
+    pub const GPU_WORKLOAD_PIN: Name = Name::new("gpu.workload.pin");
+    pub const GPU_WORKLOAD_WITHDRAWN: Name = Name::new("gpu.workload_withdrawn");
     pub const GPU_ORDER_PLACE: Name = Name::new("gpu.order.place");
     pub const GPU_ORDER_READ: Name = Name::new("gpu.order.read");
     pub const GPU_OUTPUT_READ: Name = Name::new("gpu.output.read");

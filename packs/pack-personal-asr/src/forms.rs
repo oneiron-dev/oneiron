@@ -109,6 +109,28 @@ pub struct Vocabulary {
     pub score: Option<u32>,
 }
 
+/// One labelled training clip. The audio stays in the vault, named by its blob hash.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsrTuneClip {
+    pub clip: Id,
+    pub audio: BlobHash,
+    pub media_type: String,
+    pub label: String,
+}
+
+/// The trainer's input in `WorkloadPin.spec`, encoded with postcard for one run.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AsrTuneSpec {
+    pub trainer_workload: Id,
+    pub base: String,
+    pub rank: Option<u32>,
+    pub splits_version: u32,
+    /// The training time the person corrected or confirmed, as on the run row.
+    pub train_ms: u64,
+    /// All visible labelled training clips, including teacher labels, in clip key order.
+    pub clips: Vec<AsrTuneClip>,
+}
+
 /// What `asr.tune` answers: the run's id and its order's state as `gpu-jobs` answered it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TuneAsked {

@@ -5,10 +5,12 @@ use super::slot::Runtime;
 use super::{AsrBody, adapters_of, answer, draft, in_force, person, row_of, rows_anywhere, rows_of};
 use core_pack_api::rows::scope::Place;
 use crate::body::adapters::{compared_with, put_in_force};
-use crate::forms::{DecodeAsked, Decoded, JobDone, RunRef, RunSeen, TuneAsked};
+use crate::forms::{
+    AsrTuneClip, AsrTuneSpec, DecodeAsked, Decoded, JobDone, RunRef, RunSeen, TuneAsked,
+};
 use crate::gpu_forms::{
     self, Limits, OrderClass, OrderOutcome, OrderRef, OrderSeen, OrderState, OutputAsk,
-    OutputsSeen, PlaceArgs, Wait, Wishes,
+    OutputsSeen, PlaceArgs, Wait, Wishes, WorkloadPin, WorkloadRef, WorkloadSeen,
 };
 use crate::rows::{self, AdapterRow, AdapterState, ClipRow, LabelBy, LabelRow, Numbers, RunEnd, RunRow, Split};
 use crate::scoring::{self, Pair};
@@ -66,6 +68,39 @@ fn train_ms(clips: &[(RowKey, Place, ClipRow)], labels: &BTreeMap<Id, LabelRow>)
     clips.iter().filter(|(_, _, c)| c.split == Split::Train && by_person(&c.clip)).map(|(_, _, c)| c.length_ms).sum()
 }
 
+/// Use the same view as the guard. `View::scan` gives clips in key order; filtering
+/// preserves that order without sorting or reading the audio.
+fn tune_spec(
+    trainer_workload: Id,
+    base: String,
+    rank: Option<u32>,
+    train_ms: u64,
+    clips: Vec<(RowKey, Place, ClipRow)>,
+    mut labels: BTreeMap<Id, LabelRow>,
+) -> AsrTuneSpec {
+    let clips = clips
+        .into_iter()
+        .filter(|(_, _, c)| c.split == Split::Train)
+        .filter_map(|(_, _, c)| {
+            let label = labels.remove(&c.clip)?;
+            Some(AsrTuneClip {
+                clip: c.clip,
+                audio: c.audio,
+                media_type: c.media_type,
+                label: label.text,
+            })
+        })
+        .collect();
+    AsrTuneSpec {
+        trainer_workload,
+        base,
+        rank,
+        splits_version: rows::SPLITS_VERSION,
+        train_ms,
+        clips,
+    }
+}
+
 /// The guard of a run, the verb's and the due job's alike: no run of the person open, and training clips with some
 /// speech of theirs that they corrected or confirmed (with none at all there is nothing to train on). Else no order
 /// is placed. How much of it makes a run DUE (`asr.tune.min_minutes`) is the job's to ask, never of a person's own
@@ -100,10 +135,59 @@ impl AsrBody {
 
     /// Places ONE order for a run of `person` at `gpu-jobs`, local only: `rent_from: None` never rents a box, so it
     /// runs on a machine of the vault or waits. The caller's key is the run's id: placed twice, it is one order.
-    fn place_run(&self, cx: &ActContext, core: &dyn CoreCalls, person: Id, base: String, workload: Id, train_ms: u64, rank: Option<u32>) -> Result<Result<RunRow, HeldAct>, Refusal> {
+    fn place_run(
+        &self,
+        cx: &ActContext,
+        core: &dyn CoreCalls,
+        person: Id,
+        spec: AsrTuneSpec,
+    ) -> Result<Result<RunRow, HeldAct>, Refusal> {
+        let trainer = WorkloadRef {
+            workload: spec.trainer_workload,
+        };
+        let read = inner(core, &other::GPU_WORKLOAD_READ, args_of(&trainer));
+        let template: WorkloadSeen = match read {
+            Inner::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| {
+                Refusal::new(words::INPUT_UNREADABLE, "gpu.workload.read answered another form")
+            })?,
+            Inner::Held(held) => return Ok(Err(held)),
+            Inner::Not(refusal) => return Err(refusal),
+        };
+        if template.workload != trainer.workload {
+            return Err(Refusal::new(
+                words::NO_WORKLOAD,
+                "gpu.workload.read returned another trainer",
+            ));
+        }
+        if template.row.withdrawn {
+            return Err(Refusal::new(
+                other::GPU_WORKLOAD_WITHDRAWN,
+                "the trainer named by asr.tune.workload was withdrawn",
+            ));
+        }
+        let pin = WorkloadPin {
+            spec: postcard::to_allocvec(&spec).expect("a trainer's spec encodes"),
+            ..template.row.pin
+        };
+        // A held pin must not send a dropped clip or a superseded label on approval.
+        let binds = spec
+            .clips
+            .iter()
+            .flat_map(|c| [rows::clip_key(person, c.clip), rows::label_key(person, c.clip)])
+            .collect();
+        let input = ActInput { binds, ..args_of(&pin) };
+        let WorkloadRef {
+            workload: run_workload,
+        } = match inner(core, &other::GPU_WORKLOAD_PIN, input) {
+            Inner::Done(bytes) => postcard::from_bytes(&bytes).map_err(|_| {
+                Refusal::new(words::INPUT_UNREADABLE, "gpu.workload.pin answered another form")
+            })?,
+            Inner::Held(held) => return Ok(Err(held)),
+            Inner::Not(refusal) => return Err(refusal),
+        };
         let run = Id::of(rows::RUN_PURPOSE, &[&person.to_stored(), &cx.act.to_stored()]);
         let place = PlaceArgs {
-            workload,
+            workload: run_workload,
             request: None,
             cutoff_ms: None,
             limits: Limits::default(),
@@ -121,7 +205,16 @@ impl AsrBody {
             Inner::Held(held) => return Ok(Err(held)),
             Inner::Not(refusal) => return Err(refusal),
         };
-        Ok(Ok(RunRow { run, order: outcome.order, base, splits_version: rows::SPLITS_VERSION, train_ms, rank, end: end_of(&outcome.state), asked_at: cx.at }))
+        Ok(Ok(RunRow {
+            run,
+            order: outcome.order,
+            base: spec.base,
+            splits_version: spec.splits_version,
+            train_ms: spec.train_ms,
+            rank: spec.rank,
+            end: end_of(&outcome.state),
+            asked_at: cx.at,
+        }))
     }
 
     pub(super) fn tune(&self, cx: &ActContext, view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
@@ -136,7 +229,8 @@ impl AsrBody {
         let have = train_ms(&clips, &labels);
         run_guard(&rows_anywhere(view, &kinds::RUN, person, "run"), have)?;
         let rank = self.setting(cx, &keys::TUNE_RANK).as_int().and_then(|r| u32::try_from(r).ok());
-        let run = match self.place_run(cx, core, person, base, workload, have, rank)? {
+        let spec = tune_spec(workload, base, rank, have, clips, labels);
+        let run = match self.place_run(cx, core, person, spec)? {
             Ok(run) => run,
             Err(held) => return Ok(Answer::waiting_on(held)),
         };
@@ -181,10 +275,14 @@ impl AsrBody {
                 continue;
             };
             let rank = self.person_setting(core, &keys::TUNE_RANK, person).as_int().and_then(|r| u32::try_from(r).ok());
-            match self.place_run(cx, core, person, base, workload, have, rank)? {
+            // The run stands where the person's latest clip stands.
+            let at = clips
+                .iter()
+                .max_by_key(|(_, _, c)| c.kept_at)
+                .map_or(cx.place, |(_, place, _)| *place);
+            let spec = tune_spec(workload, base, rank, have, clips, labels);
+            match self.place_run(cx, core, person, spec)? {
                 Ok(run) => {
-                    // The run stands where the person's latest clip stands.
-                    let at = clips.iter().max_by_key(|(_, _, c)| c.kept_at).map_or(cx.place, |(_, place, _)| *place);
                     batch = batch.put(draft(rows::run_key(person, run.run), kinds::RUN, at, &run));
                     done.written += 1;
                 }
