@@ -2,7 +2,7 @@
 //!
 //! A try (old `dispatch_byoa/dispatcher/execution.rs`, the endpoint arm) is: read the agent's definition
 //! (`agentdef.get`), take the ONE slug it names, read whether that slug is an offer bound to the role
-//! [`crate::ROLE`] here (`model.offers`), and make ONE attempt at that offer (`model.attempt.free.unkept`: the Gate keeps
+//! [`crate::ROLE`] here (`model.offers`), and make ONE unkept attempt at that offer (the Gate keeps
 //! no copy of the agent's words). What the endpoint answered is handed back as the try's exhaust, bytes as they came: the
 //! seat runs nothing and calls no verb for the agent (DISP-I7).
 
@@ -94,20 +94,43 @@ pub fn endpoints(shown: OffersShown) -> EndpointsSeen {
     EndpointsSeen { endpoints: able.chain(unable).collect() }
 }
 
-/// Whether a try at `slug` may be attempted: a slug the role does not bind here is refused, not passed on (old
-/// `dispatch_byoa/connector.rs`); an offer paid by use ends with model-routing's own word for its reason
-/// (`Unable::PaidNotCarried`: `model.paid_not_carried`, until the core's piece MW-1). The seat states no amount: the
-/// paid twin takes a quote in its frame, which the seat does not make (LEAD.md, NAMES-GAP).
+/// Whether a try at `slug` may be attempted, as reported by the hub at this place.
 pub fn may_attempt(shown: &OffersShown, slug: &str) -> Result<(), Name> {
-    if shown.able.iter().any(|offer| offer.offer == slug) {
-        return Ok(());
+    attempt_for(shown, slug).map(|_| ())
+}
+
+enum Attempt {
+    Free,
+    Paid,
+}
+
+/// Only an offer shown as payable by use can draw on the payer's line. A plan is
+/// already paid for. A passed-over offer carries no price: respect the hub's explicit
+/// refusal, and let its free attempt judge marked outside agents and resting offers.
+fn attempt_for(shown: &OffersShown, slug: &str) -> Result<Attempt, Name> {
+    if let Some(offer) = shown.able.iter().find(|offer| offer.offer == slug) {
+        return Ok(match offer.paid {
+            PaidBy::Use => Attempt::Paid,
+            PaidBy::Free | PaidBy::Plan => Attempt::Free,
+        });
     }
     match shown.unable.iter().find(|passed| passed.offer == slug) {
         Some(PassedOver { why: Unable::PaidNotCarried, .. }) => Err(Name::new("model.paid_not_carried")),
-        // Marked as an outside agent (served by an attempt that names it), or bound but resting, retired, not ready:
-        // model-routing's own attempt says why, with its own word.
-        Some(_) => Ok(()),
+        Some(_) => Ok(Attempt::Free),
         None => Err(words::SLUG_NOT_BOUND),
+    }
+}
+
+impl Attempt {
+    fn call(self, core: &dyn CoreCalls, asked: &AttemptAsked) -> InnerCall {
+        // The paid verb requires a quote in micro-USD. Neither the offer nor the run
+        // supplies a price, so bound the request to the smallest positive line hold.
+        let (verb, amount) = match self {
+            Self::Free => (outside::MODEL_ATTEMPT_FREE_UNKEPT, None),
+            Self::Paid => (outside::MODEL_ATTEMPT_PAID_UNKEPT, Some(1)),
+        };
+        let input = ActInput { args: encode(asked), amount, ..ActInput::default() };
+        core.call_verb(&verb, &input.encode())
     }
 }
 
@@ -209,9 +232,10 @@ impl SeatEndpoint {
         let Some(slug) = seen.fields.models.first() else { return Ok(failed(words::NO_ENDPOINT_NAMED)) };
         // The role binds the endpoint; the Owner's mark on its offer (`OfferRow.outside_agent`) keeps it out of every walk.
         let shown = offers(core)?;
-        if let Err(word) = may_attempt(&shown, slug) {
-            return Ok(failed(word));
-        }
+        let attempt = match attempt_for(&shown, slug) {
+            Ok(attempt) => attempt,
+            Err(word) => return Ok(failed(word)),
+        };
         // A forked child is sent the instructions it was started with; its seat and its endpoint are the ones above.
         match fork::instructions(core, &run)? {
             Ok(Some(rendered)) => seen.fields.instructions = rendered,
@@ -220,11 +244,10 @@ impl SeatEndpoint {
         }
         // THE PERSONA HOLE (the continuity plan, N3): a definition that names one is sent the kit of its agent, as
         // `persona` compiles it for this try, in every request: a try of this seat is ONE request, the first model
-        // call of its session, and nothing folds inside it. A kit that cannot be compiled (a refusal) ends the try
-        // before any send. A kit that serves NO row does not: the try runs without its person and its receipt says
-        // so (below). An endpoint with a host the Owner chose is served the kit as one on his own machines is (the
-        // Owner is sovereign in his own vault). The seat knows no window of the endpoint, so it names no room: the
-        // kit's own Setting bounds it where the Owner set one.
+        // call of its session, and nothing folds inside it. An absent compiler or an empty kit lets the try run
+        // without its person. Other refusals stop it before any send. An endpoint with a host the Owner chose is
+        // served the kit as one on his own machines is. The seat knows no window of the endpoint, so it names
+        // no room: the kit's own Setting bounds it where the Owner set one.
         let kit = match &seen.fields.persona_hole {
             None => None,
             Some(_) => {
@@ -232,16 +255,25 @@ impl SeatEndpoint {
                 let framed = ActInput { place: Some(place), args: encode(&asked), ..ActInput::default() }.encode();
                 match done_bytes(core.call_verb(&outside::PERSONA_KIT_COMPILE, &framed))? {
                     Ok(bytes) => Some(decode::<Kit>(&bytes, "the answer of persona.kit.compile")?),
+                    Err(word)
+                        if word == outside::NO_SUCH_VERB || word == outside::NOT_AVAILABLE_HERE =>
+                    {
+                        None
+                    }
                     Err(word) => return Ok(failed(word)),
                 }
             }
         };
-        // A hole the kit filled with no row is never dropped silently: the try runs, and its receipt says it ran
-        // without its person (a view may give none of the person's rows).
-        let answered_as = if kit.as_ref().is_some_and(|kit| kit.parts.is_empty()) { words::ANSWERED_WITHOUT_PERSON } else { words::ANSWERED };
+        let answered_as = if seen.fields.persona_hole.is_some()
+            && kit.as_ref().is_none_or(|kit| kit.parts.is_empty())
+        {
+            words::ANSWERED_WITHOUT_PERSON
+        } else {
+            words::ANSWERED
+        };
         let call = CallAsked { bind: Bind::Role(ROLE.to_string()), messages: request(&seen.fields, &run, kit.as_ref().map(|kit| kit.text.as_str())), tools: Vec::new(), params: BTreeMap::new(), schema: None, deadline: run.wrap_at, nobody_waits: false, voice: None };
         let asked = AttemptAsked { offer: slug.clone(), kind: CallKind::Generate, call, ends_when_held: false };
-        let bytes = match done_bytes(core.call_verb(&outside::MODEL_ATTEMPT_FREE_UNKEPT, &frame(&asked)))? {
+        let bytes = match done_bytes(attempt.call(core, &asked))? {
             Ok(bytes) => bytes,
             // The hub's word as it is, translated into nothing; the receipt says whether a request may have left.
             Err(word) => {

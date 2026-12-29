@@ -50,12 +50,14 @@ pub mod outside {
     pub const AGENTDEF_NO_SUCH_AGENT: Name = Name::new("agentdef.no_such_agent");
     /// What a run was started with, under the power of [`AGENTDEF_GET`]: a forked child's effective instructions.
     pub const AGENTDEF_RESOLVE: Name = Name::new("agentdef.resolve");
-    /// The Gate's word for a verb no installed pack declares: an agent-definitions from before that read, or none.
+    /// The Gate's words for a verb not installed or not available on this machine.
     pub const NO_SUCH_VERB: Name = Name::new("gate.no_such_verb");
+    pub const NOT_AVAILABLE_HERE: Name = Name::new("gate.not_available_here");
     // model-routing (landed)
     pub const MODEL_OFFERS: Name = Name::new("model.offers");
-    /// The attempt whose answer the Gate does not keep: the agent's words leave with the agent (the lead's ERASE-1).
+    /// The attempts whose answers the Gate does not keep: free or plan, and paid by use.
     pub const MODEL_ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
+    pub const MODEL_ATTEMPT_PAID_UNKEPT: Name = Name::new("model.attempt.paid.unkept");
     // NAMES[persona]: the kit that fills a definition's persona hole.
     pub const PERSONA_KIT_COMPILE: Name = Name::new("persona.kit.compile");
     /// Act power for compiling another person's (the agent's) persona kit inside a try.
@@ -68,8 +70,8 @@ pub mod outside {
 pub mod words {
     use core_pack_api::base::register::Name;
     pub const ANSWERED: Name = Name::new("seatendpoint.answered");
-    /// The endpoint answered, and the definition names a persona hole that the kit filled with no row: the try ran
-    /// WITHOUT its person (a reader with a host, or a view that gave none of the person's rows).
+    /// The endpoint answered without its person: the definition named a persona hole, but
+    /// the compiler was unavailable or its kit served no row.
     pub const ANSWERED_WITHOUT_PERSON: Name = Name::new("seatendpoint.answered_without_person");
     /// The request left and the endpoint answered with nothing to hand on: a refusal of its own (a limit, a login, a
     /// server error) or an empty answer.

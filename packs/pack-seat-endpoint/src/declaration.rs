@@ -44,6 +44,7 @@ pub fn declaration() -> Declaration {
             outside::AGENTDEF_SEAT_OF,
             outside::MODEL_OFFERS,
             outside::MODEL_ATTEMPT_FREE_UNKEPT,
+            outside::MODEL_ATTEMPT_PAID_UNKEPT,
             outside::PERSONA_KIT_COMPILE,
             outside::PERSONA_POWER_KIT_COMPILE,
             READ,

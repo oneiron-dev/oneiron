@@ -77,6 +77,7 @@ pub fn dispatch() -> Declaration {
         outside::AGENTDEF_SEAT_OF,
         outside::MODEL_OFFERS,
         outside::MODEL_ATTEMPT_FREE_UNKEPT,
+        outside::MODEL_ATTEMPT_PAID_UNKEPT,
         outside::PERSONA_KIT_COMPILE,
         outside::PERSONA_POWER_KIT_COMPILE,
         core_pack_api::decls::grant::powers::READ,
@@ -371,6 +372,9 @@ pub struct Setup {
     pub definition_version: u32,
     pub script: Script,
     pub paid: PaidBy,
+    pub install_persona: bool,
+    /// Show the configured offer as able even if the current hub cannot carry it.
+    pub show_as_able: bool,
     /// Where the endpoint's provider runs: at a provider with a host unless a test says `OnDevice` (no host).
     pub locality: Locality,
     /// The definition as `agentdef.get` shows it is switched off.
@@ -386,6 +390,8 @@ pub fn setup(script: Script) -> Setup {
         definition_version: 1,
         script,
         paid: PaidBy::Free,
+        install_persona: true,
+        show_as_able: false,
         locality: Locality::ThirdParty,
         off: false,
         retired: false,
@@ -396,10 +402,12 @@ pub fn setup(script: Script) -> Setup {
 /// with the core's verb and a tick; the endpoint put by the Owner through model-routing's verbs and bound to the
 /// role of outside agents.
 pub fn vault(setup: Setup) -> Vault {
-    let with_kit = setup.definition.persona_hole.is_some();
+    let with_kit = setup.install_persona && setup.definition.persona_hole.is_some();
     let wire_d = wire();
+    let steps = proofs_host::Steps::default();
+    let model = proofs_host::Steered::new(pack_model_routing::body(), steps.clone());
     let build = Build::default()
-        .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
+        .with_pack(pack_model_routing::declaration(), model)
         .with_pack(wire_d.clone(), Wire(wire_d.clone(), setup.script))
         .with_pack(
             agentdef(),
@@ -456,6 +464,26 @@ pub fn vault(setup: Setup) -> Vault {
     put(&mut vault, pack_model_routing::verbs::SEASON_PUT, &season);
     // The fillers' report here: the endpoint says whether the Gate keeps an answer of its entry.
     let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), home());
+    if setup.show_as_able {
+        // Only the offers read is steered. The Gate and the attempt are the real ones.
+        steps.next(pack_model_routing::verbs::OFFERS, move |_| {
+            let shown = pack_model_routing::forms::OffersShown {
+                role: ROLE.to_string(),
+                able: vec![pack_model_routing::forms::OfferAble {
+                    offer: offer.name,
+                    model: offer.model,
+                    provider: offer.provider,
+                    locality: provider.locality,
+                    paid: offer.paid,
+                }],
+                unable: Vec::new(),
+            };
+            Ok(Answer {
+                output: postcard::to_allocvec(&shown).expect("plain data"),
+                ..Answer::default()
+            })
+        });
+    }
     vault
 }
 

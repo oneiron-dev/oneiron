@@ -76,6 +76,45 @@ fn a_try_at_an_endpoint_paid_by_use_ends_refused_with_paid_not_carried_and_nothi
     assert_eq!(requests(&mut vault), 0);
 }
 
+#[test]
+fn seat_endpoint_routes_paid_offer_via_attempt_paid_unkept() {
+    use pack_model_routing::verbs::{ATTEMPT_FREE_UNKEPT, ATTEMPT_PAID_UNKEPT, ATTEMPTS};
+    use proofs_host::{Unit, UnitClass};
+
+    for (paid, expected) in [
+        (PaidBy::Use, ATTEMPT_PAID_UNKEPT),
+        (PaidBy::Free, ATTEMPT_FREE_UNKEPT),
+        (PaidBy::Plan, ATTEMPT_FREE_UNKEPT),
+    ] {
+        let mut vault = vault(Setup {
+            paid,
+            show_as_able: paid == PaidBy::Use,
+            ..setup(answers)
+        });
+        if paid == PaidBy::Use {
+            let payer = vault.owner_person();
+            let unit = Unit::new(UnitClass::Credit, pack_model_routing::UNIT_MICRO_USD);
+            vault.open_line(payer, unit, home());
+        }
+        let ended = try_once(&mut vault);
+        // The hold and the refusal of a paid attempt have separate receipts for one call.
+        let mut attempts = receipts(&mut vault)
+            .into_iter()
+            .filter(|receipt| ATTEMPTS.contains(&receipt.verb));
+        let first = attempts.next().expect("the seat made an attempt");
+        assert_eq!(first.verb, expected, "{paid:?}: {:?}", ended.end);
+        assert!(attempts.all(|r| r.call == first.call && r.verb == expected), "one attempt");
+        if paid == PaidBy::Use {
+            let word = pack_model_routing::words::PAID_NOT_CARRIED;
+            assert_eq!(ended.end, SeatEnd::Failed { word });
+            assert_eq!(requests(&mut vault), 0);
+        } else {
+            assert_eq!(ended.end, SeatEnd::Ended);
+            assert_eq!(requests(&mut vault), 1);
+        }
+    }
+}
+
 // A definition bound to another seat must not spend this endpoint.
 #[test]
 fn a_definition_that_names_another_seat_sends_nothing() {
@@ -107,6 +146,19 @@ fn with_a_persona_hole(locality: pack_model_routing::forms::Locality) -> Setup {
     named.definition.persona_hole = Some("persona".to_string());
     named.locality = locality;
     named
+}
+
+#[test]
+fn seat_endpoint_degrades_gracefully_when_persona_pack_not_installed() {
+    let mut vault = vault(Setup {
+        install_persona: false,
+        ..with_a_persona_hole(pack_model_routing::forms::Locality::OnDevice)
+    });
+    assert_eq!(try_once(&mut vault).end, SeatEnd::Ended);
+    assert_eq!(word_of_the_entry(&mut vault), Some(words::ANSWERED_WITHOUT_PERSON));
+    let sent = handed(&mut vault);
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].texts, ["answer the wake", "[]"]);
 }
 
 #[test]
