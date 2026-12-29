@@ -139,12 +139,30 @@ pub struct Marked {
 
 /// The shipped label map (`tag.labels`): which kind of thing a label of the tagger names.
 pub fn shipped_labels() -> core_pack_api::decls::setting::Value {
-    text_map(&[])
+    text_map(&[
+        ("person", "people.person"),
+        ("organization", "org"),
+        ("place", "place"),
+        ("project", "project"),
+        ("tool", "tool"),
+        ("topic", "topic"),
+        ("date", "date"),
+        ("preference", "preference"),
+    ])
 }
 
 /// The shipped relation map (`tag.relations`): which predicate a relation label suggests.
 pub fn shipped_relations() -> core_pack_api::decls::setting::Value {
-    text_map(&[])
+    text_map(&[
+        ("works_at", "works_at"),
+        ("lives_in", "lives_in"),
+        ("knows", "knows"),
+        ("prefers", "prefers"),
+        ("uses", "uses"),
+        ("part_of", "part_of"),
+        ("authored_by", "authored_by"),
+        ("related_to", "related_to"),
+    ])
 }
 
 fn text_map(entries: &[(&str, &str)]) -> core_pack_api::decls::setting::Value {

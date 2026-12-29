@@ -16,7 +16,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::conversation::{
     MessageBody, TABLE_MESSAGE, TABLE_TURN, TurnBody, turn_key,
 };
-use core_pack_api::rows::memory::{RecordBody, RecordId, Source, record_key};
+use core_pack_api::rows::memory::{RecordBody, RecordId, Source, WriterClass, record_key};
 use core_pack_api::rows::store::{BlobHash, ByteRange, RowKey, View};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -117,11 +117,21 @@ pub fn read(
 ) -> Option<TurnSeen> {
     let row = view.get(key).filter(|row| row.kind == TABLE_TURN)?;
     let body: TurnBody = row.read_in_form().ok()?;
+    // The Gate proves the writer's class, not the side of someone they quote.
+    let side = if row.stamp.who == body.author {
+        match core.row_writer_class(view, key) {
+            Some(WriterClass::Human) => Some("A".to_string()),
+            Some(WriterClass::Agent) => Some("B".to_string()),
+            _ => None,
+        }
+    } else {
+        None
+    };
     let mut seen = TurnSeen {
         key: key.clone(),
         place: row.place,
         follows: body.follows.map(|turn| turn_key(body.conversation, turn)),
-        side: None,
+        side,
         level: body.level,
         named: 0,
         messages: Vec::new(),

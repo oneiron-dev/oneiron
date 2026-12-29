@@ -39,6 +39,7 @@ pub mod talk {
     #[derive(Serialize, Deserialize)]
     pub struct PostTurn {
         pub origin: String,
+        pub author: Option<Id>,
         pub follows: Option<TurnId>,
         pub text: String,
         pub message: Option<String>,
@@ -103,7 +104,7 @@ pub mod talk {
         let body = TurnBody {
             conversation,
             session,
-            author: cx.actor.id,
+            author: args.author.unwrap_or(cx.actor.id),
             at,
             follows: args.follows,
             thread: None,
@@ -150,7 +151,7 @@ pub mod tagger {
     const SERVE: Name = Name::new("tagger.serve");
     /// The JSON the tagger answers; `cut_after_send` and `rate_limited`: the failure it answers with.
     pub const ANSWER: Name = Name::new("tagger.answer");
-    /// One row for each request the tagger was handed: the fingerprint of the request, as the tag pack makes it.
+    /// One row for each request the tagger was handed: its fingerprint and the JSON sent.
     pub const CALLS: Name = Name::new("tagger.calls");
     const ROWS: Name = Name::new("tagger.request_rows");
     /// The two models of the catalogue; the season binds the tag slot's role to the first.
@@ -236,9 +237,8 @@ pub mod tagger {
             return done(&SlotDescribed { models, serve_keeps_no_answer: true }, Batch::new());
         }
         let request: SlotRequest = postcard::from_bytes(&request).map_err(|_| unreadable("tagger"))?;
-        // The fingerprint of the request it was sent, as the tag pack makes it: kept in the row of the call.
         let Some(Part::Text { text: sent, .. }) = request.messages.first().and_then(|message| message.parts.first()) else { return Err(unreadable("tagger")) };
-        let served = Id::of(pack_tagging::input::INPUT, &[sent.as_bytes()]);
+        let served = (Id::of(pack_tagging::input::INPUT, &[sent.as_bytes()]), sent);
         let answer = cx.settings.get(&ANSWER).and_then(Value::as_text).unwrap_or_default().to_string();
         let answered = match answer.as_str() {
             "cut_after_send" => SlotAnswer::Failed(Failure::of(FailureClass::CutAfterSend)),

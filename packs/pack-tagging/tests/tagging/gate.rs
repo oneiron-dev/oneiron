@@ -95,6 +95,7 @@ fn turn_at(
     let follows = follows.map(|row| TurnId(pack_talk::kept_forms::own_id(&row.key).unwrap()));
     let args = talk::PostTurn {
         origin: origin.into(),
+        author: None,
         follows,
         text: text.into(),
         message: None,
@@ -110,6 +111,7 @@ pub(crate) fn turn(vault: &mut Vault, origin: &str, follows: Option<&RowKey>, te
 fn turn_and_message(vault: &mut Vault, origin: &str, text: &str) -> (RowKey, RowKey) {
     let args = talk::PostTurn {
         origin: origin.into(),
+        author: None,
         follows: None,
         text: String::new(),
         message: Some(text.into()),
@@ -173,6 +175,94 @@ pub(crate) fn pay_words(receipts: &[core_gate::Receipt]) -> Vec<Name> {
 
 pub(crate) fn tag_now(vault: &mut Vault, turn: &RowKey) -> TurnOutput {
     vault.owner(verbs::TURN, &TurnArgs { turn: turn.clone(), held: None }, home())
+}
+
+#[test]
+fn keeper_turn_emits_side_a_for_human_side_b_for_agent_and_none_for_unproved() {
+    use core_pack_api::decls::grant::{Holder, Reach};
+    use pack_tagging::talk::to_hex;
+    use serde_json::json;
+
+    let mut vault = vault();
+    let agent = vault.let_in_agent("Scribe", Some(home()));
+    vault.name_agent(agent.person);
+    vault.give(
+        Holder::person(agent.person),
+        None,
+        &[talk::POST_TURN],
+        Reach::At(home()),
+    );
+
+    let mut expected = Vec::new();
+    for (origin, writer, author, speaker) in [
+        ("human", None, None, Some(json!("A"))),
+        ("agent", Some(agent.key), None, Some(json!("B"))),
+        ("import", None, Some(agent.person.0), None),
+    ] {
+        let args = talk::PostTurn {
+            origin: origin.into(),
+            author,
+            follows: None,
+            text: WORDS.into(),
+            message: None,
+        };
+        let (turn, _): (RowKey, Option<RowKey>) =
+            vault.done_by(writer, talk::POST_TURN, &args, home());
+        assert_eq!(tag_now(&mut vault, &turn).outcome, Outcome::Saved);
+        expected.push((to_hex(&turn.key), speaker));
+    }
+
+    let requests: Vec<serde_json::Value> = vault
+        .rows_of::<(Id, String)>(&tagger::CALLS)
+        .into_iter()
+        .map(|(_, sent)| serde_json::from_str(&sent).expect("tag request"))
+        .collect();
+    for (turn, speaker) in expected {
+        let request = requests
+            .iter()
+            .find(|request| request["turn"] == turn)
+            .expect("the tagger received this turn");
+        assert_eq!(request.get("speaker"), speaker.as_ref(), "turn {turn}");
+    }
+}
+
+#[test]
+fn shipped_labels_and_relations_defaults_are_non_empty_and_map_person_to_people_person() {
+    use core_gate::core_body::part_a::setting::READ;
+    use core_pack_api::decls::setting::{Source, ValueInForce};
+    use pack_tagging::keys;
+
+    let mut vault = vault_as_installed();
+    let declaration = pack_tagging::declaration();
+    let mut default_map = |key: Name| {
+        let declared = declaration.keys.iter().find(|k| k.name == key).unwrap();
+        let installed: ValueInForce = vault.owner(READ, &key, home());
+        assert_eq!(installed.source, Source::Default);
+        assert_eq!(installed.value, declared.default);
+        let Value::Map(map) = installed.value else {
+            panic!("{key} must be a map");
+        };
+        map
+    };
+    let labels = default_map(keys::LABELS);
+    assert_eq!(labels["person"].as_text(), Some("people.person"));
+    assert_eq!(labels["organization"].as_text(), Some("org"));
+    for kind in ["place", "project", "tool", "topic", "date", "preference"] {
+        assert_eq!(labels[kind].as_text(), Some(kind));
+    }
+    let relations = default_map(keys::RELATIONS);
+    for predicate in [
+        "works_at",
+        "lives_in",
+        "knows",
+        "prefers",
+        "uses",
+        "part_of",
+        "authored_by",
+        "related_to",
+    ] {
+        assert_eq!(relations[predicate].as_text(), Some(predicate));
+    }
 }
 
 #[test]
