@@ -62,6 +62,16 @@ pub struct Id {
     bytes: [u8; 32],
 }
 
+impl Default for Id {
+    /// A missing field defaults to a zero digest under the current rule, so it still round-trips.
+    fn default() -> Self {
+        Self {
+            rule: RULE_VERSION,
+            bytes: [0; 32],
+        }
+    }
+}
+
 impl Id {
     /// The id of `parts` under `purpose`, by the current rule.
     ///

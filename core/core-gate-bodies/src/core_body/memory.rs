@@ -663,6 +663,10 @@ pub struct SeenRow {
     pub key: RowKey,
     #[serde(with = "core_rows::store::row_positional")]
     pub row: Row,
+    /// Exact `Row::version()` pin of the stored row, before its readers are removed
+    /// (matching `SourceAt.version` / `Served.version`).
+    #[serde(default)]
+    pub version: Id,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1074,9 +1078,13 @@ fn new_claim(a: StateClaimInput, cx: &ActContext) -> NewClaim {
 
 fn seen(rows: Vec<core_rows::memory::Seen>) -> Vec<SeenRow> {
     rows.into_iter()
-        .map(|s| SeenRow {
-            key: s.key,
-            row: served_to_the_caller(s.row),
+        .map(|s| {
+            let version = s.row.version();
+            SeenRow {
+                key: s.key,
+                row: served_to_the_caller(s.row),
+                version,
+            }
         })
         .collect()
 }
@@ -1402,9 +1410,13 @@ fn read_row(
 ) -> Result<CoreAnswer, Refusal> {
     let key: RowKey = args(&read_row_decl(), cx, input)?;
     let row = core_memory::read_row(view, &cx.scope, &key);
-    Ok(read_answer(&row.map(|row| SeenRow {
-        row: served_with_current_text(cx, view, &key, row),
-        key,
+    Ok(read_answer(&row.map(|row| {
+        let version = row.version();
+        SeenRow {
+            row: served_with_current_text(cx, view, &key, row),
+            key,
+            version,
+        }
     })))
 }
 
