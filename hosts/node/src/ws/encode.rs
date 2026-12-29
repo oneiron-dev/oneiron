@@ -34,22 +34,34 @@ impl<S> Wire<S> {
     /// the whole map takes at least the connection's threshold and the whole wrapper takes less.
     /// A codec that fails shrinks nothing: the map goes plain.
     pub(super) fn prepare(&self, frame: &Frame) -> io::Result<Prepared> {
-        let mut fields = vec![
-            ("type".into(), frame.kind.as_str().into()),
-            ("id".into(), frame.id.into()),
-            ("seq".into(), frame.seq.into()),
-            ("payload".into(), ValueRef::Binary(&frame.payload)),
-        ];
-        if let Some(last) = frame.last {
+        self.prepare_parts(&frame.kind, frame.id, frame.seq, frame.last, &frame.payload)
+    }
+
+    /// Borrowing variant of [`Self::prepare`], avoiding an intermediate `Frame` copy of `kind`
+    /// and `payload` for every chunk of a reply or subscription push.
+    pub(super) fn prepare_parts(
+        &self,
+        kind: &str,
+        id: u64,
+        seq: u64,
+        last: Option<bool>,
+        payload: &[u8],
+    ) -> io::Result<Prepared> {
+        let mut fields = Vec::with_capacity(if last.is_some() { 5 } else { 4 });
+        fields.push(("type".into(), kind.into()));
+        fields.push(("id".into(), id.into()));
+        fields.push(("seq".into(), seq.into()));
+        fields.push(("payload".into(), ValueRef::Binary(payload)));
+        if let Some(last) = last {
             fields.push(("last".into(), ValueRef::Boolean(last)));
         }
-        let plain = pack(fields)?;
+        let plain = pack_with_capacity(fields, payload.len().saturating_add(64))?;
         let agreed = self.peer.iter().any(|name| name == CODEC);
         let eligible = agreed && plain.len() >= self.limits.threshold;
         let wrapped = eligible.then(|| wrap(&plain).ok()).flatten();
         let smaller = wrapped.filter(|wrapped| wrapped.len() < plain.len());
         Ok(Prepared {
-            kind: frame.kind.clone(),
+            kind: kind.to_owned(),
             raw: plain.len(),
             bytes: smaller.unwrap_or(plain),
         })
@@ -59,14 +71,21 @@ impl<S> Wire<S> {
 /// One map of `codec` and a binary `payload`, which is the whole plain envelope compressed.
 fn wrap(plain: &[u8]) -> io::Result<Vec<u8>> {
     let compressed = zstd::bulk::compress(plain, LEVEL)?;
-    pack(vec![
-        ("codec".into(), CODEC.into()),
-        ("payload".into(), ValueRef::Binary(&compressed)),
-    ])
+    let cap = compressed.len().saturating_add(32);
+    pack_with_capacity(
+        vec![
+            ("codec".into(), CODEC.into()),
+            ("payload".into(), ValueRef::Binary(&compressed)),
+        ],
+        cap,
+    )
 }
 
-fn pack(fields: Vec<(ValueRef<'_>, ValueRef<'_>)>) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
+fn pack_with_capacity(
+    fields: Vec<(ValueRef<'_>, ValueRef<'_>)>,
+    capacity: usize,
+) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(capacity);
     rmpv::encode::write_value_ref(&mut bytes, &ValueRef::Map(fields)).map_err(io::Error::other)?;
     Ok(bytes)
 }

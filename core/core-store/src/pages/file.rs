@@ -514,11 +514,27 @@ fn pack(plain: &[u8], packing: Packing, with: Option<&mut WithDictionary>) -> Ve
     [&[STORED][..], plain].concat()
 }
 
+thread_local! {
+    static ZSTD_DECOMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn decompress_zstd(rest: &[u8], plain_len: usize) -> Option<Vec<u8>> {
+    ZSTD_DECOMPRESSOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let decoder = match slot.as_mut() {
+            Some(decoder) => decoder,
+            None => slot.insert(zstd::bulk::Decompressor::new().ok()?),
+        };
+        decoder.decompress(rest, plain_len).ok()
+    })
+}
+
 fn unpack(packed: &[u8], plain_len: usize, dictionary: Option<&Dictionary>) -> Option<Vec<u8>> {
     let (how, rest) = packed.split_first()?;
     let plain = match *how {
         STORED => rest.to_vec(),
-        ZSTD => zstd::bulk::decompress(rest, plain_len).ok()?,
+        ZSTD => decompress_zstd(rest, plain_len)?,
         ZSTD_DICTIONARY => zstd::bulk::Decompressor::with_prepared_dictionary(dictionary?)
             .and_then(|mut with| with.decompress(rest, plain_len))
             .ok()?,

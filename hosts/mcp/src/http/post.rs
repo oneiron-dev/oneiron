@@ -242,13 +242,13 @@ impl LoopbackServer {
                         continue;
                     }
                     let limits = read_limits();
+                    let request_access = &mut *access;
                     handle_stream_with_resource(
                         self.configured,
-                        || Ok(Cow::Borrowed(&self.resource)),
+                        move || Ok((Cow::Borrowed(&self.resource), request_access)),
                         stream,
                         limits,
                         &mut now,
-                        access,
                         Some(stop),
                     );
                 }
@@ -279,11 +279,10 @@ impl LoopbackServer {
         }
         handle_stream_with_resource(
             self.configured,
-            || Ok(Cow::Borrowed(&self.resource)),
+            move || Ok((Cow::Borrowed(&self.resource), access)),
             stream,
             Ok(limits),
             || now,
-            access,
             None,
         );
         Ok(())
@@ -314,28 +313,64 @@ pub fn serve_verified_stream(
     }
     handle_stream_with_resource(
         configured,
-        || load_resource().map(Cow::Owned).map_err(|_| ()),
+        move || Ok((Cow::Owned(load_resource().map_err(|_| ())?), access)),
         stream,
         limits,
         now,
-        access,
         stop,
     );
 }
 
+/// Like [`serve_verified_stream`], backed by [`super::books::BooksAccess`]: loads
+/// `<keys>/mcp-books.json` freshly from disk **exactly once** AFTER reading the complete HTTP
+/// request, derives the [`Resource`] from that snapshot, and seeds `access` for that single
+/// request only (eliminating 2 redundant disk reads + JSON parses + validations per request
+/// while preserving zero cross-request credential/revocation caching).
+pub fn serve_verified_books_stream(
+    configured: SocketAddr,
+    stream: TcpStream,
+    limits: io::Result<Limits>,
+    now: impl FnOnce() -> u64,
+    access: &mut super::books::BooksAccess,
+    stop: Option<&AtomicBool>,
+) {
+    if !configured.ip().is_loopback()
+        || configured.port() == 0
+        || !peer_allowed(&stream, None, configured)
+    {
+        close_stream(stream);
+        return;
+    }
+    let books_access = &mut *access;
+    handle_stream_with_resource(
+        configured,
+        move || {
+            let loaded = super::books::Books::load(books_access.books_path()).map_err(|_| ())?;
+            let resource = loaded.resource_for(configured).map_err(|_| ())?;
+            books_access.seed_request_books(loaded);
+            Ok((Cow::Owned(resource), books_access as &mut dyn Access))
+        },
+        stream,
+        limits,
+        now,
+        stop,
+    );
+    access.finish_request();
+}
+
 fn handle_stream_with_resource<'a>(
     configured_addr: SocketAddr,
-    load_resource: impl FnOnce() -> Result<Cow<'a, Resource>, ()>,
+    load_resource: impl FnOnce() -> Result<(Cow<'a, Resource>, &'a mut dyn Access), ()>,
     mut stream: TcpStream,
     limits: io::Result<Limits>,
     now: impl FnOnce() -> u64,
-    access: &mut dyn Access,
     stop: Option<&AtomicBool>,
 ) {
     if stream.set_nonblocking(false).is_err() {
         close_stream(stream);
         return;
     }
+    let _ = stream.set_nodelay(true);
     let limits = match limits {
         Ok(limits) => limits,
         Err(_) => {
@@ -364,7 +399,7 @@ fn handle_stream_with_resource<'a>(
         WireOutcome::Request(owned) => {
             // Evaluate books/resource and clock only AFTER the request has been completely read so
             // every request is judged against the books and time as they are at that moment.
-            let Ok(resource) = load_resource() else {
+            let Ok((resource, access)) = load_resource() else {
                 let response = denied_response(None, Denied::InternalError);
                 let _ =
                     write_http_response(&mut stream, &response, deadline, Some(io_timeout), stop);

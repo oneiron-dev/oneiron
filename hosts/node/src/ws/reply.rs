@@ -1,6 +1,6 @@
 //! The answer to a call, in parts of at most the connection's chunk size.
 
-use super::{Frame, Wire};
+use super::Wire;
 use std::io::{self, Read, Write};
 
 /// The kind of an answer, as `host_door_client::ws` waits for it.
@@ -9,39 +9,34 @@ const RESPONSE: &str = "rpc.response";
 /// The kind of a subscription push answer, as `host_door_client::ws` waits for it.
 const SUB_DATA: &str = "sub.data";
 
-impl Frame {
-    /// Part `seq` of an envelope of `kind` for `id`.
-    pub(super) fn part(kind: &str, id: u64, seq: u64, last: bool, bytes: &[u8]) -> Self {
-        Self {
-            kind: kind.to_owned(),
-            id,
-            seq,
-            last: Some(last),
-            payload: bytes.to_vec(),
-        }
-    }
-}
-
 impl<S: Read + Write> Wire<S> {
     /// Answers the call `id` with `bytes`, in parts numbered from 0 in `seq`, each marked in
-    /// `last` and only the final one `true`. An empty answer is one empty part.
+    /// `last` and only the final one `true`. An empty answer is one empty part. Flushes once
+    /// after all parts are queued.
     pub(super) fn reply(&mut self, id: u64, bytes: &[u8]) -> io::Result<()> {
-        self.send_parts(RESPONSE, id, bytes)
+        self.reply_buffered(id, bytes)?;
+        self.tx.flush()
     }
 
-    /// Sends one whole answer for subscription `id` as chunked `sub.data` parts starting at
-    /// `seq = 0`, with `last: true` on the final part.
-    pub(super) fn send_sub_data(&mut self, id: u64, bytes: &[u8]) -> io::Result<()> {
-        self.send_parts(SUB_DATA, id, bytes)
+    /// Queues all parts of an `rpc.response` without flushing so a pump draining multiple ready
+    /// outbound items can coalesce them into a single flush.
+    pub(super) fn reply_buffered(&mut self, id: u64, bytes: &[u8]) -> io::Result<()> {
+        self.send_parts_buffered(RESPONSE, id, bytes)
     }
 
-    fn send_parts(&mut self, kind: &str, id: u64, bytes: &[u8]) -> io::Result<()> {
+    /// Queues all parts of a `sub.data` answer without flushing.
+    pub(super) fn send_sub_data_buffered(&mut self, id: u64, bytes: &[u8]) -> io::Result<()> {
+        self.send_parts_buffered(SUB_DATA, id, bytes)
+    }
+
+    fn send_parts_buffered(&mut self, kind: &str, id: u64, bytes: &[u8]) -> io::Result<()> {
         let mut parts = bytes.chunks(self.limits.chunk.get()).peekable();
         let mut seq = 0;
         loop {
             let part = parts.next().unwrap_or_default();
             let last = parts.peek().is_none();
-            self.send(&Frame::part(kind, id, seq, last, part))?;
+            let packet = self.prepare_parts(kind, id, seq, Some(last), part)?;
+            self.tx.write_buffered(packet)?;
             if last {
                 return Ok(());
             }

@@ -17,7 +17,7 @@ use super::{
     Inner, Landed, ProofOfCommit, Store, WriteHandle, WritingCall, count_journal, frees_space,
     timed_part,
 };
-use crate::engine::{CommitStep, Room, hold};
+use crate::engine::{CommitStep, Room, hold, read_lock, write_lock};
 use crate::state::over::BlobRows;
 use crate::state::{Grouped, Record, State};
 use crate::{Committed, Op, words};
@@ -94,17 +94,19 @@ impl Tail {
         self.waiting.push(commit);
     }
 
-    /// The one record of the waiting commits followed by `then`: a lone commit as a plain [`Record::Commit`], two or
-    /// more as a [`Record::Group`]. `None` when there is none.
-    fn record_with(&self, then: Option<Grouped>) -> Option<Record> {
-        let mut commits = self.waiting.clone();
-        commits.extend(then);
-        if commits.len() > 1 {
-            return Some(Record::Group { commits });
+    /// Zero-clone view of the waiting commits followed by `then`: a lone commit as a plain
+    /// `Commit`, two or more as a `Group`. `None` when there is none.
+    fn record_ref_with<'a>(&'a self, then: Option<&'a Grouped>) -> Option<RecordRef<'a>> {
+        let total = self.waiting.len() + usize::from(then.is_some());
+        if total > 1 {
+            return Some(RecordRef::Group {
+                commits: GroupSlice(&self.waiting, then),
+            });
         }
-        commits.pop().map(|one| Record::Commit {
+        let one = self.waiting.first().or(then)?;
+        Some(RecordRef::Commit {
             seq: one.seq,
-            ops: one.ops,
+            ops: &one.ops,
             any_token: one.any_token,
         })
     }
@@ -122,12 +124,58 @@ impl Tail {
     }
 }
 
+/// Borrowing serialization mirror of [`Record::Commit`] and [`Record::Group`], emitting
+/// bit-for-bit identical canonical bytes without deep-cloning `Tail::waiting`.
+#[derive(serde::Serialize)]
+enum RecordRef<'a> {
+    Commit {
+        seq: u64,
+        ops: &'a [Op],
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        any_token: bool,
+    },
+    Group {
+        commits: GroupSlice<'a>,
+    },
+}
+
+struct GroupSlice<'a>(&'a [Grouped], Option<&'a Grouped>);
+
+impl serde::Serialize for GroupSlice<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let len = self.0.len() + usize::from(self.1.is_some());
+        let mut seq = serializer.serialize_seq(Some(len))?;
+        for commit in self.0 {
+            seq.serialize_element(commit)?;
+        }
+        if let Some(last) = self.1 {
+            seq.serialize_element(last)?;
+        }
+        seq.end()
+    }
+}
+
 /// The journal's tally of a record's commits, each under its own kinds, when the record is appended.
 fn count_record(record: &Record) {
     let counts = match record {
         Record::Commit { ops, .. } => count_journal(ops),
         Record::Group { commits } => count_journal(commits.iter().flat_map(|commit| &commit.ops)),
         Record::Kinds { .. } | Record::Prune { .. } => return,
+    };
+    hold(&super::JOURNAL_BYTES).merge(counts);
+}
+
+fn count_record_ref(record: &RecordRef<'_>) {
+    let counts = match record {
+        RecordRef::Commit { ops, .. } => count_journal(*ops),
+        RecordRef::Group { commits } => count_journal(
+            commits
+                .0
+                .iter()
+                .chain(commits.1)
+                .flat_map(|commit| &commit.ops),
+        ),
     };
     hold(&super::JOURNAL_BYTES).merge(counts);
 }
@@ -159,15 +207,44 @@ impl Inner {
         Ok(())
     }
 
+    /// Appends `tail.waiting` followed by `then` as one canonical record without cloning the
+    /// waiting commits. On failure, `tail.waiting` remains intact.
+    fn append_tail(
+        &self,
+        tail: &mut Tail,
+        then: Option<&Grouped>,
+        steps: Option<&StepHandle>,
+        room: Room,
+    ) -> Result<(), Refusal> {
+        let Some(record) = tail.record_ref_with(then) else {
+            return Ok(());
+        };
+        let plain = core_rows::form::encode(&record).map_err(|e| {
+            if !tail.waiting.is_empty() {
+                self.engine.seam().stop();
+            }
+            Refusal::new(words::IO, format!("a record could not be encoded: {e}"))
+        })?;
+        Step::JournalAppend.begins(steps);
+        timed_part(1, || {
+            self.engine
+                .append_with_room(tail.next_record, &plain, steps, room)
+        })?;
+        count_record_ref(&record);
+        tail.next_record += 1;
+        tail.written();
+        Ok(())
+    }
+
     /// Writes the waiting commits as their own record, under the tail held; nothing when none waits. Refused, with
     /// nothing written, by a store that writes no more. Drawn from the room kept back so waiting read receipts
     /// never block an erase's compaction at a full place.
     pub(super) fn write_waiting(&self, tail: &mut Tail) -> Result<(), Refusal> {
-        let Some(record) = tail.record_with(None) else {
+        if tail.waiting.is_empty() {
             return Ok(());
-        };
+        }
         self.engine.seam().alive()?;
-        self.append(tail, &record, None, Room::Reserve)
+        self.append_tail(tail, None, None, Room::Reserve)
     }
 
     /// [`Inner::write_waiting`] as one call of the store's files.
@@ -200,7 +277,7 @@ impl Store {
     /// [`Store::drain_waiting`].
     pub fn durable_seq(&self) -> u64 {
         let tail = hold(&self.inner.tail);
-        tail.durable(hold(&self.inner.state).seq)
+        tail.durable(read_lock(&self.inner.state).seq)
     }
 
     /// Writes the commits that wait as one record, through the store's shared parts: what a reader of the store
@@ -343,10 +420,10 @@ impl WriteHandle {
             }
             no_disk_of_its_own(steps);
             tail.push(commit, len);
-        } else if let Some(record) = tail.record_with(Some(commit)) {
-            inner.append(&mut tail, &record, steps, room)?;
+        } else {
+            inner.append_tail(&mut tail, Some(&commit), steps, room)?;
         }
-        timed_part(2, || *hold(&inner.state) = next);
+        timed_part(2, || *write_lock(&inner.state) = next);
         drop(tail);
         inner.engine.seam().reached(CommitStep::Published)?;
         Ok(waits)
@@ -382,6 +459,35 @@ mod tests {
     use proofs_harness::proptest::{self, prelude::*};
 
     proptest! {
+        #[test]
+        fn borrowed_tail_encodes_exactly_like_the_owned_journal_record(
+            entries in prop::collection::vec((any::<u64>(), any::<bool>(), any::<Vec<u8>>()), 1..20),
+        ) {
+            use core_rows::form::encode;
+            let commits: Vec<_> = entries.into_iter().map(|(seq, any_token, key)| Grouped {
+                seq,
+                any_token,
+                ops: vec![Op::Owe { work: WORK, key }],
+            }).collect();
+            let owned = match commits.as_slice() {
+                [one] => Record::Commit {
+                    seq: one.seq,
+                    ops: one.ops.clone(),
+                    any_token: one.any_token,
+                },
+                _ => Record::Group { commits: commits.clone() },
+            };
+            let expected = encode(&owned).unwrap();
+            let mut tail = Tail::new(1);
+            tail.waiting = commits;
+            // Draining waiting reads and appending a final write must use the same wire form.
+            let drained = tail.record_ref_with(None).unwrap();
+            prop_assert_eq!(encode(&drained).unwrap(), &expected[..]);
+            let last = tail.waiting.pop();
+            let appended = tail.record_ref_with(last.as_ref()).unwrap();
+            prop_assert_eq!(encode(&appended).unwrap(), expected);
+        }
+
         #[test]
         fn count_journal_matches_canonical_op_encoded_len_for_every_op_variant(
             bytes in prop::collection::vec(any::<u8>(), 0..300),

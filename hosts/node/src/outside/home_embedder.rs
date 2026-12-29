@@ -55,7 +55,9 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, SocketAddrV4, TcpListener
 use std::os::unix::process::CommandExt;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{
+    Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
+};
 use std::time::{Duration, Instant};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -679,7 +681,7 @@ fn record_diagnostic(diagnostics: &Mutex<VecDeque<String>>, line: String) {
 pub struct HomeEmbedder {
     programs: Programs,
     network: Network,
-    follows: Mutex<Follows>,
+    follows: RwLock<Follows>,
     diagnostics: Arc<Mutex<VecDeque<String>>>,
 }
 
@@ -700,7 +702,7 @@ impl HomeEmbedder {
         HomeEmbedder {
             programs,
             network,
-            follows: Mutex::new(follows),
+            follows: RwLock::new(follows),
             diagnostics: Arc::new(Mutex::new(VecDeque::new())),
         }
     }
@@ -714,22 +716,26 @@ impl HomeEmbedder {
             .collect()
     }
 
-    fn follows(&self) -> MutexGuard<'_, Follows> {
-        self.follows.lock().unwrap_or_else(PoisonError::into_inner)
+    fn follows_read(&self) -> RwLockReadGuard<'_, Follows> {
+        self.follows.read().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn follows_write(&self) -> RwLockWriteGuard<'_, Follows> {
+        self.follows.write().unwrap_or_else(PoisonError::into_inner)
     }
 
     fn server(&self) -> Option<Arc<Server>> {
-        self.follows().server.clone()
+        self.follows_read().server.clone()
     }
 
     /// Reads the role again when the vault moved on. What it names now is started and bound to the index; what it
     /// named before is let go. The host asks this before each tick.
     pub(crate) fn follow(self: &Arc<Self>, gate: &mut Gate) {
         let seq = gate.seq();
-        if self.follows().read_at == Some(seq) {
+        if self.follows_read().read_at == Some(seq) {
             return;
         }
-        self.follows().read_at = Some(seq);
+        self.follows_write().read_at = Some(seq);
         let view = gate.store_snapshot();
         // A copy that has not joined yet holds no vault to bind for.
         let Some(vault) = identity(&view).map(|identity| identity.vault.0) else {
@@ -741,7 +747,7 @@ impl HomeEmbedder {
             Ok(None) => (Ok(None), None),
             Err(why) => (Err(gate.mask_known_values(&why)), None),
         };
-        if self.follows().named == named_route {
+        if self.follows_read().named == named_route {
             drop(placed_login);
             return;
         }
@@ -767,7 +773,7 @@ impl HomeEmbedder {
             }
         };
         let before = {
-            let mut follows = self.follows();
+            let mut follows = self.follows_write();
             follows.named = named_route;
             std::mem::replace(&mut follows.server, server.clone())
         };
@@ -1139,6 +1145,12 @@ impl Server {
                     std::mem::replace(&mut pause, longer)
                 }
             };
+            if wait.is_zero() {
+                if self.state().ended {
+                    return;
+                }
+                continue;
+            }
             let waited = self
                 .news
                 .wait_timeout_while(self.state(), wait, |state| !state.ended);
@@ -1473,19 +1485,39 @@ impl ModelPort for Server {
 /// The sockets that listen at exactly `at`, by the system's numbers: the ones a connection to it comes to.
 #[cfg(target_os = "linux")]
 fn listening_at(at: SocketAddrV4) -> BTreeSet<u64> {
+    use std::io::BufRead;
     const LISTENS: &str = "0A";
     let here = format!(
         "{:08X}:{:04X}",
         u32::from_ne_bytes(at.ip().octets()),
         at.port()
     );
-    let table = std::fs::read_to_string("/proc/net/tcp").unwrap_or_default();
-    let socket = |line: &str| {
-        let fields: Vec<&str> = line.split_ascii_whitespace().collect();
-        let listens = fields.get(1) == Some(&here.as_str()) && fields.get(3) == Some(&LISTENS);
-        fields.get(9).filter(|_| listens)?.parse().ok()
+    let Ok(file) = std::fs::File::open("/proc/net/tcp") else {
+        return BTreeSet::new();
     };
-    table.lines().filter_map(socket).collect()
+    let mut reader = std::io::BufReader::new(file);
+    let mut line = String::with_capacity(256);
+    let mut found = BTreeSet::new();
+    loop {
+        line.clear();
+        match reader.read_line(&mut line) {
+            Ok(0) => break,
+            // An incomplete table cannot prove the child owns every listening socket.
+            Err(_) => return BTreeSet::new(),
+            Ok(_) => {}
+        }
+        let mut cols = line.split_ascii_whitespace();
+        if cols.nth(1) != Some(here.as_str()) {
+            continue;
+        }
+        if cols.nth(1) != Some(LISTENS) {
+            continue;
+        }
+        if let Some(inode) = cols.nth(5).and_then(|s| s.parse().ok()) {
+            found.insert(inode);
+        }
+    }
+    found
 }
 
 /// Whether the processes of the group `group` hold every one of `sockets`.

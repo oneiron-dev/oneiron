@@ -13,7 +13,7 @@ use core_base::register::Name;
 use core_gate::call::{BoundKey, ReadDeps, SubscriptionEval};
 use core_rows::scope::Place;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 /// What the loop's trace calls subscription open/close events.
@@ -131,6 +131,7 @@ pub(super) fn sub_line(answered: Result<Value, NotDone>, commit: u64) -> String 
     line
 }
 
+#[derive(Clone)]
 struct EvalOutcome {
     body: SubBody,
     deps: ReadDeps,
@@ -324,6 +325,12 @@ impl Host {
             })
             .collect();
 
+        // Deduplicate read-only subscription evaluations at this single commit across identical
+        // `(eval_identity, verb, args, place)` subscriptions, and cache rendered `sub.data` JSON
+        // bytes across any subscribers (even distinct keys) receiving the exact same `Done` body.
+        let mut eval_cache: HashMap<_, (EvalOutcome, u64)> = HashMap::new();
+        let mut rendered_done: HashMap<(Name, Vec<u8>, bool, u64), Vec<u8>> = HashMap::new();
+
         for (conn, sub_id) in candidates {
             if dead_conns.contains(&conn) {
                 continue;
@@ -342,10 +349,33 @@ impl Host {
             else {
                 continue;
             };
-            let outcome = self.eval_sub_body(&key, &verb, &args, place);
-            let commit = self.gate.seq();
+            let eval_key = (key.eval_identity(), verb.clone(), args.clone(), place);
+            let (outcome, commit) = match eval_cache.get(&eval_key) {
+                Some(cached) => cached.clone(),
+                None => {
+                    let outcome = self.eval_sub_body(&key, &verb, &args, place);
+                    let commit = self.gate.seq();
+                    eval_cache.insert(eval_key, (outcome.clone(), commit));
+                    (outcome, commit)
+                }
+            };
+            let render = |body: &SubBody,
+                          rendered_done: &mut HashMap<(Name, Vec<u8>, bool, u64), Vec<u8>>|
+             -> Vec<u8> {
+                if let SubBody::Done { output, partial } = body {
+                    let render_key = (verb.clone(), output.clone(), *partial, commit);
+                    if let Some(cached) = rendered_done.get(&render_key) {
+                        return cached.clone();
+                    }
+                    let bytes = self.render_sub_body(&verb, body, commit);
+                    rendered_done.insert(render_key, bytes.clone());
+                    bytes
+                } else {
+                    self.render_sub_body(&verb, body, commit)
+                }
+            };
             if outcome.disconnect {
-                let bytes = self.render_sub_body(&verb, &outcome.body, commit);
+                let bytes = render(&outcome.body, &mut rendered_done);
                 let _ = sink.push_sub(sub_id, generation, bytes, false, true);
                 dead_conns.insert(conn);
                 continue;
@@ -355,7 +385,7 @@ impl Host {
             };
             sub.deps = outcome.deps;
             if !outcome.keep_open {
-                let bytes = self.render_sub_body(&verb, &outcome.body, commit);
+                let bytes = render(&outcome.body, &mut rendered_done);
                 let _ = sink.push_sub(sub_id, generation, bytes, false, false);
                 to_remove.push((conn, sub_id));
                 continue;
@@ -364,7 +394,7 @@ impl Host {
                 continue;
             }
             sub.last_sent = outcome.body;
-            let bytes = self.render_sub_body(&verb, &sub.last_sent, commit);
+            let bytes = render(&sub.last_sent, &mut rendered_done);
             if sink
                 .push_sub(sub_id, generation, bytes, true, false)
                 .is_err()

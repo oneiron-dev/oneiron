@@ -420,6 +420,31 @@ fn the_page_used_longest_ago_goes_first_and_a_pass_is_no_use() {
 }
 
 #[test]
+fn imposing_a_limit_keeps_the_last_pages_used_by_concurrent_readers() {
+    let folder = folder();
+    let file = written(&folder, (0..300).map(long).collect());
+    let name = file.name();
+    let cache = Cache::new(Memory::Free);
+    cache
+        .pages(name, &[0, 1, 2], |all| {
+            file.read_pages(&folder.files, &folder.key, all)
+        })
+        .unwrap();
+    std::thread::scope(|scope| {
+        for number in [0, 1] {
+            let cache = &cache;
+            scope.spawn(move || {
+                cache.page(name, number, || panic!("already held")).unwrap();
+            });
+        }
+    });
+    cache.set_memory(Memory::Most(room_for_two(&folder, &file).most()));
+    assert_eq!([0, 1, 2].map(|n| cache.holds(name, n)), [true, true, false]);
+    cache.set_memory(Memory::Most(0));
+    assert_eq!(cache.counted().pages, 0, "each hit needs its own LRU stamp");
+}
+
+#[test]
 fn the_pages_of_a_removed_file_leave_the_cache_at_once() {
     let folder = folder();
     let (gone, stays) = (

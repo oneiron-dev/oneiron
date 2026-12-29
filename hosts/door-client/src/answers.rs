@@ -220,16 +220,25 @@ fn invalid(e: String) -> io::Error {
 pub fn call_as(door: &Path, key: &OwnKey, params: &str) -> io::Result<(Value, usize)> {
     let read: Value = serde_json::from_str(params)
         .map_err(|e| invalid(format!("the params are no JSON: {e}")))?;
-    let (name, rest) = match read.get("call").and_then(Value::as_str) {
-        Some(name) => (name.to_string(), params.to_string()),
+    let (name, rest, is_fresh) = match read.get("call").and_then(Value::as_str) {
+        Some(name) => (name.to_string(), params.to_string(), false),
         None => {
             let name = fresh_name();
-            (name.clone(), with_first(&json!({"call": name}), params))
+            (
+                name.clone(),
+                with_first(&json!({"call": name}), params),
+                true,
+            )
         }
     };
     let mut signed = 0;
     for _round in 0..=ROUNDS {
-        let asked = ask(door, "challenge", &json!({"call": name}))?;
+        let asked = ask_line(
+            door,
+            "challenge",
+            &json!({"call": name}).to_string(),
+            is_fresh,
+        )?;
         let proof = key.prove(&asked["result"]["challenge"]).map_err(invalid)?;
         let answer = ask_raw(door, "call", &with_first(&json!({"as": proof}), &rest))?;
         if answer.pointer("/error/data/word").and_then(Value::as_str) != Some(SIGN_THIS_FIRST) {

@@ -283,14 +283,23 @@ impl StoreFiles for FolderFiles {
     }
     fn read_at(&self, name: &str, from: u64, len: usize) -> io::Result<Option<Vec<u8>>> {
         // Opened by its name for each read and held no longer: a file removed since is not there.
-        let mut file = match File::open(self.path(name)) {
+        let file = match File::open(self.path(name)) {
             Ok(file) => file,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        file.seek(SeekFrom::Start(from))?;
         let mut bytes = vec![0; len];
-        file.read_exact(&mut bytes)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            file.read_exact_at(&mut bytes, from)?;
+        }
+        #[cfg(not(unix))]
+        {
+            let mut file = file;
+            file.seek(SeekFrom::Start(from))?;
+            file.read_exact(&mut bytes)?;
+        }
         Ok(Some(bytes))
     }
     fn read_each_at(
@@ -298,19 +307,46 @@ impl StoreFiles for FolderFiles {
         name: &str,
         stretches: &[(u64, usize)],
     ) -> io::Result<Option<Vec<Vec<u8>>>> {
-        let read = |(from, len): &(u64, usize)| self.read_at(name, *from, *len);
-        if stretches.len() < 2 {
-            return stretches.iter().map(read).collect();
+        if stretches.is_empty() {
+            return Ok(Some(Vec::new()));
         }
-        // Side by side: each stretch is asked of the disk on a thread of its own.
-        let beside = |asked: std::thread::ScopedJoinHandle<'_, io::Result<Option<Vec<u8>>>>| {
-            let ended_badly = |_| Err(io::Error::other("a read beside the others panicked"));
-            asked.join().unwrap_or_else(ended_badly)
-        };
-        std::thread::scope(|scope| {
-            let asked: Vec<_> = stretches.iter().map(|at| scope.spawn(move || read(at))).collect();
-            asked.into_iter().map(beside).collect()
-        })
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::FileExt;
+            // Opened once by name for this batch and closed before return, eliminating N-1
+            // open/close syscalls, N lseek syscalls, and OS thread-spawn overhead per scan step.
+            let file = match File::open(self.path(name)) {
+                Ok(file) => file,
+                Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+                Err(e) => return Err(e),
+            };
+            let mut out = Vec::with_capacity(stretches.len());
+            for &(from, len) in stretches {
+                let mut bytes = vec![0; len];
+                file.read_exact_at(&mut bytes, from)?;
+                out.push(bytes);
+            }
+            Ok(Some(out))
+        }
+        #[cfg(not(unix))]
+        {
+            let read = |(from, len): &(u64, usize)| self.read_at(name, *from, *len);
+            if stretches.len() < 2 {
+                return stretches.iter().map(read).collect();
+            }
+            // Side by side: each stretch is asked of the disk on a thread of its own.
+            let beside = |asked: std::thread::ScopedJoinHandle<'_, io::Result<Option<Vec<u8>>>>| {
+                let ended_badly = |_| Err(io::Error::other("a read beside the others panicked"));
+                asked.join().unwrap_or_else(ended_badly)
+            };
+            std::thread::scope(|scope| {
+                let asked: Vec<_> = stretches
+                    .iter()
+                    .map(|at| scope.spawn(move || read(at)))
+                    .collect();
+                asked.into_iter().map(beside).collect()
+            })
+        }
     }
     fn len_of(&self, name: &str) -> io::Result<Option<u64>> {
         match fs::metadata(self.path(name)) {

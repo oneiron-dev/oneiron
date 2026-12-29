@@ -1864,6 +1864,40 @@ impl Server {
         }
     }
 
+    /// Executes one or more independent read calls in a single batched `calls` request at the door
+    /// (preceded by one batched `challenge` when proved by a seat key), eliminating N+1 serial
+    /// Unix-socket round-trips for multi-row/task verification reads.
+    pub(crate) fn ask_batch(&self, requests: &[String]) -> io::Result<Vec<Value>> {
+        match requests {
+            [] => Ok(Vec::new()),
+            [one] => self.ask(one).map(|ans| vec![ans]),
+            many => match &self.key {
+                Some(key) => {
+                    let proofs = door::fresh_proofs_as(&self.door, key, many.len())?;
+                    let proved: Vec<String> = many
+                        .iter()
+                        .zip(proofs)
+                        .map(|(req, (call_name, proof))| {
+                            let prefix = json!({"call": call_name, "as": proof}).to_string();
+                            let rest = req.trim().strip_prefix('{').unwrap_or("}").trim_start();
+                            if rest.starts_with('}') {
+                                prefix
+                            } else {
+                                format!("{},{rest}", &prefix[..prefix.len() - 1])
+                            }
+                        })
+                        .collect();
+                    door::ask_calls(&self.door, &proved)
+                }
+                None if in_http_dispatch() => Err(io::Error::new(
+                    io::ErrorKind::PermissionDenied,
+                    "http dispatch requires an enrolled seat key",
+                )),
+                None => door::ask_calls(&self.door, many),
+            },
+        }
+    }
+
     fn read_at(&self, verb: &str, args: Value) -> Result<Value, Failed> {
         let place = self
             .place
@@ -3227,6 +3261,31 @@ mod tests {
             }
         });
         (at, told)
+    }
+
+    #[test]
+    fn board_rechecks_batch_frame_and_tasks_and_deny_an_incomplete_reply() {
+        let (door, told) = recording_door("board-probes");
+        let server = Server {
+            door,
+            place: Some(r#"{"world":"w"}"#.into()),
+            ..server()
+        };
+        let board = json!({
+            "run": "r", "frame": "f",
+            "changes": [{"key": "tasks:a"}, {"key": "tasks:b"}],
+        });
+        assert!(!board::readable(&server, &board));
+        let request = told.try_recv().unwrap();
+        assert_eq!(request["method"], "calls");
+        let calls = request["params"]["calls"].as_array().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[0]["verb"], "board.frame.read");
+        assert_eq!(calls[1]["args"]["task"], "a");
+        assert_eq!(calls[2]["args"]["task"], "b");
+        assert!(calls.iter().all(|call| call["place"]["world"] == "w"));
+        assert!(told.try_recv().is_err());
+        std::fs::remove_file(&server.door).unwrap();
     }
 
     /// Row hole-write-retry-once (M2-12): the caller's own name for a call reaches the door as the call's name, so a

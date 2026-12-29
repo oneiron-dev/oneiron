@@ -1880,7 +1880,7 @@ impl JournalEngine {
             copies.sort_by_key(counted);
             for copy in copies {
                 let Some(name) = copy.file else {
-                    if let Some(held) = hold(&self.held_large).get(&hash.0) {
+                    if let Some(held) = crate::engine::read_lock(&self.held_large).get(&hash.0) {
                         return Ok(Some(held.to_vec()));
                     }
                     continue;
@@ -1889,7 +1889,8 @@ impl JournalEngine {
                     Ok(plain) => {
                         self.cache.read_good(name);
                         if in_memory {
-                            hold(&self.held_large).insert(hash.0, Arc::new(plain.clone()));
+                            crate::engine::write_lock(&self.held_large)
+                                .insert(hash.0, Arc::new(plain.clone()));
                         }
                         return Ok(Some(plain));
                     }
@@ -2087,8 +2088,10 @@ impl JournalEngine {
             })?
             .flatten();
         match copies.iter().any(|copy| copy.file.is_none()) {
-            true => drop(hold(&self.held_large).insert(hash.0, Arc::new(plain))),
-            false => drop(hold(&self.held_large).remove(&hash.0)),
+            true => {
+                drop(crate::engine::write_lock(&self.held_large).insert(hash.0, Arc::new(plain)))
+            }
+            false => drop(crate::engine::write_lock(&self.held_large).remove(&hash.0)),
         }
         self.seam.reached(CompactionStep::LogInPlace)?;
         // The old bytes go: the file as it was staged, and the copies the list named before.
@@ -2139,7 +2142,7 @@ impl JournalEngine {
             return Ok(());
         };
         {
-            let mut held = hold(&self.held_large);
+            let mut held = crate::engine::write_lock(&self.held_large);
             for entry in &dropped {
                 held.remove(&entry.hash);
             }

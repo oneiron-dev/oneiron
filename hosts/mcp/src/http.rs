@@ -14,7 +14,7 @@ mod routes;
 pub use access::{Access, Resource, Seat, Token};
 pub use post::{
     DEFAULT_HTTP_BODY_BYTES, DEFAULT_HTTP_HEADER_BYTES, DEFAULT_HTTP_IO_TIMEOUT, Limits,
-    LoopbackServer, serve_verified_stream,
+    LoopbackServer, serve_verified_books_stream, serve_verified_stream,
 };
 
 use access::Configured;

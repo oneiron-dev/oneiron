@@ -185,7 +185,7 @@ pub(crate) struct JournalEngine {
     blobs: BlobFiles,
     /// The plain bytes of the large files that have a copy in memory, each once it was read or moved.
     /// The list of large files itself lives in `head` alone (one list, updated only after a durable switch).
-    held_large: Mutex<HashMap<[u8; 32], Arc<Vec<u8>>>>,
+    held_large: std::sync::RwLock<HashMap<[u8; 32], Arc<Vec<u8>>>>,
     seam: Seam,
     /// Dropped last, after the journal is closed (ST-1).
     _lock: Box<dyn Send + Sync>,
@@ -241,7 +241,7 @@ impl JournalEngine {
             compress: AtomicBool::new(false),
             tail: Mutex::new(None),
             blobs,
-            held_large: Mutex::new(HashMap::new()),
+            held_large: std::sync::RwLock::new(HashMap::new()),
             seam: Seam::new(Some(files_for_steps)),
             _lock: lock,
         };

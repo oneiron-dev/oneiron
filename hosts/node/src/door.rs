@@ -147,6 +147,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub use host_door_client::answers::RawAnswer;
+pub use host_door_client::connection::Connection as ClientConnection;
 pub use host_door_client::ws as ws_client;
 pub use core_machine::{
     KEY_MCP_HTTP_LISTEN, KEY_WS_ADDRESS, KEY_WS_PLAIN_BEYOND_LOOPBACK, LoopbackListen,
@@ -3800,11 +3801,25 @@ struct Acceptor {
 }
 
 impl Acceptor {
+    #[allow(unsafe_code)] // one libc::poll call on a stack-allocated pollfd
     fn run(self) -> Self {
+        let timeout_ms = ACCEPT_LOOK
+            .as_millis()
+            .min(libc::c_int::MAX as u128) as libc::c_int;
         while !self.talks.stopped.load(Ordering::SeqCst) {
-            if !self.take_one() {
-                std::thread::sleep(ACCEPT_LOOK);
+            if self.take_one() {
+                continue;
             }
+            if self.talks.stopped.load(Ordering::SeqCst) {
+                break;
+            }
+            let mut pfd = libc::pollfd {
+                fd: self.listener.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            // SAFETY: `pfd` is initialized and valid for the duration of `poll`.
+            let _ = unsafe { libc::poll(&mut pfd, 1, timeout_ms) };
         }
         self
     }
@@ -4127,8 +4142,10 @@ fn conversation(
             Some(answer) => (Some(answer), None),
             None => peer_read_here(&line, side, given.as_ref(), &mut fetch_nonce),
         };
-        if let Some(answer) = immediate {
-            if writeln!(out, "{answer}")
+        if let Some(mut answer) = immediate {
+            answer.push('\n');
+            if out
+                .write_all(answer.as_bytes())
                 .and_then(|()| out.flush())
                 .is_err()
             {
@@ -4155,10 +4172,12 @@ fn conversation(
         }
         // The loop's tick yields to a line that waits (`Gate::yield_to_door`).
         waiting.store(true, Ordering::SeqCst);
-        let Ok(answer) = answer.recv() else { return };
+        let Ok(mut answer) = answer.recv() else { return };
         // Said before the answer is written: the line a `stop` answers is in the log the host writes out before it ends.
         log_answered_meta(connection, side, accepted, answer.meta);
-        if writeln!(out, "{}", answer.line)
+        answer.line.push('\n');
+        if out
+            .write_all(answer.line.as_bytes())
             .and_then(|()| out.flush())
             .is_err()
         {

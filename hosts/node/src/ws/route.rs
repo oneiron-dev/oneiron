@@ -7,6 +7,7 @@ use std::io::{self, Read, Write};
 use std::net::TcpStream;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak, mpsc};
 use tungstenite::Error;
 use tungstenite::protocol::CloseFrame;
@@ -36,10 +37,18 @@ impl<S: Socket> Wire<S> {
         mut queue: impl FnMut(Vec<u8>, Complete<A>) -> io::Result<()>,
     ) -> io::Result<()> {
         let mut route = Route::new()?;
+        let mut nonblocking = false;
         loop {
+            let mut wrote = false;
             while let Some((id, answer)) = route.ready()? {
-                self.reply(id, &answer)?;
+                if nonblocking {
+                    self.tx.socket.get_ref().nonblocking(false)?;
+                    nonblocking = false;
+                }
+                self.reply_buffered(id, &answer)?;
+                wrote = true;
                 if route.over {
+                    self.tx.flush()?;
                     let policy = CloseFrame {
                         code: CloseCode::Policy,
                         reason: "".into(),
@@ -48,7 +57,10 @@ impl<S: Socket> Wire<S> {
                     return self.tx.socket.close(Some(policy)).map_err(socket_error);
                 }
             }
-            match self.input()? {
+            if wrote {
+                self.tx.flush()?;
+            }
+            match self.input(&mut nonblocking)? {
                 Input::Call(call) => route.submit(call, &mut queue)?,
                 Input::Nothing => route.wait(self.tx.socket.get_ref().as_raw_fd())?,
                 Input::Closed => return Ok(()),
@@ -58,15 +70,28 @@ impl<S: Socket> Wire<S> {
 
     /// What the peer sent, as far as it is here. The read does not wait, not even for the rest of
     /// a message that has begun: an answer may be ready first.
-    fn input(&mut self) -> io::Result<Input> {
-        self.tx.socket.get_ref().nonblocking(true)?;
+    fn input(&mut self, nonblocking: &mut bool) -> io::Result<Input> {
+        if !*nonblocking {
+            self.tx.socket.get_ref().nonblocking(true)?;
+            *nonblocking = true;
+        }
         let call = self.next_rpc();
-        self.tx.socket.get_ref().nonblocking(false)?;
         match call {
             Ok(Some(call)) => return Ok(Input::Call(call)),
-            Ok(None) => return Ok(Input::Closed),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error),
+            Ok(None) => {
+                self.tx.socket.get_ref().nonblocking(false)?;
+                *nonblocking = false;
+                return Ok(Input::Closed);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.tx.socket.get_ref().nonblocking(false)?;
+                *nonblocking = false;
+            }
+            Err(error) => {
+                let _ = self.tx.socket.get_ref().nonblocking(false);
+                *nonblocking = false;
+                return Err(error);
+            }
         }
         // The read answers a ping or a close itself, but only as far as the socket takes it at
         // once. The rest goes out now: the peer may send nothing more until it has it.
@@ -150,28 +175,36 @@ type Done = (u64, Option<Answer>);
 pub(super) struct Route {
     pending: HashSet<u64>,
     done: mpsc::Receiver<Done>,
+    buffered: Option<Done>,
     wake: UnixStream,
     back: Arc<Back>,
     /// Whether the answer that [`Route::ready`] gave last is the connection's last one.
     over: bool,
 }
 
-/// Where the calls of one connection end: each end, then a byte that wakes the pump.
+/// Where the calls of one connection end: each end, then a coalesced byte that wakes the pump.
 struct Back {
     done: mpsc::Sender<Done>,
     waker: UnixStream,
+    woken: AtomicBool,
 }
 
 impl Route {
     pub(super) fn new() -> io::Result<Self> {
         let (send, done) = mpsc::channel();
         let (wake, waker) = UnixStream::pair()?;
+        wake.set_nonblocking(true)?;
         waker.set_nonblocking(true)?;
         Ok(Self {
             pending: HashSet::new(),
             done,
+            buffered: None,
             wake,
-            back: Arc::new(Back { done: send, waker }),
+            back: Arc::new(Back {
+                done: send,
+                waker,
+                woken: AtomicBool::new(false),
+            }),
             over: false,
         })
     }
@@ -197,7 +230,7 @@ impl Route {
 
     /// The next answer that came and the id it goes back under, which is free again.
     pub(super) fn ready(&mut self) -> io::Result<Option<(u64, Vec<u8>)>> {
-        let Ok((id, answer)) = self.done.try_recv() else {
+        let Some((id, answer)) = self.buffered.take().or_else(|| self.done.try_recv().ok()) else {
             return Ok(None);
         };
         self.pending.remove(&id);
@@ -210,6 +243,16 @@ impl Route {
     /// Waits until the socket has something to read or a call ended.
     #[allow(unsafe_code)] // one call of the C library on an array this function holds
     fn wait(&mut self, socket: RawFd) -> io::Result<()> {
+        while self.back.woken.swap(false, Ordering::SeqCst) {
+            while self.wake.read(&mut [0; 64]).is_ok() {}
+            if self.buffered.is_some() {
+                return Ok(());
+            }
+            if let Ok(item) = self.done.try_recv() {
+                self.buffered = Some(item);
+                return Ok(());
+            }
+        }
         let mut fds = [socket, self.wake.as_raw_fd()].map(|fd| libc::pollfd {
             fd,
             events: libc::POLLIN,
@@ -224,7 +267,7 @@ impl Route {
         }
         // Each end was sent before its byte, so `ready` finds every one of them.
         if fds[1].revents != 0 {
-            let _ = self.wake.read(&mut [0; 64])?;
+            while self.wake.read(&mut [0; 64]).is_ok() {}
         }
         Ok(())
     }
@@ -244,10 +287,14 @@ impl Reply {
             .upgrade()
             .ok_or_else(closed)?;
         back.done.send((self.id, answer)).map_err(|_| closed())?;
-        match (&back.waker).write(&[0]) {
-            // So many bytes wait there that the pump wakes without this one.
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
-            woken => woken.map(|_| ()),
+        if !back.woken.swap(true, Ordering::SeqCst) {
+            match (&back.waker).write(&[0]) {
+                // So many bytes wait there that the pump wakes without this one.
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+                woken => woken.map(|_| ()),
+            }
+        } else {
+            Ok(())
         }
     }
 }

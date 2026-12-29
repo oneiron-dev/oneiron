@@ -14,6 +14,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak, mpsc};
 use tungstenite::Error;
 use tungstenite::protocol::CloseFrame;
@@ -84,14 +85,20 @@ enum Outbound {
 struct Back {
     out: mpsc::Sender<Outbound>,
     waker: UnixStream,
+    /// Coalesces concurrent wake writes into one kernel write per pump wakeup cycle.
+    woken: AtomicBool,
 }
 
 impl Back {
     fn send(&self, item: Outbound) -> io::Result<()> {
         self.out.send(item).map_err(|_| closed())?;
-        match (&self.waker).write(&[0]) {
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
-            woken => woken.map(|_| ()),
+        if !self.woken.swap(true, Ordering::SeqCst) {
+            match (&self.waker).write(&[0]) {
+                Err(error) if error.kind() == io::ErrorKind::WouldBlock => Ok(()),
+                woken => woken.map(|_| ()),
+            }
+        } else {
+            Ok(())
         }
     }
 }
@@ -129,6 +136,11 @@ struct DoorRoute {
     next_generation: u64,
     out: mpsc::Receiver<Outbound>,
     queue: VecDeque<Outbound>,
+    /// Total items popped from `queue`, enabling O(1) slot lookup in `queued_subs`.
+    popped: u64,
+    /// Maps queued `(sub_id, generation)` to its monotonic slot index (`popped + queue_idx`)
+    /// for O(1) in-place coalescing while preserving FIFO causal order before `RpcResponse`.
+    queued_subs: HashMap<(u64, u64), u64>,
     wake: UnixStream,
     back: Arc<Back>,
 }
@@ -145,8 +157,14 @@ impl DoorRoute {
             next_generation: 1,
             out: out_rx,
             queue: VecDeque::new(),
+            popped: 0,
+            queued_subs: HashMap::new(),
             wake,
-            back: Arc::new(Back { out: out_tx, waker }),
+            back: Arc::new(Back {
+                out: out_tx,
+                waker,
+                woken: AtomicBool::new(false),
+            }),
         })
     }
 
@@ -180,16 +198,36 @@ impl DoorRoute {
 
     fn submit_sub_close(&mut self, frame: Frame, handler: &mut impl DoorHandler) -> io::Result<()> {
         if let Some(generation) = self.active_subs.remove(&frame.id) {
-            self.queue.retain(|item| {
-                !matches!(item, Outbound::SubData { id, generation: g, .. } if *id == frame.id && *g == generation)
-            });
+            // Release payload immediately in O(1) without shifting indices; `pop_outbound` skips
+            // entries whose `(id, generation)` is no longer active.
+            if let Some(abs) = self.queued_subs.remove(&(frame.id, generation))
+                && let Some(Outbound::SubData {
+                    bytes,
+                    keep_open,
+                    end_connection,
+                    ..
+                }) = self.queue.get_mut((abs - self.popped) as usize)
+            {
+                *bytes = Vec::new();
+                *keep_open = false;
+                *end_connection = false;
+            }
             handler.on_sub_close(frame.id, generation)?;
         }
         Ok(())
     }
 
+    fn pop_outbound(&mut self) -> Option<Outbound> {
+        let item = self.queue.pop_front()?;
+        self.popped += 1;
+        if let Outbound::SubData { id, generation, .. } = &item {
+            self.queued_subs.remove(&(*id, *generation));
+        }
+        Some(item)
+    }
+
     /// Pulls all ready outbound items from the channel, dropping stale `SubData` for closed
-    /// generations and coalescing superseded `SubData` in place so causal order before any
+    /// generations and coalescing superseded `SubData` in O(1) in place so causal order before any
     /// following `RpcResponse` is preserved.
     fn drain_ready(&mut self) {
         while let Ok(item) = self.out.try_recv() {
@@ -204,27 +242,19 @@ impl DoorRoute {
                     if self.active_subs.get(&id) != Some(&generation) {
                         continue;
                     }
-                    let existing = self.queue.iter_mut().find(|queued| {
-                        matches!(
-                            queued,
-                            Outbound::SubData {
-                                id: qid,
-                                generation: qgeneration,
-                                ..
-                            } if *qid == id && *qgeneration == generation
-                        )
-                    });
-                    if let Some(Outbound::SubData {
-                        bytes: old_bytes,
-                        keep_open: old_keep,
-                        end_connection: old_end,
-                        ..
-                    }) = existing
+                    if let Some(&abs) = self.queued_subs.get(&(id, generation))
+                        && let Some(Outbound::SubData {
+                            bytes: old_bytes,
+                            keep_open: old_keep,
+                            end_connection: old_end,
+                            ..
+                        }) = self.queue.get_mut((abs - self.popped) as usize)
                     {
                         *old_bytes = bytes;
                         *old_keep = keep_open;
                         *old_end = end_connection;
                     } else {
+                        let abs = self.popped + self.queue.len() as u64;
                         self.queue.push_back(Outbound::SubData {
                             id,
                             generation,
@@ -232,6 +262,7 @@ impl DoorRoute {
                             keep_open,
                             end_connection,
                         });
+                        self.queued_subs.insert((id, generation), abs);
                     }
                 }
                 rpc @ Outbound::RpcResponse { .. } => self.queue.push_back(rpc),
@@ -241,6 +272,16 @@ impl DoorRoute {
 
     #[allow(unsafe_code)] // one libc::poll call on a stack-allocated two-element pollfd array
     fn wait(&mut self, socket: RawFd) -> io::Result<()> {
+        // Loop until `woken` is observed `false` so no concurrent `Back::send` (even a stale
+        // `SubData` discarded by `drain_ready`) can leave `woken == true` with an empty wake pipe
+        // before entering `poll`.
+        while self.back.woken.swap(false, Ordering::SeqCst) {
+            while self.wake.read(&mut [0u8; 64]).is_ok() {}
+            self.drain_ready();
+            if !self.queue.is_empty() {
+                return Ok(());
+            }
+        }
         let mut fds = [socket, self.wake.as_raw_fd()].map(|fd| libc::pollfd {
             fd,
             events: libc::POLLIN,
@@ -282,9 +323,15 @@ impl<S: Socket> Wire<S> {
     pub fn pump_door<H: DoorHandler>(&mut self, handler: &mut H) -> io::Result<()> {
         let guard = CloseGuard { handler };
         let mut route = DoorRoute::new()?;
+        let mut nonblocking = false;
         loop {
             route.drain_ready();
-            while let Some(item) = route.queue.pop_front() {
+            let mut wrote = false;
+            while let Some(item) = route.pop_outbound() {
+                if nonblocking {
+                    self.tx.socket.get_ref().nonblocking(false)?;
+                    nonblocking = false;
+                }
                 match item {
                     Outbound::RpcResponse { id, answer } => {
                         route.pending_rpc.remove(&id);
@@ -292,8 +339,10 @@ impl<S: Socket> Wire<S> {
                             io::Error::new(io::ErrorKind::BrokenPipe, "RPC dropped unanswered")
                         })?;
                         let (bytes, last) = answer.into_parts();
-                        self.reply(id, &bytes)?;
+                        self.reply_buffered(id, &bytes)?;
+                        wrote = true;
                         if last {
+                            self.tx.flush()?;
                             return self.close_policy();
                         }
                     }
@@ -308,8 +357,10 @@ impl<S: Socket> Wire<S> {
                             if !keep_open {
                                 route.active_subs.remove(&id);
                             }
-                            self.send_sub_data(id, &bytes)?;
+                            self.send_sub_data_buffered(id, &bytes)?;
+                            wrote = true;
                             if end_connection {
+                                self.tx.flush()?;
                                 return self.close_policy();
                             }
                         }
@@ -317,7 +368,10 @@ impl<S: Socket> Wire<S> {
                 }
                 route.drain_ready();
             }
-            match self.door_input()? {
+            if wrote {
+                self.tx.flush()?;
+            }
+            match self.door_input(&mut nonblocking)? {
                 DoorInput::Frame(DoorFrame::Rpc(call)) => {
                     route.submit_rpc(call, guard.handler)?;
                 }
@@ -328,6 +382,10 @@ impl<S: Socket> Wire<S> {
                     route.submit_sub_close(frame, guard.handler)?;
                 }
                 DoorInput::Frame(DoorFrame::Ping(frame)) => {
+                    if nonblocking {
+                        self.tx.socket.get_ref().nonblocking(false)?;
+                        nonblocking = false;
+                    }
                     self.send(&frame)?;
                 }
                 DoorInput::Nothing => route.wait(self.tx.socket.get_ref().as_raw_fd())?,
@@ -344,15 +402,28 @@ impl<S: Socket> Wire<S> {
         self.tx.socket.close(Some(policy)).map_err(socket_error)
     }
 
-    fn door_input(&mut self) -> io::Result<DoorInput> {
-        self.tx.socket.get_ref().nonblocking(true)?;
+    fn door_input(&mut self, nonblocking: &mut bool) -> io::Result<DoorInput> {
+        if !*nonblocking {
+            self.tx.socket.get_ref().nonblocking(true)?;
+            *nonblocking = true;
+        }
         let next = self.next_door_frame();
-        self.tx.socket.get_ref().nonblocking(false)?;
         match next {
             Ok(Some(frame)) => return Ok(DoorInput::Frame(frame)),
-            Ok(None) => return Ok(DoorInput::Closed),
-            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
-            Err(error) => return Err(error),
+            Ok(None) => {
+                self.tx.socket.get_ref().nonblocking(false)?;
+                *nonblocking = false;
+                return Ok(DoorInput::Closed);
+            }
+            Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                self.tx.socket.get_ref().nonblocking(false)?;
+                *nonblocking = false;
+            }
+            Err(error) => {
+                let _ = self.tx.socket.get_ref().nonblocking(false);
+                *nonblocking = false;
+                return Err(error);
+            }
         }
         match self.tx.socket.flush() {
             Ok(()) if self.rx.closing => Ok(DoorInput::Closed),
@@ -442,6 +513,35 @@ mod tests {
             assert_eq!(frame.last, Some(false));
             expected_seq += 1;
         }
+    }
+
+    #[test]
+    fn a_live_push_sharing_a_discarded_generations_wake_is_not_lost() {
+        let mut route = DoorRoute::new().unwrap();
+        route.active_subs.insert(7, 2);
+        let sink = route.sink();
+        // The pump consumed the wake byte, then discarded a late push from a closed generation.
+        sink.push_sub(7, 1, vec![], true, false).unwrap();
+        route.wake.read_exact(&mut [0]).unwrap();
+        route.drain_ready();
+        assert!(route.queue.is_empty());
+
+        // Two producers send before the pump sleeps. Both find the wake already armed.
+        thread::scope(|scope| {
+            for generation in [1, 2] {
+                let sink = sink.clone();
+                scope.spawn(move || sink.push_sub(7, generation, vec![], true, false).unwrap());
+            }
+        });
+        // An independently readable socket keeps a broken poll from hanging the test.
+        let (mut peer, wire) = pair(8);
+        send_client(&mut peer, "sub.close", 7, &[]);
+        route.wait(wire.tx.socket.get_ref().as_raw_fd()).unwrap();
+        assert!(matches!(
+            route.pop_outbound(),
+            Some(Outbound::SubData { generation: 2, .. })
+        ));
+        assert!(route.queue.is_empty());
     }
 
     #[test]

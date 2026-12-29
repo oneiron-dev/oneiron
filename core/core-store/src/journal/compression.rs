@@ -61,6 +61,11 @@ fn compressed(plain: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+thread_local! {
+    static RECORD_DECOMPRESSOR: std::cell::RefCell<Option<zstd::bulk::Decompressor<'static>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// The stored form in what the key opened. `None` when it says it is compressed and does
 /// not decompress to exactly the length it names. Any other first byte is left to the
 /// reader of the stored form, which refuses a version it does not know.
@@ -73,8 +78,14 @@ pub(crate) fn stored_form(opened: Vec<u8>) -> Option<Vec<u8>> {
     let mut plain = Vec::new();
     // A length no memory can hold is refused here and never aborts the process.
     plain.try_reserve_exact(len).ok()?;
-    let mut decoder = zstd::bulk::Decompressor::new().ok()?;
-    let read = decoder.decompress_to_buffer(frame, &mut plain).ok()?;
+    let read = RECORD_DECOMPRESSOR.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        let decoder = match slot.as_mut() {
+            Some(decoder) => decoder,
+            None => slot.insert(zstd::bulk::Decompressor::new().ok()?),
+        };
+        decoder.decompress_to_buffer(frame, &mut plain).ok()
+    })?;
     (read == len).then_some(plain)
 }
 

@@ -7,41 +7,186 @@
 //! - Valid loopback address -> binds that loopback TCP socket only, publishes `<keys>/mcp-http-door`
 //!   and `status["mcp_http_door"]`, reads live `talk.lead.defaults` (`mcp.http_*`) limits and
 //!   `<keys>/mcp-books.json` FRESH on every request, and dispatches every request through
-//!   `host_mcp::http::serve_verified_stream` (the landed access rule).
+//!   `host_mcp::http::serve_verified_books_stream` (the landed access rule).
 
 use host_mcp::Replies;
-use host_mcp::http::books::{Books, BooksAccess};
-use host_mcp::http::{Limits, serve_verified_stream};
-use host_node::door::{self, LoopbackListen, McpHttpController, mcp_books_in, mcp_http_door_in};
+use host_mcp::http::books::BooksAccess;
+use host_mcp::http::{Limits, serve_verified_books_stream};
+use host_node::door::{
+    self, ClientConnection, LoopbackListen, McpHttpController, mcp_books_in, mcp_http_door_in,
+};
 use host_node::forms::Forms;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::fs::{self, OpenOptions};
 use std::io::{self, ErrorKind, Write};
-use std::net::{SocketAddr, TcpListener};
+use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const LEAD_DEFAULTS_KEY: &str = "talk.lead.defaults";
 const SETTING_UNKNOWN_KEY: &str = "setting.unknown_key";
-const ACCEPT_POLL: Duration = Duration::from_millis(5);
+const HTTP_WORKERS: usize = 16;
 
 static ADDR_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 type RepliesPool = Arc<Mutex<BTreeMap<(String, String, String), Replies>>>;
 
+struct HttpJob {
+    stream: TcpStream,
+    actual: SocketAddr,
+    seat_door: PathBuf,
+}
+
+struct PoolState {
+    queue: VecDeque<HttpJob>,
+    idle: usize,
+    spawned: usize,
+    closed: bool,
+}
+
+struct WorkerPool {
+    owner_door: PathBuf,
+    keys_dir: PathBuf,
+    books_path: PathBuf,
+    forms: Arc<Forms>,
+    replies_pool: RepliesPool,
+    conn_stop: Arc<AtomicBool>,
+    state: Mutex<PoolState>,
+    wake: Condvar,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+impl WorkerPool {
+    fn new(
+        owner_door: PathBuf,
+        keys_dir: PathBuf,
+        books_path: PathBuf,
+        forms: Arc<Forms>,
+        replies_pool: RepliesPool,
+        conn_stop: Arc<AtomicBool>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            owner_door,
+            keys_dir,
+            books_path,
+            forms,
+            replies_pool,
+            conn_stop,
+            state: Mutex::new(PoolState {
+                queue: VecDeque::new(),
+                idle: 0,
+                spawned: 0,
+                closed: false,
+            }),
+            wake: Condvar::new(),
+            threads: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn enqueue(self: &Arc<Self>, job: HttpJob) {
+        let should_spawn = {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if state.closed {
+                return;
+            }
+            state.queue.push_back(job);
+            let need = state.idle < state.queue.len() && state.spawned < HTTP_WORKERS;
+            if need {
+                state.spawned += 1;
+            }
+            need
+        };
+        if should_spawn {
+            let pool = Arc::clone(self);
+            let handle = thread::spawn(move || pool.worker_loop());
+            self.threads
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(handle);
+        }
+        self.wake.notify_one();
+    }
+
+    fn worker_loop(self: Arc<Self>) {
+        // Clone `Forms` ONCE per persistent worker thread and keep a reusable Unix `ClientConnection`
+        // to `owner_door` for `read_live_limits` instead of reconnecting per HTTP request.
+        let mut forms = (*self.forms).clone();
+        let mut owner_conn: Option<ClientConnection> = None;
+        loop {
+            let job = {
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    if let Some(job) = state.queue.pop_front() {
+                        break Some(job);
+                    }
+                    if state.closed {
+                        break None;
+                    }
+                    state.idle += 1;
+                    state = self
+                        .wake
+                        .wait(state)
+                        .unwrap_or_else(PoisonError::into_inner);
+                    state.idle -= 1;
+                }
+            };
+            let Some(job) = job else {
+                return;
+            };
+            let limits = read_live_limits_on(&mut owner_conn, &self.owner_door);
+            let mut access = BooksAccess::new_for_bound(
+                self.books_path.clone(),
+                self.keys_dir.clone(),
+                job.seat_door,
+                forms,
+                job.actual,
+                Arc::clone(&self.replies_pool),
+            );
+            serve_verified_books_stream(
+                job.actual,
+                job.stream,
+                limits,
+                now_unix_secs,
+                &mut access,
+                Some(&self.conn_stop),
+            );
+            forms = access.into_forms();
+        }
+    }
+
+    fn shutdown(&self) {
+        {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state.closed = true;
+            state.queue.clear();
+        }
+        self.wake.notify_all();
+        let handles: Vec<JoinHandle<()>> = {
+            let mut list = self.threads.lock().unwrap_or_else(PoisonError::into_inner);
+            std::mem::take(&mut *list)
+        };
+        for handle in handles {
+            let _ = handle.join();
+        }
+    }
+}
+
 struct RunningAcceptor {
     stop: Arc<AtomicBool>,
+    actual: SocketAddr,
     thread: Option<JoinHandle<()>>,
 }
 
 impl RunningAcceptor {
     fn stop(mut self) {
         self.stop.store(true, Ordering::Release);
+        // Wake blocking `TcpListener::accept()` immediately with zero polling latency.
+        let _ = TcpStream::connect_timeout(&self.actual, Duration::from_millis(200));
         if let Some(thread) = self.thread.take() {
             let _ = thread.join();
         }
@@ -80,16 +225,11 @@ impl ListenState {
 }
 
 struct Manager {
-    owner_door: PathBuf,
     seat_door: Option<PathBuf>,
-    keys_dir: PathBuf,
-    books_path: PathBuf,
     addr_file: PathBuf,
-    forms: Arc<Forms>,
-    replies_pool: RepliesPool,
     state: ListenState,
     conn_stop: Arc<AtomicBool>,
-    workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    pool: Arc<WorkerPool>,
     #[cfg(test)]
     binder: Box<dyn FnMut(SocketAddr) -> io::Result<TcpListener> + Send>,
 }
@@ -107,17 +247,22 @@ pub fn start(
     let books_path = mcp_books_in(&keys_dir);
     let addr_file = mcp_http_door_in(&keys_dir);
     let seat_door = seats_door.map(Path::to_path_buf);
-    Box::new(Manager {
-        owner_door: owner_door.to_path_buf(),
-        seat_door,
+    let conn_stop = Arc::new(AtomicBool::new(false));
+    let replies_pool = Arc::new(Mutex::new(BTreeMap::new()));
+    let pool = WorkerPool::new(
+        owner_door.to_path_buf(),
         keys_dir,
         books_path,
-        addr_file,
         forms,
-        replies_pool: Arc::new(Mutex::new(BTreeMap::new())),
+        replies_pool,
+        Arc::clone(&conn_stop),
+    );
+    Box::new(Manager {
+        seat_door,
+        addr_file,
         state: ListenState::Unsettled,
-        conn_stop: Arc::new(AtomicBool::new(false)),
-        workers: Arc::new(Mutex::new(Vec::new())),
+        conn_stop,
+        pool,
         #[cfg(test)]
         binder: Box::new(|addr| TcpListener::bind(addr)),
     })
@@ -184,30 +329,13 @@ impl Manager {
     ) -> RunningAcceptor {
         let stop = Arc::new(AtomicBool::new(false));
         let accept_stop = Arc::clone(&stop);
-        let conn_stop = Arc::clone(&self.conn_stop);
-        let owner_door = self.owner_door.clone();
-        let keys_dir = self.keys_dir.clone();
-        let books_path = self.books_path.clone();
-        let forms = Arc::clone(&self.forms);
-        let replies_pool = Arc::clone(&self.replies_pool);
-        let workers = Arc::clone(&self.workers);
+        let pool = Arc::clone(&self.pool);
         let thread = thread::spawn(move || {
-            accept_loop(
-                listener,
-                actual,
-                accept_stop,
-                conn_stop,
-                owner_door,
-                seat_door,
-                keys_dir,
-                books_path,
-                forms,
-                replies_pool,
-                workers,
-            );
+            accept_loop(listener, actual, accept_stop, seat_door, pool);
         });
         RunningAcceptor {
             stop,
+            actual,
             thread: Some(thread),
         }
     }
@@ -280,8 +408,8 @@ impl McpHttpController for Manager {
                 return;
             }
         };
-        if let Err(err) = listener.set_nonblocking(true) {
-            eprintln!("host.mcp_http: failed to configure nonblocking listener at {actual}: {err}");
+        if let Err(err) = listener.set_nonblocking(false) {
+            eprintln!("host.mcp_http: failed to configure blocking listener at {actual}: {err}");
             return;
         }
         let acceptor = self.spawn_acceptor(listener, actual, seat_door);
@@ -312,13 +440,7 @@ impl McpHttpController for Manager {
     fn shutdown(&mut self) {
         self.stop_accepting();
         self.conn_stop.store(true, Ordering::Release);
-        let handles: Vec<JoinHandle<()>> = {
-            let mut list = self.workers.lock().unwrap_or_else(PoisonError::into_inner);
-            std::mem::take(&mut *list)
-        };
-        for handle in handles {
-            let _ = handle.join();
-        }
+        self.pool.shutdown();
     }
 }
 
@@ -328,61 +450,30 @@ impl Drop for Manager {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn accept_loop(
     listener: TcpListener,
     actual: SocketAddr,
     accept_stop: Arc<AtomicBool>,
-    conn_stop: Arc<AtomicBool>,
-    owner_door: PathBuf,
     seat_door: PathBuf,
-    keys_dir: PathBuf,
-    books_path: PathBuf,
-    forms: Arc<Forms>,
-    replies_pool: RepliesPool,
-    workers: Arc<Mutex<Vec<JoinHandle<()>>>>,
+    pool: Arc<WorkerPool>,
 ) {
     while !accept_stop.load(Ordering::Acquire) {
         match listener.accept() {
             Ok((stream, peer)) => {
+                if accept_stop.load(Ordering::Acquire) {
+                    drop(stream);
+                    break;
+                }
                 let local_ok = stream.local_addr().ok() == Some(actual);
                 if !local_ok || !peer.ip().is_loopback() {
                     drop(stream);
                     continue;
                 }
-                let owner_door = owner_door.clone();
-                let seat_door = seat_door.clone();
-                let keys_dir = keys_dir.clone();
-                let books_path = books_path.clone();
-                let forms = (*forms).clone();
-                let replies_pool = Arc::clone(&replies_pool);
-                let conn_stop = Arc::clone(&conn_stop);
-                let handle = thread::spawn(move || {
-                    let limits = read_live_limits(&owner_door);
-                    let mut access = BooksAccess::new_for_bound(
-                        books_path.clone(),
-                        keys_dir,
-                        seat_door,
-                        forms,
-                        actual,
-                        replies_pool,
-                    );
-                    serve_verified_stream(
-                        actual,
-                        || Books::load(&books_path).and_then(|books| books.resource_for(actual)),
-                        stream,
-                        limits,
-                        now_unix_secs,
-                        &mut access,
-                        Some(&conn_stop),
-                    );
+                pool.enqueue(HttpJob {
+                    stream,
+                    actual,
+                    seat_door: seat_door.clone(),
                 });
-                let mut list = workers.lock().unwrap_or_else(PoisonError::into_inner);
-                list.retain(|h| !h.is_finished());
-                list.push(handle);
-            }
-            Err(err) if err.kind() == ErrorKind::WouldBlock => {
-                thread::sleep(ACCEPT_POLL);
             }
             Err(err) if err.kind() == ErrorKind::Interrupted => continue,
             Err(_) => break,
@@ -390,15 +481,35 @@ fn accept_loop(
     }
 }
 
-fn read_live_limits(owner_door: &Path) -> io::Result<Limits> {
-    let reply = door::ask(
-        owner_door,
-        "call",
-        &json!({
-            "verb": "setting.read",
-            "args": LEAD_DEFAULTS_KEY,
-        }),
-    )?;
+fn read_live_limits_on(
+    conn: &mut Option<ClientConnection>,
+    owner_door: &Path,
+) -> io::Result<Limits> {
+    let params = json!({
+        "verb": "setting.read",
+        "args": LEAD_DEFAULTS_KEY,
+    })
+    .to_string();
+    let reply = match conn.as_ref().map(|c| c.ask("call", &params)) {
+        Some(Ok(reply)) => reply,
+        _ => {
+            *conn = None;
+            match ClientConnection::connect(owner_door) {
+                Ok(fresh) => match fresh.ask("call", &params) {
+                    Ok(reply) => {
+                        *conn = Some(fresh);
+                        reply
+                    }
+                    Err(_) => door::ask_raw(owner_door, "call", &params)?,
+                },
+                Err(_) => door::ask_raw(owner_door, "call", &params)?,
+            }
+        }
+    };
+    parse_live_limits(reply)
+}
+
+fn parse_live_limits(reply: Value) -> io::Result<Limits> {
     if let Some(error) = reply.get("error") {
         if error.pointer("/data/word").and_then(Value::as_str) == Some(SETTING_UNKNOWN_KEY) {
             return Ok(Limits::unbounded());
@@ -447,17 +558,22 @@ mod tests {
         let books_path = mcp_books_in(&keys_dir);
         let addr_file = mcp_http_door_in(&keys_dir);
         let seat_door = seats_door.map(Path::to_path_buf);
-        Box::new(Manager {
-            owner_door: owner_door.to_path_buf(),
-            seat_door,
+        let conn_stop = Arc::new(AtomicBool::new(false));
+        let replies_pool = Arc::new(Mutex::new(BTreeMap::new()));
+        let pool = WorkerPool::new(
+            owner_door.to_path_buf(),
             keys_dir,
             books_path,
+            Arc::new(Forms::default()),
+            replies_pool,
+            Arc::clone(&conn_stop),
+        );
+        Box::new(Manager {
+            seat_door,
             addr_file,
-            forms: Arc::new(Forms::default()),
-            replies_pool: Arc::new(Mutex::new(BTreeMap::new())),
             state: ListenState::Unsettled,
-            conn_stop: Arc::new(AtomicBool::new(false)),
-            workers: Arc::new(Mutex::new(Vec::new())),
+            conn_stop,
+            pool,
             binder: Box::new(binder),
         })
     }

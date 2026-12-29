@@ -497,17 +497,30 @@ fn read_row_request(server: &Server, probe: &RowProbe) -> Option<String> {
     ))
 }
 
-fn row_visible(server: &Server, probe: &RowProbe) -> bool {
-    let Some(req) = read_row_request(server, probe) else {
-        return false;
-    };
-    let Ok(reply) = server.ask(&req) else {
-        return false;
-    };
+fn reply_is_visible_row(reply: &Value) -> bool {
     reply.pointer("/result/answer").and_then(Value::as_str) == Some("done")
         && reply
             .pointer("/result/output")
             .is_some_and(Value::is_object)
+}
+
+fn rows_visible(server: &Server, probes: &[RowProbe]) -> Vec<bool> {
+    if probes.is_empty() {
+        return Vec::new();
+    }
+    let Some(requests): Option<Vec<String>> = probes
+        .iter()
+        .map(|probe| read_row_request(server, probe))
+        .collect()
+    else {
+        return vec![false; probes.len()];
+    };
+    match server.ask_batch(&requests) {
+        Ok(replies) if replies.len() == probes.len() => {
+            replies.iter().map(reply_is_visible_row).collect()
+        }
+        _ => vec![false; probes.len()],
+    }
 }
 
 pub(crate) fn build_page_release(server: &Server, origin: PageOrigin, text: &str) -> PageRelease {
@@ -570,6 +583,7 @@ pub(crate) fn build_page_release(server: &Server, origin: PageOrigin, text: &str
                     .pointer("/result/output")
                     .and_then(Value::as_object)
             {
+                let mut candidates = Vec::new();
                 for (field, table) in [
                     ("note", "memory.entity"),
                     ("task", "memory.entity"),
@@ -579,10 +593,13 @@ pub(crate) fn build_page_release(server: &Server, origin: PageOrigin, text: &str
                     if let Some(id_hex) = out_obj.get(field).and_then(Value::as_str)
                         && let Some(key) = decode_id_hex(id_hex)
                     {
-                        let probe = RowProbe { table, key };
-                        if row_visible(server, &probe) {
-                            row_probes.push(probe);
-                        }
+                        candidates.push(RowProbe { table, key });
+                    }
+                }
+                let visible = rows_visible(server, &candidates);
+                for (probe, is_vis) in candidates.into_iter().zip(visible) {
+                    if is_vis {
+                        row_probes.push(probe);
                     }
                 }
             }
@@ -663,10 +680,8 @@ pub(crate) fn verify_page_release(
                 if !is_pure_read_verb(read_entry) {
                     return Err(denied());
                 }
-                for probe in row_probes {
-                    if !row_visible(server, probe) {
-                        return Err(denied());
-                    }
+                if !rows_visible(server, row_probes).into_iter().all(|ok| ok) {
+                    return Err(denied());
                 }
             }
             Ok(())

@@ -696,6 +696,10 @@ pub struct BooksAccess {
     endpoint: EndpointSource,
     replies_pool: Arc<Mutex<BTreeMap<(String, String, String), Replies>>>,
     active: Option<Seat>,
+    /// Strictly single-request snapshot reused only between `resource_for` / `lookup` / `seat`
+    /// of the SAME HTTP request (always reloaded fresh on a new `lookup` and consumed on `seat`).
+    loaded: Option<Books>,
+    seeded_for_lookup: bool,
 }
 
 impl BooksAccess {
@@ -715,6 +719,8 @@ impl BooksAccess {
             endpoint: EndpointSource::Fixed(endpoint),
             replies_pool,
             active: None,
+            loaded: None,
+            seeded_for_lookup: false,
         }
     }
 
@@ -734,14 +740,47 @@ impl BooksAccess {
             endpoint: EndpointSource::FromBooks(bound),
             replies_pool,
             active: None,
+            loaded: None,
+            seeded_for_lookup: false,
         }
+    }
+
+    pub(crate) fn books_path(&self) -> &Path {
+        &self.books_path
+    }
+
+    /// Seeds a freshly loaded `Books` snapshot obtained after reading this HTTP request so
+    /// `lookup` and `seat` of this same request do not re-read and re-parse `mcp-books.json`.
+    pub(crate) fn seed_request_books(&mut self, books: Books) {
+        self.loaded = Some(books);
+        self.seeded_for_lookup = true;
+    }
+
+    // A denial may skip lookup or seat, leaving part of the snapshot unconsumed.
+    pub(crate) fn finish_request(&mut self) {
+        self.loaded = None;
+        self.seeded_for_lookup = false;
+        self.active = None;
+    }
+
+    /// Reclaims the owned [`Forms`] registry after a single HTTP request completes so a worker
+    /// thread can reuse it across requests without deep-cloning the form tables per connection.
+    pub fn into_forms(self) -> Forms {
+        self.forms
     }
 }
 
 impl Access for BooksAccess {
     fn lookup(&mut self, issuer: &str, bearer: &str) -> Option<Token> {
         self.active = None;
-        let books = Books::load(&self.books_path).ok()?;
+        let books = if std::mem::take(&mut self.seeded_for_lookup) {
+            self.loaded
+                .take()
+                .or_else(|| Books::load(&self.books_path).ok())?
+        } else {
+            self.loaded = None;
+            Books::load(&self.books_path).ok()?
+        };
         let endpoint = match &self.endpoint {
             EndpointSource::Fixed(endpoint) => Cow::Borrowed(endpoint.as_str()),
             EndpointSource::FromBooks(bound) => Cow::Owned(books.endpoint_for(*bound)),
@@ -762,12 +801,18 @@ impl Access for BooksAccess {
                 }
             }
         }
+        // Retained solely for the immediate `seat()` of this same request (consumed via `.take()`).
+        self.loaded = Some(books);
         Some(token)
     }
 
     fn seat(&mut self, issuer: &str, subject: &str, scope: &str) -> Option<&Seat> {
         self.active = None;
-        let books = Books::load(&self.books_path).ok()?;
+        self.seeded_for_lookup = false;
+        let books = match self.loaded.take() {
+            Some(books) => books,
+            None => Books::load(&self.books_path).ok()?,
+        };
         let entry = books.resolve_seat_entry(issuer, subject, scope)?;
         if !entry.key_folder.is_absolute() || same_folder(&entry.key_folder, &self.owner_keys_dir) {
             return None;
@@ -1478,6 +1523,32 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_unused_request_snapshot_cannot_authorize_the_next_request() {
+        let dir = temp_dir("skipped-lookup");
+        let issuer = "https://front.example.test";
+        let bearer = "tok-before-revocation";
+        let mut books = Books::new(issuer.into(), DEFAULT_SCOPE.into(), vec![]).unwrap();
+        let entry = sample_entry(issuer, bearer, "alice", DEFAULT_SCOPE, dir.join("alice"));
+        books.add_entry(entry, None).unwrap();
+        let path = dir.join("mcp-books.json");
+        let mut access = BooksAccess::new_for_bound(
+            path.clone(),
+            dir.join("owner"),
+            dir.join("door"),
+            Forms::default(),
+            "127.0.0.1:41235".parse().unwrap(),
+            Arc::default(),
+        );
+        books.save_atomic(&path).unwrap();
+        access.seed_request_books(Books::load(&path).unwrap());
+        access.finish_request(); // A request rejected before token lookup.
+        assert!(books.revoke_by_digest(&BearerDigest::for_bearer(issuer, bearer)));
+        books.save_atomic(&path).unwrap();
+        assert!(access.lookup(issuer, bearer).unwrap().revoked);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]

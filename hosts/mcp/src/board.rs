@@ -86,15 +86,29 @@ fn ask(server: &Server, verb: &str, args: Value) -> Option<Value> {
     server.ask(&request.to_string()).ok()
 }
 
+fn ask_many(server: &Server, calls: &[(&str, Value)]) -> Option<Vec<Value>> {
+    if calls.is_empty() {
+        return Some(Vec::new());
+    }
+    let place: Value = serde_json::from_str(server.place.as_deref()?).ok()?;
+    if place.is_null() {
+        return None;
+    }
+    let requests: Vec<String> = calls
+        .iter()
+        .map(|(verb, args)| json!({"verb": verb, "args": args, "place": &place}).to_string())
+        .collect();
+    server.ask_batch(&requests).ok()
+}
+
 fn output(mut reply: Value) -> Option<Value> {
     let result = reply.get_mut("result")?;
     (result["answer"] == "done").then(|| result["output"].take())
 }
 
-/// A refusal (including a hidden or erased task) discloses nothing. If the door didn't
-/// answer, keep the old base so that we can try the transition again on the next turn.
-fn completed(server: &Server, id: &str) -> Option<bool> {
-    let reply = ask(server, "tasks.get", json!({"task": id}))?;
+/// Evaluates a single `tasks.get` reply: a refusal (including a hidden or erased task) discloses
+/// nothing (`Some(false)`), while an unreadable/non-done reply returns `None`.
+fn completed_reply(reply: Value, id: &str) -> Option<bool> {
     if reply.get("error").is_some() {
         return Some(false);
     }
@@ -273,9 +287,18 @@ impl Delivered {
     }
 
     fn completions(&self, server: &Server, next: &Delivered) -> Option<Value> {
+        let missing: Vec<&String> = self.tasks.difference(&next.tasks).collect();
+        if missing.is_empty() {
+            return Some(Value::Array(Vec::new()));
+        }
+        let calls: Vec<(&str, Value)> = missing
+            .iter()
+            .map(|id| ("tasks.get", json!({"task": id})))
+            .collect();
+        let replies = ask_many(server, &calls)?;
         let mut changes = Vec::new();
-        for id in self.tasks.difference(&next.tasks) {
-            if completed(server, id)? {
+        for (id, reply) in missing.into_iter().zip(replies) {
+            if completed_reply(reply, id)? {
                 changes.push(json!({"key": format!("tasks:{id}"), "line": "Done"}));
             }
         }
@@ -286,22 +309,45 @@ impl Delivered {
 /// A cursor must not bypass a loss of access since the reply was cut. Read the kept
 /// snapshot through today's view (never build on a page); completions aren't in that row.
 pub(super) fn readable(server: &Server, board: &Value) -> bool {
-    if let Some(frame) = board["frame"].as_str() {
-        let args = json!({"run": board["run"], "frame": frame});
-        let seen = ask(server, "board.frame.read", args).and_then(output);
+    let frame = board["frame"].as_str();
+    let mut task_ids: Vec<&str> = Vec::new();
+    if let Some(changes) = board["changes"].as_array() {
+        for change in changes {
+            let Some(id) = change["key"]
+                .as_str()
+                .and_then(|key| key.strip_prefix("tasks:"))
+            else {
+                return false;
+            };
+            task_ids.push(id);
+        }
+    }
+    let mut calls: Vec<(&str, Value)> =
+        Vec::with_capacity(usize::from(frame.is_some()) + task_ids.len());
+    if let Some(frame) = frame {
+        calls.push((
+            "board.frame.read",
+            json!({"run": board["run"], "frame": frame}),
+        ));
+    }
+    for id in &task_ids {
+        calls.push(("tasks.get", json!({"task": id})));
+    }
+    if calls.is_empty() {
+        return true;
+    }
+    let Some(replies) = ask_many(server, &calls) else {
+        return false;
+    };
+    let mut replies = replies.into_iter();
+    if let Some(frame) = frame {
+        let seen = replies.next().and_then(output);
         if !seen.is_some_and(|out| out["frame"] == frame) {
             return false;
         }
     }
-    board["changes"]
-        .as_array()
+    task_ids
         .into_iter()
-        .flatten()
-        .all(|change| {
-            change["key"]
-                .as_str()
-                .and_then(|key| key.strip_prefix("tasks:"))
-                .and_then(|id| completed(server, id))
-                == Some(true)
-        })
+        .zip(replies)
+        .all(|(id, reply)| completed_reply(reply, id) == Some(true))
 }

@@ -10,8 +10,10 @@ use tungstenite::{Error, Message, WebSocket};
 
 pub(super) struct Tx<S> {
     pub(super) socket: WebSocket<S>,
-    /// By kind, the two sums [`Tx::totals`] gives. Only `write` changes them.
+    /// By kind, the two sums [`Tx::totals`] gives. Only committed when flushed whole.
     totals: BTreeMap<String, (u128, u128)>,
+    /// Totals for envelopes written into tungstenite's outbound buffer awaiting [`Tx::flush`].
+    pending_totals: Vec<(String, u128, u128)>,
 }
 
 impl<S: Read + Write> Tx<S> {
@@ -19,18 +21,49 @@ impl<S: Read + Write> Tx<S> {
         Self {
             socket,
             totals: BTreeMap::new(),
+            pending_totals: Vec::new(),
+        }
+    }
+
+    fn commit_pending(&mut self) {
+        for (kind, raw, sent) in self.pending_totals.drain(..) {
+            let entry = self.totals.entry(kind).or_default();
+            entry.0 += raw;
+            entry.1 += sent;
         }
     }
 
     /// Sends one prepared envelope as one binary message and flushes it. It counts once, under its
     /// own kind, and only when the whole message went out.
     pub(super) fn write(&mut self, mut packet: Prepared) -> io::Result<()> {
-        let (raw, sent) = self.totals(&packet.kind);
-        let counted = (raw + packet.raw as u128, sent + packet.bytes.len() as u128);
+        let raw_add = packet.raw as u128;
+        let sent_add = packet.bytes.len() as u128;
         let kind = mem::take(&mut packet.kind);
         let message = Message::binary(packet.into_bytes());
         self.socket.send(message).map_err(socket_error)?;
-        self.totals.insert(kind, counted);
+        self.commit_pending();
+        let entry = self.totals.entry(kind).or_default();
+        entry.0 += raw_add;
+        entry.1 += sent_add;
+        Ok(())
+    }
+
+    /// Queues one prepared envelope into the WebSocket write buffer without flushing. Call
+    /// [`Tx::flush`] after writing a chunk batch or draining a ready outbound queue.
+    pub(super) fn write_buffered(&mut self, mut packet: Prepared) -> io::Result<()> {
+        let raw_add = packet.raw as u128;
+        let sent_add = packet.bytes.len() as u128;
+        let kind = mem::take(&mut packet.kind);
+        let message = Message::binary(packet.into_bytes());
+        self.socket.write(message).map_err(socket_error)?;
+        self.pending_totals.push((kind, raw_add, sent_add));
+        Ok(())
+    }
+
+    /// Flushes all buffered WebSocket messages onto the underlying stream and commits their totals.
+    pub(super) fn flush(&mut self) -> io::Result<()> {
+        self.socket.flush().map_err(socket_error)?;
+        self.commit_pending();
         Ok(())
     }
 

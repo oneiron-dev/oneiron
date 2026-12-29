@@ -423,8 +423,8 @@ impl Gate {
             };
         }
 
-        let initial_read = self.read_state(times);
-        let actor = match bound.resolve_for(self, &initial_read) {
+        let mut read = self.read_state(times);
+        let actor = match bound.resolve_for(self, &read) {
             Ok(actor) => actor,
             Err(refusal) => {
                 return SubscriptionEval::Refused {
@@ -434,7 +434,7 @@ impl Gate {
                 };
             }
         };
-        let Some(row) = initial_read.verbs.get(verb).cloned() else {
+        let Some(row) = read.verbs.get(verb).cloned() else {
             return SubscriptionEval::NotSubscribable(Refusal::new(
                 crate::words::NO_SUCH_VERB,
                 format!("no verb {verb} is in the table of verbs"),
@@ -445,7 +445,7 @@ impl Gate {
         {
             return SubscriptionEval::NotSubscribable(refusal);
         }
-        if !is_subscribable_read(&initial_read.tables, &row.entry.decl) {
+        if !is_subscribable_read(&read.tables, &row.entry.decl) {
             return SubscriptionEval::NotSubscribable(Refusal::new(
                 crate::words::READ_WROTE,
                 format!("a subscription only reads: {verb} writes, logs, or leaves the vault"),
@@ -453,8 +453,8 @@ impl Gate {
         }
 
         let trace = Arc::new(Mutex::new(ReadTrace::default()));
+        read.snapshot.attach_trace(Arc::clone(&trace));
         let guard = EvalGuard::enter(self, trace.clone());
-        let read = guard.gate.read_state(times);
 
         let call = CallId::of(&[
             b"ws.sub",
@@ -667,6 +667,17 @@ mod tests {
             .expect("owner signing key");
         gate.bind_key(call, &presented, at(ms))
             .expect("owner key binds")
+    }
+
+    #[test]
+    fn subscription_identity_spans_fresh_handshakes_but_not_other_vaults() {
+        let gate = open_gate();
+        let first = bind_owner(&gate, b"first", 1_100);
+        let second = bind_owner(&gate, b"second", 1_200);
+        let other = bind_owner(&open_gate(), b"first", 1_100);
+        assert_ne!(first, second);
+        assert_eq!(first.eval_identity(), second.eval_identity());
+        assert_ne!(first.eval_identity(), other.eval_identity());
     }
 
     #[test]

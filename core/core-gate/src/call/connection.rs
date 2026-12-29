@@ -45,6 +45,19 @@ impl BoundKey {
         self.key
     }
 
+    /// Evaluation identity key for deduplicating read-only subscription evaluations at a single
+    /// commit. Captures every field that influences authorization, disconnection, or output.
+    pub fn eval_identity(&self) -> (PublicKey, Option<Id>, Id, Id, Holder, bool) {
+        (
+            self.key,
+            self.vault.map(|v| v.0),
+            self.machine,
+            self.boot,
+            self.bound_holder,
+            matches!(self.handshake.1, Presented::SealedKey { .. }),
+        )
+    }
+
     pub(super) fn handshake(&self) -> &(core_people::Challenge, Presented) {
         &self.handshake
     }

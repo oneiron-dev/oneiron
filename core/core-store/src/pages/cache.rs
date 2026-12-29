@@ -16,9 +16,10 @@
 //! written into the list's head in batches ([`Cache::good_reads_wait`]).
 
 use super::file::{FileName, Page, Unread};
-use crate::engine::hold;
+use crate::engine::{hold, read_lock, write_lock};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 
 /// The one number of memory, as the Setting gives it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,19 +67,23 @@ type At = (FileName, u32);
 struct HeldPage {
     page: Arc<Page>,
     bytes: u64,
-    /// The count of asks at its last use.
-    used: u64,
+    /// The count of asks at its last use; updated atomically under a shared read lock.
+    used: AtomicU64,
+    /// The last `used` stamp indexed in [`PagesInner::by_use`] (mutated under write lock only).
+    indexed_used: u64,
 }
 
-struct Inner {
+struct PagesInner {
     memory: Memory,
     pages: HashMap<At, HeldPage>,
-    /// The pages by their last use, the one used longest ago first.
+    /// The pages by their indexed last-use stamp, oldest first (lazily synchronized on eviction).
     by_use: BTreeMap<u64, At>,
-    asks: u64,
     /// The first key bytes, the filter bytes and the dictionary bytes of each file held open.
     files: HashMap<FileName, [u64; 3]>,
     counted: Counted,
+}
+
+struct MarksInner {
     /// The moment reads are read at, as it was last told; 0 before any was.
     clock: u64,
     /// When each copy's file was last read good since this store was opened.
@@ -91,7 +96,7 @@ struct Inner {
     waking: Vec<FileName>,
 }
 
-impl Inner {
+impl PagesInner {
     fn fits(&self, more: u64) -> bool {
         match self.memory {
             Memory::Free => true,
@@ -103,7 +108,7 @@ impl Inner {
         let Some(held) = self.pages.remove(at) else {
             return false;
         };
-        self.by_use.remove(&held.used);
+        self.by_use.remove(&held.indexed_used);
         self.counted.pages -= 1;
         self.counted.page_bytes -= held.bytes;
         true
@@ -112,10 +117,20 @@ impl Inner {
     /// Lets the pages used longest ago go until `more` bytes fit, or no page is left.
     fn make_room(&mut self, more: u64) {
         while !self.fits(more) {
-            let Some((_, at)) = self.by_use.first_key_value() else {
+            let Some((&ts, &at)) = self.by_use.first_key_value() else {
                 return;
             };
-            let at = *at;
+            self.by_use.remove(&ts);
+            let Some(held) = self.pages.get_mut(&at) else {
+                continue;
+            };
+            let actual = held.used.load(Ordering::Relaxed);
+            if actual > ts {
+                // Hit under read lock since last indexed; re-index at its real use stamp.
+                held.indexed_used = actual;
+                self.by_use.insert(actual, at);
+                continue;
+            }
             self.let_go_of(&at);
             self.counted.let_go += 1;
         }
@@ -125,20 +140,18 @@ impl Inner {
         self.counted.most_held = self.counted.most_held.max(self.counted.held());
     }
 
-    /// The held page at `at`, counted as used now.
-    fn used(&mut self, at: &At) -> Option<Arc<Page>> {
-        self.asks += 1;
-        let asks = self.asks;
-        let held = self.pages.get_mut(at)?;
-        self.by_use.remove(&held.used);
-        held.used = asks;
-        self.by_use.insert(asks, *at);
-        self.counted.found += 1;
+    /// The held page at `at`, counted as used now under a shared read lock.
+    fn hit(&self, at: &At, asks: &AtomicU64, found: &AtomicU64) -> Option<Arc<Page>> {
+        let held = self.pages.get(at)?;
+        // A limit can be imposed at any time, even after a run with Memory::Free.
+        let seq = asks.fetch_add(1, Ordering::Relaxed) + 1;
+        held.used.fetch_max(seq, Ordering::Relaxed);
+        found.fetch_add(1, Ordering::Relaxed);
         Some(held.page.clone())
     }
 
     /// Holds a page just read, when it fits once the pages used longest ago are gone.
-    fn hold_page(&mut self, at: At, page: Page) -> Arc<Page> {
+    fn hold_page(&mut self, at: At, page: Page, asks: &AtomicU64) -> Arc<Page> {
         self.counted.opened += 1;
         if let Some(held) = self.pages.get(&at) {
             // Another reader read the same page meanwhile: one copy is held.
@@ -148,14 +161,14 @@ impl Inner {
         let page = Arc::new(page);
         self.make_room(bytes);
         if self.fits(bytes) {
-            self.asks += 1;
-            let used = self.asks;
+            let used = asks.fetch_add(1, Ordering::Relaxed) + 1;
             self.pages.insert(
                 at,
                 HeldPage {
                     page: page.clone(),
                     bytes,
-                    used,
+                    used: AtomicU64::new(used),
+                    indexed_used: used,
                 },
             );
             self.by_use.insert(used, at);
@@ -169,18 +182,24 @@ impl Inner {
 
 /// The pages held of the files of one store, under the one number.
 pub(crate) struct Cache {
-    inner: Mutex<Inner>,
+    pages: RwLock<PagesInner>,
+    asks: AtomicU64,
+    found: AtomicU64,
+    body_pieces_opened: AtomicU64,
+    body_asks: AtomicU64,
+    marks: Mutex<MarksInner>,
 }
 
 impl Cache {
     pub fn new(memory: Memory) -> Cache {
-        let inner = Inner {
+        let pages = PagesInner {
             memory,
             pages: HashMap::new(),
             by_use: BTreeMap::new(),
-            asks: 0,
             files: HashMap::new(),
             counted: Counted::default(),
+        };
+        let marks = MarksInner {
             clock: 0,
             good: HashMap::new(),
             good_waits: false,
@@ -188,13 +207,18 @@ impl Cache {
             waking: Vec::new(),
         };
         Cache {
-            inner: Mutex::new(inner),
+            pages: RwLock::new(pages),
+            asks: AtomicU64::new(0),
+            found: AtomicU64::new(0),
+            body_pieces_opened: AtomicU64::new(0),
+            body_asks: AtomicU64::new(0),
+            marks: Mutex::new(marks),
         }
     }
 
     /// Takes a new number: pages go at once until what is held fits it.
     pub fn set_memory(&self, memory: Memory) {
-        let mut inner = hold(&self.inner);
+        let mut inner = write_lock(&self.pages);
         inner.memory = memory;
         inner.make_room(0);
     }
@@ -202,7 +226,7 @@ impl Cache {
     /// The one number in bytes, as large as can be with [`Memory::Free`]: what a pass that holds its
     /// pages beside the cache keeps to.
     pub fn most(&self) -> u64 {
-        match hold(&self.inner).memory {
+        match read_lock(&self.pages).memory {
             Memory::Free => u64::MAX,
             Memory::Most(most) => most,
         }
@@ -214,7 +238,7 @@ impl Cache {
         name: FileName,
         [first_key_bytes, filter_bytes, dictionary_bytes]: [u64; 3],
     ) {
-        let mut inner = hold(&self.inner);
+        let mut inner = write_lock(&self.pages);
         let held = [first_key_bytes, filter_bytes, dictionary_bytes];
         if inner.files.insert(name, held).is_some() {
             return;
@@ -229,90 +253,95 @@ impl Cache {
     /// A file was removed, or is no longer held open: its pages leave at once, and its first
     /// keys, its filter and its dictionary are counted no more.
     pub fn forget(&self, name: FileName) {
-        let mut inner = hold(&self.inner);
-        if let Some([first_key_bytes, filter_bytes, dictionary_bytes]) = inner.files.remove(&name) {
-            inner.counted.first_key_bytes -= first_key_bytes;
-            inner.counted.filter_bytes -= filter_bytes;
-            inner.counted.dictionary_bytes -= dictionary_bytes;
+        {
+            let mut inner = write_lock(&self.pages);
+            if let Some([first_key_bytes, filter_bytes, dictionary_bytes]) =
+                inner.files.remove(&name)
+            {
+                inner.counted.first_key_bytes -= first_key_bytes;
+                inner.counted.filter_bytes -= filter_bytes;
+                inner.counted.dictionary_bytes -= dictionary_bytes;
+            }
+            let of_file: Vec<At> = inner
+                .pages
+                .keys()
+                .filter(|at| at.0 == name)
+                .copied()
+                .collect();
+            for at in of_file {
+                inner.let_go_of(&at);
+            }
         }
-        let of_file: Vec<At> = inner
-            .pages
-            .keys()
-            .filter(|at| at.0 == name)
-            .copied()
-            .collect();
-        for at in of_file {
-            inner.let_go_of(&at);
-        }
-        inner.good.remove(&name);
-        inner.missing.remove(&name);
-        inner.waking.retain(|waking| *waking != name);
+        let mut marks = hold(&self.marks);
+        marks.good.remove(&name);
+        marks.missing.remove(&name);
+        marks.waking.retain(|waking| *waking != name);
     }
 
     /// The moment reads are read at from here on, as whoever drives the store tells it. It never goes back.
     pub fn reads_at(&self, at: u64) {
-        let mut inner = hold(&self.inner);
-        inner.clock = inner.clock.max(at);
+        let mut marks = hold(&self.marks);
+        marks.clock = marks.clock.max(at);
     }
 
     /// The copy in the file `name` was read and its content hashed good: it is marked at the moment last told,
     /// and counts as missing no more.
     pub fn read_good(&self, name: FileName) {
-        let mut inner = hold(&self.inner);
-        inner.missing.remove(&name);
-        let at = inner.clock;
-        if at > inner.good.get(&name).copied().unwrap_or(0) {
-            inner.good.insert(name, at);
-            inner.good_waits = true;
+        let mut marks = hold(&self.marks);
+        marks.missing.remove(&name);
+        let at = marks.clock;
+        if at > marks.good.get(&name).copied().unwrap_or(0) {
+            marks.good.insert(name, at);
+            marks.good_waits = true;
         }
     }
 
     /// When the copy in the file `name` was last read good since the open; 0: not yet.
     pub fn last_read_good(&self, name: &FileName) -> u64 {
-        hold(&self.inner).good.get(name).copied().unwrap_or(0)
+        hold(&self.marks).good.get(name).copied().unwrap_or(0)
     }
 
     /// True while a mark of a good read may be newer than the list's head holds: a batch is due.
     pub fn good_reads_wait(&self) -> bool {
-        hold(&self.inner).good_waits
+        hold(&self.marks).good_waits
     }
 
     /// A head that holds every mark is in place.
     pub fn good_reads_written(&self) {
-        hold(&self.inner).good_waits = false;
+        hold(&self.marks).good_waits = false;
     }
 
     /// The copy in the file `name` did not open: it counts as missing until it is read good or written again.
     pub fn count_missing(&self, name: FileName) {
-        hold(&self.inner).missing.insert(name);
+        hold(&self.marks).missing.insert(name);
     }
 
     /// True while the copy in the file `name` counts as missing.
     pub fn counts_missing(&self, name: &FileName) -> bool {
-        hold(&self.inner).missing.contains(name)
+        hold(&self.marks).missing.contains(name)
     }
 
     /// A thing of the file `name`, packed as one unit, was opened from the disk: the unit wakes.
     pub fn opened_asleep(&self, name: FileName) {
-        let mut inner = hold(&self.inner);
-        if !inner.waking.contains(&name) {
-            inner.waking.push(name);
+        let mut marks = hold(&self.marks);
+        if !marks.waking.contains(&name) {
+            marks.waking.push(name);
         }
     }
 
     /// The files packed as one unit that are waking, in the order their first thing was opened.
     pub fn waking(&self) -> Vec<FileName> {
-        hold(&self.inner).waking.clone()
+        hold(&self.marks).waking.clone()
     }
 
     /// The unit in the file `name` wakes no more: its pieces were read, or it is gone.
     pub fn woke(&self, name: &FileName) {
-        hold(&self.inner).waking.retain(|waking| waking != name);
+        hold(&self.marks).waking.retain(|waking| waking != name);
     }
 
     /// True when the cache holds the page `number` of the file `name` now. Counts as no use.
     pub fn holds(&self, name: FileName, number: u32) -> bool {
-        hold(&self.inner).pages.contains_key(&(name, number))
+        read_lock(&self.pages).pages.contains_key(&(name, number))
     }
 
     /// The pages `numbers` of the file `name`, in the order asked: those held, and the others
@@ -327,9 +356,9 @@ impl Cache {
         let mut found: Vec<Option<Arc<Page>>> = Vec::with_capacity(numbers.len());
         let mut missing: Vec<u32> = Vec::new();
         {
-            let mut inner = hold(&self.inner);
+            let inner = read_lock(&self.pages);
             for number in numbers {
-                let held = inner.used(&(name, *number));
+                let held = inner.hit(&(name, *number), &self.asks, &self.found);
                 if held.is_none() && !missing.contains(number) {
                     missing.push(*number);
                 }
@@ -349,10 +378,10 @@ impl Cache {
             );
             return Err(Unread::Damaged(why));
         }
-        let mut inner = hold(&self.inner);
+        let mut inner = write_lock(&self.pages);
         let mut read: HashMap<u32, Arc<Page>> = HashMap::with_capacity(missing.len());
         for (number, page) in missing.iter().zip(opened) {
-            read.insert(*number, inner.hold_page((name, *number), page));
+            read.insert(*number, inner.hold_page((name, *number), page, &self.asks));
         }
         let given = numbers
             .iter()
@@ -368,16 +397,21 @@ impl Cache {
         number: u32,
         open: impl FnOnce() -> Result<Page, Unread>,
     ) -> Result<Arc<Page>, Unread> {
-        let mut pages = self.pages(name, &[number], |_| open().map(|page| vec![page]))?;
-        pages
-            .pop()
-            .ok_or_else(|| Unread::Damaged("a page asked of a file was not given".into()))
+        {
+            let inner = read_lock(&self.pages);
+            if let Some(page) = inner.hit(&(name, number), &self.asks, &self.found) {
+                return Ok(page);
+            }
+        }
+        let page = open()?;
+        let mut inner = write_lock(&self.pages);
+        Ok(inner.hold_page((name, number), page, &self.asks))
     }
 
     /// The page at hand for a pass over the whole vault, when the cache holds it: it is not
     /// counted as used, and a page the cache does not hold is not taken in for a pass.
     pub fn passing(&self, name: FileName, number: u32) -> Option<Arc<Page>> {
-        hold(&self.inner)
+        read_lock(&self.pages)
             .pages
             .get(&(name, number))
             .map(|held| held.page.clone())
@@ -385,13 +419,17 @@ impl Cache {
 
     /// The disk is asked once for `pieces` packed pieces of bodies, together.
     pub fn bodies_asked(&self, pieces: usize) {
-        let mut inner = hold(&self.inner);
-        inner.counted.body_pieces_opened += pieces as u64;
-        inner.counted.body_asks += 1;
+        self.body_pieces_opened
+            .fetch_add(pieces as u64, Ordering::Relaxed);
+        self.body_asks.fetch_add(1, Ordering::Relaxed);
     }
 
     /// What is held now and what was done, by part.
     pub fn counted(&self) -> Counted {
-        hold(&self.inner).counted
+        let mut counted = read_lock(&self.pages).counted;
+        counted.found = self.found.load(Ordering::Relaxed);
+        counted.body_pieces_opened = self.body_pieces_opened.load(Ordering::Relaxed);
+        counted.body_asks = self.body_asks.load(Ordering::Relaxed);
+        counted
     }
 }

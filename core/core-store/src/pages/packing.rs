@@ -270,11 +270,20 @@ pub(crate) fn read_pieces(
             name.short()
         ))
     };
+    let entries = file.entries();
     let mut plain = Vec::new();
     for (number, next) in file.ahead(files, key, None).enumerate() {
         let (slot, entry) = next?;
         match entry.held {
             Held::Bytes(piece) if slot == piece_slot(number as u32) => {
+                if number == 0 {
+                    if entries <= 1 {
+                        plain = piece;
+                        continue;
+                    }
+                    let estimated = piece.len().saturating_mul(entries as usize);
+                    let _ = plain.try_reserve(estimated);
+                }
                 plain.extend_from_slice(&piece);
             }
             _ => return Err(no_piece()),

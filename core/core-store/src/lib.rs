@@ -109,7 +109,9 @@ pub use files::{FolderFiles, LockTaken, StoreFiles};
 pub use files::{VolumePlacement, WorkspaceJournal};
 pub use folder::{FolderLease, MaterializationLeaseV1, MaterializedFile, WorkspaceState};
 pub use kept::{KeptValue, ReadTrace};
-pub use door::{DEFAULT_READ_WAIT, Landed, NameSource, TableCount, UnreadTables, WholeCount};
+pub use door::{
+    BlobRangeOutcome, DEFAULT_READ_WAIT, Landed, NameSource, TableCount, UnreadTables, WholeCount,
+};
 pub use door::{Compacted, FeedPage, OpenedAs, ProofOfCommit, Snapshot, SnapshotMode, Store, WriteHandle, journal_bytes_by_kind, rows_read, trace_images, write_times};
 pub use life::{
     CHANGE_LIFE, ChangeMove, ChangeState, FEED_PLACE_LIFE, FeedMove, FeedPlace, INVARIANTS, OVERLAY_LIFE,

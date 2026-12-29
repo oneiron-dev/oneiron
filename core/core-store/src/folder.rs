@@ -11,7 +11,7 @@
 //!
 //! Nothing here reads a Setting or judges who may see a row: the Gate does, before.
 
-use crate::engine::hold;
+use crate::engine::read_lock;
 use crate::files::{BlobFiles, StoreFiles, io, write_whole};
 use crate::{BlobHash, RowKey, WriteHandle};
 use core_base::fingerprint::Id;
@@ -169,7 +169,7 @@ impl WriteHandle {
 
     /// The erased bytes: those of the debt that no row uses now.
     fn erased_now(&self) -> BTreeSet<BlobHash> {
-        let state = hold(self.state()).with_own_fault();
+        let state = read_lock(self.state()).with_own_fault();
         self.folder_bytes
             .erased_owed
             .rows
@@ -280,7 +280,7 @@ impl WriteHandle {
         }
         let mut debt = self.folder_bytes.erased_owed.clone();
         {
-            let state = hold(self.state()).with_own_fault();
+            let state = read_lock(self.state()).with_own_fault();
             for row in rows {
                 let laid = self.manifests().flat_map(|l| l.entries.iter()).filter(|e| e.row == *row).map(|e| e.hash);
                 let bytes = debt.rows.entry(row.clone()).or_default();

@@ -10,8 +10,8 @@ use std::io::{self, BufRead, BufReader, Write};
 use std::net::Shutdown;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, mpsc};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
@@ -371,11 +371,100 @@ fn beat_answered(door: &Path) -> io::Result<bool> {
     heard
 }
 
+/// Entry tracked by the shared lazy watchdog until `due` (`started + BEAT_EVERY`).
+/// A fast request removes its entry without starting a heartbeat thread.
+struct WatchEntry {
+    id: u64,
+    started: Instant,
+    due: Instant,
+    door: PathBuf,
+    call: UnixStream,
+    done: Arc<AtomicBool>,
+    silent: Arc<AtomicBool>,
+}
+
+struct Watchdog {
+    next_id: AtomicU64,
+    pending: Mutex<Vec<WatchEntry>>,
+    wake: Condvar,
+}
+
+fn watchdog() -> &'static Arc<Watchdog> {
+    static WATCHDOG: OnceLock<Arc<Watchdog>> = OnceLock::new();
+    WATCHDOG.get_or_init(|| {
+        let dog = Arc::new(Watchdog {
+            next_id: AtomicU64::new(1),
+            pending: Mutex::new(Vec::new()),
+            wake: Condvar::new(),
+        });
+        let bg = Arc::clone(&dog);
+        std::thread::Builder::new()
+            .name("door-watchdog".into())
+            .spawn(move || watchdog_loop(bg))
+            .expect("start the door watchdog");
+        dog
+    })
+}
+
+fn watchdog_loop(dog: Arc<Watchdog>) {
+    let mut pending = lock_unpoisoned(&dog.pending);
+    loop {
+        let now = Instant::now();
+        let mut due_now = Vec::new();
+        let mut i = 0;
+        while i < pending.len() {
+            if pending[i].done.load(Ordering::Acquire) {
+                pending.swap_remove(i);
+            } else if now >= pending[i].due {
+                due_now.push(pending.swap_remove(i));
+            } else {
+                i += 1;
+            }
+        }
+        if !due_now.is_empty() {
+            drop(pending);
+            for entry in due_now {
+                std::thread::spawn(move || {
+                    watch_from(
+                        &entry.door,
+                        &entry.call,
+                        &entry.done,
+                        &entry.silent,
+                        entry.started,
+                    );
+                });
+            }
+            pending = lock_unpoisoned(&dog.pending);
+            continue;
+        }
+        let next_due = pending.iter().map(|e| e.due).min();
+        match next_due {
+            Some(at) => {
+                let wait = at.saturating_duration_since(Instant::now());
+                if !wait.is_zero() {
+                    pending = dog
+                        .wake
+                        .wait_timeout(pending, wait)
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .0;
+                }
+            }
+            None => {
+                pending = dog
+                    .wake
+                    .wait(pending)
+                    .unwrap_or_else(PoisonError::into_inner);
+            }
+        }
+    }
+}
+
 /// The heartbeat beside one request: a second connection to the same door, opened when the request
 /// was not answered in [`BEAT_EVERY`], beats every [`BEAT_EVERY`]; when no beat was answered for
 /// [`SILENT_AFTER`], the request's connection is shut so that its read ends, and the watch says
-/// so.
+/// so. Fast requests (< [`BEAT_EVERY`]) spawn zero OS threads and drop their fd immediately.
 struct Watch {
+    id: Option<u64>,
     done: Arc<AtomicBool>,
     silent: Arc<AtomicBool>,
 }
@@ -386,23 +475,68 @@ impl Watch {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicBool::new(false)),
         );
-        if let Ok(call) = call.try_clone() {
-            let (door, done, silent) = (door.to_path_buf(), done.clone(), silent.clone());
-            std::thread::spawn(move || watch(&door, &call, &done, &silent));
-        }
-        Watch { done, silent }
+        let id = if let Ok(call) = call.try_clone() {
+            let dog = watchdog();
+            let id = dog.next_id.fetch_add(1, Ordering::Relaxed);
+            let mut pending = lock_unpoisoned(&dog.pending);
+            // Timestamp under the lock: no new deadline can precede a pending one,
+            // so the watchdog only needs a wake on the transition from empty.
+            let started = Instant::now();
+            let due = started + BEAT_EVERY;
+            let was_empty = pending.is_empty();
+            pending.push(WatchEntry {
+                id,
+                started,
+                due,
+                door: door.to_path_buf(),
+                call,
+                done: done.clone(),
+                silent: silent.clone(),
+            });
+            if was_empty {
+                dog.wake.notify_one();
+            }
+            Some(id)
+        } else {
+            None
+        };
+        Watch { id, done, silent }
     }
-    /// The request is answered or failed: the watch stops; whether it found the path silent.
-    fn end(self) -> bool {
+
+    fn stop(&mut self) {
         self.done.store(true, Ordering::SeqCst);
+        if let Some(id) = self.id.take() {
+            let dog = watchdog();
+            let mut pending = lock_unpoisoned(&dog.pending);
+            if let Some(pos) = pending.iter().position(|e| e.id == id) {
+                pending.swap_remove(pos);
+            }
+        }
+    }
+
+    /// The request is answered or failed: the watch stops; whether it found the path silent.
+    fn end(mut self) -> bool {
+        self.stop();
         self.silent.load(Ordering::SeqCst)
     }
 }
 
-fn watch(door: &Path, call: &UnixStream, done: &AtomicBool, silent: &AtomicBool) {
-    let mut heard = Instant::now();
+impl Drop for Watch {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn watch_from(
+    door: &Path,
+    call: &UnixStream,
+    done: &AtomicBool,
+    silent: &AtomicBool,
+    started: Instant,
+) {
+    let mut heard = started;
     let mut beat: Option<(UnixStream, BufReader<UnixStream>)> = None;
-    let (mut waiting, mut next) = (false, Instant::now() + BEAT_EVERY);
+    let (mut waiting, mut next) = (false, Instant::now());
     let mut line = Vec::new();
     while !done.load(Ordering::SeqCst) {
         if heard.elapsed() >= SILENT_AFTER {
@@ -844,35 +978,97 @@ fn validate_params_object(params: &str) -> io::Result<String> {
     Ok(params.replace(['\n', '\r'], " "))
 }
 
-#[derive(serde::Deserialize)]
-struct ReplyEnvelope<'a> {
-    jsonrpc: String,
-    id: u64,
-    #[serde(borrow, default, deserialize_with = "present_raw")]
-    result: Option<&'a RawValue>,
-    #[serde(borrow, default, deserialize_with = "present_raw")]
-    error: Option<&'a RawValue>,
-}
-
+// Deserialize these fields before building a Value: a map alone would silently
+// accept a second code or message. Keep the rest of the error (including data).
 #[derive(serde::Deserialize)]
 struct RpcError {
-    #[serde(rename = "code")]
-    _code: i64,
-    #[serde(rename = "message")]
-    _message: String,
+    code: i64,
+    message: String,
+    #[serde(flatten)]
+    fields: serde_json::Map<String, Value>,
 }
 
-fn present_raw<'de, D: de::Deserializer<'de>>(d: D) -> Result<Option<&'de RawValue>, D::Error> {
-    <&'de RawValue as serde::Deserialize>::deserialize(d).map(Some)
+struct ParsedReply {
+    id: u64,
+    value: Value,
 }
 
-fn validate_rpc_error(text: &str) -> io::Result<()> {
-    if !text.trim_start().starts_with('{') {
-        return Err(invalid_reply("the door's RPC error is no JSON object"));
+impl<'de> de::Deserialize<'de> for ParsedReply {
+    fn deserialize<D: de::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ReplyVisitor;
+        impl<'de> de::Visitor<'de> for ReplyVisitor {
+            type Value = ParsedReply;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a JSON-RPC 2.0 reply object")
+            }
+            fn visit_map<A: de::MapAccess<'de>>(
+                self,
+                mut access: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut map = serde_json::Map::new();
+                let mut jsonrpc: Option<String> = None;
+                let mut id: Option<u64> = None;
+                let mut has_result = false;
+                let mut has_error = false;
+                while let Some(key) = access.next_key::<String>()? {
+                    match key.as_str() {
+                        "jsonrpc" => {
+                            if jsonrpc.is_some() {
+                                return Err(de::Error::duplicate_field("jsonrpc"));
+                            }
+                            let v = access.next_value::<String>()?;
+                            jsonrpc = Some(v.clone());
+                            map.insert(key, Value::String(v));
+                        }
+                        "id" => {
+                            if id.is_some() {
+                                return Err(de::Error::duplicate_field("id"));
+                            }
+                            let v = access.next_value::<u64>()?;
+                            id = Some(v);
+                            map.insert(key, Value::from(v));
+                        }
+                        "result" => {
+                            if has_result {
+                                return Err(de::Error::duplicate_field("result"));
+                            }
+                            has_result = true;
+                            map.insert(key, access.next_value::<Value>()?);
+                        }
+                        "error" => {
+                            if has_error {
+                                return Err(de::Error::duplicate_field("error"));
+                            }
+                            has_error = true;
+                            let error = access.next_value::<RpcError>()?;
+                            let mut fields = error.fields;
+                            fields.insert("code".into(), error.code.into());
+                            fields.insert("message".into(), error.message.into());
+                            map.insert(key, Value::Object(fields));
+                        }
+                        _ => {
+                            map.insert(key, access.next_value::<Value>()?);
+                        }
+                    }
+                }
+                let jsonrpc = jsonrpc.ok_or_else(|| de::Error::missing_field("jsonrpc"))?;
+                if jsonrpc != "2.0" {
+                    return Err(de::Error::custom("the door's answer is not JSON-RPC 2.0"));
+                }
+                let id = id.ok_or_else(|| de::Error::missing_field("id"))?;
+                if has_result == has_error {
+                    return Err(de::Error::custom(
+                        "the door's answer must hold exactly one of result or error",
+                    ));
+                }
+                Ok(ParsedReply {
+                    id,
+                    value: Value::Object(map),
+                })
+            }
+        }
+        deserializer.deserialize_map(ReplyVisitor)
     }
-    serde_json::from_str::<RpcError>(text)
-        .map(|_| ())
-        .map_err(|e| invalid_reply(format!("the door's RPC error is invalid: {e}")))
 }
 
 fn parse_reply(line: &[u8]) -> io::Result<(u64, Value)> {
@@ -881,23 +1077,9 @@ fn parse_reply(line: &[u8]) -> io::Result<(u64, Value)> {
     if !text.trim_start().starts_with('{') {
         return Err(invalid_reply("the door's answer is no JSON object"));
     }
-    let reply: ReplyEnvelope<'_> = serde_json::from_str(text)
+    let reply: ParsedReply = serde_json::from_str(text)
         .map_err(|e| invalid_reply(format!("the door's answer is no JSON-RPC reply: {e}")))?;
-    if reply.jsonrpc != "2.0" {
-        return Err(invalid_reply("the door's answer is not JSON-RPC 2.0"));
-    }
-    match (reply.result, reply.error) {
-        (Some(_), None) => {}
-        (None, Some(err)) => validate_rpc_error(err.get())?,
-        _ => {
-            return Err(invalid_reply(
-                "the door's answer must hold exactly one of result or error",
-            ));
-        }
-    }
-    let value: Value = serde_json::from_str(text)
-        .map_err(|e| invalid_reply(format!("the door's answer is no JSON: {e}")))?;
-    Ok((reply.id, value))
+    Ok((reply.id, reply.value))
 }
 
 fn next_reply(answers: &mut BufReader<UnixStream>, line: &mut Vec<u8>) -> io::Result<(u64, Value)> {
@@ -936,6 +1118,28 @@ fn read_replies(stream: UnixStream, shared: Arc<Shared>) {
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener;
+
+    #[test]
+    fn a_completed_request_releases_the_watched_socket_before_the_first_beat() {
+        let (call, mut peer) = UnixStream::pair().unwrap();
+        let watch = Watch::beside(Path::new("unused"), &call);
+        drop(call);
+        peer.set_nonblocking(true).unwrap();
+        assert!(!watch.end());
+        assert_eq!(std::io::Read::read(&mut peer, &mut [0]).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_reply_with_ambiguous_rpc_error_fields_is_rejected() {
+        for fields in [
+            r#""code":1,"message":"error","code":2"#,
+            r#""code":1,"message":"error","message":"other""#,
+        ] {
+            let reply = format!(r#"{{"jsonrpc":"2.0","id":1,"error":{{{fields}}}}}"#);
+            let err = parse_reply(reply.as_bytes()).unwrap_err();
+            assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        }
+    }
 
     #[test]
     fn request_ids_never_wrap_into_reuse() {

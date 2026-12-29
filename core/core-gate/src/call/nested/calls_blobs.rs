@@ -109,22 +109,19 @@ macro_rules! slot_read_blob {
         if !gate.store.blobs_of_row(row).contains(hash) {
             return Err(none());
         }
-        let len = gate.store.blob_len(hash)?.ok_or_else(none)?;
-        // The stretch is judged against the length before anything is sized by it.
-        if range
-            .from
-            .checked_add(range.len)
-            .is_none_or(|end| end > len)
-        {
-            return Err(Refusal::new(
-                super::words::RANGE_PAST_THE_END,
-                format!(
-                    "the stretch from {} of {} bytes ends past the end of the {len} large bytes",
-                    range.from, range.len
-                ),
-            ));
-        }
-        let stretch = gate.store.blob_range(hash, range)?.ok_or_else(none)?;
+        let stretch = match gate.store.blob_range_checked(hash, range)? {
+            core_store::BlobRangeOutcome::Missing => return Err(none()),
+            core_store::BlobRangeOutcome::PastEnd(len) => {
+                return Err(Refusal::new(
+                    super::words::RANGE_PAST_THE_END,
+                    format!(
+                        "the stretch from {} of {} bytes ends past the end of the {len} large bytes",
+                        range.from, range.len
+                    ),
+                ));
+            }
+            core_store::BlobRangeOutcome::Ready(stretch) => stretch,
+        };
         // The stretch is in the body's hands: its act keeps no answer, so that no stored row holds bytes past their erase.
         self.read_bytes.set(true);
         Ok(stretch)

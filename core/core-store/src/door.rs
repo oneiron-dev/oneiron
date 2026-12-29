@@ -1,6 +1,8 @@
 //! The door: [`Store`], [`WriteHandle`] and [`Snapshot`], the same over either engine.
 
-use crate::engine::{phase, CommitStep, Engine, MemoryEngine, Opened, Room, hold};
+use crate::engine::{
+    phase, CommitStep, Engine, MemoryEngine, Opened, Room, hold, read_lock, write_lock,
+};
 use crate::files::{FolderFiles, StoreFiles};
 use crate::journal::JournalEngine;
 use crate::kinds::KindDecl;
@@ -29,7 +31,7 @@ use core_secret::{CommitProof, CommitWitness, CommitWitnessKey, FileKey, committ
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use crate::engine::CompactionStep;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 pub use crate::state::FeedPage;
 pub use group::DEFAULT_READ_WAIT;
@@ -42,7 +44,7 @@ mod whole_count;
 /// What a store and its write handle share: the moment readers see, the engine, and the journal's tail with the
 /// commits that wait for it ([`group`]). A writer takes the tail before the moment, never the other way.
 struct Inner {
-    state: Mutex<State>,
+    state: RwLock<State>,
     engine: Box<dyn Engine>,
     tail: Mutex<Tail>,
     /// The commit of the last erase that wrote files again (0: none): a moment of before it has let go.
@@ -55,13 +57,13 @@ impl Inner {
     /// The moment readers see now, with a fault cell of its own so a read on one moment never
     /// poisons a later one. The lock is held for the copy alone: a read of the files never waits under it.
     fn now(&self) -> State {
-        hold(&self.state).with_own_fault()
+        read_lock(&self.state).with_own_fault()
     }
 
     /// The moment readers see now, with a fresh fault cell of its own that also tells the store's
     /// counter ([`Store::unread_since`]).
     fn now_telling(&self) -> State {
-        hold(&self.state).with_fault(&Fault::telling(&self.unread))
+        read_lock(&self.state).with_fault(&Fault::telling(&self.unread))
     }
 }
 
@@ -301,6 +303,9 @@ impl Snapshot {
     /// from has changed between the moment it was kept at and this one. The keeper puts in `what` everything
     /// else the value hangs on (who reads, what was asked).
     pub fn kept(&self, what: &[u8]) -> Option<crate::KeptValue> {
+        if self.trace.is_none() {
+            return self.kept.get(what, |table| self.changed(table));
+        }
         let (value, tables) = self.kept.get_with_tables(what, |table| self.changed(table))?;
         for table in &tables {
             self.trace_table(table);
@@ -1131,7 +1136,7 @@ impl Store {
         let tail = Mutex::new(Tail::new(next_record));
         let erased = Arc::default();
         let unread = Arc::default();
-        let inner = Arc::new(Inner { state: Mutex::new(state), engine, tail, erased, unread });
+        let inner = Arc::new(Inner { state: RwLock::new(state), engine, tail, erased, unread });
         let handle = WriteHandle {
             inner: inner.clone(),
             image_bytes: 0,
@@ -1369,9 +1374,33 @@ impl Store {
     /// One stretch of the large bytes with this hash, while a row uses them. `None` when no row
     /// uses them or the stretch ends past their end ([`Store::blob_len`] says the length first).
     pub fn blob_range(&self, hash: &BlobHash, range: core_rows::store::ByteRange) -> Result<Option<Vec<u8>>, Refusal> {
-        let Some(bytes) = self.blob(hash)? else { return Ok(None) };
-        let end = range.from.checked_add(range.len).filter(|end| *end <= bytes.len() as u64);
-        Ok(end.map(|end| bytes[range.from as usize..end as usize].to_vec()))
+        match self.blob_range_checked(hash, range)? {
+            BlobRangeOutcome::Ready(bytes) => Ok(Some(bytes)),
+            BlobRangeOutcome::Missing | BlobRangeOutcome::PastEnd(_) => Ok(None),
+        }
+    }
+
+    /// Validates `range` and reads the stretch in a single disk read, AEAD decryption, and hash
+    /// verification. Moves the decoded buffer directly without copying when `range` covers the
+    /// whole blob.
+    pub fn blob_range_checked(
+        &self,
+        hash: &BlobHash,
+        range: core_rows::store::ByteRange,
+    ) -> Result<BlobRangeOutcome, Refusal> {
+        let Some(bytes) = self.blob(hash)? else {
+            return Ok(BlobRangeOutcome::Missing);
+        };
+        let len = bytes.len() as u64;
+        let Some(end) = range.from.checked_add(range.len).filter(|end| *end <= len) else {
+            return Ok(BlobRangeOutcome::PastEnd(len));
+        };
+        if range.from == 0 && end == len {
+            return Ok(BlobRangeOutcome::Ready(bytes));
+        }
+        Ok(BlobRangeOutcome::Ready(
+            bytes[range.from as usize..end as usize].to_vec(),
+        ))
     }
 
     /// How the large bytes with this hash are kept, while a row uses them (objective 52): their copies, each a
@@ -1577,7 +1606,7 @@ impl WriteHandle {
     fn judge_at_the_newest_moment(&self, judge: impl FnOnce(&Snapshot) -> Result<Change, Refusal>) -> Result<Change, Refusal> {
         self.inner.engine.seam().alive()?;
         let newest =
-            Snapshot::of(&hold(&self.inner.state), SnapshotMode::Raw).of_store(&self.inner);
+            Snapshot::of(&read_lock(&self.inner.state), SnapshotMode::Raw).of_store(&self.inner);
         let judged = judge(&newest);
         match newest.fault() {
             Some(refusal) => Err(refusal),
@@ -1688,7 +1717,7 @@ impl WriteHandle {
         let inner = self.inner.clone();
         inner.engine.seam().alive()?;
         STORE_LIFE.go(StoreState::Open, StoreMove::ApplyAChange, StoreState::Open)?;
-        let current = hold(&inner.state).clone();
+        let current = read_lock(&inner.state).clone();
         // Bytes that an unpaid erase debt names bind only under an act's own staging (need G38).
         let staged = |h: &BlobHash| {
             inner.engine.has_blob(h) && (self.open_stagings.contains_key(h) || !self.folder_bytes.erased_owed.owes(h))
@@ -1772,7 +1801,7 @@ impl WriteHandle {
         // The commits that wait go to the disk before the image captures the moment that holds them.
         let mut tail = hold(&self.inner.tail);
         self.inner.write_waiting(&mut tail)?;
-        let current = hold(&self.inner.state).clone();
+        let current = read_lock(&self.inner.state).clone();
         let log_bytes_before = self.inner.engine.log_bytes();
         let image_bytes = timed_part(3, || {
             self.inner.engine.compact(tail.next_record, &current)
@@ -1859,7 +1888,7 @@ impl WriteHandle {
         };
         let flushed = timed_part(3, || inner.engine.flush(job))?;
         live.standing_on(flushed.stand);
-        *hold(&inner.state) = live;
+        *write_lock(&inner.state) = live;
         self.image_bytes = flushed.bytes;
         self.image_due = false;
         Ok(Compacted { seq: current.seq, log_bytes_before, image_bytes: flushed.bytes })
@@ -1902,7 +1931,7 @@ impl WriteHandle {
             let mut now = inner_pub.now();
             now.standing_on(after);
             inner_pub.erased.fetch_max(seq, std::sync::atomic::Ordering::SeqCst);
-            *hold(&inner_pub.state) = now;
+            *write_lock(&inner_pub.state) = now;
         };
         let mut names = || self.fresh_name();
         let job = Erase {
@@ -1996,7 +2025,7 @@ impl WriteHandle {
         let (after, moved) = inner.engine.move_texts(job)?;
         let mut now = inner.now();
         now.standing_on(after);
-        *hold(&inner.state) = now;
+        *write_lock(&inner.state) = now;
         Ok(moved)
     }
 
@@ -2011,7 +2040,7 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         let mut now = self.inner.now();
         let bytes = now.rows.words.let_go(one_by_one_most);
-        *hold(&self.inner.state) = now;
+        *write_lock(&self.inner.state) = now;
         Ok(bytes)
     }
 
@@ -2022,7 +2051,7 @@ impl WriteHandle {
         self.inner.engine.seam().alive()?;
         let mut now = self.inner.now();
         now.rows.words.make_again();
-        *hold(&self.inner.state) = now;
+        *write_lock(&self.inner.state) = now;
         Ok(())
     }
 
@@ -2235,7 +2264,7 @@ impl WriteHandle {
         self.inner.engine.begin_image()?;
         let first_record = tail.next_record;
         // From here the writer's changes are the newest, over those the thread writes.
-        *hold(&self.inner.state) = live;
+        *write_lock(&self.inner.state) = live;
         let (inner, began) = (self.inner.clone(), std::time::Instant::now());
         drop(tail);
         image_trace(format_args!("began {} {}", current.seq, taking.elapsed().as_micros()));
@@ -2299,7 +2328,7 @@ impl WriteHandle {
             // Only this handle publishes a moment, so the one read here is the newest until it is put back.
             let mut now = self.inner.now();
             now.standing_on(stand);
-            *hold(&self.inner.state) = now;
+            *write_lock(&self.inner.state) = now;
         }
         self.image_due = false;
         Ok(Some(done))
@@ -2349,7 +2378,7 @@ impl WriteHandle {
     pub fn keep_index(&mut self, index: RowIndex) {
         let own = self.inner.now_telling();
         if let Ok(next) = own.try_with_index(index) {
-            *hold(&self.inner.state) = next;
+            *write_lock(&self.inner.state) = next;
         }
     }
 
@@ -2368,7 +2397,7 @@ impl WriteHandle {
     pub fn prune_feed_held(&mut self, now: Moment, retention: u64, held: Option<u64>) -> Result<u64, Refusal> {
         let _call = WritingCall(self.inner.clone());
         self.inner.engine.seam().alive()?;
-        let current = hold(&self.inner.state).clone();
+        let current = read_lock(&self.inner.state).clone();
         let through = held.map_or(current.prune_floor(now, retention), |held| current.prune_floor(now, retention).min(held).max(current.pruned_through));
         if through == current.pruned_through {
             return Ok(through);
@@ -2480,7 +2509,7 @@ impl WriteHandle {
         let mut tail = hold(&inner.tail);
         inner.write_waiting(&mut tail)?;
         inner.append(&mut tail, record, steps, room)?;
-        timed_part(2, || *hold(&inner.state) = next);
+        timed_part(2, || *write_lock(&inner.state) = next);
         drop(tail);
         inner.engine.seam().reached(CommitStep::Published)
     }
@@ -2610,9 +2639,19 @@ impl WriteHandle {
     }
 
     /// The moment readers see.
-    pub(crate) fn state(&self) -> &Mutex<State> {
+    pub(crate) fn state(&self) -> &RwLock<State> {
         &self.inner.state
     }
+}
+
+/// Outcome of a single-pass checked blob stretch read ([`Store::blob_range_checked`]).
+pub enum BlobRangeOutcome {
+    /// No row uses the blob (or its bytes are absent).
+    Missing,
+    /// The requested stretch ends past the blob's actual length (in bytes).
+    PastEnd(u64),
+    /// The validated stretch bytes.
+    Ready(Vec<u8>),
 }
 
 #[cfg(test)]
@@ -2621,6 +2660,27 @@ mod range_tests {
     use crate::tests::{K, T, commit, place};
     use crate::{Batch, Draft};
     use proofs_harness::proptest::prelude::*;
+
+    #[test]
+    fn a_checked_stretch_distinguishes_missing_bytes_from_an_invalid_range() {
+        use crate::tests::{key, put};
+        use core_rows::store::ByteRange;
+
+        let (store, mut writer) = Store::open_in_memory();
+        let hash = writer.stage_blob(b"abcd").unwrap();
+        let read = |from, len| store.blob_range_checked(&hash, ByteRange { from, len }).unwrap();
+        assert!(matches!(read(0, 4), BlobRangeOutcome::Missing));
+        commit(&mut writer, put("r", "row").use_blob(key("r"), hash));
+        for (from, len) in [(0, 4), (1, 2), (4, 0)] {
+            let BlobRangeOutcome::Ready(bytes) = read(from, len) else {
+                panic!("valid stretch refused");
+            };
+            assert_eq!(bytes, &b"abcd"[from as usize..(from + len) as usize]);
+        }
+        for (from, len) in [(4, 1), (1, u64::MAX)] {
+            assert!(matches!(read(from, len), BlobRangeOutcome::PastEnd(4)));
+        }
+    }
 
     // Short, often adjacent prefixes exercise ties and splits on the row key.
     fn bytes() -> impl Strategy<Value = Vec<u8>> {
