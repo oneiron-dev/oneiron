@@ -66,7 +66,7 @@ fn program_ticket_survives_restart() {
     );
     assert!(!made.to_string().contains("SECRET"));
 
-    // The same named call is the same run; the pace is the Owner's; an end that is asked for is not claimed.
+    // The same named call is the same run; the pace is the Owner's.
     let mut defaults = home.owner("setting.read", json!("talk.lead.defaults"))["value"].take();
     defaults["Map"]["mcp"]["Map"]["poll_ms"] = json!({"Int": 2500});
     home.set("talk.lead.defaults", defaults);
@@ -78,10 +78,6 @@ fn program_ticket_survives_restart() {
             &again["createdAt"]
         ),
         (id, &json!(2500), &made["createdAt"])
-    );
-    assert_eq!(
-        mcp.result("tasks/cancel", json!({ "taskId": id })),
-        json!({"resultType": "complete"})
     );
     let answer = json!({"taskId": id, "inputResponses": {"k": {"action": "accept"}}});
     assert_eq!(mcp.error("tasks/update", answer), -32602);
@@ -108,6 +104,53 @@ fn program_ticket_survives_restart() {
     assert_eq!(done["createdAt"], made["createdAt"]);
     drop(mcp);
     assert_eq!(start().result("tasks/get", json!({ "taskId": id })), done);
+}
+
+#[test]
+fn program_run_cancel_stops_running_process_and_refuses_completed_run() {
+    let runs = Runs::new();
+    let home = &runs.home;
+    let seat = home.seat("seat");
+    home.member(&seat);
+    let mut mcp = home.mcp(&seat, &[]);
+    mcp.meta = revision(json!({"extensions": {TASKS: {}}}));
+
+    let waits = runs.call("waits", "while [ ! -e go ]; do sleep 0.02; done; echo OK");
+    let made = mcp.call("program_run", waits);
+    assert_eq!(made["status"], "working", "{made}");
+    let id = &made["taskId"];
+    assert_eq!(
+        mcp.result("tasks/cancel", json!({ "taskId": id })),
+        json!({"resultType": "complete"})
+    );
+    let stopped = ended(&mut mcp, id);
+    assert_eq!(stopped["status"], "failed", "{stopped}");
+    assert_eq!(stopped["statusMessage"], "program run stopped");
+    assert_eq!(mcp.error("tasks/cancel", json!({ "taskId": id })), -32602);
+
+    let quick = mcp.call("program_run", runs.call("quick", "echo OK"));
+    let id = &quick["taskId"];
+    assert_eq!(ended(&mut mcp, id)["status"], "completed");
+    assert_eq!(mcp.error("tasks/cancel", json!({ "taskId": id })), -32602);
+
+    // Reading one's own receipt does not grant a stop. The child can still finish on its own.
+    let limited = home.seat("limited");
+    home.give(
+        limited.holder(),
+        &["memory.read", "program.run", "program.receipts"],
+    );
+    let mut other = home.mcp(&limited, &[]);
+    other.meta = mcp.meta.clone();
+    let command = "while [ ! -e finish ]; do sleep 0.02; done; echo OK";
+    let made = other.call("program_run", runs.call("limited", command));
+    let id = &made["taskId"];
+    assert_eq!(other.error("tasks/cancel", json!({ "taskId": id })), -32602);
+    let live = other.result("tasks/get", json!({ "taskId": id }));
+    assert_eq!(live["status"], "working", "{live}");
+    fs::write(home.file("SECRET_FOLDER/finish"), "").unwrap();
+    let done = ended(&mut other, id);
+    assert_eq!(done["status"], "completed", "{done}");
+    assert_eq!(done["result"]["structuredContent"]["exit"], 0);
 }
 
 /// An id shows its own run, never the newest of that work, to the seat that made it at its place while it may read.

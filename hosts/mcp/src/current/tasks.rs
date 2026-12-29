@@ -11,7 +11,8 @@
 //! `tasks/update`, and `tasks/cancel` re-authorizes live through `program.receipts` as the current
 //! proved seat, checks exact work,
 //! receipt, scope, and `who == newly proved actor`, and answers missing, cross-seat, wrong-place,
-//! or revoked requests identically (`-32602`).
+//! or revoked requests identically (`-32602`). Only a running task can request `program.stop`,
+//! separately authorized for its exact receipt at that place.
 
 use super::{CAPABILITIES_KEY, Group, Refusal, Replies, Request, Server, builder, kind};
 use crate::{CallArguments, CallParams, arguments_text, names_of};
@@ -33,6 +34,7 @@ const CREATED_HEX: usize = 16;
 pub(super) const CHECK_HEX: usize = 16;
 
 const RUN_VERB: &str = "program.run";
+const STOP_VERB: &str = "program.stop";
 const RUN_TOOL: &str = "program_run";
 const RECEIPTS_VERB: &str = "program.receipts";
 const SETTING_READ_VERB: &str = "setting.read";
@@ -205,11 +207,12 @@ fn get_task(server: &Server, params: &Map<String, Value>) -> Result<Value, Refus
         Some(DecodedLocator::ProgramRun(locator)) => {
             let resolved = resolve_program_task(server, locator)?;
             let poll_ms = read_poll_ms(server);
-            let updated_ms = task_updated_ms(resolved.created_ms, &resolved.verified);
+            let created_ms = resolved.locator.created_ms;
+            let updated_ms = task_updated_ms(created_ms, &resolved.verified);
             Ok(detailed_task(
                 task_id,
                 &resolved.verified.outcome,
-                resolved.created_ms,
+                created_ms,
                 updated_ms,
                 poll_ms,
             ))
@@ -244,11 +247,76 @@ fn cancel_task(server: &Server, params: &Map<String, Value>) -> Result<Value, Re
     let task_id = required_task_id(params)?;
     match decode_locator(task_id) {
         Some(DecodedLocator::ProgramRun(locator)) => {
-            let _verified = resolve_program_task(server, locator)?;
-            Ok(json!({}))
+            let resolved = resolve_program_task(server, locator)?;
+            stop_program_run(server, &resolved)
         }
         Some(DecodedLocator::Builder(locator)) => builder::cancel_task(server, &locator),
         None => Err(Refusal::Params(MISSING_TASK.into())),
+    }
+}
+
+fn stop_program_run(server: &Server, resolved: &ResolvedTask) -> Result<Value, Refusal> {
+    if !matches!(resolved.verified.outcome, RunOutcome::Running) {
+        return Err(Refusal::Params(
+            "cannot cancel task: program run has already ended".into(),
+        ));
+    }
+    let locator = &resolved.locator;
+    let request = json!({
+        "verb": STOP_VERB,
+        "place": resolved.place,
+        "args": locator.receipt,
+    });
+    let answer = server
+        .ask(&request.to_string())
+        .map_err(|e| Refusal::Internal(format!("host.door: {e}")))?;
+    if let Some(error) = answer.get("error") {
+        return Err(stop_refusal(error));
+    }
+    let result = answer
+        .get("result")
+        .ok_or_else(|| Refusal::Internal(format!("{STOP_VERB} gave no result")))?;
+    if result.get("answer").and_then(Value::as_str) != Some("done") {
+        return Err(Refusal::Internal(format!("{STOP_VERB} did not complete")));
+    }
+    let receipt = result
+        .get("receipt")
+        .ok_or_else(|| Refusal::Internal(format!("{STOP_VERB} gave no receipt")))?;
+    if receipt.get("verb").and_then(Value::as_str) != Some(STOP_VERB)
+        || proved_person_actor(receipt) != Some(resolved.verified.who.as_str())
+        || receipt.get("place") != Some(&resolved.place)
+    {
+        return Err(Refusal::Internal(format!(
+            "{STOP_VERB} receipt did not match the authorized starter and place"
+        )));
+    }
+    let output = &result["output"];
+    if output["work"] != locator.work || output["receipt"] != locator.receipt {
+        return Err(Refusal::Internal(format!(
+            "{STOP_VERB} output did not match the target run"
+        )));
+    }
+    Ok(json!({}))
+}
+
+fn stop_refusal(error: &Value) -> Refusal {
+    let word = error
+        .pointer("/data/word")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let msg = error
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("program.stop was refused");
+    if word.starts_with("grant.")
+        || matches!(
+            word,
+            "program.no_such_run" | "program.not_the_starter" | "gate.no_such_verb"
+        )
+    {
+        Refusal::Params(format!("cannot cancel task: {msg}"))
+    } else {
+        Refusal::Internal(format!("{STOP_VERB} was refused: {msg}"))
     }
 }
 
@@ -378,10 +446,10 @@ struct VerifiedReceipt {
     outcome: RunOutcome,
 }
 
-/// A live-authorized task together with its non-authoritative issued-time metadata from the
-/// locator.
+/// The exact run and fixed place checked together by the live receipt read.
 struct ResolvedTask {
-    created_ms: u64,
+    locator: TaskLocator,
+    place: Value,
     verified: VerifiedReceipt,
 }
 
@@ -418,7 +486,8 @@ fn resolve_program_task(server: &Server, locator: TaskLocator) -> Result<Resolve
     }
     let verified = read_verified_receipt(server, &place, &locator).ok_or_else(missing)?;
     Ok(ResolvedTask {
-        created_ms: locator.created_ms,
+        locator,
+        place,
         verified,
     })
 }
@@ -868,6 +937,99 @@ mod tests {
             );
             assert_eq!(answers[0], answers[1], "{method}: own vs other");
             assert_eq!(answers[0], answers[2], "{method}: own vs bogus");
+        }
+    }
+
+    #[test]
+    fn cancel_task_dispatches_program_stop_and_rejects_non_running_or_mismatched_receipt() {
+        use proofs_host::Machine;
+        use proofs_host::seats::{at_a_door, id};
+
+        let place = fixed_place(&server()).unwrap();
+        let binding = place_binding(&place);
+        let locator = TaskLocator::new(binding, "work".into(), "0111".into(), 1).unwrap();
+        let params = json!({"taskId": locator.encode()});
+        let receipt = |verb: &str| {
+            json!({"verb": verb, "place": place, "at": 1, "proved": "by key",
+                "actor": {"kind": "Person", "id": "starter"}})
+        };
+        let stopped = json!({"result": {
+            "answer": "done", "receipt": receipt("program.stop"),
+            "output": {"work": "work", "receipt": "0111"}
+        }});
+        let cancel = |state: &str, stop: &Value| {
+            let mut calls = Vec::new();
+            let answer = |request: &Value| {
+                match request["method"].as_str()? {
+                    "beat" => return Some(json!({})),
+                    "challenge" => {
+                        return Some(json!({"result": {"challenge": {
+                            "vault": null, "machine": id("door"), "nonce": vec![7u8; 32], "at": 1
+                        }}}));
+                    }
+                    "call" => (),
+                    _ => return None,
+                }
+                let p = &request["params"];
+                calls.push(json!([p["verb"], p["place"], p["args"]]));
+                if p["verb"] == "program.stop" {
+                    return Some(stop.clone());
+                }
+                Some(json!({"result": {
+                    "answer": "done", "receipt": receipt("program.receipts"),
+                    "output": [{"work": "work", "receipt": "0111", "who": "starter",
+                        "state": state, "number": 1, "exit": 0, "reads": "passed",
+                        "printed": true, "passed": true}]
+                }}))
+            };
+            let reply = at_a_door(Machine::new().folder(), answer, |door| {
+                let s = Server {
+                    door: door.to_owned(),
+                    key: Some(crate::OwnKey::in_memory()),
+                    ..server()
+                };
+                cancel_task(&s, params.as_object().unwrap()).map_err(Refusal::error)
+            });
+            let mut expected = vec![json!(["program.receipts", place, "work"])];
+            if state == "Running" {
+                expected.push(json!(["program.stop", place, "0111"]));
+            }
+            assert_eq!(calls, expected, "{state}: {reply:?}");
+            reply
+        };
+
+        assert_eq!(cancel("Running", &stopped), Ok(json!({})));
+        for state in ["Ended", "Stopped", "Cut"] {
+            let error = cancel(state, &stopped).unwrap_err();
+            assert_eq!(error["code"], -32602);
+            assert_eq!(
+                error["message"],
+                "cannot cancel task: program run has already ended"
+            );
+        }
+        for field in [
+            "/receipt/actor/id",
+            "/receipt/place",
+            "/receipt/verb",
+            "/output/work",
+            "/output/receipt",
+            "/answer",
+        ] {
+            let mut wrong = stopped.clone();
+            *wrong["result"].pointer_mut(field).unwrap() = json!("other");
+            let error = cancel("Running", &wrong).unwrap_err();
+            assert_eq!(error["code"], -32603, "{field}: {error}");
+        }
+        for (word, code) in [
+            ("grant.missing_power", -32602),
+            ("program.no_such_run", -32602),
+            ("program.not_the_starter", -32602),
+            ("gate.no_such_verb", -32602),
+            ("gate.send_failed", -32603),
+        ] {
+            let refused = json!({"error": {"data": {"word": word}, "message": "denied"}});
+            let error = cancel("Running", &refused).unwrap_err();
+            assert_eq!(error["code"], code, "{word}: {error}");
         }
     }
 
