@@ -256,6 +256,62 @@ fn broadcast_and_presence_deliver_ephemeral_signals_with_zero_store_commits() {
 }
 
 #[test]
+fn presence_seq_stays_monotonic_and_delivers_after_ring_eviction_from_other_place() {
+    let mut v = vault();
+    let world = id("world");
+    let place = v.start_project("dashboard", world);
+    let away = v.start_project("other", world);
+    let artifact = upload(&mut v, place, b"panel");
+    let small = upload(&mut v, place, b"mini");
+    let other = upload(&mut v, away, b"other");
+    let send = |v: &mut Vault, here, key: &RowKey, n| {
+        let args = BroadcastArgs {
+            artifact: key.clone(),
+            channel: format!("cursor-{n}"),
+            payload_json: "null".into(),
+        };
+        v.owner::<_, BroadcastAck>(verbs::BROADCAST, &args, here)
+    };
+    let poll = |v: &mut Vault, key: &RowKey, since_seq| {
+        let ask = PresenceArgs {
+            artifact: key.clone(),
+            channel: None,
+            since_seq,
+        };
+        v.owner::<_, PresenceRead>(verbs::PRESENCE, &ask, place)
+    };
+
+    for (key, cursor) in [(&artifact, 50), (&small, 3)] {
+        for n in 1..=cursor {
+            send(&mut v, place, key, n);
+        }
+        assert_eq!(poll(&mut v, key, None).latest_seq, cursor);
+    }
+    for n in 1..=260 {
+        send(&mut v, away, &other, n);
+    }
+
+    let empty = poll(&mut v, &artifact, Some(50));
+    assert_eq!(empty.latest_seq, 50);
+    assert!(empty.signals.is_empty());
+    let ack = send(&mut v, place, &artifact, 51);
+    assert_eq!(ack.seq, 51);
+    let resumed = poll(&mut v, &artifact, Some(50));
+    assert_eq!(resumed.latest_seq, 51);
+    assert_eq!(resumed.signals.len(), 1);
+    assert_eq!(resumed.signals[0].seq, 51);
+
+    assert!(poll(&mut v, &small, None).signals.is_empty());
+    for n in 4..=8 {
+        send(&mut v, place, &small, n);
+    }
+    let resumed = poll(&mut v, &small, Some(3));
+    assert_eq!(resumed.latest_seq, 8);
+    let seqs: Vec<_> = resumed.signals.iter().map(|s| s.seq).collect();
+    assert_eq!(seqs, [4, 5, 6, 7, 8]);
+}
+
+#[test]
 fn artifacts_read_base64_encoding_shrinks_json_and_preserves_raw_compat() {
     let mut v = vault();
     let place = Place::whole_world(id("images"));

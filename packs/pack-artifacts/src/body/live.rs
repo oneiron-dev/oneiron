@@ -7,7 +7,7 @@ use core_pack_api::Answer;
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::{Batch, Draft, Row, RowKey};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 
 fn validate_name(name: &str) -> Result<(), Refusal> {
     if (1..=64).contains(&name.len())
@@ -115,34 +115,77 @@ impl Act<'_> {
     }
 }
 
-/// Bound the entire body, not just one artifact. Keep only the last signal per channel,
-/// oldest first. A cursor belongs to one (place, artifact), never to the whole body.
 const SIGNAL_CAPACITY: usize = 256;
+const SEQ_WATERMARK_CAPACITY: usize = 4096;
 
-#[derive(Default)]
-pub(super) struct Signals(VecDeque<(Place, EphemeralSignal)>);
+/// Keep the last signal per channel, oldest first, across the whole body.
+/// Cursors belong to (place, artifact) pairs and outlive their buffered signals.
+pub(super) struct Signals {
+    ring: VecDeque<(Place, EphemeralSignal)>,
+    signal_cap: usize,
+    last_seq: HashMap<(Place, RowKey), u64>,
+    watermark_order: VecDeque<(Place, RowKey)>,
+    watermark_cap: usize,
+    evicted_floor: u64,
+}
+
+impl Default for Signals {
+    fn default() -> Self {
+        Self::with_capacities(SIGNAL_CAPACITY, SEQ_WATERMARK_CAPACITY)
+    }
+}
 
 impl Signals {
+    fn with_capacities(signal_cap: usize, watermark_cap: usize) -> Self {
+        assert!(signal_cap > 0 && watermark_cap > 0);
+        Self {
+            ring: VecDeque::new(),
+            signal_cap,
+            last_seq: HashMap::new(),
+            watermark_order: VecDeque::new(),
+            watermark_cap,
+            evicted_floor: 0,
+        }
+    }
+
     fn at<'a>(
         &'a self,
         place: Place,
         artifact: &'a RowKey,
     ) -> impl DoubleEndedIterator<Item = &'a EphemeralSignal> {
-        self.0.iter().filter_map(move |(at, signal)| {
+        self.ring.iter().filter_map(move |(at, signal)| {
             (*at == place && &signal.artifact == artifact).then_some(signal)
         })
     }
 
+    fn next_seq(&mut self, key: (Place, RowKey)) -> u64 {
+        if let Some(last) = self.last_seq.get_mut(&key) {
+            *last = last.saturating_add(1);
+            return *last;
+        }
+
+        // Only a missing key needs the floor, and only from earlier evictions.
+        let seq = self.evicted_floor.saturating_add(1);
+        if self.watermark_order.len() == self.watermark_cap {
+            let oldest = self
+                .watermark_order
+                .pop_front()
+                .expect("full watermark FIFO");
+            let evicted = self.last_seq.remove(&oldest).expect("queued watermark");
+            self.evicted_floor = self.evicted_floor.max(evicted);
+        }
+        self.watermark_order.push_back(key.clone());
+        self.last_seq.insert(key, seq);
+        seq
+    }
+
     fn publish(&mut self, place: Place, at: Moment, args: BroadcastArgs) -> BroadcastAck {
-        let seq = self
-            .at(place, &args.artifact)
-            .next_back()
-            .map_or(1, |s| s.seq + 1);
-        self.0.retain(|(here, old)| {
+        let seq = self.next_seq((place, args.artifact.clone()));
+        self.ring.retain(|(here, old)| {
             *here != place || old.artifact != args.artifact || old.channel != args.channel
         });
-        if self.0.len() == SIGNAL_CAPACITY {
-            self.0.pop_front();
+        if self.ring.len() == self.signal_cap {
+            self.ring.pop_front();
         }
         let signal = EphemeralSignal {
             artifact: args.artifact.clone(),
@@ -151,7 +194,7 @@ impl Signals {
             at,
             payload_json: args.payload_json,
         };
-        self.0.push_back((place, signal));
+        self.ring.push_back((place, signal));
         BroadcastAck {
             artifact: args.artifact,
             channel: args.channel,
@@ -161,10 +204,16 @@ impl Signals {
     }
 
     fn read(&self, place: Place, args: &PresenceArgs) -> PresenceRead {
+        let watermark = self
+            .last_seq
+            .get(&(place, args.artifact.clone()))
+            .copied()
+            .unwrap_or(0);
+        // The last buffered signal has the highest sequence, even if its watermark is gone.
         let latest_seq = self
             .at(place, &args.artifact)
             .next_back()
-            .map_or(0, |s| s.seq);
+            .map_or(watermark, |s| watermark.max(s.seq));
         let signals = self
             .at(place, &args.artifact)
             .filter(|s| args.channel.as_ref().is_none_or(|name| name == &s.channel))
@@ -205,4 +254,42 @@ impl Act<'_> {
             .read(self.cx.place, &args);
         Ok(done(&read, Batch::new()))
     }
+}
+
+#[test]
+fn watermark_eviction_floor_keeps_seq_strictly_monotonic_past_capacity() {
+    use crate::file_key;
+    use proofs_host::models::id;
+
+    let mut signals = Signals::with_capacities(4, 4);
+    let place = Place::whole_world(id("world"));
+    let send = |signals: &mut Signals, name: &str| {
+        let args = BroadcastArgs {
+            artifact: file_key(id(name)),
+            channel: "cursor".into(),
+            payload_json: "null".into(),
+        };
+        signals.publish(place, Moment(0), args)
+    };
+    for seq in 1..=10 {
+        assert_eq!(send(&mut signals, "a").seq, seq);
+    }
+    for name in ["b", "c", "d", "e", "f"] {
+        send(&mut signals, name);
+    }
+    let artifact = file_key(id("a"));
+    assert!(signals.at(place, &artifact).next().is_none());
+    assert!(!signals.last_seq.contains_key(&(place, artifact.clone())));
+
+    let ack = send(&mut signals, "a");
+    assert!(ack.seq > 10);
+    let ask = PresenceArgs {
+        artifact,
+        channel: None,
+        since_seq: Some(10),
+    };
+    let read = signals.read(place, &ask);
+    assert_eq!(read.latest_seq, ack.seq);
+    assert_eq!(read.signals.len(), 1);
+    assert_eq!(read.signals[0].seq, ack.seq);
 }
