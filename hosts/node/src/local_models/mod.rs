@@ -177,18 +177,21 @@ mod tests {
     use core_gate::host::LocalPort;
     use core_pack_api::base::register::Name;
     use core_pack_api::rows::scope::{Moment, Place, ScopeValue};
-    use core_pack_api::rows::store::{BlobHash, Row, RowKey, View};
+    use core_pack_api::rows::store::{BlobHash, Row, RowKey, View, Want};
     use core_pack_api::{
-        ActContext, ActInput, BoundEnvelope, ContentHash, CoreCalls, InnerCall, PortAnswer,
-        PortCall,
+        ActContext, ActInput, Answer, ArmMove, BoundEnvelope, ContentHash, CoreCalls, FarAnswer,
+        HeldAct, InnerCall, PortAnswer, PortCall, RequestFrame,
     };
     use pack_local_inference::forms::slot::{
         CallKind, FailureClass, Message, ModelLimits, Part, Role, Route, SlotAnswer, SlotRequest,
     };
     use pack_local_inference::leans_on::{CODEC_LOCAL, MODEL_SLOT};
     use pack_local_inference::organ_entry::TextGenerateAsk;
+    use pack_local_inference::this_machine::OrganProcess;
     use pack_local_inference::vault_bytes::{BranchFinish, ContinuationReply, ContinuationRequest};
-    use pack_local_inference::verbs;
+    use pack_local_inference::{jobs, kinds, ports, verbs, words};
+    use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id, stamp};
+    use proofs_host::{Machine, decode};
     use ring::digest::{SHA256, digest};
     use serde_json::{Value as JsonValue, json};
     use std::collections::{BTreeMap, VecDeque};
@@ -570,6 +573,281 @@ mod tests {
             }
             count
         }
+    }
+
+    fn model_file(machine: &Machine, bytes: &[u8]) -> LocalModelEntry {
+        let path = machine.folder().join("local-a.gguf");
+        fs::write(&path, bytes).unwrap();
+        parse_model_spec(&format!("local-a={}", path.display())).unwrap()
+    }
+
+    fn generate_ask() -> TextGenerateAsk {
+        TextGenerateAsk {
+            text: "hello".into(),
+            temperature: 0.0,
+            top_k: None,
+            top_p: None,
+            max_tokens: 4,
+            seed: None,
+        }
+    }
+
+    #[test]
+    fn release_verification_admits_cpu_cuda_and_metal_and_rejects_unknown_backend() {
+        let machine = Machine::new();
+        for backend in ["cpu", "cuda", "metal"] {
+            let (exe, record) = write_release_pair(machine.folder(), b"binary", |r| {
+                r["backend"] = json!(backend);
+            });
+            let verified = VerifiedRuntime::load(&exe, &record).unwrap();
+            let pins = verified.pins_for_model(BlobHash::of(b"model"));
+            assert_eq!(pins.backend, backend);
+
+            fs::write(&exe, b"broken").unwrap();
+            let error = VerifiedRuntime::load(&exe, &record).unwrap_err();
+            assert!(error.contains("sha256 mismatch"));
+        }
+        for backend in ["unknown-backend", "unknown", ""] {
+            let (exe, record) = write_release_pair(machine.folder(), b"binary", |r| {
+                r["backend"] = json!(backend);
+            });
+            let error = VerifiedRuntime::load(&exe, &record).unwrap_err();
+            assert!(error.contains("backend") && error.contains(backend));
+        }
+    }
+
+    #[test]
+    fn describe_models_tracks_live_pool_epoch_and_stops_advertising_after_revoke() {
+        let machine = Machine::new();
+        let model = model_file(&machine, &sample_gguf(b"first"));
+        let launcher = Arc::new(MockLauncher::new());
+        let runtime = LocalModelRuntime::with_launcher(
+            launcher.clone(),
+            test_verified_runtime(),
+            id("grant"),
+            vec![model.clone()],
+            PoolSettings::default(),
+        )
+        .with_device(
+            vec![DeviceHandle {
+                handle: "device".into(),
+                encoding: InputEncoding::TextJson,
+            }],
+            Box::new(|_| Ok(())),
+        );
+        let ready_epoch = || {
+            let described = runtime.describe_models();
+            assert_eq!(described.models.len(), 2);
+            assert!(described.models.iter().all(|line| line.ready));
+            let OrganProcess::Ready { epoch } = runtime.process() else {
+                panic!("active runtime not ready");
+            };
+            epoch
+        };
+        let serve = || {
+            runtime
+                .serve_named_model(&model.model, generate_ask(), None)
+                .unwrap()
+        };
+        assert_eq!(ready_epoch(), 1);
+        assert_eq!(runtime.stats().spawns, 0);
+        serve();
+        let warm = ready_epoch();
+        serve();
+        assert_eq!(ready_epoch(), warm);
+        launcher.kill_all_workers();
+        serve();
+        let recovered = ready_epoch();
+        assert!(recovered > warm);
+
+        fs::write(&model.path, sample_gguf(b"replacement")).unwrap();
+        serve();
+        let rebound = ready_epoch();
+        assert!(rebound > recovered);
+        assert_eq!(runtime.stats().active_workers, 1);
+        runtime.apply_idle_timeout(Some(Duration::ZERO));
+        assert_eq!(runtime.stats().active_workers, 0);
+        assert!(ready_epoch() > rebound);
+
+        runtime.revoke();
+        assert_eq!(runtime.process(), OrganProcess::NotStarted);
+        let revoked = runtime.describe_models();
+        assert_eq!(revoked.models.len(), 2);
+        assert!(revoked.models.iter().all(|line| !line.ready));
+    }
+
+    #[test]
+    fn weights_want_arms_fetch_and_fetch_verifies_sha256_and_handles_mismatch_and_drop_disarms() {
+        use pack_local_inference::declaration::WEIGHTS_SOURCE_HOST;
+        use pack_local_inference::forms::{
+            Licence, ModelPin, PinnedFile, WantAsked, WeightsNamed, WeightsRow, WeightsSource,
+            WeightsState,
+        };
+        use pack_local_inference::weights_pin::fetch_path;
+
+        let machine = Machine::new();
+        let bytes = sample_gguf(b"weights");
+        let model = model_file(&machine, &bytes);
+        let runtime = Arc::new(LocalModelRuntime::with_launcher(
+            Arc::new(MockLauncher::new()),
+            test_verified_runtime(),
+            id("grant"),
+            vec![model.clone()],
+            PoolSettings::default(),
+        ));
+        let body = LocalInferenceBody::new(Some(runtime.clone()));
+        let place = Place::whole_world(id("home"));
+        let cx = call_of_a_person(place, machine.now(), BTreeMap::new());
+        let http = |status, body: &[u8]| {
+            PortAnswer::Answered(
+                FarAnswer {
+                    status,
+                    body: body.to_vec(),
+                    ..FarAnswer::default()
+                }
+                .encode(),
+            )
+        };
+        let card = http(200, b"---\nlicense: apache-2.0\n---\n");
+        let mut lab = BodyAlone::new(&body, cx, Rows::default(), [card.clone()]);
+        let licence = b"licence text";
+        let file = |path: &str, body: &[u8]| PinnedFile {
+            path: path.into(),
+            sha256: hex::encode(digest(&SHA256, body).as_ref()),
+            bytes: body.len() as u64,
+        };
+        let mut want = WantAsked {
+            pin: ModelPin {
+                model: model.model.clone(),
+                source: WeightsSource {
+                    repo: "example-org/local-a".into(),
+                    revision: "a".repeat(40),
+                },
+                files: vec![file("LICENSE", licence), file("local-a.gguf", &bytes)],
+                licence: Licence {
+                    id: "apache-2.0".into(),
+                    file: "LICENSE".into(),
+                },
+            },
+            licence_yes: None,
+        };
+        let written = |answer: &Answer| {
+            let [Want::Put(draft)] = answer.batch.wants.as_slice() else {
+                panic!("expected one weights row");
+            };
+            let (key, stored) = draft.clone().stamped(&stamp("weights"));
+            let row = stored.read_in_form::<WeightsRow>().unwrap();
+            let named: WeightsNamed = decode(&answer.output);
+            assert_eq!(
+                key,
+                RowKey::new(kinds::WEIGHTS, named.pin_digest.as_bytes())
+            );
+            assert_eq!(stored.place, place);
+            assert_eq!(row.pin_digest, named.pin_digest);
+            assert_eq!(row.state, named.state);
+            (key, stored, row)
+        };
+        let wanted = lab.call(&verbs::WANT, encode(&want)).unwrap();
+        let (key, stored, row) = written(&wanted);
+        assert_eq!(row.state, WeightsState::Wanted);
+        assert_eq!(
+            wanted.arms,
+            [ArmMove::Arm {
+                job: jobs::FETCH,
+                about: key.clone(),
+                due_at: lab.cx.at,
+            }]
+        );
+        lab.rows.0.insert(key.clone(), stored);
+        let subject = encode(&key);
+        let direct = row.pin_digest.as_bytes().to_vec();
+
+        // No partial write when the second file is held, unavailable or refused.
+        let held = HeldAct(id("waiting"));
+        lab.answers
+            .borrow_mut()
+            .extend([http(200, licence), PortAnswer::Held(held)]);
+        let waiting = lab.call(&jobs::FETCH, subject.clone()).unwrap();
+        assert_eq!(waiting.waits_on, Some(held));
+        assert!(waiting.batch.is_empty());
+        let refusal = Refusal::new(words::PIN_REFUSED, "source refused");
+        for (answer, word) in [
+            (http(503, &bytes), words::NOT_READY),
+            (PortAnswer::Answered(Vec::new()), words::NOT_READY),
+            (PortAnswer::Refused(refusal), words::PIN_REFUSED),
+        ] {
+            lab.answers
+                .borrow_mut()
+                .extend([http(200, licence), answer]);
+            let error = lab.call(&jobs::FETCH, subject.clone()).unwrap_err();
+            assert_eq!(error.word, word);
+        }
+
+        let mut tampered = bytes.clone();
+        tampered[0] ^= 1;
+        lab.answers
+            .borrow_mut()
+            .extend([http(200, licence), http(200, &tampered)]);
+        let failed = lab.call(&jobs::FETCH, direct.clone()).unwrap();
+        let mismatch = WeightsState::Failed {
+            word: "local.hash_mismatch".into(),
+            file: Some("local-a.gguf".into()),
+        };
+        assert_eq!(written(&failed).2.state, mismatch);
+
+        for args in [subject, direct] {
+            lab.ports.borrow_mut().clear();
+            lab.answers
+                .borrow_mut()
+                .extend([http(200, licence), http(206, &bytes)]);
+            let fetched = lab.call(&jobs::FETCH, args).unwrap();
+            let (updated, stored, present) = written(&fetched);
+            assert_eq!(updated, key);
+            assert_eq!(present.state, WeightsState::Present);
+            assert_eq!(present.checked, ["LICENSE", "local-a.gguf"]);
+            let calls = lab.ports.take();
+            assert_eq!(calls.len(), want.pin.files.len());
+            for ((call, request, bound), file) in calls.iter().zip(&want.pin.files) {
+                assert_eq!(*call, PortCall::new(ports::SOURCE, ports::SOURCE_FILE));
+                assert!(bound.is_none());
+                let request = RequestFrame::read(request).unwrap();
+                assert_eq!(request.host, WEIGHTS_SOURCE_HOST);
+                assert_eq!(request.method, "GET");
+                assert_eq!(request.path, fetch_path(&want.pin, &file.path).unwrap());
+            }
+            lab.rows.0.insert(updated, stored);
+        }
+        runtime
+            .serve_named_model(&model.model, generate_ask(), None)
+            .unwrap();
+        assert_eq!(runtime.stats().active_workers, 1);
+        let loaded = runtime.process();
+        let named = WeightsNamed {
+            pin_digest: row.pin_digest,
+            state: WeightsState::Present,
+        };
+        let dropped = lab.call(&verbs::DROP, encode(&named)).unwrap();
+        assert_eq!(dropped.batch.wants, [Want::Delete(key.clone())]);
+        assert_eq!(
+            dropped.arms,
+            [ArmMove::Disarm {
+                job: jobs::FETCH,
+                about: key.clone()
+            }]
+        );
+        assert_eq!(runtime.stats().active_workers, 0);
+        assert_ne!(runtime.process(), loaded);
+        lab.rows.0.remove(&key);
+
+        // A matching digest alone is insufficient: the length must also match the pin.
+        want.pin.files[1].bytes += 1;
+        lab.answers
+            .borrow_mut()
+            .extend([card, http(200, licence), http(200, &bytes)]);
+        let (key, stored, _) = written(&lab.call(&verbs::WANT, encode(&want)).unwrap());
+        lab.rows.0.insert(key.clone(), stored);
+        let failed = lab.call(&jobs::FETCH, encode(&key)).unwrap();
+        assert_eq!(written(&failed).2.state, mismatch);
     }
 
     #[test]

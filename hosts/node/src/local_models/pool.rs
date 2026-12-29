@@ -27,7 +27,7 @@ use serde_json::{Map, Value as JsonValue, json};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -187,6 +187,11 @@ pub enum GenerateError {
 
 type ModelBytesLoader = Box<dyn FnMut() -> Result<Vec<u8>, ModelLookupError> + Send>;
 
+pub(super) enum WorkerKey {
+    Model(BlobHash),
+    Device,
+}
+
 enum PoolCommand {
     Generate {
         model_hash: BlobHash,
@@ -206,7 +211,7 @@ enum PoolCommand {
         reply: mpsc::Sender<()>,
     },
     Evict {
-        model_hash: BlobHash,
+        worker: WorkerKey,
         reply: mpsc::Sender<bool>,
     },
     Stats {
@@ -240,6 +245,9 @@ pub struct LocalModelPool {
     grant: Id,
     tx: Option<mpsc::Sender<PoolCommand>>,
     thread: Option<JoinHandle<()>>,
+    // Describing models must not wait behind a generation on the supervisor thread.
+    epoch: Arc<AtomicU64>,
+    revoked: AtomicBool,
     /// How often the callers let their talks go: a talk asked before the last time is over.
     let_go: Arc<AtomicU64>,
 }
@@ -260,16 +268,28 @@ impl LocalModelPool {
         settings: PoolSettings,
     ) -> Self {
         let (tx, rx) = mpsc::channel();
-        let worker_launcher = Arc::clone(&launcher);
+        let epoch = Arc::new(AtomicU64::new(1));
+        let state = PoolState {
+            launcher: Arc::clone(&launcher),
+            release,
+            grant,
+            settings,
+            workers: BTreeMap::new(),
+            spawns: 0,
+            device: None,
+            epoch: Arc::clone(&epoch),
+        };
         let thread = thread::Builder::new()
             .name("host-node-local-models".into())
-            .spawn(move || supervisor_loop(rx, worker_launcher, release, grant, settings))
+            .spawn(move || supervisor_loop(rx, state))
             .expect("spawn local-models supervisor thread");
         Self {
             launcher,
             grant,
             tx: Some(tx),
             thread: Some(thread),
+            epoch,
+            revoked: AtomicBool::new(false),
             let_go: Arc::default(),
         }
     }
@@ -350,13 +370,17 @@ impl LocalModelPool {
 
     /// Evicts and cleanly shuts down the worker for `model_hash` if loaded.
     pub fn evict_model(&self, model_hash: BlobHash) -> bool {
+        self.evict(WorkerKey::Model(model_hash))
+    }
+
+    pub(super) fn evict(&self, worker: WorkerKey) -> bool {
         let Some(tx) = &self.tx else {
             return false;
         };
         let (reply_tx, reply_rx) = mpsc::channel();
         if tx
             .send(PoolCommand::Evict {
-                model_hash,
+                worker,
                 reply: reply_tx,
             })
             .is_err()
@@ -378,9 +402,18 @@ impl LocalModelPool {
         reply_rx.recv().unwrap_or_default()
     }
 
+    /// A live pool can serve lazily, even when none of its workers are loaded yet.
+    pub(super) fn epoch(&self) -> Option<u64> {
+        if self.revoked.load(Ordering::Acquire) || self.thread.as_ref()?.is_finished() {
+            return None;
+        }
+        Some(self.epoch.load(Ordering::Relaxed))
+    }
+
     /// Immediately revokes this pool's grant across all live and future workers without blocking
     /// behind the supervisor thread's command queue.
     pub fn revoke(&self) -> usize {
+        self.revoked.store(true, Ordering::Release);
         self.launcher.revoke(&self.grant)
     }
 }
@@ -410,6 +443,7 @@ struct PoolState {
     workers: BTreeMap<BlobHash, ActiveWorker>,
     spawns: u64,
     device: Option<Device>,
+    epoch: Arc<AtomicU64>,
 }
 
 impl PoolState {
@@ -443,10 +477,25 @@ impl PoolState {
             .map(|(hash, _)| *hash)
             .collect();
         for hash in expired {
-            if let Some(worker) = self.workers.remove(&hash) {
-                shutdown_worker(worker);
-            }
+            self.evict(WorkerKey::Model(hash));
         }
+    }
+
+    fn evict(&mut self, key: WorkerKey) -> bool {
+        let evicted = match key {
+            WorkerKey::Model(hash) => {
+                let Some(worker) = self.workers.remove(&hash) else {
+                    return false;
+                };
+                shutdown_worker(worker);
+                true
+            }
+            WorkerKey::Device => self.device.as_mut().is_some_and(Device::evict),
+        };
+        if evicted {
+            self.epoch.fetch_add(1, Ordering::Relaxed);
+        }
+        evicted
     }
 
     fn spawn_worker(
@@ -465,6 +514,7 @@ impl PoolState {
             self.settings.step_timeout,
         )?;
         self.spawns = self.spawns.saturating_add(1);
+        self.epoch.fetch_add(1, Ordering::Relaxed);
         Ok(worker)
     }
 
@@ -559,23 +609,7 @@ impl PoolState {
     }
 }
 
-fn supervisor_loop(
-    rx: mpsc::Receiver<PoolCommand>,
-    launcher: Arc<dyn WorkerLauncher>,
-    release: VerifiedRuntime,
-    grant: Id,
-    settings: PoolSettings,
-) {
-    let mut state = PoolState {
-        launcher,
-        release,
-        grant,
-        settings,
-        workers: BTreeMap::new(),
-        spawns: 0,
-        device: None,
-    };
-
+fn supervisor_loop(rx: mpsc::Receiver<PoolCommand>, mut state: PoolState) {
     loop {
         let next = match state.settings.idle_unload_timeout {
             None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -596,7 +630,12 @@ fn supervisor_loop(
                 let result = state.handle_generate(model_hash, loader, ask);
                 let _ = reply.send(result);
             }
-            Ok(PoolCommand::SetDevice { load }) => state.device = Some(Device::new(load)),
+            Ok(PoolCommand::SetDevice { load }) => {
+                let device = Device::new(load, Arc::clone(&state.epoch));
+                if state.device.replace(device).is_some() {
+                    state.epoch.fetch_add(1, Ordering::Relaxed);
+                }
+            }
             Ok(PoolCommand::Talk { asked, reply }) => {
                 let _ = reply.send(state.handle_talk(&asked));
             }
@@ -605,15 +644,8 @@ fn supervisor_loop(
                 state.sweep_idle();
                 let _ = reply.send(());
             }
-            Ok(PoolCommand::Evict { model_hash, reply }) => {
-                let evicted = match state.workers.remove(&model_hash) {
-                    Some(worker) => {
-                        shutdown_worker(worker);
-                        true
-                    }
-                    None => false,
-                };
-                let _ = reply.send(evicted);
+            Ok(PoolCommand::Evict { worker, reply }) => {
+                let _ = reply.send(state.evict(worker));
             }
             Ok(PoolCommand::Stats { reply }) => {
                 state.sweep_idle();

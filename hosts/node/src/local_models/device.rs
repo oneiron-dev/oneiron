@@ -15,6 +15,8 @@ use pack_local_inference::exl3_frame::{
 };
 use pack_local_inference::slot_failure::{Unserved, unserved_answer};
 use serde_json::{Value as JsonValue, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// One look at the socket: a caller who lets go is heard within it.
@@ -199,16 +201,23 @@ fn gone(why: String) -> Refusal {
 pub(super) struct Device {
     load: LoadHandles,
     worker: Option<DeviceWorker>,
+    pool_epoch: Arc<AtomicU64>,
     pub(super) stats: DeviceStats,
 }
 
 impl Device {
-    pub(super) fn new(load: LoadHandles) -> Device {
+    pub(super) fn new(load: LoadHandles, pool_epoch: Arc<AtomicU64>) -> Device {
         Device {
             load,
+            pool_epoch,
             worker: None,
             stats: DeviceStats::default(),
         }
+    }
+
+    /// All handles share a single worker. The next call will start it and reload its handles.
+    pub(super) fn evict(&mut self) -> bool {
+        self.worker.take().is_some()
     }
 
     /// Serves one call by the standing worker, or by a new one with its handles loaded.
@@ -251,6 +260,7 @@ impl Device {
         let mut worker = DeviceWorker::start(launcher, spec)?;
         self.stats.starts += 1;
         (self.load)(&mut worker)?;
+        self.pool_epoch.fetch_add(1, Ordering::Relaxed);
         Ok(worker)
     }
 }

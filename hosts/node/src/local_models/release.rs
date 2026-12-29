@@ -68,9 +68,11 @@ impl VerifiedRuntime {
 
         let runtime = required_known_string(&record, "runtime")?;
         let features = required_known_string(&record, "features")?;
-        let backend = required_known_string(&record, "backend")?;
-        if backend != "cpu" {
-            return Err(format!("release record backend must be cpu, got {backend}"));
+        let backend = required_string(&record, "backend")?;
+        if !matches!(backend.as_str(), "cpu" | "cuda" | "metal") {
+            return Err(format!(
+                "release record backend must be cpu, cuda or metal, got {backend:?}"
+            ));
         }
         let library_version = required_known_string(&record, "library_version")?;
         let kernel_sha256 = required_known_string(&record, "kernel_sha256")?;
@@ -328,9 +330,27 @@ impl LocalModelCatalog {
         this_machine::described(lines)
     }
 
+    /// Forget the loaded file's identity without removing the configured path or reading it again.
+    pub(super) fn evict(&self, model: &str) -> Option<BlobHash> {
+        let mut entries = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        entries.get_mut(model)?.cached.take().map(|file| file.hash)
+    }
+
     /// Resolves `model` to its verified `BlobHash`, avoiding redundant file reads on warm hits
     /// while detecting file removal or modification immediately.
     pub fn resolve(&self, model: &str) -> Result<ResolvedModel, ModelLookupError> {
+        self.resolve_with_previous(model)
+            .map(|(resolved, _)| resolved)
+    }
+
+    /// A valid replacement must retire the old worker too, not just a missing or invalid file.
+    pub(super) fn resolve_with_previous(
+        &self,
+        model: &str,
+    ) -> Result<(ResolvedModel, Option<BlobHash>), ModelLookupError> {
         let mut guard = self
             .entries
             .lock()
@@ -351,13 +371,16 @@ impl LocalModelCatalog {
             && cached.len == len
             && cached.modified == modified
         {
-            return Ok(ResolvedModel {
-                hash: cached.hash,
-                path: slot.entry.path.clone(),
-                expected_sha256: slot.entry.expected_sha256,
-                expected_bytes: slot.entry.expected_bytes,
-                preloaded_bytes: None,
-            });
+            return Ok((
+                ResolvedModel {
+                    hash: cached.hash,
+                    path: slot.entry.path.clone(),
+                    expected_sha256: slot.entry.expected_sha256,
+                    expected_bytes: slot.entry.expected_bytes,
+                    preloaded_bytes: None,
+                },
+                None,
+            ));
         }
 
         let evicted = slot.cached.take().map(|c| c.hash);
@@ -376,13 +399,14 @@ impl LocalModelCatalog {
             len: bytes.len() as u64,
             modified,
         });
-        Ok(ResolvedModel {
+        let resolved = ResolvedModel {
             hash,
             path: slot.entry.path.clone(),
             expected_sha256: slot.entry.expected_sha256,
             expected_bytes: slot.entry.expected_bytes,
             preloaded_bytes: Some(bytes),
-        })
+        };
+        Ok((resolved, evicted.filter(|old| *old != hash)))
     }
 }
 
