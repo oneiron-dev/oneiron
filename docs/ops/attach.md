@@ -38,8 +38,9 @@ The usual review rule for outside code still applies: `codemode.outside_code.rev
 program runs with no review. While the Owner has the key on, at the vault or at a project, the run is kept as awaiting
 review.
 
-With Code Mode installed, the verb tools are `execute` and `resume`, each only if granted at `ONEIRON_PLACE`.
-Neither grant means neither tool, not the full catalogue. Pass the fields directly, for example:
+With Code Mode installed and `codemode.execute` granted at `ONEIRON_PLACE`, the verb tools are `execute`, `resume` (if
+granted) and `help`. Code Mode installed but `codemode.execute` not granted falls back to `call` and `help` (as before Code
+Mode is installed), never to an empty list. Pass the fields directly, for example:
 
     execute  {"code":"finish(input)","input":[52,50],"imports":[],"framed":[],"source":"Vault","language":"javascript"}
     resume   {"run_ref":"<run id of an interrupted run>"}
@@ -67,10 +68,13 @@ and `full` adds the walked input schema. The preset shows recall reads (includin
 `talk.read` and document reads) in full. Other branches, including any omitted from a replacement map, show only
 names. This changes instructions, never schemas or grants.
 
-Before Code Mode is installed, the server stays compact: it exposes `help` (to list or search granted verbs), `call`
-(taking a dotted verb name and its `args`), and the transport tools (`reply_more`). To list individual granted verbs
-directly as tools (at most 64 verbs, named explicitly or by pack), pass `--tools <verbs/packs>` after `mcp` (for
-example `oneiron --as <key folder> mcp --tools notes,tasks`; the older `--full` flag is rejected). Each listed verb
+Before Code Mode is installed (or while the seat holds no `codemode.execute`), the server stays compact: it exposes
+`help` (to list or search granted verbs), `call` (taking a dotted verb name and its `args`), and the transport tools
+(`reply_more`). To list individual granted verbs directly as tools (at most 64 verbs, named explicitly or by pack), pass
+`--tools <verbs/packs>` after `mcp` (for example `oneiron --as <key folder> mcp --tools notes,tasks`; the older `--full`
+flag is rejected). `--tools` only chooses the flat verbs: with Code Mode granted, `execute`, `resume` and `help` are
+listed beside them whatever the list says, and a program's calls are judged by the Gate under the seat's Grant as any
+call is. An OAuth seat's `tools` list works the same way. Each listed verb
 tool has `.` written `_` (`notes_create`). Direct calls by either name (`codemode.execute` or `codemode_execute`)
 still work even when not listed. Use `{"args": <the verb's input form as JSON>, "place": <a place>}`. The schema of `args` gives
 the fields of that form with their types and which are required; a refusal is the tool's error in the Gate's words.

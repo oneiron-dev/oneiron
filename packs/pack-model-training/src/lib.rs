@@ -124,6 +124,9 @@ pub mod keys {
     pub const NOT_WORSE_MARGIN: Name = Name::new("train.not_worse.margin");
     /// The largest logit difference at which the export still counts as the checkpoint: `recipe` or thousandths.
     pub const PROBE_TOLERANCE: Name = Name::new("train.probe.tolerance");
+    /// `train.probe.tolerance` as the pack ships it (good defaults B22, 28 Dec 2026): 50 thousandths. The word
+    /// `recipe` (a tolerance of 0) stays settable.
+    pub const PROBE_TOLERANCE_DEFAULT: &str = "50";
     /// One read of a paired trial, in seconds; a later read counts as missing (old `READ_BUDGET`, 120). Not set: a
     /// read takes as long as it takes.
     pub const TRIAL_READ_BUDGET_SECS: Name = Name::new("train.trial.read_budget_secs");

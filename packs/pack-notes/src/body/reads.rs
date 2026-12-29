@@ -231,24 +231,39 @@ fn ancestor_project_places(act: &Act) -> Vec<Place> {
     }
 }
 
+/// The count a list is cut at (good defaults B9): the one asked for, never past `notes.list.count_max`; none asked,
+/// `notes.list.count_default`, or the most where `since` bounds the list by time already. Never `None`: no one call
+/// reads and answers every note of a vault.
+fn bounded_count(act: &Act, args: &ListArgs) -> u32 {
+    let most = act.setting_count(&keys::LIST_COUNT_MAX);
+    let asked = match (args.count, args.since) {
+        (Some(count), _) => count as usize,
+        (None, Some(_)) => most,
+        (None, None) => act.setting_count(&keys::LIST_COUNT_DEFAULT),
+    };
+    u32::try_from(asked.min(most)).unwrap_or(u32::MAX)
+}
+
 pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
+    let bounded = bounded_count(act, &args);
     let order = args.order.unwrap_or_default();
     let by_order = if args.include_above {
         None
     } else {
         match (args.since, args.count) {
             (Some(since), _) if args.tag.is_none() && args.about.is_none() => {
-                listed_since(act, &args, since)
+                listed_since(act, &args, since, Some(bounded as usize))
             }
-            (None, Some(count))
+            (None, Some(_))
                 if args.about.is_none() && args.tag.as_deref().is_none_or(tag_is_a_facet) =>
             {
-                listed_by_order(act, &args, order, Some(count as usize))
+                listed_by_order(act, &args, order, Some(bounded as usize))
             }
+            // B9: a list of one tag that names no count walks its facet only to the bound.
             (None, None)
                 if args.about.is_none() && args.tag.as_deref().is_some_and(tag_is_a_facet) =>
             {
-                listed_by_order(act, &args, order, None)
+                listed_by_order(act, &args, order, Some(bounded as usize))
             }
             _ => None,
         }
@@ -281,7 +296,8 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     };
     sort_listed(&mut seen, order);
     let both = order == ListOrder::Written && args.since.is_none();
-    let seen: Vec<NoteSeen> = cut(seen, args.count).into_iter().map(|seen| if both { act.with_edited_and_version(seen) } else { act.with_version(seen) }).collect();
+    // B9: the cut is never past the bound, and only the notes it keeps have their heads read.
+    let seen: Vec<NoteSeen> = cut(seen, Some(bounded)).into_iter().map(|seen| if both { act.with_edited_and_version(seen) } else { act.with_version(seen) }).collect();
     read(&seen)
 }
 
@@ -352,12 +368,20 @@ fn listed_by_order(
 /// read from Memory's order of the place's notes by newest version (of each kind of note row), newest first, up to
 /// and with the first note older than `since`: every note after it is older too. `None` where this Memory keeps no
 /// order.
-fn listed_since(act: &Act, args: &ListArgs, since: Moment) -> Option<Vec<NoteSeen>> {
+/// A list in the order of the newest version (`order: edited`) stops each row kind's walk at `count` notes of it (B9):
+/// the cut keeps the `count` newest of all kinds, and those are among the `count` newest of each kind. A list in the
+/// order of first versions walks every note since, as the cut by first version needs.
+fn listed_since(act: &Act, args: &ListArgs, since: Moment, count: Option<usize>) -> Option<Vec<NoteSeen>> {
+    let enough = count.filter(|_| args.order.unwrap_or_default() == ListOrder::Edited);
     let mut seen: Vec<NoteSeen> = Vec::new();
     for row_kind in ROW_KINDS {
         let at = Newest { place: act.cx.place, facet: format!("\u{1}{row_kind}"), edited: true };
         let mut after: Option<Vec<u8>> = None;
+        let before = seen.len();
         'pages: loop {
+            if enough.is_some_and(|enough| seen.len() - before >= enough) {
+                break 'pages;
+            }
             let (rows, next) = act.core.memory().newest(act.view, &at, after.as_deref(), 16)?;
             for row in rows {
                 let Some(note) = act.note_from(&row.key, row.row) else { continue };

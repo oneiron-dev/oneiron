@@ -375,7 +375,7 @@ mod scoring {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.14.0 130ed7b42d855855abf8b9cff679214ee0621251d34dae2435482eb7738d2189",
+        "0.15.0 3270b42c1ad58952130e0cbbef5f283002d060b50dca55b51bbce00d22735b59",
     );
 }
 

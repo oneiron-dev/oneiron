@@ -182,6 +182,11 @@ pub mod keys {
     pub const PAD_FOLD_WORDS: Name = Name::new("notes.pad.fold_words");
     /// The lines a recall over the pad answers.
     pub const PAD_RECALL_LINES: Name = Name::new("notes.pad.recall_lines");
+    /// The notes one `notes.list` gives when it names no `count` and no `since` (good defaults B9, 28 Dec 2026): 64.
+    pub const LIST_COUNT_DEFAULT: Name = Name::new("notes.list.count_default");
+    /// The most notes one `notes.list` gives, whatever `count` it names, and the count of a list by `since` that names
+    /// none (B9): 512. A list of more pages through `since` or `order`; no one call reads and answers a whole vault.
+    pub const LIST_COUNT_MAX: Name = Name::new("notes.list.count_max");
 }
 
 /// The names of other packs and of the core that this pack leans on. A port and a kind are names, not Rust items.

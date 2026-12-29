@@ -13,8 +13,10 @@
 //! mcp-execute-reply-is-the-programs-text): a finished run's output and nothing else, the state, error
 //! and run id of any other; the structured copy keeps every field, and a board update stands in it
 //! alone. Without Code Mode, `help` lists or searches granted verbs and `call` takes a dotted verb
-//! and its args. `--tools` replaces either compact list with at most [`MAX_EXPOSED_TOOLS`] granted
-//! verbs named explicitly or by pack. Only the Gate's `granted` mark includes a verb in that list.
+//! and its args; Code Mode installed and `codemode.execute` not granted is the same `call` and `help`, never no tool.
+//! `--tools` lists at most [`MAX_EXPOSED_TOOLS`] granted verbs named explicitly or by pack as flat tools, beside
+//! Code Mode's `execute`, `resume` and `help` when the seat holds Code Mode: a list never hides Code Mode (good
+//! defaults B5, 28 Dec 2026). Only the Gate's `granted` mark includes a verb in that list.
 //! A verb with no body here (its pack stands under another declaration than the program
 //! links, and waits on the Owner's `pack.accept_upgrade`) is listed too, its description starting with one sentence
 //! that says so; its call is refused by the Gate, `gate.not_available_here` (row hole-verbs-listed-when-passed-on).

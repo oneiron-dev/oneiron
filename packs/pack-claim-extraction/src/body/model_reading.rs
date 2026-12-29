@@ -55,6 +55,20 @@ fn finish(finish: &Finish) -> ReplyFinish {
     }
 }
 
+/// Whether the purpose `extraction` is served on this machine only, as the serving pack's `model.offers` answers in
+/// this act (G109, good defaults B11): every offer that can serve a reading runs here. A refused or unreadable answer
+/// proves nothing.
+pub(super) fn served_at_home(core: &dyn CoreCalls) -> bool {
+    let asked = forms_model_call::OffersAsked { bind: Bind::Purpose("extraction".into()), kind: forms_model_call::CallKind::Generate };
+    let Ok(args) = postcard::to_allocvec(&asked) else { return false };
+    match core.call_verb(&theirs::MODEL_OFFERS, &ActInput { args, ..ActInput::default() }.encode()) {
+        // The answer's first part is `OffersShown`: a reader of it alone reads the same.
+        InnerCall::Done(bytes) => postcard::from_bytes::<forms_model_call::OffersShown>(&bytes)
+            .is_ok_and(|shown| forms_model_call::served_on_this_machine_only(&shown)),
+        _ => false,
+    }
+}
+
 /// One reading of `texts` (the pieces of one row the speakers admit).
 pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceAt, texts: &[TextSeen], hints: i64, admitted: &[Speaker]) -> Reading {
     let mut labels: CallLabelMap<RowKey> = CallLabelMap::default();

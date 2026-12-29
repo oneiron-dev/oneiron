@@ -420,6 +420,19 @@ impl Act<'_> {
         }
     }
 
+    /// Whether a tagger can serve the tag slot now (good defaults B15): `false` only where the serving pack SAYS none
+    /// can, by an answer with no able offer or a refusal in [`NO_TAGGER_WORDS`]. A read that is not to be had (no
+    /// serving pack, another refusal) says nothing, and the pass arms as it always did.
+    fn tagger_can_serve(&self) -> bool {
+        let asked = OffersAsked { bind: Bind::Purpose(theirs::TAG_PURPOSE.to_string()), kind: CallKind::Tag };
+        let input = ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode();
+        match self.core.call_verb(&theirs::MODEL_OFFERS, &input) {
+            InnerCall::Done(bytes) => postcard::take_from_bytes::<OffersShown>(&bytes).map_or(true, |(shown, _)| !shown.able.is_empty()),
+            InnerCall::Refused(refusal) => !NO_TAGGER_WORDS.contains(&refusal.word.as_str()),
+            _ => true,
+        }
+    }
+
     /// The model the tag slot would be served by now, when `model.offers` says one.
     fn tagger_now(&self) -> Option<String> {
         let asked = OffersAsked { bind: Bind::Purpose(theirs::TAG_PURPOSE.to_string()), kind: CallKind::Tag };
@@ -607,11 +620,14 @@ impl Act<'_> {
     /// refused has no firing on its way: the `sweep` (`tag.remark`) alone arms it again, as a new act, and any
     /// other entry leaves it refused. The row that kept the pack's own job from the turn goes: the turn is
     /// written again. With `tag.on` off no firing is armed: the row waits for the sweep.
-    fn arm(&self, answer: Answer, turn: &RowKey, place: Place, second: Option<Vec<RowKey>>, sweep: bool) -> Result<Answer, Refusal> {
+    /// `served`: whether a tagger can serve the tag slot now ([`Act::tagger_can_serve`], asked once per act). Where none
+    /// can (good defaults B15, 28 Dec 2026), the pass arms as with `tag.on` off: the row is put for the sweep and no
+    /// firing is armed, so a vault with no tagger does not arm `tag.pay` again for every turn it hears.
+    fn arm(&self, answer: Answer, turn: &RowKey, place: Place, second: Option<Vec<RowKey>>, sweep: bool, served: bool) -> Result<Answer, Refusal> {
         let key = own_key(kinds::ARMED, turn);
         let waits = self.armed(turn);
         let refused = waits.as_ref().is_some_and(|waits| waits.state == ArmedState::ReadingRefused);
-        let off = !self.on();
+        let off = !self.on() || !served;
         let to_the_sweep = (refused && !sweep) || (waits.is_none() && off);
         let state = if to_the_sweep { ArmedState::ReadingRefused } else { ArmedState::Owed };
         let armed_at = waits.as_ref().map_or(self.cx.at, |waits| waits.armed_at);
@@ -691,9 +707,11 @@ impl Act<'_> {
                 arm.extend(self.stands(&turn).map(|seen| (turn, seen.place, None)));
             }
         }
-        marked.armed = if self.on() { arm.len() as u32 } else { 0 };
+        // B15: asked once per pass, and only where there is a turn to arm.
+        let served = arm.is_empty() || !self.on() || self.tagger_can_serve();
+        marked.armed = if self.on() && served { arm.len() as u32 } else { 0 };
         for (turn, place, second) in arm {
-            answer = self.arm(answer, &turn, place, second, false)?;
+            answer = self.arm(answer, &turn, place, second, false, served)?;
         }
         Ok(Answer { output: postcard::to_allocvec(&marked).expect("plain data"), ..answer })
     }
@@ -762,9 +780,10 @@ impl Act<'_> {
     fn remark(&self) -> Result<Answer, Refusal> {
         let mut answer = Answer::default();
         let mut marked = Marked::default();
-        if self.on() {
+        // B15: a sweep with no tagger to serve arms nothing; the rows wait for the sweep after one is bound.
+        if self.on() && self.tagger_can_serve() {
             for (turn, place) in self.missing(self.tagger_now(), &mut marked) {
-                answer = self.arm(answer, &turn, place, None, true)?;
+                answer = self.arm(answer, &turn, place, None, true, true)?;
                 marked.armed += 1;
             }
         }

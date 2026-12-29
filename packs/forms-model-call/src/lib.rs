@@ -720,3 +720,112 @@ impl CallAnswered {
             .join("")
     }
 }
+
+/// G109 (good defaults B11, 28 Dec 2026): whether a call bound as `shown` says (what `model.offers` answers for the
+/// call's bind and kind, read in the act that sends it) is served on this machine only. True when at least one offer
+/// can serve and EVERY offer that can is [`Locality::OnDevice`]: its provider's row names no host, so the routing pack
+/// hands its request to a filler on this machine and addresses no other machine. An offer whose provider names any host,
+/// a loopback address too, is not proved: who listens there is the host's to prove (as the home embedder proves its own
+/// listener), and no such proof reaches a model call yet. An empty binding proves nothing.
+pub fn served_on_this_machine_only(shown: &OffersShown) -> bool {
+    !shown.able.is_empty()
+        && shown
+            .able
+            .iter()
+            .all(|able| able.locality == Locality::OnDevice)
+}
+
+/// G109 (B11): whether words of `band` may be handed to a model whose binding is `on_this_machine_only`
+/// ([`served_on_this_machine_only`]). PUBLIC words go to any model; private and unstamped words
+/// (`level::PRIVATE` up to `level::UNSTAMPED`) only to a model on this machine; restricted and sealed words to none.
+pub fn may_hand_to_model(band: u8, on_this_machine_only: bool) -> bool {
+    use core_pack_api::rows::scope::level;
+    band == level::PUBLIC || (on_this_machine_only && band <= level::UNSTAMPED)
+}
+
+#[cfg(test)]
+mod home_only_tests {
+    use super::*;
+    use core_pack_api::rows::scope::level;
+
+    fn able(offer: &str, locality: Locality) -> OfferAble {
+        OfferAble {
+            offer: offer.into(),
+            model: "m".into(),
+            provider: "p".into(),
+            locality,
+            paid: PaidBy::Free,
+        }
+    }
+
+    fn shown(able: Vec<OfferAble>) -> OffersShown {
+        OffersShown {
+            role: "extraction".into(),
+            able,
+            unable: Vec::new(),
+        }
+    }
+
+    /// B11: a binding is served on this machine only when it can serve and every offer that can runs here; one cloud or
+    /// own-server offer beside a local one, or no offer at all, proves nothing.
+    #[test]
+    fn only_a_binding_whose_every_able_offer_runs_here_is_served_on_this_machine() {
+        assert!(served_on_this_machine_only(&shown(vec![able(
+            "here",
+            Locality::OnDevice
+        )])));
+        assert!(served_on_this_machine_only(&shown(vec![
+            able("a", Locality::OnDevice),
+            able("b", Locality::OnDevice)
+        ])));
+        assert!(
+            !served_on_this_machine_only(&shown(Vec::new())),
+            "an empty binding proves nothing"
+        );
+        assert!(!served_on_this_machine_only(&shown(vec![able(
+            "cloud",
+            Locality::ThirdParty
+        )])));
+        assert!(
+            !served_on_this_machine_only(&shown(vec![able("own", Locality::OwnServer)])),
+            "an own server is not proved"
+        );
+        assert!(
+            !served_on_this_machine_only(&shown(vec![
+                able("here", Locality::OnDevice),
+                able("cloud", Locality::ThirdParty)
+            ])),
+            "one cloud offer the walk may fall to"
+        );
+    }
+
+    /// B11, the negative half: without a binding served on this machine, private and unstamped words are never handed
+    /// to a model; restricted and sealed words never are, wherever the model runs; public words always may be.
+    #[test]
+    fn private_and_unstamped_words_go_to_a_model_on_this_machine_alone() {
+        for band in [
+            level::PRIVATE,
+            level::UNSTAMPED,
+            level::RESTRICTED,
+            level::SEALED,
+        ] {
+            assert!(
+                !may_hand_to_model(band, false),
+                "band {band} refused off this machine"
+            );
+        }
+        for band in [level::PRIVATE, level::UNSTAMPED] {
+            assert!(
+                may_hand_to_model(band, true),
+                "band {band} handed to a model on this machine"
+            );
+        }
+        for band in [level::RESTRICTED, level::SEALED] {
+            assert!(
+                !may_hand_to_model(band, true),
+                "band {band} refused even on this machine"
+            );
+        }
+        assert!(may_hand_to_model(level::PUBLIC, false) && may_hand_to_model(level::PUBLIC, true));
+    }
+}

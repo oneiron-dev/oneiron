@@ -1,7 +1,9 @@
 //! Narrow loopback HTTP/1.1 single-POST MCP server (`mcp-loopback-post-at-one-address`):
 //! serves host-supplied loopback TCP listeners only (no automatic bind), reads per-request
-//! `talk.lead.defaults` (`mcp.http_*`) limits before any vault or token lookup. Unset header and
-//! body byte limits mean no cap. When `mcp.http_io_ms` is unset, the server uses
+//! `talk.lead.defaults` (`mcp.http_*`) limits before any vault or token lookup. Header and body
+//! byte limits left out of the map are [`DEFAULT_HTTP_HEADER_BYTES`] (64 KiB) and
+//! [`DEFAULT_HTTP_BODY_BYTES`] (32 MiB); an explicit `Absent` is the Owner's "no cap" (good
+//! defaults B16, 28 Dec 2026). When `mcp.http_io_ms` is unset, the server uses
 //! [`DEFAULT_HTTP_IO_TIMEOUT`] (5 seconds). It validates strict HTTP/1.1 framing, delegates every
 //! request through `mcp-http-protected-resource` (`routes` + `access`), closes after one response,
 //! and never dispatches a pipelined second request or retries a lost reply.
@@ -31,9 +33,19 @@ const MAX_CHUNK_LINE_BYTES: usize = 128;
 /// dropped promptly instead of remaining open unboundedly.
 pub const DEFAULT_HTTP_IO_TIMEOUT: Duration = Duration::from_secs(5);
 
+/// The header cap when `talk.lead.defaults` leaves `mcp.http_header_bytes` out (good defaults B16): 64 KiB, far past
+/// any MCP request's head, so a peer cannot make the server hold an endless head before the token is checked.
+pub const DEFAULT_HTTP_HEADER_BYTES: usize = 65_536;
+
+/// The body cap when `talk.lead.defaults` leaves `mcp.http_body_bytes` out (B16): 32 MiB. The body is read before the
+/// token is checked, so with no cap one request could fill the host's memory.
+pub const DEFAULT_HTTP_BODY_BYTES: usize = 33_554_432;
+
 /// Per-request HTTP ingress limits from the trusted host's `talk.lead.defaults` (`mcp` group).
-/// The server enforces the Owner's positive values. Unset header or body byte limits mean no cap;
-/// an unset `mcp.http_io_ms` means [`DEFAULT_HTTP_IO_TIMEOUT`] (5 seconds) when serving.
+/// The server enforces the Owner's positive values. A header or body byte limit left out of the map
+/// is [`DEFAULT_HTTP_HEADER_BYTES`] or [`DEFAULT_HTTP_BODY_BYTES`]; one set `Absent` (or null) is no
+/// cap, the Owner's explicit word. An unset `mcp.http_io_ms` means [`DEFAULT_HTTP_IO_TIMEOUT`]
+/// (5 seconds) when serving.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Limits {
     header_bytes: Option<usize>,
@@ -50,8 +62,9 @@ impl Limits {
     /// Parse optional `http_header_bytes`, `http_body_bytes`, and `http_io_ms` from a
     /// `talk.lead.defaults` Setting snapshot (either the `setting.read` output object carrying
     /// `"value"` or the raw `Setting::Map` JSON value `{"Map": {"mcp": {"Map": ...}}}`).
-    /// Absent (or `"Absent"`) members produce `None`; invalid or non-positive present values
-    /// or a missing `mcp` group fail closed.
+    /// A byte cap left out of the map is its default (B16); an `"Absent"` (or null) member is
+    /// `None`, no cap; `http_io_ms` left out or `"Absent"` is `None`. Invalid or non-positive
+    /// present values or a missing `mcp` group fail closed.
     pub fn from_lead_defaults(snapshot: &Value) -> io::Result<Self> {
         let root = if let Some(inner) = snapshot.get("value") {
             if let Some(key) = snapshot.get("key")
@@ -71,8 +84,14 @@ impl Limits {
             .ok_or_else(|| {
                 invalid_input("talk.lead.defaults snapshot is missing the mcp group map")
             })?;
-        let header_bytes = optional_positive_usize(mcp, "http_header_bytes")?;
-        let body_bytes = optional_positive_usize(mcp, "http_body_bytes")?;
+        let capped = |field: &str, default: usize| -> io::Result<Option<usize>> {
+            match mcp.get(field) {
+                None => Ok(Some(default)),
+                Some(_) => optional_positive_usize(mcp, field),
+            }
+        };
+        let header_bytes = capped("http_header_bytes", DEFAULT_HTTP_HEADER_BYTES)?;
+        let body_bytes = capped("http_body_bytes", DEFAULT_HTTP_BODY_BYTES)?;
         let io_ms = optional_positive_u64(mcp, "http_io_ms")?;
         Ok(Self {
             header_bytes,

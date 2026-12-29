@@ -323,6 +323,9 @@ pub mod keys {
     /// does ([`RUNG_WAIT_MS`]; Design's ruling of 24 Dec, [`crate::RungWaits::in_force`]). An Owner
     /// sets any length.
     pub const AGENT_RUNG_WAIT_MS: Name = Name::new("checkin.agent_rung_wait_ms");
+    /// The wait of a rung of agents as the core ships it (good defaults B17, 28 Dec 2026): 10 minutes, so an ask
+    /// between agents climbs to a person in minutes, not a day. Absent, set by an Owner, is the person rung's wait.
+    pub const AGENT_RUNG_WAIT_DEFAULT_MS: i64 = 600_000;
     /// How many distinct live holders make a quorum (the act table's Q); 0 or 1: no quorum wanted.
     pub const QUORUM_HOLDERS: Name = Name::new("checkin.quorum_holders");
     /// The length of a sudo mode without use, in milliseconds (card T23-FIRST-KEY): two hours by default.
@@ -396,9 +399,11 @@ pub fn setting_keys() -> Vec<KeyDecl> {
         .risky(),
         // TRIAL[checkin-10]: the page gives every class a threshold "stricter for one-way acts" and no number; built as one key, default 950.
         KeyDecl::new(keys::SURE_AT_PERMILLE, Value::Int(950), Value::Int(1001), CompareRule::LargerIsStricter).at(&at).risky(),
+        // Good defaults B17 (28 Dec 2026): a rung of agents waits 10 minutes before an ask climbs on. Absent (still
+        // settable): the ladder's 24 hours.
         KeyDecl::new(
             keys::AGENT_RUNG_WAIT_MS,
-            Value::Absent,
+            Value::Int(keys::AGENT_RUNG_WAIT_DEFAULT_MS),
             Value::Int(i64::MAX),
             CompareRule::LargerIsStricter,
         )

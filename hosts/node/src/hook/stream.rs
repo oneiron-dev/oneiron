@@ -206,7 +206,8 @@ impl Policy {
             count,
             bytes: values.byte_limit(),
             deadline_ms,
-            rank_ms: positive(RANK, 250),
+            // The pack's default for `board.start.rank_ms` (B8): 5000 ms, inside the start's deadline.
+            rank_ms: positive(RANK, 5000),
             start_shown: super::start_shown_from_setting(read(super::START_SHOWN_KEY)),
             deadline,
             profile,

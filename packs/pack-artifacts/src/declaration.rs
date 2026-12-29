@@ -3,7 +3,7 @@
 use crate::forms::names as form;
 use crate::{EFFECT_PUBLISHED, EFFECT_ROWS, PACK, fills, keys, kinds, port, receipts, tables, verbs, words};
 use core_pack_api::decls::checkin::classes::{OUTBOUND_SEND, REVERSIBLE_WORK};
-use core_pack_api::decls::grant::roles::{GUEST, MEMBER};
+use core_pack_api::decls::grant::roles::{DELEGATE, GUEST, MEMBER};
 use core_pack_api::decls::setting::{
     AbsentEnd, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
 };
@@ -13,7 +13,7 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, PortDecl, PortOperation, 
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 6, 0);
+pub const VERSION: Version = Version::new(0, 7, 0);
 
 /// The tier a new pointer starts at, as the Setting `artifacts.publish.tier` spells the tiers.
 pub const TIER_PRIVATE: &str = "private";
@@ -253,7 +253,8 @@ fn declared_keys() -> Vec<KeyDecl> {
     ]
 }
 
-/// A member reads, writes and reviews; a guest reads. The publish, the repoint and the unpublish are given by name.
+/// A member reads, writes and reviews; a delegate (the resident agent's role) and a guest read. The publish, the repoint and the
+/// unpublish are given by name.
 fn role_presets() -> Vec<RolePreset> {
     let reads = [
         verbs::REVISION,
@@ -287,5 +288,9 @@ fn role_presets() -> Vec<RolePreset> {
         verbs::THREAD_ASSIGN,
         verbs::THREAD_CARRY,
     ];
-    vec![RolePreset { role: MEMBER, powers: reads.iter().cloned().chain(writes).collect() }, RolePreset { role: GUEST, powers: reads.to_vec() }]
+    vec![
+        RolePreset { role: MEMBER, powers: reads.iter().cloned().chain(writes).collect() },
+        RolePreset { role: DELEGATE, powers: reads.to_vec() },
+        RolePreset { role: GUEST, powers: reads.to_vec() },
+    ]
 }

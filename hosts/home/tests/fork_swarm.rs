@@ -278,7 +278,8 @@ fn a_start_that_was_held_or_told_again_is_one_member() {
     );
     home.always_ask_about("dispatch.run_rows");
     let (held, _) = yard.run(&start);
-    shows!(held, {"state": {"EndedOnHeld": {"held": null}}});
+    // The lead holds Code Mode's own powers with the agent role `delegate` (B2, B3), so it is told the held act's id.
+    assert!(held["state"]["EndedOnHeld"]["held"].is_string(), "{held}");
     let starts = read(&json!({"Effect": "dispatch.run_rows"}));
     home.mode(starts, read(&json!("Everyone")), read(&json!("NeverAsk")));
     home.confirm_the_open_ask();

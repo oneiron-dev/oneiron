@@ -15,7 +15,7 @@ use core_pack_api::{
 };
 use std::collections::BTreeMap;
 
-pub const VERSION: Version = Version::new(0, 6, 0);
+pub const VERSION: Version = Version::new(0, 7, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -35,6 +35,8 @@ pub const HOT_STEPS: i64 = 2;
 pub const PRESSURE_HARD_PERCENT: i64 = 100;
 /// The old margin law's floor: no log folds below half its window (old `COMPACT_AT_FLOOR_FRACTION`).
 pub const PRESSURE_SOFT_FLOOR_PERCENT: i64 = 50;
+/// The soft fold's threshold as the pack ships it (`fold.pressure.soft`, good defaults B13): 75 percent of the window.
+pub const PRESSURE_SOFT_DEFAULT_PERCENT: i64 = 75;
 /// Today's share of the window a summary may take, in percent (old `DEFAULT_SUMMARY_BUDGET_FRACTION` 0.25).
 pub const SUMMARY_SHARE_PERCENT: i64 = 25;
 /// Today's lead of the idle check before the provider's expiry (old `idle_fold/horizon.rs`).
@@ -110,17 +112,21 @@ pub fn declaration() -> Declaration {
         verbs::PACKET_PUT,
     ];
     d.act_powers = run_writes.iter().cloned().map(ActPowerDecl::open).collect();
-    d.words.role_presets = vec![RolePreset {
-        role: roles::MEMBER,
-        powers: own
-            .into_iter()
-            .chain(
-                run_writes
-                    .iter()
-                    .map(|v| act_power_name(v.as_str()).expect("fold act power")),
-            )
-            .collect(),
-    }];
+    // A member and a delegate (the resident agent's role) hold the same fold verbs for their own runs.
+    let fold_powers: Vec<Name> = own
+        .into_iter()
+        .chain(
+            run_writes
+                .iter()
+                .map(|v| act_power_name(v.as_str()).expect("fold act power")),
+        )
+        .collect();
+    d.words.role_presets = [roles::MEMBER, roles::DELEGATE]
+        .map(|role| RolePreset {
+            role,
+            powers: fold_powers.clone(),
+        })
+        .to_vec();
     // The Grant it asks for itself: its work, its jobs, its filler's entry, the board's fold, and the core's read
     // (a filler's entry and a job are shown no row of Memory's without it).
     // The writer's call is the hub's: the call and the inner verbs its walk calls inside this pack's act.
@@ -134,6 +140,7 @@ pub fn declaration() -> Declaration {
         powers::READ,
         hub::GENERATE_UNKEPT,
         hub::BIND,
+        hub::OFFERS,
         hub::ATTEMPT_FREE_UNKEPT,
     ]
     .into_iter()
@@ -346,10 +353,12 @@ fn declared_keys() -> Vec<KeyDecl> {
     vec![
         text(keys::MODE, "self"),
         text(keys::WRITER, "auto"),
-        // Absent: the margin law of the measured latency and velocity, at least half the window (old `fold_at`).
+        // Good defaults B13 (28 Dec 2026): 75 percent of the window. Absent (still settable): the margin law of the
+        // measured latency and velocity, at least half the window (old `fold_at`); with unmeasured seeds it fired the
+        // soft fold 1,500 tokens before the window was full.
         KeyDecl::new(
             keys::PRESSURE_SOFT,
-            Value::Absent,
+            Value::Int(PRESSURE_SOFT_DEFAULT_PERCENT),
             Value::Int(PRESSURE_SOFT_FLOOR_PERCENT),
             CompareRule::SmallerIsStricter,
         )

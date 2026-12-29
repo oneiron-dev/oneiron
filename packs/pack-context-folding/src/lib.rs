@@ -96,6 +96,9 @@ pub mod hub {
     use core_pack_api::base::register::Name;
     pub const GENERATE_UNKEPT: Name = Name::new("model.generate.unkept");
     pub const BIND: Name = Name::new("model.bind");
+    /// The hub's read of the offers a bind can be served by: asked before a private or unstamped span is handed to the
+    /// writer, which happens only when every such offer runs on this machine (G109, good defaults B11).
+    pub const OFFERS: Name = Name::new("model.offers");
     pub const ATTEMPT_FREE_UNKEPT: Name = Name::new("model.attempt.free.unkept");
     /// NAMES[model-routing]: the kind of the place's fill turn, the row every attempt under a walk binds its fill to
     /// (the hub's lead, 3 Dec 04:43; pack-tagging names the same row), keyed by the postcard bytes of the place.

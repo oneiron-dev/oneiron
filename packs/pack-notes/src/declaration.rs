@@ -17,7 +17,7 @@ use core_pack_api::{
 use core_pack_api::{Citation, VerbMark};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 16, 0);
+pub const VERSION: Version = Version::new(0, 17, 0);
 
 /// The text for models that says what the pack is for and what each kind of note is. The core stores and hashes it.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -268,11 +268,14 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::PAD_FOLDED_SHOWN, 16).at(&pad),
         int(keys::PAD_FOLD_WORDS, 6).at(&pad),
         int(keys::PAD_RECALL_LINES, 16).at(&pad),
+        // B9: an unbounded `notes.list {}` read every note of the place, one head read each, and answered them all.
+        int(keys::LIST_COUNT_DEFAULT, 64).at(&pad),
+        int(keys::LIST_COUNT_MAX, 512).at(&pad),
     ]
 }
 
-/// A member writes and reads notes and pads; an admin also registers kinds and reads the review's proposals. `notes.diary.read` and the Dreamer's
-/// two verbs are in no preset: each is given by a Grant that names it.
+/// A member and a delegate (the resident agent's role) write and read notes and pads, find and list them; an admin also registers kinds
+/// and reads the review's proposals. `notes.diary.read` and the Dreamer's two verbs are in no preset: each is given by a Grant that names it.
 fn role_presets() -> Vec<RolePreset> {
     let member = [
         verbs::CREATE,
@@ -295,5 +298,9 @@ fn role_presets() -> Vec<RolePreset> {
         verbs::FIND,
     ];
     let admin = member.iter().cloned().chain([verbs::KIND_REGISTER, verbs::KIND_ARCHIVE, verbs::TOMBSTONE_PROPOSED]).collect();
-    vec![RolePreset { role: roles::MEMBER, powers: member.to_vec() }, RolePreset { role: roles::ADMIN, powers: admin }]
+    vec![
+        RolePreset { role: roles::MEMBER, powers: member.to_vec() },
+        RolePreset { role: roles::DELEGATE, powers: member.to_vec() },
+        RolePreset { role: roles::ADMIN, powers: admin },
+    ]
 }

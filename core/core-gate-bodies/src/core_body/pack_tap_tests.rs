@@ -45,3 +45,40 @@ fn an_install_a_body_made_names_no_installer_and_its_agent_is_not_tapped() {
     let tapped = admitted(&installed(true)).expect("a give of a person's own hand names the installer");
     assert_eq!(tapped.signer, person("ann"), "the installer signs the admission");
 }
+
+/// B3 (good defaults, 28 Dec 2026): an agent made from a definition inside a person's own act (`pack.admit_agent_of_act`)
+/// holds the engine's resident agent role, `delegate`, at the admission's place, beside its bound's own Grant (at the
+/// whole vault, with no role, as before). The role Grant names no power of its own: the role table and the packs'
+/// presets give them.
+#[test]
+fn an_agent_admitted_in_a_persons_act_holds_the_delegate_role_at_its_place_beside_its_bound() {
+    use core_decls::grant::{Give, Reach, powers, roles};
+    let bed = installed(true);
+    let bound: std::collections::BTreeSet<Name> = [powers::READ].into_iter().collect();
+    let asked = core_pack_api::AdmitOfActArgs {
+        agent: Name::new("scouts.def_resident"),
+        digest: core_pack_api::ContentHash::of(b"the saved version"),
+        label: "A resident".into(),
+        grant: GrantAsked { powers: bound.clone() },
+    };
+    let facts = crate::types::CoreFacts { called_by: Some(&SCOUTS), ..bed.facts() };
+    let tapped = super::act_admission(&bed.cx(person("ann"), "agentdef.admit"), &bed.store.snapshot(), &frame(&asked), &facts)
+        .expect("the Owner's own act admits the agent");
+    let gives: Vec<Give> = tapped
+        .acts
+        .iter()
+        .filter(|act| act.kind == core_grant::act_kinds::GIVE)
+        .map(|act| postcard::from_bytes(&act.payload).expect("a give's payload"))
+        .collect();
+    assert_eq!(gives.len(), 2, "the bound's Grant and the role Grant");
+    let holder = Holder::person(tapped.person);
+    assert!(gives.iter().all(|g| g.holder == holder), "both are the agent's");
+    assert!(
+        gives.iter().any(|g| g.role.is_none() && g.reach == Reach::Vault && g.powers == bound),
+        "the bound's Grant stands as before: its powers at the whole vault, with no role"
+    );
+    assert!(
+        gives.iter().any(|g| g.role == Some(roles::DELEGATE) && g.reach == Reach::At(place()) && g.powers.is_empty()),
+        "the delegate role at the admission's place, naming no power of its own"
+    );
+}

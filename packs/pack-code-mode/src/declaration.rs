@@ -4,7 +4,7 @@ use crate::forms::names as form;
 use crate::{EFFECT_ROWS, PACK, checker, keys, kinds, purposes, verbs, words};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
-use core_pack_api::decls::grant::roles::MEMBER;
+use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER};
 use core_pack_api::decls::setting::{AbsentEnd, CompareRule, KeyDecl, PlaceKind, Value, ValueType};
 use core_pack_api::rows::memory::{KIND_ARCHIVE_MARK, KIND_LINEAGE, TABLE_RECORD};
 use core_pack_api::rows::store::{KindDecl, ReaderRule, Shape};
@@ -17,7 +17,7 @@ use core_pack_api::{
 use core_pack_api::{Citation, VerbMark};
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 14, 0);
+pub const VERSION: Version = Version::new(0, 15, 0);
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -64,23 +64,27 @@ pub fn declaration() -> Declaration {
         purposes: vec![Name::new(purposes::RUN_SEED.as_str())],
         receipt_words: Vec::new(),
         error_words: words::ERROR_ALL.to_vec(),
-        role_presets: vec![RolePreset {
-            role: MEMBER,
-            powers: [
-                verbs::EXECUTE,
-                verbs::RESUME,
-                verbs::CANCEL,
-                verbs::STATUS,
-                verbs::RESULT_READ,
-                verbs::CALLS_READ,
-                verbs::VIEW,
-                act_power_name(verbs::STATUS.as_str()).expect("codemode.power.status"),
-                act_power_name(verbs::EXECUTE.as_str()).expect("codemode.power.execute"),
-                act_power_name(verbs::RESUME.as_str()).expect("codemode.power.resume"),
-            ]
-            .into_iter()
-            .collect(),
-        }],
+        // Code Mode is the default way an agent works (good defaults, 28 Dec 2026): a member and a delegate (the
+        // engine's resident agent role) hold every verb of it; Admin and Deputy take the member's (role_table.rs).
+        role_presets: [MEMBER, DELEGATE]
+            .map(|role| RolePreset {
+                role,
+                powers: [
+                    verbs::EXECUTE,
+                    verbs::RESUME,
+                    verbs::CANCEL,
+                    verbs::STATUS,
+                    verbs::RESULT_READ,
+                    verbs::CALLS_READ,
+                    verbs::VIEW,
+                    act_power_name(verbs::STATUS.as_str()).expect("codemode.power.status"),
+                    act_power_name(verbs::EXECUTE.as_str()).expect("codemode.power.execute"),
+                    act_power_name(verbs::RESUME.as_str()).expect("codemode.power.resume"),
+                ]
+                .into_iter()
+                .collect(),
+            })
+            .to_vec(),
     };
     d.files = vec![FileDecl::of("PACK.md", PACK_TEXT)];
     d.cited = vec![(kinds::RUN, Citation::As("rn".to_string()))];

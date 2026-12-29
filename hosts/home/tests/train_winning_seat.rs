@@ -394,6 +394,9 @@ impl Scene {
     /// The export is not its reference to the last place, and no tolerance is said: however much better it answers, the
     /// result fails its test.
     fn a_result_that_did_not_win_is_bound_only_against_the_score(&self) {
+        // The word `recipe` says no tolerance; left unset it is the shipped 50 thousandths (good defaults B22).
+        self.home
+            .set("train.probe.tolerance", json!({"Name": "recipe"}));
         let lost = RunState::Scored { better: false };
         assert_eq!(self.tests(), lost);
         self.kept_out(None, &[], "train.not_better");

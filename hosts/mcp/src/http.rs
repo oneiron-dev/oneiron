@@ -12,7 +12,10 @@ mod post;
 mod routes;
 
 pub use access::{Access, Resource, Seat, Token};
-pub use post::{DEFAULT_HTTP_IO_TIMEOUT, Limits, LoopbackServer, serve_verified_stream};
+pub use post::{
+    DEFAULT_HTTP_BODY_BYTES, DEFAULT_HTTP_HEADER_BYTES, DEFAULT_HTTP_IO_TIMEOUT, Limits,
+    LoopbackServer, serve_verified_stream,
+};
 
 use access::Configured;
 use routes::{Mode, denied_response, handle_configured};
@@ -1181,19 +1184,34 @@ mod tests {
     }
 
     #[test]
-    fn limits_read_unset_as_unbounded_owner_numbers_as_caps_and_fail_closed_on_invalid() {
-        // Default talk.lead.defaults (mcp.http_* absent) -> unbounded (None, None, None).
+    fn limits_read_unset_as_default_caps_owner_numbers_as_caps_and_fail_closed_on_invalid() {
+        // B16 (good defaults, 28 Dec 2026): byte caps left out of the map are the engine's defaults,
+        // 64 KiB of head and 32 MiB of body; the time limit left out stays unset (5 s when serving).
         let unset = json!({
             "key": "talk.lead.defaults",
             "value": {"Map": {"mcp": {"Map": {"poll_ms": {"Int": 5000}}}}}
         });
         let limits = Limits::from_lead_defaults(&unset).unwrap();
-        assert_eq!(limits.header_bytes(), None);
-        assert_eq!(limits.body_bytes(), None);
+        assert_eq!(limits.header_bytes(), Some(DEFAULT_HTTP_HEADER_BYTES));
+        assert_eq!(limits.body_bytes(), Some(DEFAULT_HTTP_BODY_BYTES));
+        assert_eq!(
+            (DEFAULT_HTTP_HEADER_BYTES, DEFAULT_HTTP_BODY_BYTES),
+            (65_536, 33_554_432)
+        );
         assert_eq!(limits.io_ms(), None);
         assert_eq!(limits.io_timeout(), None);
 
-        // Explicit "Absent" values also mean unbounded.
+        // The talk pack's own default map names the same caps (pack-talk's lead_defaults test).
+        let shipped = json!({"Map": {"mcp": {"Map": {
+            "poll_ms": {"Int": 5000},
+            "http_header_bytes": {"Int": 65_536},
+            "http_body_bytes": {"Int": 33_554_432}
+        }}}});
+        let shipped = Limits::from_lead_defaults(&shipped).unwrap();
+        assert_eq!(shipped.header_bytes(), Some(DEFAULT_HTTP_HEADER_BYTES));
+        assert_eq!(shipped.body_bytes(), Some(DEFAULT_HTTP_BODY_BYTES));
+
+        // Explicit "Absent" values are the Owner's "no cap": unbounded.
         let explicit_absent = json!({
             "Map": {
                 "mcp": {

@@ -511,6 +511,29 @@ fn answered_and_next(
 const WRITER_ROLE: &str = "compaction";
 
 /// Resolves the writer role from `fold.writer` (`keys::WRITER`).
+/// Whether the writer's role is served on this machine only, as the hub's `model.offers` answers in this act (G109, good
+/// defaults B11): every offer that can serve the writer's call runs here. A refused or unreadable answer proves nothing.
+fn writer_served_at_home(call: &Call<'_>) -> bool {
+    let asked = forms_model_call::OffersAsked {
+        bind: Bind::Role(writer_role(call)),
+        kind: forms_model_call::CallKind::Generate,
+    };
+    let Ok(args) = postcard::to_allocvec(&asked) else {
+        return false;
+    };
+    let input = ActInput {
+        args,
+        ..ActInput::default()
+    }
+    .encode();
+    match call.core.call_verb(&crate::hub::OFFERS, &input) {
+        // The answer's first part is `OffersShown`: a reader of it alone reads the same.
+        InnerCall::Done(bytes) => postcard::from_bytes::<forms_model_call::OffersShown>(&bytes)
+            .is_ok_and(|shown| forms_model_call::served_on_this_machine_only(&shown)),
+        _ => false,
+    }
+}
+
 fn writer_role(call: &Call<'_>) -> String {
     match call.cx.settings.get(&keys::WRITER) {
         Some(Value::Text(role)) => {
@@ -819,10 +842,13 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
     ) else {
         return give_up(words::SPAN_SEALED);
     };
-    // NEEDS[R8-LEAVE-JUDGE]: FAIL CLOSED as claim-extraction does (need G109): no route is PROVED allowed for a row's
-    // words yet (an offer's locality is the catalogue's word), so only a span public to every route goes to the
-    // writer; any other is kept raw, its work ended `fold.route_not_proved`. The one leave judge replaces this line.
-    if band > level::PUBLIC {
+    // NEEDS[R8-LEAVE-JUDGE]: FAIL CLOSED as claim-extraction does (need G109), opened at home only (good defaults B11,
+    // 28 Dec 2026): a span public to every route goes to any writer; a private or unstamped span only where every
+    // offer the writer's role can be served by runs on this machine (`model.offers` read in this act); a restricted
+    // span, and any span off this machine, is kept raw, its work ended `fold.route_not_proved`. The one leave judge
+    // replaces this line.
+    let home = band > level::PUBLIC && writer_served_at_home(call);
+    if !forms_model_call::may_hand_to_model(band, home) {
         return give_up(words::ROUTE_NOT_PROVED);
     }
     // Another order's epoch standing over any turn of this span: this order does not land and asks no writer (two

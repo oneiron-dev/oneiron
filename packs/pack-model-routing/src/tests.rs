@@ -475,7 +475,7 @@ fn a_served_answer_names_the_catalogues_model_only_when_a_receipt_can_carry_it()
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.8.0 9ac0a8e943e8033a7125b0a41344cd2dc13eec35bb9254100b774c50a20da94f");
+    declaration_pin::holds(&[crate::declaration()], "0.9.0 ec7f3dcd31af66241feb69df70f14fdb3b153417041102e61ff83bc00c647dbd");
 }
 
 #[path = "../../declaration_pin.rs"]

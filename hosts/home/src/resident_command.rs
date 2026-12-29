@@ -3,19 +3,22 @@
 //! - `oneiron resident admit <ref-json>`: admit one keyless resident from a saved version at its
 //!   own dedicated place (`{"place":PLACE,"definition":ID,"version":N}`), end and observe the end
 //!   of the initial Vault-wide admission Grant while keyless, reissue only the bound powers
-//!   roleless `At` the saved place, observe that cut, and print one JSON profile (including the
-//!   64-char lowercase hex admission digest, with no private key or instructions).
+//!   roleless `At` the saved place, keep (or give) the resident agent role `delegate` `At` the
+//!   saved place beside them (good defaults B3, 28 Dec 2026: the agent toolkit of the packs'
+//!   presets, Code Mode, the board, folds, notes and recall), observe that cut, and print one JSON
+//!   profile (including the 64-char lowercase hex admission digest, with no private key or
+//!   instructions).
 //! - `oneiron resident show <person> <place-json>`: read the resident's pinned profile at its
 //!   saved place via `agentdef.seat_of`, `agentdef.made_from`, and `agentdef.get {definition,
 //!   version}` (never newest), resolving the effective seat including `agentdef.default_seat` when
 //!   omitted, without inferring the person id from the definition digest.
 
-use core_gate::core_body::part_b::grant::Shown;
+use core_gate::core_body::part_b::grant::{RoleArgs, Shown};
 use core_pack_api::ContentHash;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::hex;
 use core_pack_api::base::register::Name;
-use core_pack_api::decls::grant::{Give, GrantId, GrantKind, Holder, Reach};
+use core_pack_api::decls::grant::{Give, GrantId, GrantKind, Holder, Reach, roles};
 use core_pack_api::decls::people::PersonId;
 use core_pack_api::rows::scope::Place;
 use host_node::door;
@@ -141,7 +144,8 @@ struct EndedVaultGrant {
 }
 
 /// Proof token constructed only after the narrowed roleless `At(place)` Grant has been issued
-/// from an [`EndedVaultGrant`] and observed as the sole standing grant in `grant.show`.
+/// from an [`EndedVaultGrant`] and observed as the sole standing roleless grant in `grant.show`,
+/// beside the resident agent role `delegate` `At(place)`.
 struct NarrowedCut {
     _sealed: (),
 }
@@ -230,7 +234,7 @@ fn admit_command(ref_json: &str) -> Result<Value, CommandError> {
     let admitted = decode_admitted(&admit_reply)?;
     let person = PersonId(admitted.agent);
     if let Some(word) = admitted.definition_stopped {
-        best_effort_end_vault_grants(&door_path, person, req.place);
+        best_effort_end_admission_grants(&door_path, person, req.place);
         return Err(CommandError::failed(format!(
             "resident.stopped: admission returned definition_stopped ({word})"
         )));
@@ -240,22 +244,44 @@ fn admit_command(ref_json: &str) -> Result<Value, CommandError> {
         version: req.version,
     };
     if admitted.from != expected_ref {
-        best_effort_end_vault_grants(&door_path, person, req.place);
+        best_effort_end_admission_grants(&door_path, person, req.place);
         return Err(CommandError::failed(
             "resident.mismatch: agentdef.admit returned a different definition or version",
         ));
     }
 
+    // 2-4 narrow the admission; a failure there also ends the resident agent role the admission
+    // gave `At` the place (B3), so no failed admit leaves the keyless agent a role.
+    let narrowed = narrow_admission(&door_path, person, &req, expected_ref, admitted.digest);
+    let (profile, cut) = match narrowed {
+        Ok(done) => done,
+        Err(e) => {
+            best_effort_end_admission_grants(&door_path, person, req.place);
+            return Err(e);
+        }
+    };
+
+    // 5. Return a usable profile only after the narrowed cut is proven.
+    profile.into_admitted_json(cut, admitted.digest)
+}
+
+fn narrow_admission(
+    door_path: &Path,
+    person: PersonId,
+    req: &AdmitRef,
+    expected_ref: VersionRef,
+    digest: ContentHash,
+) -> Result<(ResidentProfile, NarrowedCut), CommandError> {
     // 2. While keyless, always end the initial Vault-wide admission give and observe its end first.
-    let ended = end_initial_vault_give(&door_path, person, req.place)?;
+    let ended = end_initial_vault_give(door_path, person, req.place)?;
 
     // 3. Read via seat_of -> made_from -> get(definition, version) and verify digest and bound.
     let profile = read_resident_profile(
-        &door_path,
+        door_path,
         person,
         req.place,
         Some(expected_ref),
-        Some(admitted.digest),
+        Some(digest),
     )?;
     if !profile.on || profile.retired {
         let state = if profile.retired { "retired" } else { "off" };
@@ -274,11 +300,10 @@ fn admit_command(ref_json: &str) -> Result<Value, CommandError> {
         ));
     }
 
-    // 4. Reissue only those powers, roleless, Ordinary, At(saved place), and observe the cut.
-    let cut = reissue_at_place(&door_path, person, req.place, &profile.max_powers, ended)?;
-
-    // 5. Return a usable profile only after the narrowed cut is proven.
-    profile.into_admitted_json(cut, admitted.digest)
+    // 4. Reissue only those powers, roleless, Ordinary, At(saved place), keep the resident agent
+    // role `delegate` At(saved place) beside them, and observe the cut.
+    let cut = reissue_at_place(door_path, person, req.place, &profile.max_powers, ended)?;
+    Ok((profile, cut))
 }
 
 fn show_command(person_text: &str, place_json: &str) -> Result<Value, CommandError> {
@@ -529,13 +554,25 @@ fn is_ended(state: &impl std::fmt::Debug) -> bool {
     format!("{state:?}") == "Ended"
 }
 
-fn best_effort_end_vault_grants(door_path: &Path, person: PersonId, place: Place) {
+/// Ends what an admission that is not used gave the agent: every standing Vault-wide Grant, and
+/// the resident agent role the admission gives `At` the place (B3).
+fn best_effort_end_admission_grants(door_path: &Path, person: PersonId, place: Place) {
     let Ok(shown) = fetch_grants(door_path, place) else {
         return;
     };
     let holder = Holder::person(person);
     for (grant, state) in &shown.grants {
-        if grant.holder == holder && is_standing(state) && grant.reach == Reach::Vault {
+        if grant.holder == holder
+            && is_standing(state)
+            && (grant.reach == Reach::Vault
+                || is_resident_role(
+                    grant.role.as_ref(),
+                    &grant.reach,
+                    &grant.powers,
+                    &grant.kind,
+                    place,
+                ))
+        {
             let _ = call_door(
                 door_path,
                 "grant.take_back",
@@ -553,12 +590,27 @@ fn end_initial_vault_give(
 ) -> Result<EndedVaultGrant, CommandError> {
     let shown = fetch_grants(door_path, place)?;
     let holder = Holder::person(person);
-    let standing: Vec<_> = shown
+    // The resident agent role the admission gives `At` the place (B3) is not the admission's
+    // Vault-wide give: it stays, and the cut below proves it. A role shown wider than the place is
+    // ended here with the broad give; the reissue gives the role again at the place and proves it.
+    let (roles_at_vault, standing): (Vec<_>, Vec<_>) = shown
         .grants
         .iter()
-        .filter(|(g, s)| g.holder == holder && is_standing(s))
+        .filter(|(g, s)| {
+            g.holder == holder
+                && is_standing(s)
+                && !is_resident_role(g.role.as_ref(), &g.reach, &g.powers, &g.kind, place)
+        })
         .map(|(g, _)| g)
-        .collect();
+        .partition(|g| g.role.is_some() && g.reach == Reach::Vault);
+    for grant in &roles_at_vault {
+        let _ = call_door(
+            door_path,
+            "grant.take_back",
+            json!({ "grant": grant.id }),
+            place,
+        )?;
+    }
 
     let (broad_id, broad_powers) = match standing.as_slice() {
         [only]
@@ -596,10 +648,11 @@ fn end_initial_vault_give(
     )?;
 
     let after_end = fetch_grants(door_path, place)?;
-    let still_standing = after_end
-        .grants
-        .iter()
-        .any(|(g, s)| g.holder == holder && is_standing(s));
+    let still_standing = after_end.grants.iter().any(|(g, s)| {
+        g.holder == holder
+            && is_standing(s)
+            && !is_resident_role(g.role.as_ref(), &g.reach, &g.powers, &g.kind, place)
+    });
     if still_standing {
         return Err(CommandError::failed(
             "resident.narrow: a grant remained standing after taking back the broad Vault admission give",
@@ -669,7 +722,7 @@ fn reissue_at_place(
     let standing: Vec<_> = after_give
         .grants
         .iter()
-        .filter(|(g, s)| g.holder == holder && is_standing(s))
+        .filter(|(g, s)| g.holder == holder && is_standing(s) && g.role.is_none())
         .map(|(g, _)| g)
         .collect();
     let [narrowed] = standing.as_slice() else {
@@ -692,7 +745,61 @@ fn reissue_at_place(
         ));
     }
 
+    // B3: the resident agent role `delegate` `At` the saved place stands beside the bound. A core
+    // that gave it with the admission left it standing above; a caller without the role power at
+    // admission, or an older core, did not, and the Owner's door gives it here.
+    let role_standing = |shown: &Shown| {
+        shown.grants.iter().any(|(g, s)| {
+            g.holder == holder
+                && is_standing(s)
+                && is_resident_role(g.role.as_ref(), &g.reach, &g.powers, &g.kind, place)
+        })
+    };
+    let other_role_standing = |shown: &Shown| {
+        shown.grants.iter().any(|(g, s)| {
+            g.holder == holder
+                && is_standing(s)
+                && g.role.is_some()
+                && !is_resident_role(g.role.as_ref(), &g.reach, &g.powers, &g.kind, place)
+        })
+    };
+    if other_role_standing(&after_give) {
+        return Err(CommandError::failed(
+            "resident.narrow: a role other than delegate at the saved place stands for the resident",
+        ));
+    }
+    if !role_standing(&after_give) {
+        let role_args = serde_json::to_value(RoleArgs {
+            holder,
+            role: roles::DELEGATE,
+            reach: Reach::At(place),
+        })
+        .map_err(|e| CommandError::failed(format!("resident.encode: {e}")))?;
+        let _ = call_door(door_path, "grant.give_role", role_args, place)?;
+        let after_role = fetch_grants(door_path, place)?;
+        if !role_standing(&after_role) || other_role_standing(&after_role) {
+            return Err(CommandError::failed(
+                "resident.narrow: the resident agent role delegate is not standing at the saved place",
+            ));
+        }
+    }
+
     Ok(NarrowedCut { _sealed: () })
+}
+
+/// The resident agent role an admission gives (B3): `delegate`, `At` the place, ordinary, naming
+/// no power of its own. Takes the Grant's fields as `grant.show` shows them.
+fn is_resident_role(
+    role: Option<&Name>,
+    reach: &Reach,
+    powers: &BTreeSet<Name>,
+    kind: &GrantKind,
+    place: Place,
+) -> bool {
+    role == Some(&roles::DELEGATE)
+        && *reach == Reach::At(place)
+        && powers.is_empty()
+        && matches!(kind, GrantKind::Ordinary | GrantKind::OrdinaryEnding { .. })
 }
 
 fn read_resident_profile(

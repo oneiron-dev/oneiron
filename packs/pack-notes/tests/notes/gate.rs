@@ -418,3 +418,104 @@ fn with_the_body_switched_off_an_erase_of_a_note_takes_its_words_its_seal_and_it
     assert!(n.holding("marmalade").is_empty() && n.holding("Pantry").is_empty());
     assert_eq!(rows(&mut n), [0; 3]);
 }
+
+/// Good defaults B9 (28 Dec 2026): a `notes.list` that names no count gives `notes.list.count_default` notes (64 as
+/// it ships), the newest first, and no list gives more than `notes.list.count_max` (512 as it ships), whatever count
+/// it names; a list by `since` that names no count is cut at the most. Here both keys are set small, as an Owner may.
+#[test]
+fn a_list_with_no_count_is_cut_at_the_default_and_no_list_passes_the_most() {
+    use core_pack_api::base::fingerprint::Id;
+    let mut n = Notes::open();
+    let declared = pack_notes::declaration();
+    let default_of = |key: &Name| {
+        declared
+            .keys
+            .iter()
+            .find(|k| &k.name == key)
+            .map(|k| k.default.clone())
+    };
+    assert_eq!(
+        default_of(&keys::LIST_COUNT_DEFAULT),
+        Some(Value::Int(64)),
+        "64 as it ships"
+    );
+    assert_eq!(
+        default_of(&keys::LIST_COUNT_MAX),
+        Some(Value::Int(512)),
+        "512 as it ships"
+    );
+    let ids: Vec<Id> = (0..7)
+        .map(|i| {
+            n.write(
+                None,
+                &note("observation", &format!("Note {i}"), &format!("{TEXT} {i}")),
+            )
+        })
+        .collect();
+    assert_eq!(
+        n.listed(None).len(),
+        7,
+        "seven notes are under the default of 64"
+    );
+
+    n.v.put_setting(keys::LIST_COUNT_DEFAULT, Value::Int(3));
+    n.v.put_setting(keys::LIST_COUNT_MAX, Value::Int(5));
+    let listed = n.listed(None);
+    assert_eq!(listed.len(), 3, "no count: the default");
+    assert!(
+        listed.iter().all(|note| ids.contains(note)),
+        "the cut keeps notes of the place: {listed:?}"
+    );
+    let distinct: std::collections::BTreeSet<Id> = listed.iter().cloned().collect();
+    assert_eq!(distinct.len(), 3, "each note once");
+    let asked = |n: &mut Notes, args: ListArgs| -> usize {
+        let seen: Vec<NoteSeen> = n.call(None, verbs::LIST, &args);
+        seen.len()
+    };
+    assert_eq!(
+        asked(
+            &mut n,
+            ListArgs {
+                count: Some(2),
+                ..ListArgs::default()
+            }
+        ),
+        2,
+        "a count under the most is kept"
+    );
+    assert_eq!(
+        asked(
+            &mut n,
+            ListArgs {
+                count: Some(500),
+                ..ListArgs::default()
+            }
+        ),
+        5,
+        "a count past the most is cut at it"
+    );
+    let since = ListArgs {
+        since: Some(core_pack_api::rows::scope::Moment(0)),
+        order: Some(ListOrder::Edited),
+        ..ListArgs::default()
+    };
+    assert_eq!(
+        asked(&mut n, since),
+        5,
+        "a list by since that names no count is cut at the most"
+    );
+    let since_written = ListArgs {
+        since: Some(core_pack_api::rows::scope::Moment(0)),
+        ..ListArgs::default()
+    };
+    assert_eq!(asked(&mut n, since_written), 5, "in either order");
+    let kind = ListArgs {
+        kind: Some("observation".into()),
+        ..ListArgs::default()
+    };
+    assert_eq!(
+        asked(&mut n, kind),
+        3,
+        "a list of one kind takes the default too"
+    );
+}

@@ -127,7 +127,9 @@ oneiron --as /path/to/agent-keys mcp \
 ```
 
 **Keep the owner’s keys and socket private.**
-To list only the notes tools the agent may use, append `--tools notes` (at most 64 granted verbs; `--full` is rejected).
+Code Mode is the default way an agent works: with `codemode` installed and `codemode.execute` granted, the server lists
+`execute`, `resume` and `help`. To list some granted verbs as flat tools beside them, append `--tools notes` (at most 64
+granted verbs; `--full` is rejected): the list never hides Code Mode. A seat without Code Mode gets `call` and `help`.
 
 For an agent defined inside the vault, see [resident definitions](docs/ops/definition-resident.md)
 and [fork templates](docs/ops/fork-templates.md).

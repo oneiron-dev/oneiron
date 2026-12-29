@@ -97,12 +97,17 @@ impl RoleTable {
     }
 
     /// This table with the role presets of the packs in force joined (`core_pack_api::RolePreset`): each preset's
-    /// powers join the row of its role. A role with no row gets none: a preset joins a row and makes no role, so a
-    /// role the Owner took out of the table holds nothing through a pack either.
+    /// powers join the row of its role and the rows of the roles above it ([`preset_sources_of`]: a Member preset
+    /// also joins Admin and Deputy, an Admin preset also joins Deputy). A role with no row gets none: a preset joins
+    /// a row and makes no role, so a role the Owner took out of the table holds nothing through a pack either.
     pub fn with_presets(mut self, presets: &BTreeMap<Name, BTreeSet<Name>>) -> RoleTable {
-        for (role, powers) in presets {
-            if let Some(row) = self.roles.get_mut(role) {
-                row.extend(powers.iter().cloned());
+        for (role, row) in self.roles.iter_mut() {
+            let chain = preset_sources_of(role.as_str());
+            let sources: &[Name] = if chain.is_empty() { std::slice::from_ref(role) } else { chain };
+            for source in sources {
+                if let Some(powers) = presets.get(source) {
+                    row.extend(powers.iter().cloned());
+                }
             }
         }
         self
@@ -181,6 +186,33 @@ pub fn default_role_table() -> Value {
     )
 }
 
+/// The roles whose pack presets join the row of `role` (B1 of the good-defaults fix, 28 Dec 2026): the role itself
+/// and every role below it on the one chain Member < Admin < Deputy. The default table's doc says Deputy is "Admin's
+/// row plus the delegated Owner powers, flattened" and Admin holds every Member power; a preset written for
+/// `member` (Code Mode, the context board, folds, notes, recall) therefore also joins `admin` and `deputy`, and a
+/// preset written for `admin` also joins `deputy`. Steward, Delegate and Guest stand off the chain: they take only
+/// their own presets (the Steward's `DERIVE` is never inherited, and nothing inherits from Steward or Delegate).
+/// A role with no row in the table still gets nothing ([`RoleTable::with_presets`]).
+pub fn preset_sources_of(role: &str) -> &'static [Name] {
+    static DEPUTY_TAKES: [Name; 3] = [roles::DEPUTY, roles::ADMIN, roles::MEMBER];
+    static ADMIN_TAKES: [Name; 2] = [roles::ADMIN, roles::MEMBER];
+    static OWNER_TAKES: [Name; 1] = [roles::OWNER];
+    static STEWARD_TAKES: [Name; 1] = [roles::STEWARD];
+    static MEMBER_TAKES: [Name; 1] = [roles::MEMBER];
+    static DELEGATE_TAKES: [Name; 1] = [roles::DELEGATE];
+    static GUEST_TAKES: [Name; 1] = [roles::GUEST];
+    match role {
+        r if r == roles::DEPUTY.as_str() => &DEPUTY_TAKES,
+        r if r == roles::ADMIN.as_str() => &ADMIN_TAKES,
+        r if r == roles::OWNER.as_str() => &OWNER_TAKES,
+        r if r == roles::STEWARD.as_str() => &STEWARD_TAKES,
+        r if r == roles::MEMBER.as_str() => &MEMBER_TAKES,
+        r if r == roles::DELEGATE.as_str() => &DELEGATE_TAKES,
+        r if r == roles::GUEST.as_str() => &GUEST_TAKES,
+        _ => &[],
+    }
+}
+
 /// The value of the role table in force with the role presets of the packs in force joined
 /// ([`RoleTable::with_presets`]). With no preset the value is handed back untouched; a value that does not read as a
 /// role table is handed back as it is, and the judgement refuses it as it always did.
@@ -215,11 +247,15 @@ pub fn with_presets_ordinary(
                 !matches!(v, Value::Name(n) if core_decls::grant::is_act_power_name(n))
             });
         }
-        let extra = ordinary_presets
+        // A custom row (a role the Owner added by name) takes only a preset of its own name; the seven take theirs
+        // and those of the roles below them on the chain ([`preset_sources_of`]).
+        let chain = preset_sources_of(role);
+        let extras: Vec<&BTreeSet<Name>> = ordinary_presets
             .iter()
-            .find(|(r, _)| r.as_str() == role.as_str())
-            .map(|(_, ps)| ps);
-        if let Some(extra) = extra {
+            .filter(|(r, _)| if chain.is_empty() { r.as_str() == role.as_str() } else { chain.contains(*r) })
+            .map(|(_, ps)| ps)
+            .collect();
+        if !extras.is_empty() {
             let mut seen: std::collections::HashSet<&str> = items
                 .iter()
                 .filter_map(|v| match v {
@@ -228,7 +264,7 @@ pub fn with_presets_ordinary(
                 })
                 .collect();
             let mut to_add: Vec<Value> = Vec::new();
-            for p in extra {
+            for p in extras.into_iter().flatten() {
                 if seen.insert(p.as_str()) {
                     to_add.push(Value::Name(p.clone()));
                 }
@@ -292,5 +328,61 @@ mod presets {
         assert_eq!((joined.powers_of(&n("auditor")), joined.powers_of(&roles::GUEST)), (None, before.powers_of(&roles::GUEST)), "no role is made, no other row changes");
         assert_eq!(with_presets(default_role_table(), &BTreeMap::new()), default_role_table());
         assert_eq!(with_presets(Value::Int(7), &presets), Value::Int(7));
+    }
+
+    /// B1 (good defaults, 28 Dec 2026): a Member preset (the agent toolkit: Code Mode, the board, folds, notes, recall)
+    /// joins Admin and Deputy too, an Admin preset joins Deputy, and nothing climbs into Steward, Delegate or Guest or
+    /// down the chain. Each of the three joins (`RoleTable::with_presets`, the value's `with_presets`, the hot read's
+    /// `with_presets_ordinary`) gives the same rows.
+    #[test]
+    fn member_presets_climb_to_admin_and_deputy_and_admin_presets_to_deputy() {
+        let n = |s: &'static str| Name::new(s);
+        let toolkit = [
+            n("codemode.execute"),
+            n("codemode.resume"),
+            n("board.frame.build"),
+            n("board.pin.put"),
+            n("notes.find"),
+            n("notes.pad.open"),
+            n("recall.ask"),
+            n("fold.run"),
+        ];
+        let presets: BTreeMap<Name, BTreeSet<Name>> = [
+            (roles::MEMBER, toolkit.iter().cloned().collect()),
+            (roles::ADMIN, [n("skills.admin.only")].into()),
+            (roles::DELEGATE, [n("room.claim")].into()),
+            (n("auditor"), [n("audit.look")].into()),
+        ]
+        .into();
+        let mut table = default_role_table();
+        if let Value::Map(map) = &mut table {
+            map.insert("auditor".into(), Value::List(vec![Value::Name(powers::READ)]));
+        }
+        let joined = RoleTable::read(&with_presets(table.clone(), &presets)).expect("a role table");
+        let direct = RoleTable::read(&table).expect("a role table").with_presets(&presets);
+        let ordinary = RoleTable::read(&with_presets_ordinary(table.clone(), &presets)).expect("a role table");
+        for t in [&joined, &direct, &ordinary] {
+            let row = |r: &Name| t.powers_of(r).cloned().unwrap_or_default();
+            for role in [roles::MEMBER, roles::ADMIN, roles::DEPUTY] {
+                for p in &toolkit {
+                    assert!(row(&role).contains(p), "{role} holds the member preset {p}");
+                }
+            }
+            assert!(row(&roles::ADMIN).contains(&n("skills.admin.only")) && row(&roles::DEPUTY).contains(&n("skills.admin.only")));
+            assert!(!row(&roles::MEMBER).contains(&n("skills.admin.only")), "an admin preset does not climb down");
+            for role in [roles::STEWARD, roles::GUEST, roles::DELEGATE] {
+                assert!(toolkit.iter().all(|p| !row(&role).contains(p)), "{role} takes no member preset");
+            }
+            assert!(row(&roles::DELEGATE).contains(&n("room.claim")));
+            assert!([roles::MEMBER, roles::ADMIN, roles::DEPUTY].iter().all(|r| !row(r).contains(&n("room.claim"))), "nothing inherits from delegate");
+            assert!(row(&n("auditor")).contains(&n("audit.look")), "a custom row still takes its own preset");
+            assert!(toolkit.iter().all(|p| !row(&n("auditor")).contains(p)), "a custom row inherits nothing");
+        }
+        assert_eq!(joined, direct);
+        let mut stripped = joined.clone();
+        stripped.strip_act_powers();
+        assert_eq!(stripped, ordinary, "the hot read joins the same presets; it only strips the act powers as well");
+        assert_eq!(preset_sources_of("guest"), &[roles::GUEST]);
+        assert!(preset_sources_of("auditor").is_empty());
     }
 }

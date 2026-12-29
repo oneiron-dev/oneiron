@@ -50,12 +50,15 @@ fn the_quorum_and_an_agent_rungs_wait_are_settings() {
     let quorum = decls.iter().find(|d| d.name == keys::QUORUM_HOLDERS).expect("declared");
     assert_eq!(quorum.default, Value::Int(0), "by default no quorum is wanted");
     let agent_wait = decls.iter().find(|d| d.name == keys::AGENT_RUNG_WAIT_MS).expect("declared");
+    // Good defaults B17 (28 Dec 2026): a rung of agents waits 10 minutes as the core ships it; Absent stays settable
+    // (the loosest end) and is then the person rung's wait.
     assert_eq!(
         (&agent_wait.default, agent_wait.absent),
-        (&Value::Absent, Some(core_decls::setting::AbsentEnd::Loosest)),
-        "agent rung wait starts absent"
+        (&Value::Int(600_000), Some(core_decls::setting::AbsentEnd::Loosest)),
+        "agent rung wait starts at ten minutes"
     );
-    assert_eq!(agent_rung_wait_of(&agent_wait.default), None);
+    assert_eq!(agent_rung_wait_of(&agent_wait.default), Some(600_000));
+    assert_eq!(agent_rung_wait_of(&Value::Absent), None);
     assert_eq!(agent_rung_wait_of(&Value::Int(50)), Some(50));
 
     let a = act(classes::OUTBOUND_SEND, &[], Undo::OneWayOnceSent);
@@ -66,7 +69,7 @@ fn the_quorum_and_an_agent_rungs_wait_are_settings() {
     values.spawn_parent = Some(SpawnParent { agent: person("kid").0, parent: person("bot").0, work: WorkId(id("work")) });
     let no_agent_wait = RungWaits {
         person_ms: 1_000,
-        agent_ms: agent_rung_wait_of(&agent_wait.default),
+        agent_ms: agent_rung_wait_of(&Value::Absent),
     };
     let free = ladder_with_waits(
         AskTo::Ladder,

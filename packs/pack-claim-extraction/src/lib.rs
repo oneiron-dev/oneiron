@@ -131,6 +131,9 @@ pub mod theirs {
     pub const CONSOLIDATE_SETTLE: Name = Name::new("consolidate.settle");
     /// `model-routing`'s generation whose answer is kept nowhere (landed; its names page and `src/lib.rs`).
     pub const MODEL_GENERATE: Name = Name::new("model.generate.unkept");
+    /// The serving pack's read of the offers a bind can be served by: asked before a row's private or unstamped words
+    /// are handed to a model, which happens only when every such offer runs on this machine (G109, good defaults B11).
+    pub const MODEL_OFFERS: Name = Name::new("model.offers");
     /// The verbs the serving pack calls inside `model.generate.unkept`: every holder on the way of a nested call holds
     /// them (as `tagging`'s names page says for its own call).
     pub const MODEL_INSIDE_GENERATE: [Name; 2] = [Name::new("model.bind"), Name::new("model.attempt.free.unkept")];

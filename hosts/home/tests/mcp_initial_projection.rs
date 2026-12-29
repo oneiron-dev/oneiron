@@ -1,5 +1,5 @@
-//! What a seat's harness finds at `oneiron mcp`: with Code Mode the two short tools and a guide, without it every
-//! verb of its Grant.
+//! What a seat's harness finds at `oneiron mcp`: with Code Mode the two short tools and a guide, without it `call` and
+//! `help`, and with `--tools` the chosen verbs of its Grant beside Code Mode.
 use proofs_host::program::{Home, note, with};
 use serde_json::{Value, json};
 
@@ -13,8 +13,9 @@ fn mcp_initial_projection() {
         seat.holder(),
         &["memory.read", "notes.find", "notes.create"],
     );
+    // Code Mode installed and not granted: the seat calls verbs by name through `call` and finds them with `help`.
     let mut mcp = home.mcp(&seat, &[]);
-    assert_eq!(mcp.tools(), ["reply_more"]);
+    assert_eq!(mcp.tools(), ["call", "help", "reply_more"]);
     let rejected = home.run_as(&seat, ["mcp", "--full"]);
     assert_eq!(rejected.status.code(), Some(2));
     assert!(String::from_utf8_lossy(&rejected.stderr).contains("--tools"));
@@ -24,13 +25,21 @@ fn mcp_initial_projection() {
 
     let program = |code: &str, input: &str| json!({"code": code, "input": input});
     home.give(seat.holder(), &["codemode.resume"]);
-    assert_eq!(mcp.tools(), ["reply_more", "resume"]);
+    assert_eq!(mcp.tools(), ["call", "help", "reply_more"]);
     assert_eq!(
         mcp.word("execute", program("finish(input)", "")),
         "grant.missing_power"
     );
     home.give(seat.holder(), &["codemode.execute"]);
     assert_eq!(mcp.tools(), ["execute", "help", "reply_more", "resume"]);
+    // `--tools` chooses the flat verbs beside Code Mode; it never hides Code Mode.
+    let scoped = home.mcp(&seat, &["--tools", "notes"]).tools();
+    for tool in ["execute", "help", "resume", "notes_find"] {
+        assert!(
+            scoped.contains(&tool.to_string()),
+            "{tool} with --tools notes: {scoped:?}"
+        );
+    }
 
     // The instructions name the verbs of the Grant, in the detail the Owner sets.
     let mut line = |verb: &str| {

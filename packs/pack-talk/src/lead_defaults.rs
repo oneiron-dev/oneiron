@@ -13,7 +13,9 @@
 //!
 //! What stands below is no budget. It says when the kit looks again, marks or tells, how tall one
 //! panel of a picture is, and how many minutes a helper's order asks for when it names none (one
-//! that names more is given them). It refuses and cuts nothing. It stays here because its readers
+//! that names more is given them). It refuses and cuts nothing, but for the MCP HTTP door's two
+//! caps against a request that would fill the host (`mcp.http_header_bytes`, `mcp.http_body_bytes`;
+//! good defaults B16, 28 Dec 2026). It stays here because its readers
 //! take it from this map alone and hold no number of their own (`mcp.poll_ms`: without it a program
 //! run gets no task handle).
 
@@ -52,11 +54,38 @@ pub(super) fn default_value() -> Value {
                 ],
             ),
             group("phone", &[("working_min", 2), ("panel_px", 1_800)]),
-            // Optional members `http_header_bytes`, `http_body_bytes`, and `http_io_ms` start
-            // unset (absent from this map: no cap / no time limit) and are enforced per request
-            // when set by the Owner.
-            group("mcp", &[("poll_ms", 5_000)]),
+            // Good defaults B16 (28 Dec 2026): the MCP HTTP door caps a request's head at 64 KiB
+            // and its body at 32 MiB (the body is read before the token is checked). `http_io_ms`
+            // starts unset (the server's 5 s). The Owner may set any of them; `Absent` is no cap.
+            group(
+                "mcp",
+                &[
+                    ("poll_ms", 5_000),
+                    ("http_header_bytes", 65_536),
+                    ("http_body_bytes", 33_554_432),
+                ],
+            ),
         ]
         .into(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    /// Good defaults B16 (28 Dec 2026): the MCP HTTP door's head and body caps ship in the map, 64 KiB and 32 MiB,
+    /// beside `poll_ms`; `http_io_ms` stays unset (the server's 5 s).
+    #[test]
+    fn the_mcp_group_ships_the_http_caps() {
+        let value = super::default_value();
+        let mcp = value
+            .as_map()
+            .and_then(|map| map.get("mcp"))
+            .and_then(|group| group.as_map())
+            .expect("the mcp group");
+        let int = |field: &str| mcp.get(field).and_then(|value| value.as_int());
+        assert_eq!(int("poll_ms"), Some(5_000));
+        assert_eq!(int("http_header_bytes"), Some(65_536));
+        assert_eq!(int("http_body_bytes"), Some(33_554_432));
+        assert_eq!(int("http_io_ms"), None);
+    }
 }

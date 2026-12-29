@@ -17,7 +17,7 @@ use core_pack_api::{
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 3, 0);
+pub const VERSION: Version = Version::new(0, 4, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -52,7 +52,7 @@ pub fn declaration() -> Declaration {
     d.words = Words { purposes: Vec::new(), receipt_words: words::RECEIPTS.to_vec(), error_words: words::ERRORS.to_vec(), role_presets: role_presets() };
     d.grant_asked = GrantAsked {
         // The entry that hears; the verbs its body calls nested (every holder on the way of a nested call holds them).
-        powers: [verbs::SWEEP, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ, theirs::RESOLVE_READ, theirs::MODEL_GENERATE].into_iter().chain(theirs::MODEL_INSIDE_GENERATE).collect(),
+        powers: [verbs::SWEEP, theirs::MEMORY_READ, theirs::MEMORY_DELETE, theirs::TAG_READ, theirs::RESOLVE_READ, theirs::MODEL_GENERATE, theirs::MODEL_OFFERS].into_iter().chain(theirs::MODEL_INSIDE_GENERATE).collect(),
     };
     d.files = vec![
         FileDecl::of("PACK.md", PACK_TEXT),

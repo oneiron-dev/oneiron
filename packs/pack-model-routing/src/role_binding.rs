@@ -7,7 +7,7 @@
 //! when it is set; preferring local moves local offers to the front and hides none; a call kept on the device never
 //! falls back to a cloud model silently. Replaced: the host config and the manifest reader.
 
-use crate::forms::{Bind, CallKind, FailureClass, Locality, Model, Offer, PassedOver, Season, Unable, bounds};
+use crate::forms::{Bind, CallKind, FailureClass, Locality, Model, Offer, PaidBy, PassedOver, Season, Unable, bounds};
 use core_pack_api::decls::setting::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -49,13 +49,57 @@ pub fn role_of(bind: &Bind, purposes: &BTreeMap<String, String>) -> Option<Strin
     (!role.is_empty() && role.len() <= bounds::NAME_BYTES).then(|| role.clone())
 }
 
+/// The role every text role falls back to when nothing binds it (good defaults B10, 28 Dec 2026).
+pub const CHAT_ROLE: &str = "chat";
+
+/// The text roles that, bound by neither the Setting nor the season, are bound as [`CHAT_ROLE`] is: a vault with one
+/// chat model compacts, chooses and extracts with it rather than answering `model.no_offer` (B10).
+pub const FALLS_BACK_TO_CHAT: [&str; 3] = ["compaction", "choose", "extraction"];
+
+/// What a role is bound to by the Setting, then the season.
+fn listed_for<'a>(role: &str, from: &'a BindingFrom<'_>) -> Option<&'a Vec<String>> {
+    from.roles.get(role).or_else(|| from.season.and_then(|season| season.roles.get(role)))
+}
+
+/// The catalogue's own offers for [`CHAT_ROLE`] when nothing binds it (B10): every offer whose row and model serve
+/// `kind` and that charges nothing per call (free, or a plan whose spent window is a rest), in the catalogue's order.
+/// So the first chat offer registered binds `chat` while `model.roles` and the season leave it unset. An offer that
+/// charges per call (`PaidBy::Use`) is never bound unless a Setting or season names it.
+fn catalogue_chat_offers(kind: CallKind, from: &BindingFrom<'_>) -> Vec<String> {
+    from.offers
+        .values()
+        .filter(|offer| offer.paid != PaidBy::Use)
+        .filter(|offer| unable_by_rows(&offer.name, kind, from).is_none())
+        .map(|offer| offer.name.clone())
+        .take(bounds::LIST_ENTRIES)
+        .collect()
+}
+
 /// The binding of a bind for one kind of call (old `route_role_with_pack`, `model_pack_route`, `for_model_list`).
-/// `None`: the bind names no role, or neither the Setting nor the season lists offers for it.
+/// `None`: the bind names no role, or neither the Setting nor the season lists offers for it (and, for a text role,
+/// for [`CHAT_ROLE`], and the catalogue holds no offer that serves it at no charge).
 pub fn bind(what: &Bind, kind: CallKind, from: &BindingFrom<'_>) -> Option<Binding> {
     let role = role_of(what, from.purposes)?;
     // The Setting first, then the season: a manifest's binding before the model pack's (old `route_role_with_pack`).
-    // A role neither lists is bound to nothing: no binding, as an unbound role was no seat (old `NoSeat`).
-    let listed = from.roles.get(&role).or_else(|| from.season.and_then(|season| season.roles.get(&role)))?;
+    // B10: a text role neither lists is bound as `chat` is, and `chat` that neither lists is bound to the catalogue's
+    // own no-charge offers that serve the call. Any other role neither lists is bound to nothing: no binding, as an
+    // unbound role was no seat (old `NoSeat`).
+    let chat_like = role == CHAT_ROLE || FALLS_BACK_TO_CHAT.contains(&role.as_str());
+    let implicit;
+    let listed = match listed_for(&role, from) {
+        Some(listed) => listed,
+        None if !chat_like => return None,
+        None => match listed_for(CHAT_ROLE, from) {
+            Some(listed) => listed,
+            None => {
+                implicit = catalogue_chat_offers(kind, from);
+                if implicit.is_empty() {
+                    return None;
+                }
+                &implicit
+            }
+        },
+    };
     let mut binding = Binding { role, able: Vec::new(), unable: Vec::new(), first: None };
     let mut seen = BTreeSet::new();
     for offer in listed.iter().take(bounds::LIST_ENTRIES) {
@@ -181,6 +225,49 @@ mod tests {
         assert_eq!(binding.unable, [PassedOver { offer: "gone".into(), why: Unable::NotInCatalogue }]);
         assert!(bind(&Bind::Purpose("nothing".into()), CallKind::Generate, &from(&rows, &[], false)).is_none());
         assert!(bind(&Bind::Role("unlisted".into()), CallKind::Generate, &from(&rows, &[], false)).is_none(), "a role neither lists binds nothing");
+    }
+
+    /// B10 (good defaults, 28 Dec 2026): a text role that neither the Setting nor the season binds is bound as `chat`
+    /// is; with `chat` unbound too, the catalogue's no-charge offers that serve the call bind it, so the first chat
+    /// offer registered binds `chat`. A role bound of its own keeps its own list, a role off the list of text roles
+    /// still binds nothing, and an offer that charges per call is never bound by default.
+    #[test]
+    fn an_unbound_text_role_falls_back_to_chat_and_chat_to_the_catalogues_free_offers() {
+        let mut rows = rows();
+        rows.purposes = BTreeMap::new();
+        for role in ["compaction", "choose", "extraction"] {
+            let binding = bind(&Bind::Role(role.into()), CallKind::Generate, &from(&rows, &[], false)).unwrap();
+            assert_eq!(binding.role, role, "the call keeps its own role's name");
+            assert_eq!(binding.able, ["cloud", "own", "here"], "{role} is bound as the season binds chat");
+        }
+        rows.roles.insert("compaction".into(), vec!["here".into()]);
+        let own = bind(&Bind::Role("compaction".into()), CallKind::Generate, &from(&rows, &[], false)).unwrap();
+        assert_eq!(own.able, ["here"], "a role bound of its own keeps its list");
+        assert!(bind(&Bind::Role("rerank".into()), CallKind::Generate, &from(&rows, &[], false)).is_none(), "no fallback off the list");
+
+        // Neither the Setting nor a season binds chat: the catalogue's own offers that serve the call, free first in
+        // its order, and none that charges per call.
+        let mut bare = rows;
+        bare.roles = BTreeMap::new();
+        let mut paid = offer("metered", "a/big");
+        paid.paid = PaidBy::Use;
+        bare.offers.insert(paid.name.clone(), paid);
+        let mut plan = offer("plan", "b/mid");
+        plan.paid = PaidBy::Plan;
+        bare.offers.insert(plan.name.clone(), plan);
+        fn seasonless(rows: &Rows) -> BindingFrom<'_> {
+            BindingFrom { season: None, ..from(rows, &[], false) }
+        }
+        for role in ["chat", "compaction", "choose", "extraction"] {
+            let binding = bind(&Bind::Role(role.into()), CallKind::Generate, &seasonless(&bare)).unwrap();
+            assert_eq!(binding.able, ["cloud", "here", "own", "plan"], "{role}: the catalogue's no-charge offers in its order");
+            assert_eq!(binding.first.as_deref(), Some("cloud"));
+        }
+        assert!(bind(&Bind::Role("chat".into()), CallKind::Embed, &seasonless(&bare)).is_none(), "no offer serves the kind: no binding");
+        assert!(bind(&Bind::Role("rerank".into()), CallKind::Generate, &seasonless(&bare)).is_none());
+        let mut one = bare;
+        one.offers.retain(|name, _| name == "metered");
+        assert!(bind(&Bind::Role("chat".into()), CallKind::Generate, &seasonless(&one)).is_none(), "a metered offer alone binds nothing by default");
     }
 
     #[test]

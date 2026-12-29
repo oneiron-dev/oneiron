@@ -10,10 +10,14 @@
    export ONEIRON_DOOR=/path/to/keys/door
    ```
 
-2. Install `agentdef` if it is not yet installed (plus any kit packs whose verbs appear in the bound, such as `notes` and `talk`):
+2. Install `agentdef` if it is not yet installed, plus the agent toolkit's packs and any kit packs whose verbs appear in the bound (the sample below names `codemode`, `board`, `fold`, `recall`, `notes` and `talk`):
 
    ```bash
    oneiron install agentdef
+   oneiron install codemode
+   oneiron install board
+   oneiron install fold
+   oneiron install recall
    oneiron install notes
    oneiron install talk
    ```
@@ -24,7 +28,7 @@
    PLACE=$(oneiron id)
    ```
 
-4. Save the definition at `$PLACE` with the explicit kit powers the resident needs. List only the bound verb powers the resident should hold — do not grant a blanket `member` role and do not implicitly extend every definition:
+4. Save the definition at `$PLACE` with the kit powers the resident needs. Every admitted resident already holds the role `delegate` at its place, and that role carries the agent toolkit by default: Code Mode (`codemode.*`), the context board (`board.*`, but the fold), folds (`fold.*`), notes with `notes.find`, `notes.list` and the scratch pad (`notes.pad.*`), recall (`recall.*`), task work (`tasks.*`) and artifact reads. The bound lists the verbs the resident needs beyond that (room posts, documents, its own packs' verbs); list the toolkit there too when you want the definition to say it in so many words:
 
    ```bash
    SAVED=$(oneiron call agentdef.save --place "$PLACE" '{
@@ -43,10 +47,34 @@
        "bound": {
          "verbs": [
            "memory.read",
+           "codemode.execute",
+           "codemode.resume",
+           "codemode.status",
+           "codemode.result.read",
+           "codemode.cancel",
+           "codemode.calls.read",
+           "codemode.view",
+           "board.frame.peek",
+           "board.frame.build",
+           "board.frame.read",
+           "board.pin.put",
+           "board.pin.drop",
+           "board.layout.set",
            "notes.brief.view",
            "notes.create",
+           "notes.edit",
            "notes.find",
            "notes.list",
+           "notes.pad.open",
+           "notes.pad.line",
+           "notes.pad.mark",
+           "notes.pad.recall",
+           "fold.window",
+           "fold.mark",
+           "fold.unmark",
+           "fold.list",
+           "fold.describe",
+           "recall.ask",
            "talk.read.room",
            "talk.turn.post"
          ],
@@ -58,7 +86,7 @@
    }')
    ```
 
-   This usable kit bound covers recall and document reads (`memory.read`, `notes.brief.view`, `notes.find`, `notes.list`), note creation (`notes.create`), and room read/write (`talk.read.room`, `talk.turn.post`) without any role preset. Add or omit individual verb powers per definition.
+   This sample bound spells out the standard defaults: Code Mode (the `execute`, `resume` and `help` tools at the MCP door), the context board, the scratch pad, folds, recall, `notes.find` and `notes.list`, note writes, and room read/write (`talk.read.room`, `talk.turn.post`). Code Mode is the way an agent works: do not leave it out to "keep the list minimal". The `delegate` role gives the toolkit even when the bound is shorter; add the verbs of other packs per definition. A bound cannot take a role's power away: to keep a resident from a verb, take back its role or deny the verb with a Limit.
 
 5. Pass the saved ref `{"place":PLACE,"definition":ID,"version":N}` — using the exact saved `PLACE` object, the full 66-hex door `definition` id, and the saved integer `version` (not a pack stamp) — to `oneiron resident admit`:
 
@@ -82,7 +110,7 @@
 1. Calls `agentdef.admit` once at `PLACE` for `(definition, version)`. This creates a keyless agent (not an invitation) whose label in `people.read` is the definition's saved name and whose initial ordinary Grant is Vault-wide.
 2. While the resident still has no enrolled key, takes back that Vault-wide Grant (`grant.take_back`) and observes its end (`Ended`, cause `TakenBack`, with timestamp and actor) in `grant.show`.
 3. Reads the resident back through `agentdef.seat_of`, `agentdef.made_from` (matching `Resident` and the exact version), and `agentdef.get` for that exact version (never newest), checking the saved digest and bound.
-4. Reissues only the bound powers, with no role (`"role": null`), `Ordinary`, `At` the saved `PLACE`, and observes that narrowed Grant as the sole standing Grant in `grant.show`.
+4. Reissues only the bound powers, with no role (`"role": null`), `Ordinary`, `At` the saved `PLACE`, and observes that narrowed Grant as the sole standing roleless Grant in `grant.show`. Beside it stands the resident agent role: `"role": "delegate"`, `Ordinary`, `At` the saved `PLACE`, naming no power of its own. `agentdef.admit` gives it with the admission when the caller may give a role there (`grant.role.assign`); otherwise `resident admit` gives it through the Owner door (`grant.give_role`) and observes it standing.
 5. Prints one JSON profile on stdout only after the narrowed cut is observed:
 
    ```json
@@ -114,7 +142,7 @@ No private key and no `instructions` appear in either profile.
 ## Outcomes and boundaries
 
 - `held`, `unknown`, `refused`, and `definition_stopped` outcomes fail non-zero with nothing on stdout and the diagnostic on stderr. `agentdef.admit` is never retried automatically, and held calls are never auto-confirmed.
-- If narrowing fails at any step, no usable profile is released; once the initial Vault-wide Grant is taken back, a failed reissue leaves zero standing Grants on the keyless agent.
+- If narrowing fails at any step, no usable profile is released, and the resident agent role is taken back with the Vault-wide Grant; once the initial Vault-wide Grant is taken back, a failed reissue leaves zero standing Grants on the keyless agent.
 - Current bound semantics stay intact: `bound.places` must be empty, `bound.propose_only` must be `false`, and `bound.verbs` must be non-empty.
 - Place and version are never guessed across worlds or substituted with the newest version.
 - Key enrolment (`oneiron key new <folder> --person "$AGENT"`, `machine.name_agent`, `people.enrol_key`), room membership (`scope.add_to_room`), and starting any carrier remain separate steps (see `docs/ops/attach.md`).

@@ -273,8 +273,27 @@ pub fn act_admission(cx: &ActContext, view: &dyn View, input: &[u8], facts: &Cor
         return Err(Refusal::new(core_pack::words::AGENT_ADMITTED_ALREADY, format!("{} with this digest was admitted already", a.agent)));
     }
     let admitted = core_people::invitation::admit_brought(&facts.folded.people, signer, &a.label, &seed, cx.place, true)?;
-    let acts = admitted.admission.into_iter().map(super::act).chain([give(admitted.person, a.grant.powers)]).collect();
+    // B3 (good defaults, 28 Dec 2026): an agent made from a definition is a resident agent, and `delegate` is the
+    // engine's role for one (the agent toolkit of the packs' presets: Code Mode, the board, folds, notes, recall).
+    // It joins the bound's own Grant at the admission's place, given only where the caller may give a role there
+    // (`grant.give_role`'s power), so the admission is never stronger than the caller's own `grant.give_role`.
+    let may_give_role = crate::core_body::within_reach(cx, view, facts, powers::ASSIGN_ROLE).covers(&cx.place);
+    let role = may_give_role.then(|| delegate_role_at(admitted.person, cx.place));
+    let acts = admitted.admission.into_iter().map(super::act).chain([give(admitted.person, a.grant.powers)]).chain(role).collect();
     Ok(TappedAdmission { person: admitted.person, batch: admitted.batch, acts, signer })
+}
+
+/// The role Grant an agent admitted inside a person's own act holds beside its bound (B3): `delegate`, at the
+/// admission's place, with no powers of its own (the role table's row and the packs' presets give them), ordinary.
+pub fn delegate_role_at(person: PersonId, place: core_rows::scope::Place) -> ActDraft {
+    let give = core_grant::fold::Give::new(
+        core_decls::grant::Holder::person(person),
+        Some(core_decls::grant::roles::DELEGATE),
+        std::collections::BTreeSet::new(),
+        core_grant::Reach::At(place),
+        core_grant::GrantKind::Ordinary,
+    );
+    ActDraft { kind: core_grant::act_kinds::GIVE, payload: core_grant::fold::payload(&give) }
 }
 
 /// The Grant the tap gives an admitted agent: `powers`, at the whole vault, with no role, of the ordinary kind.

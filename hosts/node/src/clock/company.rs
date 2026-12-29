@@ -869,13 +869,22 @@ impl Drop for Reap {
 
 // The MCP server normally accepts an optional place override and even dotted
 // verb names. Keep the printed turn on the lead's place and room, and reserve
-// posting/completing turns and launching programs to the supervisor.
+// posting/completing turns and the program pack's runs to the supervisor.
+// These are the flat tools; Code Mode's own tools (`execute`, `resume`, `help`)
+// stand beside them whenever the lead holds `codemode.execute` (good defaults
+// B5/B7, 28 Dec 2026: Code Mode is the default way an agent works, a lead too).
 const COMPANY_TOOLS: &str =
     "notes,memory.read_document_at,memory.edit_document,talk.read.room,people.read";
+
+/// Code Mode's own tools at the MCP door. A program's calls are the lead's own,
+/// each judged by the Gate under the lead's Grant; the relay pins the run's
+/// place to the lead's as it pins every other call's.
+const CODE_MODE_TOOLS: [&str; 3] = ["execute", "resume", "help"];
 
 fn tool(name: &str) -> bool {
     let name = name.replace('.', "_");
     name.starts_with("notes_")
+        || CODE_MODE_TOOLS.contains(&name.as_str())
         || matches!(
             name.as_str(),
             "memory_read_document_at"
@@ -1015,6 +1024,11 @@ mod tests {
         assert!(selectors.contains(&"notes"));
         assert!(tool("notes.create") && tool("notes_list"));
         assert!(tool("reply_more") && tool("start_map"));
+        // B7: a lead keeps Code Mode; its flat verbs stay the narrow list above.
+        for code_mode in ["execute", "resume", "help"] {
+            assert!(tool(code_mode), "{code_mode} hidden from the lead");
+        }
+        assert!(!tool("call") && !tool("codemode_execute") && !tool("talk_turn_post"));
         for forbidden in ["talk.turn.post", "program.run"] {
             assert!(
                 !selectors.contains(&forbidden),
@@ -1030,5 +1044,56 @@ mod tests {
                 "underscore form of {forbidden} allowed by tool()"
             );
         }
+    }
+
+    /// B7 (good defaults, 28 Dec 2026): a boxed lead calls Code Mode's tools, and the relay still
+    /// pins each call to the lead's own place: a run at another place is refused as any call is.
+    #[test]
+    fn a_lead_runs_code_mode_at_its_own_place_only() {
+        let base = PathBuf::from("/nonexistent-company-turn");
+        let own = json!({"world": "w1"});
+        let turn = BoxTurn {
+            program: base.join("program"),
+            harness: base.join("harness"),
+            new: base.join("new"),
+            seats: base.join("seats"),
+            lead_key: base.join("lead-key"),
+            views: vec![],
+            place: own.to_string(),
+            room: "room".into(),
+            lead: "lead".into(),
+            session: "session".into(),
+            model: "model".into(),
+            choices: "choices".into(),
+            task: "task".into(),
+        };
+        let permitted = |name: &str, arguments: Value| {
+            turn.permitted(&json!({"name": name, "arguments": arguments}))
+                .unwrap()
+        };
+        assert!(permitted("execute", json!({"code": "finish(input)"})));
+        assert!(permitted(
+            "execute",
+            json!({"code": "finish(input)", "place": own})
+        ));
+        assert!(!permitted(
+            "execute",
+            json!({"code": "finish(input)", "place": {"world": "w2"}})
+        ));
+        assert!(permitted("resume", json!({"run_ref": "01ab"})));
+        assert!(permitted("help", json!({"path": "notes.find"})));
+        assert!(permitted("help", Value::Null));
+        assert!(
+            !permitted("execute", json!("{\"code\": \"finish(input)\"}")),
+            "a text args is not forwarded"
+        );
+        assert!(
+            !permitted("talk_turn_post", json!({"args": {}})),
+            "posting stays the supervisor's"
+        );
+        assert!(
+            !permitted("call", json!({"verb": "talk.turn.post"})),
+            "no dispatcher past the list"
+        );
     }
 }

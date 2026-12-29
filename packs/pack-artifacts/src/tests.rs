@@ -44,7 +44,7 @@ mod properties {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.6.0 aebed529cec62d73d272639d30cd8c2d7eb236c0b6d067284bc9f31ac131110b");
+    declaration_pin::holds(&[crate::declaration()], "0.7.0 fe33642a415ed742bcdcbd17a0672228671171cf72b02f113afa804201fdfd11");
 }
 
 #[path = "../../declaration_pin.rs"]

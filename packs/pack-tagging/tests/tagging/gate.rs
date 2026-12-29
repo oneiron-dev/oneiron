@@ -307,3 +307,35 @@ fn another_pack_that_hears_tag_observation_is_told_of_it_and_reads_it_through_ta
     let told: Vec<(Vec<u8>, u32)> = vault.stored_rows().into_iter().filter(|(key, _)| key.table == listener::TOLD).map(|(key, row)| (key.key, row.read::<u32>().expect("a count"))).collect();
     assert_eq!(told, vec![(turn.key.clone(), 3)], "the hearer was told once, and tag.read answered it the observation of the turn");
 }
+
+/// Good defaults B15 (28 Dec 2026): with no tagger that can serve the tag slot (the serving pack installed, its
+/// catalogue empty: `model.offers` refuses `model.no_offer`), a heard turn is put for the sweep and no `tag.pay`
+/// firing is armed for it: nothing is owed, nothing fires, the tagger is asked nothing. Once a tagger is bound, the
+/// sweep (`tag.remark`) arms the turn and it is read.
+#[test]
+fn with_no_tagger_that_can_serve_a_heard_turn_arms_no_firing_and_the_sweep_arms_it_once_one_can() {
+    let mut vault = Vault::open(build());
+    for declaration in vault.build.compiled.clone() {
+        vault.install(&declaration);
+    }
+    // As in [`vault`]: the firing's call of `model.tag` would wait for the Owner (need G10) without this row.
+    vault.never_ask_for_reversible_work();
+    set(&mut vault, tagger::ANSWER, Value::Text(SPANS.into()));
+    let first = turn(&mut vault, "t1", None, WORDS);
+    let (receipts, _) = vault.ticks_and_refusals(8);
+    assert!(pay_words(&receipts).is_empty(), "no tag.pay fired: {receipts:?}");
+    assert!(receipts.iter().all(|receipt| receipt.verb != verbs::PAY), "no firing of tag.pay at all: {receipts:?}");
+    let owed: Vec<RowKey> = armed(&mut vault).armed.into_iter().map(|each| each.turn).collect();
+    assert_eq!(owed, vec![first.clone()], "the turn still owes its reading, and waits for the sweep");
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 0, "the tagger was asked nothing");
+    assert_eq!(stored_in(&mut vault, &kinds::ARMED), 1, "the turn's one row");
+
+    // A tagger is bound: the sweep arms the turn, and it is read.
+    for place in [home(), elsewhere(), core_vault::log::log_place()] {
+        tagger::catalogue_at(&mut vault, place);
+    }
+    let _: pack_tagging::forms::Marked = vault.owner(verbs::REMARK, &(), home());
+    vault.ticks(8);
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "read once a tagger can serve");
+    assert_eq!(read(&mut vault, &first).turns.len(), 1, "its observation stands");
+}

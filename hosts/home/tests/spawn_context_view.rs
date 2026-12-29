@@ -19,6 +19,7 @@ use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::grant::{Reach, pack_holder, powers};
 use core_pack_api::decls::people::PersonId;
+use core_pack_api::decls::schedule::Trigger;
 use core_pack_api::decls::setting::{SettingPlace, Slot, Value as Said};
 use core_pack_api::definition::{
     Basis, BlockId, ContextPatch, Cut, Field, Layer, Origin, SaidAt, Size,
@@ -444,6 +445,14 @@ impl Orchard {
         let (slot, handed) = (ScriptedSlot::new(), Handed::default());
         let heard = Hearing::default();
         let mut vault = opened(&slot, &handed, &heard);
+        // The machine reports what it serves here every 15 minutes as the pack ships it (good defaults B12); each count
+        // of the work queued below holds the day it was written for.
+        let daily = Trigger::Every {
+            period_ms: DAY,
+            first: None,
+        }
+        .to_value();
+        vault.put_setting(pack_model_routing::keys::HERE_EVERY, daily);
         let place = vault.start_project("orchard", test_id("the orchard's world"));
         let (provider, model, offer, season) = scripted_catalogue();
         let catalogue = [

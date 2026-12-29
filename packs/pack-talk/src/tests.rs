@@ -147,7 +147,8 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
         assert_eq!(key.default, Value::Absent, "{name}");
         assert_eq!(key.absent, Some(AbsentEnd::Loosest), "{name}");
     }
-    // The lead kit's map names no budget: what it holds are paces, which refuse and cut nothing.
+    // The lead kit's map names no budget: what it holds are paces, which refuse and cut nothing, and the MCP HTTP door's
+    // two caps against a request that would fill the host (good defaults B16, 28 Dec 2026).
     let Some(Value::Map(groups)) = int(keys::LEAD_DEFAULTS) else {
         panic!("the lead kit's map");
     };
@@ -175,6 +176,8 @@ fn it_declares_none_of_the_cores_four_kinds_and_every_key_is_normal_at_todays_va
             "helpers.default_min",
             "helpers.fable_settle_min",
             "helpers.intake_min",
+            "mcp.http_body_bytes",
+            "mcp.http_header_bytes",
             "mcp.poll_ms",
             "phone.panel_px",
             "phone.working_min",
@@ -717,7 +720,7 @@ fn a_job_end_is_a_named_mark_on_its_turn_and_words_alone_are_none() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.29.0 b97c06a766ad22f927af20d343547f9b67477263def6bc8a95e208a65a530f80",
+        "0.30.0 ae86835caa23fc687088a5c8d06b0957915d5499b336fa3ad88af1e0949b90e1",
     );
 }
 

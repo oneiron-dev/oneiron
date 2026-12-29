@@ -31,8 +31,10 @@ fn the_port_has_one_operation_inside_the_vault_and_a_member_holds_every_verb_but
     let decl = declaration();
     let [offered] = decl.ports_offered.as_slice() else { panic!("one port") };
     assert_eq!((offered.name.clone(), offered.operations.len(), offered.operation(&port::FILL).map(|operation| operation.reach)), (port::SECTION, 1, Some(Reach::Inside)));
-    let [member] = decl.words.role_presets.as_slice() else { panic!("one preset") };
-    assert_eq!(member.role, roles::MEMBER);
+    // A member and a delegate (the resident agent's role, good defaults B2) hold the same: every verb but the fold.
+    let [member, delegate] = decl.words.role_presets.as_slice() else { panic!("two presets") };
+    assert_eq!((member.role.clone(), delegate.role.clone()), (roles::MEMBER, roles::DELEGATE));
+    assert_eq!(member.powers, delegate.powers);
     assert!(!member.powers.contains(&verbs::FRAME_FOLD) && member.powers.len() == decl.verbs.len() - 1);
     // Every undo names a verb the pack declares.
     for verb in &decl.verbs {
@@ -368,7 +370,7 @@ proptest! {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.13.0 74eda51c9b806ad96c05af61741c518716a3f23b6810e928691cbbe1c39ffceb",
+        "0.14.0 7adb5280784ffa9eca593cc71d38d7adb7bb046d3aa7cfb67ac15f81eef3928d",
     );
 }
 

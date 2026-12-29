@@ -372,7 +372,7 @@ fn approve_is_made_on_its_note_entity() {
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.16.0 1a13505088f36915d5071c0fa0d7e6be16341410c39a6383959ef82221091095",
+        "0.17.0 9ffea67752fdf228061044ac04d6c7bf0b6737835f5b1ba2fb06786c420ac395",
     );
 }
 

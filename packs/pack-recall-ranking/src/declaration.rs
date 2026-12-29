@@ -14,7 +14,7 @@ use core_pack_api::rows::store::{KindDecl, Shape};
 use core_pack_api::{Callers, EffectDecl, GrantAsked, HookAt, HookDecl, OutcomeKind, Undo, VerbPattern, VerbSelector, WorkDecl};
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::powers::READ;
-use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
+use core_pack_api::decls::grant::roles::{DELEGATE, MEMBER, STEWARD};
 use core_pack_api::decls::setting::{CompareRule, KeyDecl, PlaceKind, Value};
 use core_pack_api::{
     BodyForm, Declaration, FileDecl, PlaceFrom, RolePreset, ShownTo, VerbDecl, VerbMark, Version,
@@ -23,7 +23,7 @@ use core_pack_api::{
 use std::collections::BTreeMap;
 
 /// The version of this pack's declaration.
-pub const VERSION: Version = Version::new(0, 14, 0);
+pub const VERSION: Version = Version::new(0, 15, 0);
 
 /// How many rows a reply serves by default: 0, no cut of rows. They are served best first until the reader's budget is
 /// full, their list ends or the ceiling of the code is met.
@@ -118,8 +118,9 @@ pub fn declaration() -> Declaration {
             .to_vec(),
         receipt_words: words::RECEIPT.to_vec(),
         error_words: words::ERRORS.to_vec(),
-        // Whoever may ask may keep a plan, a question and the calibration of a vector space.
-        role_presets: [MEMBER, STEWARD]
+        // Whoever may ask may keep a plan, a question and the calibration of a vector space; a delegate (the resident
+        // agent's role) asks too.
+        role_presets: [MEMBER, STEWARD, DELEGATE]
             .map(|role| RolePreset {
                 role,
                 powers: [

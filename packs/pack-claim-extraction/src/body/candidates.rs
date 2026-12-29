@@ -6,7 +6,7 @@
 //! read, by the model also where saved tags stand (`imported`).
 
 use super::imported::EVERY_SPEAKER;
-use super::model_reading::{Reading, read_by_model};
+use super::model_reading::{Reading, read_by_model, served_at_home};
 use super::{ExtractBody, done};
 use crate::forms::{ByteSpan, Candidate, Cited, CandidatesAsked, CandidatesFound, LeftOut, LeftOutWhy, MadeFrom, SourceAt, Speaker, Subject, Unread, UnreadWhy};
 use crate::quote_binding::{QuoteBinding, bind_quote};
@@ -36,6 +36,9 @@ impl ExtractBody {
         // The pack does not wait on a reading (brief, sentence 8): after the first held one no reading by a model
         // starts in this call, and every row after it that has no fresh saved tags is answered NotRead.
         let mut held = false;
+        // Whether the purpose's binding is served on this machine only (G109, B11): asked once, at the first row whose
+        // words are not public, in this act's view.
+        let mut at_home: Option<bool> = None;
         // A source named twice is read once: one serving attempt per (key, version).
         let mut named = BTreeSet::new();
         for source in asked.sources {
@@ -85,10 +88,13 @@ impl ExtractBody {
                 found.unread.push(Unread { source, why: UnreadWhy::NotRead });
                 continue;
             }
-            // FAIL CLOSED (G109): no route is PROVED allowed for a row's words yet (an offer's locality is the
-            // catalogue's word), so only words public to every route are handed to a model; any other row is not
-            // read, with its reason, and nothing leaves.
-            if texts.iter().any(|t| t.level > level::PUBLIC) {
+            // FAIL CLOSED (G109), opened at home only (good defaults B11, 28 Dec 2026): words public to every route
+            // are handed to any model; private and unstamped words only where every offer the purpose `extraction`
+            // can be served by runs on this machine (`model.offers` read in this act); restricted and sealed words,
+            // and any other row's, are not read, with their reason, and nothing leaves.
+            let band = texts.iter().map(|t| t.level).max().unwrap_or(level::PUBLIC);
+            let home = band > level::PUBLIC && *at_home.get_or_insert_with(|| served_at_home(core));
+            if !forms_model_call::may_hand_to_model(band, home) {
                 found.unread.push(Unread { source, why: UnreadWhy::RouteNotProved });
                 continue;
             }

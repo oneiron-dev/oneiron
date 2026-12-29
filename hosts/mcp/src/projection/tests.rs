@@ -659,34 +659,149 @@ fn help_is_listed_beside_a_short_execute_alone() {
         assert!(!failed && found.contains("notes.find") && !found.contains("memory.search"));
         assert!(!found.contains("notes.archive"));
 
+        // B5 (good defaults, 28 Dec 2026): a `--tools` list keeps Code Mode's tools beside the verbs it
+        // chooses, and a seat that holds no `codemode.execute` (Code Mode installed, not granted) gets
+        // `call` and `help` rather than no usable tool.
         for (door, replies, expected) in [
             (
                 &door,
                 &scoped,
                 &[
                     "codemode_execute",
+                    "execute",
+                    "help",
                     "notes_create",
                     "notes_find",
                     "reply_more",
+                    "resume",
                 ][..],
             ),
-            (&resume_alone, &short, &["reply_more", "resume"]),
-            (&neither, &short, &["reply_more"]),
+            (&resume_alone, &short, &["call", "help", "reply_more"]),
+            (&neither, &short, &["call", "help", "reply_more"]),
         ] {
             let server = door.server();
             let tools = listed(&server, replies, speak);
             assert_eq!(names(&tools), expected);
-            assert!(!names(&tools).contains(&"help"), "{:?}", names(&tools));
+            let help = tools.iter().find(|t| t["name"] == "help").unwrap();
+            let says = help["description"].as_str().unwrap();
+            let code_mode = names(&tools).contains(&"execute");
+            assert_eq!(says.starts_with("Read this first"), code_mode, "{says}");
+            assert_eq!(says.starts_with("Code Mode is off"), !code_mode, "{says}");
+            let (failed, all) = text(&call(&server, speak, "help", json!({})));
+            assert!(!failed, "{all}");
+            assert!(
+                all.contains("notes.find") && !all.contains("notes.archive"),
+                "{all}"
+            );
             // What is not listed is no tool, in the words of any other name.
             let asked = |name| {
                 let params = json!({"name": name, "arguments": {}});
                 said(&server, replies, &speak("tools/call", params))["error"].clone()
             };
-            let (help, other) = (asked("help"), asked("helper"));
-            assert_eq!(help["code"], -32602, "{help}");
-            let word = help["message"].as_str().unwrap();
-            assert_eq!(word.replace("help", "helper"), other["message"]);
+            let (helper, other) = (asked("helper"), asked("helpers"));
+            assert_eq!(helper["code"], -32602, "{helper}");
+            let word = helper["message"].as_str().unwrap();
+            assert_eq!(word.replace("helper", "helpers"), other["message"]);
         }
+    }
+}
+
+/// B5: with Code Mode granted, a `--tools` list of any size never hides `execute`, `resume` and
+/// `help`; it only chooses the flat verbs listed beside them, and the setup says so. A `--tools` list
+/// on a seat with no Code Mode lists its verbs alone, as before.
+#[test]
+fn a_tools_list_never_hides_code_mode_and_only_chooses_the_verbs_beside_it() {
+    let door = Door::new(verbs(), Value::Null);
+    let no_code_mode = Door::new(
+        verbs_with(|v| !v["name"].as_str().unwrap().starts_with("codemode.")),
+        Value::Null,
+    );
+    for speak in BOTH {
+        for (selection, flat) in [
+            (&["notes.find"][..], &["notes_find"][..]),
+            (&["notes"][..], &["notes_create", "notes_find"][..]),
+            (
+                &["memory.search", "notesy"][..],
+                &["memory_search", "notesy_list"][..],
+            ),
+        ] {
+            let replies = Replies::new(0).with_exposed_tools(selection.iter().copied());
+            let server = door.server();
+            let tools = listed(&server, &replies, speak);
+            let mut expected: Vec<&str> = flat.to_vec();
+            expected.extend(["execute", "help", "reply_more", "resume"]);
+            expected.sort();
+            assert_eq!(names(&tools), expected, "{selection:?}");
+            let execute = tools.iter().find(|t| t["name"] == "execute").unwrap();
+            assert_eq!(execute["inputSchema"]["required"], json!(["code"]));
+            // The run goes to the door as the seat's own, judged by the Gate.
+            let _ = door.calls();
+            let (failed, _) = text(&call(
+                &server,
+                speak,
+                "execute",
+                json!({"code": "finish(input)"}),
+            ));
+            assert!(!failed);
+            assert_eq!(door.run()["verb"], "codemode.execute");
+            let (failed, guide) = text(&call(&server, speak, "help", json!({})));
+            assert!(
+                !failed && guide.contains("notes.find") && guide.contains("memory.search"),
+                "{guide}"
+            );
+            assert!(
+                !guide.contains("notes.archive"),
+                "only granted verbs: {guide}"
+            );
+            let setup = server.setup(&replies);
+            assert!(
+                setup.contains("Code Mode's own tools are listed too"),
+                "{setup}"
+            );
+            assert!(!setup.contains("no tool `help`"), "{setup}");
+        }
+        let replies = Replies::new(0).with_exposed_tools(["notes"]);
+        let server = no_code_mode.server();
+        let tools = listed(&server, &replies, speak);
+        assert_eq!(names(&tools), ["notes_create", "notes_find", "reply_more"]);
+        assert!(!server.setup(&replies).contains("Code Mode's own tools"));
+    }
+}
+
+/// B5: Code Mode installed and not granted is no cliff. The seat gets `call` and `help`; `help` lists
+/// the verbs it holds and `call` reaches one of them at the door.
+#[test]
+fn code_mode_installed_and_not_granted_falls_back_to_call_and_help() {
+    let door = Door::new(
+        verbs_with(|v| {
+            if v["name"].as_str().unwrap().starts_with("codemode.") {
+                v["granted"] = json!(false);
+            }
+            true
+        }),
+        json!({"ok": true}),
+    );
+    for speak in BOTH {
+        let server = door.server();
+        let tools = listed(&server, &Replies::new(0), speak);
+        assert_eq!(names(&tools), ["call", "help", "reply_more"]);
+        let (failed, all) = text(&call(&server, speak, "help", json!({})));
+        assert!(!failed && all.contains("Code Mode is off"), "{all}");
+        assert!(
+            all.contains("notes.find") && !all.contains("codemode.execute"),
+            "{all}"
+        );
+        let _ = door.calls();
+        let answer = call(
+            &server,
+            speak,
+            "call",
+            json!({"verb": "notes.find", "args": {}}),
+        );
+        assert_eq!(answer["result"]["isError"], false, "{answer}");
+        let calls = door.calls();
+        assert!(calls.iter().any(|c| c["verb"] == "notes.find"), "{calls:?}");
+        assert!(server.setup(&Replies::new(0)).contains("Code Mode is off"));
     }
 }
 

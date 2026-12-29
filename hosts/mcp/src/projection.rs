@@ -1,5 +1,9 @@
-//! The Gate lists every verb in force, including those this caller cannot use. Decide
-//! whether Code Mode is installed before looking at grants. Never infer it from a call.
+//! The Gate lists every verb in force, including those this caller cannot use. Decide the surface
+//! from that listing, never from a call: Code Mode is the seat's when the listing marks
+//! `codemode.execute` granted (good defaults B5, 28 Dec 2026). Then `execute`, `resume` and `help`
+//! are listed whatever else is: a `--tools` list only chooses the flat verbs listed beside them.
+//! A seat without it (Code Mode not installed, or installed and not granted) gets `call` and
+//! `help`, never an empty list.
 use super::{
     CALL_SAYS, CallArguments, CallParams, Failed, Forms, MAX_EXPOSED_TOOLS, Replies, Server,
     VIEW_FIELD, View, arguments_text, input_schema, not_here_says, refused_result,
@@ -26,14 +30,19 @@ const CODE_MODE_HELP: &str = "Read this first: how to write a program for execut
 enum Surface {
     CodeMode,
     Call,
-    Scoped,
+    /// A `--tools` list: those granted verbs as flat tools, and Code Mode's tools beside them when
+    /// the seat holds Code Mode.
+    Scoped {
+        code_mode: bool,
+    },
 }
 
 /// Listing and invoking server tools must agree, even when a pack or grant changes.
 fn surface(list: &[Value], replies: &Replies) -> Surface {
+    let code_mode = code_mode_granted(list);
     if replies.has_exposed_tools() {
-        Surface::Scoped
-    } else if installed(list) {
+        Surface::Scoped { code_mode }
+    } else if code_mode {
         Surface::CodeMode
     } else {
         Surface::Call
@@ -46,12 +55,29 @@ pub(super) fn target(tool: &str) -> Option<&'static str> {
         .map(|(_, verb)| verb)
 }
 
-fn installed(list: &[Value]) -> bool {
-    list.iter().any(|v| {
-        v["name"]
-            .as_str()
-            .is_some_and(|n| n.starts_with("codemode."))
-    })
+/// Code Mode is the seat's: the listing marks `codemode.execute` granted. Installed and not granted
+/// (or not installed at all) falls back to `call` and `help`.
+fn code_mode_granted(list: &[Value]) -> bool {
+    let (_, execute) = PAIR[0];
+    list.iter()
+        .any(|v| v["name"] == execute && v["granted"] == true)
+}
+
+/// Code Mode's tools: each of the pair the listing marks granted, and `help` beside `execute`.
+fn code_mode_tools(list: &[Value], forms: &Forms) -> BTreeMap<String, Value> {
+    let mut tools = BTreeMap::new();
+    for (tool, name) in PAIR {
+        if let Some(verb) = list
+            .iter()
+            .find(|v| v["name"] == name && v["granted"] == true)
+        {
+            tools.insert(tool.to_owned(), pair_tool(tool, verb, forms));
+        }
+    }
+    if tools.contains_key("execute") {
+        tools.insert(HELP_TOOL.to_owned(), help_tool(CODE_MODE_HELP));
+    }
+    tools
 }
 
 /// Only a positive grant can expose a verb. A pack selector matches a whole first segment;
@@ -94,26 +120,19 @@ pub(super) fn tools(
     replies: &Replies,
 ) -> Result<BTreeMap<String, Value>, Failed> {
     match surface(list, replies) {
-        Surface::Scoped => scoped_tools(list, forms, replies),
+        Surface::Scoped { code_mode } => {
+            let mut tools = scoped_tools(list, forms, replies)?;
+            // A flat tool's name is its verb's with `_` for each `.`, so none is `execute`, `resume` or `help`.
+            if code_mode {
+                tools.extend(code_mode_tools(list, forms));
+            }
+            Ok(tools)
+        }
         Surface::Call => Ok(BTreeMap::from([
             (CALL_TOOL.to_owned(), call_tool()),
             (HELP_TOOL.to_owned(), help_tool(CODE_MODE_OFF)),
         ])),
-        Surface::CodeMode => {
-            let mut tools = BTreeMap::new();
-            for (tool, name) in PAIR {
-                if let Some(verb) = list
-                    .iter()
-                    .find(|v| v["name"] == name && v["granted"] == true)
-                {
-                    tools.insert(tool.to_owned(), pair_tool(tool, verb, forms));
-                }
-            }
-            if tools.contains_key("execute") {
-                tools.insert(HELP_TOOL.to_owned(), help_tool(CODE_MODE_HELP));
-            }
-            Ok(tools)
-        }
+        Surface::CodeMode => Ok(code_mode_tools(list, forms)),
     }
 }
 
@@ -591,7 +610,13 @@ impl Server {
         };
         let help = self.help_of(&list);
         let mut setup = match surface(&list, replies) {
-            Surface::Scoped => super::ordinary_tools(),
+            Surface::Scoped { code_mode: false } => super::ordinary_tools(),
+            Surface::Scoped { code_mode: true } => {
+                super::ordinary_tools()
+                    + " Beside the verbs listed, Code Mode's own tools are listed too: execute and \
+                    resume take their input fields directly, and help reads the guide and every \
+                    verb your Grant gives a program."
+            }
             Surface::Call => format!(
                 "The vault's door. {CODE_MODE_OFF} Use help to list or search your granted verbs."
             ),
@@ -606,14 +631,7 @@ impl Server {
         }
         if help.seat.holds("codemode.execute") {
             setup += "\n\n";
-            if replies.has_exposed_tools() {
-                setup += &code_mode_guide::lines().join("\n");
-                setup += "\nHere only the requested verbs are listed, with no tool `help`. \
-                    Call `codemode_execute` directly with its fields in `args` and each verb it \
-                    calls in `imports`.";
-            } else {
-                setup += &help.guided();
-            }
+            setup += &help.guided();
         }
         setup
     }
@@ -637,14 +655,11 @@ impl Server {
         let list = self.verbs()?;
         let answer = match surface(&list, replies) {
             Surface::Call => asked(call).and_then(|asked| call_help(&list, &self.forms, asked)),
-            Surface::CodeMode => {
+            Surface::CodeMode | Surface::Scoped { code_mode: true } => {
                 let help = self.help_of(&list);
-                if !help.seat.holds("codemode.execute") {
-                    return self.call_tool(replies, call);
-                }
                 asked(call).and_then(|asked| help.said(asked))
             }
-            Surface::Scoped => return self.call_tool(replies, call),
+            Surface::Scoped { code_mode: false } => return self.call_tool(replies, call),
         };
         Ok(match answer {
             Ok(text) => json!({"content": [{"type": "text", "text": text}], "isError": false}),

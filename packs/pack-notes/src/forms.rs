@@ -270,7 +270,8 @@ pub enum ListOrder {
 }
 
 /// `notes.list`: the notes the caller is shown inside the call's place, the newest first; each filter left out
-/// selects every note. `count`: at most so many (`None`: all). `order`: newest by first version (`written`, and when
+/// selects every note. `count`: at most so many, never more than `notes.list.count_max` (512 as it ships); `None`:
+/// `notes.list.count_default` (64), or with `since` the most (good defaults B9). `order`: newest by first version (`written`, and when
 /// left out) or by newest version (`edited`: a note edited in place comes first). `since` (row
 /// t29-turn-end-notes-since-start): only the notes whose newest version was stamped at or after that moment (the
 /// recording clock: a note written then, or one written before and edited in place since), so a turn's end asks for

@@ -56,7 +56,10 @@ pub(super) fn resident(
 impl AgentDefinitionsBody {
     /// Reads the version's digest, label and bound, asks the core to admit the one agent with the bound's verbs as
     /// its Grant (the core refuses a power the caller does not hold at the vault, before any ask), and writes the
-    /// `made` row that names the version and the giver. A second admit of the same version is the core's
+    /// `made` row that names the version and the giver. Beside the bound's Grant the core gives the agent the role
+    /// `delegate`, the engine's resident agent role, at the admission's place, where the caller may give a role
+    /// (good defaults B3, 28 Dec 2026): the agent toolkit of the packs' presets (Code Mode, the board, folds, notes,
+    /// recall) is the default, and the bound only adds verbs to it. A second admit of the same version is the core's
     /// `pack.agent_admitted_already` and writes nothing.
     /// After a hold the core's outcome of the admission is asked FIRST: an admission the core applied (its answer at
     /// hand or not) gets its `made` row though the definition was set off since, and the answer says so; only an

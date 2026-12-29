@@ -17,7 +17,7 @@ use core_pack_api::{
     PortOperation, Reach, RolePreset, ShownTo, Undo, VerbDecl, Version,
 };
 
-pub const VERSION: Version = Version::new(0, 13, 0);
+pub const VERSION: Version = Version::new(0, 14, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -75,8 +75,10 @@ pub fn declaration() -> Declaration {
     d.retired_keys = retired_keys();
     d.words.receipt_words = vec![words::NONE];
     d.words.error_words = words::ERRORS.to_vec();
-    // A member holds every verb but the fold, which only the pack that folds the log calls under its own Grant.
-    d.words.role_presets = vec![RolePreset { role: roles::MEMBER, powers: d.verbs.iter().map(|verb| verb.name.clone()).filter(|name| name != &verbs::FRAME_FOLD).collect() }];
+    // A member and a delegate (the resident agent's role) hold every verb but the fold, which only the pack that folds
+    // the log calls under its own Grant.
+    let board_powers: Vec<Name> = d.verbs.iter().map(|verb| verb.name.clone()).filter(|name| name != &verbs::FRAME_FOLD).collect();
+    d.words.role_presets = [roles::MEMBER, roles::DELEGATE].map(|role| RolePreset { role, powers: board_powers.clone() }).to_vec();
     // The Grant it asks for itself: the core's read power, and Code Mode's read of a program. A filler's entry reads
     // under the stricter of every holder on the way, and the board is one of them: without the first its fillers are
     // shown no row of Memory's, and without the second a recall asked there runs no plan that holds a program.
@@ -178,7 +180,9 @@ fn declared_keys() -> Vec<KeyDecl> {
         )
         .at(&PEOPLE_PLACES),
         smaller(keys::START_DEADLINE_MS, Value::Int(10000), 1),
-        smaller(keys::START_RANK_MS, Value::Int(250), 1),
+        // The ranking budget of a start: 5000 ms (good defaults B8, 28 Dec 2026). At 250 ms every start on a real vault
+        // timed out with no recall; the outer `board.start.deadline_ms` still caps the start, and a fast rank answers sooner.
+        smaller(keys::START_RANK_MS, Value::Int(5000), 1),
         KeyDecl::new(
             keys::START_JUDGE,
             Value::Text("off".into()),

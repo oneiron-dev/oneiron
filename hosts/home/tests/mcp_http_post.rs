@@ -1,7 +1,7 @@
 //! Live integration tests for the narrow loopback HTTP/1.1 single-POST MCP server
 //! (`mcp-loopback-post-at-one-address`):
-//! - `one_post_one_reply`: unset `talk.lead.defaults` (`mcp.http_*` absent = no cap / no time
-//!   limit), host-supplied loopback listener validation, RFC 9728 protected-resource metadata,
+//! - `one_post_one_reply`: the shipped `talk.lead.defaults` (`mcp.http_*`: 64 KiB of head, 32 MiB
+//!   of body, no time limit set), host-supplied loopback listener validation, RFC 9728 protected-resource metadata,
 //!   anonymous `server/discover`, authenticated old-style `initialize` + legacy calls, current
 //!   `2026-07-28` single-POST calls with fresh board keyframes and no local kit start, valid
 //!   notifications (`202`), events & form elicitation pass-through with fresh per-POST
@@ -16,7 +16,10 @@
 //!   token revocation & expiry checks, bounded store eviction, live Gate grant revocation, live
 //!   source visibility loss, and write-tool paging without re-executing the write.
 
-use host_mcp::http::{Access, Limits, LoopbackServer, Resource, Response, Seat, Token};
+use host_mcp::http::{
+    Access, DEFAULT_HTTP_BODY_BYTES, DEFAULT_HTTP_HEADER_BYTES, Limits, LoopbackServer, Resource,
+    Response, Seat, Token,
+};
 use host_mcp::{DoorStart, HELD_REPLIES, PROTOCOL_VERSIONS, Replies, START_FIELD, Server};
 use host_node::door;
 use host_node::forms::Forms;
@@ -456,11 +459,12 @@ fn one_post_one_reply() {
         ),
     );
 
-    // 1. Real talk.lead.defaults Setting starts with http_* UNSET (None = no cap / no time limit).
+    // 1. Real talk.lead.defaults Setting ships the byte caps (B16: 64 KiB of headers, 32 MiB of body) and leaves
+    //    http_io_ms UNSET (None = the server's own 5 s).
     let defaults_snapshot = home.owner("setting.read", json!(LEAD_DEFAULTS_KEY));
     let unset_limits = Limits::from_lead_defaults(&defaults_snapshot).unwrap();
-    assert_eq!(unset_limits.header_bytes(), None);
-    assert_eq!(unset_limits.body_bytes(), None);
+    assert_eq!(unset_limits.header_bytes(), Some(DEFAULT_HTTP_HEADER_BYTES));
+    assert_eq!(unset_limits.body_bytes(), Some(DEFAULT_HTTP_BODY_BYTES));
     assert_eq!(unset_limits.io_ms(), None);
 
     // Missing mcp group fails closed before accepting traffic.
@@ -565,7 +569,8 @@ fn one_post_one_reply() {
     server.add_token(ISSUER, bob_bearer, "bob", "notes.read");
     let host = server.host_header();
 
-    // 3. Prove unset http_* limits truly impose NO cap and NO time limit:
+    // 3. Prove the shipped http_* limits (good defaults B16: 64 KiB of head, 32 MiB of body, no time
+    //    limit set) admit ordinary large requests:
     //    - Header > 16 KiB succeeds (`200 OK`)
     //    - Body > 1 MiB succeeds (`200 OK`)
     //    - Slow-arriving headers (350ms pause) succeed (`200 OK`)
@@ -588,7 +593,7 @@ fn one_post_one_reply() {
         );
         assert_eq!(
             big_hdr.status, 200,
-            "unset http_header_bytes must not cap: {}",
+            "the default http_header_bytes (64 KiB) admits a 20 KB head: {}",
             big_hdr.body
         );
         assert!(eof);
@@ -609,7 +614,7 @@ fn one_post_one_reply() {
         );
         assert_eq!(
             big_body.status, 200,
-            "unset http_body_bytes must not cap: {}",
+            "the default http_body_bytes (32 MiB) admits a 1.1 MB body: {}",
             big_body.body
         );
         assert!(eof);
@@ -1197,14 +1202,16 @@ fn unsigned_stops_before_read() {
     assert!(spy.asked()[lim_mark..].is_empty());
     assert_eq!(server.books.lock().unwrap().lookups, 0);
 
-    // Clear talk.lead.defaults -> same running server returns to unset (no cap / no time limit).
+    // Clear talk.lead.defaults -> same running server returns to the shipped caps (no time limit of the Owner's).
     home.owner(
         "setting.clear",
         json!({"key": LEAD_DEFAULTS_KEY, "place": "Vault"}),
     );
     let restored =
         Limits::from_lead_defaults(&home.owner("setting.read", json!(LEAD_DEFAULTS_KEY))).unwrap();
-    assert_eq!(restored, Limits::unbounded());
+    assert_eq!(restored.header_bytes(), Some(DEFAULT_HTTP_HEADER_BYTES));
+    assert_eq!(restored.body_bytes(), Some(DEFAULT_HTTP_BODY_BYTES));
+    assert_eq!(restored.io_ms(), None);
     let (after_clear, _) = server.send_raw(
         "POST",
         "/mcp",

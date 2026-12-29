@@ -76,6 +76,13 @@ fn vault() -> Vault {
 }
 
 fn vault_paid(paid: PaidBy) -> Vault {
+    vault_serving(paid, &[(PROVIDER, Some("extractor.example.com"))])
+}
+
+/// A vault whose purpose `extraction` is bound to one offer of each `(provider, host)`, in that order: a provider with
+/// no host runs its model on this machine (`Locality::OnDevice`), one with a host is a third party's. Every provider is
+/// filled by the stand-in.
+fn vault_serving(paid: PaidBy, providers: &[(&str, Option<&str>)]) -> Vault {
     let (filler, filler_body) = provider();
     let notes = proofs_test_client::declaration();
     let build = Build::default()
@@ -87,14 +94,20 @@ fn vault_paid(paid: PaidBy) -> Vault {
     for d in [notes, pack_model_routing::declaration(), filler, declaration()] {
         vault.install(&d);
     }
-    let provider = Provider { name: PROVIDER.into(), filler: Name::new(PROVIDER), locality: Locality::ThirdParty, host: Some("extractor.example.com".into()), base_path: "/v1".into(), login: None, codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 };
     let model = Model { id: MODEL_ID.into(), kinds: vec![CallKind::Generate], takes_images: false, takes_audio: false, context_tokens: 100_000, max_output_tokens: 1_000, prices: Prices::default(), descriptions: ["an extractor".to_string(), String::new(), String::new(), String::new()], scores: Vec::new(), retires_at: None, abilities: Vec::new() };
-    let offer = Offer { name: "offer-extractor".into(), model: MODEL_ID.into(), provider: PROVIDER.into(), wire_model: "extractor-model".into(), kinds: vec![CallKind::Generate], paid };
-    put(&mut vault, pack_model_routing::verbs::PROVIDER_PUT, &provider);
     put(&mut vault, pack_model_routing::verbs::MODEL_PUT, &model);
-    put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &offer);
+    let mut bound = Vec::new();
+    for (name, host) in providers {
+        let locality = if host.is_some() { Locality::ThirdParty } else { Locality::OnDevice };
+        let provider = Provider { name: (*name).into(), filler: Name::new(PROVIDER), locality, host: host.map(str::to_owned), base_path: "/v1".into(), login: None, codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]), requests_a_minute: 0, cache: CacheWindows::default(), prepaid: false, sends_output_cap: false, max_output_tokens: 0 };
+        let offer_name = if *name == PROVIDER { "offer-extractor".to_string() } else { format!("offer-{name}") };
+        let offer = Offer { name: offer_name.clone(), model: MODEL_ID.into(), provider: (*name).into(), wire_model: "extractor-model".into(), kinds: vec![CallKind::Generate], paid };
+        put(&mut vault, pack_model_routing::verbs::PROVIDER_PUT, &provider);
+        put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &offer);
+        bound.push(offer_name);
+    }
     // The purpose `extraction` is bound to the role of its own name by default.
-    put(&mut vault, pack_model_routing::verbs::SEASON_PUT, &Season { name: "latest".into(), roles: BTreeMap::from([("extraction".to_string(), vec!["offer-extractor".to_string()])]), replaced: None });
+    put(&mut vault, pack_model_routing::verbs::SEASON_PUT, &Season { name: "latest".into(), roles: BTreeMap::from([("extraction".to_string(), bound)]), replaced: None });
     // The serving pack's report of this machine's fillers (that the provider keeps no answer), by its own verb.
     let _: RowsChanged = vault.owner(Name::new("model.here.report"), &(), home());
     vault
@@ -109,15 +122,20 @@ fn requests(vault: &mut Vault) -> usize {
 
 /// A note of the Owner's own words at the public level, put by the core's `memory.put_record`, at its version.
 fn public_note(vault: &mut Vault, text: &str) -> SourceAt {
+    note_at(vault, text, core_pack_api::rows::scope::level::PUBLIC)
+}
+
+/// A note of the Owner's own words at `band`, put by the core's `memory.put_record`, at its version.
+fn note_at(vault: &mut Vault, text: &str, band: u8) -> SourceAt {
     use core_gate::core_body::part_a::memory::{PUT_RECORD, PutRecordInput};
     let args = PutRecordInput {
         kind: Name::new("notes.note"),
         text: text.into(),
         fields: Default::default(),
         source: core_pack_api::rows::memory::Source::UserStated,
-        level: core_pack_api::rows::scope::level::PUBLIC,
+        level: band,
         written_from: vec![],
-        origin: format!("extract-test-public-{}", text.len()).into_bytes(),
+        origin: format!("extract-test-{band}-{}", text.len()).into_bytes(),
         occurred: None,
     };
     let frame = core_pack_api::ActInput { place: Some(home()), args: postcard::to_allocvec(&args).expect("plain"), ..core_pack_api::ActInput::default() };
@@ -142,6 +160,59 @@ fn a_private_row_is_not_handed_to_a_model_while_no_route_is_proved_and_no_reques
     assert!(found.candidates.is_empty(), "{found:?}");
     assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![pack_claim_extraction::forms::UnreadWhy::RouteNotProved]);
     assert_eq!(requests(&mut vault), 0, "nothing left the vault");
+}
+
+/// G109 opened at home (good defaults B11, 28 Dec 2026): with the purpose `extraction` served on this machine only (its
+/// one offer's provider names no host), a private note and an unstamped one are read by the model, one request each.
+#[test]
+fn a_private_or_unstamped_row_is_read_by_a_model_on_this_machine() {
+    use core_pack_api::rows::scope::level;
+    let mut vault = vault_serving(PaidBy::Free, &[(PROVIDER, None)]);
+    vault.never_ask_for_reversible_work();
+    for (n, band) in [level::PRIVATE, level::UNSTAMPED].into_iter().enumerate() {
+        let source = note_at(&mut vault, WORDS, band);
+        let found: CandidatesFound = vault.owner(verbs::CANDIDATES, &CandidatesAsked { sources: vec![source] }, home());
+        assert!(found.unread.iter().all(|u| u.why != pack_claim_extraction::forms::UnreadWhy::RouteNotProved), "band {band}: {found:?}");
+        assert!(!found.candidates.is_empty(), "band {band} is read at home: {found:?}");
+        assert_eq!(requests(&mut vault), n + 1, "one request to the model on this machine");
+    }
+}
+
+/// B11, the strict negative: a cloud offer (its provider names a host) is handed no private and no unstamped words.
+/// Each row answers `RouteNotProved`, and the provider is handed ZERO requests.
+#[test]
+fn a_private_or_unstamped_row_is_never_handed_to_a_cloud_model() {
+    use core_pack_api::rows::scope::level;
+    let mut vault = vault_serving(PaidBy::Free, &[(PROVIDER, Some("extractor.example.com"))]);
+    vault.never_ask_for_reversible_work();
+    for band in [level::PRIVATE, level::UNSTAMPED, level::RESTRICTED] {
+        let source = note_at(&mut vault, WORDS, band);
+        let found: CandidatesFound = vault.owner(verbs::CANDIDATES, &CandidatesAsked { sources: vec![source] }, home());
+        assert!(found.candidates.is_empty(), "band {band}: {found:?}");
+        assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![pack_claim_extraction::forms::UnreadWhy::RouteNotProved], "band {band}");
+    }
+    assert_eq!(requests(&mut vault), 0, "nothing left the vault");
+}
+
+/// B11, the negative beside a home offer: one cloud offer the walk could fall to proves the binding is not served on
+/// this machine, so a private note is still refused; and restricted words stay home even when every offer runs here.
+#[test]
+fn one_cloud_offer_beside_a_home_one_keeps_private_words_and_restricted_words_stay_with_no_model() {
+    use core_pack_api::rows::scope::level;
+    let mut mixed = vault_serving(PaidBy::Free, &[(PROVIDER, None), ("extractor-cloud", Some("cloud.example.com"))]);
+    mixed.never_ask_for_reversible_work();
+    let source = note_at(&mut mixed, WORDS, level::PRIVATE);
+    let found: CandidatesFound = mixed.owner(verbs::CANDIDATES, &CandidatesAsked { sources: vec![source] }, home());
+    assert!(found.candidates.is_empty(), "{found:?}");
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![pack_claim_extraction::forms::UnreadWhy::RouteNotProved]);
+    assert_eq!(requests(&mut mixed), 0, "nothing left the vault");
+
+    let mut home_only = vault_serving(PaidBy::Free, &[(PROVIDER, None)]);
+    home_only.never_ask_for_reversible_work();
+    let source = note_at(&mut home_only, WORDS, level::RESTRICTED);
+    let found: CandidatesFound = home_only.owner(verbs::CANDIDATES, &CandidatesAsked { sources: vec![source] }, home());
+    assert_eq!(found.unread.iter().map(|u| u.why).collect::<Vec<_>>(), vec![pack_claim_extraction::forms::UnreadWhy::RouteNotProved]);
+    assert_eq!(requests(&mut home_only), 0, "restricted words go to no model");
 }
 
 /// The guide's mistake 15: the call's forms are byte for byte the landed pack's.

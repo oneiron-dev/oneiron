@@ -6,7 +6,7 @@ use core_pack_api::base::register::Name;
 use core_pack_api::body::EFFECT_A_MODEL_ANSWERS;
 use core_pack_api::decls::checkin::classes::REVERSIBLE_WORK;
 use core_pack_api::decls::grant::roles::{MEMBER, STEWARD};
-use core_pack_api::decls::schedule::{DAY_MS, JobDecl, Trigger, When};
+use core_pack_api::decls::schedule::{JobDecl, Trigger, When};
 use core_pack_api::decls::setting::{
     AbsentEnd, ChangeHook, CompareRule, KeyDecl, Loss, PlaceKind, Value, ValueType,
 };
@@ -15,7 +15,7 @@ use core_pack_api::{BodyForm, Declaration, EffectDecl, FileDecl, GrantAsked, Mon
 use core_pack_api::VerbMark;
 use std::collections::BTreeMap;
 
-pub const VERSION: Version = Version::new(0, 8, 0);
+pub const VERSION: Version = Version::new(0, 9, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -23,10 +23,15 @@ pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
 /// The values the old code held as constants: each is the default of a key.
 pub(crate) mod defaults {
     /// Old `models/cooldown.rs`: the first rest of a rate limit that names no reset, its growth per strike, the
-    /// longest rest.
-    pub const COOLDOWN_FIRST_SECS: i64 = 600;
+    /// longest rest. Good defaults B12 (28 Dec 2026): one bare 429 rested the only chat server 10 minutes and the rests
+    /// doubled up to 8 days; now a minute first, an hour at most (the pack's own tests rest 60 s).
+    pub const COOLDOWN_FIRST_SECS: i64 = 60;
     pub const COOLDOWN_GROWTH: i64 = 2;
-    pub const COOLDOWN_LONGEST_SECS: i64 = 691_200;
+    pub const COOLDOWN_LONGEST_SECS: i64 = 3_600;
+    /// How often this machine's fillers report what they serve here (`model.here.every`), in milliseconds. B12: every
+    /// 15 minutes, not daily: an offer or provider put since is reported within the quarter hour, so a call that keeps no
+    /// answer is not refused `model.answer_kept` for a day.
+    pub const HERE_EVERY_MS: u64 = 900_000;
     /// Old `models/cooldown/offer_core.rs`: `HEALTH_REST_SECS`, `HEALTH_REST_MAX_SECS`, `STABLE_SUCCESSES`,
     /// `STABLE_SECS`, `PROBE_HOLD_MAX_SECS`.
     pub const HEALTH_REST_FIRST_SECS: i64 = 5;
@@ -189,7 +194,7 @@ fn declared_keys() -> Vec<KeyDecl> {
     let text = |name: Name, value: &str| same(name, Value::Text(value.to_string()), CompareRule::NotComparable);
     let empty_map = || Value::Map(BTreeMap::new());
     let purposes = Value::Map(PURPOSES.iter().map(|purpose| (purpose.to_string(), Value::Text(purpose.to_string()))).chain(PURPOSES_OF_OLD_SLOTS.iter().map(|(purpose, role)| (purpose.to_string(), Value::Text(role.to_string())))).collect());
-    let daily = Trigger::Every { period_ms: DAY_MS, first: None }.to_value();
+    let here_every = Trigger::Every { period_ms: HERE_EVERY_MS, first: None }.to_value();
     vec![
         // Role to an ordered list of offers. Empty: the season in force binds every role.
         same(keys::ROLES, empty_map(), CompareRule::NotComparable).at(&[Vault, Project, Person, Machine]),
@@ -219,7 +224,7 @@ fn declared_keys() -> Vec<KeyDecl> {
         int(keys::HEALTH_PROBE_HOLD_LONGEST_SECS, HEALTH_PROBE_HOLD_LONGEST_SECS).at(&[Vault, Machine]),
         int(keys::UNAVAILABLE_RETRY_AFTER_SECS, UNAVAILABLE_RETRY_AFTER_SECS),
         KeyDecl::new(keys::SCHEMA_ATTEMPTS, Value::Int(SCHEMA_ATTEMPTS), Value::Int(1), CompareRule::SmallerIsStricter).at(&[Vault, Project]),
-        same(keys::HERE_EVERY, daily, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::HERE_REPORT], waits_cleared: Vec::new() }),
+        same(keys::HERE_EVERY, here_every, CompareRule::NotComparable).on_change(ChangeHook { jobs_armed_again: vec![verbs::HERE_REPORT], waits_cleared: Vec::new() }),
     ]
 }
 

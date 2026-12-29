@@ -586,7 +586,9 @@ impl Scene {
     /// Another metric with a margin of the caller's is another comparison, and on the same cases a measurement alone.
     /// To the last place the export is not its reference: the result wins again, and does not pass.
     fn cases_that_were_scored_before_are_only_measured_again(&mut self) {
-        self.vault.clear_setting(keys::PROBE_TOLERANCE);
+        // The word `recipe` says no tolerance; a cleared Setting is the shipped 50 thousandths (good defaults B22).
+        self.vault
+            .put_setting(keys::PROBE_TOLERANCE, Value::Name(Name::new("recipe")));
         let margin = Margin::Thousandths(100);
         let args = self.args(Metric::Error, Some(margin));
         let (state, _) = self.tests(Refuses::Nothing, &args);

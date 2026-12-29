@@ -634,7 +634,8 @@ fn core_and_machine_defaults_match_the_list_and_stays_remain_untouched() {
     let mut vault = open_probe_vault();
     let core = core_gate::tables::core_decl().expect("core declaration checks");
 
-    // Check-in: agent_rung_wait_ms is Absent; sure_at_permille (held for Owner) stays 950;
+    // Check-in: agent_rung_wait_ms is 10 minutes (good defaults B17), Absent still settable; sure_at_permille (held
+    // for Owner) stays 950;
     // opening_reask_ms (knob) stays 86_400_000.
     let agent_rung = core
         .keys
@@ -643,7 +644,7 @@ fn core_and_machine_defaults_match_the_list_and_stays_remain_untouched() {
         .expect("checkin.agent_rung_wait_ms");
     assert_eq!(
         (&agent_rung.default, agent_rung.absent),
-        (&Value::Absent, Some(AbsentEnd::Loosest))
+        (&Value::Int(600_000), Some(AbsentEnd::Loosest))
     );
     assert_eq!(
         read_setting(&mut vault, Name::new("checkin.sure_at_permille")).value,

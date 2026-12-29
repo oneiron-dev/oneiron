@@ -15,7 +15,7 @@ use core_pack_api::{
     PortOperation, Reach, RolePreset, Undo, VerbDecl, Version, Words, act_power_name,
 };
 
-pub const VERSION: Version = Version::new(0, 14, 0);
+pub const VERSION: Version = Version::new(0, 15, 0);
 
 /// The text for models that says what the pack is for.
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
@@ -392,7 +392,9 @@ fn declared_keys() -> Vec<KeyDecl> {
     };
     let keys = vec![
         name(keys::NOT_WORSE_MARGIN, "noise"),
-        name(keys::PROBE_TOLERANCE, "recipe"),
+        // Good defaults B22 (28 Dec 2026): 50 thousandths. `recipe` (still settable) meant a tolerance of 0, so every
+        // GGUF export failed its probe against the checkpoint it was made from.
+        name(keys::PROBE_TOLERANCE, keys::PROBE_TOLERANCE_DEFAULT),
         not_set(keys::TRIAL_READ_BUDGET_SECS),
         not_set(keys::DRAFTER_FOLLOWED_DIVERGENCES_MAX),
         not_set(keys::DRAFTER_READY_DEADLINE_SECS),
