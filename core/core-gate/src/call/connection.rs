@@ -167,7 +167,7 @@ pub(crate) struct ReadsAnswered {
 #[derive(Debug, Default)]
 struct ReadsShard {
     index: HashMap<CallId, Moment>,
-    fifo: VecDeque<(CallId, Moment)>,
+    fifo: VecDeque<CallId>,
     let_go: Moment,
 }
 
@@ -197,17 +197,18 @@ impl ReadsAnswered {
     /// The plain read `call` was answered at `answered`, with nothing stored.
     pub(crate) fn keep(&self, call: CallId, answered: Moment) {
         let mut s = self.shard(&call);
-        if s.index.contains_key(&call) {
+        if let Some(prev) = s.index.get_mut(&call) {
+            *prev = (*prev).max(answered);
             return;
         }
         if s.fifo.len() >= READS_PER_SHARD_MAX
-            && let Some((evicted_id, oldest)) = s.fifo.pop_front()
+            && let Some(evicted_id) = s.fifo.pop_front()
+            && let Some(evicted_at) = s.index.remove(&evicted_id)
         {
-            s.index.remove(&evicted_id);
-            s.let_go = s.let_go.max(oldest);
+            s.let_go = s.let_go.max(evicted_at);
         }
         s.index.insert(call, answered);
-        s.fifo.push_back((call, answered));
+        s.fifo.push_back(call);
     }
 
     /// True when a plain read was asked under `call`, or may have been: it was asked at `asked`, no later than a read
@@ -840,7 +841,8 @@ mod tests {
         for read in reads.by_ref().take(READS_PER_SHARD_MAX - 2) {
             answered.keep(read, Moment(100));
         }
-        answered.keep(first, Moment(200)); // A repeat must not displace any read.
+        // A repeat raises the kept moment without displacing any read.
+        answered.keep(first, Moment(200));
         assert!(answered.may_have(&first, Moment(200)));
         assert!(answered.may_have(&fresh, Moment(50)), "before the open");
         assert!(!answered.may_have(&fresh, Moment(100)), "all are listed");
@@ -851,15 +853,145 @@ mod tests {
             let s = answered.shard(&fresh);
             assert_eq!(s.fifo.len(), READS_PER_SHARD_MAX);
             assert_eq!(s.index.len(), READS_PER_SHARD_MAX);
-            assert_eq!(s.fifo.front(), Some(&(second, Moment(100))));
+            assert_eq!(s.fifo.front(), Some(&second));
             assert!(!s.index.contains_key(&first));
+            assert_eq!(s.let_go, Moment(200));
         }
-        assert!(answered.may_have(&first, Moment(100)), "the one let go");
-        assert!(!answered.may_have(&first, Moment(101)));
-        assert!(answered.may_have(&fresh, Moment(100)), "it may be that one");
-        assert!(!answered.may_have(&fresh, Moment(101)));
-        assert!(answered.may_have(&second, Moment(101)), "still listed");
+        assert!(answered.may_have(&first, Moment(200)), "the one let go");
+        assert!(!answered.may_have(&first, Moment(201)));
+        assert!(answered.may_have(&fresh, Moment(200)), "it may be that one");
+        assert!(!answered.may_have(&fresh, Moment(201)));
+        assert!(answered.may_have(&second, Moment(201)), "still listed");
         assert!(answered.may_have(&last, Moment(301)));
+    }
+
+    #[test]
+    fn repeated_plain_read_at_later_moment_stays_refused_after_eviction() {
+        // 1. A repeated keep raises the stored moment (and an earlier out-of-order keep does not
+        // lower it) without displacing any other read in the shard.
+        let target = CallId::of(&[b"repeated read target"]);
+        let shard = ReadsAnswered::shard_index(&target);
+        let mut shard_ids = (0usize..)
+            .map(|n| CallId::of(&[b"repeat-shard", &n.to_le_bytes()]))
+            .filter(|id| *id != target && ReadsAnswered::shard_index(id) == shard);
+        let answered = ReadsAnswered::since(Moment(50));
+        answered.keep(target, Moment(100));
+        let others: Vec<CallId> = shard_ids.by_ref().take(READS_PER_SHARD_MAX - 1).collect();
+        for &id in &others {
+            answered.keep(id, Moment(100));
+        }
+
+        answered.keep(target, Moment(250));
+        {
+            let s = answered.shard(&target);
+            assert_eq!(s.index.get(&target), Some(&Moment(250)));
+            assert_eq!(s.fifo.len(), READS_PER_SHARD_MAX);
+            assert_eq!(s.index.len(), READS_PER_SHARD_MAX);
+            assert_eq!(s.let_go, Moment(50));
+            assert!(others.iter().all(|id| s.index.contains_key(id)));
+        }
+
+        answered.keep(target, Moment(150));
+        {
+            let s = answered.shard(&target);
+            assert_eq!(s.index.get(&target), Some(&Moment(250)));
+            assert_eq!(s.fifo.len(), READS_PER_SHARD_MAX);
+            assert_eq!(s.index.len(), READS_PER_SHARD_MAX);
+            assert_eq!(s.let_go, Moment(50));
+            assert!(others.iter().all(|id| s.index.contains_key(id)));
+        }
+
+        let evictor = shard_ids.next().unwrap();
+        answered.keep(evictor, Moment(300));
+        {
+            let s = answered.shard(&target);
+            assert!(!s.index.contains_key(&target));
+            assert_eq!(s.let_go, Moment(250));
+        }
+        assert!(answered.may_have(&target, Moment(250)));
+        assert!(!answered.may_have(&target, Moment(251)));
+        assert!(others.iter().all(|id| answered.may_have(id, Moment(251))));
+
+        // 2. Through a real Gate, a plain read repeated at t2 > t1 and evicted from its shard by
+        // READS_PER_SHARD_MAX distinct plain reads still refuses bind_key for proof_at_t2, while a
+        // fresh handshake at t2 + 1 in the same shard binds.
+        let mut gate = open_bench();
+        let seq = gate.seq();
+        let call = CallId::of(&[b"repeated plain read call"]);
+        let call_shard = ReadsAnswered::shard_index(&call);
+        let t1 = 1_100;
+        let t2 = 1_200;
+
+        let proof_at_t1 = gate
+            .present_signing_key(call, at(t1))
+            .expect("owner signs t1");
+        done(gate.call(
+            CallReq {
+                call,
+                verb: vault_verbs::READ,
+                input: frame(&()),
+                presented: proof_at_t1,
+                for_whom: None,
+                place: place(),
+            },
+            at(t1),
+        ));
+
+        let proof_at_t2 = gate
+            .present_signing_key(call, at(t2))
+            .expect("owner signs t2");
+        done(gate.call(
+            CallReq {
+                call,
+                verb: vault_verbs::READ,
+                input: frame(&()),
+                presented: proof_at_t2.clone(),
+                for_whom: None,
+                place: place(),
+            },
+            at(t2),
+        ));
+
+        let mut gate_shard_calls = (0usize..)
+            .map(|n| CallId::of(&[b"gate-evict-read", &n.to_le_bytes()]))
+            .filter(|id| *id != call && ReadsAnswered::shard_index(id) == call_shard);
+        for evict_call in gate_shard_calls.by_ref().take(READS_PER_SHARD_MAX) {
+            let presented = gate
+                .present_signing_key(evict_call, at(t2 + 10))
+                .expect("owner signs evicting read");
+            done(gate.call(
+                CallReq {
+                    call: evict_call,
+                    verb: vault_verbs::READ,
+                    input: frame(&()),
+                    presented,
+                    for_whom: None,
+                    place: place(),
+                },
+                at(t2 + 10),
+            ));
+        }
+        assert_eq!(gate.seq(), seq, "plain reads leave nothing in the store");
+        assert!(
+            commit::find_call(&gate.store.snapshot(), &call).is_none(),
+            "plain read leaves no call row"
+        );
+        assert!(
+            !gate.reads_answered.shard(&call).index.contains_key(&call),
+            "repeated plain read must be evicted from its shard"
+        );
+
+        let err = gate
+            .bind_key(call, &proof_at_t2, at(t2))
+            .expect_err("replayed plain-read proof at t2 must be refused after eviction");
+        assert_eq!(err.word, crate::words::CALL_ID_REUSED);
+
+        let fresh_call = gate_shard_calls.next().unwrap();
+        let fresh_proof = gate
+            .present_signing_key(fresh_call, at(t2 + 1))
+            .expect("owner signs fresh handshake");
+        gate.bind_key(fresh_call, &fresh_proof, at(t2 + 1))
+            .expect("fresh handshake at t2 + 1 in the same shard still binds");
     }
 
     #[test]
