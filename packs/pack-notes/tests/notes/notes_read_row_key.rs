@@ -8,7 +8,7 @@ use crate::laboratory::{Notes, Who, id, key, locked, note};
 use pack_notes::forms::*;
 use pack_notes::{declaration, verbs};
 
-const PIN: &str = "0.17.0 9ffea67752fdf228061044ac04d6c7bf0b6737835f5b1ba2fb06786c420ac395";
+const PIN: &str = "0.18.0 2989df08a270c85bb2cb46d02fa7c6b9e610a80bca9206e32e5c3ff4c0be952d";
 
 /// The notes the caller is shown by the list and by a search, each under its own key.
 fn seen(notes: &mut Notes, who: Who, words: &str) -> Vec<Id> {
