@@ -1517,8 +1517,8 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
         let err = refused(v.owner_frame(verb, frame, place));
         assert_eq!(err.word.as_str(), "gate.no_line_of_place");
     }
-    // Even WITH a `model.unit.micro_usd` line at the place, ATTEMPT_PAID / ATTEMPT_PAID_UNKEPT
-    // remain refused (`model.paid_not_carried`), hold is given back, and 0 bytes leave.
+    // The line covers TAKE, but not the full quote for the prompt and 64 output tokens.
+    // Direct underquotes must return their holds; the walk cannot fund its rung.
     let model_cash_line = v.open_line_with_cap(
         owner,
         Unit::new(UnitClass::Cash, pack_model_routing::UNIT_MICRO_USD),
@@ -1532,7 +1532,7 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
             ..Default::default()
         };
         let err = refused(v.owner_frame(verb, frame, place));
-        assert_eq!(err.word, model_words::PAID_NOT_CARRIED);
+        assert_eq!(err.word, model_words::QUOTE_BELOW_COST);
     }
     assert_eq!(
         (
@@ -1550,14 +1550,14 @@ fn pay_by_use_without_live_take_sends_zero_bytes_at_all_three_exits() {
         "buy",
         place,
     ));
-    assert_eq!(walk_paid.word, model_words::NO_OFFER);
+    assert_eq!(walk_paid.word, model_words::UNPAID);
     let direct_free_on_paid =
         refused(v.owner_answer(model_verbs::ATTEMPT_FREE, &attempt_args, place));
     assert_eq!(direct_free_on_paid.word, model_words::OFFER_PAID_BY_USE);
     assert_eq!(
         port.total_bytes(),
         0,
-        "Exit 1 must send zero bytes for pay-by-use"
+        "Exit 1 must send zero bytes without a sufficient hold"
     );
 
     // ---- EXIT 2a: Model wire's send_named on Cash line with no take/authority ----

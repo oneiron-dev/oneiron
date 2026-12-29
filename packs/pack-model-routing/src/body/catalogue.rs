@@ -7,7 +7,7 @@ use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
 use crate::forms::OffersWithContexts;
 use crate::forms::{
     Bind, Bound, CallKind, Cooldown, CooldownWhy, FailureClass, Here, Locality, Model, Named,
-    Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes, PaidBy,
+    Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes,
     PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds, route_name_of,
 };
 use crate::model_facts::{self, FactFault};
@@ -259,10 +259,6 @@ impl Catalogue {
         // Its provider's row names no codec for this kind of call: no request can be made of it.
         if !provider.codecs.contains_key(&kind) {
             return Some(Unable::KindNotServed);
-        }
-        // A paid request cannot be sent and answered inside its act yet: an offer paid by use serves no call today.
-        if row.paid == PaidBy::Use {
-            return Some(Unable::PaidNotCarried);
         }
         // A model past the day it retires serves no call.
         if self.models.get(&row.model).and_then(|model| model.retires_at).is_some_and(|retires| retires <= now) {

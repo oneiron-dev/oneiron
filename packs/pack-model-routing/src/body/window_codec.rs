@@ -7,7 +7,7 @@ use super::catalogue::{ATTESTED_ROUTE, fill_turn_key, key_at};
 use super::{bounded_name, encode, exactly};
 use crate::forms::{
     AttemptAsked, Bind, CallAsked, CallKind, ChooseAsked, Here, Locality, Model, ModelLimits,
-    OWN_SERVER_ONLY_PARAM, OfferRow, PaidBy, Part, Provider, Route, RungAsked, SlotRequest,
+    OWN_SERVER_ONLY_PARAM, OfferRow, Part, Provider, Route, RungAsked, SlotRequest,
     SlotRequestOnRoute, bounds, limits_of, raw_control_needs, raw_controls_admitted, route_name_of,
     wire_params,
 };
@@ -107,7 +107,7 @@ fn resolve_evidence(
         resolve_nearest::<OfferRow>(catalogue, place, kinds::OFFER, &admitted_offer, |row| {
             &row.name
         })?;
-    if !offer_admits(&offer, &resolved) {
+    if !offer_admits(&offer, &resolved, &attempt_verb) {
         return None;
     }
     let route_name = route_name_of(&offer.name);
@@ -140,9 +140,9 @@ fn resolve_evidence(
     })
 }
 
-fn offer_admits(offer: &OfferRow, resolved: &ResolvedCall) -> bool {
+fn offer_admits(offer: &OfferRow, resolved: &ResolvedCall, attempt_verb: &Name) -> bool {
     !offer.wire_model.is_empty()
-        && offer.paid != PaidBy::Use
+        && attempt_verb == &super::attempt::verb(offer.paid, resolved.unkept)
         && offer.kinds.contains(&resolved.kind)
         && !(resolved.rung_of_walk && offer.outside_agent)
 }
@@ -158,7 +158,7 @@ fn resolve_call(
     if admitted_offer.contains('\0') {
         return None;
     }
-    if entry_verb == &verbs::ATTEMPT_FREE || entry_verb == &verbs::ATTEMPT_FREE_UNKEPT {
+    if verbs::ATTEMPTS.contains(entry_verb) {
         return resolve_direct(
             entry_verb,
             entry_args,
@@ -168,17 +168,10 @@ fn resolve_call(
         );
     }
     if let Some((_, kind)) = verbs::CALLS.iter().find(|(verb, _)| verb == entry_verb) {
-        return resolve_walked(
-            entry_verb,
-            *kind,
-            entry_args,
-            admitted_offer,
-            attempt_verb,
-            attempt_args,
-        );
+        return resolve_walked(entry_verb, *kind, entry_args, admitted_offer, attempt_args);
     }
     if entry_verb == &verbs::CHOOSE {
-        return resolve_choose(entry_args, admitted_offer, attempt_verb, attempt_args);
+        return resolve_choose(entry_args, admitted_offer, attempt_args);
     }
     None
 }
@@ -201,7 +194,8 @@ fn resolve_direct(
     Some(ResolvedCall {
         kind: asked.kind,
         call: asked.call,
-        unkept: entry_verb == &verbs::ATTEMPT_FREE_UNKEPT,
+        unkept: entry_verb == &verbs::ATTEMPT_FREE_UNKEPT
+            || entry_verb == &verbs::ATTEMPT_PAID_UNKEPT,
         rung_of_walk: false,
     })
 }
@@ -211,26 +205,17 @@ fn resolve_walked(
     kind: CallKind,
     entry_args: &[u8],
     admitted_offer: &str,
-    attempt_verb: &Name,
     attempt_args: &[u8],
 ) -> Option<ResolvedCall> {
     let call: CallAsked = exactly_canonical(entry_args)?;
     super::walk::check(&call).ok()?;
     let unkept = verbs::UNKEPT_CALLS.contains(entry_verb);
-    verify_walked_rung(
-        admitted_offer,
-        kind,
-        call,
-        unkept,
-        attempt_verb,
-        attempt_args,
-    )
+    verify_walked_rung(admitted_offer, kind, call, unkept, attempt_args)
 }
 
 fn resolve_choose(
     entry_args: &[u8],
     admitted_offer: &str,
-    attempt_verb: &Name,
     attempt_args: &[u8],
 ) -> Option<ResolvedCall> {
     let asked: ChooseAsked = exactly_canonical(entry_args)?;
@@ -253,7 +238,6 @@ fn resolve_choose(
         CallKind::Generate,
         call,
         false,
-        attempt_verb,
         attempt_args,
     )
 }
@@ -263,17 +247,8 @@ fn verify_walked_rung(
     kind: CallKind,
     call: CallAsked,
     unkept: bool,
-    attempt_verb: &Name,
     attempt_args: &[u8],
 ) -> Option<ResolvedCall> {
-    let expected_verb = if unkept {
-        verbs::ATTEMPT_FREE_UNKEPT
-    } else {
-        verbs::ATTEMPT_FREE
-    };
-    if attempt_verb != &expected_verb {
-        return None;
-    }
     let expected_rung = RungAsked {
         offer: offer.to_string(),
         kind,

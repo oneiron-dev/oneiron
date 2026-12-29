@@ -68,10 +68,10 @@ fn a_child_try_reads_its_named_definition_and_sends_its_prompt_by_reference_to_t
 }
 
 #[test]
-fn a_try_at_an_endpoint_paid_by_use_ends_refused_with_paid_not_carried_and_nothing_sent() {
+fn a_try_at_an_endpoint_paid_by_use_without_a_line_sends_nothing() {
     let mut vault = vault(Setup { paid: PaidBy::Use, ..setup(answers) });
     let ended = try_once(&mut vault);
-    assert_eq!(ended.end, SeatEnd::Failed { word: Name::new("model.paid_not_carried") });
+    assert_eq!(ended.end, SeatEnd::Failed { word: Name::new("gate.no_line_of_place") });
     assert!(ended.streams.is_empty());
     assert_eq!(requests(&mut vault), 0);
 }
@@ -86,31 +86,25 @@ fn seat_endpoint_routes_paid_offer_via_attempt_paid_unkept() {
         (PaidBy::Free, ATTEMPT_FREE_UNKEPT),
         (PaidBy::Plan, ATTEMPT_FREE_UNKEPT),
     ] {
-        let mut vault = vault(Setup {
-            paid,
-            show_as_able: paid == PaidBy::Use,
-            ..setup(answers)
-        });
+        let mut vault = vault(Setup { paid, ..setup(answers) });
         if paid == PaidBy::Use {
             let payer = vault.owner_person();
             let unit = Unit::new(UnitClass::Credit, pack_model_routing::UNIT_MICRO_USD);
             vault.open_line(payer, unit, home());
         }
         let ended = try_once(&mut vault);
-        // The hold and the refusal of a paid attempt have separate receipts for one call.
+        // The hold and the settlement of a paid attempt have separate receipts for one call.
         let mut attempts = receipts(&mut vault)
             .into_iter()
             .filter(|receipt| ATTEMPTS.contains(&receipt.verb));
         let first = attempts.next().expect("the seat made an attempt");
         assert_eq!(first.verb, expected, "{paid:?}: {:?}", ended.end);
         assert!(attempts.all(|r| r.call == first.call && r.verb == expected), "one attempt");
+        assert_eq!(ended.end, SeatEnd::Ended);
+        assert_eq!(requests(&mut vault), 1);
         if paid == PaidBy::Use {
-            let word = pack_model_routing::words::PAID_NOT_CARRIED;
-            assert_eq!(ended.end, SeatEnd::Failed { word });
-            assert_eq!(requests(&mut vault), 0);
-        } else {
-            assert_eq!(ended.end, SeatEnd::Ended);
-            assert_eq!(requests(&mut vault), 1);
+            // This seat quotes one micro-USD and its filler omits usage.
+            assert_eq!(answered(&ended).cost, Some(1));
         }
     }
 }

@@ -15,9 +15,9 @@ use super::catalogue::{ATTESTED_ROUTE, fill_turn_key};
 use crate::forms::{
     AfterFailure, AttemptAnsweredWithHost, Bind, Bound, CallAnsweredWithHost, CallAsked, CallKind,
     ChooseAsked, Chosen, ChosenWithHost, CooldownWhy, FailureClass, Locality, OffersAsked,
-    PassedOver, RungAsked, ServedBy, SlotAnswer, Unable, after, bounds,
+    PaidBy, PassedOver, RungAsked, ServedBy, SlotAnswer, Unable, after, bounds, wire_params,
 };
-use crate::{cooldown, keys, model_facts, role_binding, schema_fit, verbs, words};
+use crate::{cooldown, keys, model_facts, quote, role_binding, schema_fit, verbs, words};
 use core_pack_api::base::register::Refusal;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::{ActInput, Answer, InnerCall};
@@ -54,6 +54,22 @@ pub(super) fn check(call: &CallAsked) -> Result<(), Refusal> {
     Ok(())
 }
 
+/// Gate and Line refusals before a paid attempt can start. A declined ask is not a budget
+/// shortfall: the walk must still give the caller that refusal, not try another provider.
+fn unpaid(word: &str) -> bool {
+    matches!(
+        word,
+        "gate.no_line_of_place"
+            | "gate.budget_unavailable"
+            | "line.over_cap"
+            | "line.over_grant_maximum"
+            | "line.payer_must_be_asked"
+            | "line.book_not_open"
+            | "line.issuer_unreachable"
+            | "grant.missing_power"
+    )
+}
+
 /// A kind of call: bind, then walk.
 pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     let asked: CallAsked = read(&act.input.args, "the call")?;
@@ -74,9 +90,7 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
         return Err(Refusal::new(FailureClass::Timeout.word(), "the call's deadline had passed when it was bound: no request was started"));
     }
     let catalogue = act.catalogue();
-    // An offer paid by use is not among the bound offers that can serve (the paid path is closed): every attempt of a
-    // walk is one of the two verbs that hold no money.
-    let attempt_verb = if verbs::UNKEPT_CALLS.contains(act.name) { verbs::ATTEMPT_FREE_UNKEPT } else { verbs::ATTEMPT_FREE };
+    let unkept = verbs::UNKEPT_CALLS.contains(act.name);
     let schema_attempts = act.body.count(act.cx, &keys::SCHEMA_ATTEMPTS);
     if asked.schema.is_some() && schema_attempts == 0 {
         return Err(Refusal::new(words::SCHEMA_NOT_MET, format!("{} is 0: a call with a schema is asked of no offer", keys::SCHEMA_ATTEMPTS)));
@@ -133,7 +147,38 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
         // yes has an act to hand the answer to, and the no ends the call refused with nothing sent.
         // The rung's call names the place's fill turn where this walk's own call named it, and nowhere else.
         let binds = act.names_turn.then(|| fill_turn_key(&act.cx.place)).into_iter().collect();
-        let input = ActInput { args: encode(&RungAsked { offer: name.clone(), kind, call: asked.clone(), ends_when_held: false, rung_of_walk: true }), binds, ..ActInput::default() }.encode();
+        // A walk that waited still calls a missing rung, so it can recover a standing answer.
+        let paid = catalogue.offers.get(name).map_or(able.paid, |offer| offer.paid);
+        let attempt_verb = super::attempt::verb(paid, unkept);
+        let amount = if paid == PaidBy::Use {
+            let (Some(model), Some(provider)) = (
+                catalogue.models.get(&able.model),
+                catalogue.providers.get(&able.provider),
+            ) else {
+                return Err(Refusal::new(
+                    words::NOT_CONFIRMED,
+                    "the rows needed to quote a bound attempt are gone: nothing is sent again",
+                ));
+            };
+            let params = wire_params(&asked.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty))
+                .unwrap_or_default();
+            Some(quote::required_quote(model, provider, kind, &asked, &params))
+        } else {
+            None
+        };
+        let input = ActInput {
+            args: encode(&RungAsked {
+                offer: name.clone(),
+                kind,
+                call: asked.clone(),
+                ends_when_held: false,
+                rung_of_walk: true,
+            }),
+            amount,
+            binds,
+            ..ActInput::default()
+        }
+        .encode();
         // One offer is asked again only for a reply that does not fit its schema, at most `model.schema.attempts`
         // times in all, and only over a route the Gate attests is no third party's: none is today (need G35).
         for asking in 1..=schema_attempts {
@@ -147,6 +192,10 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
                 // answer was handed over before (the Gate hands an answer that is not kept ONCE to the act that
                 // waits on it, at every depth). Whether it was served is not known here, so nothing is sent again.
                 InnerCall::DoneNotAtHand(_) => return Err(Refusal::new(words::NOT_CONFIRMED, "an attempt of this call was made before and its answer is not at hand: nothing is sent again")),
+                InnerCall::Refused(refusal) if amount.is_some() && unpaid(refusal.word.as_str()) => {
+                    pass(&mut passed, Unable::Unpaid);
+                    break;
+                }
                 // The attempt verb refused it as resting (it began to rest after this walk was bound): until when
                 // and why are its row's to say.
                 InnerCall::Refused(refusal) if refusal.word == words::OFFER_COOLING => {
@@ -342,6 +391,10 @@ fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], me
     }
     match met.last {
         Some(class) => Refusal::new(class.word(), format!("no offer of the role served; the last one failed ({})", tried.join("; "))),
+        None if passed.iter().any(|offer| offer.why == Unable::Unpaid) => Refusal::new(
+            words::UNPAID,
+            format!("the payer's line could not hold the quote ({})", tried.join("; ")),
+        ),
         None => Refusal::new(words::NO_OFFER, format!("no offer of the role can serve here ({})", tried.join("; "))),
     }
 }

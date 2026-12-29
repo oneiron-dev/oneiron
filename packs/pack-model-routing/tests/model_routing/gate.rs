@@ -15,6 +15,7 @@ use proofs_host::{Vault, refused};
 
 // The doors of an offer's rest (its rows, its clears, its recovery, its probe) are in the module below.
 mod cooldown_doors;
+mod paid;
 
 const HOUR_MS: u64 = 3_600_000;
 

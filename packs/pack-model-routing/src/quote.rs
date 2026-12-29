@@ -5,7 +5,8 @@
 //! cost at the offer's frozen prices; cached tokens are counted at their own price; after a paid call the count is
 //! the reported usage at those prices, or the quote when none is reported. Replaced: the metering door.
 
-use crate::forms::{Prices, Usage};
+use crate::forms::{CallAsked, CallKind, Model, Part, Prices, Provider, Usage};
+use std::collections::BTreeMap;
 
 /// What a request can use at most.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,6 +25,50 @@ pub struct AtMost {
 /// bounds nothing, so it must not shrink the hold.
 pub fn output_tokens_at_most(asked: Option<u64>, models: u64, carried: bool) -> u64 {
     asked.filter(|asked| carried && *asked <= models).unwrap_or(models)
+}
+
+/// The walk requests this hold; the attempt checks it again against its own rows before sending.
+/// Count one token per input byte, including message framing, tool definitions and raw controls.
+/// Only a cap still present after filtering the wire parameters may reduce the quote.
+pub(crate) fn required_quote(
+    model: &Model,
+    provider: &Provider,
+    kind: CallKind,
+    call: &CallAsked,
+    params: &BTreeMap<String, String>,
+) -> u64 {
+    let input = (&call.messages, &call.tools, &call.schema, params);
+    let bytes = postcard::experimental::serialized_size(&input).expect("plain data");
+    // Zero means no ceiling stated, not a promise of no output.
+    let ceiling = [model.max_output_tokens, provider.max_output_tokens]
+        .into_iter()
+        .filter(|limit| *limit != 0)
+        .min()
+        .unwrap_or(u64::MAX);
+    let asked = params
+        .get("max_output_tokens")
+        .and_then(|raw| serde_json::from_str::<u64>(raw).ok());
+    let output_tokens = output_tokens_at_most(asked, ceiling, provider.sends_output_cap);
+    let mut bound = AtMost {
+        input_tokens: bytes as u64,
+        output_tokens,
+        images: u64::from(kind == CallKind::Image),
+        // Speech has no duration field: budget a second per output token.
+        audio_out_secs: if kind == CallKind::Speak { output_tokens } else { 0 },
+        ..AtMost::default()
+    };
+    for part in call.messages.iter().flat_map(|message| &message.parts) {
+        match part {
+            Part::Image { .. } | Part::ImageMask { .. } => bound.images += 1,
+            // No duration accompanies the clip. Allow a whole second per encoded byte.
+            Part::Audio { data, .. } => {
+                bound.audio_in_secs = bound.audio_in_secs.saturating_add(data.len() as u64);
+            }
+            _ => {}
+        }
+    }
+    // Line refuses zero-sized holds, even for a use offer with zero list prices.
+    largest_cost(&model.prices, &bound).max(1)
 }
 
 /// The largest a request can cost at these prices, rounded up; it saturates (old `max_rate`, `quote`).

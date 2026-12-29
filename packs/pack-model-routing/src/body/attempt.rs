@@ -1,9 +1,8 @@
 //! One attempt at one offer: the request handed to the ONE filler the offer's provider names, its answer, and the
 //! offer's cooldown row. Nothing here sends again: a next offer is another act of this verb.
 //!
-//! THE PAID PATH IS CLOSED: a paid request cannot be sent and answered inside its act yet, so the two paid attempt
-//! verbs refuse before anything is read or sent, and the Gate gives the hold of the refused act back. The pack's
-//! notes list what the paid attempt must do when the core carries it.
+//! Before a new send, check that the verb fits the offer and the Gate holds at least the quote.
+//! A run that finds a standing fill settles that answer instead of asking for a new quote.
 
 use super::catalogue::{ATTESTED_ROUTE, Catalogue, cooldown_key, fill_turn_key, no_role, recovered_key};
 use super::{Act, bounded_name, encode, read_with_last_flag, unreadable};
@@ -11,13 +10,14 @@ use crate::call_deadline::CallDeadline;
 use crate::cooldown::{self, AfterAnswer};
 use crate::forms::{
     AttemptAnsweredWithHost, Cooldown, CooldownWhy, Failure, FailureClass, Finish, Locality,
-    ModelLimits, Route, RungAsked, SlotAnswer, SlotRequest, SlotRequestOnRoute, Terminal, Unable,
-    bounds, limits_of, of_refused_fill, raw_control_needs, raw_controls_admitted, wire_params,
+    ModelLimits, PaidBy, Prices, Route, RungAsked, SlotAnswer, SlotRequest, SlotRequestOnRoute,
+    Terminal, Unable, bounds, limits_of, of_refused_fill, raw_control_needs, raw_controls_admitted,
+    wire_params,
 };
-use crate::{keys, kinds, port, role_binding, verbs, words};
+use crate::{UNIT_MICRO_USD, keys, kinds, port, quote, role_binding, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft};
-use core_pack_api::{Answer, BoundEnvelope, PortAnswer, PortCall};
+use core_pack_api::{Amount, Answer, BoundEnvelope, Cost, MoneyRead, PortAnswer, PortCall};
 use std::collections::BTreeMap;
 
 /// The Gate's word for a fill whose ask a person answered with a no.
@@ -89,13 +89,49 @@ fn standing_fill(act: &Act<'_>, catalogue: &Catalogue, named: Option<&Name>) -> 
     Err(not_confirmed("the fill this attempt started stands at a filler no row names here any more"))
 }
 
+/// The same choice for a walk and for the evidence its window must verify.
+pub(super) fn verb(paid: PaidBy, unkept: bool) -> Name {
+    match (paid, unkept) {
+        (PaidBy::Use, false) => verbs::ATTEMPT_PAID,
+        (PaidBy::Use, true) => verbs::ATTEMPT_PAID_UNKEPT,
+        (PaidBy::Free | PaidBy::Plan, false) => verbs::ATTEMPT_FREE,
+        (PaidBy::Free | PaidBy::Plan, true) => verbs::ATTEMPT_FREE_UNKEPT,
+    }
+}
+
+/// Only a paid attempt has both the Gate's hold and the prices to settle it at.
+struct Payment<'a> {
+    held_quote: u64,
+    prices: &'a Prices,
+}
+
+impl Payment<'_> {
+    fn cost(&self, answer: &SlotAnswer) -> Option<Cost> {
+        use FailureClass::*;
+        match answer {
+            SlotAnswer::Served { terminal, .. } => {
+                let usage = terminal.usage.as_ref();
+                let settled = quote::settled_cost(self.prices, usage, self.held_quote);
+                Some(if usage.is_some_and(|u| crate::cache_usage::checked(u).is_ok()) {
+                    Cost::actual(UNIT_MICRO_USD, settled)
+                } else {
+                    Cost::estimated(UNIT_MICRO_USD, settled)
+                })
+            }
+            SlotAnswer::Failed(failure) => match failure.class {
+                NotSent | RouteRefused | InvalidRequest | Unsupported | Auth | SeatSignedOut
+                | RateLimited | QuotaSpent | ContextExceeded => Some(Cost::actual(UNIT_MICRO_USD, 0)),
+                // No proof that nothing was billed: the Gate counts the entire hold.
+                CutAfterSend | Timeout | ServerError | Empty | ContentFiltered => None,
+            },
+        }
+    }
+}
+
 pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let asked: RungAsked = read_with_last_flag(&act.input.args, "the attempt")?;
     super::walk::check(&asked.call)?;
     bounded_name(&asked.offer, "the offer's name")?;
-    if act.name == &verbs::ATTEMPT_PAID || act.name == &verbs::ATTEMPT_PAID_UNKEPT {
-        return Err(Refusal::new(words::PAID_NOT_CARRIED, format!("a paid request cannot be sent and answered inside its act yet: nothing is sent and nothing stays held; {} tries an offer that is free or paid by a plan", verbs::ATTEMPT_FREE)));
-    }
     let (now, health) = (act.cx.at, act.health_bounds());
     let late = CallDeadline::of_caller(asked.call.deadline).expired(now);
     let catalogue = act.catalogue();
@@ -151,7 +187,6 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
         if !binding.able.contains(&asked.offer) && passed != Some(&Unable::OutsideAgent) {
             return Err(match passed {
                 Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
-                Some(Unable::PaidNotCarried) => Refusal::new(words::OFFER_PAID_BY_USE, format!("this offer is paid by use, and a paid request cannot be sent and answered inside its act yet ({})", words::PAID_NOT_CARRIED)),
                 // The one failure a BINDING tells: the role or call is kept on this machine (`role_binding::kept_on_device`).
                 Some(Unable::Failed(FailureClass::RouteRefused)) => {
                     let why = if role_binding::kept_here(
@@ -189,6 +224,41 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let (Some(locality), Some(codec)) = (catalogue.locality(offer), provider.codecs.get(&asked.kind)) else {
         return Err(gone("this offer's provider names no codec for this kind of call"));
     };
+    let model = catalogue.models.get(&offer.model);
+    let is_paid = act.name == &verbs::ATTEMPT_PAID || act.name == &verbs::ATTEMPT_PAID_UNKEPT;
+    if !ran_before && !is_paid && offer.paid == PaidBy::Use {
+        return Err(Refusal::new(
+            words::OFFER_PAID_BY_USE,
+            "this offer is paid by use: a free attempt sends it nothing",
+        ));
+    }
+    if !ran_before && is_paid && offer.paid != PaidBy::Use {
+        return Err(Refusal::new(
+            words::OFFER_NOT_PAID_BY_USE,
+            "this offer is free or paid by a plan: a paid attempt sends it nothing",
+        ));
+    }
+    // Quote only the parameters the filler will see, never a stripped output cap.
+    let params = wire_params(&asked.call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty))
+        .unwrap_or_default();
+    let payment = if is_paid {
+        let Some(MoneyRead { amount: Amount::Given(held_quote), .. }) = &act.input.money else {
+            return Err(unreadable("the paid attempt's quote"));
+        };
+        let model = model.ok_or_else(|| gone("the offer's model is missing"))?;
+        if !ran_before {
+            let required = quote::required_quote(model, provider, asked.kind, &asked.call, &params);
+            if *held_quote < required {
+                return Err(Refusal::new(
+                    words::QUOTE_BELOW_COST,
+                    format!("the hold of {held_quote} is below the quote of {required}: nothing sent"),
+                ));
+            }
+        }
+        Some(Payment { held_quote: *held_quote, prices: &model.prices })
+    } else {
+        None
+    };
     // Off the record: only a filler that said of its own entry that the Gate keeps no answer of it is asked (the
     // port's contract, `SlotDescribed::serve_keeps_no_answer`, as its last report here has it). Every other filler
     // would leave the model's words in a kept answer: it is not called. (A fill that stands was started under the
@@ -219,35 +289,31 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let RungAsked { kind, call, .. } = asked.clone();
     let limits = ModelLimits {
         provider_max_output_tokens: provider.max_output_tokens,
-        ..catalogue
-            .models
-            .get(&offer.model)
-            .map(limits_of)
-            .unwrap_or_default()
+        ..model.map(limits_of).unwrap_or_default()
     };
-    // No route is attested: the parameters kept for an own server are stripped for every filler.
-    let params = wire_params(&call.params, ATTESTED_ROUTE.unwrap_or(Locality::ThirdParty)).unwrap_or_default();
     // A served answer names the catalogue's model on the receipt (`super::served_by`); a failure names none. Both say
     // the host of the offer that was asked: none for one on this machine.
     let answered = |answer: SlotAnswer, batch: Batch| {
         let served = matches!(answer, SlotAnswer::Served { .. });
+        let cost = payment.as_ref().and_then(|payment| payment.cost(&answer));
         let done = Answer {
             output: encode(&AttemptAnsweredWithHost {
                 answer,
                 model: offer.model.clone(),
                 locality,
-                cost: None,
+                cost: cost.as_ref().map(|cost| cost.amount),
                 attempt: act.cx.act,
                 host: provider.host.clone(),
             }),
             batch,
+            cost,
             ..Answer::default()
         };
         Ok(if served { super::served_by(done, &offer.model) } else { done })
     };
     // A raw spelling of a typed control needs the ability the typed field needs (old `admit_raw_controls`): a
     // parameter this model's row does not admit fails the request before the filler is called.
-    let lacks = |ability| !catalogue.models.get(&offer.model).is_some_and(|model| model.abilities.contains(&ability));
+    let lacks = |ability| !model.is_some_and(|model| model.abilities.contains(&ability));
     // (A fill that stands was started when the model's row admitted the call's parameters.)
     if let Some((name, _)) = params.iter().find(|(name, value)| !ran_before && raw_control_needs(name, value).is_some_and(lacks)) {
         return answered(failed(FailureClass::Unsupported, name), Batch::new());
@@ -255,13 +321,6 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
     let request = SlotRequest { kind, model: offer.wire_model.clone(), route, messages: call.messages, tools: call.tools, params, provider_options: BTreeMap::new(), schema: call.schema, deadline: call.deadline, limits, voice: call.voice.as_deref().map(|voice| voice.split_once('/').filter(|(named, _)| *named == offer.provider).map_or(voice, |(_, own)| own).to_string()), raw_controls: raw_controls_admitted(&limits) };
     // The request names its route, the catalogue's name for it (`model.route.<offer>`), after the request's bytes.
     let request = SlotRequestOnRoute { request, route_name: crate::forms::route_name_of(&offer.name) };
-    if !ran_before && offer.paid == crate::forms::PaidBy::Use {
-        let why = format!(
-            "this offer is paid by use, and a paid request cannot be sent and answered inside its act yet ({})",
-            words::PAID_NOT_CARRIED
-        );
-        return Err(Refusal::new(words::OFFER_PAID_BY_USE, why));
-    }
     let fill = |filler: &Name| act.core.call_port(&PortCall::new(port::SLOT, port::SERVE).filled_by(filler.clone()), &encode(&request), Some(&envelope));
     let outcome = match standing {
         None => fill(&provider.filler),
@@ -336,6 +395,5 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
             }
         }
     }
-    // No cost is read back: only a paid attempt has one, and the paid path is closed.
     answered(answer, batch)
 }

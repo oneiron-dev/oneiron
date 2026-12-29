@@ -286,6 +286,46 @@ fn routing_exposes_the_bound_offer() {
 }
 
 #[test]
+fn direct_and_walked_window_evidence_requires_the_offer_payment_and_retention_verb() {
+    let (body, free) = (body(), catalogue());
+    let mut paid = free.clone();
+    let mut offer: OfferRow = paid[0].1.read_in_form().unwrap();
+    offer.paid = PaidBy::Use;
+    paid[0] = row(kinds::OFFER, "far", here(), &offer);
+    let direct = AttemptAsked {
+        offer: "far".into(),
+        kind: CallKind::Generate,
+        call: asked(),
+        ends_when_held: false,
+    };
+    for (walk, attempt, paid_verb) in [
+        (verbs::GENERATE, verbs::ATTEMPT_FREE, verbs::ATTEMPT_PAID),
+        (
+            verbs::GENERATE_UNKEPT,
+            verbs::ATTEMPT_FREE_UNKEPT,
+            verbs::ATTEMPT_PAID_UNKEPT,
+        ),
+    ] {
+        for (entry, args) in [(attempt, encode(&direct)), (walk, encode(&asked()))] {
+            let mut proof = walked(&entry, args, ["far", "near"], &[served("ok")]).remove(0);
+            let resolve =
+                |proof: &Proof, rows: &[Rowed]| codec(&body).resolve(&here(), &encode(proof), rows);
+            assert_eq!(resolve(&proof, &paid), None);
+            if verbs::ATTEMPTS.contains(&entry) {
+                proof.0 = paid_verb.clone();
+            }
+            proof.3 = paid_verb.clone();
+            assert_eq!(resolve(&proof, &free), None);
+            let facts = resolve(&proof, &paid).expect("the paid verb fits");
+            assert_eq!(
+                facts.report.is_some(),
+                paid_verb == verbs::ATTEMPT_PAID_UNKEPT
+            );
+        }
+    }
+}
+
+#[test]
 fn a_proof_or_a_catalogue_that_was_changed_binds_nothing() {
     let body = body();
     let resolves = |proof: &[u8], rows: &[Rowed]| codec(&body).resolve(&here(), proof, rows);
