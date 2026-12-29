@@ -1,18 +1,14 @@
-//! The sentences of the gate (brief, section 6) that turn on who may settle: the install, the hold of an agent's
-//! accept, Check-in's ask, who may answer it, one yes that MERGES once, and the ask and the fork across a close.
-//! Every text is read and written through the Gate's text door (run J3) on a page whose kind admits the documents
-//! pack's writers; the other sentences are in `text_door.rs`.
+// The sentences of the gate (brief, section 6) that turn on who may settle: the install, the hold of an agent's
+// accept, Check-in's ask, who may answer it, one yes that MERGES once, and the ask and the fork across a close.
+// Every text is read and written through the Gate's text door (run J3) on a page whose kind admits the documents
+// pack's writers; the other sentences are in `text_door.rs`.
 
-use crate::{TEST, home, page, vault};
 use core_gate::types::HeldId;
 use core_gate::{CallAnswer, ReceiptEnd};
 use core_grant::Reach;
-use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Name;
 use core_pack_api::decls::grant::Holder;
 use core_pack_api::decls::setting::{SettingPlace, Value};
-use core_pack_api::document::DocumentId;
-use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::store::View;
 use pack_document_editing::forms::{
     AcceptArgs, AcceptHow, AnchorArgs, AnchorSeen, AnchoredEdit, BundleEntryV1, BundleForkAcceptV1,
@@ -21,7 +17,7 @@ use pack_document_editing::forms::{
     StageBundleV1, Verdict,
 };
 use pack_document_editing::{PACK, keys, kinds, verbs, words};
-use proofs_host::{LetIn, Vault, refused};
+use proofs_host::{LetIn, refused};
 
 const TEXT: &str = "the heron stood in the shallows at dawn";
 
@@ -279,6 +275,84 @@ fn competing_replacements_leave_the_proposal_open() {
     assert!(head_moves.is_empty());
     assert_eq!(forks.len(), 2);
     assert!(forks.iter().all(|f| f.state == ForkState::Open));
+}
+
+#[test]
+fn joint_accept_refuses_insert_inside_deleted_span() {
+    let replace = (Placement::ReplaceQuotedSpan, "heron stood", "egret waded");
+    let inside = (Placement::InsertAfterAnchor, "heron", " chick");
+    let after = (Placement::InsertAfterAnchor, "dawn", " quietly");
+    for (first, second, merged) in [
+        (replace, inside, None),
+        (inside, replace, None),
+        (replace, after, Some("the egret waded in the shallows at dawn quietly")),
+    ] {
+        let mut vault = vault();
+        let head = page(&mut vault, "heron", TEXT);
+        let entity = head.entity;
+        let mut edit_fork = |proposal, (placement, quote, text): (Placement, &str, &str)| {
+            let open = ForkArgs {
+                entity,
+                at: None,
+                proposal,
+                reason: None,
+            };
+            let fork: Forked = vault.owner(verbs::FORK, &open, home());
+            let document = fork.fork;
+            let start = TEXT.find(quote).unwrap() as u32;
+            let make = AnchorArgs::Make {
+                document,
+                at: None,
+                start,
+                end: start + quote.len() as u32,
+            };
+            let AnchorSeen::Made(anchor) = vault.owner(verbs::ANCHOR, &make, home()) else {
+                panic!("an anchor on {quote}")
+            };
+            let edit = EditArgs {
+                document,
+                edits: vec![AnchoredEdit {
+                    placement,
+                    anchor,
+                    text: text.into(),
+                }],
+                sources: vec![],
+            };
+            let _: Edited = vault.owner(verbs::EDIT, &edit, home());
+            fork
+        };
+        let first = edit_fork(None, first);
+        edit_fork(Some(first.proposal), second);
+        let accept = AcceptArgs::Proposal {
+            entity,
+            proposal: first.proposal,
+            how: AcceptHow::Merge,
+            each: vec![],
+        };
+        let answer = vault.owner_answer(verbs::ACCEPT, &accept, home());
+        let tree = ReadArgs::Tree { entity, archived: true };
+        let DocumentSeen::Tree { head: now, forks, head_moves, .. } =
+            vault.owner(verbs::READ, &tree, home())
+        else {
+            panic!("a tree")
+        };
+        assert_eq!(forks.len(), 2);
+        if let Some(expected) = merged {
+            proofs_host::done(answer, &verbs::ACCEPT);
+            let [movement] = head_moves.as_slice() else {
+                panic!("one joint head move")
+            };
+            assert_eq!((&movement.before, &movement.after), (&first.base, &now));
+            assert_eq!(text_of(&mut vault, head), expected);
+            assert!(forks.iter().all(|f| f.state == ForkState::Merged));
+        } else {
+            assert_eq!(refused(answer).word, words::BASE_MOVED);
+            assert_eq!(now, first.base);
+            assert_eq!(text_of(&mut vault, head), TEXT);
+            assert!(head_moves.is_empty());
+            assert!(forks.iter().all(|f| f.state == ForkState::Open));
+        }
+    }
 }
 
 #[test]

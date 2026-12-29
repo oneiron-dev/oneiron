@@ -289,6 +289,45 @@ fn removed<'a>(base: &'a DocumentRead, now: &'a DocumentRead) -> impl Iterator<I
     base.places.iter().copied().filter(move |id| !kept.contains(id))
 }
 
+/// The forks admitted to one accept can share insertion anchors, but none may
+/// remove a character another removes or needs for an insertion.
+#[derive(Default)]
+struct JointEdits {
+    removed: HashSet<CharId>,
+    anchors: HashSet<CharId>,
+}
+
+impl JointEdits {
+    fn add(&mut self, base: &DocumentRead, fork: &DocumentRead) -> Result<(), Refusal> {
+        // Each place occurs once. Crossing off survivors leaves exactly the removals.
+        // At each boundary of an inserted run, its anchor is the surviving side.
+        let mut removed: HashSet<_> = base.places.iter().copied().collect();
+        let mut anchors = HashSet::new();
+        let mut previous = None;
+        for &id in &fork.places {
+            let kept = removed.remove(&id);
+            if let Some((left, left_kept)) = previous
+                && left_kept != kept
+            {
+                anchors.insert(if kept { id } else { left });
+            }
+            previous = Some((id, kept));
+        }
+        if !self.removed.is_disjoint(&removed)
+            || !self.removed.is_disjoint(&anchors)
+            || !self.anchors.is_disjoint(&removed)
+        {
+            return Err(Refusal::new(
+                words::BASE_MOVED,
+                "one fork removes text another removes or inserts beside: review them separately",
+            ));
+        }
+        self.removed.extend(removed);
+        self.anchors.extend(anchors);
+        Ok(())
+    }
+}
+
 /// The cuts after the non-reject verdicts, in order. A shipped text with no
 /// active fork selects the first such fork; later joins go into that line.
 fn imports(
@@ -303,7 +342,7 @@ fn imports(
     let mut batch = Batch::new();
     let mut cuts = Vec::new();
     let mut steps = Vec::new();
-    let mut replaced = BTreeSet::new();
+    let mut joint = JointEdits::default();
     for row in joins {
         let from = row.fork;
         let update = shipped.and_then(|text| Some((text, text.update(from)?)));
@@ -319,12 +358,7 @@ fn imports(
             } else {
                 &act.text(act.opened_from(from), Some(&row.base))?
             };
-            if removed(base, &fork).any(|id| !replaced.insert(id)) {
-                return Err(Refusal::new(
-                    words::BASE_MOVED,
-                    "two forks replace the same span: review their changes separately",
-                ));
-            }
+            joint.add(base, &fork)?;
         }
         if from == into {
             cuts.push(preset::as_it_stands(act, kind, from, exact)?);

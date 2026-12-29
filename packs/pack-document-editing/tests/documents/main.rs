@@ -1,10 +1,12 @@
 //! The documents pack in a real, rooted vault through the base host: what of its gate (the brief, section 6) holds
 //! today. The entity with a text document is another pack's: a small test pack (`pages`) owns it here.
 
-mod gate;
 mod mend;
 mod pages;
 mod text_door;
+
+// Register the Gate tests under their exact names in the documents test target.
+include!("gate.rs");
 
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::document::DocumentId;
