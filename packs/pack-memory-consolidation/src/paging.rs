@@ -22,13 +22,16 @@ pub fn page_in_windows<R, T, E>(
         let ended = rows.len() < WINDOW;
         read_count += rows.len();
         for (key, row) in rows {
-            cursor = Some(key.clone());
+            if cursor.as_deref().is_some_and(|prev| key.as_slice() <= prev) {
+                return Ok((kept, false, read_count));
+            }
             if let Some(t) = keep(&key, row)? {
                 if kept.len() == limit {
                     return Ok((kept, true, read_count));
                 }
                 kept.push(t);
             }
+            cursor = Some(key);
         }
         if ended {
             return Ok((kept, false, read_count));
@@ -43,6 +46,20 @@ mod tests {
 
     fn keys(n: u32) -> Vec<Vec<u8>> {
         (0..n).map(|i| i.to_be_bytes().to_vec()).collect()
+    }
+
+    #[test]
+    fn a_window_that_repeats_the_cursor_stops_before_the_duplicate() {
+        let mut windows = 0;
+        let read = |_: Option<&[u8]>, window: usize| {
+            windows += 1;
+            assert!(windows <= 2);
+            (0..window).map(|i| (i.to_be_bytes().to_vec(), i)).collect()
+        };
+        let (page, more, _) =
+            page_in_windows(read, None, usize::MAX, |_, i| Ok::<_, ()>(Some(i))).unwrap();
+        assert_eq!(page.len(), WINDOW);
+        assert!(!more);
     }
 
     proptest! {

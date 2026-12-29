@@ -852,7 +852,19 @@ impl MemoryCalls for ActMemory<'_> {
     /// The sources of a row the act's own view gives, read through the act's whole shown view: each by its key
     /// where the act's view gives it, counted where not.
     fn sources_of(&self, _handed: &dyn View, row: &RowKey) -> Option<SourcesOf> {
-        core_memory::sources_of(SideRows(&self.0.whole()), &|key| self.shown(key), row)
+        if !self.shown(row) {
+            return None;
+        }
+        let named = core_memory::lineage_of(&*self.0.base_ref(), row)?.written_from;
+        if named.is_empty() {
+            return None;
+        }
+        let total = named.len();
+        let shown: Vec<_> = named.into_iter().filter(|key| self.shown(key)).collect();
+        Some(SourcesOf {
+            not_shown: total - shown.len(),
+            shown,
+        })
     }
     /// The rows of a kind the calling pack declared that the act's own view gives and that were written from a
     /// source it gives.

@@ -44,7 +44,7 @@ use core_scope::reader::{Proved, Sources, reader_scope};
 use core_scope::{ScopeValue, Sight};
 use core_store::Snapshot;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 pub mod case_sources;
@@ -290,14 +290,14 @@ pub struct NarrowedView {
     body: BodyOf,
     /// The caller first, then each of the audience. Never empty.
     readers: Vec<Reader>,
-    served: RefCell<BTreeMap<RowKey, ServedRow>>,
+    served: RefCell<Arc<BTreeMap<RowKey, ServedRow>>>,
     /// Whether a cross-pack helper has already given this act a held row.
     held_from_helper: std::cell::Cell<bool>,
     /// A row served again at another version than its first (its own inner act changed it): each such reading,
     /// judged beside the first ([`NarrowedView::sources`]).
     served_again: RefCell<Vec<ServedRow>>,
     /// Exact snapshot indices in `earlier` (or `earlier.len()` for `base`) where each `(key, version)` was served.
-    served_at: RefCell<BTreeMap<(RowKey, Id), Vec<usize>>>,
+    served_at: RefCell<Arc<BTreeMap<(RowKey, Id), Vec<usize>>>>,
     made: RefCell<MadeByMemory>,
     /// The proved writer of the act this view was made for ([`NarrowedView::written_by`]).
     writer: Option<core_rows::memory::Writer>,
@@ -329,6 +329,9 @@ pub struct NarrowedView {
     /// once per row and pass. Never asked while a sum is being taken, so the sum notes every table its judgement reads;
     /// it goes when the act sees its own inner commit (`base` changes), as `documents_given` does.
     document_judgements: RefCell<BTreeMap<EntityId, Vec<(Reader, HeldFor, bool)>>>,
+    /// Visibility for this body's ordinary reads of this snapshot. A sum must still
+    /// read every table the judgement depends on, even for a previously seen key.
+    row_judgements: RefCell<HashMap<RowKey, bool>>,
     /// For each prefix of `memory.document` this act's view scanned, the rows of it the view gave (job
     /// oneiron-engine-perf-build-opus-20261229): a list reads each note's document three times (whether it is given
     /// whole, its newest edit, its version), and each read judged every row again. A later scan of the same prefix
@@ -348,7 +351,7 @@ pub struct NarrowedView {
     weighing: std::cell::Cell<u32>,
     /// The rows given only while one weighed and never handed whole since ([`View::returns`], or a read of their own):
     /// served, and no use of them ([`NarrowedView::weighed`]).
-    weighed: RefCell<BTreeSet<RowKey>>,
+    weighed: RefCell<Arc<BTreeSet<RowKey>>>,
     /// The act's deadline ([`NarrowedView::end_reads_at`]): the clock, and its reading at which the reads end.
     ends: RefCell<Option<(StepClock, u64)>>,
     /// Set when a read was cut there: it had more to do.
@@ -386,6 +389,18 @@ struct KeptSum {
     tables: Arc<Tables>,
     sum: Vec<u8>,
     held: Vec<ServedRow>,
+}
+
+/// A whole count made through a fresh view of one snapshot. Keep its evidence with
+/// the counts, not just the held rows of a corpus sum. Further serves use copy-on-write.
+struct KeptCount {
+    tables: Arc<Tables>,
+    query: Vec<u8>,
+    counts: Vec<u8>,
+    served: Arc<BTreeMap<RowKey, ServedRow>>,
+    served_at: Arc<BTreeMap<(RowKey, Id), Vec<usize>>>,
+    weighed: Arc<BTreeSet<RowKey>>,
+    proof: (Vec<Shown>, bool),
 }
 
 /// What Memory's moves made for the body of one act, kept by the act's own view as its door answers
@@ -619,11 +634,11 @@ impl NarrowedView {
             base: RefCell::new(read.snapshot.clone().shown()),
             earlier: RefCell::new(Vec::new()),
             served_again: RefCell::new(Vec::new()),
-            served_at: RefCell::new(BTreeMap::new()),
+            served_at: RefCell::default(),
             tables: read.tables.clone(),
             body,
             readers,
-            served: RefCell::new(BTreeMap::new()),
+            served: RefCell::default(),
             held_from_helper: std::cell::Cell::new(false),
             made: RefCell::default(),
             writer: None,
@@ -635,12 +650,13 @@ impl NarrowedView {
             shown_kept: RefCell::new(None),
             documents_given: RefCell::new(BTreeMap::new()),
             document_judgements: RefCell::new(BTreeMap::new()),
+            row_judgements: RefCell::default(),
             document_scans: RefCell::new(BTreeMap::new()),
             run_sight: None,
             inputs: inputs::InputsOnly::default(),
             searched: std::cell::Cell::new(false),
             weighing: std::cell::Cell::new(0),
-            weighed: RefCell::new(BTreeSet::new()),
+            weighed: RefCell::default(),
             ends: RefCell::new(None),
             cut: std::cell::Cell::new(false),
             heard_rows: BTreeMap::new(),
@@ -678,6 +694,7 @@ impl NarrowedView {
         mut self,
         heard_rows: BTreeMap<RowKey, crate::types::HeardRow>,
     ) -> NarrowedView {
+        self.row_judgements.get_mut().clear();
         self.heard_rows = heard_rows;
         self
     }
@@ -692,6 +709,7 @@ impl NarrowedView {
     /// holder
     /// (`0..disclosure.holders.len()`) and every proved Owner reader (`is_proved_owner_id`).
     pub fn with_viewer_disclosure(mut self, disclosure: ViewerDisclosure) -> NarrowedView {
+        self.row_judgements.get_mut().clear();
         self.viewer_disclosure = Some(Box::new(disclosure));
         self
     }
@@ -752,6 +770,7 @@ impl NarrowedView {
     /// reader must still admit a row, so it can NOT give a held row to an act whose caller is not its holder or the
     /// Owner.
     pub fn with_packs_on_the_way(mut self, packs: &[bool]) -> NarrowedView {
+        self.row_judgements.get_mut().clear();
         self.packs = (0..self.readers.len())
             .map(|at| packs.get(at).copied().unwrap_or(false))
             .collect();
@@ -792,6 +811,7 @@ impl NarrowedView {
     /// Can only narrow what this view serves; never widens any reader or rule.
     pub fn with_run_sight(mut self, sight: run_sight::RunSight) -> NarrowedView {
         let sticky = sight.case_sources.clone().unwrap_or_default();
+        self.row_judgements.get_mut().clear();
         self.run_sight = Some(Box::new(RunSightState {
             sight,
             case_sources_sticky: RefCell::new(sticky),
@@ -803,6 +823,7 @@ impl NarrowedView {
     /// Attaches what the input-only runs on this act's way were given, beside the run sight of the same cut.
     /// Can only narrow what this view serves; never widens any reader or rule.
     pub fn with_inputs_only(mut self, inputs: inputs::InputsOnly) -> NarrowedView {
+        self.row_judgements.get_mut().clear();
         self.inputs = inputs;
         self
     }
@@ -947,6 +968,10 @@ impl NarrowedView {
         self.base.borrow().clone()
     }
 
+    pub(crate) fn base_ref(&self) -> std::cell::Ref<'_, Snapshot> {
+        self.base.borrow()
+    }
+
     /// Needs BOOK-N2 and EXP-N1: an inner act of THIS act (a verb it called, a port it filled) committed, and the
     /// store as that commit left it is `now`; from here the view reads it, so the body is shown the rows its own inner
     /// act just wrote, through the same narrowing (the readers, the body's kinds, every reader rule). Only the Gate
@@ -966,6 +991,7 @@ impl NarrowedView {
         self.shown_kept.borrow_mut().take();
         self.documents_given.borrow_mut().clear();
         self.document_judgements.borrow_mut().clear();
+        self.row_judgements.borrow_mut().clear();
         self.document_scans.borrow_mut().clear();
         if let Some(state) = self.run_sight.as_deref() {
             state.case_sources_cache.borrow_mut().take();
@@ -1038,6 +1064,7 @@ impl NarrowedView {
         let (base, earlier) = (self.base.borrow(), self.earlier.borrow());
         let (served, again) = (self.served.borrow(), self.served_again.borrow());
         let served_at = self.served_at.borrow();
+        let mut marks = word_sources::SourceMarks::new(&base, earlier.len());
         for s in served.values().chain(again.iter()) {
             word_sources::collect_served_shown(
                 &base,
@@ -1046,6 +1073,7 @@ impl NarrowedView {
                 s,
                 &mut out,
                 &mut proved,
+                &mut marks,
             );
         }
         (out.into_values().collect(), proved)
@@ -1082,6 +1110,26 @@ impl NarrowedView {
     }
 
     fn record(&self, key: &RowKey, row: &Row) {
+        // Only held rows contribute to a kept sum. They must be saved even on a repeat.
+        let summing = self.summing.borrow().is_some();
+        if summing && row.readers.is_none() {
+            return;
+        }
+        self.note_weighed(key);
+        let snap_idx = self.earlier.borrow().len();
+        if !summing && let Some(was) = self.served.borrow().get(key) {
+            // Before the first inner commit every serve is from the same immutable
+            // snapshot: the version and its sole served_at index are already known.
+            if snap_idx == 0
+                || self
+                    .served_at
+                    .borrow()
+                    .get(&(key.clone(), was.version))
+                    .is_some_and(|indices| indices.last() == Some(&snap_idx))
+            {
+                return;
+            }
+        }
         let served = ServedRow {
             key: key.clone(),
             version: row.version(),
@@ -1090,13 +1138,7 @@ impl NarrowedView {
             part: None,
             readers: row.readers.clone(),
         };
-        // A row read for a sum this view keeps is given as part of the sum, the first time and each time the sum
-        // is given again alike: every reader of the act may read it (`gives`), and only a held row is recorded as
-        // served, so the served floor is the same whether the sum was kept or not.
         if let Some(held) = self.summing.borrow_mut().as_mut() {
-            if served.readers.is_none() {
-                return;
-            }
             held.push(served.clone());
         }
         self.record_served(served);
@@ -1107,48 +1149,38 @@ impl NarrowedView {
     fn note_weighed(&self, key: &RowKey) {
         if self.weighing.get() > 0 || self.summing.borrow().is_some() {
             if !self.served.borrow().contains_key(key) {
-                self.weighed.borrow_mut().insert(key.clone());
+                Arc::make_mut(&mut *self.weighed.borrow_mut()).insert(key.clone());
             }
         } else if !self.weighed.borrow().is_empty() {
-            self.weighed.borrow_mut().remove(key);
+            Arc::make_mut(&mut *self.weighed.borrow_mut()).remove(key);
         }
     }
 
     /// The rows this view gave only to be weighed (objective 52): every other row of [`NarrowedView::served`] was
     /// handed to the body whole, a use of it.
     pub fn weighed(&self) -> BTreeSet<RowKey> {
-        self.weighed.borrow().clone()
+        self.weighed.borrow().as_ref().clone()
     }
 
     fn record_served(&self, served: ServedRow) {
-        self.note_weighed(&served.key);
         let snap_idx = self.earlier.borrow().len();
         let mut served_at = self.served_at.borrow_mut();
-        let indices = served_at
+        let indices = Arc::make_mut(&mut *served_at)
             .entry((served.key.clone(), served.version))
             .or_default();
-        if indices.last().copied() != Some(snap_idx) {
-            indices.push(snap_idx);
-            self.shown_kept.borrow_mut().take();
+        if indices.last() == Some(&snap_idx) {
+            return;
         }
-        let key = &served.key;
-        let mut first = self.served.borrow_mut();
-        match first.get(key) {
-            None => {
-                first.insert(key.clone(), served);
-                self.shown_kept.borrow_mut().take();
+        let new_version = indices.is_empty();
+        indices.push(snap_idx);
+        self.shown_kept.borrow_mut().take();
+        if new_version {
+            let mut first = self.served.borrow_mut();
+            if first.contains_key(&served.key) {
+                self.served_again.borrow_mut().push(served);
+            } else {
+                Arc::make_mut(&mut *first).insert(served.key.clone(), served);
             }
-            Some(was) if was.version != served.version => {
-                let mut again = self.served_again.borrow_mut();
-                if !again
-                    .iter()
-                    .any(|s| s.key == served.key && s.version == served.version)
-                {
-                    again.push(served);
-                    self.shown_kept.borrow_mut().take();
-                }
-            }
-            Some(_) => {}
         }
     }
 
@@ -1244,6 +1276,26 @@ impl NarrowedView {
     }
 
     fn gives_as(
+        &self,
+        body: &BodyOf,
+        key: &RowKey,
+        row: &Row,
+        extra: Option<&crate::types::HeardRow>,
+    ) -> bool {
+        let cache = extra.is_none()
+            && std::ptr::eq(body, &self.body)
+            && self.summing.borrow().is_none();
+        if cache && let Some(&given) = self.row_judgements.borrow().get(key) {
+            return given;
+        }
+        let given = self.judge_row(body, key, row, extra);
+        if cache {
+            self.row_judgements.borrow_mut().insert(key.clone(), given);
+        }
+        given
+    }
+
+    fn judge_row(
         &self,
         body: &BodyOf,
         key: &RowKey,
@@ -2494,7 +2546,7 @@ impl View for NarrowedView {
 
     fn returns(&self, key: &RowKey) {
         if !self.weighed.borrow().is_empty() {
-            self.weighed.borrow_mut().remove(key);
+            Arc::make_mut(&mut *self.weighed.borrow_mut()).remove(key);
         }
     }
 
@@ -2545,6 +2597,84 @@ impl View for NarrowedView {
         self.tables.kinds.get(kind).map(|kind| kind.readers)
     }
 
+    fn counted(
+        &self,
+        what: &[u8],
+        count: &mut dyn FnMut() -> Result<Vec<u8>, core_base::register::Refusal>,
+    ) -> Result<Vec<u8>, core_base::register::Refusal> {
+        let BodyOf::Pack(pack) = &self.body else {
+            return count();
+        };
+        if self.weighing.get() == 0
+            || self.run_sight.is_some()
+            || !self.inputs.is_empty()
+            || !self.heard_rows.is_empty()
+            || self.viewer_disclosure.is_some()
+            || self.ends.borrow().is_some()
+            || self.summing.borrow().is_some()
+            || !self.earlier.borrow().is_empty()
+            || !self.served.borrow().is_empty()
+            || !self.row_judgements.borrow().is_empty()
+            || !self.document_judgements.borrow().is_empty()
+            || !self.documents_given.borrow().is_empty()
+            || !self.document_scans.borrow().is_empty()
+            || !self.index_rows_now.borrow().is_empty()
+        {
+            return count();
+        }
+        // One slot per pack, not one large proof per possible query. Compare full
+        // reader identities and sights, including the packs acting for the caller.
+        let slot = [b"gate.count/".as_slice(), pack.as_str().as_bytes()].concat();
+        let readers: Vec<(u8, Id, &[Sight])> = self
+            .readers
+            .iter()
+            .map(|reader| match reader {
+                Reader::Everything { reader, .. } => (0, *reader, &[][..]),
+                Reader::EveryWorld { reader, .. } => (1, *reader, &[][..]),
+                Reader::Value(value) => (2, value.reader, &value.sights[..]),
+            })
+            .collect();
+        let query = postcard::to_allocvec(&(what, self.kept_from, &self.packs, readers))
+            .expect("reader scopes encode");
+        if let Some(hit) = self
+            .base
+            .borrow()
+            .kept(&slot)
+            .and_then(|value| value.downcast::<KeptCount>().ok())
+            .filter(|hit| Arc::ptr_eq(&self.tables, &hit.tables) && query == hit.query)
+        {
+            *self.served.borrow_mut() = hit.served.clone();
+            *self.served_at.borrow_mut() = hit.served_at.clone();
+            *self.weighed.borrow_mut() = hit.weighed.clone();
+            *self.shown_kept.borrow_mut() = Some(hit.proof.clone());
+            return Ok(hit.counts.clone());
+        }
+        self.base.borrow_mut().note_reads();
+        let result = count();
+        // Include the tables read by the proof (notably live marks), even when
+        // they were not needed to admit a row. Never save a partial count.
+        let proof = result.as_ref().ok().map(|_| self.shown_and_proof());
+        let read = self.base.borrow_mut().reads_noted();
+        if let (Ok(counts), Some(proof), Some(read)) = (&result, proof, read)
+            && !self.cut.get()
+            && self.earlier.borrow().is_empty()
+            && self.base.borrow().fault().is_none()
+            && !self.held_from_helper()
+        {
+            let kept = KeptCount {
+                tables: self.tables.clone(),
+                query,
+                counts: counts.clone(),
+                served: self.served.borrow().clone(),
+                served_at: self.served_at.borrow().clone(),
+                weighed: self.weighed.borrow().clone(),
+                proof,
+            };
+            self.base.borrow().keep(&slot, &read, Arc::new(kept));
+        }
+        result
+    }
+
     /// The sum kept under `what` for this view's body and readers, when no table it was read from has changed
     /// (`core_store::Snapshot::kept`). `None`: from here the tables the store is read from are noted, until `keep`
     /// (unless the view is already past its deadline, when no sum is opened).
@@ -2570,6 +2700,7 @@ impl View for NarrowedView {
                 // The rows of a sum were weighed for it, not handed (objective 52).
                 self.weighs(true);
                 for served in &kept.held {
+                    self.note_weighed(&served.key);
                     self.record_served(served.clone());
                 }
                 self.weighs(false);
@@ -2676,9 +2807,8 @@ impl View for NarrowedView {
     }
 
     /// The range is read in windows, each narrowed before the cut at `limit`, so a withheld row never
-    /// takes the place of a row the body may see. The first window holds `limit` rows and each next
-    /// one twice the last, from just after the last key read: a page costs the rows up to its last
-    /// given row and at most as many again, not the rest of the table (need VIEWS-N5).
+    /// takes the place of a row the body may see. Windows double from `limit` up to
+    /// `ROWS_AT_ONCE`, always starting strictly after the last key read (need VIEWS-N5).
     fn scan_range(
         &self,
         table: &Name,
@@ -2688,23 +2818,29 @@ impl View for NarrowedView {
     ) -> Vec<(Vec<u8>, Row)> {
         let (mut out, mut cursor, mut window) = (Vec::new(), from.to_vec(), limit);
         while out.len() < limit {
-            let rows = self.base.borrow().scan_range(table, &cursor, to, window);
-            let ended = rows.len() < window;
-            if let Some((last, _)) = rows.last() {
-                cursor = [last.as_slice(), &[0]].concat();
+            let take = window.min(ROWS_AT_ONCE);
+            let rows = self.base.borrow().scan_range(table, &cursor, to, take);
+            let Some((last, _)) = rows.last() else { break };
+            if last < &cursor {
+                break;
             }
+            cursor.clone_from(last);
+            cursor.push(0);
+            let ended = rows.len() < take;
             out.extend(self.given(table, rows));
             if ended {
                 break;
             }
             window = window.saturating_mul(2);
         }
-        out.truncate(limit);
-        for (k, row) in &out {
-            self.record(&RowKey::new(table.clone(), k.clone()), row);
-        }
         out.into_iter()
-            .map(|(k, row)| (k.clone(), self.handed(&RowKey::new(table.clone(), k), row)))
+            .take(limit)
+            .map(|(k, row)| {
+                let key = RowKey::new(table.clone(), k);
+                self.record(&key, &row);
+                let row = self.handed(&key, row);
+                (key.key, row)
+            })
             .collect()
     }
 
@@ -3659,6 +3795,118 @@ mod tests {
             search(&view(&fresh, owner()), "harbour"),
             "the Owner is not given ann's sum"
         );
+    }
+
+    #[test]
+    fn row_judgements_cache_clears_on_inner_commit_and_preserves_served_accounting() {
+        use core_rows::readers::Readers;
+
+        let mut v = vault();
+        let here = world("a");
+        let key = put(&mut v, owner(), here, level::PRIVATE, "plans", "a1").unwrap();
+        let source = put(&mut v, owner(), here, level::PRIVATE, "survey", "a2").unwrap();
+        let base = v.store.snapshot();
+        let row = base.get(&key).unwrap();
+        let readers = Readers::named([id("ann")]);
+        let held =
+            Draft::new(key.clone(), NOTE, here, row.body).with_readers(Some(readers.clone()));
+        let lineage = core_memory::lineage_for(&base, &[source.clone()]).unwrap();
+        let side = Draft::of(
+            core_memory::lineage_key(&key),
+            core_rows::memory::KIND_LINEAGE,
+            here,
+            &lineage,
+        );
+        v.write
+            .apply(Change::from_batch(
+                Batch::new().put(held).put(side),
+                &row.stamp,
+            ))
+            .unwrap();
+
+        let ann = || person("ann", &[here], level::PRIVATE);
+        let act = view(&v, ann());
+        let _ = act.weighs(true);
+        act.counted(b"plans", &mut || {
+            let first = act.get(&key).unwrap();
+            assert_eq!(act.row_judgements.borrow().get(&key), Some(&true));
+            assert_eq!(act.get(&key), Some(first));
+            Ok(vec![1])
+        })
+        .unwrap();
+        let _ = act.weighs(false);
+        let served = act.served();
+        let shown = act.shown();
+        assert_eq!(served.len(), 1);
+        assert_eq!(act.weighed(), BTreeSet::from([key.clone()]));
+        assert_eq!(act.served_floor(), Some(readers.clone()));
+        assert!(shown.iter().any(|s| s.row == shown_id(&source)));
+        assert_eq!(act.sources(), Sources::unaddressed(shown.clone()));
+
+        let replay = view(&v, ann());
+        let _ = replay.weighs(true);
+        replay
+            .counted(b"plans", &mut || panic!("the same count is kept"))
+            .unwrap();
+        let _ = replay.weighs(false);
+        assert_eq!(replay.served(), served);
+        assert_eq!(replay.weighed(), act.weighed());
+        assert_eq!(replay.sources(), act.sources());
+        assert_eq!(replay.served_floor(), Some(readers.clone()));
+
+        act.get(&key).unwrap();
+        assert!(act.weighed().is_empty());
+        assert!(act.shown_kept.borrow().is_some());
+        assert_eq!(act.served(), served);
+        let cx = WriteContext {
+            writer: Writer {
+                id: id("owner"),
+                class: WriterClass::Human,
+            },
+            at: Moment(75),
+        };
+        let archive = core_memory::archive(&v.store.snapshot(), &cx, &key).unwrap();
+        v.write
+            .apply(Change::from_batch(archive, &row.stamp))
+            .unwrap();
+        act.see_own_inner_commit(v.store.snapshot());
+        assert!(act.row_judgements.borrow().is_empty());
+        assert!(act.get(&key).is_none());
+        assert_eq!(act.row_judgements.borrow().get(&key), Some(&false));
+        assert_eq!(act.served(), served);
+        assert_eq!(act.shown(), shown);
+        assert_eq!(act.sources(), replay.sources());
+        assert_eq!(act.served_floor(), Some(readers));
+    }
+
+    #[test]
+    fn range_limits_cut_only_after_withheld_rows_and_serve_each_result_once() {
+        let mut v = vault();
+        let here = world("a");
+        let mut visible = Vec::new();
+        for i in 0..16 {
+            let place = if i < 2 { here } else { world("b") };
+            let key = put(
+                &mut v,
+                owner(),
+                place,
+                level::PRIVATE,
+                "note",
+                &i.to_string(),
+            )
+            .unwrap();
+            if place == here {
+                visible.push(key);
+            }
+        }
+        visible.sort();
+        for limit in [0, 1, usize::MAX] {
+            let act = view(&v, person("ann", &[here], level::PRIVATE));
+            let rows = act.scan_range(&core_rows::memory::TABLE_RECORD, b"", None, limit);
+            let keys: Vec<_> = act.served().into_iter().map(|s| s.key).collect();
+            assert_eq!(keys, visible[..limit.min(visible.len())]);
+            assert!(rows.iter().map(|(k, _)| k).eq(keys.iter().map(|k| &k.key)));
+        }
     }
 
     // A row lowered after it was read must still be judged at the band it was served at, or the shown floor drops.

@@ -496,6 +496,16 @@ pub trait View {
     }
     /// Takes the sum computed since [`View::kept`] answered `None` for `what`.
     fn keep(&self, _what: &[u8], _sum: &[u8]) {}
+    /// A read-only count with all its reads recorded, including unheld rows and their sources.
+    /// Unlike a corpus sum, this can only be reused together with the full record of what
+    /// was served. `what` names the count and all its inputs other than the view's rows.
+    fn counted(
+        &self,
+        _what: &[u8],
+        count: &mut dyn FnMut() -> Result<Vec<u8>, core_base::register::Refusal>,
+    ) -> Result<Vec<u8>, core_base::register::Refusal> {
+        count()
+    }
     /// A value computed from the rows of `tables` ALONE, kept beside the store under `what` ([`View::keep_from`]),
     /// where the view keeps such values and none of those tables changed since (row
     /// m3-hook-reads-flat-with-the-companies: the rosters of every room, folded for one reader, read once a change of

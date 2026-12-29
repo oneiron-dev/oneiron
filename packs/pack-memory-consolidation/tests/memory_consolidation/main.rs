@@ -20,6 +20,7 @@ use proofs_host::{Build, LetIn, Vault, decode, done, refused};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
+mod health;
 mod markers;
 mod settle;
 

@@ -24,7 +24,7 @@ use core_rows::scope::{Moment, Place, level};
 use core_rows::store::{Row, RowKey, View};
 use core_scope::audience::Shown;
 use core_store::Snapshot;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Proved source group for one served row at one exact revision.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -626,14 +626,54 @@ pub(crate) fn plain_row_level(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
     }
 }
 
+/// One proof pass. All readings share the live mark, but each earlier snapshot
+/// can disagree with it (and with other earlier snapshots) for the same source.
+pub(super) struct SourceMarks<'a> {
+    live: &'a Snapshot,
+    current: HashMap<RowKey, (Id, MarkState)>,
+    earlier: Vec<HashMap<RowKey, MarkState>>,
+}
+
+impl<'a> SourceMarks<'a> {
+    pub(super) fn new(live: &'a Snapshot, live_idx: usize) -> Self {
+        Self {
+            live,
+            current: HashMap::new(),
+            earlier: vec![HashMap::new(); live_idx],
+        }
+    }
+
+    fn states(
+        &mut self,
+        key: &RowKey,
+        at: &Snapshot,
+        idx: usize,
+    ) -> (Id, MarkState, Option<MarkState>) {
+        let (id, live) = self.current.get(key).copied().unwrap_or_else(|| {
+            let pair = (shown_id(key), mark_state(self.live, key));
+            self.current.insert(key.clone(), pair);
+            pair
+        });
+        let earlier = self.earlier.get_mut(idx).map(|marks| {
+            marks.get(key).copied().unwrap_or_else(|| {
+                let state = mark_state(at, key);
+                marks.insert(key.clone(), state);
+                state
+            })
+        });
+        (id, live, earlier)
+    }
+}
+
 /// Collects one served row and its lineage sources into `out` for `NarrowedView::shown_and_proof`.
-pub(crate) fn collect_served_shown(
+pub(super) fn collect_served_shown(
     base: &Snapshot,
     earlier: &[Snapshot],
     served_at: &BTreeMap<(RowKey, Id), Vec<usize>>,
     s: &crate::types::ServedRow,
     out: &mut BTreeMap<(Id, Place, Moment), Shown>,
     proved: &mut bool,
+    marks: &mut SourceMarks<'_>,
 ) {
     let snaps = served_snapshots(base, earlier, served_at, &s.key, s.version);
     let id = shown_id(&s.key);
@@ -652,11 +692,10 @@ pub(crate) fn collect_served_shown(
     }
     let live_idx = earlier.len();
     let mut row_level = 0u8;
-    let base_same = base.get(&s.key).filter(|r| r.version() == s.version);
-    let base_absent = base.get(&s.key).is_none();
+    let live = (!earlier.is_empty()).then(|| base.get(&s.key)).flatten();
     for (idx, at, row) in snaps {
         row_level = row_level.max(collect_row_band(at, &s.key, &row, proved));
-        collect_lineage_shown(at, base, s, &mut row_level, out, proved);
+        collect_lineage_shown(at, idx, s, &mut row_level, out, proved, marks);
         if idx != live_idx {
             apply_mark_to_served(base, &s.key, &mut row_level, proved);
             if s.key.table == TABLE_DOCUMENT {
@@ -666,12 +705,13 @@ pub(crate) fn collect_served_shown(
                     apply_mark_to_served(base, &entity_key(entity), &mut row_level, proved);
                 }
             }
-            if let Some(ref base_row) = base_same {
+            if let Some(base_row) = &live {
+                if base_row.version() != s.version {
+                    continue;
+                }
                 row_level = row_level.max(collect_row_band(base, &s.key, base_row, proved));
-                collect_lineage_shown(base, base, s, &mut row_level, out, proved);
-            } else if base_absent {
-                collect_lineage_shown(base, base, s, &mut row_level, out, proved);
             }
+            collect_lineage_shown(base, live_idx, s, &mut row_level, out, proved, marks);
         }
     }
     merge_shown(
@@ -686,18 +726,20 @@ pub(crate) fn collect_served_shown(
 }
 
 fn collect_row_band(snap: &Snapshot, key: &RowKey, row: &Row, proved: &mut bool) -> u8 {
-    let mut row_level = super::level_of(snap, key, row);
-    if is_content_table(&key.table) && strict_content_level(snap, key, row).is_none() {
-        *proved = false;
-    }
-    if !is_content_table(&key.table)
-        && decode_kept_level(&key.table, &row.body).is_none()
-        && row_of_side_key(key).is_none()
-        && !key.table.is_under(&INDEX_PREFIX)
-        && plain_band_of(snap, key, row) == PlainBand::Unproved
-    {
-        *proved = false;
-    }
+    let mut row_level = if is_content_table(&key.table) {
+        if strict_content_level(snap, key, row).is_none() {
+            *proved = false;
+        }
+        super::level_of(snap, key, row)
+    } else if row_of_side_key(key).is_some() || key.table.is_under(&INDEX_PREFIX) {
+        super::level_of(snap, key, row)
+    } else {
+        // Check the live source floor once for both the level and its proof.
+        plain_band_strict(snap, key, row).unwrap_or_else(|| {
+            *proved = false;
+            level::SEALED
+        })
+    };
     apply_mark_to_served(snap, key, &mut row_level, proved);
     if key.table == TABLE_DOCUMENT {
         if let Some(entity) = checked_document_entity(key, row) {
@@ -720,11 +762,12 @@ fn apply_mark_to_served(snap: &Snapshot, key: &RowKey, row_level: &mut u8, prove
 
 fn collect_lineage_shown(
     at: &Snapshot,
-    live: &Snapshot,
+    idx: usize,
     s: &crate::types::ServedRow,
     row_level: &mut u8,
     out: &mut BTreeMap<(Id, Place, Moment), Shown>,
     proved: &mut bool,
+    marks: &mut SourceMarks<'_>,
 ) {
     match lineage_held(at, &s.key) {
         Held::Ground => {}
@@ -742,10 +785,10 @@ fn collect_lineage_shown(
                 None => {}
             }
             for (source, mark) in &lineage.sources {
-                let sid = shown_id(source);
+                let (sid, live, earlier) = marks.states(source, at, idx);
                 let mut src_redacted = false;
-                for check_snap in [at, live] {
-                    match mark_state(check_snap, source) {
+                for state in std::iter::once(live).chain(earlier) {
+                    match state {
                         MarkState::Unproved => {
                             *proved = false;
                             *row_level = level::SEALED;

@@ -59,6 +59,43 @@ fn member(who: &str, room: &RoomRoster, thread: &PrivateThread) -> ScopeValue {
     reader_scope(id(who), Moment(100), Proved::Sights(&sights))
 }
 
+#[test]
+fn repeated_turn_reads_follow_the_exact_roster_of_each_snapshot() {
+    let (store, mut handle) = Store::open_in_memory();
+    let here = place("room");
+    let ana = human("ana");
+    let room = RoomRoster::make_at(here, RoomRoles::shipped(), &ana, Moment(1))
+        .unwrap()
+        .roster;
+    let put = |room: &RoomRoster| {
+        Batch::new().put(Draft::new(
+            RowKey::by_id(TABLE_ROOM, room.room()),
+            KIND_ROOM_ROSTER,
+            here,
+            room.to_bytes(),
+        ))
+    };
+    apply(&mut handle, 1, put(&room));
+    let turn = say_in(&mut handle, 2, Some(Within::Room(room.room())), here, "tea");
+    let before = store.snapshot();
+    let sight = Sight {
+        place: here,
+        window: Window::ALWAYS,
+        floor: level::PRIVATE,
+    };
+    let reader = reader_scope(id("bea"), Moment(5), Proved::Sights(&[sight]));
+    let joined = room
+        .add(&ana, reader.reader, History::Full, None, Moment(3))
+        .unwrap()
+        .roster;
+    apply(&mut handle, 3, put(&joined));
+    let after = store.snapshot();
+    for _ in 0..3 {
+        assert!(read_row_by_one_reader(&before, &reader, &turn).is_none());
+        assert!(read_row_by_one_reader(&after, &reader, &turn).is_some());
+    }
+}
+
 /// A record written from a private thread's turn (a summary, a stub) is read as the turn is: by the thread's roster
 /// and the Owner. A holder of vault-wide read outside the thread is given nothing while the turn stands, after the
 /// turn is gone (judged by its lineage mark against the thread's roster), and on a machine where neither the turn nor

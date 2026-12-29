@@ -36,6 +36,8 @@ use core_scope::room::RoomRoster;
 use core_scope::thread::PrivateThread;
 use core_scope::{ScopeValue, TABLE_HOUSE_AGENTS, TABLE_ROOM, TABLE_THREAD};
 use std::cell::OnceCell;
+use std::collections::HashMap;
+use std::sync::Arc;
 
 /// One folded room or private-thread roster for a single reader.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -52,7 +54,7 @@ struct FoldedRoster {
 pub struct Rosters<'v> {
     view: &'v dyn View,
     reader: Id,
-    folded: OnceCell<Vec<FoldedRoster>>,
+    folded: OnceCell<Arc<Vec<FoldedRoster>>>,
 }
 
 /// The bytes of roster bodies [`kept_sights`] keeps on one thread before it lets them go.
@@ -86,6 +88,38 @@ fn kept_sights(kind: usize, reader: &Id, body: &[u8], fold: impl FnOnce() -> Vec
         kept.by_kind[kind].entry(*reader).or_default().insert(body.to_vec(), sights.clone());
     });
     sights
+}
+
+/// The view still verifies all three tables on every lookup. Only the decode of its
+/// exact answer is shared, never a judgement about which roster is current.
+#[derive(Default)]
+struct DecodedRosters {
+    by_reader: HashMap<(Id, Vec<u8>), Arc<Vec<FoldedRoster>>>,
+    bytes: usize,
+}
+
+thread_local! {
+    static DECODED: std::cell::RefCell<DecodedRosters> = Default::default();
+}
+
+fn decoded_rosters(reader: Id, bytes: Vec<u8>) -> Option<Arc<Vec<FoldedRoster>>> {
+    DECODED.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let key = (reader, bytes);
+        if let Some(hit) = cache.by_reader.get(&key) {
+            return Some(Arc::clone(hit));
+        }
+        let folded = Arc::new(postcard::from_bytes::<Vec<FoldedRoster>>(&key.1).ok()?);
+        let size = key.1.len() + std::mem::size_of::<Id>();
+        if size <= SIGHTS_KEPT_BYTES {
+            if cache.bytes + size > SIGHTS_KEPT_BYTES {
+                *cache = DecodedRosters::default();
+            }
+            cache.bytes += size;
+            cache.by_reader.insert(key, Arc::clone(&folded));
+        }
+        Some(folded)
+    })
 }
 
 /// What the rosters say of one reader over a row written at one place and moment.
@@ -126,7 +160,7 @@ impl<'v> Rosters<'v> {
             if let Some(kept) = self
                 .view
                 .kept_from(&what, &tables)
-                .and_then(|bytes| postcard::from_bytes::<Vec<FoldedRoster>>(&bytes).ok())
+                .and_then(|bytes| decoded_rosters(self.reader, bytes))
             {
                 return kept;
             }
@@ -165,7 +199,7 @@ impl<'v> Rosters<'v> {
             if let Ok(bytes) = postcard::to_allocvec(&folded) {
                 self.view.keep_from(&what, &tables, &bytes);
             }
-            folded
+            Arc::new(folded)
         })
     }
 

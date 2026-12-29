@@ -663,48 +663,161 @@ impl ConsolidateBody {
     /// The members of a marker while it is OPEN, for the page and the count alike: the marker believed, every member
     /// shown, and at least two members still standing (believed, not refused, still holding at the act's moment;
     /// old `settle/preference_pair.rs` lines 88 to 94, FIX 3079). A marker that fails any of these is not open.
-    fn open_marker_members(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, key: &RowKey, row: &Row, claim: &ClaimBody) -> Option<Vec<RowKey>> {
+    fn open_marker_members(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        key: &RowKey,
+        row: &Row,
+        claim: &ClaimBody,
+    ) -> Option<Vec<RowKey>> {
+        let (members, windows) = self.marker_windows(view, core, key, row, claim)?;
+        Self::open_at(&windows, cx.at).then_some(members)
+    }
+
+    fn open_at(windows: &[Window], at: Moment) -> bool {
+        windows.iter().filter(|w| w.contains(at)).nth(1).is_some()
+    }
+
+    fn marker_windows(
+        &self,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+        key: &RowKey,
+        row: &Row,
+        claim: &ClaimBody,
+    ) -> Option<(Vec<RowKey>, Vec<Window>)> {
         if row.kind != kinds::CONFLICT_OPEN || claim.belief != BeliefState::Believed {
             return None;
         }
-        let members = core.memory().sources_of(view, key).filter(|s| s.not_shown == 0)?.shown;
-        let stands = |member: &RowKey| core.memory().read_row(view, member).and_then(|row| row.read::<ClaimBody>()).is_some_and(|c| c.belief == BeliefState::Believed && c.approval != ApprovalState::Rejected && c.holds_at(cx.at));
-        (members.iter().filter(|member| stands(member)).count() >= 2).then_some(members)
+        let members = core
+            .memory()
+            .sources_of(view, key)
+            .filter(|s| s.not_shown == 0)?
+            .shown;
+        let windows = members
+            .iter()
+            .filter_map(|member| {
+                let c = core.memory().read_row(view, member)?.read::<ClaimBody>()?;
+                (c.belief == BeliefState::Believed && c.approval != ApprovalState::Rejected)
+                    .then_some(c.holds)
+            })
+            .collect();
+        Some((members, windows))
     }
 
     /// `consolidate.health`: counts over the claims the caller may read inside the call's place.
-    fn health(&self, cx: &ActContext, view: &dyn View, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+    fn health(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        struct WeighGuard<'a>(&'a dyn View);
+        impl Drop for WeighGuard<'_> {
+            fn drop(&mut self) {
+                let _ = self.0.weighs(false);
+            }
+        }
+        let _ = view.weighs(true);
+        let _weigh = WeighGuard(view);
         let quiet_ms = self.archive_policy(cx)?.quiet_ms;
-        let filter = Filter { inside: Some(cx.place), ..Filter::default() };
-        let seen = core.memory().read_rows_after(view, &TABLE_CLAIM, &filter, &[], None, CLAIMS_OF_ONE_READ_AT_MOST + 1);
+        // The count's evidence stands until a table it read changes. Time can move
+        // without a write: always judge quiet and marker windows at this call's clock.
+        let what = encode(&(verbs::HEALTH, cx.place));
+        let counted = view.counted(&what, &mut || self.health_rows(cx, view, core))?;
+        let (mut health, written, markers): (Health, Vec<Moment>, Vec<Vec<Window>>) =
+            postcard::from_bytes(&counted).expect("the health count encodes");
+        health.quiet = written
+            .iter()
+            .filter(|when| cx.at.0.saturating_sub(when.0) >= quiet_ms)
+            .count() as u32;
+        health.open_markers = markers
+            .iter()
+            .filter(|windows| Self::open_at(windows, cx.at))
+            .count() as u32;
+        Ok(read_only(&health))
+    }
+
+    fn health_rows(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        core: &dyn CoreCalls,
+    ) -> Result<Vec<u8>, Refusal> {
+        let filter = Filter {
+            inside: Some(cx.place),
+            ..Filter::default()
+        };
+        let seen = core.memory().read_rows_after(
+            view,
+            &TABLE_CLAIM,
+            &filter,
+            &[],
+            None,
+            CLAIMS_OF_ONE_READ_AT_MOST + 1,
+        );
         if seen.len() > CLAIMS_OF_ONE_READ_AT_MOST {
-            return Err(Refusal::new(words::OVER_CEILING, format!("at most {CLAIMS_OF_ONE_READ_AT_MOST} claims in one count: ask at a narrower place")));
+            return Err(Refusal::new(
+                words::OVER_CEILING,
+                format!(
+                    "at most {CLAIMS_OF_ONE_READ_AT_MOST} claims in one count: ask at a narrower place"
+                ),
+            ));
         }
         let mut health = Health::default();
-        for s in &seen {
-            let Some(claim) = s.row.read::<ClaimBody>() else { continue };
+        let mut claims = Vec::with_capacity(seen.len());
+        let mut written = Vec::new();
+        let mut markers = Vec::new();
+        for s in seen {
+            let Some(claim) = s.row.read::<ClaimBody>() else {
+                continue;
+            };
             match &s.row.kind {
-                kind if *kind == kinds::CONFLICT_OPEN => health.open_markers += u32::from(self.open_marker_members(cx, view, core, &s.key, &s.row, &claim).is_some()),
+                kind if *kind == kinds::CONFLICT_OPEN => {
+                    if let Some((_, windows)) =
+                        self.marker_windows(view, core, &s.key, &s.row, &claim)
+                    {
+                        markers.push(windows);
+                    }
+                }
                 kind if *kind == kinds::CONFLICT_RESOLVED => health.answered_markers += 1,
                 _ if is_head(&s.row, &claim) => {
                     health.believed += 1;
-                    health.quiet += u32::from(cx.at.0.saturating_sub(s.row.stamp.when.0) >= quiet_ms);
+                    written.push(s.row.stamp.when);
                 }
                 _ => {}
             }
+            if claim_of_key(&s.key).is_some() {
+                claims.push(s.key);
+            }
         }
-        // A strength row is counted as the page gives it: its claim shown and every source of it shown now.
-        // Walked in bounded windows, as the page reads them (line 15's twin): the table is never held whole.
-        let read = |after: Option<&[u8]>, window: usize| view.scan_range(&kinds::TABLE_STRENGTH, &after.map(|a| [a, &[0]].concat()).unwrap_or_default(), None, window);
-        let (counted, _, _) = page_in_windows(read, None, usize::MAX, |stored, row: Row| {
-            let claim_key = stored.strip_suffix(b"/strength").map(|k| RowKey::new(TABLE_CLAIM, k.to_vec())).filter(|_| row.kind == kinds::STRENGTH && row.place.is_inside(&cx.place));
-            Ok::<_, Refusal>(claim_key.filter(|key| self.claim_shown(cx, view, core, key).is_ok() && self.every_source_shown(view, core, key)).map(|_| ()))
-        })?;
-        health.strength_rows = counted.len() as u32;
-        if let Some(told) = view.get(&job_cursor_key()).and_then(|row| row.read_in_form::<CursorRow>().ok()) {
-            (health.upkeep_refused, health.upkeep_refused_word, health.markers_owed) = (told.refused, told.refused_word, told.markers_owed);
+        // The claim read already applied the place and visibility checks. Probe just
+        // its strength, but still require every source to be visible *now*.
+        for chunk in claims.chunks(256) {
+            let keys: Vec<_> = chunk.iter().map(strength_key).collect();
+            view.ahead(&keys);
+            for (claim, key) in chunk.iter().zip(&keys) {
+                if view.get(key).is_some_and(|row| {
+                    row.kind == kinds::STRENGTH && row.place.is_inside(&cx.place)
+                }) && self.every_source_shown(view, core, claim)
+                {
+                    health.strength_rows += 1;
+                }
+            }
         }
-        Ok(read_only(&health))
+        if let Some(told) = view
+            .get(&job_cursor_key())
+            .and_then(|row| row.read_in_form::<CursorRow>().ok())
+        {
+            (
+                health.upkeep_refused,
+                health.upkeep_refused_word,
+                health.markers_owed,
+            ) = (told.refused, told.refused_word, told.markers_owed);
+        }
+        Ok(encode(&(health, written, markers)))
     }
 
     /// One of Memory's own verbs on the claim at `key`, called nested at the act's own place: the caller's own power

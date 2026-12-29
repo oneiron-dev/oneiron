@@ -1,5 +1,9 @@
 # pack-memory-consolidation: notes of the first build and its first mend run (pack `consolidate`)
 
+## Five-Loss Guard List (break-to-prove)
+
+- **read/write beyond grant**: Health does not count a claim's strength once a source is no longer shown, even if the claim remains visible. Guard: `tests/memory_consolidation/main.rs::health::consolidate_health_matches_archived_sealed_and_cross_place_visibility_after_optimization`. Break: in `src/body.rs`, `health_rows`, `self.every_source_shown(view, core, claim)` becomes `true`.
+
 ## F36 update
 
 The entries below record the earlier build. Settlement now calls `memory.derive_batch` under
