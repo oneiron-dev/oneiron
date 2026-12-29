@@ -1,7 +1,7 @@
 //! The installed clock (`oneiron host clock`) in the house of a resident lead: what wakes the lead, what holds it
 //! back, and how a turn ends when it must.
 
-use proofs_host::native::{Clock, House, protected};
+use proofs_host::native::{Clock, House, STOPPED_BEFORE_RUN_MESSAGE, protected};
 use proofs_host::program::{now_ms, wait_for, with};
 use serde_json::{Value, json};
 use std::fs;
@@ -26,6 +26,10 @@ fn profile(h: &House, name: &str, more: Value) -> PathBuf {
 /// The `n`-th attempt ran whole for `reason`: one take, one harness as the lead in its folder, one turn kept.
 fn ran(h: &House, n: usize, reason: &str, nonce: &str) {
     let end = h.taken_end(n);
+    assert_ne!(
+        end["outcome"], "stopped-before-run",
+        "attempt {n} ended with {STOPPED_BEFORE_RUN_MESSAGE}"
+    );
     let (won, start) = (&h.events("won")[n - 1], &h.trace("start")[n - 1]);
     let session = start["session"].as_str().unwrap();
     assert_eq!(
@@ -166,7 +170,7 @@ fn limits_and_deadline() {
     let nonce = plan(&h, "hold");
     h.timer(1, &[]);
     let clock = Clock::start(&h, &profile(&h, "profile", json!({})));
-    wait_for("the harness", || h.trace("start").pop());
+    h.wait_for_trace("the harness", "start", 0);
     h.timer(1, &[]);
     let refused = |rule: &str| {
         wait_for(rule, || {
@@ -184,7 +188,7 @@ fn limits_and_deadline() {
         plan(&h, "tree");
         h.timer(1, &[]);
         h.limits(1, 10, deadline);
-        let tree = wait_for("the tree", || h.trace("detached").into_iter().nth(n - 2));
+        let tree = h.wait_for_trace("the tree", "detached", n - 2);
         let pid = tree["pid"].as_str().unwrap();
         let procfs = Path::new("/proc");
         let alive = || {
@@ -255,7 +259,7 @@ fn sigkill_restart_closes_stale_opening() {
     plan(&h, "hold");
     h.timer(1, &[]);
     let clock = Clock::start(&h, &path);
-    let start = wait_for("the harness", || h.trace("start").pop());
+    let start = h.wait_for_trace("the harness", "start", 0);
     let session = start["session"].as_str().unwrap();
     assert_eq!(opened(&h, session)[0]["end"], "Incomplete");
     clock.kill();

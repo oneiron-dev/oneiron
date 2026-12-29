@@ -233,6 +233,20 @@ impl Home {
     }
 }
 
+/// A test expecting the fenced harness to run cannot wait for its trace after this outcome.
+pub const STOPPED_BEFORE_RUN_MESSAGE: &str =
+    "stopped-before-run: fenced harness denied before launch (Linux Landlock may be unavailable)";
+
+fn check_no_stopped_before_run(events: &[Value]) -> Result<(), &'static str> {
+    if events
+        .iter()
+        .any(|e| e["kind"] == "end" && e["outcome"] == "stopped-before-run")
+    {
+        return Err(STOPPED_BEFORE_RUN_MESSAGE);
+    }
+    Ok(())
+}
+
 impl House {
     /// A new house with a HOME of its own for its clocks. A test that calls the clock or the turn in its own process
     /// begins with [`in_a_house`] instead.
@@ -501,6 +515,21 @@ impl House {
         nonce
     }
 
+    /// Only for tests that expect every taken wake to launch the harness.
+    pub fn assert_no_stopped_before_run(&self) {
+        if let Err(why) = check_no_stopped_before_run(&self.journal()) {
+            panic!("{why}");
+        }
+    }
+
+    /// Waits for row `index` of the harness trace for `event`, unless launch was denied.
+    pub fn wait_for_trace(&self, what: &str, event: &str, index: usize) -> Value {
+        wait_for(what, || {
+            self.assert_no_stopped_before_run();
+            self.trace(event).into_iter().nth(index)
+        })
+    }
+
     /// What the harness wrote of itself, its rows of `event`.
     pub fn trace(&self, event: &str) -> Vec<Value> {
         json_lines(&self.file("trace"))
@@ -691,5 +720,36 @@ impl Drop for Clock {
             let _ = clock.kill();
             let _ = clock.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn house_clock_fail_fast_detects_stopped_before_run_event() {
+        let events = [
+            json!({"kind": "end", "outcome": "complete"}),
+            json!({"kind": "end", "outcome": "stopped-before-run"}),
+            json!({"kind": "end", "outcome": "no-take"}),
+        ];
+        let start = Instant::now();
+        let why = check_no_stopped_before_run(&events).unwrap_err();
+        assert!(start.elapsed() < Duration::from_millis(100));
+        assert!(why.contains("stopped-before-run"));
+    }
+
+    #[test]
+    fn house_clock_fail_fast_ignores_normal_end_outcomes() {
+        let events = [
+            json!({"kind": "start", "outcome": "stopped-before-run"}),
+            json!({"kind": "end", "outcome": "no-take"}),
+            json!({"kind": "end", "outcome": "complete"}),
+            json!({"kind": "end", "outcome": "stopped"}),
+            json!({"kind": "end", "outcome": "deadline"}),
+            json!({"kind": "end", "outcome": "unknown"}),
+        ];
+        check_no_stopped_before_run(&events).unwrap();
     }
 }
