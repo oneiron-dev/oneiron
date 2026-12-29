@@ -281,7 +281,7 @@ fn a_kit_is_the_second_system_part_and_its_situation_is_the_names_of_the_try() {
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]
 fn declaration_pin() {
-    declaration_pin::holds(&[crate::declaration()], "0.3.0 84e2f5f31aeec2766ae6f3d317391d73ec03e10059a5d4a78b66d923e0fe095d");
+    declaration_pin::holds(&[crate::declaration()], "0.4.0 86b35fd9b2a76de04c3c23088d15c7bd2b3ddd54df023bffc32668f0b3848fb5");
 }
 
 #[path = "../../declaration_pin.rs"]
