@@ -10,6 +10,7 @@ mod section;
 pub(crate) mod window;
 
 use crate::{declaration, verbs, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
 use core_pack_api::rows::store::{KindDecl, View};
@@ -92,18 +93,20 @@ const RUN_WRITES: [&str; 7] = [
     "fold.packet.put",
 ];
 
-/// A write over a run's rows is taken only from a caller proved to hold that run. The core proves no binding of a
-/// caller to a run and no list of a run's turns yet (G82, a power bound to one's own runs; talk and loop.steps read
-/// no log): the pack's own act writes its own rows, and the Gate's Owner-access decision (`owner_access()`, covering
-/// the Owner's direct act and any active opening of the verb's `owner_open` key) covers any visible run in reach.
-/// Every other caller, a member with the verb at a shared place too, is refused and nothing is written (fail closed).
-fn run_is_the_callers(call: &Call<'_>) -> Result<(), Refusal> {
-    if call.cx.is_own_act_of(&crate::PACK) || call.core.grant_basis().is_granted() {
+/// The Gate proves the active run, never the arguments. A resident's ordinary role powers
+/// must not let it use a different run. Outside a run the privileged act power still applies.
+fn run_is_the_callers(call: &Call<'_>, run: Id) -> Result<(), Refusal> {
+    if call.cx.is_own_act_of(&crate::PACK)
+        || call.core.agent_run().map_or_else(
+            || call.core.grant_basis().is_granted(),
+            |active| active.id == run,
+        )
+    {
         return Ok(());
     }
     Err(Refusal::new(
         words::NOT_YOUR_RUN,
-        "no binding of this caller to the run it names is proved (G82): writing a run's fold rows requires Owner access or the pack's own act",
+        "the caller has no authority over this run",
     ))
 }
 
@@ -118,7 +121,7 @@ impl CompiledBody for FoldBody {
         cx: &ActContext,
         _view: &dyn View,
         input: &[u8],
-        _pick: &dyn core_pack_api::PowerSelect,
+        pick: &dyn core_pack_api::PowerSelect,
     ) -> Result<core_pack_api::PowerRequirement, Refusal> {
         use core_pack_api::PowerRequirement;
         if !RUN_WRITES.contains(&name.as_str()) {
@@ -132,6 +135,13 @@ impl CompiledBody for FoldBody {
                 words::INPUT_UNREADABLE,
                 format!("{name}: unreadable arguments"),
             ));
+        }
+        // A resident can enter on ordinary verb power. The body checks the Gate's run id.
+        if pick
+            .writer()
+            .is_some_and(|writer| writer.class == WriterClass::Agent)
+        {
+            return Ok(PowerRequirement::optional_act_power());
         }
         Ok(PowerRequirement::act_power())
     }
@@ -176,11 +186,15 @@ impl CompiledBody for FoldBody {
             return owed_fold::write(&call, input);
         }
         let bytes = read_input(verb, &cx.place, input)?.args;
-        if RUN_WRITES.contains(&name.as_str()) {
-            run_is_the_callers(&call)?;
+        // All run writes and output reads have the same first postcard field: run: Id.
+        if RUN_WRITES.contains(&name.as_str()) || name == &verbs::OUTPUT_READ {
+            let (run, _) =
+                postcard::take_from_bytes::<Id>(&bytes).map_err(|_| unreadable("the run"))?;
+            run_is_the_callers(&call, run)?;
         }
         match name.as_str() {
             "fold.window" => window::window(&call, args(&bytes, "the window's arguments")?),
+            "fold.output.read" => window::output_read(&call, args(&bytes, "the output range")?),
             "fold.mark" => ledger_rows::mark(&call, args(&bytes, "the mark's arguments")?),
             "fold.unmark" => ledger_rows::unmark(&call, args(&bytes, "the unmark's arguments")?),
             "fold.stub.put" => ledger_rows::stub_put(&call, args(&bytes, "the stub's arguments")?),

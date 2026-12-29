@@ -89,7 +89,6 @@ pub fn declaration() -> Declaration {
     d.words.receipt_words = words::RECEIPTS.to_vec();
     d.words.error_words = words::ERRORS.to_vec();
     // An agent (a member's role) holds every verb a person may call, for its own runs.
-    // `fold.output.read` joins the preset when it is built: until then every call of it would be refused by its body.
     let own = [
         verbs::WINDOW,
         verbs::MARK,
@@ -101,6 +100,7 @@ pub fn declaration() -> Declaration {
         verbs::IDLE_NOTE,
         verbs::LIST,
         verbs::DESCRIBE,
+        verbs::OUTPUT_READ,
     ];
     let run_writes = [
         verbs::MARK,
@@ -192,9 +192,14 @@ const ON_THE_RUNS_MACHINE: &str = "a run's fold ledger is kept on the machine th
 
 fn declared_verbs() -> Vec<VerbDecl> {
     let run_rows = [effects::RUN_ROWS];
-    let epoch_rows = [effects::EPOCH_ROWS];
     let mut window = VerbDecl::read(verbs::WINDOW, form::WINDOW_ARGS, form::WINDOW);
     window.answer_not_kept = true;
+    let mut read = VerbDecl::read(
+        verbs::OUTPUT_READ,
+        form::OUTPUT_READ_ARGS,
+        form::OUTPUT_BYTES,
+    );
+    read.answer_not_kept = true;
     let mut write = VerbDecl::write(
         verbs::WRITE,
         form::WRITE_ORDER,
@@ -233,7 +238,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
             form::PACKET_PUT,
             classes::REVERSIBLE_WORK,
             Undo::Unstated,
-            &epoch_rows,
+            &[effects::EPOCH_ROWS, effects::RUN_ROWS],
         ),
         // An ask to fold: no verb takes the ask itself back (`fold.unmark` takes back a mark, not the ask).
         VerbDecl::write(
@@ -290,13 +295,7 @@ fn declared_verbs() -> Vec<VerbDecl> {
         ),
         VerbDecl::read(verbs::LIST, form::LIST_ARGS, form::FOLD_LIST),
         VerbDecl::read(verbs::DESCRIBE, form::FOLD_REF, form::FOLD_DESCRIPTION),
-        // `fold.output.read` is declared but deferred. The body does not dispatch it yet
-        // (it returns `NO_SUCH_ENTRY`), so the member preset leaves it out.
-        VerbDecl::read(
-            verbs::OUTPUT_READ,
-            form::OUTPUT_READ_ARGS,
-            form::OUTPUT_BYTES,
-        ),
+        read,
         VerbDecl::read(
             verbs::SECTION_FILL,
             form::SECTION_REQUEST,

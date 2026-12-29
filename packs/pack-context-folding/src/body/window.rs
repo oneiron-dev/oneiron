@@ -2,16 +2,18 @@
 //! typed `SeatPlan` after the legacy `Window` postcard prefix. It writes nothing.
 
 use super::ledger_rows::{RowMeta, StubRow, epoch_as_read, run_stubs_with_meta, span_sources};
-use super::seat_sources::{SlotKind, VectorView, inspect_vector};
+use super::seat_sources::{SlotKind, VectorView, inspect_vector, read_closed_step};
 use super::{Call, output};
 use crate::fold_ledger::{FoldKind, escape_compacted_text, fold_handle};
 use crate::forms::{
     ActiveStub, AppendEvent, AppendEventRef, EligiblePrefixEnd, EpochRef, KeyframeBody,
-    KeyframeInLogRef, Mode, PositionReplacement, PrefixCutKind, Pressure, SeatPlan, SourceIdentity,
-    StandingKeyframe, StubLine, Window, WindowArgs, WindowWithPlan,
+    KeyframeInLogRef, Mode, OutputBytes, OutputReadArgs, PositionReplacement, PrefixCutKind,
+    Pressure, RawItem, RawPosition, SeatPlan, SourceIdentity, StandingKeyframe, StubLine, Window,
+    WindowArgs, WindowWithPlan,
 };
+use crate::output_decay::{self, DecayPolicy, OUTPUT_WINDOW_BYTES, OutputView};
 use crate::pressure::MarginLaw;
-use crate::{keys, log_coverage};
+use crate::{keys, log_coverage, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::Refusal;
@@ -20,6 +22,102 @@ use core_pack_api::rows::memory::EntityId;
 use core_pack_api::rows::scope::level;
 use core_pack_api::rows::store::RowKey;
 use std::collections::{BTreeMap, BTreeSet};
+
+/// One stored output per closed step. The number is the step's own, not a position in
+/// the caller's vector (which may have a Talk prefix or holes).
+pub(super) fn output_handle(step: u64) -> String {
+    format!("out:{step}")
+}
+
+pub(super) fn output_read(call: &Call<'_>, args: OutputReadArgs) -> Result<Answer, Refusal> {
+    let gone = || Refusal::new(words::SOURCE_GONE, "no output shown for this handle");
+    let step = args
+        .handle
+        .strip_prefix("out:")
+        .and_then(|number| number.parse::<u64>().ok())
+        .filter(|step| output_handle(*step) == args.handle)
+        .ok_or_else(gone)?;
+    let key = RowKey::new(
+        crate::loop_step::STEP,
+        [
+            args.run.to_stored().as_slice(),
+            b"/step/",
+            &step.to_be_bytes(),
+            b"/1",
+        ]
+        .concat(),
+    );
+    let shown = read_closed_step(call, args.run, &key)
+        .filter(|step| step.band != level::SEALED && !step.projection.console.is_empty())
+        .ok_or_else(gone)?;
+    let bytes = shown.projection.console.as_bytes();
+    let total = bytes.len() as u64;
+    let from = args.from.min(total) as usize;
+    let len = args.len.min(OUTPUT_WINDOW_BYTES as u64) as usize;
+    let rest = &bytes[from..];
+    Ok(Answer {
+        output: output(&OutputBytes {
+            bytes: rest[..len.min(rest.len())].to_vec(),
+            total,
+        }),
+        ..Answer::default()
+    })
+}
+
+fn output_policy(call: &Call<'_>) -> DecayPolicy {
+    let mut policy = DecayPolicy::default();
+    if let Some(Value::Map(after)) = call.cx.settings.get(&keys::OUTPUT_AFTER_TURNS) {
+        let turns = |tier: &str| {
+            after
+                .get(tier)
+                .and_then(Value::as_int)
+                .and_then(|n| u64::try_from(n).ok())
+        };
+        policy.overview_after_turns = turns("overview").unwrap_or(policy.overview_after_turns);
+        policy.stub_after_turns = turns("stub").unwrap_or(policy.stub_after_turns);
+    }
+    policy
+}
+
+/// Change only the view of the sandbox console. A stub never includes a preview; its
+/// handle resolves through the same verified closed step on every read.
+fn decay_console(
+    console: &mut String,
+    step: u64,
+    now: u64,
+    band: u8,
+    policy: DecayPolicy,
+) -> Result<(), Refusal> {
+    if console.is_empty() {
+        return Ok(());
+    }
+    let handle = output_handle(step);
+    let total = console.len() as u64;
+    let overview = format!("[{handle} · {total} bytes]");
+    let view = policy
+        .view(step, now, &overview, || {
+            Ok::<_, Refusal>(band != level::SEALED)
+        })?
+        .map_err(|_| {
+            Refusal::new(
+                words::INPUT_UNREADABLE,
+                "fold.output.after_turns: overview must not follow stub",
+            )
+        })?;
+    match view {
+        OutputView::Full => {
+            if let Some(cap) = output_decay::window_read(total, OUTPUT_WINDOW_BYTES) {
+                let end = console.floor_char_boundary(cap);
+                console.truncate(end);
+                console.push_str(&output_decay::window_note(end, total, &handle));
+            }
+        }
+        OutputView::FullWithheld => *console = output_decay::WITHHELD_MARK.to_owned(),
+        OutputView::Overview(text) => *console = text,
+        OutputView::Stub => *console = handle,
+    }
+    Ok(())
+}
 
 /// Who folds, as `fold.mode` says; a value the pack does not know folds nothing.
 fn mode(call: &Call<'_>) -> Mode {
@@ -168,93 +266,54 @@ fn latest_append_up_to(events: &[AppendEvent], end: u64) -> Option<AppendEventRe
         .map(append_ref_of)
 }
 
-/// Eligible complete prefix ends strictly ascending from `raw_from` through `max_cold_end`,
-/// never splitting a Talk turn and stopping at the first unseen, incomplete, or SEALED position.
+/// Eligible complete prefix ends in order. Never split Talk or cross unseen/SEALED rows.
+/// A private prefix needs a proven local writer, including at every cut after a closed step.
 fn eligible_prefix_ends(
+    call: &Call<'_>,
     turns: &[RowKey],
     vector: &VectorView,
     raw_from: u64,
     max_cold_end: Option<u64>,
     append_events: &[AppendEvent],
+    mut band: u8,
 ) -> Vec<EligiblePrefixEnd> {
     let Some(max_cold) = max_cold_end else {
         return Vec::new();
     };
-    if raw_from > max_cold || usize::try_from(max_cold).is_err() {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     let mut pos = raw_from;
-    let mut all_public = true;
-
+    let home = std::cell::LazyCell::new(|| super::owed_fold::writer_served_at_home(call));
     while pos <= max_cold {
-        let Some(slot) = vector.slot(pos) else {
-            break;
+        let (end, next_band) = match vector.slot(pos) {
+            Some(SlotKind::TalkMessage(msg)) => {
+                let Some((start, end)) = msg.complete_group else {
+                    break;
+                };
+                if start != pos || end > max_cold {
+                    break;
+                }
+                (end, msg.group_band)
+            }
+            Some(SlotKind::ClosedStep(step)) => (pos, step.band),
+            Some(SlotKind::Record { band, .. }) => (pos, *band),
+            _ => break,
         };
-        match slot {
-            SlotKind::TalkMessage(msg) => {
-                let Some((g_start, g_end)) = msg.complete_group else {
-                    break;
-                };
-                // Never start mid-turn or cross into the hot tail mid-turn.
-                if g_start != pos || g_end > max_cold {
-                    break;
-                }
-                if msg.group_band == level::SEALED {
-                    break;
-                }
-                if msg.group_band > level::PUBLIC {
-                    all_public = false;
-                }
-                let cut_kind = if all_public {
-                    PrefixCutKind::GeneratedSummary
-                } else {
-                    PrefixCutKind::ReferenceOnly
-                };
-                out.push(EligiblePrefixEnd {
-                    end: g_end,
-                    key: turns[g_end as usize].clone(),
-                    cut_kind,
-                    latest_append_covered: latest_append_up_to(append_events, g_end),
-                });
-                pos = g_end.saturating_add(1);
-            }
-            SlotKind::ClosedStep(step) => {
-                if step.band == level::SEALED {
-                    break;
-                }
-                // `loop.step` is never PUBLIC: reserve as reference-only cut.
-                all_public = false;
-                out.push(EligiblePrefixEnd {
-                    end: pos,
-                    key: turns[pos as usize].clone(),
-                    cut_kind: PrefixCutKind::ReferenceOnly,
-                    latest_append_covered: latest_append_up_to(append_events, pos),
-                });
-                pos = pos.saturating_add(1);
-            }
-            SlotKind::Record { band, .. } => {
-                if *band == level::SEALED {
-                    break;
-                }
-                if *band > level::PUBLIC {
-                    all_public = false;
-                }
-                let cut_kind = if all_public {
-                    PrefixCutKind::GeneratedSummary
-                } else {
-                    PrefixCutKind::ReferenceOnly
-                };
-                out.push(EligiblePrefixEnd {
-                    end: pos,
-                    key: turns[pos as usize].clone(),
-                    cut_kind,
-                    latest_append_covered: latest_append_up_to(append_events, pos),
-                });
-                pos = pos.saturating_add(1);
-            }
-            SlotKind::OtherMemory { .. } | SlotKind::Unseen => break,
+        band = band.max(next_band);
+        if band == level::SEALED {
+            break;
         }
+        let cut_kind = if forms_model_call::may_hand_to_model(band, band > level::PUBLIC && *home) {
+            PrefixCutKind::GeneratedSummary
+        } else {
+            PrefixCutKind::ReferenceOnly
+        };
+        out.push(EligiblePrefixEnd {
+            end,
+            key: turns[end as usize].clone(),
+            cut_kind,
+            latest_append_covered: latest_append_up_to(append_events, end),
+        });
+        pos = end + 1;
     }
     out
 }
@@ -624,12 +683,41 @@ pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusa
     );
 
     // 6. Visible raw positions & their visibility-checked source identities.
+    let policy = output_policy(call);
     let mut raw = Vec::with_capacity(window.raw.len());
     for &pos in &window.raw {
-        if let Some(item) = vector.raw_position(pos) {
+        if let Some(mut item) = vector.raw_position(pos) {
+            if let (RawItem::ClosedStep(projection), Some(SlotKind::ClosedStep(step))) =
+                (&mut item.item, vector.slot(pos))
+            {
+                decay_console(
+                    &mut projection.console,
+                    step.step,
+                    args.step,
+                    step.band,
+                    policy,
+                )?;
+            }
             raw.push(item);
             vector.collect_sources(pos, &mut sources);
         }
+    }
+    // Handoffs follow the log, not interleaved with positional turns or counted as folds.
+    let mut packet_band = level::PUBLIC;
+    for (position, packet) in
+        (args.turns.len() as u64..).zip(super::packet::visible(call, args.run))
+    {
+        packet_band = packet_band.max(packet.band);
+        sources.insert(packet.source.clone());
+        raw.push(RawPosition {
+            position,
+            key: packet.source.key,
+            version: packet.source.version,
+            item: RawItem::Record {
+                kind: crate::kinds::PACKET,
+                text: packet.text,
+            },
+        });
     }
 
     // 7. Eligible complete prefix ends & latest append event covered.
@@ -637,11 +725,13 @@ pub(crate) fn window(call: &Call<'_>, args: WindowArgs) -> Result<Answer, Refusa
         .as_ref()
         .and_then(|kf| latest_append_up_to(&append_events, kf.epoch.through));
     let eligible_prefix_ends = eligible_prefix_ends(
+        call,
         &args.turns,
         &vector,
         window.raw_from,
         bounds.max_cold_end,
         &append_events,
+        packet_band,
     );
 
     let plan = SeatPlan {

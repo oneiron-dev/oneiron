@@ -319,7 +319,7 @@ pub struct RawPosition {
 /// (no generated text).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum PrefixCutKind {
-    /// Complete PUBLIC prefix eligible for a generated writer summary.
+    /// Complete prefix eligible for a generated summary on the proven writer route.
     GeneratedSummary,
     /// Reserved reference-only cut carrying no generated summary text.
     ReferenceOnly,
@@ -353,6 +353,8 @@ pub struct SeatPlan {
     /// Standing active stubs (whole-span and by-kind) in `(from, fold)` (position then handle) order.
     pub spans: Vec<ActiveStub>,
     /// Visible uncovered raw positions (including raw holes before a later standing epoch) in position order.
+    /// Visible fork handoffs follow as `Record` items of kind `fold.packet`, numbered from
+    /// `turns.len()`; these are not turns and never change the legacy `Window::raw` indices.
     pub raw: Vec<RawPosition>,
     /// Standing dated unfold append events in `(at, fold)` (insertion point then handle) order.
     pub append_events: Vec<AppendEvent>,
@@ -613,7 +615,7 @@ pub struct FoldDescription {
     pub sources: Vec<RowKey>,
 }
 
-/// A range of a kept output, by its handle.
+/// A byte range of a kept console, by its run-scoped handle `out:<step>`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OutputReadArgs {
     pub run: Id,
