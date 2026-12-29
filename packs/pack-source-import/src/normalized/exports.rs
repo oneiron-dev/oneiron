@@ -8,7 +8,9 @@ use super::{
 use serde_json::Value;
 use std::collections::BTreeSet;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
 pub enum ExportLayout {
     ConversationTree,
     ConversationMessages,
@@ -257,6 +259,9 @@ impl ExportSource {
             // Include every stored branch, not just the currently selected leaf.
             for (node_id, node) in mapping {
                 if let Some(message) = node.get("message").filter(|m| !m.is_null()) {
+                    if !message.is_object() {
+                        return Err(self.bad("message"));
+                    }
                     let mut message = message.clone();
                     if message.get("id").is_none() {
                         message["id"] = Value::from(node_id.as_str());

@@ -5,10 +5,8 @@
 //! A host adds the pack with two calls: [`declaration`] (the data the core carries it by) and [`body`] (the compiled
 //! body). Every name the pack declares is a constant of this file. The decoders and parsers are the pure modules
 //! below (values in, values out; `PORTED.md` says which old file each stands for). The body calls the history
-//! decoders, the archive check, the note's front matter, the transcript, provider and documents readers and the OKF
-//! form. NOT called by the body yet, kept with their cases for the build that lands them: `speech_steps` (a
-//! recording's steps wait for the model ports), `normalized::exports` (the nine export layouts that are not wired)
-//! and the screen events' normaliser (`normalized::ag_ui`).
+//! decoders, the archive check, note metadata and links, the PDF reader, the source normalisers and the OKF
+//! form. `speech_steps` still waits for the recording's model ports.
 
 pub mod archive_precheck;
 pub mod history;
@@ -22,6 +20,7 @@ pub mod speech_steps;
 mod body;
 mod declaration;
 pub mod forms;
+mod pdf;
 
 #[cfg(test)]
 mod tests;
@@ -165,7 +164,7 @@ pub mod words {
     pub const EXPORT_UNREADABLE: Name = Name::new("import.export_unreadable");
     /// A ceiling in code on the bytes, the entries or the decoded size handed in.
     pub const OVER_CEILING: Name = Name::new("import.over_ceiling");
-    /// A PDF: its reader is not carried in this build.
+    /// Kept for receipts from builds without a PDF reader.
     pub const PDF_NOT_CARRIED: Name = Name::new("import.pdf_not_carried");
     /// The batch was undone before.
     pub const BATCH_UNDONE_BEFORE: Name = Name::new("import.batch_undone_before");

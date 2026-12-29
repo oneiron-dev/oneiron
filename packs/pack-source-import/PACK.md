@@ -1,8 +1,9 @@
 # import
 
 Material made outside the vault comes in through this pack: an export of another tool's history, a folder of text
-files handed in as a zip archive, a documents export, a Slack export, a dropped transcript, or a source another pack
-fills (a drive). It lands as evidence at the place its source stands at, never at a wider place of the call.
+files handed in as a zip archive, a PDF, a documents export, a Slack export, a dropped transcript, AG-UI event
+lines, or a source another pack fills (a drive). It lands as evidence at the place its source stands at, never at a
+wider place of the call.
 
 - Hand a file in with `import.upload.put`, name where it comes from with `import.source.attach`, then `import.run`.
   `import.plan` says first what a run would do and writes nothing. A file is handed in at the place of the source
@@ -14,6 +15,13 @@ fills (a drive). It lands as evidence at the place its source stands at, never a
   kept file, which goes with the erase of ANY document landed from it, the bytes that never landed too: the run
   says how many documents that is. A file that cannot be kept is
   taken with such bytes only when the run's input says so (`lose_unlanded`); else the run is refused.
+- `AgUiEvents` reads an event dump, not a live feed. `Export` reads a single text in the selected layout,
+  including JSON file snapshots and Markdown. Knowledge concepts stay document evidence. A Slack workspace
+  requires `SlackExport`, never the single-text reader.
+- A folder note keeps its front matter `type` and up to 64 Markdown wikilinks (`import.wikilinks` on the
+  document). The targets are names, not instructions to fetch files or create missing notes.
+- `Pdf` keeps the original and reads text from plain or FlateDecode streams, not from scans. The file is limited
+  to 32 MiB and the decoded streams to 4 MiB each and 16 MiB together; a smaller `note_bytes` also applies.
 - A Member holds `import.run` and `import.read`. A file, a source and a batch are their importer's: another person
   runs, takes, detaches, discards or undoes them only as an Owner.
 - An item whose source names its own readers (a shared conversation, a file a drive shares) is left out with its

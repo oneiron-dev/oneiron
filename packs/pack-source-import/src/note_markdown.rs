@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 /// A `[[link]]` as written: its target, and whether it embeds (`![[...]]`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Link {
     /// The note it names, without an alias (`|...`), heading (`#...`) or
     /// block (`^...`). Empty for a link to a heading of the note itself.
@@ -117,6 +118,11 @@ pub fn wikilinks(body: &str) -> Vec<Link> {
 /// length, since each paragraph is read in one pass.
 #[must_use]
 pub fn wikilinks_with_read_ahead(body: &str) -> (Vec<Link>, usize) {
+    wikilinks_bounded(body, usize::MAX)
+}
+
+/// The same scan for a landed note: stop collecting at the limit, not after allocating all links.
+pub(crate) fn wikilinks_bounded(body: &str, limit: usize) -> (Vec<Link>, usize) {
     let mut read_ahead = 0_usize;
     let mut links = Vec::new();
     let mut paragraph = String::new();
@@ -130,6 +136,9 @@ pub fn wikilinks_with_read_ahead(body: &str) -> (Vec<Link>, usize) {
     // stood on its own (`own_block` below).
     let mut after_block = false;
     for line in body.lines() {
+        if links.len() == limit {
+            break;
+        }
         let line = expand_prefix(line);
         let block_before = std::mem::take(&mut after_block);
         if let Some(open) = fence {
@@ -156,7 +165,12 @@ pub fn wikilinks_with_read_ahead(body: &str) -> (Vec<Link>, usize) {
         let indent = indent(inner);
         let mut content = inner.trim_start();
         if content.is_empty() {
-            span_links(&std::mem::take(&mut paragraph), &mut links, &mut read_ahead);
+            span_links(
+                &std::mem::take(&mut paragraph),
+                &mut links,
+                &mut read_ahead,
+                limit,
+            );
             after_blank = true;
             continue;
         }
@@ -176,7 +190,12 @@ pub fn wikilinks_with_read_ahead(body: &str) -> (Vec<Link>, usize) {
         }
         let mut item = false;
         if let Some(rest) = list_item(content).filter(|_| !thematic_break(content)) {
-            span_links(&std::mem::take(&mut paragraph), &mut links, &mut read_ahead);
+            span_links(
+                &std::mem::take(&mut paragraph),
+                &mut links,
+                &mut read_ahead,
+                limit,
+            );
             in_list = true;
             item = true;
             let text = rest.trim_start();
@@ -194,14 +213,24 @@ pub fn wikilinks_with_read_ahead(body: &str) -> (Vec<Link>, usize) {
         after_blank = false;
         // A `===` line under a paragraph makes it a heading, which ends there.
         if !paragraph.is_empty() && content.trim_end().chars().all(|c| c == '=') {
-            span_links(&std::mem::take(&mut paragraph), &mut links, &mut read_ahead);
+            span_links(
+                &std::mem::take(&mut paragraph),
+                &mut links,
+                &mut read_ahead,
+                limit,
+            );
             continue;
         }
         // A rule or a heading is a block of its own, and one at the margin
         // ends a list.
         if thematic_break(content) || heading(content) {
-            span_links(&std::mem::take(&mut paragraph), &mut links, &mut read_ahead);
-            span_links(content, &mut links, &mut read_ahead);
+            span_links(
+                &std::mem::take(&mut paragraph),
+                &mut links,
+                &mut read_ahead,
+                limit,
+            );
+            span_links(content, &mut links, &mut read_ahead, limit);
             in_list &= item || indent >= 2;
             after_block = own_block;
             continue;
@@ -209,7 +238,12 @@ pub fn wikilinks_with_read_ahead(body: &str) -> (Vec<Link>, usize) {
         if let Some(mark) = fence_mark(content)
             && (indent < 4 || in_list)
         {
-            span_links(&std::mem::take(&mut paragraph), &mut links, &mut read_ahead);
+            span_links(
+                &std::mem::take(&mut paragraph),
+                &mut links,
+                &mut read_ahead,
+                limit,
+            );
             in_list &= item || indent >= 2;
             fence = Some(Fence {
                 mark,
@@ -223,7 +257,7 @@ pub fn wikilinks_with_read_ahead(body: &str) -> (Vec<Link>, usize) {
         paragraph.push_str(content);
         paragraph.push('\n');
     }
-    span_links(&paragraph, &mut links, &mut read_ahead);
+    span_links(&paragraph, &mut links, &mut read_ahead, limit);
     (links, read_ahead)
 }
 
@@ -351,7 +385,7 @@ fn list_item(content: &str) -> Option<&str> {
 /// One pass: the scan keeps where the next `]]` is and which backtick runs
 /// lie ahead (as cmark does), so it never searches the same bytes twice for
 /// either.
-fn span_links(text: &str, links: &mut Vec<Link>, read_ahead: &mut usize) {
+fn span_links(text: &str, links: &mut Vec<Link>, read_ahead: &mut usize, limit: usize) {
     let bytes = text.as_bytes();
     // The first `]]` at or after where one was last looked for; `Some(None)`
     // once none is left.
@@ -363,7 +397,7 @@ fn span_links(text: &str, links: &mut Vec<Link>, read_ahead: &mut usize) {
     let mut runs_seen = false;
     let mut escaped = None;
     let mut at = 0;
-    while at < bytes.len() {
+    while at < bytes.len() && links.len() < limit {
         // A backslash makes the punctuation after it plain text.
         if bytes[at] == b'\\' && bytes.get(at + 1).is_some_and(u8::is_ascii_punctuation) {
             escaped = Some(at + 1);

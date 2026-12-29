@@ -10,7 +10,7 @@ pub(crate) mod session;
 
 use crate::declaration::declaration;
 use crate::forms::{
-    Adapter, Attach, BatchState, Counts, DescribeAsked, Described, Format, ItemState, SourceNamed,
+    Adapter, Attach, BatchState, Counts, DescribeAsked, Described, ItemState, SourceNamed,
     SourceState, SourceStated, UploadNamed, UploadPut, Uploaded,
 };
 use crate::{keys, kinds, port, purposes, verbs, words};
@@ -522,12 +522,6 @@ impl Act<'_> {
         let source = Id::of(purposes::SOURCE, &[&self.cx.act.to_stored()]);
         let mut names_its_readers = false;
         match &args.adapter {
-            Adapter::Shipped(Format::Pdf) => {
-                return refuse(
-                    words::PDF_NOT_CARRIED,
-                    "this build carries no reader of a PDF (it waits for a PDF leaf with a bound on each decoded stream)",
-                );
-            }
             Adapter::Shipped(_) => {}
             Adapter::Filler(pack) => match run::ask::<Described>(
                 self,

@@ -57,9 +57,9 @@ fn a_folder_of_text_files_is_imported_into_a_private_place_each_file_is_one_row_
     assert!(rows.iter().filter(|(_, row)| proofs_host::holds(&row.body, b"bittern")).all(|(_, row)| row.place == mine), "every row that holds a word of the diary stands at the importer's desk");
 }
 
-/// A dropped transcript is turns, or a plain document when no line holds a turn; a PDF is refused by its own word.
+/// A dropped transcript is turns or a plain document. A PDF also attaches as shipped.
 #[test]
-fn a_dropped_transcript_lands_as_turns_or_as_a_plain_document_and_a_pdf_is_refused_by_a_word_of_its_own() {
+fn a_dropped_transcript_lands_as_turns_or_as_a_plain_document_and_a_pdf_attaches() {
     let mut vault = installed();
     let source = attach(&mut vault, Adapter::Shipped(Format::Transcript), false);
     let spoken = run(&mut vault, source, b"[1000] Chair: The weir gate sticks.\n[4000] Keeper: I will oil it on Monday.\n", Some("weir-meeting"));
@@ -72,9 +72,15 @@ fn a_dropped_transcript_lands_as_turns_or_as_a_plain_document_and_a_pdf_is_refus
     let minutes = documents_of(&mut vault, plain.batch)[0];
     assert!(!document(&mut vault, minutes).of_turns);
     assert_eq!(refused(vault.owner_answer(verbs::READ, &Read::Turns { document: minutes }, home())).word, words::NO_SUCH_DOCUMENT);
-    // A PDF: the reader is not carried in this build.
-    let refusal = refused(vault.owner_answer(verbs::SOURCE_ATTACH, &Attach { adapter: Adapter::Shipped(Format::Pdf), standing: false }, home()));
-    assert_eq!(refusal.word, words::PDF_NOT_CARRIED);
+    let pdf: SourceStated = vault.owner(
+        verbs::SOURCE_ATTACH,
+        &Attach {
+            adapter: Adapter::Shipped(Format::Pdf),
+            standing: false,
+        },
+        home(),
+    );
+    assert_eq!(pdf.state, pack_source_import::forms::SourceState::Attached);
 }
 
 /// Sentence 9: with tasks installed beside the import, the task and send are history only.
@@ -124,4 +130,219 @@ fn with_tasks_installed_a_history_makes_no_task_arms_no_job_and_sends_nothing() 
         assert!(!holding.is_empty(), "the words are stored");
         assert!(holding.iter().all(|row| !row.contains("(mail.") && !row.contains("(tasks.") && !row.starts_with("mail.") && !row.starts_with("tasks.")), "a row of a pack that acts holds a word of the history: {holding:?}");
     }
+}
+
+#[test]
+fn import_wires_all_export_layouts_and_ag_ui_source() {
+    use pack_source_import::forms::Format::Export;
+    use pack_source_import::normalized::ExportLayout as Layout;
+
+    let hook = serde_json::json!({"files": [{
+        "path": "work.jsonl",
+        "content": r#"{"role":"user","message":{"content":[{"type":"text","text":"<user_query>heron</user_query>"}]}}"#
+    }]})
+    .to_string();
+    let samples = [
+        (
+            Export(Layout::ConversationTree),
+            r#"[{"mapping":{"node":{"message":{"content":{"parts":["heron"]}}}}}]"#,
+        ),
+        (
+            Export(Layout::ConversationMessages),
+            r#"[{"chat_messages":[{"text":"heron"}]}]"#,
+        ),
+        (
+            Export(Layout::ActivityTakeout),
+            r#"{"activities":[{"title":"heron"}]}"#,
+        ),
+        (
+            Export(Layout::CharacterLog),
+            r#"{"is_user":true,"mes":"heron"}"#,
+        ),
+        (
+            Export(Layout::MemoryDirectory),
+            r#"{"files":[{"path":"bird.md","content":"heron"}]}"#,
+        ),
+        (Export(Layout::HookTranscript), hook.as_str()),
+        (Export(Layout::Markdown), "# A heron"),
+        (
+            Export(Layout::Knowledge),
+            r#"{"concepts":[{"id":"bird","label":"heron"}]}"#,
+        ),
+        (
+            Export(Layout::AgentArchive),
+            r#"{"agents":[{"messages":[{"text":"heron"}]}]}"#,
+        ),
+        (
+            Export(Layout::SessionArchive),
+            r#"{"sessions":[{"messages":[{"text":"heron"}]}]}"#,
+        ),
+        (
+            Export(Layout::MemoryArchive),
+            r#"{"memories":[{"memory":"heron"}]}"#,
+        ),
+        (
+            Format::AgUiEvents,
+            r#"{"type":"TEXT_MESSAGE_CONTENT","delta":"heron"}"#,
+        ),
+    ];
+    let mut vault = installed();
+    for (format, input) in samples {
+        let source = attach(&mut vault, Adapter::Shipped(format), false);
+        let ran = run(&mut vault, source, input.as_bytes(), Some("birds"));
+        assert!(ran.complete && ran.left_out.is_empty(), "{format:?}");
+        assert_eq!(ran.counts.landed, 1, "{format:?}");
+        let id = documents_of(&mut vault, ran.batch)[0];
+        let seen = document(&mut vault, id);
+        assert!(seen.text.contains("heron"), "{format:?}");
+        assert_eq!(seen.of_turns, format != Export(Layout::Knowledge));
+    }
+    for (layout, input) in [
+        (
+            Layout::SlackWorkspace,
+            r#"{"messages":[{"text":"private"}]}"#,
+        ),
+        (
+            Layout::ConversationTree,
+            r#"[{"mapping":{"node":{"message":false}}}]"#,
+        ),
+    ] {
+        let source = attach(&mut vault, Adapter::Shipped(Export(layout)), false);
+        let args = Run {
+            source,
+            upload: Some(upload(&mut vault, input.as_bytes())),
+            file_stem: None,
+            lose_unlanded: false,
+        };
+        let refusal = refused(vault.owner_answer(verbs::RUN, &args, home()));
+        assert_eq!(refusal.word, words::EXPORT_UNREADABLE);
+    }
+}
+
+#[test]
+fn import_obsidian_markdown_records_frontmatter_type_and_wikilinks() {
+    use core_pack_api::rows::memory::EntityBody;
+    use pack_source_import::kinds;
+
+    let mut vault = installed();
+    let source = folder(&mut vault, false);
+    let first = b"---\ntitle: Birds\ntype: index\nextra: '[[yaml]]'\n---\n\
+                  [[Heron#words|alias]] ![[Future]] `[[code]]` [[../outside]] [[#local]]";
+    let second = format!(
+        "---\nmetadata:\n  type: species\n---\n{}",
+        "[[Birds]] ".repeat(80)
+    );
+    let archive = zip_of(
+        &[("Birds.md", first), ("Heron.markdown", second.as_bytes())],
+        &[],
+    );
+    let ran = run(&mut vault, source, &archive, None);
+    assert_eq!(ran.counts.landed, 2);
+    let notes: Vec<_> = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(_, row)| row.kind == kinds::DOCUMENT)
+        .map(|(_, row)| row.read::<EntityBody>().expect("an import document"))
+        .collect();
+    vault.reopen();
+    assert_eq!(notes.len(), 2, "a missing target is not a new entity");
+    let fields = |title: &str| &notes.iter().find(|n| n.label == title).unwrap().fields;
+    let birds = fields("Birds");
+    assert_eq!(birds["import.form"], "document");
+    assert_eq!(birds["import.original_len"], first.len().to_string());
+    assert_eq!(birds["type"], "index");
+    let links = |title| {
+        serde_json::from_str::<Vec<serde_json::Value>>(&fields(title)["import.wikilinks"]).unwrap()
+    };
+    let named = links("Birds");
+    assert_eq!(named.len(), 2);
+    assert_eq!(named[0]["target"], "Heron");
+    assert_eq!(named[1]["target"], "Future");
+    assert_eq!(named[1]["embed"], true);
+    assert_eq!(fields("Heron")["type"], "species");
+    assert_eq!(links("Heron").len(), 64);
+}
+
+#[test]
+fn import_bounded_pdf_extracts_text_and_refuses_zip_bomb_streams() {
+    let mut vault = installed();
+    let source = attach(&mut vault, Adapter::Shipped(Format::Pdf), false);
+    let pdf = |compressed: &[u8]| {
+        let plain = br#"% (outside) Tj
+BT /F1 12 Tf (first \(page\)) Tj (a\040b) ' 0 0 <6364> " ET"#;
+        let mut file = b"%PDF-1.7\n%\x80\x81\x82\x83\n".to_vec();
+        let mut xref = String::from("xref\n0 7\n0000000000 65535 f \n");
+        let mut object = |n, body: &str, data: Option<&[u8]>| {
+            xref.push_str(&format!("{:010} 00000 n \n", file.len()));
+            file.extend(format!("{n} 0 obj\n{body}\n").as_bytes());
+            if let Some(stream) = data {
+                file.extend(b"stream\r\n");
+                file.extend(stream);
+                file.extend(b"\nendstream\n");
+            }
+            file.extend(b"endobj\n");
+        };
+        object(1, "<< /Type /Catalog /Pages 2 0 R >>", None);
+        object(2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", None);
+        object(
+            3,
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+            /Resources << /Font << /F1 4 0 R >> >> /Contents [5 0 R 6 0 R] >>",
+            None,
+        );
+        object(
+            4,
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+            None,
+        );
+        object(5, &format!("<< /Length {} >>", plain.len()), Some(plain));
+        object(
+            6,
+            &format!("<< /Filter /FlateDecode /Length {} >>", compressed.len()),
+            Some(compressed),
+        );
+        let start = file.len();
+        file.extend(
+            format!("{xref}trailer\n<< /Size 7 /Root 1 0 R >>\nstartxref\n{start}\n%%EOF")
+                .as_bytes(),
+        );
+        file
+    };
+    // zlib of `BT (second) Tj [<6e6578> -20 (t)] TJ ET`.
+    let mut flate = [
+        120, 156, 115, 10, 81, 208, 40, 78, 77, 206, 207, 75, 209, 84, 8, 201, 82, 136, 182, 49,
+        75, 53, 51, 53, 183, 176, 83, 208, 53, 50, 80, 208, 40, 209, 140, 85, 8, 241, 82, 112, 13,
+        1, 0, 215, 217, 10, 52,
+    ];
+    let ran = run(&mut vault, source, &pdf(&flate), Some("guide"));
+    assert_eq!(ran.counts.landed, 1);
+    let id = documents_of(&mut vault, ran.batch)[0];
+    let seen = document(&mut vault, id);
+    assert!(!seen.of_turns);
+    assert_eq!(seen.title, "guide");
+    assert_eq!(seen.text, "first (page)\na b\ncd\nsecond\nnext");
+
+    // A zlib stream of 4 MiB + 1 spaces. An earlier valid stream must not land alone.
+    let mut bomb = vec![
+        120, 156, 237, 193, 129, 0, 0, 0, 0, 195, 32, 149, 249, 83, 30, 228, 85, 1,
+    ];
+    bomb.extend(std::iter::repeat_n(0, 4063));
+    bomb.extend([156, 27, 197, 16, 120, 33]);
+    flate[46] ^= 1;
+    for (data, word) in [
+        (pdf(&bomb), words::OVER_CEILING),
+        (pdf(&flate), words::INPUT_UNREADABLE),
+    ] {
+        let args = Run {
+            source,
+            upload: Some(upload(&mut vault, &data)),
+            file_stem: Some("guide".to_owned()),
+            lose_unlanded: false,
+        };
+        assert_eq!(
+            refused(vault.owner_answer(verbs::RUN, &args, home())).word,
+            word
+        );
+    }
+    assert_eq!(stored_documents(&mut vault), ["guide"]);
 }

@@ -123,7 +123,16 @@ fn a_path_that_nests_past_the_ceiling_and_an_archive_past_the_entries_key_are_re
     assert_eq!(refusal.word, words::ARCHIVE_ENTRIES_OVER);
     assert!(refusal.why.contains(crate::keys::ARCHIVE_ENTRIES_ASK.as_str()), "the refusal names the key that would let it through");
     assert_eq!(gather(Format::TextFolder, b"not an archive at all", None, &BOUNDS).expect_err("no zip").word, words::NOT_AN_ARCHIVE);
-    assert_eq!(gather(Format::Pdf, b"%PDF-1.7", None, &BOUNDS).expect_err("no reader").word, words::PDF_NOT_CARRIED);
+    let pdf = b"%PDF-1.7\n1 0 obj\n<< /Length 19 >>\nstream\n\
+                BT (readable) Tj ET\nendstream\nendobj\n%%EOF";
+    let read = |bytes: &[u8]| gather(Format::Pdf, bytes, None, &BOUNDS);
+    let empty = b"%PDF-1.7\n1 0 obj << /Length 5 >>\nstream\nBT ET\nendstream\nendobj\n%%EOF";
+    for invalid in [b"%PDF-1.7".as_slice(), empty, &pdf[1..]] {
+        assert_eq!(read(invalid).unwrap_err().word, words::INPUT_UNREADABLE);
+    }
+    let valid = read(pdf).expect("plain PDF content stream");
+    assert_eq!(valid.items[0].text, "readable");
+    assert_eq!(valid.items[0].original, pdf.as_slice());
 }
 
 /// With no bound set, one entry of an archive is still held to what the ceiling leaves of the whole archive's sum: it
@@ -347,6 +356,33 @@ fn name() -> impl Strategy<Value = String> {
 
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(48))]
+
+    /// The remaining PDF budget shrinks by the whole inflated stream, not by its compressed
+    /// length or just the words shown. An exact fit succeeds; no prefix lands over budget.
+    #[test]
+    fn pdf_streams_share_the_note_bound(count in 2usize..10, spare in 0usize..1024) {
+        // zlib of `BT (bird) Tj ET` padded with spaces to 1024 bytes.
+        let stream = [
+            120, 156, 115, 10, 81, 208, 72, 202, 44, 74, 209, 84, 8, 201, 82, 112,
+            13, 81, 24, 5, 163, 96, 20, 140, 28, 0, 0, 190, 199, 130, 96,
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        for i in 1..=count {
+            pdf.extend(format!("{i} 0 obj\n").as_bytes());
+            pdf.extend(b"<< /Length 31 /Filter [/FlateDecode] >>\nstream\n");
+            pdf.extend(stream);
+            pdf.extend(b"\nendstream\nendobj\n");
+        }
+        pdf.extend(b"%%EOF");
+        let read = |note_bytes| {
+            let bounds = Bounds { note_bytes, ..BOUNDS };
+            gather(Format::Pdf, &pdf, None, &bounds)
+        };
+        let fit = read(count * 1024).expect("at the note bound");
+        prop_assert_eq!(fit.items[0].text.lines().count(), count);
+        let refusal = read((count - 1) * 1024 + spare).expect_err("over the note bound");
+        prop_assert_eq!(refusal.word, words::OVER_CEILING);
+    }
 
     /// A title is cut inside its bound and never inside a character.
     #[test]

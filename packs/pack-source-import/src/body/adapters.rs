@@ -11,12 +11,12 @@ use crate::forms::{Format, LeftOutWhy, NotLanded, Turn};
 use crate::history::slack::{self, SlackExport, SlackExportFile};
 use crate::history::{self, HistoryConversation, HistoryRole};
 use crate::normalized::{
-    AntigravitySource, DocsExport, IngestSource, JsonlTranscriptSource, MeetingTranscriptSource,
-    ParsedTranscriptTurn, ProviderSource, ProviderWire, TranscriptParse,
+    AgUiSource, AntigravitySource, DocsExport, ExportSource, IngestSource, JsonlTranscriptSource,
+    MeetingTranscriptSource, ParsedTranscriptTurn, ProviderSource, ProviderWire, TranscriptParse,
     parse_file_drop_transcript,
 };
-use crate::note_markdown::{frontmatter, split_frontmatter};
-use crate::{keys, words};
+use crate::note_markdown::{Link, frontmatter, split_frontmatter, wikilinks_bounded};
+use crate::{keys, pdf, words};
 use core_pack_api::ContentHash;
 use core_pack_api::base::register::Refusal;
 use serde::{Deserialize, Serialize};
@@ -56,6 +56,8 @@ pub(crate) struct Given {
     pub listed: Option<ContentHash>,
     /// The model of each turn whose source states one, by the turn's place: the run keeps them in the side list.
     pub models: Vec<(u32, String)>,
+    pub note_type: Option<String>,
+    pub wikilinks: Vec<Link>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -126,6 +128,8 @@ pub(crate) fn given_turns(own_id: String, ordinal: u32, title: String, turns: &[
         of_turns: true,
         listed: None,
         models,
+        note_type: None,
+        wikilinks: Vec::new(),
     }
 }
 
@@ -195,11 +199,27 @@ pub(crate) fn gather(
     let gathered = match format {
         Format::TextFolder => text_folder(bytes, bounds)?,
         Format::Pdf => {
-            return refuse(
-                words::PDF_NOT_CARRIED,
-                "this build carries no reader of a PDF",
-            );
+            let text = pdf::extract(bytes, bounds.note_bytes).map_err(|error| match error {
+                pdf::Error::Unreadable => {
+                    Refusal::new(words::INPUT_UNREADABLE, "the PDF does not read")
+                }
+                pdf::Error::OverLimit => {
+                    Refusal::new(words::OVER_CEILING, "the PDF exceeds its bounds")
+                }
+                pdf::Error::Empty => Refusal::new(words::INPUT_UNREADABLE, "the PDF has no text"),
+            })?;
+            single_document(stem.unwrap_or("pdf"), text, bytes, bounds)
         }
+        Format::AgUiEvents => normalized(&AgUiSource, bytes, stem, bounds)?,
+        Format::Export(layout) => normalized(
+            &ExportSource {
+                source_id: "export",
+                layout,
+            },
+            bytes,
+            stem,
+            bounds,
+        )?,
         Format::Transcript => transcript(
             text_of(bytes, bounds.note_bytes)?,
             stem.unwrap_or("transcript"),
@@ -235,6 +255,25 @@ pub(crate) fn gather(
         );
     }
     Ok(gathered)
+}
+
+fn single_document(id: &str, text: String, original: &[u8], bounds: &Bounds) -> Gathered {
+    Gathered {
+        items: vec![Given {
+            own_id: id.to_owned(),
+            ordinal: 0,
+            title: cut(id, bounds.title_bytes),
+            text,
+            original: original.to_vec(),
+            of_turns: false,
+            listed: None,
+            models: Vec::new(),
+            note_type: None,
+            wikilinks: Vec::new(),
+        }],
+        complete: true,
+        ..Gathered::default()
+    }
 }
 
 fn text_of(bytes: &[u8], max: usize) -> Result<&str, Refusal> {
@@ -356,10 +395,24 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
                     .file_stem()
                     .and_then(|s| s.to_str())
                     .unwrap_or("document");
+                let (yaml, body) = split_frontmatter(&text);
+                let front = yaml.and_then(frontmatter);
+                let title = front.as_ref().and_then(|f| f.title.as_deref()).or_else(|| {
+                    body.lines()
+                        .find_map(|line| line.strip_prefix("# ").map(str::trim))
+                });
                 let title = cut(
-                    &note_title(&text).unwrap_or_else(|| stem.to_owned()),
+                    title.filter(|s| !s.is_empty()).unwrap_or(stem),
                     bounds.title_bytes,
                 );
+                let note_type = front
+                    .and_then(|f| f.label)
+                    .filter(|s| s.len() <= PATH_BYTES_CEILING);
+                let wikilinks = if extension == "txt" {
+                    Vec::new()
+                } else {
+                    note_links(body)
+                };
                 gathered.items.push(Given {
                     own_id,
                     ordinal: this,
@@ -369,6 +422,8 @@ fn text_folder(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
                     of_turns: false,
                     listed: None,
                     models: Vec::new(),
+                    note_type,
+                    wikilinks,
                 });
             }
         }
@@ -444,16 +499,18 @@ pub(crate) fn left_out_archive(bytes: &[u8], given: &BTreeSet<&str>) -> Result<V
     Ok(kept.finish().map_err(unreadable)?.into_inner())
 }
 
-/// A note's title: its front matter's `title` (else `name`), else its first heading.
-fn note_title(text: &str) -> Option<String> {
-    let (yaml, body) = split_frontmatter(text);
-    let from_front = yaml.and_then(frontmatter).and_then(|front| front.title);
-    from_front
-        .or_else(|| {
-            body.lines()
-                .find_map(|line| line.strip_prefix("# ").map(|title| title.trim().to_owned()))
-        })
-        .filter(|title| !title.is_empty())
+/// Keep only local note names. These are the source's words, not paths to open or row ids to follow.
+fn note_links(body: &str) -> Vec<Link> {
+    const LINKS_PER_NOTE: usize = 64;
+    let (mut links, _) = wikilinks_bounded(body, LINKS_PER_NOTE);
+    links.retain(|link| {
+        let name = &link.target;
+        name.len() <= PATH_BYTES_CEILING
+            && !name.contains(['\\', ':'])
+            && !name.contains(char::is_control)
+            && name.split('/').all(|part| !matches!(part, "" | "." | ".."))
+    });
+    links
 }
 
 /// A history: one document of turns for each thread of each conversation, keyed by the source's id of the thread.
@@ -692,6 +749,8 @@ fn transcript(text: &str, own_id: &str, bounds: &Bounds) -> Result<Gathered, Ref
             of_turns: false,
             listed: None,
             models: Vec::new(),
+            note_type: None,
+            wikilinks: Vec::new(),
         },
     };
     Ok(Gathered {
@@ -709,14 +768,23 @@ fn normalized(
     stem: Option<&str>,
     bounds: &Bounds,
 ) -> Result<Gathered, Refusal> {
-    let batch = source
-        .normalize(text_of(bytes, bounds.record_bytes)?)
-        .or_else(|_| {
-            refuse(
-                words::EXPORT_UNREADABLE,
-                "the upload does not read as its format",
-            )
-        })?;
+    let input = text_of(bytes, bounds.record_bytes)?;
+    let batch = source.normalize(input).or_else(|_| {
+        refuse(
+            words::EXPORT_UNREADABLE,
+            "the upload does not read as its format",
+        )
+    })?;
+    // Knowledge exports supply concepts instead of messages. Keep the validated document as
+    // evidence; never admit the claims or resolve its resource URIs on the importer's behalf.
+    if batch.records.is_empty() && !batch.claims.is_empty() {
+        return Ok(single_document(
+            stem.unwrap_or("knowledge"),
+            input.to_owned(),
+            bytes,
+            bounds,
+        ));
+    }
     let whole = stem.unwrap_or("conversation");
     // The threads in the order the records first name them; each thread's place is looked up, not searched for.
     let mut threads: Vec<(String, Vec<Turn>)> = Vec::new();
@@ -758,6 +826,8 @@ fn normalized(
             of_turns: false,
             listed: None,
             models: Vec::new(),
+            note_type: None,
+            wikilinks: Vec::new(),
         });
     }
     Ok(gathered)
@@ -796,6 +866,8 @@ fn docs_export(bytes: &[u8], bounds: &Bounds) -> Result<Gathered, Refusal> {
                 of_turns: false,
                 listed: None,
                 models: Vec::new(),
+                note_type: None,
+                wikilinks: Vec::new(),
             });
         }
     }

@@ -54,7 +54,7 @@ pub enum Format {
     HookTranscript,
     /// A dropped transcript: one document of turns, or a plain document when it does not parse into turns.
     Transcript,
-    /// A PDF. Refused in this build (`import.pdf_not_carried`).
+    /// One PDF: text from plain or FlateDecode content streams, with the original bytes.
     Pdf,
     /// One conversation in a provider's wire form (the OpenAI-compatible, the Anthropic messages, the Gemini form):
     /// one document of turns for each thread.
@@ -72,6 +72,10 @@ pub enum Format {
     SlackExport,
     /// An Antigravity CLI step log (`transcript_full.jsonl`).
     AntigravityLog,
+    /// A dump of AG-UI events, one JSON object per line.
+    AgUiEvents,
+    /// A single-text export. Slack workspaces require the separate `SlackExport` adapter.
+    Export(crate::normalized::ExportLayout),
 }
 
 /// Which adapter reads a source.

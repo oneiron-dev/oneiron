@@ -265,6 +265,8 @@ fn from_filler(
                     of_turns: false,
                     listed: None,
                     models: Vec::new(),
+                    note_type: None,
+                    wikilinks: Vec::new(),
                 },
             };
             given.listed = Some(hash);
@@ -317,7 +319,7 @@ fn put_document(
     } else {
         FORM_DOCUMENT
     };
-    let new = NewEntity {
+    let mut new = NewEntity {
         origin: origin_of(item, origin),
         place: act.place,
         label: given.title.clone(),
@@ -338,6 +340,15 @@ fn put_document(
         // run takes that by a plain delete, and a kept file is written from its documents (the other way would ring).
         written_from: vec![source_key(source)],
     };
+    if let Some(kind) = &given.note_type {
+        new.fields.insert("type".to_owned(), kind.clone());
+    }
+    // Unresolved names stay on the referring note, even when the target has not landed or was
+    // erased. No lookup outside this source, no placeholder entity, and no dangling Memory edge.
+    if !given.wikilinks.is_empty() {
+        let links = serde_json::to_string(&given.wikilinks).expect("note links encode: plain data");
+        new.fields.insert("import.wikilinks".to_owned(), links);
+    }
     let (EntityId(id), put) =
         act.core
             .memory()
