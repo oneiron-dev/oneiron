@@ -230,7 +230,8 @@ version the act read, or none where no row's content goes into the request.
 | the serving loop: `signal`, `stop`, `output`, `look_up` of an attempt; `stop` and `forget` of a settled key | `gpu.attempt` | each names the attempt's key, read from that row; both loops and the Owner's write-off rewrite it |
 | the serving loop: `look_up` of a placement past its window | `gpu.placement` | the key is read from it |
 | the placing loop: `gpu.rent.look_up` of a box | `gpu.box` | as the box's `gpu.rent.down` |
-| `stop` and `forget` of a key no placement knows; `describe`; the decider's `choose` | none | the key is the scope's own word in this pass; no row's content goes into the request |
+| `stop` and `forget` of a key no placement knows; `describe` | none | the key is the scope's own word in this pass; no row's content goes into the request |
+| the decider's `choose` | none | its facts are read from several rows and none of them names the others ("A decider at three slots" below) |
 
 What was learned on the way, each seen in a door and not read from a page:
 - The Owner's OWN call is never held, whatever the filler's entry declares: a held fill needs a caller who is asked
@@ -887,7 +888,7 @@ brief's list of Settings; both are NORMAL.
 - `gpu.rent`: quote, up, down, look_up. The quote carries the order's typed request; with no class or region named
   the provider picks what meets it and says in its terms which it quoted. The placing loop looks up every box that
   is neither gone nor lost: a box that is up is written up with its resource, a box taken away is lost.
-- `gpu.decide`: choose. Asked only for the place slot in this build.
+- `gpu.decide`: choose. Asked at the rank, the place and the after slot ("A decider at three slots" below).
 - The brief's two entries `gpu.attempt.settle` and `gpu.box.settle` are not declared: with operations inside the
   vault no outcome entry is called; the answer of a port call is read in the act that made it.
 
@@ -1014,11 +1015,11 @@ An erase of an order takes the order and its rows of the six kinds, with the byt
   Not kept, for want of a field: the old pin's template digest, commit and contract (they are inside the scope's
   own text of what runs now, which this pack does not read: the pack that fills `gpu.scope` checks them); a
   quote's digest and the refusal of a price shape; the boot clock in a bill's bracket.
-- Of the old decider, the body has: asked only with two or more options, only for the place slot, never for an
-  order whose limits name one machine, a miss said in the kept rule's reason. It has NOT: the count of asks per
+- Of the old decider, the body has: asked only with two or more options, never for the machine of an order whose
+  limits name one, a miss said in the kept rule's reason, the wait as a reason until
+  `gpu.decide.place_wait_reask_ms`. It has NOT: the count of asks per
   hour (it needs a row, and the brief's ten kinds hold none; its key and its window are out of the pack until then), one deadline shared by a pass, the in-time check of
-  an answer (a filler answers while the body runs: no clock is read in between), the wait as a reason until
-  `gpu.decide.place_wait_reask_ms`, the after slot.
+  an answer (a filler answers while the body runs: no clock is read in between).
 - A signal that the scope's filler refuses is not sent again (the old code sent the warning until it was taken).
 - The placing loop PROPOSES a box and rents none ("A home or a box" below). The rent and the let-go are verbs a
   person (or a pack) calls. The key `gpu.session.renew_lead_ms` is not declared until a body reads it: the renewal
@@ -1219,6 +1220,27 @@ What follows is about a box a claim paid for. The tests are `hosts/node/tests/re
 - NOT HERE: who calls `settle` and `ledger`. Like `admit` they are the host's, no loop calls them and no door has them.
   A rent no claim paid for (`gpu.box.rent` in the ordinary form) goes by its line's cap and its Grant's maximum alone:
   the signed limits do not count it before it is made.
+
+## A decider at three slots (Tue 29 Dec 2026): which order goes first, which machine takes it, what follows an end
+
+- WHO IS ASKED is one Setting, `gpu.decide.filled_by`. Where it names nobody, every decision is the rule's and is
+  recorded as before. Each option goes with one phrase of facts. A pick that was not offered leaves the rule's.
+- RANK is asked in each pass, once for the orders of one class whose lanes have used the same part, where two or more
+  wait. The pick goes first, before what steering would weave there; the others keep their order. It is asked whether or
+  not one of them can start, and nothing counts the questions of an hour ("Not built, and why").
+- A RANK PICK IS TOLD AT ITS OWN PLACE as the line is (`cohort`): the orders of another place are left out of the
+  options a placement records, and the decider's words with them. After a miss the line's own reason stands, and the miss
+  behind it. An order that waits behind a picked one reads the rule of the line (`gpu.order_stands`), not the pick.
+- PLACE offers `wait` beside the machines that fit, even beside a single one, to an order that may wait. Without a
+  decider there is no such option: the rule never waits while a machine fits. Looking ahead, a resident run and an order
+  for one machine ask nobody and are offered no wait.
+- A PICKED WAIT stands as `gpu.retry_not_before`, like a retry's, and names `gpu.decide.place_wait_reask_ms`. It ends with
+  the order's own `Until` at the latest. No pass asks for that machine before, and the order proposes no box.
+- AFTER leaves `retry_at` open once the rule's tries are used. Picked then, it waits as long as one more try would have.
+  No row records the step as a decision.
+- THE QUESTION NAMES NO ROW, though its facts are read from rows: orders for RANK, offers for PLACE, the attempt for
+  AFTER. One that a filler holds for the Owner's yes is no answer, so the rule's pick stands; but it is bound to no row,
+  and no erase of an order takes what was kept of it.
 
 ## Five-Loss Guard List (break-to-prove)
 

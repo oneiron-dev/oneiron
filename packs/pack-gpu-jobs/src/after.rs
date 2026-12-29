@@ -101,23 +101,42 @@ pub fn after_rule(order: &OrderRow, pin: &WorkloadPin, end: &End, tries_by_cause
         (&["give_up"], AfterPick::GiveUp, "the workload is not safe to run twice, and it started".to_string())
     } else {
         let options: &[&str] = if never_started(cause) { &["retry_now", "retry_at", "give_up"] } else { &["retry_at", "give_up"] };
-        match retry_class(cause, order, policy) {
+        match retry_schedule(cause, order, tries_by_cause, policy) {
             None => (&["give_up"], AfterPick::GiveUp, "a failure that would come again is not tried again unless the order lists it".to_string()),
-            Some(rule) => {
-                // The ends of this class before this one.
-                let earlier = tries_by_cause.iter().filter(|(ended, _)| class_of(ended) == class_of(cause.as_str())).fold(0_u32, |sum, (_, n)| sum.saturating_add(*n));
-                if earlier >= rule.count {
-                    (options, AfterPick::GiveUp, format!("{} tries of this end are used", rule.count))
-                } else {
-                    let factor = if rule.doubling { 1_u64.checked_shl(earlier).unwrap_or(u64::MAX) } else { 1 };
-                    let wait = rule.first_ms.saturating_mul(factor);
-                    (options, AfterPick::RetryAt(Moment(now.0.saturating_add(wait))), format!("try {} of {} after {wait} ms", earlier + 1, rule.count))
-                }
+            Some((earlier, count, _)) if earlier >= count => {
+                (options, AfterPick::GiveUp, format!("{count} tries of this end are used"))
             }
+            Some((earlier, count, wait)) => (
+                options,
+                AfterPick::RetryAt(Moment(now.0.saturating_add(wait))),
+                format!("try {} of {count} after {wait} ms", earlier + 1),
+            ),
         }
     };
     let decision = Decision { options: options.iter().map(|option| option.to_string()).collect(), pick: option_of(pick).to_string(), by: DECIDED_BY_DEFAULT, why: format!("{AFTER_RULE}: {why}") };
     (pick, decision)
+}
+
+/// What the policy says of one more try after this end: how many ends of its class came before it, how many tries the
+/// rule gives them, and how many ms the next one waits. `None`: an end of this cause is never tried again.
+pub(crate) fn retry_schedule(
+    cause: &Name,
+    order: &OrderRow,
+    tries_by_cause: &BTreeMap<String, u32>,
+    policy: &RetryPolicy,
+) -> Option<(u32, u32, u64)> {
+    let rule = retry_class(cause, order, policy)?;
+    let class = class_of(cause.as_str());
+    let earlier = tries_by_cause
+        .iter()
+        .filter(|(ended, _)| class_of(ended) == class)
+        .fold(0_u32, |sum, (_, n)| sum.saturating_add(*n));
+    let factor = if rule.doubling {
+        1_u64.checked_shl(earlier).unwrap_or(u64::MAX)
+    } else {
+        1
+    };
+    Some((earlier, rule.count, rule.first_ms.saturating_mul(factor)))
 }
 
 /// The name of a pick among a decision's options. Old: `AfterPick::option`.
@@ -128,6 +147,19 @@ fn option_of(pick: AfterPick) -> &'static str {
         AfterPick::RetryAt(_) => "retry_at",
         AfterPick::GiveUp => "give_up",
     }
+}
+
+/// The pick that an option's name stands for, [`option_of`] read back. A retry that waits is due at `retry_at`.
+pub(crate) fn pick_of(option: &str, retry_at: Option<Moment>) -> Option<AfterPick> {
+    let waits = retry_at.map(AfterPick::RetryAt);
+    let picks = [
+        Some(AfterPick::Done),
+        Some(AfterPick::RetryNow),
+        waits,
+        Some(AfterPick::GiveUp),
+    ];
+    let mut picks = picks.into_iter().flatten();
+    picks.find(|pick| option_of(*pick) == option)
 }
 
 /// An end of zero seconds that never started: the word itself, or a launch the scope refused with a reason that

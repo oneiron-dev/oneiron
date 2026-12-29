@@ -11,16 +11,17 @@ use super::cards::{Cards, Holder};
 use super::renting::claim;
 use super::{Call, answer, numbered, part, parted, refuse};
 use super::{orders, place_exit, renting};
-use crate::after::{AfterPick, RetryPolicy, after_rule};
-use crate::decider::{SlotPolicy, ask_for, decided};
+use crate::after::{AfterPick, RetryPolicy, after_rule, pick_of, retry_schedule};
+use crate::decider::{self, SlotPolicy};
 use crate::fleet::cache::Warm;
 use crate::fleet::card;
 use crate::fleet::disk::{self, Book};
 use crate::fleet::window::{self, Terms};
 use crate::forms::{
     AttemptPhase, AttemptRef, AttemptRow, Blocker, BoxDownRow, BoxRow, BoxState, CancelRow,
-    Decision, End, OfferRow, OpenRow, OrderRow, OrderStands, OrderState, OrderStateRow, PassReport,
-    PlacementRow, RentState, Rental, SlotAnswer, SteerLevel, SteerRow, Wait, WorkloadRow,
+    DECIDED_BY_DEFAULT, Decision, End, OfferRow, OpenRow, OrderRow, OrderStands, OrderState,
+    OrderStateRow, PassReport, PlacementRow, RentState, Rental, SlotAnswer, SteerLevel, SteerRow,
+    Wait, WorkloadRow, slots,
 };
 use crate::{blocker, fit, keys, kinds, ports, purposes, rank, words};
 use boxes::boxes_looked_up;
@@ -120,7 +121,9 @@ fn apply_after_pick(pick: AfterPick, end: &End, state: &mut OrderStateRow) -> Op
     }
 }
 
-fn settle_ended_attempt(
+/// What follows an attempt's end, once: the after rule's pick, or another step the end allows where a decider is named
+/// and picks it. The state the order closes with; `None`: it goes on.
+fn after_end(
     call: &Call,
     order: &OrderRow,
     attempt: &AttemptRow,
@@ -133,7 +136,29 @@ fn settle_ended_attempt(
         return None;
     }
     let pinned = call.row::<WorkloadRow>(&RowKey::by_id(kinds::WORKLOAD, order.workload))?;
-    let (pick, _) = after_rule(order, &pinned.pin, end, &state.tries_by_cause, retry, now);
+    let tries = &state.tries_by_cause;
+    let (default_pick, rule) = after_rule(order, &pinned.pin, end, tries, retry, now);
+    // A retry stays lawful once the rule's own tries are used: it then waits as the next one would have.
+    let schedule = retry_schedule(&end.cause, order, tries, retry);
+    let retry_at = schedule.map(|(_, _, wait)| Moment(now.0.saturating_add(wait)));
+    let (tried, retry_safe) = (attempt.try_number, pinned.pin.retry_safe);
+    let ended = format!(
+        "cause={}, tries={tried}, retry_safe={retry_safe}",
+        end.cause
+    );
+    let told = |option: &String| {
+        let step = match pick_of(option, retry_at) {
+            Some(AfterPick::RetryAt(at)) => {
+                format!("try again in {} ms", at.0.saturating_sub(now.0))
+            }
+            Some(AfterPick::RetryNow) => "try again at once".to_owned(),
+            _ => "close the order".to_owned(),
+        };
+        (option.clone(), format!("{step}: {ended}"))
+    };
+    let facts: Vec<_> = rule.options.iter().map(told).collect();
+    let chosen = decide(call, slots::AFTER, rule, &facts);
+    let pick = pick_of(&chosen.pick, retry_at).unwrap_or(default_pick);
     *state
         .tries_by_cause
         .entry(end.cause.as_str().to_string())
@@ -151,6 +176,31 @@ impl Waiting {
         !self.started_before && matches!(self.order.wait, Wait::Until(until) if until <= now)
     }
 
+    /// What a decider is told of the order when it ranks the line, in one phrase. An order that names no request has
+    /// its workload's.
+    fn facts(&self, now: Moment) -> String {
+        let (order, request) = (&self.order, &self.order.request);
+        let waits = match order.wait {
+            Wait::No => "not at all".to_owned(),
+            Wait::Until(until) => format!("{} ms more", until.0.saturating_sub(now.0)),
+            Wait::Open => "as long as it takes".to_owned(),
+        };
+        let devices = request.devices.iter();
+        let devices: Vec<String> = devices
+            .map(|one| format!("{} {} of {} MiB", one.count, one.kind, one.memory_mib))
+            .collect();
+        format!(
+            "class={:?}, waits {waits}, placed {} ms ago, tries={}, asks for devices [{}], \
+             {} MiB memory and {} threads",
+            order.class,
+            now.0.saturating_sub(order.placed_at.0),
+            self.next - 1,
+            devices.join(", "),
+            request.memory_mib,
+            request.threads,
+        )
+    }
+
     /// Rank determines the order of checks, not eligibility. Recheck caps here because an
     /// earlier placement in this pass may have filled them.
     fn before_fit(
@@ -161,10 +211,18 @@ impl Waiting {
     ) -> Vec<Blocker> {
         let mut blocked = Vec::from_iter(self.closed.clone());
         if let Some(at) = self.state.retry_not_before.filter(|at| *at > call.cx.at) {
-            blocked.push(Blocker {
+            let retry = Blocker {
                 clears_at: Some(at),
                 ..blocker::because(words::RETRY_NOT_BEFORE, None)
-            });
+            };
+            // The wait a decider picked stands as it was told, with the Setting that says how long.
+            let told = match &self.state.state {
+                OrderState::Open { blocked, .. } => blocked.as_slice(),
+                _ => &[],
+            };
+            let same =
+                |why: &&Blocker| (&why.word, why.clears_at) == (&retry.word, retry.clears_at);
+            blocked.push(told.iter().find(same).unwrap_or(&retry).clone());
         }
         if self
             .order
@@ -458,6 +516,8 @@ struct PassState<'a> {
     now: Moment,
     shares: Shares,
     lines: BTreeMap<Option<Place>, Vec<Id>>,
+    /// What a decider made of the rank slot, by the order it picked or, where it missed, by the rule's pick.
+    ranked: BTreeMap<Id, Decision>,
     starts: Vec<Start>,
     book: Book<'a>,
     /// Who has each card, with what this pass placed so far.
@@ -527,11 +587,16 @@ impl PassState<'_> {
 
     fn record_blocked(&mut self, job: &Waiting, mut blocked: Vec<Blocker>) -> Result<(), Refusal> {
         let earliest = blocker::earliest(&blocked);
+        // No pass looks for a machine before the wait a decider picked is over, as before a retry's.
+        let mut waits = blocked.iter();
+        let wait = waits.find(|why| why.word == words::RETRY_NOT_BEFORE);
+        let not_before = wait.and_then(|why| why.clears_at);
         if let Some(row) = &job.steering {
             blocked = super::steer::with_blockers(blocked, row);
         }
         let waiting = OrderStateRow {
             state: OrderState::Open { blocked, earliest },
+            retry_not_before: not_before.or(job.state.retry_not_before),
             ..job.state.clone()
         };
         write_state(self.call, &mut self.batch, job.id, waiting)?;
@@ -654,6 +719,12 @@ impl PassState<'_> {
                 job,
                 start.weight,
             );
+            match self.ranked.remove(&id) {
+                Some(picked) if picked.by != DECIDED_BY_DEFAULT => ranked = picked,
+                // The rule's pick stands, with the reason of the line as it came to be: the miss is added to it.
+                Some(missed) => ranked.why.push_str(&missed.why),
+                None => {}
+            }
             if !self.parts.is_empty() {
                 let share = rank::share_reason(self.parts.get(&id));
                 ranked.why = format!("{share}; {}", ranked.why);
@@ -811,6 +882,45 @@ impl PassState<'_> {
         Ok(Some(weight))
     }
 
+    /// Where a decider is named, the order it picks goes before the others of its share and class, and these keep their
+    /// order. True: it picked, so the first of `slots` has the next turn, whatever steering would weave there. One
+    /// question for the whole chunk, and none while looking ahead.
+    fn rank_chunk(&mut self, chunk: &[Id], slots: &mut [Slot]) -> bool {
+        let settings = &self.call.cx.settings;
+        if chunk.len() < 2 || SlotPolicy::of_settings(settings).filled_by.is_none() {
+            return false;
+        }
+        let rule = Decision {
+            // The reason of the line is told once the line is known (`write_starts`).
+            why: String::new(),
+            ..rank::rank_decision(chunk, 0, self.options.0.max(2))
+        };
+        let told = rule.options.iter().zip(slots.iter());
+        let facts: Vec<_> = told
+            .map(|(id, slot)| (id.clone(), slot.job.facts(self.now)))
+            .collect();
+        let mut decision = decide(self.call, slots::RANK, rule, &facts);
+        let picked = decision.options.iter().position(|id| *id == decision.pick);
+        let (Some(index), true) = (picked, decision.by != DECIDED_BY_DEFAULT) else {
+            self.ranked.insert(chunk[0], decision);
+            return false;
+        };
+        let winner = slots[index].job;
+        // A placement tells of the line at its own place alone (`cohort`): not of an order that waits at another, nor
+        // what the decider, who was asked about them all, said of it.
+        let asked = decision.options.len();
+        let mut scopes = slots.iter().map(|slot| slot.job.scope);
+        decision
+            .options
+            .retain(|_| scopes.next() == Some(winner.scope));
+        if decision.options.len() < asked {
+            decision.why = decider::PICKED.to_owned();
+        }
+        self.ranked.insert(winner.id, decision);
+        slots[..=index].rotate_right(1);
+        true
+    }
+
     fn process_class(
         &mut self,
         chunk: &[Id],
@@ -824,7 +934,12 @@ impl PassState<'_> {
                 job: by_id[id],
             })
             .collect();
-        self.finite_first(&mut slots)?;
+        let mut slots = slots.as_mut_slice();
+        if self.rank_chunk(chunk, slots) {
+            self.process(slots[0].job, None)?;
+            slots = &mut slots[1..];
+        }
+        self.finite_first(slots)?;
         for i in 0..slots.len() {
             let weight = self.weave(&mut slots[i..])?;
             self.process(slots[i].job, weight)?;
@@ -863,6 +978,7 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
         now,
         shares: Shares::default(),
         lines: BTreeMap::new(),
+        ranked: BTreeMap::new(),
         starts: Vec::new(),
         book,
         cards: Cards::default(),
@@ -1022,15 +1138,9 @@ pub(super) fn pass(call: &Call) -> Result<Answer, Refusal> {
                             || waits_unconfirmed(&order_state.state))
                             && !cancelled =>
                     {
-                        if let Some(closed) = settle_ended_attempt(
-                            call,
-                            &order,
-                            &attempt,
-                            &end,
-                            &mut order_state,
-                            &retry,
-                            now,
-                        ) {
+                        if let Some(closed) =
+                            after_end(call, &order, &attempt, &end, &mut order_state, &retry, now)
+                        {
                             close(
                                 call,
                                 &mut state.batch,
@@ -1218,17 +1328,25 @@ pub(super) fn waits_unconfirmed(state: &OrderState) -> bool {
     matches!(state, OrderState::Open { blocked, .. } if blocked.iter().any(|reason| reason.word == words::ATTEMPT_UNCONFIRMED))
 }
 
-/// The decision of a slot: the default rule's, unless a decider is named and picks one of the rule's options.
-pub(super) fn decide(call: &Call, slot: Name, rule: Decision) -> Decision {
+/// The decision of a slot: the default rule's, unless a decider is named and picks one of the rule's options. `facts`
+/// says one phrase of each option. They are read from several rows, so the question names none of them.
+pub(super) fn decide(
+    call: &Call,
+    slot: Name,
+    rule: Decision,
+    facts: &[(String, String)],
+) -> Decision {
     let policy = SlotPolicy::of_settings(&call.cx.settings);
-    let (Some(filler), Some(ask)) = (policy.filled_by.clone(), ask_for(slot, &rule, &[], &policy))
-    else {
+    let Some(filler) = &policy.filled_by else {
+        return rule;
+    };
+    let Some(ask) = decider::ask_for(slot, &rule, facts, &policy) else {
         return rule;
     };
     let reply: Option<SlotAnswer> = call
-        .ask_port(ports::DECIDE, ports::DECIDE_CHOOSE, &filler, &ask, None)
+        .ask_port(ports::DECIDE, ports::DECIDE_CHOOSE, filler, &ask, None)
         .ok();
-    decided(&ask, rule, reply.as_ref(), &filler)
+    decider::decided(&ask, rule, reply.as_ref(), filler)
 }
 
 /// Writes an order's state where the order lies, when it changed, expected as this pass read it: a cancel or a

@@ -429,6 +429,10 @@ impl CompiledBody for LinuxScopeBody {
             Some(Running { .. } | Stopping | Ended { .. }) if effect => {
                 LookUpVerdict::Taken(answer.clone())
             }
+            // Absence proves the postcondition of forget, not of any other send.
+            Some(ScopeState::NotKnown) if operation == &Op::Forget.under(PORT) => {
+                LookUpVerdict::Taken(answer.clone())
+            }
             // Missing, unreadable, unknown or inconclusive: never permission to send again.
             _ => LookUpVerdict::CannotTell,
         }

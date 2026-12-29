@@ -198,9 +198,9 @@ impl Call<'_> {
     /// at the version this act read. A fill that is held for an ask leaves on the Owner's yes only while the row
     /// still stands so; changed or gone, the held fill ends `gate.envelope_changed` and nothing is sent; the row's
     /// erase takes what was kept of the fill. The contract's envelope names ONE row: a request made from several
-    /// names the row that names the others. `None`: no row's content goes into the request. A row that is named and
-    /// that this act's view does not show is refused here and NOTHING is sent: a call is never sent unbound for a row
-    /// it names.
+    /// names the row that names the others. `None`: no row's content goes into the request (the facts a
+    /// decider is told are the one exception, `placing::decide`). A row that is named and that this act's view does
+    /// not show is refused here and NOTHING is sent: a call is never sent unbound for a row it names.
     pub fn call_of(&self, port: &PortCall, request: &[u8], from: Option<&RowKey>) -> PortAnswer {
         let bound = match from.map(|key| (key, self.view.get(key))) {
             Some((key, Some(row))) => Some(BoundEnvelope::of_row(key.clone(), row.version(), self.cx.actor.id)),

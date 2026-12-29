@@ -245,11 +245,17 @@ fn a_receipt_is_taken_only_for_an_observed_state_and_never_authorizes_a_retry() 
             reply(200, vec![2, 0]),
             reply(200, vec![0x82, 0]), // overlong Stopping discriminant
             reply(200, truncated.clone()),
-            state(&ScopeState::NotKnown),
             state(&ScopeState::CannotTell),
         ] {
             let verdict = body.read_look_up(&name, &answer);
             assert_eq!(verdict, LookUpVerdict::CannotTell, "{name}: {answer:?}");
+        }
+        let absent = state(&ScopeState::NotKnown);
+        let verdict = body.read_look_up(&name, &absent);
+        if op == Op::Forget {
+            assert_eq!(verdict, LookUpVerdict::Taken(absent));
+        } else {
+            assert_eq!(verdict, LookUpVerdict::CannotTell, "{name}");
         }
         let effect = op.class() != RequestClass::Read;
         for seen in [running(), ScopeState::Stopping, ended()].iter().map(state) {
@@ -261,6 +267,47 @@ fn a_receipt_is_taken_only_for_an_observed_state_and_never_authorizes_a_retry() 
                 "{name}"
             );
         }
+    }
+}
+
+#[test]
+fn linux_scope_forget_lookup_confirms_not_known_as_taken() {
+    let body = body();
+    let forget = Op::Forget.under(PORT);
+    let absent = FarAnswer {
+        status: 200,
+        body: postcard::to_allocvec(&ScopeState::NotKnown).unwrap(),
+        ..FarAnswer::default()
+    };
+    assert_eq!(
+        body.read_look_up(&forget, &absent),
+        LookUpVerdict::Taken(absent.clone())
+    );
+    for op in Op::ALL.into_iter().filter(|op| *op != Op::Forget) {
+        assert_eq!(
+            body.read_look_up(&op.under(PORT), &absent),
+            LookUpVerdict::CannotTell
+        );
+    }
+
+    // Even an otherwise valid absence is not evidence on error or with trailing bytes.
+    let mut trailing = absent.body.clone();
+    trailing.push(0);
+    for (status, bytes) in [
+        (404, absent.body.clone()),
+        (503, absent.body),
+        (200, trailing),
+        (200, postcard::to_allocvec(&ScopeState::CannotTell).unwrap()),
+    ] {
+        let answer = FarAnswer {
+            status,
+            body: bytes,
+            ..FarAnswer::default()
+        };
+        assert_eq!(
+            body.read_look_up(&forget, &answer),
+            LookUpVerdict::CannotTell
+        );
     }
 }
 

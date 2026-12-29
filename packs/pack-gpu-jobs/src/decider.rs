@@ -19,6 +19,9 @@ use core_pack_api::rows::scope::Moment;
 /// The option of the place slot that picks no machine. Old: `PLACE_WAIT`.
 pub const PLACE_WAIT: &str = "wait";
 
+/// The reason of a decider's pick where it gave none, or gave one that is not told.
+pub(crate) const PICKED: &str = "the decider the owner named picked it";
+
 
 /// The old `PLACE_WAIT_REASK_MS_MAX`.
 const PLACE_WAIT_REASK_MS_MAX: u64 = 3_600_000;
@@ -90,7 +93,7 @@ pub fn decided(ask: &SlotAsk, rule: Decision, answer: Option<&SlotAnswer>, fille
             options: ask.options.iter().map(|option| option.id.clone()).collect(),
             pick: answer.pick.clone(),
             by: filler.clone(),
-            why: if answer.why.is_empty() { "the decider the owner named picked it".to_owned() } else { answer.why.clone() },
+            why: if answer.why.is_empty() { PICKED.to_owned() } else { answer.why.clone() },
         },
         // The rule's pick stands, and its reason says that a decider was asked and how it missed.
         missed => {

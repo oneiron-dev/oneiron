@@ -23,6 +23,7 @@ use core_pack_api::{
     SigningAct, Undo, VerbDecl, Version,
 };
 use core_store::{Store, WriteHandle};
+use pack_gpu_jobs::decider::PLACE_WAIT;
 use pack_gpu_jobs::fleet::admission::{
     AdmissionRecord, EffectiveMarks, Generation, MarkOrigins, PolicyObservation, VerifiedMark,
 };
@@ -116,8 +117,13 @@ pub struct Known {
     pub asked: Vec<(String, Id, Id)>,
     /// Every launch as it was asked.
     pub launches: Vec<ScopeLaunch>,
-    /// The machine the decider picks whatever it is offered, and what it was offered.
+    /// The machine the decider picks for an order, whatever it is offered.
     pub picks: Option<Id>,
+    /// What it picks at its next questions, of whatever slot. After them `picks` holds, and else the rule's own pick.
+    pub slot_picks: VecDeque<String>,
+    /// Every question it was asked, whole.
+    pub slot_asks: Vec<SlotAsk>,
+    /// What it was offered each time, without the wait: a dry pick (`PickSeen`) names machines alone.
     pub options: Vec<Vec<String>>,
     pub boxes: BTreeMap<Id, Rented>,
     /// What the provider's sweep shows, handed on at its next own act.
@@ -421,10 +427,14 @@ impl Scope {
             }
             "choose" => {
                 let ask: SlotAsk = decode(args);
-                known
-                    .options
-                    .push(ask.options.iter().map(|one| one.id.clone()).collect());
-                let pick = known.picks.map_or(ask.default, |machine| machine.to_hex());
+                let offered = ask.options.iter().map(|one| one.id.clone());
+                let machines = offered.filter(|id| id != PLACE_WAIT).collect();
+                known.options.push(machines);
+                let machine = known.picks.filter(|_| ask.slot == slots::PLACE);
+                let next = known.slot_picks.pop_front();
+                let pick = next.or(machine.map(|machine| machine.to_hex()));
+                let pick = pick.unwrap_or_else(|| ask.default.clone());
+                known.slot_asks.push(ask);
                 let why = "the test's pick".into();
                 return Ok(bytes(&SlotAnswer { pick, why }));
             }

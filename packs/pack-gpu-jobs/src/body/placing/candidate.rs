@@ -1,4 +1,19 @@
 use super::*;
+use choice::ChoiceOutcome;
+
+impl From<ChoiceOutcome> for FitOutcome {
+    fn from(outcome: ChoiceOutcome) -> Self {
+        match outcome {
+            ChoiceOutcome::Picked(chosen) => Self::Ready(chosen),
+            // It waits as for a retry, and the reason names the Setting that says how long.
+            ChoiceOutcome::Wait { reask_at, .. } => Self::Blocked(vec![Blocker {
+                key: Some(keys::DECIDE_PLACE_WAIT_REASK_MS),
+                clears_at: Some(reask_at),
+                ..blocker::because(words::RETRY_NOT_BEFORE, None)
+            }]),
+        }
+    }
+}
 
 impl PassState<'_> {
     /// The attempt a box was paid for goes to that box alone, once it is proved up and is paired; until then no
@@ -42,7 +57,7 @@ impl PassState<'_> {
         let only = [(machine, &*offer)];
         Ok(
             choice::choose(self.call, job.id, &job.order, &only, self.options.1, true)
-                .map_or(FitOutcome::Skip, FitOutcome::Ready),
+                .map_or(FitOutcome::Skip, FitOutcome::from),
         )
     }
 
@@ -96,18 +111,19 @@ impl PassState<'_> {
             .filter(|(_, reasons)| reasons.is_empty())
             .map(|((machine, offer), _)| (*machine, &**offer))
             .collect();
+        if candidates.is_empty() {
+            return Ok(self.no_fit(job, per_machine, resident));
+        }
         // Looking ahead must never ask a decider. Only the actual turn may do so.
         let default_only = probe || resident || job.order.limits.machines.len() == 1;
-        if let Some(chosen) = choice::choose(
+        let outcome = choice::choose(
             self.call,
             job.id,
             &job.order,
             &candidates,
             self.options.1,
             default_only,
-        ) {
-            return Ok(FitOutcome::Ready(chosen));
-        }
-        Ok(self.no_fit(job, per_machine, resident))
+        );
+        Ok(outcome.map_or(FitOutcome::Skip, FitOutcome::from))
     }
 }
