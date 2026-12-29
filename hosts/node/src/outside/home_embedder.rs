@@ -20,8 +20,8 @@
 //!
 //! WHAT IS PROVED before a word is handed over: nobody listened at the address when the process was started, the
 //! process lives, every socket that listens there is held by the process's own group, and it gives a word a vector.
-//! A socket's holder is read on Linux; another system shows it to no plain read, and there whoever listens at the
-//! address while the process lives is taken for it. A process that ended is started again; until then, and while its
+//! A socket's holder is read on Linux (through `/proc`) and on macOS (through `libproc`); any other system fails
+//! closed until it has an equivalent check. A process that ended is started again; until then, and while its
 //! listener is not the one that was proved, nothing is handed over.
 //!
 //! NO WRITE WAITS: the Gate's tick hands the texts over and takes the vectors that came in ([`Embedder`]), and one
@@ -1482,6 +1482,313 @@ impl ModelPort for Server {
     }
 }
 
+/// One live listening IPv4 TCP socket observed from the OS, with its unique kernel socket
+/// identity, bound address, and owning process group ID.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct ObservedListener {
+    socket_id: u64,
+    addr: SocketAddrV4,
+    pgid: u32,
+}
+
+/// Returns the set of unique socket IDs listening at exact address `at` from `observed`.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn matching_listener_ids(at: SocketAddrV4, observed: &[ObservedListener]) -> BTreeSet<u64> {
+    observed
+        .iter()
+        .filter(|listener| listener.addr == at)
+        .map(|listener| listener.socket_id)
+        .collect()
+}
+
+/// Returns `true` iff `sockets` is non-empty and every socket ID in `sockets` is currently held
+/// by `group` (with no foreign process group also holding a descriptor to any of those sockets).
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn all_sockets_held_by(group: u32, sockets: &BTreeSet<u64>, observed: &[ObservedListener]) -> bool {
+    if sockets.is_empty() {
+        return false;
+    }
+    sockets.iter().all(|&socket_id| {
+        let mut owned_by_group = false;
+        for listener in observed {
+            if listener.socket_id == socket_id {
+                if listener.pgid != group {
+                    return false;
+                }
+                owned_by_group = true;
+            }
+        }
+        owned_by_group
+    })
+}
+
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn splitmix64(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^ (x >> 31)
+}
+
+/// Derives a deterministic, non-zero 64-bit identity for a Darwin kernel TCP socket.
+///
+/// Prefers the kernel socket handle (`soi_so`) combined with the monotonic `inpcb` generation
+/// count (`insi_gencnt`) so inherited FDs share one identity while a listener replacement on the
+/// same port (even reusing a kernel slab slot) produces a distinct identity. Falls back
+/// deterministically to `(pid, fd)` if both kernel handles are zero.
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
+fn darwin_socket_id(soi_so: u64, insi_gencnt: u64, pid: i32, fd: i32) -> u64 {
+    let raw = if soi_so != 0 || insi_gencnt != 0 {
+        splitmix64(soi_so ^ splitmix64(insi_gencnt))
+    } else {
+        let pid_bits = u64::from(u32::try_from(pid).unwrap_or(0));
+        let fd_bits = u64::from(u32::try_from(fd).unwrap_or(0));
+        splitmix64((pid_bits << 32) | fd_bits)
+    };
+    if raw == 0 { 1 } else { raw }
+}
+
+/// Darwin `<sys/proc_info.h>` constants and ABI-exact layouts for `PROC_PIDFDSOCKETINFO`.
+#[allow(dead_code)]
+mod darwin_proc_info {
+    use super::darwin_socket_id;
+    use std::mem::offset_of;
+    use std::net::{Ipv4Addr, SocketAddrV4};
+
+    pub const PROC_ALL_PIDS: u32 = 1;
+    pub const PROC_PIDFDSOCKETINFO: libc::c_int = 3;
+    pub const SOCKINFO_TCP: libc::c_int = 2;
+    pub const TSI_S_LISTEN: libc::c_int = 1;
+    pub const INI_IPV4: u8 = 0x1;
+    pub const DARWIN_AF_INET: libc::c_int = 2;
+    pub const DARWIN_SOCK_STREAM: libc::c_int = 1;
+    pub const SOCK_MAXADDRLEN: usize = 255;
+
+    #[cfg(target_os = "macos")]
+    const _: () = {
+        assert!(DARWIN_AF_INET == libc::AF_INET);
+        assert!(DARWIN_SOCK_STREAM == libc::SOCK_STREAM);
+        assert!(SOCK_MAXADDRLEN == libc::SOCK_MAXADDRLEN as usize);
+        assert!(size_of::<VinfoStat>() == size_of::<libc::vinfo_stat>());
+    };
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct ProcFileInfo {
+        pub fi_openflags: u32,
+        pub fi_status: u32,
+        pub fi_offset: i64,
+        pub fi_type: i32,
+        pub fi_guardflags: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct VinfoStat {
+        pub vst_dev: u32,
+        pub vst_mode: u16,
+        pub vst_nlink: u16,
+        pub vst_ino: u64,
+        pub vst_uid: u32,
+        pub vst_gid: u32,
+        pub vst_atime: i64,
+        pub vst_atimensec: i64,
+        pub vst_mtime: i64,
+        pub vst_mtimensec: i64,
+        pub vst_ctime: i64,
+        pub vst_ctimensec: i64,
+        pub vst_birthtime: i64,
+        pub vst_birthtimensec: i64,
+        pub vst_size: i64,
+        pub vst_blocks: i64,
+        pub vst_blksize: i32,
+        pub vst_flags: u32,
+        pub vst_gen: u32,
+        pub vst_rdev: u32,
+        pub vst_qspare: [i64; 2],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SockbufInfo {
+        pub sbi_cc: u32,
+        pub sbi_hiwat: u32,
+        pub sbi_mbcnt: u32,
+        pub sbi_mbmax: u32,
+        pub sbi_lowat: u32,
+        pub sbi_flags: i16,
+        pub sbi_timeo: i16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct In4In6Addr {
+        pub i46a_pad32: [u32; 3],
+        pub i46a_addr4: u32,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub union InSockinfoAddr {
+        pub ina_46: In4In6Addr,
+        pub ina_6: [u8; 16],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct InSockinfoV4 {
+        pub in4_tos: u8,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct InSockinfoV6 {
+        pub in6_hlim: u8,
+        pub in6_cksum: libc::c_int,
+        pub in6_ifindex: u16,
+        pub in6_hops: i16,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct InSockinfo {
+        pub insi_fport: libc::c_int,
+        pub insi_lport: libc::c_int,
+        pub insi_gencnt: u64,
+        pub insi_flags: u32,
+        pub insi_flow: u32,
+        pub insi_vflag: u8,
+        pub insi_ip_ttl: u8,
+        pub rfu_1: u32,
+        pub insi_faddr: InSockinfoAddr,
+        pub insi_laddr: InSockinfoAddr,
+        pub insi_v4: InSockinfoV4,
+        pub insi_v6: InSockinfoV6,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct TcpSockinfo {
+        pub tcpsi_ini: InSockinfo,
+        pub tcpsi_state: libc::c_int,
+        pub tcpsi_timer: [libc::c_int; 4],
+        pub tcpsi_mss: libc::c_int,
+        pub tcpsi_flags: u32,
+        pub rfu_1: u32,
+        pub tcpsi_tp: u64,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct UnSockinfo {
+        pub unsi_conn_so: u64,
+        pub unsi_conn_pcb: u64,
+        pub unsi_addr: [u8; SOCK_MAXADDRLEN],
+        pub unsi_caddr: [u8; SOCK_MAXADDRLEN],
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub union SocketProto {
+        pub pri_in: InSockinfo,
+        pub pri_tcp: TcpSockinfo,
+        pub pri_un: UnSockinfo,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SocketInfo {
+        pub soi_stat: VinfoStat,
+        pub soi_so: u64,
+        pub soi_pcb: u64,
+        pub soi_type: libc::c_int,
+        pub soi_protocol: libc::c_int,
+        pub soi_family: libc::c_int,
+        pub soi_options: i16,
+        pub soi_linger: i16,
+        pub soi_state: i16,
+        pub soi_qlen: i16,
+        pub soi_incqlen: i16,
+        pub soi_qlimit: i16,
+        pub soi_timeo: i16,
+        pub soi_error: u16,
+        pub soi_oobmark: u32,
+        pub soi_rcv: SockbufInfo,
+        pub soi_snd: SockbufInfo,
+        pub soi_kind: libc::c_int,
+        pub rfu_1: u32,
+        pub soi_proto: SocketProto,
+    }
+
+    #[repr(C)]
+    #[derive(Clone, Copy)]
+    pub struct SocketFdInfo {
+        pub pfi: ProcFileInfo,
+        pub psi: SocketInfo,
+    }
+
+    const _: () = {
+        assert!(size_of::<ProcFileInfo>() == 24);
+        assert!(size_of::<VinfoStat>() == 136);
+        assert!(size_of::<SockbufInfo>() == 24);
+        assert!(size_of::<In4In6Addr>() == 16);
+        assert!(size_of::<InSockinfo>() == 80);
+        assert!(size_of::<TcpSockinfo>() == 120);
+        assert!(size_of::<UnSockinfo>() == 528);
+        assert!(size_of::<SocketProto>() == 528);
+        assert!(size_of::<SocketInfo>() == 768);
+        assert!(size_of::<SocketFdInfo>() == 792);
+
+        assert!(offset_of!(SocketFdInfo, psi) == 24);
+        assert!(offset_of!(SocketInfo, soi_so) == 136);
+        assert!(offset_of!(SocketInfo, soi_type) == 152);
+        assert!(offset_of!(SocketInfo, soi_family) == 160);
+        assert!(offset_of!(SocketInfo, soi_kind) == 232);
+        assert!(offset_of!(SocketInfo, soi_proto) == 240);
+        assert!(offset_of!(In4In6Addr, i46a_addr4) == 12);
+        assert!(offset_of!(InSockinfo, insi_lport) == 4);
+        assert!(offset_of!(InSockinfo, insi_gencnt) == 8);
+        assert!(offset_of!(InSockinfo, insi_vflag) == 24);
+        assert!(offset_of!(InSockinfo, insi_laddr) == 48);
+        assert!(offset_of!(TcpSockinfo, tcpsi_state) == 80);
+    };
+
+    /// Extracts `(socket_id, addr)` from a populated Darwin `socket_fdinfo` iff it describes a
+    /// listening IPv4 TCP socket (`AF_INET`, `SOCK_STREAM`, `SOCKINFO_TCP`, `TSI_S_LISTEN`,
+    /// `INI_IPV4`).
+    pub fn listening_ipv4_tcp(
+        info: &SocketFdInfo,
+        pid: i32,
+        fd: i32,
+    ) -> Option<(u64, SocketAddrV4)> {
+        let psi = &info.psi;
+        if psi.soi_family != DARWIN_AF_INET
+            || psi.soi_type != DARWIN_SOCK_STREAM
+            || psi.soi_kind != SOCKINFO_TCP
+        {
+            return None;
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: `soi_kind == SOCKINFO_TCP` selects the `pri_tcp` union variant populated by XNU.
+        let tcp = unsafe { psi.soi_proto.pri_tcp };
+        if tcp.tcpsi_state != TSI_S_LISTEN || (tcp.tcpsi_ini.insi_vflag & INI_IPV4) == 0 {
+            return None;
+        }
+        let raw_port = u16::try_from(tcp.tcpsi_ini.insi_lport).ok()?;
+        let port = u16::from_be(raw_port);
+        if port == 0 {
+            return None;
+        }
+        #[allow(unsafe_code)]
+        // SAFETY: `INI_IPV4` selects the `ina_46` union variant containing the IPv4 `in_addr`.
+        let s_addr = unsafe { tcp.tcpsi_ini.insi_laddr.ina_46.i46a_addr4 };
+        let ip = Ipv4Addr::from(s_addr.to_ne_bytes());
+        let socket_id = darwin_socket_id(psi.soi_so, tcp.tcpsi_ini.insi_gencnt, pid, fd);
+        Some((socket_id, SocketAddrV4::new(ip, port)))
+    }
+}
+
 /// The sockets that listen at exactly `at`, by the system's numbers: the ones a connection to it comes to.
 #[cfg(target_os = "linux")]
 fn listening_at(at: SocketAddrV4) -> BTreeSet<u64> {
@@ -1523,6 +1830,9 @@ fn listening_at(at: SocketAddrV4) -> BTreeSet<u64> {
 /// Whether the processes of the group `group` hold every one of `sockets`.
 #[cfg(target_os = "linux")]
 fn held_by(group: u32, sockets: &BTreeSet<u64>) -> bool {
+    if sockets.is_empty() {
+        return false;
+    }
     let entries = |folder: String| std::fs::read_dir(folder).into_iter().flatten().flatten();
     let in_group = |process: &std::path::Path| {
         // Behind the program's name, which may hold anything: the state, the parent, the group.
@@ -1549,16 +1859,218 @@ fn held_by(group: u32, sockets: &BTreeSet<u64>) -> bool {
     left.is_empty()
 }
 
-/// This system shows nobody which socket listens: that one does, at an address where a connection is taken.
-#[cfg(not(target_os = "linux"))]
-fn listening_at(at: SocketAddrV4) -> BTreeSet<u64> {
-    let taken = std::net::TcpStream::connect_timeout(&at.into(), COMES_UP).is_ok();
-    taken.then_some(0).into_iter().collect()
+#[cfg(target_os = "macos")]
+fn macos_list_all_pids() -> Option<Vec<libc::pid_t>> {
+    const MAX_PIDS: usize = 131_072;
+    #[allow(unsafe_code)]
+    // SAFETY: `proc_listpids(PROC_ALL_PIDS, 0, NULL, 0)` queries the estimated byte size without writing.
+    let est =
+        unsafe { libc::proc_listpids(darwin_proc_info::PROC_ALL_PIDS, 0, std::ptr::null_mut(), 0) };
+    if est < 0 {
+        return None;
+    }
+    let pid_size = size_of::<libc::pid_t>();
+    let mut cap = ((est as usize) / pid_size)
+        .saturating_add(128)
+        .clamp(128, MAX_PIDS);
+    loop {
+        let mut buf = vec![0 as libc::pid_t; cap];
+        let byte_len = libc::c_int::try_from(buf.len().saturating_mul(pid_size)).ok()?;
+        #[allow(unsafe_code)]
+        // SAFETY: `buf` is a writable `pid_t` buffer of exactly `byte_len` bytes.
+        let rc = unsafe {
+            libc::proc_listpids(
+                darwin_proc_info::PROC_ALL_PIDS,
+                0,
+                buf.as_mut_ptr().cast::<libc::c_void>(),
+                byte_len,
+            )
+        };
+        if rc < 0 {
+            return None;
+        }
+        let count = ((rc as usize) / pid_size).min(buf.len());
+        if count >= buf.len() {
+            if cap < MAX_PIDS {
+                cap = (cap * 2).min(MAX_PIDS);
+                continue;
+            }
+            return None;
+        }
+        buf.truncate(count);
+        buf.retain(|&pid| pid > 0);
+        return Some(buf);
+    }
 }
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(target_os = "macos")]
+enum MacosPgid {
+    Found(u32),
+    Gone,
+    Failed,
+}
+
+#[cfg(target_os = "macos")]
+fn macos_pid_pgid(pid: libc::pid_t) -> MacosPgid {
+    let expected = size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    #[allow(unsafe_code)]
+    // SAFETY: `proc_bsdinfo` is a plain C struct; `proc_pidinfo` populates it when returning `expected`.
+    let (rc, info) = unsafe {
+        let mut info: libc::proc_bsdinfo = std::mem::zeroed();
+        let rc = libc::proc_pidinfo(
+            pid as libc::c_int,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            (&raw mut info).cast::<libc::c_void>(),
+            expected,
+        );
+        (rc, info)
+    };
+    if rc == expected {
+        return MacosPgid::Found(info.pbi_pgid);
+    }
+    #[allow(unsafe_code)]
+    // SAFETY: `getpgid` takes a `pid_t` and returns a `pid_t` or `-1` with `errno`.
+    let pgid = unsafe { libc::getpgid(pid) };
+    if pgid >= 0 {
+        return match u32::try_from(pgid) {
+            Ok(id) => MacosPgid::Found(id),
+            Err(_) => MacosPgid::Failed,
+        };
+    }
+    if std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) {
+        MacosPgid::Gone
+    } else {
+        MacosPgid::Failed
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn macos_observed_listeners(filter: Option<SocketAddrV4>) -> Option<Vec<ObservedListener>> {
+    const MAX_FDS: usize = 65_536;
+    let pids = macos_list_all_pids()?;
+    let fd_size = size_of::<libc::proc_fdinfo>();
+    let sock_size = size_of::<darwin_proc_info::SocketFdInfo>() as libc::c_int;
+    #[allow(unsafe_code)]
+    // SAFETY: `proc_fdinfo` is a plain C struct of integers; all-zero bytes is valid.
+    let zero_fd: libc::proc_fdinfo = unsafe { std::mem::zeroed() };
+    let mut fd_buf = vec![zero_fd; 256];
+    let mut observed = Vec::new();
+
+    for pid in pids {
+        let fd_count = loop {
+            let byte_len = libc::c_int::try_from(fd_buf.len().saturating_mul(fd_size)).ok()?;
+            #[allow(unsafe_code)]
+            // SAFETY: `fd_buf` is a writable `proc_fdinfo` buffer of exactly `byte_len` bytes.
+            let rc = unsafe {
+                libc::proc_pidinfo(
+                    pid as libc::c_int,
+                    libc::PROC_PIDLISTFDS,
+                    0,
+                    fd_buf.as_mut_ptr().cast::<libc::c_void>(),
+                    byte_len,
+                )
+            };
+            if rc <= 0 {
+                break 0;
+            }
+            let count = ((rc as usize) / fd_size).min(fd_buf.len());
+            if count >= fd_buf.len() {
+                if fd_buf.len() < MAX_FDS {
+                    let next_len = (fd_buf.len() * 2).min(MAX_FDS);
+                    fd_buf.resize(next_len, zero_fd);
+                    continue;
+                }
+                return None;
+            }
+            break count;
+        };
+        if fd_count == 0 {
+            continue;
+        }
+
+        let mut pid_pgid: Option<u32> = None;
+        for fd_info in &fd_buf[..fd_count] {
+            if fd_info.proc_fdtype != libc::PROX_FDTYPE_SOCKET as u32 {
+                continue;
+            }
+            #[allow(unsafe_code)]
+            // SAFETY: `SocketFdInfo` is a `#[repr(C)]` plain-data struct matching Darwin's `struct socket_fdinfo`.
+            let (rc, sock_info) = unsafe {
+                let mut sock_info: darwin_proc_info::SocketFdInfo = std::mem::zeroed();
+                let rc = libc::proc_pidfdinfo(
+                    pid as libc::c_int,
+                    fd_info.proc_fd as libc::c_int,
+                    darwin_proc_info::PROC_PIDFDSOCKETINFO,
+                    (&raw mut sock_info).cast::<libc::c_void>(),
+                    sock_size,
+                );
+                (rc, sock_info)
+            };
+            if rc != sock_size {
+                continue;
+            }
+            let Some((socket_id, addr)) =
+                darwin_proc_info::listening_ipv4_tcp(&sock_info, pid, fd_info.proc_fd)
+            else {
+                continue;
+            };
+            if filter.is_some_and(|target| addr != target) {
+                continue;
+            }
+            let pgid = match pid_pgid {
+                Some(pgid) => pgid,
+                None => match macos_pid_pgid(pid) {
+                    MacosPgid::Found(pgid) => {
+                        pid_pgid = Some(pgid);
+                        pgid
+                    }
+                    MacosPgid::Gone => break,
+                    MacosPgid::Failed => return None,
+                },
+            };
+            observed.push(ObservedListener {
+                socket_id,
+                addr,
+                pgid,
+            });
+        }
+    }
+
+    Some(observed)
+}
+
+/// The sockets that listen at exactly `at`, by the system's kernel socket identities.
+#[cfg(target_os = "macos")]
+fn listening_at(at: SocketAddrV4) -> BTreeSet<u64> {
+    let Some(observed) = macos_observed_listeners(Some(at)) else {
+        return BTreeSet::new();
+    };
+    matching_listener_ids(at, &observed)
+}
+
+/// Whether the processes of the group `group` exclusively hold every one of `sockets`.
+#[cfg(target_os = "macos")]
+fn held_by(group: u32, sockets: &BTreeSet<u64>) -> bool {
+    if sockets.is_empty() {
+        return false;
+    }
+    let Some(observed) = macos_observed_listeners(None) else {
+        return false;
+    };
+    all_sockets_held_by(group, sockets, &observed)
+}
+
+/// Systems without a verified socket-ownership probe fail closed so an unrelated local process
+/// can never impersonate the house embedder on loopback.
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn listening_at(_at: SocketAddrV4) -> BTreeSet<u64> {
+    BTreeSet::new()
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn held_by(_group: u32, _sockets: &BTreeSet<u64>) -> bool {
-    true
+    false
 }
 
 #[cfg(test)]
@@ -1675,6 +2187,37 @@ mod tests {
                 route(prefix, "", question.clone(), document.clone()).space()
             };
             prop_assert_eq!(space_of(&one) == space_of(&other), one == other);
+        }
+
+        #[test]
+        fn socket_ownership_holds_iff_matching_set_is_non_empty_and_exclusively_owned_by_group(
+            group in 1u32..5,
+            target_port in 18_000u16..18_004,
+            entries in proptest::collection::vec(
+                (1u64..6, prop_oneof![Just(Ipv4Addr::LOCALHOST), Just(Ipv4Addr::new(127, 0, 0, 2))], 18_000u16..18_004, 1u32..5),
+                0..8,
+            ),
+        ) {
+            let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, target_port);
+            let observed: Vec<ObservedListener> = entries
+                .into_iter()
+                .map(|(socket_id, ip, port, pgid)| ObservedListener {
+                    socket_id,
+                    addr: SocketAddrV4::new(ip, port),
+                    pgid,
+                })
+                .collect();
+            let matching = matching_listener_ids(at, &observed);
+            let expected = !matching.is_empty()
+                && matching.iter().all(|&id| {
+                    let holders: Vec<u32> = observed
+                        .iter()
+                        .filter(|entry| entry.socket_id == id)
+                        .map(|entry| entry.pgid)
+                        .collect();
+                    !holders.is_empty() && holders.iter().all(|&pgid| pgid == group)
+                });
+            prop_assert_eq!(all_sockets_held_by(group, &matching, &observed), expected);
         }
     }
 
@@ -1827,5 +2370,241 @@ mod tests {
             resolved.channel_kind(),
             ChannelKind::External(expected_target)
         );
+    }
+
+    fn darwin_tcp_socket_fdinfo(
+        addr: SocketAddrV4,
+        state: libc::c_int,
+        soi_so: u64,
+        gencnt: u64,
+    ) -> darwin_proc_info::SocketFdInfo {
+        #[allow(unsafe_code)]
+        // SAFETY: `SocketFdInfo` is a `#[repr(C)]` plain-data struct; all-zero bytes is valid.
+        let mut info: darwin_proc_info::SocketFdInfo = unsafe { std::mem::zeroed() };
+        info.psi.soi_so = soi_so;
+        info.psi.soi_family = darwin_proc_info::DARWIN_AF_INET;
+        info.psi.soi_type = darwin_proc_info::DARWIN_SOCK_STREAM;
+        info.psi.soi_kind = darwin_proc_info::SOCKINFO_TCP;
+        #[allow(unsafe_code)]
+        // SAFETY: `info` is zero-initialized and `pri_tcp` is selected by `SOCKINFO_TCP`.
+        let mut tcp = unsafe { info.psi.soi_proto.pri_tcp };
+        tcp.tcpsi_state = state;
+        tcp.tcpsi_ini.insi_vflag = darwin_proc_info::INI_IPV4;
+        tcp.tcpsi_ini.insi_lport = libc::c_int::from(addr.port().to_be());
+        tcp.tcpsi_ini.insi_gencnt = gencnt;
+        tcp.tcpsi_ini.insi_laddr = darwin_proc_info::InSockinfoAddr {
+            ina_46: darwin_proc_info::In4In6Addr {
+                i46a_pad32: [0; 3],
+                i46a_addr4: u32::from_ne_bytes(addr.ip().octets()),
+            },
+        };
+        info.psi.soi_proto = darwin_proc_info::SocketProto { pri_tcp: tcp };
+        info
+    }
+
+    #[test]
+    fn embedder_socket_ownership_accepts_group_listener_and_rejects_foreign_or_mixed_listeners() {
+        let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 18_443);
+        let other_ip = SocketAddrV4::new(Ipv4Addr::new(127, 0, 0, 2), 18_443);
+        let other_port = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 18_444);
+        let group = 42_000u32;
+        let foreign_group = group + 1;
+
+        let own_info =
+            darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, 0xfeed_0001, 101);
+        let (own_id, decoded_addr) =
+            darwin_proc_info::listening_ipv4_tcp(&own_info, 1001, 7).expect("listening IPv4 TCP");
+        assert_eq!(decoded_addr, at);
+        assert_ne!(own_id, 0);
+
+        // Non-listening sockets must be ignored by the Darwin socket decoder.
+        let established_info = darwin_tcp_socket_fdinfo(at, 4, 0xfeed_0002, 102);
+        assert!(darwin_proc_info::listening_ipv4_tcp(&established_info, 1001, 8).is_none());
+
+        let foreign_info =
+            darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, 0xfeed_0003, 103);
+        let (foreign_id, _) =
+            darwin_proc_info::listening_ipv4_tcp(&foreign_info, 2002, 4).expect("foreign listener");
+        assert_ne!(foreign_id, own_id);
+
+        // Single listener at `at` owned by `group`, alongside unrelated listeners on another IP or port.
+        let own_observed = vec![
+            ObservedListener {
+                socket_id: own_id,
+                addr: at,
+                pgid: group,
+            },
+            ObservedListener {
+                socket_id: 9_001,
+                addr: other_ip,
+                pgid: foreign_group,
+            },
+            ObservedListener {
+                socket_id: 9_002,
+                addr: other_port,
+                pgid: foreign_group,
+            },
+        ];
+        let own_matching = matching_listener_ids(at, &own_observed);
+        assert_eq!(own_matching, BTreeSet::from([own_id]));
+        assert!(all_sockets_held_by(group, &own_matching, &own_observed));
+
+        // Unrelated process group listening at `at` is rejected.
+        let foreign_observed = vec![ObservedListener {
+            socket_id: foreign_id,
+            addr: at,
+            pgid: foreign_group,
+        }];
+        let foreign_matching = matching_listener_ids(at, &foreign_observed);
+        assert_eq!(foreign_matching, BTreeSet::from([foreign_id]));
+        assert!(!all_sockets_held_by(
+            group,
+            &foreign_matching,
+            &foreign_observed
+        ));
+
+        // SO_REUSEPORT hijack (one listener in `group`, one in `group + 1`) is rejected.
+        let mixed_observed = vec![
+            ObservedListener {
+                socket_id: own_id,
+                addr: at,
+                pgid: group,
+            },
+            ObservedListener {
+                socket_id: foreign_id,
+                addr: at,
+                pgid: foreign_group,
+            },
+        ];
+        let mixed_matching = matching_listener_ids(at, &mixed_observed);
+        assert_eq!(mixed_matching, BTreeSet::from([own_id, foreign_id]));
+        assert!(!all_sockets_held_by(
+            group,
+            &mixed_matching,
+            &mixed_observed
+        ));
+
+        // Shared descriptor held by both `group` and a foreign process group is also rejected.
+        let shared_fd_observed = vec![
+            ObservedListener {
+                socket_id: own_id,
+                addr: at,
+                pgid: group,
+            },
+            ObservedListener {
+                socket_id: own_id,
+                addr: at,
+                pgid: foreign_group,
+            },
+        ];
+        assert!(!all_sockets_held_by(
+            group,
+            &BTreeSet::from([own_id]),
+            &shared_fd_observed
+        ));
+
+        // Empty socket set and vanished sockets fail closed.
+        assert!(!all_sockets_held_by(group, &BTreeSet::new(), &own_observed));
+        assert!(!all_sockets_held_by(group, &BTreeSet::new(), &[]));
+        assert!(!all_sockets_held_by(group, &own_matching, &[]));
+        assert!(!held_by(group, &BTreeSet::new()));
+    }
+
+    #[test]
+    fn embedder_socket_ownership_detects_listener_swap_on_same_loopback_port() {
+        let at = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 19_443);
+
+        let first_info =
+            darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, 0xaaaa_1111, 500);
+        let (first_id, first_addr) =
+            darwin_proc_info::listening_ipv4_tcp(&first_info, 2001, 5).expect("initial listener");
+        assert_eq!(first_addr, at);
+        let previous_sockets = matching_listener_ids(
+            at,
+            &[ObservedListener {
+                socket_id: first_id,
+                addr: first_addr,
+                pgid: 2001,
+            }],
+        );
+        assert!(!previous_sockets.is_empty());
+
+        // Replacement listener on the exact same loopback port with a new socket/PID produces a
+        // distinct set so `sent()`'s `process.sockets != listening` check refuses to send.
+        let second_info =
+            darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, 0xbbbb_2222, 501);
+        let (second_id, second_addr) = darwin_proc_info::listening_ipv4_tcp(&second_info, 2002, 5)
+            .expect("replacement listener");
+        assert_eq!(second_addr, at);
+        let next_sockets = matching_listener_ids(
+            at,
+            &[ObservedListener {
+                socket_id: second_id,
+                addr: second_addr,
+                pgid: 2002,
+            }],
+        );
+        assert!(!next_sockets.is_empty());
+        assert_ne!(previous_sockets, next_sockets);
+
+        // Even if the kernel reuses the same socket slab slot (`soi_so`), a new `inpcb` generation
+        // count still produces a distinct identity.
+        let slab_reused_info =
+            darwin_tcp_socket_fdinfo(at, darwin_proc_info::TSI_S_LISTEN, 0xaaaa_1111, 502);
+        let (slab_reused_id, _) = darwin_proc_info::listening_ipv4_tcp(&slab_reused_info, 2003, 5)
+            .expect("slab-reused listener");
+        assert_ne!(first_id, slab_reused_id);
+
+        // Fallback `(pid, fd)` identity when kernel handles are zero is still distinct and non-zero.
+        let fallback_a = darwin_socket_id(0, 0, 2001, 5);
+        let fallback_b = darwin_socket_id(0, 0, 2002, 5);
+        assert_ne!(fallback_a, 0);
+        assert_ne!(fallback_b, 0);
+        assert_ne!(fallback_a, fallback_b);
+
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            let first = TcpListener::bind(SocketAddrV4::new(Ipv4Addr::LOCALHOST, 0))
+                .expect("bind ephemeral loopback listener");
+            let SocketAddr::V4(live_at) = first.local_addr().expect("listener local_addr") else {
+                panic!("expected IPv4 loopback address");
+            };
+            #[allow(unsafe_code)]
+            // SAFETY: `getpgrp()` takes no arguments and returns the calling process group ID.
+            let own_group = u32::try_from(unsafe { libc::getpgrp() }).expect("non-negative pgid");
+            let wrong_group = if own_group == u32::MAX {
+                own_group - 1
+            } else {
+                own_group + 1
+            };
+
+            let first_live = listening_at(live_at);
+            assert!(
+                !first_live.is_empty(),
+                "live listener at {live_at} must be visible"
+            );
+            assert!(held_by(own_group, &first_live));
+            assert!(!held_by(wrong_group, &first_live));
+            assert!(!held_by(own_group, &BTreeSet::new()));
+
+            drop(first);
+            assert!(
+                !held_by(own_group, &first_live),
+                "dropped listener must no longer be held"
+            );
+            if let Ok(second) = TcpListener::bind(live_at) {
+                let second_live = listening_at(live_at);
+                assert!(!second_live.is_empty());
+                assert_ne!(
+                    first_live, second_live,
+                    "rebound listener on same loopback port must produce a distinct socket set"
+                );
+                assert!(held_by(own_group, &second_live));
+                assert!(!held_by(wrong_group, &second_live));
+                drop(second);
+            } else {
+                assert_ne!(listening_at(live_at), first_live);
+            }
+        }
     }
 }
