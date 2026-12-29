@@ -95,7 +95,10 @@ fn a_run_kept_before_this_row_replays_with_the_seed_kept_with_it() {
 
         let resumed = home.owner("codemode.resume", json!({"run": run["run"]}));
         shows!(resumed, {"state": "Finished"});
-        assert_eq!(said(run), format!("Error: {}", said(&resumed)));
+        assert_eq!(
+            said(run),
+            format!("Error: {} (at line 1:187)", said(&resumed))
+        );
     });
 }
 

@@ -26,6 +26,19 @@ pub fn fence(fuel: u64) -> Arc<dyn InProgramFence> {
     Arc::new(Bounded { quickjs, fuel })
 }
 
+/// Start a Code Mode guest with an act's clock and seed, as the Gate does at START.
+pub fn guest(code: &str) -> Box<dyn InProgramGuest> {
+    use core_pack_api::runner::{RunValues, with_run_values};
+
+    let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
+    let js = fence(fuel);
+    let values = RunValues {
+        unix_ms: 0,
+        seed: [1; 32],
+    };
+    with_run_values(values, || js.load(code.as_bytes(), b"", &mut fuel)).unwrap()
+}
+
 struct Bounded {
     quickjs: Arc<dyn InProgramFence>,
     fuel: u64,

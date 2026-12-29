@@ -85,7 +85,10 @@ impl QuickJs {
         let fence = Self(GuestPre::new(linker.instantiate_pre(&component)?)?);
         let mut fuel = core_machine::CODE_GUEST_BUDGET_DEFAULT as u64;
         let probe = "const inc = x => x + 1n; finish(String(inc(await Promise.resolve(41n))))";
-        let request = json!([probe, ""]).to_string();
+        let request = Request {
+            body: json!([probe, ""]).to_string(),
+            syntax: None,
+        };
         // Not cut by the deadline of the run that happens to be the first: its answer stands for all.
         let mut guest = fence.program(request, Arc::default(), Arc::new(|_, _| None), None);
         wasmtime::ensure!(
@@ -98,7 +101,7 @@ impl QuickJs {
     /// A program that suspends for a look at the run's deadline each `look_every` units of fuel, and that no act runs.
     fn program(
         &self,
-        request: String,
+        request: Request,
         forms: Arc<Forms>,
         project: Arc<Project>,
         look_every: Option<u64>,
@@ -108,7 +111,7 @@ impl QuickJs {
 
     fn program_observed(
         &self,
-        request: String,
+        request: Request,
         forms: Arc<Forms>,
         project: Arc<Project>,
         look_every: Option<u64>,
@@ -117,7 +120,7 @@ impl QuickJs {
     ) -> Program {
         let port = Arc::default();
         let step = Step::new(
-            request,
+            request.body,
             forms,
             project,
             Arc::clone(&port),
@@ -133,6 +136,7 @@ impl QuickJs {
                 steps.clone(),
             ))),
             said: None,
+            syntax: request.syntax,
             steps,
         }
     }
@@ -181,11 +185,8 @@ impl QuickJs {
         let step = match result? {
             Ok(step) => step,
             // RUN finished with the whole text of the error before it threw on.
-            Err(_) if said_flag => {
-                let said = String::from_utf8_lossy(&output);
-                return Ok(Err(TrapText::new(&said)));
-            }
-            Err(said) => return Ok(Err(uncaught(&said))),
+            Err(_) if said_flag => return Ok(Err(String::from_utf8(output)?)),
+            Err(said) => return Ok(Err(said)),
         };
         wasmtime::ensure!(step.proposals.is_empty(), "unexpected guest proposals");
         Ok(Ok(output))
@@ -194,13 +195,31 @@ impl QuickJs {
 
 /// How a program ended: with its output, or on an uncaught error with what that said. The outer
 /// error is the fence's own (its fuel, its stack, its memory), which has no word of the program's.
-type Ended = wasmtime::Result<Result<Vec<u8>, TrapText>>;
+type Ended = wasmtime::Result<Result<Vec<u8>, String>>;
 
-fn uncaught(said: &str) -> TrapText {
-    let headed = said
+// Keep even long guest messages (including 20,000 CJK characters), but bound
+// the diagnostic stored with a failed run. Reserve room for the location.
+const DIAGNOSTIC_BYTES: usize = 64 * 1024;
+
+fn uncaught(said: &str, syntax: Option<(usize, usize)>) -> TrapText {
+    let (position, text) = said
         .strip_prefix(SAID)
-        .and_then(|rest| rest.split_once('\n'));
-    TrapText::new(headed.map_or(said, |(_, text)| text))
+        .and_then(|rest| rest.split_once('\n'))
+        .unwrap_or(("", said));
+    // The SDK and component both send only L:C, never a stack or file name.
+    let at = position
+        .split_once(':')
+        .and_then(|(l, c)| Some((l.parse::<usize>().ok()?, c.parse::<usize>().ok()?)))
+        .filter(|&(l, c)| l > 0 && c > 0)
+        .or_else(|| syntax.filter(|_| text.starts_with("SyntaxError:")));
+    let mut message = text[..text.floor_char_boundary(DIAGNOSTIC_BYTES - 64)].to_owned();
+    if message.len() < text.len() {
+        message.push('…');
+    }
+    if let Some((line, column)) = at {
+        message.push_str(&format!(" (at line {line}:{column})"));
+    }
+    TrapText::new(&message)
 }
 
 // run-step's own script limit is one message. Pass code and input as separate
@@ -225,28 +244,119 @@ const RUN: &str = include_str!("../../../components/code-run-quickjs/loader.js")
 /// The host verbs of the loader, one a line: the component is built with these names bound.
 const LOADER_VERBS: &str = include_str!("../../../components/code-run-quickjs/loader-verbs.txt");
 
-// The component freezes oneiron before installing __callVerb. Add the bridge in
-// the guest's lexical scope; do not modify the component or its frozen globals.
-const SDK: &str = concat!(
-    "const oneiron = Object.freeze({clock: globalThis.oneiron.clock, ",
-    "random: globalThis.oneiron.random, call: globalThis.__callVerb});\n",
-);
+// The component freezes oneiron before installing __callVerb. Keep the SDK
+// lexical. Capture the caller before awaiting: a refusal is constructed in
+// the loader, after the guest's stack has unwound. Never replace a Held.
+const SDK: &str = r#"
+const __send = globalThis.__callVerb;
+const __sites = new WeakMap();
+const __callVerb = async function(verb, args, view) {
+    "use strict";
+    const site = new Error();
+    try { return await __send(verb, args, view); }
+    catch (e) {
+        if (e instanceof Denied) {
+            e.verb = verb;
+            __sites.set(e, {stack: site.stack, global: this === globalThis});
+        }
+        throw e;
+    }
+};
+globalThis.__callVerb = __callVerb;
+const oneiron = new Proxy(Object.freeze({
+    clock: globalThis.oneiron.clock, random: globalThis.oneiron.random, call: __callVerb
+}), {
+    get(obj, ns) {
+        if (typeof ns !== "string" || ns in obj || ns === "then") return obj[ns];
+        return new Proxy(Object.create(null), {
+            get: (_, name) => typeof name === "string" && name !== "then"
+                ? args => __callVerb(`${ns}.${name}`, args) : undefined
+        });
+    }
+});
+const pages = Object.freeze({
+    create: args => __callVerb("artifacts.upload", args),
+    revise: args => __callVerb("artifacts.revise", args),
+    preview: args => __callVerb("artifacts.page.read", args),
+    publish: args => __callVerb("artifacts.publish", args),
+    comments: args => __callVerb("artifacts.threads", args),
+    data: Object.freeze({
+        set: args => __callVerb("artifacts.data.set", args),
+        get: args => __callVerb("artifacts.data.get", args),
+        list: args => __callVerb("artifacts.data.list", args)
+    }),
+    broadcast: args => __callVerb("artifacts.broadcast", args),
+    presence: args => __callVerb("artifacts.presence", args)
+});
+"#;
 
-fn request(code: &[u8], input: &[u8]) -> anyhow::Result<String> {
+// The fixed loader sends String(e), not e.stack. Measure the last line before
+// the program in that very AsyncFunction, including the loader's input line.
+// Send only a numeric position in its own script, in the component's format.
+const BEGIN: &str = "const __base = new Error(); try {\n";
+const CATCH: &str = r#"
+} catch (e) {
+    if (!(e instanceof Error) || e instanceof Held) throw e;
+    const site = __sites.get(e);
+    let text = `${e.name}: ${e.message}`;
+    if (site) {
+        text = `Denied(${e.word}) on verb ${e.verb}: ${e.message}`;
+        // Existing global callers, including help(), read the original first line.
+        if (site.global) {
+            const why = e.message.includes(e.word) ? e.message : `${e.word}: ${e.message}`;
+            text = `Denied: ${why}\n${text}`;
+        }
+    }
+    const frame = /([^()\s]+):(\d+):(\d+)\)?$/gm;
+    const base = frame.exec(__base.stack);
+    let at = "-";
+    if (base) {
+        frame.lastIndex = 0;
+        const stack = site ? site.stack : e.stack;
+        let m;
+        while ((m = frame.exec(stack))) {
+            if (m[1] === base[1] && +m[2] > +base[2]) {
+                at = `${m[2] - base[2]}:${m[3]}`;
+                break;
+            }
+        }
+    }
+    throw `oneiron-guest-error/1 ${at}\n${text.replace(/[\x00-\x09\x0b-\x1f\x7f]/g, " ")}`;
+}
+"#;
+
+struct Request {
+    body: String,
+    // A parse error prevents even the SDK catch from running. Keep the
+    // parser's source coordinates, but let QuickJS speak for itself.
+    syntax: Option<(usize, usize)>,
+}
+
+fn request(code: &[u8], input: &[u8]) -> anyhow::Result<Request> {
     anyhow::ensure!(code.len() <= MESSAGE, "oversize guest source");
     let source = std::str::from_utf8(code)?;
+    let mut syntax = None;
     let (code, args) = match core_gate::call::sandboxed_input(input) {
         Some((verb, args)) => {
             let js = compile_ts_to_js(source, "verb.ts")?;
             let name = serde_json::to_string(verb.as_str())?;
-            (format!("{SDK}const verb = {name};\n{js}"), args)
+            (
+                format!("{SDK}const verb = {name};\n{BEGIN}{js}{CATCH}"),
+                args,
+            )
         }
         None => {
-            // Leave invalid JS to QuickJS too: Code Mode reports the guest's
-            // own syntax error and stack, rather than a loader failure.
-            let mut js = compile_ts_to_js(source, "guest.js").unwrap_or_else(|_| source.to_owned());
-            if js.contains("oneiron") && js.contains("call") {
-                js = format!("{SDK}{{\n{js}\n}}");
+            // A host proving the raw component has no act. Keep that program
+            // verbatim unless it uses the SDK; every Gate start has run values.
+            let act = run_values().is_some();
+            let mut js = compile_ts_to_js(source, "guest.js").unwrap_or_else(|e| {
+                if act {
+                    syntax = Some((e.line, e.column));
+                }
+                source.to_owned()
+            });
+            if act || js.contains("pages") || js.contains("oneiron.") {
+                js = format!("{SDK}{BEGIN}{js}{CATCH}");
             }
             (js, input)
         }
@@ -255,7 +365,10 @@ fn request(code: &[u8], input: &[u8]) -> anyhow::Result<String> {
         code.len() <= MESSAGE && args.len() <= MESSAGE,
         "oversize JS step"
     );
-    Ok(serde_json::to_string(&(code, std::str::from_utf8(args)?))?)
+    Ok(Request {
+        body: serde_json::to_string(&(code, std::str::from_utf8(args)?))?,
+        syntax,
+    })
 }
 
 impl InProgramFence for Projecting {
@@ -311,6 +424,7 @@ struct Program {
     run: Option<Pin<Box<dyn Future<Output = Ended> + Send>>>,
     /// What the program's uncaught error said, until the runner asks.
     said: Option<TrapText>,
+    syntax: Option<(usize, usize)>,
     steps: Option<StepHandle>,
 }
 
@@ -358,7 +472,7 @@ impl InProgramGuest for Program {
             Poll::Ready(Ok(Ok(output))) => GuestStep::Done { output },
             // Ended on the hold the host gave it (runnerHeld), else on its own error.
             Poll::Ready(Ok(Err(said))) => port.import.take().unwrap_or_else(|| {
-                self.said = Some(said);
+                self.said = Some(uncaught(&said, self.syntax));
                 trapped
             }),
             Poll::Ready(Err(e))

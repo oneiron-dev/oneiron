@@ -417,7 +417,7 @@ throw new Error(JSON.stringify([before === after, plans, lists, after]));
         let run = door.call(NOTES, "codemode.execute", args);
         let run = done("codemode.execute", run);
         let told = door.tool(NOTES, json!({"path": "notes.find"})).unwrap();
-        let why = format!("Error: {}", json!([true, [], [], told]));
+        let why = format!("Error: {} (at line 6:11)", json!([true, [], [], told]));
         assert_eq!(text(&run), why, "{run}");
         assert_eq!(run["calls"], 2, "{run}");
 
@@ -466,5 +466,16 @@ fn todays_limit_a_python_program_has_no_help() {
         let refused = door.call(NOTES, "codemode.execute", args);
         let word = &refused["error"]["data"]["word"];
         assert_eq!(*word, words::SCRIPT_REFUSED.as_str(), "{refused}");
+    });
+}
+
+#[test]
+fn a_trap_after_help_points_into_the_original_source_not_the_caller_surface() {
+    live(PersonKind::Agent, |door| {
+        let code = "await help();\n\n// after the call\nthrow new RangeError('outside');";
+        let run = door.run(NOTES, "javascript", code);
+        assert_eq!(run["state"]["Failed"]["word"], "host.code_guest_trapped");
+        let said = text(&run);
+        assert!(said.contains("RangeError: outside (at line 4:"), "{said}");
     });
 }

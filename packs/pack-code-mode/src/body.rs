@@ -617,7 +617,10 @@ impl CodeModeBody {
                 ..
             } = waiting
             else {
-                let ran = finish(waiting, said, held, calls)?;
+                let mut ran = finish(waiting, said, held, calls)?;
+                if guest.preamble_lines != 0 && matches!(ran.state, RunState::Failed { .. }) {
+                    original_location(&mut ran.output, guest.preamble_lines, stored);
+                }
                 let first = attempt.first_failure();
                 let stands = first.filter(|first| ran.failed_again_as(first));
                 return Ok(stands.unwrap_or(ran));
@@ -898,6 +901,8 @@ enum GuestHelp {
 /// A guest ready to start, and which verbs read their place from their input (`PlaceFrom::Input`).
 struct ReadyGuest {
     start: RunnerStart,
+    /// Generated bindings and the async wrapper before the prepared program.
+    preamble_lines: u32,
     placed_by_input: BTreeSet<Name>,
     /// How `help(...)` is answered ([`help_answer`]); [`GuestHelp::Absent`] where the program has no such function.
     help: GuestHelp,
@@ -965,6 +970,7 @@ fn stage_guest(
         _ => None,
     };
     let mut imports = stored.imports.clone();
+    let mut preamble_lines = 0;
     let (program, input, declarations_dts, placed_by_input, help) = match screened {
         Screened::Python(code) => (
             code.into_bytes(),
@@ -996,7 +1002,10 @@ fn stage_guest(
                 None => GuestHelp::Deferred,
             };
             // The program can shadow both the caller's namespaces and the fence's input.
-            let runnable = format!("{HELP_JS}{prelude}\nawait (async () => {{\n{source}\n}})();\n");
+            let mut runnable = format!("{HELP_JS}{prelude}\nawait (async () => {{\n");
+            preamble_lines = runnable.lines().count() as u32;
+            runnable.push_str(&source);
+            runnable.push_str("\n})();\n");
             if runnable.len() > typed_prepare::MAX_PREPARED_BYTES {
                 return Err(Refusal::new(
                     words::SCRIPT_REFUSED,
@@ -1016,6 +1025,7 @@ fn stage_guest(
     let start = RunnerStart::new(guest, input, stored.language.fence(), imports);
     let ready = ReadyGuest {
         start,
+        preamble_lines,
         placed_by_input,
         help,
     };
@@ -1378,6 +1388,31 @@ fn drop_guest(core: &dyn CoreCalls, instance: runner::RunnerInstance) {
     let _span = core.guest_span(GuestPhase::Runner);
     let call = PortCall::new(runner::PORT, runner::DROP);
     let _ = core.call_port(&call, &RunnerDrop { instance }.encode(), None);
+}
+
+// The fence reports a position in the program we handed it. Only build
+// the source map on failure: even plain JS can be reflowed by preparation.
+fn original_location(output: &mut Vec<u8>, preamble: u32, stored: &StoredRun) {
+    let Some((message, at)) = std::str::from_utf8(output)
+        .ok()
+        .and_then(|s| s.strip_suffix(')')?.rsplit_once(" (at line "))
+    else {
+        return;
+    };
+    let Some((line, column)) = at
+        .split_once(':')
+        .and_then(|(l, c)| Some((l.parse::<u32>().ok()?, c.parse::<u32>().ok()?)))
+    else {
+        return;
+    };
+    output.truncate(message.len());
+    if let Some(line) = line.checked_sub(preamble)
+        && let Ok(program) =
+            typed_prepare::prepare_program(stored.language, &stored.code, &BTreeSet::new())
+        && let Some(pos) = program.map_generated_position(line, column)
+    {
+        output.extend_from_slice(format!(" (at line {}:{})", pos.line, pos.column).as_bytes());
+    }
 }
 
 fn finish(
