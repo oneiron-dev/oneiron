@@ -168,7 +168,7 @@ fn checked_forks(act: &Act, accepts: &[BundleForkAcceptV1]) -> Result<Vec<ForkRo
             .entry(row.proposal)
             .or_default();
         if group.is_empty() {
-            forks::verdict_is_not_the_openers(act, accept.entity, row.proposal)?;
+            forks::verdict_is_not_the_openers(act, &row)?;
         }
         group.insert(accept.fork);
         rows.push(row);

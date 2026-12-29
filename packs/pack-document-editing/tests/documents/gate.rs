@@ -244,3 +244,171 @@ fn bundle_rejects_partial_proposal_fork_coverage_with_zero_mutation() {
 
     shipped_home_is_not_pending(&mut vault);
 }
+
+fn rewrite(vault: &mut Vault, entity: EntityId, text: &str, proposal: Option<Id>) -> Forked {
+    let args = RewriteArgs {
+        entity,
+        at: None,
+        text: text.into(),
+        proposal,
+        reason: None,
+        sources: vec![],
+    };
+    vault.owner(verbs::REWRITE, &args, home())
+}
+
+#[test]
+fn competing_replacements_leave_the_proposal_open() {
+    let mut vault = vault();
+    let head = page(&mut vault, "bird", "owl");
+    let entity = head.entity;
+    let first = rewrite(&mut vault, entity, "hen", None);
+    rewrite(&mut vault, entity, "duck", Some(first.proposal));
+    let accept = AcceptArgs::Proposal {
+        entity,
+        proposal: first.proposal,
+        how: AcceptHow::Merge,
+        each: vec![],
+    };
+    let refusal = refused(vault.owner_answer(verbs::ACCEPT, &accept, home()));
+    assert_eq!(refusal.word, words::BASE_MOVED);
+    let tree = ReadArgs::Tree { entity, archived: true };
+    let DocumentSeen::Tree { head, forks, head_moves, .. } = vault.owner(verbs::READ, &tree, home())
+    else { panic!("a tree") };
+    assert_eq!(head, first.base);
+    assert!(head_moves.is_empty());
+    assert_eq!(forks.len(), 2);
+    assert!(forks.iter().all(|f| f.state == ForkState::Open));
+}
+
+#[test]
+fn documents_accept_proposal_merges_multiple_forks_atomically() {
+    use pack_document_editing::forms::UndoAcceptArgs;
+    use proofs_host::{decode, done};
+
+    let mut vault = vault();
+    let head = page(&mut vault, "heron", TEXT);
+    let entity = head.entity;
+    let first = rewrite(&mut vault, entity, "the egret stood in the shallows at dawn", None);
+    let second = rewrite(
+        &mut vault, entity, "the heron stood in the shallows at dusk", Some(first.proposal),
+    );
+    let accept = AcceptArgs::Proposal {
+        entity,
+        proposal: first.proposal,
+        how: AcceptHow::Merge,
+        each: vec![],
+    };
+    let answer = vault.owner_answer(verbs::ACCEPT, &accept, home());
+    let (output, receipt) = done(answer, &verbs::ACCEPT);
+    let settled: Settled = decode(&output);
+    let writes = |table| receipt.changed.iter().filter(|key| key.table == table).count();
+    assert_eq!(writes(kinds::FORK), 2);
+    assert_eq!(writes(kinds::HEAD_MOVE), 1);
+    let tree = ReadArgs::Tree { entity, archived: true };
+    let DocumentSeen::Tree { head: now, forks, head_moves, .. } =
+        vault.owner(verbs::READ, &tree, home()) else { panic!("a tree") };
+    assert_eq!(settled.head.as_ref(), Some(&now));
+    assert_eq!(now.heads.len(), 1);
+    assert_eq!(text_of(&mut vault, head), "the egret stood in the shallows at dusk");
+    let [movement] = &head_moves[..] else { panic!("one move") };
+    assert_eq!((&movement.before, &movement.after), (&first.base, &now));
+    for line in [first.fork, second.fork] {
+        let row = forks.iter().find(|row| row.fork == line).unwrap();
+        assert_eq!(row.state, ForkState::Merged);
+    }
+    let undo = UndoAcceptArgs { entity, head_move: movement.head_move };
+    let _: Settled = vault.owner(verbs::UNDO_ACCEPT, &undo, home());
+    assert_eq!(text_of(&mut vault, head), TEXT);
+    let again = vault.owner_answer(verbs::UNDO_ACCEPT, &undo, home());
+    assert_eq!(refused(again).word, words::NO_SUCH_HEAD_MOVE);
+}
+
+#[test]
+fn documents_accept_refuses_child_in_openers_lineage() {
+    use core_gate::types::{CallId, CallReq};
+    use core_pack_api::carry::RunCut;
+    use core_pack_api::decls::grant::{pack_holder, powers};
+    use core_pack_api::{ActInput, Answer, EnqueueWork, InnerCall};
+    use pack_document_editing::{body, declaration};
+    use proofs_host::running_pack::{Runs, START};
+    use proofs_host::{Build, Steered, Steps, decode, done, frame};
+
+    let runs = Runs::of(PACK);
+    let runner = runs.declaration();
+    let step = runner.work[0].name.clone();
+    let steps = Steps::default();
+    let build = Build::default()
+        .with_pack(crate::pages::declaration(), crate::pages::body())
+        .with_pack(declaration(), body())
+        .with_pack(runner.clone(), Steered::new(runs, steps.clone()));
+    let mut vault = Vault::open(build);
+    vault.install(&crate::pages::declaration());
+    vault.install(&declaration());
+    vault.install(&runner);
+    vault.never_ask_for_reversible_work();
+    let head = page(&mut vault, "heron", TEXT);
+    let opener = vault.let_in_agent("author", Some(home()));
+    vault.name_agent(opener.person);
+    let author = Holder::person(opener.person);
+    vault.give(author, None, &[START, step.clone(), verbs::ACCEPT], Reach::At(home()));
+    vault.give(
+        pack_holder(&runner.name),
+        None,
+        &[powers::READ, verbs::ACCEPT],
+        Reach::At(home()),
+    );
+    let rewrite = RewriteArgs {
+        entity: head.entity,
+        at: None,
+        text: "the egret".into(),
+        proposal: None,
+        reason: None,
+        sources: vec![],
+    };
+    let answer = vault.call_as(&opener.key, verbs::REWRITE, &rewrite, home());
+    let fork: Forked = decode(&done(answer, &verbs::REWRITE).0);
+    let accept = AcceptArgs::Proposal {
+        entity: head.entity,
+        proposal: fork.proposal,
+        how: AcceptHow::Merge,
+        each: vec![],
+    };
+
+    // Run the child under the worker's own grant, not a forward as the author.
+    // The Gate retains the parent run's lineage across the two work commits.
+    let input = frame(postcard::to_allocvec(&accept).unwrap());
+    let (send, received) = std::sync::mpsc::channel();
+    let child_steps = steps.clone();
+    steps.next(step.clone(), move |parent| {
+        let run = parent.core.agent_run().expect("a bound run");
+        child_steps.next(step.clone(), move |child| {
+            let current = child.core.agent_run().expect("a bound child");
+            assert_eq!(current.parent, Some(run.id));
+            assert_ne!(child.cx.actor, author);
+            assert!(child.core.actor_in_lineage_of(author.id));
+            send.send(child.core.call_verb(&verbs::ACCEPT, &input)).unwrap();
+            Ok(Answer::default())
+        });
+        let child = EnqueueWork { kind: step, key: b"child".to_vec(), bytes: vec![] };
+        Ok(Answer { work: vec![child], ..Answer::default() })
+    });
+    let call = CallId::of(&[b"author's run"]);
+    let start = CallReq {
+        call,
+        verb: START,
+        input: RunCut::default().frame(&ActInput::default()),
+        presented: vault.proof_of(call, &opener.key),
+        for_whom: None,
+        place: home(),
+    };
+    done(vault.host().call(start), &START);
+    let (_, refusals) = vault.ticks_and_refusals(8);
+    let result = received.try_recv().unwrap_or_else(|_| panic!("no child: {refusals:?}"));
+    let InnerCall::Refused(why) = result else { panic!("child verdict: {result:?}") };
+    assert_eq!(why.word, words::OWN_PROPOSAL);
+    assert_eq!(text_of(&mut vault, head), TEXT);
+    let settled: Settled = vault.owner(verbs::ACCEPT, &accept, home());
+    assert_eq!(settled.forks[0].state, ForkState::Merged);
+    assert_eq!(text_of(&mut vault, head), "the egret");
+}

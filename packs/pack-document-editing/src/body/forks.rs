@@ -1,10 +1,9 @@
 //! The fork's life: `fork`, `rewrite`, `accept`, `undo_accept`, `reject`, `withdraw`, `reopen` (PORT of the old
 //! `crates/oneiron/src/entity_doc/forks.rs`, lines 368 to 474 and 680 to 791). The rules are `fork_settlement`'s;
-//! the fork's line and the merge are the core's (`fork_at`, `import`); the fork's row holds its state.
+//! the fork's line and the merge are the core's (`fork_at`, `import_batch`); the fork's row holds its state.
 //!
 //! Who may settle is judged before this body runs: an accept with no power is held and Check-in asks; the asker's
-//! own answer is refused by the core. Nothing here reads a power. The body refuses a verdict on a proposal an agent
-//! or a machine opened from that same actor (`verdict_is_not_the_openers`).
+//! own answer is refused by the core. The body also refuses verdicts from the opener's run tree.
 
 use super::edit::{changed_runs, changes_to, sources_fit};
 use super::{
@@ -16,18 +15,17 @@ use crate::forms::{
     AcceptArgs, AcceptHow, ForkAnswer, ForkArgs, ForkCall, ForkOf, ForkRef, ForkRow, ForkSettled, ForkState, ForkedLayout, HeadMoveHow, HeadMoveRow, LayoutMoved, ProposalRow, REASON_BYTES,
     Reopened, RewriteArgs, SettleAnswer, Settled, SettledLayout, TEXT_BYTES, UndoAcceptArgs, Verdict,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::anchored_edit::whole_text_says_new;
 use crate::{keys, kinds, receipts, words};
 use core_pack_api::Answer;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
-use core_pack_api::document::{DocumentId, DocumentRead, TextChange, Version};
+use core_pack_api::document::{CharId, DocumentId, DocumentRead, Version};
 use core_pack_api::layout::{DocumentCut, DocumentEdits};
-use core_pack_api::rows::memory::{EntityId, WriterClass, document_op_key};
+use core_pack_api::rows::memory::{EntityId, ImportAction, ImportStep, WriterClass, document_op_key};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Batch, KindDecl, RowKey};
-use core_pack_api::rows::text_diff::ChangedRun;
 use core_pack_api::shipped::ShippedText;
 
 fn refusal_of(why: SettleRefusal) -> Refusal {
@@ -43,12 +41,6 @@ struct Refused(Refusal);
 impl From<SettleRefusal> for Refused {
     fn from(why: SettleRefusal) -> Refused {
         Refused(refusal_of(why))
-    }
-}
-
-impl From<Refusal> for Refused {
-    fn from(refusal: Refusal) -> Refused {
-        Refused(refusal)
     }
 }
 
@@ -220,28 +212,45 @@ fn word_of(forks: &[ForkSettled]) -> Name {
     }
 }
 
-/// Nobody settles his own machine-made proposal (old `entity_doc/forks.rs` line 457): a verdict, accept or reject,
-/// on a proposal opened by a writer who is no human is refused when it comes from that same actor; a person's own
-/// fork stays his to settle. A proposal row of the landed form (0.1.0) names no class: the opener's class is
-/// unknown, and a verdict from that same actor is judged by the class Memory proves for the actor now (an actor's
-/// class is its own: an agent invited as one stays one), so the Owner settles his own old proposal and an agent
-/// does not. "Another member of the opener's run tree" needs the Gate's lineage (need DOCED-OPENER-LINEAGE).
-pub(super) fn verdict_is_not_the_openers(act: &Act, entity: EntityId, proposal: Id) -> Result<(), Refusal> {
-    let opened: Option<ProposalRow> = act.view.get(&proposal_key(entity, proposal)).and_then(|row| stored(row).ok());
-    match opened {
-        Some(row) if row.opener == act.cx.actor && row.opener_class.unwrap_or(act.writer().writer.class) != WriterClass::Human => {
-            Err(Refusal::new(words::OWN_PROPOSAL, "a proposal opened by an agent or a machine is settled by another than its opener: the opener withdraws it with documents.withdraw"))
+/// A human may settle their own proposal, but not through a descendant run. Old
+/// proposals without a class use the current proved class for a direct verdict.
+pub(super) fn verdict_is_not_the_openers(act: &Act, fork: &ForkRow) -> Result<(), Refusal> {
+    let key = proposal_key(fork.fork.entity, fork.proposal);
+    let class = match act.view.get(&key) {
+        Some(stored_row) => {
+            let row: ProposalRow = stored(stored_row)?;
+            if row.proposal != fork.proposal || row.opener != fork.opener {
+                return Err(not_shown());
+            }
+            row.opener_class
         }
-        _ => Ok(()),
+        // Only a core-staged shipped update has no proposal row.
+        None => {
+            let update = act.unsettled(fork.fork)?.ok_or_else(not_shown)?;
+            if update.proposal != fork.proposal || update.opener != fork.opener {
+                return Err(not_shown());
+            }
+            Some(WriterClass::Agent)
+        }
+    };
+    let own = if fork.opener == act.cx.actor {
+        class.unwrap_or_else(|| act.writer().writer.class) != WriterClass::Human
+    } else {
+        act.core.actor_in_lineage_of(fork.opener.id)
+    };
+    if own {
+        return Err(Refusal::new(
+            words::OWN_PROPOSAL,
+            "the opener's automated work and its descendants cannot settle this proposal; \
+             withdraw it or ask an independent reviewer",
+        ));
     }
+    Ok(())
 }
 
 /// The rows the words at `places` were written from: the sources of each operation that wrote one of them. A copy
-/// of those words is written from the same rows, so an erase of one reaches the copy too (no unsourced copy of
-/// historic text). Refused where an operation is not answered under the key of an operation of the text door (an
-/// entity's first text and every other edit of the old door are not: the body is handed no way to name them, need
-/// DOCED-OP-SOURCES), and where a source is not shown: the copy could not name it. `None` of `sources_of` is never
-/// read alone as "no sources": only for an operation row the act is given, where it is the trait's "names no source".
+/// of those words must name the same rows. A pack-made copy requires visible operation
+/// rows and sources. Only Memory's `take_back` can also trace old-door text.
 pub(super) fn sources_of_words(act: &Act, entity: EntityId, places: &[core_pack_api::document::CharId]) -> Result<Vec<RowKey>, Refusal> {
     let not_named = || Refusal::new(words::RESTORED_TEXT_SOURCES_NOT_SHOWN, "the words this act would write again were written by an operation, or from rows, it is not shown: their copy would not go with an erase of them; write them again with documents.edit, naming the rows they come from");
     let ops: std::collections::BTreeSet<_> = places.iter().map(|place| place.op).collect();
@@ -271,6 +280,111 @@ pub(super) fn pending_forks(
         .forks_of(entity)?
         .into_iter()
         .filter(move |f| f.state == ForkState::Open && f.fork != home))
+}
+
+/// Compare the actual characters, not offsets: two forks can start at different
+/// versions, and equal words elsewhere need not be the same span.
+fn removed<'a>(base: &'a DocumentRead, now: &'a DocumentRead) -> impl Iterator<Item = CharId> + 'a {
+    let kept: HashSet<_> = now.places.iter().copied().collect();
+    base.places.iter().copied().filter(move |id| !kept.contains(id))
+}
+
+/// The cuts after the non-reject verdicts, in order. A shipped text with no
+/// active fork selects the first such fork; later joins go into that line.
+fn imports(
+    act: &Act,
+    kind: &KindDecl,
+    head: &DocumentRead,
+    into: DocumentId,
+    joins: &[&ForkRow],
+    exact: Option<&DocumentCut>,
+    shipped: Option<&ShippedText>,
+) -> Result<(Vec<DocumentCut>, Batch), Refusal> {
+    let mut batch = Batch::new();
+    let mut cuts = Vec::new();
+    let mut steps = Vec::new();
+    let mut replaced = BTreeSet::new();
+    for row in joins {
+        let from = row.fork;
+        let update = shipped.and_then(|text| Some((text, text.update(from)?)));
+        if update.is_some_and(|(text, update)| !preset::is_current(text, update)) {
+            let why = "this change is no longer the one to settle: the pack ships another file by \
+                       now, or another fork is in force. Read the text by its file";
+            return Err(Refusal::new(words::BASE_MOVED, why));
+        }
+        let fork = act.text(from, exact.map(|at| &at.text))?;
+        if joins.len() > 1 {
+            let base = if row.base == head.version {
+                head
+            } else {
+                &act.text(act.opened_from(from), Some(&row.base))?
+            };
+            if removed(base, &fork).any(|id| !replaced.insert(id)) {
+                return Err(Refusal::new(
+                    words::BASE_MOVED,
+                    "two forks replace the same span: review their changes separately",
+                ));
+            }
+        }
+        if from == into {
+            cuts.push(preset::as_it_stands(act, kind, from, exact)?);
+            batch = act.memory.select_shipped(&act.writer(), from.entity, Some(from))?;
+            continue;
+        }
+        let at = DocumentCut {
+            text: fork.version,
+            layout: exact.and_then(|at| at.layout.clone()),
+        };
+        steps.push(ImportStep {
+            kind: kind.clone(),
+            into,
+            action: ImportAction::Join { from, at },
+        });
+    }
+    if !steps.is_empty() {
+        let (imported, wrote) = act.memory.import_batch(act.view, &act.writer(), steps)?;
+        cuts.extend(imported.cuts);
+        batch = batch.and(wrote);
+    }
+    Ok((cuts, batch))
+}
+
+/// One accept has one undo boundary. Only the last cut of the overlay is
+/// published; each accepted fork names this same move, never an intermediate cut.
+fn movement(
+    act: &Act,
+    before: DocumentCut,
+    steps: &[AcceptStep<ForkRow, DocumentCut>],
+    selected: Option<DocumentId>,
+) -> Option<HeadMoveRow> {
+    let last = steps.iter().rev().find(|step| step.moved.is_some())?;
+    let (_, after) = last.moved.as_ref()?;
+    let fork = selected.unwrap_or(last.fork.fork);
+    let head_move = Id::of(
+        PURPOSE_HEAD_MOVE,
+        &[
+            &fork.entity.id().to_stored(),
+            &fork.fork?.id().to_stored(),
+            &act.cx.act.to_stored(),
+        ],
+    );
+    let how = if selected.is_some() || last.change == HeadChange::SwitchedToFork {
+        HeadMoveHow::Switch
+    } else {
+        HeadMoveHow::Merge
+    };
+    let layout = before.layout.zip(after.layout.clone()).filter(|_| selected.is_none());
+    Some(HeadMoveRow {
+        head_move,
+        before: before.text,
+        after: after.text.clone(),
+        how,
+        fork,
+        at: act.cx.at,
+        undone: false,
+        bundle: None,
+        layout: layout.map(|(before, after)| LayoutMoved { before, after }),
+    })
 }
 
 pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
@@ -306,9 +420,8 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
             (entity, pending, how, each)
         }
     };
-    for proposal in pending.iter().map(|row| row.proposal).collect::<std::collections::BTreeSet<_>>() {
-        verdict_is_not_the_openers(act, entity, proposal)?;
-    }
+    // A single fork or the nonempty set of open forks of one proposal.
+    verdict_is_not_the_openers(act, &pending[0])?;
     let (place, kind) = act.entity(entity)?;
     let shipped = act.shipped(entity)?;
     // The line the forks are brought into: the head, or of a shipped text, whose head nobody writes, the fork in force.
@@ -318,6 +431,9 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
     if pending.iter().any(|row| row.fork == head_line) {
         let why = "the fork is the one in force: there is nothing to bring it into";
         return Err(Refusal::new(words::FORK_NOT_OPEN, why));
+    }
+    if pending.iter().any(|row| row.state != ForkState::Open) {
+        return Err(refusal_of(SettleRefusal::AlreadySettled));
     }
     let head = act.text(head_line, None)?;
     // The head is what its text and its layout are, and so is a fork's base: a switch asks that BOTH stand as they did.
@@ -329,94 +445,57 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
         layout: laid_out.then(|| layout.clone().unwrap_or_default()),
     };
     let head_now = cut(&head.version, &head_layout);
-    let to_settle = pending.into_iter().map(|row| {
+    let mut selecting = first;
+    let to_settle: Vec<_> = pending.into_iter().map(|row| {
         let settlement = match each.get(&row.fork).copied().unwrap_or(Verdict::Accept(how)) {
-            Verdict::Accept(AcceptHow::Switch) if !first => Settlement::Switch,
-            Verdict::Accept(_) => Settlement::Merge,
+            Verdict::Accept(AcceptHow::Switch) if !selecting => Settlement::Switch,
+            Verdict::Accept(_) => {
+                selecting = false;
+                Settlement::Merge
+            }
             Verdict::Reject => Settlement::Reject,
         };
-        ForkToSettle { settlement, is_pending: row.state == ForkState::Open, base: HeadAt { document: head_line, version: cut(&row.base, &row.layout_base) }, fork: row }
-    });
-    // One batch for the whole accept, or none: the first fork that cannot settle refuses the act. The plan walks
-    // the forks in order on the head as the accept moves it.
-    let mut imports = Batch::new();
-    let mut brought_in = 0;
-    let steps = plan_accept(&head_line, head_now, to_settle, |row: &ForkRow, _head_then: &DocumentCut| {
-        // A merge and a switch are the same move of the core's: the fork's version is brought into the head, and
-        // no edit made on the head after the fork is lost. A switch was let through only on a head that is still
-        // the fork's base, where bringing the fork in makes the head read as the fork does.
-        //
-        // The core's import reads the head from this act's view: a second import of one batch would not see the
-        // first (two heads, no answered version the head after the batch, the entity's index entry written from
-        // the last alone). Until the core gives that (need DOCED-IMPORT-BATCH), one accept brings ONE fork in.
-        if brought_in > 0 {
-            return Err(Refused(Refusal::new(words::ONE_FORK_IN_AN_ACCEPT, "this accept would bring more than one fork into the head, and the core cannot yet make a second import of one batch see the first (need DOCED-IMPORT-BATCH): accept the forks one by one with AcceptArgs::Fork, or name a reject for all but one")));
+        ForkToSettle {
+            settlement,
+            is_pending: row.state == ForkState::Open,
+            base: HeadAt { document: head_line, version: cut(&row.base, &row.layout_base) },
+            fork: row,
         }
-        brought_in += 1;
-        let update = shipped.as_ref().and_then(|text| Some((text, text.update(row.fork)?)));
-        if update.is_some_and(|(text, update)| !preset::is_current(text, update)) {
-            let why = "this change is no longer the one to settle: the pack ships another file by \
-                       now, or another fork is in force. Read the text by its file";
-            return Err(Refused(Refusal::new(words::BASE_MOVED, why)));
-        }
-        if first {
-            let stands = preset::as_it_stands(act, &kind, row.fork, exact.as_ref())?;
-            imports = act.memory.select_shipped(&act.writer(), entity, Some(row.fork))?;
-            return Ok(stands);
-        }
-        let fork = act.text(row.fork, exact.as_ref().map(|at| &at.text))?;
-        let layout = exact.as_ref().and_then(|at| at.layout.clone());
-        // Both bodies come in as one move of the core's; a layout named for an entity that has none is refused there.
-        let (writer, from) = (act.writer(), row.fork);
-        let (after, wrote) = if laid_out || layout.is_some() {
-            let at = DocumentCut { text: fork.version, layout };
-            act.memory.import_layout(act.view, &kind, &writer, head_line, from, &at)?
-        } else {
-            let at = &fork.version;
-            let (text, wrote) = act.memory.import(act.view, &kind, &writer, head_line, from, at)?;
-            (DocumentCut { text, layout: None }, wrote)
-        };
-        imports = std::mem::take(&mut imports).and(wrote);
-        Ok(after)
+    }).collect();
+    let joins: Vec<_> = to_settle.iter()
+        .filter(|item| item.settlement != Settlement::Reject)
+        .map(|item| &item.fork)
+        .collect();
+    let selected = joins.first().filter(|_| first).map(|row| row.fork);
+    let (cuts, mut batch) = imports(
+        act, &kind, &head, selected.unwrap_or(head_line), &joins, exact.as_ref(), shipped.as_ref(),
+    )?;
+    // A switch must still meet its base *after* every earlier join. Nothing
+    // from the overlay is committed if any verdict fails.
+    let mut cuts = cuts.into_iter();
+    let steps = plan_accept(&head_line, head_now.clone(), to_settle, |_, _| {
+        cuts.next().ok_or_else(|| Refused(not_shown()))
     })
     .map_err(|Refused(refusal)| refusal)?;
-    let (mut batch, mut forks, mut head_after) = (imports, Vec::new(), None);
+    let movement = movement(act, head_now, &steps, selected);
+    if let Some(row) = &movement {
+        batch = batch.and(act.put_head_move(&place, entity, row)?);
+    }
+    let mut forks = Vec::with_capacity(steps.len());
+    let mut head_after = None;
     for AcceptStep { fork: mut row, change, moved } in steps {
-        // A settlement ends what a reopen left open to be taken back.
         row.reopened = None;
         row.state = match change {
-            // CHOICE[DOCED-4]: a reject archives the fork; the head stays and nothing is deleted.
             HeadChange::Kept => ForkState::Rejected,
-            // The line that is in force takes edits and forks: it is no end.
-            _ if first => ForkState::Open,
+            _ if selected == Some(row.fork) => ForkState::Open,
             HeadChange::ForkMergedIn => ForkState::Merged,
             HeadChange::SwitchedToFork => ForkState::Switched,
         };
-        let head_move = match moved {
-            None => None,
-            // Each head move names the head's true version before and after ITS step.
-            Some((before, after)) => {
-                let head_move = Id::of(PURPOSE_HEAD_MOVE, &[&entity.id().to_stored(), &row.fork.fork.map(|op| op.id().to_stored()).unwrap_or([0; 33]), &act.cx.act.to_stored()]);
-                let switched = first || change == HeadChange::SwitchedToFork;
-                let how = if switched { HeadMoveHow::Switch } else { HeadMoveHow::Merge };
-                // A choice of a line writes neither body of it.
-                let layout = before.layout.zip(after.layout.clone()).filter(|_| !first);
-                let layout = layout.map(|(before, after)| LayoutMoved { before, after });
-                let moved = HeadMoveRow {
-                    head_move,
-                    before: before.text,
-                    after: after.text.clone(),
-                    how,
-                    fork: row.fork,
-                    at: act.cx.at,
-                    undone: false,
-                    bundle: None,
-                    layout,
-                };
-                batch = batch.and(act.put_head_move(&place, entity, &moved)?);
-                head_after = Some(after);
-                Some(head_move)
-            }
+        let head_move = if let Some((_, after)) = moved {
+            head_after = Some(after);
+            Some(movement.as_ref().ok_or_else(not_shown)?.head_move)
+        } else {
+            None
         };
         batch = batch.and(act.put_fork(&place, &row)?);
         forks.push(ForkSettled { fork: row.fork, state: row.state, head_move });
@@ -428,6 +507,31 @@ pub(super) fn accept(act: &Act, args: AcceptArgs) -> Result<Answer, Refusal> {
     };
     let layout = exact.is_some().then_some(SettledLayout { head: head_layout });
     done(&SettleAnswer { plain: Settled { forks, head }, layout }, batch, Some(ends_in))
+}
+
+/// Keep the text-only undo bound and refuse hidden sources before asking Memory
+/// to restore the cut. Check each visible writing operation once. Old-door edits
+/// have no document_op_key; Memory alone can identify their rows and link the copy.
+fn check_text_undo(
+    act: &Act,
+    entity: EntityId,
+    before: &DocumentRead,
+    head: &DocumentRead,
+) -> Result<(), Refusal> {
+    if changed_runs(&head.text, &before.text).is_none() {
+        return Err(Refusal::new(
+            words::UNDO_TOO_LARGE,
+            "the accept changed more characters than one undo puts back: accept a fork that \
+             restores the old text, or edit it back",
+        ));
+    }
+    let mut checked = BTreeSet::new();
+    let known: Vec<_> = removed(before, head)
+        .filter(|id| checked.insert(id.op))
+        .filter(|id| act.view.get(&document_op_key(entity, id.op)).is_some())
+        .collect();
+    sources_of_words(act, entity, &known)?;
+    Ok(())
 }
 
 // CHOICE[DOCED-6]: an accept can be undone once, while the accepted version is the head.
@@ -450,59 +554,29 @@ pub(super) fn undo_accept(act: &Act, args: UndoAcceptArgs) -> Result<Answer, Ref
     if head.version != moved.after || layout_moved {
         return Err(Refusal::new(words::BASE_MOVED, "the head moved since the accept: taking the accept back would take later edits with it"));
     }
-    // The head reads again as it read before the accept: one operation of the core's, made on the accepted version,
-    // that changes only the runs the accept changed. No operation is taken away: the accepted text stays readable
-    // at its version. The words it puts back are a copy of older words: it is written from the rows THEY were
-    // written from, so an erase of such a row reaches the copy too (no unsourced copy of historic text).
-    let (after, mut batch) = match &moved.layout {
-        // An accept that put this very fork of a shipped text in force wrote no word: the shipped file is in force again.
-        _ if moved.fork == head_line => {
-            let text = act.text(DocumentId::head(args.entity), None)?.version;
-            let batch = act.memory.select_shipped(&act.writer(), args.entity, None)?;
-            (DocumentCut { text, layout: None }, batch)
-        }
-        // An accept that moved the layout too is taken back as the one change it was: the core makes both bodies read as
-        // before, a block that was gone put in again under a new id, each restored word and block from the rows that
-        // first wrote it.
-        Some(LayoutMoved { before: layout_before, after: layout_after }) => {
-            let of = |text: &Version, layout: &Version| DocumentCut {
-                text: text.clone(),
-                layout: Some(layout.clone()),
-            };
-            let (was, is) = (of(&moved.before, layout_before), of(&moved.after, layout_after));
-            act.memory.take_back(act.view, &kind, &act.writer(), head_line, &was, &is, act.source())?
-        }
-        None => {
+    // Memory can resolve the original operation rows of both text doors, including
+    // the initial text. Never turn missing operation metadata into an unsourced edit.
+    let (after, mut batch) = if moved.fork == head_line {
+        // Selecting a shipped fork did not write the shipped file.
+        let text = act.text(DocumentId::head(args.entity), None)?.version;
+        let batch = act.memory.select_shipped(&act.writer(), args.entity, None)?;
+        (DocumentCut { text, layout: None }, batch)
+    } else {
+        if moved.layout.is_none() {
             let before = act.text(head_line, Some(&moved.before))?;
-            let too_large = || {
-                Refusal::new(
-                    words::UNDO_TOO_LARGE,
-                    "the accept changed more characters than one undo puts back: accept a fork that restores the old text, or edit it back",
-                )
-            };
-            let runs = changed_runs(&head.text, &before.text).ok_or_else(too_large)?;
-            let of_run = |run: &ChangedRun| &before.places[run.text.0..run.text.1];
-            let restored: Vec<_> = runs.iter().flat_map(of_run).copied().collect();
-            let sources = sources_of_words(act, args.entity, &restored)?;
-            let chars: Vec<char> = before.text.chars().collect();
-            let put_back = |run: &ChangedRun| TextChange {
-                from: head.cursor(run.base.0),
-                to: head.cursor(run.base.1),
-                insert: chars[run.text.0..run.text.1].iter().collect(),
-            };
-            let changes = runs.iter().map(put_back).collect();
-            let (text, batch) = act.memory.edit(
-                act.view,
-                &kind,
-                &act.writer(),
-                head_line,
-                &head.version,
-                changes,
-                act.source(),
-                &sources,
-            )?;
-            (DocumentCut { text, layout: None }, batch)
+            check_text_undo(act, args.entity, &before, &head)?;
         }
+        let before = DocumentCut {
+            text: moved.before.clone(),
+            layout: moved.layout.as_ref().map(|layout| layout.before.clone()),
+        };
+        let accepted = DocumentCut {
+            text: moved.after.clone(),
+            layout: moved.layout.as_ref().map(|layout| layout.after.clone()),
+        };
+        act.memory.take_back(
+            act.view, &kind, &act.writer(), head_line, &before, &accepted, act.source(),
+        )?
     };
     let head_move = Id::of(PURPOSE_HEAD_MOVE, &[&args.entity.id().to_stored(), &moved.head_move.to_stored(), &act.cx.act.to_stored()]);
     let accepted = moved.layout.as_ref().map(|layout| layout.after.clone());
@@ -541,7 +615,7 @@ pub(super) fn archive(act: &Act, args: ForkRef, how: Archive) -> Result<Answer, 
     let mut row = act.fork_row(args.fork)?;
     let (place, _) = act.entity(args.fork.entity)?;
     if how == Archive::Reject {
-        verdict_is_not_the_openers(act, args.fork.entity, row.proposal)?;
+        verdict_is_not_the_openers(act, &row)?;
     }
     let base = HeadAt { document: &row.fork, version: &row.base };
     plan_fork_settlement(Settlement::Reject, row.state == ForkState::Open, base, base).map_err(refusal_of)?;

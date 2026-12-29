@@ -548,11 +548,8 @@ fn on_the_bench_two_settlements_made_from_one_reading_do_not_both_land() {
     assert_eq!((forks[0].state, moves.len()), (ForkState::Rejected, 0));
 }
 
-/// An accept walks its forks in order on the head as it moves it. One accept brings ONE fork into the head (the
-/// core cannot yet make a second import of a batch see the first, need DOCED-IMPORT-BATCH): one verdict for a
-/// proposal of two forks is refused by a word that names the need and NOTHING is recorded; a switch of the second
-/// fork meets the head the first moved. Accepted one by one, each head move names the true version before and
-/// after its step, the last one's `after` is the head, and the undo puts back exactly one accept.
+/// The same two forks accepted together and separately. A later switch sees the
+/// earlier move even inside one batch; separate accepts have separate undo points.
 #[test]
 fn on_the_bench_an_accept_brings_one_fork_in_and_forks_accepted_one_by_one_chain_their_head_moves_and_undo_one() {
     let mut b = Bench::new();
@@ -564,11 +561,23 @@ fn on_the_bench_an_accept_brings_one_fork_in_and_forks_accepted_one_by_one_chain
     b.edit("birch", second.fork, Placement::ReplaceQuotedSpan, &c, "egret").unwrap();
     let start = b.text(head).version;
     let whole = |how| AcceptArgs::Proposal { entity: head.entity, proposal: first.proposal, how, each: Vec::new() };
-    assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &whole(AcceptHow::Merge))), words::ONE_FORK_IN_AN_ACCEPT);
     assert_eq!(word(b.call::<_, Settled>("alder", verbs::ACCEPT, &whole(AcceptHow::Switch))), words::BASE_MOVED, "the second switch meets the head the first moved");
     let (now, forks, _, moves) = b.tree(head, true);
     assert_eq!((b.text(head).text.as_str(), now == start, moves.len()), (HERON, true, 0), "a refused accept records nothing");
     assert!(forks.len() == 2 && forks.iter().all(|f| f.state == ForkState::Open), "and both forks are open: {forks:?}");
+
+    // Inspect the joint batch without committing it: the same open forks below
+    // can then be accepted one by one. The Gate test commits the joint batch.
+    let (answer, _) = b.run("alder", true, verbs::ACCEPT, &whole(AcceptHow::Merge)).unwrap();
+    let both: Settled = postcard::from_bytes(&answer.output).unwrap();
+    assert_eq!(both.forks.len(), 2);
+    let movement = both.forks[0].head_move.expect("one joint head move");
+    for fork in [first.fork, second.fork] {
+        let merged = both.forks.iter().find(|row| row.fork == fork).unwrap();
+        assert_eq!(merged.state, ForkState::Merged);
+        assert_eq!(merged.head_move, Some(movement));
+    }
+    assert!(both.head.is_some_and(|head| head.heads.len() == 1 && head != start));
 
     // One by one: the first merge moves the head; a switch of the second then meets a moved head; its merge
     // merges onto the head the first left.
@@ -587,11 +596,9 @@ fn on_the_bench_an_accept_brings_one_fork_in_and_forks_accepted_one_by_one_chain
 
     // The undo puts back exactly one accept: the last. The first is no longer the head and stays.
     assert_eq!(word(b.call::<_, Settled>("alder", verbs::UNDO_ACCEPT, &UndoAcceptArgs { entity: head.entity, head_move: first_move.head_move })), words::BASE_MOVED);
-    // The last accept took out the first text's `heron`, the old door's: its undo cannot name the rows those words
-    // were written from, and is refused, nothing written (need DOCED-OP-SOURCES; the undo of the text door's words
-    // is the bench's switch above and the door's sentence 3).
-    assert_eq!(word(b.call::<_, Settled>("alder", verbs::UNDO_ACCEPT, &UndoAcceptArgs { entity: head.entity, head_move: second_move.head_move })), words::RESTORED_TEXT_SOURCES_NOT_SHOWN);
-    assert_eq!(b.text(head).text, "the egret stood in the shallows at dusk", "the refused undo wrote nothing");
+    let undo = UndoAcceptArgs { entity: head.entity, head_move: second_move.head_move };
+    let _: Settled = b.call("alder", verbs::UNDO_ACCEPT, &undo).expect("restore initial words");
+    assert_eq!(b.text(head).text, after_one.text, "only the second accept was undone");
 }
 
 /// `documents.write_whole` with `documents.diff.wait` 0 goes the way of a rewrite fork and reads the CALLER'S
