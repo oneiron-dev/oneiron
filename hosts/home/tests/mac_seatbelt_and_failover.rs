@@ -800,8 +800,8 @@ fn test_child_scripts_preserve_binary_tags_with_nul_and_trailing_newline() {
     }
 }
 
-/// Vault setting `sandbox.unproven_fence.disclaim_responsibility` defaults to OFF (`false`), can be
-/// toggled at Vault and overridden at Machine, and syncs live to `Host` and `Opening::speakers`.
+/// `sandbox.unproven_fence.disclaim_responsibility` defaults to OFF. Machine can tighten the
+/// Vault setting but cannot loosen it. `Host` and `Opening::speakers` follow the effective value.
 #[test]
 fn vault_setting_disclaim_responsibility_defaults_off_and_updates_host() {
     use core_pack_api::decls::setting::SettingPlace;
@@ -827,17 +827,18 @@ fn vault_setting_disclaim_responsibility_defaults_off_and_updates_host() {
     assert!(!vault.host().unproven_fence_disclaim_responsibility());
     assert!(!observed_speakers.disclaim_responsibility());
 
-    // Turn ON at Vault -> effective ON on Host and synced to shared Speakers.
-    vault.put_setting(
+    // Machine can tighten the Vault default to ON.
+    vault.put_setting_at(
         UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY,
+        SettingPlace::Machine(machine_id),
         SettingValue::Bool(true),
     );
-    // Any read/turn after the commit updates `speakers_now` (and direct read sees it immediately).
+    // Host reads the new value immediately; the next tick refreshes the shared Speakers.
     assert!(vault.host().unproven_fence_disclaim_responsibility());
     let _ = vault.tick_after(0);
     assert!(observed_speakers.disclaim_responsibility());
 
-    // Machine-level override back to OFF overrides Vault (normal key: narrowest rank wins).
+    // Machine can return to OFF while Vault is still at its default.
     vault.put_setting_at(
         UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY,
         SettingPlace::Machine(machine_id),
@@ -847,11 +848,20 @@ fn vault_setting_disclaim_responsibility_defaults_off_and_updates_host() {
     let _ = vault.tick_after(0);
     assert!(!observed_speakers.disclaim_responsibility());
 
-    // Machine-level override ON turns it back ON.
+    // Vault ON takes precedence over the existing Machine OFF.
+    vault.put_setting(
+        UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY,
+        SettingValue::Bool(true),
+    );
+    assert!(vault.host().unproven_fence_disclaim_responsibility());
+    let _ = vault.tick_after(0);
+    assert!(observed_speakers.disclaim_responsibility());
+
+    // Writing OFF again at Machine cannot loosen the Vault ceiling (TrueIsStricter).
     vault.put_setting_at(
         UNPROVEN_FENCE_DISCLAIM_RESPONSIBILITY,
         SettingPlace::Machine(machine_id),
-        SettingValue::Bool(true),
+        SettingValue::Bool(false),
     );
     assert!(vault.host().unproven_fence_disclaim_responsibility());
     let _ = vault.tick_after(0);
