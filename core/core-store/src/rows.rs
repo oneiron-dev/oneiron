@@ -16,6 +16,7 @@ use crate::state::over::{Over, Under, row_slot};
 use crate::word_rows::{Sides, Taken, Words, is_word_table};
 use crate::{Row, RowKey};
 use core_base::register::Name;
+use core_rows::scope::Place;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -85,8 +86,8 @@ impl KeptRows {
         self.now.insert(key, kept);
     }
 
-    /// Puts `kept` at `key` and gives the row that stood there.
-    pub fn replace(&mut self, key: RowKey, kept: Kept) -> Option<Kept> {
+    /// Puts `kept` at `key` and gives the place and kind of the row that stood there.
+    fn replace(&mut self, key: RowKey, kept: Kept) -> Option<(Place, Name)> {
         let below = match self.below() {
             Some(under) if !self.now.contains_key(&key) && !self.gone.contains_key(&key) => {
                 under.row(&key)
@@ -94,7 +95,12 @@ impl KeptRows {
             _ => None,
         };
         self.not_gone(&key);
-        self.now.insert(key, kept).or(below)
+        self.now.insert(key, kept)
+            .map(|old| {
+                let row = &old.value().row;
+                (row.place, row.kind.clone())
+            })
+            .or_else(|| below.map(|old| (old.row.place, old.row.kind)))
     }
 
     /// Marks the row at `key` gone where a layer below may hold it.
@@ -372,13 +378,16 @@ impl Rows {
             }
             return;
         }
-        let new = row.clone();
-        let old = self
-            .kept
-            .replace(key.clone(), Kept { row, seq })
-            .map(|kept| kept.row);
-        self.words
-            .row_changed(&self.kept, kinds, key, old.as_ref(), Some(&new));
+        let new_kind = row.kind.clone();
+        let new = (row.place, &new_kind);
+        let old = self.kept.replace(key.clone(), Kept { row, seq });
+        self.words.row_changed(
+            &self.kept,
+            kinds,
+            key,
+            old.as_ref().map(|(place, kind)| (*place, kind)),
+            Some(new),
+        );
     }
 
     /// Takes the row at `key` out.
@@ -388,8 +397,13 @@ impl Rows {
             self.words.remove(&mut self.kept, kinds, key, kept.as_ref());
             self.kept.drop_key(key);
         } else if let Some(old) = self.kept.remove(key) {
-            self.words
-                .row_changed(&self.kept, kinds, key, Some(&old.row), None);
+            self.words.row_changed(
+                &self.kept,
+                kinds,
+                key,
+                Some((old.row.place, &old.row.kind)),
+                None,
+            );
         }
     }
 

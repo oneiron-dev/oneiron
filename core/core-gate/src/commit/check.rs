@@ -111,22 +111,24 @@ fn indexed_row_of(table: &Name, body: &[u8]) -> Option<RowKey> {
 /// Memory's rows of a pack's batch that are not rows of the pack's own kinds, and the rows of
 /// Memory's content they hang from, by Memory's own keys (`core_memory::keys`) and its index
 /// bodies (J7-C, notes-17; gate-g5-5, gate-g5-12, gate-g5-13).
-struct MemorySide {
+struct MemorySide<'a> {
     /// The pack's own rows of Memory's shapes put in this batch.
     own: BTreeSet<RowKey>,
     /// The rows put in this batch whose lineage row Memory's moves make beside them and that carry no index entry:
     /// a row of the pack's own plain table, and an edit of the document of an entity the batch hangs from.
-    with_lineage: BTreeSet<RowKey>,
+    with_lineage: BTreeSet<&'a RowKey>,
     /// The rows of Memory's content the batch's archive marks name (put or taken back): the one
     /// move of Memory's that a pack's body makes for a row already there.
     named: BTreeSet<RowKey>,
+    /// The legal suffixes of index deletes, built only for batches that delete an index entry.
+    encoded: std::cell::OnceCell<BTreeSet<Vec<u8>>>,
     /// The entities whose document an edit of this batch replaces: one the batch does not put must be a row the
     /// act's own view gave (`check_side_rows_over`).
     edited: BTreeSet<RowKey>,
 }
 
-impl MemorySide {
-    fn of(owner: &Name, power: &Name, batch: &Batch, tables: &Tables) -> MemorySide {
+impl<'a> MemorySide<'a> {
+    fn of(owner: &Name, power: &Name, batch: &'a Batch, tables: &Tables) -> Self {
         let mut own = BTreeSet::new();
         let mut named = BTreeSet::new();
         let mut with_lineage = BTreeSet::new();
@@ -146,13 +148,13 @@ impl MemorySide {
                     } else if own_kind.is_some_and(|k| {
                         k.shape == Shape::Table && shape_table_fits(&k.table, &k.shape).is_none()
                     }) {
-                        with_lineage.insert(d.key.clone());
+                        with_lineage.insert(&d.key);
                     } else if let Some(entity) = Some(d).filter(|d| is_document_row(d)).and_then(|d| entity_of_document_key(&d.key)) {
                         // An edit of a document, and a text operation (need G37), hangs from its entity: a row of the
                         // pack's kind in this batch, or one already there, whose kind `check_side_rows_over` reads.
                         named.insert(RowKey::by_id(TABLE_ENTITY, entity.0));
                         edited.insert(RowKey::by_id(TABLE_ENTITY, entity.0));
-                        with_lineage.insert(d.key.clone());
+                        with_lineage.insert(&d.key);
                     } else if d.key.table == TABLE_ARCHIVED {
                         named.extend(row_of_archive_key(&d.key));
                     }
@@ -161,7 +163,7 @@ impl MemorySide {
                 _ => {}
             }
         }
-        MemorySide { own, named, with_lineage, edited }
+        MemorySide { own, named, encoded: Default::default(), with_lineage, edited }
     }
 
     /// Every row the batch's Memory side rows may hang from.
@@ -197,15 +199,18 @@ impl MemorySide {
             return false;
         }
         match want {
-            Want::Put(d) => indexed_row_of(table, &d.body).is_some_and(|r| self.rows().any(|m| *m == r)),
-            Want::Delete(k) => self.rows().any(|m| k.key.ends_with(&encode_row_key(m))),
+            Want::Put(d) => indexed_row_of(table, &d.body).is_some_and(|r| self.own.contains(&r) || self.named.contains(&r)),
+            Want::Delete(k) => {
+                let suffixes = self.encoded.get_or_init(|| self.rows().map(encode_row_key).collect());
+                (0..k.key.len()).any(|at| suffixes.contains(&k.key[at..]))
+            }
             Want::Owe { .. } => false,
         }
     }
 
     /// The vector work of one of the rows the batch hangs from.
     fn admits_vector(&self, key: &[u8]) -> bool {
-        decode_row_key(key).is_some_and(|r| self.rows().any(|m| *m == r))
+        decode_row_key(key).is_some_and(|r| self.own.contains(&r) || self.named.contains(&r))
     }
 }
 
@@ -850,7 +855,7 @@ fn roster_places(view: &dyn View) -> Vec<Place> {
     places
 }
 
-fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, batch: &Batch, tables: &Tables, side: &MemorySide) -> Result<(), Refusal> {
+fn check_put(owner: &Name, power: &Name, core: bool, d: &Draft, batch: &Batch, tables: &Tables, side: &MemorySide<'_>) -> Result<(), Refusal> {
     let Some(kind) = tables.kinds.get(&d.kind) else {
         return refuse(KIND_NOT_DECLARED, format!("no declaration in force declares the kind {}", d.kind));
     };

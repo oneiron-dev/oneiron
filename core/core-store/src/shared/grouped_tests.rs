@@ -14,7 +14,7 @@ fn edits_across_groups_keep_the_other_entries_and_the_old_snapshot() {
     assert!(Arc::ptr_eq(&shared(&map), &shared(&old)));
     assert_eq!(map.get(&boundary), Some(&n));
     for i in (1..2 * n).step_by(2).rev() {
-        assert_eq!(map.insert(i, i), model.insert(i, i));
+        assert_eq!(map.insert(i, i).map(|old| *old.value()), model.insert(i, i));
     }
     for i in (0..n).flat_map(|i| [i, 2 * n - 1 - i]) {
         if i % MOST == 0 {

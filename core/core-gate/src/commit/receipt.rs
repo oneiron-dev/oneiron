@@ -84,10 +84,14 @@ impl ReceiptSignature {
 /// The bytes of a receipt's head as its row stores them: the stored form with names, with no list of what changed.
 /// What [`rows`] writes and what a receipt's signature is over.
 fn head_bytes(receipt: &Receipt) -> Vec<u8> {
+    // Project the head explicitly: struct update from a clone would also copy all discarded keys.
     core_rows::form::encode(&Receipt {
-        changed: Vec::new(),
-        versions_beside: Vec::new(),
-        ..receipt.clone()
+        id: receipt.id, call: receipt.call, verb: receipt.verb.clone(), actor: receipt.actor,
+        for_whom: receipt.for_whom, place: receipt.place, at: receipt.at, machine: receipt.machine,
+        under: receipt.under.clone(), end: receipt.end, word: receipt.word.clone(),
+        changed: Vec::new(), acts: receipt.acts.clone(), outer: receipt.outer,
+        proved: receipt.proved.clone(), made_with: receipt.made_with.clone(), carried: receipt.carried.clone(),
+        cost: receipt.cost.clone(), partial: receipt.partial, versions_beside: Vec::new(),
     })
     .expect("a receipt encodes: every field is plain data")
 }
@@ -161,7 +165,10 @@ fn opening_key(receipt: &ReceiptId, commitment: &Id) -> RowKey {
 
 /// What a receipt's signature is over: its head, then the digest of its lines that travel when the signature names one.
 fn signed_bytes(receipt: &Receipt, lines: Option<Id>) -> Vec<u8> {
-    let mut bytes = head_bytes(receipt);
+    signed_bytes_with_head(head_bytes(receipt), lines)
+}
+
+fn signed_bytes_with_head(mut bytes: Vec<u8>, lines: Option<Id>) -> Vec<u8> {
     if let Some(digest) = lines {
         bytes.extend(digest.to_stored());
     }
@@ -172,19 +179,6 @@ fn signed_bytes(receipt: &Receipt, lines: Option<Id>) -> Vec<u8> {
 /// whose kind stays or that no declaration in force names. Every other line travels as its row does.
 fn line_stays_here(receipt: &Receipt, kind: &Name, kinds: &Register<KindDecl>) -> bool {
     receipt.end == ReceiptEnd::Received || !kinds.get(kind).is_some_and(KindDecl::travels)
-}
-
-/// The lines of `receipt` that travel, each with the place [`rows`] writes it at: what [`sign_receipt`] binds to its head.
-pub(crate) fn travelling_lines_of(
-    receipt: &Receipt,
-    changed: &[Changed],
-    kinds: &Register<KindDecl>,
-) -> Vec<(Place, ReceiptLine)> {
-    changed
-        .iter()
-        .filter(|c| !line_stays_here(receipt, &c.kind, kinds))
-        .map(|c| (c.place, line_of(receipt, c)))
-        .collect()
 }
 
 /// The lines of one receipt that travel, each with its place, as the view gives them.
@@ -246,6 +240,13 @@ pub fn sign_receipt(
     keystore: &Keystore,
     key: &KeyHandle,
 ) -> Option<(ReceiptSignature, Vec<(Place, PlaceOpening)>)> {
+    sign_receipt_with_head(head_bytes(receipt), receipt, travelling, keystore, key)
+}
+
+fn sign_receipt_with_head(
+    head: Vec<u8>, receipt: &Receipt, travelling: &[(Place, ReceiptLine)],
+    keystore: &Keystore, key: &KeyHandle,
+) -> Option<(ReceiptSignature, Vec<(Place, PlaceOpening)>)> {
     let signer = keystore
         .public(key)
         .filter(|signer| core_machine::MachineId::of_key(signer).0 == receipt.machine)?;
@@ -267,7 +268,7 @@ pub fn sign_receipt(
         key,
         SignatureUse::Receipt,
         PURPOSE_RECEIPT_SIGNATURE,
-        &signed_bytes(receipt, lines),
+        &signed_bytes_with_head(head, lines),
     )?;
     Some((
         ReceiptSignature {
@@ -290,10 +291,11 @@ pub(crate) fn signature_rows(
     keystore: &Keystore,
     key: &KeyHandle,
     stamp: &Stamp,
+    head: &[u8],
 ) -> Vec<(RowKey, Row)> {
     // An arrival's receipt is not signed at all: asked before the signature, so no ML-DSA-87 signature is made and dropped.
     let Some((signed, openings)) = (receipt.end != ReceiptEnd::Received)
-        .then(|| sign_receipt(receipt, travelling, keystore, key))
+        .then(|| sign_receipt_with_head(head.to_vec(), receipt, travelling, keystore, key))
         .flatten()
     else {
         return Vec::new();
@@ -543,21 +545,22 @@ fn line_key(receipt: &ReceiptId, of: &RowKey, here: bool) -> RowKey {
 }
 
 /// The lines of one receipt that the view gives, each with the row it is stored as (its place, its stamp).
-fn lines(view: &dyn View, id: &ReceiptId) -> impl Iterator<Item = (Row, ReceiptLine)> {
+fn lines(view: &dyn View, id: &ReceiptId) -> (usize, impl Iterator<Item = (Row, ReceiptLine)>) {
     let under = id.0.to_stored();
-    let rows: Vec<Row> = [TABLE_RECEIPT_LINE, TABLE_RECEIPT_LINE_HERE]
-        .into_iter()
-        .flat_map(|table| view.scan(&table, &under))
-        .map(|(_, row)| row)
-        .collect();
-    rows.into_iter()
-        .filter_map(|row| row.read::<ReceiptLine>().map(|line| (row, line)))
+    let travelling = view.scan(&TABLE_RECEIPT_LINE, &under);
+    let local = view.scan(&TABLE_RECEIPT_LINE_HERE, &under);
+    let capacity = travelling.len() + local.len();
+    let lines = travelling.into_iter().chain(local)
+        .filter_map(|(_, row)| row.read::<ReceiptLine>().map(|line| (row, line)));
+    (capacity, lines)
 }
 
 /// The head with the lines the view gives, as the keys they name, in key order. The Store's own view gives
 /// every line; a narrowed view gives the lines of the rows its reader may read, and nothing counts the others.
 fn with_lines(view: &dyn View, mut head: Receipt) -> Receipt {
-    head.changed = lines(view, &head.id).map(|(_, line)| line.key).collect();
+    let (capacity, lines) = lines(view, &head.id);
+    head.changed = Vec::with_capacity(capacity);
+    head.changed.extend(lines.map(|(_, line)| line.key));
     head.changed.sort();
     head
 }
@@ -594,7 +597,9 @@ pub fn read_receipt(view: &dyn View, id: &ReceiptId) -> Option<Receipt> {
 /// alone and stands at the vault's own place, where few read: its line goes with the line of a token given from it.
 pub fn receipt_as_seen(view: &dyn View, id: &ReceiptId, reader: &Reader) -> Option<Receipt> {
     let mut seen = head(view, id)?;
-    let all: Vec<(Row, ReceiptLine)> = lines(view, id).collect();
+    let (capacity, lines) = lines(view, id);
+    let mut all = Vec::with_capacity(capacity);
+    all.extend(lines);
     let held_by_its_lines: BTreeSet<RowKey> = all
         .iter()
         .filter(|(_, line)| {
@@ -627,7 +632,9 @@ pub fn receipt_as_seen(view: &dyn View, id: &ReceiptId, reader: &Reader) -> Opti
     };
     let (shown, hidden): (Vec<_>, Vec<_>) =
         all.into_iter().partition(|(row, line)| admitted(row, line));
-    seen.changed = shown.into_iter().map(|(_, line)| line.key).collect();
+    // Only the private buffer can be sized from all rows, including those the reader cannot see.
+    seen.changed = Vec::with_capacity(shown.len());
+    seen.changed.extend(shown.into_iter().map(|(_, line)| line.key));
     let told = seen.changed.iter().filter_map(model_numbers::high_water_of);
     let told: BTreeSet<RowKey> = told.collect();
     let hidden = hidden.into_iter().map(|(_, line)| line.key);
@@ -651,39 +658,32 @@ pub fn every_receipt(view: &dyn View) -> Vec<Receipt> {
 /// list of what changed; then one line for each changed row, at that row's place. A line stays on this machine
 /// where its row does (a kind declared to stay, or one no declaration in force names) and with the receipt of
 /// an arrival; every other line travels as its row does.
+/// Return the travelling lines alongside the rows, for signing without reconstructing them.
 pub(super) fn rows(
     receipt: &Receipt,
     changed: &[Changed],
     stamp: &Stamp,
     kinds: &Register<KindDecl>,
-) -> Vec<(RowKey, Row)> {
+) -> (Vec<(RowKey, Row)>, Vec<(Place, ReceiptLine)>) {
     let arrival = receipt.end == ReceiptEnd::Received;
     // The head is a stored form with names (`core_rows::form`): it may grow by a field, as it did for card T23.
     let head = head_bytes(receipt);
-    let kind = if arrival {
-        KIND_RECEIPT_OF_ARRIVAL
-    } else {
-        KIND_RECEIPT
-    };
-    let mut rows = vec![(
-        key_for(&receipt.id, receipt.end),
-        Row::new(kind, receipt.place, *stamp, head),
-    )];
+    let kind = if arrival { KIND_RECEIPT_OF_ARRIVAL } else { KIND_RECEIPT };
+    let mut rows = Vec::with_capacity(changed.len() + 1);
+    rows.push((key_for(&receipt.id, receipt.end), Row::new(kind, receipt.place, *stamp, head)));
+    let mut travelling = Vec::new();
     for c in changed {
         let here = line_stays_here(receipt, &c.kind, kinds);
-        let body = postcard::to_allocvec(&line_of(receipt, c))
-            .expect("a line encodes: every field is plain data");
-        let kind = if here {
-            KIND_RECEIPT_LINE_HERE
-        } else {
-            KIND_RECEIPT_LINE
-        };
-        rows.push((
-            line_key(&receipt.id, &c.key, here),
-            Row::new(kind, c.place, *stamp, body),
-        ));
+        let line = line_of(receipt, c);
+        // Capacity hint only: the receipt id, the named key's table and key, the kind, and short lengths and read class.
+        let body = postcard::to_extend(&line, Vec::with_capacity(
+            receipt.id.0.to_stored().len() + c.key.table.as_str().len() + c.key.key.len() + c.kind.as_str().len() + 8,
+        )).expect("a line encodes: every field is plain data");
+        let kind = if here { KIND_RECEIPT_LINE_HERE } else { KIND_RECEIPT_LINE };
+        if !here { travelling.push((c.place, line)); }
+        rows.push((line_key(&receipt.id, &c.key, here), Row::new(kind, c.place, *stamp, body)));
     }
-    rows
+    (rows, travelling)
 }
 
 /// The rows a change puts or deletes, in key order, once each: a put as the row put says of itself, a delete
@@ -707,32 +707,29 @@ pub(super) fn changed(before: &dyn View, ops: &[Op]) -> Vec<Changed> {
             || crate::kinds::is_session_private_kind(&key.table)
             || crate::kinds::is_session_private_kind(&row.kind)
     };
-    let mut staged: BTreeMap<RowKey, Option<Row>> = BTreeMap::new();
+    // Borrow `ops` instead of cloning each put row: both maps live only as long as `ops`, including the last row of a repeated key.
+    let mut staged: BTreeMap<&RowKey, Option<&Row>> = BTreeMap::new();
     let mut changed = BTreeMap::new();
     for op in ops {
         let (key, new) = match op {
-            Op::Put { key, row } => (key, Some(row.clone())),
+            Op::Put { key, row } => (key, Some(row)),
             Op::Delete { key } => (key, None),
             _ => continue,
         };
-        let old = staged
-            .insert(key.clone(), new.clone())
-            .unwrap_or_else(|| before.get(key));
+        // A put never reads the row it replaces (`new.or(old)` is the put), so the view is read only for a first delete.
+        let base;
+        let old = match staged.insert(key, new) {
+            Some(previous) => previous,
+            None if new.is_some() => None,
+            None => { base = before.get(key); base.as_ref() }
+        };
         if new.is_none() && key.table == core_rows::memory::TABLE_OWNER_ACCESS {
             changed.remove(key);
             continue;
         }
         if let Some(row) = new.or(old).filter(|row| !unnamed(key, row)) {
-            let read_class = core_memory::level_of(before, key, &row);
-            changed.insert(
-                key.clone(),
-                Changed {
-                    key: key.clone(),
-                    place: row.place,
-                    kind: row.kind,
-                    read_class,
-                },
-            );
+            let read_class = core_memory::level_of(before, key, row);
+            changed.insert(key, Changed { key: key.clone(), place: row.place, kind: row.kind.clone(), read_class });
         }
     }
     changed.into_values().collect()

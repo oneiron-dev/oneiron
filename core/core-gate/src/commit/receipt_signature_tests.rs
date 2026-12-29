@@ -37,6 +37,77 @@ fn receipt(at: u64, machine: &PublicKey) -> Receipt {
     }
 }
 
+/// A view that holds one row and nothing else.
+struct HoldingRow(RowKey, Row);
+
+impl View for HoldingRow {
+    fn get(&self, key: &RowKey) -> Option<Row> {
+        (key == &self.0).then(|| self.1.clone())
+    }
+    fn scan(&self, _: &Name, _: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        Vec::new()
+    }
+    fn seq(&self) -> u64 {
+        1
+    }
+}
+
+/// An access record of the Owner's that a commit puts and then deletes names nothing: it leaves together with every
+/// line that names one, so no receipt line is written about one that leaves (`changed`).
+#[test]
+fn an_owner_access_row_put_then_deleted_in_one_commit_is_not_named() {
+    let (store, _) = core_store::Store::open_in_memory();
+    let id = Id::of(Purpose::new("test.gate.receipt_signature"), &[b"x"]);
+    let stamp = Stamp { who: id, when: Moment(1), basis: id, machine: id };
+    let key = RowKey::new(core_rows::memory::TABLE_OWNER_ACCESS, b"one".to_vec());
+    let row = Row::new(Name::new("test.row"), Place::whole_world(id), stamp, vec![42]);
+    let ops = [Op::Put { key: key.clone(), row }, Op::Delete { key }];
+    assert!(changed(&store.snapshot(), &ops).is_empty());
+}
+
+/// An access record deleted from where it stood and put again in one commit is named once, by the put: the line
+/// sits at the put row's place, not at the deleted row's.
+#[test]
+fn an_owner_access_row_deleted_then_put_again_is_named_by_the_put() {
+    let id = Id::of(Purpose::new("test.gate.receipt_signature"), &[b"x"]);
+    let stamp = Stamp { who: id, when: Moment(1), basis: id, machine: id };
+    let key = RowKey::new(core_rows::memory::TABLE_OWNER_ACCESS, b"one".to_vec());
+    let before = HoldingRow(key.clone(), Row::new(Name::new("test.row"), Place::whole_world(id), stamp, vec![1]));
+    let put_place = Place::whole_world(Id::of(Purpose::new("test.gate.receipt_signature"), &[b"another"]));
+    let row = Row::new(Name::new("test.row"), put_place, stamp, vec![2]);
+    let ops = [Op::Delete { key: key.clone() }, Op::Put { key: key.clone(), row }];
+    let lines = changed(&before, &ops);
+    assert_eq!(lines.len(), 1);
+    assert_eq!((&lines[0].key, lines[0].place), (&key, put_place));
+}
+
+#[test]
+fn repeated_keys_keep_the_last_place_and_receipt_bytes() {
+    let (store, _) = core_store::Store::open_in_memory();
+    let mut ks = Keystore::in_memory();
+    let key = ks.generate();
+    let mut r = receipt(10, &ks.public(&key).unwrap());
+    let stamp = Stamp { who: r.machine, when: r.at, basis: r.id.0, machine: r.machine };
+    let table = Name::new("notes.note");
+    let key = RowKey::new(table.clone(), b"one".to_vec());
+    let other = Place::whole_world(r.id.0);
+    let put = |place| Op::Put {
+        key: key.clone(),
+        row: Row::new(table.clone(), place, stamp, vec![42; 1024]),
+    };
+    let drop = || Op::Delete { key: key.clone() };
+    let ops = [put(r.place), put(other), drop(), drop()];
+    let lines = changed(&store.snapshot(), &ops);
+    assert_eq!(lines.len(), 1);
+    assert_eq!((&lines[0].key, lines[0].place), (&key, other));
+    let head = core_rows::form::encode(&r).unwrap();
+    r.changed.push(key.clone());
+    r.versions_beside.push(key);
+    let (stored, _) = rows(&r, &lines, &stamp, &Register::<KindDecl>::empty("kinds"));
+    assert_eq!(stored[0].1.body, head);
+    assert_eq!(stored[1].1.body, postcard::to_allocvec(&line_of(&r, &lines[0])).unwrap());
+}
+
 /// The promise: a new receipt is signed Ed25519 + ML-DSA-87 by default, its signature names those two parts, and
 /// the verdict against the machine's pins says the same. The door: another receipt, a changed head, another
 /// machine's pins, a head that names another machine and a dual record that is not the receipts' (Ed25519 + SLH-DSA)
@@ -107,7 +178,7 @@ fn a_new_receipt_is_signed_ed25519_and_ml_dsa_87_and_names_its_parts() {
         basis: first.machine,
         machine: first.machine,
     };
-    let (_, head) = rows(&first, &[], &stamp, &Register::<KindDecl>::empty("kinds")).remove(0);
+    let (_, head) = rows(&first, &[], &stamp, &Register::<KindDecl>::empty("kinds")).0.remove(0);
     assert_eq!(
         head.body,
         head_bytes(&first),
@@ -192,7 +263,7 @@ fn the_heads_place_learns_no_other_place_of_a_receipts_lines_and_each_place_open
         basis: first.machine,
         machine: first.machine,
     };
-    let rows = signature_rows(&first, &travelling, &ks, &key, &stamp);
+    let rows = signature_rows(&first, &travelling, &ks, &key, &stamp, &head_bytes(&first));
     let [(_, signature), at_head, at_elsewhere] = rows.as_slice() else {
         panic!("a signature and one opening for each of two places: {rows:?}")
     };

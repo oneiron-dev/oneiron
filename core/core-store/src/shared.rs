@@ -275,6 +275,21 @@ fn chunk_of<K: Borrow<Q>, V, Q: Ord + ?Sized>(
     chunks.previous(end).unwrap_or((0, 0))
 }
 
+/// Reuse an unshared allocation; keep a shared old entry without copying its value.
+pub(crate) enum Displaced<K, V> {
+    Owned(V),
+    Shared(Arc<(K, V)>),
+}
+
+impl<K, V> Displaced<K, V> {
+    pub fn value(&self) -> &V {
+        match self {
+            Self::Owned(value) => value,
+            Self::Shared(entry) => &entry.1,
+        }
+    }
+}
+
 impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
     pub fn len(&self) -> usize {
         self.len
@@ -330,7 +345,7 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         self.get_mut(&key).expect("the key was just put")
     }
 
-    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+    pub fn insert(&mut self, key: K, value: V) -> Option<Displaced<K, V>> {
         if self.chunks.is_empty() {
             self.chunks.push(Arc::new(vec![Arc::new((key, value))]));
             self.len = 1;
@@ -339,7 +354,15 @@ impl<K: Ord + Clone, V: Clone> SharedMap<K, V> {
         let c = chunk_of(&self.chunks, &key);
         let entries = self.chunks.get(c).expect("nonempty map");
         let at = match entries.binary_search_by(|entry| entry.0.cmp(&key)) {
-            Ok(i) => return Some(std::mem::replace(self.value_mut(c, i), value)),
+            Ok(i) => {
+                let entries = Arc::make_mut(self.chunks.make_mut(c));
+                let entry = &mut entries[i];
+                if let Some(own) = Arc::get_mut(entry) {
+                    return Some(Displaced::Owned(std::mem::replace(&mut own.1, value)));
+                }
+                let old = std::mem::replace(entry, Arc::new((key, value)));
+                return Some(Displaced::Shared(old));
+            }
             Err(i) => i,
         };
         let next = self.chunks.next(c);
@@ -517,7 +540,13 @@ impl<V: Clone> TableMap<V> {
     }
 
     pub fn get(&self, key: &RowKey) -> Option<&V> {
-        self.table(key.table.as_str())?.get(key)
+        // All keys in this map belong to the same table. Compare only the remaining bytes.
+        let map = self.table(key.table.as_str())?;
+        let chunks = &map.chunks;
+        let end = chunks.partition(|c| c[0].0.key <= key.key);
+        let chunk = chunks.get(chunks.previous(end)?)?;
+        let at = chunk.binary_search_by(|entry| entry.0.key.cmp(&key.key)).ok()?;
+        Some(&chunk[at].1)
     }
 
     pub fn contains_key(&self, key: &RowKey) -> bool {
@@ -531,7 +560,7 @@ impl<V: Clone> TableMap<V> {
         Arc::make_mut(&mut self.tables)[at].1.get_mut(key)
     }
 
-    pub fn insert(&mut self, key: RowKey, value: V) -> Option<V> {
+    pub fn insert(&mut self, key: RowKey, value: V) -> Option<Displaced<RowKey, V>> {
         let tables = Arc::make_mut(&mut self.tables);
         let at = match tables.binary_search_by(|(name, _)| (**name).cmp(key.table.as_str())) {
             Ok(at) => at,
@@ -772,7 +801,7 @@ mod tests {
                 *map.get_or_insert_with(key, || 0) += 1;
                 *model.entry(key).or_insert(0) += 1;
             } else {
-                assert_eq!(map.insert(key, step), model.insert(key, step));
+                assert_eq!(map.insert(key, step).map(|old| *old.value()), model.insert(key, step));
             }
             if step % 997 == 0 {
                 kept.push((map.clone(), model.clone()));
@@ -818,7 +847,7 @@ mod tests {
             if (x >> 20) % 3 == 0 {
                 assert_eq!(map.remove(&key), model.remove(&key));
             } else {
-                assert_eq!(map.insert(key.clone(), step), model.insert(key.clone(), step));
+                assert_eq!(map.insert(key.clone(), step).map(|old| *old.value()), model.insert(key.clone(), step));
             }
             assert_eq!(map.get(&key), model.get(&key));
             if step % 997 == 0 {

@@ -916,13 +916,12 @@ fn land_with_outcomes(
     let mut direct_leaf_index: Option<u32> = None;
     let mut direct_extra_ops: Vec<Op> = Vec::new();
     if with_receipt {
-        let rows = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);
+        let (rows, travelling) = receipt::rows(&receipt, &changed, &stamp, &gate.tables.kinds);
         expects.push(Expectation {
             key: rows[0].0.clone(),
             is: Expected::Absent,
         });
-        ops.extend(rows.into_iter().map(|(key, row)| Op::Put { key, row }));
-        let travelling = receipt::travelling_lines_of(&receipt, &changed, &gate.tables.kinds);
+        let mut signed = Vec::new();
         if let Some(dctx) = direct_group.as_deref() {
             if dctx.policy.opt_out {
                 direct_proof_status = ProofStatus::IntentionallyUnreceiptedOptOut;
@@ -975,7 +974,7 @@ fn land_with_outcomes(
                     basis: bundle.signed_batch.head.merkle_root,
                     machine: gate.machine,
                 };
-                let signed = receipt::batch_signature_rows(&bundle, &[&receipt], &batch_stamp);
+                signed = receipt::batch_signature_rows(&bundle, &[&receipt], &batch_stamp);
                 if signed.is_empty() {
                     return Err(Refusal::new(
                         words::RECEIPT_SIGN_RETRYABLE,
@@ -983,7 +982,6 @@ fn land_with_outcomes(
                     ));
                 }
                 has_signature = true;
-                ops.extend(signed.into_iter().map(|(key, row)| Op::Put { key, row }));
                 let cursor_row = GroupCommitCursorRow {
                     term_or_cut,
                     next_batch_seq: bseq + 1,
@@ -1024,12 +1022,13 @@ fn land_with_outcomes(
                         "direct receipt ML-DSA-87 trusted pin unavailable; retryable with zero unsafe fallback",
                     ));
                 }
-                let signed = receipt::signature_rows(
+                signed = receipt::signature_rows(
                     &receipt,
                     &travelling,
                     &gate.keystore,
                     &key_handle,
                     &stamp,
+                    &rows[0].1.body,
                 );
                 if signed.is_empty() {
                     return Err(Refusal::new(
@@ -1038,7 +1037,6 @@ fn land_with_outcomes(
                     ));
                 }
                 has_signature = true;
-                ops.extend(signed.into_iter().map(|(key, row)| Op::Put { key, row }));
                 direct_proof_status = ProofStatus::DirectV1Signed {
                     suite: core_secret::DualSuite::Ed25519MlDsa87,
                 };
@@ -1059,14 +1057,14 @@ fn land_with_outcomes(
                 .map(|key| core_secret::KeyHandle(key.id()))
                 .filter(|key| gate.keystore.holds(key));
             // The signature binds the lines that travel to the head (card T21): what every machine is sent.
-            let signed = machine_key
+            signed = machine_key
                 .map(|key| {
-                    receipt::signature_rows(&receipt, &travelling, &gate.keystore, &key, &stamp)
+                    receipt::signature_rows(&receipt, &travelling, &gate.keystore, &key, &stamp, &rows[0].1.body)
                 })
                 .unwrap_or_default();
             has_signature = !signed.is_empty();
-            ops.extend(signed.into_iter().map(|(key, row)| Op::Put { key, row }));
         }
+        ops.extend(rows.into_iter().chain(signed).map(|(key, row)| Op::Put { key, row }));
     }
 
     // Stamp Gate-local receipt measurements inside this commit, after receipt lines & signature so
@@ -3747,9 +3745,8 @@ impl Gate {
                 partial: false,
                 versions_beside: Vec::new(),
             };
-            let travelling_lines =
-                receipt::travelling_lines_of(&receipt, &changed, &self.tables.kinds);
-            let receipt_rows = receipt::rows(&receipt, &changed, &stamp, &self.tables.kinds);
+            let (receipt_rows, travelling_lines) =
+                receipt::rows(&receipt, &changed, &stamp, &self.tables.kinds);
             if pinned_before_keys.insert(receipt_rows[0].0.clone()) {
                 store_expects.push(Expectation {
                     key: receipt_rows[0].0.clone(),

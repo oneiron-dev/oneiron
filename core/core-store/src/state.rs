@@ -483,13 +483,18 @@ impl State {
     /// and the word document of a row are read from its list, and one of them written by itself takes that list
     /// apart ([`crate::word_rows`]), so a write to any of the three may change what the others read.
     fn mark_changed(&mut self, table: &Name, mark: u64) {
+        // A table already marked for this change holds this mark: marking it again changes nothing.
         let of_words = [TABLE_LIST, TABLE_DOCUMENT, TABLE_POSTING];
         if !of_words.contains(table) {
-            self.changed.insert(table.clone(), mark);
+            if self.changed.get(table) != Some(&mark) {
+                self.changed.insert(table.clone(), mark);
+            }
             return;
         }
         for table in of_words {
-            self.changed.insert(table, mark);
+            if self.changed.get(&table) != Some(&mark) {
+                self.changed.insert(table, mark);
+            }
         }
     }
 

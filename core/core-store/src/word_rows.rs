@@ -877,6 +877,9 @@ impl Words {
 
     /// The documents of `row` move to the facet its rows say now, when it is another.
     fn recount(&mut self, rows: &KeptRows, kinds: Option<&Kinds>, row: &RowKey) {
+        if self.by_row.len() == 0 {
+            return;
+        }
         let docs = self.docs_of(&encoded(row));
         if docs.is_empty() {
             return;
@@ -895,8 +898,10 @@ impl Words {
         }
     }
 
-    /// A row of another table changed from `old` to `new`; `rows` hold it as it is now.
-    pub fn row_changed(&mut self, rows: &KeptRows, kinds: Option<&Kinds>, key: &RowKey, old: Option<&Row>, new: Option<&Row>) {
+    /// `rows` already reflects the change to this non-word row. The kind counts
+    /// need only the old and new place and kind, so the caller can move the row
+    /// into storage without cloning its body.
+    pub fn row_changed(&mut self, rows: &KeptRows, kinds: Option<&Kinds>, key: &RowKey, old: Option<(Place, &Name)>, new: Option<(Place, &Name)>) {
         if CONTENT.contains(&key.table) {
             self.kinds_changed(key, old, new);
             self.recount(rows, kinds, key);
@@ -927,24 +932,20 @@ impl Words {
         }
     }
 
-    fn kinds_changed(&mut self, key: &RowKey, old: Option<&Row>, new: Option<&Row>) {
-        let slot = |r: &Row| (key.table.clone(), r.place, r.kind.clone());
-        if let (Some(old), Some(new)) = (old, new)
-            && old.kind == new.kind
-            && old.place == new.place
-        {
+    fn kinds_changed(&mut self, key: &RowKey, old: Option<(Place, &Name)>, new: Option<(Place, &Name)>) {
+        if old == new {
             return;
         }
-        if let Some(old) = old {
-            let at = slot(old);
+        if let Some((place, kind)) = old {
+            let at = (key.table.clone(), place, kind.clone());
             let count = self.kinds.get_mut(&at).expect("filed kind");
             *count -= 1;
             if *count == 0 {
                 self.kinds.remove(&at);
             }
         }
-        if let Some(new) = new {
-            *self.kinds.get_or_insert_with(slot(new), || 0) += 1;
+        if let Some((place, kind)) = new {
+            *self.kinds.get_or_insert_with((key.table.clone(), place, kind.clone()), || 0) += 1;
         }
     }
 

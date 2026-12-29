@@ -196,7 +196,7 @@ impl Words {
                 self.count_document(key, row);
             }
             if super::CONTENT.contains(&key.table) {
-                self.kinds_changed(key, None, Some(row));
+                self.kinds_changed(key, None, Some((row.place, &row.kind)));
             }
         }
         self.count_all(|doc| Guard::read(&doc.of.0, kinds, kept));
