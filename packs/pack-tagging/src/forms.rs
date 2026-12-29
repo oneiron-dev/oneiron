@@ -10,6 +10,7 @@
 use core_pack_api::base::fingerprint::{Id, Purpose};
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::RowKey;
+use core_pack_api::{FormWalker, HeardChanges};
 use serde::{Deserialize, Serialize};
 
 pub use forms_tag::{
@@ -168,4 +169,34 @@ pub fn shipped_relations() -> core_pack_api::decls::setting::Value {
 fn text_map(entries: &[(&str, &str)]) -> core_pack_api::decls::setting::Value {
     use core_pack_api::decls::setting::Value;
     Value::Map(entries.iter().map(|(label, names)| (label.to_string(), Value::Text(names.to_string()))).collect())
+}
+
+/// Each distinct argument and answer form, including the inputs the core supplies to jobs.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<ReadArgs>(names::READ_ARGS);
+    w.form::<ReadOutput>(names::READ_OUTPUT);
+    w.form::<StatusArgs>(names::STATUS_ARGS);
+    w.form::<StatusOutput>(names::STATUS_OUTPUT);
+    w.form::<TurnArgs>(names::TURN_ARGS);
+    w.form::<TurnOutput>(names::TURN_OUTPUT);
+    w.form::<ForgetArgs>(names::FORGET_ARGS);
+    w.form::<ForgetOutput>(names::FORGET_OUTPUT);
+    w.form::<HeardChanges>(names::HEARD);
+    w.form::<RowKey>(names::ARMED_ABOUT);
+    w.form::<()>(names::NOTHING);
+    w.form::<Marked>(names::MARKED);
+}
+
+#[test]
+fn tagging_form_walker_covers_every_declared_verb() {
+    use core_pack_api::forms::Walked;
+
+    let mut probe = core_pack_api::FormNames::default();
+    crate::forms(&mut probe);
+    probe
+        .against(&crate::declaration())
+        .expect("each declared input and output form must be walked exactly once");
+    for (name, kind) in probe.0 {
+        assert!(matches!(kind, Walked::Form(_)), "{name} needs a Rust type");
+    }
 }

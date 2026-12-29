@@ -2,8 +2,8 @@
 //! turn with the identity of what made it. It writes no claim, no entity and no edge, and the write of a turn
 //! does not wait for it.
 //!
-//! A host adds the pack with [`declaration`] and [`body`]. Every name it declares is a constant of this file;
-//! the forms other packs read and call with are in [`forms`].
+//! A host adds the pack with [`declaration()`], [`body()`] and [`forms()`]. Every name it declares
+//! is a constant of this file; the forms other packs read and call with are in [`mod@forms`].
 
 mod body;
 pub mod check;
@@ -19,6 +19,7 @@ mod tests;
 pub use body::TagBody;
 pub use declaration::{declaration, declaration_beside_keeper};
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
 
 /// The pack's own name.
@@ -150,4 +151,9 @@ pub fn body() -> TagBody {
 /// The same body, for a host that adds [`declaration_beside_keeper`].
 pub fn body_beside_keeper() -> TagBody {
     TagBody::beside_keeper()
+}
+
+/// Every form of the pack's verbs, for the door.
+pub fn forms<W: FormWalker>(w: &mut W) {
+    forms::walk(w)
 }
