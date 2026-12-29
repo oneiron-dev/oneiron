@@ -252,6 +252,11 @@ fn is_upkeep(r: &Receipt) -> bool {
     matches!(r.verb.as_str(), VERB_TICK | VERB_HEAR)
 }
 
+/// The first key past every key that begins with `prefix` (`None`: there is none).
+pub(super) fn past_prefix(prefix: &[u8]) -> Option<Vec<u8>> {
+    next_prefix(prefix)
+}
+
 fn next_prefix(prefix: &[u8]) -> Option<Vec<u8>> {
     let mut end = prefix.to_vec();
     while let Some(last) = end.pop() {
@@ -371,14 +376,34 @@ impl FilterState {
     }
 }
 
+/// One page by an index: one actor's receipts by the index by actor where the ask names an actor and the view keeps
+/// that index (job oneiron-engine-perf-build-opus-20261229), else every receipt by the time index. The filter passes
+/// over a head of another actor before it counts or classes it ([`FilterState::admit`]), so the actor's walk gives the
+/// same page, cursor and count of upkeep as the walk of every head.
 fn indexed_page(
     view: &dyn View,
     ask: &ReceiptsFilterAsk,
     size: usize,
 ) -> Result<ReceiptsCountedPage, ReceiptRangeError> {
+    if let Some(actor) = ask.actor {
+        match walked_page(view, ask, size, &super::ReceiptsWalk::OfActor(actor)) {
+            Err(ReceiptRangeError::MissingIndex) => {}
+            page => return page,
+        }
+    }
+    walked_page(view, ask, size, &super::ReceiptsWalk::ByTime)
+}
+
+fn walked_page(
+    view: &dyn View,
+    ask: &ReceiptsFilterAsk,
+    size: usize,
+    walk: &super::ReceiptsWalk,
+) -> Result<ReceiptsCountedPage, ReceiptRangeError> {
     let mut state = FilterState::new(size, ask.is_counted());
-    let (receipts, next) = super::fold_receipt_range(
+    let (receipts, next) = super::fold_receipt_walk(
         view,
+        walk,
         ask.from,
         ask.to,
         ask.order,

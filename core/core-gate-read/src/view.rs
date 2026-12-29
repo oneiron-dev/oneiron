@@ -322,6 +322,19 @@ pub struct NarrowedView {
     /// For each entity whose document this act asked of Memory's door, whether the view gives it whole
     /// (`memory_door::ActMemory::document_given`): a find reads a note's version and its newest edit, each asking it.
     documents_given: RefCell<BTreeMap<EntityId, bool>>,
+    /// For each entity whose document rows this act's view judged, what [`NarrowedView::document_admits`] answered for
+    /// each reader asked and against whom (job oneiron-engine-perf-build-opus-20261229): that answer is made from the
+    /// entity's whole document over the base and names no row of it, so every row of one document has the same one,
+    /// and a list that judges each row of sixty documents three times reads each document once per reader instead of
+    /// once per row and pass. Never asked while a sum is being taken, so the sum notes every table its judgement reads;
+    /// it goes when the act sees its own inner commit (`base` changes), as `documents_given` does.
+    document_judgements: RefCell<BTreeMap<EntityId, Vec<(Reader, HeldFor, bool)>>>,
+    /// For each prefix of `memory.document` this act's view scanned, the rows of it the view gave (job
+    /// oneiron-engine-perf-build-opus-20261229): a list reads each note's document three times (whether it is given
+    /// whole, its newest edit, its version), and each read judged every row again. A later scan of the same prefix
+    /// gives the same rows of the same base and records each as served again, as a scan does. Not kept while a sum is
+    /// being taken (its tables are noted by the base's reads); it goes when the act sees its own inner commit.
+    document_scans: RefCell<BTreeMap<Vec<u8>, Vec<(Vec<u8>, Row)>>>,
     /// Optional restrictive negative filter (and its per-view sealed-case exclusion state)
     /// carried into this view under an active run cut. Boxed so plain runs keep `NarrowedView`
     /// small across deep nested calls.
@@ -621,6 +634,8 @@ impl NarrowedView {
             index_rows_now: RefCell::new(BTreeMap::new()),
             shown_kept: RefCell::new(None),
             documents_given: RefCell::new(BTreeMap::new()),
+            document_judgements: RefCell::new(BTreeMap::new()),
+            document_scans: RefCell::new(BTreeMap::new()),
             run_sight: None,
             inputs: inputs::InputsOnly::default(),
             searched: std::cell::Cell::new(false),
@@ -950,6 +965,8 @@ impl NarrowedView {
         self.index_rows_now.borrow_mut().clear();
         self.shown_kept.borrow_mut().take();
         self.documents_given.borrow_mut().clear();
+        self.document_judgements.borrow_mut().clear();
+        self.document_scans.borrow_mut().clear();
         if let Some(state) = self.run_sight.as_deref() {
             state.case_sources_cache.borrow_mut().take();
         }
@@ -1786,6 +1803,25 @@ impl NarrowedView {
         let Some(entity) = core_memory::keys::entity_of_document_key(key) else {
             return false;
         };
+        let summing = self.summing.borrow().is_some();
+        let judged = |(who, against, _): &&(Reader, HeldFor, bool)| who == reader && *against == held;
+        if !summing
+            && let Some((_, _, admits)) =
+                self.document_judgements.borrow().get(&entity).and_then(|all| all.iter().find(judged))
+        {
+            return *admits;
+        }
+        let admits = self.document_admits_now(reader, held, entity);
+        let mut judgements = self.document_judgements.borrow_mut();
+        let all = judgements.entry(entity).or_default();
+        all.retain(|(who, against, _)| !(who == reader && *against == held));
+        all.push((reader.clone(), held, admits));
+        admits
+    }
+
+    /// [`NarrowedView::document_admits`] judged now: the entity's document read whole over the base, by Memory's rule
+    /// for this one reader against `held`.
+    fn document_admits_now(&self, reader: &Reader, held: HeldFor, entity: EntityId) -> bool {
         let scope = reader.value_over(&self.worlds_of_document(reader, entity));
         match held {
             HeldFor::Itself => {
@@ -2357,6 +2393,31 @@ impl NarrowedView {
         (!judged).then_some(of.row)
     }
 
+    /// [`View::scan`] of one document's rows ([`NarrowedView::document_scans`]): the rows this view gave of `prefix` the
+    /// first time, each recorded as served at every scan, as [`NarrowedView::narrowed`] records them. A row of a
+    /// document is handed as it stands (`handed` changes only the mark of a purged row).
+    fn document_scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        let kept = self.document_scans.borrow().get(prefix).cloned();
+        let given = match kept {
+            Some(given) => given,
+            None => {
+                let rows = self.base.borrow().scan(table, prefix);
+                let given = self.given(table, rows);
+                // An act that reads many documents (an export, a sweep) keeps the first ones only: what it reads again is
+                // a list's own notes, and the rest is read as before.
+                let mut scans = self.document_scans.borrow_mut();
+                if scans.len() < DOCUMENT_SCANS_KEPT {
+                    scans.insert(prefix.to_vec(), given.clone());
+                }
+                given
+            }
+        };
+        for (k, row) in &given {
+            self.record(&RowKey::new(table.clone(), k.clone()), row);
+        }
+        given
+    }
+
     /// Gives up any sum being computed for [`View::kept`], so later reads are recorded as rows and
     /// the base snapshot stops noting read tables.
     fn abandon_sum(&self) {
@@ -2367,6 +2428,9 @@ impl NarrowedView {
         }
     }
 }
+
+/// How many documents' rows one act's view keeps for its later scans of them ([`NarrowedView::document_scans`]).
+const DOCUMENT_SCANS_KEPT: usize = 1024;
 
 impl View for NarrowedView {
     /// Asked of the clock until it said yes once: that yes cut a read, and every later one is cut with it. A sum that
@@ -2549,6 +2613,9 @@ impl View for NarrowedView {
     }
 
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)> {
+        if *table == core_memory::shapes::TABLE_DOCUMENT && !prefix.is_empty() && self.summing.borrow().is_none() {
+            return self.document_scan(table, prefix);
+        }
         let rows = self.base.borrow().scan(table, prefix);
         self.narrowed(table, rows)
     }
@@ -2558,6 +2625,54 @@ impl View for NarrowedView {
     fn indexed(&self, index: &RowIndex, key: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
         let rows = self.base.borrow().indexed(index, key)?;
         Some(self.narrowed(&index.table, rows))
+    }
+
+    /// The base's entries of `index`, read in windows and narrowed as [`View::scan_range`] narrows its rows (each window
+    /// judged before the cut at `limit`, so a withheld row never takes the place of a row the body may see, and the
+    /// next window starts just after the last entry read), each row given recorded as served and handed as a scan's.
+    fn indexed_entries(
+        &self,
+        index: &RowIndex,
+        from: (&[u8], &[u8]),
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Vec<u8>, Row)>> {
+        let table = &index.table;
+        let (mut filed, mut at) = (from.0.to_vec(), from.1.to_vec());
+        let (mut out, mut window) = (Vec::new(), limit.max(1));
+        while out.len() < limit {
+            let entries = self.base.borrow().indexed_entries(index, (&filed, &at), to, window)?;
+            let ended = entries.len() < window;
+            if let Some((last_filed, last_at, _)) = entries.last() {
+                filed = last_filed.clone();
+                at = [last_at.as_slice(), &[0]].concat();
+            }
+            // `given` keeps the order of what it is handed and drops what it withholds: each row it gives is matched
+            // with its own entry by walking the entries alongside, so a row filed under two keys keeps both.
+            let mut filed_keys = entries.iter().map(|(filed, at, _)| (filed.clone(), at.clone())).collect::<Vec<_>>().into_iter();
+            let given = self.given(table, entries.into_iter().map(|(_, at, row)| (at, row)).collect());
+            for (at, row) in given {
+                if let Some((filed, _)) = filed_keys.by_ref().find(|(_, of)| *of == at) {
+                    out.push((filed, at, row));
+                }
+            }
+            if ended {
+                break;
+            }
+            window = window.saturating_mul(2);
+        }
+        out.truncate(limit);
+        for (_, k, row) in &out {
+            self.record(&RowKey::new(table.clone(), k.clone()), row);
+        }
+        Some(
+            out.into_iter()
+                .map(|(filed, k, row)| {
+                    let handed = self.handed(&RowKey::new(table.clone(), k.clone()), row);
+                    (filed, k, handed)
+                })
+                .collect(),
+        )
     }
 
     /// The range is read in windows, each narrowed before the cut at `limit`, so a withheld row never

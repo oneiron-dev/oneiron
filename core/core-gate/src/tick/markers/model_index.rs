@@ -419,13 +419,31 @@ pub(crate) fn latch_stale_vector_markers(gate: &mut Gate) {
     gate.index_embedder.stale_witnesses.extend(stale);
 }
 
-/// True when `gate` has a proved embedder (home or external) and at least one runnable `WORK_VECTOR` marker.
+/// Everything an answer of [`has_runnable_vector_work`] is made from (job oneiron-engine-perf-build-opus-20261229): the
+/// commit the snapshot stands at, the feed as the Gate took it in, the tables of kinds, the bound embedder as proved
+/// and how far it has come, and the changes of the markers it gave no answer for and of the stale witnesses. The same
+/// look answers the same.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct RunnableVectorLook {
+    seq: u64,
+    feed: (u64, u64),
+    tables: usize,
+    owner: PersonId,
+    destination: Destination,
+    binding_gen: u64,
+    session_gen: Id,
+    space: Id,
+    progress: u64,
+    deferrals: u64,
+    witnesses: u64,
+}
+
+/// True when `gate` has a proved embedder (home or external) and at least one runnable `WORK_VECTOR` marker. The
+/// markers are read only once an embedder is ready (none ready, none runs), and the answer is kept for the next look
+/// that stands on the same [`RunnableVectorLook`]: the host asks it after every call and the tick twice, and a vault
+/// whose markers all wait for the embedder walked every marker at each ask.
 pub(crate) fn has_runnable_vector_work(gate: &Gate, snap: &Snapshot) -> bool {
-    if gate.ports.embedder.is_none() {
-        return false;
-    }
-    let markers = snap.markers(&WORK_VECTOR);
-    if markers.is_empty() {
+    if gate.ports.embedder.is_none() || !snap.owes(&WORK_VECTOR) {
         return false;
     }
     let Some(ready) = ready_embedder(gate) else {
@@ -435,17 +453,38 @@ pub(crate) fn has_runnable_vector_work(gate: &Gate, snap: &Snapshot) -> bool {
         return false;
     };
     let feed = FeedRecency::of(gate);
+    let look = RunnableVectorLook {
+        seq: snap.seq(),
+        feed: (feed.through, feed.pruned),
+        tables: Arc::as_ptr(&gate.tables) as usize,
+        owner: ready.owner,
+        destination: ready.destination,
+        binding_gen: ready.binding_gen,
+        session_gen: ready.session_gen,
+        space: ready.space,
+        progress,
+        deferrals: gate.index_embedder.deferred_no_answer.changes(),
+        witnesses: gate.index_embedder.stale_witnesses.changes(),
+    };
+    let mut looked = gate.index_embedder.runnable_looked.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some((before, runnable)) = looked.as_ref()
+        && *before == look
+    {
+        return *runnable;
+    }
     let times = Times {
         recording: Moment(0),
         authority: Moment(0),
     };
-    markers.iter().any(|m| {
+    let runnable = snap.markers(&WORK_VECTOR).iter().any(|m| {
         !ready.waits(gate, snap, m, progress)
             && !matches!(
                 resolve_live_source(gate, snap, m, ready.owner, ready.destination, times, &feed),
                 IndexSourceState::Blocked
             )
-    })
+    });
+    *looked = Some((look, runnable));
+    runnable
 }
 
 /// True when `marker` is actionable (live and not deferred, or nothing-owed) under the current

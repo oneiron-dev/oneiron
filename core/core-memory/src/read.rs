@@ -267,9 +267,131 @@ pub fn read_page(view: &dyn View, scope: &ScopeValue, table: &Name, filter: &Fil
     (seen, next)
 }
 
+/// The rows of Memory's tables by kind (job oneiron-engine-perf-build-opus-20261229): each row of `memory.entity` filed
+/// under its kind's name, kept beside the rows by the store the Gate opens (`core_store::WriteHandle::keep_index`), so
+/// that a read of one kind (the vault's ten projects, its people, its tasks) reads the rows of that kind and not every
+/// note of the table. No row, stored form or peer's copy carries it.
+pub const ENTITY_BY_KIND: core_rows::store::RowIndex =
+    core_rows::store::RowIndex { name: Name::new("memory.entity_by_kind"), table: TABLE_ENTITY, keys: filed_by_kind };
+
+/// The rows of `memory.record` by kind, as [`ENTITY_BY_KIND`] files the entities.
+pub const RECORD_BY_KIND: core_rows::store::RowIndex = core_rows::store::RowIndex {
+    name: Name::new("memory.record_by_kind"),
+    table: crate::shapes::TABLE_RECORD,
+    keys: filed_by_kind,
+};
+
+/// A row is filed under its kind's name alone; rows of one kind follow each other in the order of their keys.
+fn filed_by_kind(row: &Row) -> std::collections::BTreeSet<Vec<u8>> {
+    std::collections::BTreeSet::from([row.kind.as_str().as_bytes().to_vec()])
+}
+
+/// The index of `table` by kind, where Memory keeps one.
+fn by_kind(table: &Name) -> Option<core_rows::store::RowIndex> {
+    [ENTITY_BY_KIND, RECORD_BY_KIND].into_iter().find(|index| index.table == *table)
+}
+
+/// One kind's walk of an index by kind ([`matching_rows`]): the rows of its next lot, and where the next lot starts.
+struct KindWalk {
+    filed: Vec<u8>,
+    next: Vec<u8>,
+    lot: std::collections::VecDeque<(Vec<u8>, Row)>,
+    ended: bool,
+}
+
+impl KindWalk {
+    /// Reads the next lot of this kind's entries when the last is used up: as many as the page still wants (and one
+    /// more), at most [`ROWS_A_LOOK`], as a walk of the table asks. `None`: the view keeps no such index.
+    fn refill(&mut self, view: &dyn View, index: &core_rows::store::RowIndex, left: usize) -> Option<()> {
+        if !self.lot.is_empty() || self.ended {
+            return Some(());
+        }
+        let end = [self.filed.as_slice(), &[0]].concat();
+        let asked = left.saturating_add(1).min(ROWS_A_LOOK);
+        let lot = view.indexed_entries(index, (&self.filed, &self.next), Some(&end), asked)?;
+        self.ended = lot.len() < asked;
+        if let Some((_, last, _)) = lot.last() {
+            self.next = [last.as_slice(), &[0]].concat();
+        }
+        self.lot.extend(lot.into_iter().map(|(_, key, row)| (key, row)));
+        Some(())
+    }
+}
+
+/// The walks of [`matching_rows`] by kind, each with its first lot read: one for each kind of the filter, from just
+/// after `after`. `None`: Memory keeps no index of `table` by kind, or the view keeps none.
+fn kind_walks(view: &dyn View, table: &Name, filter: &Filter, after: Option<&[u8]>, left: usize) -> Option<(core_rows::store::RowIndex, Vec<KindWalk>)> {
+    let index = by_kind(table)?;
+    let next = after.map(|key| [key, &[0]].concat()).unwrap_or_default();
+    let mut walks = Vec::new();
+    for kind in &filter.kinds {
+        let mut walk = KindWalk { filed: kind.as_str().as_bytes().to_vec(), next: next.clone(), lot: Default::default(), ended: false };
+        walk.refill(view, &index, left)?;
+        walks.push(walk);
+    }
+    Some((index, walks))
+}
+
+/// A page's rows by one of the two walks of [`matching_rows`].
+enum Matching<A, B> {
+    ByKind(A),
+    Scanned(B),
+}
+
+impl<A: Iterator<Item = Seen>, B: Iterator<Item = Seen>> Iterator for Matching<A, B> {
+    type Item = Seen;
+    fn next(&mut self) -> Option<Seen> {
+        match self {
+            Matching::ByKind(rows) => rows.next(),
+            Matching::Scanned(rows) => rows.next(),
+        }
+    }
+}
+
 /// Walk a page without retaining earlier batches. Only a matching row spends a place on the
-/// page, but the next range starts past the last key *read*, even if none were shown.
+/// page, but the next range starts past the last key *read*, even if none were shown. A read of some kinds of a table
+/// Memory keeps an index by kind of ([`ENTITY_BY_KIND`], [`RECORD_BY_KIND`]) walks that index for each kind, the walks
+/// merged by row key (a row has one kind, so none comes twice): the same rows in the same order as the walk of the
+/// table, without reading the rows of other kinds (job oneiron-engine-perf-build-opus-20261229).
 pub(crate) fn matching_rows(
+    view: &dyn View,
+    table: &Name,
+    filter: &Filter,
+    prefix: &[u8],
+    after: Option<&[u8]>,
+    limit: usize,
+    shown: impl Fn(&RowKey, &Row) -> bool,
+) -> impl Iterator<Item = Seen> {
+    let mut left = if limit == 0 { usize::MAX } else { limit };
+    let walks = (prefix.is_empty() && !filter.kinds.is_empty()).then(|| kind_walks(view, table, filter, after, left)).flatten();
+    match walks {
+        Some((index, mut walks)) => {
+            let (table, filter) = (table.clone(), filter.clone());
+            Matching::ByKind(std::iter::from_fn(move || {
+                while left > 0 {
+                    for walk in walks.iter_mut() {
+                        walk.refill(view, &index, left)?;
+                    }
+                    let walk = walks.iter_mut().filter(|walk| !walk.lot.is_empty()).min_by(|a, b| a.lot[0].0.cmp(&b.lot[0].0))?;
+                    let (bytes, row) = walk.lot.pop_front()?;
+                    if !filter.selects(&row) {
+                        continue;
+                    }
+                    let key = RowKey::new(table.clone(), bytes);
+                    if shown(&key, &row) {
+                        left -= 1;
+                        return Some(Seen { key, row });
+                    }
+                }
+                None
+            }))
+        }
+        None => Matching::Scanned(matching_rows_scanned(view, table, filter, prefix, after, limit, shown)),
+    }
+}
+
+/// [`matching_rows`] by a walk of the table itself.
+fn matching_rows_scanned(
     view: &dyn View,
     table: &Name,
     filter: &Filter,

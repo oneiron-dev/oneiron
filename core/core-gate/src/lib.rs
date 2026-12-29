@@ -448,6 +448,14 @@ impl Gate {
         handle.keep_index(core_gate_read::judge::THREADS_BY_PLACE);
         handle.keep_index(core_gate_read::judge::THREADS_BY_MEMBER);
         handle.keep_index(kinds::RECEIPT_BY_TIME);
+        // A record of one actor reads that actor's receipts (job oneiron-engine-perf-build-opus-20261229).
+        handle.keep_index(kinds::RECEIPT_BY_ACTOR);
+        // A read of one kind reads the rows of that kind (job oneiron-engine-perf-build-opus-20261229): the entities
+        // and the records by kind, kept the same way.
+        handle.keep_index(core_memory::read::ENTITY_BY_KIND);
+        handle.keep_index(core_memory::read::RECORD_BY_KIND);
+        // A list of what is about one thing reads the entities that name it.
+        handle.keep_index(core_rows::memory::ENTITY_BY_ABOUT);
         // Half a pair whose other row is gone is found by what it names (row vault-ids-bind-a-number-once).
         handle.keep_index(kinds::model_numbers::LONG_BY_NAMED);
         if ports.runner.is_some() {
@@ -1092,6 +1100,58 @@ pub(crate) struct StaleVectorWitness {
     pub(crate) revision: TextRevisionWitness,
 }
 
+/// A map of `WORK_VECTOR` marker keys with a count of every change made to it (job
+/// oneiron-engine-perf-build-opus-20261229): what a kept answer of `tick::markers::has_runnable_vector_work` names of the
+/// markers the embedder gave no answer for and of the stale witnesses, so that it is asked again after any change of
+/// them, through whichever of these doors it came.
+pub(crate) struct CountedMap<V> {
+    entries: std::collections::BTreeMap<Vec<u8>, V>,
+    changes: u64,
+}
+
+impl<V> Default for CountedMap<V> {
+    fn default() -> Self {
+        CountedMap { entries: std::collections::BTreeMap::new(), changes: 0 }
+    }
+}
+
+impl<V> CountedMap<V> {
+    pub(crate) fn get(&self, key: &[u8]) -> Option<&V> {
+        self.entries.get(key)
+    }
+    pub(crate) fn insert(&mut self, key: Vec<u8>, value: V) {
+        self.changes += 1;
+        self.entries.insert(key, value);
+    }
+    pub(crate) fn extend(&mut self, values: impl IntoIterator<Item = (Vec<u8>, V)>) {
+        for (key, value) in values {
+            self.insert(key, value);
+        }
+    }
+    pub(crate) fn remove(&mut self, key: &[u8]) {
+        if self.entries.remove(key).is_some() {
+            self.changes += 1;
+        }
+    }
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&Vec<u8>, &mut V) -> bool) {
+        let before = self.entries.len();
+        self.entries.retain(keep);
+        if self.entries.len() != before {
+            self.changes += 1;
+        }
+    }
+    pub(crate) fn clear(&mut self) {
+        if !self.entries.is_empty() {
+            self.changes += 1;
+            self.entries.clear();
+        }
+    }
+    /// How many changes were made since the Gate opened.
+    pub(crate) fn changes(&self) -> u64 {
+        self.changes
+    }
+}
+
 /// Gate-owned binding, `NoAnswer` deferral and pre-prune stale-witness state for `WORK_VECTOR`.
 #[derive(Default)]
 pub(crate) struct IndexEmbedderState {
@@ -1099,8 +1159,12 @@ pub(crate) struct IndexEmbedderState {
     /// Set by a bind until a tick has looked whether the bound space lacks a vector that nothing owes.
     pub(crate) bound_anew: bool,
     pub(crate) next_binding_gen: u64,
-    pub(crate) deferred_no_answer: std::collections::BTreeMap<Vec<u8>, DeferredVectorWork>,
-    pub(crate) stale_witnesses: std::collections::BTreeMap<Vec<u8>, StaleVectorWitness>,
+    pub(crate) deferred_no_answer: CountedMap<DeferredVectorWork>,
+    pub(crate) stale_witnesses: CountedMap<StaleVectorWitness>,
+    /// What `tick::markers::has_runnable_vector_work` last answered, with everything that answer was made from
+    /// (job oneiron-engine-perf-build-opus-20261229): asked twice a tick and once after each call, it walked every
+    /// vector marker each time, and a vault whose markers all wait walked all of them at every look.
+    pub(crate) runnable_looked: std::sync::Mutex<Option<(tick::RunnableVectorLook, bool)>>,
     /// What the kept feed says of each key, carried from one tick to the next (`FeedRecency`).
     pub(crate) recency: std::sync::Mutex<tick::FeedRecency>,
     /// The commit up to which every marker was looked at for the latch; `None`: none was in this open.

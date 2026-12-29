@@ -514,6 +514,15 @@ impl crate::Gate {
         };
         BTreeSet::from([cursor.index_key()])
     }
+
+    /// The key [`crate::kinds::RECEIPT_BY_ACTOR`] files a head under: its actor, then its moment and id.
+    pub(crate) fn receipt_actor_keys(row: &Row) -> BTreeSet<Vec<u8>> {
+        use crate::core_body::part_b::vault::{ReceiptsCursor, actor_index_key};
+        let Ok(head) = row.read_in_form::<Receipt>() else {
+            return BTreeSet::new();
+        };
+        BTreeSet::from([actor_index_key(&head.actor, ReceiptsCursor { at: head.at, receipt: head.id })])
+    }
 }
 
 /// The key of a receipt that travels (every end but `Received`).

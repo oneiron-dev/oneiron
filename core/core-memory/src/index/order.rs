@@ -166,6 +166,26 @@ pub fn newest_rows(
     admit: &dyn Fn(&IndexedRow) -> bool,
     read: &dyn Fn(&RowKey) -> Option<Row>,
 ) -> (Vec<(RowKey, Row)>, Option<Vec<u8>>) {
+    let (entries, next) = newest_entries(view, place, facet, edited, since, after, limit, admit, read);
+    (entries.into_iter().map(|(_, key, row)| (key, row)).collect(), next)
+}
+
+/// [`newest_rows`], each row with its POSITION in the order: its entry's key after the prefix of the place, the order
+/// and the facet, that is `(u64::MAX - moment)` and the encoded row key (job oneiron-engine-perf-build-opus-20261229).
+/// Positions of one place and order compare alike whatever their facet, so pages of two facets merge into the one
+/// order the facet of every row ("") gives them in.
+#[allow(clippy::too_many_arguments)]
+pub fn newest_entries(
+    view: &dyn View,
+    place: &Place,
+    facet: &str,
+    edited: bool,
+    since: Option<Moment>,
+    after: Option<&[u8]>,
+    limit: usize,
+    admit: &dyn Fn(&IndexedRow) -> bool,
+    read: &dyn Fn(&RowKey) -> Option<Row>,
+) -> (Vec<(Vec<u8>, RowKey, Row)>, Option<Vec<u8>>) {
     let prefix = order_prefix(place, edited, facet);
     // The terminating NUL bounds every page, even when `after` advances within the facet.
     let mut end = prefix.clone();
@@ -198,7 +218,7 @@ pub fn newest_rows(
             if let (true, Some(row_key)) = (admitted, row_of(&key, &prefix))
                 && let Some(row) = read(&row_key)
             {
-                page.push((row_key, row));
+                page.push((key[prefix.len()..].to_vec(), row_key, row));
                 if page.len() >= want {
                     return (page, last);
                 }

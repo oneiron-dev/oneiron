@@ -1045,6 +1045,48 @@ impl View for Snapshot {
         }
         Some(counted(rows))
     }
+    /// The entries an index kept at this moment holds from `from` to `to`, each row read by its key and counted as read,
+    /// as [`View::indexed`] reads them; the keys of a lot are asked for ahead together.
+    fn indexed_entries(
+        &self,
+        index: &RowIndex,
+        from: (&[u8], &[u8]),
+        to: Option<&[u8]>,
+        limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Vec<u8>, Row)>> {
+        let kept = |kept: &RowIndex| kept.name == index.name && kept.table == index.table;
+        if !self.indexes.iter().any(kept) {
+            return None;
+        }
+        if self.let_go() {
+            return Some(Vec::new());
+        }
+        let _span = self.read_span();
+        self.note(&index.table);
+        self.trace_table(&index.table);
+        let first: Filed = (index.name.clone(), from.0.to_vec(), from.1.to_vec());
+        let end: Option<Filed> = to.map(|to| (index.name.clone(), to.to_vec(), Vec::new()));
+        let mut entries = self.filed_between(&first, end.as_ref());
+        let mut rows = Vec::new();
+        while rows.len() < limit {
+            let lot: Vec<Filed> = entries.by_ref().take((limit - rows.len()).clamp(8, core_rows::store::ROWS_A_LOOK)).collect();
+            if lot.is_empty() {
+                break;
+            }
+            let keys: Vec<RowKey> = lot.iter().map(|(_, _, at)| RowKey::new(index.table.clone(), at.clone())).collect();
+            self.ahead(&keys);
+            for ((_, filed, at), key) in lot.into_iter().zip(keys) {
+                if rows.len() == limit {
+                    break;
+                }
+                if let Some(row) = self.rows.get(&key).filter(|row| self.admits(row)) {
+                    rows.push((filed, at, row.into_owned()));
+                }
+            }
+        }
+        ROWS_READ.fetch_add(rows.len() as u64, std::sync::atomic::Ordering::Relaxed);
+        Some(rows)
+    }
     fn seq(&self) -> u64 {
         self.seq
     }

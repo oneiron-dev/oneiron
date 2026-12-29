@@ -1547,6 +1547,39 @@ impl MemoryCalls for ActMemory<'_> {
             })
         })
     }
+    /// [`Self::newest`], each row with its position, an entry the caller's `place_admits` refuses not read: the entry's
+    /// place is only a reason to pass over it, never one to give a row, which each read judges as `newest` does.
+    fn newest_entries(
+        &self,
+        view: &dyn View,
+        at: &core_rows::memory::Newest,
+        after: Option<&[u8]>,
+        limit: usize,
+        place_admits: &dyn Fn(&core_rows::scope::Place) -> bool,
+    ) -> Option<(Vec<core_rows::memory::NewestEntry>, Option<Vec<u8>>)> {
+        let steps = self.0.steps();
+        let _span = steps.as_ref().and_then(|steps| steps.read_span_of(ReadKind::Time));
+        core_memory::index::order_kept().then(|| {
+            self.0.over_base(|base| {
+                let (entries, next) = core_memory::index::newest_entries(
+                    base,
+                    &at.place,
+                    &at.facet,
+                    at.edited,
+                    None,
+                    after,
+                    limit,
+                    &|of| place_admits(&of.place),
+                    &|key| narrowed::read_row(view, key),
+                );
+                let entries = entries
+                    .into_iter()
+                    .map(|(position, key, row)| core_rows::memory::NewestEntry { position, seen: Seen { key, row } })
+                    .collect();
+                (entries, next)
+            })
+        })
+    }
 }
 
 impl ActMemory<'_> {

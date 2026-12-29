@@ -1541,6 +1541,16 @@ impl MemoryCalls for ReadOnlyMemory<'_> {
     ) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
         self.inner.newest(view, at, after, limit)
     }
+    fn newest_entries(
+        &self,
+        view: &dyn View,
+        at: &core_rows::memory::Newest,
+        after: Option<&[u8]>,
+        limit: usize,
+        place_admits: &dyn Fn(&core_rows::scope::Place) -> bool,
+    ) -> Option<(Vec<core_rows::memory::NewestEntry>, Option<Vec<u8>>)> {
+        self.inner.newest_entries(view, at, after, limit, place_admits)
+    }
     fn read_by_clocks(
         &self,
         view: &dyn View,

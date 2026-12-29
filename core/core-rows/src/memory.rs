@@ -28,6 +28,32 @@ pub const MEMORY: Name = Name::new("memory");
 /// The table entities live in.
 pub const TABLE_ENTITY: Name = Name::new("memory.entity");
 
+/// The entities by the ids their field `about` names, one id a line in its stored form as hex text (a note's `about`):
+/// each entity row filed under the stored form of every such id (job oneiron-engine-perf-build-opus-20261229), kept
+/// beside the rows by the store the Gate opens, so that a list of what is about one thing reads the entities that name
+/// it and not every entity. A line that does not read as an id files nothing. No row, stored form or peer's copy
+/// carries it.
+pub const ENTITY_BY_ABOUT: crate::store::RowIndex =
+    crate::store::RowIndex { name: Name::new("memory.entity_by_about"), table: TABLE_ENTITY, keys: filed_by_about };
+
+/// The field of an entity body whose lines [`ENTITY_BY_ABOUT`] files the entity under.
+pub const ABOUT_FIELD: &str = "about";
+
+/// The bytes of a stored id.
+const STORED_ID_BYTES: usize = 33;
+
+fn filed_by_about(row: &Row) -> std::collections::BTreeSet<Vec<u8>> {
+    let Some(body) = row.read::<EntityBody>() else {
+        return std::collections::BTreeSet::new();
+    };
+    let lines = body.fields.get(ABOUT_FIELD).map(|text| text.lines().collect::<Vec<_>>()).unwrap_or_default();
+    lines
+        .into_iter()
+        .filter_map(|line| Id::from_stored(&core_base::hex::decode::<STORED_ID_BYTES>(line)?))
+        .map(|id| id.to_stored().to_vec())
+        .collect()
+}
+
 /// Shared with Memory's word index: a Project's symbol is for display, not for finding it.
 pub const KIND_PROJECT: Name = Name::new("project.project");
 pub const FIELD_SYMBOL: &str = "symbol";
@@ -579,6 +605,16 @@ pub struct Newest {
     pub edited: bool,
 }
 
+/// One row of a page of [`MemoryCalls::newest_entries`]: the row as the view gives it, and its POSITION in the order of
+/// the page's place: `(u64::MAX - moment)` big-endian and the encoded row key, the same bytes for one row in every
+/// facet, so that the pages of several facets of one place merge into one order by comparing positions (the smaller
+/// the newer; at one moment, by row key).
+#[derive(Clone, Debug)]
+pub struct NewestEntry {
+    pub position: Vec<u8>,
+    pub seen: Seen,
+}
+
 /// What a read by kind, place and time selects. Every part is optional; an empty filter selects
 /// every row of the table.
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -966,6 +1002,21 @@ pub trait MemoryCalls {
     /// from (`None`: none left). It reads the entries and rows of the page alone. `None`: this Memory keeps no
     /// such order, and the caller reads the table as `read_rows` does.
     fn newest(&self, _view: &dyn View, _at: &Newest, _after: Option<&[u8]>, _limit: usize) -> Option<(Vec<Seen>, Option<Vec<u8>>)> {
+        None
+    }
+    /// [`MemoryCalls::newest`], each row with its position in the order ([`NewestEntry`]), and the entries whose
+    /// place `place_admits` refuses passed over before their row is read (job oneiron-engine-perf-build-opus-20261229):
+    /// the place is the one the entry was filed for, and a caller that keeps only rows at some places reads no other.
+    /// It reads, narrows and gives each row as `newest` does. `None`: this Memory keeps no such order, or does not give
+    /// the positions; the caller reads by `newest` or the table.
+    fn newest_entries(
+        &self,
+        _view: &dyn View,
+        _at: &Newest,
+        _after: Option<&[u8]>,
+        _limit: usize,
+        _place_admits: &dyn Fn(&Place) -> bool,
+    ) -> Option<(Vec<NewestEntry>, Option<Vec<u8>>)> {
         None
     }
     /// The one plain search over the index rows the view gives, each hit read back through the view.

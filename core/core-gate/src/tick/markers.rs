@@ -16,7 +16,7 @@ use core_base::fingerprint::Id;
 use core_checkin::{AskId, AskRow, AskState, Reply};
 mod model_index;
 
-pub(crate) use model_index::FeedRecency;
+pub(crate) use model_index::{FeedRecency, RunnableVectorLook};
 pub(super) use model_index::{has_runnable_vector_work, latch_stale_vector_markers};
 
 use core_base::register::{Name, Refusal};
@@ -1028,9 +1028,14 @@ fn vectors(gate: &mut Gate, pass: &mut Pass<'_>) {
     let Some(ready) = model_index::bound_index_embedder(gate) else {
         return;
     };
-    let markers = gate.store.markers(&core_memory::index::WORK_VECTOR);
     let snap = gate.store.snapshot();
     model_index::prune_marker_state(gate, &snap);
+    // An embedder that tells no progress works on no marker (the loop below ends at its first one): the markers, which
+    // a vault waiting for its embedder holds by the ten thousand, are not read at each tick for that.
+    if ready.embedder.progress().is_none() {
+        return;
+    }
+    let markers = gate.store.markers(&core_memory::index::WORK_VECTOR);
     for marker in markers {
         let Some(progress) = ready.embedder.progress() else {
             return;

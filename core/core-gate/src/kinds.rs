@@ -12,6 +12,12 @@ pub const RECEIPT_BY_TIME: RowIndex = RowIndex {
     table: TABLE_RECEIPT,
     keys: crate::Gate::receipt_time_keys,
 };
+/// The heads by their actor (job oneiron-engine-perf-build-opus-20261229), in memory only as the time index is.
+pub const RECEIPT_BY_ACTOR: RowIndex = RowIndex {
+    name: crate::core_body::part_b::vault::RECEIPT_BY_ACTOR,
+    table: TABLE_RECEIPT,
+    keys: crate::Gate::receipt_actor_keys,
+};
 pub const KIND_RECEIPT: Name = Name::new("gate.receipt");
 /// The receipt of an arrival (card T21): what a `receive` leaves in its own commit, the same form as a receipt.
 /// It never travels: sent, it would be taken in with a receipt of its own, for ever. Replica's compare of two

@@ -31,6 +31,44 @@ pub const RECEIPTS_PAGE: usize = 500;
 const TABLE_RECEIPT: Name = Name::new("gate.receipt");
 /// The time index kept over these heads by the Gate.
 pub const RECEIPT_BY_TIME: Name = Name::new("gate.receipt_by_time");
+/// The heads by their actor, each actor's in the time order of [`RECEIPT_BY_TIME`] (job
+/// oneiron-engine-perf-build-opus-20261229): a record of one actor reads that actor's receipts, not every receipt of
+/// the vault. Kept by the Gate as the time index is ([`actor_index_key`]).
+pub const RECEIPT_BY_ACTOR: Name = Name::new("gate.receipt_by_actor");
+
+/// The first bytes of every key [`RECEIPT_BY_ACTOR`] files an actor's receipts under: the actor in its stored form (its
+/// kind and id, the same length for every holder, so one actor's keys never run into another's).
+pub fn actor_index_prefix(actor: &Holder) -> Vec<u8> {
+    postcard::to_allocvec(actor).unwrap_or_default()
+}
+
+/// The key [`RECEIPT_BY_ACTOR`] files a head under: its actor's prefix, then the key of [`RECEIPT_BY_TIME`].
+pub fn actor_index_key(actor: &Holder, cursor: ReceiptsCursor) -> Vec<u8> {
+    [actor_index_prefix(actor), cursor.index_key()].concat()
+}
+
+/// Which index a walk of the heads reads: the time index, or one actor's part of the index by actor.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReceiptsWalk {
+    ByTime,
+    OfActor(Holder),
+}
+
+impl ReceiptsWalk {
+    fn index(&self) -> Name {
+        match self {
+            ReceiptsWalk::ByTime => RECEIPT_BY_TIME,
+            ReceiptsWalk::OfActor(_) => RECEIPT_BY_ACTOR,
+        }
+    }
+    /// What every key of this walk begins with.
+    fn prefix(&self) -> Vec<u8> {
+        match self {
+            ReceiptsWalk::ByTime => Vec::new(),
+            ReceiptsWalk::OfActor(actor) => actor_index_prefix(actor),
+        }
+    }
+}
 const TABLE_RECEIPT_LINE: Name = Name::new("gate.receipt_line");
 const TABLE_RECEIPT_LINE_HERE: Name = Name::new("gate.receipt_line_here");
 
@@ -235,11 +273,34 @@ pub fn fold_receipt_range<T>(
     size: usize,
     collect: &mut dyn FnMut(&Receipt) -> Option<T>,
 ) -> Result<(Vec<T>, Option<ReceiptsCursor>), ReceiptRangeError> {
+    fold_receipt_walk(view, &ReceiptsWalk::ByTime, from, to, order, after, size, collect)
+}
+
+/// [`fold_receipt_range`] over the index `walk` names: the same heads in the same order where every head the collect
+/// keeps is one of the walk's (one actor's walk gives that actor's heads alone, in the time order).
+/// [`ReceiptRangeError::MissingIndex`] when the view does not keep that index.
+#[allow(clippy::too_many_arguments)]
+pub fn fold_receipt_walk<T>(
+    view: &dyn View,
+    walk: &ReceiptsWalk,
+    from: Moment,
+    to: Moment,
+    order: ReceiptsOrder,
+    after: Option<ReceiptsCursor>,
+    size: usize,
+    collect: &mut dyn FnMut(&Receipt) -> Option<T>,
+) -> Result<(Vec<T>, Option<ReceiptsCursor>), ReceiptRangeError> {
     let newest = order == ReceiptsOrder::Newest;
-    let mut lo = from.0.to_be_bytes().to_vec();
-    let mut hi = to.0.checked_add(1).map(|t| t.to_be_bytes().to_vec());
+    let prefix = walk.prefix();
+    let index = walk.index();
+    let mut lo = [prefix.as_slice(), &from.0.to_be_bytes()].concat();
+    let mut hi = match to.0.checked_add(1) {
+        Some(t) => Some([prefix.as_slice(), &t.to_be_bytes()].concat()),
+        // The end of the time index, or of this actor's keys.
+        None => (!prefix.is_empty()).then(|| record_filter::past_prefix(&prefix)).flatten(),
+    };
     if let Some(cursor) = after {
-        advance(&mut lo, &mut hi, cursor.index_key(), newest);
+        advance(&mut lo, &mut hi, [prefix.as_slice(), &cursor.index_key()].concat(), newest);
     }
     let mut values = Vec::new();
     let mut last_cursor = None;
@@ -247,7 +308,7 @@ pub fn fold_receipt_range<T>(
     let cap = (RECEIPTS_PAGE + 1).max(batch);
     loop {
         let rows = view
-            .indexed_range(&RECEIPT_BY_TIME, &lo, hi.as_deref(), batch, newest)
+            .indexed_range(&index, &lo, hi.as_deref(), batch, newest)
             .ok_or(ReceiptRangeError::MissingIndex)?;
         let full = rows.len() == batch;
         if fold_batch(&rows, size, &mut values, &mut last_cursor, collect) {

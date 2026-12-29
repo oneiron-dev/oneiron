@@ -526,6 +526,22 @@ pub trait View {
     ) -> Option<Vec<(Vec<u8>, Row)>> {
         None
     }
+    /// The entries of `index` from the entry `from` (a filed key and a row key; included) to the filed key `to` (left
+    /// out; `None`: to the index's end), in the order of filed key then row key, each with the row it files where this
+    /// view gives that row, at most `limit` rows given: `(filed key, row key, row)` (job
+    /// oneiron-engine-perf-build-opus-20261229). The next page starts at `(filed key, row key ++ [0])` of the last
+    /// entry given, so a page that ends inside a run of one filed key passes over none of the rest. `None`: this view
+    /// keeps no such index, and the caller reads the table. A view that narrows another narrows what it gives here as
+    /// it narrows a scan.
+    fn indexed_entries(
+        &self,
+        _index: &RowIndex,
+        _from: (&[u8], &[u8]),
+        _to: Option<&[u8]>,
+        _limit: usize,
+    ) -> Option<Vec<(Vec<u8>, Vec<u8>, Row)>> {
+        None
+    }
     /// The rows of `table` with a key from `from` (included) up to `to` (left out; `None`: to
     /// the end of the table), at most `limit` of them, in key order (schedule-8: "what is due"
     /// is a range of an index keyed by time, not a prefix).

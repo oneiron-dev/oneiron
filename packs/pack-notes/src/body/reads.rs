@@ -247,31 +247,34 @@ fn bounded_count(act: &Act, args: &ListArgs) -> u32 {
 pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
     let bounded = bounded_count(act, &args);
     let order = args.order.unwrap_or_default();
-    let by_order = if args.include_above {
-        None
-    } else {
-        match (args.since, args.count) {
-            (Some(since), _) if args.tag.is_none() && args.about.is_none() => {
-                listed_since(act, &args, since, Some(bounded as usize))
-            }
-            (None, Some(_))
-                if args.about.is_none() && args.tag.as_deref().is_none_or(tag_is_a_facet) =>
-            {
-                listed_by_order(act, &args, order, Some(bounded as usize))
-            }
-            // B9: a list of one tag that names no count walks its facet only to the bound.
-            (None, None)
-                if args.about.is_none() && args.tag.as_deref().is_some_and(tag_is_a_facet) =>
-            {
-                listed_by_order(act, &args, order, Some(bounded as usize))
-            }
-            _ => None,
+    // The chain of projects above the call's place, read once (an inner call) where the list reaches above it.
+    let ancestors = args.include_above.then(|| ancestor_project_places(act));
+    // Memory's order is filed again for a restored or arrived note at the tick after its commit: the lists that read
+    // the order are the ones that did before, a list with a count or of one indexed tag. A list with neither reads its
+    // place's notes, which the store's index by kind gives (`core_memory::read::ENTITY_BY_KIND`).
+    let walked = args.about.is_none()
+        && args.tag.as_deref().is_none_or(tag_is_a_facet)
+        && (args.count.is_some() || args.tag.is_some());
+    let by_order = match (&ancestors, args.since) {
+        // Job oneiron-engine-perf-build-opus-20261229: a list that reaches above its place walks the order of the whole
+        // world, passing over the entries of other places, instead of reading and judging every note of the world.
+        (Some(ancestors), None) if walked => listed_in_order(act, &args, order, bounded as usize, Some(ancestors)),
+        (Some(_), _) => None,
+        (None, Some(since)) if args.tag.is_none() && args.about.is_none() => {
+            listed_since(act, &args, since, Some(bounded as usize))
         }
+        // A list with a count (B9: never past `notes.list.count_max`) walks the order to its cut: the notes of the
+        // caller's two facets merged, read one by one until no later one can be in.
+        (None, None) if walked => listed_in_order(act, &args, order, bounded as usize, None)
+            .or_else(|| listed_by_order(act, &args, order, Some(bounded as usize))),
+        // A list of what is about one thing reads the notes that name it (job oneiron-engine-perf-build-opus-20261229).
+        (None, None) => args.about.and_then(|about| listed_about(act, &args, order, about)),
+        _ => None,
     };
     let mut seen: Vec<NoteSeen> = match by_order {
         Some(seen) => seen,
         None if args.include_above => {
-            let ancestors = ancestor_project_places(act);
+            let ancestors = ancestors.unwrap_or_default();
             let filter = Filter {
                 kinds: ROW_KINDS.to_vec(),
                 inside: Some(Place::whole_world(act.cx.place.world)),
@@ -304,22 +307,143 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
 /// The notes of `notes` this list gives, as seen (the moment of the newest version only where the order needs it
 /// before the cut).
 fn noted(act: &Act, args: &ListArgs, notes: impl Iterator<Item = Note>, order: ListOrder) -> Vec<NoteSeen> {
-    notes
-        // The kind first: it is the note's own field, and the reader's cut reads the kind's defaults.
-        .filter(|note| args.kind.as_deref().is_none_or(|kind| note.kind() == kind))
-        .filter(|note| act.for_this_reader(note, args.kind.as_deref()))
-        .filter(|note| tags_are_listed(&note.tags(), args.tag.as_deref()))
-        .filter(|note| args.about.is_none_or(|about| note.about().contains(&about)))
-        .filter_map(|note| {
-            let (status, approval) = act.seal_info(note.id);
-            if args.approved_only && approval.is_none() {
-                return None;
+    notes.filter_map(|note| noted_one(act, args, note, order)).collect()
+}
+
+/// One note of [`noted`]: given by this list, as seen, or `None`.
+fn noted_one(act: &Act, args: &ListArgs, note: Note, order: ListOrder) -> Option<NoteSeen> {
+    // The kind first: it is the note's own field, and the reader's cut reads the kind's defaults.
+    if args.kind.as_deref().is_some_and(|kind| note.kind() != kind)
+        || !act.for_this_reader(&note, args.kind.as_deref())
+        || !tags_are_listed(&note.tags(), args.tag.as_deref())
+        || args.about.is_some_and(|about| !note.about().contains(&about))
+    {
+        return None;
+    }
+    let (status, approval) = act.seal_info(note.id);
+    if args.approved_only && approval.is_none() {
+        return None;
+    }
+    let seen = note.seen(status, approval);
+    let seen = if order == ListOrder::Edited || args.since.is_some() { act.with_edited(seen) } else { seen };
+    args.since.is_none_or(|since| seen.edited >= since).then_some(seen)
+}
+
+/// The notes inside the call's place whose `about` names `about`, as [`noted`] gives them (before the list's sort and
+/// cut), read from Memory's index of the entities by what they are about
+/// (`core_pack_api::rows::memory::ENTITY_BY_ABOUT`): the entities that name it, each through the act's view, and no other
+/// note. `None`: the view keeps no such index, and the list reads every note of its place.
+fn listed_about(act: &Act, args: &ListArgs, order: ListOrder, about: Id) -> Option<Vec<NoteSeen>> {
+    use core_pack_api::rows::memory::ENTITY_BY_ABOUT;
+    let filed = about.to_stored().to_vec();
+    let end = [filed.as_slice(), &[0]].concat();
+    let mut next = Vec::new();
+    let mut notes = Vec::new();
+    loop {
+        let lot = act.view.indexed_entries(&ENTITY_BY_ABOUT, (&filed, &next), Some(&end), WALK_PAGE)?;
+        let ended = lot.len() < WALK_PAGE;
+        if let Some((_, last, _)) = lot.last() {
+            next = [last.as_slice(), &[0]].concat();
+        }
+        notes.extend(lot.into_iter().filter_map(|(_, at, row)| act.note_from(&core_pack_api::rows::store::RowKey::new(TABLE_ENTITY, at), row)));
+        if ended {
+            break;
+        }
+    }
+    Some(noted(act, args, notes.into_iter(), order))
+}
+
+/// One facet's walk of Memory's order for [`listed_in_order`]: its next entries, and where its next page starts.
+struct FacetWalk {
+    at: Newest,
+    after: Option<Vec<u8>>,
+    page: std::collections::VecDeque<core_pack_api::rows::memory::NewestEntry>,
+    ended: bool,
+}
+
+/// How many entries one facet's page of [`listed_in_order`] asks for.
+const WALK_PAGE: usize = 64;
+
+/// The facets of Memory's order a list walks: its tag's, else its kind's, else (job
+/// oneiron-engine-perf-build-opus-20261229) the two that hold every note this caller may be listed: every public note
+/// (`notes.note`, the facet of its row kind) and the caller's own notes for their writer alone (`notes.private_note`
+/// filed by writer: such a note is listed to its writer only, [`Act::level_of`]), instead of the facet of every entity
+/// row of the place, which holds the other writers' locked notes, the tasks, the people and the projects too.
+fn walked_facets(act: &Act, args: &ListArgs) -> Vec<String> {
+    match (args.tag.as_deref(), args.kind.as_deref()) {
+        (Some(tag), _) => vec![format!("\u{2}{tag}")],
+        (None, Some(kind)) => vec![kind.to_string()],
+        (None, None) => vec![
+            format!("\u{1}{}", kinds::NOTE),
+            format!("\u{3}{}\u{3}{}", kinds::PRIVATE_NOTE, act.cx.actor.id.to_hex()),
+        ],
+    }
+}
+
+/// The moment an entry stands at in the order, from its position (`u64::MAX - moment`, big-endian, first).
+fn moment_of_position(position: &[u8]) -> Option<Moment> {
+    let bytes: [u8; 8] = position.get(..8)?.try_into().ok()?;
+    Some(Moment(u64::MAX - u64::from_be_bytes(bytes)))
+}
+
+/// The notes a bounded list gives (before its sort and cut), read from Memory's order by positions (job
+/// oneiron-engine-perf-build-opus-20261229): the facets of [`walked_facets`] merged into the one order of the place,
+/// newest first, each note judged as [`noted`] judges it, until the list holds `count` notes and the next entry stands
+/// before the `count`-th newest of them. Every later note stands no later in the order, and the moment a list sorts by
+/// is never past a note's moment in the order (the newest version a reader is given is one of the document's rows,
+/// else the note's own row): so the sort and cut of these give the same notes as the sort and cut of every note. With
+/// `above` (the projects over the call's place), the walk is of the whole world, an entry at no place
+/// `place_at_or_above` reaches passed over before its row is read. `None`: Memory gives no positions.
+fn listed_in_order(act: &Act, args: &ListArgs, order: ListOrder, count: usize, above: Option<&[Place]>) -> Option<Vec<NoteSeen>> {
+    if count == 0 {
+        return Some(Vec::new());
+    }
+    let edited = order == ListOrder::Edited;
+    let place = if above.is_some() { Place::whole_world(act.cx.place.world) } else { act.cx.place };
+    let place_admits = |at: &Place| above.is_none_or(|ancestors| crate::note_lifecycle::place_at_or_above(&act.cx.place, at, ancestors));
+    let mut walks: Vec<FacetWalk> = walked_facets(act, args)
+        .into_iter()
+        .map(|facet| FacetWalk { at: Newest { place, facet, edited }, after: None, page: Default::default(), ended: false })
+        .collect();
+    let mut seen: Vec<NoteSeen> = Vec::new();
+    let mut taken: std::collections::BTreeSet<Id> = std::collections::BTreeSet::new();
+    let moment_of = |seen: &NoteSeen| if edited { seen.edited } else { seen.written };
+    loop {
+        for walk in walks.iter_mut().filter(|walk| walk.page.is_empty() && !walk.ended) {
+            let (page, next) =
+                act.core.memory().newest_entries(act.view, &walk.at, walk.after.as_deref(), WALK_PAGE, &place_admits)?;
+            walk.page.extend(page);
+            match next {
+                Some(next) => walk.after = Some(next),
+                None => walk.ended = true,
             }
-            Some(note.seen(status, approval))
-        })
-        .map(|seen| if order == ListOrder::Edited || args.since.is_some() { act.with_edited(seen) } else { seen })
-        .filter(|seen| args.since.is_none_or(|since| seen.edited >= since))
-        .collect()
+        }
+        let Some(walk) = walks.iter_mut().filter(|walk| !walk.page.is_empty()).min_by(|a, b| a.page[0].position.cmp(&b.page[0].position)) else {
+            if walks.iter().all(|walk| walk.ended) {
+                break;
+            }
+            continue;
+        };
+        if seen.len() >= count {
+            let mut moments: Vec<Moment> = seen.iter().map(moment_of).collect();
+            moments.sort_unstable_by(|a, b| b.cmp(a));
+            let last_in = moments[count - 1];
+            if moment_of_position(&walk.page[0].position).is_some_and(|next| next < last_in) {
+                break;
+            }
+        }
+        let Some(entry) = walk.page.pop_front() else { continue };
+        let row = entry.seen;
+        let note = match above {
+            Some(ancestors) => act.note_at_or_above(&row.key, row.row, ancestors),
+            None => act.note_from(&row.key, row.row),
+        };
+        let Some(note) = note.filter(|note| taken.insert(note.id)) else { continue };
+        if let Some(listed) = noted_one(act, args, note, order) {
+            seen.push(listed);
+        }
+    }
+    Some(seen)
 }
 
 fn sort_listed(seen: &mut [NoteSeen], order: ListOrder) {
