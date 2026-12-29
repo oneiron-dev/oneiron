@@ -617,7 +617,7 @@ fn a_steer_change_writes_a_short_name_after_the_form_before_and_the_form_before_
 fn declaration_pin() {
     declaration_pin::holds(
         &[crate::declaration()],
-        "0.14.0 2073e8d2d2403e1320d668663f77190a7a3b40814d664d69c38082ecec48b2b5",
+        "0.15.0 7884d1b3c4580d2d9959af74a63e53cdf10af142f43ededef1a43b2e44c41251",
     );
 }
 
