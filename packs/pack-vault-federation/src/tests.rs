@@ -223,6 +223,18 @@ fn an_ask_answered_decline_with_a_reason_is_declined_at_the_sender_and_erases_no
     );
 }
 
+#[test]
+fn vault_federation_form_walker_covers_every_declared_verb() {
+    use core_pack_api::forms::{FormNames, Walked};
+
+    let mut probe = FormNames::default();
+    crate::forms(&mut probe);
+    probe.against(&declaration()).unwrap();
+    for (name, kind) in probe.0 {
+        assert!(matches!(kind, Walked::Form(_)), "{name} needs a typed form");
+    }
+}
+
 /// The Gate's question before a hold knows EVERY verb of the declaration (a verb with no reading of its own would be
 /// refused before every hold): each verb's form, encoded whole, reads; the same with one byte more does not; terms
 /// with a key record do not; and a name that is no verb of the pack reads as nothing.

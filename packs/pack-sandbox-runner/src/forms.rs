@@ -3,6 +3,7 @@
 //! read strictly (a byte after the form is refused).
 
 use crate::words;
+use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
 use core_pack_api::declaration::ContentHash;
 use serde::{Deserialize, Serialize};
@@ -197,4 +198,10 @@ pub fn read<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 
 pub fn encode<T: Serialize>(value: &T) -> Vec<u8> {
     postcard::to_allocvec(value).expect("a form of this pack is plain data")
+}
+
+/// The input and output of `sandbox.fences`.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<FencesAsked>(names::FENCES_ASKED);
+    w.form::<FencesAnswer>(names::FENCES_ANSWER);
 }

@@ -31,6 +31,7 @@ mod tests;
 pub use body::FedBody;
 pub use declaration::{VERSION, declaration};
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
 
 /// The pack's own name: every name it declares sits under it.
@@ -140,4 +141,9 @@ pub mod words {
 /// The compiled body a host adds beside [`declaration`].
 pub fn body() -> FedBody {
     FedBody::new()
+}
+
+/// Every form of the pack's verbs, for the door.
+pub fn forms<W: FormWalker>(w: &mut W) {
+    forms::walk(w)
 }

@@ -34,6 +34,18 @@ fn the_declaration_is_true_its_words_are_the_packs_and_exactly_the_three_keys_of
 }
 
 #[test]
+fn sandbox_runner_form_walker_covers_every_declared_verb() {
+    use core_pack_api::forms::{FormNames, Walked};
+
+    let mut probe = FormNames::default();
+    crate::forms(&mut probe);
+    probe.against(&declaration()).unwrap();
+    for (name, kind) in probe.0 {
+        assert!(matches!(kind, Walked::Form(_)), "{name} needs a typed form");
+    }
+}
+
+#[test]
 fn disclaim_responsibility_setting_is_declared_off_by_default_at_vault_and_machine() {
     use core_pack_api::decls::setting::{CompareRule, PlaceKind, Value};
     let d = declaration();

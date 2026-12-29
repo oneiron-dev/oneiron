@@ -1,6 +1,7 @@
 //! The pack's forms (postcard, fields in the order written) and its stored rows. The terms of a pact, its id, its
 //! state and how it ends are the CORE's own types (`core_pack_api::decls::grant`): the pack copies none of them.
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::fingerprint::Id;
 use core_pack_api::decls::grant::{PactEndKind, PactId, PactTerms};
 use core_pack_api::rows::memory::EntityId;
@@ -222,4 +223,20 @@ pub struct ReadAnswer {
     pub links: Vec<Link>,
     #[serde(default)]
     pub guests: Vec<GuestActorSeen>,
+}
+
+/// Every form the pack's verbs name, once each, including the closed pact verbs.
+pub fn walk<W: FormWalker>(w: &mut W) {
+    w.form::<OfferArgs>(names::OFFER_ARGS);
+    w.form::<OfferRef>(names::OFFER_REF);
+    w.form::<OfferAnswer>(names::OFFER_ANSWER);
+    w.form::<InviteRef>(names::INVITE_REF);
+    w.form::<InviteAnswer>(names::INVITE_ANSWER);
+    w.form::<RedeemArgs>(names::REDEEM_ARGS);
+    w.form::<AcceptArgs>(names::ACCEPT_ARGS);
+    w.form::<EndArgs>(names::END_ARGS);
+    w.form::<LinkArgs>(names::LINK_ARGS);
+    w.form::<LinkAnswer>(names::LINK_ANSWER);
+    w.form::<()>(names::NOTHING);
+    w.form::<ReadAnswer>(names::READ_ANSWER);
 }

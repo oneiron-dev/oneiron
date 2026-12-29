@@ -35,6 +35,7 @@ pub use body::{SandboxBody, body};
 pub use declaration::{VERSION, declaration};
 pub use interpreter::InProgram;
 
+use core_pack_api::FormWalker;
 use core_pack_api::base::register::Name;
 
 /// The pack's own name: every name it declares sits under it.
@@ -188,3 +189,8 @@ pub mod fences {
 
 /// The text for models (`PACK.md`).
 pub const PACK_TEXT: &[u8] = include_bytes!("../PACK.md");
+
+/// Every form of the pack's verbs, for the door.
+pub fn forms<W: FormWalker>(w: &mut W) {
+    forms::walk(w)
+}
