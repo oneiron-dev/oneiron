@@ -14,7 +14,7 @@ use crate::forms::{
     ModelLimits, Route, RungAsked, SlotAnswer, SlotRequest, SlotRequestOnRoute, Terminal, Unable,
     bounds, limits_of, of_refused_fill, raw_control_needs, raw_controls_admitted, wire_params,
 };
-use crate::{keys, kinds, port, verbs, words};
+use crate::{keys, kinds, port, role_binding, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::store::{Batch, Draft};
 use core_pack_api::{Answer, BoundEnvelope, PortAnswer, PortCall};
@@ -152,15 +152,25 @@ pub(super) fn attempt(act: &Act<'_>) -> Result<Answer, Refusal> {
             return Err(match passed {
                 Some(Unable::Cooling { until, .. }) => Refusal::new(words::OFFER_COOLING, format!("this offer rests until {} ms; {} puts it back", until.0, verbs::COOLDOWN_CLEAR)),
                 Some(Unable::PaidNotCarried) => Refusal::new(words::OFFER_PAID_BY_USE, format!("this offer is paid by use, and a paid request cannot be sent and answered inside its act yet ({})", words::PAID_NOT_CARRIED)),
-                // The one failure a BINDING tells: the role is kept on this machine (`role_binding::kept_on_device`).
-                Some(Unable::Failed(FailureClass::RouteRefused)) => Refusal::new(
-                    FailureClass::RouteRefused.word(),
-                    format!(
-                        "the role {} is kept on this machine ({}) and this offer is not on it: nothing is sent",
-                        binding.role,
-                        keys::LOCAL_ONLY
-                    ),
-                ),
+                // The one failure a BINDING tells: the role or call is kept on this machine (`role_binding::kept_on_device`).
+                Some(Unable::Failed(FailureClass::RouteRefused)) => {
+                    let why = if role_binding::kept_here(
+                        &act.body.value(act.cx, &keys::LOCAL_ONLY),
+                        &binding.role,
+                    ) {
+                        format!(
+                            "the role {} is kept on this machine ({}) and this offer is not on it: nothing is sent",
+                            binding.role,
+                            keys::LOCAL_ONLY
+                        )
+                    } else {
+                        format!(
+                            "this call for role {} is kept on this machine and this offer is not on it: nothing is sent",
+                            binding.role
+                        )
+                    };
+                    Refusal::new(FailureClass::RouteRefused.word(), why)
+                }
                 _ => Refusal::new(words::OFFER_NOT_BOUND, "this offer is not among those the caller's role is bound to here"),
             });
         }

@@ -28,7 +28,15 @@ const ROUTE_SELECTORS: [&str; 4] = ["model", "models", "route", "provider"];
 
 /// The bounds of a call, checked before anything is bound or sent.
 pub(super) fn check(call: &CallAsked) -> Result<(), Refusal> {
-    let (Bind::Role(name) | Bind::Purpose(name) | Bind::Scoped { role: name, .. }) = &call.bind;
+    let Some((inner, _)) = call.bind.peel_on_device() else {
+        return Err(Refusal::new(
+            FailureClass::InvalidRequest.word(),
+            "nested Bind::OnDevice is not allowed",
+        ));
+    };
+    let (Bind::Role(name) | Bind::Purpose(name) | Bind::Scoped { role: name, .. }) = inner else {
+        unreachable!("peel_on_device rejects nested OnDevice");
+    };
     bounded_name(name, "the role or purpose")?;
     let over = call.messages.len() > bounds::PARTS || call.tools.len() > bounds::PARTS || call.params.len() > bounds::LIST_ENTRIES || call.messages.iter().any(|message| message.parts.len() > bounds::PARTS);
     if over {
@@ -75,11 +83,22 @@ pub(super) fn call(act: &Act<'_>, kind: CallKind) -> Result<Answer, Refusal> {
     }
     let schema_attempts = schema_attempts.max(1);
     let mut passed = bound.unable.clone();
-    // Whether the role is kept on this machine NOW says only why a call ended: which offer is asked is judged by the
-    // binding, and again by each attempt.
-    let kept = role_binding::kept_here(&act.body.value(act.cx, &keys::LOCAL_ONLY), &bound.role);
+    // Whether the role or call is kept on this machine NOW says only why a call ended: which offer is asked is judged
+    // by the binding, and again by each attempt.
+    let role_kept = role_binding::kept_here(
+        &act.body.value(act.cx, &keys::LOCAL_ONLY),
+        &bound.role,
+    );
+    let call_kept = asked.bind.is_on_device();
+    let kept = role_kept || call_kept;
     let mut met = Met {
-        kept: kept.then(|| bound.role.clone()),
+        kept: if role_kept {
+            Some(KeptOnDevice::Role(bound.role.clone()))
+        } else if call_kept {
+            Some(KeptOnDevice::Call(bound.role.clone()))
+        } else {
+            None
+        },
         ..Met::default()
     };
     // A call that names a voice stays at the voice's OWN provider, by the walk itself, and the provider is read from
@@ -246,8 +265,13 @@ struct Met {
     last: Option<FailureClass>,
     /// A rung of this walk ended `model.offer_changed`: its fill was dropped, and nothing was sent to its offer.
     changed: bool,
-    /// The role of the call, when it is kept on this machine.
-    kept: Option<String>,
+    /// The role of the call, when kept on this machine by `model.roles.local_only` or by `Bind::OnDevice`.
+    kept: Option<KeptOnDevice>,
+}
+
+enum KeptOnDevice {
+    Role(String),
+    Call(String),
 }
 
 /// The end of a call no offer served (old `models/walk.rs`: `route_refused_only`, `parked`, `outage`, `limited`;
@@ -264,7 +288,7 @@ fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], me
         return Refusal::new(words::OFFER_CHANGED, "an offer was changed while its filler's entry was held and no other offer of the role served: nothing was sent, and the call may be made again");
     }
     let route_refused = |why: &Unable| why == &Unable::Failed(FailureClass::RouteRefused);
-    if let Some(role) = met
+    if let Some(kept) = met
         .kept
         .as_ref()
         .filter(|_| passed.iter().any(|passed| route_refused(&passed.why)))
@@ -280,13 +304,16 @@ fn none_served(act: &Act<'_>, deadline: &CallDeadline, passed: &[PassedOver], me
         } else {
             format!("no other served ({})", here.join("; "))
         };
-        return Refusal::new(
-            FailureClass::RouteRefused.word(),
-            format!(
+        let why = match kept {
+            KeptOnDevice::Role(role) => format!(
                 "the role {role} is kept on this machine ({}): an offer elsewhere is sent nothing, and {here}",
                 keys::LOCAL_ONLY
             ),
-        );
+            KeptOnDevice::Call(role) => format!(
+                "this call for role {role} is kept on this machine: an offer elsewhere is sent nothing, and {here}"
+            ),
+        };
+        return Refusal::new(FailureClass::RouteRefused.word(), why);
     }
     if !passed.is_empty() && passed.iter().all(|passed| route_refused(&passed.why)) {
         return Refusal::new(FailureClass::RouteRefused.word(), "no route of the role's offers is admitted here: the call was not sent, and may be tried again");

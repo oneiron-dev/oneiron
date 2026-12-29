@@ -250,3 +250,502 @@ fn money_leaving_a_reading_by_a_model_whose_call_would_be_paid_is_not_started_an
     assert!(vault.open_asks().is_empty(), "no ask stands");
     assert_eq!(requests(&mut vault), 0, "no request left");
 }
+
+const CLOUD_PROVIDER: &str = "extractor-cloud";
+const CLOUD_CALLS: Name = Name::new("extractor-cloud.calls");
+
+struct CloudExtractor {
+    declaration: Declaration,
+    rate_limit: bool,
+}
+
+fn cloud_provider(rate_limit: bool) -> (Declaration, CloudExtractor) {
+    let mut d = Declaration::new(Name::new(CLOUD_PROVIDER), Version::new(0, 1, 0));
+    d.body = BodyForm::Compiled;
+    d.kinds = vec![KindDecl::new(CLOUD_CALLS, CLOUD_CALLS, Shape::Table)];
+    d.effects = vec![EffectDecl {
+        name: Name::new("extractor-cloud.request_rows"),
+        guarded: false,
+    }];
+    let mut serve = VerbDecl::write(
+        Name::new("extractor-cloud.serve"),
+        form::SLOT_REQUEST,
+        form::SLOT_ANSWER,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[Name::new("extractor-cloud.request_rows")],
+    )
+    .filling(port::SLOT, port::SERVE);
+    serve.answer_not_kept = true;
+    d.verbs = vec![
+        VerbDecl::read(
+            Name::new("extractor-cloud.describe"),
+            form::NOTHING,
+            form::SLOT_DESCRIBED,
+        )
+        .filling(port::SLOT, port::DESCRIBE),
+        serve,
+    ];
+    d.ports_filled = vec![port::SLOT];
+    d.grant_asked.powers = [
+        Name::new("extractor-cloud.describe"),
+        Name::new("extractor-cloud.serve"),
+    ]
+    .into_iter()
+    .collect();
+    (
+        d.clone(),
+        CloudExtractor {
+            declaration: d,
+            rate_limit,
+        },
+    )
+}
+
+impl CompiledBody for CloudExtractor {
+    fn pin(&self) -> Pin {
+        self.declaration.pin()
+    }
+
+    fn call(
+        &self,
+        name: &Name,
+        cx: &ActContext,
+        _view: &dyn View,
+        _input: &[u8],
+        _core: &dyn CoreCalls,
+    ) -> Result<Answer, Refusal> {
+        if name.as_str() == "extractor-cloud.describe" {
+            let output = postcard::to_allocvec(&SlotDescribed {
+                models: vec![ModelHere {
+                    model: "extractor-model".into(),
+                    ready: true,
+                    kinds: vec![CallKind::Generate],
+                }],
+                serve_keeps_no_answer: true,
+            });
+            return Ok(Answer {
+                output: output.expect("plain data"),
+                ..Answer::default()
+            });
+        }
+        let answer = if self.rate_limit {
+            SlotAnswer::Failed(pack_model_routing::forms::Failure {
+                resets_at: vec![cx.at.0 / 1000 + 3600],
+                ..pack_model_routing::forms::Failure::of(
+                    pack_model_routing::forms::FailureClass::RateLimited,
+                )
+            })
+        } else {
+            SlotAnswer::Served {
+                parts: vec![Part::Text {
+                    text: REPLY.into(),
+                    signature: None,
+                }],
+                terminal: Terminal {
+                    finish: Finish::Stop,
+                    usage: None,
+                    model_answered: None,
+                    partial: None,
+                },
+            }
+        };
+        let output = postcard::to_allocvec(&answer).expect("plain data");
+        let batch = Batch::new().put(Draft::of(
+            RowKey::new(CLOUD_CALLS, cx.act.to_stored().to_vec()),
+            CLOUD_CALLS,
+            cx.place,
+            &cx.at.0,
+        ));
+        Ok(Answer {
+            output,
+            batch,
+            ..Answer::default()
+        })
+    }
+
+    fn hook(
+        &self,
+        _: &Name,
+        _: &ActContext,
+        _: &dyn View,
+        _: &HookPoint,
+    ) -> Result<Vec<HookOutcome>, Refusal> {
+        Ok(Vec::new())
+    }
+}
+
+fn cloud_requests(vault: &mut Vault) -> usize {
+    let n = vault
+        .stored_rows()
+        .into_iter()
+        .filter(|(key, _)| key.table == CLOUD_CALLS)
+        .count();
+    vault.reopen();
+    n
+}
+
+fn vault_home_and_cloud(cloud_rate_limits: bool, initial_bound: &[&str]) -> Vault {
+    let (home_decl, home_body) = provider();
+    let (cloud_decl, cloud_body) = cloud_provider(cloud_rate_limits);
+    let notes = proofs_test_client::declaration();
+    let build = Build::default()
+        .with_pack(notes.clone(), proofs_test_client::body())
+        .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
+        .with_pack(home_decl.clone(), home_body)
+        .with_pack(cloud_decl.clone(), cloud_body)
+        .with_pack(declaration(), pack_claim_extraction::body());
+    let mut vault = Vault::open(build);
+    for d in [
+        notes,
+        pack_model_routing::declaration(),
+        home_decl,
+        cloud_decl,
+        declaration(),
+    ] {
+        vault.install(&d);
+    }
+    let model = Model {
+        id: MODEL_ID.into(),
+        kinds: vec![CallKind::Generate],
+        takes_images: false,
+        takes_audio: false,
+        context_tokens: 100_000,
+        max_output_tokens: 1_000,
+        prices: Prices::default(),
+        descriptions: [
+            "an extractor".to_string(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ],
+        scores: Vec::new(),
+        retires_at: None,
+        abilities: Vec::new(),
+    };
+    put(&mut vault, pack_model_routing::verbs::MODEL_PUT, &model);
+    let home_provider = Provider {
+        name: PROVIDER.into(),
+        filler: Name::new(PROVIDER),
+        locality: Locality::OnDevice,
+        host: None,
+        base_path: "/v1".into(),
+        login: None,
+        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
+        requests_a_minute: 0,
+        cache: CacheWindows::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    };
+    let cloud_prov = Provider {
+        name: CLOUD_PROVIDER.into(),
+        filler: Name::new(CLOUD_PROVIDER),
+        locality: Locality::ThirdParty,
+        host: Some("cloud.example.com".into()),
+        base_path: "/v1".into(),
+        login: None,
+        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
+        requests_a_minute: 0,
+        cache: CacheWindows::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    };
+    let home_offer = Offer {
+        name: "offer-extractor".into(),
+        model: MODEL_ID.into(),
+        provider: PROVIDER.into(),
+        wire_model: "extractor-model".into(),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+    };
+    let cloud_offer = Offer {
+        name: "offer-extractor-cloud".into(),
+        model: MODEL_ID.into(),
+        provider: CLOUD_PROVIDER.into(),
+        wire_model: "extractor-model".into(),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+    };
+    put(
+        &mut vault,
+        pack_model_routing::verbs::PROVIDER_PUT,
+        &home_provider,
+    );
+    put(
+        &mut vault,
+        pack_model_routing::verbs::PROVIDER_PUT,
+        &cloud_prov,
+    );
+    put(&mut vault, pack_model_routing::verbs::OFFER_PUT, &home_offer);
+    put(
+        &mut vault,
+        pack_model_routing::verbs::OFFER_PUT,
+        &cloud_offer,
+    );
+    put(
+        &mut vault,
+        pack_model_routing::verbs::SEASON_PUT,
+        &Season {
+            name: "latest".into(),
+            roles: BTreeMap::from([(
+                "extraction".to_string(),
+                initial_bound.iter().map(|s| (*s).to_string()).collect(),
+            )]),
+            replaced: None,
+        },
+    );
+    let _: RowsChanged = vault.owner(Name::new("model.here.report"), &(), home());
+    vault
+}
+
+/// G109 defense in depth: a resting (`Unable::Cooling`) cloud offer beside an able home offer must fail closed
+/// (`RouteNotProved`) for private and unstamped extraction; locking the role with `model.roles.local_only` turns the
+/// cloud offer into `RouteRefused` and lets private extraction run at home with zero cloud calls.
+#[test]
+fn a_resting_cloud_offer_beside_a_home_offer_refuses_private_extraction_fail_closed() {
+    use core_pack_api::decls::setting::Value;
+    use core_pack_api::rows::scope::level;
+    use pack_model_routing::forms::{
+        AttemptAnsweredWithHost, AttemptAsked, Bind, CallAsked, FailureClass, Message,
+        OffersAsked, OffersShown, Role, Unable,
+    };
+
+    let mut vault = vault_home_and_cloud(true, &["offer-extractor-cloud", "offer-extractor"]);
+    vault.never_ask_for_reversible_work();
+
+    // Put the cloud offer into `Unable::Cooling` via a direct attempt on a public prompt.
+    let probe = AttemptAsked {
+        offer: "offer-extractor-cloud".into(),
+        kind: CallKind::Generate,
+        call: CallAsked {
+            bind: Bind::Purpose("extraction".into()),
+            messages: vec![Message {
+                role: Role::User,
+                parts: vec![Part::Text {
+                    text: "public probe".into(),
+                    signature: None,
+                }],
+            }],
+            tools: Vec::new(),
+            params: BTreeMap::new(),
+            schema: None,
+            deadline: None,
+            nobody_waits: false,
+            voice: None,
+        },
+        ends_when_held: false,
+    };
+    let probed: AttemptAnsweredWithHost =
+        vault.owner(pack_model_routing::verbs::ATTEMPT_FREE, &probe, home());
+    assert!(matches!(probed.answer, SlotAnswer::Failed(_)));
+    assert_eq!(cloud_requests(&mut vault), 1, "cloud probe recorded");
+
+    // Verify `model.offers` now shows the home offer able and the cloud offer cooling in `unable`.
+    let shown: OffersShown = vault.owner(
+        pack_model_routing::verbs::OFFERS,
+        &OffersAsked {
+            bind: Bind::Purpose("extraction".into()),
+            kind: CallKind::Generate,
+        },
+        home(),
+    );
+    assert_eq!(shown.able.len(), 1, "{shown:?}");
+    assert_eq!(shown.able[0].locality, Locality::OnDevice);
+    assert!(
+        shown.unable.iter().any(|p| {
+            p.offer == "offer-extractor-cloud" && matches!(p.why, Unable::Cooling { .. })
+        }),
+        "cloud offer must be cooling in shown.unable: {shown:?}"
+    );
+
+    // Private and unstamped sources must fail closed as `RouteNotProved`.
+    let private_source = note_at(&mut vault, WORDS, level::PRIVATE);
+    let unstamped_source = note_at(&mut vault, WORDS, level::UNSTAMPED);
+    for (band, source) in [
+        (level::PRIVATE, private_source.clone()),
+        (level::UNSTAMPED, unstamped_source),
+    ] {
+        let found: CandidatesFound = vault.owner(
+            verbs::CANDIDATES,
+            &CandidatesAsked {
+                sources: vec![source],
+            },
+            home(),
+        );
+        assert!(found.candidates.is_empty(), "band {band}: {found:?}");
+        assert_eq!(
+            found.unread.iter().map(|u| u.why).collect::<Vec<_>>(),
+            vec![pack_claim_extraction::forms::UnreadWhy::RouteNotProved],
+            "band {band}"
+        );
+    }
+    assert_eq!(
+        requests(&mut vault),
+        0,
+        "local offer not called while resting cloud stands"
+    );
+    assert_eq!(cloud_requests(&mut vault), 1, "no private words sent to cloud");
+
+    // Locking `extraction` in `model.roles.local_only` moves the cloud offer to `RouteRefused`,
+    // allowing local extraction of the same private source.
+    vault.put_setting(
+        pack_model_routing::keys::LOCAL_ONLY,
+        Value::List(vec![Value::Text("extraction".into())]),
+    );
+    let locked_shown: OffersShown = vault.owner(
+        pack_model_routing::verbs::OFFERS,
+        &OffersAsked {
+            bind: Bind::Purpose("extraction".into()),
+            kind: CallKind::Generate,
+        },
+        home(),
+    );
+    assert!(
+        locked_shown.unable.iter().all(|p| {
+            matches!(p.why, Unable::Failed(FailureClass::RouteRefused))
+        }),
+        "local_only turns cloud into RouteRefused: {locked_shown:?}"
+    );
+    let found: CandidatesFound = vault.owner(
+        verbs::CANDIDATES,
+        &CandidatesAsked {
+            sources: vec![private_source],
+        },
+        home(),
+    );
+    assert!(!found.candidates.is_empty(), "locked home extraction succeeds: {found:?}");
+    assert_eq!(requests(&mut vault), 1, "served locally");
+    assert_eq!(cloud_requests(&mut vault), 1, "still zero private calls to cloud");
+}
+
+/// G109 defense in depth: a private extraction call carries `Bind::OnDevice`, so even if it is held for Owner approval
+/// and a cloud offer is bound to `extraction` before approval (without `model.roles.local_only`), zero private words
+/// leave this machine.
+#[test]
+fn a_held_private_extraction_call_never_sends_to_a_cloud_offer_added_before_approval() {
+    use core_gate::types::ReceiptEnd;
+    use core_pack_api::rows::scope::level;
+    use pack_model_routing::forms::FailureClass;
+
+    let mut vault = vault_home_and_cloud(false, &["offer-extractor"]);
+    vault.always_ask_for_effect(pack_model_routing::effects::WALK_BOUND);
+    let member = vault.let_in("member-a", Some(home()));
+
+    // Case 1: only the cloud offer stands when the held private extraction call is approved.
+    let source1 = note_at(&mut vault, WORDS, level::PRIVATE);
+    let ans = vault.call_as(
+        &member.key,
+        verbs::CANDIDATES,
+        &CandidatesAsked {
+            sources: vec![source1],
+        },
+        home(),
+    );
+    let found: CandidatesFound =
+        proofs_host::decode(&proofs_host::done(ans, &verbs::CANDIDATES).0);
+    assert!(found.candidates.is_empty(), "{found:?}");
+    assert_eq!(
+        found.unread.iter().map(|u| u.why).collect::<Vec<_>>(),
+        vec![pack_claim_extraction::forms::UnreadWhy::NotRead]
+    );
+    assert!(
+        !vault.open_asks().is_empty(),
+        "private model.generate.unkept call must be held for Owner approval"
+    );
+    assert_eq!(requests(&mut vault), 0);
+    assert_eq!(cloud_requests(&mut vault), 0);
+
+    // Replace the local offer with the cloud offer before approval (no `LOCAL_ONLY` setting).
+    put(
+        &mut vault,
+        pack_model_routing::verbs::SEASON_PUT,
+        &Season {
+            name: "latest".into(),
+            roles: BTreeMap::from([(
+                "extraction".to_string(),
+                vec!["offer-extractor-cloud".to_string()],
+            )]),
+            replaced: None,
+        },
+    );
+    let mut receipts = Vec::new();
+    while !vault.open_asks().is_empty() {
+        let (r, _) = vault.confirm_every_open_ask();
+        receipts.extend(r);
+    }
+    let route_refused = receipts.iter().any(|receipt| {
+        receipt.verb == pack_model_routing::verbs::GENERATE_UNKEPT
+            && receipt.end == ReceiptEnd::Refused
+            && receipt.word == Some(FailureClass::RouteRefused.word())
+    });
+    assert!(
+        route_refused,
+        "approved held private call must end RouteRefused when only cloud stands: {receipts:?}"
+    );
+    assert_eq!(cloud_requests(&mut vault), 0, "zero private words sent to cloud");
+    assert_eq!(requests(&mut vault), 0);
+
+    // Case 2: cloud offer is added FIRST ahead of the local offer before approval.
+    put(
+        &mut vault,
+        pack_model_routing::verbs::SEASON_PUT,
+        &Season {
+            name: "latest".into(),
+            roles: BTreeMap::from([(
+                "extraction".to_string(),
+                vec!["offer-extractor".to_string()],
+            )]),
+            replaced: None,
+        },
+    );
+    let source2 = note_at(
+        &mut vault,
+        "Ingrid moved the heron survey to Tuesday because the marsh flooded again.",
+        level::PRIVATE,
+    );
+    let ans = vault.call_as(
+        &member.key,
+        verbs::CANDIDATES,
+        &CandidatesAsked {
+            sources: vec![source2],
+        },
+        home(),
+    );
+    let found: CandidatesFound =
+        proofs_host::decode(&proofs_host::done(ans, &verbs::CANDIDATES).0);
+    assert!(found.candidates.is_empty(), "{found:?}");
+    assert!(!vault.open_asks().is_empty(), "second private call must be held");
+
+    put(
+        &mut vault,
+        pack_model_routing::verbs::SEASON_PUT,
+        &Season {
+            name: "latest".into(),
+            roles: BTreeMap::from([(
+                "extraction".to_string(),
+                vec![
+                    "offer-extractor-cloud".to_string(),
+                    "offer-extractor".to_string(),
+                ],
+            )]),
+            replaced: None,
+        },
+    );
+    let mut receipts = Vec::new();
+    while !vault.open_asks().is_empty() {
+        let (r, _) = vault.confirm_every_open_ask();
+        receipts.extend(r);
+    }
+    let applied = receipts.iter().any(|receipt| {
+        receipt.verb == pack_model_routing::verbs::GENERATE_UNKEPT
+            && receipt.end == ReceiptEnd::Applied
+    });
+    assert!(
+        applied,
+        "approved held private call should skip cloud and run locally: {receipts:?}"
+    );
+    assert_eq!(cloud_requests(&mut vault), 0, "still zero private words sent to cloud");
+    assert_eq!(requests(&mut vault), 1, "served locally only");
+}

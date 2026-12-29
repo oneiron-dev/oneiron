@@ -29,7 +29,7 @@ type Models = Arc<Mutex<Vec<String>>>;
 /// Optional override for the summary string returned by the stand-in writer.
 type Scripted = Option<Arc<Mutex<String>>>;
 
-struct Writer(Declaration, Replies, Heard, Models, Scripted);
+struct Writer(Declaration, Name, Name, Replies, Heard, Models, Scripted);
 
 /// The order of its own choosing the stand-in writer sends `fold.land` in [`Replies::CallsFoldLand`].
 static FORGED: Mutex<Option<Vec<u8>>> = Mutex::new(None);
@@ -63,17 +63,46 @@ fn writer(
     models: Models,
     scripted: Scripted,
 ) -> (Declaration, Writer) {
-    let (describe, serve) = (Name::new("writer.describe"), Name::new("writer.serve"));
-    let mut d = Declaration::new(Name::new(WRITER), Version::new(0, 1, 0));
+    named_writer(WRITER, replies, heard, models, scripted)
+}
+
+fn named_writer(
+    pack: &str,
+    replies: Replies,
+    heard: Heard,
+    models: Models,
+    scripted: Scripted,
+) -> (Declaration, Writer) {
+    let name_of = |suffix: &str| Name::parse(&format!("{pack}.{suffix}")).expect("valid pack name");
+    let (describe, serve, effect, unreadable) = (
+        name_of("describe"),
+        name_of("serve"),
+        name_of("calls"),
+        name_of("unreadable"),
+    );
+    let mut d = Declaration::new(Name::parse(pack).expect("valid pack"), Version::new(0, 1, 0));
     d.body = BodyForm::Compiled;
-    d.effects = vec![EffectDecl { name: Name::new("writer.calls"), guarded: false }];
-    let mut entry = VerbDecl::write(serve.clone(), form::SLOT_REQUEST, form::SLOT_ANSWER, REVERSIBLE_WORK, Undo::Unstated, &[Name::new("writer.calls")]).filling(pack_model_routing::port::SLOT, pack_model_routing::port::SERVE);
+    d.effects = vec![EffectDecl { name: effect.clone(), guarded: false }];
+    let mut entry = VerbDecl::write(
+        serve.clone(),
+        form::SLOT_REQUEST,
+        form::SLOT_ANSWER,
+        REVERSIBLE_WORK,
+        Undo::Unstated,
+        &[effect],
+    )
+    .filling(pack_model_routing::port::SLOT, pack_model_routing::port::SERVE);
     entry.answer_not_kept = true;
-    d.verbs = vec![VerbDecl::read(describe.clone(), form::NOTHING, form::SLOT_DESCRIBED).filling(pack_model_routing::port::SLOT, pack_model_routing::port::DESCRIBE), entry];
+    let desc_verb = VerbDecl::read(describe.clone(), form::NOTHING, form::SLOT_DESCRIBED)
+        .filling(pack_model_routing::port::SLOT, pack_model_routing::port::DESCRIBE);
+    d.verbs = vec![desc_verb, entry];
     d.ports_filled = vec![pack_model_routing::port::SLOT];
-    d.grant_asked.powers = [describe, serve].into_iter().chain((replies == Replies::CallsFoldLand).then_some(verbs::LAND)).collect();
-    d.words.error_words = vec![Name::new("writer.unreadable")];
-    (d.clone(), Writer(d, replies, heard, models, scripted))
+    d.grant_asked.powers = [describe.clone(), serve]
+        .into_iter()
+        .chain((replies == Replies::CallsFoldLand).then_some(verbs::LAND))
+        .collect();
+    d.words.error_words = vec![unreadable.clone()];
+    (d.clone(), Writer(d, describe, unreadable, replies, heard, models, scripted))
 }
 
 impl CompiledBody for Writer {
@@ -82,9 +111,9 @@ impl CompiledBody for Writer {
     }
 
     fn call(&self, name: &Name, _cx: &ActContext, _view: &dyn View, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        let unreadable = || Refusal::new(Name::new("writer.unreadable"), "the request does not read");
+        let unreadable = || Refusal::new(self.2.clone(), "the request does not read");
         let args = postcard::from_bytes::<ActInput>(input).map_err(|_| unreadable())?.args;
-        if name.as_str() == "writer.describe" {
+        if name == &self.1 {
             let here = SlotDescribed {
                 models: vec![
                     ModelHere {
@@ -103,12 +132,12 @@ impl CompiledBody for Writer {
             return Ok(Answer { output: postcard::to_allocvec(&here).unwrap(), ..Answer::default() });
         }
         let request: SlotRequest = postcard::from_bytes(&args).map_err(|_| unreadable())?;
-        self.3.lock().unwrap().push(request.model.clone());
+        self.5.lock().unwrap().push(request.model.clone());
         let asked = request.messages.last().and_then(|message| message.parts.iter().find_map(|part| if let Part::Text { text, .. } = part { Some(text.clone()) } else { None })).ok_or_else(unreadable)?;
         let asked: serde_json::Value = serde_json::from_str(&asked).map_err(|_| unreadable())?;
         // The writer hears the request's whole text: a test scans it for a marker of any row's words.
         let note = asked.to_string();
-        if let Some(forged) = (self.1 == Replies::CallsFoldLand).then(|| FORGED.lock().unwrap().take()).flatten() {
+        if let Some(forged) = (self.3 == Replies::CallsFoldLand).then(|| FORGED.lock().unwrap().take()).flatten() {
             let answered = match core.call_verb(&verbs::LAND, &ActInput { args: forged, ..ActInput::default() }.encode()) {
                 core_pack_api::InnerCall::Refused(refusal) => refusal.word.as_str().to_owned(),
                 _ => "done".to_owned(),
@@ -116,16 +145,16 @@ impl CompiledBody for Writer {
             *FORGED_ANSWER.lock().unwrap() = Some(answered);
         }
         let calls = {
-            let mut heard = self.2.lock().unwrap();
+            let mut heard = self.4.lock().unwrap();
             heard.push(note);
             heard.len()
         };
         // A writer keeps the request's pins word for word, as its instructions ask.
         let pins: Vec<&str> = asked["pins"].as_array().map(|pins| pins.iter().filter_map(serde_json::Value::as_str).collect()).unwrap_or_default();
-        let summary = if let Some(scripted) = &self.4 {
+        let summary = if let Some(scripted) = &self.6 {
             scripted.lock().unwrap().clone()
         } else {
-            match self.1 {
+            match self.3 {
                 Replies::Summary | Replies::CallsFoldLand => [SUMMARY]
                     .into_iter()
                     .chain(pins)
@@ -508,4 +537,106 @@ fn owed_fold_honors_fold_writer_and_fold_check_settings() {
         1,
         "fold.check.distinct_min_words=12 skips distinct screen on 10-word summary"
     );
+}
+
+
+/// A vault under the default policy (the writer's `model.generate.unkept` call is held for Owner approval) with both
+/// an on-device filler (`local-writer`, `host: None`) and a cloud filler (`cloud-writer`, `host: Some(...)`) installed;
+/// initially season `latest` binds `compaction` ONLY to `offer-local`.
+pub(crate) fn vault_with_home_and_cloud_writers(replies: Replies) -> (Vault, Heard, Heard) {
+    let local_heard = Heard::default();
+    let cloud_heard = Heard::default();
+    let (local_decl, local_body) =
+        named_writer("local-writer", replies, local_heard.clone(), Models::default(), None);
+    let (cloud_decl, cloud_body) =
+        named_writer("cloud-writer", replies, cloud_heard.clone(), Models::default(), None);
+    let first = [
+        pack_model_routing::declaration(),
+        local_decl.clone(),
+        cloud_decl.clone(),
+    ];
+    let mut vault = vault_with(
+        |build| {
+            build
+                .with_pack(pack_model_routing::declaration(), pack_model_routing::body())
+                .with_pack(local_decl, local_body)
+                .with_pack(cloud_decl, cloud_body)
+        },
+        &first,
+    );
+    let place = home();
+    let local_provider = Provider {
+        name: "local-writer".into(),
+        filler: Name::new("local-writer"),
+        locality: Locality::OnDevice,
+        host: None,
+        base_path: "/v1".into(),
+        login: None,
+        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
+        requests_a_minute: 0,
+        cache: CacheWindows::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    };
+    let cloud_provider = Provider {
+        name: "cloud-writer".into(),
+        filler: Name::new("cloud-writer"),
+        locality: Locality::ThirdParty,
+        host: Some("cloud-writer.example.com".into()),
+        base_path: "/v1".into(),
+        login: None,
+        codecs: BTreeMap::from([(CallKind::Generate, "openai.chat".to_string())]),
+        requests_a_minute: 0,
+        cache: CacheWindows::default(),
+        prepaid: false,
+        sends_output_cap: false,
+        max_output_tokens: 0,
+    };
+    let model = Model {
+        id: "family/writer".into(),
+        kinds: vec![CallKind::Generate],
+        takes_images: false,
+        takes_audio: false,
+        context_tokens: 100_000,
+        max_output_tokens: 1_000,
+        prices: Prices::default(),
+        descriptions: ["a model".into(), String::new(), String::new(), String::new()],
+        scores: Vec::new(),
+        retires_at: None,
+        abilities: Vec::new(),
+    };
+    let local_offer = Offer {
+        name: "offer-local".into(),
+        model: model.id.clone(),
+        provider: "local-writer".into(),
+        wire_model: "writer-model".into(),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+    };
+    let cloud_offer = Offer {
+        name: "offer-cloud".into(),
+        model: model.id.clone(),
+        provider: "cloud-writer".into(),
+        wire_model: "writer-model".into(),
+        kinds: vec![CallKind::Generate],
+        paid: PaidBy::Free,
+    };
+    let season = Season {
+        name: "latest".into(),
+        roles: BTreeMap::from([("compaction".to_string(), vec!["offer-local".to_string()])]),
+        replaced: None,
+    };
+    let _: RowsChanged =
+        vault.owner(pack_model_routing::verbs::PROVIDER_PUT, &local_provider, place);
+    let _: RowsChanged =
+        vault.owner(pack_model_routing::verbs::PROVIDER_PUT, &cloud_provider, place);
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::MODEL_PUT, &model, place);
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::OFFER_PUT, &local_offer, place);
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::OFFER_PUT, &cloud_offer, place);
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::SEASON_PUT, &season, place);
+    let _: RowsChanged = vault.owner(pack_model_routing::verbs::HERE_REPORT, &(), place);
+    vault.never_ask_for_reversible_work();
+    vault.always_ask_for_effect(pack_model_routing::effects::WALK_BOUND);
+    (vault, local_heard, cloud_heard)
 }

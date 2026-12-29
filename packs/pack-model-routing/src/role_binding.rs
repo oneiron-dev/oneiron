@@ -40,10 +40,13 @@ pub struct Binding {
 }
 
 /// The role a bind names: a purpose names its role (old `purpose_key`, `ModelManifest::binding`).
+/// Returns `None` for double-nested `Bind::OnDevice(Box::new(Bind::OnDevice(_)))`.
 pub fn role_of(bind: &Bind, purposes: &BTreeMap<String, String>) -> Option<String> {
-    let role = match bind {
+    let (inner, _) = bind.peel_on_device()?;
+    let role = match inner {
         Bind::Role(role) | Bind::Scoped { role, .. } => role,
         Bind::Purpose(purpose) => purposes.get(purpose)?,
+        Bind::OnDevice(_) => return None,
     };
     // A name over the bound or empty names no role.
     (!role.is_empty() && role.len() <= bounds::NAME_BYTES).then(|| role.clone())
@@ -79,7 +82,8 @@ fn catalogue_chat_offers(kind: CallKind, from: &BindingFrom<'_>) -> Vec<String> 
 /// `None`: the bind names no role, or neither the Setting nor the season lists offers for it (and, for a text role,
 /// for [`CHAT_ROLE`], and the catalogue holds no offer that serves it at no charge).
 pub fn bind(what: &Bind, kind: CallKind, from: &BindingFrom<'_>) -> Option<Binding> {
-    let role = role_of(what, from.purposes)?;
+    let (inner, on_device) = what.peel_on_device()?;
+    let role = role_of(inner, from.purposes)?;
     // The Setting first, then the season: a manifest's binding before the model pack's (old `route_role_with_pack`).
     // B10: a text role neither lists is bound as `chat` is, and `chat` that neither lists is bound to the catalogue's
     // own no-charge offers that serve the call. Any other role neither lists is bound to nothing: no binding, as an
@@ -121,6 +125,9 @@ pub fn bind(what: &Bind, kind: CallKind, from: &BindingFrom<'_>) -> Option<Bindi
         binding.able.sort_by_key(|offer| from.localities.get(offer).map_or(u8::MAX, |locality| locality_rank(*locality)));
     }
     binding.first = binding.first.take().or_else(|| binding.able.first().cloned());
+    if on_device {
+        binding = kept_on_device(binding, from.localities);
+    }
     Some(binding)
 }
 

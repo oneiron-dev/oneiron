@@ -258,6 +258,37 @@ pub enum Bind {
     /// asks for): the role's own offers of those models and no other, each judged as every bound offer is. An empty
     /// list admits NONE: a caller with no list of its own names the role alone.
     Scoped { role: String, models: Vec<String> },
+    /// Per-call on-device restriction (G109): the routing pack enforces on-device-only routing at `model.bind` and at
+    /// every attempt, passing over every non-`Locality::OnDevice` offer as `Unable::Failed(FailureClass::RouteRefused)`.
+    OnDevice(Box<Bind>),
+}
+
+impl Bind {
+    /// Restricts this bind to on-device offers only; returns `self` unchanged if already `Bind::OnDevice`.
+    pub fn on_device(self) -> Bind {
+        match self {
+            already @ Bind::OnDevice(_) => already,
+            other => Bind::OnDevice(Box::new(other)),
+        }
+    }
+
+    /// Whether this bind carries the per-call on-device restriction.
+    pub fn is_on_device(&self) -> bool {
+        matches!(self, Bind::OnDevice(_))
+    }
+
+    /// Peels at most one `Bind::OnDevice` wrapper, returning `Some((inner, true))` for a single `Bind::OnDevice`
+    /// wrapping a non-`OnDevice` bind, `Some((self, false))` for `Role`/`Purpose`/`Scoped`, and `None` for nested
+    /// `Bind::OnDevice(Box::new(Bind::OnDevice(_)))`.
+    pub fn peel_on_device(&self) -> Option<(&Bind, bool)> {
+        match self {
+            Bind::OnDevice(inner) => match inner.as_ref() {
+                Bind::OnDevice(_) => None,
+                base => Some((base, true)),
+            },
+            base => Some((base, false)),
+        }
+    }
 }
 
 /// The input of every kind of call (`model.generate` and the rest).
@@ -733,6 +764,10 @@ pub fn served_on_this_machine_only(shown: &OffersShown) -> bool {
             .able
             .iter()
             .all(|able| able.locality == Locality::OnDevice)
+        && shown
+            .unable
+            .iter()
+            .all(|passed| matches!(passed.why, Unable::Failed(FailureClass::RouteRefused)))
 }
 
 /// G109 (B11): whether words of `band` may be handed to a model whose binding is `on_this_machine_only`
@@ -827,5 +862,84 @@ mod home_only_tests {
             );
         }
         assert!(may_hand_to_model(level::PUBLIC, false) && may_hand_to_model(level::PUBLIC, true));
+    }
+
+    /// G109 defense in depth: any non-`RouteRefused` entry in `shown.unable` (such as a cooling cloud offer beside a
+    /// local offer) fails closed, while `RouteRefused` entries (such as a role locked with `model.roles.local_only`)
+    /// stay admitted when an `OnDevice` offer is able. Also checks `Bind` on-device helpers and nested rejection.
+    #[test]
+    fn resting_or_unable_offer_in_shown_unable_fails_closed_unless_route_refused() {
+        let with_unable = |able: Vec<OfferAble>, unable: Vec<PassedOver>| OffersShown {
+            role: "extraction".into(),
+            able,
+            unable,
+        };
+        let passed = |offer: &str, why: Unable| PassedOver {
+            offer: offer.into(),
+            why,
+        };
+        let local = || vec![able("here", Locality::OnDevice)];
+
+        assert!(served_on_this_machine_only(&with_unable(
+            local(),
+            vec![passed("cloud", Unable::Failed(FailureClass::RouteRefused),)],
+        )));
+        assert!(
+            !served_on_this_machine_only(&with_unable(
+                Vec::new(),
+                vec![passed("cloud", Unable::Failed(FailureClass::RouteRefused),)],
+            )),
+            "empty able still fails closed"
+        );
+        for non_route_refused in [
+            Unable::Cooling {
+                until: Moment(1_000),
+                why: CooldownWhy::RateWindow,
+            },
+            Unable::Cooling {
+                until: Moment(1_000),
+                why: CooldownWhy::Unhealthy,
+            },
+            Unable::NotReadyHere,
+            Unable::OutsideAgent,
+            Unable::PaidNotCarried,
+            Unable::Failed(FailureClass::RateLimited),
+            Unable::Failed(FailureClass::ServerError),
+        ] {
+            assert!(
+                !served_on_this_machine_only(&with_unable(
+                    local(),
+                    vec![passed("cloud", non_route_refused.clone())],
+                )),
+                "unable {non_route_refused:?} must fail closed"
+            );
+        }
+        assert!(
+            !served_on_this_machine_only(&with_unable(
+                local(),
+                vec![
+                    passed("cloud-locked", Unable::Failed(FailureClass::RouteRefused)),
+                    passed(
+                        "cloud-cooling",
+                        Unable::Cooling {
+                            until: Moment(1_000),
+                            why: CooldownWhy::RateWindow,
+                        },
+                    ),
+                ],
+            )),
+            "one resting offer beside a RouteRefused one must fail closed"
+        );
+
+        let base = Bind::Purpose("extraction".into());
+        assert!(!base.is_on_device());
+        assert_eq!(base.peel_on_device(), Some((&base, false)));
+        let wrapped = base.clone().on_device();
+        assert!(wrapped.is_on_device());
+        assert_eq!(wrapped.clone().on_device(), wrapped);
+        assert_eq!(wrapped.peel_on_device(), Some((&base, true)));
+        let double = Bind::OnDevice(Box::new(wrapped));
+        assert!(double.is_on_device());
+        assert_eq!(double.peel_on_device(), None);
     }
 }

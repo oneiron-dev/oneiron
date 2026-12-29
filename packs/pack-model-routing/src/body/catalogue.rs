@@ -5,7 +5,11 @@ mod fork;
 use super::{Act, bounded_name, encode, read, text_of, unreadable};
 use crate::cooldown::{self, HealthBounds, LimitBounds, Try};
 use crate::forms::OffersWithContexts;
-use crate::forms::{Bind, Bound, CallKind, Cooldown, CooldownWhy, Here, Locality, Model, Named, Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes, PaidBy, PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds, route_name_of};
+use crate::forms::{
+    Bind, Bound, CallKind, Cooldown, CooldownWhy, FailureClass, Here, Locality, Model, Named,
+    Offer, OfferAble, OfferRoute, OfferRow, OffersAsked, OffersShown, OffersShownOnRoutes, PaidBy,
+    PassedOver, Provider, RowsChanged, Season, SlotDescribed, Unable, bounds, route_name_of,
+};
 use crate::model_facts::{self, FactFault};
 use crate::role_binding::{self, Binding, BindingFrom};
 use crate::{PACK, keys, kinds, port, verbs, words};
@@ -196,6 +200,7 @@ impl Act<'_> {
     /// The binding of a bind for this act's caller: the Setting, then the season, then the caller's own list of
     /// models, and then what this machine and the cooldowns say of each offer. `None`: the bind names no role.
     pub(super) fn binding(&self, catalogue: &Catalogue, bind: &Bind, kind: CallKind) -> Option<Binding> {
+        let (inner, call_on_device) = bind.peel_on_device()?;
         let purposes: BTreeMap<String, String> = self.body.value(self.cx, &keys::PURPOSES).as_map().map(|map| map.iter().filter_map(|(purpose, role)| Some((purpose.clone(), text_of(role)?))).collect()).unwrap_or_default();
         let roles = self.body.lists(self.cx, &keys::ROLES);
         let callers_models: Vec<String> = self.body.value(self.cx, &keys::AGENT_MODELS).as_list().map(|list| list.iter().filter_map(text_of).take(bounds::LIST_ENTRIES).collect()).unwrap_or_default();
@@ -212,11 +217,14 @@ impl Act<'_> {
         };
         // A scoped bind's own models narrow and order what the role is bound to, before this machine's word on each
         // offer: what is able below is in the scope's order, and an offer outside it is never told as resting.
-        let bound = role_binding::bind(bind, kind, &from)?;
-        let mut binding = fork::scoped(bound, bind, &catalogue.offers);
-        // A role kept on this machine is bound to no offer whose provider names a host: each is told as a refused
-        // route. Every attempt binds again, so a role kept since a walk was bound sends that walk's next rung nowhere.
-        if role_binding::kept_here(&self.body.value(self.cx, &keys::LOCAL_ONLY), &binding.role) {
+        let bound = role_binding::bind(inner, kind, &from)?;
+        let mut binding = fork::scoped(bound, inner, &catalogue.offers);
+        // A role kept on this machine, or a call carrying `Bind::OnDevice`, is bound to no offer whose provider names
+        // a host: each is told as a refused route. Every attempt binds again, so a role or call kept on this machine
+        // never sends a rung off-machine.
+        if call_on_device
+            || role_binding::kept_here(&self.body.value(self.cx, &keys::LOCAL_ONLY), &binding.role)
+        {
             binding = role_binding::kept_on_device(binding, &localities);
         }
         let health = self.health_bounds();
@@ -287,6 +295,12 @@ pub(super) const ATTESTED_ROUTE: Option<Locality> = None;
 /// kept by the Gate with the act that bound: it writes no row.
 pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
     let asked: OffersAsked = read(&act.input.args, "the question")?;
+    if asked.bind.peel_on_device().is_none() {
+        return Err(Refusal::new(
+            FailureClass::InvalidRequest.word(),
+            "nested Bind::OnDevice is not allowed",
+        ));
+    }
     let catalogue = act.catalogue();
     let binding = act.binding(&catalogue, &asked.bind, asked.kind).ok_or_else(|| no_role(&asked.bind))?;
     let able = binding.able.iter().filter_map(|name| {
@@ -324,9 +338,16 @@ pub(super) fn offers(act: &Act<'_>) -> Result<Answer, Refusal> {
 }
 
 pub(super) fn no_role(bind: &Bind) -> Refusal {
-    let (what, name) = match bind {
+    let Some((inner, _)) = bind.peel_on_device() else {
+        return Refusal::new(
+            FailureClass::InvalidRequest.word(),
+            "nested Bind::OnDevice is not allowed",
+        );
+    };
+    let (what, name) = match inner {
         Bind::Role(role) | Bind::Scoped { role, .. } => ("role", role),
         Bind::Purpose(purpose) => ("purpose", purpose),
+        Bind::OnDevice(_) => unreachable!("peel_on_device rejects nested OnDevice"),
     };
     let shown: String = name.chars().take(64).collect();
     Refusal::new(words::NO_OFFER, format!("the {what} {shown} is bound to no offer here: set it in {} or put a season that names it", keys::ROLES))

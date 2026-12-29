@@ -70,7 +70,7 @@ pub(super) fn served_at_home(core: &dyn CoreCalls) -> bool {
 }
 
 /// One reading of `texts` (the pieces of one row the speakers admit).
-pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceAt, texts: &[TextSeen], hints: i64, admitted: &[Speaker]) -> Reading {
+pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceAt, texts: &[TextSeen], hints: i64, admitted: &[Speaker], home_only: bool) -> Reading {
     let mut labels: CallLabelMap<RowKey> = CallLabelMap::default();
     let shown: BTreeMap<RowKey, String> = texts.iter().map(|t| (t.text_row.clone(), t.text.clone())).collect();
     let listed: Vec<serde_json::Value> = texts
@@ -96,7 +96,11 @@ pub(super) fn read_by_model(core: &dyn CoreCalls, place: Place, source: &SourceA
         return Reading::NotRead;
     };
     let call = CallAsked {
-        bind: Bind::Purpose("extraction".into()),
+        bind: if home_only {
+            Bind::Purpose("extraction".into()).on_device()
+        } else {
+            Bind::Purpose("extraction".into())
+        },
         messages: vec![
             Message { role: Role::System, parts: vec![Part::Text { text: instruction.text, signature: None }] },
             Message { role: Role::User, parts: vec![Part::Text { text: request, signature: None }] },

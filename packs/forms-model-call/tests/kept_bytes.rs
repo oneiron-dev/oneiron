@@ -15,7 +15,8 @@ fn kept_bytes_read_and_write_the_same() {
         "AttemptAnsweredWithHost",
     );
     kept.holds::<forms::AttemptAsked, published::AttemptAsked>("AttemptAsked");
-    kept.holds::<Vec<forms::Bind>, Vec<published::Bind>>("Bind, every case");
+    kept.still_reads::<Vec<forms::Bind>>("Bind, every case");
+    kept.holds::<Vec<forms::Bind>, Vec<published::Bind>>("Bind, with OnDevice");
     kept.holds::<forms::Bound, published::Bound>("Bound");
     kept.still_reads::<forms::BoundFirst>("BoundFirst");
     kept.still_reads::<forms::BoundHead>("BoundHead");

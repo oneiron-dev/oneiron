@@ -36,9 +36,6 @@ impl ExtractBody {
         // The pack does not wait on a reading (brief, sentence 8): after the first held one no reading by a model
         // starts in this call, and every row after it that has no fresh saved tags is answered NotRead.
         let mut held = false;
-        // Whether the purpose's binding is served on this machine only (G109, B11): asked once, at the first row whose
-        // words are not public, in this act's view.
-        let mut at_home: Option<bool> = None;
         // A source named twice is read once: one serving attempt per (key, version).
         let mut named = BTreeSet::new();
         for source in asked.sources {
@@ -93,13 +90,14 @@ impl ExtractBody {
             // can be served by runs on this machine (`model.offers` read in this act); restricted and sealed words,
             // and any other row's, are not read, with their reason, and nothing leaves.
             let band = texts.iter().map(|t| t.level).max().unwrap_or(level::PUBLIC);
-            let home = band > level::PUBLIC && *at_home.get_or_insert_with(|| served_at_home(core));
+            let home_only = band > level::PUBLIC;
+            let home = home_only && served_at_home(core);
             if !forms_model_call::may_hand_to_model(band, home) {
                 found.unread.push(Unread { source, why: UnreadWhy::RouteNotProved });
                 continue;
             }
             let hints = self.setting_int(cx, &crate::keys::HINTS_ASK);
-            match read_by_model(core, cx.place, &source, &texts, hints, admitted) {
+            match read_by_model(core, cx.place, &source, &texts, hints, admitted, home_only) {
                 Reading::Read(candidates, left) => {
                     found.candidates.extend(candidates);
                     found.left_out.extend(left);

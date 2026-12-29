@@ -8,10 +8,12 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use pack_model_routing::forms::{
     AttemptAnsweredWithHost, AttemptAsked, Bind, CallAnsweredWithHost, CallAsked, CallKind,
-    ChooseAsked, ChosenWithHost, FailureClass, Locality, ModelDescribed, SlotAnswer,
+    ChooseAsked, ChosenWithHost, FailureClass, Locality, ModelDescribed, OffersAsked, OffersShown,
+    RowsChanged, Season, SlotAnswer, Unable,
 };
-use pack_model_routing::{keys, verbs};
+use pack_model_routing::{effects, keys, verbs};
 use proofs_host::{Vault, refused};
+use std::collections::BTreeMap;
 
 const DAY_MS: u64 = 86_400_000;
 /// Where `filler-b` answers (`fillers::catalogue_at`).
@@ -156,4 +158,213 @@ fn a_role_put_on_this_machine_while_its_walk_waits_sends_the_next_offer_of_that_
         assert_eq!(requests_at(&mut vault, "filler-a"), 1, "asked once, here");
         assert_eq!(requests_at(&mut vault, "filler-b"), u64::from(!kept));
     }
+}
+
+fn bind_season_chat(vault: &mut Vault, offers: Vec<String>) {
+    let season = Season {
+        name: "latest".to_string(),
+        roles: BTreeMap::from([
+            ("chat".to_string(), offers.clone()),
+            ("choose".to_string(), offers),
+        ]),
+        replaced: None,
+    };
+    let changed: RowsChanged = vault.owner(verbs::SEASON_PUT, &season, home());
+    assert_eq!(changed, RowsChanged { put: 1, removed: 0 });
+}
+
+#[test]
+fn a_call_with_bind_on_device_refuses_off_machine_offers_even_without_local_only_setting() {
+    let down: [(Script, bool); 2] = [(serves, false), (fails, true)];
+    for (here, ready) in down {
+        let mut vault = here_then_elsewhere(offered("filler-a", here), serves);
+        if ready {
+            vault.tick_after(DAY_MS);
+        }
+        // `model.roles.local_only` is NOT set: only `Bind::OnDevice` enforces on-device routing.
+        let shown: OffersShown = vault.owner(
+            verbs::OFFERS,
+            &OffersAsked {
+                bind: Bind::Role("chat".to_string()).on_device(),
+                kind: CallKind::Generate,
+            },
+            home(),
+        );
+        assert!(
+            shown.able.iter().all(|a| a.locality == Locality::OnDevice),
+            "only on-device offers are able: {shown:?}"
+        );
+        assert!(
+            shown.unable.iter().any(|p| p.offer == offer_of("filler-b")
+                && p.why == Unable::Failed(FailureClass::RouteRefused)),
+            "cloud offer must be passed over as RouteRefused: {shown:?}"
+        );
+
+        let on_device_call = CallAsked {
+            bind: Bind::Role("chat".to_string()).on_device(),
+            ..chat()
+        };
+        let on_device_voice = CallAsked {
+            voice: Some("a-voice".to_string()),
+            ..on_device_call.clone()
+        };
+        let on_device_scoped_cloud = CallAsked {
+            bind: Bind::Scoped {
+                role: "chat".to_string(),
+                models: vec!["family/filler-b".to_string()],
+            }
+            .on_device(),
+            ..chat()
+        };
+        let on_device_attempt_cloud = AttemptAsked {
+            offer: offer_of("filler-b"),
+            kind: CallKind::Generate,
+            call: on_device_call.clone(),
+            ends_when_held: false,
+        };
+        for answer in [
+            vault.owner_answer(verbs::GENERATE, &on_device_call, home()),
+            vault.owner_answer(verbs::GENERATE, &on_device_voice, home()),
+            vault.owner_answer(verbs::GENERATE, &on_device_scoped_cloud, home()),
+            vault.owner_answer(verbs::ATTEMPT_FREE, &on_device_attempt_cloud, home()),
+        ] {
+            let refusal = refused(answer);
+            assert_eq!(refusal.word, FailureClass::RouteRefused.word(), "{refusal}");
+            assert!(
+                !refusal.why.contains(keys::LOCAL_ONLY.as_str()),
+                "call-level refusal should not claim LOCAL_ONLY when setting is unset: {refusal}"
+            );
+        }
+        assert_eq!(requests_at(&mut vault, "filler-a") > 0, ready);
+        assert_eq!(
+            requests_at(&mut vault, "filler-b"),
+            0,
+            "nothing sent off-machine"
+        );
+
+        // Double-nested `Bind::OnDevice` is cleanly refused without recursion.
+        let nested = Bind::OnDevice(Box::new(Bind::Role("chat".to_string()).on_device()));
+        let nested_call = CallAsked {
+            bind: nested.clone(),
+            ..chat()
+        };
+        for answer in [
+            vault.owner_answer(verbs::GENERATE, &nested_call, home()),
+            vault.owner_answer(
+                verbs::OFFERS,
+                &OffersAsked {
+                    bind: nested,
+                    kind: CallKind::Generate,
+                },
+                home(),
+            ),
+        ] {
+            let refusal = refused(answer);
+            assert_eq!(
+                refusal.word,
+                FailureClass::InvalidRequest.word(),
+                "{refusal}"
+            );
+        }
+        assert_eq!(
+            requests_at(&mut vault, "filler-b"),
+            0,
+            "nested bind sends nothing"
+        );
+
+        // A plain call without `Bind::OnDevice` still reaches `filler-b`, proving `LOCAL_ONLY` is unset.
+        let plain: CallAnsweredWithHost = vault.owner(verbs::GENERATE, &chat(), home());
+        assert_eq!(plain.host.as_deref(), Some(ELSEWHERE));
+        assert_eq!(requests_at(&mut vault, "filler-b"), 1);
+    }
+
+    // When the on-device offer is ready and serves, `Bind::OnDevice` serves on-device and never touches cloud.
+    let mut vault = here_then_elsewhere(offered("filler-a", serves), serves);
+    vault.tick_after(DAY_MS);
+    let served: CallAnsweredWithHost = vault.owner(
+        verbs::GENERATE,
+        &CallAsked {
+            bind: Bind::Role("chat".to_string()).on_device(),
+            ..chat()
+        },
+        home(),
+    );
+    assert_eq!(served.served.locality, Locality::OnDevice);
+    assert_eq!(served.host, None);
+    assert_eq!(requests_at(&mut vault, "filler-a"), 1);
+    assert_eq!(requests_at(&mut vault, "filler-b"), 0);
+}
+
+#[test]
+fn a_held_bind_on_device_call_approved_after_cloud_offer_is_added_never_sends_off_machine() {
+    // Part A: held at `model.generate` BEFORE `model.bind` runs; a cloud offer is added FIRST to the role before approval.
+    let mut vault = here_then_elsewhere(offered("filler-a", fails), serves);
+    vault.tick_after(DAY_MS);
+    bind_season_chat(&mut vault, vec![offer_of("filler-a")]);
+    vault.always_ask_for_effect(effects::WALK_BOUND);
+    let member = vault.let_in("member-a", Some(home()));
+    let call = CallAsked {
+        bind: Bind::Role("chat".to_string()).on_device(),
+        ..chat()
+    };
+    let waits = vault.call_as(&member.key, verbs::GENERATE, &call, home());
+    let CallAnswer::Held { receipt: walk, .. } = waits else {
+        panic!("expected held call before bind: {waits:?}");
+    };
+    // Add the cloud offer FIRST while the call waits for Owner approval (without setting `LOCAL_ONLY`).
+    bind_season_chat(&mut vault, vec![offer_of("filler-b"), offer_of("filler-a")]);
+    let mut receipts = Vec::new();
+    while !vault.open_asks().is_empty() {
+        let (r, _) = vault.confirm_every_open_ask();
+        receipts.extend(r);
+    }
+    let route_refused = receipts.iter().any(|receipt| {
+        receipt.call == walk.call
+            && receipt.end == ReceiptEnd::Refused
+            && receipt.word == Some(FailureClass::RouteRefused.word())
+    });
+    assert!(route_refused, "walk must end RouteRefused: {receipts:?}");
+    assert_eq!(
+        requests_at(&mut vault, "filler-a"),
+        1,
+        "local offer tried once"
+    );
+    assert_eq!(
+        requests_at(&mut vault, "filler-b"),
+        0,
+        "cloud offer added before approval got zero requests"
+    );
+
+    // Part B: held mid-walk at the local offer's fill (`asks_first`), which fails after approval beside a cloud offer.
+    let asks = Offered {
+        asks_first: true,
+        ..offered("filler-a", fails)
+    };
+    let mut vault = here_then_elsewhere(asks, serves);
+    vault.tick_after(DAY_MS);
+    let member = vault.let_in("member-b", Some(home()));
+    let waits = vault.call_as(&member.key, verbs::GENERATE, &call, home());
+    let CallAnswer::Held { receipt: walk, .. } = waits else {
+        panic!("expected held call on local fill: {waits:?}");
+    };
+    let (receipts, _) = vault.confirm_every_open_ask();
+    let route_refused = receipts.iter().any(|receipt| {
+        receipt.call == walk.call
+            && receipt.end == ReceiptEnd::Refused
+            && receipt.word == Some(FailureClass::RouteRefused.word())
+    });
+    assert!(
+        route_refused,
+        "mid-walk held call must end RouteRefused: {receipts:?}"
+    );
+    assert_eq!(
+        requests_at(&mut vault, "filler-a"),
+        1,
+        "local offer tried once"
+    );
+    assert_eq!(
+        requests_at(&mut vault, "filler-b"),
+        0,
+        "cloud offer got zero requests"
+    );
 }

@@ -939,7 +939,11 @@ pub(crate) fn land_fold(call: &Call<'_>, args: LandOrder) -> Result<Answer, Refu
         signature: None,
     };
     let asked = CallAsked {
-        bind: Bind::Role(writer_role(call)),
+        bind: if band > level::PUBLIC {
+            Bind::Role(writer_role(call)).on_device()
+        } else {
+            Bind::Role(writer_role(call))
+        },
         messages: vec![
             Message {
                 role: Role::System,

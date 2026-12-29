@@ -16,7 +16,7 @@ pub(super) fn scoped(
     bind: &Bind,
     offers: &BTreeMap<String, Offer>,
 ) -> Binding {
-    let Bind::Scoped { models, .. } = bind else {
+    let Some((Bind::Scoped { models, .. }, _)) = bind.peel_on_device() else {
         return binding;
     };
     let place_of = |offer: &str| {
