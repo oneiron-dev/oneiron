@@ -35,6 +35,7 @@ const STOCK_PACKS: &[&str] = &[
     "gpu",
     "linux-scope",
     "dispatch",
+    "seatattach",
     "fold",
 ];
 

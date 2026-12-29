@@ -19,6 +19,30 @@ use core_pack_api::base::register::Name;
 
 pub const PACK: Name = Name::new("seatattach");
 
+/// The harness calls and the three operations of the seat port.
+pub fn forms<W: core_pack_api::FormWalker>(w: &mut W) {
+    use forms::*;
+
+    w.form::<AttachArgs>(names::ATTACH_ARGS);
+    w.form::<Attached>(names::ATTACHED);
+    w.form::<AgentArgs>(names::AGENT_ARGS);
+    w.form::<Detached>(names::DETACHED);
+    w.form::<TakeArgs>(names::TAKE_ARGS);
+    w.form::<WakesTaken>(names::WAKES_TAKEN);
+    w.form::<AliveArgs>(names::ALIVE_ARGS);
+    w.form::<Alive>(names::ALIVE);
+    w.form::<AckArgs>(names::ACK_ARGS);
+    w.form::<Acked>(names::ACKED);
+    w.form::<ResultArgs>(names::RESULT_ARGS);
+    w.form::<ResultTaken>(names::RESULT_TAKEN);
+    w.form::<()>(names::SEAT_NOTHING);
+    w.form::<SeatDescribed>(names::SEAT_DESCRIBED);
+    w.form::<SeatRun>(names::SEAT_RUN);
+    w.form::<SeatEnded>(names::SEAT_ENDED);
+    w.form::<SeatNote>(names::SEAT_NOTE);
+    w.form::<SeatNoted>(names::SEAT_NOTED);
+}
+
 pub mod verbs {
     use core_pack_api::base::register::Name;
     /// A person who holds the agent attaches a harness here, on this machine.

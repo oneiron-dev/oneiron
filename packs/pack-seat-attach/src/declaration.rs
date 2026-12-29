@@ -105,6 +105,15 @@ pub fn declaration() -> Declaration {
         .filling(outside::DISPATCH_SEAT, outside::DISPATCH_SEAT_NOTE),
     ];
     d.ports_filled = vec![outside::DISPATCH_SEAT];
+    // A bound dispatch seat cannot write rows. The harness reads pending child wakes
+    // through dispatch.inbox as the caller, never with a Grant of this pack.
+    d.runs_caller_program = vec![
+        verbs::TAKE,
+        verbs::ALIVE,
+        verbs::ACK,
+        verbs::RESULT,
+        verbs::DETACH,
+    ];
     d.keys = vec![
         int(keys::WAKES_PAGE, WAKES_PAGE),
         int(keys::LEASE_MS, LEASE_MS),

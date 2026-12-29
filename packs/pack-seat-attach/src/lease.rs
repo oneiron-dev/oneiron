@@ -221,6 +221,10 @@ pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64
         }
         Some(c) if c.end.is_none() && !lapsed(&c) => {
             a.carried = Some(c);
+            // A spawned child has its own queued work. Leave it there until this carry ends.
+            if request.child.is_some() {
+                return Ok((gave_back(), false));
+            }
             Err(Refusal::new(words::NOT_THIS_TRY, "the attachment carries another live try of that agent"))
         }
         old if a.unanswered.len() + usize::from(old.is_some()) >= kept.max(1) => {
@@ -232,7 +236,16 @@ pub fn hand_over(a: &mut AttachmentRow, request: SeatRun, at: Moment, lease: u64
                 close_unanswered(a, c);
             }
             let wakes = request.wakes.iter().map(|w| w.wake).collect();
-            a.carried = Some(CarriedTry { run: request.run, id: request.id, wakes, taken: BTreeSet::new(), last_call: at, end: None, streams: Vec::new(), wrap_at: request.wrap_at });
+            a.carried = Some(CarriedTry {
+                run: Some(request.run),
+                id: request.id,
+                wakes,
+                taken: BTreeSet::new(),
+                last_call: at,
+                end: None,
+                streams: Vec::new(),
+                wrap_at: request.wrap_at,
+            });
             Ok((parked, true))
         }
     }

@@ -1,10 +1,11 @@
-//! The compiled body. It writes only its own attachment rows, calls no verb of another pack, and judges no power:
+//! The compiled body writes only its own attachment rows. It reads dispatch.inbox as the harness caller:
 //! it binds take, alive, ack and result to the attachment (the agent itself, or its attacher with Owner access, as detach
 //! checks for third parties) and the port's entries to the attachment of the try's agent on this machine.
 
 use crate::forms::{
-    AckArgs, AgentArgs, Alive, AliveArgs, AttachArgs, Attached, AttachmentRow, Detached,
-    ResultArgs, ResultTaken, SeatDescribed, SeatNote, SeatNoted, SeatRun, TakeArgs, WakesTaken,
+    AckArgs, AgentArgs, Alive, AliveArgs, AttachArgs, Attached, AttachmentRow, CarriedTry,
+    Detached, ResultArgs, ResultTaken, SeatDescribed, SeatEnd, SeatNote, SeatNoted, SeatRun,
+    TakeArgs, WakesTaken,
 };
 use crate::{declaration, keys, kinds, lease, verbs, words};
 use core_pack_api::base::fingerprint::Id;
@@ -13,9 +14,10 @@ use core_pack_api::decls::setting::Value;
 use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, Row, RowKey, View};
 use core_pack_api::{
-    ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, Pin,
-    ReadLogged, read_input,
+    ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint,
+    Pin, ReadLogged, read_input,
 };
+use forms_dispatch::{InboxArgs, InboxShown};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 
@@ -91,19 +93,89 @@ fn put(read: Option<&Row>, row: &AttachmentRow) -> Result<Batch, Refusal> {
 /// their keys, to delete in the attachment's write, and the newest moment. An `alive` is recorded only when answered,
 /// so only while a try of the agent is carried here; and every hand-over and detach deletes them, so the table holds
 /// the calls of one hand-over interval for each carried try. One before this attachment's own `at` belongs to an earlier one.
-fn recorded_alive(view: &dyn View, a: &AttachmentRow) -> (Vec<RowKey>, Option<Moment>) {
+fn recorded_alive(
+    view: &dyn View,
+    a: &AttachmentRow,
+    run: Option<Id>,
+) -> (Vec<RowKey>, Option<Moment>) {
     let mut keys = Vec::new();
     let mut newest: Option<Moment> = None;
     for (key, row) in view.scan(&kinds::ALIVE_LOG, &[]) {
         let Some(logged) = ReadLogged::read(&row).filter(|l| l.verb == verbs::ALIVE) else {
             continue;
         };
-        if postcard::from_bytes::<AliveArgs>(&logged.asked).is_ok_and(|t| t.agent == a.agent) {
+        if postcard::from_bytes::<AliveArgs>(&logged.asked)
+            .is_ok_and(|t| t.agent == a.agent && run.is_none_or(|id| id == t.run))
+        {
             keys.push(RowKey::new(kinds::ALIVE_LOG, key));
             newest = newest.max(Some(logged.at).filter(|at| *at >= a.at));
         }
     }
     (keys, newest)
+}
+
+/// The Gate forbids a bound child seat fill from writing rows. Its dispatch.step
+/// therefore owns the pending wake. Project the oldest such wake into the carry
+/// at the harness door; only an actual write (ack, result, detach) persists it.
+/// The attachment check *precedes* this read under the caller's own powers.
+fn pull_child(core: &dyn CoreCalls, a: &mut AttachmentRow) -> Result<(), Refusal> {
+    if a.carried.as_ref().is_some_and(|c| c.run.is_some()) {
+        return Ok(());
+    }
+    let mut args = InboxArgs {
+        agent: a.agent,
+        cursor: Vec::new(),
+        size: None,
+    };
+    let mut pending = None;
+    loop {
+        let frame = ActInput {
+            args: encode(&args),
+            ..ActInput::default()
+        };
+        let read = match core.read_as_viewer(&Name::new("dispatch.inbox"), &frame.encode()) {
+            Ok(read) => read,
+            // A seat can also be installed beside a dispatcher offering only the port.
+            Err(r) if r.word.as_str() == "gate.no_such_verb" => return Ok(()),
+            Err(r) => return Err(r),
+        };
+        let page: InboxShown = decode(&read.output)?;
+        if page.wakes.is_empty() {
+            break;
+        }
+        for w in page.wakes {
+            if w.cause.kind.as_str() != "dispatch.spawn"
+                || w.cause.row.table.as_str() != "dispatch.child"
+                || !w.place.is_inside(&a.place)
+                || w.at < a.at
+            {
+                continue;
+            }
+            let id = Id::from_stored(&w.cause.row.key).ok_or_else(lease::not_this_try)?;
+            if a.carried.as_ref().is_some_and(|c| c.id == id) {
+                return Ok(());
+            }
+            pending.get_or_insert((id, w.wake, w.at));
+        }
+        if pending.is_some() && a.carried.is_none() {
+            break;
+        }
+        args.cursor = page.cursor;
+    }
+    if let Some(previous) = a.carried.take() {
+        a.handed += previous.wakes.len() as u64;
+    }
+    a.carried = pending.map(|(id, wake, at)| CarriedTry {
+        run: None,
+        id,
+        wakes: vec![wake],
+        taken: Default::default(),
+        last_call: at,
+        end: None,
+        streams: Vec::new(),
+        wrap_at: None,
+    });
+    Ok(())
 }
 
 impl SeatAttach {
@@ -127,10 +199,13 @@ impl SeatAttach {
     ) -> Result<(Row, AttachmentRow), Refusal> {
         let caller = cx.actor.person_id();
         match attachment(view, agent)? {
-            Some((row, a)) if a.attached && row.place.is_inside(&cx.place) && caller.is_some() => {
+            Some((row, mut a))
+                if a.attached && row.place.is_inside(&cx.place) && caller.is_some() =>
+            {
                 if caller == Some(a.agent)
                     || (caller == Some(a.by) && core.grant_basis().is_granted())
                 {
+                    pull_child(core, &mut a)?;
                     Ok((row, a))
                 } else {
                     Err(not_attached())
@@ -201,7 +276,8 @@ impl SeatAttach {
         if caller != Some(a.by) && caller != Some(a.agent) && !core.grant_basis().is_granted() {
             return Err(not_attached());
         }
-        let (calls, newest) = recorded_alive(view, &a);
+        pull_child(core, &mut a)?;
+        let (calls, newest) = recorded_alive(view, &a, None);
         lease::renew(&mut a, newest);
         let ended = lease::detach(&mut a);
         let batch = calls.into_iter().fold(put(Some(&read), &a)?, Batch::delete);
@@ -317,7 +393,8 @@ impl SeatAttach {
         let (read, mut a) = self.bound(cx, view, core, &args.agent)?;
         let first = lease::result(&mut a, &args.run, args.end, &args.streams, cx.at)?;
         let batch = if first {
-            put(Some(&read), &a)?
+            let (calls, _) = recorded_alive(view, &a, Some(args.run));
+            calls.into_iter().fold(put(Some(&read), &a)?, Batch::delete)
         } else {
             Batch::new()
         };
@@ -347,7 +424,9 @@ impl SeatAttach {
                 "no harness is attached for that agent on this machine",
             ));
         };
-        let (calls, newest) = recorded_alive(view, &a);
+        let child = request.child.is_some();
+        let run = request.id;
+        let (calls, newest) = recorded_alive(view, &a, child.then_some(run));
         let ended_kept = match cx.settings.get(&keys::ENDED_KEPT) {
             None | Some(Value::Absent) => None,
             Some(kept) => Some(kept.as_int().unwrap_or(1)),
@@ -356,7 +435,40 @@ impl SeatAttach {
             lease::lease_of(self.int(cx, &keys::LEASE_MS)),
             lease::kept_of(ended_kept),
         );
-        let (answer, changed) = lease::hand_over(&mut a, request, cx.at, lease, kept, newest)?;
+        let waiting_since = if child {
+            request
+                .left
+                .as_deref()
+                .filter(|l| !l.is_empty())
+                .map(decode::<Moment>)
+                .transpose()?
+        } else {
+            None
+        };
+        let (mut answer, changed) = lease::hand_over(&mut a, request, cx.at, lease, kept, newest)?;
+        if child {
+            // This fill may report state but cannot commit a batch. Before the first ack,
+            // the parked work and the harness's recorded heartbeats carry the lease.
+            if let SeatEnd::Parked { left, .. } = &mut answer.end {
+                let since = waiting_since.unwrap_or(cx.at);
+                let last = a
+                    .carried
+                    .as_ref()
+                    .filter(|c| c.id == run && c.run.is_none())
+                    .map_or(since, |c| c.last_call);
+                if lease::gone(newest.unwrap_or(last).max(last), cx.at, lease) {
+                    answer.end = SeatEnd::Failed {
+                        word: words::SEAT_GONE,
+                    };
+                } else {
+                    *left = encode(&since);
+                }
+            }
+            return Ok(Answer {
+                output: encode(&answer),
+                ..Answer::default()
+            });
+        }
         // Every hand-over that answers, a parked one and the two early answers included, has copied the newest `alive`
         // into the row (`last_call`) and deletes all of the agent's recorded calls in its write: the log holds one
         // hand-over interval of calls per carried try. A give-back changes nothing (the port's names), so writes nothing.

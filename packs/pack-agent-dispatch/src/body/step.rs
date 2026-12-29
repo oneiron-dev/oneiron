@@ -2,13 +2,52 @@
 //! through the shared `seat` hand-over and advances, parks, or ends the work from `SeatEnded`.
 
 use super::seat::{self, SeatHandover};
-use super::{decode_exact, encode};
-use crate::forms::{ChildStart, RunRef, SeatEnd, SeatRun, StepLeft, StepWork};
-use crate::words;
-use core_pack_api::base::register::Refusal;
-use core_pack_api::{Answer, CoreCalls, NextMove, WorkTry};
+use super::{decode_exact, encode, wake};
+use crate::forms::{
+    Cause, ChildStart, MessageClass, RunRef, SeatEnd, SeatRun, StepLeft, StepWork, WakeArgs,
+    WakeCarried,
+};
+use crate::{kinds, verbs, wake_id, words};
+use core_pack_api::base::register::{Name, Refusal};
+use core_pack_api::rows::store::{Batch, Expected, KindDecl, RowKey, View};
+use core_pack_api::{ActContext, Answer, CoreCalls, NextMove, WorkTry};
 
-pub(crate) fn run_step(tried: &WorkTry, core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+// A harness posts its result independently of the work clock. Check for it (or a free
+// attachment) within a second, without shortening the seat's own heartbeat lease.
+const ATTACHED_POLL_MS: u64 = 1_000;
+
+fn request(work: StepWork, landed: u32, left: Option<Vec<u8>>, wakes: Vec<WakeCarried>) -> SeatRun {
+    SeatRun {
+        run: RunRef::Child {
+            asker: work.asker,
+            child: work.child,
+        },
+        id: work.child,
+        agent: work.agent,
+        landed,
+        wakes,
+        line: None,
+        recipe: None,
+        wrap_at: None,
+        child: Some(ChildStart {
+            definition: work.definition,
+            version: work.version,
+            need: work.need,
+            prompt: work.prompt,
+            narrowing: work.narrowing,
+            parent: work.parent,
+        }),
+        left,
+    }
+}
+
+pub(crate) fn run_step(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    cursor_kind: &KindDecl,
+    tried: &WorkTry,
+) -> Result<Answer, Refusal> {
     let what = "the queued bytes of dispatch.step";
     let work: StepWork = decode_exact(&tried.bytes, what).or_else(|_| {
         decode_exact::<(StepWork, crate::fork_forms::ForkSeal)>(&tried.bytes, what)
@@ -21,78 +60,91 @@ pub(crate) fn run_step(tried: &WorkTry, core: &dyn CoreCalls) -> Result<Answer, 
             (prev.landed, Some(prev.seat_left))
         }
     };
-    let request = SeatRun {
-        run: RunRef::Child {
-            asker: work.asker,
-            child: work.child,
-        },
-        id: work.child,
-        agent: work.agent,
-        landed,
-        wakes: Vec::new(),
-        line: None,
-        recipe: None,
-        wrap_at: None,
-        child: Some(ChildStart {
-            definition: work.definition,
-            version: work.version,
-            need: work.need,
-            prompt: work.prompt,
-            narrowing: work.narrowing,
-            parent: work.parent,
-        }),
-        left: seat_left,
+    let attached = work.seat.as_str() == "seatattach";
+    let seat = work.seat.clone();
+    let (agent, asker, child) = (work.agent, work.asker, work.child);
+    // Only this work entry may originate a wake on dispatch.child. Distinguish the start
+    // from completion even for a resident forking itself. Both depend on the prompt.
+    let cause = |kind| Cause {
+        kind,
+        row: RowKey::by_id(kinds::CHILD, child),
     };
-    let ended = match seat::run_seat(core, work.seat, &request) {
-        SeatHandover::Ended(ended) => ended,
-        SeatHandover::Undecodable(err) => return Err(err),
-        SeatHandover::Refused(refusal) => {
-            return Ok(Answer {
-                next: NextMove::GiveUp { word: refusal.word },
-                ..Answer::default()
-            });
-        }
-        SeatHandover::Held(_) => {
-            return Ok(Answer {
-                next: NextMove::GiveUp {
-                    word: words::SEAT_HELD,
-                },
-                ..Answer::default()
-            });
-        }
-        SeatHandover::Unrecoverable => {
-            return Ok(Answer {
-                next: NextMove::GiveUp {
-                    word: words::SEAT_UNREADABLE,
-                },
-                ..Answer::default()
-            });
-        }
+    let wakes = if attached {
+        let cause = cause(verbs::SPAWN);
+        vec![WakeCarried {
+            wake: wake_id(&agent, &cause),
+            cause,
+            class: MessageClass::FollowUp,
+            caused_by: asker,
+        }]
+    } else {
+        Vec::new()
     };
-    if !ended.streams.is_empty() || !ended.undone.is_empty() {
-        return Ok(Answer {
-            next: NextMove::GiveUp {
-                word: words::SEAT_UNREADABLE,
-            },
-            ..Answer::default()
-        });
+    let request = request(work, landed, seat_left, wakes);
+    let next = next_move(seat::run_seat(core, seat, &request), landed, attached)?;
+    let mut batch = Batch::new();
+    if attached && let Some(start) = &request.child {
+        let signal = match next {
+            NextMove::TryAgainAfter { .. } if landed == 0 => Some((agent, verbs::SPAWN)),
+            NextMove::Done => Some((asker, kinds::CHILD)),
+            _ => None,
+        };
+        if let Some((agent, kind)) = signal {
+            let args = WakeArgs {
+                agent,
+                cause: cause(kind),
+                line: None,
+                class: None,
+                job: None,
+                from: Some(start.prompt.clone()),
+            };
+            (_, batch) = wake::record(cx, view, core, cursor_kind, args, &start.prompt)?;
+        }
+        // The start is the pending delivery. Retire it in the same commit as the
+        // terminal work outcome and (on success) the asker's completion wake.
+        if landed > 0 && !matches!(next, NextMove::TryAgainAfter { .. }) {
+            let key = wake::wake_key(request.wakes[0].wake);
+            if let Some(row) = view.get(&key) {
+                batch = batch
+                    .expect(key.clone(), Expected::Version(row.version()))
+                    .delete(key);
+            }
+        }
     }
-    let next = match ended.end {
-        SeatEnd::Ended => NextMove::Done,
-        SeatEnd::Parked { after_ms, left } => NextMove::TryAgainAfter {
-            after_ms,
-            left: encode(&StepLeft {
-                landed: landed.saturating_add(1),
-                seat_left: left,
-            }),
-        },
-        SeatEnd::Failed { word } => NextMove::GiveUp { word },
-        SeatEnd::GaveBack => NextMove::GiveUp {
-            word: words::SEAT_GAVE_BACK,
-        },
-    };
     Ok(Answer {
         next,
+        batch,
         ..Answer::default()
     })
+}
+
+fn next_move(outcome: SeatHandover, landed: u32, attached: bool) -> Result<NextMove, Refusal> {
+    let give_up = |word: Name| Ok(NextMove::GiveUp { word });
+    let ended = match outcome {
+        SeatHandover::Ended(ended) => ended,
+        SeatHandover::Undecodable(err) => return Err(err),
+        SeatHandover::Refused(refusal) => return give_up(refusal.word),
+        SeatHandover::Held(_) => return give_up(words::SEAT_HELD),
+        SeatHandover::Unrecoverable => return give_up(words::SEAT_UNREADABLE),
+    };
+    if !ended.streams.is_empty() || !ended.undone.is_empty() {
+        return give_up(words::SEAT_UNREADABLE);
+    }
+    let park = |after_ms, seat_left| NextMove::TryAgainAfter {
+        after_ms,
+        left: encode(&StepLeft {
+            landed: landed.saturating_add(1),
+            seat_left,
+        }),
+    };
+    match ended.end {
+        SeatEnd::Ended => Ok(NextMove::Done),
+        SeatEnd::Parked { after_ms, left } if attached => {
+            Ok(park(after_ms.min(ATTACHED_POLL_MS), left))
+        }
+        SeatEnd::Parked { after_ms, left } => Ok(park(after_ms, left)),
+        SeatEnd::Failed { word } => give_up(word),
+        SeatEnd::GaveBack if attached => Ok(park(ATTACHED_POLL_MS, Vec::new())),
+        SeatEnd::GaveBack => give_up(words::SEAT_GAVE_BACK),
+    }
 }

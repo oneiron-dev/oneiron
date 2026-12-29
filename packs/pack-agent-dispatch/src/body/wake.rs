@@ -290,13 +290,28 @@ pub(crate) fn run_wake(
         args.from.clone().unwrap_or_else(|| args.cause.row.clone())
     };
 
+    let (wake, batch) = record(cx, view, core, cursor_kind, args, &source)?;
+    Ok(Answer {
+        output: encode(&Woken { wake }),
+        batch,
+        ..Answer::default()
+    })
+}
+
+/// Record an authenticated cause once, whether admitted by `dispatch.wake` or produced by
+/// `dispatch.step` itself. In both cases the inbox is restricted to readers of the source.
+pub(super) fn record(
+    cx: &ActContext,
+    view: &dyn View,
+    core: &dyn CoreCalls,
+    cursor_kind: &KindDecl,
+    args: WakeArgs,
+    source: &RowKey,
+) -> Result<(Id, Batch), Refusal> {
     let wake = wake_id(&args.agent, &args.cause);
     if let Some(existing) = read_wake(view, wake)? {
         if existing.wake == wake && existing.agent == args.agent && existing.cause == args.cause {
-            return Ok(Answer {
-                output: encode(&Woken { wake }),
-                ..Answer::default()
-            });
+            return Ok((wake, Batch::new()));
         }
         return Err(Refusal::new(
             words::UNREADABLE,
@@ -328,13 +343,9 @@ pub(crate) fn run_wake(
         cursor_kind,
         &memory_writer(cx, core),
         draft,
-        std::slice::from_ref(&source),
+        std::slice::from_ref(source),
     )?;
-    Ok(Answer {
-        output: encode(&Woken { wake }),
-        batch,
-        ..Answer::default()
-    })
+    Ok((wake, batch))
 }
 
 /// `dispatch.notify`: core-only filler of `checkin.notifier checkin.notifier.send`.

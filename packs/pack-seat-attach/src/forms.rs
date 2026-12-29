@@ -175,7 +175,10 @@ pub struct AttachmentRow {
 /// next hand-over ends the try as "seat gone" whatever `alive` calls came (an ack or a result before it lands).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CarriedTry {
-    pub run: RunRef,
+    /// A port hand-over names its run. A child pulled from the inbox gives just its
+    /// authenticated id, not the identity of its asker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<RunRef>,
     pub id: Id,
     pub wakes: Vec<Id>,
     pub taken: BTreeSet<Id>,

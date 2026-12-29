@@ -74,7 +74,7 @@ impl CompiledBody for AgentDispatch {
     ) -> Result<Answer, Refusal> {
         if name == &verbs::STEP {
             let tried = WorkTry::read(input)?;
-            return step::run_step(&tried, core);
+            return step::run_step(cx, view, core, self.cursor_kind(), &tried);
         }
         let verb = self
             .declaration

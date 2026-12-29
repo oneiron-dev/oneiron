@@ -9,8 +9,9 @@ use core_pack_api::base::register::Name;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::RowKey;
 pub use forms_dispatch::{
-    Cause, ChildStart, MessageClass, Narrowing, RunRef, SeatDescribed, SeatEnd, SeatEnded,
-    SeatNote, SeatNoted, SeatRun, SpawnArgs, Spawned, StreamLeft, WakeArgs, WakeCarried,
+    Cause, ChildStart, InboxArgs, InboxMark, InboxShown, MessageClass, Narrowing, RunRef,
+    SeatDescribed, SeatEnd, SeatEnded, SeatNote, SeatNoted, SeatRun, SpawnArgs, Spawned,
+    StreamLeft, WakeArgs, WakeCarried, WakeShown,
 };
 use serde::{Deserialize, Serialize};
 
@@ -242,52 +243,6 @@ pub struct Advanced {
     pub run: Id,
     pub landed: u64,
     pub seat: SeatEnded,
-}
-
-// ---- dispatch.inbox ----
-
-/// `dispatch.inbox`: the agent whose wakes are read, the cursor the last read of them answered (none
-/// at first), and how many wakes this page holds at the most (none: as many as a page takes).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InboxArgs {
-    pub agent: Id,
-    #[serde(default)]
-    pub cursor: Vec<InboxMark>,
-    pub size: Option<u32>,
-}
-
-/// How far a reader came in the wakes that one machine recorded: the moment of the last one it was
-/// given, and each wake of that very moment it was given. A cursor holds one mark for each machine,
-/// for a wake of another machine arrives here later than its moment: what a machine records stands in
-/// the order of that machine's own clock.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct InboxMark {
-    pub machine: Id,
-    pub at: Moment,
-    pub given: Vec<Id>,
-}
-
-/// The wakes past the cursor, the oldest first, and the cursor to read on from. No wake waits: none,
-/// and the cursor as it was.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct InboxShown {
-    pub wakes: Vec<WakeShown>,
-    pub cursor: Vec<InboxMark>,
-}
-
-/// A wake that waits: its cause, how it is meant to reach the agent (`class`, a follow-up where
-/// whoever asked for it said none), the row it stands on where that is not the cause's own (`from`: the
-/// task of a report, the timer of a firing), and when and at which place it was recorded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct WakeShown {
-    pub wake: Id,
-    pub cause: Cause,
-    pub class: MessageClass,
-    pub from: Option<RowKey>,
-    pub at: Moment,
-    pub place: Place,
 }
 
 // ---- Content-free durable cursor records and internal cursor transition forms ----

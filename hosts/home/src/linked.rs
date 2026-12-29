@@ -37,6 +37,7 @@ pub const STOCK_PACKS: &[&str] = &[
     "gpu",
     "linux-scope",
     "dispatch",
+    "seatattach",
     "fold",
 ];
 
@@ -160,6 +161,11 @@ pub fn linked() -> Linked {
             pack_agent_dispatch::forms,
         )
         .pack(
+            pack_seat_attach::declaration(),
+            pack_seat_attach::body(),
+            pack_seat_attach::forms,
+        )
+        .pack(
             pack_context_folding::declaration(),
             pack_context_folding::body(),
             pack_context_folding::forms,
@@ -269,11 +275,6 @@ fn rest_of_the_tree() -> Linked {
         .pack(
             pack_sandbox_runner::declaration(),
             pack_sandbox_runner::body(),
-            no_forms,
-        )
-        .pack(
-            pack_seat_attach::declaration(),
-            pack_seat_attach::body(),
             no_forms,
         )
         .pack(
