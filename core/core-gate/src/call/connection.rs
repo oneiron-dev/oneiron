@@ -20,7 +20,8 @@ use core_rows::store::View;
 use core_rows::time::Step;
 use core_secret::PublicKey;
 use core_vault::VaultId;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 /// A caller key proved once by a fresh challenge handshake against one open Gate.
 ///
@@ -151,16 +152,22 @@ fn read_whole(gate: &mut Gate, answer: CallAnswer) -> CallAnswer {
     CallAnswer::Refused { refusal, receipt }
 }
 
-/// The most plain reads [`ReadsAnswered`] keeps.
-const READS_ANSWERED_MOST: usize = 4096;
+const READS_SHARDS: usize = 16;
+const READS_PER_SHARD_MAX: usize = 512;
 
 /// The plain reads an open Gate answered, which leave nothing in the store (row plain-reads-leave-no-signed-receipt).
 /// The proof of a call and a handshake sign the same challenge, so the proof of a read, seen on its way, must bind no
-/// connection ([`Gate::bind_key`]). Memory of this open Gate only, and bounded: of the reads let go from the list, and
-/// of those answered before this open, one moment stands, and a handshake asked no later than it is refused.
+/// connection ([`Gate::bind_key`]). A call always selects the same shard: only that shard needs to remember how late
+/// a read it let go could have been asked.
 #[derive(Debug, Default)]
 pub(crate) struct ReadsAnswered {
-    kept: VecDeque<(CallId, Moment)>,
+    shards: [Mutex<ReadsShard>; READS_SHARDS],
+}
+
+#[derive(Debug, Default)]
+struct ReadsShard {
+    index: HashMap<CallId, Moment>,
+    fifo: VecDeque<(CallId, Moment)>,
     let_go: Moment,
 }
 
@@ -168,25 +175,46 @@ impl ReadsAnswered {
     /// Of a Gate opened at `opened`: every read before this open was asked no later.
     pub(crate) fn since(opened: Moment) -> ReadsAnswered {
         ReadsAnswered {
-            kept: VecDeque::new(),
-            let_go: opened,
+            shards: std::array::from_fn(|_| {
+                Mutex::new(ReadsShard {
+                    let_go: opened,
+                    ..ReadsShard::default()
+                })
+            }),
         }
+    }
+
+    fn shard_index(call: &CallId) -> usize {
+        (call.0.as_bytes()[0] as usize) & (READS_SHARDS - 1)
+    }
+
+    fn shard(&self, call: &CallId) -> MutexGuard<'_, ReadsShard> {
+        self.shards[Self::shard_index(call)]
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The plain read `call` was answered at `answered`, with nothing stored.
-    pub(crate) fn keep(&mut self, call: CallId, answered: Moment) {
-        if self.kept.len() == READS_ANSWERED_MOST
-            && let Some((_, oldest)) = self.kept.pop_front()
-        {
-            self.let_go = self.let_go.max(oldest);
+    pub(crate) fn keep(&self, call: CallId, answered: Moment) {
+        let mut s = self.shard(&call);
+        if s.index.contains_key(&call) {
+            return;
         }
-        self.kept.push_back((call, answered));
+        if s.fifo.len() >= READS_PER_SHARD_MAX
+            && let Some((evicted_id, oldest)) = s.fifo.pop_front()
+        {
+            s.index.remove(&evicted_id);
+            s.let_go = s.let_go.max(oldest);
+        }
+        s.index.insert(call, answered);
+        s.fifo.push_back((call, answered));
     }
 
     /// True when a plain read was asked under `call`, or may have been: it was asked at `asked`, no later than a read
-    /// that is no longer in the list.
-    fn may_have(&self, call: &CallId, asked: Moment) -> bool {
-        asked <= self.let_go || self.kept.iter().any(|(kept, _)| kept == call)
+    /// that is no longer in its shard.
+    pub(crate) fn may_have(&self, call: &CallId, asked: Moment) -> bool {
+        let s = self.shard(call);
+        asked <= s.let_go || s.index.contains_key(call)
     }
 }
 
@@ -795,26 +823,92 @@ mod tests {
             .expect("a handshake asked after the open binds");
     }
 
-    /// The list of the reads answered is bounded and fails closed: with the oldest let go, a handshake asked no later
-    /// than it is refused, whatever its call id, and one asked later is told by its call id alone.
+    /// Each shard is bounded and fails closed: with its oldest read let go, a handshake in the shard asked no
+    /// later is refused whatever its call id, and one asked later is told by its call id alone.
     #[test]
     fn a_read_let_go_from_the_list_refuses_the_handshakes_asked_no_later() {
-        let read = |n: usize| CallId::of(&[&n.to_le_bytes()]);
         let fresh = CallId::of(&[b"fresh"]);
-        let mut answered = ReadsAnswered::since(Moment(50));
-        for n in 0..READS_ANSWERED_MOST {
-            answered.keep(read(n), Moment(100));
+        let shard = ReadsAnswered::shard_index(&fresh);
+        let mut reads = (0usize..)
+            .map(|n| CallId::of(&[&n.to_le_bytes()]))
+            .filter(|id| ReadsAnswered::shard_index(id) == shard);
+        let answered = ReadsAnswered::since(Moment(50));
+        let first = reads.next().unwrap();
+        let second = reads.next().unwrap();
+        answered.keep(first, Moment(100));
+        answered.keep(second, Moment(100));
+        for read in reads.by_ref().take(READS_PER_SHARD_MAX - 2) {
+            answered.keep(read, Moment(100));
         }
-        assert!(answered.may_have(&read(0), Moment(200)));
+        answered.keep(first, Moment(200)); // A repeat must not displace any read.
+        assert!(answered.may_have(&first, Moment(200)));
         assert!(answered.may_have(&fresh, Moment(50)), "before the open");
         assert!(!answered.may_have(&fresh, Moment(100)), "all are listed");
 
-        answered.keep(read(READS_ANSWERED_MOST), Moment(300));
-        assert_eq!(answered.kept.len(), READS_ANSWERED_MOST);
-        assert!(answered.may_have(&read(0), Moment(100)), "the one let go");
+        let last = reads.next().unwrap();
+        answered.keep(last, Moment(300));
+        {
+            let s = answered.shard(&fresh);
+            assert_eq!(s.fifo.len(), READS_PER_SHARD_MAX);
+            assert_eq!(s.index.len(), READS_PER_SHARD_MAX);
+            assert_eq!(s.fifo.front(), Some(&(second, Moment(100))));
+            assert!(!s.index.contains_key(&first));
+        }
+        assert!(answered.may_have(&first, Moment(100)), "the one let go");
+        assert!(!answered.may_have(&first, Moment(101)));
         assert!(answered.may_have(&fresh, Moment(100)), "it may be that one");
         assert!(!answered.may_have(&fresh, Moment(101)));
-        assert!(answered.may_have(&read(1), Moment(101)), "still listed");
+        assert!(answered.may_have(&second, Moment(101)), "still listed");
+        assert!(answered.may_have(&last, Moment(301)));
+    }
+
+    #[test]
+    fn sharded_reads_answered_handles_16_concurrent_threads_with_zero_replay_window() {
+        let mut shards = [const { Vec::new() }; READS_SHARDS];
+        for n in 0..2 * READS_SHARDS * READS_PER_SHARD_MAX {
+            let call = CallId::of(&[&n.to_le_bytes()]);
+            let ids = &mut shards[ReadsAnswered::shard_index(&call)];
+            if ids.len() <= READS_PER_SHARD_MAX {
+                ids.push(call);
+            }
+        }
+        assert_eq!(shards.len(), 16);
+        assert!(
+            shards
+                .iter()
+                .all(|ids| ids.len() == READS_PER_SHARD_MAX + 1)
+        );
+
+        // Every worker puts distinct calls into every shard. Leave one id per shard for eviction.
+        let answered = ReadsAnswered::since(Moment(50));
+        let start = std::sync::Barrier::new(READS_SHARDS);
+        std::thread::scope(|scope| {
+            for worker in 0..READS_SHARDS {
+                let (answered, start, shards) = (&answered, &start, &shards);
+                scope.spawn(move || {
+                    start.wait();
+                    for ids in shards {
+                        for i in (worker..READS_PER_SHARD_MAX).step_by(READS_SHARDS) {
+                            answered.keep(ids[i], Moment(100));
+                            assert!(answered.may_have(&ids[i], Moment(101)));
+                        }
+                    }
+                });
+            }
+        });
+        for ids in shards {
+            let (extra, kept) = ids.split_last().unwrap();
+            assert!(!answered.may_have(extra, Moment(100)));
+            assert!(kept.iter().all(|id| answered.may_have(id, Moment(101))));
+            answered.keep(*extra, Moment(200));
+            assert!(ids.iter().all(|id| answered.may_have(id, Moment(100))));
+            assert_eq!(
+                kept.iter()
+                    .filter(|id| !answered.may_have(id, Moment(101)))
+                    .count(),
+                1
+            );
+        }
     }
 
     // A key handed in on another machine is no key for this machine, same vault or not.

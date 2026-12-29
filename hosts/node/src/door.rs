@@ -26,7 +26,8 @@
 //!   field of `args` the caller filled from its standard input; `place` as the JSON of a place; `call`: the call's name;
 //!   `as`: `"this_machine"` or none for the key this machine signs with, else `{key, signature}`, a key's signature
 //!   over the challenge of that call): one call through the Gate. A done call gives its output as the JSON of the
-//!   verb's output form (`output`) and in hex (`output_raw`), and its receipt.
+//!   verb's output form (`output`) and in hex (`output_raw`), and its receipt. `omit_raw: true` or
+//!   `wire: "compact"` omits the hex field, for this call or for every item when set on `calls`.
 //!   With `id_view: "model"`, a typed result also has `model_output` with short vault
 //!   references. A held call has its hold; a refused one is
 //!   an error whose `data` is the refusal. Arguments that are not the form are refused at the door
@@ -131,7 +132,6 @@ use core_rows::scope::Place;
 use core_rows::time::{GuestPhase, ReadKind, Step, StepHandle, StepObserver};
 use core_vault::SignedAct;
 use host_door_client::{BEAT, Caller, fresh_bytes};
-use serde::de;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -397,7 +397,11 @@ struct Stop {
 /// The work the door's loop takes, in the order it came.
 enum What {
     /// One line, and the side it came in at.
-    Line { line: String, side: Side },
+    Line {
+        line: String,
+        side: Side,
+        meta: AnswerMeta,
+    },
     /// One typed call of an admitted WebSocket, whose caller is the key its connection proved.
     Rpc(Box<ws_rpc::Call>),
     /// Prepare step of an invitee-scoped WebSocket connection (`people.accept_invite` only).
@@ -416,6 +420,7 @@ enum What {
     WsAuth(ws_listener::WsAuth),
     /// Connection-verified `peer_read` payload from another machine of this vault.
     PeerRead {
+        meta: AnswerMeta,
         id: Value,
         from: core_machine::MachineId,
         req_bytes: Vec<u8>,
@@ -444,7 +449,7 @@ impl What {
     /// The method and the verb, as the trace says them.
     fn method_and_verb(&self) -> (String, String) {
         match self {
-            What::Line { line, .. } => method_and_verb(line),
+            What::Line { meta, .. } => (meta.method.clone(), meta.verbs.join("+")),
             What::Rpc(call) => (ws_rpc::METHOD.into(), call.verb().to_string()),
             What::InviteePrepare(_) => (
                 ws_invitee::METHOD_PREPARE.into(),
@@ -544,6 +549,7 @@ fn step_parts(before: &[(&'static str, u64)]) -> String {
 /// finishes the line (including any record after the flush) or the write fails.
 struct Answer {
     line: String,
+    meta: AnswerMeta,
     /// The step profile's calls of this line, each kept under its verb.
     profile: Vec<StepHandle>,
     _written: Option<mpsc::Sender<()>>,
@@ -586,8 +592,13 @@ impl Asked {
         };
         let mut profile = self.items;
         profile.extend(self.steps.filter(|steps| steps.kept().is_some()));
+        let meta = match self.what {
+            What::Line { meta, .. } | What::PeerRead { meta, .. } => meta,
+            _ => unreachable!("only a line or peer read is answered on the stream"),
+        };
         let _ = reply.send(Answer {
             line,
+            meta,
             _written: (ends == Ends::Host || !profile.is_empty()).then(|| pending.clone()),
             profile,
         });
@@ -797,7 +808,7 @@ impl Host {
         self.sync_step_profile(&mut profile_sync);
         let mut last_mldsa87_status = self.gate.mldsa87_provider_status().clone();
         let budget = TickBudget::default();
-        let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
+        let trace = tracing();
         if trace {
             // The store's image writes in the same trace (`store.image: ...`), beside the loop's turns.
             core_store::trace_images(true);
@@ -1282,9 +1293,10 @@ impl Host {
         let before = core_store::rows_read();
         let answering = Instant::now();
         let parts_before = core_store::write_times();
-        let (answer, ends, stop) = match &one.what {
-            What::Line { line, side } => {
-                let (answer, stop) = self.answer_line(line, *side, one.steps.as_ref());
+        let (answer, ends, stop) = match &mut one.what {
+            What::Line { line, side, meta } => {
+                let (answer, stop) =
+                    self.answer_line(line, *side, Some((meta, one.steps.as_ref())));
                 (answer, Ends::Nothing, stop)
             }
             What::Rpc(call) => {
@@ -1315,6 +1327,7 @@ impl Host {
                 id,
                 from,
                 req_bytes,
+                ..
             } => (
                 self.answer_peer_read(id.clone(), *from, req_bytes),
                 Ends::Nothing,
@@ -1464,12 +1477,16 @@ impl Host {
         &mut self,
         line: &str,
         side: Side,
-        steps: Option<&StepHandle>,
+        context: Option<(&mut AnswerMeta, Option<&StepHandle>)>,
     ) -> (String, Option<Stop>) {
+        let mut unlogged = AnswerMeta::default();
+        let (meta, steps) = context.unwrap_or((&mut unlogged, None));
         let request: Request = match serde_json::from_str(line) {
             Ok(request) => request,
             Err(e) => {
-                let why = format!("the line is no request: {}", unquoted_text(&e, line));
+                let raw: Value = serde_json::from_str(line).unwrap_or(Value::Null);
+                *meta = AnswerMeta::fallback(raw["method"].as_str(), &raw["params"]);
+                let why = format!("the line is no request: {}", unquoted(&e.to_string(), &raw));
                 return (error(Value::Null, -32700, &why, None), None);
             }
         };
@@ -1482,11 +1499,19 @@ impl Host {
         {
             Ok(params) => params.unwrap_or_default(),
             Err(e) => {
-                let params = request.params.as_deref().map_or("", RawValue::get);
-                let why = format!("the params do not read: {}", unquoted_text(&e, params));
+                let params = request.params.map_or("", RawValue::get);
+                let raw = serde_json::from_str(params).unwrap_or(Value::Null);
+                *meta = AnswerMeta::fallback(request.method.as_deref(), &raw);
+                let why = format!("the params do not read: {}", unquoted(&e.to_string(), &raw));
                 return (error(id, -32602, &why, None), None);
             }
         };
+        meta.method = log_name(request.method.as_deref());
+        if meta.method != "calls" || params.calls.is_none() {
+            meta.verbs.push(log_name(params.verb.as_deref()));
+        } else if params.calls.as_ref().is_some_and(Vec::is_empty) {
+            meta.verbs.push("-".into());
+        }
         let Some(method) = request.method else {
             return (error(id, -32600, "the request names no method", None), None);
         };
@@ -1512,7 +1537,7 @@ impl Host {
             "linked" => Ok(self.door_linked()),
             "form_schema" => self.door_form_schema(&params),
             "call" => self.door_call_stepped(params, side, steps),
-            "calls" => self.door_calls(&params, side),
+            "calls" => self.door_calls(&params, side, &mut meta.verbs),
             "acts_to_sign" => self.door_acts_to_sign(&params),
             "hand_signed_acts" => self.door_hand_signed_acts(params),
             "answer_pairing" if side == Side::Owners => self.door_answer_pairing(&params),
@@ -1543,8 +1568,14 @@ impl Host {
             other => Err((-32601, format!("no method {other} at the door"), None)),
         };
         let reply = match answered {
-            Ok(value) => result(id, value),
-            Err((code, message, data)) => error(id, code, &message, data),
+            Ok(value) => {
+                meta.result(&value);
+                result(id, value)
+            }
+            Err((code, message, data)) => {
+                meta.receipts.push(data.as_ref().and_then(LogReceipt::of));
+                error(id, code, &message, data)
+            }
         };
         (reply, None)
     }
@@ -1878,6 +1909,8 @@ impl Host {
         args: &Value,
     ) -> Option<Value> {
         let one = Params {
+            omit_raw: false,
+            wire: None,
             verb: Some(verb.to_string()),
             args: RawValue::from_string(args.to_string()).ok(),
             place: params.place.clone(),
@@ -1897,6 +1930,8 @@ impl Host {
         args_bytes: &[u8],
     ) -> Result<CallAnswer, (i64, String, Option<Value>)> {
         let params = Params {
+            omit_raw: false,
+            wire: None,
             verb: Some(verb.to_string()),
             args_raw: Some(core_base::hex::encode(args_bytes)),
             place: Some(place.clone()),
@@ -2504,9 +2539,10 @@ impl Host {
         &mut self,
         params: &Params,
         side: Side,
+        verbs: &mut Vec<String>,
     ) -> Result<Value, (i64, String, Option<Value>)> {
         self.gate.begin_line();
-        let answers = self.calls_of_line(params, side);
+        let answers = self.calls_of_line(params, side, verbs);
         self.gate.end_line().map_err(refused)?;
         answers
     }
@@ -2516,9 +2552,11 @@ impl Host {
         &mut self,
         params: &Params,
         side: Side,
+        verbs: &mut Vec<String>,
     ) -> Result<Value, (i64, String, Option<Value>)> {
         let mut answers = Vec::new();
-        let trace = std::env::var_os(TURN_TRACE_VAR).is_some();
+        let omit_raw = params.omits_raw();
+        let trace = tracing();
         let wrap = |answer: Result<Value, (i64, String, Option<Value>)>| match answer {
             Ok(value) => object([("result", value)]),
             Err((code, message, data)) => {
@@ -2567,7 +2605,7 @@ impl Host {
                     if profile.as_ref().is_some_and(|steps| steps.records(named)) {
                         return None;
                     }
-                    let model = p.model_view();
+                    let view = (p.model_view(), omit_raw || p.omits_raw());
                     let (call, verb, input, place, presented) = self.call_parts(p, side).ok()?;
                     self.gate.recall_read(&verb).then_some((
                         CallReq {
@@ -2578,7 +2616,7 @@ impl Host {
                             presented: presented?,
                             for_whom: None,
                         },
-                        model,
+                        view,
                     ))
                 })
                 .unzip();
@@ -2588,9 +2626,11 @@ impl Host {
                 }
                 if let Some(done) = self.recall_reads(&reads, &span) {
                     rest = &rest[done.len()..];
-                    for ((req, model), answer) in reads.into_iter().zip(views).zip(done) {
+                    for ((req, (model, omit_raw)), answer) in reads.into_iter().zip(views).zip(done)
+                    {
+                        verbs.push(log_name(Some(req.verb.as_str())));
                         trace_call(began, before, req.verb.as_str());
-                        answers.push(wrap(self.answer_in_view(req.verb, answer, model)));
+                        answers.push(wrap(self.answer_in_view(req.verb, answer, model, omit_raw)));
                     }
                     continue;
                 }
@@ -2598,18 +2638,20 @@ impl Host {
             rest = tail;
             let answered = match serde_json::from_str::<Params>(one.get()) {
                 Ok(one) => {
+                    verbs.push(log_name(one.verb.as_deref()));
                     let verb = trace.then(|| one.verb.clone().unwrap_or_else(|| "-".into()));
-                    let answered = self.door_item(one, side);
+                    let answered = self.door_item(one, side, omit_raw);
                     if let Some(verb) = verb {
                         trace_call(began, before, &verb);
                     }
                     answered
                 }
-                Err(e) => Err((
-                    -32602,
-                    format!("the params do not read: {}", unquoted_text(&e, one.get())),
-                    None,
-                )),
+                Err(e) => {
+                    let raw = serde_json::from_str(one.get()).unwrap_or(Value::Null);
+                    verbs.push(AnswerMeta::item_verb(&raw));
+                    let why = unquoted(&e.to_string(), &raw);
+                    Err((-32602, format!("the params do not read: {why}"), None))
+                }
             };
             answers.push(wrap(answered));
         }
@@ -2703,7 +2745,13 @@ impl Host {
 
     /// One call of a `calls` line, under a handle of its own while the profile is on: it begins as the door takes the
     /// item up and ends with its answer; its record is said with the line's, after the reply.
-    fn door_item(&mut self, params: Params, side: Side) -> Result<Value, (i64, String, Option<Value>)> {
+    fn door_item(
+        &mut self,
+        mut params: Params,
+        side: Side,
+        omit_raw: bool,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        params.omit_raw |= omit_raw;
         let handle = self.steps_at(side).and_then(|observer| observer.line_read_when_on());
         Step::Parse.begins(handle.as_ref());
         let answered = self.door_call_stepped(params, side, handle.as_ref());
@@ -2790,6 +2838,7 @@ impl Host {
         side: Side,
     ) -> Result<Value, (i64, String, Option<Value>)> {
         let model = params.model_view();
+        let omit_raw = params.omits_raw();
         let taken = params.taken == Some(true);
         let (call, verb, input, place, presented) = self.call_parts(params, side)?;
         let called = verb.clone();
@@ -2820,7 +2869,7 @@ impl Host {
             _ => None,
         };
         let told = told.filter(|_| called == pack_model_routing::verbs::ATTEMPT_FREE_UNKEPT);
-        let mut answered = self.answer_in_view(called, answer, model);
+        let mut answered = self.answer_in_view(called, answer, model, omit_raw);
         if let (Ok(value), Some((call, ended)), Some(native)) = (&mut answered, told, &self.native)
         {
             if taken {
@@ -2831,6 +2880,7 @@ impl Host {
         answered
     }
 
+    #[cfg(test)]
     fn call_answer(
         &self,
         called: Name,
@@ -2846,13 +2896,24 @@ impl Host {
         json!({ "waiting": waiting })
     }
 
-    /// The one construction of a call's answer, on a line and on a WebSocket. `output_of` reads a done call's bytes as
-    /// the JSON of the verb's output form; the bytes themselves go beside it in either case.
+    /// WebSocket calls include the original bytes beside the JSON output.
     fn call_answer_with(
         &self,
         called: Name,
         answer: CallAnswer,
         output_of: impl FnOnce(&Forms, &Name, &[u8]) -> Option<Value>,
+    ) -> Result<Value, (i64, String, Option<Value>)> {
+        self.call_answer_with_raw(called, answer, output_of, false)
+    }
+
+    /// The one construction of a call's answer, on a line and on a WebSocket. `output_of` reads a done call's bytes as
+    /// the JSON of the verb's output form. Compact replies need only that form, never a hex copy of the bytes.
+    fn call_answer_with_raw(
+        &self,
+        called: Name,
+        answer: CallAnswer,
+        output_of: impl FnOnce(&Forms, &Name, &[u8]) -> Option<Value>,
+        omit_raw: bool,
     ) -> Result<Value, (i64, String, Option<Value>)> {
         match answer {
             CallAnswer::Done { output, receipt } => {
@@ -2867,7 +2928,6 @@ impl Host {
                         "output".into(),
                         output_of(&self.forms, &called, &invited_bytes).unwrap_or(Value::Null),
                     );
-                    map.insert("output_raw".into(), core_base::hex::encode(&output).into());
                     let address = self.ws_address_setting();
                     let line = InviteLine::new(
                         address.clone(),
@@ -2892,7 +2952,6 @@ impl Host {
                         "output".into(),
                         output_of(&self.forms, &called, &output).unwrap_or(Value::Null),
                     );
-                    map.insert("output_raw".into(), core_base::hex::encode(&output).into());
                     let address = self.ws_address_setting();
                     let line = MachineLine::new(address.clone(), offer).encode();
                     map.insert("machine_line".into(), Value::String(line));
@@ -2907,6 +2966,8 @@ impl Host {
                         "output".into(),
                         output_of(&self.forms, &called, &output).unwrap_or(Value::Null),
                     );
+                }
+                if !omit_raw {
                     map.insert("output_raw".into(), core_base::hex::encode(&output).into());
                 }
                 if partial {
@@ -2992,6 +3053,10 @@ struct Request<'a> {
 #[derive(serde::Deserialize, Default)]
 struct Params {
     verb: Option<String>,
+    #[serde(default)]
+    omit_raw: bool,
+    #[serde(default)]
+    wire: Option<String>,
     id_view: Option<Value>,
     args: Option<Box<RawValue>>,
     args_raw: Option<String>,
@@ -3032,6 +3097,12 @@ struct Params {
     state: Option<String>,
     /// Optional CL-4=A publish/push/release archival barrier flag (`group_commit_flush`).
     barrier: Option<bool>,
+}
+
+impl Params {
+    fn omits_raw(&self) -> bool {
+        self.omit_raw || self.wire.as_deref() == Some("compact")
+    }
 }
 
 /// One proof `arrived` reads a turn with: a call's name and the caller's proof over its challenge.
@@ -3290,7 +3361,8 @@ fn not_supplied(what: impl std::fmt::Display, why: &str) -> io::Error {
 }
 
 pub(super) fn tracing() -> bool {
-    std::env::var_os(TURN_TRACE_VAR).is_some()
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var_os(TURN_TRACE_VAR).is_some())
 }
 
 pub(super) fn trace_commit(event: &str, peer: core_machine::MachineId, at: u64) {
@@ -3300,7 +3372,7 @@ pub(super) fn trace_commit(event: &str, peer: core_machine::MachineId, at: u64) 
 }
 
 pub(super) fn trace_sent(peer: core_machine::MachineId, units: usize, took: Duration) {
-    if std::env::var_os(TURN_TRACE_VAR).is_some() {
+    if tracing() {
         let out = took.as_millis();
         eprintln!(
             "host.sent: {} {} units={units} out={out}",
@@ -3448,38 +3520,6 @@ fn may_change_ws_setting(what: &What) -> bool {
         | What::PeerFetch { .. }
         | What::Moment(_) => false,
     }
-}
-
-/// A line's method and, for a `call`, its verb (for `calls`, the verbs of its calls joined by `+`), as the trace says them.
-fn method_and_verb(line: &str) -> (String, String) {
-    let Ok(request) = serde_json::from_str::<Value>(line) else {
-        return ("-".into(), "-".into());
-    };
-    let method = request["method"].as_str().unwrap_or("-").to_string();
-    let verb_of = |params: &Value| params["verb"].as_str().map(str::to_string);
-    let verb = match &request["params"] {
-        Value::Object(_) if method == "calls" => {
-            request["params"]["calls"].as_array().map(|calls| {
-                calls
-                    .iter()
-                    .filter_map(|call| {
-                        verb_of(call).or_else(|| {
-                            call.as_str()
-                                .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                                .and_then(|call| verb_of(&call))
-                        })
-                    })
-                    .collect::<Vec<_>>()
-                    .join("+")
-            })
-        }
-        params => verb_of(params),
-    };
-    (
-        method,
-        verb.filter(|verb| !verb.is_empty())
-            .unwrap_or_else(|| "-".into()),
-    )
 }
 
 /// The call's id: from its name when the caller gives one, else fresh.
@@ -3791,166 +3831,122 @@ struct Connection {
     lines: u64,
 }
 
-/// The receipt of a call as the door's log reads it from the answer: its actor and whether it wrote.
-#[derive(serde::Deserialize)]
-struct HeardReceipt {
-    actor: Option<HeardHolder>,
-    #[serde(default)]
-    changed: Vec<de::IgnoredAny>,
-    #[serde(default)]
-    acts: Vec<de::IgnoredAny>,
+/// Only what the log prints crosses back beside the wire answer. In particular it keeps no output or arguments.
+#[derive(Default)]
+struct AnswerMeta {
+    method: String,
+    verbs: Vec<String>,
+    receipts: Vec<Option<LogReceipt>>,
 }
 
-#[derive(serde::Deserialize)]
-struct HeardHolder {
-    id: String,
-    kind: String,
+struct LogReceipt {
+    did: &'static str,
+    actor: Option<String>,
 }
 
-#[derive(serde::Deserialize)]
-struct Heard<'a> {
-    #[serde(borrow)]
-    result: Option<&'a RawValue>,
-    #[serde(borrow)]
-    error: Option<&'a RawValue>,
-}
-
-#[derive(serde::Deserialize)]
-struct HeardResult<'a> {
-    receipt: Option<HeardReceipt>,
-    #[serde(borrow)]
-    answers: Option<Vec<&'a RawValue>>,
-}
-
-#[derive(serde::Deserialize)]
-struct HeardError<'a> {
-    #[serde(borrow)]
-    data: Option<&'a RawValue>,
-}
-
-#[derive(serde::Deserialize)]
-struct HeardData {
-    receipt: Option<HeardReceipt>,
-}
-
-impl HeardReceipt {
-    fn did(&self) -> &'static str {
-        if self.changed.is_empty() && self.acts.is_empty() {
-            "read"
-        } else {
-            "act"
-        }
-    }
-    fn actor(&self) -> String {
-        self.actor.as_ref().map_or_else(
-            || "-".into(),
-            |actor| format!("{} {}", actor.kind.to_lowercase(), actor.id),
-        )
+impl LogReceipt {
+    /// Read the receipt already in the result (or the refusal's data), before the envelope is encoded.
+    fn of(data: &Value) -> Option<Self> {
+        let receipt = data.get("receipt")?.as_object()?;
+        let wrote = ["changed", "acts"].iter().any(|key| {
+            receipt
+                .get(*key)
+                .and_then(Value::as_array)
+                .is_some_and(|rows| !rows.is_empty())
+        });
+        let actor = receipt.get("actor").and_then(|actor| {
+            let kind = actor["kind"].as_str()?.to_lowercase();
+            let id = actor["id"].as_str()?;
+            Some(format!("{kind} {id}"))
+        });
+        Some(Self {
+            did: if wrote { "act" } else { "read" },
+            actor,
+        })
     }
 }
 
-/// The receipt one answer (`{"result": ..}` or `{"error": ..}`) carries, when it carries one.
-fn receipt_in(answer: &str) -> Option<HeardReceipt> {
-    let heard: Heard = serde_json::from_str(answer).ok()?;
-    match heard.result {
-        Some(result) => {
-            serde_json::from_str::<HeardResult>(result.get())
-                .ok()?
-                .receipt
-        }
-        None => {
-            serde_json::from_str::<HeardData>(
-                serde_json::from_str::<HeardError>(heard.error?.get())
-                    .ok()?
-                    .data?
-                    .get(),
-            )
-            .ok()?
-            .receipt
-        }
-    }
+/// One word of at most NAME_MOST bytes, else `-` (the log never carries what a line wrote).
+fn log_name(text: Option<&str>) -> String {
+    text.filter(|text| {
+        !text.is_empty()
+            && text.len() <= NAME_MOST
+            && !text.contains(|c: char| c.is_whitespace() || c.is_control())
+    })
+    .unwrap_or("-")
+    .to_string()
 }
 
-/// The receipts of a `calls` answer, one for each call in its order; of any other answer, its one.
-fn receipts_in(answer: &str, method: &str) -> Vec<Option<HeardReceipt>> {
-    let answers = (method == "calls")
-        .then(|| {
-            serde_json::from_str::<Heard>(answer)
-                .ok()?
-                .result
-                .and_then(|result| {
-                    serde_json::from_str::<HeardResult>(result.get())
-                        .ok()?
-                        .answers
+impl AnswerMeta {
+    fn single(method: Option<&str>, verb: Option<&str>) -> Self {
+        Self {
+            method: log_name(method),
+            verbs: vec![log_name(verb)],
+            receipts: Vec::new(),
+        }
+    }
+
+    /// Only malformed requests and the connection thread's immediate `whole_count` lack typed params.
+    fn fallback(method: Option<&str>, params: &Value) -> Self {
+        let mut meta = Self::single(method, params["verb"].as_str());
+        if meta.method == "calls"
+            && let Some(calls) = params["calls"].as_array()
+        {
+            meta.verbs = calls.iter().map(Self::item_verb).collect();
+            if meta.verbs.is_empty() {
+                meta.verbs.push("-".into());
+            }
+        }
+        meta
+    }
+
+    /// An unreadable item can still name a verb, including a call given as JSON text.
+    fn item_verb(item: &Value) -> String {
+        let inner = item
+            .as_str()
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        log_name(inner.as_ref().unwrap_or(item)["verb"].as_str())
+    }
+
+    fn result(&mut self, value: &Value) {
+        if self.method == "calls"
+            && let Some(answers) = value["answers"].as_array()
+        {
+            self.receipts = answers
+                .iter()
+                .map(|answer| {
+                    let data = answer
+                        .get("result")
+                        .unwrap_or_else(|| &answer["error"]["data"]);
+                    LogReceipt::of(data)
                 })
-        })
-        .flatten();
-    match answers {
-        Some(answers) => answers.iter().map(|one| receipt_in(one.get())).collect(),
-        None => vec![receipt_in(answer)],
-    }
-}
-
-/// A line's method and the verb of each of its calls (one for `call`, each for `calls`, `-` for none), for the door's log.
-fn method_and_verbs(line: &str) -> (String, Vec<String>) {
-    let Ok(request) = serde_json::from_str::<Value>(line) else {
-        return ("-".into(), vec!["-".into()]);
-    };
-    // A name as the log says it: one word of at most NAME_MOST bytes, else `-` (the log never carries what a line wrote).
-    let named = |text: Option<&str>| {
-        text.filter(|text| {
-            !text.is_empty()
-                && text.len() <= NAME_MOST
-                && !text.contains(|c: char| c.is_whitespace() || c.is_control())
-        })
-        .unwrap_or("-")
-        .to_string()
-    };
-    let method = named(request["method"].as_str());
-    let verb_of = |params: &Value| named(params["verb"].as_str());
-    let verbs = match request["params"]["calls"].as_array() {
-        Some(calls) if method == "calls" => calls
-            .iter()
-            .map(|call| {
-                match call
-                    .as_str()
-                    .and_then(|text| serde_json::from_str::<Value>(text).ok())
-                {
-                    Some(read) => verb_of(&read),
-                    None => verb_of(call),
-                }
-            })
-            .collect(),
-        _ => vec![verb_of(&request["params"])],
-    };
-    (
-        method,
-        if verbs.is_empty() {
-            vec!["-".into()]
+                .collect();
         } else {
-            verbs
-        },
-    )
+            self.receipts.push(LogReceipt::of(value));
+        }
+    }
 }
 
 /// The door's log of one line and its answer on a connection: its open at the first, then each call.
-fn log_answered(
+fn log_answered_meta(
     connection: &mut Option<Connection>,
     side: Side,
     accepted: u128,
-    line: &str,
-    answer: &str,
+    meta: AnswerMeta,
 ) {
-    let (method, verbs) = method_and_verbs(line);
-    let receipts = receipts_in(answer, &method);
+    let AnswerMeta {
+        method,
+        verbs,
+        receipts,
+    } = meta;
     let at = unix_ms();
     let connection = connection.get_or_insert_with(|| {
         let number = CONNECTIONS.fetch_add(1, Ordering::Relaxed) + 1;
         let actor = receipts
             .iter()
             .flatten()
-            .find(|receipt| receipt.actor.is_some())
-            .map_or_else(|| "-".into(), HeardReceipt::actor);
+            .find_map(|receipt| receipt.actor.clone())
+            .unwrap_or_else(|| "-".into());
         let side = match side {
             Side::Owners => "owners",
             Side::Seats => "seats",
@@ -3965,10 +3961,10 @@ fn log_answered(
     connection.lines += 1;
     for (n, verb) in verbs.iter().enumerate() {
         let receipt = receipts.get(n).and_then(Option::as_ref);
-        let did = receipt.map_or("-", HeardReceipt::did);
+        let did = receipt.map_or("-", |receipt| receipt.did);
         let actor = receipt
-            .map(HeardReceipt::actor)
-            .filter(|actor| actor != "-" && *actor != connection.actor)
+            .and_then(|receipt| receipt.actor.as_deref())
+            .filter(|actor| *actor != connection.actor)
             .map(|actor| format!(" {actor}"))
             .unwrap_or_default();
         log_line(format!(
@@ -4010,10 +4006,7 @@ fn peer_read_here(
     side: Side,
     given: Option<&Given>,
     fetch_nonce: &mut Option<(core_machine::MachineId, [u8; 32])>,
-) -> (
-    Option<String>,
-    Option<(Value, core_machine::MachineId, Vec<u8>)>,
-) {
+) -> (Option<String>, Option<What>) {
     if side != Side::Owners {
         return (None, None);
     }
@@ -4037,10 +4030,25 @@ fn peer_read_here(
             }
             Err(why) => (Some(error(id, -32602, &why, None)), None),
         },
-        Some("peer_read") => match given.verify_peer_read(fetch_nonce.take(), params().as_ref()) {
-            Ok((from, req_bytes)) => (None, Some((id, from, req_bytes))),
-            Err(why) => (Some(error(id, -32602, &why, None)), None),
-        },
+        Some("peer_read") => {
+            let params = params();
+            match given.verify_peer_read(fetch_nonce.take(), params.as_ref()) {
+                Ok((from, req_bytes)) => {
+                    let verb = params.as_ref().and_then(|p| p["verb"].as_str());
+                    let meta = AnswerMeta::single(Some("peer_read"), verb);
+                    (
+                        None,
+                        Some(What::PeerRead {
+                            meta,
+                            id,
+                            from,
+                            req_bytes,
+                        }),
+                    )
+                }
+                Err(why) => (Some(error(id, -32602, &why, None)), None),
+            }
+        }
         _ => (None, None),
     }
 }
@@ -4110,7 +4118,9 @@ fn conversation(
             .or_else(|| given_here(&line, given.as_ref()))
             .or_else(|| {
                 let counted = whole_count::here(&line, side, &talk.talks, &send, &waiting)?;
-                log_answered(connection, side, accepted, &line, &counted);
+                let raw: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                let meta = AnswerMeta::fallback(raw["method"].as_str(), &raw["params"]);
+                log_answered_meta(connection, side, accepted, meta);
                 Some(counted)
             });
         let (immediate, verified_peer_read) = match immediate {
@@ -4128,17 +4138,11 @@ fn conversation(
             continue;
         }
         let (reply, answer) = mpsc::channel();
-        let what = match verified_peer_read {
-            Some((id, from, req_bytes)) => What::PeerRead {
-                id,
-                from,
-                req_bytes,
-            },
-            None => What::Line {
-                line: line.clone(),
-                side,
-            },
-        };
+        let what = verified_peer_read.unwrap_or_else(|| What::Line {
+            line,
+            side,
+            meta: AnswerMeta::default(),
+        });
         let asked = Asked {
             what,
             reply: Reply::Line(reply, talk.stream.clone()),
@@ -4153,7 +4157,7 @@ fn conversation(
         waiting.store(true, Ordering::SeqCst);
         let Ok(answer) = answer.recv() else { return };
         // Said before the answer is written: the line a `stop` answers is in the log the host writes out before it ends.
-        log_answered(connection, side, accepted, &line, &answer.line);
+        log_answered_meta(connection, side, accepted, answer.meta);
         if writeln!(out, "{}", answer.line)
             .and_then(|()| out.flush())
             .is_err()

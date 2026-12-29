@@ -773,12 +773,13 @@ impl OwnKeyActs {
         framed: ActBody,
         signed_for_its_use: &dyn Fn(&SignedAct) -> bool,
     ) -> Result<SignedAct, Refusal> {
-        let mut state = self.state();
-        let Some(call) = state.running else {
-            return Err(no_key(
+        let not_running = || {
+            no_key(
                 "the key that must sign this act is on the caller's own device, and only a host's call asks a device to sign",
-            ));
+            )
         };
+        let state = self.state();
+        let call = state.running.ok_or_else(not_running)?;
         let asked_here = |body: &ActBody| {
             state
                 .asked
@@ -793,14 +794,24 @@ impl OwnKeyActs {
                         ..framed.clone()
                     }
                 && asked_here(&act.body)
-                && signed_for_its_use(act)
         };
-        if let Some(act) = state
+        let candidates: Vec<SignedAct> = state
             .handed
             .get(&call)
-            .and_then(|acts| acts.iter().find(fits))
-        {
-            return Ok(act.clone());
+            .into_iter()
+            .flatten()
+            .filter(fits)
+            .cloned()
+            .collect();
+        drop(state);
+
+        // Verification can take much longer than reading the frames. Never tie up other callers waiting on it.
+        if let Some(act) = candidates.into_iter().find(|act| signed_for_its_use(act)) {
+            return Ok(act);
+        }
+        let mut state = self.state();
+        if state.running != Some(call) {
+            return Err(not_running());
         }
         // The same frame asked again (its moment apart: the tick's resume after a yes, then the seat's telling) is
         // kept once: the device signs the first, which still fits.

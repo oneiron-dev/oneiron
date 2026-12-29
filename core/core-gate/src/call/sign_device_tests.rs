@@ -58,3 +58,41 @@ fn a_devices_act_on_the_policy_is_judged_by_the_devices_pins_for_that_use() {
         "a frequent act stays format 1"
     );
 }
+
+#[test]
+fn signed_as_framed_drops_mutex_before_signature_verification() {
+    let mut device = Keystore::in_memory();
+    let key = device.generate();
+    let chain = core_vault::start::start_a(&device, &key, [0; 32], Moment(10)).unwrap();
+    let act = chain.first();
+    let call = crate::CallId::of(&[b"device"]);
+    let acts = OwnKeyActs::default();
+    acts.runs(call);
+    let ask = acts
+        .signed_as_framed(act.body.clone(), &|_| unreachable!())
+        .unwrap_err();
+    assert_eq!(ask.word, crate::words::SIGN_THIS_FIRST);
+    acts.ran(call, true);
+    acts.hand(call, vec![act.clone()]);
+    acts.runs(call);
+    let verified = acts
+        .signed_as_framed(act.body.clone(), &|candidate| {
+            // Fail rather than hang if verification still holds the lock.
+            assert!(acts.0.try_lock().is_ok());
+            assert_eq!(acts.asked(call), [candidate.body.clone()]);
+            assert!(!acts.asked_in_this_run(call));
+            candidate.verify()
+        })
+        .unwrap();
+    assert_eq!(&verified, act);
+
+    // An unsuccessful verification must not put a frame back after the call ended.
+    let cleared = acts
+        .signed_as_framed(act.body.clone(), &|_| {
+            acts.ran(call, false);
+            false
+        })
+        .unwrap_err();
+    assert_eq!(cleared.word, crate::words::NO_KEY_HERE);
+    assert!(acts.asked(call).is_empty());
+}

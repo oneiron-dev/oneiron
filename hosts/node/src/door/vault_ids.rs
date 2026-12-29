@@ -14,6 +14,7 @@ impl Host {
         verb: Name,
         answer: CallAnswer,
         model: bool,
+        omit_raw: bool,
     ) -> Result<Value, (i64, String, Option<Value>)> {
         let projected = match &answer {
             CallAnswer::Done { output, .. } if model => {
@@ -27,7 +28,7 @@ impl Host {
             }
             _ => None,
         };
-        let mut result = self.call_answer(verb, answer)?;
+        let mut result = self.call_answer_with_raw(verb, answer, super::Forms::output, omit_raw)?;
         if let Some(value) = projected {
             result["model_output"] = value;
         }
