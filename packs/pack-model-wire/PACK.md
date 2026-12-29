@@ -5,12 +5,20 @@ the class of a failure from the closed list of `model.slot`. A wire opens no con
 called only as the filler of `model.slot` (`serve`, `describe`), named by a `model.provider` row of the model pack;
 the hosted speech wire also declares the entries of `agentvoice.cloner` (make, look, delete).
 
-The cloner's make and delete leave at the commit: the make answers "making" with no id
-(the look finds the voice later), and a delete answers `deleted: false`, which the offering pack reads as not known
-yet. When the core tells how the request ended, the wire tells the offering pack: a make done with the provider's
-voice id or not done with the word, a delete done or not done; an end nobody could confirm is told as nothing.
-The Responses wire declares one row per run and provider (the provider's id of the earlier answer and its time,
-no content) and writes none: the port's request carries no id of the run.
+The slot waits for one provider answer. An embedding request carries a whole batch of text
+parts, one vector per part. A named route selects its entry in `<pack>.servers` before the
+provider-wide entry; the host, base and login must still match the selected endpoint.
+
+System One takes one JSON text part (questions and shared state) and returns the JSON answer
+as text. Supply images already within `wire_system_one.image_edge_max`. For ComfyUI, give the
+`ComfyWorkflow` object as the provider's JSON options, keyed by the route's provider. Its
+graph, prompt, width, height, optional params and references, and output_node describe the
+workflow. The image call supplies the prompt, size, parameters and reference images. Both
+servers require the route's bound login.
+
+The cloner's make and delete leave at the commit: the make answers "making" with no id and
+a delete answers `deleted: false` (not known yet). A failed operation is reported with its
+failure word. An unconfirmed end keeps its pending request; it proves neither outcome.
 
 ## Responses: provider retention
 
@@ -20,6 +28,9 @@ Responses requests send `store: false` by default. Use `models.responses_store` 
 an Owner Grant naming that key can change it.
 
 Turning it on sends `store: true`. The provider may retain responses under its own terms,
-allowing a conversation to resume by response id. Reconnecting a socket only restores the
+allowing a conversation to resume by response id. The wire saves the id, time and item
+fingerprints, not the conversation. It sends only new items for an exact continuation on
+the same run, route and model. Direct calls without a shared run are isolated by act.
+Reconnecting a socket only restores the
 connection; it does not enable retention. Turning the setting off changes future requests.
 It does not delete responses already stored at the provider.

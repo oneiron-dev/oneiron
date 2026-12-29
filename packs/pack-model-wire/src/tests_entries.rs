@@ -19,6 +19,8 @@ use serde_json::json;
 use std::cell::RefCell;
 use std::collections::VecDeque;
 
+mod awaited;
+
 fn id(text: &str) -> Id {
     Id::of(Purpose::new("model-wire.tests"), &[text.as_bytes()])
 }

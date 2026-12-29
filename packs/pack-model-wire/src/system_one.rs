@@ -215,10 +215,12 @@ pub const NATIVE_BUDGET_KEY: &str = "budget_ms";
 /// the body names (old `<model>-<version>`: the provider's own name of the offer);
 /// `budget_ms` is the call's time left for a server that takes a native budget (whole milliseconds, rounded down by
 /// the caller), and a call with none left is answered as timed out, unsent. `image_edge_max` is the Setting
-/// `wire_system_one.image_edge_max` (old `MAX_IMAGE_EDGE`). NOT kept: the fitting of each image to it (the old
-/// downscale needs an image codec this crate does not name) and, with it, an image's name in the state.
+/// `wire_system_one.image_edge_max` (old `MAX_IMAGE_EDGE`). The slot accepts only
+/// images already within the limit; it does not resample an image.
 pub fn build_request(request: &PackRequest, pinned_model: &str, budget_ms: Option<u64>, image_edge_max: u32) -> WireResult<WireRequest> {
-    let _ = image_edge_max;
+    if image_edge_max == 0 && !request.images.is_empty() {
+        return Err(invalid("wire_system_one.image_edge_max"));
+    }
     if pinned_model.trim().is_empty() {
         return Err(invalid("model pin"));
     }
@@ -256,6 +258,68 @@ pub fn build_request(request: &PackRequest, pinned_model: &str, budget_ms: Optio
         headers.push((IMAGES_HEADER.to_owned(), "true".to_owned()));
     }
     Ok(WireRequest { method: "POST".into(), path: PATH.into(), query: Vec::new(), headers, body: body.to_string().into_bytes() })
+}
+
+/// The wire does not have an image resampler. Check the encoded dimensions
+/// before handing images to the native packer, refusing unknown sizes as well.
+pub(crate) fn check_images(request: &PackRequest, max: u32) -> WireResult<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+
+    for (media, data) in &request.images {
+        let size = STANDARD.decode(data).ok().and_then(|bytes| {
+            image_size(media.strip_prefix("image/").unwrap_or(media), &bytes)
+        });
+        if !size.is_some_and(|(w, h)| w != 0 && h != 0 && w.max(h) <= max) {
+            return Err(invalid("wire_system_one.image_edge_max"));
+        }
+    }
+    Ok(())
+}
+
+fn image_size(format: &str, bytes: &[u8]) -> Option<(u32, u32)> {
+    match format {
+        "png" if bytes.starts_with(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR") => Some((
+            u32::from_be_bytes(bytes.get(16..20)?.try_into().ok()?),
+            u32::from_be_bytes(bytes.get(20..24)?.try_into().ok()?),
+        )),
+        "jpeg" | "jpg" if bytes.starts_with(b"\xff\xd8") => jpeg_size(&bytes[2..]),
+        "webp" if bytes.starts_with(b"RIFF") && bytes.get(8..12)? == b"WEBP" => {
+            let data = bytes.get(20..)?;
+            match bytes.get(12..16)? {
+                b"VP8X" => {
+                    let edge = |v: &[u8]| 1 + u32::from_le_bytes([v[0], v[1], v[2], 0]);
+                    Some((edge(data.get(4..7)?), edge(data.get(7..10)?)))
+                }
+                b"VP8L" if data.first() == Some(&0x2f) => {
+                    let n = u32::from_le_bytes(data.get(1..5)?.try_into().ok()?);
+                    Some((1 + (n & 0x3fff), 1 + ((n >> 14) & 0x3fff)))
+                }
+                b"VP8 " if data.get(3..6)? == b"\x9d\x01\x2a" => {
+                    let edge = |v: &[u8]| u32::from(u16::from_le_bytes([v[0], v[1]]) & 0x3fff);
+                    Some((edge(data.get(6..8)?), edge(data.get(8..10)?)))
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn jpeg_size(mut bytes: &[u8]) -> Option<(u32, u32)> {
+    while let [0xff, marker, hi, lo, rest @ ..] = bytes {
+        let length = usize::from(u16::from_be_bytes([*hi, *lo])).checked_sub(2)?;
+        let (segment, next) = rest.split_at_checked(length)?;
+        match marker {
+            0xc0..=0xc3 | 0xc5..=0xc7 | 0xc9..=0xcb | 0xcd..=0xcf => {
+                let height = u16::from_be_bytes(segment.get(1..3)?.try_into().ok()?);
+                let width = u16::from_be_bytes(segment.get(3..5)?.try_into().ok()?);
+                return Some((width.into(), height.into()));
+            }
+            0xda | 0xd9 => return None,
+            _ => bytes = next,
+        }
+    }
+    None
 }
 
 #[cfg(test)]

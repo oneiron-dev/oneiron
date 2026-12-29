@@ -7,12 +7,14 @@
 //! The old rule kept (`crates/oneiron-llm/src/{anthropic,openai_compat}/backend.rs`, `gemini/mod.rs`): a request is
 //! checked before it is built; a status becomes one failure class; one request for one attempt.
 
+mod chain;
 mod named;
+mod servers;
 mod window_codec;
 
 use crate::Wire;
 use crate::capabilities::parts;
-use crate::declaration::{declaration, operation};
+use crate::declaration::{declaration, intermediate, operation};
 use crate::forms::{
     CallKind, CloneDelete, CloneDeleted, CloneLook, CloneMade, CloneMake, CloneSeen, CloneSent,
     CloneTold, DETAIL_MAX_BYTES, Failure, FailureClass, Part, RESETS_MAX, Route, Served,
@@ -42,7 +44,7 @@ const SEND_NOT_CONFIRMED: &str = "gate.send_not_confirmed";
 
 enum Target<'a> {
     Legacy(String),
-    Named(&'a Value),
+    Named(named::Server<'a>),
 }
 
 /// Authority was checked when the Vault setting was written. Only an explicit true
@@ -159,10 +161,9 @@ fn speech_hosted_kind_matches(codec: &str, kind: CallKind) -> bool {
     }
 }
 
-/// Whether the body builds the requests of a wire: System One's and ComfyUI's rows stand at the bound login's
-/// destination while their serve through the body is a later run's (MW-1); the sessions wait for need G25. The same
-/// wires end `build` with `not served yet`.
-pub fn builds_requests(wire: Wire) -> bool {
+/// Only fixed-endpoint requests can be rebuilt by the window planner. The bound-login
+/// servers and the socket sessions have no such plan.
+fn has_window(wire: Wire) -> bool {
     !matches!(
         wire,
         Wire::SystemOne
@@ -248,22 +249,19 @@ impl WireBody {
     /// The fixed-endpoint window codec can rebuild only ordinary requests. Never
     /// reinterpret a named target as one, even if their host names coincide.
     fn admit(&self, cx: &ActContext, request: &SlotRequest) -> Result<String, SlotAnswer> {
-        match self.target(cx, request)? {
+        match self.target(cx, request, None)? {
             Target::Legacy(host) => Ok(host),
             Target::Named(_) => Err(failed(FailureClass::RouteRefused, "named route")),
         }
     }
 
-    /// The check before a request is built: the kind and codec this wire carries, a host its table declares. A
-    /// request this wire cannot carry ends the call (`unsupported`); a host it has no row for is a route refused
-    /// (it hands on). A row at the bound login's destination names no host here: the wires that have only such rows
-    /// (System One, ComfyUI) are not served through the body yet (MW-1). A row at the host a Setting names (the
-    /// Owner's own server, MW-1) admits a route while that Setting names a server; the Gate then holds the request
-    /// to that very host (another is `gate.request_not_declared`, handed on as `not_sent`).
+    /// A bound-login row requires a login; the broker checks the destination. Named
+    /// servers are checked separately against the selected entry, never as fixed hosts.
     fn target<'a>(
         &self,
         cx: &'a ActContext,
         request: &SlotRequest,
+        route_name: Option<&str>,
     ) -> Result<Target<'a>, SlotAnswer> {
         if !kinds(self.wire).contains(&request.kind) {
             return Err(failed(FailureClass::Unsupported, "kind"));
@@ -279,11 +277,14 @@ impl WireBody {
             .host
             .clone()
             .ok_or_else(|| failed(FailureClass::RouteRefused, "no host"))?;
-        if let Some(entry) = named::entry(self.wire, cx, &request.route.provider) {
+        if let Some(entry) = named::entry(self.wire, cx, &request.route.provider, route_name)? {
             return Ok(Target::Named(entry));
         }
         let declared = self.declaration.requests.shapes.iter().any(|shape| {
             match shape.setting_naming_the_host() {
+                None if shape.host == crate::requests::hosts::AT_LOGIN => {
+                    request.route.login.is_some() && !host.trim().is_empty()
+                }
                 None => shape.host == host,
                 Some(key) if key == keys::CHAT_OWN_SERVER.as_str() => cx
                     .settings
@@ -300,8 +301,13 @@ impl WireBody {
     }
 
     /// An ordinary request uses the route's base, both here and in the window codec.
-    fn build(&self, cx: &ActContext, request: &SlotRequest) -> WireResult<WireRequest> {
-        let built = self.build_request(cx, request, false)?;
+    fn build(
+        &self,
+        cx: &ActContext,
+        request: &SlotRequest,
+        chain: &responses::ResponsesChain,
+    ) -> WireResult<WireRequest> {
+        let built = self.build_request(cx, request, false, chain)?;
         Ok(Self::under_base(&request.route, built))
     }
 
@@ -311,6 +317,7 @@ impl WireBody {
         cx: &ActContext,
         request: &SlotRequest,
         stream: bool,
+        chain: &responses::ResponsesChain,
     ) -> WireResult<WireRequest> {
         // The limits of the offer's model, as the walk copied them from its row: the check before a request is built.
         let limits = &request.limits;
@@ -332,24 +339,21 @@ impl WireBody {
                 stream,
             ),
             Wire::Gemini => gemini::build_request(request, limits, false),
-            Wire::Responses => responses::build_turn(
-                request,
-                limits,
-                &responses::ResponsesChain::default(),
-                owner_store(cx),
-                stream,
-            )
-            .map(|turn| turn.request),
-            // Named sends hold exactly one request, not one per input part.
+            Wire::Responses => {
+                responses::build_turn(request, limits, chain, owner_store(cx), stream)
+                    .map(|turn| turn.request)
+            }
             Wire::Embed => {
-                let (_, documents) = embed_documents(request)?;
-                let [document]: [_; 1] = documents.try_into().map_err(|_| {
-                    crate::wire_common::fail(
+                let (_, mut batches) = embed_documents(request)?;
+                // Only mixed modalities requiring distinct HTTP requests cannot
+                // share a named hold. One batch may contain any number of inputs.
+                match batches.pop() {
+                    Some(batch) if batches.is_empty() => Ok(batch.request),
+                    _ => Err(crate::wire_common::fail(
                         FailureClass::InvalidRequest,
-                        "multiple embed requests",
-                    )
-                })?;
-                Ok(document.request)
+                        "incompatible embedding modalities",
+                    )),
+                }
             }
             Wire::Rerank => Err(Failure {
                 detail: "several requests".into(),
@@ -365,13 +369,13 @@ impl WireBody {
             Wire::SpeechHosted => {
                 speech_hosted::speech_request(hosted(&request.route.codec), request)
             }
-            // System One and ComfyUI: their rows stand at the bound login's destination, and the serve through the body
-            // is a later run's (MW-1); the sessions wait for need G25. No request is built.
-            Wire::SystemOne
-            | Wire::SpeechSoniox
-            | Wire::SpeechVoxcpm2
-            | Wire::SpeechIrodori
-            | Wire::ImageComfyui => Err(Failure {
+            Wire::SystemOne => self.tag_request(cx, request),
+            Wire::ImageComfyui => Err(crate::wire_common::fail(
+                FailureClass::Unsupported,
+                "several requests",
+            )),
+            // Only the socket sessions still require G25.
+            Wire::SpeechSoniox | Wire::SpeechVoxcpm2 | Wire::SpeechIrodori => Err(Failure {
                 detail: "not served yet".into(),
                 ..Failure::of(FailureClass::Unsupported)
             }),
@@ -395,6 +399,9 @@ impl WireBody {
                 _ => chat::classify_status(reply),
             };
             return SlotAnswer::Failed(bounded(failure));
+        }
+        if self.wire == Wire::SystemOne {
+            return self.tag_answer(cx, request, far);
         }
         if self.wire == Wire::SpeechHosted && request.kind == CallKind::Speak {
             // A spoken answer is audio, not JSON.
@@ -473,6 +480,63 @@ impl WireBody {
         }
     }
 
+    fn send_step(
+        &self,
+        request: &SlotRequest,
+        host: &str,
+        built: WireRequest,
+        core: &dyn CoreCalls,
+    ) -> Result<FarAnswer, Result<Answer, Refusal>> {
+        let step = intermediate(self.wire).expect("a multi-send wire");
+        self.request_out(&request.route, host, step, built, core)
+    }
+
+    /// The intermediate fill is private to this wire. The only result needed
+    /// again after another hold is a filename or numeric scores, never content.
+    fn step(&self, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        if core.calling_pack() != Some(self.wire.pack()) {
+            return Err(self.refusal(words::NOT_CARRIED, "not this wire's request"));
+        }
+        let input = postcard::from_bytes::<ActInput>(input)
+            .map_err(|_| self.refusal(words::UNREADABLE, "intermediate request"))?;
+        let call = self.port_call(ports::OP_SEND, None);
+        let mut far = match self.far_answer(core.call_port(&call, &input.args, None)) {
+            Ok(far) => far,
+            Err(answer) => return answer,
+        };
+        if (200..300).contains(&far.status) {
+            let json = serde_json::from_slice::<serde_json::Value>(&far.body).unwrap_or_default();
+            let kept = if self.wire == Wire::ImageComfyui {
+                serde_json::json!({"name": json["name"].as_str()})
+            } else {
+                let scores: Vec<_> = json["results"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|row| {
+                        serde_json::json!({
+                            "index": row["index"].as_u64(),
+                            "relevance_score": row["relevance_score"].as_f64()
+                        })
+                    })
+                    .collect();
+                let usage = &json["usage"];
+                let tokens = usage
+                    .get("total_tokens")
+                    .unwrap_or(&usage["prompt_tokens"])
+                    .as_u64();
+                serde_json::json!({"results": scores, "usage": {"total_tokens": tokens}})
+            };
+            far.body = kept.to_string().into_bytes();
+        } else {
+            far.body.clear();
+        }
+        Ok(Answer {
+            output: far.encode(),
+            ..Answer::default()
+        })
+    }
+
     /// One request through the operation `op` of the wire's own port, to `host`, signed in with the route's login
     /// named by its handle only (the broker places the value).
     fn request_out(
@@ -511,6 +575,9 @@ impl WireBody {
     /// One outside port call for `op`, carrying `until` when a call deadline is stated (need MW-16).
     fn port_call(&self, op: &str, until: Option<core_pack_api::rows::scope::Moment>) -> PortCall {
         let call = PortCall::new(self.wire.provider_port(), operation(self.wire, op));
+        if Some(op) == intermediate(self.wire) {
+            return call.filled_by(self.wire.pack());
+        }
         match until {
             Some(deadline) => call.until(deadline),
             None => call,
@@ -547,17 +614,36 @@ impl WireBody {
         }
     }
 
-    /// The entry for `model.slot.serve`: one request, one answer (an embedding call: one request per document).
+    /// `SlotRequestOnRoute` is exactly a SlotRequest followed by its route
+    /// name. A malformed suffix is never a request on the default route.
+    fn slot_request(&self, input: &[u8]) -> Result<(SlotRequest, Option<String>), Refusal> {
+        let bad = |_| self.refusal(words::UNREADABLE, "the slot request");
+        let frame: ActInput = postcard::from_bytes(input).map_err(bad)?;
+        let (request, tail) = postcard::take_from_bytes(&frame.args).map_err(bad)?;
+        if tail.is_empty() {
+            return Ok((request, None));
+        }
+        let (route_name, rest) = postcard::take_from_bytes(tail).map_err(bad)?;
+        if !rest.is_empty() {
+            return Err(self.refusal(words::UNREADABLE, "the slot route"));
+        }
+        Ok((request, Some(route_name)))
+    }
+
     fn serve(
         &self,
         cx: &ActContext,
+        view: &dyn View,
         mut request: SlotRequest,
+        route: Option<&str>,
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        if let Some(answer) = named::resume(self.wire, core) {
-            return Ok(answer);
+        if crate::requests::servers_path(self.wire).is_some()
+            && let Some(outcome) = core.named_outcome()
+        {
+            return self.resume(cx, view, &request, route, core, outcome);
         }
-        let target = match self.target(cx, &request) {
+        let target = match self.target(cx, &request, route) {
             Ok(target) => target,
             Err(answer) => return Ok(answered(&answer)),
         };
@@ -566,34 +652,46 @@ impl WireBody {
         if request.deadline.is_some_and(|deadline| cx.at >= deadline) {
             return Ok(answered(&failed(FailureClass::Timeout, "deadline")));
         }
+        if self.wire == Wire::Responses {
+            strip_response_controls(&mut request);
+        }
         let host = match target {
-            Target::Named(entry) => {
-                if self.wire == Wire::Responses {
-                    strip_response_controls(&mut request);
-                }
-                return self.send_named(cx, &request, entry, core);
+            Target::Named(server) => {
+                let endpoint = Some(server.endpoint.digest);
+                let chain = self.chain(cx, view, core, &request, route, endpoint)?;
+                return self.send_named(cx, &request, server, chain, core);
             }
             Target::Legacy(host) => host,
         };
-        if self.wire == Wire::Embed {
-            return self.serve_embed(&request, &host, core);
+        match self.wire {
+            Wire::Embed => return self.serve_embed(&request, &host, core),
+            Wire::Rerank => return self.serve_rerank(cx, &request, &host, core),
+            Wire::ImageComfyui => return self.render(cx, &request, &host, core),
+            _ => {}
         }
-        if self.wire == Wire::Rerank {
-            return self.serve_rerank(cx, &request, &host, core);
-        }
-        let built = match self.build(cx, &request) {
+        let chain = self.chain(cx, view, core, &request, route, None)?;
+        let built = match self.build(cx, &request, &chain.prior) {
             Ok(built) => built,
             Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
         };
-        match self.send(&request, &host, built, core) {
-            Ok(far) => Ok(answered(&self.settle(cx, &request, &far))),
-            Err(answer) => answer,
-        }
+        let far = match self.send(&request, &host, built, core) {
+            Ok(far) => far,
+            Err(answer) => return answer,
+        };
+        let answer = self.settle(cx, &request, &far);
+        let id = if self.wire == Wire::Responses && owner_store(cx) {
+            serde_json::from_slice::<serde_json::Value>(&far.body)
+                .ok()
+                .and_then(|json| json["id"].as_str().map(str::to_owned))
+        } else {
+            None
+        };
+        Ok(chain.finish(cx, &request, id.as_deref(), &answer))
     }
 
     /// An embedding call (PORT of `embed_released` of the old `crates/oneiron-llm/src/openai_compat/media.rs`): the
-    /// whole call is checked before its first document is sent; each document is one request; the vectors in
-    /// order, all of one width; the tokens summed, none when no answer reported any.
+    /// whole call is checked before its first batch is sent. Each batch answers in index
+    /// order, all vectors of one width; tokens are unknown if no batch counted them.
     fn serve_embed(
         &self,
         request: &SlotRequest,
@@ -633,6 +731,10 @@ impl WireBody {
             let Some(got) = shape.vectors(&reply, document.count) else {
                 return Ok(answered(&failed(FailureClass::Empty, "vectors")));
             };
+            if !split {
+                let dimensions = request.params.get("dimensions").map(String::as_str);
+                return Ok(answered(&embedded(got, shape.tokens(&reply), dimensions)));
+            }
             vectors.extend(got);
             if let Some(more) = shape.tokens(&reply) {
                 tokens = Some(tokens.unwrap_or(0).saturating_add(more));
@@ -664,7 +766,13 @@ impl WireBody {
         for batch in rerank::batches(&documents, size) {
             let built = rerank::batch_request(&request.model, query, &batch);
             let built = Self::under_base(&request.route, built);
-            let far = match self.send(request, host, built, core) {
+            let more = batch.offset + batch.documents.len() < documents.len();
+            let result = if more {
+                self.send_step(request, host, built, core)
+            } else {
+                self.send(request, host, built, core)
+            };
+            let far = match result {
                 Ok(far) => far,
                 // Old FIX 11228: a later batch that does not leave ends the call with what the batches before it
                 // scored; with none scored, the call's own answer (a refusal, a hold) stands. A held batch is
@@ -672,7 +780,15 @@ impl WireBody {
                 // journalled or done with its answer not at hand LEAVES, so its part ends `CutAfterSend`, the
                 // class a caller never sends again by itself.
                 Err(answer) if scores.iter().all(Option::is_none) => return answer,
-                Err(Ok(held)) => return Ok(held),
+                Err(Ok(answer)) => {
+                    // An awaited refusal is a typed failure, not a hold. Keep
+                    // the scores of earlier batches even on that path.
+                    if let Ok(SlotAnswer::Failed(failure)) = postcard::from_bytes(&answer.output) {
+                        stopped = Some(failure);
+                        break;
+                    }
+                    return Ok(answer);
+                }
                 Err(Err(refusal)) => {
                     let left = refusal.word == self.wire.name(words::ANSWER_NOT_AT_HAND);
                     let class = if left {
@@ -795,7 +911,7 @@ impl WireBody {
         let far = match self.call_out(
             &make.route,
             &host,
-            ports::OP_SEND,
+            ports::OP_CLONE_MAKE,
             Self::under_base(&make.route, built),
             None,
             core,
@@ -995,9 +1111,8 @@ impl WireBody {
     /// The outcome entry of the make (`ToldOf::Made`) or of the delete (`ToldOf::Deleted`): only the core calls it,
     /// at the place the entry that sent was handed, under the request's key; the offerer's act id is the sent row's.
     /// A make the provider took names its voice id: done; any other end the core proves: not done, with its word.
-    // NAMES-GAP[agent-voices]: CloneTold has no field for a doubt, so what the core tells as NOT CONFIRMED is told
-    // as nothing: never as not done (the request may have left); the pointer stays for a look. So is a delete's
-    // answer that proves neither end (`delete_end`): never "deleted", never "not deleted".
+    /// CloneTold has no third state. Keep the correlation row on doubt: neither a
+    /// positive nor a negative report is justified until a definite end is known.
     fn clone_end(
         &self,
         cx: &ActContext,
@@ -1006,7 +1121,7 @@ impl WireBody {
         told: OutcomeTold,
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        // The offerer's act id, kept by the entry that sent at its place; the end is told once, so the row goes.
+        // Consume the send only after its definite end has reached the offerer.
         let key = sent_key(told.act, told.request);
         let Some(row) = view.get(&key).filter(|row| row.place.is_inside(&cx.place)) else {
             return Ok(answered(&()));
@@ -1028,11 +1143,7 @@ impl WireBody {
             )
         };
         let (done, provider_voice_id, word) = match told.outcome {
-            OutsideOutcome::NotConfirmed => return Ok(gone),
-            // The core tells a far side's 4xx as failed, with its word and no status (core `tick/markers.rs`): a delete
-            // answered 404 is among them, no proof either way (`delete_end`), so a delete's failure is told as nothing
-            // (need MW-24: the far side's answer on a failed send). A make's failure: not made.
-            OutsideOutcome::Failed { .. } if what == ToldOf::Deleted => return Ok(gone),
+            OutsideOutcome::NotConfirmed => return Ok(answered(&())),
             OutsideOutcome::Failed { word } => (false, None, word.to_string()),
             OutsideOutcome::Sent { answer } => {
                 let far = FarAnswer::read(&answer).ok_or_else(|| {
@@ -1045,7 +1156,7 @@ impl WireBody {
                     (ToldOf::Deleted, _) => match delete_end(far.status) {
                         Some(true) => (true, None, String::new()),
                         Some(false) => refused(),
-                        None => return Ok(gone),
+                        None => return Ok(answered(&())),
                     },
                     (ToldOf::Made, false) => refused(),
                     // The shapes of the two vendors' answers do not overlap (`voice_id`, `id`): the one that reads.
@@ -1178,8 +1289,11 @@ impl CompiledBody for WireBody {
             }));
         }
         if name == &wire.serve() {
-            let request: SlotRequest = self.decode(name, input)?;
-            return self.serve(cx, request, core);
+            let (request, route) = self.slot_request(input)?;
+            return self.serve(cx, view, request, route.as_deref(), core);
+        }
+        if intermediate(wire).is_some_and(|step| name == &wire.name(step)) {
+            return self.step(input, core);
         }
         if wire.fills_cloner() && name == &wire.name("clone_make") {
             return self.clone_make(cx, self.decode(name, input)?, core);
@@ -1213,6 +1327,6 @@ impl CompiledBody for WireBody {
     }
 
     fn window_codec(&self) -> Option<&dyn core_pack_api::leave::WindowCodec> {
-        builds_requests(self.wire).then_some(self)
+        has_window(self.wire).then_some(self)
     }
 }

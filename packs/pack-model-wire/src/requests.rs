@@ -121,5 +121,18 @@ pub fn has_class(wire: Wire, class: RequestClass) -> bool {
 /// An awaited send keeps the act waiting and runs it again with the far side's answer.
 /// One hold covers one HTTP request, which can be a whole batch of texts for Embed.
 pub fn awaits_answer(wire: Wire) -> bool {
-    matches!(wire, Wire::Chat | Wire::Embed)
+    matches!(
+        wire,
+        Wire::Chat
+            | Wire::Responses
+            | Wire::Embed
+            | Wire::Gemini
+            | Wire::Rerank
+            | Wire::SpeechHosted
+            | Wire::ImageOpenai
+            | Wire::ImageGemini
+            | Wire::ImageOpenrouter
+            | Wire::SystemOne
+            | Wire::ImageComfyui
+    )
 }

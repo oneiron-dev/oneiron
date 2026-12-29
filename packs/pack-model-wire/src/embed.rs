@@ -224,6 +224,23 @@ impl EmbedShape {
             };
             return Ok(vec![self.document(request, wire_model, words.len(), field, json!(words), kind)?]);
         }
+        // Cohere's images and Infinity's inputs each share a single modality per
+        // request. Batch all documents of that modality in the same awaited send.
+        if matches!(self, Self::Cohere | Self::Infinity)
+            && all.iter().all(|part| modality(part) == modality(all[0]))
+        {
+            let field = if self == Self::Cohere { "images" } else { "input" };
+            let inputs = all.iter().map(|part| part_input(part)).collect::<WireResult<Vec<_>>>()?;
+            let document = self.document(
+                request,
+                wire_model,
+                inputs.len(),
+                field,
+                Value::Array(inputs),
+                json!(modality(all[0])),
+            )?;
+            return Ok(vec![document]);
+        }
         if self == Self::Jina {
             let inputs = all.iter().map(|part| jina_input(part)).collect::<WireResult<Vec<Value>>>()?;
             return Ok(vec![self.document(request, wire_model, inputs.len(), "input", json!(inputs), Value::Null)?]);

@@ -210,6 +210,7 @@ pub mod ports {
     /// The last segment of each operation of a wire's own outside port (`<pack>.provider.<last>`).
     pub const OP_READ: &str = "read";
     pub const OP_SEND: &str = "send";
+    pub const OP_CLONE_MAKE: &str = "clone_make";
     pub const OP_DELETE: &str = "delete";
 }
 

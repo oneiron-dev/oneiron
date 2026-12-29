@@ -84,8 +84,8 @@ impl ResponsesTurn {
 /// and the digests of the items it covered.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ResponsesChain {
-    response_id: Option<String>,
-    digests: Vec<Id>,
+    pub(crate) response_id: Option<String>,
+    pub(crate) digests: Vec<Id>,
 }
 
 impl ResponsesChain {
@@ -217,7 +217,7 @@ pub fn build_turn(request: &SlotRequest, limits: &ModelLimits, chain: &Responses
     if let Some(schema) = &request.schema {
         head.insert("text".to_owned(), json!({ "format": { "type": "json_schema", "name": "oneiron_response", "schema": json_text(schema)? } }));
     }
-    let items: Vec<Value> = request.messages.iter().flat_map(|message| responses_items(message, Some(wire_model))).collect();
+    let items = input_items(request);
     let (previous, input) = chain.plan(&items);
     if stream {
         head.insert("stream".into(), Value::Bool(true));
@@ -237,6 +237,14 @@ pub fn build_turn(request: &SlotRequest, limits: &ModelLimits, chain: &Responses
         body,
     };
     Ok(ResponsesTurn { request, items, chained, stored: store })
+}
+
+pub(crate) fn input_items(request: &SlotRequest) -> Vec<Value> {
+    request
+        .messages
+        .iter()
+        .flat_map(|message| responses_items(message, Some(&request.model)))
+        .collect()
 }
 
 /// Old `openai_responses_items`: one message as input items. A reasoning part this codec read with its encrypted

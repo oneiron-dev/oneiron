@@ -16,7 +16,8 @@ pub use forms_model_call::{
     ReasoningKind, Role, SlotAnswer, SpentKind, Terminal, ToolSpec, Usage,
 };
 pub use forms_model_slot::{
-    LoginHandle, ModelHere, ModelLimits, Route, SlotDescribed, SlotRequest, StreamEvent,
+    LoginHandle, ModelHere, ModelLimits, Route, SlotDescribed, SlotRequest, SlotRequestOnRoute,
+    StreamEvent,
 };
 use serde::{Deserialize, Serialize};
 

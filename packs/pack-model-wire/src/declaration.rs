@@ -32,22 +32,13 @@ pub fn declaration(wire: Wire) -> Declaration {
     let mut d = Declaration::new(wire.pack(), VERSION);
     d.body = BodyForm::Compiled;
     let requests = requests(wire);
-    // A wire leaves when its table has a row and the body builds its requests: System One's and ComfyUI's rows stand
-    // at the bound login's destination while their serve through the body is a later run's (MW-1).
-    let leaves = !requests.shapes.is_empty() && crate::body::builds_requests(wire);
+    let leaves = !requests.shapes.is_empty();
     let mut effects = Vec::new();
     if leaves {
         effects.push(wire.request_effect());
     }
-    // NAMES[model-routing]: the offering pack's names file orders `serve` declared as reversible work that is not
-    // held (a held filler is a wait two deep, its MR-5 and MR-6, one piece with MW-1), and it calls `serve` today
-    // only for an offer that is not paid. When a send is answered inside the act and a nested hold is carried, the
-    // class of a send that leaves for a paid provider is stated again with its losses; until then no such send
-    // leaves (the act ends refused for MW-1).
-    // The entry for `serve` sends the user's request to the provider: a write. Its answer is the model's words,
-    // so it is not kept (the Gate would keep them past an erase). A request that left cannot be taken back.
-    // A wire whose body builds no request yet (System One, ComfyUI: MW-1; the sessions: G25) sends nothing: its entry
-    // is a read that answers `unsupported`.
+    // The provider sees the user's request: a write that cannot be taken back. Never keep
+    // the model's words past an erase. Only the socket sessions (G25) send nothing.
     let mut serve = if leaves {
         VerbDecl::write(
             wire.serve(),
@@ -72,11 +63,30 @@ pub fn declaration(wire: Wire) -> Declaration {
     if leaves && servers_path(wire).is_some() {
         serve = serve.calling(wire.provider_port(), operation(wire, OP_NAMED_SEND));
     }
+    // The Gate can resume only one awaited outside send per act. Give each
+    // intermediate send its own fill; the last send belongs to serve itself.
+    if let Some(step) = intermediate(wire) {
+        serve = serve.calling(wire.provider_port(), operation(wire, step));
+    }
     // `describe` answers what this wire serves from its own declaration: it reads nothing outside.
     let describe = VerbDecl::read(wire.describe(), form::NOTHING, form::SLOT_DESCRIBED)
         .filling(ports::SLOT, ports::DESCRIBE);
     d.verbs = vec![describe, serve];
     d.ports_filled = vec![ports::SLOT];
+    if let Some(step) = intermediate(wire) {
+        d.ports_filled.push(wire.provider_port());
+        let send = VerbDecl::write(
+            wire.name(step),
+            wire.name(form::REQUEST_FRAME),
+            wire.name(form::FAR_ANSWER),
+            REVERSIBLE_WORK,
+            Undo::OneWay,
+            &effects,
+        )
+        .filling(wire.provider_port(), operation(wire, step))
+        .calling(wire.provider_port(), operation(wire, ports::OP_SEND));
+        d.verbs.push(send);
+    }
     if wire.fills_cloner() {
         d.verbs.extend(cloner_entries(wire));
         d.ports_filled.push(ports::CLONER);
@@ -134,7 +144,15 @@ pub fn operation(wire: Wire, last: &str) -> Name {
 
 /// The last segment of the operation that sends a request to a server the Owner names in
 /// `<pack>.servers`.
-const OP_NAMED_SEND: &str = "named_send";
+pub(crate) const OP_NAMED_SEND: &str = "named_send";
+
+pub(crate) fn intermediate(wire: Wire) -> Option<&'static str> {
+    match wire {
+        Wire::ImageComfyui => Some("upload"),
+        Wire::Rerank => Some("batch"),
+        _ => None,
+    }
+}
 
 /// The port a wire's requests leave through: a read sent inside the act, a send and a delete journalled with it. The
 /// send of a wire that awaits its answer is journalled with the commit that keeps the act waiting, and the act runs
@@ -155,6 +173,14 @@ fn provider_port(wire: Wire) -> PortDecl {
         } else {
             send
         });
+    }
+    if let Some(step) = intermediate(wire) {
+        port = port.with(op(step, Reach::Inside));
+    }
+    // A hosted speech attempt waits for audio or text. Making a clone must still
+    // journal the request and tell its outcome under the make's act id.
+    if wire.fills_cloner() {
+        port = port.with(op(ports::OP_CLONE_MAKE, Reach::EffectOutside));
     }
     if has_class(wire, RequestClass::Destructive) {
         port = port.with(op(ports::OP_DELETE, Reach::EffectOutside));
@@ -179,7 +205,7 @@ fn cloner_entries(wire: Wire) -> Vec<VerbDecl> {
         Undo::OneWay,
         &effect,
     )
-    .calling(wire.provider_port(), operation(wire, ports::OP_SEND))
+    .calling(wire.provider_port(), operation(wire, ports::OP_CLONE_MAKE))
     .filling(ports::CLONER, ports::CLONE_MAKE);
     let look = VerbDecl::read(wire.name("clone_look"), form::CLONE_LOOK, form::CLONE_SEEN)
         .calling(wire.provider_port(), operation(wire, ports::OP_READ))

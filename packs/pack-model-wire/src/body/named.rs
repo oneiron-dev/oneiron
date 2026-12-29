@@ -9,40 +9,48 @@ use crate::forms::{
 use crate::requests::{SERVERS, generation_path, servers_path};
 use crate::wire_common::{EventData, EventRecord, fail};
 use crate::{Wire, chat, embed, messages, responses, words};
+use core_pack_api::base::fingerprint::Id;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
 use core_pack_api::outside::named::{
     Endpoint, Finished, Frame, Outcome, Piece, Price, Quote, Reader, Reported, Transport, Usage,
 };
+use core_pack_api::rows::store::View;
 use core_pack_api::{ActContext, Answer, CoreCalls, FarAnswer, PortAnswer};
 use serde_json::Value as Json;
 
 #[cfg(test)]
 mod tests;
 
-/// The held act already chose and sent its request. Even its deadline and the map may
-/// have changed by now. Return the kept answer, never a new attempt.
-pub(super) fn resume(wire: Wire, core: &dyn CoreCalls) -> Option<Answer> {
-    servers_path(wire)?;
-    Some(match core.named_outcome()? {
-        Outcome::Finished(done) => Answer {
-            output: done.answer,
-            ..Answer::default()
-        },
-        Outcome::Failed { word } => send_refused(&word),
-        Outcome::Unknown => answered(&failed(FailureClass::CutAfterSend, "send not confirmed")),
-    })
+pub(super) struct Server<'a> {
+    name: &'a str,
+    pub endpoint: Endpoint,
 }
 
-pub(super) fn entry<'a>(wire: Wire, cx: &'a ActContext, provider: &str) -> Option<&'a Value> {
-    servers_path(wire)?;
-    cx.settings
-        .get(&wire.name(SERVERS))?
-        .as_map()?
-        .get(provider)
+pub(super) fn entry<'a>(
+    wire: Wire,
+    cx: &'a ActContext,
+    provider: &str,
+    route: Option<&str>,
+) -> Result<Option<Server<'a>>, SlotAnswer> {
+    let Some(map) = servers_path(wire)
+        .and_then(|_| cx.settings.get(&wire.name(SERVERS)))
+        .and_then(Value::as_map)
+    else {
+        return Ok(None);
+    };
+    let refused = || failed(FailureClass::RouteRefused, "named route");
+    // A catalogue offer can select its own endpoint. Older maps name only the
+    // provider. Never substitute a provider for a malformed selected entry.
+    let selected = route.and_then(|name| map.get_key_value(name));
+    let Some((name, value)) = selected.or_else(|| map.get_key_value(provider)) else {
+        return Ok(None);
+    };
+    let endpoint = Endpoint::parse(value).map_err(|_| refused())?;
+    Ok(Some(Server { name, endpoint }))
 }
 
-fn matches_route(endpoint: &Endpoint, route: &Route) -> bool {
+fn matches_route(endpoint: &Endpoint, route: &Route, name: &str) -> bool {
     let Some(host) = &route.host else {
         return false;
     };
@@ -50,7 +58,10 @@ fn matches_route(endpoint: &Endpoint, route: &Route) -> bool {
         .base_path
         .strip_suffix('/')
         .unwrap_or(&route.base_path);
-    (host == &endpoint.host || host == &endpoint.server_name || host == &route.provider)
+    (host == &endpoint.host
+        || host == &endpoint.server_name
+        || host == &route.provider
+        || host == name)
         && base == endpoint.base
         && route.login.map(|h| (h.login, h.account)) == endpoint.login.zip(endpoint.account)
 }
@@ -108,13 +119,14 @@ impl WireBody {
         &self,
         cx: &ActContext,
         request: &SlotRequest,
-        entry: &Value,
+        server: Server<'_>,
+        chain: &responses::ResponsesChain,
     ) -> WireResult<Frame> {
         let refused = || fail(FailureClass::RouteRefused, "named route");
-        let endpoint = Endpoint::parse(entry).map_err(|_| refused())?;
+        let Server { name, endpoint } = server;
         let route = &request.route;
         if route.provider.trim().is_empty()
-            || !matches_route(&endpoint, route)
+            || !matches_route(&endpoint, route, name)
             || (self.wire == Wire::Embed && endpoint.transport == Transport::Sse)
         {
             return Err(refused());
@@ -122,7 +134,8 @@ impl WireBody {
         if overrides(request) {
             return Err(fail(FailureClass::InvalidRequest, "named request control"));
         }
-        let mut built = self.build_request(cx, request, endpoint.transport == Transport::Sse)?;
+        let mut built =
+            self.build_request(cx, request, endpoint.transport == Transport::Sse, chain)?;
         built.path = endpoint.path(&built.path).map_err(|_| refused())?;
         // Quote the cap the codec actually wrote, after applying limits and Settings.
         let body: Json = serde_json::from_slice(&built.body).expect("codec wrote JSON");
@@ -131,7 +144,7 @@ impl WireBody {
             .or_else(|| body.get("max_output_tokens"));
         Ok(Frame {
             key: self.wire.name(SERVERS),
-            name: route.provider.clone(),
+            name: name.to_owned(),
             digest: endpoint.digest,
             transport: endpoint.transport,
             request: self.request_frame(route, &endpoint.host, built),
@@ -144,24 +157,88 @@ impl WireBody {
         })
     }
 
+    /// The held act already chose and sent its request. Even its deadline and the
+    /// map may have changed. Never start a new attempt to recover a kept answer.
+    pub(super) fn resume(
+        &self,
+        cx: &ActContext,
+        view: &dyn View,
+        request: &SlotRequest,
+        route: Option<&str>,
+        core: &dyn CoreCalls,
+        outcome: Outcome,
+    ) -> Result<Answer, Refusal> {
+        match outcome {
+            Outcome::Finished(done) if self.wire == Wire::Responses => {
+                let (answer, link) = response(&done, self)?;
+                let Some((endpoint, id)) = link else {
+                    return Ok(answered(&answer));
+                };
+                let chain = self.chain(cx, view, core, request, route, Some(endpoint))?;
+                Ok(chain.finish(cx, request, Some(&id), &answer))
+            }
+            Outcome::Finished(done) => Ok(Answer {
+                output: done.answer,
+                ..Answer::default()
+            }),
+            Outcome::Failed { word } => Ok(send_refused(&word)),
+            Outcome::Unknown => Ok(answered(&failed(
+                FailureClass::CutAfterSend,
+                "send not confirmed",
+            ))),
+        }
+    }
+
     pub(super) fn send_named(
         &self,
         cx: &ActContext,
         request: &SlotRequest,
-        entry: &Value,
+        server: Server<'_>,
+        chain: super::chain::Chain,
         core: &dyn CoreCalls,
     ) -> Result<Answer, Refusal> {
-        let frame = match self.named_frame(cx, request, entry) {
+        let frame = match self.named_frame(cx, request, server, &chain.prior) {
             Ok(frame) => frame,
             Err(failure) => return Ok(answered(&SlotAnswer::Failed(bounded(failure)))),
         };
-        let call = self.port_call("named_send", request.deadline);
+        let call = self.port_call(crate::declaration::OP_NAMED_SEND, request.deadline);
         match core.call_port(&call, &frame.encode(), None) {
             PortAnswer::Held(held) => Ok(Answer::waiting_on(held)),
             PortAnswer::Refused(why) => Ok(send_refused(&why.word)),
+            PortAnswer::Answered(bytes) => {
+                let bad = || self.refusal(words::UNREADABLE, "named reply");
+                let far = FarAnswer::read(&bytes).ok_or_else(bad)?;
+                let mut reader = reader(self.wire, &frame).ok_or_else(bad)?;
+                reader.head(far.status, &far.headers)?;
+                reader.body(&far.body)?;
+                let (_, done) = reader.end()?;
+                let (answer, link) = response(&done, self)?;
+                Ok(chain.finish(
+                    cx,
+                    request,
+                    link.as_ref().map(|(_, id)| id.as_str()),
+                    &answer,
+                ))
+            }
             _ => Err(self.refusal(words::ANSWER_NOT_AT_HAND, "the named send was not held")),
         }
     }
+}
+
+// Only the private reader-to-act message carries the endpoint and response id.
+// Neither is part of the public slot answer.
+fn response(
+    done: &Finished,
+    wire: &WireBody,
+) -> Result<(SlotAnswer, Option<(Id, String)>), Refusal> {
+    let unreadable = |_| wire.refusal(words::UNREADABLE, "named response");
+    let (answer, tail) = postcard::take_from_bytes(&done.answer).map_err(unreadable)?;
+    let link = if tail.is_empty() {
+        None
+    } else {
+        Some(postcard::from_bytes(tail).map_err(unreadable)?)
+    };
+    Ok((answer, link))
 }
 
 /// HTTP errors have a whole body even when the request asked for a stream.
@@ -169,6 +246,7 @@ struct Reply {
     wire: Wire,
     far: FarAnswer,
     mode: ReplyMode,
+    stored_at: Option<Id>,
 }
 
 enum ReplyMode {
@@ -225,6 +303,9 @@ pub(super) fn reader(wire: Wire, frame: &Frame) -> Option<Box<dyn Reader>> {
         wire,
         far: FarAnswer::default(),
         mode,
+        stored_at: (wire == Wire::Responses
+            && serde_json::from_slice::<Json>(&frame.request.body).ok()?["store"] == true)
+            .then_some(frame.digest),
     }))
 }
 
@@ -247,12 +328,22 @@ impl Reader for Reply {
     }
 
     fn end(self: Box<Self>) -> Result<(Vec<Piece>, Finished), Refusal> {
-        if let ReplyMode::Stream(stream) = self.mode {
-            return Ok(stream.end());
+        let (pieces, mut done, id) = if let ReplyMode::Stream(stream) = self.mode {
+            let id = stream.response_id.clone();
+            let (pieces, done) = stream.end();
+            (pieces, done, id)
+        } else {
+            let json = serde_json::from_slice(&self.far.body).unwrap_or(Json::Null);
+            let answer = whole(self.wire, &self.far, &json, self.mode);
+            let id = json["id"].as_str().map(str::to_owned);
+            (Vec::new(), finished(answer, price(&json)), id)
+        };
+        if let Some(endpoint) = self.stored_at {
+            let link = (endpoint, id.unwrap_or_default());
+            done.answer
+                .extend(postcard::to_allocvec(&link).expect("plain data"));
         }
-        let json = serde_json::from_slice(&self.far.body).unwrap_or(Json::Null);
-        let answer = whole(self.wire, &self.far, &json, self.mode);
-        Ok((Vec::new(), finished(answer, price(&json))))
+        Ok((pieces, done))
     }
 }
 
@@ -343,6 +434,7 @@ struct Stream {
     codec: Codec,
     price: Option<Price>,
     progress: bool,
+    response_id: Option<String>,
     // Deltas are live. Never release executable tools or Done until the terminator
     // and the framing of the entire stream have both been verified.
     tools: Vec<Piece>,
@@ -368,6 +460,7 @@ impl Stream {
             codec,
             price: None,
             progress: false,
+            response_id: None,
             tools: Vec::new(),
             result: None,
         }
@@ -407,6 +500,9 @@ impl Stream {
             self.price = Some(price);
         }
         let error = matches!(kind, Some("error" | "response.failed")) || !json["error"].is_null();
+        if matches!(kind, Some("response.completed" | "response.incomplete")) {
+            self.response_id = json["response"]["id"].as_str().map(str::to_owned);
+        }
         let ping = kind == Some("ping");
         let events = self.codec.push(json).map_err(|failure| {
             if error && !self.progress {

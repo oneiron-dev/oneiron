@@ -88,6 +88,16 @@ fn image_intent(mut params: BTreeMap<String, Value>) -> WireResult<(u32, u32, BT
     Ok((width, height, params))
 }
 
+pub(crate) fn comfy_render(request: &SlotRequest) -> WireResult<crate::comfyui::ComfyRender> {
+    let (width, height, params) = image_intent(params(request)?)?;
+    Ok(crate::comfyui::ComfyRender {
+        prompt: instruction(request),
+        width,
+        height,
+        params,
+    })
+}
+
 /// The OpenAI and OpenRouter image wires read an image's bytes from the answer itself (`b64_json`). A call that
 /// asks for the answer as a link (`response_format` of any other value) would be paid for and then read as empty:
 /// it is refused before it is sent. (The old OpenRouter row's `allowed_params` kept the param out; the port's
@@ -267,7 +277,7 @@ pub fn openrouter_build_image_request(request: &SlotRequest) -> WireResult<WireR
 }
 
 /// Old `sniff_media_type`.
-fn sniff_media_type(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn sniff_media_type(bytes: &[u8]) -> Option<&'static str> {
     if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
         Some("image/png")
     } else if bytes.starts_with(b"\xff\xd8\xff") {

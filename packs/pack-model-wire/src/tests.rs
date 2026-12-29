@@ -35,6 +35,35 @@ fn a_wire_offers_an_operation_for_each_class_of_its_requests_and_no_other() {
 }
 
 #[test]
+fn slot_sends_wait_but_clone_operations_still_report_their_ends_after_commit() {
+    for wire in [
+        Wire::Gemini,
+        Wire::Rerank,
+        Wire::SpeechHosted,
+        Wire::ImageOpenai,
+        Wire::ImageGemini,
+        Wire::ImageOpenrouter,
+        Wire::SystemOne,
+        Wire::ImageComfyui,
+        Wire::Responses,
+    ] {
+        let d = declaration(wire);
+        let port = d.ports_offered.iter().find(|p| p.name == wire.provider_port()).unwrap();
+        let serve = d.verbs.iter().find(|v| v.name == wire.serve()).unwrap();
+        let send = wire.name("provider.send");
+        assert!(serve.ports.iter().any(|c| c.operation == send), "{wire:?}");
+        assert!(port.operation(&send).unwrap().is_awaited_send(), "{wire:?}");
+        if wire.fills_cloner() {
+            for last in ["clone_make", "clone_delete"] {
+                let entry = d.verbs.iter().find(|v| v.name == wire.name(last)).unwrap();
+                assert_eq!(entry.on_outcome, Some(wire.clone_end_entry(last)));
+                assert!(!port.operation(&entry.ports[0].operation).unwrap().is_awaited_send());
+            }
+        }
+    }
+}
+
+#[test]
 fn wire_embed_declares_risky_servers_setting_and_awaits_answer() {
     use core_pack_api::decls::setting::{PlaceKind, SetBy, Value};
 

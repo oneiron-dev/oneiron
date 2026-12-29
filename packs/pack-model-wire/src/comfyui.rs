@@ -1,7 +1,7 @@
 // PORTED FROM crates/oneiron-gen/src/comfyui.rs @ fc850abbb26
 //! ComfyUI's workflow and the checks of a render. PORT, values in and out, of a part of
 //! `crates/oneiron-gen/src/comfyui.rs` (420): `InputField`, `ComfyWorkflow`, `validate_workflow` and the checks of
-//! `render`. The requests and answers of `upload`, `submit`, `poll` and `fetch` are not here. A workflow names its
+//! `render`. The upload, submit, poll and fetch are in `body/servers.rs`. A workflow names its
 //! prompt, width and height fields, the named params it takes and its reference slots, as the old one did; a render
 //! is checked whole against them before the first upload.
 
@@ -11,22 +11,24 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// Where a value goes in the workflow's graph (old `InputField`).
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct InputField {
     pub node: String,
     pub input: String,
 }
 
 /// A workflow and the fields it takes (old `ComfyWorkflow`).
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct ComfyWorkflow {
     pub graph: Value,
     pub prompt: InputField,
     pub width: InputField,
     pub height: InputField,
     /// The named params the workflow takes, each with its field: a param it does not name is refused.
+    #[serde(default)]
     pub params: BTreeMap<String, InputField>,
     /// The reference slots, in order: a render brings one reference for each. A generate workflow has none.
+    #[serde(default)]
     pub references: Vec<InputField>,
     pub output_node: String,
 }
@@ -41,7 +43,7 @@ pub struct ComfyRender {
 }
 
 /// The image types ComfyUI takes and gives (old `upload` and `fetch`), with the extension of each.
-fn image_extension(media_type: &str) -> Option<&'static str> {
+pub(crate) fn image_extension(media_type: &str) -> Option<&'static str> {
     match media_type {
         "image/png" => Some("png"),
         "image/jpeg" => Some("jpg"),
@@ -93,6 +95,36 @@ pub fn check_render(workflow: &ComfyWorkflow, render: &ComfyRender, references: 
         return invalid("wire_image_comfyui.image_max_bytes");
     }
     Ok(())
+}
+
+impl InputField {
+    pub(crate) fn set(&self, graph: &mut Value, value: Value) {
+        graph[&self.node]["inputs"][&self.input] = value;
+    }
+}
+
+impl ComfyWorkflow {
+    pub(crate) fn prepare(
+        request: &crate::forms::SlotRequest,
+        references: &[(&str, &[u8])],
+        bound: usize,
+    ) -> WireResult<Self> {
+        let mut workflow: Self = request
+            .provider_options
+            .get(&request.route.provider)
+            .and_then(|text| serde_json::from_str(text).ok())
+            .ok_or_else(|| fail(FailureClass::InvalidRequest, "workflow"))?;
+        let render = crate::image_request::comfy_render(request)?;
+        check_render(&workflow, &render, references, bound)?;
+        let graph = &mut workflow.graph;
+        workflow.prompt.set(graph, render.prompt.into());
+        workflow.width.set(graph, render.width.into());
+        workflow.height.set(graph, render.height.into());
+        for (key, value) in render.params {
+            workflow.params[&key].set(graph, value);
+        }
+        Ok(workflow)
+    }
 }
 
 #[cfg(test)]

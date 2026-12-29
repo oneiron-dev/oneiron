@@ -3,7 +3,7 @@
 //! Reuses each wire's existing request builders, admission rules, deadline checks, cloner route
 //! checks, and multi-request batch/pagination logic without changing any declared port form.
 
-use super::{WireBody, builds_requests, kinds};
+use super::{WireBody, has_window, kinds};
 use crate::forms::{
     CloneDelete, CloneLook, CloneMake, Message, Part, Role, Route, SlotRequest, WireReply,
     WireRequest, names as form_names,
@@ -184,7 +184,7 @@ fn codec_matches_host(wire: Wire, codec: &str, host: &str) -> bool {
 
 impl WireBody {
     fn recipe_for(&self, name: &Name) -> Option<Recipe> {
-        if !builds_requests(self.wire) {
+        if !has_window(self.wire) {
             return None;
         }
         if name == &self.wire.serve() {
@@ -420,7 +420,7 @@ impl WireBody {
                 if !prior.is_empty() {
                     return None;
                 }
-                let built = self.build(cx, request).ok()?;
+                let built = self.build(cx, request, &Default::default()).ok()?;
                 Some(self.single_dispatch(
                     &request.route,
                     &host,
@@ -500,10 +500,15 @@ impl WireBody {
             &request.route,
             rerank::batch_request(&request.model, query, &next),
         );
+        let op = if range.end < documents.len() {
+            super::intermediate(self.wire)?
+        } else {
+            ports::OP_SEND
+        };
         Some(self.dispatch_tuple(
             &request.route,
             host,
-            ports::OP_SEND,
+            op,
             built,
             request.deadline,
             range,
@@ -525,7 +530,7 @@ impl WireBody {
             speech_hosted::clone_request(vendor, &make.name, &make.language, &marker, &make.clips)
                 .ok()?;
         let built = Self::under_base(&make.route, built);
-        Some(self.single_dispatch(&make.route, &host, ports::OP_SEND, built, None))
+        Some(self.single_dispatch(&make.route, &host, ports::OP_CLONE_MAKE, built, None))
     }
 
     fn clone_look_window_request(
