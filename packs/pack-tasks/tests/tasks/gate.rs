@@ -214,6 +214,7 @@ fn a_steering_act_adds_orders_changes_closes_and_reopens_rows_and_a_member_witho
         done_means: Some(vec!["bash dig.sh".into()]),
         waits_on: None,
         open_to_take: None,
+        short_name: None,
     }));
     assert_eq!(t.get(one).brief.unwrap().done_means, ["bash dig.sh"]);
     let revise = ReviseArgs {

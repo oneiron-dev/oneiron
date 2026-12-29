@@ -108,12 +108,18 @@ impl Loaded {
         }))
     }
 
-    /// What `tasks.get` says of a task's review; `None`: the task names no reviewer.
+    /// What `tasks.get` says of a task's review and its short name; `None`: the task names no reviewer and has no
+    /// short name.
     pub fn review(&self) -> Option<TaskReview> {
+        let (reviewer, short_name) = (self.reviewer(), self.meta.short_name.clone());
+        if reviewer.is_none() && short_name.is_none() {
+            return None;
+        }
         Some(TaskReview {
-            reviewer: Some(self.reviewer()?),
-            accept_after_ms: self.meta.accept_after_ms,
+            reviewer,
+            accept_after_ms: reviewer.and(self.meta.accept_after_ms),
             wait: self.wait(),
+            short_name,
         })
     }
 

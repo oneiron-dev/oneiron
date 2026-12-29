@@ -183,6 +183,8 @@ impl Act<'_> {
             args.create.caller_key = legacy_option(&mut bytes)?;
             args.reviewer = legacy_option(&mut bytes)?;
             args.accept_after_ms = legacy_option(&mut bytes)?;
+            // Added at the end on 29 Dec 2026: every form before ends here or at the check.
+            args.short_name = legacy_option(&mut bytes)?;
         }
         if let Some(expected) = check(bytes)? {
             self.compare(expected, None)?;

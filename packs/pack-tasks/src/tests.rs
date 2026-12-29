@@ -565,6 +565,47 @@ fn a_revise_that_wires_with_no_expected_reads_back_as_it_was_written() {
     assert_eq!(plain.len(), postcard::to_allocvec(&task).expect("plain data").len() + 7 + 2, "no tail is written");
 }
 
+/// A steering change that names no short name is the form before byte for byte, alone and under a check, and the form
+/// before reads as one that keeps the name; one that names a name, a blank one too, writes it after the form before
+/// and reads back as written. The steer reads its arguments whole.
+#[test]
+fn a_steer_change_writes_a_short_name_after_the_form_before_and_the_form_before_reads_without_one() {
+    use crate::forms::{ExpectedState, SteerAction, SteerArgs, SteerChange, TableCut};
+    let task = id(7);
+    let change = |short_name: Option<&str>| SteerChange {
+        task,
+        line: None,
+        objective: Some("dig".into()),
+        done_means: None,
+        waits_on: None,
+        open_to_take: Some(true),
+        short_name: short_name.map(String::from),
+    };
+    let cut = TableCut { stamp: id(8), revision: 1, through: 2 };
+    let expected = ExpectedState { tasks: cut, program: cut, holder: None, attempt: None, hand_in: None };
+    let landed = postcard::to_allocvec(&(task, None::<String>, Some("dig"), None::<Vec<String>>, None::<Vec<Id>>, Some(true))).expect("plain data");
+    let read = |bytes: &[u8]| match postcard::take_from_bytes::<SteerArgs>(bytes) {
+        Ok((args, [])) => args,
+        other => panic!("a steer reads whole: {other:?}"),
+    };
+    // `Change` is the second case of `SteerArgs`; `Checked` the thirteenth, its change the second of `SteerAction`.
+    let checked = [&[12][..], &postcard::to_allocvec(&expected).expect("plain data"), &[1]].concat();
+    for head in [vec![1], checked] {
+        let wrap = |change: SteerChange| match head.len() {
+            1 => SteerArgs::Change(change),
+            _ => SteerArgs::Checked { expected, change: SteerAction::Change(change) },
+        };
+        let before = [&head[..], &landed].concat();
+        assert_eq!(postcard::to_allocvec(&wrap(change(None))).expect("plain data"), before);
+        assert_eq!(read(&before), wrap(change(None)));
+        for name in ["Iroh P2P transport", ""] {
+            let written = [&before[..], &[1, name.len() as u8], name.as_bytes()].concat();
+            assert_eq!(postcard::to_allocvec(&wrap(change(Some(name)))).expect("plain data"), written);
+            assert_eq!(read(&written), wrap(change(Some(name))));
+        }
+    }
+}
+
 /// The declaration as the Gate compares it at `pack.accept_upgrade`, pinned with its VERSION (row pack-declaration-pin).
 /// A changed declaration fails here: raise VERSION, then pin again.
 #[test]

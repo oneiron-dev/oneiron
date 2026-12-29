@@ -182,6 +182,7 @@ fn steered(task: Id, words: &str) -> SteerArgs {
         done_means: None,
         waits_on: None,
         open_to_take: None,
+        short_name: None,
     })
 }
 

@@ -92,17 +92,19 @@ impl Act<'_> {
     // him when the roster can be read: TASK-ROSTER).
     pub fn revise(&self, args: ReviseArgs) -> Result<Answer, Refusal> {
         let task = self.load(args.task)?;
-        let (revised, batch) = self.revised(&task, args, false)?;
+        let short_name = task.meta.short_name.clone();
+        let (revised, batch) = self.revised(&task, args, false, short_name)?;
         done(&revised, batch)
     }
 
     /// The revise's writing. `steering`: by the one who steers the table (`tasks.steer`, whose power the Gate judged
-    /// at the act), who need not own the task.
+    /// at the act), who need not own the task. `short_name`: the one the task has after the write.
     fn revised(
         &self,
         task: &Loaded,
         args: ReviseArgs,
         steering: bool,
+        short_name: Option<String>,
     ) -> Result<(Revised, Batch), Refusal> {
         let by_the_tracker = if steering { false } else { self.owner_or_tracker(task)? };
         if !by_the_tracker && args.open_to_take == Some(true) {
@@ -125,16 +127,18 @@ impl Act<'_> {
         }
         let line = args.line.as_deref().unwrap_or(&task.line);
         self.not_blank("a task's line", line)?;
-        self.write_revision(task, args, self.briefs(task))
+        self.write_revision(task, args, self.briefs(task), short_name)
     }
 
     /// `before`: the revisions the brief's document reads as. They are counted there, never on the task's row: of two
-    /// machines' revisions the row and the text that stand need not be one machine's.
+    /// machines' revisions the row and the text that stand need not be one machine's. `short_name`: the one the task
+    /// has after the write (a change of it alone writes the row again, as a change of the line does).
     fn write_revision(
         &self,
         task: &Loaded,
         args: ReviseArgs,
         before: Vec<Brief>,
+        short_name: Option<String>,
     ) -> Result<(Revised, Batch), Refusal> {
         let line = args.line.unwrap_or_else(|| task.line.clone());
         let held = before.last().cloned().unwrap_or_default();
@@ -153,14 +157,15 @@ impl Act<'_> {
         let open_to_take = args.open_to_take.unwrap_or(task.meta.open_to_take);
         let wired = waits_on != task.meta.waits_on || open_to_take != task.meta.open_to_take;
         let revised = brief != held || before.is_empty();
-        if !revised && !wired && line == task.line && priority == task.meta.priority {
+        let renamed = short_name != task.meta.short_name;
+        if !revised && !wired && !renamed && line == task.line && priority == task.meta.priority {
             let (task, revision, edits) = (task.id, before.len() as u32, task.meta.edits);
             return Ok((Revised { task, revision, edits }, Batch::new()));
         }
         self.fits("the revisions of a brief", before.len() + usize::from(revised), ceilings::REVISIONS)?;
         let number = before.len() as u32 + u32::from(revised);
         let document = revised.then(|| before.iter().zip(1u32..).map(|(brief, number)| revisions::block(number, brief)).chain([revisions::block(number, &brief)]).collect::<String>());
-        let meta = Meta { revision: number, priority, waits_on, open_to_take, edits: task.meta.edits + 1, ..task.meta.clone() };
+        let meta = Meta { revision: number, priority, waits_on, open_to_take, short_name, edits: task.meta.edits + 1, ..task.meta.clone() };
         let (_, batch) = self.write_entity(task.meta.made_as.clone(), task.place, line, &meta, document, Vec::new())?;
         Ok((Revised { task: task.id, revision: number, edits: meta.edits }, batch))
     }
@@ -299,6 +304,21 @@ impl Act<'_> {
         if text.trim().is_empty() { Err(refuse(words::INPUT_UNREADABLE, format!("{what} must not be blank"))) } else { Ok(()) }
     }
 
+    /// A short name as the task keeps it: trimmed, and `None` when that leaves nothing. One with a control character
+    /// or a line break inside is refused `tasks.input_unreadable`, one over `ceilings::SHORT_NAME_CHARS` characters
+    /// `tasks.input_too_large`.
+    pub(super) fn short_name(&self, asked: &str) -> Result<Option<String>, Refusal> {
+        let name = asked.trim();
+        if name.chars().any(char::is_control) {
+            return Err(refuse(words::INPUT_UNREADABLE, "a task's short name holds no control character or line break"));
+        }
+        let chars = name.chars().count();
+        if chars > ceilings::SHORT_NAME_CHARS {
+            return Err(refuse(words::INPUT_TOO_LARGE, format!("a task's short name is {chars} characters, over its ceiling of {}", ceilings::SHORT_NAME_CHARS)));
+        }
+        Ok((!name.is_empty()).then(|| name.to_string()))
+    }
+
     pub fn create(&self, args: ReviewedCreateArgs) -> Result<Answer, Refusal> {
         let (watch, due, assignee) = (args.create.watch, args.create.due, args.create.assignee);
         let (mut created, mut batch) = self.made(args, None)?;
@@ -329,8 +349,12 @@ impl Act<'_> {
         args: ReviewedCreateArgs,
         priority: Option<u8>,
     ) -> Result<(Created, Batch), Refusal> {
-        let ReviewedCreateArgs { create: args, reviewer, accept_after_ms } = args;
+        let ReviewedCreateArgs { create: args, reviewer, accept_after_ms, short_name } = args;
         self.not_blank("a task's line", &args.line)?;
+        let short_name = match short_name {
+            Some(asked) => self.short_name(&asked)?,
+            None => None,
+        };
         if args.due.is_some_and(|due| due <= self.cx.at) {
             return Err(refuse(words::INPUT_UNREADABLE, "a task's due time must be in the future"));
         }
@@ -384,6 +408,7 @@ impl Act<'_> {
             priority,
             reviewer,
             accept_after_ms,
+            short_name,
             ..Meta::of_role(args.role)
         };
         let (task, mut batch) = match &args.caller_key {
@@ -562,9 +587,12 @@ impl Act<'_> {
             }
             SteerArgs::AddAt { row, to } => self.add_at(row, to),
             SteerArgs::Change(change) => {
+                // A short name named is checked before the task is read: a refused one writes nothing.
+                let renamed = change.short_name.as_deref().map(|asked| self.short_name(asked)).transpose()?;
                 let task = self.load(change.task)?;
+                let short_name = renamed.unwrap_or_else(|| task.meta.short_name.clone());
                 let revise = ReviseArgs { line: change.line, objective: change.objective, done_means: change.done_means, waits_on: change.waits_on, open_to_take: change.open_to_take, ..ReviseArgs::of(task.id) };
-                let (_, batch) = self.revised(&task, revise, true)?;
+                let (_, batch) = self.revised(&task, revise, true, short_name)?;
                 steered(task.id, task.state, Vec::new(), batch)
             }
             SteerArgs::Order { task, to } => self.order(task, to),
@@ -714,7 +742,7 @@ impl Act<'_> {
         }
         self.fits_an_answer(&before, &done_means)?;
         let args = ReviseArgs { done_means: Some(done_means), ..ReviseArgs::of(id) };
-        let (_, batch) = self.write_revision(&task, args, before)?;
+        let (_, batch) = self.write_revision(&task, args, before, task.meta.short_name.clone())?;
         self.close(&task, reason, batch)
     }
 
@@ -771,7 +799,7 @@ impl Act<'_> {
             done_means: Some(done_means),
             ..ReviseArgs::of(id)
         };
-        let (_, batch) = self.write_revision(&task, args, before)?;
+        let (_, batch) = self.write_revision(&task, args, before, task.meta.short_name.clone())?;
         self.close(&task, reason, batch)
     }
 

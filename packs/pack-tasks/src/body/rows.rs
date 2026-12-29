@@ -6,7 +6,7 @@ use super::{Act, refuse};
 use crate::facts::{self, Fact, FactSeen, FoldRules, Standing};
 use crate::forms::{
     AcceptedSeen, AnswerRow, AskSeen, AskSpec, Brief, FactRow, ReportRow, ResultRow, ResultSeen,
-    SettlementRow, TaskSeen, WordSeen,
+    SettlementRow, TaskSeen, TaskShortName, WordSeen,
 };
 use crate::state::{self, ReportKind, TaskState};
 use crate::tree::Role;
@@ -50,6 +50,8 @@ pub mod ceilings {
     pub const GIVES: usize = 256;
     /// The most source events one carried segment (`tasks.steer` `Carry`) holds.
     pub const EVENTS: usize = 256;
+    /// The most characters (not bytes) of a task's short name, once trimmed.
+    pub const SHORT_NAME_CHARS: usize = 40;
 }
 
 /// The key of a task: its entity's.
@@ -148,6 +150,9 @@ pub struct Meta {
     /// of theirs (`None`: it waits).
     pub reviewer: Option<Id>,
     pub accept_after_ms: Option<u64>,
+    /// The short name the task is shown by, trimmed and never blank (`ReviewedCreateArgs::short_name`). A row
+    /// written before 29 Dec 2026 has none.
+    pub short_name: Option<String>,
 }
 
 impl Meta {
@@ -170,6 +175,7 @@ impl Meta {
             edits: 0,
             reviewer: None,
             accept_after_ms: None,
+            short_name: None,
         }
     }
 
@@ -215,6 +221,7 @@ impl Meta {
             "accept_after_ms",
             self.accept_after_ms.map(|ms| ms.to_string()),
         );
+        set("short_name", self.short_name.clone());
         fields
     }
 
@@ -264,6 +271,7 @@ impl Meta {
             accept_after_ms: fields
                 .get("accept_after_ms")
                 .and_then(|number| number.parse().ok()),
+            short_name: fields.get("short_name").cloned(),
         })
     }
 }
@@ -401,6 +409,12 @@ impl Loaded {
             .max_by_key(|(seen, _)| (seen.at, seen.id))
             .map(|(seen, _)| seen.on.clone())
             .unwrap_or_default()
+    }
+
+    /// What a page of tasks says of one that has a short name.
+    pub fn task_short_name(&self) -> Option<TaskShortName> {
+        let short_name = self.meta.short_name.clone()?;
+        Some(TaskShortName { task: self.id, short_name })
     }
 }
 

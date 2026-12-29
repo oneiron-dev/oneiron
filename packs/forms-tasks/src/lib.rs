@@ -316,8 +316,9 @@ pub struct CreateArgs {
     pub caller_key: Option<Vec<u8>>,
 }
 
-/// `tasks.create` of a task whose result is accepted by someone: the published [`CreateArgs`], which stays as the
-/// callers that spell out its every field write it, then the two fields of the review.
+/// `tasks.create` whole: the published [`CreateArgs`], which stays as the callers that spell out its every field
+/// write it, then the two fields of the review, then the task's short name. A task with neither is made by
+/// `CreateArgs` alone.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewedCreateArgs {
     pub create: CreateArgs,
@@ -329,6 +330,12 @@ pub struct ReviewedCreateArgs {
     /// What happens when the reviewer does not answer: the result counts as accepted this long after it was put to
     /// them. `None`: it waits. Only with a `reviewer`, and more than 0.
     pub accept_after_ms: Option<u64>,
+    /// A short name to show the task by beside its line ("Iroh P2P transport"). It is kept trimmed; one that is blank
+    /// once trimmed is no short name. At most 40 characters (characters, not bytes) and no control character or line
+    /// break: a longer one is refused `tasks.input_too_large`, one with a control character
+    /// `tasks.input_unreadable`, and nothing is written. `None`: the task has none. (Added at the end of the form on
+    /// 29 Dec 2026: written only when set, so a create without it is the form before, byte for byte.)
+    pub short_name: Option<String>,
 }
 
 impl From<CreateArgs> for ReviewedCreateArgs {
@@ -337,12 +344,14 @@ impl From<CreateArgs> for ReviewedCreateArgs {
             create,
             reviewer: None,
             accept_after_ms: None,
+            short_name: None,
         }
     }
 }
 
-/// One form with the fields of `create` first. With no reviewer it is `create`'s, byte for byte; with one every field
-/// stands in its place, a caller's key that is not there too.
+/// One form with the fields of `create` first. With no reviewer and no short name it is `create`'s, byte for byte;
+/// with either every field of the review stands in its place, a caller's key that is not there too, and the short
+/// name follows only when set.
 impl Serialize for ReviewedCreateArgs {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
@@ -350,11 +359,12 @@ impl Serialize for ReviewedCreateArgs {
             create,
             reviewer,
             accept_after_ms,
+            short_name,
         } = self;
-        if reviewer.is_none() && accept_after_ms.is_none() {
+        if reviewer.is_none() && accept_after_ms.is_none() && short_name.is_none() {
             return create.serialize(to);
         }
-        let mut form = to.serialize_struct("CreateArgs", 15)?;
+        let mut form = to.serialize_struct("CreateArgs", 15 + usize::from(short_name.is_some()))?;
         form.serialize_field("line", &create.line)?;
         form.serialize_field("role", &create.role)?;
         form.serialize_field("brief", &create.brief)?;
@@ -370,6 +380,11 @@ impl Serialize for ReviewedCreateArgs {
         form.serialize_field("caller_key", &create.caller_key)?;
         form.serialize_field("reviewer", reviewer)?;
         form.serialize_field("accept_after_ms", accept_after_ms)?;
+        if short_name.is_some() {
+            form.serialize_field("short_name", short_name)?;
+        } else {
+            form.skip_field("short_name")?;
+        }
         form.end()
     }
 }
@@ -634,8 +649,9 @@ pub struct ReviewSeen {
     pub judged: Option<Judged>,
 }
 
-/// What `tasks.get` says after its [`TaskSeen`], for a task with a reviewer only: a reader of `TaskSeen` alone reads
-/// on, as postcard leaves trailing bytes unread, and an answer without it reads as a task with no reviewer.
+/// What `tasks.get` says after its [`TaskSeen`], for a task with a reviewer or a short name only: a reader of
+/// `TaskSeen` alone reads on, as postcard leaves trailing bytes unread, and an answer without it reads as a task with
+/// no reviewer and no short name.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskReview {
     /// Who accepts the task's result now: the one named at the create, or the one the review was handed to.
@@ -647,6 +663,15 @@ pub struct TaskReview {
     /// The result that waits for them, while one does.
     #[serde(default, deserialize_with = "tail")]
     pub wait: Option<WaitSeen>,
+    /// The task's short name ([`ReviewedCreateArgs::short_name`]), when it has one; a task made before the field
+    /// has none. (Added at the end of the form on 29 Dec 2026: written only when set, so the answer of a task without
+    /// one is the form before, byte for byte; with one and no reviewer the three fields above stand as `None`.)
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "tail"
+    )]
+    pub short_name: Option<String>,
 }
 
 /// A task of a page of `tasks.list` or `tasks.tree` and what it waits on.
@@ -654,6 +679,13 @@ pub struct TaskReview {
 pub struct TaskWait {
     pub task: Id,
     pub wait: WaitSeen,
+}
+
+/// A task of a page of `tasks.list` or `tasks.tree` and its short name ([`ReviewedCreateArgs::short_name`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskShortName {
+    pub task: Id,
+    pub short_name: String,
 }
 
 /// `tasks.list` with the optional cut flags. The original `ListArgs` of `pack-tasks` remains constructible by callers
@@ -715,7 +747,8 @@ impl Serialize for ListQuery {
 }
 
 /// What `tasks.list` and `tasks.tree` answer: the `TasksSeen` prefix of `pack-tasks` followed, for an unfiltered cut
-/// request only, by `cut`, and, where a task of the page has a result that waits for its reviewer, by `waits`.
+/// request only, by `cut`, where a task of the page has a result that waits for its reviewer, by `waits`, and where a
+/// task of the page has a short name, by `short_names`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 pub struct ListSeen {
     pub tasks: Vec<(u32, TaskSeen)>,
@@ -728,16 +761,23 @@ pub struct ListSeen {
     /// is not among them waits on what its holder reported. (Added at the end of the form.)
     #[serde(default, deserialize_with = "tail")]
     pub waits: Vec<TaskWait>,
+    /// The tasks of this page that have a short name, each with it, in the page's order. A task that is not among
+    /// them has none. (Added at the end of the form on 29 Dec 2026.)
+    #[serde(default, deserialize_with = "tail")]
+    pub short_names: Vec<TaskShortName>,
 }
 
 // Positional bytes without a cut end where the published `TasksSeen` ends; the named form always says `cut`. A page on
-// which no result waits for a reviewer says nothing of `waits`, in either.
+// which no result waits for a reviewer says nothing of `waits`, and a page with no short name nothing of
+// `short_names`, in either; positional bytes with short names write `cut` and `waits` in their places.
 impl Serialize for ListSeen {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let with_waits = !self.waits.is_empty();
-        let with_cut = self.cut.is_some() || with_waits || to.is_human_readable();
-        let len = 4 + usize::from(with_cut) + usize::from(with_waits);
+        let positional = !to.is_human_readable();
+        let with_names = !self.short_names.is_empty();
+        let with_waits = !self.waits.is_empty() || (with_names && positional);
+        let with_cut = self.cut.is_some() || with_waits || with_names || !positional;
+        let len = 4 + usize::from(with_cut) + usize::from(with_waits) + usize::from(with_names);
         let mut form = to.serialize_struct("ListSeen", len)?;
         form.serialize_field("tasks", &self.tasks)?;
         form.serialize_field("more", &self.more)?;
@@ -748,6 +788,9 @@ impl Serialize for ListSeen {
         }
         if with_waits {
             form.serialize_field("waits", &self.waits)?;
+        }
+        if with_names {
+            form.serialize_field("short_names", &self.short_names)?;
         }
         form.end()
     }

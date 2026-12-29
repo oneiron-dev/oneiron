@@ -18,7 +18,8 @@ pub use forms_tasks::{
     DispatchQuery, DispatchSeen, ExpectedState, Judged, KeyedAskArgs, KeyedAsked, ListQuery,
     ListSeen, Moved, OriginTask, ResultRow,
     ResultSeen, ReviewSeen, ReviewedCreateArgs, ReviseArgs, Revised, SettlementRow, TaskRef,
-    TaskReview, TaskSeen, TaskWait, TrackerChanged, TrackerHow, TrackerTold, WaitSeen, WordSeen,
+    TaskReview, TaskSeen, TaskShortName, TaskWait, TrackerChanged, TrackerHow, TrackerTold, WaitSeen,
+    WordSeen,
 };
 
 /// Reads a field added at the END of a published form. A caller's bytes from before end where the field would begin,
@@ -245,6 +246,8 @@ struct CreateRequest {
     caller_key: Option<Vec<u8>>,
     reviewer: Option<Id>,
     accept_after_ms: Option<u64>,
+    /// `ReviewedCreateArgs::short_name`, written before the check; left out, the task has none.
+    short_name: Option<String>,
     expected: Option<ExpectedState>,
 }
 
@@ -271,6 +274,7 @@ impl Serialize for CreateRequest {
             create,
             reviewer: asked.reviewer,
             accept_after_ms: asked.accept_after_ms,
+            short_name: asked.short_name,
         };
         match asked.expected {
             Some(expected) => (args, CHECK, expected).serialize(to),
@@ -422,6 +426,13 @@ pub struct SteerChange {
     pub done_means: Option<Vec<String>>,
     pub waits_on: Option<Vec<Id>>,
     pub open_to_take: Option<bool>,
+    /// The row's short name, set again: `None` keeps the one it has; a name is kept trimmed and replaces it; one
+    /// that is blank once trimmed (`Some("")`) takes it away. The rules of `ReviewedCreateArgs::short_name` hold: over
+    /// 40 characters is refused `tasks.input_too_large`, a control character `tasks.input_unreadable`, and nothing is
+    /// written. (Added at the end of the form on 29 Dec 2026: written only when set, so a change without it is the
+    /// form before, byte for byte, and the form before reads as `None`.)
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "tail")]
+    pub short_name: Option<String>,
 }
 
 /// Where `tasks.steer` puts a row in the order.
@@ -861,8 +872,8 @@ pub struct SetAsideSeen {
     pub why: String,
 }
 
-/// What `tasks.get` answers, as one form: the fields of a [`TaskSeen`] followed, only for a task with a reviewer, by
-/// those of a [`TaskReview`].
+/// What `tasks.get` answers, as one form: the fields of a [`TaskSeen`] followed, only for a task with a reviewer or a
+/// short name, by those of a [`TaskReview`].
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
 pub struct TaskWire {
     pub task: Id,
@@ -894,14 +905,19 @@ pub struct TaskWire {
     pub accept_after_ms: Option<u64>,
     #[serde(default, deserialize_with = "tail")]
     pub wait: Option<WaitSeen>,
+    #[serde(default, deserialize_with = "tail")]
+    pub short_name: Option<String>,
 }
 
-// A task with no reviewer preserves exact `TaskSeen` bytes and JSON fields.
+// A task with no reviewer and no short name preserves exact `TaskSeen` bytes and JSON fields. In bytes a short name
+// writes the three fields of the review before it, each in its own place; the named form says only those it has.
 impl Serialize for TaskWire {
     fn serialize<S: Serializer>(&self, to: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let reviewed = self.reviewer.is_some();
-        let mut form = to.serialize_struct("TaskSeen", if reviewed { 26 } else { 23 })?;
+        let named = self.short_name.is_some();
+        let reviewed = self.reviewer.is_some() || (named && !to.is_human_readable());
+        let len = 23 + 3 * usize::from(reviewed) + usize::from(named);
+        let mut form = to.serialize_struct("TaskSeen", len)?;
         macro_rules! fields {
             ($($field:ident)*) => { $(form.serialize_field(stringify!($field), &self.$field)?;)* };
         }
@@ -909,6 +925,9 @@ impl Serialize for TaskWire {
         fields!(attempt partner open_to_take watch blocked_on fork brief result ask key done_at);
         if reviewed {
             fields!(reviewer accept_after_ms wait);
+        }
+        if named {
+            fields!(short_name);
         }
         form.end()
     }

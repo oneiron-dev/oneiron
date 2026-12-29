@@ -656,6 +656,8 @@ pub struct SetEdgeWeightInput {
 
 /// A row the reader may see. Its `row` names no readers ([`served_to_the_caller`]): the answer is built from what the
 /// read returned, after the view recorded what it served, so the view's record keeps the field and the answer does not.
+/// From `memory.read_row` an entity's `text_version` names the head of its document as it reads for the reader now
+/// ([`served_with_current_text`], task tk1); the lists by kind, place and time serve the row as it was put.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SeenRow {
     pub key: RowKey,
@@ -767,7 +769,9 @@ pub struct SearchQuery {
     pub inside: Vec<Place>,
 }
 
-/// A row a search found; its `row` names no readers ([`served_to_the_caller`]).
+/// A row a search found; its `row` names no readers ([`served_to_the_caller`]), and an entity's `text_version` names
+/// the head of its document as it reads for the reader now, as `memory.read_row` serves it
+/// ([`served_with_current_text`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct SearchHit {
     pub key: RowKey,
@@ -1085,6 +1089,53 @@ fn served_to_the_caller(row: Row) -> Row {
     row.with_readers(None)
 }
 
+/// Task tk1: an entity row as `memory.read_row` and `memory.search` serve it ([`served_to_the_caller`]), with
+/// `EntityBody::text_version` the version the head of its document reads at for THIS reader now: what
+/// `memory.read_document_at` with no `at` answers as `version`, read through the same view and scope. An edit writes
+/// operations and leaves the entity row as it was put, so the stored field names the text the row was put with (the
+/// text put whole that stands, `core_memory::text_ops`), not the head. Only the served copy changes: the stored row,
+/// its version and what a replica sends keep the stored name, and a pin a caller cites still reads that text through
+/// `memory.read_document_at` with `at`.
+/// `None` where that read gives the reader no settled head: the document is not given whole (one edit the reader is
+/// not shown withholds it), an operation of it waits for a cause or could not be placed, or it has no operation. Never
+/// the stored name in its place. A row that is not an entity keyed by its id, and an entity body that does not read
+/// as this build's one form of it, are served as stored.
+fn served_with_current_text(cx: &ActContext, view: &dyn View, key: &RowKey, row: Row) -> Row {
+    served_to_the_caller(with_current_text(cx, view, key, row))
+}
+
+/// [`served_with_current_text`] before the readers are dropped.
+fn with_current_text(cx: &ActContext, view: &dyn View, key: &RowKey, row: Row) -> Row {
+    if key.table != core_rows::memory::TABLE_ENTITY {
+        return row;
+    }
+    let Some(entity) = Id::from_stored(&key.key).map(EntityId) else {
+        return row;
+    };
+    let Some(mut body) = core_memory::stored::read_whole::<EntityBody>(&row.body) else {
+        return row;
+    };
+    // The document's rows are scanned once for the judgement and the fold, and recorded as read: a watch of this
+    // answer wakes on a new operation of the document, which has a key of its own. They are only weighed (objective
+    // 52): the caller is handed the entity row, not the text, so this read is no use of the document.
+    let once = core_memory::text_ops::scanned_once(view, entity);
+    let head = core_rows::document::DocumentId::head(entity);
+    view.weighs(true);
+    let current = core_memory::read_document_at(&once, &cx.scope, head, None)
+        .filter(|read| read.waiting.is_empty() && read.skipped.is_empty())
+        .map(|read| read.version)
+        .filter(|version| !version.heads.is_empty());
+    view.weighs(false);
+    if current == body.text_version {
+        return row;
+    }
+    body.text_version = current;
+    Row {
+        body: core_memory::stored::bytes(&body),
+        ..row
+    }
+}
+
 fn put_record(
     cx: &ActContext,
     view: &dyn View,
@@ -1352,8 +1403,8 @@ fn read_row(
     let key: RowKey = args(&read_row_decl(), cx, input)?;
     let row = core_memory::read_row(view, &cx.scope, &key);
     Ok(read_answer(&row.map(|row| SeenRow {
+        row: served_with_current_text(cx, view, &key, row),
         key,
-        row: served_to_the_caller(row),
     })))
 }
 
@@ -1520,9 +1571,9 @@ pub fn search_by_meaning(
     let hits: Vec<SearchHit> = core_memory::plain_search(view, &cx.scope, &query)
         .into_iter()
         .map(|f| SearchHit {
+            row: served_with_current_text(cx, view, &f.hit.row, f.row),
             key: f.hit.row,
             score: f.hit.score,
-            row: served_to_the_caller(f.row),
         })
         .collect();
     Ok(read_answer(&hits))
@@ -2242,6 +2293,116 @@ mod tests {
         b.call(&EDIT_DOCUMENT, ana, world(), &edit).unwrap();
         let text: Option<String> = output(&b.call(&READ_DOCUMENT, ana, world(), &entity).unwrap());
         assert_eq!(text.as_deref(), Some("sow beans"));
+    }
+
+    /// Task tk1: `memory.read_row` and `memory.search` serve an entity with the version its document's head reads at
+    /// now, after each edit, as `memory.read_document_at` with no `at` gives it; the stored row keeps the version it
+    /// was put with, a pin of an older edit still reads its own text, and a row that is no entity is served as stored.
+    #[test]
+    fn a_read_row_and_a_search_hit_name_the_head_of_the_document_as_it_stands() {
+        use core_rows::document::{DocumentId, Version};
+        let mut b = Bench::new();
+        let ana = b.person("ana", PersonKind::Human);
+        b.owner(ana);
+        let new = PutEntityInput {
+            kind: KIND_NOTE,
+            origin: b"origin-head".to_vec(),
+            label: "plan".into(),
+            fields: BTreeMap::new(),
+            level: 0,
+            written_from: Vec::new(),
+        };
+        let key: RowKey = output(&b.call(&PUT_ENTITY, ana, world(), &new).unwrap());
+        let entity = EntityId::of(&[KIND_NOTE.as_str().as_bytes(), b"origin-head"]);
+        let stored = b.view().get(&key).expect("the entity is kept");
+        let named = |row: &Row| {
+            row.read::<EntityBody>()
+                .expect("an entity body")
+                .text_version
+        };
+        assert_eq!(named(&stored), None, "the entity was put with no text");
+        let head = |b: &mut Bench, at: Option<Version>| -> DocumentSeen {
+            let asked = DocumentAt {
+                document: DocumentId::head(entity),
+                at,
+            };
+            output::<Option<DocumentSeen>>(
+                &b.call(&READ_DOCUMENT_AT, ana, world(), &asked).unwrap(),
+            )
+            .expect("the document reads")
+        };
+        let served = |b: &mut Bench| -> (Row, Row) {
+            let row: Option<SeenRow> = output(&b.call(&READ_ROW, ana, world(), &key).unwrap());
+            let query = SearchQuery {
+                words: Some("beans".into()),
+                vector: None,
+                tables: vec![core_rows::memory::TABLE_ENTITY],
+                limit: 0,
+                inside: Vec::new(),
+            };
+            let hits: Vec<SearchHit> = output(&b.call(&SEARCH, ana, world(), &query).unwrap());
+            let [hit] = &hits[..] else {
+                panic!("one hit: {hits:?}")
+            };
+            assert_eq!(hit.key, key);
+            (row.expect("the entity is shown").row, hit.row.clone())
+        };
+        let mut pins = Vec::new();
+        for text in [
+            "sow beans",
+            "sow beans in rows",
+            "sow beans in rows, then water",
+        ] {
+            let edit = DocumentEditForm::replace(
+                entity,
+                text.into(),
+                None,
+                Source::UserStated,
+                Vec::new(),
+            );
+            let edited: DocumentEdited =
+                output(&b.call(&EDIT_DOCUMENT, ana, world(), &edit).unwrap());
+            let now = head(&mut b, None);
+            assert_eq!(now.text, text);
+            assert_eq!(edited.version.as_ref(), Some(&now.version));
+            let (row, hit) = served(&mut b);
+            assert_eq!(row, hit, "a read of the row and a hit serve one copy");
+            assert_eq!(
+                named(&row),
+                Some(now.version.clone()),
+                "the head as it stands, not the stored name"
+            );
+            assert!(row.readers.is_none());
+            assert_eq!(
+                b.view().get(&key),
+                Some(stored.clone()),
+                "an edit leaves the stored row as it was put"
+            );
+            pins.push((now.version, text));
+        }
+        for (pin, text) in pins {
+            assert_eq!(
+                head(&mut b, Some(pin)).text,
+                text,
+                "a cited pin reads its own text"
+            );
+        }
+        // A record is served as stored, its bytes unchanged.
+        let record: RowKey = output(
+            &b.call(
+                &PUT_RECORD,
+                ana,
+                world(),
+                &record_input("beans are up", Source::UserStated),
+            )
+            .unwrap(),
+        );
+        let seen: Option<SeenRow> = output(&b.call(&READ_ROW, ana, world(), &record).unwrap());
+        let kept = b.view().get(&record).expect("the record is kept");
+        assert_eq!(
+            seen.expect("the record is shown").row,
+            kept.with_readers(None)
+        );
     }
 
     /// Row hole-doc-replace: the whole text replaced in one call at the pin read, shorter and then longer, reads

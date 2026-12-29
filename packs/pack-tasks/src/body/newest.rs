@@ -69,13 +69,14 @@ impl Act<'_> {
         let given = page(&ordered, after, count);
         let next =
             (given.end < ordered.len() && !given.is_empty()).then(|| ordered[given.end - 1].1);
-        let (mut tasks, mut waits) = (Vec::new(), Vec::new());
+        let (mut tasks, mut waits, mut short_names) = (Vec::new(), Vec::new(), Vec::new());
         for task in ordered[given]
             .iter()
             .filter_map(|(_, task)| self.try_load(*task))
         {
             tasks.push((0, self.seen(&task, false, &states)));
             waits.extend(task.task_wait());
+            short_names.extend(task.task_short_name());
         }
         Ok(ListSeen {
             more: next.is_some(),
@@ -84,6 +85,7 @@ impl Act<'_> {
             next,
             cut: None,
             waits,
+            short_names,
         })
     }
 }

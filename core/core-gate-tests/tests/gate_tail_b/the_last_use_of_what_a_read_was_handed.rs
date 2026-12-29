@@ -171,3 +171,71 @@ fn a_forwarded_search_from_a_peer_that_cannot_say_what_it_weighed_feeds_nothing(
     let (before, after, _) = searched_from_a_phone(true);
     assert_eq!(after, before);
 }
+
+/// Task tk1: after two edits of a plant's text, `memory.read_row` and `memory.search` serve the plant with the version
+/// its text stands at, as `memory.read_document_at` with no `at` answers it, not the one the row was put with. Each is a
+/// use of the row it hands, and only weighs the rows of the text it reads for that version: the caller is not handed
+/// the text.
+#[test]
+fn a_read_of_a_row_and_a_search_name_the_head_of_its_text_and_only_weigh_the_text() {
+    use core_gate::core_body::part_a::memory::{
+        DocumentSeen, SEARCH, SearchHit, SearchQuery, SeenRow,
+    };
+    use core_rows::memory::EntityBody;
+    let mut lab = Lab::with_packs(vec![marsh()]);
+    let plant = lab.keep_entity(OWNER, PLANT, "sundew", bank());
+    let put = lab.rows().get(&plant).unwrap();
+    for text in ["It eats flies.", "It eats flies and gnats."] {
+        let said = Source::UserStated;
+        let edit =
+            DocumentEditForm::replace(entity_of(&plant), text.into(), None, said, Vec::new());
+        done(lab.call_at(OWNER, EDIT_DOCUMENT, &edit, bank()));
+    }
+    let texts = lab.rows().scan(&TABLE_DOCUMENT, &plant.key).into_iter();
+    let texts: Vec<RowKey> = texts
+        .map(|(key, _)| RowKey::new(TABLE_DOCUMENT, key))
+        .collect();
+    assert!(texts.len() >= 2, "a row of text for each edit: {texts:?}");
+    let uses = |lab: &Lab| {
+        texts
+            .iter()
+            .map(|text| lab.gate.last_use_of(text))
+            .collect::<Vec<_>>()
+    };
+    let written = uses(&lab);
+
+    lab.later(2 * DAY);
+    let row: Option<SeenRow> = decode(&done(lab.call_at(OWNER, READ_ROW, &plant, bank())).0);
+    assert_eq!(lab.gate.last_use_of(&plant), Some(Moment(lab.clock)));
+    let query = SearchQuery {
+        words: Some("sundew".into()),
+        vector: None,
+        tables: vec![TABLE_ENTITY],
+        limit: 0,
+        inside: Vec::new(),
+    };
+    let hits: Vec<SearchHit> = decode(&done(lab.call_at(OWNER, SEARCH, &query, bank())).0);
+    assert_eq!(lab.gate.last_use_of(&plant), Some(Moment(lab.clock)));
+    assert_eq!(uses(&lab), written, "the text was only weighed");
+
+    let document = DocumentAt {
+        document: DocumentId::head(entity_of(&plant)),
+        at: None,
+    };
+    let head: Option<DocumentSeen> =
+        decode(&done(lab.call_at(OWNER, READ_DOCUMENT_AT, &document, bank())).0);
+    let head = head.expect("the plant's text reads");
+    assert_eq!(head.text, "It eats flies and gnats.");
+    let row = row.expect("the plant is shown").row;
+    let [hit] = &hits[..] else {
+        panic!("one plant: {hits:?}")
+    };
+    assert_eq!(hit.row, row, "the row and the hit are one copy");
+    let named = |row: &core_rows::store::Row| row.read::<EntityBody>().unwrap().text_version;
+    assert_eq!(named(&row), Some(head.version));
+    assert_eq!(
+        lab.rows().get(&plant),
+        Some(put),
+        "the stored row is as it was put"
+    );
+}

@@ -143,6 +143,7 @@ fn pause_guards_and_replays() {
         objective: None,
         done_means: None,
         waits_on: None,
+        short_name: None,
     });
     assert_eq!(t.no(None, verbs::STEER, &change), WRONG_STATE);
     let resume = |pause| SteerArgs::Resume { task, pause };
@@ -390,6 +391,7 @@ fn old_bytes_and_upgrade() {
         done_means: None,
         waits_on: None,
         open_to_take: None,
+        short_name: None,
     };
     let (kind, text) = (TryDisposition::Continued, "go".to_string());
     let reason = || text.clone();

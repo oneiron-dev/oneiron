@@ -6,3 +6,4 @@ mod laboratory;
 
 mod gate;
 mod owed;
+mod short_name;
