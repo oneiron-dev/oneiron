@@ -24,7 +24,7 @@ macro_rules! slot_act_spent_micros {
             .gate
             .try_borrow()
             .ok()
-            .and_then(|gate| gate.ports.steady_micros());
+            .and_then(|gate| gate.steady_micros());
         match (self.started, now) {
             (Some(started), Some(now)) => Ok(now.saturating_sub(started) / 1_000 * 1_000),
             _ => Err(Refusal::new(
@@ -46,7 +46,7 @@ macro_rules! slot_reads_end_by {
                 .into_iter()
                 .flatten()
                 .min()?;
-            let clock = self.gate.try_borrow().ok()?.ports.step_clock()?;
+            let clock = self.gate.try_borrow().ok()?.step_clock()?;
             let end = self.started?.saturating_add(ms.saturating_mul(1_000));
             self.header.memory.act_view().end_reads_at(clock, end);
             Some(ms)

@@ -3614,7 +3614,7 @@ mod tests {
         // `once_target_digest` without VerifiedBatchUpgradePins MUST fail closed.
         let read = crate::types::ReadState {
             snapshot: b.store.snapshot(),
-            folded: b.folded.clone(),
+            folded: std::sync::Arc::new(b.folded.clone()),
             tables: std::sync::Arc::new(b.tables.clone()),
             verbs: std::sync::Arc::default(),
             copy: core_rows::replica::CopyState {

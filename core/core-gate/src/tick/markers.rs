@@ -235,6 +235,7 @@ pub(super) fn copy_joined(gate: &mut Gate, pass: &mut Pass<'_>) {
     // A copy that has just joined may seal to a public key again: the acts parked for the encryption policy are
     // owed their next run at the next tick (`Gate::parked_seals_owed`), whichever way the join landed.
     gate.parked_seals_owed |= gate.copy.joined && !had_joined;
+    gate.refresh_read_handle();
     let n = markers.len();
     let mut c = CoreCommit::new(gate, core_replica::copies::WORK_MADE_CURRENT, b"");
     for m in markers {
@@ -298,6 +299,10 @@ fn rebuild_verb_table(gate: &mut Gate, pass: &mut Pass<'_>) {
 /// steps leave is put on the Gate here, at the number of the commit that landed (G4's notes).
 // TRIAL[gate-g7-tick-3]: `retry_held` takes every marker at once, so the budget counts it as one step however many acts it folds.
 fn retry_held(gate: &mut Gate, pass: &mut Pass<'_>) {
+    gate.publish_after(|gate| retry_and_fold(gate, pass));
+}
+
+fn retry_and_fold(gate: &mut Gate, pass: &mut Pass<'_>) {
     let read = gate.read_state(pass.times);
     let markers = read.snapshot.markers(&core_vault::log::WORK_RETRY_HELD);
     if markers.is_empty() || !pass.take() {
@@ -324,7 +329,7 @@ fn retry_held(gate: &mut Gate, pass: &mut Pass<'_>) {
         Ok(done) => {
             if let Some(mut next) = next {
                 next.store_seq = done.committed.seq;
-                gate.folded = next;
+                gate.folded = std::sync::Arc::new(next);
             }
             pass.landed(done);
             pass.drained(n);

@@ -35,6 +35,7 @@
 mod archive;
 pub mod between;
 pub mod calling_pack;
+pub mod read_pair;
 pub mod cards;
 pub mod copies;
 pub mod embedder;

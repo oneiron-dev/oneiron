@@ -380,8 +380,9 @@ impl Env {
             );
             core_gate::commit::commit_at(&mut self.gate, plan, t).expect("unrooted legacy row");
             let read = self.gate.read_state(t);
-            self.gate.folded =
-                Folded::from_rows(&read.snapshot, &FoldContext::of(&read)).expect("from_rows");
+            self.gate.folded = std::sync::Arc::new(
+                Folded::from_rows(&read.snapshot, &FoldContext::of(&read)).expect("from_rows"),
+            );
         }
     }
 

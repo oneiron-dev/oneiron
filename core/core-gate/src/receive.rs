@@ -764,7 +764,7 @@ impl Gate {
             self.begin_reconnect(e, at_home_phone_journal)?;
             let before = self.seq();
             let count = units.len();
-            receive = self.receive_through(e.peer, units, times, &mut ask);
+            receive = self.receive_and_publish(e.peer, units, times, &mut ask);
             self.note_came_in(before);
             if before != self.seq() {
                 self.notify_observing_ports(times);
@@ -1316,7 +1316,7 @@ impl Gate {
     /// machine lacks waits ([`ReceiveReport::waiting`]): this entry has no way to ask for them.
     pub fn receive(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times) -> ReceiveReport {
         let before = self.seq();
-        let report = self.receive_through(from, units, times, &mut None);
+        let report = self.receive_and_publish(from, units, times, &mut None);
         self.note_came_in(before);
         if self.seq() != before {
             self.notify_observing_ports(times);
@@ -1330,7 +1330,7 @@ impl Gate {
     /// bytes the hash names; a unit over the bound is refused before a byte is asked.
     pub fn receive_asking(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times, ask: AskSender<'_>) -> ReceiveReport {
         let before = self.seq();
-        let report = self.receive_through(from, units, times, &mut Some(ask));
+        let report = self.receive_and_publish(from, units, times, &mut Some(ask));
         self.note_came_in(before);
         if self.seq() != before {
             self.notify_observing_ports(times);
@@ -1356,7 +1356,23 @@ impl Gate {
         self.store.drain_waiting()
     }
 
-    fn receive_through(&mut self, from: MachineId, units: Vec<Vec<u8>>, times: Times, ask: &mut Option<AskSender<'_>>) -> ReceiveReport {
+    fn receive_and_publish(
+        &mut self,
+        from: MachineId,
+        units: Vec<Vec<u8>>,
+        times: Times,
+        ask: &mut Option<AskSender<'_>>,
+    ) -> ReceiveReport {
+        self.publish_after(|gate| gate.receive_through(from, units, times, ask))
+    }
+
+    fn receive_through(
+        &mut self,
+        from: MachineId,
+        units: Vec<Vec<u8>>,
+        times: Times,
+        ask: &mut Option<AskSender<'_>>,
+    ) -> ReceiveReport {
         let mut report = ReceiveReport::default();
         // VA-4: a vault that is deleted, gone or erased takes nothing in.
         if let Err(refusal) = self.serves() {
@@ -1430,12 +1446,14 @@ impl Gate {
         // a member held no power of a pack's role preset there until the next open.
         if report.taken > 0 {
             let snap = self.store.snapshot();
-            self.folded.refresh_role_table(&snap, &self.tables.keys);
-            self.folded.refresh_active_catalogue(&snap, &self.tables);
+            let folded = std::sync::Arc::make_mut(&mut self.folded);
+            folded.refresh_role_table(&snap, &self.tables.keys);
+            folded.refresh_active_catalogue(&snap, &self.tables);
         }
         // A pick of the home that arrived and makes this machine the home makes the jobs wanted
         // once in the vault due here (step 3, 1.12: "arm | The Gate, in the commit that makes the
         // job due"; TRIAL[gate-jb-7]).
+        self.refresh_read_handle();
         let home_now = self.folded.machine.effective_home();
         if home_now != home_before && home_now == Some(MachineId(self.machine)) {
             match crate::open::arm_jobs_here(self, times) {
@@ -1632,17 +1650,28 @@ impl Gate {
     }
 
     pub(crate) fn is_shallow_copy_on(&self, snapshot: &core_store::Snapshot, times: Times) -> bool {
-        if !self.copy.joined || !self.folded.rooted {
+        Self::shallow_at(self.copy, &self.folded, self.machine, &self.tables, snapshot, times)
+    }
+
+    pub(crate) fn shallow_at(
+        copy: core_rows::replica::CopyState,
+        folded: &crate::folded::Folded,
+        machine: core_base::Id,
+        tables: &core_pack::Tables,
+        snapshot: &core_store::Snapshot,
+        times: Times,
+    ) -> bool {
+        if !copy.joined || !folded.rooted {
             return false;
         }
-        let this = MachineId(self.machine);
-        if self.folded.machine.effective_home() == Some(this) {
+        let this = MachineId(machine);
+        if folded.machine.effective_home() == Some(this) {
             return false;
         }
         let level = handed::level_in_force(
             snapshot,
-            &self.tables,
-            &self.folded.grant,
+            tables,
+            &folded.grant,
             this,
             times.authority,
         );
@@ -1855,7 +1884,8 @@ pub(crate) fn retry_held_now(gate: &mut Gate, cx: &Receiving, report: &mut Recei
             Ok(done) => {
                 if let Some(mut next) = next {
                     next.store_seq = done.committed.seq;
-                    gate.folded = next;
+                    gate.folded = std::sync::Arc::new(next);
+                    gate.refresh_read_handle();
                 }
                 report.receipts.push(done.receipt);
             }
@@ -2567,13 +2597,13 @@ fn fold_arrived_projects(gate: &mut Gate, cx: &Receiving, units: &[Unit], report
     let mut next = step.next;
     if step.batch.is_empty() {
         next.store_seq = gate.folded.store_seq;
-        gate.folded = next;
+        gate.folded = std::sync::Arc::new(next);
         return;
     }
     match crate::commit::commit_at(gate, plan(header(cx), ReceiptEnd::Received, step.batch, Vec::new(), Vec::new()), cx.times) {
         Ok(done) => {
             next.store_seq = done.committed.seq;
-            gate.folded = next;
+            gate.folded = std::sync::Arc::new(next);
             report.receipts.push(done.receipt);
         }
         Err(refusal) => report.refused.push(refusal),

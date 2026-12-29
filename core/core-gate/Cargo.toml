@@ -4,6 +4,25 @@ description = "Notion 19, Gate: what ties an allowed effect to its proof in one 
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+# Keep four integration binaries. Subscriptions and MVCC reads share one suite;
+# the startup-provider test still runs in its own process.
+autotests = false
+
+[[test]]
+name = "gate_models"
+path = "tests/gate_models/main.rs"
+
+[[test]]
+name = "mldsa87_startup_provider"
+path = "tests/mldsa87_startup_provider.rs"
+
+[[test]]
+name = "mvcc_read_handle"
+path = "tests/mvcc_read_handle.rs"
+
+[[test]]
+name = "seat_one_hold_through_the_paid_effect"
+path = "tests/seat_one_hold_through_the_paid_effect.rs"
 
 [package.metadata.order]
 layer = "gate"

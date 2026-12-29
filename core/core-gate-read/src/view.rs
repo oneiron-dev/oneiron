@@ -3216,7 +3216,7 @@ mod tests {
     fn read(v: &Vault) -> ReadState {
         ReadState {
             snapshot: v.store.snapshot(),
-            folded: Folded::empty(),
+            folded: std::sync::Arc::new(Folded::empty()),
             tables: v.tables.clone(),
             verbs: Arc::new(VerbTable::default()),
             copy: CopyState {

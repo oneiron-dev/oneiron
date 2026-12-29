@@ -522,7 +522,7 @@ mod tests {
         let peer_a = me(&f.a);
         let peer_b = me(&f.b);
         mark_behind_erase(&mut f.a, &f.o, peer_b, 60);
-        f.a.folded.machine.set_home(peer_a);
+        std::sync::Arc::make_mut(&mut f.a.folded).machine.set_home(peer_a);
 
         let snap_a = f.a.store.snapshot();
         let kept_count = snap_a.rows_kept().count();
@@ -543,7 +543,7 @@ mod tests {
 
         // Non-home machine sends nothing and walks zero rows when peer is BehindErase.
         mark_behind_erase(&mut f.b, &f.o, peer_a, 80);
-        f.b.folded.machine.set_home(peer_a);
+        std::sync::Arc::make_mut(&mut f.b.folded).machine.set_home(peer_a);
         let non_home = units_since(&f.b, peer_a, t(90), None, None);
         assert!(non_home.units.is_empty());
         assert_eq!(non_home.pass.looked(), 0);

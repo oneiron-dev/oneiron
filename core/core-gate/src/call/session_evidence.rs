@@ -537,6 +537,11 @@ pub(super) fn run_body_guarded(
     shallow_read::run_body_or_fetch(gate, read, f, judged, times)
 }
 
+/// These replies need the Gate's keystore or must have span metadata removed.
+pub(super) fn needs_reply_reconstruction(owner: &Name, verb: &Name) -> bool {
+    owner.as_str() == PACK_TALK && verb.as_str() == VERB_TALK_READ_SESSION
+}
+
 /// Reconstructs authorized Secret spans at the trusted reply boundary for direct
 /// `talk.read.session` calls, and strips span metadata for nested consumers.
 pub(super) fn reconstruct_reply(
@@ -546,7 +551,7 @@ pub(super) fn reconstruct_reply(
     judged: &Judged,
     output: Vec<u8>,
 ) -> Vec<u8> {
-    if judged.owner.as_str() != PACK_TALK || judged.verb.name.as_str() != VERB_TALK_READ_SESSION {
+    if !needs_reply_reconstruction(&judged.owner, &judged.verb.name) {
         return output;
     }
     let Ok(args) = postcard::from_bytes::<TalkReadSessionArgs>(&judged.input.args) else {

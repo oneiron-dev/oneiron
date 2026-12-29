@@ -71,7 +71,7 @@ impl Vault {
     fn view(&self, window: Window) -> NarrowedView {
         let read = ReadState {
             snapshot: self.store.snapshot(),
-            folded: Folded::empty(),
+            folded: std::sync::Arc::new(Folded::empty()),
             tables: self.tables.clone(),
             verbs: Arc::new(VerbTable::default()),
             copy: CopyState {

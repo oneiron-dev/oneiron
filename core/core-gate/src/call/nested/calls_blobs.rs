@@ -106,10 +106,10 @@ macro_rules! slot_read_blob {
                 "the Gate is already lent to a call of this body",
             )
         })?;
-        if !gate.store.blobs_of_row(row).contains(hash) {
+        if !gate.row_uses(row, hash) {
             return Err(none());
         }
-        let stretch = match gate.store.blob_range_checked(hash, range)? {
+        let stretch = match gate.blobs().blob_range_checked(hash, range)? {
             core_store::BlobRangeOutcome::Missing => return Err(none()),
             core_store::BlobRangeOutcome::PastEnd(len) => {
                 return Err(Refusal::new(

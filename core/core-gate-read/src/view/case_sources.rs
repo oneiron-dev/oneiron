@@ -851,7 +851,7 @@ mod tests {
         let (store, _) = Store::open_in_memory();
         let make_read = |joined: bool| ReadState {
             snapshot: store.snapshot(),
-            folded: crate::folded::Folded::empty(),
+            folded: std::sync::Arc::new(crate::folded::Folded::empty()),
             tables: std::sync::Arc::new(
                 core_pack::put_together(&core_pack::declaration_part(), &[]).expect("tables"),
             ),

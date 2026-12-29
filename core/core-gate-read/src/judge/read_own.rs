@@ -347,7 +347,7 @@ mod tests {
             folded.store_seq = snapshot.seq();
             ReadState {
                 snapshot,
-                folded,
+                folded: std::sync::Arc::new(folded),
                 tables: self.tables.clone(),
                 verbs: self.verbs.clone(),
                 copy: CopyState {

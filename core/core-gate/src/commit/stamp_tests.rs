@@ -56,7 +56,7 @@ fn an_opens_commit_under_a_key_deleted_by_stamp_is_stamped_past_the_mark_in_the_
 #[test]
 fn proved_catalogue_stamp_advances_past_winner_and_received_delete_cleans_proved_catalogue() {
     let mut g = gate();
-    g.folded.rooted = true;
+    std::sync::Arc::make_mut(&mut g.folded).rooted = true;
 
     let pack_name = Name::new("lantern");
     let v1_ver = core_pack_api::Version::new(1, 0, 0);
@@ -65,7 +65,7 @@ fn proved_catalogue_stamp_advances_past_winner_and_received_delete_cleans_proved
     let mut v2 = v1.clone();
     v2.version = core_pack_api::Version::new(1, 1, 0);
     let pins = std::collections::BTreeSet::from([v1.content_hash().0]);
-    g.folded.pins.insert(pack_name.clone(), pins);
+    std::sync::Arc::make_mut(&mut g.folded).pins.insert(pack_name.clone(), pins);
 
     let cat_key = core_pack::row_key(&pack_name);
     let proved_key = crate::open::proved_catalogue_key(&pack_name);

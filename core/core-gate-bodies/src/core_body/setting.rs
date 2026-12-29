@@ -2144,7 +2144,7 @@ mod tests {
 
         let read_of = |b: &Bench, recording: Moment, authority: Moment| ReadState {
             snapshot: b.store.snapshot(),
-            folded: b.folded.clone(),
+            folded: std::sync::Arc::new(b.folded.clone()),
             tables: Arc::new(b.tables.clone()),
             verbs: Arc::default(),
             copy: CopyState {
@@ -2580,7 +2580,7 @@ mod tests {
 
         let read_of = |b: &Bench, recording: Moment, authority: Moment| ReadState {
             snapshot: b.store.snapshot(),
-            folded: b.folded.clone(),
+            folded: std::sync::Arc::new(b.folded.clone()),
             tables: Arc::new(b.tables.clone()),
             verbs: Arc::default(),
             copy: CopyState {

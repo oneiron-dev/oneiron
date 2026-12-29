@@ -583,9 +583,10 @@ pub struct CommitDone {
 
 /// One read state: a snapshot and the folded state that belongs to it. A judgement never mixes
 /// an old fold with a new snapshot (`folded.store_seq == snapshot.seq()`).
+#[derive(Clone)]
 pub struct ReadState {
     pub snapshot: core_store::Snapshot,
-    pub folded: crate::folded::Folded,
+    pub folded: Arc<crate::folded::Folded>,
     pub tables: Arc<Tables>,
     pub verbs: Arc<crate::verbs::VerbTable>,
     pub copy: core_rows::replica::CopyState,

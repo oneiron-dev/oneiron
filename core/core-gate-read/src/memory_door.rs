@@ -1672,7 +1672,7 @@ mod tests {
         let at = Moment(100);
         let mut read = ReadState {
             snapshot: store.snapshot(),
-            folded: Folded::empty(),
+            folded: std::sync::Arc::new(Folded::empty()),
             tables: Arc::new(core_pack::put_together(&core, &[]).expect("the core alone")),
             verbs: Arc::new(VerbTable::default()),
             copy: CopyState {
@@ -1728,7 +1728,7 @@ mod tests {
         drop(write);
         let read = ReadState {
             snapshot: store.snapshot(),
-            folded: Folded::empty(),
+            folded: std::sync::Arc::new(Folded::empty()),
             tables: tables.clone(),
             verbs: Arc::new(VerbTable::default()),
             copy: CopyState { storage: id("copy"), joined: true },

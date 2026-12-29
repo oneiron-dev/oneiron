@@ -17,7 +17,7 @@ macro_rules! slot_made_with_of_version {
                 .get(row)
                 .filter(|shown| shown.version() == version)?;
             let gate = self.gate.try_borrow().ok()?;
-            model_reads::made_with_of_receipt(&gate.store.snapshot(), shown.stamp.basis)
+            model_reads::made_with_of_receipt(&gate.snapshot(), shown.stamp.basis)
         }
     };
 }
@@ -48,11 +48,7 @@ macro_rules! slot_models_of_persons_acts {
                 person,
                 self.place,
             )?;
-            Ok(model_reads::models_of_acts(
-                &gate.store.snapshot(),
-                person,
-                after,
-            ))
+            Ok(model_reads::models_of_acts(&gate.snapshot(), person, after))
         }
     };
 }

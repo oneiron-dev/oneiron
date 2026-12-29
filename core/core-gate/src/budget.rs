@@ -1196,7 +1196,7 @@ mod tests {
         let setup = CoreCommit::new(&gate, EVENT, b"open").batch(open.and(set));
         land(&mut gate, setup, times).unwrap();
         // Simulate no reachable Owner: hit commits Held ask + WORK_NOTICE, and tick fails closed.
-        gate.folded.grant = Default::default();
+        std::sync::Arc::make_mut(&mut gate.folded).grant = Default::default();
         let charge = core_line::record_charge(
             &gate.store.snapshot(),
             &crate::effect::this_machine(&gate),

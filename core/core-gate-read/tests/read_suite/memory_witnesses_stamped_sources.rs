@@ -161,7 +161,7 @@ impl Bench {
         let now = Moment(1_000);
         let read = ReadState {
             snapshot: self.rows(),
-            folded: Folded::empty(),
+            folded: std::sync::Arc::new(Folded::empty()),
             tables: self.tables.clone(),
             verbs: Arc::new(VerbTable::default()),
             copy: CopyState {

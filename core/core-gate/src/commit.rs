@@ -190,7 +190,6 @@ pub(crate) fn held_floor_not_carried(carrier: &str) -> Refusal {
     )
 }
 pub(crate) use hook::hook_rows;
-pub(crate) use receipt::scrub_erased_receipt_openings;
 pub use receipt::{
     AuthorizedPlaceOpening, BatchBuildError, BatchCodecError, BatchLeafInput, BatchMetadata,
     BatchPolicyEpoch, BatchPolicyHistory, BatchVerifyContext, BatchVerifyError,
@@ -208,6 +207,7 @@ pub use receipt::{
     verify_receipt_with_provider, verify_stored_receipt_proof_bytes, verify_view_receipt_proof,
 };
 pub use receipt::{ReceiptLine, every_receipt, read_receipt, receipt_as_seen, receipt_key};
+pub(crate) use receipt::{receipt_id, scrub_erased_receipt_openings};
 pub use run_measure::{
     FlushReason, GroupCommitBatchMetrics, GroupCommitComparisonSummary, GroupCommitTelemetry,
     ProofBindingStatus, ProofStatus,
@@ -646,7 +646,7 @@ fn land_with_outcomes(
         }
         // CHOICE[C25]: only acts made here are subject to VA-3.
         if !arrived_acts {
-            let after = steps.last().map_or(&gate.folded, |step| &step.next);
+            let after = steps.last().map_or(gate.folded.as_ref(), |step| &step.next);
             crate::fold::check_ways_remain(&gate.folded, after)?;
         }
         for (step, act) in steps.into_iter().zip(&plan.acts) {
@@ -1165,9 +1165,11 @@ fn land_with_outcomes(
             }
             // h. Only now does the live folded state move.
             if let Some(next) = folded {
-                gate.folded = next;
+                gate.folded = std::sync::Arc::new(next);
             }
-            gate.folded.store_seq = committed.seq;
+            if !leaves_nothing {
+                std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
+            }
             gate.index_embedder.owed.extend(vectors_owed);
             crate::tier_of::forget(gate, &gone);
             let done = CommitDone { committed, receipt };
@@ -1218,6 +1220,9 @@ fn land_with_outcomes(
                 sync_mldsa87_provider(gate, gate.machine);
                 gate.sync_group_commit_policy_after_setting_change(times);
             }
+            if !leaves_nothing {
+                gate.refresh_read_handle();
+            }
             Ok((done, outcomes))
         }
         Err(refusal) if refusal.word == core_rows::store::words::STALE => {
@@ -1227,7 +1232,10 @@ fn land_with_outcomes(
             }
             Err(Refusal::new(crate::words::STALE, refusal.why))
         }
-        Err(refusal) => Err(refusal),
+        Err(refusal) => {
+            gate.refresh_read_handle();
+            Err(refusal)
+        }
     }
 }
 
@@ -1406,6 +1414,7 @@ pub(crate) fn nothing_unread(gate: &mut Gate) -> Result<(), Refusal> {
     if unread.as_ref().is_some_and(|told| told.word == being_made) {
         gate.word_index_needed();
     }
+    gate.refresh_read_handle();
     unread.map_or(Ok(()), Err)
 }
 
@@ -1457,7 +1466,7 @@ pub(crate) fn set_kinds(gate: &mut Gate, kinds: &Register<KindDecl>) -> Result<C
     let was_current = gate.folded.store_seq == gate.store.snapshot().seq();
     let committed = gate.writer.handle.set_kinds(kinds)?;
     if was_current {
-        gate.folded.store_seq = committed.seq;
+        std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
     }
     Ok(committed)
 }
@@ -2884,7 +2893,8 @@ impl Gate {
         }) else {
             return false;
         };
-        self.folded.store_seq = proof.committed().seq;
+        std::sync::Arc::make_mut(&mut self.folded).store_seq = proof.committed().seq;
+        self.refresh_read_handle();
         self.writer.last = Some(proof);
         self.writer
             .group
@@ -3005,7 +3015,8 @@ impl Gate {
                 expects: Vec::new(),
                 ops,
             }) {
-                self.folded.store_seq = proof.committed().seq;
+                std::sync::Arc::make_mut(&mut self.folded).store_seq = proof.committed().seq;
+                self.refresh_read_handle();
                 self.writer.last = Some(proof);
             }
         }
@@ -3991,7 +4002,8 @@ impl Gate {
             })?;
         let committed = proof.committed();
         self.writer.last = Some(proof);
-        self.folded.store_seq = committed.seq;
+        std::sync::Arc::make_mut(&mut self.folded).store_seq = committed.seq;
+        self.refresh_read_handle();
         self.writer.group.next_batch_seq = batch_seq + 1;
         self.writer.group.pending_archival = next_pending_archival;
         self.writer.group.telemetry.pending_archival_batches =
@@ -4254,7 +4266,8 @@ impl Gate {
         })?;
         let committed = proof.committed();
         self.writer.last = Some(proof);
-        self.folded.store_seq = committed.seq;
+        std::sync::Arc::make_mut(&mut self.folded).store_seq = committed.seq;
+        self.refresh_read_handle();
         self.writer.group.pending_archival.clear();
         self.writer.group.telemetry.pending_archival_batches = 0;
 
@@ -4401,7 +4414,8 @@ impl Gate {
             expects: Vec::new(),
             ops,
         })?;
-        self.folded.store_seq = proof.committed().seq;
+        std::sync::Arc::make_mut(&mut self.folded).store_seq = proof.committed().seq;
+        self.refresh_read_handle();
         self.writer.last = Some(proof);
         self.writer.group.compacted_proof_horizon = Some(new_horizon);
         for (logical_id, receipt_id) in &pruned_ids {
@@ -5794,7 +5808,7 @@ pub(crate) mod p19_tests {
             .handle
             .apply_proved(raw_setting_change)
             .expect("raw setting applies");
-        gate.folded.store_seq = proof.committed().seq;
+        std::sync::Arc::make_mut(&mut gate.folded).store_seq = proof.committed().seq;
         gate.writer.last = Some(proof);
 
         gate.sync_group_commit_policy_after_setting_change(at(3100));

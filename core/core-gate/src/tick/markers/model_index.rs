@@ -192,6 +192,7 @@ impl Gate {
         });
         self.index_embedder.bound_anew = true;
         self.index_embedder.deferred_no_answer.clear();
+        self.refresh_read_handle();
         true
     }
 
@@ -200,6 +201,7 @@ impl Gate {
     pub fn unbind_index_embedder(&mut self) {
         self.index_embedder.binding = None;
         self.index_embedder.deferred_no_answer.clear();
+        self.refresh_read_handle();
     }
 
     /// The space of the bound embedder (home or external), whether it answers now or not. `None`: none is.

@@ -256,7 +256,22 @@ pub const TRY_LEASE_DEFAULT_MS: i64 = core_run::LEASE_MS_DEFAULT;
 /// Need TASK-DEL: each entity kind a pack of this build names with its parent field (`Declaration::parent_fields`),
 /// kept only where that pack holds the kind in force (`CoreFacts::parent_fields`).
 pub(crate) fn parent_fields(gate: &crate::Gate, tables: &core_pack::Tables) -> Vec<(core_base::register::Name, String)> {
-    gate.compiled.iter().flat_map(|d| d.parent_fields.iter().filter(move |(kind, _)| tables.kinds.owner_of(kind) == Some(&d.name))).cloned().collect()
+    linked_parent_fields(&gate.compiled, tables)
+}
+
+pub(crate) fn linked_parent_fields(
+    compiled: &[core_pack_api::Declaration],
+    tables: &core_pack::Tables,
+) -> Vec<(core_base::register::Name, String)> {
+    compiled
+        .iter()
+        .flat_map(|d| {
+            d.parent_fields
+                .iter()
+                .filter(move |(kind, _)| tables.kinds.owner_of(kind) == Some(&d.name))
+        })
+        .cloned()
+        .collect()
 }
 /// The default recovery wait: 24 h (identity `#way-back-recovery-wait`).
 pub const RECOVERY_WAIT_DEFAULT_MS: i64 = 24 * 3_600_000;
@@ -3338,7 +3353,7 @@ pub(crate) mod tests {
                 folded.store_seq = snap.seq();
                 ReadState {
                     snapshot: snap,
-                    folded,
+                    folded: std::sync::Arc::new(folded),
                     tables: std::sync::Arc::new(tables.clone()),
                     verbs: std::sync::Arc::new(core_gate_read::verbs::VerbTable::default()),
                     copy: CopyState {
@@ -3875,7 +3890,7 @@ pub(crate) mod tests {
                     recording: Moment(2_050),
                     authority: Moment(2_050),
                 };
-                gate.folded = gate
+                let folded = gate
                     .with_mldsa87(|| {
                         crate::open::fold_at_open(
                             &snap,
@@ -3888,7 +3903,8 @@ pub(crate) mod tests {
                         )
                     })
                     .expect("refold after live record");
-                gate.folded.store_seq = committed.seq;
+                gate.folded = std::sync::Arc::new(folded);
+                std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
                 rk
             };
             let rk_shared =
@@ -3965,7 +3981,7 @@ pub(crate) mod tests {
                 recording: Moment(seq + 5),
                 authority: Moment(seq + 5),
             };
-            gate.folded = gate
+            let folded = gate
                 .with_mldsa87(|| {
                     crate::open::fold_at_open(
                         &snap,
@@ -3978,7 +3994,8 @@ pub(crate) mod tests {
                     )
                 })
                 .expect("refold after live disclosure profile");
-            gate.folded.store_seq = opt_committed.seq;
+            gate.folded = std::sync::Arc::new(folded);
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = opt_committed.seq;
 
             let vr_fam_b_opt = call_owner(
                 &mut gate,
@@ -4108,7 +4125,7 @@ pub(crate) mod tests {
             folded.store_seq = snap.seq();
             ReadState {
                 snapshot: snap,
-                folded,
+                folded: std::sync::Arc::new(folded),
                 tables: std::sync::Arc::new(tables.clone()),
                 verbs: std::sync::Arc::new(core_gate_read::verbs::VerbTable::default()),
                 copy: CopyState {
@@ -5188,7 +5205,7 @@ pub(crate) mod tests {
                 recording: written_at,
                 authority: written_at,
             };
-            gate.folded = gate
+            let folded = gate
                 .with_mldsa87(|| {
                     crate::open::fold_at_open(
                         &snap,
@@ -5201,7 +5218,8 @@ pub(crate) mod tests {
                     )
                 })
                 .expect("refold after personal record");
-            gate.folded.store_seq = committed.seq;
+            gate.folded = std::sync::Arc::new(folded);
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
             let dep = SourceDependency {
                 source_key: rk.clone(),
                 source_id: Id::of(P, &[b"src-id", tag.as_bytes()]),
@@ -5941,7 +5959,7 @@ pub(crate) mod tests {
                 recording: Moment(when),
                 authority: Moment(when),
             };
-            gate.folded = gate
+            let folded = gate
                 .with_mldsa87(|| {
                     crate::open::fold_at_open(
                         &snap,
@@ -5954,7 +5972,8 @@ pub(crate) mod tests {
                     )
                 })
                 .expect("refold");
-            gate.folded.store_seq = committed.seq;
+            gate.folded = std::sync::Arc::new(folded);
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
         };
 
         let set_profile = |gate: &mut Gate, seq: &mut u64, value: &str| {
@@ -6727,7 +6746,7 @@ pub(crate) mod tests {
                 recording: Moment(when),
                 authority: Moment(when),
             };
-            gate.folded = gate
+            let folded = gate
                 .with_mldsa87(|| {
                     crate::open::fold_at_open(
                         &snap,
@@ -6740,7 +6759,8 @@ pub(crate) mod tests {
                     )
                 })
                 .expect("refold");
-            gate.folded.store_seq = committed.seq;
+            gate.folded = std::sync::Arc::new(folded);
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
         };
 
         let write_rec = |gate: &mut Gate,
@@ -7274,7 +7294,7 @@ pub(crate) mod tests {
 
         let read = ReadState {
             snapshot: store.snapshot(),
-            folded,
+            folded: std::sync::Arc::new(folded),
             tables: Arc::new(tables),
             verbs: Arc::new(crate::verbs::VerbTable::default()),
             copy: CopyState {
@@ -7822,7 +7842,7 @@ pub(crate) mod tests {
                 recording: Moment(when),
                 authority: Moment(when),
             };
-            gate.folded = gate
+            let folded = gate
                 .with_mldsa87(|| {
                     crate::open::fold_at_open(
                         &snap,
@@ -7835,7 +7855,8 @@ pub(crate) mod tests {
                     )
                 })
                 .expect("refold");
-            gate.folded.store_seq = committed.seq;
+            gate.folded = std::sync::Arc::new(folded);
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
         };
 
         let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-pfi-plain-fam"]));
@@ -8318,7 +8339,7 @@ pub(crate) mod tests {
                 recording: Moment(when),
                 authority: Moment(when),
             };
-            gate.folded = gate
+            let folded = gate
                 .with_mldsa87(|| {
                     crate::open::fold_at_open(
                         &snap,
@@ -8331,7 +8352,8 @@ pub(crate) mod tests {
                     )
                 })
                 .expect("refold");
-            gate.folded.store_seq = committed.seq;
+            gate.folded = std::sync::Arc::new(folded);
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
         };
 
         let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-wr-plain-fam"]));
@@ -8838,7 +8860,7 @@ pub(crate) mod tests {
                 recording: Moment(when),
                 authority: Moment(when),
             };
-            gate.folded = gate
+            let folded = gate
                 .with_mldsa87(|| {
                     crate::open::fold_at_open(
                         &snap,
@@ -8851,7 +8873,8 @@ pub(crate) mod tests {
                     )
                 })
                 .expect("refold");
-            gate.folded.store_seq = committed.seq;
+            gate.folded = std::sync::Arc::new(folded);
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
         };
 
         let rk_plain_fam = RowKey::by_id(VPLAIN, Id::of(P, &[b"p10-lg-plain-fam"]));

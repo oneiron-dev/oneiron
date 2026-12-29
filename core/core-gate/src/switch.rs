@@ -2612,8 +2612,10 @@ mod tests {
         let (a, b) = (MachineId(g.machine), MachineId(peer.machine));
         let mut machine = peer.folded.machine.record(&b).unwrap().clone();
         machine.residence = core_machine::Residence(core_machine::ResidenceLevel::FullCopy as u8);
-        g.folded.machine.admit(machine);
-        g.folded.machine.set_home(a);
+        std::sync::Arc::make_mut(&mut g.folded)
+            .machine
+            .admit(machine);
+        std::sync::Arc::make_mut(&mut g.folded).machine.set_home(a);
         let view = g.store.snapshot();
         // Both machines keep the same signed compare. Use that snapshot as B's last
         // full copy, before either decision was made.
@@ -2638,7 +2640,7 @@ mod tests {
             &peer.folded.grant,
             &core_vault::log::log_place(),
         ));
-        g.folded.grant = part_from_rows(&grants).0.into();
+        std::sync::Arc::make_mut(&mut g.folded).grant = part_from_rows(&grants).0.into();
         let machines = g.folded.machine.clone();
         let facts = HandOverOnCompare {
             kinds: &kinds,
@@ -2663,7 +2665,7 @@ mod tests {
                 Vec::new(),
             )))
         };
-        g.folded.machine.set_home(b);
+        std::sync::Arc::make_mut(&mut g.folded).machine.set_home(b);
         let report = g.receive(b, vec![decision(1_020)], times(1_030));
         assert_eq!(report.taken, 1, "{:?}", report.refused);
         let head = HandOverTermEvidence::current(&g.store.snapshot()).unwrap();
@@ -2676,13 +2678,13 @@ mod tests {
             account_epoch: 3,
             expires_at: None,
         };
-        g.folded.machine.set_home(a);
+        std::sync::Arc::make_mut(&mut g.folded).machine.set_home(a);
         g.set_authority_snapshot(snapshot);
         assert_eq!(
             g.home_change(snapshot),
             Some(AuthorityInvalidation::Handover)
         );
-        g.folded.machine.set_home(b);
+        std::sync::Arc::make_mut(&mut g.folded).machine.set_home(b);
         let snapshot = AuthoritySnapshot {
             contact_generation: 2,
             ..snapshot

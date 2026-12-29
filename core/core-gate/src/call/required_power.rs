@@ -78,7 +78,7 @@ pub(crate) enum JudgePowerOutcome {
 /// effect, returning a ready [`Power`] (carrying its single chosen [`GrantBasis`] and any bound
 /// selection row versions), a [`PowerShortfall`] for `hold_for_power`, or a refusal.
 pub(crate) fn judge_power_for_flight(
-    gate: &Gate,
+    gate: &dyn super::Authority,
     read: &ReadState,
     f: &Flight,
     verb: &VerbDecl,
@@ -117,7 +117,7 @@ pub(crate) fn judge_power_for_flight(
     };
     let outer_audience = match &f.origin {
         Origin::Nested { audience, .. } => {
-            judge::readers_of(read, audience, &role_table, &gate.public_places)
+            judge::readers_of(read, audience, &role_table, gate.public_places())
         }
         _ => Vec::new(),
     };
@@ -700,7 +700,7 @@ fn resumed_waiting_outer_basis(
 
 /// Pure pre-judgement power selector for all 22 core act-power verbs.
 fn select_core_power(
-    gate: &Gate,
+    gate: &dyn super::Authority,
     read: &ReadState,
     f: &Flight,
     cx: &ActContext,
@@ -708,14 +708,14 @@ fn select_core_power(
     verb: &VerbDecl,
 ) -> Result<PowerRequirement, Refusal> {
     let name = &verb.name;
-    let parent_fields = crate::tables::parent_fields(gate, &read.tables);
+    let parent_fields = gate.parent_fields(read);
     let facts = CoreFacts {
         folded: &read.folded,
         tables: &read.tables,
         machine: read.machine,
         copy: read.copy,
         times: read.times,
-        signer: super::sign::acting_key(gate, read, &f.actor),
+        signer: gate.acting_key(read, &f.actor),
         large_bytes_of: &|key| read.snapshot.blobs_of_row(key),
         children_in_vault: &|key, field| core_memory::children_of(&read.snapshot, key, field),
         live_held_of: &|row| core_pack::catalogue::live_held(&read.snapshot, row),

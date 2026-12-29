@@ -566,7 +566,7 @@ pub(crate) mod testing {
         ) -> core_rows::scope::ScopeValue {
             let read = crate::types::ReadState {
                 snapshot: self.store.snapshot(),
-                folded: self.folded.clone(),
+                folded: std::sync::Arc::new(self.folded.clone()),
                 tables: std::sync::Arc::new(self.tables.clone()),
                 verbs: std::sync::Arc::default(),
                 copy: core_rows::replica::CopyState {

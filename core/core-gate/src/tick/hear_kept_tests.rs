@@ -413,7 +413,9 @@ fn admit_person(gate: &mut Gate, owner: Id, label: &str, kind: PersonKind, ms: u
         .batch(Batch::new().put(draft));
     c.actor = Holder::person(owner);
     land(gate, c, at(ms)).expect("person row lands");
-    gate.folded.people.admit(person, kind);
+    std::sync::Arc::make_mut(&mut gate.folded)
+        .people
+        .admit(person, kind);
     person
 }
 

@@ -33,14 +33,14 @@ pub(crate) fn metered_hold(view: &dyn View, h: &HoldId) -> bool {
     view.get(&key(b'h', h.0)).is_some()
 }
 
-pub(crate) fn at_entry(gate: &Gate, view: &dyn View, call: CallId) -> Result<(), Refusal> {
+pub(crate) fn at_entry(gate: Option<&Gate>, view: &dyn View, call: CallId) -> Result<(), Refusal> {
     if let Some(effect) = pointer(view, &key(b'c', call.0))?
-        && gate.metered != Some(effect)
+        && gate.and_then(|g| g.metered) != Some(effect)
     {
         return Err(conflict());
     }
     if view.get(&quote_hold_key(&judge::held_of(call))).is_some()
-        && gate.quoted_call.as_ref().map(|a| a.call) != Some(call)
+        && gate.and_then(|g| g.quoted_call.as_ref()).map(|a| a.call) != Some(call)
     {
         return Err(conflict());
     }

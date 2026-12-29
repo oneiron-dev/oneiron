@@ -2,7 +2,7 @@
 //! the same run cut, and held to the read contract in every act inside it ([`refuses`]). With the answer go the rows
 //! it names, each at the version served and with who wrote it ([`links`]).
 
-use super::GateCalls;
+use super::{CallSource, GateCalls};
 use crate::call::InnerRead;
 use crate::judge;
 use core_base::register::{Name, Refusal};
@@ -48,14 +48,14 @@ pub(crate) fn in_view_read() -> bool {
 
 /// Why `verb` may not run inside a read for a viewer: it writes, reaches an effect or a loss, spends, or leaves the
 /// vault. `None` outside such a read, and for a verb nobody declared, which the Gate refuses in its own word.
-pub(super) fn refuses(calls: &GateCalls<'_>, verb: &Name) -> Option<Refusal> {
+pub(super) fn refuses(calls: &GateCalls<'_, impl CallSource>, verb: &Name) -> Option<Refusal> {
     if READING.get() == 0 {
         return None;
     }
     let gate = calls.gate.try_borrow().ok()?;
-    let decl = &gate.tables.verbs.get(verb)?.decl;
+    let decl = &gate.tables().verbs.get(verb)?.decl;
     let reaches = !decl.effects.is_empty() || !decl.losses.is_empty() || decl.money.is_some();
-    if !decl.is_write() && !reaches && !judge::leaves_store(&gate.tables, decl) {
+    if !decl.is_write() && !reaches && !judge::leaves_store(gate.tables(), decl) {
         return None;
     }
     Some(Refusal::new(
@@ -64,7 +64,11 @@ pub(super) fn refuses(calls: &GateCalls<'_>, verb: &Name) -> Option<Refusal> {
     ))
 }
 
-pub(super) fn read(calls: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Result<ViewRead, Refusal> {
+pub(super) fn read<G: CallSource>(
+    calls: &GateCalls<'_, G>,
+    verb: &Name,
+    input: &[u8],
+) -> Result<ViewRead, Refusal> {
     let caller = calls.program_caller(verb)?;
     let placed_input = at_the_judged_place(calls, verb, input);
     let frame_audience: Vec<core_pack_api::Audience> =
@@ -77,7 +81,7 @@ pub(super) fn read(calls: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Result<V
     let before = calls.read_inside.borrow().len();
     let answer = {
         let _reading = Reading::enter();
-        calls.inner_act_for_view_read(verb, input, caller, at)
+        G::viewer(calls, verb, input, caller, at)
     };
     match answer {
         InnerCall::Done(output) => {
@@ -235,7 +239,7 @@ pub(crate) fn build_viewer_disclosure(
 /// (`DisclosureSurface::ViewerRead`) on every row served by a real viewer read before returning
 /// any bytes or links.
 fn enforce_served_viewer_read(
-    calls: &GateCalls<'_>,
+    calls: &GateCalls<'_, impl CallSource>,
     verb: &Name,
     read_place: &core_rows::scope::Place,
     frame_audience: &[core_pack_api::Audience],
@@ -281,7 +285,7 @@ fn enforce_served_viewer_read(
             "viewer read disclosure clamp could not borrow live Gate state",
         ));
     };
-    let read = gate.read_state(calls.times);
+    let read = gate.state(calls.times);
     let mut rows_checked: Vec<(&RowKey, Row, Tier, u8)> = Vec::with_capacity(served_keys.len());
     for key in served_keys {
         let Some(row) = read.snapshot.get(key) else {
@@ -302,13 +306,13 @@ fn enforce_served_viewer_read(
     let role_table = read.folded.role_value();
     let holders = calls.caller_program.unwrap_or(&calls.chain);
     let verb_shows_audience = gate
-        .tables
+        .tables()
         .verbs
         .get(verb)
         .is_some_and(|entry| entry.decl.shows_to != core_pack_api::ShownTo::Caller);
     let vd = build_viewer_disclosure(
         &read,
-        &gate.public_places,
+        gate.public_places(),
         role_table,
         holders,
         &calls.header.audience,
@@ -376,9 +380,13 @@ fn enforce_served_viewer_read(
 
 /// The frame as it came; or, for a verb that reads its place there and is named none, with the place this act was
 /// judged at.
-fn at_the_judged_place(calls: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Vec<u8> {
+fn at_the_judged_place(
+    calls: &GateCalls<'_, impl CallSource>,
+    verb: &Name,
+    input: &[u8],
+) -> Vec<u8> {
     let from_the_frame = calls.gate.try_borrow().is_ok_and(|gate| {
-        let entry = gate.tables.verbs.get(verb);
+        let entry = gate.tables().verbs.get(verb);
         entry.is_some_and(|entry| entry.decl.place == PlaceFrom::Input)
     });
     match postcard::from_bytes::<ActInput>(input) {
@@ -393,7 +401,11 @@ fn at_the_judged_place(calls: &GateCalls<'_>, verb: &Name, input: &[u8]) -> Vec<
 /// The rows of `served` that `answer` names, in the order of their keys: those whose key stands whole in the answer's
 /// bytes. What else the read was served on its way is not told. Each row is read again through this act's own view,
 /// so one the calling body may not be shown is not told either.
-fn links(calls: &GateCalls<'_>, served: &[InnerRead], answer: &[u8]) -> Vec<ServedLink> {
+fn links(
+    calls: &GateCalls<'_, impl CallSource>,
+    served: &[InnerRead],
+    answer: &[u8],
+) -> Vec<ServedLink> {
     let rows = served.iter().flat_map(|read| &read.served);
     let rows: BTreeSet<&RowKey> = rows.filter(|row| row.key.len() >= ID_BYTES).collect();
     let keys: BTreeSet<&[u8]> = rows.iter().map(|row| row.key.as_slice()).collect();
@@ -418,7 +430,11 @@ fn links(calls: &GateCalls<'_>, served: &[InnerRead], answer: &[u8]) -> Vec<Serv
 
 /// Who wrote `row`, and where its content came from when the row says it. A record and a claim hold both, as the Gate
 /// proved them at the write; the writer of any other row is the one its stamp names, by the kind of person they are.
-fn written_by(calls: &GateCalls<'_>, key: &RowKey, row: &Row) -> (WriterClass, Option<Source>) {
+fn written_by(
+    calls: &GateCalls<'_, impl CallSource>,
+    key: &RowKey,
+    row: &Row,
+) -> (WriterClass, Option<Source>) {
     let held = match &key.table {
         table if *table == TABLE_RECORD => row
             .read::<RecordBody>()
@@ -437,9 +453,9 @@ fn written_by(calls: &GateCalls<'_>, key: &RowKey, row: &Row) -> (WriterClass, O
 
 /// The writer the stamp of `row` names, by the kind of person they are; one the vault's People do not know writes as from
 /// outside them. `None` while the Gate cannot be read.
-fn class_by_stamp(calls: &GateCalls<'_>, row: &Row) -> Option<WriterClass> {
+fn class_by_stamp(calls: &GateCalls<'_, impl CallSource>, row: &Row) -> Option<WriterClass> {
     let gate = calls.gate.try_borrow().ok()?;
-    Some(match gate.folded.people.kind(&PersonId(row.stamp.who)) {
+    Some(match gate.folded().people.kind(&PersonId(row.stamp.who)) {
         Some(PersonKind::Human) => WriterClass::Human,
         Some(PersonKind::Agent) => WriterClass::Agent,
         None => WriterClass::Outside,
@@ -448,7 +464,10 @@ fn class_by_stamp(calls: &GateCalls<'_>, row: &Row) -> Option<WriterClass> {
 
 /// The class of who wrote the row at `key` ([`core_pack_api::CoreCalls::row_writer_class`]), by the rule of
 /// [`written_by`], and by the writer an edge holds. A row the act's own view does not give has no writer here.
-pub(super) fn row_writer_class(calls: &GateCalls<'_>, key: &RowKey) -> Option<WriterClass> {
+pub(super) fn row_writer_class(
+    calls: &GateCalls<'_, impl CallSource>,
+    key: &RowKey,
+) -> Option<WriterClass> {
     let row = calls.header.memory.act_view().get(key)?;
     match writer_held(key, &row) {
         Some(writer) => Some(writer.class),
@@ -459,12 +478,12 @@ pub(super) fn row_writer_class(calls: &GateCalls<'_>, key: &RowKey) -> Option<Wr
 /// Reads the active `scope.disclosure_profile` at the vault for viewer reads and stream
 /// revalidation, failing closed to [`core_scope::disclosure::DisclosureProfile::MeetAllReaders`].
 pub(super) fn disclosure_profile_for_calls(
-    calls: &GateCalls<'_>,
+    calls: &GateCalls<'_, impl CallSource>,
 ) -> core_scope::disclosure::DisclosureProfile {
     let Ok(gate) = calls.gate.try_borrow() else {
         return core_scope::disclosure::DisclosureProfile::MeetAllReaders;
     };
-    crate::tables::disclosure_profile_in_force(&gate.store.snapshot(), &gate.tables.keys)
+    crate::tables::disclosure_profile_in_force(&gate.snapshot(), &gate.tables().keys)
 }
 
 /// Central viewer-read disclosure clamp enforcement (`DisclosureSurface::ViewerRead`), matching

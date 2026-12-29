@@ -11,15 +11,15 @@ struct InnerActPost {
     capture_dispatch: Option<Box<(Vec<u8>, Place, Vec<Holder>)>>,
 }
 
-struct InnerActPrep {
-    prepared: Box<PreparedNested>,
+pub(super) struct InnerActPrep {
+    pub(super) prepared: Box<PreparedNested>,
     post: InnerActPost,
 }
 
-impl<'g> GateCalls<'g> {
+impl<'g, G: CallSource> GateCalls<'g, G> {
     #[inline(never)]
     #[allow(clippy::too_many_arguments)]
-    fn prepare_inner_act(
+    pub(super) fn prepare_inner_act(
         &self,
         verb: &Name,
         input: Vec<u8>,
@@ -74,10 +74,11 @@ impl<'g> GateCalls<'g> {
         {
             // The same inner act, decided: no second act is started (the seam's `InnerCall::Held`).
             let key = crate::effect::IntentKey { call, number: 0 };
-            if self.gate.try_borrow().is_ok_and(|g| {
-                g.attempt_stops_walk(key)
-                    || super::held::is_policy_stopped(&g.store.snapshot(), &inner_held)
-            }) {
+            if self
+                .gate
+                .try_borrow()
+                .is_ok_and(|g| g.stopped_walk(key, &inner_held))
+            {
                 self.walk_stopped.set(true);
             }
             return Err(if defer_stopped {
@@ -177,7 +178,9 @@ impl<'g> GateCalls<'g> {
             },
         })
     }
+}
 
+impl<'g> GateCalls<'g> {
     #[inline(never)]
     fn finish_inner_act(
         &self,

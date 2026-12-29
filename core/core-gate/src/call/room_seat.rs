@@ -996,7 +996,7 @@ mod tests {
         let verbs = build_verb_table(&tables, &core_verbs(), &[], &snap).expect("verb table");
         ReadState {
             snapshot: snap,
-            folded: Folded::empty(),
+            folded: std::sync::Arc::new(Folded::empty()),
             tables: Arc::new(tables),
             verbs: Arc::new(verbs),
             copy: CopyState {

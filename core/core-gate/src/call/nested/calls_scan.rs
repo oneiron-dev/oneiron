@@ -44,7 +44,7 @@ macro_rules! slot_first_secret_pattern {
             })?;
             let allowed = core_secret::scan::allowed_pattern_in_force(
                 crate::tables::value_at_vault(
-                    &gate.store.snapshot(),
+                    &gate.snapshot(),
                     &gate.tables.keys,
                     &core_secret::scan::KEY_SCAN_ALLOWS_PATTERN,
                 )

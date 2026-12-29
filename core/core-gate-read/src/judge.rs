@@ -6469,7 +6469,7 @@ mod tests {
         folded.store_seq = snapshot.seq();
         ReadState {
             snapshot,
-            folded,
+            folded: std::sync::Arc::new(folded),
             tables: v.tables.clone(),
             verbs: v.verbs.clone(),
             copy: CopyState {
@@ -8030,7 +8030,7 @@ mod tests {
             },
         )
         .expect("the vault is rooted");
-        read.folded.vault = vault_part.into();
+        std::sync::Arc::make_mut(&mut read.folded).vault = vault_part.into();
         let req = request(&p, "scribe", "notes.write", ActInput::default());
         let j = judged(&read, &req).expect("the agent holds the power");
         assert_eq!(
@@ -8068,7 +8068,7 @@ mod tests {
             .expect("ann gives bea the Owner role");
         let mut read = read_state(&v, &p, MachinePart::default(), true);
         read.tables = tables.into();
-        read.folded.rooted = true;
+        std::sync::Arc::make_mut(&mut read.folded).rooted = true;
         assert!(
             read.folded
                 .act_power_descriptor(&read.tables, &core_pack::verbs::ACCEPT_UPGRADE)
@@ -8138,7 +8138,7 @@ mod tests {
         let act_power =
             core_pack_api::act_power_name(core_pack::verbs::ACCEPT_UPGRADE.as_str()).unwrap();
         p.give(bea_holder, &[act_power], Reach::At(place));
-        read.folded.grant = p.grants.clone().into();
+        std::sync::Arc::make_mut(&mut read.folded).grant = p.grants.clone().into();
         assert!(powers_at(&read, &bea_non_owner_grade, &place).gives(&accept_decl));
     }
 
@@ -8232,7 +8232,7 @@ mod tests {
             folded.store_seq = snapshot.seq();
             ReadState {
                 snapshot,
-                folded,
+                folded: std::sync::Arc::new(folded),
                 tables: tables.clone(),
                 verbs: verbs.clone(),
                 copy: CopyState {
@@ -8879,7 +8879,7 @@ mod tests {
                 folded.store_seq = snapshot.seq();
                 ReadState {
                     snapshot,
-                    folded,
+                    folded: std::sync::Arc::new(folded),
                     tables: tables.clone(),
                     verbs: verbs.clone(),
                     copy: CopyState {

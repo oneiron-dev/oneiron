@@ -481,7 +481,7 @@ fn end_tag(end: ReceiptEnd) -> u8 {
 /// the same ids. Receipts travel: two machines that make the same core commit write two receipts, and
 /// neither meets the other's as a row that is "no longer as expected".
 // TRIAL[gate-g5-3]: a retried refusal and a second intent of one call end alike; they are told apart by their number among the receipts of that call and end that `before` holds, where the trial used the commit's number.
-pub(super) fn receipt_id(
+pub(crate) fn receipt_id(
     before: &dyn View,
     machine: &core_base::fingerprint::Id,
     call: &CallId,

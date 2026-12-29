@@ -740,7 +740,7 @@ mod tests {
         fn read(&self) -> ReadState {
             ReadState {
                 snapshot: self.store.snapshot(),
-                folded: self.folded.clone(),
+                folded: std::sync::Arc::new(self.folded.clone()),
                 tables: self.tables.clone(),
                 verbs: Arc::new(VerbTable::default()),
                 copy: CopyState {
@@ -2066,7 +2066,7 @@ mod tests {
         for act in acts {
             let read = ReadState {
                 snapshot: store.snapshot(),
-                folded: folded.clone(),
+                folded: std::sync::Arc::new(folded.clone()),
                 tables: tables.clone(),
                 verbs: Arc::new(VerbTable::default()),
                 copy: CopyState {
@@ -2093,7 +2093,7 @@ mod tests {
     fn read_of(store: &Store, folded: &Folded, tables: &Arc<Tables>) -> ReadState {
         ReadState {
             snapshot: store.snapshot(),
-            folded: folded.clone(),
+            folded: std::sync::Arc::new(folded.clone()),
             tables: tables.clone(),
             verbs: Arc::new(VerbTable::default()),
             copy: CopyState {

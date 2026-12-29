@@ -2078,7 +2078,7 @@ mod tests {
                     }],
                 })
                 .unwrap();
-            gate.folded.store_seq = committed.seq;
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
         }
 
         // 2. Erase `key_erase` via a real Mark::Erased commit (exercises scrub_erased_receipt_openings)
@@ -2561,7 +2561,7 @@ mod tests {
                     }],
                 })
                 .unwrap();
-        f.a.folded.store_seq = committed.seq;
+        std::sync::Arc::make_mut(&mut f.a.folded).store_seq = committed.seq;
         let out_moved_sig = f.a.outgoing(peer_b, at(1300), None, None).unwrap();
         assert!(
             out_moved_sig
@@ -2580,7 +2580,7 @@ mod tests {
                     ops: vec![Op::Delete { key: sig_key }],
                 })
                 .unwrap();
-        f.a.folded.store_seq = committed.seq;
+        std::sync::Arc::make_mut(&mut f.a.folded).store_seq = committed.seq;
         let out_missing_sig = f.a.outgoing(peer_b, at(1400), None, None).unwrap();
         let pending_pkg = out_missing_sig
             .replica_proof_package(&f.a, &mixed_receipt.id)
@@ -2916,7 +2916,7 @@ mod tests {
                     }],
                 })
                 .unwrap();
-            gate.folded.store_seq = committed.seq;
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
         }
 
         // 1. Erase `key_erase` via a real Mark::Erased commit at Moment(2000).

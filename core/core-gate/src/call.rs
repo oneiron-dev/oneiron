@@ -71,6 +71,7 @@ pub(crate) mod opening;
 pub(crate) mod owner_access;
 mod paid;
 mod plain_read;
+mod read_handle;
 #[cfg(test)]
 mod read_rows_tests;
 mod recall;
@@ -146,6 +147,8 @@ pub use held::{FrozenActor, FrozenOrigin, HeldAct, held_key, read_held};
 pub(crate) use measurement::drop_kept_of_rows_read;
 pub use measurement::{HookNote, Measurement, measurement_key, read_measurement};
 pub use nested::sandboxed::sandboxed_input;
+use read_handle::Authority;
+pub use read_handle::{GateReadHandle, PinnedRead, PureReadOutcome};
 pub use session::RunScope;
 pub use sign::signature_use_of; // the use a caller's own device signs a frame for ("sign this first")
 pub use subscription::{ReadDeps, SubscriptionEval, is_structural_table};
@@ -535,15 +538,19 @@ impl Gate {
     /// People's caller-proof purpose, and sends the call.
     // TRIAL[gate-g6-1]: the fixed `CallReq` carries no challenge and the Gate keeps no state between a host's two steps, so the challenge is made from what both know: the vault, this machine, the call's id (the nonce) and the authority moment; a replayed proof is stopped by GA-3 (the same id gives the first answer), not by a fresh nonce.
     pub fn challenge_for(&self, call: CallId, times: Times) -> Challenge {
-        let stored = call.0.to_stored();
-        let mut nonce = [0u8; 32];
-        nonce.copy_from_slice(&stored[1..]);
-        Challenge {
-            vault: self.folded.vault.vault(),
-            machine: self.machine,
-            nonce,
-            at: times.authority,
-        }
+        challenge(&self.folded, self.machine, call, times)
+    }
+}
+
+fn challenge(folded: &crate::folded::Folded, machine: Id, call: CallId, times: Times) -> Challenge {
+    let stored = call.0.to_stored();
+    let mut nonce = [0u8; 32];
+    nonce.copy_from_slice(&stored[1..]);
+    Challenge {
+        vault: folded.vault.vault(),
+        machine,
+        nonce,
+        at: times.authority,
     }
 }
 
@@ -1328,12 +1335,16 @@ fn admit_with_outer(
     times: Times,
 ) -> Result<Flight, Turned> {
     let read = gate.read_state(times);
-    crate::meter::at_entry(gate, &read.snapshot, req.call).map_err(unstored)?;
+    crate::meter::at_entry(Some(gate), &read.snapshot, req.call).map_err(unstored)?;
     let flight =
         flight_of_with_outer(gate, &read, req, origin, of_first, bound, from_outer, times)?;
     if let Some(kept) = commit::find_call(&read.snapshot, &flight.call) {
         return Err(repeat(gate, &read, &kept, &flight));
     }
+    admit_fresh(&read, flight)
+}
+
+fn admit_fresh(read: &ReadState, flight: Flight) -> Result<Flight, Turned> {
     if read
         .snapshot
         .get(&crate::budget::blocked_key(flight.call))
@@ -1478,7 +1489,7 @@ fn flight_of_with(
 
 #[allow(clippy::too_many_arguments)]
 fn flight_of_with_outer(
-    gate: &Gate,
+    gate: &dyn Authority,
     read: &ReadState,
     mut req: CallReq,
     origin: Origin,
@@ -1544,12 +1555,15 @@ fn flight_of_with_outer(
         from_outer.peer_auth = Some(match bound {
             Some(bound) => bound.handshake().clone(),
             None => {
-                let asked = gate.asked_at.filter(|(call, _)| *call == req.call);
+                let asked = gate.asked_at().filter(|(call, _)| *call == req.call);
                 let at = asked.map_or(times, |(_, at)| Times {
                     authority: at,
                     ..times
                 });
-                (gate.challenge_for(req.call, at), req.presented.clone())
+                (
+                    challenge(&read.folded, read.machine, req.call, at),
+                    req.presented.clone(),
+                )
             }
         });
     }
@@ -1585,7 +1599,7 @@ fn flight_of_with_outer(
 
 #[allow(clippy::too_many_arguments)]
 fn prove_flight_actor(
-    gate: &Gate,
+    gate: &dyn Authority,
     read: &ReadState,
     req: &CallReq,
     origin: &Origin,
@@ -1606,18 +1620,18 @@ fn prove_flight_actor(
     // The proof of a host's call is over the challenge handed out for it, which may be older
     // than the dispatch (`Gate::call_asked_at`); nothing but the proof reads that moment.
     let asked = gate
-        .asked_at
+        .asked_at()
         .filter(|(call, _)| *call == req.call && matches!(origin, Origin::Host));
     let at = asked.map_or(times, |(_, at)| Times {
         authority: at,
         ..times
     });
-    let challenge = gate.challenge_for(req.call, at);
+    let challenge = challenge(&read.folded, read.machine, req.call, at);
     match origin {
         // The core's own job acts as this machine (tick-2); the core declares no job that is a
         // verb today, so this is reached by no job `tick` fires.
         Origin::Job { pack, .. } if *pack == core_pack::CORE => {
-            Ok(ProvedActor::Machine(MachineId(gate.machine)))
+            Ok(ProvedActor::Machine(MachineId(read.machine)))
         }
         // `req.presented` is not read for a job: the pack acts under its own Grant (tick-8).
         // Need G34: a forward, and every act under it, keeps what the session proved: `of_first`
@@ -1960,12 +1974,11 @@ pub(crate) fn judge_flight(
     })
 }
 
-pub(crate) fn judge_flight_or_shortfall(
-    gate: &Gate,
+fn judge_flight_base(
+    gate: &dyn Authority,
     read: &ReadState,
     f: &Flight,
-    decide_wait: bool,
-) -> Result<Judged, required_power::JudgePowerOutcome> {
+) -> Result<(Judged, Option<run_cut::ActiveCut>, bool), required_power::JudgePowerOutcome> {
     if let Some(err) = &f.from_outer.launch_cut_err {
         return Err(err.clone().into());
     }
@@ -2105,7 +2118,7 @@ pub(crate) fn judge_flight_or_shortfall(
     let outer_audience = if outer_named.is_empty() {
         Vec::new()
     } else {
-        judge::readers_of(read, &outer_named, &power.role_table, &gate.public_places)
+        judge::readers_of(read, &outer_named, &power.role_table, gate.public_places())
     };
     let readers: Vec<crate::view::Reader> = power
         .holders
@@ -2120,7 +2133,7 @@ pub(crate) fn judge_flight_or_shortfall(
         &input,
         &power.role_table,
         None,
-        &gate.public_places,
+        gate.public_places(),
     )?;
     if f.row
         .entry
@@ -2179,6 +2192,16 @@ pub(crate) fn judge_flight_or_shortfall(
         run_cut::admit_cut_after_power(read, active, f, &judged)?;
     }
     judged.project_fork_choice(read, |view| run_cut::apply_sight(view, active_cut.as_ref()))?;
+    Ok((judged, active_cut, firing.is_some()))
+}
+
+pub(crate) fn judge_flight_or_shortfall(
+    gate: &Gate,
+    read: &ReadState,
+    f: &Flight,
+    decide_wait: bool,
+) -> Result<Judged, required_power::JudgePowerOutcome> {
+    let (mut judged, active_cut, firing) = judge_flight_base(gate, read, f)?;
     room_seat::check_in_judge_flight(gate, read, f, &mut judged)?;
     if !judged.verb.is_write() {
         return Ok(judged);
@@ -2213,7 +2236,7 @@ pub(crate) fn judge_flight_or_shortfall(
         // one-way) its mode starts at never-ask, and a row of the Owner's still holds the act. Pack-declared guarded
         // effects (`EffectDecl::guarded`) are excluded here because Check-in knows core guarded effects alone
         // (checkin-14), mirroring `judge::wait_facts_reaching`.
-        facts.standing_grant = is_a_packs_own_work(f, firing.is_some())
+        facts.standing_grant = is_a_packs_own_work(f, firing)
             && pack_standing_grant_covers(read, &facts.act, &facts.actor);
         if let Some(active) = &active_cut {
             facts.run_proposal = run_proposal::is_forced_proposal(active, f, &judged);
@@ -3208,7 +3231,7 @@ fn record_view_read_inside_from_view(
 }
 
 fn clamp_outer_audience_refusal(
-    gate: &Gate,
+    profile: impl FnOnce() -> core_scope::disclosure::DisclosureProfile,
     judged: &Judged,
     view: &crate::view::NarrowedView,
     inside: &[InnerRead],
@@ -3229,11 +3252,9 @@ fn clamp_outer_audience_refusal(
     if !has_sources {
         return err;
     }
-    let disclosure_profile =
-        crate::tables::disclosure_profile_in_force(&gate.store.snapshot(), &gate.tables.keys);
     match judged
         .audience
-        .bind_sources_with_profile(&sources, times.authority, disclosure_profile)
+        .bind_sources_with_profile(&sources, times.authority, profile())
     {
         Ok(_) => err,
         Err(audience_refusal) => audience_refusal,
@@ -4254,6 +4275,206 @@ fn versions_beside_for_served(
     marked
 }
 
+fn port_facts<'a>(
+    read: &'a ReadState,
+    f: &'a Flight,
+    judged: &'a Judged,
+    active_cut: Option<&'a run_cut::ActiveCut>,
+    cx: &core_pack_api::ActContext,
+    view: &'a crate::view::NarrowedView,
+) -> Box<nested::PortFacts<'a>> {
+    // Card T12: what the body's port calls are judged and recorded with: the operations the verb declared, the
+    // route the act was judged on, the rows its view served so far, and the act as its commits name it.
+    let own_work = matches!(judged.wait, Waits::Go(GoBasis::StandingGrant));
+    let in_outcome = matches!(f.origin, Origin::Outcome { .. }) || f.from_outer.in_outcome;
+    // Who a fill started by this body asks again, and for what: the holders this act was judged under and its
+    // power; an act that is itself a fill hands on what it was handed (its own power is its filler's alone).
+    let on_the_way = match &f.origin {
+        Origin::Nested {
+            fills: Some(fill), ..
+        } => fill.on_the_way.clone(),
+        _ => crate::types::OnTheWay {
+            asked: judged.power.asked.clone(),
+            power: judged.power.power.clone(),
+            reach: judged.power.reach,
+        },
+    };
+    // The audience an inner act started by this body is narrowed by: this act's own, and what it carried itself.
+    let mut audience = judged.audience.named(read.times.authority);
+    if let Origin::Nested {
+        audience: carried, ..
+    } = &f.origin
+    {
+        audience.extend(carried.iter().copied());
+    }
+    let mut proved_destination_places = f.from_outer.proved_destination_places.clone();
+    if judged.verb.shows_to != core_pack_api::ShownTo::Caller
+        && !proved_destination_places.contains(&judged.input.place)
+    {
+        proved_destination_places.push(judged.input.place);
+    }
+    let people_read = std::cell::OnceCell::new();
+    let cover_run_sight = std::cell::OnceCell::new();
+    Box::new(nested::PortFacts {
+        act: f.header(judged.input.place, judged.under()),
+        clock_enrolled: wake_clock_enrolled(cx.place, &cx.settings),
+        declared: if matches!(f.row.body, VerbBody::Sandboxed { .. }) {
+            // The Gate, not the guest, drives these two operations. A sandbox has
+            // no port API, even if its declaration lists other operations.
+            use core_pack_api::{PortCall, runner};
+            vec![
+                PortCall::new(runner::PORT, runner::START),
+                PortCall::new(runner::PORT, runner::RESUME),
+            ]
+        } else {
+            judged.verb.ports.clone()
+        },
+        route: judged.audience.route.clone(),
+        shown: Box::new(move || view.shown()),
+        read: Box::new(move || {
+            view.served()
+                .into_iter()
+                .map(|served| (served.key, served.version))
+                .collect()
+        }),
+        gives: Box::new(move |key| view.get(key).is_some()),
+        own_work,
+        in_outcome,
+        on_the_way,
+        audience,
+        proved_destination_places,
+        memory: view.memory_admitting(crate::memory_door::ImportFacts {
+            machine: read.machine,
+            owners: read.folded.owners().iter().map(|owner| owner.0).collect(),
+            judged: judged.verb.power.clone(),
+            by_a_body: matches!(f.origin, Origin::Nested { .. }),
+        }),
+        owners: Box::new(move || read.folded.owners().iter().map(|owner| owner.0).collect()),
+        cover: f
+            .resumed
+            .as_ref()
+            .and_then(|(held, _)| held::Cover::of(held, judged, &f.origin))
+            .or_else(|| {
+                f.from_outer
+                    .cover
+                    .clone()
+                    .filter(|_| f.from_outer.covered.get())
+            }),
+        hold: f.hold,
+        pricing: match &judged.verb.money {
+            Some(core_pack_api::MoneyOut {
+                quote: core_pack_api::Quote::Setting { key, .. },
+                ..
+            }) => cx.settings.get(key).map(|v| (key.clone(), v.clone())),
+            _ => None,
+        },
+        pack_holds_people_read: Box::new(move || {
+            *people_read.get_or_init(|| pack_holds_people_read(read, judged))
+        }),
+        artifact_file_place: Box::new(move |file, version| {
+            readable_artifact_file_for_pack(read, judged, f, active_cut, view, file, version)
+        }),
+        readers_cover_place: Box::new(move |place| {
+            let run_sight =
+                cover_run_sight.get_or_init(|| active_cut.map(run_cut::ActiveCut::run_sight));
+            judge::effective_readers_cover_place_under_sight(
+                &judged.readers,
+                &judged.audience.readers,
+                run_sight.as_ref(),
+                place,
+            )
+        }),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn declared_core_body(
+    gate: &dyn Authority,
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    view: &crate::view::NarrowedView,
+    active_cut: Option<&run_cut::ActiveCut>,
+    deadline_ms: Option<u64>,
+    body: crate::types::CoreVerbFn,
+    facts: &CoreFacts<'_>,
+) -> Result<crate::types::CoreAnswer, Refusal> {
+    let verb = &judged.verb.name;
+    let cx = judged.context();
+    Ok(if *verb == crate::core_body::part_b::vault::RECEIPTS {
+        // Seek the Owner's page by index without marking receipt heads as served; under a cut, stay inside view.
+        let receipt_view: &dyn View = if active_cut.is_some() {
+            view
+        } else {
+            &read.snapshot
+        };
+        crate::core_body::part_b::vault::receipts(&cx, receipt_view, &f.input, facts)?
+    } else if *verb == crate::core_body::part_a::memory::SEARCH {
+        // The wait for the embedder takes at most half of the frame's deadline: the reads behind it need time too.
+        let within_ms = deadline_ms.map_or(u64::MAX, |ms| ms / 2);
+        let embed = |question: &str| gate.question_vector(cx.place, question, within_ms);
+        crate::core_body::part_a::memory::search_by_meaning(&cx, view, &f.input, embed)?
+    } else if *verb == crate::core_body::part_a::memory::VECTOR_STATUS {
+        let bound = gate.bound_index_space();
+        crate::core_body::part_a::memory::vector_status(view, bound)
+    } else if let Some(face) = face_body(verb) {
+        let file_packs = file_packs_shown(read, judged, active_cut);
+        let may_read =
+            |verb: &Name, place| may_read_file_for(read, judged, f, active_cut, verb, place);
+        face(
+            &cx,
+            view,
+            &read.snapshot,
+            Some(&file_packs),
+            &may_read,
+            &f.input,
+            facts,
+        )?
+    } else {
+        body(&cx, view, &f.input, facts)?
+    })
+}
+
+fn body_view(
+    read: &ReadState,
+    f: &Flight,
+    judged: &Judged,
+    active_cut: Option<&run_cut::ActiveCut>,
+    public_places: &[Place],
+) -> crate::view::NarrowedView {
+    let mut view = run_cut::apply_sight(judged.view(read), active_cut);
+    if nested::view_read::in_view_read() {
+        let outer_audience = match &f.origin {
+            Origin::Nested { audience, .. } => audience.as_slice(),
+            _ => &[],
+        };
+        let disclosure = nested::view_read::build_viewer_disclosure(
+            read,
+            public_places,
+            &judged.power.role_table,
+            &judged.power.holders,
+            outer_audience,
+            &f.from_outer.proved_destination_places,
+            &judged.input.place,
+            judged.verb.shows_to != core_pack_api::ShownTo::Caller,
+            &judged.input.audience,
+            judge::disclosure_profile_in_force(read),
+            judged.actor.holder().id,
+        );
+        view = view.with_viewer_disclosure(disclosure);
+    }
+    if let Some(heard_rows) = f.effective_heard_rows()
+        && !heard_rows.is_empty()
+    {
+        let map = heard_rows
+            .iter()
+            .map(|h| (h.key.clone(), h.clone()))
+            .collect();
+        view = view.with_heard_rows(map);
+    }
+    view
+}
+
 /// The body, with no lock held: the view is a snapshot of its own; the Gate holds `&mut` only so
 /// that a pack's body can enter `call` again through its `CoreCalls`.
 fn run_body(gate: &mut Gate, f: &Flight, judged: &Judged, times: Times) -> Result<Ran, Refusal> {
@@ -4272,36 +4493,7 @@ fn run_body_with_input(
     f.from_outer
         .body_began
         .store(true, std::sync::atomic::Ordering::Relaxed);
-    let mut view = run_cut::apply_sight(judged.view(&read), active_cut.as_ref());
-    if nested::view_read::in_view_read() {
-        let outer_audience = match &f.origin {
-            Origin::Nested { audience, .. } => audience.as_slice(),
-            _ => &[],
-        };
-        let disclosure = nested::view_read::build_viewer_disclosure(
-            &read,
-            &gate.public_places,
-            &judged.power.role_table,
-            &judged.power.holders,
-            outer_audience,
-            &f.from_outer.proved_destination_places,
-            &judged.input.place,
-            judged.verb.shows_to != core_pack_api::ShownTo::Caller,
-            &judged.input.audience,
-            judge::disclosure_profile_in_force(&read),
-            judged.actor.holder().id,
-        );
-        view = view.with_viewer_disclosure(disclosure);
-    }
-    if let Some(heard_rows) = f.effective_heard_rows()
-        && !heard_rows.is_empty()
-    {
-        let map = heard_rows
-            .iter()
-            .map(|h| (h.key.clone(), h.clone()))
-            .collect();
-        view = view.with_heard_rows(map);
-    }
+    let view = body_view(&read, f, judged, active_cut.as_ref(), &gate.public_places);
     let cx = judged.context();
     let verb = &judged.verb.name;
     // The deadline the act's frame carries. A write has none: it would be made from a part of the rows it must read.
@@ -4418,25 +4610,6 @@ fn run_body_with_input(
                         &f.input,
                         &facts,
                     )?
-                } else if *verb == crate::core_body::part_b::vault::RECEIPTS {
-                    // Seek the Owner's page by index without marking receipt heads as served; under a cut, stay inside view.
-                    let receipt_view: &dyn View = if active_cut.is_some() {
-                        &view
-                    } else {
-                        &read.snapshot
-                    };
-                    crate::core_body::part_b::vault::receipts(&cx, receipt_view, &f.input, &facts)?
-                } else if *verb == crate::core_body::part_a::memory::SEARCH {
-                    // The wait for the embedder takes at most half of the frame's deadline: the reads behind it need time too.
-                    let within_ms = deadline_ms.map_or(u64::MAX, |ms| ms / 2);
-                    let embed =
-                        |question: &str| gate.question_vector(cx.place, question, within_ms);
-                    crate::core_body::part_a::memory::search_by_meaning(
-                        &cx, &view, &f.input, embed,
-                    )?
-                } else if *verb == crate::core_body::part_a::memory::VECTOR_STATUS {
-                    let bound = gate.bound_index_space();
-                    crate::core_body::part_a::memory::vector_status(&view, bound)
                 } else if *verb == core_pack::verbs::ACCEPT_NON_WIDENING_UPGRADES {
                     let bodies: Vec<core_pack_api::Pin> =
                         gate.bodies.iter().map(|b| b.pin()).collect();
@@ -4501,22 +4674,18 @@ fn run_body_with_input(
                         |pack| crate::open::read_proved_catalogue_record(&read.snapshot, pack),
                         |over| pack_batch_once::rebuild_tables_for_batch(gate, &read, over),
                     )?
-                } else if let Some(face) = face_body(verb) {
-                    let file_packs = file_packs_shown(&read, judged, active_cut.as_ref());
-                    let may_read = |verb: &Name, place| {
-                        may_read_file_for(&read, judged, f, active_cut.as_ref(), verb, place)
-                    };
-                    face(
-                        &cx,
+                } else {
+                    declared_core_body(
+                        gate,
+                        &read,
+                        f,
+                        judged,
                         &view,
-                        &read.snapshot,
-                        Some(&file_packs),
-                        &may_read,
-                        &f.input,
+                        active_cut.as_ref(),
+                        deadline_ms,
+                        *body,
                         &facts,
                     )?
-                } else {
-                    body(&cx, &view, &f.input, &facts)?
                 };
                 Step::CommitPrepare.begins(steps.as_ref());
                 // Card T23-FIRST-KEY: a risky change a sudo mode let through moves the mode's last use, and the machine
@@ -4632,116 +4801,7 @@ fn run_body_with_input(
                 .waited
                 .as_ref()
                 .and_then(|w| Some((w.inner, w.handed.clone()?)));
-            // Card T12: what the body's port calls are judged and recorded with: the operations the verb declared, the
-            // route the act was judged on, the rows its view served so far, and the act as its commits name it.
-            let own_work = matches!(judged.wait, Waits::Go(GoBasis::StandingGrant));
-            let in_outcome = matches!(f.origin, Origin::Outcome { .. }) || f.from_outer.in_outcome;
-            // Who a fill started by this body asks again, and for what: the holders this act was judged under and its
-            // power; an act that is itself a fill hands on what it was handed (its own power is its filler's alone).
-            let on_the_way = match &f.origin {
-                Origin::Nested {
-                    fills: Some(fill), ..
-                } => fill.on_the_way.clone(),
-                _ => crate::types::OnTheWay {
-                    asked: judged.power.asked.clone(),
-                    power: judged.power.power.clone(),
-                    reach: judged.power.reach,
-                },
-            };
-            // The audience an inner act started by this body is narrowed by: this act's own, and what it carried itself.
-            let mut audience = judged.audience.named(read.times.authority);
-            if let Origin::Nested {
-                audience: carried, ..
-            } = &f.origin
-            {
-                audience.extend(carried.iter().copied());
-            }
-            let mut proved_destination_places = f.from_outer.proved_destination_places.clone();
-            if judged.verb.shows_to != core_pack_api::ShownTo::Caller
-                && !proved_destination_places.contains(&judged.input.place)
-            {
-                proved_destination_places.push(judged.input.place);
-            }
-            let people_read = std::cell::OnceCell::new();
-            let cover_run_sight = std::cell::OnceCell::new();
-            let ports = Box::new(nested::PortFacts {
-                act: f.header(judged.input.place, judged.under()),
-                clock_enrolled: wake_clock_enrolled(cx.place, &cx.settings),
-                declared: if matches!(f.row.body, VerbBody::Sandboxed { .. }) {
-                    // The Gate, not the guest, drives these two operations. A sandbox has
-                    // no port API, even if its declaration lists other operations.
-                    use core_pack_api::{PortCall, runner};
-                    vec![
-                        PortCall::new(runner::PORT, runner::START),
-                        PortCall::new(runner::PORT, runner::RESUME),
-                    ]
-                } else {
-                    judged.verb.ports.clone()
-                },
-                route: judged.audience.route.clone(),
-                shown: Box::new(|| view.shown()),
-                read: Box::new(|| {
-                    view.served()
-                        .into_iter()
-                        .map(|served| (served.key, served.version))
-                        .collect()
-                }),
-                gives: Box::new(|key| view.get(key).is_some()),
-                own_work,
-                in_outcome,
-                on_the_way,
-                audience,
-                proved_destination_places,
-                memory: view.memory_admitting(crate::memory_door::ImportFacts {
-                    machine: read.machine,
-                    owners: read.folded.owners().iter().map(|owner| owner.0).collect(),
-                    judged: judged.verb.power.clone(),
-                    by_a_body: matches!(f.origin, Origin::Nested { .. }),
-                }),
-                owners: Box::new(|| read.folded.owners().iter().map(|owner| owner.0).collect()),
-                cover: f
-                    .resumed
-                    .as_ref()
-                    .and_then(|(held, _)| held::Cover::of(held, judged, &f.origin))
-                    .or_else(|| {
-                        f.from_outer
-                            .cover
-                            .clone()
-                            .filter(|_| f.from_outer.covered.get())
-                    }),
-                hold: f.hold,
-                pricing: match &judged.verb.money {
-                    Some(core_pack_api::MoneyOut {
-                        quote: core_pack_api::Quote::Setting { key, .. },
-                        ..
-                    }) => cx.settings.get(key).map(|v| (key.clone(), v.clone())),
-                    _ => None,
-                },
-                pack_holds_people_read: Box::new(|| {
-                    *people_read.get_or_init(|| pack_holds_people_read(&read, judged))
-                }),
-                artifact_file_place: Box::new(|file, version| {
-                    readable_artifact_file_for_pack(
-                        &read,
-                        judged,
-                        f,
-                        active_cut.as_ref(),
-                        &view,
-                        file,
-                        version,
-                    )
-                }),
-                readers_cover_place: Box::new(|place| {
-                    let run_sight = cover_run_sight
-                        .get_or_init(|| active_cut.as_ref().map(run_cut::ActiveCut::run_sight));
-                    judge::effective_readers_cover_place_under_sight(
-                        &judged.readers,
-                        &judged.audience.readers,
-                        run_sight.as_ref(),
-                        place,
-                    )
-                }),
-            });
+            let ports = port_facts(&read, f, judged, active_cut.as_ref(), &cx, &view);
             // The calls of this body are made at the place the act was JUDGED at (a verb may read its place from its input), never at the raw place of the request.
             let (random, run) = (f.random_seed(gate), f.run_of_act(gate));
 
@@ -4900,7 +4960,17 @@ fn run_body_with_input(
                 Err(r) => {
                     record_view_read_inside_from_view(gate, f, &view, &inside, read_bytes);
                     return Err(clamp_outer_audience_refusal(
-                        gate, judged, &view, &inside, times, r,
+                        || {
+                            crate::tables::disclosure_profile_in_force(
+                                &gate.store.snapshot(),
+                                &gate.tables.keys,
+                            )
+                        },
+                        judged,
+                        &view,
+                        &inside,
+                        times,
+                        r,
                     ));
                 }
                 Ok(answer) => answer,
@@ -5413,12 +5483,12 @@ fn declares_receipt_word(
 /// of the core, an error word and a word nobody declared refuse the whole act; a body that names none leaves the
 /// receipt without a word, as before.
 fn receipt_word(
-    gate: &Gate,
+    snapshot: &core_store::Snapshot,
     judged: &Judged,
     ends_in: Option<Name>,
 ) -> Result<Option<Name>, Refusal> {
     let Some(word) = ends_in else { return Ok(None) };
-    if declares_receipt_word(&gate.store.snapshot(), &judged.owner, &word)? {
+    if declares_receipt_word(snapshot, &judged.owner, &word)? {
         return Ok(Some(word));
     }
     Err(Refusal::new(
@@ -5773,7 +5843,7 @@ fn write(
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
     // Needs SLATE-CR-3 and CLIP-N3: the word the body says its done act's receipt ends in is one its own pack declared.
-    let ends_in = match receipt_word(gate, judged, out.ends_in.take()) {
+    let ends_in = match receipt_word(&seen, judged, out.ends_in.take()) {
         Ok(word) => word,
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Body, times),
     };
@@ -6542,19 +6612,22 @@ fn write(
         ask_id: f.resumed.as_ref().map(|(h, _)| h.ask),
         outcome_of_call: outcome_of_call_arg(&f.origin, &judged.input.args),
     };
-    let committed = plain_read::commit_act(
-        gate,
-        plan.clone(),
-        times,
-        f,
-        judged,
-        said,
-        plain,
-        measure_ctx,
-    );
+    let committed: Result<_, Refusal> = gate.publish_after(|gate| {
+        let done = plain_read::commit_act(
+            gate,
+            plan.clone(),
+            times,
+            f,
+            judged,
+            said,
+            plain,
+            measure_ctx,
+        )?;
+        after_commit(gate, &done, times);
+        Ok(done)
+    });
     match committed {
         Ok(mut done) => {
-            after_commit(gate, &done, times);
             session_evidence::on_commit(gate, &f.call);
             if !served_keys_for_versions.is_empty() {
                 let post_snap = gate.store.snapshot();
@@ -7085,7 +7158,7 @@ fn after_commit(gate: &mut Gate, done: &CommitDone, times: Times) {
         // The keyed fold, as at `open`: one signing key names this machine (card T26), so a vault with no root does not
         // get a second name for its one machine after a call that changed a part's rows.
         if let Ok(next) = gate.with_mldsa87(|| crate::open::fold_at_open(&read.snapshot, &cx)) {
-            gate.folded = next;
+            gate.folded = std::sync::Arc::new(next);
         }
     }
     if changed(&core_pack::TABLE_CATALOGUE) {
@@ -8093,20 +8166,22 @@ mod refusal_measure_tests {
             .handle
             .apply(Change::from_batch(Batch::new().put(bob_draft), &stamp))
             .expect("bob added");
-        gate.folded = crate::folded::Folded::from_rows(
-            &gate.store.snapshot(),
-            &crate::folded::FoldContext {
-                tables: &gate.tables,
-                times: Times {
-                    recording: Moment(1_050),
-                    authority: Moment(1_050),
+        gate.folded = std::sync::Arc::new(
+            crate::folded::Folded::from_rows(
+                &gate.store.snapshot(),
+                &crate::folded::FoldContext {
+                    tables: &gate.tables,
+                    times: Times {
+                        recording: Moment(1_050),
+                        authority: Moment(1_050),
+                    },
+                    machine: gate.machine,
+                    copy: &gate.copy,
                 },
-                machine: gate.machine,
-                copy: &gate.copy,
-            },
-        )
-        .expect("refold");
-        gate.folded.store_seq = committed.seq;
+            )
+            .expect("refold"),
+        );
+        std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
 
         let input = ActInput {
             args: postcard::to_allocvec(&()).expect("encode unit"),

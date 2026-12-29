@@ -920,7 +920,7 @@ mod tests {
 
         // Force `tick::land` to return `gate.stale` while custody remains at version 1.
         let saved_seq = gate.folded.store_seq;
-        gate.folded.store_seq = saved_seq + 1;
+        std::sync::Arc::make_mut(&mut gate.folded).store_seq = saved_seq + 1;
 
         let err = settle(&mut gate, test_times(100)).unwrap_err();
         assert_eq!(err.word, crate::words::STALE);
@@ -940,7 +940,7 @@ mod tests {
         assert!(gate.keystore.holds_wrapping_key(&pending.0));
 
         // Restore the folded sequence and retry settle: reuses `pending` and commits version 2.
-        gate.folded.store_seq = saved_seq;
+        std::sync::Arc::make_mut(&mut gate.folded).store_seq = saved_seq;
         settle(&mut gate, test_times(101)).unwrap();
 
         let updated = read_custody(&gate, login.id.0);

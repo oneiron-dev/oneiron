@@ -279,8 +279,8 @@ fn gate_with(script: Option<&Arc<Script>>, joined: bool) -> Gate {
         residence: Residence(6),
         standing: MachineStanding::In,
     };
-    g.folded.machine.admit(record);
-    g.folded.machine.set_home(MachineId(g.machine));
+    std::sync::Arc::make_mut(&mut g.folded).machine.admit(record);
+    std::sync::Arc::make_mut(&mut g.folded).machine.set_home(MachineId(g.machine));
     g
 }
 
@@ -2430,7 +2430,7 @@ fn p03_policy_seeds_authorized_overrides_and_unauthorized_attempts() {
     let script = Script::new();
     let mut g = policy_gate(&script);
     let member = person("member");
-    g.folded
+    std::sync::Arc::make_mut(&mut g.folded)
         .people
         .admit(PersonId(member.id), core_people::PersonKind::Human);
     let me = g.machine;
@@ -2522,7 +2522,7 @@ fn p03_policy_seeds_authorized_overrides_and_unauthorized_attempts() {
         &place(),
     )
     .unwrap();
-    g.folded.grant = part.into();
+    std::sync::Arc::make_mut(&mut g.folded).grant = part.into();
     commit_rows(&mut g, rows, 30);
     let stale = setting(&g, member, ACCOUNT_SENDERS, sender_map(me, 2)).unwrap_err();
     assert_eq!(stale.word, words::SENDER_EPOCH_STALE);

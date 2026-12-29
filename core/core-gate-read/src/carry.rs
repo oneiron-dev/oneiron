@@ -432,7 +432,7 @@ mod tests {
     ) -> ReadState {
         ReadState {
             snapshot,
-            folded: Folded::empty(),
+            folded: std::sync::Arc::new(Folded::empty()),
             tables,
             verbs: Arc::new(verbs),
             copy: CopyState {
@@ -690,7 +690,7 @@ mod tests_of_refusals {
         rows.insert(n("relay.read_note"), verb_row(n("relay.read_note"), false));
         let read = ReadState {
             snapshot: store.snapshot(),
-            folded: Folded::empty(),
+            folded: std::sync::Arc::new(Folded::empty()),
             tables: Arc::new(
                 core_pack::put_together(&core_pack::declaration_part(), &[]).expect("tables"),
             ),

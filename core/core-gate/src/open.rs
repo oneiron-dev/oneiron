@@ -771,6 +771,7 @@ impl Gate {
         // What this open read of the Store's files was read whole: a page that could not be read never opens a vault
         // as if its rows were not there.
         commit::nothing_unread(&mut gate)?;
+        gate.refresh_read_handle();
         Ok(gate)
     }
 
@@ -919,6 +920,7 @@ impl Gate {
             return Err(refusal);
         }
         self.signing_key = Some(key);
+        self.refresh_read_handle();
         Ok(answer)
     }
 }
@@ -995,8 +997,10 @@ fn rebuild_with(gate: &mut Gate, core: &core_pack_api::Declaration) -> Result<()
     commit::set_kinds(gate, kinds_for_store(&tables))?;
     gate.tables = Arc::new(tables);
     gate.verbs = Arc::new(verbs);
-    gate.folded.refresh_role_table(&view, &gate.tables.keys);
-    gate.folded.refresh_active_catalogue(&view, &gate.tables);
+    let folded = Arc::make_mut(&mut gate.folded);
+    folded.refresh_role_table(&view, &gate.tables.keys);
+    folded.refresh_active_catalogue(&view, &gate.tables);
+    gate.refresh_read_handle();
     Ok(())
 }
 
@@ -1038,12 +1042,13 @@ fn read_back(gate: &mut Gate, times: Times) -> Result<(), Refusal> {
     })?;
     let local = read_local(&view);
     gate.signing_key = signing_key_here(&gate.keystore, &folded, local.as_ref(), machine);
-    gate.folded = folded;
+    gate.folded = std::sync::Arc::new(folded);
     gate.copy = copy;
     gate.machine = machine;
     // The Store's constraints of a write, as the Settings in force say (its writer opened with every one on).
     commit::relax_store(gate);
     commit::sync_mldsa87_provider(gate, machine);
+    gate.refresh_read_handle();
     Ok(())
 }
 

@@ -59,9 +59,12 @@ const NOW: Times = Times {
 
 fn check(gate: &Gate, snapshot: Snapshot, expected: &[u64]) {
     let mut read = gate.read_state(NOW);
-    read.folded = Folded::from_rows(&snapshot, &FoldContext::of(&read)).unwrap();
+    read.folded =
+        std::sync::Arc::new(Folded::from_rows(&snapshot, &FoldContext::of(&read)).unwrap());
     let guest = id(2);
-    read.folded.people.admit(PersonId(guest), PersonKind::Human);
+    std::sync::Arc::make_mut(&mut read.folded)
+        .people
+        .admit(PersonId(guest), PersonKind::Human);
     read.snapshot = snapshot;
     let view = &read.snapshot;
     // No other sights: no grants, rooms or projects in these stores.

@@ -1665,7 +1665,7 @@ fn rooted_bench() -> (Gate, core_secret::KeyHandle) {
     }
     let empty = crate::types::ReadState {
         snapshot: store.snapshot(),
-        folded: Folded::empty(),
+        folded: std::sync::Arc::new(Folded::empty()),
         tables: Arc::new(tables.clone()),
         verbs: Arc::new(crate::verbs::VerbTable::default()),
         copy,
@@ -1675,7 +1675,7 @@ fn rooted_bench() -> (Gate, core_secret::KeyHandle) {
     let base = Folded::from_rows(&empty.snapshot, &FoldContext::of(&empty))
         .expect("rows before the rooting");
     let read = crate::types::ReadState {
-        folded: base,
+        folded: std::sync::Arc::new(base),
         ..empty
     };
     let steps = crate::fold::fold_run(&read, &acts).expect("the rooting folds");

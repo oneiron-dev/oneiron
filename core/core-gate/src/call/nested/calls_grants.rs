@@ -83,7 +83,7 @@ macro_rules! slot_version_made_by_owner_access {
             let Ok(gate) = self.gate.try_borrow() else {
                 return false;
             };
-            let snap = gate.store.snapshot();
+            let snap = gate.snapshot();
             let Some(receipt) = snap
                 .get(&crate::commit::receipt_key(&crate::types::ReceiptId(
                     shown.stamp.basis,

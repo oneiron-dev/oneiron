@@ -113,20 +113,21 @@ fn has_unopened_thin_index(
     false
 }
 
-fn eligible_for_shallow_read(
-    gate: &Gate,
-    read: &ReadState,
-    f: &Flight,
-    judged: &Judged,
-    times: Times,
-) -> bool {
-    gate.copy.joined
-        && gate.folded.rooted
+pub(super) fn needs_peer(read: &ReadState, f: &Flight, judged: &Judged) -> bool {
+    read.copy.joined
+        && read.folded.rooted
         && f.from_outer.peer_auth.is_some()
         && matches!(f.origin, Origin::Host)
         && matches!(judged.verb.access, Access::Read)
         && judged.verb.logged_in.is_none()
-        && gate.is_shallow_copy_on(&read.snapshot, times)
+        && Gate::shallow_at(
+            read.copy,
+            &read.folded,
+            read.machine,
+            &read.tables,
+            &read.snapshot,
+            read.times,
+        )
         && may_read_content(&f.row.owner, &judged.verb.name)
         && super::callers_admit_at(&judged.verb, &f.row.owner, &f.origin, false, false).is_ok()
         && run_cut::cut_for(read, f).ok().flatten().is_none()
@@ -263,7 +264,7 @@ pub(super) fn run_body_or_fetch(
     judged: &Judged,
     times: Times,
 ) -> Result<Ran, Refusal> {
-    if !eligible_for_shallow_read(gate, read, f, judged, times) {
+    if !needs_peer(read, f, judged) {
         return room_seat::run_body_guarded(gate, read, f, judged, times);
     }
     run_shallow_body_or_fetch(gate, read, f, judged, times)

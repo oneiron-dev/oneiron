@@ -87,6 +87,7 @@ pub mod core_body {
 }
 
 pub mod call; // G6
+pub use call::{GateReadHandle, PinnedRead, PureReadOutcome};
 pub mod open; // G6
 
 pub mod company_frame;
@@ -109,8 +110,8 @@ pub use types::*;
 
 use std::sync::Arc;
 
-/// One open vault on one machine. Every entry takes `&mut Gate`: the host sends calls one at a
-/// time (the design texts do not state the Gate's thread rule; TRIAL[gate-1]).
+/// One open vault on one machine. Entries that can write serialize on `&mut Gate`.
+/// Pure reads can run concurrently through [`Gate::read_handle`].
 ///
 /// Build it with [`Gate::open`] (in tests of one module: [`Gate::from_parts`]); the fields
 /// below the first block have defaults there.
@@ -121,6 +122,8 @@ pub struct Gate {
     #[cfg(not(feature = "opened_for_its_tests"))]
     pub(crate) store: core_store::Store,
     pub(crate) writer: commit::Writer,
+    read_handle: std::sync::OnceLock<(GateReadHandle, Arc<core_store::Store>)>,
+    publishing_deferred: std::cell::Cell<Option<bool>>,
     #[cfg(feature = "opened_for_its_tests")]
     #[doc(hidden)]
     pub keystore: core_secret::Keystore,
@@ -128,9 +131,9 @@ pub struct Gate {
     pub(crate) keystore: core_secret::Keystore,
     #[cfg(feature = "opened_for_its_tests")]
     #[doc(hidden)]
-    pub folded: folded::Folded,
+    pub folded: Arc<folded::Folded>,
     #[cfg(not(feature = "opened_for_its_tests"))]
-    pub(crate) folded: folded::Folded,
+    pub(crate) folded: Arc<folded::Folded>,
     #[cfg(feature = "opened_for_its_tests")]
     #[doc(hidden)]
     pub tables: Arc<core_pack::Tables>,
@@ -465,8 +468,10 @@ impl Gate {
         Gate {
             store,
             writer: commit::Writer::new(handle),
+            read_handle: Default::default(),
+            publishing_deferred: Default::default(),
             keystore,
-            folded,
+            folded: Arc::new(folded),
             tables,
             verbs,
             machine,
@@ -1189,5 +1194,8 @@ impl Drop for Gate {
     fn drop(&mut self) {
         self.send_fence.revoke();
         effect::duplex::shutdown_all(self);
+        if let Some((handle, _)) = self.read_handle.take() {
+            handle.close();
+        }
     }
 }

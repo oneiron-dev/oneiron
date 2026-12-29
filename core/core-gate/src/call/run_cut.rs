@@ -4369,7 +4369,7 @@ mod tests {
                 .handle
                 .apply(Change::from_batch(batch, &stamp))
                 .expect("apply batch");
-            gate.folded.store_seq = committed.seq;
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = committed.seq;
         };
 
         // Everyone has NeverAsk on OUTBOUND_SEND so `V_OUTBOUND`'s own base decision is Go

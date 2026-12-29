@@ -460,8 +460,8 @@ fn admit_many(gate: &mut Gate, n: usize, per_commit: usize, times: Times) {
         let call = CallId::of(&[b"admit", &(made as u64).to_le_bytes()]);
         let plan = plan_of(call, KIND_PERSON_ADMITTED, Holder::person(first_person(gate)), Origin::Host, ReceiptEnd::Applied, batch);
         let done = commit::commit_at(gate, plan, times).expect("lands");
-        gate.folded = after;
-        gate.folded.store_seq = done.committed.seq;
+        gate.folded = std::sync::Arc::new(after);
+        std::sync::Arc::make_mut(&mut gate.folded).store_seq = done.committed.seq;
     }
 }
 

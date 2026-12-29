@@ -322,5 +322,6 @@ pub(super) fn root(gate: &mut Gate, start: Start, times: Times, extra: &OpenExtr
     // The door moved the folded state with the commit; the copy and the key are this machine's.
     gate.copy = core_replica::copies::copy_state(&gate.store.snapshot());
     gate.signing_key = Some(root_key);
+    gate.refresh_read_handle();
     Ok(done.receipt)
 }

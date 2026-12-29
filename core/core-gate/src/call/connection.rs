@@ -66,12 +66,12 @@ impl BoundKey {
     /// mismatches, revoked/unbound keys, departed persons/machines, and remapped actors.
     pub(super) fn resolve_for(
         &self,
-        gate: &Gate,
+        gate: &dyn super::Authority,
         read: &ReadState,
     ) -> Result<ProvedActor, Refusal> {
         if self.vault != read.folded.vault.vault()
             || self.machine != read.machine
-            || self.boot != gate.boot
+            || self.boot != gate.boot()
         {
             return Err(Refusal::new(
                 core_people::words::BAD_PROOF,
@@ -518,7 +518,9 @@ mod tests {
         // Vault isolation: the bound key is rejected on a different vault even if the same
         // public key is bound to a standing person there.
         let other_owner = gate_b.first_person().expect("other vault first person");
-        gate_b.folded.people.bind_key(other_owner, owner_key);
+        std::sync::Arc::make_mut(&mut gate_b.folded)
+            .people
+            .bind_key(other_owner, owner_key);
         let seq_b = gate_b.seq();
         let (refusal, receipt) = refused(gate_b.call_bound(
             &bound,
@@ -530,7 +532,9 @@ mod tests {
         assert_eq!(gate_b.seq(), seq_b);
 
         // Revocation denial: unbinding the key causes live re-resolution to refuse.
-        gate_a.folded.people.unbind_key(&owner_key);
+        std::sync::Arc::make_mut(&mut gate_a.folded)
+            .people
+            .unbind_key(&owner_key);
         let seq_a = gate_a.seq();
         let (refusal, receipt) = refused(gate_a.call_bound(
             &bound,
@@ -543,8 +547,12 @@ mod tests {
 
         // Remap denial: remapping the same key to another person never allows an actor switch.
         let bob = PersonId::of(&[b"bob"]);
-        gate_a.folded.people.admit(bob, PersonKind::Human);
-        gate_a.folded.people.bind_key(bob, owner_key);
+        std::sync::Arc::make_mut(&mut gate_a.folded)
+            .people
+            .admit(bob, PersonKind::Human);
+        std::sync::Arc::make_mut(&mut gate_a.folded)
+            .people
+            .bind_key(bob, owner_key);
         let (refusal, receipt) = refused(gate_a.call_bound(
             &bound,
             bound_req("after remap", vault_verbs::READ, &()),
@@ -729,11 +737,17 @@ mod tests {
         assert_eq!(agreed(&mut other, "another vault", 1_120), bad_proof);
 
         let not_bound = Some(core_people::words::KEY_NOT_BOUND);
-        gate.folded.people.unbind_key(&bound.key());
+        std::sync::Arc::make_mut(&mut gate.folded)
+            .people
+            .unbind_key(&bound.key());
         assert_eq!(agreed(&mut gate, "taken off", 1_130), not_bound);
         let bob = PersonId::of(&[b"bob"]);
-        gate.folded.people.admit(bob, PersonKind::Human);
-        gate.folded.people.bind_key(bob, bound.key());
+        std::sync::Arc::make_mut(&mut gate.folded)
+            .people
+            .admit(bob, PersonKind::Human);
+        std::sync::Arc::make_mut(&mut gate.folded)
+            .people
+            .bind_key(bob, bound.key());
         assert_eq!(agreed(&mut gate, "somebody else's", 1_140), not_bound);
     }
 

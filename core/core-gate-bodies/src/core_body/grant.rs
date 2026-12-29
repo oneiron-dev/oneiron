@@ -1078,7 +1078,7 @@ mod tests {
         fn read(&self) -> core_gate_read::types::ReadState {
             core_gate_read::types::ReadState {
                 snapshot: self.store.snapshot(),
-                folded: self.folded.clone(),
+                folded: std::sync::Arc::new(self.folded.clone()),
                 tables: self.tables.clone(),
                 verbs: std::sync::Arc::new(core_gate_read::verbs::VerbTable::default()),
                 copy: core_rows::replica::CopyState {

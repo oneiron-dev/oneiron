@@ -220,7 +220,7 @@ pub enum SubscriptionEval {
     NotSubscribable(Refusal),
 }
 
-fn is_pure_read_decl(tables: &core_pack::Tables, decl: &VerbDecl) -> bool {
+pub(super) fn is_pure_read_decl(tables: &core_pack::Tables, decl: &VerbDecl) -> bool {
     matches!(decl.access, Access::Read)
         && decl.logged_in.is_none()
         && decl.effects.is_empty()

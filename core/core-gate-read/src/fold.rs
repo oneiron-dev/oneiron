@@ -267,7 +267,7 @@ pub(crate) fn fold_one(read: &ReadState, act: &SignedAct) -> Result<FoldStep, Re
 pub fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldStep>, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
-    let mut folded = read.folded.clone();
+    let mut folded = (*read.folded).clone();
     let mut out = Vec::with_capacity(acts.len());
     for act in acts {
         let s = step(&mut work, &folded, &cx, act)?;
@@ -284,7 +284,7 @@ pub fn fold_run(read: &ReadState, acts: &[SignedAct]) -> Result<Vec<FoldStep>, R
 pub fn retry_held(read: &ReadState) -> Result<Vec<FoldStep>, Refusal> {
     let cx = FoldContext::of(read);
     let mut work = Work::new(&read.snapshot);
-    let mut folded = read.folded.clone();
+    let mut folded = (*read.folded).clone();
     let mut out = Vec::new();
     for m in read.snapshot.markers(&log::WORK_RETRY_HELD) {
         let held = Id::from_stored(&m.key).and_then(|id| log::held(&work, &ActId(id)));
@@ -3286,7 +3286,7 @@ pub(crate) mod tests {
         fn read(&self) -> ReadState {
             ReadState {
                 snapshot: self.store.snapshot(),
-                folded: self.folded.clone(),
+                folded: std::sync::Arc::new(self.folded.clone()),
                 tables: self.tables.clone(),
                 verbs: Arc::new(VerbTable::default()),
                 copy: CopyState {
