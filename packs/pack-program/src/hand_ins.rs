@@ -878,6 +878,7 @@ mod tests {
                 fence,
                 refused: None,
                 admitted: None,
+                fence_proved: false,
             };
             let body = serde_json::to_vec(&ended).unwrap();
             let answer = FarAnswer {

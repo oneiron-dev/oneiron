@@ -324,6 +324,7 @@ mod tests {
                 fence: None,
                 refused: None,
                 admitted: None,
+                fence_proved: false,
             })
             .expect("plain data"))
         }
@@ -345,6 +346,7 @@ mod tests {
                 fence: None,
                 refused: None,
                 admitted: None,
+                fence_proved: false,
             };
             let seen = pack_program::run_seen(run, id("builder"), ended);
             RunSeen {

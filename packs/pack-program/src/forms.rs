@@ -276,6 +276,9 @@ pub struct ReceiptRow {
     pub admitted: Option<String>,
     /// What is kept of it as a job; none: it was not asked as one, and nobody stopped it.
     pub job: Option<JobRow>,
+    /// Only a named fence proved by the host counts. Older receipts carry no proof.
+    #[serde(default, deserialize_with = "tail")]
+    pub fence_proved: bool,
 }
 
 impl ReceiptRow {
@@ -335,6 +338,7 @@ impl From<ReceiptAdmitted> for ReceiptRow {
             fence: b.fence,
             admitted: b.admitted,
             job: None,
+            fence_proved: false,
         }
     }
 }
@@ -359,6 +363,7 @@ impl From<ReceiptFenced> for ReceiptRow {
             fence: b.fence,
             admitted: None,
             job: None,
+            fence_proved: false,
         }
     }
 }
@@ -382,6 +387,7 @@ impl From<ReceiptBefore> for ReceiptRow {
             fence: None,
             admitted: None,
             job: None,
+            fence_proved: false,
         }
     }
 }
@@ -521,6 +527,9 @@ pub struct ProcessAnswer {
     /// The set the runner widened the fence by, as words; empty or none: nothing.
     #[serde(default)]
     pub admitted: Option<String>,
+    /// Whether the host proved the fence held for this run.
+    #[serde(default)]
+    pub fence_proved: bool,
 }
 
 /// `program.hand_in`: the row's plain work id, the folder of the repository on the machine whose door is asked, the

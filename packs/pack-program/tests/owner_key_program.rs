@@ -50,6 +50,7 @@ fn process_port() -> (Service, Requests) {
             fence: (!lands && !asked.owners).then(|| "host.fence.linux_landlock_run".into()),
             refused: None,
             admitted: None,
+            fence_proved: false,
         };
         kept.lock().unwrap().push(asked);
         Answer::new(200, serde_json::to_vec(&reply).unwrap())

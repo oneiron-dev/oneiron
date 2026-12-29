@@ -285,7 +285,8 @@ pub(crate) fn ended(core: &dyn CoreCalls, place: Place, receipt: &mut ReceiptRow
         && run.exit == Some(0)
         && let Some(step) = &kept.step
     {
-        undone("not stored", store(core, job, place, run, fence, step));
+        let stored = store(core, job, place, run, fence, receipt.fence_proved, step);
+        undone("not stored", stored);
     }
 }
 
@@ -295,6 +296,7 @@ fn store(
     place: Place,
     run: &RunRow,
     fence: Option<&str>,
+    fence_proved: bool,
     step: &StepRow,
 ) -> Result<(), Refusal> {
     let paths: Vec<String> = step.inputs.iter().map(|i| i.path.clone()).collect();
@@ -305,10 +307,9 @@ fn store(
             "an input is not what it was at the start",
         ));
     }
-    // The host names the fence and not whether it was proved there, so this claims no proof.
     let fence = Fence {
         name: fence.unwrap_or("none").to_owned(),
-        proved: false,
+        proved: fence.is_some() && fence_proved,
     };
     let no_files: Vec<(String, Vec<u8>)> = Vec::new();
     let log = run.last_lines.join("\n").into_bytes();

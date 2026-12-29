@@ -31,6 +31,7 @@ impl Home {
                 fence: None,
                 refused: None,
                 admitted: None,
+                fence_proved: false,
             };
             Answer::new(200, serde_json::to_vec(&ended).expect("plain data"))
         })]);

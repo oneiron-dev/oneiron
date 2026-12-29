@@ -23,6 +23,8 @@ use core_pack_api::{
 };
 use forms_tasks::{TaskSeen, TaskState};
 
+#[cfg(test)]
+mod fence_tests;
 mod run_fact;
 #[cfg(test)]
 mod run_fact_tests;
@@ -158,6 +160,7 @@ pub fn run_seen(asked: RunArgs, who: Id, ended: ProcessAnswer) -> RunSeen {
         number: 0,
         run: run.clone(),
         tree: ended.tree,
+        fence_proved: ended.fence.is_some() && ended.fence_proved,
         fence: ended.fence,
         admitted: ended.admitted,
         job: None,
@@ -531,6 +534,7 @@ impl ProgramBody {
             fence: None,
             admitted: None,
             job,
+            fence_proved: false,
         };
         let batch = Batch::new()
             .put(Draft::of(
@@ -1494,6 +1498,7 @@ impl ProgramBody {
         let stopped = receipt.as_ref().is_some_and(ReceiptRow::stop_asked);
         let mut tree = None;
         let mut fence = None;
+        let mut fence_proved = false;
         let mut admitted = None;
         match told.outcome {
             OutsideOutcome::Sent { answer } => match FarAnswer::read(&answer)
@@ -1514,6 +1519,7 @@ impl ProgramBody {
                     // the fence refused it (not proved on that machine): it did not run, and says so by name
                     run.not_started = ended.refused;
                     tree = ended.tree;
+                    fence_proved = ended.fence.is_some() && ended.fence_proved;
                     fence = ended.fence;
                     admitted = ended.admitted.filter(|a| !a.trim().is_empty());
                 }
@@ -1533,6 +1539,7 @@ impl ProgramBody {
                 r.run = run;
                 r.tree = tree;
                 r.fence = fence;
+                r.fence_proved = fence_proved;
                 r.admitted = admitted;
                 if ends {
                     job::ended(core, kept.place, r);
@@ -1873,6 +1880,7 @@ mod tests {
                 fence: None,
                 refused: None,
                 admitted: None,
+                fence_proved: false,
             },
         );
         landing

@@ -215,6 +215,7 @@ fn ended() -> ProcessAnswer {
         fence: None,
         admitted: None,
         refused: None,
+        fence_proved: false,
     }
 }
 
@@ -335,6 +336,7 @@ fn refusal_before_journalling_is_silent_and_no_answer_is_not_a_failed_check() {
     assert!(bench.facts.take().is_empty());
     let refused = ProcessAnswer {
         refused: Some("private refusal".into()),
+        fence_proved: false,
         ..ended()
     };
     for (outcome, part) in [
