@@ -273,7 +273,7 @@ pub(crate) fn lineage_carried(view: &dyn View, row: &RowKey) -> Lineage {
     }
 }
 
-pub(crate) fn lineage_draft(row: &RowKey, place: Place, lineage: &Lineage) -> Draft {
+pub fn lineage_draft(row: &RowKey, place: Place, lineage: &Lineage) -> Draft {
     crate::stored::draft(lineage_key(row), KIND_LINEAGE, place, lineage)
 }
 
@@ -576,6 +576,40 @@ pub fn plain_row_shown_to_with_packs(
                 && crate::read::readers_field_admits(view, reader, row)
         }
     })
+}
+
+/// [`plain_row_shown_to`] for a pack's own job over a row of its own plain table (`HeldFor::OwnJob`):
+/// judges the reader rule and any kept-row roster against `reader`, and the row's `readers` field by
+/// [`crate::read::readers_field_admits_acting_for_its_holder`] (the same rule as
+/// [`crate::read::read_row_acting_for_its_holder`] on Memory's own tables).
+pub fn plain_row_shown_to_acting_for_its_holder(
+    view: &dyn View,
+    kind: &KindDecl,
+    key: &RowKey,
+    row: &Row,
+    reader: &ScopeValue,
+) -> bool {
+    let lineage = lineage_held(view, key);
+    let Some(own_band) = crate::word_band::plain_own_band(view, key, row) else {
+        return false;
+    };
+    let (band, sources) = band_and_sources(own_band, &lineage);
+    let asked = PlainRow {
+        row: shown(row.place, row.stamp.when, band),
+        subject: subject_of_key(&key.key),
+        sources,
+    };
+    let rostered = !crate::kept_readers::names_kept(key, &lineage)
+        || crate::kept_readers::roster_admits(
+            &crate::kept_readers::Rosters::of(view, reader.reader),
+            reader,
+            key,
+            row,
+            &lineage,
+        );
+    plain_row_readable(kind.readers, reader, &asked)
+        && rostered
+        && crate::read::readers_field_admits_acting_for_its_holder(reader, row)
 }
 
 /// The rows whose lineage names any of `sources`. Because a lineage holds its sources' sources,

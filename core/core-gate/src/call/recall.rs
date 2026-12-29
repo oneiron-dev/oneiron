@@ -241,6 +241,7 @@ fn lookup(
         arms: Vec::new(),
         work: Vec::new(),
         work_about: Vec::new(),
+        logged_from: Vec::new(),
         next: Default::default(),
         made: view.made_by_memory(),
         ends_in: None,

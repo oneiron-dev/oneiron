@@ -256,6 +256,9 @@ pub struct NoteSeen {
     pub approved_at: Option<Moment>,
     /// When this note was forked from an approved note (`notes.edit` on an approved note), the id of that note.
     pub fork_of: Option<Id>,
+    /// Whether this note is locked for its writer alone (`notes.private_note` / `Level::WriterOnly`).
+    #[serde(default, deserialize_with = "read_tail_bool")]
+    pub writer_only: bool,
 }
 
 /// The order of `notes.list` (row hole-list-by-edit). `written` (and none named): the newest first by when each note
@@ -295,6 +298,9 @@ pub struct ListArgs {
     /// and ancestor projects along the project parent chain).
     #[serde(default, deserialize_with = "read_tail_bool")]
     pub include_above: bool,
+    /// When `Some(true)`, omit `writer_only` (`notes.private_note`) notes from `notes.list` results.
+    #[serde(default, deserialize_with = "core_pack_api::room_binding::read_tail")]
+    pub exclude_writer_only: Option<bool>,
 }
 
 /// `notes.find`: Memory's plain search by words of the title and the text, inside the call's place.

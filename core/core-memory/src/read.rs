@@ -160,12 +160,23 @@ fn one_reader(
     key: &RowKey,
     of: HoldersOf<'_>,
 ) -> Option<Row> {
+    one_reader_at(view, rosters, own, key, of, false)
+}
+
+fn one_reader_at(
+    view: &dyn View,
+    rosters: &Rosters<'_>,
+    own: &ScopeValue,
+    key: &RowKey,
+    of: HoldersOf<'_>,
+    ignoring_archive: bool,
+) -> Option<Row> {
     let row = view.get(key)?;
     let roster_who = match of {
         HoldersOf::Caller(caller) => caller,
         HoldersOf::Itself | HoldersOf::OwnJob => own,
     };
-    shows_by(view, key, &row, false, &|level, lineage, holders| {
+    shows_by(view, key, &row, ignoring_archive, &|level, lineage, holders| {
         crate::lineage::admits_one_reader(own, &row, level, lineage)
             && roster_admits(rosters, roster_who, key, &row, lineage)
             && match of {
@@ -232,6 +243,18 @@ pub fn erase_target(view: &dyn View, own: &ScopeValue, key: &RowKey) -> Result<(
 /// stage of its erase, an edit of a document, a side row, or a row the scope does not admit; it lifts no mark.
 pub fn read_row_ignoring_archive(view: &dyn View, scope: &ScopeValue, key: &RowKey) -> Option<Row> {
     row_with_rosters(view, &Rosters::of(view, scope.reader), scope, key, true)
+}
+
+/// [`read_row_ignoring_archive`] for a pack's Grant on the way of a caller's act
+/// (matches [`read_row_for_its_caller`] with the archive mark ignored).
+pub fn read_row_ignoring_archive_for_its_caller(
+    view: &dyn View,
+    own: &ScopeValue,
+    caller: &ScopeValue,
+    key: &RowKey,
+) -> Option<Row> {
+    let rosters = Rosters::of(view, caller.reader);
+    one_reader_at(view, &rosters, own, key, HoldersOf::Caller(caller), true)
 }
 
 /// The rows of a table the filter selects and the reader may see, in key order, cut at `limit`

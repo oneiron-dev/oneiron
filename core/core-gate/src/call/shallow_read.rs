@@ -206,6 +206,7 @@ fn remote_body_out(
         arms: Vec::new(),
         work: Vec::new(),
         work_about: Vec::new(),
+        logged_from: Vec::new(),
         next: Default::default(),
         made: Default::default(),
         ends_in: None,

@@ -544,7 +544,7 @@ pub fn diary_clear_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> 
     let mut to_delete = Vec::new();
     let mut cleared: u64 = 0;
     let mut marked_more = false;
-    for (key, row) in act.view.scan(&kinds::READ_RECORD, b"") {
+    for (key, row) in super::reads::read_records_for_note(act.view, note.id) {
         if cleared_keys.contains(&key) {
             continue;
         }

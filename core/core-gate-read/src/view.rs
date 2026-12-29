@@ -777,7 +777,7 @@ impl NarrowedView {
         self
     }
 
-    fn is_pack(&self, at: usize) -> bool {
+    pub(crate) fn is_pack(&self, at: usize) -> bool {
         self.packs.get(at).copied().unwrap_or(false)
     }
 
@@ -1342,7 +1342,8 @@ impl NarrowedView {
                     // that declares no rule is given to its pack's body unnarrowed, as before the rule.
                     key.table.is_under(pack)
                         && self.tables.kinds.get(&row.kind).is_some_and(|kind| {
-                            kind.readers.is_undeclared() || self.plain_row_admits(kind, key, row)
+                            kind.readers.is_undeclared()
+                                || self.plain_row_admits_own(own, kind, key, row)
                         })
                 } else {
                     // A row of ANOTHER pack's plain table (the packs' needs C-2, CHID-N4): given only of a kind this
@@ -1780,6 +1781,29 @@ impl NarrowedView {
 
     /// Memory's rule for a row of a plain table whose kind declares its readers (`core_memory::plain_row_shown_to`),
     /// called with each reader's own value, never one met into one.
+    fn plain_row_admits_own(
+        &self,
+        pack: &Name,
+        kind: &core_rows::store::KindDecl,
+        key: &RowKey,
+        row: &Row,
+    ) -> bool {
+        let values = self.values_for_row(key, row);
+        if values.len() == 1
+            && self.viewer_tier_b_disclosure(key, row).is_none()
+            && matches!(self.held_for(0, pack, key, row), HeldFor::OwnJob)
+        {
+            return core_memory::plain_row_shown_to_acting_for_its_holder(
+                &*self.base.borrow(),
+                kind,
+                key,
+                row,
+                &values[0],
+            );
+        }
+        self.plain_row_admits(kind, key, row)
+    }
+
     fn plain_row_admits(&self, kind: &core_rows::store::KindDecl, key: &RowKey, row: &Row) -> bool {
         let values = self.values_for_row(key, row);
         if let Some(vd) = self.viewer_tier_b_disclosure(key, row) {

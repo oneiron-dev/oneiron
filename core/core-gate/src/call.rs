@@ -2382,6 +2382,7 @@ fn keeps_nothing(answer: &core_pack_api::Answer) -> bool {
         && answer.arms.is_empty()
         && answer.asked.is_empty()
         && answer.work_about.is_empty()
+        && answer.logged_from.is_empty()
         && answer.served_by_model.is_none()
         && answer.handed_kit.is_none()
         && answer.cost.is_none()
@@ -3779,6 +3780,8 @@ pub(crate) struct BodyOut {
     work: Vec<core_pack_api::EnqueueWork>,
     /// Need MQ-N2: the rows pieces of `work` are about.
     work_about: Vec<core_pack_api::WorkAbout>,
+    /// Source rows a recorded read (`VerbDecl::logged_in`) names for its log row's lineage.
+    logged_from: Vec<RowKey>,
     next: core_pack_api::NextMove,
     /// What Memory's moves made for a pack's body in this act (`view::MadeByMemory`); a core verb's is empty.
     made: crate::view::MadeByMemory,
@@ -4047,6 +4050,7 @@ fn open_held_step(
         arms: Vec::new(),
         work: Vec::new(),
         work_about: Vec::new(),
+        logged_from: Vec::new(),
         next: Default::default(),
         made: Default::default(),
         ends_in: None,
@@ -4112,6 +4116,7 @@ fn versions_beside_step(read: &ReadState, judged: &Judged, f: &Flight) -> Result
         arms: Vec::new(),
         work: Vec::new(),
         work_about: Vec::new(),
+        logged_from: Vec::new(),
         next: Default::default(),
         made: Default::default(),
         ends_in: None,
@@ -4216,6 +4221,7 @@ fn settle_versions_step(
         arms: Vec::new(),
         work: Vec::new(),
         work_about: Vec::new(),
+        logged_from: Vec::new(),
         next: Default::default(),
         made: Default::default(),
         ends_in: None,
@@ -4752,6 +4758,7 @@ fn run_body_with_input(
                     arms: Vec::new(),
                     work: Vec::new(),
                     work_about: Vec::new(),
+                    logged_from: Vec::new(),
                     next: Default::default(),
                     made: Default::default(),
                     ends_in: None,
@@ -5093,6 +5100,7 @@ fn run_body_with_input(
                 arms: answer.arms,
                 work: answer.work,
                 work_about: answer.work_about,
+                logged_from: answer.logged_from,
                 next: answer.next,
                 made: view.made_by_memory(),
                 ends_in: answer.ends_in,
@@ -5408,6 +5416,8 @@ fn logged_read(
     read: &ReadState,
     f: &Flight,
     judged: &Judged,
+    served: &[crate::types::ServedRow],
+    logged_from: &[RowKey],
     times: Times,
 ) -> Result<Batch, Refusal> {
     let Some(kind) = judged
@@ -5416,19 +5426,70 @@ fn logged_read(
         .as_ref()
         .filter(|_| !judged.verb.is_write())
     else {
+        if !logged_from.is_empty() {
+            return Err(Refusal::new(
+                crate::words::READ_WROTE,
+                format!(
+                    "the verb {} named logged_from without declaring logged_in",
+                    judged.verb.name
+                ),
+            ));
+        }
         return Ok(Batch::new());
     };
-    let table = read
-        .tables
-        .kinds
-        .get(kind)
-        .map(|k| k.table.clone())
-        .ok_or_else(|| {
-            Refusal::new(
-                commit::words::KIND_NOT_DECLARED,
-                format!("no declaration in force declares the kind {kind}"),
-            )
-        })?;
+    let kind_decl = read.tables.kinds.get(kind).ok_or_else(|| {
+        Refusal::new(
+            commit::words::KIND_NOT_DECLARED,
+            format!("no declaration in force declares the kind {kind}"),
+        )
+    })?;
+    let table = kind_decl.table.clone();
+    if kind_decl.readers == core_rows::store::ReaderRule::ReadersOfSources && logged_from.is_empty()
+    {
+        return Err(Refusal::new(
+            core_memory::words::NO_SOURCE_NAMED,
+            format!("a logged read of {kind} is read by the readers of its sources and names none"),
+        ));
+    }
+    let row_key = RowKey::by_id(table, f.call.0);
+    let mut log_place = judged.input.place;
+    let mut log_readers: Option<core_rows::readers::Readers> = None;
+    let mut lineage_batch = Batch::new();
+    if !logged_from.is_empty() {
+        for src in logged_from {
+            if !core_memory::shapes::is_content_table(&src.table) {
+                return Err(Refusal::new(
+                    core_memory::words::SOURCE_NOT_MEMORY,
+                    format!(
+                        "a logged read source in {} is not a row of Memory",
+                        src.table
+                    ),
+                ));
+            }
+            if !served.iter().any(|s| s.key == *src) {
+                return Err(Refusal::new(
+                    core_memory::words::NOT_SHOWN,
+                    "a logged read names a source the act was not shown".to_string(),
+                ));
+            }
+            if let Some(src_row) = read.snapshot.get(src) {
+                log_readers = core_rows::readers::Readers::meet_fields(
+                    log_readers.as_ref(),
+                    src_row.readers.as_ref(),
+                );
+            }
+        }
+        if logged_from.len() == 1
+            && let Some(src_row) = read.snapshot.get(&logged_from[0])
+            && src_row.place.is_inside(&judged.input.place)
+        {
+            log_place = src_row.place;
+        }
+        let lineage = core_memory::lineage_for(&read.snapshot, logged_from)?;
+        let mut lineage_draft = core_memory::lineage_draft(&row_key, log_place, &lineage);
+        lineage_draft.readers = log_readers.clone();
+        lineage_batch = Batch::new().put(lineage_draft);
+    }
     let row = core_pack_api::ReadLogged {
         verb: judged.verb.name.clone(),
         actor: judged.actor.holder(),
@@ -5436,18 +5497,17 @@ fn logged_read(
         at: times.recording,
         asked: judged.input.args.clone(),
     };
-    let draft = core_rows::store::Draft::in_form(
-        RowKey::by_id(table, f.call.0),
-        kind.clone(),
-        judged.input.place,
-        &row,
-    );
-    draft.map(|draft| Batch::new().put(draft)).map_err(|_| {
-        Refusal::new(
-            commit::words::KIND_NOT_DECLARED,
-            format!("a row of the kind {kind} has no stored form"),
-        )
-    })
+    let mut draft = core_rows::store::Draft::in_form(row_key, kind.clone(), log_place, &row)
+        .map_err(|_| {
+            Refusal::new(
+                commit::words::KIND_NOT_DECLARED,
+                format!("a row of the kind {kind} has no stored form"),
+            )
+        })?;
+    if !logged_from.is_empty() {
+        draft.readers = log_readers;
+    }
+    Ok(Batch::new().put(draft).and(lineage_batch))
 }
 
 // The catalogue is the authority, not the pack linked into the host. Keep only the
@@ -5774,7 +5834,14 @@ fn write(
         &out.made,
         times.recording,
         &judged.readers,
-        matches!(&judged.actor, ProvedActor::Pack(pack) if *pack == judged.owner),
+        match &judged.actor {
+            ProvedActor::Pack(pack) => *pack == judged.owner,
+            ProvedActor::Carried { chain, .. } => {
+                let own = core_decls::grant::pack_holder(&judged.owner);
+                !chain.is_empty() && chain.iter().all(|h| *h == own)
+            }
+            _ => false,
+        },
     ) {
         return refuse(gate, f, Some(judged), r, Stage::Body, times);
     }
@@ -6090,7 +6157,7 @@ fn write(
     // A read applies nothing and keeps no answer; an archive or an image is not kept (C74).
     let read_only = matches!(judged.verb.access, core_pack_api::Access::Read);
     // A read that is recorded: the Gate's own row of who read and what was asked, in the pack's kind, in this commit.
-    let armed = match logged_read(&read, f, judged, times) {
+    let armed = match logged_read(&read, f, judged, &out.served, &out.logged_from, times) {
         Ok(row) => armed.and(row),
         Err(r) => return refuse(gate, f, Some(judged), r, Stage::Write, times),
     };

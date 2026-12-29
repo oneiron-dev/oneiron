@@ -107,7 +107,7 @@ impl Note {
         }
     }
 
-    pub fn seen(&self, status: Status, approval: Option<(Id, Moment)>) -> NoteSeen {
+    pub fn seen(&self, status: Status, approval: Option<(Id, Moment)>, writer_only: bool) -> NoteSeen {
         // The newest version and its pin are a read's to fill (`Act::edited_and_version`): here the row alone.
         let (approved_by, approved_at) = approval.unzip();
         NoteSeen {
@@ -129,6 +129,7 @@ impl Note {
             approved_by,
             approved_at,
             fork_of: self.fork_of(),
+            writer_only,
         }
     }
 }

@@ -183,6 +183,9 @@ pub struct Answer {
     /// (work still open keeps them until it ends), and the work stays a bare fact that it ran. It can NOT make the work's entry read
     /// the row, nor name a piece this answer does not enqueue (such an entry is ignored).
     pub work_about: Vec<WorkAbout>,
+    /// The source rows the Gate's row of a recorded read (`VerbDecl::logged_in`) was written from,
+    /// when its kind declares `ReaderRule::ReadersOfSources`. Empty for every other verb.
+    pub logged_from: Vec<RowKey>,
 }
 
 /// What an act paid a far side ([`Answer::cost`]).

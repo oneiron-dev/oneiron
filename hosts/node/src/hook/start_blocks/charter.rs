@@ -50,6 +50,7 @@ pub(super) fn written(args: &ListArgs) -> String {
         since,
         approved_only,
         include_above,
+        exclude_writer_only,
     } = args;
     let mut written = json!({"kind": kind, "tag": tag, "about": about, "count": count});
     if let Some(order) = order {
@@ -63,6 +64,9 @@ pub(super) fn written(args: &ListArgs) -> String {
     }
     if *include_above {
         written["include_above"] = json!(true);
+    }
+    if let Some(exclude_writer_only) = exclude_writer_only {
+        written["exclude_writer_only"] = json!(exclude_writer_only);
     }
     written.to_string()
 }

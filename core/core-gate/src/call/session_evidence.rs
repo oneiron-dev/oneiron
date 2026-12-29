@@ -1444,6 +1444,7 @@ fn piece_ack_out(next: u64, bound: Batch) -> BodyOut {
         arms: Vec::new(),
         work: Vec::new(),
         work_about: Vec::new(),
+        logged_from: Vec::new(),
         next: Default::default(),
         made: Default::default(),
         ends_in: None,

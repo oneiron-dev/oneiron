@@ -14,11 +14,11 @@ use crate::leans_on::START_BOOKKEEPING_TAGS;
 use crate::note_kinds::{Extraction, Level};
 use crate::{keys, kinds, verbs, words};
 use core_pack_api::base::fingerprint::{Id, Purpose};
-use core_pack_api::base::register::Refusal;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::document::DocumentId;
 use core_pack_api::rows::memory::{ClaimBody, ClaimId, EntityId, Filter, Newest, Query, TABLE_ENTITY, claim_key};
 use core_pack_api::rows::scope::{Axis, Moment, Place, Window};
-use core_pack_api::rows::store::Row;
+use core_pack_api::rows::store::{Row, RowIndex, View};
 use core_pack_api::{ActInput, Answer, InnerCall, ReadLogged};
 
 /// The text of a note as the Dreamer read it, with the mode's name: what a review is bound to.
@@ -28,7 +28,11 @@ impl Act<'_> {
     /// Whether a list or a search gives the note to this reader: a locked note to its writer alone; a note
     /// that is read only when asked for by name (`explicit_only`) only when its kind is named.
     fn for_this_reader(&self, note: &Note, kind_named: Option<&str>) -> bool {
-        match self.level_of(note) {
+        self.level_admits_reader(self.level_of(note), note, kind_named)
+    }
+
+    fn level_admits_reader(&self, level: Level, note: &Note, kind_named: Option<&str>) -> bool {
+        match level {
             Level::WriterOnly => note.row.stamp.who == self.cx.actor.id,
             Level::ExplicitOnly => kind_named == Some(note.kind()),
             Level::Relationship | Level::Vault => true,
@@ -100,7 +104,59 @@ pub(super) fn recorded_read(row: &Row) -> Option<(Id, Option<String>, ReadLogged
 /// The recorded reads a review of the archive counts: the latest read of each note, and the latest record that
 /// names no note this pack can read (a row that does not decode, a verb or a form of a later issue). Such a record
 /// COUNTS as a read of every note: the review proposes no deletion on a record it cannot read.
-#[derive(Default)]
+/// Index of `notes.read_record` by the note id each row records, plus buckets for legacy
+/// `notes.review.next` rows and unreadable rows.
+pub(crate) const READ_RECORD_BY_NOTE: RowIndex = RowIndex {
+    name: Name::new("notes.read_record_by_note"),
+    table: kinds::READ_RECORD,
+    keys: read_record_note_keys,
+};
+
+pub(super) const READ_RECORD_REVIEW_NEXT: &[u8] = b"review_next";
+pub(super) const READ_RECORD_UNKEYED: &[u8] = b"unkeyed";
+
+fn read_record_note_keys(row: &Row) -> std::collections::BTreeSet<Vec<u8>> {
+    if let Some((note, _, _)) = recorded_read(row) {
+        return std::collections::BTreeSet::from([note.to_stored().to_vec()]);
+    }
+    if ReadLogged::read(row).is_some_and(|logged| logged.verb == verbs::REVIEW_NEXT) {
+        return std::collections::BTreeSet::from([READ_RECORD_REVIEW_NEXT.to_vec()]);
+    }
+    std::collections::BTreeSet::from([READ_RECORD_UNKEYED.to_vec()])
+}
+
+/// Reads every row filed under `filed` in `index`, or `None` when the view carries no such index.
+pub(super) fn indexed_rows(view: &dyn View, index: &RowIndex, filed: &[u8]) -> Option<Vec<(Vec<u8>, Row)>> {
+    let end = [filed, &[0]].concat();
+    let mut next = Vec::new();
+    let mut out = Vec::new();
+    loop {
+        let lot = view.indexed_entries(index, (filed, &next), Some(&end), WALK_PAGE)?;
+        let ended = lot.len() < WALK_PAGE;
+        if let Some((_, last, _)) = lot.last() {
+            next = [last.as_slice(), &[0]].concat();
+        }
+        out.extend(lot.into_iter().map(|(_, key, row)| (key, row)));
+        if ended {
+            break;
+        }
+    }
+    Some(out)
+}
+
+/// The `notes.read_record` rows relevant to `note` (its own recorded opens plus any legacy
+/// `notes.review.next` rows), read through [`READ_RECORD_BY_NOTE`] when available.
+pub(super) fn read_records_for_note(view: &dyn View, note: Id) -> Vec<(Vec<u8>, Row)> {
+    let Some(mut rows) = indexed_rows(view, &READ_RECORD_BY_NOTE, &note.to_stored()) else {
+        return view.scan(&kinds::READ_RECORD, b"");
+    };
+    if let Some(reviews) = indexed_rows(view, &READ_RECORD_BY_NOTE, READ_RECORD_REVIEW_NEXT) {
+        rows.extend(reviews);
+    }
+    rows
+}
+
+#[derive(Clone, Default)]
 pub(crate) struct RecordedReads {
     latest: std::collections::BTreeMap<Id, Moment>,
     of_no_note_read: Option<Moment>,
@@ -275,8 +331,13 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
         Some(seen) => seen,
         None if args.include_above => {
             let ancestors = ancestors.unwrap_or_default();
+            let kinds = if args.exclude_writer_only == Some(true) {
+                vec![kinds::NOTE]
+            } else {
+                ROW_KINDS.to_vec()
+            };
             let filter = Filter {
-                kinds: ROW_KINDS.to_vec(),
+                kinds,
                 inside: Some(Place::whole_world(act.cx.place.world)),
                 written: Window::ALWAYS,
             };
@@ -288,7 +349,12 @@ pub fn list(act: &Act, args: ListArgs) -> Result<Answer, Refusal> {
             noted(act, &args, notes, order)
         }
         None => {
-            let filter = Filter { kinds: ROW_KINDS.to_vec(), inside: Some(act.cx.place), written: Window::ALWAYS };
+            let kinds = if args.exclude_writer_only == Some(true) {
+                vec![kinds::NOTE]
+            } else {
+                ROW_KINDS.to_vec()
+            };
+            let filter = Filter { kinds, inside: Some(act.cx.place), written: Window::ALWAYS };
             let notes = act.core
                 .memory()
                 .read_rows(act.view, &TABLE_ENTITY, &filter, 0)
@@ -313,8 +379,12 @@ fn noted(act: &Act, args: &ListArgs, notes: impl Iterator<Item = Note>, order: L
 /// One note of [`noted`]: given by this list, as seen, or `None`.
 fn noted_one(act: &Act, args: &ListArgs, note: Note, order: ListOrder) -> Option<NoteSeen> {
     // The kind first: it is the note's own field, and the reader's cut reads the kind's defaults.
-    if args.kind.as_deref().is_some_and(|kind| note.kind() != kind)
-        || !act.for_this_reader(&note, args.kind.as_deref())
+    if args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
+        return None;
+    }
+    let level = act.level_of(&note);
+    if (args.exclude_writer_only == Some(true) && level == Level::WriterOnly)
+        || !act.level_admits_reader(level, &note, args.kind.as_deref())
         || !tags_are_listed(&note.tags(), args.tag.as_deref())
         || args.about.is_some_and(|about| !note.about().contains(&about))
     {
@@ -324,7 +394,7 @@ fn noted_one(act: &Act, args: &ListArgs, note: Note, order: ListOrder) -> Option
     if args.approved_only && approval.is_none() {
         return None;
     }
-    let seen = note.seen(status, approval);
+    let seen = note.seen(status, approval, level == Level::WriterOnly);
     let seen = if order == ListOrder::Edited || args.since.is_some() { act.with_edited(seen) } else { seen };
     args.since.is_none_or(|since| seen.edited >= since).then_some(seen)
 }
@@ -373,6 +443,9 @@ fn walked_facets(act: &Act, args: &ListArgs) -> Vec<String> {
     match (args.tag.as_deref(), args.kind.as_deref()) {
         (Some(tag), _) => vec![format!("\u{2}{tag}")],
         (None, Some(kind)) => vec![kind.to_string()],
+        (None, None) if args.exclude_writer_only == Some(true) => {
+            vec![format!("\u{1}{}", kinds::NOTE)]
+        }
         (None, None) => vec![
             format!("\u{1}{}", kinds::NOTE),
             format!("\u{3}{}\u{3}{}", kinds::PRIVATE_NOTE, act.cx.actor.id.to_hex()),
@@ -499,6 +572,9 @@ fn listed_since(act: &Act, args: &ListArgs, since: Moment, count: Option<usize>)
     let enough = count.filter(|_| args.order.unwrap_or_default() == ListOrder::Edited);
     let mut seen: Vec<NoteSeen> = Vec::new();
     for row_kind in ROW_KINDS {
+        if args.exclude_writer_only == Some(true) && row_kind == kinds::PRIVATE_NOTE {
+            continue;
+        }
         let at = Newest { place: act.cx.place, facet: format!("\u{1}{row_kind}"), edited: true };
         let mut after: Option<Vec<u8>> = None;
         let before = seen.len();
@@ -510,7 +586,7 @@ fn listed_since(act: &Act, args: &ListArgs, since: Moment, count: Option<usize>)
             for row in rows {
                 let Some(note) = act.note_from(&row.key, row.row) else { continue };
                 // Its moment in the order, whoever reads it: the first older than `since` ends the read.
-                if act.with_edited(note.seen(Status::Active, None)).edited < since {
+                if act.with_edited(note.seen(Status::Active, None, false)).edited < since {
                     break 'pages;
                 }
                 if !seen.iter().any(|kept| kept.note == note.id) {
@@ -550,7 +626,7 @@ pub fn find(act: &Act, args: FindArgs) -> Result<Answer, Refusal> {
         if hits > 0 {
             let (status, approval) = act.seal_info(note.id);
             held.push(NoteFound {
-                note: note.seen(status, approval),
+                note: note.seen(status, approval, act.writer_only(&note)),
                 score: hits as f32 / asked.len() as f32,
                 excerpt: String::new(),
             });
@@ -606,11 +682,15 @@ fn sort_found(found: &mut [NoteFound]) {
 fn found_note(act: &Act, args: &FindArgs, found: core_pack_api::rows::memory::Found) -> Option<NoteFound> {
     let score = found.hit.score;
     let note = act.note_from(&found.hit.row, found.row)?;
-    if !act.for_this_reader(&note, args.kind.as_deref()) || args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
+    if args.kind.as_deref().is_some_and(|kind| note.kind() != kind) {
+        return None;
+    }
+    let level = act.level_of(&note);
+    if !act.level_admits_reader(level, &note, args.kind.as_deref()) {
         return None;
     }
     let (status, approval) = act.seal_info(note.id);
-    let note = note.seen(status, approval);
+    let note = note.seen(status, approval, level == Level::WriterOnly);
     Some(NoteFound {
         note,
         score,
@@ -704,7 +784,9 @@ pub fn archived_view(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
         return Err(by_rule(&format!("the note is not archived: read it with {}", verbs::BRIEF_VIEW)));
     }
     let note = act.archived_note(args.note).ok_or_else(no_such_note)?;
-    view_of(act, note, Some(Status::Archived))
+    let mut answer = view_of(act, note, Some(Status::Archived))?;
+    answer.logged_from = vec![note_key(args.note)];
+    Ok(answer)
 }
 
 fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refusal> {
@@ -755,7 +837,7 @@ fn view_of(act: &Act, note: Note, status: Option<Status>) -> Result<Answer, Refu
     let seen = NoteSeen {
         pin: version.as_ref().and_then(|version| version.pin()),
         version: version.clone(),
-        ..act.with_edited(note.seen(status, approval))
+        ..act.with_edited(note.seen(status, approval, act.writer_only(&note)))
     };
     read(&crate::forms::RelayBriefView {
         relay: super::relay::evidence(act, seen.note),
@@ -839,7 +921,7 @@ pub fn diary_read(act: &Act, args: DiaryReadArgs) -> Result<Answer, Refusal> {
     let text = act.text_of(note.id)?;
     act.record_locked_access(&note, diary_read_reason(&args.reason))?;
     let (status, approval) = act.seal_info(note.id);
-    let note = act.with_edited_and_version(note.seen(status, approval));
+    let note = act.with_edited_and_version(note.seen(status, approval, act.writer_only(&note)));
     read(&DiaryRead { note, text })
 }
 
@@ -850,7 +932,10 @@ pub fn locked_access_record(act: &Act, args: DiaryReadArgs) -> Result<Answer, Re
     if act.core.calling_pack().as_ref() != Some(&crate::PACK) {
         return Err(super::no_such_entry(&verbs::LOCKED_ACCESS_RECORD));
     }
-    read(&NoteNamed { note: args.note })
+    let note = act.note_whoever_wrote_it(args.note)?;
+    let mut answer = read(&NoteNamed { note: note.id })?;
+    answer.logged_from = vec![note_key(note.id)];
+    Ok(answer)
 }
 
 /// What one row of `notes.read_record` tells the writer of `note`: who opened it, when, with which reason. A review's
@@ -881,7 +966,7 @@ pub fn diary_reads(act: &Act, args: NoteNamed) -> Result<Answer, Refusal> {
     // prefix names the note: need NOTE-N5 asks for the row keyed under the note it is a read of.
     let handed_from = act.review_handed_from(&note);
     let cleared = act.cleared_read_keys(note.id);
-    let rows = act.view.scan(&kinds::READ_RECORD, b"").into_iter();
+    let rows = read_records_for_note(act.view, note.id).into_iter();
     let mut records: Vec<ReadRecord> = rows
         .filter(|(key, _)| !cleared.contains(key))
         .filter_map(|(_, row)| record_for_the_writer(note.id, writer, handed_from, &row))

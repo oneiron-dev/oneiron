@@ -327,8 +327,18 @@ impl ActMemory<'_> {
         }
         let values = self.0.values_for_row(key, &row);
         let given = !values.is_empty()
-            && values.iter().all(|scope| {
-                core_memory::read::read_row_ignoring_archive(whole, scope, key).is_some()
+            && values.iter().enumerate().all(|(at, scope)| {
+                if at > 0 && self.0.is_pack(at) && !self.0.is_pack(0) {
+                    core_memory::read::read_row_ignoring_archive_for_its_caller(
+                        whole,
+                        scope,
+                        &values[0],
+                        key,
+                    )
+                    .is_some()
+                } else {
+                    core_memory::read::read_row_ignoring_archive(whole, scope, key).is_some()
+                }
             });
         let given = given && core_memory::is_archived(whole, key) && self.own_kind_named(&row.kind);
         given.then(|| self.0.record_given(key, &row));

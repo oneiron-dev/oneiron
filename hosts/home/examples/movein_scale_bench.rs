@@ -401,6 +401,7 @@ fn main() {
         since: None,
         approved_only: false,
         include_above: false,
+        exclude_writer_only: None,
     };
     let leaf = leaves[0];
     let notes_read = |vault: &mut Vault, name: &str, who: Option<&LetIn>, args: ListArgs, place: Place| {

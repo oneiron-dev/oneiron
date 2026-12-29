@@ -19,7 +19,7 @@ use crate::declaration::declaration;
 use crate::{jobs as job, verbs, words};
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::rows::memory::{WriteContext, Writer, WriterClass};
-use core_pack_api::rows::store::{Batch, KindDecl, View};
+use core_pack_api::rows::store::{Batch, KindDecl, RowIndex, View};
 use core_pack_api::{
     ActContext, Answer, CompiledBody, CoreCalls, Declaration, HookOutcome, HookPoint, MadeOn, Pin,
     read_input,
@@ -143,8 +143,8 @@ impl CompiledBody for NotesBody {
             n if n == &verbs::ARTIFACT_FILE => with_args!(fills::file),
             n if n == &verbs::ARTIFACT_PIN => with_args!(fills::pin),
             n if n == &verbs::TOMBSTONE_PROPOSED => jobs::proposed(&act),
-            n if n == &job::AGE => jobs::age(&act),
-            n if n == &job::TOMBSTONE_REVIEW => jobs::tombstone_review(&act),
+            n if n == &job::AGE => jobs::age(&act, input),
+            n if n == &job::TOMBSTONE_REVIEW => jobs::tombstone_review(&act, input),
             _ => Err(no_such_entry(name)),
         }
     }
@@ -168,6 +168,10 @@ impl CompiledBody for NotesBody {
             read: verbs::LIST,
             rows: vec![note::note_key(named.note)],
         })
+    }
+
+    fn row_indexes(&self) -> Vec<RowIndex> {
+        vec![jobs::AGED_BY_PRIVACY, reads::READ_RECORD_BY_NOTE]
     }
 }
 

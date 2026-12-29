@@ -123,10 +123,10 @@ fn declared_kinds() -> Vec<KindDecl> {
         hangs_on_its_note(kinds::RELAY_EVIDENCE),
         hangs_on_its_note(kinds::CITATION),
         hangs_on_its_note(kinds::REVIEW).both_stand(),
-        // Read while its note is archived, by the pack's own job: ids and moments only, no reader rule.
-        KindDecl::new(kinds::AGED, kinds::AGED, Shape::Table),
-        // The Gate's own row of a recorded read: a plain table, keyed by the act.
-        KindDecl::new(kinds::READ_RECORD, kinds::READ_RECORD, Shape::Table),
+        // Read while its note is archived: written from its note, narrowed by its note's readers.
+        hangs_on_its_note(kinds::AGED),
+        // The Gate's own row of a recorded read: written from its note, narrowed by its note's readers.
+        hangs_on_its_note(kinds::READ_RECORD),
         hangs_on_its_note(kinds::READS_CLEARED),
     ]
 }
