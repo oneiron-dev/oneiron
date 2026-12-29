@@ -57,10 +57,21 @@ fn with_tagging(build: Build) -> Build {
 
 /// Install the linked packs, then put the serving pack's catalogue and the tagger's answer.
 fn install(vault: &mut Vault) {
+    install_at(vault, &[home(), elsewhere(), core_vault::log::log_place()]);
+}
+
+fn vault_without_catalogue() -> Vault {
+    let mut vault = Vault::open(build());
+    install_at(&mut vault, &[]);
+    vault.never_ask_for_reversible_work();
+    vault
+}
+
+fn install_at(vault: &mut Vault, catalogues: &[Place]) {
     for declaration in vault.build.compiled.clone() {
         vault.install(&declaration);
     }
-    for place in [home(), elsewhere(), core_vault::log::log_place()] {
+    for &place in catalogues {
         tagger::catalogue_at(vault, place);
     }
     set(vault, tagger::ANSWER, Value::Text(SPANS.into()));
@@ -148,7 +159,11 @@ pub(crate) fn read(vault: &mut Vault, turn: &RowKey) -> ReadOutput {
 }
 
 pub(crate) fn armed(vault: &mut Vault) -> StatusOutput {
-    asked(vault, None, verbs::STATUS, &StatusArgs::default(), home())
+    armed_at(vault, home())
+}
+
+fn armed_at(vault: &mut Vault, place: Place) -> StatusOutput {
+    asked(vault, None, verbs::STATUS, &StatusArgs::default(), place)
 }
 
 /// The words the firings of `tag.pay` ended in, in order (the job's own receipts about a try carry none).
@@ -338,4 +353,50 @@ fn with_no_tagger_that_can_serve_a_heard_turn_arms_no_firing_and_the_sweep_arms_
     vault.ticks(8);
     assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1, "read once a tagger can serve");
     assert_eq!(read(&mut vault, &first).turns.len(), 1, "its observation stands");
+}
+
+/// Run the daily job rather than a person's `tag.remark`, which sees only the caller's place.
+fn sweep(vault: &mut Vault) -> Vec<core_gate::Receipt> {
+    vault.machine.later(86_400_000);
+    let receipts = vault.ticks(8);
+    assert!(receipts.iter().any(|r| r.verb == verbs::REMARK && r.end == ReceiptEnd::Applied));
+    receipts
+}
+
+#[test]
+fn tagger_bound_only_at_turns_place_arms_on_hearing_and_sweep_without_log_place_catalogue() {
+    let mut vault = vault_without_catalogue();
+    tagger::catalogue_at(&mut vault, home());
+    let first = turn(&mut vault, "t1", None, WORDS);
+    assert_eq!(pay_words(&vault.ticks(8)), vec![words::SAVED]);
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1);
+    assert_eq!(read(&mut vault, &first).turns.len(), 1);
+
+    let second = turn_at(&mut vault, "t2", None, WORDS, elsewhere());
+    let receipts = vault.ticks(8);
+    assert!(receipts.iter().all(|r| r.verb != verbs::PAY));
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1);
+    assert_eq!(armed_at(&mut vault, elsewhere()).armed[0].turn, second);
+
+    tagger::catalogue_at(&mut vault, elsewhere());
+    assert_eq!(pay_words(&sweep(&mut vault)), vec![words::SAVED]);
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 2);
+    assert!(observations(&mut vault).iter().any(|(key, _)| *key == second.key));
+}
+
+#[test]
+fn tag_remark_arms_only_places_with_an_able_tagger_when_mixed() {
+    let mut vault = vault_without_catalogue();
+    let first = turn(&mut vault, "t1", None, WORDS);
+    let second = turn_at(&mut vault, "t2", None, WORDS, elsewhere());
+    assert!(vault.ticks(8).iter().all(|r| r.verb != verbs::PAY));
+    assert_eq!(armed(&mut vault).armed[0].turn, first);
+    assert_eq!(armed_at(&mut vault, elsewhere()).armed[0].turn, second);
+
+    tagger::catalogue_at(&mut vault, home());
+    let receipts = sweep(&mut vault);
+    assert!(receipts.iter().all(|r| r.verb != verbs::PAY || r.place != elsewhere()));
+    assert_eq!(stored_in(&mut vault, &tagger::CALLS), 1);
+    assert_eq!(read(&mut vault, &first).turns.len(), 1);
+    assert_eq!(armed_at(&mut vault, elsewhere()).armed[0].turn, second);
 }

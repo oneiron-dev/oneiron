@@ -33,7 +33,7 @@ use core_pack_api::rows::store::{Batch, Draft, KindDecl, RowKey, View};
 use core_pack_api::{ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, HeardChanges, HeardHow, HeldAct, HookOutcome, HookPoint, InnerCall, Pin, armed_about, read_input};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub struct TagBody(Declaration);
 
@@ -420,26 +420,32 @@ impl Act<'_> {
         }
     }
 
-    /// Whether a tagger can serve the tag slot now (good defaults B15): `false` only where the serving pack SAYS none
-    /// can, by an answer with no able offer or a refusal in [`NO_TAGGER_WORDS`]. A read that is not to be had (no
-    /// serving pack, another refusal) says nothing, and the pass arms as it always did.
-    fn tagger_can_serve(&self) -> bool {
-        let asked = OffersAsked { bind: Bind::Purpose(theirs::TAG_PURPOSE.to_string()), kind: CallKind::Tag };
-        let input = ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode();
-        match self.core.call_verb(&theirs::MODEL_OFFERS, &input) {
-            InnerCall::Done(bytes) => postcard::take_from_bytes::<OffersShown>(&bytes).map_or(true, |(shown, _)| !shown.able.is_empty()),
-            InnerCall::Refused(refusal) => !NO_TAGGER_WORDS.contains(&refusal.word.as_str()),
-            _ => true,
+    /// Whether the tag slot can be served at the turn's place, and by which model. Only an
+    /// empty able list or a refusal in [`NO_TAGGER_WORDS`] rules out a firing (B15).
+    fn tagger_at(&self, place: Place) -> (bool, Option<String>) {
+        let asked = OffersAsked {
+            bind: Bind::Purpose(theirs::TAG_PURPOSE.to_string()),
+            kind: CallKind::Tag,
+        };
+        let input = ActInput {
+            place: Some(place),
+            args: postcard::to_allocvec(&asked).expect("plain data"),
+            ..ActInput::default()
         }
-    }
-
-    /// The model the tag slot would be served by now, when `model.offers` says one.
-    fn tagger_now(&self) -> Option<String> {
-        let asked = OffersAsked { bind: Bind::Purpose(theirs::TAG_PURPOSE.to_string()), kind: CallKind::Tag };
-        let input = ActInput { args: postcard::to_allocvec(&asked).expect("plain data"), ..ActInput::default() }.encode();
-        let InnerCall::Done(bytes) = self.core.call_verb(&theirs::MODEL_OFFERS, &input) else { return None };
-        let (shown, _) = postcard::take_from_bytes::<OffersShown>(&bytes).ok()?;
-        shown.able.into_iter().next().map(|offer| offer.model)
+        .encode();
+        match self.core.call_verb(&theirs::MODEL_OFFERS, &input) {
+            InnerCall::Done(bytes) => {
+                let Ok((shown, _)) = postcard::take_from_bytes::<OffersShown>(&bytes) else {
+                    return (true, None);
+                };
+                let model = shown.able.into_iter().next().map(|offer| offer.model);
+                (model.is_some(), model)
+            }
+            InnerCall::Refused(refusal) if NO_TAGGER_WORDS.contains(&refusal.word.as_str()) => {
+                (false, None)
+            }
+            _ => (true, None),
+        }
     }
 
     /// Checks an answer and saves it as the turn's one observation, replacing the old one whole; a turn that
@@ -620,9 +626,9 @@ impl Act<'_> {
     /// refused has no firing on its way: the `sweep` (`tag.remark`) alone arms it again, as a new act, and any
     /// other entry leaves it refused. The row that kept the pack's own job from the turn goes: the turn is
     /// written again. With `tag.on` off no firing is armed: the row waits for the sweep.
-    /// `served`: whether a tagger can serve the tag slot now ([`Act::tagger_can_serve`], asked once per act). Where none
-    /// can (good defaults B15, 28 Dec 2026), the pass arms as with `tag.on` off: the row is put for the sweep and no
-    /// firing is armed, so a vault with no tagger does not arm `tag.pay` again for every turn it hears.
+    /// `served`: whether a tagger can serve here ([`Act::tagger_at`], once per place per pass).
+    /// Where none can (B15), the pass acts as with `tag.on` off: it puts the row for the sweep
+    /// without arming a firing.
     fn arm(&self, answer: Answer, turn: &RowKey, place: Place, second: Option<Vec<RowKey>>, sweep: bool, served: bool) -> Result<Answer, Refusal> {
         let key = own_key(kinds::ARMED, turn);
         let waits = self.armed(turn);
@@ -647,6 +653,7 @@ impl Act<'_> {
     /// an observation that is gone are armed in this same pass (FIX 11314 of the old `tagging/tags.rs`). It
     /// refuses nothing of a stretch: a change it cannot read is passed over, so the stretch is acknowledged.
     fn mark(&self, heard: HeardChanges) -> Result<Answer, Refusal> {
+        let on = self.on();
         let again_after = self.int(&keys::AGAIN_AFTER, defaults::AGAIN_AFTER);
         let mut arm: Vec<(RowKey, Place, Option<Vec<RowKey>>)> = Vec::new();
         let mut answer = Answer::default();
@@ -678,7 +685,7 @@ impl Act<'_> {
                 // An edit keeps the reading the turn already waits for ([`Act::arm`]).
                 arm.push((turn.clone(), seen.place, None));
             }
-            if self.on() && of_a_turn && change.how == HeardHow::Written && again_after > 0 {
+            if on && of_a_turn && change.how == HeardHow::Written && again_after > 0 {
                 // Walk back `again_after` turns: the turn found there has that many later turns now.
                 let mut later = vec![turn.clone()];
                 let mut at = seen.follows.clone().and_then(|key| self.stands(&key));
@@ -696,7 +703,7 @@ impl Act<'_> {
                 }
             }
         }
-        if talk_went && self.on() {
+        if talk_went && on {
             // The pack's own rows of keys are walked, and no turn is read but one that lost its observation.
             for (key, row) in self.view.scan(&kinds::CURRENT, &[]) {
                 let turn = turn_at(key);
@@ -707,11 +714,11 @@ impl Act<'_> {
                 arm.extend(self.stands(&turn).map(|seen| (turn, seen.place, None)));
             }
         }
-        // B15: asked once per pass, and only where there is a turn to arm.
-        let served = arm.is_empty() || !self.on() || self.tagger_can_serve();
-        marked.armed = if self.on() && served { arm.len() as u32 } else { 0 };
+        let mut served_at = BTreeMap::new();
         for (turn, place, second) in arm {
+            let served = on && *served_at.entry(place).or_insert_with(|| self.tagger_at(place).0);
             answer = self.arm(answer, &turn, place, second, false, served)?;
+            marked.armed += u32::from(served);
         }
         Ok(Answer { output: postcard::to_allocvec(&marked).expect("plain data"), ..answer })
     }
@@ -721,10 +728,11 @@ impl Act<'_> {
     /// counted (the old sweep: "a turn already owed a pass is left as it is"); a turn that was read and shows
     /// no text, and one a person forgot or the Owner declined, is passed over. A turn whose reading was refused
     /// for good, or not read since `tag.on` was off, is among them whatever observation it holds: no firing is
-    /// on its way for it. An observation of another text than the turn reads as now is none. With `tagger`, the
-    /// model that serves the tag slot now, an observation that model did not make is not current: held tags are
-    /// no reading of it, whatever they name.
-    fn missing(&self, tagger: Option<String>, marked: &mut Marked) -> Vec<(RowKey, Place)> {
+    /// on its way for it. A turn with no able tagger at its place waits for a later sweep without
+    /// counting against the limit. Where the model is known, only its own observation of the
+    /// current text counts, not even held tags that name it.
+    fn missing(&self, marked: &mut Marked) -> Vec<(RowKey, Place)> {
+        let mut taggers = BTreeMap::new();
         let own = self.cx.is_own_act_of(&PACK);
         let limit = self.int(&keys::REMARK_TURNS_PER_RUN, defaults::REMARK_TURNS_PER_RUN);
         let labels = self.labels_hash();
@@ -750,6 +758,10 @@ impl Act<'_> {
             // A call by hand is cut to the call's place.
             let here = own || place.is_inside(&self.cx.place);
             if !here || !looked.insert(key.clone()) || self.passed_over(&key) {
+                continue;
+            }
+            let (can_serve, tagger) = taggers.entry(place).or_insert_with(|| self.tagger_at(place));
+            if !*can_serve {
                 continue;
             }
             let state = self.armed(&key).map(|armed| armed.state);
@@ -780,9 +792,8 @@ impl Act<'_> {
     fn remark(&self) -> Result<Answer, Refusal> {
         let mut answer = Answer::default();
         let mut marked = Marked::default();
-        // B15: a sweep with no tagger to serve arms nothing; the rows wait for the sweep after one is bound.
-        if self.on() && self.tagger_can_serve() {
-            for (turn, place) in self.missing(self.tagger_now(), &mut marked) {
+        if self.on() {
+            for (turn, place) in self.missing(&mut marked) {
                 answer = self.arm(answer, &turn, place, None, true, true)?;
                 marked.armed += 1;
             }
