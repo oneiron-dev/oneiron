@@ -30,13 +30,14 @@ use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::secret::Destination;
 use core_pack_api::decls::setting::Value;
 use core_pack_api::outside::named as outside;
+use core_pack_api::rows::scope::Moment;
 use core_pack_api::rows::store::{Batch, Draft, Expected, RowKey, View};
 use core_pack_api::{
     ActContext, ActInput, Answer, CompiledBody, CoreCalls, Declaration, FarAnswer, HookOutcome,
     HookPoint, LoginUse, OutcomeTold, OutsideOutcome, Pin, PortAnswer, PortCall, RequestFrame,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
 // NAMES[core-gate]: the word a send ends with when nobody can tell whether it reached the far side.
@@ -79,13 +80,39 @@ fn strip_response_controls(request: &mut SlotRequest) {
     }
 }
 
-fn send_refused(word: &Name) -> Answer {
-    let class = if word.as_str() == SEND_NOT_CONFIRMED {
+fn send_refusal_class(word: &Name) -> FailureClass {
+    if word.as_str() == SEND_NOT_CONFIRMED {
         FailureClass::CutAfterSend
     } else {
         FailureClass::NotSent
-    };
-    answered(&failed(class, word.as_str()))
+    }
+}
+
+fn send_refused(word: &Name) -> Answer {
+    answered(&failed(send_refusal_class(word), word.as_str()))
+}
+
+/// A fill gets its arguments, not the caller's `PortCall.until`. Keep the private
+/// payload in the declared request frame; only the inner frame goes outside.
+#[derive(Serialize, Deserialize)]
+pub(super) struct StepFrame {
+    #[serde(with = "core_pack_api::rows::form::bytes")]
+    pub(super) frame: Vec<u8>,
+    deadline: Option<Moment>,
+}
+
+impl StepFrame {
+    fn encode(&self) -> Vec<u8> {
+        RequestFrame {
+            body: postcard::to_allocvec(self).expect("plain data"),
+            ..RequestFrame::default()
+        }
+        .encode()
+    }
+
+    pub(super) fn read(bytes: &[u8]) -> Option<Self> {
+        postcard::from_bytes(&RequestFrame::read(bytes)?.body).ok()
+    }
 }
 
 /// The body of one wire.
@@ -458,6 +485,22 @@ impl WireBody {
     /// MW-1: a send this wire awaits ([`crate::awaits_answer`]) that the Gate refuses proves that no byte left (the
     /// failure `not_sent`, with the Gate's word, which hands on), but for `gate.send_not_confirmed`, an end nobody can
     /// tell after the first byte (`cut_after_send`).
+    fn send_via(
+        &self,
+        op: &str,
+        request: &SlotRequest,
+        host: &str,
+        built: WireRequest,
+        core: &dyn CoreCalls,
+    ) -> Result<FarAnswer, Result<Answer, Refusal>> {
+        match self.call_out(&request.route, host, op, built, request.deadline, core) {
+            PortAnswer::Refused(refusal) if crate::awaits_answer(self.wire) => {
+                Err(Ok(send_refused(&refusal.word)))
+            }
+            answer => self.far_answer(answer),
+        }
+    }
+
     fn send(
         &self,
         request: &SlotRequest,
@@ -465,19 +508,7 @@ impl WireBody {
         built: WireRequest,
         core: &dyn CoreCalls,
     ) -> Result<FarAnswer, Result<Answer, Refusal>> {
-        match self.call_out(
-            &request.route,
-            host,
-            ports::OP_SEND,
-            built,
-            request.deadline,
-            core,
-        ) {
-            PortAnswer::Refused(refusal) if crate::awaits_answer(self.wire) => {
-                Err(Ok(send_refused(&refusal.word)))
-            }
-            answer => self.far_answer(answer),
-        }
+        self.send_via(ports::OP_SEND, request, host, built, core)
     }
 
     fn send_step(
@@ -488,19 +519,18 @@ impl WireBody {
         core: &dyn CoreCalls,
     ) -> Result<FarAnswer, Result<Answer, Refusal>> {
         let step = intermediate(self.wire).expect("a multi-send wire");
-        self.request_out(&request.route, host, step, built, core)
+        self.send_via(step, request, host, built, core)
     }
 
     /// The intermediate fill is private to this wire. The only result needed
     /// again after another hold is a filename or numeric scores, never content.
-    fn step(&self, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
-        if core.calling_pack() != Some(self.wire.pack()) {
-            return Err(self.refusal(words::NOT_CARRIED, "not this wire's request"));
-        }
-        let input = postcard::from_bytes::<ActInput>(input)
-            .map_err(|_| self.refusal(words::UNREADABLE, "intermediate request"))?;
-        let call = self.port_call(ports::OP_SEND, None);
-        let mut far = match self.far_answer(core.call_port(&call, &input.args, None)) {
+    pub(super) fn step(&self, input: &[u8], core: &dyn CoreCalls) -> Result<Answer, Refusal> {
+        let step_frame = postcard::from_bytes::<ActInput>(input)
+            .ok()
+            .and_then(|input| StepFrame::read(&input.args))
+            .ok_or_else(|| self.refusal(words::UNREADABLE, "intermediate request"))?;
+        let call = self.port_call(ports::OP_SEND, step_frame.deadline);
+        let mut far = match self.far_answer(core.call_port(&call, &step_frame.frame, None)) {
             Ok(far) => far,
             Err(answer) => return answer,
         };
@@ -572,16 +602,39 @@ impl WireBody {
         }
     }
 
-    /// One outside port call for `op`, carrying `until` when a call deadline is stated (need MW-16).
-    fn port_call(&self, op: &str, until: Option<core_pack_api::rows::scope::Moment>) -> PortCall {
-        let call = PortCall::new(self.wire.provider_port(), operation(self.wire, op));
+    /// The caller's deadline applies to every send, including a send through a fill.
+    fn port_call(&self, op: &str, until: Option<Moment>) -> PortCall {
+        let mut call = PortCall::new(self.wire.provider_port(), operation(self.wire, op));
         if Some(op) == intermediate(self.wire) {
-            return call.filled_by(self.wire.pack());
+            call = call.filled_by(self.wire.pack());
         }
         match until {
             Some(deadline) => call.until(deadline),
             None => call,
         }
+    }
+
+    /// The live call and its window plan must agree on both the port and the exact bytes.
+    fn dispatch(
+        &self,
+        route: &Route,
+        host: &str,
+        op: &str,
+        built: WireRequest,
+        until: Option<Moment>,
+    ) -> (PortCall, Vec<u8>) {
+        let call = self.port_call(op, until);
+        let frame = self.request_frame(route, host, built).encode();
+        let bytes = if call.filler.is_some() {
+            StepFrame {
+                frame,
+                deadline: call.until,
+            }
+            .encode()
+        } else {
+            frame
+        };
+        (call, bytes)
     }
 
     /// The port's answer to one request, as `request_out` hands it on.
@@ -591,12 +644,11 @@ impl WireBody {
         host: &str,
         op: &str,
         built: WireRequest,
-        until: Option<core_pack_api::rows::scope::Moment>,
+        until: Option<Moment>,
         core: &dyn CoreCalls,
     ) -> PortAnswer {
-        let frame = self.request_frame(route, host, built);
-        let call = self.port_call(op, until);
-        core.call_port(&call, &frame.encode(), None)
+        let (call, bytes) = self.dispatch(route, host, op, built, until);
+        core.call_port(&call, &bytes, None)
     }
 
     /// The far side's answer of a port's answer, or the act's answer when the request is not answered inside the act.
@@ -774,11 +826,8 @@ impl WireBody {
             };
             let far = match result {
                 Ok(far) => far,
-                // Old FIX 11228: a later batch that does not leave ends the call with what the batches before it
-                // scored; with none scored, the call's own answer (a refusal, a hold) stands. A held batch is
-                // waited on. Only a refusal proves the batch did not and will not leave (`NotSent`); a batch
-                // journalled or done with its answer not at hand LEAVES, so its part ends `CutAfterSend`, the
-                // class a caller never sends again by itself.
+                // Old FIX 11228: keep earlier scores when a later batch fails. A hold still
+                // waits. Neither a missing answer nor an unconfirmed send is safe to retry.
                 Err(answer) if scores.iter().all(Option::is_none) => return answer,
                 Err(Ok(answer)) => {
                     // An awaited refusal is a typed failure, not a hold. Keep
@@ -790,11 +839,10 @@ impl WireBody {
                     return Ok(answer);
                 }
                 Err(Err(refusal)) => {
-                    let left = refusal.word == self.wire.name(words::ANSWER_NOT_AT_HAND);
-                    let class = if left {
+                    let class = if refusal.word == self.wire.name(words::ANSWER_NOT_AT_HAND) {
                         FailureClass::CutAfterSend
                     } else {
-                        FailureClass::NotSent
+                        send_refusal_class(&refusal.word)
                     };
                     stopped = Some(bounded(Failure {
                         detail: format!("a later batch: {}", refusal.word),
@@ -1293,6 +1341,9 @@ impl CompiledBody for WireBody {
             return self.serve(cx, view, request, route.as_deref(), core);
         }
         if intermediate(wire).is_some_and(|step| name == &wire.name(step)) {
+            if core.calling_pack() != Some(wire.pack()) {
+                return Err(self.refusal(words::NOT_CARRIED, "not this wire's request"));
+            }
             return self.step(input, core);
         }
         if wire.fills_cloner() && name == &wire.name("clone_make") {

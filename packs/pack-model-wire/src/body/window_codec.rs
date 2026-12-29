@@ -386,8 +386,7 @@ impl WireBody {
         range: Range<usize>,
         positions: Vec<usize>,
     ) -> WindowDispatch {
-        let call = self.port_call(op, until);
-        let frame = self.request_frame(route, host, built).encode();
+        let (call, frame) = self.dispatch(route, host, op, built, until);
         (call, frame, range, positions)
     }
 

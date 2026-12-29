@@ -1,20 +1,22 @@
 use super::{cartesia_route, far, slot, words};
+use crate::body::StepFrame;
 use crate::forms::{
     CallKind, CloneDelete, CloneTold, FailureClass, ImageContent, Message, Part, Role, SlotAnswer,
-    SlotRequestOnRoute, ToldOf,
+    SlotRequest, SlotRequestOnRoute, ToldOf, names,
 };
 use crate::requests::hosts::{COHERE, GEMINI, OPENAI, OPENROUTER};
 use crate::{Wire, body, keys};
-use core_pack_api::base::register::Name;
+use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::decls::setting::Value;
+use core_pack_api::leave::Input;
 use core_pack_api::outside::named::Frame;
 use core_pack_api::rows::scope::{Moment, Place};
 use core_pack_api::rows::store::Want;
 use core_pack_api::{
     FarAnswer, HeldAct, OutcomeTold, OutsideOutcome, PortAnswer, RequestFrame, RequestKey,
 };
-use proofs_host::decode;
-use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id, stamp};
+use proofs_host::models::{BodyAlone, Rows, call_of_a_person, encode, id, stamp, window, without};
+use proofs_host::{decode, frame};
 use serde_json::{Value as Json, json};
 
 fn text(text: &str) -> Part {
@@ -343,6 +345,35 @@ fn system_one_sends_a_bound_tag_pack_with_its_budget_and_limits_the_answer() {
     );
 }
 
+fn comfyui_request() -> SlotRequest {
+    let workflow = json!({
+        "graph":{"6":{"inputs":{"text":"", "width":0, "height":0, "image":""}}, "9":{"inputs":{}}},
+        "references":[{"node":"6","input":"image"}],
+        "prompt":{"node":"6","input":"text"}, "width":{"node":"6","input":"width"},
+        "height":{"node":"6","input":"height"}, "output_node":"9"
+    });
+    let mut request = slot(
+        CallKind::Image,
+        "comfyui.image",
+        "mine.example",
+        "",
+        vec![
+            text("a tree"),
+            Part::Image {
+                media_type: "image/png".into(),
+                image: ImageContent::Base64 {
+                    data: "iVBORw0KGgo=".into(),
+                },
+            },
+        ],
+    );
+    request
+        .provider_options
+        .insert(request.route.provider.clone(), workflow.to_string());
+    request.params.insert("width".into(), "768".into());
+    request
+}
+
 #[test]
 fn comfyui_submits_the_filled_workflow_and_polls_only_the_returned_job_within_bounds() {
     let wire = Wire::ImageComfyui;
@@ -373,31 +404,7 @@ fn comfyui_submits_the_filled_workflow_and_polls_only_the_returned_job_within_bo
         far(200, json!({})),
     ];
     let core = BodyAlone::new(&filler, cx, Rows::default(), answers);
-    let workflow = json!({
-        "graph":{"6":{"inputs":{"text":"", "width":0, "height":0, "image":""}}, "9":{"inputs":{}}},
-        "references":[{"node":"6","input":"image"}],
-        "prompt":{"node":"6","input":"text"}, "width":{"node":"6","input":"width"},
-        "height":{"node":"6","input":"height"}, "output_node":"9"
-    });
-    let mut request = slot(
-        CallKind::Image,
-        "comfyui.image",
-        "mine.example",
-        "",
-        vec![
-            text("a tree"),
-            Part::Image {
-                media_type: "image/png".into(),
-                image: ImageContent::Base64 {
-                    data: "iVBORw0KGgo=".into(),
-                },
-            },
-        ],
-    );
-    request
-        .provider_options
-        .insert(request.route.provider.clone(), workflow.to_string());
-    request.params.insert("width".into(), "768".into());
+    let request = comfyui_request();
     let serve =
         || -> SlotAnswer { decode(&core.call(&wire.serve(), encode(&request)).unwrap().output) };
     let SlotAnswer::Served { parts, .. } = serve() else {
@@ -410,7 +417,13 @@ fn comfyui_submits_the_filled_workflow_and_polls_only_the_returned_job_within_bo
         .ports
         .take()
         .iter()
-        .map(|(_, bytes, _)| RequestFrame::read(bytes).unwrap())
+        .map(|(call, bytes, _)| {
+            if call.operation == wire.name("provider.upload") {
+                RequestFrame::read(&StepFrame::read(bytes).unwrap().frame).unwrap()
+            } else {
+                RequestFrame::read(bytes).unwrap()
+            }
+        })
         .collect();
     let paths: Vec<_> = frames.iter().map(|frame| frame.path.as_str()).collect();
     assert_eq!(
@@ -429,4 +442,109 @@ fn comfyui_submits_the_filled_workflow_and_polls_only_the_returned_job_within_bo
     assert_eq!(prompt["prompt"]["6"]["inputs"]["width"], 768);
     assert!(matches!(serve(), SlotAnswer::Failed(f) if f.class == FailureClass::Timeout));
     assert_eq!(core.ports.borrow().len(), 4);
+}
+
+#[test]
+fn intermediate_step_classifies_gate_refusals_and_preserves_deadline() {
+    let settings = [(keys::RERANK_BATCH_DOCUMENTS, Value::Int(1))].into();
+    let cx = call_of_a_person(Place::whole_world(id("home")), 1, settings);
+    let mut rank = slot(
+        CallKind::Rerank,
+        "cohere.rerank",
+        COHERE,
+        "/v2",
+        vec![words()],
+    );
+    for doc in ["first", "second", "third"] {
+        rank.messages.push(Message {
+            role: Role::User,
+            parts: vec![text(doc)],
+        });
+    }
+    let refusals = [
+        ("gate.send_not_confirmed", FailureClass::CutAfterSend),
+        ("gate.no_room", FailureClass::NotSent),
+    ];
+    let refused = |word| PortAnswer::Refused(Refusal::new(Name::new(word), "refused"));
+
+    for (wire, mut request, path) in [
+        (Wire::Rerank, rank.clone(), "/v2/rerank"),
+        (Wire::ImageComfyui, comfyui_request(), "/upload/image"),
+    ] {
+        let filler = body(wire);
+        for deadline in [None, Some(Moment(110))] {
+            request.deadline = deadline;
+            for (word, class) in refusals {
+                let answers = [refused(word), far(500, json!({}))];
+                let core = BodyAlone::new(&filler, cx.clone(), Rows::default(), answers);
+                let answer = core.call(&wire.serve(), encode(&request)).unwrap();
+                let SlotAnswer::Failed(failure) = decode(&answer.output) else {
+                    panic!("{wire:?}: expected a typed refusal for {word}")
+                };
+                assert_eq!((failure.class, failure.detail.as_str()), (class, word));
+                let [(call, bytes, _)]: [_; 1] = core.ports.take().try_into().unwrap();
+                assert_eq!(call.filler, Some(wire.pack()));
+                assert_eq!(call.until, deadline);
+
+                // Run the fill with just the captured arguments, as the Gate does.
+                filler.step(&frame(bytes), &core).unwrap();
+                let [(send, outside, _)]: [_; 1] = core.ports.take().try_into().unwrap();
+                assert_eq!(send.operation, wire.name("provider.send"));
+                assert_eq!(send.filler, None);
+                assert_eq!(send.until, deadline);
+                assert_eq!(RequestFrame::read(&outside).unwrap().path, path);
+            }
+        }
+    }
+
+    let wire = Wire::Rerank;
+    let filler = body(wire);
+    rank.deadline = Some(Moment(220));
+    let fragments: Vec<_> = rank
+        .messages
+        .iter()
+        .map(|message| {
+            encode(&SlotRequest {
+                messages: vec![message.clone()],
+                ..rank.clone()
+            })
+        })
+        .collect();
+    let (mut plan, values) = window(wire.serve(), names::SLOT_REQUEST, &fragments);
+    for document in &mut plan.groups[1..] {
+        document.dependencies.push(Input::Ingress(0));
+    }
+    let all = without(&plan, &[]);
+    let prior = [FarAnswer {
+        status: 200,
+        body: br#"{"results":[{"index":0,"relevance_score":0.5}]}"#.to_vec(),
+        ..FarAnswer::default()
+    }];
+    for (word, class) in refusals {
+        let answers = [PortAnswer::Answered(prior[0].encode()), refused(word)];
+        let core = BodyAlone::new(&filler, cx.clone(), Rows::default(), answers);
+        let answer = core.call(&wire.serve(), encode(&rank)).unwrap();
+        let SlotAnswer::Served { parts, terminal } = decode(&answer.output) else {
+            panic!("expected a partial score for {word}")
+        };
+        assert_eq!(
+            parts,
+            [Part::Score {
+                index: 0,
+                score: 0.5,
+            }]
+        );
+        let failure = terminal.partial.unwrap();
+        assert_eq!((failure.class, failure.detail.as_str()), (class, word));
+        let sent = core.ports.take();
+        assert_eq!(sent.len(), 2);
+        for (i, (call, bytes, _)) in sent.into_iter().enumerate() {
+            let (planned, payload, ..) = filler
+                .window_request(&cx, &all, &values, &prior[..i])
+                .unwrap();
+            assert_eq!(call.operation, wire.name("provider.batch"));
+            assert_eq!(call.until, rank.deadline);
+            assert_eq!((planned, payload), (call, bytes));
+        }
+    }
 }
