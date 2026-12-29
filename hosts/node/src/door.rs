@@ -112,6 +112,7 @@ use crate::Host;
 use crate::forms::{Forms, unquoted};
 use crate::outside::Given;
 use crate::ws;
+mod batch;
 mod company_frame;
 pub mod inherited;
 mod vault_ids;
@@ -162,11 +163,12 @@ pub use host_door_client::{
     MachineDoorTarget, MachineJoinError, MachineJoinProof, MachineJoinRedeemResult, MachineLine,
     MachineStream, OWN_KEY_FILE, OwnKey, PATH_SILENT, PURPOSE_MACHINE_JOIN_PROOF, REFUSAL_HEADER,
     SIGN_THIS_FIRST, SILENT_AFTER, WS_DOOR_CANNOT_PROVE, WS_DOOR_MACHINE_MISMATCH,
-    WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WsRefusal, arrived, ask, ask_calls, ask_calls_with, ask_raw,
-    ask_waiting, call_as, calls_with_arrivals, connect_machine_join, door_in, found_door,
-    fresh_name, fresh_proofs_as, join_by_invite_line, machine_join_challenge_message, mcp_books_in,
-    mcp_http_door_in, parse_machine_door_address, plain_bytes, proofs_as, read_mcp_http_door,
-    read_ws_door, refusal_word, resolve_machine_door_target, submit_machine_redeem, ws_door_in,
+    WS_PLAIN_BEYOND_LOOPBACK_REFUSED, WsRefusal, arrived, ask, ask_batch, ask_batch_raw, ask_calls,
+    ask_calls_with, ask_raw, ask_waiting, call_as, calls_with_arrivals, connect_machine_join,
+    door_in, found_door, fresh_name, fresh_proofs_as, join_by_invite_line,
+    machine_join_challenge_message, mcp_books_in, mcp_http_door_in, parse_machine_door_address,
+    plain_bytes, proofs_as, read_mcp_http_door, read_ws_door, refusal_word,
+    resolve_machine_door_target, submit_machine_redeem, ws_door_in,
 };
 
 /// Host-supplied manager for the loopback HTTP MCP door, installed by the home program (`oneiron`).
@@ -405,6 +407,8 @@ enum What {
     },
     /// One typed call of an admitted WebSocket, whose caller is the key its connection proved.
     Rpc(Box<ws_rpc::Call>),
+    /// One batched typed RPC + optional inline subscription open frame on an admitted WebSocket.
+    RpcBatch(Box<ws_rpc::RpcBatch>),
     /// Prepare step of an invitee-scoped WebSocket connection (`people.accept_invite` only).
     InviteePrepare(Box<ws_invitee::InviteePrepare>),
     /// Land step of an invitee-scoped WebSocket connection (`people.accept_invite` only).
@@ -413,8 +417,14 @@ enum What {
     MachineJoinRedeem(Box<ws_machine::MachineJoinRedeem>),
     /// A live WebSocket read subscription opened on an admitted connection.
     SubOpen(Box<ws_sub::SubOpen>),
+    /// A batch of live WebSocket read subscriptions opened on an admitted connection.
+    SubOpenBatch(Box<ws_sub::SubOpenBatch>),
     /// A live WebSocket subscription closed by its connection.
     SubClose(ws_sub::SubClose),
+    /// A batch of live WebSocket subscriptions closed by their connection.
+    SubCloseBatch(ws_sub::SubCloseBatch),
+    /// An explicit flush barrier for all dirty debounced subscriptions on a connection.
+    SubFlush(ws_sub::ConnId),
     /// Cleanup of all subscriptions held by a disconnected WebSocket connection.
     WsConnClosed(ws_sub::ConnId),
     /// Internal WebSocket upgrade challenge/bind request handled on the door's loop.
@@ -452,6 +462,7 @@ impl What {
         match self {
             What::Line { meta, .. } => (meta.method.clone(), meta.verbs.join("+")),
             What::Rpc(call) => (ws_rpc::METHOD.into(), call.verb().to_string()),
+            What::RpcBatch(batch) => (ws_rpc::METHOD_BATCH.into(), batch.verbs()),
             What::InviteePrepare(_) => (
                 ws_invitee::METHOD_PREPARE.into(),
                 core_gate::core_body::part_b::people::ACCEPT_INVITE.to_string(),
@@ -465,7 +476,10 @@ impl What {
                 core_gate::core_body::part_b::machine::REDEEM.to_string(),
             ),
             What::SubOpen(open) => (ws_sub::METHOD_OPEN.into(), open.verb().to_string()),
+            What::SubOpenBatch(batch) => (ws_sub::METHOD_OPEN_BATCH.into(), batch.verbs()),
             What::SubClose(_) => (ws_sub::METHOD_CLOSE.into(), "-".into()),
+            What::SubCloseBatch(_) => (ws_sub::METHOD_CLOSE_BATCH.into(), "-".into()),
+            What::SubFlush(_) => (ws_sub::METHOD_FLUSH.into(), "-".into()),
             What::WsConnClosed(_) => ("ws.close".into(), "-".into()),
             What::WsAuth(_) => ("ws.auth".into(), "-".into()),
             What::PeerRead { .. } => ("peer_read".into(), String::new()),
@@ -576,6 +590,12 @@ impl Asked {
         let line = result(stop.id, json!({"stopping": stopping}));
         let ends = if stopping { Ends::Host } else { Ends::Nothing };
         self.answer(line, ends, pending);
+    }
+
+    fn answer_ws(self, answer: ws::Answer) {
+        if let Reply::Rpc(complete) = self.reply {
+            let _ = complete(answer);
+        }
     }
 
     fn answer(self, line: String, ends: Ends, pending: &mpsc::Sender<()>) {
@@ -835,6 +855,10 @@ impl Host {
             let quiet_since = line_at.filter(|at| yields && at.elapsed() < DOOR_QUIET);
             if quiet_since.is_some() {
                 waiting.store(true, Ordering::SeqCst);
+            } else if subs.has_dirty() {
+                // Commit-quiet flush before running background turn/tick work so pending client
+                // commit updates flush deterministically ahead of unrelated background ticks.
+                self.flush_all_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
             }
             self.gate.yield_to_door(yields.then(|| waiting.clone()));
             let turn = self.turn_yielding(budget, || yields && waiting.load(Ordering::SeqCst));
@@ -889,6 +913,10 @@ impl Host {
                 }
             }
             let wait = self.wait_after_turn(quiet_since, &turn);
+            let wait = match subs.next_flush_in(Instant::now()) {
+                Some(due) => wait.min(due),
+                None => wait,
+            };
             let turned = Instant::now();
             waiting.store(false, Ordering::SeqCst);
             let mut next = match asked.recv_timeout(wait) {
@@ -900,10 +928,15 @@ impl Host {
                 if matches!(one.what, What::PeerWake) {
                     peer_wake_pending.store(false, Ordering::SeqCst);
                 }
+                if subs.has_dirty() {
+                    self.flush_due_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
+                }
                 let is_ws_internal = matches!(
                     one.what,
                     What::WsAuth(_)
                         | What::SubClose(_)
+                        | What::SubCloseBatch(_)
+                        | What::SubFlush(_)
                         | What::WsConnClosed(_)
                         | What::PeerLinkInstall { .. }
                         | What::PeerWake
@@ -933,12 +966,14 @@ impl Host {
                 // its bound (a write that fails stops the Store: every later commit is refused with its word).
                 let _ = self.gate.drain_waiting_if_due();
                 let _ = self.gate.flush_group_commit_if_due(self.clock.now());
+                self.flush_due_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
                 // What came while the turn ran waited for it, and waits for no second one. Beyond that, even a
                 // continuously nonempty queue must give peers their full turn.
                 next = (came_in_the_turn || whole_at.elapsed() < WHOLE_TICK_AT_LEAST)
                     .then(|| asked.try_recv().ok())
                     .flatten();
             }
+            self.flush_due_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
             self.sync_ws_listener(&mut ws_manager, &mut ws_sync);
             self.sync_mcp_http_listener(mcp_http.as_mut(), &mut mcp_http_sync);
             self.sync_step_profile(&mut profile_sync);
@@ -958,8 +993,10 @@ impl Host {
                 .collect();
             self.drain(&asked, &talks, &mut stops, trace, &pending, &sides);
         }
-        // Orderly close barrier: flush queued group writes & pending archival signatures without blocking on a timer.
+        // Orderly close barrier: flush queued group writes, pending archival signatures, and any
+        // dirty debounced subscriptions deterministically before shutting down sockets.
         let _ = self.gate.orderly_close_group_commit(self.clock.now());
+        self.flush_all_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
         self.answer_stops(stops, &pending);
         // No further answers. Only outstanding lines hold senders, never idle connections.
         // The last drop disconnects the channel; a blocked writer cannot extend the bound.
@@ -1214,8 +1251,13 @@ impl Host {
         pending: &mpsc::Sender<()>,
         ws: Option<(&mut ws_listener::Manager, &mut Option<WsListenerSync>)>,
         mcp_http: Option<(&mut Box<dyn McpHttpController>, &mut Option<McpHttpSync>)>,
-        subs: Option<(&mut ws_sub::SubBook, &mut u64, &AtomicU64)>,
+        mut subs: Option<(&mut ws_sub::SubBook, &mut u64, &AtomicU64)>,
     ) -> Option<(Asked, Stop)> {
+        enum AnswerOut {
+            Text(String),
+            Ws(ws::Answer),
+        }
+
         match one.what {
             What::WsAuth(auth) => {
                 self.answer_ws_auth(auth);
@@ -1227,9 +1269,27 @@ impl Host {
                 }
                 return None;
             }
+            What::SubOpenBatch(batch) => {
+                if let Some((book, seq, commit_seq)) = subs {
+                    self.answer_sub_open_batch(*batch, book, seq, commit_seq);
+                }
+                return None;
+            }
             What::SubClose(close) => {
                 if let Some((book, _, _)) = subs {
                     book.remove_sub(close);
+                }
+                return None;
+            }
+            What::SubCloseBatch(batch) => {
+                if let Some((book, _, _)) = subs {
+                    book.remove_subs(batch);
+                }
+                return None;
+            }
+            What::SubFlush(conn) => {
+                if let Some((book, seq, commit_seq)) = subs {
+                    self.flush_conn_subscriptions(conn, book, seq, commit_seq);
                 }
                 return None;
             }
@@ -1298,27 +1358,38 @@ impl Host {
             What::Line { line, side, meta } => {
                 let (answer, stop) =
                     self.answer_line(line, *side, Some((meta, one.steps.as_ref())));
-                (answer, Ends::Nothing, stop)
+                (AnswerOut::Text(answer), Ends::Nothing, stop)
             }
             What::Rpc(call) => {
                 let (answer, ends) = self.answer_rpc(call);
-                (answer, ends, None)
+                (AnswerOut::Text(answer), ends, None)
+            }
+            What::RpcBatch(batch) => {
+                let subs_ref = match &mut subs {
+                    Some((book, seq, commit_seq)) => Some((&mut **book, &mut **seq, *commit_seq)),
+                    None => None,
+                };
+                let (answer, ends) = self.answer_rpc_batch(batch, subs_ref);
+                (AnswerOut::Ws(answer), ends, None)
             }
             What::InviteePrepare(prep) => {
                 let (answer, ends) = self.answer_invitee_prepare(prep);
-                (answer, ends, None)
+                (AnswerOut::Text(answer), ends, None)
             }
             What::InviteeLand(land) => {
                 let (answer, ends) = self.answer_invitee_land(land);
-                (answer, ends, None)
+                (AnswerOut::Text(answer), ends, None)
             }
             What::MachineJoinRedeem(req) => {
                 let (answer, ends) = self.answer_machine_redeem(req);
-                (answer, ends, None)
+                (AnswerOut::Text(answer), ends, None)
             }
             What::WsAuth(_)
             | What::SubOpen(_)
+            | What::SubOpenBatch(_)
             | What::SubClose(_)
+            | What::SubCloseBatch(_)
+            | What::SubFlush(_)
             | What::WsConnClosed(_)
             | What::PeerLinkInstall { .. }
             | What::PeerWake
@@ -1330,7 +1401,7 @@ impl Host {
                 req_bytes,
                 ..
             } => (
-                self.answer_peer_read(id.clone(), *from, req_bytes),
+                AnswerOut::Text(self.answer_peer_read(id.clone(), *from, req_bytes)),
                 Ends::Nothing,
                 None,
             ),
@@ -1367,11 +1438,27 @@ impl Host {
             self.sync_ws_door_identity(ws_manager, ws_sync);
         }
         // Push affected subscription updates BEFORE replying to the committing call so causal
-        // ordering (`sub.data` before `rpc.response`) holds on the committing connection.
+        // ordering (`sub.data` / `sub.batch` before `rpc.response` / `rpc.batch.response`) holds
+        // on the committing connection, and revocations evict bound keys immediately.
         if let Some((book, seq, commit_seq)) = subs {
-            self.notify_subscriptions(book, seq, commit_seq);
+            let committing_conn = match &one.what {
+                What::Rpc(call) => call.conn(),
+                What::RpcBatch(batch) => Some(batch.conn()),
+                _ => None,
+            };
+            let force_immediate = !book.is_empty() && may_revoke_bound_key(&one.what);
+            self.notify_subscriptions_after(
+                book,
+                seq,
+                commit_seq,
+                committing_conn,
+                force_immediate,
+            );
         }
-        one.answer(answer, ends, pending);
+        match answer {
+            AnswerOut::Text(line) => one.answer(line, ends, pending),
+            AnswerOut::Ws(ws_answer) => one.answer_ws(ws_answer),
+        }
         None
     }
 
@@ -1482,6 +1569,9 @@ impl Host {
     ) -> (String, Option<Stop>) {
         let mut unlogged = AnswerMeta::default();
         let (meta, steps) = context.unwrap_or((&mut unlogged, None));
+        if line.trim_start().starts_with('[') {
+            return self.answer_batch_line(line, side, meta, steps);
+        }
         let request: Request = match serde_json::from_str(line) {
             Ok(request) => request,
             Err(e) => {
@@ -3483,9 +3573,9 @@ struct McpHttpSync {
 /// signer (`answer_pairing`), so the live listener renews before the reply goes out without
 /// reading Settings on unrelated verbs.
 fn may_change_ws_setting(what: &What) -> bool {
-    match what {
-        What::Rpc(call) => matches!(
-            call.verb().as_str(),
+    let matches_verb = |verb: &str| {
+        matches!(
+            verb,
             "setting.set"
                 | "setting.clear"
                 | "checkin.answer"
@@ -3495,7 +3585,11 @@ fn may_change_ws_setting(what: &What) -> bool {
                 | "vault.erase"
                 | "vault.end"
                 | "vault.root"
-        ),
+        )
+    };
+    match what {
+        What::Rpc(call) => matches_verb(call.verb().as_str()),
+        What::RpcBatch(batch) => batch.any_call_verb(matches_verb),
         What::Line { line, .. } => {
             line.contains("setting.set")
                 || line.contains("setting.clear")
@@ -3513,13 +3607,49 @@ fn may_change_ws_setting(what: &What) -> bool {
         | What::InviteeLand(_)
         | What::MachineJoinRedeem(_)
         | What::SubOpen(_)
+        | What::SubOpenBatch(_)
         | What::SubClose(_)
+        | What::SubCloseBatch(_)
+        | What::SubFlush(_)
         | What::WsConnClosed(_)
         | What::PeerRead { .. }
         | What::PeerLinkInstall { .. }
         | What::PeerWake
         | What::PeerFetch { .. }
         | What::Moment(_) => false,
+    }
+}
+
+/// Fast check for requests that may revoke a bound WebSocket caller key or end vault membership,
+/// triggering an immediate (zero-debounce) subscription re-evaluation & eviction pass.
+fn may_revoke_bound_key(what: &What) -> bool {
+    let matches_verb = |verb: &str| {
+        matches!(
+            verb,
+            "people.remove_key"
+                | "people.put_out"
+                | "people.remove"
+                | "machine.remove"
+                | "vault.delete"
+                | "vault.erase"
+                | "vault.end"
+                | "checkin.answer"
+        )
+    };
+    match what {
+        What::Rpc(call) => matches_verb(call.verb().as_str()),
+        What::RpcBatch(batch) => batch.any_call_verb(matches_verb),
+        What::Line { line, .. } => {
+            line.contains("people.remove_key")
+                || line.contains("people.put_out")
+                || line.contains("people.remove")
+                || line.contains("machine.remove")
+                || line.contains("vault.delete")
+                || line.contains("vault.erase")
+                || line.contains("vault.end")
+                || line.contains("checkin.answer")
+        }
+        _ => false,
     }
 }
 
@@ -4129,18 +4259,23 @@ fn conversation(
             continue;
         }
         talk.stands(Stands::Busy);
-        let immediate = beat_here(&line)
-            .or_else(|| given_here(&line, given.as_ref()))
-            .or_else(|| {
-                let counted = whole_count::here(&line, side, &talk.talks, &send, &waiting)?;
-                let raw: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
-                let meta = AnswerMeta::fallback(raw["method"].as_str(), &raw["params"]);
-                log_answered_meta(connection, side, accepted, meta);
-                Some(counted)
-            });
-        let (immediate, verified_peer_read) = match immediate {
-            Some(answer) => (Some(answer), None),
-            None => peer_read_here(&line, side, given.as_ref(), &mut fetch_nonce),
+        // An array belongs to the loop, never to a single-object shortcut on this thread.
+        let (immediate, verified_peer_read) = if line.trim_start().starts_with('[') {
+            (None, None)
+        } else {
+            let immediate = beat_here(&line)
+                .or_else(|| given_here(&line, given.as_ref()))
+                .or_else(|| {
+                    let counted = whole_count::here(&line, side, &talk.talks, &send, &waiting)?;
+                    let raw: Value = serde_json::from_str(&line).unwrap_or(Value::Null);
+                    let meta = AnswerMeta::fallback(raw["method"].as_str(), &raw["params"]);
+                    log_answered_meta(connection, side, accepted, meta);
+                    Some(counted)
+                });
+            match immediate {
+                Some(answer) => (Some(answer), None),
+                None => peer_read_here(&line, side, given.as_ref(), &mut fetch_nonce),
+            }
         };
         if let Some(mut answer) = immediate {
             answer.push('\n');
@@ -4175,13 +4310,15 @@ fn conversation(
         let Ok(mut answer) = answer.recv() else { return };
         // Said before the answer is written: the line a `stop` answers is in the log the host writes out before it ends.
         log_answered_meta(connection, side, accepted, answer.meta);
-        answer.line.push('\n');
-        if out
-            .write_all(answer.line.as_bytes())
-            .and_then(|()| out.flush())
-            .is_err()
-        {
-            return;
+        if !answer.line.is_empty() {
+            answer.line.push('\n');
+            if out
+                .write_all(answer.line.as_bytes())
+                .and_then(|()| out.flush())
+                .is_err()
+            {
+                return;
+            }
         }
         talk.stands(Stands::Quiet(Instant::now()));
         for call in answer.profile {

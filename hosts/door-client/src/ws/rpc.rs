@@ -11,6 +11,7 @@ use std::io;
 struct Pending {
     next: u64,
     bytes: Vec<u8>,
+    batch: bool,
 }
 
 #[derive(Default)]
@@ -31,18 +32,50 @@ impl Inbox {
     }
 
     pub fn begin(&mut self, id: u64) -> io::Result<()> {
+        self.begin_kind(id, false)
+    }
+
+    pub fn begin_batch(&mut self, id: u64) -> io::Result<()> {
+        self.begin_kind(id, true)
+    }
+
+    fn begin_kind(&mut self, id: u64, batch: bool) -> io::Result<()> {
         if self.pending.contains_key(&id) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "RPC already pending",
             ));
         }
-        self.pending.insert(id, Pending::default());
+        self.pending.insert(
+            id,
+            Pending {
+                next: 0,
+                bytes: Vec::new(),
+                batch,
+            },
+        );
         Ok(())
     }
 
+    pub(crate) fn cancel(&mut self, id: u64) {
+        self.pending.remove(&id);
+    }
+
     pub fn accept(&mut self, frame: Frame) -> io::Result<Option<(u64, Vec<u8>)>> {
-        if frame.kind != "rpc.response" {
+        self.accept_kind(frame, "rpc.response", false)
+    }
+
+    pub fn accept_batch(&mut self, frame: Frame) -> io::Result<Option<(u64, Vec<u8>)>> {
+        self.accept_kind(frame, "rpc.batch.response", true)
+    }
+
+    fn accept_kind(
+        &mut self,
+        frame: Frame,
+        expected_kind: &str,
+        expect_batch: bool,
+    ) -> io::Result<Option<(u64, Vec<u8>)>> {
+        if frame.kind != expected_kind {
             return Ok(None);
         }
         let id = frame.id;
@@ -50,6 +83,9 @@ impl Inbox {
             .pending
             .get_mut(&id)
             .ok_or_else(|| invalid("unexpected RPC answer"))?;
+        if pending.batch != expect_batch {
+            return Err(invalid("mismatched RPC answer kind"));
+        }
         // Only the first part of an answer may leave `last` out.
         if frame.seq != pending.next || (frame.last.is_none() && frame.seq != 0) {
             return Err(invalid("out of sequence RPC answer"));

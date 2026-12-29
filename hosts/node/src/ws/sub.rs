@@ -20,9 +20,92 @@ use tungstenite::Error;
 use tungstenite::protocol::CloseFrame;
 use tungstenite::protocol::frame::coding::CloseCode;
 
+/// Maximum subscription IDs accepted in a single `sub.close_batch` envelope.
+const MAX_SUB_CLOSE_BATCH_IDS: usize = 256;
+
+/// Maximum payload bytes accepted in a single `sub.close_batch` envelope.
+const MAX_SUB_CLOSE_BATCH_BYTES: usize = 64 * 1024;
+
+/// One coalesced subscription update carried inside a [`Sink::push_sub_batch`] write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SubBatchEntry {
+    pub id: u64,
+    pub generation: u64,
+    pub bytes: Vec<u8>,
+    pub keep_open: bool,
+}
+
+/// Transactional subscription ID reservation guard handed to batch open callbacks.
+///
+/// Any IDs reserved through [`SubRegistrar::try_reserve`] are rolled back automatically on drop
+/// unless [`SubRegistrar::commit`] is called after the batch is accepted for dispatch.
+pub struct SubRegistrar<'a> {
+    active_subs: &'a mut HashMap<u64, u64>,
+    next_generation: &'a mut u64,
+    reserved: Vec<u64>,
+    committed: bool,
+}
+
+impl SubRegistrar<'_> {
+    /// Reserves `id` if it is not already open on this connection, returning its monotonic
+    /// generation token. Returns `None` if `id` is already open (or duplicated in this batch).
+    pub fn try_reserve(&mut self, id: u64) -> Option<u64> {
+        if self.active_subs.contains_key(&id) {
+            return None;
+        }
+        let generation = *self.next_generation;
+        *self.next_generation = self.next_generation.wrapping_add(1);
+        if *self.next_generation == 0 {
+            *self.next_generation = 1;
+        }
+        self.active_subs.insert(id, generation);
+        self.reserved.push(id);
+        Some(generation)
+    }
+
+    /// Releases a single reserved `(id, generation)` immediately (e.g. a door-frame rejection).
+    pub fn release(&mut self, id: u64, generation: u64) {
+        if self.active_subs.get(&id) == Some(&generation) {
+            self.active_subs.remove(&id);
+        }
+        self.reserved.retain(|&r| r != id);
+    }
+
+    /// Commits all remaining reservations so drop leaves them registered.
+    pub fn commit(&mut self) {
+        self.committed = true;
+    }
+}
+
+impl Drop for SubRegistrar<'_> {
+    fn drop(&mut self) {
+        if !self.committed {
+            for id in self.reserved.drain(..) {
+                self.active_subs.remove(&id);
+            }
+        }
+    }
+}
+
 /// Callbacks for one admitted WebSocket connection served by [`Wire::pump_door`].
 pub trait DoorHandler {
     fn on_rpc(&mut self, payload: Vec<u8>, complete: Complete<Answer>) -> io::Result<()>;
+    fn on_rpc_batch(
+        &mut self,
+        _payload: Vec<u8>,
+        _subs: &mut SubRegistrar<'_>,
+        _sink: Sink,
+        complete: Complete<Answer>,
+    ) -> io::Result<()> {
+        let mut bytes = concat!(
+            r#"{"jsonrpc":"2.0","id":1,"error":{"code":-32601,"#,
+            r#""message":"rpc.batch is not supported on this connection"}}"#,
+        )
+        .as_bytes()
+        .to_vec();
+        bytes.push(b'\n');
+        complete(bytes.into())
+    }
     fn on_sub_open(
         &mut self,
         id: u64,
@@ -30,12 +113,29 @@ pub trait DoorHandler {
         payload: Vec<u8>,
         sink: Sink,
     ) -> io::Result<()>;
+    fn on_sub_open_batch(
+        &mut self,
+        _payload: Vec<u8>,
+        _subs: &mut SubRegistrar<'_>,
+        _sink: Sink,
+    ) -> io::Result<()> {
+        Ok(())
+    }
     fn on_sub_close(&mut self, id: u64, generation: u64) -> io::Result<()>;
+    fn on_sub_close_batch(&mut self, closed: Vec<(u64, u64)>) -> io::Result<()> {
+        for (id, generation) in closed {
+            self.on_sub_close(id, generation)?;
+        }
+        Ok(())
+    }
+    fn on_sub_flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
     fn on_close(&mut self);
 }
 
-/// Handle held by the door loop to push `sub.data` answers onto one connection's single ordered
-/// outbound queue (shared with its RPC `Complete` callbacks).
+/// Handle held by the door loop to push `sub.data` and coalesced `sub.batch` answers onto one
+/// connection's single ordered outbound queue (shared with its RPC `Complete` callbacks).
 #[derive(Clone)]
 pub struct Sink {
     back: Weak<Back>,
@@ -62,6 +162,20 @@ impl Sink {
         })
     }
 
+    /// Enqueues a coalesced batch of subscription updates to be written as ONE `sub.batch` frame
+    /// (or a single `sub.data` frame if only one live entry remains after generation filtering).
+    pub fn push_sub_batch(
+        &self,
+        items: Vec<SubBatchEntry>,
+        end_connection: bool,
+    ) -> io::Result<()> {
+        let back = self.back.upgrade().ok_or_else(closed)?;
+        back.send(Outbound::SubBatch {
+            items,
+            end_connection,
+        })
+    }
+
     /// True while the connection's pump is still alive.
     pub fn is_open(&self) -> bool {
         self.back.strong_count() > 0
@@ -73,11 +187,19 @@ enum Outbound {
         id: u64,
         answer: Option<Answer>,
     },
+    RpcBatchResponse {
+        id: u64,
+        answer: Option<Answer>,
+    },
     SubData {
         id: u64,
         generation: u64,
         bytes: Vec<u8>,
         keep_open: bool,
+        end_connection: bool,
+    },
+    SubBatch {
+        items: Vec<SubBatchEntry>,
         end_connection: bool,
     },
 }
@@ -105,6 +227,7 @@ impl Back {
 
 struct RpcReply {
     id: u64,
+    batch: bool,
     back: Weak<Back>,
 }
 
@@ -113,10 +236,18 @@ impl RpcReply {
         let back = std::mem::take(&mut self.back)
             .upgrade()
             .ok_or_else(closed)?;
-        back.send(Outbound::RpcResponse {
-            id: self.id,
-            answer,
-        })
+        let item = if self.batch {
+            Outbound::RpcBatchResponse {
+                id: self.id,
+                answer,
+            }
+        } else {
+            Outbound::RpcResponse {
+                id: self.id,
+                answer,
+            }
+        };
+        back.send(item)
     }
 }
 
@@ -128,19 +259,26 @@ impl Drop for RpcReply {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubCloseBatchPayload {
+    ids: Vec<u64>,
+}
+
 struct DoorRoute {
-    /// Separate namespace for in-flight `rpc.request` IDs.
+    /// Separate namespace for in-flight `rpc.request` and `rpc.batch` IDs.
     pending_rpc: HashSet<u64>,
     /// Separate namespace for open `sub.open` IDs mapped to their monotonic generation token.
     active_subs: HashMap<u64, u64>,
     next_generation: u64,
+    next_sub_batch_id: u64,
     out: mpsc::Receiver<Outbound>,
     queue: VecDeque<Outbound>,
     /// Total items popped from `queue`, enabling O(1) slot lookup in `queued_subs`.
     popped: u64,
-    /// Maps queued `(sub_id, generation)` to its monotonic slot index (`popped + queue_idx`)
-    /// for O(1) in-place coalescing while preserving FIFO causal order before `RpcResponse`.
-    queued_subs: HashMap<(u64, u64), u64>,
+    /// Absolute queue slot (`popped + queue_idx`) and position inside that slot (0 for singles).
+    /// Replacing a push in place keeps it ahead of any RPC replies already behind it.
+    queued_subs: HashMap<(u64, u64), (u64, usize)>,
     wake: UnixStream,
     back: Arc<Back>,
 }
@@ -155,6 +293,7 @@ impl DoorRoute {
             pending_rpc: HashSet::new(),
             active_subs: HashMap::new(),
             next_generation: 1,
+            next_sub_batch_id: 1,
             out: out_rx,
             queue: VecDeque::new(),
             popped: 0,
@@ -180,10 +319,31 @@ impl DoorRoute {
         }
         let mut reply = RpcReply {
             id: call.id,
+            batch: false,
             back: Arc::downgrade(&self.back),
         };
         let complete: Complete<Answer> = Box::new(move |answer: Answer| reply.end(Some(answer)));
         handler.on_rpc(call.payload, complete)
+    }
+
+    fn submit_rpc_batch(&mut self, call: Frame, handler: &mut impl DoorHandler) -> io::Result<()> {
+        if !self.pending_rpc.insert(call.id) {
+            return Err(invalid("RPC already pending"));
+        }
+        let mut reply = RpcReply {
+            id: call.id,
+            batch: true,
+            back: Arc::downgrade(&self.back),
+        };
+        let complete: Complete<Answer> = Box::new(move |answer: Answer| reply.end(Some(answer)));
+        let sink = self.sink();
+        let mut registrar = SubRegistrar {
+            active_subs: &mut self.active_subs,
+            next_generation: &mut self.next_generation,
+            reserved: Vec::new(),
+            committed: false,
+        };
+        handler.on_rpc_batch(call.payload, &mut registrar, sink, complete)
     }
 
     fn submit_sub_open(&mut self, frame: Frame, handler: &mut impl DoorHandler) -> io::Result<()> {
@@ -192,43 +352,131 @@ impl DoorRoute {
         }
         let generation = self.next_generation;
         self.next_generation = self.next_generation.wrapping_add(1);
+        if self.next_generation == 0 {
+            self.next_generation = 1;
+        }
         self.active_subs.insert(frame.id, generation);
         handler.on_sub_open(frame.id, generation, frame.payload, self.sink())
     }
 
+    fn submit_sub_open_batch(
+        &mut self,
+        frame: Frame,
+        handler: &mut impl DoorHandler,
+    ) -> io::Result<()> {
+        let sink = self.sink();
+        let mut registrar = SubRegistrar {
+            active_subs: &mut self.active_subs,
+            next_generation: &mut self.next_generation,
+            reserved: Vec::new(),
+            committed: false,
+        };
+        handler.on_sub_open_batch(frame.payload, &mut registrar, sink)
+    }
+
+    fn strip_sub_from_queue(&mut self, sub_id: u64, generation: u64) {
+        // Free the payload without shifting any slots. The pump skips inactive generations.
+        if let Some((abs, pos)) = self.queued_subs.remove(&(sub_id, generation)) {
+            match &mut self.queue[(abs - self.popped) as usize] {
+                Outbound::SubData { bytes, .. } => *bytes = Vec::new(),
+                Outbound::SubBatch { items, .. } => items[pos].bytes = Vec::new(),
+                _ => unreachable!("only subscription pushes are indexed"),
+            }
+        }
+    }
+
     fn submit_sub_close(&mut self, frame: Frame, handler: &mut impl DoorHandler) -> io::Result<()> {
         if let Some(generation) = self.active_subs.remove(&frame.id) {
-            // Release payload immediately in O(1) without shifting indices; `pop_outbound` skips
-            // entries whose `(id, generation)` is no longer active.
-            if let Some(abs) = self.queued_subs.remove(&(frame.id, generation))
-                && let Some(Outbound::SubData {
-                    bytes,
-                    keep_open,
-                    end_connection,
-                    ..
-                }) = self.queue.get_mut((abs - self.popped) as usize)
-            {
-                *bytes = Vec::new();
-                *keep_open = false;
-                *end_connection = false;
-            }
+            self.strip_sub_from_queue(frame.id, generation);
             handler.on_sub_close(frame.id, generation)?;
         }
         Ok(())
     }
 
+    fn submit_sub_close_batch(
+        &mut self,
+        frame: Frame,
+        handler: &mut impl DoorHandler,
+    ) -> io::Result<()> {
+        if frame.payload.len() > MAX_SUB_CLOSE_BATCH_BYTES {
+            return Err(invalid("sub.close_batch exceeds maximum byte limit"));
+        }
+        let parsed: SubCloseBatchPayload = serde_json::from_slice(&frame.payload)
+            .map_err(|_| invalid("invalid sub.close_batch payload"))?;
+        if parsed.ids.len() > MAX_SUB_CLOSE_BATCH_IDS {
+            return Err(invalid("sub.close_batch exceeds maximum id count"));
+        }
+        let mut closed = Vec::new();
+        for id in parsed.ids {
+            if let Some(generation) = self.active_subs.remove(&id) {
+                self.strip_sub_from_queue(id, generation);
+                closed.push((id, generation));
+            }
+        }
+        if !closed.is_empty() {
+            handler.on_sub_close_batch(closed)?;
+        }
+        Ok(())
+    }
+
+    fn submit_sub_flush(&mut self, handler: &mut impl DoorHandler) -> io::Result<()> {
+        handler.on_sub_flush()
+    }
+
     fn pop_outbound(&mut self) -> Option<Outbound> {
         let item = self.queue.pop_front()?;
         self.popped += 1;
-        if let Outbound::SubData { id, generation, .. } = &item {
-            self.queued_subs.remove(&(*id, *generation));
+        match &item {
+            Outbound::SubData { id, generation, .. } => {
+                self.queued_subs.remove(&(*id, *generation));
+            }
+            Outbound::SubBatch { items, .. } => {
+                for entry in items {
+                    self.queued_subs.remove(&(entry.id, entry.generation));
+                }
+            }
+            _ => {}
         }
         Some(item)
     }
 
-    /// Pulls all ready outbound items from the channel, dropping stale `SubData` for closed
-    /// generations and coalescing superseded `SubData` in O(1) in place so causal order before any
-    /// following `RpcResponse` is preserved.
+    /// Drops stale updates and supersedes queued ones in O(1), including inside a batch. Only
+    /// the first pending update for a generation needs a new slot at the back of the FIFO.
+    fn queue_update(
+        &mut self,
+        entry: SubBatchEntry,
+        end_connection: bool,
+    ) -> Option<SubBatchEntry> {
+        let key = (entry.id, entry.generation);
+        if self.active_subs.get(&entry.id) != Some(&entry.generation) {
+            return None;
+        }
+        if let Some(&(abs, idx)) = self.queued_subs.get(&key) {
+            match &mut self.queue[(abs - self.popped) as usize] {
+                Outbound::SubData {
+                    bytes,
+                    keep_open,
+                    end_connection: end,
+                    ..
+                } => {
+                    *bytes = entry.bytes;
+                    *keep_open = entry.keep_open;
+                    *end |= end_connection;
+                }
+                Outbound::SubBatch {
+                    items,
+                    end_connection: end,
+                } => {
+                    items[idx] = entry;
+                    *end |= end_connection;
+                }
+                _ => unreachable!("only subscription pushes are indexed"),
+            }
+            return None;
+        }
+        Some(entry)
+    }
+
     fn drain_ready(&mut self) {
         while let Ok(item) = self.out.try_recv() {
             match item {
@@ -239,33 +487,51 @@ impl DoorRoute {
                     keep_open,
                     end_connection,
                 } => {
-                    if self.active_subs.get(&id) != Some(&generation) {
-                        continue;
-                    }
-                    if let Some(&abs) = self.queued_subs.get(&(id, generation))
-                        && let Some(Outbound::SubData {
-                            bytes: old_bytes,
-                            keep_open: old_keep,
-                            end_connection: old_end,
-                            ..
-                        }) = self.queue.get_mut((abs - self.popped) as usize)
-                    {
-                        *old_bytes = bytes;
-                        *old_keep = keep_open;
-                        *old_end = end_connection;
-                    } else {
+                    let entry = SubBatchEntry {
+                        id,
+                        generation,
+                        bytes,
+                        keep_open,
+                    };
+                    if let Some(entry) = self.queue_update(entry, end_connection) {
                         let abs = self.popped + self.queue.len() as u64;
+                        self.queued_subs.insert((id, generation), (abs, 0));
                         self.queue.push_back(Outbound::SubData {
                             id,
                             generation,
-                            bytes,
+                            bytes: entry.bytes,
                             keep_open,
                             end_connection,
                         });
-                        self.queued_subs.insert((id, generation), abs);
                     }
                 }
-                rpc @ Outbound::RpcResponse { .. } => self.queue.push_back(rpc),
+                Outbound::SubBatch {
+                    items,
+                    end_connection,
+                } => {
+                    let abs = self.popped + self.queue.len() as u64;
+                    self.queue.push_back(Outbound::SubBatch {
+                        items: Vec::with_capacity(items.len()),
+                        end_connection,
+                    });
+                    let mut count = 0;
+                    for entry in items {
+                        if let Some(entry) = self.queue_update(entry, end_connection) {
+                            self.queued_subs
+                                .insert((entry.id, entry.generation), (abs, count));
+                            if let Some(Outbound::SubBatch { items, .. }) = self.queue.back_mut() {
+                                items.push(entry);
+                            }
+                            count += 1;
+                        }
+                    }
+                    if count == 0 && !end_connection {
+                        self.queue.pop_back();
+                    }
+                }
+                rpc @ (Outbound::RpcResponse { .. } | Outbound::RpcBatchResponse { .. }) => {
+                    self.queue.push_back(rpc);
+                }
             }
         }
     }
@@ -332,14 +598,25 @@ impl<S: Socket> Wire<S> {
                     self.tx.socket.get_ref().nonblocking(false)?;
                     nonblocking = false;
                 }
+                let batch = matches!(&item, Outbound::RpcBatchResponse { .. });
                 match item {
-                    Outbound::RpcResponse { id, answer } => {
+                    Outbound::RpcResponse { id, answer }
+                    | Outbound::RpcBatchResponse { id, answer } => {
                         route.pending_rpc.remove(&id);
                         let answer = answer.ok_or_else(|| {
                             io::Error::new(io::ErrorKind::BrokenPipe, "RPC dropped unanswered")
                         })?;
-                        let (bytes, last) = answer.into_parts();
-                        self.reply_buffered(id, &bytes)?;
+                        let (bytes, last, closed_subs) = answer.into_full_parts();
+                        for (sub_id, generation) in closed_subs {
+                            if route.active_subs.get(&sub_id) == Some(&generation) {
+                                route.active_subs.remove(&sub_id);
+                            }
+                        }
+                        if batch {
+                            self.reply_batch_buffered(id, &bytes)?;
+                        } else {
+                            self.reply_buffered(id, &bytes)?;
+                        }
                         wrote = true;
                         if last {
                             self.tx.flush()?;
@@ -365,6 +642,41 @@ impl<S: Socket> Wire<S> {
                             }
                         }
                     }
+                    Outbound::SubBatch {
+                        items: mut live,
+                        end_connection,
+                    } => {
+                        live.retain(|entry| {
+                            if route.active_subs.get(&entry.id) != Some(&entry.generation) {
+                                return false;
+                            }
+                            if !entry.keep_open {
+                                route.active_subs.remove(&entry.id);
+                            }
+                            true
+                        });
+                        wrote |= !live.is_empty();
+                        match live.len() {
+                            0 => {}
+                            1 => {
+                                let entry = live.pop().expect("single live entry");
+                                self.send_sub_data_buffered(entry.id, &entry.bytes)?;
+                            }
+                            _ => {
+                                let batch_id = route.next_sub_batch_id;
+                                route.next_sub_batch_id = route.next_sub_batch_id.wrapping_add(1);
+                                if route.next_sub_batch_id == 0 {
+                                    route.next_sub_batch_id = 1;
+                                }
+                                let payload = encode_sub_batch_payload(&live);
+                                self.send_sub_batch_buffered(batch_id, &payload)?;
+                            }
+                        }
+                        if end_connection {
+                            self.tx.flush()?;
+                            return self.close_policy();
+                        }
+                    }
                 }
                 route.drain_ready();
             }
@@ -375,11 +687,23 @@ impl<S: Socket> Wire<S> {
                 DoorInput::Frame(DoorFrame::Rpc(call)) => {
                     route.submit_rpc(call, guard.handler)?;
                 }
+                DoorInput::Frame(DoorFrame::RpcBatch(call)) => {
+                    route.submit_rpc_batch(call, guard.handler)?;
+                }
                 DoorInput::Frame(DoorFrame::SubOpen(frame)) => {
                     route.submit_sub_open(frame, guard.handler)?;
                 }
+                DoorInput::Frame(DoorFrame::SubOpenBatch(frame)) => {
+                    route.submit_sub_open_batch(frame, guard.handler)?;
+                }
                 DoorInput::Frame(DoorFrame::SubClose(frame)) => {
                     route.submit_sub_close(frame, guard.handler)?;
+                }
+                DoorInput::Frame(DoorFrame::SubCloseBatch(frame)) => {
+                    route.submit_sub_close_batch(frame, guard.handler)?;
+                }
+                DoorInput::Frame(DoorFrame::SubFlush) => {
+                    route.submit_sub_flush(guard.handler)?;
                 }
                 DoorInput::Frame(DoorFrame::Ping(frame)) => {
                     if nonblocking {
@@ -441,6 +765,27 @@ impl<S: Socket> Wire<S> {
             Err(error) => Err(socket_error(error)),
         }
     }
+}
+
+/// Stitches pre-rendered JSON-RPC subscription payloads into ONE `sub.batch` JSON line without
+/// re-parsing or copying through an intermediate `serde_json::Value` tree.
+fn encode_sub_batch_payload(items: &[SubBatchEntry]) -> Vec<u8> {
+    let mut cap = 32usize;
+    for item in items {
+        cap = cap.saturating_add(item.bytes.len() + 24);
+    }
+    let mut out = Vec::with_capacity(cap);
+    out.extend_from_slice(br#"{"jsonrpc":"2.0","items":["#);
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(b',');
+        }
+        out.extend_from_slice(format!(r#"{{"id":{},"data":"#, item.id).as_bytes());
+        out.extend_from_slice(item.bytes.trim_ascii_end());
+        out.push(b'}');
+    }
+    out.extend_from_slice(b"]}\n");
+    out
 }
 
 #[cfg(all(test, unix))]
@@ -674,5 +1019,125 @@ mod tests {
                 _ => prop_assert!(false, "expected RpcResponse second"),
             }
         }
+    }
+
+    proptest! {
+        #[test]
+        fn a_newer_single_push_replaces_its_batch_slot_ahead_of_the_rpc(
+            id in any::<u64>(),
+            pos in 0usize..2,
+            bytes in prop::collection::vec(any::<u8>(), 1..32),
+        ) {
+            let mut route = DoorRoute::new().unwrap();
+            let ids = [id, !id];
+            let items = ids.map(|id| {
+                route.active_subs.insert(id, 1);
+                SubBatchEntry { id, generation: 1, bytes: vec![], keep_open: true }
+            });
+            let sink = route.sink();
+            sink.push_sub_batch(items.into(), false).unwrap();
+            route.back.send(Outbound::RpcBatchResponse {
+                id,
+                answer: Some(Answer::from(vec![])),
+            }).unwrap();
+            sink.push_sub(ids[pos], 1, bytes.clone(), true, false).unwrap();
+            route.drain_ready();
+            let Some(Outbound::SubBatch { items, .. }) = route.pop_outbound() else {
+                panic!("batch must stay ahead of the RPC");
+            };
+            prop_assert_eq!(&items[pos].bytes, &bytes);
+            prop_assert!(items[1 - pos].bytes.is_empty());
+            let next = route.pop_outbound();
+            prop_assert!(matches!(next, Some(Outbound::RpcBatchResponse { .. })), "RPC next");
+            prop_assert!(route.pop_outbound().is_none());
+        }
+    }
+
+    #[test]
+    fn rpc_batch_and_sub_batch_coalesce_and_release_closed_subs() {
+        let (mut client, mut wire) = pair(256);
+        struct BatchHandler;
+        impl DoorHandler for BatchHandler {
+            fn on_rpc(&mut self, payload: Vec<u8>, complete: Complete<Answer>) -> io::Result<()> {
+                complete(payload.into())
+            }
+            fn on_rpc_batch(
+                &mut self,
+                payload: Vec<u8>,
+                subs: &mut SubRegistrar<'_>,
+                sink: Sink,
+                complete: Complete<Answer>,
+            ) -> io::Result<()> {
+                let g1 = subs.try_reserve(10).expect("sub 10 free");
+                let g2 = subs.try_reserve(11).expect("sub 11 free");
+                subs.commit();
+                // Push a coalesced batch for sub 10 & sub 11, closing sub 11 on rpc.batch.response.
+                sink.push_sub_batch(
+                    vec![
+                        SubBatchEntry {
+                            id: 10,
+                            generation: g1,
+                            bytes: br#"{"jsonrpc":"2.0","id":1,"result":{"v":1},"commit":2}"#
+                                .to_vec(),
+                            keep_open: true,
+                        },
+                        SubBatchEntry {
+                            id: 11,
+                            generation: g2,
+                            bytes: br#"{"jsonrpc":"2.0","id":1,"result":{"v":2},"commit":2}"#
+                                .to_vec(),
+                            keep_open: true,
+                        },
+                    ],
+                    false,
+                )?;
+                complete(Answer::with_closed_subs(payload, false, vec![(11, g2)]))
+            }
+            fn on_sub_open(
+                &mut self,
+                id: u64,
+                generation: u64,
+                payload: Vec<u8>,
+                sink: Sink,
+            ) -> io::Result<()> {
+                sink.push_sub(id, generation, payload, true, false)
+            }
+            fn on_sub_close(&mut self, _id: u64, _generation: u64) -> io::Result<()> {
+                Ok(())
+            }
+            fn on_close(&mut self) {}
+        }
+
+        let server = thread::spawn(move || {
+            let mut handler = BatchHandler;
+            wire.pump_door(&mut handler).unwrap();
+        });
+
+        send_client(&mut client, "rpc.batch", 42, b"batch-ok");
+        let (kind, id, body) = read_whole(&mut client);
+        assert_eq!(kind, "sub.batch");
+        assert_eq!(id, 1);
+        let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(parsed["items"].as_array().unwrap().len(), 2);
+        assert_eq!(parsed["items"][0]["id"], 10);
+        assert_eq!(parsed["items"][1]["id"], 11);
+
+        let (kind, id, body) = read_whole(&mut client);
+        assert_eq!(kind, "rpc.batch.response");
+        assert_eq!(id, 42);
+        assert_eq!(body, b"batch-ok");
+
+        // Sub 11 was released via closed_subs, so re-opening sub 11 succeeds cleanly!
+        send_client(&mut client, "sub.open", 11, b"reopened-11");
+        assert_eq!(
+            read_whole(&mut client),
+            ("sub.data".into(), 11, b"reopened-11".to_vec())
+        );
+
+        // Close both subs in one sub.close_batch frame.
+        send_client(&mut client, "sub.close_batch", 1, br#"{"ids":[10,11]}"#);
+        client.close(None).unwrap();
+        let _ = client.read();
+        server.join().unwrap();
     }
 }

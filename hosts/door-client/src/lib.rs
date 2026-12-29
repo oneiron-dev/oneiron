@@ -18,8 +18,9 @@ pub use arrivals::{arrived, calls_with_arrivals};
 pub use clock::ManualClock;
 pub use connection::{
     AnswerWait, BEAT, DOOR_VAR, Deadline, PATH_SILENT, SIGN_THIS_FIRST, SILENT_AFTER, ask,
-    ask_calls, ask_calls_with, ask_raw, ask_waiting, door_in, found_door, fresh_bytes, fresh_name,
-    mcp_books_in, mcp_http_door_in, plain_bytes, read_mcp_http_door, read_ws_door, ws_door_in,
+    ask_batch, ask_batch_raw, ask_calls, ask_calls_with, ask_raw, ask_waiting, door_in, found_door,
+    fresh_bytes, fresh_name, mcp_books_in, mcp_http_door_in, plain_bytes, read_mcp_http_door,
+    read_ws_door, ws_door_in,
 };
 pub use invite::{
     INVITE_ADDRESS_MISSING, INVITE_LINE_PREFIX, INVITE_LINE_UNREADABLE, INVITE_PROOF_HEADER,

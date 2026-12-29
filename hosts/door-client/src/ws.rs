@@ -5,6 +5,7 @@
 //! separate ID namespaces (`rpc.request` / `rpc.response` and `sub.open` / `sub.data` /
 //! `sub.close`), with optional holder-configured silence detection ([`sub::Beat`]).
 
+pub mod batch;
 pub mod codec;
 pub mod peer;
 pub mod rpc;
@@ -748,6 +749,174 @@ impl<S: Read + Write> Wire<S> {
             .map_err(|e| self.fail(e))
     }
 
+    /// Starts a batched RPC call (+ optional inline subscriptions) (`rpc.batch`) without blocking
+    /// for its answer. The completed `rpc.batch.response` arrives as `sub::Event::Rpc { id, line }`
+    /// via [`Wire::next`], and can be decoded with [`batch::parse_batch_response`].
+    pub fn start_call_batch(
+        &mut self,
+        key: &OwnKey,
+        id: u64,
+        req: &batch::RpcBatchRequest,
+    ) -> io::Result<()> {
+        self.check_actor(key)?;
+        let total = req.total_items();
+        if total == 0 || total > batch::MAX_WS_BATCH_ITEMS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "rpc.batch item count out of bounds",
+            ));
+        }
+        let payload = serde_json::to_vec(req).map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("rpc.batch failed to serialize: {e}"),
+            )
+        })?;
+        if payload.len() > batch::MAX_WS_BATCH_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "rpc.batch exceeds maximum byte limit",
+            ));
+        }
+        self.inbox.begin_batch(id)?;
+        let mut opened = Vec::with_capacity(req.subscriptions.len());
+        for sub in &req.subscriptions {
+            if let Err(err) = self.subs.open(sub.id) {
+                for oid in opened {
+                    self.subs.rollback_open(oid);
+                }
+                self.inbox.cancel(id);
+                return Err(err);
+            }
+            opened.push(sub.id);
+        }
+        self.send(Frame::whole("rpc.batch", id, payload))
+            .map_err(|e| self.fail(e))
+    }
+
+    /// Sends ONE `rpc.batch` frame carrying ordered typed calls and optional live subscriptions,
+    /// waiting for the matching `rpc.batch.response` in ONE roundtrip.
+    pub fn call_batch(
+        &mut self,
+        key: &OwnKey,
+        id: u64,
+        req: &batch::RpcBatchRequest,
+    ) -> io::Result<batch::RpcBatchResponse> {
+        self.start_call_batch(key, id, req)?;
+        let line = loop {
+            let frame = self.receive().map_err(|e| self.fail(e))?;
+            if let Some(event) = self.dispatch_frame(frame).map_err(|e| self.fail(e))? {
+                match event {
+                    sub::Event::Rpc { id: done_id, line } if done_id == id => break line,
+                    other => self.queued.push_back(other),
+                }
+            }
+        };
+        let resp = match batch::parse_batch_response(&line) {
+            Ok(resp) => resp,
+            Err(err) => {
+                // Top-level batch error: release locally registered subscription IDs cleanly.
+                for sub in &req.subscriptions {
+                    self.subs.rollback_open(sub.id);
+                }
+                return Err(err);
+            }
+        };
+        if resp.aborted {
+            for sub in &req.subscriptions {
+                self.subs.rollback_open(sub.id);
+            }
+        } else {
+            for snap in &resp.subscriptions {
+                if !snap.open {
+                    self.subs.rollback_open(snap.id);
+                }
+            }
+        }
+        Ok(resp)
+    }
+
+    /// Opens a batch of live subscriptions (`sub.open_batch`) in ONE WebSocket frame. Initial
+    /// snapshots arrive as `sub::Event::Sub` (delivered over the wire in one coalesced `sub.batch`).
+    pub fn open_sub_batch(
+        &mut self,
+        key: &OwnKey,
+        id: u64,
+        subs: &[batch::SubBatchOpen],
+    ) -> io::Result<()> {
+        self.check_actor(key)?;
+        if subs.is_empty() || subs.len() > batch::MAX_WS_BATCH_ITEMS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sub.open_batch item count out of bounds",
+            ));
+        }
+        let payload = serde_json::to_vec(&batch::SubOpenBatchRequest {
+            subscriptions: subs.to_vec(),
+        })
+        .map_err(|e| {
+            io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("sub.open_batch failed to serialize: {e}"),
+            )
+        })?;
+        if payload.len() > batch::MAX_WS_BATCH_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "sub.open_batch exceeds maximum byte limit",
+            ));
+        }
+        let mut opened = Vec::with_capacity(subs.len());
+        for sub in subs {
+            if let Err(err) = self.subs.open(sub.id) {
+                for oid in opened {
+                    self.subs.rollback_open(oid);
+                }
+                return Err(err);
+            }
+            opened.push(sub.id);
+        }
+        self.send(Frame::whole("sub.open_batch", id, payload))
+            .map_err(|e| self.fail(e))
+    }
+
+    /// Closes a batch of active subscriptions (`sub.close_batch`) in ONE WebSocket frame.
+    pub fn close_sub_batch(&mut self, id: u64, ids: &[u64]) -> io::Result<()> {
+        for &sub_id in ids {
+            self.subs.close(sub_id);
+        }
+        self.queued
+            .retain(|event| !matches!(event, sub::Event::Sub(update) if ids.contains(&update.id)));
+        let payload = serde_json::to_vec(&batch::SubCloseBatchRequest { ids: ids.to_vec() })
+            .map_err(|e| {
+                io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!("sub.close_batch failed to serialize: {e}"),
+                )
+            })?;
+        self.send(Frame::whole("sub.close_batch", id, payload))
+            .map_err(|e| self.fail(e))
+    }
+
+    /// Requests an immediate flush barrier (`sub.flush`) for all pending debounced subscriptions
+    /// on this WebSocket connection.
+    pub fn flush_subs(&mut self, id: u64) -> io::Result<()> {
+        self.send(Frame::whole("sub.flush", id, Vec::new()))
+            .map_err(|e| self.fail(e))
+    }
+
+    /// Executes the 15-operation cold room open (6 initial room reads + 9 live subscriptions with
+    /// initial snapshots) in ONE single WebSocket roundtrip.
+    pub fn open_room_cold(
+        &mut self,
+        key: &OwnKey,
+        rpc_id: u64,
+        plan: &batch::ColdRoomOpenBuilder,
+    ) -> io::Result<batch::RpcBatchResponse> {
+        let req = plan.build_ws();
+        self.call_batch(key, rpc_id, &req)
+    }
+
     /// Closes an active subscription (`sub.close`) so no further pushes are delivered for `id`.
     pub fn close_sub(&mut self, id: u64) -> io::Result<()> {
         self.subs.close(id);
@@ -830,7 +999,18 @@ impl<S: Read + Write> Wire<S> {
                 .inbox
                 .accept(frame)?
                 .map(|(id, line)| sub::Event::Rpc { id, line })),
+            "rpc.batch.response" => Ok(self
+                .inbox
+                .accept_batch(frame)?
+                .map(|(id, line)| sub::Event::Rpc { id, line })),
             "sub.data" => Ok(self.subs.accept(frame)?.map(sub::Event::Sub)),
+            "sub.batch" => {
+                // Queue the entire frame together. A synchronous RPC or ping may be waiting;
+                // returning just the first update to that waiter would put it behind the rest.
+                let updates = self.subs.accept_batch(frame)?;
+                self.queued.extend(updates.into_iter().map(sub::Event::Sub));
+                Ok(None)
+            }
             _ => Ok(None),
         }
     }
@@ -1163,7 +1343,8 @@ impl<S: TimeoutStream> Wire<S> {
 
             match self.receive() {
                 Ok(frame) => {
-                    if let Some(event) = self.dispatch_frame(frame).map_err(|e| self.fail(e))? {
+                    let event = self.dispatch_frame(frame).map_err(|e| self.fail(e))?;
+                    if let Some(event) = event.or_else(|| self.queued.pop_front()) {
                         return Ok(Some(event));
                     }
                 }

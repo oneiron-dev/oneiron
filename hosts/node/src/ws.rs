@@ -27,7 +27,7 @@ use tungstenite::protocol::{Role, WebSocketConfig};
 use write::Tx;
 
 pub use route::{Answer, Complete, Socket};
-pub use sub::{DoorHandler, Sink};
+pub use sub::{DoorHandler, Sink, SubBatchEntry, SubRegistrar};
 
 /// One application envelope. An absent `last` is not an explicit `false`: each crosses as it is.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

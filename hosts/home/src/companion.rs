@@ -12,6 +12,9 @@
 //! What a part refuses or holds ends the step with that part's word, and its one line names the parts done. The same
 //! command again goes on from there and does nothing twice.
 
+#[path = "door_batch.rs"]
+pub(crate) mod door_batch;
+
 use core_gate::company_frame::CompanyFrameRequest;
 use core_gate::core_body::part_a::project::{
     DRAFT_REVISION, Nothing, READ_ROOT_LEAD, REVISE, Revised,
@@ -238,10 +241,7 @@ impl<'a> Caller<'a> {
             format!("host.no_door: set {var} to a door that `run <data> <keys>` serves")
         })?;
         let own = OwnKey::open(folder)?;
-        let status = door::ask(&door, "status", &json!({})).map_err(|e| failed(&door, &e))?;
-        let first = status["result"]["first_person"].clone();
-        let first: PersonId = serde_json::from_value(first)
-            .map_err(|_| failed(&door, &"the vault names no first person"))?;
+        let first = door_batch::read_first_person_batch(&door)?;
         Ok(Caller {
             root: root_id(first),
             keys: Keystore::read(folder).map_err(|refusal| refusal.to_string())?,

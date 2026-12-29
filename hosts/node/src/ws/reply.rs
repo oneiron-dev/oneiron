@@ -6,8 +6,14 @@ use std::io::{self, Read, Write};
 /// The kind of an answer, as `host_door_client::ws` waits for it.
 const RESPONSE: &str = "rpc.response";
 
+/// The kind of a batched call answer (`rpc.batch` -> `rpc.batch.response`).
+const BATCH_RESPONSE: &str = "rpc.batch.response";
+
 /// The kind of a subscription push answer, as `host_door_client::ws` waits for it.
 const SUB_DATA: &str = "sub.data";
+
+/// The kind of a coalesced multi-subscription push batch frame.
+const SUB_BATCH: &str = "sub.batch";
 
 impl<S: Read + Write> Wire<S> {
     /// Answers the call `id` with `bytes`, in parts numbered from 0 in `seq`, each marked in
@@ -24,9 +30,19 @@ impl<S: Read + Write> Wire<S> {
         self.send_parts_buffered(RESPONSE, id, bytes)
     }
 
+    /// Answers an `rpc.batch` call `id` with `bytes` as chunked `rpc.batch.response` parts.
+    pub(super) fn reply_batch_buffered(&mut self, id: u64, bytes: &[u8]) -> io::Result<()> {
+        self.send_parts_buffered(BATCH_RESPONSE, id, bytes)
+    }
+
     /// Queues all parts of a `sub.data` answer without flushing.
     pub(super) fn send_sub_data_buffered(&mut self, id: u64, bytes: &[u8]) -> io::Result<()> {
         self.send_parts_buffered(SUB_DATA, id, bytes)
+    }
+
+    /// Queues all parts of a coalesced `sub.batch` without flushing.
+    pub(super) fn send_sub_batch_buffered(&mut self, id: u64, bytes: &[u8]) -> io::Result<()> {
+        self.send_parts_buffered(SUB_BATCH, id, bytes)
     }
 
     fn send_parts_buffered(&mut self, kind: &str, id: u64, bytes: &[u8]) -> io::Result<()> {

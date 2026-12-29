@@ -101,14 +101,21 @@ struct PendingSub {
     bytes: Vec<u8>,
 }
 
-/// Demultiplexer and chunk reassembler for `sub.data` frames, kept strictly separate from
-/// [`super::rpc::Inbox`].
+struct PendingBatch {
+    id: u64,
+    next: u64,
+    bytes: Vec<u8>,
+}
+
+/// Demultiplexer and chunk reassembler for `sub.data` and coalesced `sub.batch` frames, kept
+/// strictly separate from [`super::rpc::Inbox`].
 #[derive(Default)]
 pub struct Inbox {
     active: BTreeMap<u64, PendingSub>,
     /// Subscription IDs closed by the client whose in-flight `sub.data` chunks from before the
     /// server processed `sub.close` may still arrive and must be ignored without closing the wire.
     draining: BTreeSet<u64>,
+    pending_batch: Option<PendingBatch>,
     limit: Option<usize>,
 }
 
@@ -131,6 +138,12 @@ impl Inbox {
         self.draining.remove(&id);
         self.active.insert(id, PendingSub::default());
         Ok(())
+    }
+
+    /// Removes a tentatively registered subscription ID when a local batch send fails before
+    /// reaching the server (without adding it to `draining`).
+    pub(crate) fn rollback_open(&mut self, id: u64) {
+        self.active.remove(&id);
     }
 
     /// Unregisters subscription `id`. Returns true if it was active.
@@ -182,11 +195,99 @@ impl Inbox {
         Update::parse(id, bytes).map(Some)
     }
 
+    /// Accepts one decoded `sub.batch` envelope (chunked or single-frame), reassembling it under
+    /// `self.limit` and expanding its items into ordered [`Update`] entries while ignoring
+    /// draining IDs and refusing unknown subscription IDs.
+    pub fn accept_batch(&mut self, frame: Frame) -> io::Result<Vec<Update>> {
+        if frame.kind != "sub.batch" {
+            return Ok(Vec::new());
+        }
+        if frame.last.is_none() {
+            return Err(invalid("out of sequence subscription batch"));
+        }
+        let payload = if frame.seq == 0 {
+            if self.pending_batch.is_some() {
+                return Err(invalid("overlapping subscription batch"));
+            }
+            if self.limit.is_some_and(|limit| frame.payload.len() > limit) {
+                return Err(invalid("subscription batch exceeds the decoded limit"));
+            }
+            if frame.last == Some(false) {
+                self.pending_batch = Some(PendingBatch {
+                    id: frame.id,
+                    next: 1,
+                    bytes: frame.payload,
+                });
+                return Ok(Vec::new());
+            }
+            frame.payload
+        } else {
+            let pending = self
+                .pending_batch
+                .as_mut()
+                .ok_or_else(|| invalid("out of sequence subscription batch"))?;
+            if pending.id != frame.id || pending.next != frame.seq {
+                return Err(invalid("out of sequence subscription batch"));
+            }
+            if self
+                .limit
+                .is_some_and(|limit| frame.payload.len() > limit - pending.bytes.len())
+            {
+                return Err(invalid("subscription batch exceeds the decoded limit"));
+            }
+            pending.bytes.extend(frame.payload);
+            if frame.last == Some(false) {
+                pending.next += 1;
+                return Ok(Vec::new());
+            }
+            self.pending_batch
+                .take()
+                .expect("active pending batch")
+                .bytes
+        };
+        self.parse_batch_updates(&payload)
+    }
+
+    fn parse_batch_updates(&self, payload: &[u8]) -> io::Result<Vec<Update>> {
+        if !payload.trim_ascii_start().starts_with(b"{") {
+            return Err(invalid("expected a subscription batch object"));
+        }
+        let wire: SubBatchWire = serde_json::from_slice(payload)
+            .map_err(|_| invalid("invalid subscription batch payload"))?;
+        if wire.jsonrpc != "2.0" {
+            return Err(invalid("invalid subscription batch header"));
+        }
+        let mut updates = Vec::with_capacity(wire.items.len());
+        for item in wire.items {
+            if self.active.contains_key(&item.id) {
+                let mut line = item.data.get().as_bytes().to_vec();
+                line.push(b'\n');
+                updates.push(Update::parse(item.id, line)?);
+            } else if !self.draining.contains(&item.id) {
+                return Err(invalid("unexpected subscription data"));
+            }
+        }
+        Ok(updates)
+    }
+
     /// Cancels all active subscriptions and returns their IDs.
     pub fn closed(&mut self) -> Vec<u64> {
         self.draining.clear();
+        self.pending_batch = None;
         std::mem::take(&mut self.active).into_keys().collect()
     }
+}
+
+#[derive(Deserialize)]
+struct SubBatchWire {
+    jsonrpc: String,
+    items: Vec<SubBatchItemWire>,
+}
+
+#[derive(Deserialize)]
+struct SubBatchItemWire {
+    id: u64,
+    data: Box<RawValue>,
 }
 
 #[derive(Deserialize)]
@@ -337,5 +438,50 @@ mod tests {
         let b = Beat::new(Duration::from_millis(300)).unwrap();
         assert_eq!(b.silent_after, Duration::from_millis(300));
         assert!(b.every > Duration::ZERO && b.every < b.silent_after);
+    }
+
+    #[test]
+    fn sub_inbox_reassembles_chunked_sub_batch_and_skips_draining_ids() {
+        let mut subs = Inbox::with_limit(Some(4096));
+        subs.open(1).unwrap();
+        subs.open(2).unwrap();
+        subs.open(3).unwrap();
+        assert!(subs.close(2));
+
+        let payload = concat!(
+            r#"{"jsonrpc":"2.0","items":["#,
+            r#"{"id":1,"data":{"jsonrpc":"2.0","id":1,"result":{"answer":"done","output":1,"output_raw":"01","receipt":null},"commit":20}},"#,
+            r#"{"id":2,"data":{"jsonrpc":"2.0","id":1,"result":{"answer":"done","output":2,"output_raw":"02","receipt":null},"commit":20}},"#,
+            r#"{"id":3,"data":{"jsonrpc":"2.0","id":1,"result":{"answer":"done","output":3,"output_raw":"03","receipt":null},"commit":20}}"#,
+            r#"]}"#,
+        )
+        .as_bytes()
+        .to_vec();
+        let split = payload.len() / 2;
+        assert!(
+            subs.accept_batch(Frame {
+                kind: "sub.batch".into(),
+                id: 1,
+                seq: 0,
+                last: Some(false),
+                payload: payload[..split].to_vec(),
+            })
+            .unwrap()
+            .is_empty()
+        );
+        let updates = subs
+            .accept_batch(Frame {
+                kind: "sub.batch".into(),
+                id: 1,
+                seq: 1,
+                last: Some(true),
+                payload: payload[split..].to_vec(),
+            })
+            .unwrap();
+        assert_eq!(updates.len(), 2);
+        assert_eq!(updates[0].id, 1);
+        assert_eq!(updates[0].commit, 20);
+        assert_eq!(updates[1].id, 3);
+        assert_eq!(updates[1].commit, 20);
     }
 }

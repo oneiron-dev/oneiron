@@ -10,11 +10,23 @@ use tungstenite::{Error, Message};
 /// The kind of a call, as `host_door_client::ws` sends it.
 const REQUEST: &str = "rpc.request";
 
+/// The kind of a batched call (+ optional inline subscriptions) request.
+const REQUEST_BATCH: &str = "rpc.batch";
+
 /// The kind of a subscription open request.
 const SUB_OPEN: &str = "sub.open";
 
+/// The kind of a batched subscription open request.
+const SUB_OPEN_BATCH: &str = "sub.open_batch";
+
 /// The kind of a subscription close request.
 const SUB_CLOSE: &str = "sub.close";
+
+/// The kind of a batched subscription close request.
+const SUB_CLOSE_BATCH: &str = "sub.close_batch";
+
+/// The kind of an explicit subscription flush barrier request.
+const SUB_FLUSH: &str = "sub.flush";
 
 /// The kind of the app's own ping, and of its answer: the same envelope sent back.
 const PING: &str = "ping";
@@ -22,8 +34,12 @@ const PING: &str = "ping";
 /// One application envelope the door's multiplexed pump handles.
 pub(super) enum DoorFrame {
     Rpc(Frame),
+    RpcBatch(Frame),
     SubOpen(Frame),
+    SubOpenBatch(Frame),
     SubClose(Frame),
+    SubCloseBatch(Frame),
+    SubFlush,
     Ping(Frame),
 }
 
@@ -459,15 +475,20 @@ impl<S: Read + Write> Wire<S> {
         Ok(None)
     }
 
-    /// The next door envelope (`rpc.request`, `sub.open`, `sub.close`, or `ping`), or `None` once
-    /// the peer closed the connection. Returning `Ping` lets the non-blocking pump restore
-    /// blocking writes before echoing the ping back.
+    /// The next door envelope (`rpc.request`, `rpc.batch`, `sub.open`, `sub.open_batch`,
+    /// `sub.close`, `sub.close_batch`, `sub.flush`, or `ping`), or `None` once the peer closed
+    /// the connection. Returning `Ping` lets the non-blocking pump restore blocking writes before
+    /// echoing the ping back.
     pub(super) fn next_door_frame(&mut self) -> io::Result<Option<DoorFrame>> {
         while let Some(frame) = self.next_frame()? {
             match frame.kind.as_str() {
                 REQUEST => return Ok(Some(DoorFrame::Rpc(frame))),
+                REQUEST_BATCH => return Ok(Some(DoorFrame::RpcBatch(frame))),
                 SUB_OPEN => return Ok(Some(DoorFrame::SubOpen(frame))),
+                SUB_OPEN_BATCH => return Ok(Some(DoorFrame::SubOpenBatch(frame))),
                 SUB_CLOSE => return Ok(Some(DoorFrame::SubClose(frame))),
+                SUB_CLOSE_BATCH => return Ok(Some(DoorFrame::SubCloseBatch(frame))),
+                SUB_FLUSH => return Ok(Some(DoorFrame::SubFlush)),
                 PING => return Ok(Some(DoorFrame::Ping(frame))),
                 _ => {}
             }

@@ -148,23 +148,46 @@ pub type Complete<A = Vec<u8>> = Box<dyn FnOnce(A) -> io::Result<()> + Send>;
 pub struct Answer {
     bytes: Vec<u8>,
     last: bool,
+    closed_subs: Vec<(u64, u64)>,
 }
 
 impl Answer {
     /// The connection's last answer: it goes out whole, as every other, and behind it the close, as
     /// the server's policy (1008). No call is read after it, and none that is open is answered.
     pub fn last(bytes: Vec<u8>) -> Self {
-        Self { bytes, last: true }
+        Self {
+            bytes,
+            last: true,
+            closed_subs: Vec::new(),
+        }
+    }
+
+    /// An answer that also releases tentative subscription `(id, generation)` reservations that did
+    /// not stay open (e.g., refused or aborted inline subscriptions inside an `rpc.batch`).
+    pub fn with_closed_subs(bytes: Vec<u8>, last: bool, closed_subs: Vec<(u64, u64)>) -> Self {
+        Self {
+            bytes,
+            last,
+            closed_subs,
+        }
     }
 
     pub(super) fn into_parts(self) -> (Vec<u8>, bool) {
         (self.bytes, self.last)
     }
+
+    pub(super) fn into_full_parts(self) -> (Vec<u8>, bool, Vec<(u64, u64)>) {
+        (self.bytes, self.last, self.closed_subs)
+    }
 }
 
 impl From<Vec<u8>> for Answer {
     fn from(bytes: Vec<u8>) -> Self {
-        Self { bytes, last: false }
+        Self {
+            bytes,
+            last: false,
+            closed_subs: Vec::new(),
+        }
     }
 }
 

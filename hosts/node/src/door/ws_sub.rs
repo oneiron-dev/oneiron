@@ -1,24 +1,63 @@
-//! Live WebSocket subscriptions in the door's main loop.
+//! Live WebSocket subscriptions in the door's main loop, with bounded debounced coalescing.
 //!
 //! Tracks active read subscriptions across all admitted WebSocket connections, evaluates them
-//! with zero writes through [`core_gate::Gate::eval_subscription_read`], formats `sub.data`
-//! replies matching `rpc.response` with the one extra top-level `"commit"` member, deduplicates
-//! identical re-evaluated answers, and pushes updates into each connection's single ordered
-//! [`ws::Sink`] before the committing call's `rpc.response` leaves.
+//! with zero writes through [`core_gate::Gate::eval_subscription_read`], formats `sub.data` and
+//! coalesced `sub.batch` replies matching `rpc.response` with the extra top-level `"commit"`
+//! member, deduplicates identical re-evaluated answers, and pushes updates into each connection's
+//! single ordered [`ws::Sink`].
+//!
+//! COALESCING & CAUSAL ORDER:
+//! - Commits matching a subscription's [`ReadDeps`] mark the subscription dirty without dropping
+//!   any invalidation; `*subs_seq` always advances strictly through `feed_items_since` /
+//!   `feed_pruned_through`.
+//! - By default each subscription coalesces rapid commit bursts over a 16 ms debounce window
+//!   capped at a 50 ms maximum wait from the first dirty commit (so bursts of 10-100 rapid commits
+//!   collapse into 1 evaluation & 1 push per window without starvation).
+//! - Subscriptions with `coalesce_ms: 0` flush immediately on every matching commit.
+//! - Causal ordering on the committing connection always holds: any dirty subscriptions owned by
+//!   the committing WebSocket connection flush IMMEDIATELY before its `rpc.response` or
+//!   `rpc.batch.response` leaves.
+//! - Explicit barriers (`sub.flush`, `sub.open`, `sub.open_batch`, commit-quiet before background
+//!   ticks, key/membership revocation, and host close) flush deterministically so no update is
+//!   ever dropped or stranded.
+//! - When 2+ subscriptions on the same connection flush together, they are delivered in ONE
+//!   coalesced `sub.batch` WebSocket frame instead of N separate writes.
 
 use super::refused_call_for_declared;
 use crate::Host;
-use crate::ws;
+use crate::ws::{self, SubBatchEntry};
 use core_base::register::Name;
 use core_gate::call::{BoundKey, ReadDeps, SubscriptionEval};
 use core_rows::scope::Place;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
 
-/// What the loop's trace calls subscription open/close events.
+/// What the loop's trace calls subscription lifecycle events.
 pub(super) const METHOD_OPEN: &str = "sub.open";
+pub(super) const METHOD_OPEN_BATCH: &str = "sub.open_batch";
 pub(super) const METHOD_CLOSE: &str = "sub.close";
+pub(super) const METHOD_CLOSE_BATCH: &str = "sub.close_batch";
+pub(super) const METHOD_FLUSH: &str = "sub.flush";
+
+/// Default debounce window for subscription coalescing (~1 frame at 60 Hz).
+pub(super) const DEFAULT_COALESCE_MS: u64 = 16;
+
+/// Default maximum wait cap from the first dirty commit before forcing a flush.
+pub(super) const DEFAULT_MAX_WAIT_MS: u64 = 50;
+
+/// Upper bound on client-requested debounce window (prevents unbounded staleness/buffering).
+pub(super) const MAX_COALESCE_MS: u64 = 5_000;
+
+/// Upper bound on client-requested max-wait cap.
+pub(super) const MAX_MAX_WAIT_MS: u64 = 10_000;
+
+/// Maximum subscriptions accepted in one `sub.open_batch` frame.
+pub(super) const MAX_SUB_BATCH_ITEMS: usize = 64;
+
+/// Maximum payload bytes accepted in one `sub.open_batch` frame.
+pub(super) const MAX_SUB_BATCH_BYTES: usize = 1 << 20;
 
 /// Opaque per-host identifier for one admitted WebSocket connection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -27,7 +66,89 @@ pub(super) struct ConnId(pub(super) u64);
 /// JSON-RPC error tuple matching `ws_rpc::NotDone`.
 pub(super) type NotDone = (i64, String, Option<Value>);
 
+/// Bounded debounced coalescing policy for a single live subscription.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct CoalescePolicy {
+    pub(super) debounce: Duration,
+    pub(super) max_wait: Duration,
+}
+
+impl Default for CoalescePolicy {
+    fn default() -> Self {
+        Self {
+            debounce: Duration::from_millis(DEFAULT_COALESCE_MS),
+            max_wait: Duration::from_millis(DEFAULT_MAX_WAIT_MS),
+        }
+    }
+}
+
+impl CoalescePolicy {
+    /// Immediate / zero-debounce mode (`coalesce_ms: 0`) for latency-critical subscriptions.
+    pub(super) const fn immediate() -> Self {
+        Self {
+            debounce: Duration::ZERO,
+            max_wait: Duration::ZERO,
+        }
+    }
+
+    pub(super) fn is_immediate(&self) -> bool {
+        self.debounce.is_zero()
+    }
+
+    /// Validates optional client-supplied `coalesce_ms` / `max_wait_ms` bounds.
+    pub(super) fn from_options(
+        coalesce_ms: Option<u64>,
+        max_wait_ms: Option<u64>,
+    ) -> Result<Self, NotDone> {
+        if let Some(ms) = coalesce_ms
+            && ms > MAX_COALESCE_MS
+        {
+            return Err((
+                -32602,
+                format!("coalesce_ms exceeds maximum ({MAX_COALESCE_MS} ms)"),
+                None,
+            ));
+        }
+        if let Some(ms) = max_wait_ms
+            && ms > MAX_MAX_WAIT_MS
+        {
+            return Err((
+                -32602,
+                format!("max_wait_ms exceeds maximum ({MAX_MAX_WAIT_MS} ms)"),
+                None,
+            ));
+        }
+        if coalesce_ms == Some(0) {
+            return Ok(Self::immediate());
+        }
+        let debounce_ms = coalesce_ms.unwrap_or(DEFAULT_COALESCE_MS);
+        let cap_ms = max_wait_ms.unwrap_or(DEFAULT_MAX_WAIT_MS);
+        Ok(Self {
+            debounce: Duration::from_millis(debounce_ms.min(cap_ms)),
+            max_wait: Duration::from_millis(cap_ms),
+        })
+    }
+}
+
+/// Dirty scheduling window for a subscription invalidated by one or more commits.
+#[derive(Clone, Copy, Debug)]
+struct DirtyMark {
+    first_dirty: Instant,
+    due_at: Instant,
+}
+
+/// Read-only coalescing counters tracked by [`SubBook`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct CoalesceStats {
+    pub(super) dirty_marks: u64,
+    pub(super) evaluations: u64,
+    pub(super) pushes_sent: u64,
+    pub(super) batch_frames_sent: u64,
+    pub(super) dedup_skips: u64,
+}
+
 /// A validated `sub.open` request ready for the door's main loop.
+#[derive(Clone)]
 pub(super) struct SubOpen {
     pub(super) conn: ConnId,
     pub(super) id: u64,
@@ -36,6 +157,7 @@ pub(super) struct SubOpen {
     pub(super) verb: Name,
     pub(super) args: Vec<u8>,
     pub(super) place: Place,
+    pub(super) policy: CoalescePolicy,
     pub(super) sink: ws::Sink,
 }
 
@@ -45,12 +167,80 @@ impl SubOpen {
     }
 }
 
+/// One validated or door-rejected item inside `sub.open_batch` or inline `rpc.batch` subscriptions.
+pub(super) enum SubOpenItem {
+    Ready(SubOpen),
+    Rejected {
+        id: u64,
+        generation: u64,
+        error: NotDone,
+    },
+}
+
+impl SubOpenItem {
+    pub(super) fn id_and_gen(&self) -> (u64, u64) {
+        match self {
+            SubOpenItem::Ready(open) => (open.id, open.generation),
+            SubOpenItem::Rejected { id, generation, .. } => (*id, *generation),
+        }
+    }
+
+    pub(super) fn verb(&self) -> Option<&Name> {
+        match self {
+            SubOpenItem::Ready(open) => Some(&open.verb),
+            SubOpenItem::Rejected { .. } => None,
+        }
+    }
+}
+
+/// A validated `sub.open_batch` request ready for the door's main loop.
+pub(super) struct SubOpenBatch {
+    pub(super) conn: ConnId,
+    pub(super) sink: ws::Sink,
+    pub(super) items: Vec<SubOpenItem>,
+}
+
+impl SubOpenBatch {
+    pub(super) fn verbs(&self) -> String {
+        let mut out = Vec::with_capacity(self.items.len());
+        for item in &self.items {
+            out.push(
+                item.verb()
+                    .map(|v| v.as_str().to_owned())
+                    .unwrap_or_else(|| "-".into()),
+            );
+        }
+        if out.is_empty() {
+            "-".into()
+        } else {
+            out.join("+")
+        }
+    }
+}
+
 /// A `sub.close` request handed to the door's main loop.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SubClose {
     pub(super) conn: ConnId,
     pub(super) id: u64,
     pub(super) generation: u64,
+}
+
+/// A `sub.close_batch` request handed to the door's main loop.
+#[derive(Clone, Debug)]
+pub(super) struct SubCloseBatch {
+    pub(super) conn: ConnId,
+    pub(super) items: Vec<(u64, u64)>,
+}
+
+/// Result of evaluating and optionally registering one subscription in a batch open.
+pub(super) struct BatchSubEval {
+    pub(super) id: u64,
+    pub(super) generation: u64,
+    pub(super) commit: u64,
+    pub(super) bytes: Vec<u8>,
+    pub(super) keep_open: bool,
+    pub(super) disconnect: bool,
 }
 
 /// Commit-independent semantic answer used to deduplicate re-evaluated subscription results.
@@ -76,12 +266,17 @@ struct ActiveSub {
     sink: ws::Sink,
     deps: ReadDeps,
     last_sent: SubBody,
+    policy: CoalescePolicy,
+    dirty: Option<DirtyMark>,
 }
 
 /// All live WebSocket subscriptions currently registered with the serving door loop.
 #[derive(Default)]
 pub(super) struct SubBook {
     active: BTreeMap<(ConnId, u64), ActiveSub>,
+    // Avoid walking all subscriptions between every pair of lines in a read storm.
+    next_due: Option<Instant>,
+    stats: CoalesceStats,
 }
 
 impl SubBook {
@@ -89,24 +284,60 @@ impl SubBook {
         self.active.is_empty()
     }
 
+    pub(super) fn has_dirty(&self) -> bool {
+        self.next_due.is_some()
+    }
+
+    /// Time remaining until the earliest dirty subscription's debounce or max-wait deadline.
+    pub(super) fn next_flush_in(&self, now: Instant) -> Option<Duration> {
+        self.next_due.map(|due| due.saturating_duration_since(now))
+    }
+
+    fn refresh_deadline(&mut self) {
+        self.next_due = self
+            .active
+            .values()
+            .filter_map(|s| s.dirty.map(|m| m.due_at))
+            .min();
+    }
+
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(super) fn stats(&self) -> CoalesceStats {
+        self.stats
+    }
+
     pub(super) fn remove_sub(&mut self, close: SubClose) {
         if let Some(existing) = self.active.get(&(close.conn, close.id))
             && existing.generation == close.generation
         {
+            let dirty = existing.dirty.is_some();
             self.active.remove(&(close.conn, close.id));
+            if dirty {
+                self.refresh_deadline();
+            }
+        }
+    }
+
+    pub(super) fn remove_subs(&mut self, batch: SubCloseBatch) {
+        for (id, generation) in batch.items {
+            self.remove_sub(SubClose {
+                conn: batch.conn,
+                id,
+                generation,
+            });
         }
     }
 
     pub(super) fn remove_conn(&mut self, conn: ConnId) {
         self.active.retain(|(c, _), _| *c != conn);
+        self.refresh_deadline();
     }
 }
 
-/// Formats one `sub.data` reply line: exact JSON-RPC 2.0 reply object matching `rpc.response`
-/// with one extra top-level `"commit": N` member and a trailing LF.
-pub(super) fn sub_line(answered: Result<Value, NotDone>, commit: u64) -> String {
+/// Formats one `sub.data` reply JSON object matching `rpc.response` with top-level `"commit": N`.
+pub(super) fn sub_value(answered: Result<Value, NotDone>, commit: u64) -> Value {
     let id = Value::from(1);
-    let obj = match answered {
+    match answered {
         Ok(value) => json!({
             "jsonrpc": "2.0",
             "id": id,
@@ -125,8 +356,13 @@ pub(super) fn sub_line(answered: Result<Value, NotDone>, commit: u64) -> String 
                 "commit": commit,
             })
         }
-    };
-    let mut line = obj.to_string();
+    }
+}
+
+/// Formats one `sub.data` reply line: exact JSON-RPC 2.0 reply object matching `rpc.response`
+/// with one extra top-level `"commit": N` member and a trailing LF.
+pub(super) fn sub_line(answered: Result<Value, NotDone>, commit: u64) -> String {
+    let mut line = sub_value(answered, commit).to_string();
     line.push('\n');
     line
 }
@@ -228,42 +464,22 @@ impl Host {
         sub_line(answered, commit).into_bytes()
     }
 
-    /// Handles one `sub.open` on the door loop: evaluates with zero writes, delivers the initial
-    /// `sub.data` snapshot (or refusal), and registers the subscription if it stays open.
-    pub(super) fn answer_sub_open(
+    /// Evaluates one validated subscription with zero writes and registers it in `subs` when it
+    /// stays open. Shared by `sub.open`, `sub.open_batch`, and inline `rpc.batch` subscriptions.
+    pub(super) fn register_sub_for_batch(
         &mut self,
         open: SubOpen,
         subs: &mut SubBook,
-        subs_seq: &mut u64,
         commit_seq: &AtomicU64,
-    ) {
-        if self.gate.seq() != *subs_seq {
-            self.notify_subscriptions(subs, subs_seq, commit_seq);
-        }
-        if !open.sink.is_open() {
-            subs.remove_conn(open.conn);
-            return;
-        }
+    ) -> BatchSubEval {
         let outcome = self.eval_sub_body(&open.key, &open.verb, &open.args, open.place);
         let commit = self.gate.seq();
         commit_seq.store(commit, Ordering::Relaxed);
         let bytes = self.render_sub_body(&open.verb, &outcome.body, commit);
-        if outcome.disconnect {
-            let _ = open
-                .sink
-                .push_sub(open.id, open.generation, bytes, false, true);
-            subs.remove_conn(open.conn);
-            return;
-        }
-        if open
-            .sink
-            .push_sub(open.id, open.generation, bytes, outcome.keep_open, false)
-            .is_err()
-        {
-            subs.remove_conn(open.conn);
-            return;
-        }
-        if outcome.keep_open {
+        let id = open.id;
+        let generation = open.generation;
+        let keep_open = outcome.keep_open && !outcome.disconnect;
+        if keep_open {
             subs.active.insert(
                 (open.conn, open.id),
                 ActiveSub {
@@ -275,21 +491,139 @@ impl Host {
                     sink: open.sink,
                     deps: outcome.deps,
                     last_sent: outcome.body,
+                    policy: open.policy,
+                    dirty: None,
                 },
             );
         }
+        BatchSubEval {
+            id,
+            generation,
+            commit,
+            bytes,
+            keep_open,
+            disconnect: outcome.disconnect,
+        }
     }
 
-    /// Re-evaluates all subscriptions whose dependencies intersect commits since `subs_seq` and
-    /// pushes changed `sub.data` answers into their connections' outbound queues.
-    ///
-    /// Must run BEFORE replying to the committing call so causal ordering holds on the committing
-    /// connection (`sub.data` leaves before `rpc.response`).
-    pub(super) fn notify_subscriptions(
+    /// Handles one `sub.open` on the door loop: flushes any dirty existing subscriptions for this
+    /// connection first (preserving FIFO order), evaluates with zero writes, delivers the initial
+    /// `sub.data` snapshot (or refusal), and registers the subscription if it stays open.
+    pub(super) fn answer_sub_open(
+        &mut self,
+        open: SubOpen,
+        subs: &mut SubBook,
+        subs_seq: &mut u64,
+        commit_seq: &AtomicU64,
+    ) {
+        self.flush_conn_subscriptions(open.conn, subs, subs_seq, commit_seq);
+        if !open.sink.is_open() {
+            subs.remove_conn(open.conn);
+            return;
+        }
+        let conn = open.conn;
+        let sink = open.sink.clone();
+        let eval = self.register_sub_for_batch(open, subs, commit_seq);
+        if eval.disconnect {
+            let _ = sink.push_sub(eval.id, eval.generation, eval.bytes, false, true);
+            subs.remove_conn(conn);
+            return;
+        }
+        if sink
+            .push_sub(eval.id, eval.generation, eval.bytes, eval.keep_open, false)
+            .is_err()
+        {
+            subs.remove_conn(conn);
+        }
+    }
+
+    /// Handles one `sub.open_batch` on the door loop: flushes any dirty existing subscriptions for
+    /// this connection, evaluates every subscription in order (aborting immediately on key
+    /// revocation), registers all live subscriptions, and pushes ALL initial snapshots in ONE
+    /// coalesced `sub.batch` frame (or `sub.data` if length 1).
+    pub(super) fn answer_sub_open_batch(
+        &mut self,
+        batch: SubOpenBatch,
+        subs: &mut SubBook,
+        subs_seq: &mut u64,
+        commit_seq: &AtomicU64,
+    ) {
+        self.flush_conn_subscriptions(batch.conn, subs, subs_seq, commit_seq);
+        if !batch.sink.is_open() {
+            subs.remove_conn(batch.conn);
+            return;
+        }
+        let mut entries = Vec::with_capacity(batch.items.len());
+        let mut disconnected = false;
+        for item in batch.items {
+            match item {
+                SubOpenItem::Ready(open) => {
+                    let eval = self.register_sub_for_batch(open, subs, commit_seq);
+                    if eval.disconnect {
+                        // Key revoked mid-batch: abort remaining items, evict all subscriptions of
+                        // this connection, and close the connection cleanly after sending refusal.
+                        let _ =
+                            batch
+                                .sink
+                                .push_sub(eval.id, eval.generation, eval.bytes, false, true);
+                        subs.remove_conn(batch.conn);
+                        disconnected = true;
+                        break;
+                    }
+                    entries.push(SubBatchEntry {
+                        id: eval.id,
+                        generation: eval.generation,
+                        bytes: eval.bytes,
+                        keep_open: eval.keep_open,
+                    });
+                }
+                SubOpenItem::Rejected {
+                    id,
+                    generation,
+                    error,
+                } => {
+                    let commit = self.gate.seq();
+                    commit_seq.store(commit, Ordering::Relaxed);
+                    entries.push(SubBatchEntry {
+                        id,
+                        generation,
+                        bytes: sub_line(Err(error), commit).into_bytes(),
+                        keep_open: false,
+                    });
+                }
+            }
+        }
+        if disconnected || entries.is_empty() {
+            return;
+        }
+        let push_result = if entries.len() == 1 {
+            let entry = entries.pop().expect("single entry");
+            subs.stats.pushes_sent += 1;
+            batch.sink.push_sub(
+                entry.id,
+                entry.generation,
+                entry.bytes,
+                entry.keep_open,
+                false,
+            )
+        } else {
+            subs.stats.pushes_sent += entries.len() as u64;
+            subs.stats.batch_frames_sent += 1;
+            batch.sink.push_sub_batch(entries, false)
+        };
+        if push_result.is_err() {
+            subs.remove_conn(batch.conn);
+        }
+    }
+
+    /// Scans committed feed entries since `subs_seq` and marks every matching subscription dirty
+    /// with its bounded debounce / max-wait schedule. Never drops an invalidation.
+    fn capture_dirty_commits(
         &mut self,
         subs: &mut SubBook,
         subs_seq: &mut u64,
         commit_seq: &AtomicU64,
+        now: Instant,
     ) {
         let current_seq = self.gate.seq();
         commit_seq.store(current_seq, Ordering::Relaxed);
@@ -312,18 +646,62 @@ impl Host {
         }
 
         let mut dead_conns = BTreeSet::new();
-        let mut to_remove = Vec::new();
-        let candidates: Vec<(ConnId, u64)> = subs
-            .active
-            .iter()
-            .filter_map(|(&(conn, sub_id), sub)| {
-                if !sub.sink.is_open() {
-                    dead_conns.insert(conn);
-                    return None;
+        subs.next_due = None;
+        for (&(conn, _sub_id), sub) in &mut subs.active {
+            if !sub.sink.is_open() {
+                dead_conns.insert(conn);
+                continue;
+            }
+            if pruned || sub.deps.matches_any(&items) {
+                subs.stats.dirty_marks += 1;
+                match &mut sub.dirty {
+                    None => {
+                        sub.dirty = Some(DirtyMark {
+                            first_dirty: now,
+                            due_at: now + sub.policy.debounce,
+                        });
+                    }
+                    Some(mark) => {
+                        let cap = mark.first_dirty + sub.policy.max_wait;
+                        mark.due_at = (now + sub.policy.debounce).min(cap);
+                    }
                 }
-                (pruned || sub.deps.matches_any(&items)).then_some((conn, sub_id))
-            })
-            .collect();
+            }
+            if let Some(mark) = sub.dirty {
+                subs.next_due = Some(
+                    subs.next_due
+                        .map_or(mark.due_at, |due| due.min(mark.due_at)),
+                );
+            }
+        }
+        for conn in dead_conns {
+            subs.remove_conn(conn);
+        }
+    }
+
+    /// Evaluates every dirty subscription matching `should_flush`, grouping changed pushes per
+    /// connection into ONE coalesced `sub.batch` frame when 2+ subscriptions fire together.
+    fn flush_matching_dirty(
+        &mut self,
+        subs: &mut SubBook,
+        commit_seq: &AtomicU64,
+        should_flush: impl Fn(ConnId, &ActiveSub) -> bool,
+    ) {
+        if !subs.has_dirty() {
+            return;
+        }
+        let mut dead_conns = BTreeSet::new();
+        let mut by_conn: BTreeMap<ConnId, Vec<u64>> = BTreeMap::new();
+        for (&(conn, sub_id), sub) in &subs.active {
+            if !sub.sink.is_open() {
+                dead_conns.insert(conn);
+                continue;
+            }
+            if sub.dirty.is_some() && should_flush(conn, sub) {
+                by_conn.entry(conn).or_default().push(sub_id);
+            }
+        }
+        let mut to_remove = Vec::new();
 
         // Deduplicate read-only subscription evaluations at this single commit across identical
         // `(eval_identity, verb, args, place)` subscriptions, and cache rendered `sub.data` JSON
@@ -331,83 +709,523 @@ impl Host {
         let mut eval_cache: HashMap<_, (EvalOutcome, u64)> = HashMap::new();
         let mut rendered_done: HashMap<(Name, Vec<u8>, bool, u64), Vec<u8>> = HashMap::new();
 
-        for (conn, sub_id) in candidates {
+        for (conn, sub_ids) in by_conn {
             if dead_conns.contains(&conn) {
                 continue;
             }
-            let Some((generation, key, verb, args, place, sink)) =
-                subs.active.get(&(conn, sub_id)).map(|s| {
-                    (
-                        s.generation,
-                        s.key.clone(),
-                        s.verb.clone(),
-                        s.args.clone(),
-                        s.place,
-                        s.sink.clone(),
-                    )
-                })
-            else {
-                continue;
-            };
-            let eval_key = (key.eval_identity(), verb.clone(), args.clone(), place);
-            let (outcome, commit) = match eval_cache.get(&eval_key) {
-                Some(cached) => cached.clone(),
-                None => {
-                    let outcome = self.eval_sub_body(&key, &verb, &args, place);
-                    let commit = self.gate.seq();
-                    eval_cache.insert(eval_key, (outcome.clone(), commit));
-                    (outcome, commit)
+            let mut conn_sink: Option<ws::Sink> = None;
+            let mut ready_entries: Vec<SubBatchEntry> = Vec::new();
+
+            for sub_id in sub_ids {
+                if dead_conns.contains(&conn) {
+                    break;
                 }
-            };
-            let render = |body: &SubBody,
-                          rendered_done: &mut HashMap<(Name, Vec<u8>, bool, u64), Vec<u8>>|
-             -> Vec<u8> {
-                if let SubBody::Done { output, partial } = body {
-                    let render_key = (verb.clone(), output.clone(), *partial, commit);
-                    if let Some(cached) = rendered_done.get(&render_key) {
-                        return cached.clone();
+                let Some((generation, key, verb, args, place, sink)) =
+                    subs.active.get(&(conn, sub_id)).map(|s| {
+                        (
+                            s.generation,
+                            s.key.clone(),
+                            s.verb.clone(),
+                            s.args.clone(),
+                            s.place,
+                            s.sink.clone(),
+                        )
+                    })
+                else {
+                    continue;
+                };
+                conn_sink = Some(sink.clone());
+                let eval_key = (key.eval_identity(), verb.clone(), args.clone(), place);
+                let (outcome, commit) = match eval_cache.get(&eval_key) {
+                    Some(cached) => cached.clone(),
+                    None => {
+                        subs.stats.evaluations += 1;
+                        let outcome = self.eval_sub_body(&key, &verb, &args, place);
+                        let commit = self.gate.seq();
+                        eval_cache.insert(eval_key, (outcome.clone(), commit));
+                        (outcome, commit)
                     }
-                    let bytes = self.render_sub_body(&verb, body, commit);
-                    rendered_done.insert(render_key, bytes.clone());
-                    bytes
-                } else {
-                    self.render_sub_body(&verb, body, commit)
+                };
+                let render = |body: &SubBody,
+                              rendered_done: &mut HashMap<(Name, Vec<u8>, bool, u64), Vec<u8>>|
+                 -> Vec<u8> {
+                    if let SubBody::Done { output, partial } = body {
+                        let render_key = (verb.clone(), output.clone(), *partial, commit);
+                        if let Some(cached) = rendered_done.get(&render_key) {
+                            return cached.clone();
+                        }
+                        let bytes = self.render_sub_body(&verb, body, commit);
+                        rendered_done.insert(render_key, bytes.clone());
+                        bytes
+                    } else {
+                        self.render_sub_body(&verb, body, commit)
+                    }
+                };
+                commit_seq.store(commit, Ordering::Relaxed);
+                if outcome.disconnect {
+                    // Key revoked: discard buffered pushes, send revocation refusal, and close wire.
+                    let bytes = render(&outcome.body, &mut rendered_done);
+                    let _ = sink.push_sub(sub_id, generation, bytes, false, true);
+                    subs.stats.pushes_sent += 1;
+                    dead_conns.insert(conn);
+                    ready_entries.clear();
+                    break;
                 }
-            };
-            if outcome.disconnect {
-                let bytes = render(&outcome.body, &mut rendered_done);
-                let _ = sink.push_sub(sub_id, generation, bytes, false, true);
-                dead_conns.insert(conn);
-                continue;
+                let Some(sub) = subs.active.get_mut(&(conn, sub_id)) else {
+                    continue;
+                };
+                sub.deps = outcome.deps;
+                sub.dirty = None;
+                if !outcome.keep_open {
+                    let bytes = render(&outcome.body, &mut rendered_done);
+                    ready_entries.push(SubBatchEntry {
+                        id: sub_id,
+                        generation,
+                        bytes,
+                        keep_open: false,
+                    });
+                    to_remove.push((conn, sub_id));
+                    continue;
+                }
+                if outcome.body == sub.last_sent {
+                    subs.stats.dedup_skips += 1;
+                    continue;
+                }
+                sub.last_sent = outcome.body;
+                let bytes = render(&sub.last_sent, &mut rendered_done);
+                ready_entries.push(SubBatchEntry {
+                    id: sub_id,
+                    generation,
+                    bytes,
+                    keep_open: true,
+                });
             }
-            let Some(sub) = subs.active.get_mut(&(conn, sub_id)) else {
-                continue;
-            };
-            sub.deps = outcome.deps;
-            if !outcome.keep_open {
-                let bytes = render(&outcome.body, &mut rendered_done);
-                let _ = sink.push_sub(sub_id, generation, bytes, false, false);
-                to_remove.push((conn, sub_id));
-                continue;
-            }
-            if outcome.body == sub.last_sent {
-                continue;
-            }
-            sub.last_sent = outcome.body;
-            let bytes = render(&sub.last_sent, &mut rendered_done);
-            if sink
-                .push_sub(sub_id, generation, bytes, true, false)
-                .is_err()
+
+            if !dead_conns.contains(&conn)
+                && !ready_entries.is_empty()
+                && let Some(sink) = conn_sink
             {
-                dead_conns.insert(conn);
+                let pushed = if ready_entries.len() == 1 {
+                    let entry = ready_entries.pop().expect("single ready entry");
+                    subs.stats.pushes_sent += 1;
+                    sink.push_sub(
+                        entry.id,
+                        entry.generation,
+                        entry.bytes,
+                        entry.keep_open,
+                        false,
+                    )
+                } else {
+                    subs.stats.pushes_sent += ready_entries.len() as u64;
+                    subs.stats.batch_frames_sent += 1;
+                    sink.push_sub_batch(ready_entries, false)
+                };
+                if pushed.is_err() {
+                    dead_conns.insert(conn);
+                }
             }
         }
 
         for key in to_remove {
             subs.active.remove(&key);
         }
+        subs.refresh_deadline();
         for conn in dead_conns {
             subs.remove_conn(conn);
         }
+    }
+
+    /// Marks subscriptions affected by commits since `subs_seq` and immediately flushes any
+    /// zero-debounce or already-due subscriptions.
+    pub(super) fn notify_subscriptions(
+        &mut self,
+        subs: &mut SubBook,
+        subs_seq: &mut u64,
+        commit_seq: &AtomicU64,
+    ) {
+        self.notify_subscriptions_at(subs, subs_seq, commit_seq, None, false, Instant::now());
+    }
+
+    /// Marks subscriptions affected by commits since `subs_seq` and immediately flushes:
+    /// - all dirty subscriptions on `committing_conn` (so causal order holds before `rpc.response`),
+    /// - all dirty subscriptions everywhere when `force_immediate` is true (e.g. key revocation),
+    /// - all `coalesce_ms: 0` or already-due subscriptions.
+    pub(super) fn notify_subscriptions_after(
+        &mut self,
+        subs: &mut SubBook,
+        subs_seq: &mut u64,
+        commit_seq: &AtomicU64,
+        committing_conn: Option<ConnId>,
+        force_immediate: bool,
+    ) {
+        self.notify_subscriptions_at(
+            subs,
+            subs_seq,
+            commit_seq,
+            committing_conn,
+            force_immediate,
+            Instant::now(),
+        );
+    }
+
+    pub(super) fn notify_subscriptions_at(
+        &mut self,
+        subs: &mut SubBook,
+        subs_seq: &mut u64,
+        commit_seq: &AtomicU64,
+        committing_conn: Option<ConnId>,
+        force_immediate: bool,
+        now: Instant,
+    ) {
+        self.capture_dirty_commits(subs, subs_seq, commit_seq, now);
+        if !force_immediate
+            && committing_conn.is_none()
+            && !subs.next_due.is_some_and(|due| due <= now)
+        {
+            return;
+        }
+        self.flush_matching_dirty(subs, commit_seq, |conn, sub| {
+            force_immediate
+                || committing_conn == Some(conn)
+                || sub.policy.is_immediate()
+                || sub.dirty.is_some_and(|mark| mark.due_at <= now)
+        });
+    }
+
+    /// Flushes every dirty subscription whose debounce or max-wait deadline has expired.
+    pub(super) fn flush_due_subscriptions(
+        &mut self,
+        subs: &mut SubBook,
+        subs_seq: &mut u64,
+        commit_seq: &AtomicU64,
+    ) {
+        self.flush_due_subscriptions_at(subs, subs_seq, commit_seq, Instant::now());
+    }
+
+    pub(super) fn flush_due_subscriptions_at(
+        &mut self,
+        subs: &mut SubBook,
+        subs_seq: &mut u64,
+        commit_seq: &AtomicU64,
+        now: Instant,
+    ) {
+        self.notify_subscriptions_at(subs, subs_seq, commit_seq, None, false, now);
+    }
+
+    /// Explicit per-connection barrier flush (`sub.flush`, `sub.open`, `sub.open_batch`, `rpc.batch`).
+    pub(super) fn flush_conn_subscriptions(
+        &mut self,
+        conn: ConnId,
+        subs: &mut SubBook,
+        subs_seq: &mut u64,
+        commit_seq: &AtomicU64,
+    ) {
+        let now = Instant::now();
+        self.capture_dirty_commits(subs, subs_seq, commit_seq, now);
+        self.flush_matching_dirty(subs, commit_seq, |c, _| c == conn);
+    }
+
+    /// Deterministic global flush barrier (called on commit-quiet before background ticks and
+    /// before orderly host close so no pending dirty invalidation is ever dropped).
+    pub(super) fn flush_all_subscriptions(
+        &mut self,
+        subs: &mut SubBook,
+        subs_seq: &mut u64,
+        commit_seq: &AtomicU64,
+    ) {
+        let now = Instant::now();
+        self.capture_dirty_commits(subs, subs_seq, commit_seq, now);
+        self.flush_matching_dirty(subs, commit_seq, |_, _| true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::door::ws_rpc::tests::Bench;
+    use crate::ws::{Answer, Complete, DoorHandler, Limits, Sink, Wire};
+    use core_gate::core_body::part_b::people::{
+        INVITE, InviteArgs, READ as PEOPLE_READ, READ_INVITATIONS, REMOVE_KEY, RemoveKeyArgs,
+    };
+    use core_people::PersonKind;
+    use host_door_client::ws::Frame as ClientFrame;
+    use std::io;
+    use std::num::NonZeroUsize;
+    use std::os::unix::net::UnixStream;
+    use std::sync::mpsc;
+    use std::thread;
+    use tungstenite::protocol::Role;
+    use tungstenite::{Message, WebSocket};
+
+    impl Bench {
+        fn invite_agent(&mut self, label: &str) {
+            let invite = InviteArgs {
+                kind: PersonKind::Agent,
+                label: label.into(),
+                lasts: 86_400_000,
+                by_link: false,
+                asks_account: false,
+            };
+            self.ann(INVITE, invite);
+        }
+    }
+
+    fn spawn_sink_pump() -> (WebSocket<UnixStream>, Sink, thread::JoinHandle<()>) {
+        let (client_s, server_s) = UnixStream::pair().expect("pair");
+        for s in [&client_s, &server_s] {
+            s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+            s.set_write_timeout(Some(Duration::from_secs(10))).unwrap();
+        }
+        let limits = Limits {
+            decoded: Some(1 << 20),
+            threshold: 1 << 20,
+            chunk: NonZeroUsize::new(64 * 1024).unwrap(),
+        };
+        let mut wire = Wire::new(
+            WebSocket::from_raw_socket(server_s, Role::Server, None),
+            limits,
+            Vec::new(),
+        );
+        let mut client = WebSocket::from_raw_socket(client_s, Role::Client, None);
+        let (sink_tx, sink_rx) = mpsc::channel();
+        struct GrabSink(Option<mpsc::Sender<Sink>>);
+        impl DoorHandler for GrabSink {
+            fn on_rpc(&mut self, _: Vec<u8>, c: Complete<Answer>) -> io::Result<()> {
+                c(Vec::new().into())
+            }
+            fn on_sub_open(
+                &mut self,
+                id: u64,
+                gen_id: u64,
+                _: Vec<u8>,
+                sink: Sink,
+            ) -> io::Result<()> {
+                if let Some(tx) = self.0.take() {
+                    let _ = tx.send(sink.clone());
+                }
+                sink.push_sub(
+                    id,
+                    gen_id,
+                    br#"{"jsonrpc":"2.0","id":1,"result":{"ok":true},"commit":0}"#.to_vec(),
+                    true,
+                    false,
+                )
+            }
+            fn on_sub_close(&mut self, _: u64, _: u64) -> io::Result<()> {
+                Ok(())
+            }
+            fn on_close(&mut self) {}
+        }
+        let handle = thread::spawn(move || {
+            let mut h = GrabSink(Some(sink_tx));
+            let _ = wire.pump_door(&mut h);
+        });
+        // Register ids 1..=3 on DoorRoute so sub.data and sub.batch frames pass generation checks.
+        for id in 1..=3u64 {
+            let f = ClientFrame {
+                kind: "sub.open".into(),
+                id,
+                seq: 0,
+                last: None,
+                payload: Vec::new(),
+            };
+            client.send(Message::binary(f.encode().unwrap())).unwrap();
+            let _ = client.read().unwrap();
+        }
+        let sink = sink_rx.recv().expect("sink");
+        (client, sink, handle)
+    }
+
+    #[test]
+    fn burst_coalesces_into_one_eval_and_respects_max_wait_and_batch_frame() {
+        let mut bench = Bench::open();
+        let (mia, mia_key, bound) = bench.subscriber();
+        let (mut client, sink, server) = spawn_sink_pump();
+        let mut subs = SubBook::default();
+        let mut subs_seq = bench.host.gate.seq();
+        let commit_seq = AtomicU64::new(subs_seq);
+
+        // Open 2 debounced subscriptions (ids 1 & 2) with 16ms debounce / 50ms max_wait.
+        for (id, verb) in [(1u64, READ_INVITATIONS), (2u64, PEOPLE_READ)] {
+            let open = SubOpen {
+                conn: ConnId(1),
+                id,
+                generation: id,
+                key: bound.clone(),
+                verb,
+                args: Vec::new(),
+                place: core_vault::log::log_place(),
+                policy: CoalescePolicy::default(),
+                sink: sink.clone(),
+            };
+            bench
+                .host
+                .answer_sub_open(open, &mut subs, &mut subs_seq, &commit_seq);
+            let Message::Binary(raw) = client.read().unwrap() else {
+                panic!("initial sub.data");
+            };
+            assert_eq!(ClientFrame::decode(&raw).unwrap().kind, "sub.data");
+        }
+
+        // Rapid burst of 10 commits spaced 2 ms apart (all within debounce window -> 0 evaluations yet!).
+        let t0 = Instant::now();
+        for i in 0..10u64 {
+            bench.invite_agent(&format!("BurstAgent-{i}"));
+            bench.host.notify_subscriptions_at(
+                &mut subs,
+                &mut subs_seq,
+                &commit_seq,
+                None,
+                false,
+                t0 + Duration::from_millis(i * 2),
+            );
+        }
+        assert_eq!(
+            subs.stats().evaluations,
+            0,
+            "rapid commits within debounce window must coalesce without eager re-evaluation"
+        );
+        assert!(subs.stats().dirty_marks >= 10);
+        assert!(subs.has_dirty());
+
+        // Advance past debounce window -> single evaluation & single flush!
+        bench.host.flush_due_subscriptions_at(
+            &mut subs,
+            &mut subs_seq,
+            &commit_seq,
+            t0 + Duration::from_millis(40),
+        );
+        assert!(!subs.has_dirty());
+        assert_eq!(
+            subs.stats().evaluations,
+            2,
+            "1 eval per affected sub for all 10 commits"
+        );
+        // READ_INVITATIONS changed while PEOPLE_READ stayed semantically identical (deduped!).
+        assert_eq!(subs.stats().pushes_sent, 1);
+        assert_eq!(subs.stats().dedup_skips, 1);
+        let Message::Binary(raw) = client.read().unwrap() else {
+            panic!("coalesced push");
+        };
+        let frame = ClientFrame::decode(&raw).unwrap();
+        assert_eq!(frame.kind, "sub.data");
+        assert_eq!(frame.id, 1);
+        let body: Value = serde_json::from_slice(&frame.payload).unwrap();
+        assert_eq!(
+            body["result"]["output"]["invitations"]
+                .as_array()
+                .unwrap()
+                .len(),
+            10
+        );
+
+        // Continuous burst exceeding 50ms max_wait cap forces flush even while commits keep arriving.
+        let t1 = t0 + Duration::from_millis(100);
+        let mut flushed_before_cap = false;
+        for step in 0..=6u64 {
+            bench.invite_agent(&format!("CapAgent-{step}"));
+            let now = t1 + Duration::from_millis(step * 10);
+            let evals_before = subs.stats().evaluations;
+            bench.host.notify_subscriptions_at(
+                &mut subs,
+                &mut subs_seq,
+                &commit_seq,
+                None,
+                false,
+                now,
+            );
+            if step < 5 {
+                assert_eq!(subs.stats().evaluations, evals_before);
+            } else if step == 5 {
+                assert!(
+                    subs.stats().evaluations > evals_before,
+                    "max_wait cap must flush at 50ms"
+                );
+                flushed_before_cap = true;
+            }
+        }
+        assert!(flushed_before_cap);
+        let _ = client.read().unwrap();
+
+        // Open a second READ_INVITATIONS sub on id=3 so 2 subs change together -> ONE `sub.batch` frame!
+        let open3 = SubOpen {
+            conn: ConnId(1),
+            id: 3,
+            generation: 3,
+            key: bound.clone(),
+            verb: READ_INVITATIONS,
+            args: Vec::new(),
+            place: core_vault::log::log_place(),
+            policy: CoalescePolicy::default(),
+            sink: sink.clone(),
+        };
+        bench
+            .host
+            .answer_sub_open(open3, &mut subs, &mut subs_seq, &commit_seq);
+        let _ = client.read().unwrap(); // drain pending from step 6
+        let _ = client.read().unwrap(); // initial snapshot for sub 3
+
+        let before = subs.stats().evaluations;
+        bench.invite_agent("TogetherAgent");
+        bench
+            .host
+            .flush_all_subscriptions(&mut subs, &mut subs_seq, &commit_seq);
+        let Message::Binary(raw) = client.read().unwrap() else {
+            panic!("coalesced sub.batch");
+        };
+        let frame = ClientFrame::decode(&raw).unwrap();
+        assert_eq!(
+            frame.kind, "sub.batch",
+            "2+ changed subs on same connection must flush in ONE sub.batch frame"
+        );
+        let batch: Value = serde_json::from_slice(&frame.payload).unwrap();
+        let items = batch["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0]["id"], 1);
+        assert_eq!(items[1]["id"], 3);
+        assert_eq!(subs.stats().batch_frames_sent, 1);
+        // Both copies of READ_INVITATIONS share one evaluation; PEOPLE_READ needs the other.
+        assert_eq!(subs.stats().evaluations - before, 2);
+
+        // Revoking Mia's key + immediate flush evicts ALL her subs and closes the wire.
+        bench.ann(
+            REMOVE_KEY,
+            RemoveKeyArgs {
+                person: mia,
+                key: mia_key.public(),
+            },
+        );
+        bench
+            .host
+            .notify_subscriptions_after(&mut subs, &mut subs_seq, &commit_seq, None, true);
+        assert!(subs.is_empty(), "revoked connection evicted from SubBook");
+        let Message::Binary(raw) = client.read().unwrap() else {
+            panic!("revocation refusal");
+        };
+        let revoked = ClientFrame::decode(&raw).unwrap();
+        let revoked_json: Value = serde_json::from_slice(&revoked.payload).unwrap();
+        assert_eq!(
+            revoked_json["error"]["data"]["word"],
+            "people.key_not_bound"
+        );
+        assert!(matches!(client.read().unwrap(), Message::Close(_)));
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn coalesce_policy_validates_bounds_and_zero_immediate_mode() {
+        assert!(
+            CoalescePolicy::from_options(Some(0), None)
+                .unwrap()
+                .is_immediate()
+        );
+        assert_eq!(
+            CoalescePolicy::from_options(None, None).unwrap(),
+            CoalescePolicy::default()
+        );
+        let long = CoalescePolicy::from_options(Some(100), None).unwrap();
+        assert_eq!(long.debounce, Duration::from_millis(DEFAULT_MAX_WAIT_MS));
+        assert!(CoalescePolicy::from_options(Some(MAX_COALESCE_MS + 1), None).is_err());
+        assert!(CoalescePolicy::from_options(None, Some(MAX_MAX_WAIT_MS + 1)).is_err());
     }
 }

@@ -21,14 +21,17 @@
 //! no longer speaks for the caller it was bound to, the call is refused and the connection is closed. A caller refused
 //! for any other reason stays connected.
 
-use super::ws_sub::{ConnId, SubClose, SubOpen, sub_line};
+use super::ws_sub::{
+    CoalescePolicy, ConnId, MAX_SUB_BATCH_BYTES, MAX_SUB_BATCH_ITEMS, SubBook, SubClose,
+    SubCloseBatch, SubOpen, SubOpenBatch, SubOpenItem, sub_line, sub_value,
+};
 use super::{
-    Asked, Ends, Reply, What, call_named, error, not_the_form, place_of, result, signed_acts,
-    unquoted_text,
+    Asked, Ends, Reply, What, call_named, error, not_the_form, place_of, refused,
+    refused_call_for_declared, result, signed_acts, unquoted_text,
 };
 use crate::Host;
 use crate::forms::{DOOR_FRAME, Forms};
-use crate::ws::{Answer, Complete, DoorHandler, Sink, Socket, Wire};
+use crate::ws::{Answer, Complete, DoorHandler, Sink, Socket, SubBatchEntry, SubRegistrar, Wire};
 use core_base::register::Name;
 use core_gate::call::BoundKey;
 use core_gate::types::{CallAnswer, CallId, CallReq};
@@ -36,6 +39,7 @@ use core_people::Presented;
 use core_rows::scope::Place;
 use core_secret::Signature;
 use core_vault::SignedAct;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use std::convert::Infallible;
 use std::io;
@@ -46,6 +50,16 @@ use std::time::Instant;
 
 /// What the loop's trace calls these calls: the kind of their envelope.
 pub(super) const METHOD: &str = "rpc.request";
+pub(super) const METHOD_BATCH: &str = "rpc.batch";
+
+/// Maximum total items (`calls.len() + subscriptions.len()`) permitted in one `rpc.batch` frame.
+pub(super) const MAX_WS_BATCH_ITEMS: usize = 64;
+
+/// Maximum raw byte length of one `rpc.batch` payload (1 MiB).
+pub(super) const MAX_WS_BATCH_BYTES: usize = 1 << 20;
+
+/// Machine-readable refusal word for oversized batch envelopes.
+const WS_BATCH_LIMIT: &str = "host.door_batch_limit";
 
 /// What is no answer of a done or held call: the code, the message and the data of a JSON-RPC error.
 type NotDone = (i64, String, Option<Value>);
@@ -63,6 +77,62 @@ struct Request {
     call: Option<String>,
     #[serde(default)]
     acts_raw: Vec<String>,
+}
+
+/// A `sub.open` payload as its caller writes it, with optional bounded coalescing policy.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubOpenRequest {
+    verb: String,
+    #[serde(default)]
+    args: Value,
+    #[serde(default)]
+    place: Option<Value>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    call: Option<String>,
+    #[serde(default)]
+    acts_raw: Vec<String>,
+    #[serde(default)]
+    coalesce_ms: Option<u64>,
+    #[serde(default)]
+    max_wait_ms: Option<u64>,
+}
+
+/// One subscription element inside `rpc.batch` or `sub.open_batch`.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BatchSubRequest {
+    id: u64,
+    verb: String,
+    #[serde(default)]
+    args: Value,
+    #[serde(default)]
+    place: Option<Value>,
+    #[serde(default)]
+    #[allow(dead_code)]
+    call: Option<String>,
+    #[serde(default)]
+    acts_raw: Vec<String>,
+    #[serde(default)]
+    coalesce_ms: Option<u64>,
+    #[serde(default)]
+    max_wait_ms: Option<u64>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RpcBatchEnvelope {
+    #[serde(default)]
+    calls: Vec<Box<RawValue>>,
+    #[serde(default)]
+    subscriptions: Vec<Box<RawValue>>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SubOpenBatchEnvelope {
+    subscriptions: Vec<Box<RawValue>>,
 }
 
 pub(super) fn bad_request(why: &str) -> NotDone {
@@ -106,6 +176,7 @@ fn typed_args(forms: &Forms, verb: &str, args: Value) -> Result<(Name, Vec<u8>),
 /// One typed call as the loop takes it, read and converted on the connection's own thread. Its caller is the key the
 /// connection proved, which the Gate alone makes: nothing in a request could name another.
 pub(super) struct Call {
+    conn: Option<ConnId>,
     key: BoundKey,
     call: CallId,
     verb: Name,
@@ -119,16 +190,75 @@ impl Call {
         &self.verb
     }
 
+    pub(super) fn conn(&self) -> Option<ConnId> {
+        self.conn
+    }
+
+    fn with_conn(mut self, conn: ConnId) -> Self {
+        self.conn = Some(conn);
+        self
+    }
+
     fn read(key: &BoundKey, forms: &Forms, payload: &[u8]) -> Result<Call, NotDone> {
         let request = read_request(payload)?;
         let (verb, args) = typed_args(forms, &request.verb, request.args)?;
         Ok(Call {
+            conn: None,
             key: key.clone(),
             call: call_named(request.call.as_deref()),
             verb,
             args,
             place: place_of(forms, request.place)?,
             acts: signed_acts(request.acts_raw)?,
+        })
+    }
+}
+
+/// One validated or door-frame-rejected call inside an [`RpcBatch`].
+pub(super) enum ParsedBatchCall {
+    Ready(Call),
+    Rejected(NotDone),
+}
+
+/// One validated `rpc.batch` frame carrying ordered typed calls and optional inline subscriptions.
+pub(super) struct RpcBatch {
+    conn: ConnId,
+    key: BoundKey,
+    calls: Vec<ParsedBatchCall>,
+    subs: Vec<SubOpenItem>,
+}
+
+impl RpcBatch {
+    pub(super) fn conn(&self) -> ConnId {
+        self.conn
+    }
+
+    pub(super) fn verbs(&self) -> String {
+        let mut out = Vec::with_capacity(self.calls.len() + self.subs.len());
+        for item in &self.calls {
+            match item {
+                ParsedBatchCall::Ready(call) => out.push(call.verb.as_str().to_owned()),
+                ParsedBatchCall::Rejected(_) => out.push("-".into()),
+            }
+        }
+        for item in &self.subs {
+            out.push(
+                item.verb()
+                    .map(|v| v.as_str().to_owned())
+                    .unwrap_or_else(|| "-".into()),
+            );
+        }
+        if out.is_empty() {
+            "-".into()
+        } else {
+            out.join("+")
+        }
+    }
+
+    pub(super) fn any_call_verb(&self, mut pred: impl FnMut(&str) -> bool) -> bool {
+        self.calls.iter().any(|item| match item {
+            ParsedBatchCall::Ready(call) => pred(call.verb.as_str()),
+            ParsedBatchCall::Rejected(_) => false,
         })
     }
 }
@@ -152,6 +282,14 @@ pub(super) fn line(answered: Result<Value, NotDone>) -> String {
     line
 }
 
+fn read_sub_open_request(payload: &[u8]) -> Result<SubOpenRequest, NotDone> {
+    let text = rpc_text(payload)?;
+    serde_json::from_str(text).map_err(|e| {
+        let why = unquoted_text(&e, text);
+        bad_request(&format!("the call does not read: {why}"))
+    })
+}
+
 fn read_sub_open(
     conn: ConnId,
     id: u64,
@@ -161,10 +299,11 @@ fn read_sub_open(
     payload: &[u8],
     sink: Sink,
 ) -> Result<SubOpen, NotDone> {
-    let request = read_request(payload)?;
+    let request = read_sub_open_request(payload)?;
     if !request.acts_raw.is_empty() {
         return Err(bad_request("a subscription takes no signed acts"));
     }
+    let policy = CoalescePolicy::from_options(request.coalesce_ms, request.max_wait_ms)?;
     let (verb, args) = typed_args(forms, &request.verb, request.args)?;
     Ok(SubOpen {
         conn,
@@ -174,8 +313,105 @@ fn read_sub_open(
         verb,
         args,
         place: place_of(forms, request.place)?,
+        policy,
         sink,
     })
+}
+
+fn parse_batch_sub_items(
+    conn: ConnId,
+    key: &BoundKey,
+    forms: &Forms,
+    raw_subs: &[Box<RawValue>],
+    registrar: &mut SubRegistrar<'_>,
+    sink: &Sink,
+) -> Result<Vec<SubOpenItem>, NotDone> {
+    let mut items = Vec::with_capacity(raw_subs.len());
+    for raw in raw_subs {
+        let text = raw.get();
+        if !text.trim_start().starts_with('{') {
+            return Err(bad_request("a batch subscription item is no JSON object"));
+        }
+        let req: BatchSubRequest = serde_json::from_str(text).map_err(|e| {
+            let why = unquoted_text(&e, text);
+            bad_request(&format!("the batch subscription does not read: {why}"))
+        })?;
+        let Some(generation) = registrar.try_reserve(req.id) else {
+            return Err(bad_request(
+                "subscription id already open or duplicated in batch",
+            ));
+        };
+        if !req.acts_raw.is_empty() {
+            items.push(SubOpenItem::Rejected {
+                id: req.id,
+                generation,
+                error: bad_request("a subscription takes no signed acts"),
+            });
+            continue;
+        }
+        let policy = match CoalescePolicy::from_options(req.coalesce_ms, req.max_wait_ms) {
+            Ok(policy) => policy,
+            Err(error) => {
+                items.push(SubOpenItem::Rejected {
+                    id: req.id,
+                    generation,
+                    error,
+                });
+                continue;
+            }
+        };
+        let (verb, args) = match typed_args(forms, &req.verb, req.args) {
+            Ok(pair) => pair,
+            Err(error) => {
+                items.push(SubOpenItem::Rejected {
+                    id: req.id,
+                    generation,
+                    error,
+                });
+                continue;
+            }
+        };
+        let place = match place_of(forms, req.place) {
+            Ok(place) => place,
+            Err(error) => {
+                items.push(SubOpenItem::Rejected {
+                    id: req.id,
+                    generation,
+                    error,
+                });
+                continue;
+            }
+        };
+        items.push(SubOpenItem::Ready(SubOpen {
+            conn,
+            id: req.id,
+            generation,
+            key: key.clone(),
+            verb,
+            args,
+            place,
+            policy,
+            sink: sink.clone(),
+        }));
+    }
+    Ok(items)
+}
+
+fn rpc_item_value(answered: Result<Value, NotDone>) -> Value {
+    match answered {
+        Ok(value) => json!({"jsonrpc": "2.0", "id": 1, "result": value}),
+        Err((code, message, data)) => {
+            let mut err = json!({"code": code, "message": message});
+            if let Some(data) = data {
+                err["data"] = data;
+            }
+            json!({"jsonrpc": "2.0", "id": 1, "error": err})
+        }
+    }
+}
+
+fn batch_limit_not_done(message: &str, data: Value) -> NotDone {
+    (-32600, message.to_owned(), Some(data))
 }
 
 /// The way of admitted WebSockets into the queue of the door that gave it ([`Host::serve_with_sockets`]).
@@ -243,6 +479,19 @@ impl Route {
         Ok(())
     }
 
+    fn submit_rpc_batch(&self, batch: RpcBatch, complete: Complete<Answer>) -> io::Result<()> {
+        let asked = Asked {
+            what: What::RpcBatch(Box::new(batch)),
+            reply: Reply::Rpc(complete),
+            came: Instant::now(),
+            steps: None,
+            items: Vec::new(),
+        };
+        self.queue.send(asked).map_err(|_| stopped())?;
+        self.waiting.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
     fn submit_sub_open(&self, open: SubOpen) -> io::Result<()> {
         let asked = Asked {
             what: What::SubOpen(Box::new(open)),
@@ -256,9 +505,48 @@ impl Route {
         Ok(())
     }
 
+    fn submit_sub_open_batch(&self, batch: SubOpenBatch) -> io::Result<()> {
+        let asked = Asked {
+            what: What::SubOpenBatch(Box::new(batch)),
+            reply: Reply::None,
+            came: Instant::now(),
+            steps: None,
+            items: Vec::new(),
+        };
+        self.queue.send(asked).map_err(|_| stopped())?;
+        self.waiting.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
     fn submit_sub_close(&self, close: SubClose) -> io::Result<()> {
         let asked = Asked {
             what: What::SubClose(close),
+            reply: Reply::None,
+            came: Instant::now(),
+            steps: None,
+            items: Vec::new(),
+        };
+        self.queue.send(asked).map_err(|_| stopped())?;
+        self.waiting.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn submit_sub_close_batch(&self, batch: SubCloseBatch) -> io::Result<()> {
+        let asked = Asked {
+            what: What::SubCloseBatch(batch),
+            reply: Reply::None,
+            came: Instant::now(),
+            steps: None,
+            items: Vec::new(),
+        };
+        self.queue.send(asked).map_err(|_| stopped())?;
+        self.waiting.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+
+    fn submit_sub_flush(&self, conn: ConnId) -> io::Result<()> {
+        let asked = Asked {
+            what: What::SubFlush(conn),
             reply: Reply::None,
             came: Instant::now(),
             steps: None,
@@ -292,9 +580,134 @@ struct ConnHandler<'a> {
 impl DoorHandler for ConnHandler<'_> {
     fn on_rpc(&mut self, request: Vec<u8>, complete: Complete<Answer>) -> io::Result<()> {
         match Call::read(&self.key, &self.route.forms, &request) {
-            Ok(call) => self.route.submit(call, complete),
+            Ok(call) => self.route.submit(call.with_conn(self.conn), complete),
             Err(not) => complete(line(Err(not)).into_bytes().into()),
         }
+    }
+
+    fn on_rpc_batch(
+        &mut self,
+        request: Vec<u8>,
+        subs: &mut SubRegistrar<'_>,
+        sink: Sink,
+        complete: Complete<Answer>,
+    ) -> io::Result<()> {
+        if request.len() > MAX_WS_BATCH_BYTES {
+            let err = batch_limit_not_done(
+                "rpc.batch exceeds maximum byte limit",
+                json!({"word": WS_BATCH_LIMIT, "max_bytes": MAX_WS_BATCH_BYTES}),
+            );
+            return complete(line(Err(err)).into_bytes().into());
+        }
+        let text = match rpc_text(&request) {
+            Ok(text) => text,
+            Err(not) => return complete(line(Err(not)).into_bytes().into()),
+        };
+        let envelope: RpcBatchEnvelope = match serde_json::from_str(text) {
+            Ok(env) => env,
+            Err(e) => {
+                let why = unquoted_text(&e, text);
+                return complete(
+                    line(Err(bad_request(&format!(
+                        "the rpc.batch does not read: {why}"
+                    ))))
+                    .into_bytes()
+                    .into(),
+                );
+            }
+        };
+        let total = envelope
+            .calls
+            .len()
+            .saturating_add(envelope.subscriptions.len());
+        if total == 0 {
+            return complete(
+                line(Err((-32600, "empty rpc.batch".into(), None)))
+                    .into_bytes()
+                    .into(),
+            );
+        }
+        if total > MAX_WS_BATCH_ITEMS {
+            let err = batch_limit_not_done(
+                "rpc.batch exceeds maximum item count",
+                json!({"word": WS_BATCH_LIMIT, "max_items": MAX_WS_BATCH_ITEMS}),
+            );
+            return complete(line(Err(err)).into_bytes().into());
+        }
+
+        let mut calls = Vec::with_capacity(envelope.calls.len());
+        for raw in &envelope.calls {
+            match Call::read(&self.key, &self.route.forms, raw.get().as_bytes()) {
+                Ok(call) => calls.push(ParsedBatchCall::Ready(call.with_conn(self.conn))),
+                Err(not) => calls.push(ParsedBatchCall::Rejected(not)),
+            }
+        }
+        let sub_items = match parse_batch_sub_items(
+            self.conn,
+            &self.key,
+            &self.route.forms,
+            &envelope.subscriptions,
+            subs,
+            &sink,
+        ) {
+            Ok(items) => items,
+            Err(not) => {
+                // `SubRegistrar` rolls back all tentative reservations on drop.
+                return complete(line(Err(not)).into_bytes().into());
+            }
+        };
+
+        let any_ready_call = calls.iter().any(|c| matches!(c, ParsedBatchCall::Ready(_)));
+        let any_ready_sub = sub_items.iter().any(|s| matches!(s, SubOpenItem::Ready(_)));
+        if !any_ready_call && !any_ready_sub {
+            // Every item was refused at the door frame: answer locally without touching the loop.
+            let commit = self.route.commit.load(Ordering::Relaxed);
+            let results: Vec<Value> = calls
+                .into_iter()
+                .map(|c| match c {
+                    ParsedBatchCall::Rejected(not) => rpc_item_value(Err(not)),
+                    ParsedBatchCall::Ready(_) => unreachable!(),
+                })
+                .collect();
+            let sub_snapshots: Vec<Value> = sub_items
+                .into_iter()
+                .map(|s| match s {
+                    SubOpenItem::Rejected { id, error, .. } => json!({
+                        "id": id,
+                        "open": false,
+                        "commit": commit,
+                        "data": sub_value(Err(error), commit),
+                    }),
+                    SubOpenItem::Ready(_) => unreachable!(),
+                })
+                .collect();
+            let mut payload = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "commit": commit,
+                "result": {
+                    "results": results,
+                    "subscriptions": sub_snapshots,
+                    "aborted": false,
+                }
+            })
+            .to_string();
+            payload.push('\n');
+            return complete(payload.into_bytes().into());
+        }
+
+        if !sub_items.is_empty() {
+            self.opened_any_sub = true;
+        }
+        let batch = RpcBatch {
+            conn: self.conn,
+            key: self.key.clone(),
+            calls,
+            subs: sub_items,
+        };
+        self.route.submit_rpc_batch(batch, complete)?;
+        subs.commit();
+        Ok(())
     }
 
     fn on_sub_open(
@@ -325,6 +738,84 @@ impl DoorHandler for ConnHandler<'_> {
         }
     }
 
+    fn on_sub_open_batch(
+        &mut self,
+        request: Vec<u8>,
+        subs: &mut SubRegistrar<'_>,
+        sink: Sink,
+    ) -> io::Result<()> {
+        if request.len() > MAX_SUB_BATCH_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sub.open_batch exceeds maximum byte limit",
+            ));
+        }
+        let text = rpc_text(&request).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sub.open_batch is no JSON object",
+            )
+        })?;
+        let envelope: SubOpenBatchEnvelope = serde_json::from_str(text).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidData, "invalid sub.open_batch payload")
+        })?;
+        if envelope.subscriptions.is_empty() || envelope.subscriptions.len() > MAX_SUB_BATCH_ITEMS {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "sub.open_batch count out of bounds",
+            ));
+        }
+        let items = parse_batch_sub_items(
+            self.conn,
+            &self.key,
+            &self.route.forms,
+            &envelope.subscriptions,
+            subs,
+            &sink,
+        )
+        .map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "invalid or duplicate subscription in sub.open_batch",
+            )
+        })?;
+        let any_ready = items.iter().any(|s| matches!(s, SubOpenItem::Ready(_)));
+        if !any_ready {
+            let commit = self.route.commit.load(Ordering::Relaxed);
+            let mut entries = Vec::with_capacity(items.len());
+            for item in items {
+                if let SubOpenItem::Rejected {
+                    id,
+                    generation,
+                    error,
+                } = item
+                {
+                    entries.push(SubBatchEntry {
+                        id,
+                        generation,
+                        bytes: sub_line(Err(error), commit).into_bytes(),
+                        keep_open: false,
+                    });
+                }
+            }
+            subs.commit();
+            if entries.len() == 1 {
+                let entry = entries.pop().expect("single entry");
+                return sink.push_sub(entry.id, entry.generation, entry.bytes, false, false);
+            }
+            return sink.push_sub_batch(entries, false);
+        }
+        self.opened_any_sub = true;
+        let batch = SubOpenBatch {
+            conn: self.conn,
+            sink,
+            items,
+        };
+        self.route.submit_sub_open_batch(batch)?;
+        subs.commit();
+        Ok(())
+    }
+
     fn on_sub_close(&mut self, id: u64, generation: u64) -> io::Result<()> {
         if self.opened_any_sub {
             self.route.submit_sub_close(SubClose {
@@ -332,6 +823,25 @@ impl DoorHandler for ConnHandler<'_> {
                 id,
                 generation,
             })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn on_sub_close_batch(&mut self, closed: Vec<(u64, u64)>) -> io::Result<()> {
+        if self.opened_any_sub && !closed.is_empty() {
+            self.route.submit_sub_close_batch(SubCloseBatch {
+                conn: self.conn,
+                items: closed,
+            })
+        } else {
+            Ok(())
+        }
+    }
+
+    fn on_sub_flush(&mut self) -> io::Result<()> {
+        if self.opened_any_sub {
+            self.route.submit_sub_flush(self.conn)
         } else {
             Ok(())
         }
@@ -371,6 +881,187 @@ impl Host {
         line(self.call_answer_with(call.verb.clone(), answer, Forms::rpc_result_value))
     }
 
+    fn rpc_value(&self, verb: Name, answer: CallAnswer) -> Value {
+        rpc_item_value(self.call_answer_with(verb, answer, Forms::rpc_result_value))
+    }
+
+    /// Answers one `rpc.batch` frame on the door's main loop: executes ordered calls (grouping
+    /// writes with `begin_line`/`end_line`) and evaluates/registers optional inline subscriptions,
+    /// re-verifying [`core_gate::Gate::check_bound`] before EVERY item and aborting remaining
+    /// items + closing the connection cleanly on mid-batch key revocation.
+    pub(super) fn answer_rpc_batch(
+        &mut self,
+        batch: &RpcBatch,
+        mut subs: Option<(&mut SubBook, &mut u64, &AtomicU64)>,
+    ) -> (Answer, Ends) {
+        let mut results = Vec::with_capacity(batch.calls.len());
+        let mut sub_snapshots = Vec::with_capacity(batch.subs.len());
+        let mut closed_subs = Vec::new();
+        let mut aborted = false;
+
+        if !batch.calls.is_empty() {
+            self.gate.begin_line();
+            for item in &batch.calls {
+                if let Err(refusal) = self.gate.check_bound(&batch.key, self.clock.now()) {
+                    let verb = match item {
+                        ParsedBatchCall::Ready(call) => call.verb.clone(),
+                        ParsedBatchCall::Rejected(_) => Name::new("rpc.batch"),
+                    };
+                    let answer = CallAnswer::Refused {
+                        refusal,
+                        receipt: None,
+                    };
+                    results.push(self.rpc_value(verb, answer));
+                    aborted = true;
+                    break;
+                }
+                match item {
+                    ParsedBatchCall::Ready(call) => {
+                        if !call.acts.is_empty() {
+                            self.gate.hand_signed_acts(call.call, call.acts.clone());
+                        }
+                        let Ok(answer) = self
+                            .with_report_intake::<Infallible>(&call.verb, |host| {
+                                Ok(host.call_as_bound(call))
+                            });
+                        results.push(self.rpc_value(call.verb.clone(), answer));
+                    }
+                    ParsedBatchCall::Rejected(not) => {
+                        results.push(rpc_item_value(Err(not.clone())));
+                    }
+                }
+            }
+            if let Err(refusal) = self.gate.end_line() {
+                for item in &batch.subs {
+                    closed_subs.push(item.id_and_gen());
+                }
+                let err_line = line(Err(refused(refusal))).into_bytes();
+                let ends = if aborted {
+                    Ends::Connection
+                } else {
+                    Ends::Nothing
+                };
+                return (
+                    Answer::with_closed_subs(err_line, aborted, closed_subs),
+                    ends,
+                );
+            }
+        }
+
+        if aborted {
+            for item in &batch.subs {
+                closed_subs.push(item.id_and_gen());
+            }
+            if let Some((book, _, _)) = &mut subs {
+                (*book).remove_conn(batch.conn);
+            }
+        } else if !batch.subs.is_empty() {
+            if let Some((book, seq, commit_seq)) = &mut subs {
+                self.flush_conn_subscriptions(batch.conn, *book, *seq, *commit_seq);
+                let mut iter = batch.subs.iter();
+                while let Some(item) = iter.next() {
+                    if let Err(refusal) = self.gate.check_bound(&batch.key, self.clock.now()) {
+                        let (id, generation) = item.id_and_gen();
+                        closed_subs.push((id, generation));
+                        let verb = item
+                            .verb()
+                            .cloned()
+                            .unwrap_or_else(|| Name::new("sub.open"));
+                        let not = refused_call_for_declared(&verb, refusal, None, |k| {
+                            self.key_admitted_by_known_decl(&verb, k)
+                        });
+                        let commit = self.gate.seq();
+                        sub_snapshots.push(json!({
+                            "id": id,
+                            "open": false,
+                            "commit": commit,
+                            "data": sub_value(Err(not), commit),
+                        }));
+                        for remaining in iter {
+                            closed_subs.push(remaining.id_and_gen());
+                        }
+                        (*book).remove_conn(batch.conn);
+                        aborted = true;
+                        break;
+                    }
+                    match item {
+                        SubOpenItem::Ready(open) => {
+                            let eval =
+                                self.register_sub_for_batch(open.clone(), *book, *commit_seq);
+                            let data: Value =
+                                serde_json::from_slice(&eval.bytes).unwrap_or(Value::Null);
+                            if eval.disconnect {
+                                closed_subs.push((eval.id, eval.generation));
+                                sub_snapshots.push(json!({
+                                    "id": eval.id,
+                                    "open": false,
+                                    "commit": eval.commit,
+                                    "data": data,
+                                }));
+                                for remaining in iter {
+                                    closed_subs.push(remaining.id_and_gen());
+                                }
+                                (*book).remove_conn(batch.conn);
+                                aborted = true;
+                                break;
+                            }
+                            if !eval.keep_open {
+                                closed_subs.push((eval.id, eval.generation));
+                            }
+                            sub_snapshots.push(json!({
+                                "id": eval.id,
+                                "open": eval.keep_open,
+                                "commit": eval.commit,
+                                "data": data,
+                            }));
+                        }
+                        SubOpenItem::Rejected {
+                            id,
+                            generation,
+                            error,
+                        } => {
+                            closed_subs.push((*id, *generation));
+                            let commit = self.gate.seq();
+                            sub_snapshots.push(json!({
+                                "id": id,
+                                "open": false,
+                                "commit": commit,
+                                "data": sub_value(Err(error.clone()), commit),
+                            }));
+                        }
+                    }
+                }
+            } else {
+                for item in &batch.subs {
+                    closed_subs.push(item.id_and_gen());
+                }
+            }
+        }
+
+        let commit = self.gate.seq();
+        let mut payload = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "commit": commit,
+            "result": {
+                "results": results,
+                "subscriptions": sub_snapshots,
+                "aborted": aborted,
+            }
+        })
+        .to_string();
+        payload.push('\n');
+        let ends = if aborted {
+            Ends::Connection
+        } else {
+            Ends::Nothing
+        };
+        (
+            Answer::with_closed_subs(payload.into_bytes(), aborted, closed_subs),
+            ends,
+        )
+    }
+
     /// [`Host::call`] for a caller its connection proved: the same clock, speakers and pairing around the Gate's entry
     /// for a bound key.
     fn call_as_bound(&mut self, call: &Call) -> CallAnswer {
@@ -397,7 +1088,7 @@ impl Host {
 }
 
 #[cfg(test)]
-mod tests {
+pub(in crate::door) mod tests {
     use super::*;
     use crate::Opening;
     use crate::door::{OwnKey, Side, ask, fresh_bytes, fresh_name, new_world_place, proofs_as};
@@ -447,9 +1138,9 @@ mod tests {
     type Connection = (Wire<UnixStream>, BoundKey);
 
     /// A vault of Ann's on this machine.
-    struct Bench {
+    pub(in crate::door) struct Bench {
         dir: tempfile::TempDir,
-        host: Host,
+        pub(in crate::door) host: Host,
     }
 
     /// A person Ann let in, whose key was made in a folder of its own and signs there alone.
@@ -510,7 +1201,7 @@ mod tests {
     }
 
     impl Bench {
-        fn open() -> Bench {
+        pub(in crate::door) fn open() -> Bench {
             let dir = tempfile::tempdir().expect("a folder");
             let (data, keys) = (dir.path().join("data"), dir.path().join("keys"));
             let opening = Opening {
@@ -522,13 +1213,21 @@ mod tests {
         }
 
         /// An act of Ann's on her side of the door, in process.
-        fn ann(&mut self, verb: Name, args: impl Serialize) -> Value {
+        pub(in crate::door) fn ann(&mut self, verb: Name, args: impl Serialize) -> Value {
             let door = |method: &str, params: Value| {
                 let line = json!({"id": 1, "method": method, "params": params}).to_string();
                 let (answer, _) = self.host.answer_line(&line, Side::Owners, None);
                 serde_json::from_str(&answer).expect("an answer")
             };
             ann_does(door, verb, args)
+        }
+
+        pub(in crate::door) fn subscriber(&mut self) -> (PersonId, OwnKey, BoundKey) {
+            let mia = self.let_in("Mia");
+            self.give(&mia, &[powers::READ]);
+            self.never_ask();
+            let (client, (_, bound)) = self.admit(&mia);
+            (mia.person, client.key, bound)
         }
 
         fn let_in(&mut self, label: &str) -> Member {
@@ -1106,5 +1805,215 @@ mod tests {
         let served = bench.host.serve_with_sockets(&door, None, no_sockets);
         assert_eq!(served.unwrap_err().to_string(), "no sockets here");
         assert!(!door.exists());
+    }
+
+    #[test]
+    fn a_unix_notification_batch_finishes_without_waiting_for_a_reply_line() {
+        let mut bench = Bench::open();
+        let mia = bench.let_in("Mia");
+        let (mut client, connection) = bench.admit(&mia);
+        bench.serve(connection, |doors| {
+            let notification = json!({"jsonrpc": "2.0", "method": "beat"});
+            let replies = crate::door::ask_batch(&doors.owner, &[notification]).unwrap();
+            assert!(replies.is_empty());
+            client.wire.close().unwrap();
+        });
+    }
+
+    #[test]
+    fn sub_batch_snapshots_keep_their_order_while_a_call_waits() {
+        use core_gate::core_body::part_b::people::READ;
+        use host_door_client::ws::batch::SubBatchOpen;
+        use host_door_client::ws::sub::Event;
+
+        let mut bench = Bench::open();
+        let mia = bench.let_in("Mia");
+        bench.give(&mia, &[powers::READ]);
+        let (mut client, connection) = bench.admit(&mia);
+        bench.serve(connection, |_| {
+            let opens = [10, 11].map(|id| SubBatchOpen::new(id, READ.as_str(), Value::Null, None));
+            client.wire.open_sub_batch(&client.key, 1, &opens).unwrap();
+            client.wire.flush_subs(2).unwrap();
+            let read = json!({"verb": READ_OWN.as_str()}).to_string();
+            client.wire.call(&client.key, 3, read.as_bytes()).unwrap();
+            for expected in [10, 11] {
+                let Some(Event::Sub(update)) = client.wire.next_timeout(PATIENCE).unwrap() else {
+                    panic!("expected a snapshot for {expected}");
+                };
+                assert_eq!(update.id, expected);
+                assert_eq!(update.json().unwrap()["result"]["answer"], "done");
+            }
+            client.wire.close_sub_batch(4, &[10, 11]).unwrap();
+            client
+                .wire
+                .open_sub_batch(&client.key, 5, &opens[..1])
+                .unwrap();
+            let Some(Event::Sub(update)) = client.wire.next_timeout(PATIENCE).unwrap() else {
+                panic!("closed IDs can be reused");
+            };
+            assert_eq!(update.id, 10);
+            client.wire.close().unwrap();
+        });
+    }
+
+    #[test]
+    fn rpc_batch_executes_calls_and_opens_subscriptions_in_one_roundtrip() {
+        use host_door_client::ws::batch::{RpcBatchCall, RpcBatchRequest, SubBatchOpen};
+        use host_door_client::ws::sub::Event;
+
+        let mut bench = Bench::open();
+        let mia = bench.let_in("Mia");
+        bench.give(&mia, &[powers::READ]);
+        let (mut client, connection) = bench.admit(&mia);
+
+        let mut batch = RpcBatchRequest::default();
+        batch
+            .push_call(
+                RpcBatchCall::new(READ_OWN.as_str(), Value::Null, None).with_call("batch-own"),
+            )
+            .push_call(
+                RpcBatchCall::new(
+                    READ_SETTING.as_str(),
+                    json!(RECOVERY_WAIT_MS.as_str()),
+                    None,
+                )
+                .with_call("batch-setting"),
+            )
+            .push_sub(
+                SubBatchOpen::new(
+                    10,
+                    core_gate::core_body::part_b::people::READ.as_str(),
+                    Value::Null,
+                    None,
+                )
+                .immediate(),
+            )
+            .push_sub(
+                SubBatchOpen::new(
+                    11,
+                    READ_SETTING.as_str(),
+                    json!(RECOVERY_WAIT_MS.as_str()),
+                    None,
+                )
+                .with_coalesce(16, 50),
+            );
+
+        bench.serve(connection, |doors| {
+            let resp = client
+                .wire
+                .call_batch(&client.key, 1, &batch)
+                .expect("one-roundtrip rpc.batch");
+            assert!(!resp.aborted);
+            assert_eq!(resp.results.len(), 2);
+            assert_eq!(resp.results[0]["result"]["answer"], "done");
+            assert_eq!(resp.results[0]["result"]["output"], json!(mia.person));
+            assert_eq!(resp.results[1]["result"]["answer"], "done");
+            assert_eq!(resp.subscriptions.len(), 2);
+            assert!(resp.subscriptions[0].open);
+            assert_eq!(resp.subscriptions[0].id, 10);
+            assert_eq!(resp.subscriptions[0].data["result"]["answer"], "done");
+            assert!(resp.subscriptions[1].open);
+            assert_eq!(resp.subscriptions[1].id, 11);
+
+            // Live push arrives on subscription 10 (immediate mode) when Ann invites a new person.
+            let invited = doors.ann(
+                INVITE,
+                InviteArgs {
+                    kind: PersonKind::Agent,
+                    label: "BatchScout".into(),
+                    lasts: 86_400_000,
+                    by_link: false,
+                    asks_account: false,
+                },
+            );
+            doors.ann(ACCEPT, json!({"invitation": invited["invitation"]}));
+            match client.wire.next_timeout(PATIENCE).expect("sub push") {
+                Some(Event::Sub(update)) => {
+                    assert_eq!(update.id, 10);
+                    let body = update.json().expect("json");
+                    assert_eq!(body["result"]["answer"], "done");
+                }
+                other => panic!("expected Event::Sub(10), got {other:?}"),
+            }
+
+            // Close both subs in ONE sub.close_batch frame.
+            client
+                .wire
+                .close_sub_batch(1, &[10, 11])
+                .expect("sub.close_batch");
+            client.wire.close().expect("close");
+        });
+    }
+
+    #[test]
+    fn rpc_batch_enforces_forms_unquoted_bounds_and_revocation_abort() {
+        use host_door_client::ws::batch::{RpcBatchCall, RpcBatchRequest, SubBatchOpen};
+
+        const SENTINEL: &str = "ws-batch-secret-9941";
+        let mut bench = Bench::open();
+        let mia = bench.let_in("Mia");
+        bench.give(&mia, &[powers::READ]);
+        let (mut client, connection) = bench.admit(&mia);
+
+        bench.serve(connection, |doors| {
+            // 1. Mixed batch with one bad-form item: secret sentinel NEVER quoted, sibling still answered.
+            let mut mixed = RpcBatchRequest::default();
+            mixed
+                .push_call(RpcBatchCall::new(READ_OWN.as_str(), Value::Null, None))
+                .push_call(RpcBatchCall::new(
+                    INVITE.as_str(),
+                    json!({"kind": "Human", "label": SENTINEL, "lasts": SENTINEL, "by_link": false, "asks_account": false}),
+                    None,
+                ));
+            let resp = client
+                .wire
+                .call_batch(&client.key, 1, &mixed)
+                .expect("mixed batch answered");
+            let wire_text = serde_json::to_string(&resp).unwrap();
+            assert!(!wire_text.contains(SENTINEL), "leaked sentinel: {wire_text}");
+            assert!(!resp.aborted);
+            assert_eq!(resp.results[0]["result"]["answer"], "done");
+            assert_eq!(resp.results[1]["error"]["code"], -32602);
+            assert_eq!(resp.results[1]["error"]["data"]["word"], DOOR_FRAME);
+
+            // 2. Revoke Mia's key -> next multi-item rpc.batch + sub aborts immediately on item 0
+            //    and closes the WebSocket cleanly without executing remaining items or opening subs!
+            doors.ann(
+                REMOVE_KEY,
+                RemoveKeyArgs {
+                    person: mia.person,
+                    key: client.key.public(),
+                },
+            );
+            let mut after_revoke = RpcBatchRequest::default();
+            after_revoke
+                .push_call(RpcBatchCall::new(READ_OWN.as_str(), Value::Null, None))
+                .push_call(RpcBatchCall::new(
+                    READ_SETTING.as_str(),
+                    json!(RECOVERY_WAIT_MS.as_str()),
+                    None,
+                ))
+                .push_sub(SubBatchOpen::new(20, READ_OWN.as_str(), Value::Null, None));
+            let resp = client
+                .wire
+                .call_batch(&client.key, 2, &after_revoke)
+                .expect("revocation rpc.batch.response arrives before Policy close");
+            assert!(resp.aborted);
+            assert_eq!(
+                resp.results.len(),
+                1,
+                "remaining items after revocation must abort immediately"
+            );
+            assert_eq!(
+                resp.results[0]["error"]["data"]["word"],
+                "people.key_not_bound"
+            );
+            assert!(
+                resp.subscriptions.is_empty(),
+                "subscriptions must not open after revocation abort"
+            );
+            let ended = doors.ended.recv_timeout(PATIENCE);
+            ended.expect("connection ends").expect("closed cleanly");
+        });
     }
 }
