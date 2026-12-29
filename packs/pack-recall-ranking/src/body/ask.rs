@@ -22,7 +22,7 @@ use crate::time_score::{
     scoped_word_read_limit, score_by_time, sort_time_scores,
 };
 use crate::time_score::{TimeScore, effective_range_width, window_radius};
-use crate::budget_cut::select_critical_first;
+use crate::budget_cut::{critical_claim, critical_field, select_critical_first};
 use crate::turn_fold::{AskedKinds, FoldMode, Folded, MESSAGE, TURN, fold_messages_into_turns, rows_holding_distinct_results};
 use crate::words;
 use core_pack_api::base::Id;
@@ -209,9 +209,7 @@ pub(super) fn ask_with_rows_past_budget(
     let Some(effective_places) =
         effective_places_asked(&args.required_places, &args.inside, cx, &keys)?
     else {
-        let text = form
-            .map(|form| super::render::rows_in_form(form, &[], &[]))
-            .transpose()?;
+        let text = form.map(|form| super::render::rows_in_form(form, &[], &[]));
         return Ok((
             Reply {
                 mark: Mark::Full,
@@ -1153,6 +1151,31 @@ pub(super) fn cut_to_span(row: &mut Served, span: Span) -> Option<ServedText> {
     Some(ServedText::Passage { whole: reference_of(&row.key) })
 }
 
+/// Decide from the admitted row before replacing its words by a span or passage.
+pub(super) fn is_critical(key: &RowKey, row: &Row) -> bool {
+    if key.table == TABLE_CLAIM {
+        return row
+            .read::<ClaimBody>()
+            .is_some_and(|claim| critical_claim(claim.predicate.as_str(), &claim.value));
+    }
+    fields_of(key, row)
+        .iter()
+        .any(|(name, value)| critical_field(name, value))
+}
+
+/// What the budget must know about the rows beyond the words being served.
+#[derive(Default)]
+pub(super) struct BudgetRows {
+    pub(super) parts: HashMap<RowKey, ServedText>,
+    pub(super) critical: HashSet<RowKey>,
+}
+
+impl BudgetRows {
+    fn critical(&self, row: &Served) -> bool {
+        self.critical.contains(&row.key)
+    }
+}
+
 /// The served rows cut to the reader's budget (`tokens`; 0: no cut), which counts what is served of them: a row that is
 /// one of `parts` as it is, cut to its span before ([`cut_to_span`]); of the others whole rows where `longest` is 0, else
 /// a row too long as its passage ([`cut_with_passages`]), of what the rows served before them `left`. What was cut, which
@@ -1162,20 +1185,23 @@ pub(super) fn serve_in_budget(
     (tokens, left): (u64, &mut u64),
     longest: usize,
     question: &str,
-    mut parts: HashMap<RowKey, ServedText>,
+    mut ready: BudgetRows,
     late: &dyn Fn() -> bool,
 ) -> (Vec<Cut>, BTreeSet<RowKey>, Vec<ServedText>) {
     let mut passages = HashMap::new();
     let (cut, past_budget) = match (longest, tokens) {
         (0, 0) => (Vec::new(), BTreeSet::new()),
-        (0, _) => cut_to_reader_budget_until(served, (tokens, left), &|_| false, late),
+        (0, _) => {
+            let critical = |row: &Served| ready.critical(row);
+            cut_to_reader_budget_until(served, (tokens, left), &critical, late)
+        }
         _ => {
             let room = (tokens, left);
-            cut_with_passages(served, room, longest, question, &parts, late, &mut passages)
+            cut_with_passages(served, room, longest, question, &ready, late, &mut passages)
         }
     };
     let whole_or_passage = |row: &mut Served| match passages.remove(&row.key) {
-        None => parts.remove(&row.key).unwrap_or(ServedText::Whole),
+        None => ready.parts.remove(&row.key).unwrap_or(ServedText::Whole),
         Some(passage) => {
             row.text = passage;
             ServedText::Passage { whole: reference_of(&row.key) }
@@ -1206,15 +1232,16 @@ fn cut_with_passages(
     (tokens, left): (u64, &mut u64),
     longest: usize,
     question: &str,
-    parts: &HashMap<RowKey, ServedText>,
+    ready: &BudgetRows,
     late: &dyn Fn() -> bool,
     passages: &mut HashMap<RowKey, String>,
 ) -> (Vec<Cut>, BTreeSet<RowKey>) {
     let budget = if tokens == 0 { u64::MAX } else { tokens };
     let longest = longest.min(usize::try_from(budget).unwrap_or(usize::MAX));
     let asked = LazyCell::new(|| Asked::of(question));
-    cut_by_cost(served, (budget, left), &|_| false, |row, left| {
-        let said = parts.contains_key(&row.key);
+    let critical = |row: &Served| ready.critical(row);
+    cut_by_cost(served, (budget, left), &critical, |row, left| {
+        let said = ready.parts.contains_key(&row.key);
         // No token is shorter than a byte: with no budget to spend, a row so short is not counted.
         if tokens == 0 && (said || row.text.len() <= longest) {
             return Some(0);

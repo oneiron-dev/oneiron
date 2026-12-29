@@ -11,15 +11,15 @@ use super::plan_of::{ChosenBy, OfSetting, plan_handed_in};
 use super::plan_versions::find;
 use super::run_plan::ROWS_AT_FIRST;
 use super::{Keys, refused};
-use crate::document_ladder::{LadderRef, parse_ladder_ref};
+use crate::document_ladder::{LadderRef, document_text, parse_ladder_ref};
 use crate::empty_reply::{EmptyReason, empty_reason};
 use crate::forms::{AskArgs, CutWhy, Mark, Read, Reply, Served, Step, StepArgs, Why};
-use crate::forms::{ReadMade, TimeWindow, ends_in_a_tail, read_tail};
+use crate::forms::{ReadMade, ServedAs, ServedText, TimeWindow, ends_in_a_tail, read_tail};
 use crate::plan::{Plan, PlanAsked, PlanRan};
 use crate::words;
 use core_pack_api::base::register::{Name, Refusal};
 use core_pack_api::base::{Id, hex};
-use core_pack_api::rows::memory::{TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriterClass};
+use core_pack_api::rows::memory::{EntityId, TABLE_CLAIM, TABLE_ENTITY, TABLE_RECORD, WriterClass};
 use core_pack_api::rows::scope::Place;
 use core_pack_api::rows::store::{Row, RowKey, View};
 use std::collections::{BTreeMap, BTreeSet};
@@ -166,10 +166,18 @@ pub fn step(cx: &ActContext, view: &dyn View, core: &dyn CoreCalls, args: &StepA
         Step::Widen => return widen(cx, view, core, handle()?),
         Step::Drill { row } => return drill(cx, view, core, row, handle()?),
         Step::Expand { reference } => {
-            if let Some(row) = row_of(reference) {
-                // The reference names the row by itself; a handle, where one is given, goes on with the loop.
+            let invalid = || refused(words::INPUT_REFUSED, "invalid document ladder reference");
+            let reference = parse_ladder_ref(reference).map_err(|_| invalid())?;
+            let key = match reference {
+                LadderRef::Row(row) => row_of(row),
+                LadderRef::Section { document, .. } | LadderRef::FullText { document } => {
+                    Some(document_key(document).ok_or_else(invalid)?)
+                }
+            };
+            if let Some(key) = key {
+                // A reference names the row by itself. A handle also keeps the loop's restrictions.
                 let h = args.handle.is_some().then(handle).transpose()?;
-                return open_whole(cx, view, core, &row, h);
+                return open_reference(cx, view, core, &key, reference, h);
             }
             let h = handle()?;
             check_places(&h.required_places)?;
@@ -276,24 +284,38 @@ pub(super) fn reference_of(key: &RowKey) -> String {
 }
 
 /// The row a reference names ([`reference_of`]); `None`: it names no row of a table whose rows are served.
-fn row_of(reference: &str) -> Option<RowKey> {
-    let Ok(LadderRef::Row(row)) = parse_ladder_ref(reference) else { return None };
+fn row_of(row: &str) -> Option<RowKey> {
     let (table, key) = row.split_once('/')?;
     let mut served = [TABLE_RECORD, TABLE_ENTITY, TABLE_CLAIM].into_iter();
     Some(RowKey::new(served.find(|served| served.as_str() == table)?, hex::decode_vec(key)?))
 }
 
-/// One row with its whole words, as the reader is given them now, whatever its budget. A row that is erased, that never
+/// A document is named by the entity's stored id, alone or in the row reference recall serves.
+fn document_key(document: &str) -> Option<RowKey> {
+    let id = match document.split_once('/') {
+        Some((table, id)) if table == TABLE_ENTITY.as_str() => id,
+        Some(_) => return None,
+        None => document,
+    };
+    let id = Id::from_stored(&hex::decode_vec(id)?)?;
+    Some(RowKey::by_id(TABLE_ENTITY, id))
+}
+
+/// A row or document rung as the reader is given it now, whatever its budget. A row that is erased, that never
 /// was, that the reader is not shown or that no writer the search was for wrote is served as nothing, and the answer does
 /// not say which it is; a claim the status gate keeps out goes to `cut`, as in a drill.
-fn open_whole(
+fn open_reference(
     cx: &ActContext,
     view: &dyn View,
     core: &dyn CoreCalls,
     key: &RowKey,
+    reference: LadderRef<'_>,
     h: Option<Handle>,
 ) -> Result<Reply, Refusal> {
-    let required_scope = if let Some(h) = h.as_ref().filter(|h| !h.required_places.is_empty()) {
+    let document = !matches!(reference, LadderRef::Row(_));
+    let scoped = h.as_ref().filter(|h| document || !h.required_places.is_empty());
+    let required_scope = if let Some(h) = scoped {
+        check_places(&h.inside)?;
         check_places(&h.required_places)?;
         check_required_places(core, &h.required_places)?;
         let keys = Keys::read(&cx.settings);
@@ -323,18 +345,54 @@ fn open_whole(
     });
     let row = row.filter(|_| is_by(writers, core, view, key));
     let row = row.filter(|row| passes_status_gate(key, row, &mut gated));
-    let whole = |row: Row| Served {
-        text: words_of(core, view, key, &row),
-        ..unranked(view, core, key, &row)
+    let mut served_as = None;
+    let open = |row: Row| {
+        let text = if document {
+            let entity = EntityId(Id::from_stored(&key.key)?);
+            let text = core
+                .memory()
+                .read_document(view, entity)
+                .filter(|s| !s.is_empty())?;
+            let (text, whole) = document_text(reference, text).ok()?;
+            served_as = whole.map(|whole| ServedAs {
+                texts: vec![ServedText::Passage { whole }],
+                spread_stretches: None,
+            });
+            text
+        } else {
+            words_of(core, view, key, &row)
+        };
+        Some(Served {
+            text,
+            ..unranked(view, core, key, &row)
+        })
     };
-    let rows: Vec<Served> = row.map(whole).into_iter().collect();
+    let rows: Vec<_> = row.and_then(open).into_iter().collect();
     let (cut, replaced_by) = said_of_cuts(cut_of_the_gate(gated));
     let empty = empty_reason(!rows.is_empty(), None, cut.len());
     let empty = empty.map(|reason| empty_of(reason, None));
-    let reads = vec![ReadMade { read: Read::Ladder, hits: rows.len() as u32 }];
-    let vectors = vectors_of(h.as_ref().and_then(|h| h.include_vectors), core, view, &rows);
+    let reads = vec![ReadMade {
+        read: Read::Ladder,
+        hits: rows.len() as u32,
+    }];
+    let vectors = vectors_of(
+        h.as_ref().and_then(|h| h.include_vectors),
+        core,
+        view,
+        &rows,
+    );
     let handle = h.map(|h| encode(&h)).transpose()?;
-    Ok(Reply { rows, cut, empty, reads, handle, replaced_by, vectors, ..Reply::default() })
+    Ok(Reply {
+        rows,
+        cut,
+        empty,
+        reads,
+        handle,
+        replaced_by,
+        vectors,
+        served_as,
+        ..Reply::default()
+    })
 }
 
 /// A row read by its key and not ranked: no score, no part of one, and no words of it.

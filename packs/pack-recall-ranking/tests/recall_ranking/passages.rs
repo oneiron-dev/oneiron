@@ -69,6 +69,100 @@ fn keys_of(reply: &Reply) -> Vec<RowKey> {
     reply.rows.iter().map(|row| row.key.clone()).collect()
 }
 
+#[test]
+fn recall_step_expand_returns_document_ladder_sections_and_text() {
+    use core_gate::core_body::part_a::memory::{
+        DocumentEdited, EDIT_DOCUMENT, EditDocumentInput, PUT_ENTITY, PutEntityInput,
+    };
+    use core_pack_api::rows::memory::{EntityId, Source};
+    use core_pack_api::rows::scope::level;
+    use pack_recall_ranking::{body, declaration};
+    use proofs_host::Build;
+
+    // The brief of a task is a Memory text document, separate from its label.
+    let build = Build::default()
+        .with_pack(declaration(), body())
+        .with_pack(pack_tasks::declaration(), pack_tasks::body());
+    let mut vault = Vault::open(build);
+    vault.install(&declaration());
+    vault.install(&pack_tasks::declaration());
+    let task = PutEntityInput {
+        kind: pack_tasks::kinds::TASK,
+        origin: b"survey".to_vec(),
+        label: "Survey".into(),
+        fields: Default::default(),
+        level: level::PRIVATE,
+        written_from: Vec::new(),
+    };
+    let key: RowKey = vault.owner_at(PUT_ENTITY, &task, home());
+    let id = Id::from_stored(&key.key).expect("the task's id");
+    let section = "# Birds\n\nA heron\n\nTwo gulls";
+    let text = format!("May\n\n{section}\n\n# Fish\n\nOne pike");
+    let edit = EditDocumentInput {
+        entity: EntityId(id),
+        offset: 0,
+        remove: 0,
+        insert: text.clone(),
+        source: Source::UserStated,
+        written_from: Vec::new(),
+    };
+    let _: DocumentEdited = vault.owner_at(EDIT_DOCUMENT, &edit, home());
+
+    let search = step(&mut vault, None, Step::Search(light("survey")));
+    let reference = format!("doc-section:{}:1", id.to_hex());
+    let open = |reference: &str| Step::Expand {
+        reference: reference.into(),
+    };
+    let part = step(&mut vault, search.handle.clone(), open(&reference));
+    assert_eq!(part.handle, search.handle);
+    assert_eq!(part.rows[0].text, section);
+    let Some(ServedText::Passage { whole }) = part.served_as.as_ref().map(|s| &s.texts[0]) else {
+        panic!("the section must name its document");
+    };
+    assert_eq!(whole, &format!("doc-text:{}", id.to_hex()));
+    let full = step(&mut vault, part.handle.clone(), open(whole));
+    assert_eq!(full.rows[0].text, text);
+    for reply in [&part, &full] {
+        assert_eq!(reply.mark, Mark::Full);
+        assert!(reply.why.is_empty());
+        assert_eq!(keys_of(reply), [key.clone()]);
+        assert_eq!(
+            reply.reads,
+            [ReadMade {
+                read: Read::Ladder,
+                hits: 1
+            }]
+        );
+    }
+
+    // The owner can read both places, but this search stays within one of them.
+    let restricted = AskArgs {
+        inside: vec![elsewhere()],
+        ..light("survey")
+    };
+    let other = step(&mut vault, None, Step::Search(restricted));
+    let outside = step(&mut vault, other.handle, open(whole));
+    assert!(outside.rows.is_empty() && outside.empty.is_some());
+
+    // Even the owner's handle and exact references give a different reader no access.
+    let member = vault.let_in("birder", Some(elsewhere()));
+    let reader = (Some(member.key), elsewhere());
+    let missing = format!("doc-section:{}:9", id.to_hex());
+    let empty = step(&mut vault, search.handle.clone(), open(&missing));
+    assert!(empty.rows.is_empty() && empty.empty.is_some());
+    assert_eq!(
+        empty.reads,
+        [ReadMade {
+            read: Read::Ladder,
+            hits: 0
+        }]
+    );
+    for name in [&reference, whole] {
+        let hidden = step_output(&mut vault, reader, search.handle.clone(), open(name));
+        assert_eq!(decode::<Reply>(&hidden), empty);
+    }
+}
+
 /// A row longer than the passage length is served as the piece of it that speaks of what was asked, not as its head, and
 /// the reply says so and what opens the whole; a short one is whole. The rows, their order and their scores are those of
 /// whole rows. A passage is of the row as the reader is given it at that moment: one who is not given the row is served

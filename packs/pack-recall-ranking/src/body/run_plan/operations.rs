@@ -4,8 +4,8 @@
 use super::{PROCESS, Placed, Run};
 use crate::blend_signals::recency;
 use crate::body::ask::{
-    Candidate, TO_ANSWER_MS, as_they_occurred, cut_to_span, decay_of, fold_into_turns, is_late,
-    read_near_now, rows_under_ceiling, serve_in_budget, served_row, words_of,
+    BudgetRows, Candidate, TO_ANSWER_MS, as_they_occurred, cut_to_span, decay_of, fold_into_turns,
+    is_critical, is_late, read_near_now, rows_under_ceiling, serve_in_budget, served_row, words_of,
 };
 use crate::effort_plan::NowAnchor;
 use crate::empty_reply::DroppedFor;
@@ -471,17 +471,37 @@ impl Run<'_> {
             _ => usize::MAX,
         };
         let mut left = if tokens == 0 { u64::MAX } else { tokens };
+        // A later batch cannot reclaim tokens. Include every critical candidate in the
+        // first offer without changing rank order or reading any documents to classify them.
+        let mut count = at_a_time(left);
+        let mut ready = BudgetRows::default();
+        if tokens != 0 {
+            for (index, placed) in waiting.iter().enumerate() {
+                let key = &placed.key;
+                if self.set.get(key).is_some_and(|c| is_critical(key, &c.row)) {
+                    count = count.max(index + 1);
+                    ready.critical.insert(key.clone());
+                }
+            }
+        }
         let mut packed: Vec<Placed> = Vec::new();
         self.full = false;
         while !waiting.is_empty() && !self.full {
-            let rest = waiting.split_off(at_a_time(left).min(waiting.len()));
+            let rest = waiting.split_off(count.min(waiting.len()));
             let mut placed = std::mem::replace(&mut waiting, rest);
-            let parts = self.make_ready(&mut placed);
+            ready.parts = self.make_ready(&mut placed);
             let served = placed.iter_mut().filter_map(|placed| placed.served.take());
             let mut served: Vec<Served> = served.map(|(row, _)| row).collect();
             let room = (tokens, &mut left);
-            let (cut, longer, texts) =
-                serve_in_budget(&mut served, room, longest, &question, parts, &late);
+            let (cut, longer, texts) = serve_in_budget(
+                &mut served,
+                room,
+                longest,
+                &question,
+                std::mem::take(&mut ready),
+                &late,
+            );
+            count = at_a_time(left);
             let no_room = cut.iter().any(|cut| !longer.contains(&cut.key));
             self.full = no_room && (longest == 0 || left < longest as u64);
             self.cuts.extend(cut);

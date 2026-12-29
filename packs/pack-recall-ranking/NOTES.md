@@ -174,9 +174,8 @@ said, and one the Setting holds at a vault, a project or a person, cuts as it di
 - As many rows are made ready to serve at a time as passages have room in what is left of the budget, and one more, until
   one finds no room and none is left for a passage either: a part said of a row ("A leg narrows by fields", below) may be
   longer than that. The rest go to `cut` unread (`ReaderBudget`), all but the rows nearest now: the question did not ask
-  for them, and there may be hundreds. So a critical row is offered first among those made ready with it and not among
-  all, which counts once a row can be critical (RANK-N3). Whole rows (`recall.passage_tokens` 0) are all offered, for a
-  later, shorter one may still fit.
+  for them, and there may be hundreds. The first batch extends through the last critical candidate: an earlier batch
+  must not spend its tokens. Whole rows (`recall.passage_tokens` 0) are all offered, for a later, shorter one may still fit.
 - Such a reply names `RowsCeiling` only where it serves 1,000 rows.
 - `Widen` doubles the number of rows in force. Where there is none, or where twice the number brings no more rows because
   the budget cuts them, it doubles the budget. An ask by a plan that is not its effort's own and says no number is
@@ -565,13 +564,19 @@ shapes and the arithmetic stand in `src/shown_more.rs`; `body/program_step.rs` f
    the lowest z and sink below a weaker match that has some.
 7. The cut to the rows asked, where a number is (the rest named in `cut`), each served row with its key, version,
    kind, place, sources (`sources_of`: shown keys and a count of the rest), score, the parts of its score and its
-   words as the view gives them (a record's text; a claim's predicate and value; an entity's LABEL, its summary rung:
-   a search over documents shows summaries, never expanded source text, so its document is left to a read of its own
-   until the ladder is wired).
+   words as the view gives them (a record's text; a claim's predicate and value; an entity's label and visible document).
+   `Step::Expand` opens `doc-text:<entity>` or `doc-section:<entity>:<number>` by the full hex id or the entity's
+   `memory.entity/<hex>` reference. Both re-read the entity and document as the caller. A section follows the importer:
+   blocks separated by blank lines, 0 before the first `#` block, then one section per heading. Its `whole` opens the
+   full text without the label.
    Then the cut to the reader's budget in o200k_base tokens of the rows' words (`reader_tokens`, else
    `recall.reader_budget`, whose `none` wins; 0 is no cut): critical rows offered first
-   (`budget_cut::select_critical_first`), a row past what is left goes to `cut` (`ReaderBudget`). No row is critical
-   until the core can say which (RANK-N3). A budget that cut every row: `degraded`, the empty reply's reason
+   (`budget_cut::select_critical_first`), a row past what is left goes to `cut` (`ReaderBudget`). Kept rows stay in
+   rank order. A record or entity can set `critical`, `pinned` or `high_importance` to `true`, `yes` or `1`, or
+   `importance` to `high` or `critical`. A claim can name a flag in its dotted predicate (e.g. `critical.allergy`),
+   unless negated by `false`, `no` or `0`, or state a high or critical `importance`. These are explicit markers, not
+   an inference from free text or from the write-time stake (RANK-N3).
+   A budget that cut every row: `degraded`, the empty reply's reason
    `filter_matched_none` with the ported hint for a budget cut, each row named in `cut` (`ReaderBudget`); no Why
    value is added (the frozen form has none for it). A `Continue` passes over the rows SERVED (the handle keeps their
    keys) and the rows each longer than the reader's WHOLE budget on its own (no step under it can serve them); every
@@ -594,13 +599,14 @@ shapes and the arithmetic stand in `src/shown_more.rs`; `body/program_step.rs` f
    it last; with none, the stretches are made around the times farthest from each other, as equal parts of the whole
    span would put a year's sessions in one stretch beside a row of long ago. The reads go up to four times as deep, or
    one crowded day fills them alone. The rows that match nothing stay below, as they stood.
-   Text in `txt`, `md` or `json` (a passage is marked as one, and `json` names what opens the whole); the other five
-   forms are refused as not written by this build. `run` is None
+   Text in `txt`, `md`, `json`, `toon`, `yaml`, `openai-compat`, `anthropic-messages` or `gemini`. The last three
+   wrap the numbered text as a user message. A passage is marked as one; `json`, `toon` and `yaml` name what opens
+   the whole. `run` is None
    unless `recall.capture.runs` is on (off by default until `recall.prune` exists). With it on, a run id may name
    NO row: the Gate lands an act without its work when the hook fails, cannot start or its enqueue is not taken
    (core-gate's `HookWork`); a caller treats a run with no row as never recorded.
-- The mark: `full` when every read of the plan was made; `degraded` when one was not (a step's `Expand` of a rung of a
-  document), a model stage was not started (G41) or a read met a ceiling; `abstained`; `skipped`; `stopped` (`Step::Stop`). A receipt
+- The mark: `full` when every read of the plan was made; `degraded` when one was not (an unsupported `Expand`
+  reference), a model stage was not started (G41) or a read met a ceiling; `abstained`; `skipped`; `stopped` (`Step::Stop`). A receipt
   ends in the mark's word (none for `full` and `stopped`).
 
 ## Old lines
@@ -688,14 +694,11 @@ holds the caller's question and the keys of the rows served to it); it is never 
 - `match_rank` is called with `named_entity` false for every row: harmless today (with no rerank the order is the
   blend's, so every unmatched row moves); it matters once the rerank lands (a person, an organisation or a
   relationship then still moves).
-- Critical rows first in the reader's budget: wired, but no row is critical until the core can say which claim is
-  (RANK-N3: the stake of a claim is an input of `state_claim` and is not stored). The world share (`budget_cut`'s
-  share rules), the per-kind caps, the capability budget and the rungs of the document ladder (`Step::Expand` opens a
-  served row's own reference and no rung) are ported and not called (`PORTED.md` names what each waits for).
+- RANK-N3: the stake of a claim is an input of `state_claim` and is not stored. The world share (`budget_cut`'s
+  share rules), the per-kind caps, the capability budget and document lane fusion are ported and not called.
 - A passage says nothing of who spoke or when beside what the row itself says, and a stem of a language other than
   English is not looked for in it (the index stems every language it detects): such a row shows the passage where a word
   stands itself, else its beginning.
-- Five of the eight reply forms (toon, yaml, three provider forms): refused as not written by this build.
 - The keys `recall.floor` for the one measured profile (0.15 and 0.25): which space it is was not found in this run.
 - `RankingNumbers::shipped()` (the anomalous repeat run 32, the gap ratio 0.1) are read as constants, not keys yet.
 - `PACK.md` and the skill "tune ranked search": not written.
@@ -724,3 +727,7 @@ The names of its kinds stand in `forms_recall_ranking::kinds`. It offers no port
 `experiment.target` of the pack `experiment` (its names in `src/lib.rs`, its forms from the crate
 `forms-experiment-loop`). The pack READS two kinds by name: `talk.message` (its field `turn`) and `talk.turn`
 (NAMES[talk], as `tagging`'s published names read them).
+
+## Five-Loss Guard List (break-to-prove)
+
+- **secret leaves**: A document expansion with a handle narrowed to one place does not serve a document outside that place, even to a reader who can read both. Guard: `tests/recall_ranking/main.rs::passages::recall_step_expand_returns_document_ladder_sections_and_text`. Break: in `src/body/step.rs`, `open_reference`, `document || !h.required_places.is_empty()` becomes `!h.required_places.is_empty()`.

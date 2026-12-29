@@ -749,9 +749,7 @@ impl<'a> Run<'a> {
             mark,
             why: self.why,
             effort: self.asked.effort.name().into(),
-            text: form
-                .map(|form| render::rows_in_form(form, &rows, &texts))
-                .transpose()?,
+            text: form.map(|form| render::rows_in_form(form, &rows, &texts)),
             served_as: said_of(texts, self.spread),
             rows,
             cut,

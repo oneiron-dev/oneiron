@@ -1,24 +1,38 @@
-//! The reply's rows written in a form a reader takes. `txt`, `md` and `json` are written here; the other five
-//! forms (`toon`, `yaml` and the three provider message forms) are not written by this build: asked for, the call
-//! is refused and says so. A row served as a passage is marked as one; a whole row is written with no mark.
+//! The reply's rows written in the reader's form. A row served as a passage is marked as one.
+//! Provider messages carry the same numbered text as `txt`, as user data, never instructions.
 
-use super::refused;
 use super::step::reference_of;
 use crate::forms::{Served, ServedText};
 use crate::reply_presentation::ReplyForm;
-use crate::words;
-use core_pack_api::base::register::Refusal;
+use serde_json::json;
+use std::fmt::Write;
 
-pub fn rows_in_form(form: ReplyForm, rows: &[Served], texts: &[ServedText]) -> Result<String, Refusal> {
+pub fn rows_in_form(form: ReplyForm, rows: &[Served], texts: &[ServedText]) -> String {
     let mut out = String::new();
     let rows = rows.iter().zip(texts);
     let mark = |text: &ServedText, passage| if *text == ServedText::Whole { "" } else { passage };
     match form {
-        ReplyForm::Plaintext => {
+        ReplyForm::Plaintext
+        | ReplyForm::OpenaiCompat
+        | ReplyForm::AnthropicMessages
+        | ReplyForm::Gemini => {
             for (n, (row, text)) in rows.enumerate() {
                 let mark = mark(text, ", passage");
                 out.push_str(&format!("{}. [{}{mark}] {}\n", n + 1, row.kind, row.text));
             }
+            return match form {
+                ReplyForm::OpenaiCompat => {
+                    json!({"messages": [{"role": "user", "content": out}]}).to_string()
+                }
+                ReplyForm::AnthropicMessages => {
+                    let content = json!([{"type": "text", "text": out}]);
+                    json!({"messages": [{"role": "user", "content": content}]}).to_string()
+                }
+                ReplyForm::Gemini => {
+                    json!({"contents": [{"role": "user", "parts": [{"text": out}]}]}).to_string()
+                }
+                _ => out,
+            };
         }
         ReplyForm::Markdown => {
             for (row, text) in rows {
@@ -45,7 +59,64 @@ pub fn rows_in_form(form: ReplyForm, rows: &[Served], texts: &[ServedText]) -> R
             }
             out = serde_json::Value::Object(by_kind).to_string();
         }
-        other => return Err(refused(words::INPUT_REFUSED, format!("the form {other:?} is not written by this build of recall; ask for txt, md or json"))),
+        ReplyForm::Toon | ReplyForm::Yaml => {
+            let toon = form == ReplyForm::Toon;
+            if rows.len() == 0 {
+                return String::from(if toon { "rows[0]:\n" } else { "rows: []\n" });
+            }
+            if toon {
+                writeln!(out, "rows[{}]{{id,kind,score,whole,text}}:", rows.len()).unwrap();
+            } else {
+                out.push_str("rows:\n");
+            }
+            for (row, text) in rows {
+                let id = quoted(&reference_of(&row.key), form);
+                let kind = quoted(row.kind.as_str(), form);
+                let score = serde_json::Value::from(row.score);
+                let whole = match text {
+                    ServedText::Whole => None,
+                    ServedText::Passage { whole } => Some(quoted(whole, form)),
+                };
+                let words = quoted(&row.text, form);
+                if toon {
+                    let whole = whole.as_deref().unwrap_or("null");
+                    writeln!(out, "  {id},{kind},{score},{whole},{words}").unwrap();
+                } else {
+                    writeln!(out, "  - id: {id}\n    kind: {kind}\n    score: {score}").unwrap();
+                    if let Some(whole) = whole {
+                        writeln!(out, "    whole: {whole}").unwrap();
+                    }
+                    writeln!(out, "    text: {words}").unwrap();
+                }
+            }
+        }
     }
-    Ok(out)
+    out
+}
+
+/// Quote even strings that look like numbers, booleans or null. TOON uses the five short
+/// escapes; YAML's double-quoted scalars must also escape controls and Unicode line breaks.
+fn quoted(text: &str, form: ReplyForm) -> String {
+    let mut out = String::from("\"");
+    for ch in text.chars() {
+        match ch {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            _ if form == ReplyForm::Yaml
+                && (ch.is_control()
+                    || matches!(
+                        ch,
+                        '\u{2028}' | '\u{2029}' | '\u{feff}' | '\u{fffe}' | '\u{ffff}'
+                    )) =>
+            {
+                write!(out, "\\u{:04x}", ch as u32).unwrap();
+            }
+            _ => out.push(ch),
+        }
+    }
+    out.push('"');
+    out
 }

@@ -545,6 +545,32 @@ fn first_section_among_earliest(
     low
 }
 
+/// A record or entity opts into the first pass by an explicit field, not a word in its text.
+pub(crate) fn critical_field(field: &str, value: &str) -> bool {
+    let value = value.trim();
+    match field {
+        "critical" | "pinned" | "high_importance" => {
+            value == "1" || value.eq_ignore_ascii_case("true") || value.eq_ignore_ascii_case("yes")
+        }
+        "importance" => {
+            value.eq_ignore_ascii_case("high") || value.eq_ignore_ascii_case("critical")
+        }
+        _ => false,
+    }
+}
+
+/// Memory stores a claim's predicate and value, not its write-time Stake. A predicate
+/// can name a critical fact (e.g. `critical.allergy`) or state the flag itself.
+pub(crate) fn critical_claim(predicate: &str, value: &str) -> bool {
+    let value = value.trim();
+    if value == "0" || value.eq_ignore_ascii_case("false") || value.eq_ignore_ascii_case("no") {
+        return false;
+    }
+    predicate.split('.').any(|part| {
+        matches!(part, "critical" | "pinned" | "high_importance") || critical_field(part, value)
+    })
+}
+
 /// Keeps the rows `admit` admits, offering every critical row first and then the rest, each in order; the
 /// kept rows keep their order. Answers the critical rows it cut.
 pub fn select_critical_first<T>(

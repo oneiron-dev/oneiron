@@ -21,9 +21,8 @@ fn stepped(vault: &mut Vault, handle: Option<Vec<u8>>, s: Step) -> Reply {
 }
 
 /// Each refusal ends in its own word: a handle that does not read, a step that needs one with none, an unknown
-/// effort, an unknown form, a deadline of zero. A form this build does not write is refused and says so; `txt` and
-/// `json` are written. Expanding a ladder reference (`ladder:summary`; unlike a `table/key` row reference, which opens
-/// the row via Memory) has no core ladder read yet: the reply is degraded and names it.
+/// effort, an unknown form, a deadline of zero. Known forms are written. The unsupported
+/// `ladder:summary` is not a document or row reference: the reply is degraded and names it.
 #[test]
 fn the_refusals_of_ask_and_step_end_in_their_own_words() {
     let mut vault = opened();
@@ -33,8 +32,9 @@ fn the_refusals_of_ask_and_step_end_in_their_own_words() {
     assert_eq!(refused(ask_answer(&mut vault, None, &AskArgs { effort: Some("hard".into()), ..light("heron") }, home())).word, words::UNKNOWN_EFFORT);
     assert_eq!(refused(ask_answer(&mut vault, None, &AskArgs { form: Some("html".into()), ..light("heron") }, home())).word, words::UNKNOWN_FORM);
     assert_eq!(refused(ask_answer(&mut vault, None, &AskArgs { deadline_ms: Some(0), ..light("heron") }, home())).word, words::INPUT_REFUSED);
-    let not_written = refused(ask_answer(&mut vault, None, &AskArgs { form: Some("yaml".into()), ..light("heron") }, home()));
-    assert!(not_written.word == words::INPUT_REFUSED && not_written.why.contains("not written by this build"), "{not_written:?}");
+    let yaml = AskArgs { form: Some("yaml".into()), ..light("heron") };
+    let written = ask(&mut vault, &yaml).text.expect("the yaml form");
+    assert!(written.contains("a heron by the river"), "{written}");
     let as_text = ask(&mut vault, &AskArgs { form: Some("txt".into()), ..light("heron") });
     assert_eq!(as_text.text.as_deref(), Some("1. [memory.record] a heron by the river\n"));
     let as_json = ask(&mut vault, &AskArgs { form: Some("json".into()), ..light("heron") });

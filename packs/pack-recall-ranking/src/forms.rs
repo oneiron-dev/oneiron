@@ -92,7 +92,7 @@ pub enum Step {
     Drill { row: RowKey },
     /// What a reference opens: the whole words of a row served as a passage (`ServedText::Passage`), read again through
     /// the view and cut to no budget; or the next rung of a document read back summary first (a reference of the
-    /// ladder), a read the core lacks.
+    /// ladder). A section names the full text in `ServedText::Passage::whole`.
     Expand { reference: String },
     /// The loop ends; nothing is read.
     Stop,

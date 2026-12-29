@@ -153,12 +153,45 @@ pub fn next_ladder_ref(rung: Rung, source: &str, section: &str) -> Option<String
 }
 
 /// The text of one section: its spans' texts joined by a blank line; a section with no span is no rung.
-pub fn section_text<'a>(spans: impl IntoIterator<Item = (&'a str, &'a str)>, section: &str) -> Result<String, InvalidLadderRef> {
-    let texts: Vec<&str> = spans.into_iter().filter(|(of, _)| *of == section).map(|(_, text)| text).collect();
+pub fn section_text<'a, S: PartialEq>(
+    spans: impl IntoIterator<Item = (S, &'a str)>,
+    section: S,
+) -> Result<String, InvalidLadderRef> {
+    let texts: Vec<_> = spans
+        .into_iter()
+        .filter_map(|(of, text)| (of == section).then_some(text))
+        .collect();
     if texts.is_empty() {
         return Err(InvalidLadderRef);
     }
     Ok(texts.join("\n\n"))
+}
+
+/// Open only the text the reader was given. Number the blocks as source import does
+/// (`docs_semantic_segments`): the preamble is section zero and each heading opens a section.
+/// Keep the original document untouched for the full-text rung.
+pub(crate) fn document_text(
+    reference: LadderRef<'_>,
+    text: String,
+) -> Result<(String, Option<String>), InvalidLadderRef> {
+    let rung = rung_for(LadderRow::Document, reference)?;
+    let LadderRef::Section { document, section } = reference else {
+        return Ok((text, None));
+    };
+    let wanted: usize = section.parse().map_err(|_| InvalidLadderRef)?;
+    let text = text
+        .strip_prefix('\u{feff}')
+        .unwrap_or(&text)
+        .replace("\r\n", "\n");
+    let blocks = text.split("\n\n").filter(|block| !block.trim().is_empty());
+    let mut number = 0;
+    let spans = blocks.map(|block| {
+        number += usize::from(block.starts_with('#'));
+        (number, block)
+    });
+    let spans = spans.take_while(|(number, _)| *number <= wanted);
+    let words = section_text(spans, wanted)?;
+    Ok((words, next_ladder_ref(rung, document, section)))
 }
 
 #[cfg(test)]

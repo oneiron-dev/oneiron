@@ -417,6 +417,98 @@ fn the_rows_another_pack_finds_are_held_to_the_fields_of_their_leg() {
     assert_eq!(ran(&reply).legs, [made(WALK.as_str(), 2)]);
 }
 
+#[test]
+fn recall_ask_renders_all_five_formats_and_preserves_critical_rows() {
+    use core_pack_api::decls::setting::Value::Int;
+    use pack_recall_ranking::keys::PASSAGE_TOKENS;
+
+    let (mut vault, steps) = opened_with_an_arm();
+    let ordinary = turn(
+        &mut vault,
+        "ordinary",
+        "spare",
+        &[("pinned", "false")],
+        home(),
+    );
+    let words = "map, \"inlet\": #2\\bank\nnext\tline";
+    let pinned = turn(&mut vault, "pin", words, &[("pinned", "true")], home());
+    let high = turn(
+        &mut vault,
+        "note",
+        "keep",
+        &[("importance", "high")],
+        home(),
+    );
+    let subject = person(&mut vault, "pilot");
+    let warning = claim(&mut vault, subject, "critical.allergy", "nuts", "warning");
+    let ranked = [&ordinary, &pinned, &high, &warning];
+    let finds = ranked.map(|row| (row, None));
+    let mut asked = by("", json!({ "read": WALK }), fixed(json!([])));
+    asked.rows = Some(0);
+    asked.reader_tokens = Some(0);
+    hands_in(&steps, &finds);
+    let all = ask(&mut vault, &asked);
+    assert_eq!(served(&all), ranked);
+    // Exactly the cost of the three marked rows. The ordinary row fits on its own and
+    // outranks them all. In passage mode only it would be prepared in the first batch.
+    let tokenizer = tiktoken_rs::o200k_base_singleton();
+    let ranked_texts = texts(&all);
+    let marked = &ranked_texts[1..];
+    let costs = marked.iter().map(|s| tokenizer.count_ordinary(s) as u64);
+    asked.reader_tokens = Some(costs.sum());
+    let encoded = serde_json::to_string(words).expect("quoted words");
+    for form in [
+        "toon",
+        "yaml",
+        "openai-compat",
+        "anthropic-messages",
+        "gemini",
+    ] {
+        if form == "yaml" {
+            vault.put_setting(PASSAGE_TOKENS, Int(0));
+        }
+        asked.form = Some(form.into());
+        hands_in(&steps, &finds);
+        let reply = ask(&mut vault, &asked);
+        assert_eq!(served(&reply), [&pinned, &high, &warning], "{form}");
+        assert_eq!(reply.cut.len(), 1);
+        assert_eq!(reply.cut[0].key, ordinary);
+        assert_eq!(reply.cut[0].why, CutWhy::ReaderBudget);
+        let text = reply.text.expect("the requested form");
+        assert!(!text.contains("spare"));
+        match form {
+            "toon" => {
+                let mut lines = text.lines();
+                assert_eq!(lines.next(), Some("rows[3]{id,kind,score,whole,text}:"));
+                let first = lines.next().expect("first row");
+                assert_eq!(first.splitn(5, ',').nth(4), Some(encoded.as_str()));
+                assert_eq!(lines.count(), 2);
+            }
+            "yaml" => {
+                let values = text
+                    .lines()
+                    .filter_map(|line| line.strip_prefix("    text: "));
+                let decoded = values.map(|s| serde_json::from_str::<String>(s).expect("scalar"));
+                assert_eq!(decoded.collect::<Vec<_>>(), marked);
+            }
+            _ => {
+                let wire: Value = serde_json::from_str(&text).expect("message JSON");
+                let content = match form {
+                    "openai-compat" => &wire["messages"][0]["content"],
+                    "anthropic-messages" => {
+                        let block = &wire["messages"][0]["content"][0];
+                        assert_eq!(block["type"], "text");
+                        &block["text"]
+                    }
+                    _ => &wire["contents"][0]["parts"][0]["text"],
+                };
+                let message = content.as_str().expect("text content");
+                assert!(marked.iter().all(|row| message.contains(*row)));
+            }
+        }
+    }
+}
+
 /// Of a row longer than any passage exactly the part is served by which an arm found it, or in its place the one an order
 /// says; and the reader's budget counts the tokens of the parts: one fewer than theirs has no room for the second.
 #[test]
