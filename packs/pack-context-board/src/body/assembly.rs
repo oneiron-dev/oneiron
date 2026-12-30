@@ -730,7 +730,7 @@ pub(crate) fn build(call: &Call<'_>, asked: BuildCall, keeps: bool) -> Result<An
     // The reader's own layout and views (with the waiting edits when this build applies them, or the peek is the one
     // its turn is made with; a dispatch child has them from its opening on), or the Owner's default for a reader who
     // has set no layout; the Owner's override is laid over it for the render and is never stored with it.
-    let layout_row = layout_rows::row(call);
+    let layout_row = layout_rows::for_frame(call);
     let now = layout_rows::in_force(layout_row.as_ref(), keeps, &args.turn, asked.opened);
     let mut view = view::of(call, &kinds::TURN_VIEW, &now.views, &asked)?;
     let settings = Settings::read(call, &view);

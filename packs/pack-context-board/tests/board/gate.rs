@@ -479,3 +479,73 @@ fn a_section_shows_and_a_fold_line_names_as_many_rows_as_the_owner_sets() {
     assert_eq!(line.matches(handle).count(), 100, "{line}");
     assert!(line.contains("+1100"), "and says how many more: {line}");
 }
+
+/// An old personal fold is optional display input, not a reason to refuse a room's frame.
+#[test]
+fn a_frame_leaves_an_older_layout_waiting_for_a_from_now_reader() {
+    use core_gate::core_body::part_a::scope::{self, History, RoomAdd};
+    use core_pack_api::ActInput;
+
+    let mut vault = vault(&[(SHELF, Fills::Notes)]);
+    let room = vault.make_room(home(), &[]);
+    let late = vault.let_in("late", None);
+    let edits = LayoutEdits {
+        edits: vec![LayoutEdit::Fold {
+            section: "shelf".into(),
+            note: None,
+            keep: Vec::new(),
+        }],
+    };
+    let staged: LayoutStaged = vault.owner(verbs::LAYOUT_SET, &edits, home());
+    assert_eq!(staged.staged, 1);
+    vault.tick_after(100);
+    let join = RoomAdd {
+        room,
+        who: late.person.0,
+        history: History::FromNow,
+        role: None,
+    };
+    let input = ActInput {
+        place: Some(home()),
+        args: postcard::to_allocvec(&join).unwrap(),
+        ..ActInput::default()
+    };
+    let added = vault.owner_frame(scope::ADD_TO_ROOM, input, home());
+    vault.done_or_confirmed(added, &scope::ADD_TO_ROOM);
+    note(&mut vault, "newly shared", home());
+    let shelf = |frame: &Frame| {
+        frame
+            .sections
+            .iter()
+            .find(|s| s.key == "shelf")
+            .expect("shared shelf")
+            .view
+    };
+    for (verb, label) in [
+        (verbs::FRAME_PEEK, "preview"),
+        (verbs::FRAME_BUILD, "shared"),
+    ] {
+        let frame: Frame = vault.owner(verb, &step(label, Part::State, Some(SHELF)), home());
+        assert_eq!(shelf(&frame), SectionView::Full);
+        assert!(frame.state_text.contains("newly shared"));
+    }
+    // Once all readers may see the old layout, the build (not the peek) applies it.
+    vault.give(
+        core_pack_api::decls::grant::Holder::person(late.person),
+        Some(core_pack_api::decls::grant::roles::MEMBER),
+        &[],
+        core_grant::Reach::At(home()),
+    );
+    let before: Frame = vault.owner(
+        verbs::FRAME_PEEK,
+        &step("before", Part::State, Some(SHELF)),
+        home(),
+    );
+    let after: Frame = vault.owner(
+        verbs::FRAME_BUILD,
+        &step("after", Part::State, Some(SHELF)),
+        home(),
+    );
+    assert_eq!(shelf(&before), SectionView::Full);
+    assert_eq!(shelf(&after), SectionView::Folded);
+}

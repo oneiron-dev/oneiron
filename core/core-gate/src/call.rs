@@ -4464,6 +4464,19 @@ fn declared_core_body(
     })
 }
 
+/// Display lists only. Removing a row may remove an entry or its description, never an
+/// authority check, a negative fact, or one side of a roster intersection.
+const CORE_LISTS_OF_ROWS: [Name; 1] = [crate::core_body::part_a::scope::READ_ROOMS];
+
+/// Even with no destination members, a viewer read checks the caller's scope over
+/// everything served. In either case filter before the directory scan is recorded.
+fn lists_only_rows_its_audience_sees(f: &Flight, judged: &Judged) -> bool {
+    matches!(&f.origin, Origin::Nested { audience, .. }
+        if !audience.is_empty() || nested::view_read::in_view_read())
+        && matches!(f.row.body, VerbBody::Core(_))
+        && CORE_LISTS_OF_ROWS.contains(&judged.verb.name)
+}
+
 fn body_view(
     read: &ReadState,
     f: &Flight,
@@ -4472,6 +4485,9 @@ fn body_view(
     public_places: &[Place],
 ) -> crate::view::NarrowedView {
     let mut view = run_cut::apply_sight(judged.view(read), active_cut);
+    if lists_only_rows_its_audience_sees(f, judged) {
+        view = view.core_rows_seen_by_every_reader();
+    }
     if nested::view_read::in_view_read() {
         let outer_audience = match &f.origin {
             Origin::Nested { audience, .. } => audience.as_slice(),

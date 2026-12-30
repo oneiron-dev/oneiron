@@ -21,7 +21,7 @@ pub(crate) fn plan(
     args: &BuildArgs,
     asked: &ViewAsked,
 ) -> Result<Answer, Refusal> {
-    let row = layout_rows::row(call);
+    let row = layout_rows::for_frame(call);
     let now = layout_rows::in_force(row.as_ref(), false, &args.turn, asked.opened);
     let mut view = view::of(call, &kinds::START_VIEW, &now.views, asked)?;
     let caller = args.budget_tokens;

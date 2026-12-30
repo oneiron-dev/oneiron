@@ -364,6 +364,9 @@ pub struct NarrowedView {
     /// Boxed so plain runs keep `NarrowedView` small across deep nested calls. OFF (`None`) outside
     /// viewer reads.
     viewer_disclosure: Option<Box<ViewerDisclosure>>,
+    /// True when a CORE body is given only the rows EVERY reader of the act may be shown
+    /// ([`NarrowedView::core_rows_seen_by_every_reader`]). Off by default: a core body reads what it judges by.
+    core_rows_seen_by_every_reader: bool,
 }
 
 struct RunSightState {
@@ -661,6 +664,7 @@ impl NarrowedView {
             cut: std::cell::Cell::new(false),
             heard_rows: BTreeMap::new(),
             viewer_disclosure: None,
+            core_rows_seen_by_every_reader: false,
         }
     }
 
@@ -793,6 +797,16 @@ impl NarrowedView {
     /// it from the act's proved actor (`judge::Judged::view`); no input of the act and no word of a body reaches it.
     pub fn written_by(mut self, writer: core_rows::memory::Writer) -> NarrowedView {
         self.writer = Some(writer);
+        self
+    }
+
+    /// Only for Core lists whose entries can be omitted independently. The same
+    /// place, write time and band check precedes serving a scan or a point read.
+    /// This does not replace the audience bind or a body's own authority checks.
+    pub fn core_rows_seen_by_every_reader(mut self) -> NarrowedView {
+        self.row_judgements.get_mut().clear();
+        self.document_scans.get_mut().clear();
+        self.core_rows_seen_by_every_reader = true;
         self
     }
 
@@ -1109,6 +1123,17 @@ impl NarrowedView {
         self.record(key, row);
     }
 
+    fn served_row(key: &RowKey, row: &Row) -> ServedRow {
+        ServedRow {
+            key: key.clone(),
+            version: row.version(),
+            place: row.place,
+            written: row.stamp.when,
+            part: None,
+            readers: row.readers.clone(),
+        }
+    }
+
     fn record(&self, key: &RowKey, row: &Row) {
         // Only held rows contribute to a kept sum. They must be saved even on a repeat.
         let summing = self.summing.borrow().is_some();
@@ -1130,14 +1155,7 @@ impl NarrowedView {
                 return;
             }
         }
-        let served = ServedRow {
-            key: key.clone(),
-            version: row.version(),
-            place: row.place,
-            written: row.stamp.when,
-            part: None,
-            readers: row.readers.clone(),
-        };
+        let served = Self::served_row(key, row);
         if let Some(held) = self.summing.borrow_mut().as_mut() {
             held.push(served.clone());
         }
@@ -1306,7 +1324,14 @@ impl NarrowedView {
             return false;
         }
         match body {
-            BodyOf::Core => true,
+            BodyOf::Core => {
+                !self.core_rows_seen_by_every_reader
+                    || self.sees_reading(
+                        &row.place,
+                        row.stamp.when,
+                        level_of(&self.base.borrow(), key, row),
+                    )
+            }
             // The row's own readers field (the served floor, D9's first step) beside every arm below: the narrower holds.
             // Own-job access to held rows belongs only to the act's own pack, never to a borrowed pack's reader rules.
             BodyOf::Pack(pack)
@@ -2661,6 +2686,36 @@ impl View for NarrowedView {
         Some(self.handed(key, row))
     }
 
+    fn get_for_display(&self, key: &RowKey) -> Option<Row> {
+        let base = self.base.borrow();
+        let row = base.get(key)?;
+        if !self.gives(key, &row) {
+            return None;
+        }
+        // Prove this candidate on the current snapshot only. The real served set,
+        // including earlier revisions, stays untouched until the row is admitted.
+        let mut shown = BTreeMap::new();
+        let mut proved = true;
+        word_sources::collect_served_shown(
+            &base,
+            &[],
+            &BTreeMap::new(),
+            &Self::served_row(key, &row),
+            &mut shown,
+            &mut proved,
+            &mut word_sources::SourceMarks::new(&base, 0),
+        );
+        if !proved
+            || !shown
+                .values()
+                .all(|s| self.sees_reading(&s.place, s.written, s.level))
+        {
+            return None;
+        }
+        self.record(key, &row);
+        Some(self.handed(key, row))
+    }
+
     /// The caller's value for the row, met with each other reader that judges a write (`judges_writes`: the people
     /// and machines on the act's way, not a pack's own Grant): a core verb's write lands only where each of them is
     /// shown the row. `met_into_one` keeps the caller's name, so a holder and the writer of a sealed row stay named.
@@ -3407,6 +3462,85 @@ mod tests {
                     .map(move |(k, row)| (t.clone(), k, row.body))
             })
             .collect()
+    }
+
+    /// A core body's view gives every row, whoever else reads the act; with `core_rows_seen_by_every_reader` it gives,
+    /// by key and by scan, only the rows every reader may be shown (another world, a level above a reader's floor are
+    /// left out), and serves and counts nothing else.
+    #[test]
+    fn a_core_view_bound_to_every_reader_gives_and_serves_only_rows_each_reader_may_be_shown() {
+        let mut v = vault();
+        let ann = || person("ann", &[world("a")], level::PRIVATE);
+        let seen = put(
+            &mut v,
+            owner(),
+            world("a"),
+            level::PRIVATE,
+            "the harbour lights",
+            "c1",
+        )
+        .expect("a row ann sees");
+        let elsewhere = put(
+            &mut v,
+            owner(),
+            world("b"),
+            level::PRIVATE,
+            "another world",
+            "c2",
+        )
+        .expect("another world");
+        let above = put(
+            &mut v,
+            owner(),
+            world("a"),
+            level::RESTRICTED,
+            "above her floor",
+            "c3",
+        )
+        .expect("above her floor");
+        let core = || NarrowedView::new(&read(&v), BodyOf::Core, owner(), vec![ann()]);
+        let keys = |view: &NarrowedView| -> BTreeSet<Vec<u8>> {
+            view.scan(&core_rows::memory::TABLE_RECORD, b"")
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect()
+        };
+
+        let plain = core();
+        assert_eq!(keys(&plain).len(), 3, "a core body reads what it judges by");
+        assert!(plain.get(&elsewhere).is_some());
+
+        let bound = core().core_rows_seen_by_every_reader();
+        assert_eq!(keys(&bound), BTreeSet::from([seen.key.clone()]));
+        assert!(bound.get(&seen).is_some());
+        assert!(bound.get(&elsewhere).is_none());
+        assert!(bound.get(&above).is_none());
+        let served: Vec<RowKey> = bound.served().into_iter().map(|s| s.key).collect();
+        assert_eq!(served, vec![seen.clone()], "nothing else is served");
+        assert!(
+            bound.shown().iter().all(|s| s.row == shown_id(&seen)),
+            "nor shown"
+        );
+
+        // A display read of an optional input can also drop a row the normal
+        // body needs for judgement. Nothing was served in order to drop it.
+        let display = core();
+        assert!(display.get_for_display(&elsewhere).is_none());
+        assert!(display.get_for_display(&above).is_none());
+        assert!(display.served().is_empty());
+        assert!(display.get_for_display(&seen).is_some());
+        assert_eq!(display.served().len(), 1);
+
+        let mut late = person("late", &[world("a")], level::PRIVATE);
+        let Reader::Value(scope) = &mut late else {
+            unreachable!()
+        };
+        scope.sights[0].window.from = Some(Moment(51)); // `put` stamped the row at 50.
+        let recent = NarrowedView::new(&read(&v), BodyOf::Core, owner(), vec![late]);
+        assert!(recent.get_for_display(&seen).is_none());
+        let recent = recent.core_rows_seen_by_every_reader();
+        assert!(keys(&recent).is_empty());
+        assert!(recent.served().is_empty());
     }
 
     /// Two vaults, written alike, the second without the rows `ann` may not see (another world, and

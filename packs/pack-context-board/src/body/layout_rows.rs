@@ -120,9 +120,23 @@ fn stored(call: &Call<'_>, key: &RowKey) -> Option<LayoutRow> {
     call.own_row(key).and_then(|row| row.read_in_form::<LayoutRow>().ok())
 }
 
+/// Only use a personal layout to render a frame if all readers see its inputs.
+/// Leave edits waiting when it is withheld; editing and undo still read the
+/// actual row. A dispatch child's bound seed is not a personal default.
+pub(crate) fn for_frame(call: &Call<'_>) -> Option<LayoutRow> {
+    if call.child.is_some() {
+        return row(call);
+    }
+    let row = call.view.get_for_display(&key(call))?;
+    if !row.place.is_inside(&call.cx.place) {
+        return None;
+    }
+    row.read_in_form().ok()
+}
+
 /// The reader's own layout row; `None`: the reader has set no layout, and renders under the Owner's default. A
 /// dispatch child always has one: until an edit of its own is stored, the layout it starts with, stored nowhere.
-pub(crate) fn row(call: &Call<'_>) -> Option<LayoutRow> {
+fn row(call: &Call<'_>) -> Option<LayoutRow> {
     let Some(child) = &call.child else { return stored(call, &key(call)) };
     let (key, seed) = started_from(call, child).fork_seed(child.agent, call.cx.place, child.child);
     let views = child_views(&call.child);

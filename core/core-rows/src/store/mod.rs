@@ -461,6 +461,12 @@ pub trait View {
     }
 
     fn get(&self, key: &RowKey) -> Option<Row>;
+    /// An optional display input. An act view also checks the row and its sources
+    /// against every reader before serving it. A store without act readers just
+    /// reads it. Never use absence here to decide authority or replace a row.
+    fn get_for_display(&self, key: &RowKey) -> Option<Row> {
+        self.get(key)
+    }
     /// The rows of `table` whose key starts with `prefix`, in key order.
     fn scan(&self, table: &Name, prefix: &[u8]) -> Vec<(Vec<u8>, Row)>;
     /// The number of the last commit this view sees.
