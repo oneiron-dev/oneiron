@@ -2351,6 +2351,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "forms-themes"
+version = "0.0.1"
+dependencies = [
+ "core-pack-api",
+ "pack-themes",
+ "postcard",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "forms-tools"
 version = "0.0.1"
 dependencies = [
@@ -2870,6 +2881,7 @@ dependencies = [
  "pack-storage-tiers",
  "pack-talk",
  "pack-tasks",
+ "pack-themes",
  "pack-timers",
  "pack-typed-judgments",
  "pack-vault-federation",
@@ -6123,6 +6135,24 @@ dependencies = [
  "proofs-host",
  "proptest",
  "serde",
+]
+
+[[package]]
+name = "pack-themes"
+version = "0.0.1"
+dependencies = [
+ "core-gate",
+ "core-pack",
+ "core-pack-api",
+ "core-secret",
+ "core-vault",
+ "forms-themes",
+ "host-node",
+ "postcard",
+ "proofs-host",
+ "proptest",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

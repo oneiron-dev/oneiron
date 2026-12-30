@@ -39,6 +39,7 @@ pub const STOCK_PACKS: &[&str] = &[
     "dispatch",
     "seatattach",
     "fold",
+    "themes",
 ];
 
 /// The packs of M1: talk, notes, recall, consolidation, model routing, the Chat wire,
@@ -169,6 +170,11 @@ pub fn linked() -> Linked {
             pack_context_folding::declaration(),
             pack_context_folding::body(),
             pack_context_folding::forms,
+        )
+        .pack(
+            pack_themes::declaration(),
+            pack_themes::body(),
+            pack_themes::forms,
         );
     let rest = rest_of_the_tree();
     home.compiled.extend(rest.compiled);

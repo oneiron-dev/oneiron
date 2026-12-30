@@ -45,6 +45,7 @@ pack-artifacts = { path = "../../packs/pack-artifacts" }
 pack-budget-presets = { path = "../../packs/pack-budget-presets" }
 pack-context-board = { path = "../../packs/pack-context-board" }
 pack-context-folding = { path = "../../packs/pack-context-folding" }
+pack-themes = { path = "../../packs/pack-themes" }
 pack-claim-extraction = { path = "../../packs/pack-claim-extraction" }
 pack-code-mode = { path = "../../packs/pack-code-mode" }
 pack-document-editing = { path = "../../packs/pack-document-editing" }

@@ -37,6 +37,7 @@ const STOCK_PACKS: &[&str] = &[
     "dispatch",
     "seatattach",
     "fold",
+    "themes",
 ];
 
 /// Verbs named explicitly by Design's proof list (a).
