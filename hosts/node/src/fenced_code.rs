@@ -48,7 +48,7 @@ pub const PYTHON: &str = "/usr/bin/python3";
 /// error, not where it was, and any notes on it after that; its type alone where no memory is left to word it. It is
 /// told whole, in parts that each fit a frame (a character is at most 12 bytes of JSON) and are asked for one by one;
 /// half a surrogate pair in it is spelled out.
-const DRIVER: &str = r#"import sys, json, io, builtins
+const DRIVER: &str = r#"import sys, json, io, builtins, os, traceback
 frame_in, frame_out = sys.stdin.buffer, sys.stdout.buffer
 state = {}
 def ask():
@@ -70,13 +70,13 @@ def answer(msg):
         more = start + size < len(out)
         frame_out.write(len(part).to_bytes(4, 'little') + bytes([more]) + part)
     frame_out.flush()
-class OutOfFuel(BaseException):
-    pass
 def trace(frame, event, arg):
-    if frame.f_globals is globals():
-        return None  # The driver's own calls are not guest work.
+    if frame.f_globals is globals() or frame.f_globals is traceback.__dict__:
+        return None  # The driver's own calls and traceback wrappers are not guest work.
     if state['fuel_used'] >= state['fuel']:
-        raise OutOfFuel()
+        sys.settrace(None)
+        answer({'out_of_fuel': True})
+        os._exit(0)
     state['fuel_used'] += 1
     return trace
 class Held(Exception):
@@ -110,6 +110,11 @@ def names(code):
         if hasattr(c, 'co_names'):
             found |= names(c)
     return found
+_w = ValueError()
+traceback.format_exception_only(ValueError, _w)
+_w.add_note('')
+traceback.format_exception_only(ValueError, _w)
+del _w
 first = ask()
 printed = io.StringIO()
 try:
@@ -122,21 +127,21 @@ try:
         sys.settrace(trace)
         exec(code, scope)
     finally:
-        sys.settrace(None)
         sys.stdout = real
+    sys.settrace(None)
     answer({'done': printed.getvalue().encode().hex()})
-except OutOfFuel:
-    answer({'out_of_fuel': True})
 except Held:
+    sys.settrace(None)
     answer({'held': True})
 except BaseException as e:
     sys.stdout = sys.__stdout__
     try:
-        import traceback
         said = traceback.format_exception_only(type(e), e)
         said = (said[-1] if isinstance(e, SyntaxError) else ''.join(said)).strip()
     except BaseException:
         said = type(e).__name__
+    finally:
+        sys.settrace(None)
     said, at = said.encode('utf-8', 'backslashreplace').decode(), 0
     while len(said) - at > 5000:
         answer({'trapped': said[at:at + 5000], 'more': True})
@@ -396,5 +401,61 @@ mod tests {
         assert_eq!(step, GuestStep::OutOfFuel);
         assert_eq!(fuel, 0);
         assert_eq!(guest.step(None, &mut fuel), GuestStep::OutOfFuel);
+    }
+
+    #[test]
+    fn fenced_python_fuel_cannot_be_caught_by_except_or_finally() {
+        let machine = Machine::new();
+        let python =
+            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
+                .unwrap();
+        let attempts: [&[u8]; 3] = [
+            concat!(
+                "try:\n    while True:\n        pass\n",
+                "except BaseException:\n    pass\nwhile True:\n    pass",
+            )
+            .as_bytes(),
+            b"try:\n    while True:\n        pass\nexcept:\n    print('escaped')",
+            b"try:\n    while True:\n        pass\nfinally:\n    while True:\n        pass",
+        ];
+        for code in attempts {
+            let mut fuel = 50;
+            let mut guest = python.load(code, b"", &mut fuel).unwrap();
+            let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+            assert_eq!(step, GuestStep::OutOfFuel);
+            assert_eq!(fuel, 0);
+        }
+    }
+
+    #[test]
+    fn fenced_python_meters_guest_exception_str_formatting() {
+        let machine = Machine::new();
+        let python =
+            FencedPython::admitted(machine.folder().to_owned(), crate::sandbox_run::readable())
+                .unwrap();
+        let code = concat!(
+            "class E(Exception):\n    def __str__(self):\n",
+            "        while True:\n            pass\nraise E()",
+        )
+        .as_bytes();
+        let mut fuel = 50;
+        let mut guest = python.load(code, b"", &mut fuel).unwrap();
+        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+        assert_eq!(step, GuestStep::OutOfFuel);
+        assert_eq!(fuel, 0);
+
+        let mut fuel = 50;
+        let mut guest = python
+            .load(b"raise ValueError('boom')", b"", &mut fuel)
+            .unwrap();
+        let step = with_run_deadline(5_000, || guest.step(None, &mut fuel));
+        assert_eq!(
+            step,
+            GuestStep::Trapped {
+                word: GUEST_TRAPPED
+            }
+        );
+        let said = String::from_utf8(guest.trap_text().expect("trap text").into_bytes()).unwrap();
+        assert!(said.contains("ValueError: boom"), "{said}");
     }
 }
