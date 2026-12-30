@@ -433,6 +433,8 @@ struct KeptScope<'a> {
     body: &'a BodyOf,
     readers: Vec<KeptReader<'a>>,
     kept_from: Option<Place>,
+    core_rows_seen_by_every_reader: bool,
+    packs: &'a [bool],
 }
 
 #[derive(serde::Serialize)]
@@ -450,7 +452,8 @@ struct KeptSights<'a> {
 
 impl KeptScope<'_> {
     /// The name a sum is kept under: what was asked, whose body reads, each reader (the moment its value was
-    /// made left out: no rule that gives a row reads it) and the bound of the kept kinds.
+    /// made left out: no rule that gives a row reads it), the bound of the kept kinds, whether a core view
+    /// narrows rows to every reader, and which readers are packs on the way.
     fn kept_name(&self, what: &[u8]) -> Vec<u8> {
         use KeptReader as Reader;
         let readers: Vec<(u8, Id, &[Sight])> = self
@@ -459,13 +462,21 @@ impl KeptScope<'_> {
             .map(|reader| match reader {
                 Reader::Everything { reader, .. } => (0, *reader, &[][..]),
                 Reader::EveryWorld { reader, .. } => (1, *reader, &[][..]),
-                Reader::Value(value) => (2, value.reader, &value.sights[..]),
+                Reader::Value(value) => (2, value.reader, value.sights),
             })
             .collect();
         let mut name = what.to_vec();
         name.push(0);
         name.extend_from_slice(
-            format!("{:?} {:?} {:?}", self.body, readers, self.kept_from).as_bytes(),
+            format!(
+                "{:?} {:?} {:?} {:?} {:?}",
+                self.body,
+                readers,
+                self.kept_from,
+                self.core_rows_seen_by_every_reader,
+                self.packs
+            )
+            .as_bytes(),
         );
         name
     }
@@ -849,6 +860,8 @@ impl NarrowedView {
             body: &self.body,
             readers,
             kept_from: self.kept_from,
+            core_rows_seen_by_every_reader: self.core_rows_seen_by_every_reader,
+            packs: &self.packs,
         })
     }
 
@@ -2390,8 +2403,10 @@ impl NarrowedView {
     }
 
     /// The search by words of this view, over the counts its snapshot keeps ([`core_memory::index::walk_words`]): for a
-    /// pack's body narrowed to the act's readers, for a core body, whose reads are its own to judge, by the `scope` it
-    /// names. `None` for a pack's body that names one, and where the snapshot keeps no counts.
+    /// pack's body narrowed to the act's readers; for a core body, whose reads are its own to judge, by the `scope` it
+    /// names, and when `core_rows_seen_by_every_reader` is set or any reader carries narrowed grants, narrowed on
+    /// word-index grounds and facets to every reader as well as `scope`. `None` for a pack's body that names one,
+    /// and where the snapshot keeps no counts.
     fn search_words(
         &self,
         query: &core_rows::memory::Query,
@@ -2407,11 +2422,19 @@ impl NarrowedView {
                 walk_words(&base, self, query, None, &possible, &whole, each)
             }
             (BodyOf::Core, Some(scope)) => {
-                if self.readers.iter().any(Reader::has_narrowed_grants) {
+                if self.core_rows_seen_by_every_reader
+                    || self.readers.iter().any(Reader::has_narrowed_grants)
+                {
                     let reach = sights_reach(scope);
-                    let possible = |place: &Place| reach(place) && self.possible_word_ground(place);
+                    let possible = |place: &Place| {
+                        reach(place)
+                            && !self.readers.is_empty()
+                            && self.possible_word_ground(place)
+                    };
                     let whole = |facet: &core_rows::words::Facet| {
-                        whole_sight(scope, facet) && self.whole_word_facet(&base, facet)
+                        whole_sight(scope, facet)
+                            && !self.readers.is_empty()
+                            && self.whole_word_facet(&base, facet)
                     };
                     walk_words(&base, self, query, Some(scope), &possible, &whole, each)
                 } else {
@@ -3633,6 +3656,9 @@ fn level_of(base: &Snapshot, key: &RowKey, row: &Row) -> u8 {
         row.read::<EdgeBody>().map(|b| b.level)
     } else if *t == core_memory::shapes::TABLE_DOCUMENT {
         // An old-door edit and a text operation (need G37) alike: the level of the entity their KEY names.
+        core_memory::level_of(base, key, row)
+    } else if t.is_under(&INDEX_PREFIX) && *t != core_memory::index::TABLE_VECTOR_NODE {
+        // An index entry carries the band of the row (or partition) it indexes; an unreadable entry fails closed.
         core_memory::level_of(base, key, row)
     } else if let Some(band) = core_rows::conversation::stamped_level(t, &row.body) {
         // Need G50: a conversation's row at the band its keeper stamped.
@@ -6054,5 +6080,271 @@ mod tests {
         assert_eq!(view.weighing.get(), 0);
         assert!(!view.weighs(false));
         assert_eq!(view.weighing.get(), 0);
+    }
+
+    #[test]
+    fn core_view_bound_to_every_reader_search_words_excludes_hidden_facets_from_hits_and_scores() {
+        let ann = || person("ann", &[world("a")], level::PRIVATE);
+        let visible = [
+            ("the harbour lights", "v1"),
+            ("harbour cranes and harbour gulls", "v2"),
+            ("a quiet street", "v3"),
+        ];
+        let mut with = vault();
+        let mut without = vault();
+        for v in [&mut with, &mut without] {
+            for (text, origin) in visible {
+                put(v, owner(), world("a"), level::PRIVATE, text, origin).expect("visible row");
+            }
+        }
+        let hidden_world = put(
+            &mut with,
+            owner(),
+            world("b"),
+            level::PRIVATE,
+            "harbour of another world",
+            "h1",
+        )
+        .expect("other world row");
+        let hidden_band = put(
+            &mut with,
+            owner(),
+            world("a"),
+            level::RESTRICTED,
+            "harbour above her floor",
+            "h2",
+        )
+        .expect("above floor row");
+
+        assert!(
+            with.store.snapshot().word_index().is_some(),
+            "packed word index is active on with"
+        );
+        assert!(
+            without.store.snapshot().word_index().is_some(),
+            "packed word index is active on without"
+        );
+
+        let owner_scope = ScopeValue {
+            reader: id("owner"),
+            at: Moment(100),
+            sights: vec![
+                Sight {
+                    place: world("a"),
+                    window: Window::ALWAYS,
+                    floor: level::SEALED,
+                },
+                Sight {
+                    place: world("b"),
+                    window: Window::ALWAYS,
+                    floor: level::SEALED,
+                },
+            ],
+        };
+        let query = Query {
+            words: Some("harbour".into()),
+            vector: None,
+            vector_space: None,
+            tables: vec![core_rows::memory::TABLE_RECORD],
+            limit: 10,
+            inside: Vec::new(),
+        };
+        let bits = |hits: Vec<core_rows::memory::Hit>| -> Vec<(RowKey, u32)> {
+            hits.into_iter()
+                .map(|h| (h.row, h.score.to_bits()))
+                .collect()
+        };
+
+        let bound_with = NarrowedView::new(&read(&with), BodyOf::Core, owner(), vec![ann()])
+            .core_rows_seen_by_every_reader();
+        let bound_without = NarrowedView::new(&read(&without), BodyOf::Core, owner(), vec![ann()])
+            .core_rows_seen_by_every_reader();
+
+        let hits_with = bits(core_memory::index::search(&bound_with, &owner_scope, &query));
+        let hits_without = bits(core_memory::index::search(
+            &bound_without,
+            &owner_scope,
+            &query,
+        ));
+        assert!(
+            bound_with
+                .find_words(&query, Some(&owner_scope), &mut |_| true)
+                .is_some(),
+            "packed word-index walk_words path runs for core view"
+        );
+        assert_eq!(hits_with.len(), 2, "ann sees both matching rows in world a");
+        assert_eq!(
+            hits_with, hits_without,
+            "hidden facets neither appear in hits nor perturb BM25 scores"
+        );
+
+        let served_with: BTreeSet<RowKey> =
+            bound_with.served().into_iter().map(|s| s.key).collect();
+        let served_without: BTreeSet<RowKey> =
+            bound_without.served().into_iter().map(|s| s.key).collect();
+        assert_eq!(
+            served_with, served_without,
+            "served rows match the vault without hidden rows"
+        );
+        assert!(
+            bound_with.served().iter().all(|s| {
+                s.place == world("a") && s.key != hidden_world && s.key != hidden_band
+            }),
+            "no hidden row is served"
+        );
+        let hidden_shown = [shown_id(&hidden_world), shown_id(&hidden_band)];
+        assert!(
+            bound_with.shown().iter().all(|s| {
+                s.place == world("a")
+                    && s.level <= level::PRIVATE
+                    && !hidden_shown.contains(&s.row)
+            }),
+            "no hidden row is shown"
+        );
+
+        let mut late = person("late", &[world("a")], level::PRIVATE);
+        let Reader::Value(scope) = &mut late else {
+            unreachable!()
+        };
+        scope.sights[0].window.from = Some(Moment(51)); // `put` stamped rows at Moment(50).
+        let bound_late = NarrowedView::new(&read(&with), BodyOf::Core, owner(), vec![late])
+            .core_rows_seen_by_every_reader();
+        assert!(
+            core_memory::index::search(&bound_late, &owner_scope, &query).is_empty(),
+            "time-windowed audience member sees zero hits"
+        );
+        assert!(
+            bound_late.served().is_empty(),
+            "time-windowed search serves nothing"
+        );
+
+        let plain_with = NarrowedView::new(&read(&with), BodyOf::Core, owner(), vec![ann()]);
+        let plain_hits = core_memory::index::search(&plain_with, &owner_scope, &query);
+        assert_eq!(
+            plain_hits.len(),
+            4,
+            "unnarrowed core view still sees all matching rows"
+        );
+        assert!(plain_hits.iter().any(|h| h.row == hidden_world));
+        assert!(plain_hits.iter().any(|h| h.row == hidden_band));
+    }
+
+    #[test]
+    fn kept_sum_key_separates_core_every_reader_and_packs_on_the_way() {
+        use core_rows::readers::Readers;
+
+        let mut v = vault();
+        let in_a = put(
+            &mut v,
+            owner(),
+            world("a"),
+            level::PRIVATE,
+            "world a record",
+            "k1",
+        )
+        .expect("world a row");
+        let in_b = put(
+            &mut v,
+            owner(),
+            world("b"),
+            level::PRIVATE,
+            "world b record",
+            "k2",
+        )
+        .expect("world b row");
+        let base = v.store.snapshot();
+        for key in [&in_a, &in_b] {
+            let row = base.get(key).expect("written row");
+            let held = Draft::new(key.clone(), row.kind, row.place, row.body)
+                .with_readers(Some(Readers::named([id("owner"), id("ann")])));
+            v.write
+                .apply(Change::from_batch(Batch::new().put(held), &row.stamp))
+                .expect("mark row held");
+        }
+
+        let rs = read(&v);
+        let ann = || person("ann", &[world("a")], level::PRIVATE);
+
+        let plain_1 = NarrowedView::new(&rs, BodyOf::Core, owner(), vec![ann()]);
+        assert_eq!(plain_1.kept(b"sum.test"), None);
+        let plain_rows = plain_1.scan(&core_rows::memory::TABLE_RECORD, b"");
+        assert_eq!(plain_rows.len(), 2, "plain core view scans both rows");
+        let plain_1_served: BTreeSet<RowKey> =
+            plain_1.served().into_iter().map(|s| s.key).collect();
+        assert_eq!(plain_1_served, BTreeSet::from([in_a.clone(), in_b.clone()]));
+        plain_1.keep(b"sum.test", b"plain:2");
+
+        let narrowed_1 = NarrowedView::new(&rs, BodyOf::Core, owner(), vec![ann()])
+            .core_rows_seen_by_every_reader();
+        assert_eq!(
+            narrowed_1.kept(b"sum.test"),
+            None,
+            "narrowed core view misses plain core kept sum"
+        );
+        assert!(
+            narrowed_1.served().is_empty(),
+            "cache miss does not replay hidden world b row into served"
+        );
+        let narrowed_rows = narrowed_1.scan(&core_rows::memory::TABLE_RECORD, b"");
+        assert_eq!(narrowed_rows.len(), 1, "narrowed core view scans only world a");
+        assert_eq!(narrowed_rows[0].0, in_a.key);
+        narrowed_1.keep(b"sum.test", b"narrowed:1");
+
+        let narrowed_2 = NarrowedView::new(&rs, BodyOf::Core, owner(), vec![ann()])
+            .core_rows_seen_by_every_reader();
+        assert_eq!(
+            narrowed_2.kept(b"sum.test"),
+            Some(b"narrowed:1".to_vec()),
+            "second narrowed core view hits narrowed kept sum"
+        );
+        let narrowed_2_served: Vec<RowKey> =
+            narrowed_2.served().into_iter().map(|s| s.key).collect();
+        assert_eq!(
+            narrowed_2_served,
+            vec![in_a.clone()],
+            "narrowed hit replays only world a row into served"
+        );
+
+        let plain_2 = NarrowedView::new(&rs, BodyOf::Core, owner(), vec![ann()]);
+        assert_eq!(
+            plain_2.kept(b"sum.test"),
+            Some(b"plain:2".to_vec()),
+            "second plain core view still hits plain kept sum"
+        );
+        let plain_2_served: BTreeSet<RowKey> =
+            plain_2.served().into_iter().map(|s| s.key).collect();
+        assert_eq!(plain_2_served, BTreeSet::from([in_a, in_b]));
+
+        let pack_0 = NarrowedView::new(&rs, BodyOf::Pack(NOTES), owner(), vec![ann()])
+            .with_packs_on_the_way(&[false, false]);
+        assert_eq!(pack_0.kept(b"sum.packs"), None);
+        let _ = pack_0.scan(&core_rows::memory::TABLE_RECORD, b"");
+        pack_0.keep(b"sum.packs", b"packs:0");
+
+        let pack_1 = NarrowedView::new(&rs, BodyOf::Pack(NOTES), owner(), vec![ann()])
+            .with_packs_on_the_way(&[false, true]);
+        assert_eq!(
+            pack_1.kept(b"sum.packs"),
+            None,
+            "pack view with different packs_on_the_way misses cached sum"
+        );
+        let _ = pack_1.scan(&core_rows::memory::TABLE_RECORD, b"");
+        pack_1.keep(b"sum.packs", b"packs:1");
+
+        let pack_0_again = NarrowedView::new(&rs, BodyOf::Pack(NOTES), owner(), vec![ann()])
+            .with_packs_on_the_way(&[false, false]);
+        assert_eq!(
+            pack_0_again.kept(b"sum.packs"),
+            Some(b"packs:0".to_vec()),
+            "subsequent [false, false] pack view hits only its own sum"
+        );
+
+        let pack_1_again = NarrowedView::new(&rs, BodyOf::Pack(NOTES), owner(), vec![ann()])
+            .with_packs_on_the_way(&[false, true]);
+        assert_eq!(
+            pack_1_again.kept(b"sum.packs"),
+            Some(b"packs:1".to_vec()),
+            "subsequent [false, true] pack view hits only its own sum"
+        );
     }
 }
