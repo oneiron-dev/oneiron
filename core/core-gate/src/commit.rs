@@ -3791,6 +3791,20 @@ impl Gate {
 
         // If every queued write lost CAS or failed authority recheck: commit nothing.
         if accepted.is_empty() {
+            if let Some(refusal) = before.fault() {
+                self.writer.group.pending = queued;
+                self.writer.group.pending_bytes = saved_bytes;
+                self.writer.group.telemetry.queued_entries = self.writer.group.pending.len();
+                self.writer.group.telemetry.queued_bytes = self.writer.group.pending_bytes;
+                return Err(refusal);
+            }
+            if let Err(r) = nothing_unread(self) {
+                self.writer.group.pending = queued;
+                self.writer.group.pending_bytes = saved_bytes;
+                self.writer.group.telemetry.queued_entries = self.writer.group.pending.len();
+                self.writer.group.telemetry.queued_bytes = self.writer.group.pending_bytes;
+                return Err(r);
+            }
             if matches!(
                 reason,
                 FlushReason::PublishPushReleaseBarrier | FlushReason::OrderlyClose
@@ -3983,23 +3997,32 @@ impl Gate {
         });
 
         let total_bytes = serialized_ops_bytes(&all_ops);
-        nothing_unread(self)?;
+        if let Err(r) = nothing_unread(self) {
+            self.writer.group.pending = queued;
+            self.writer.group.pending_bytes = saved_bytes;
+            self.writer.group.telemetry.queued_entries = self.writer.group.pending.len();
+            self.writer.group.telemetry.queued_bytes = self.writer.group.pending_bytes;
+            return Err(r);
+        }
 
         // Atomic Store commit BEFORE final ACK.
-        let proof = self
-            .writer
-            .handle
-            .apply_proved(Change {
-                expects: store_expects,
-                ops: all_ops,
-            })
-            .map_err(|r| {
-                if r.word == core_rows::store::words::STALE {
+        let proof = match self.writer.handle.apply_proved(Change {
+            expects: store_expects,
+            ops: all_ops,
+        }) {
+            Ok(proof) => proof,
+            Err(r) => {
+                self.writer.group.pending = queued;
+                self.writer.group.pending_bytes = saved_bytes;
+                self.writer.group.telemetry.queued_entries = self.writer.group.pending.len();
+                self.writer.group.telemetry.queued_bytes = self.writer.group.pending_bytes;
+                return Err(if r.word == core_rows::store::words::STALE {
                     Refusal::new(crate::words::STALE, r.why)
                 } else {
                     r
-                }
-            })?;
+                });
+            }
+        };
         let committed = proof.committed();
         self.writer.last = Some(proof);
         std::sync::Arc::make_mut(&mut self.folded).store_seq = committed.seq;
@@ -4384,6 +4407,10 @@ impl Gate {
                 }
             }
         }
+        if let Some(refusal) = before.fault() {
+            return Err(refusal);
+        }
+        nothing_unread(self)?;
         if pruned_ids.is_empty() {
             return Ok(0);
         }
@@ -6115,6 +6142,459 @@ pub(crate) mod p19_tests {
                 }
             ));
             assert_eq!(gate.pending_archival_batches(), 0);
+        }
+    }
+
+    #[test]
+    fn group_commit_restores_pending_on_failure_and_prune_rejects_unread_fault() {
+        use std::collections::BTreeSet;
+        use std::path::Path;
+
+        fn page_files(dir: &Path) -> BTreeSet<String> {
+            std::fs::read_dir(dir)
+                .expect("read store dir")
+                .map(|e| e.expect("dir entry").file_name().into_string().expect("utf8"))
+                .filter(|name| name.starts_with("oneiron.pages."))
+                .collect()
+        }
+
+        fn compact_new_files(dir: &Path, gate: &mut Gate) -> Vec<String> {
+            let before = page_files(dir);
+            gate.writer.handle.compact().expect("compact store");
+            let after = page_files(dir);
+            let added: Vec<String> = after.difference(&before).cloned().collect();
+            assert!(!added.is_empty(), "compaction wrote a new page file");
+            added
+        }
+
+        fn corrupt_all_pages(path: &Path) -> Vec<u8> {
+            let orig = std::fs::read(path).expect("read page file");
+            let mut bytes = orig.clone();
+            let head_len = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+            let index_at = u64::from_le_bytes(bytes[28..36].try_into().unwrap()) as usize;
+            let start = 44 + head_len;
+            assert!(index_at > start, "page file holds at least one page byte");
+            for b in &mut bytes[start..index_at] {
+                *b ^= 0x55;
+            }
+            std::fs::write(path, &bytes).expect("write corrupted page file");
+            orig
+        }
+
+        fn open_disk_gate(dir: &Path, ms: u64) -> Gate {
+            let data_dir = dir.join("data");
+            let keys_dir = dir.join("keys");
+            let ks = core_secret::Keystore::open(&keys_dir).expect("keystore opens");
+            let mut g = crate::open::OpenRequest::from(
+                OpenArgs::new(StoreAt::Folder(data_dir), ks, at(ms))
+                    .start(Start::OwnersKey)
+                    .first_person("owner"),
+            )
+            .line_raise_allowed(true)
+            .open()
+            .expect("disk gate opens");
+            enroll_machine_pq_pins(&mut g, ms + 1);
+            g
+        }
+
+        let place = vault_place();
+
+        // 1. `nothing_unread(self)` failure during `flush_group_commit` restores `pending`
+        //    (and `pending_bytes` / telemetry) so queued writes are never dropped and succeed on
+        //    retry once the transient read fault clears.
+        {
+            let dir = tempfile::tempdir().expect("tempdir 1");
+            let data_dir = dir.path().join("data");
+            let mut gate = open_disk_gate(dir.path(), 1_000);
+            gate.writer.handle.compact().expect("compact baseline");
+
+            let probe_key = RowKey::new(core_memory::TABLE_ENTITY, b"gc-unread-probe".to_vec());
+            let probe_stamp = Stamp {
+                who: gate.machine,
+                when: Moment(1_010),
+                basis: Id::of(P, &[b"probe-1"]),
+                machine: gate.machine,
+            };
+            let proof = gate
+                .writer
+                .handle
+                .apply_proved(Change {
+                    expects: Vec::new(),
+                    ops: vec![Op::Put {
+                        key: probe_key.clone(),
+                        row: Row::new(
+                            core_memory::KIND_CONTACT,
+                            place,
+                            probe_stamp,
+                            b"probe".to_vec(),
+                        ),
+                    }],
+                })
+                .expect("plant probe row");
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = proof.committed().seq;
+            let probe_files = compact_new_files(&data_dir, &mut gate);
+            let saved_probe_files: Vec<(std::path::PathBuf, Vec<u8>)> = probe_files
+                .iter()
+                .map(|file| {
+                    let path = data_dir.join(file);
+                    let orig = corrupt_all_pages(&path);
+                    (path, orig)
+                })
+                .collect();
+
+            let w1 = page_req(
+                &gate,
+                "restore-unread-1",
+                b"restore-k1",
+                b"v1",
+                Expected::Absent,
+                WriteClass::PageData,
+                1_100,
+                place,
+            );
+            let w2 = page_req(
+                &gate,
+                "restore-unread-2",
+                b"restore-k2",
+                b"v2",
+                Expected::Absent,
+                WriteClass::PageData,
+                1_120,
+                place,
+            );
+            let id1 = w1.logical_write_id;
+            let id2 = w2.logical_write_id;
+            gate.submit_group_write(w1).expect("queue w1");
+            gate.submit_group_write(w2).expect("queue w2");
+            let expected_bytes = gate.writer.group.pending_bytes;
+            assert_eq!(gate.pending_group_writes(), 2);
+            assert!(expected_bytes > 0);
+
+            // Trigger an unread fault on the corrupted probe page before flushing.
+            assert!(gate.store.snapshot().get(&probe_key).is_none());
+            assert!(gate.store.unread_so_far() > gate.unread_asked);
+
+            let err = gate
+                .flush_group_commit(FlushReason::WindowElapsed, at(1_400))
+                .expect_err("flush must fail closed on unread fault");
+            assert_eq!(err.word, core_rows::store::words::DAMAGED);
+            assert_eq!(gate.pending_group_writes(), 2);
+            assert_eq!(gate.writer.group.pending_bytes, expected_bytes);
+            assert_eq!(gate.group_commit_telemetry().queued_entries, 2);
+            assert_eq!(gate.group_commit_telemetry().queued_bytes, expected_bytes);
+            let retained: Vec<Id> = gate
+                .writer
+                .group
+                .pending
+                .iter()
+                .map(|q| q.req.logical_write_id)
+                .collect();
+            assert_eq!(retained, vec![id1, id2]);
+
+            // Restore the probe file bytes (transient I/O fault cleared): retry commits cleanly.
+            for (path, orig) in saved_probe_files {
+                std::fs::write(&path, &orig).expect("restore probe page file");
+            }
+            let report = gate
+                .flush_group_commit(FlushReason::WindowElapsed, at(1_450))
+                .expect("retry commits restored entries");
+            assert_eq!(report.batch_seq, Some(1));
+            assert_eq!(gate.pending_group_writes(), 0);
+            assert_eq!(gate.writer.group.pending_bytes, 0);
+            assert!(gate.lookup_recovered_slot(&id1).is_some());
+            assert!(gate.lookup_recovered_slot(&id2).is_some());
+
+            // 2a. `apply_proved` transient failure (`store.blob_missing`) restores `pending` and
+            //     commits cleanly once the missing blob is staged.
+            let blob_bytes = b"pending-retry-blob-payload";
+            let blob_hash = core_rows::store::BlobHash::of(blob_bytes);
+            let blob_key = RowKey::new(core_memory::TABLE_ENTITY, b"apply-blob-k1".to_vec());
+            let mut w_blob = page_req(
+                &gate,
+                "restore-apply-blob",
+                b"apply-blob-k1",
+                b"blob-body",
+                Expected::Absent,
+                WriteClass::PageData,
+                1_600,
+                place,
+            );
+            let blob_id = w_blob.logical_write_id;
+            w_blob.plan.batch = w_blob.plan.batch.use_blob(blob_key, blob_hash);
+            gate.submit_group_write(w_blob).expect("queue w_blob");
+            let blob_pending_bytes = gate.writer.group.pending_bytes;
+            assert_eq!(gate.pending_group_writes(), 1);
+            assert_eq!(gate.store.unread_so_far(), gate.unread_asked);
+
+            let err = gate
+                .flush_group_commit(FlushReason::WindowElapsed, at(1_900))
+                .expect_err("apply_proved must fail on unstaged blob");
+            assert_eq!(err.word, core_rows::store::words::BLOB_MISSING);
+            assert_eq!(gate.pending_group_writes(), 1);
+            assert_eq!(gate.writer.group.pending_bytes, blob_pending_bytes);
+            assert_eq!(gate.group_commit_telemetry().queued_entries, 1);
+            assert_eq!(
+                gate.group_commit_telemetry().queued_bytes,
+                blob_pending_bytes
+            );
+            assert_eq!(gate.writer.group.pending[0].req.logical_write_id, blob_id);
+
+            let staged = gate
+                .writer
+                .handle
+                .stage_blob(blob_bytes)
+                .expect("stage missing blob");
+            assert_eq!(staged, blob_hash);
+            let retry_report = gate
+                .flush_group_commit(FlushReason::WindowElapsed, at(1_950))
+                .expect("retry succeeds once blob is staged");
+            assert!(retry_report.committed_seq.is_some());
+            assert_eq!(gate.pending_group_writes(), 0);
+            assert!(gate.lookup_recovered_slot(&blob_id).is_some());
+        }
+
+        // 2b. `apply_proved` Store read fault (`store.damaged` while updating `group_cursor_key`
+        //     on a non-BothStand local row write) restores `pending` rather than dropping it.
+        {
+            let dir = tempfile::tempdir().expect("tempdir 2");
+            let data_dir = dir.path().join("data");
+            let mut gate = open_disk_gate(dir.path(), 2_000);
+            gate.writer.handle.compact().expect("compact baseline");
+
+            let cursor_row = GroupCommitCursorRow {
+                term_or_cut: gate.writer.group.term_or_cut,
+                next_batch_seq: gate.writer.group.next_batch_seq,
+                policy_revision: gate.writer.group.policy_revision,
+                epochs: gate.export_policy_epochs(),
+                compacted_proof_horizon: None,
+                pending_archival_heads: Vec::new(),
+                last_suite: None,
+            };
+            let cursor_stamp = Stamp {
+                who: gate.machine,
+                when: Moment(2_010),
+                basis: Id::of(P, &[b"cursor-seed"]),
+                machine: gate.machine,
+            };
+            let proof = gate
+                .writer
+                .handle
+                .apply_proved(Change {
+                    expects: Vec::new(),
+                    ops: vec![Op::Put {
+                        key: group_cursor_key(),
+                        row: Row::new(
+                            crate::kinds::KIND_LOCAL,
+                            place,
+                            cursor_stamp,
+                            core_rows::form::encode(&cursor_row).expect("cursor encodes"),
+                        ),
+                    }],
+                })
+                .expect("seed cursor row");
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = proof.committed().seq;
+            let cursor_files = compact_new_files(&data_dir, &mut gate);
+            for file in &cursor_files {
+                let _ = corrupt_all_pages(&data_dir.join(file));
+            }
+
+            let local_key = RowKey::new(
+                crate::kinds::TABLE_LOCAL,
+                b"apply-damaged-local-k1".to_vec(),
+            );
+            let local_draft = Draft::new(
+                local_key.clone(),
+                crate::kinds::KIND_LOCAL,
+                place,
+                b"body".to_vec(),
+            );
+            let actor = Holder::machine(gate.machine);
+            let w_cur = GroupWriteRequest {
+                logical_write_id: Id::of(P, &[b"logical", b"restore-apply-damaged"]),
+                request_digest: Id::of(P, &[b"req", b"restore-apply-damaged"]),
+                plan: CommitPlan {
+                    header: ActHeader {
+                        call: CallId::of(&[b"p19-call", b"restore-apply-damaged"]),
+                        verb: Name::new("gate.page_data.put"),
+                        actor,
+                        for_whom: actor,
+                        place,
+                        origin: Origin::Host,
+                        under: Vec::new(),
+                        proved: None,
+                    },
+                    end: ReceiptEnd::Applied,
+                    word: None,
+                    acts: Vec::new(),
+                    arrived: Vec::new(),
+                    batch: Batch::new()
+                        .expect(local_key, Expected::Absent)
+                        .put(local_draft),
+                    clear: Vec::new(),
+                    keep_answer: None,
+                },
+                write_class: WriteClass::PageData,
+                enqueued_at: at(2_100),
+                payload_commitment: None,
+            };
+            let cur_id = w_cur.logical_write_id;
+            gate.submit_group_write(w_cur).expect("queue w_cur");
+            let cur_bytes = gate.writer.group.pending_bytes;
+            assert_eq!(gate.store.unread_so_far(), gate.unread_asked);
+
+            let err = gate
+                .flush_group_commit(FlushReason::WindowElapsed, at(2_400))
+                .expect_err("apply_proved must fail closed on damaged cursor page");
+            assert_eq!(err.word, core_rows::store::words::DAMAGED);
+            assert_eq!(gate.pending_group_writes(), 1);
+            assert_eq!(gate.writer.group.pending_bytes, cur_bytes);
+            assert_eq!(gate.group_commit_telemetry().queued_entries, 1);
+            assert_eq!(gate.group_commit_telemetry().queued_bytes, cur_bytes);
+            assert_eq!(gate.writer.group.pending[0].req.logical_write_id, cur_id);
+        }
+
+        // 3a. `compact_group_proofs_under_policy` refuses when `before.fault()` detects an
+        //     unreadable signature page instead of silently returning `Ok(0)`.
+        {
+            let dir = tempfile::tempdir().expect("tempdir 3");
+            let data_dir = dir.path().join("data");
+            let mut gate = open_disk_gate(dir.path(), 3_000);
+            gate.writer.handle.compact().expect("compact baseline");
+
+            let w_p1 = page_req(
+                &gate,
+                "prune-before-fault",
+                b"prune-fault-k1",
+                b"v1",
+                Expected::Absent,
+                WriteClass::PageData,
+                3_100,
+                place,
+            );
+            let p1_id = w_p1.logical_write_id;
+            gate.submit_group_write(w_p1).expect("queue w_p1");
+            let report = gate
+                .flush_group_commit(FlushReason::WindowElapsed, at(3_400))
+                .expect("flush w_p1");
+            let seq1 = report.committed_seq.expect("committed seq");
+
+            // Compact the signature into its own page file BEFORE setting retention so the
+            // retention setting lives in the in-memory journal and never touches `sig_files`.
+            let sig_files = compact_new_files(&data_dir, &mut gate);
+            set_vault_setting(
+                &mut gate,
+                &keys::RECEIPT_RETENTION,
+                SettingValue::Text(crate::tables::RECEIPT_RETENTION_EXPLICIT_UNAVAILABLE.into()),
+                3_450,
+            );
+            gate.writer.handle.hold_pages_under(Some(0));
+            for file in &sig_files {
+                let _ = corrupt_all_pages(&data_dir.join(file));
+            }
+            assert_eq!(gate.store.unread_so_far(), gate.unread_asked);
+
+            let err = gate
+                .compact_group_proofs_under_policy(seq1 + 1, at(3_500))
+                .expect_err("prune must refuse when before.fault() sees damaged signature");
+            assert_eq!(err.word, core_rows::store::words::DAMAGED);
+            assert!(gate.writer.group.compacted_proof_horizon.is_none());
+            assert!(gate.writer.group.unavailable_proofs.is_empty());
+            assert!(!matches!(
+                gate.lookup_recovered_slot(&p1_id).unwrap().proof_status,
+                ProofStatus::ExplicitlyUnavailable { .. }
+            ));
+        }
+
+        // 3b. `compact_group_proofs_under_policy` refuses when `nothing_unread(self)` reports a
+        //     prior Store unread fault even if `before.fault()` is `None` and the signature is
+        //     readable.
+        {
+            let dir = tempfile::tempdir().expect("tempdir 4");
+            let data_dir = dir.path().join("data");
+            let mut gate = open_disk_gate(dir.path(), 4_000);
+            gate.writer.handle.compact().expect("compact baseline");
+
+            let probe_key = RowKey::new(core_memory::TABLE_ENTITY, b"prune-unread-probe".to_vec());
+            let probe_stamp = Stamp {
+                who: gate.machine,
+                when: Moment(4_060),
+                basis: Id::of(P, &[b"probe-4"]),
+                machine: gate.machine,
+            };
+            let proof = gate
+                .writer
+                .handle
+                .apply_proved(Change {
+                    expects: Vec::new(),
+                    ops: vec![Op::Put {
+                        key: probe_key.clone(),
+                        row: Row::new(
+                            core_memory::KIND_CONTACT,
+                            place,
+                            probe_stamp,
+                            b"probe".to_vec(),
+                        ),
+                    }],
+                })
+                .expect("plant unrelated probe row");
+            std::sync::Arc::make_mut(&mut gate.folded).store_seq = proof.committed().seq;
+            let probe_files = compact_new_files(&data_dir, &mut gate);
+
+            // Set retention and commit a group write BEFORE corrupting `probe_files` so both the
+            // retention setting and the signature live in the uncorrupted in-memory journal.
+            set_vault_setting(
+                &mut gate,
+                &keys::RECEIPT_RETENTION,
+                SettingValue::Text(crate::tables::RECEIPT_RETENTION_EXPLICIT_UNAVAILABLE.into()),
+                4_080,
+            );
+            let w_p2 = page_req(
+                &gate,
+                "prune-nothing-unread",
+                b"prune-unread-k2",
+                b"v2",
+                Expected::Absent,
+                WriteClass::PageData,
+                4_100,
+                place,
+            );
+            let p2_id = w_p2.logical_write_id;
+            gate.submit_group_write(w_p2).expect("queue w_p2");
+            let report = gate
+                .flush_group_commit(FlushReason::WindowElapsed, at(4_400))
+                .expect("flush w_p2");
+            let seq_before = report.committed_seq.expect("committed seq");
+            let rec2 = gate.lookup_recovered_slot(&p2_id).unwrap().clone();
+            let sig_key2 = RowKey::by_id(TABLE_RECEIPT_SIGNATURE, rec2.receipt.id.0);
+            assert!(gate.store.snapshot().get(&sig_key2).is_some());
+
+            // Evict cached pages, corrupt the unrelated probe file, and trigger an unread fault.
+            gate.writer.handle.hold_pages_under(Some(0));
+            for file in &probe_files {
+                let _ = corrupt_all_pages(&data_dir.join(file));
+            }
+            assert!(gate.store.snapshot().get(&probe_key).is_none());
+            assert!(gate.store.unread_so_far() > gate.unread_asked);
+
+            let err = gate
+                .compact_group_proofs_under_policy(seq_before + 1, at(4_500))
+                .expect_err("prune must refuse on pending Store unread fault");
+            assert_eq!(err.word, core_rows::store::words::DAMAGED);
+            assert_eq!(
+                gate.store.snapshot().seq(),
+                seq_before,
+                "refused prune must commit nothing"
+            );
+            assert!(
+                gate.store.snapshot().get(&sig_key2).is_some(),
+                "refused prune must not delete the stored receipt signature"
+            );
+            assert!(gate.writer.group.compacted_proof_horizon.is_none());
+            assert!(gate.writer.group.unavailable_proofs.is_empty());
+            assert!(!matches!(
+                gate.lookup_recovered_slot(&p2_id).unwrap().proof_status,
+                ProofStatus::ExplicitlyUnavailable { .. }
+            ));
         }
     }
 }

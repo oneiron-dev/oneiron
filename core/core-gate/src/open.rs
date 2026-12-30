@@ -769,7 +769,10 @@ impl Gate {
             }
         }
         // What this open read of the Store's files was read whole: a page that could not be read never opens a vault
-        // as if its rows were not there.
+        // as if its rows were not there, even if an earlier upkeep step swallowed a read error.
+        if let Some(refusal) = gate.store.unread_since(0) {
+            return Err(refusal);
+        }
         commit::nothing_unread(&mut gate)?;
         gate.refresh_read_handle();
         Ok(gate)
@@ -1667,5 +1670,168 @@ impl Gate {
         )
         .ok()
         .is_some_and(|person| core_grant::is_owner(person, &self.folded.grant, &self.folded.people))
+    }
+}
+
+#[cfg(test)]
+mod open_unread_tests {
+    use super::*;
+    use core_rows::scope::Moment;
+    use core_rows::store::{Change, Op, Row, RowKey, Stamp};
+    use core_run::{NewWork, StartedUnder, WorkId, WorkKind};
+    use std::collections::BTreeSet;
+
+    fn at(ms: u64) -> Times {
+        Times {
+            recording: Moment(ms),
+            authority: Moment(ms),
+        }
+    }
+
+    fn page_files(dir: &Path) -> BTreeSet<String> {
+        std::fs::read_dir(dir)
+            .expect("read store dir")
+            .map(|e| {
+                e.expect("dir entry")
+                    .file_name()
+                    .into_string()
+                    .expect("utf8")
+            })
+            .filter(|name| name.starts_with("oneiron.pages."))
+            .collect()
+    }
+
+    fn compact_new_files(dir: &Path, gate: &mut Gate) -> Vec<String> {
+        let before = page_files(dir);
+        gate.writer.handle.compact().expect("compact store");
+        let after = page_files(dir);
+        let added: Vec<String> = after.difference(&before).cloned().collect();
+        assert!(!added.is_empty(), "compaction wrote a new page file");
+        added
+    }
+
+    /// Corrupts every page payload byte in `path` while leaving front, head, and index intact so
+    /// `Store::open` succeeds and every page read from it fails with `store.damaged`.
+    fn corrupt_all_pages(path: &Path) {
+        let mut bytes = std::fs::read(path).expect("read page file");
+        let head_len = u32::from_le_bytes(bytes[24..28].try_into().unwrap()) as usize;
+        let index_at = u64::from_le_bytes(bytes[28..36].try_into().unwrap()) as usize;
+        let start = 44 + head_len;
+        assert!(index_at > start, "page file holds at least one page byte");
+        for b in &mut bytes[start..index_at] {
+            *b ^= 0x55;
+        }
+        std::fs::write(path, &bytes).expect("write corrupted page file");
+    }
+
+    #[test]
+    fn gate_open_as_rejects_prior_store_unread_fault() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data_dir = dir.path().join("data");
+        let keys_dir = dir.path().join("keys");
+
+        let open_disk = |ms: u64, start: Start| {
+            let ks = Keystore::open(&keys_dir).expect("keystore opens");
+            OpenArgs::new(StoreAt::Folder(data_dir.clone()), ks, at(ms))
+                .start(start)
+                .first_person("Owner")
+                .open()
+        };
+
+        // 1. Create and root the vault, then reopen once so open-time `upkeep` settles and becomes
+        //    a no-op on subsequent opens.
+        let g = open_disk(1_000, Start::OwnersKey).expect("initial rooted open");
+        drop(g);
+        let mut g = open_disk(2_000, Start::NoRootYet).expect("second clean open settles upkeep");
+        g.writer.handle.compact().expect("compact baseline rows");
+
+        // 2. Write a single `TABLE_LOCAL` row under `group_commit:slot:` and compact it into its
+        //    own page file. No key outside `[first, last]` touches this file until
+        //    `recover_group_commit_from_store()` scans `group_commit:slot:`.
+        let probe_key = RowKey::new(
+            crate::kinds::TABLE_LOCAL,
+            b"group_commit:slot:corrupt-probe".to_vec(),
+        );
+        let stamp = Stamp {
+            who: g.machine,
+            when: Moment(2_010),
+            basis: Id::of(Purpose::new("test.open.unread.probe"), &[b"probe"]),
+            machine: g.machine,
+        };
+        let proof = g
+            .writer
+            .handle
+            .apply_proved(Change {
+                expects: Vec::new(),
+                ops: vec![Op::Put {
+                    key: probe_key,
+                    row: Row::new(
+                        crate::kinds::KIND_LOCAL,
+                        vault_place(),
+                        stamp,
+                        b"probe".to_vec(),
+                    ),
+                }],
+            })
+            .expect("plant group_commit slot probe");
+        Arc::make_mut(&mut g.folded).store_seq = proof.committed().seq;
+        let corrupt_files = compact_new_files(&data_dir, &mut g);
+
+        // 3. Enqueue and claim an open `core_run` try in the uncorrupted journal so `after_restart`
+        //    attempts `commit::commit_at` on the next open, consumes `nothing_unread` (advancing
+        //    `gate.unread_asked == store.unread_so_far()`), and swallows the commit refusal.
+        let work = WorkId(Id::of(Purpose::new("test.open.unread.work"), &[b"w1"]));
+        let here = run_here(&g, at(2_020));
+        let holder = crate::tick::due::worker(&g);
+        let named: BTreeSet<MachineId> = [MachineId(g.machine)].into_iter().collect();
+        let new = NewWork {
+            work,
+            kind: WorkKind::new(crate::effect::rows::KIND_SEND_WORK),
+            place: vault_place(),
+            paid: false,
+            named,
+            root: None,
+            started_under: StartedUnder {
+                act: work.0,
+                grant: None,
+            },
+            parent: None,
+        };
+        let (tr, enq_batch) =
+            core_run::enqueue(&g.store.snapshot(), &here, new, 60_000).expect("enqueue work");
+        let enq_commit = crate::tick::CoreCommit::new(&g, crate::tick::VERB_TICK, b"unread_enq")
+            .batch(enq_batch);
+        crate::tick::land(&mut g, enq_commit, at(2_021)).expect("land enqueue");
+        let claim_batch = core_run::claim(&g.store.snapshot(), &here, tr, holder, 60_000, None)
+            .expect("claim try");
+        let claim_commit = crate::tick::CoreCommit::new(&g, crate::tick::VERB_TICK, b"unread_clm")
+            .batch(claim_batch);
+        crate::tick::land(&mut g, claim_commit, at(2_022)).expect("land claim");
+        drop(g);
+
+        // 4. Corrupt the isolated `group_commit:slot:` page file.
+        for file in &corrupt_files {
+            corrupt_all_pages(&data_dir.join(file));
+        }
+
+        // 5. Reopen via `Gate::open` (`Opening::MakeOnEmpty`) and `Gate::open_existing`
+        //    (`Opening::ExistingOnly`): both must fail closed with `store.damaged` from
+        //    `gate.store.unread_since(0)` even though `after_restart` swallowed `nothing_unread`.
+        let err = match open_disk(3_000, Start::NoRootYet) {
+            Ok(_) => panic!("Gate::open must fail closed on prior Store unread fault"),
+            Err(r) => r,
+        };
+        assert_eq!(err.word, core_rows::store::words::DAMAGED);
+
+        let existing_ks = Keystore::open(&keys_dir).expect("keystore opens for open_existing");
+        let existing_err = match Gate::open_existing(OpenRequest::from(
+            OpenArgs::new(StoreAt::Folder(data_dir.clone()), existing_ks, at(3_100))
+                .start(Start::NoRootYet)
+                .first_person("Owner"),
+        )) {
+            Ok(_) => panic!("Gate::open_existing must fail closed on prior Store unread fault"),
+            Err(r) => r,
+        };
+        assert_eq!(existing_err.word, core_rows::store::words::DAMAGED);
     }
 }
